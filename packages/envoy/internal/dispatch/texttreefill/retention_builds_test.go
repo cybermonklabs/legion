@@ -74,11 +74,8 @@ func TestRetentionUsesBuildVersions(t *testing.T) {
 	}
 }
 
-// textTreesLegacyCheckVersion is the first of the migrations that partition text_trees by
-// display-tree version (20261221081300_text_trees_legacy_check).
 const textTreesLegacyCheckVersion = 20261221081300
 
-// versionBefore is the highest version of the embedded migration set below version.
 func versionBefore(t *testing.T, version int) int {
 	t.Helper()
 	names, err := fs.Glob(store.Migrations(), "migrations/*.up.sql")
@@ -209,8 +206,6 @@ func TestRetentionKeepsTheRolledBackBuildDuringTheNextDeploy(t *testing.T) {
 	}
 }
 
-// versionsEightAndNine is a table with two trees and a finished cursor at each of versions 8 and 9,
-// read by a process at version 9.
 func versionsEightAndNine(t *testing.T) *store.Store {
 	t.Helper()
 	database, _ := openFill(t)
@@ -220,8 +215,6 @@ func versionsEightAndNine(t *testing.T) *store.Store {
 	return database
 }
 
-// bootBuild records commit at version 9 as its boot does (RecordBuild), and then moves the start
-// it recorded back to ago before now, so the builds of a test start in the order it names.
 func bootBuild(t *testing.T, database *store.Store, commit string, ago time.Duration) {
 	t.Helper()
 	ctx := context.Background()
@@ -234,19 +227,12 @@ func bootBuild(t *testing.T, database *store.Store, commit string, ago time.Dura
 	}
 }
 
-// serveUnrecorded writes a live server_processes row of rolled-back, a build that records no
-// version and reads 8, started ago before now.
 func serveUnrecorded(t *testing.T, database *store.Store, ago time.Duration) {
 	t.Helper()
 	seed(t, database, fmt.Sprintf(`insert into server_processes (instance, commit, started_at, owner_lock_protocol)
 		values (gen_random_uuid(), 'rolled-back', now() - make_interval(secs => %f), %d)`, ago.Seconds(), store.OwnerLockProtocol))
 }
 
-// afterRollbackToAnUnrecordedBuild is the table after N1, the first release at version 9, recorded
-// itself and finished its fill, and a rollback started a build that reads version 8 and records no
-// version, as every release before text_tree_builds: two trees and a finished cursor at each of 8
-// and 9, N1's row of text_tree_builds, and N2, the next release at 9, recorded as it boots. The
-// caller writes the server_processes rows the fleet holds.
 func afterRollbackToAnUnrecordedBuild(t *testing.T) *store.Store {
 	t.Helper()
 	database := versionsEightAndNine(t)
@@ -255,10 +241,6 @@ func afterRollbackToAnUnrecordedBuild(t *testing.T) *store.Store {
 	return database
 }
 
-// afterTheRolledBackBuildStopped is the table after N1 at 9 recorded itself, a rollback started
-// rolled-back, a build that records no version and reads 8, two hours ago, N2 at 9 booted an hour
-// ago while rolled-back still served, and rolled-back's processes then stopped and deleted their
-// rows of server_processes. N2's boot saw rolled-back in the fleet and recorded it with no version.
 func afterTheRolledBackBuildStopped(t *testing.T) *store.Store {
 	t.Helper()
 	database := versionsEightAndNine(t)
@@ -269,7 +251,6 @@ func afterTheRolledBackBuildStopped(t *testing.T) *store.Store {
 	return database
 }
 
-// cursorVersions is the versions text_tree_rebuild holds a cursor of, lowest first.
 func cursorVersions(t *testing.T, database *store.Store) []int {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select version from text_tree_rebuild order by version`)
@@ -363,8 +344,6 @@ func TestRetentionKeepsTheVersionOfAnUnknownBuildStillInTheFleetBehindANewerBuil
 	}
 }
 
-// announce writes the row of server_build_announcements that a fleet serving commit alone writes
-// (internal/dispatch/startup's announcer), announced ago before now.
 func announce(t *testing.T, database *store.Store, commit string, ago time.Duration) {
 	t.Helper()
 	seed(t, database, fmt.Sprintf(`insert into server_build_announcements (commit, announced_at)
@@ -423,8 +402,6 @@ func TestRetentionKeepsTheVersionOfAnAnnouncedBuildNoProcessOfWhichRuns(t *testi
 	}
 }
 
-// unknownBuildRowVersions is the transaction id that wrote each row of text_tree_builds (xmin), by
-// its build commit: a row an upsert rewrites gets a new one.
 func unknownBuildRowVersions(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select build_commit, xmin::text from text_tree_builds`)
@@ -496,7 +473,6 @@ func TestRetentionKeepsThePreviousUnknownAnnouncementAfterThisBuildIsAnnounced(t
 	database := versionsEightAndNine(t)
 	announce(t, database, "rolled-back", 4*time.Hour)
 	bootBuild(t, database, "N1", 3*time.Hour)
-	// A stop-path rollback runs rolled-back again; its announcer writes no duplicate row.
 	bootBuild(t, database, "N2", time.Hour)
 
 	pass(ctx, database.Pool, unpaced(), "N2")
@@ -554,7 +530,6 @@ func TestRetentionKeepsTheUnknownBuildAfterAStalledRollIsUndone(t *testing.T) {
 	}
 }
 
-// partitionCalled is the partition of text_trees named name, and whether there is one.
 func partitionCalled(t *testing.T, database *store.Store, name string) (store.TextTreePartition, bool) {
 	t.Helper()
 	partitions, err := store.TextTreePartitions(context.Background(), database.Pool)
@@ -605,7 +580,6 @@ func TestARollbackToAVersionANewerBuildLeftPendingStoresAtItOnItsFirstPass(t *te
 	}
 }
 
-// passLog runs one pass on database and answers the lines it logged, each decoded.
 func passLog(t *testing.T, database *store.Store) []map[string]any {
 	t.Helper()
 	var logs logtest.Buffer

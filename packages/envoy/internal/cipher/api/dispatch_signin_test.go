@@ -257,14 +257,12 @@ func launcherRouteCall(t *testing.T, rig *ciphertest.Rig, machine *deviceMachine
 // away from minting a credential or a record where it must leave none.
 func TestADispatchSignInRefusesScopesOutsideItsConsent(t *testing.T) {
 	t.Parallel()
-	// refusedWithoutLogin fails t unless rig holds no credential and no machine-login record.
 	refusedWithoutLogin := func(t *testing.T, rig *ciphertest.Rig) {
 		t.Helper()
 		if n, m := countRows(t, rig, "launcher_credentials"), countRows(t, rig, "credential_requests"); n != 0 || m != 0 {
 			t.Fatalf("after the refusal rig holds %d credentials and %d records, want none", n, m)
 		}
 	}
-	// refusedPending fails t unless the record is still pending and no credential was minted.
 	refusedPending := func(t *testing.T, rig *ciphertest.Rig, recordID string) {
 		t.Helper()
 		if n := countRows(t, rig, "launcher_credentials"); n != 0 {
@@ -290,7 +288,6 @@ func TestADispatchSignInRefusesScopesOutsideItsConsent(t *testing.T) {
 		refusedWithoutLogin(t, rig)
 	})
 
-	// D6: a machine login carries no actions member at all, not even the empty list.
 	for name, request := range map[string]func(m *deviceMachine) string{
 		"a machine login asking a scope":             func(m *deviceMachine) string { return m.dispatchSignInRequest(t, []string{oauthwire.ScopePerson}) },
 		"a machine login with an empty actions list": func(m *deviceMachine) string { return m.requestWithEmptyActions(t) },
@@ -301,13 +298,10 @@ func TestADispatchSignInRefusesScopesOutsideItsConsent(t *testing.T) {
 			_, err := m.authorize(request(m), m.thumbprint(t))
 			requestRefused(t, err, "invalid_request", "ACTIONS_ON_MACHINE_LOGIN")
 			refusedWithoutLogin(t, rig)
-			// The control: the same broker opens a machine login whose detail names no actions.
 			newDeviceMachine(t, rig).login(t)
 		})
 	}
 
-	// A scope the device client is not registered for the library refuses in its own words before
-	// the broker reads the form, so the broker's own rule is reached by the two scopes together.
 	for name, scopes := range map[string][]string{
 		"both device scopes": {oauthwire.Scope, oauthwire.ScopeDispatch},
 	} {
@@ -369,8 +363,6 @@ func TestADispatchSignInRefusesScopesOutsideItsConsent(t *testing.T) {
 		}
 	})
 
-	// A machine login's lookup answers dispatch_scopes null, and any scopes on its approval, the
-	// empty list included, are scopes it never asked for; on its denial they are a denial's.
 	for name, scopes := range map[string][]string{"scopes": {oauthwire.ScopePerson}, "an empty scope list": {}} {
 		t.Run("a machine login decided with "+name, func(t *testing.T) {
 			rig := ciphertest.NewRig(t)
@@ -423,7 +415,6 @@ func TestTurningTheDispatchSignInOffStopsEveryStepButADenial(t *testing.T) {
 		}
 	}
 
-	// A sign-in opened where sign-ins are served, approved there, holding its first tokens.
 	m, tok, _ := approvedDispatchSignIn(t, rig, []string{oauthwire.ScopePerson}, []string{oauthwire.ScopePerson})
 
 	_, pendingCode, looked := openDispatchSignIn(t, rig, "a sign-in left pending", []string{oauthwire.ScopePerson})
@@ -435,7 +426,6 @@ func TestTurningTheDispatchSignInOffStopsEveryStepButADenial(t *testing.T) {
 		t.Fatalf("the refused approval decided the record (%d events), want it pending", n)
 	}
 
-	// Approved where sign-ins are served, its device code is polled where they are not.
 	unpolledMachine, unpolled, unpolledRecord := openDispatchSignIn(t, rig, "a sign-in not yet polled", []string{oauthwire.ScopePerson})
 	approveSignIn(t, rig, rig.URL, unpolledRecord.RecordID, unpolled.UserCode, []string{oauthwire.ScopePerson})
 	if _, err := unpolledMachine.at(replica).redeem(t, unpolled); err == nil {
@@ -462,8 +452,6 @@ func TestTurningTheDispatchSignInOffStopsEveryStepButADenial(t *testing.T) {
 		t.Fatalf("the replica's denial of a pending sign-in = %d %s, want 200: a denial grants nothing", status, body)
 	}
 
-	// The controls: the replica serves a machine login whole, and the sign-in still refreshes and
-	// trades where sign-ins are served.
 	login := newDeviceMachine(t, rig)
 	da := login.login(t)
 	status, body = rig.UI(t, http.MethodPost, "/v1/machine-logins/lookup", map[string]any{"code": da.UserCode})

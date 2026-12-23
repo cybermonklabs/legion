@@ -95,8 +95,6 @@ func TestNewSetRefusesAnEntryItCannotServe(t *testing.T) {
 	}{
 		{name: "a repository that is not <owner>/<name>",
 			workflows: []github.WorkflowEntry{withFlow(func(e *github.WorkflowEntry) { e.Repository = "example-repo" })}, names: "example-repo"},
-		// A repository's owner is a GitHub login, so each owner below is refused for what no
-		// login holds.
 		{name: "a repository whose owner holds a dot, which only a repository name may",
 			workflows: []github.WorkflowEntry{withFlow(func(e *github.WorkflowEntry) { e.Repository = "a.b/example-repo" })}, names: "a.b/example-repo"},
 		{name: "a repository whose owner holds a slash, which makes it no <owner>/<name>",

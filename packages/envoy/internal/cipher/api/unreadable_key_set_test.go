@@ -65,7 +65,6 @@ func TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503(t *testing.T) {
 	}
 	for _, route := range routes {
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
-			// The route authenticates its caller before it reads anything of the path.
 			path := concretePath(route.Pattern)
 			what := route.Method + " " + path
 			switch route.Class {
@@ -89,8 +88,6 @@ func TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503(t *testing.T) {
 						http.StatusForbidden, "not_operator")
 				})
 			case api.KeySetAccount, api.KeySetService, api.KeySetEdgeListener:
-				// A service's route takes a token of an account BROKER_SERVICE_LOGINS lists; every
-				// other class reaches its own list only once the token has verified.
 				account := dispatchAccount
 				if route.Class == api.KeySetService {
 					account = daemonAccount
@@ -137,10 +134,7 @@ func TestABoundedRouteAnswersAnUnreadableKeySet503BeforeItsBound(t *testing.T) {
 	}
 	for _, route := range bounded {
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
-			// Each row waits for most of its route's bound, so the rows wait at once.
 			t.Parallel()
-			// A service's route takes a token of an account BROKER_SERVICE_LOGINS lists; every
-			// other class reaches its own list only once the token has verified.
 			account := dispatchAccount
 			switch route.Class {
 			case api.KeySetAccount, api.KeySetEdgeListener:
@@ -177,8 +171,6 @@ func TestATokenExchangeThroughAnUnreadableKeySetAnswers503BeforeItsBound(t *test
 	ts := newTestServer(t)
 	ts.podIssuer.HoldKeys(t)
 	subject := ts.audienceToken(t, ciphertest.ExchangeAccount, "pod-uid-exchange", ciphertest.ExchangeAudience, time.Hour)
-	// A set the server read at its start would hold the pod's key and answer the check from its
-	// cache, so the exchange would never wait for the held read.
 	if reads := ts.podIssuer.JWKSFetches(); reads != 0 {
 		t.Fatalf("the server's start read the issuer's key set %d times, want none: the exchange's set must hold no key yet", reads)
 	}

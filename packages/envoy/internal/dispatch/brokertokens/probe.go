@@ -11,10 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// gitHubAPI is GitHub's REST API, which a probe reads where its caller names no other.
 const gitHubAPI = "https://api.github.com"
 
-// readTimeout bounds one repository read through the airlock proxy.
 const readTimeout = 30 * time.Second
 
 // Probe asks once for each profile's grant and reads each of repos through it: GET
@@ -45,7 +43,6 @@ func (c *Client) Probe(ctx context.Context, apiBase string, repos, profiles []st
 	return failed
 }
 
-// readRepository is one GET /repos/{repo} with token, which must answer 200.
 func readRepository(ctx context.Context, client *http.Client, apiBase, repo, token string) error {
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()

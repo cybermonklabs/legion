@@ -158,9 +158,6 @@ func TestGraphQLRateLimitReadsTheEnvelopeAndNeverTheData(t *testing.T) {
 			`{"oid":"abc","checkSuites":{"pageInfo":{"hasNextPage":false},"nodes":[{"databaseId":1,"checkRuns":` +
 			`{"pageInfo":{"hasNextPage":false},"nodes":[{"databaseId":2,"name":` + name + `}]}}]}}}]}}]}}}}`
 	}
-	// The reset is whole seconds, and the reading judges it against the moment it is read at, which
-	// the row fixes a quarter of a second past a whole second (GraphQLRateLimitAt): a reset case's
-	// wait is the reset less that moment, to the nanosecond.
 	now := time.Date(2026, 11, 14, 12, 0, 0, 250_000_000, time.UTC)
 	resetAt := time.Unix(now.Add(90*time.Second).Unix(), 0)
 	reset := strconv.FormatInt(resetAt.Unix(), 10)
@@ -172,9 +169,7 @@ func TestGraphQLRateLimitReadsTheEnvelopeAndNeverTheData(t *testing.T) {
 		body      string
 		limited   bool
 		secondary bool
-		// wait is the limit's wait: GitHub's own, or for a case read from the reset (fromReset)
-		// the reset less the moment the row reads it at.
-		wait time.Duration
+		wait      time.Duration
 	}{{
 		name:   "a check run named for the limit is a repository's data",
 		status: http.StatusOK,
@@ -231,12 +226,6 @@ func TestGraphQLRateLimitReadsTheEnvelopeAndNeverTheData(t *testing.T) {
 		secondary: true,
 		wait:      time.Minute,
 	}, {
-		// GitHub answers a secondary limit at 403 with its REST-shaped body, whose top-level
-		// message carries the wording and whose `errors` carry nothing, and its documentation
-		// says the retry-after may be absent. Read as the installation's spent GraphQL budget,
-		// which holds only that installation's queries, such an answer would leave the
-		// installation's REST reads going inside a limit GitHub shares with them, which is what
-		// it warns may get an integration banned.
 		name:      "a 403 whose body's own message carries the wording, with no retry-after",
 		status:    http.StatusForbidden,
 		body:      `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again.","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api"}`,
@@ -264,8 +253,6 @@ func TestGraphQLRateLimitReadsTheEnvelopeAndNeverTheData(t *testing.T) {
 		secondary: true,
 		wait:      time.Minute,
 	}, {
-		// The three answers below are limits githubrate.ClassifyLimit reads as secondary, as the
-		// counter does, so a reading of its own here would record them under another scope.
 		name:      "a 403 naming an abuse detection mechanism, with requests left",
 		status:    http.StatusForbidden,
 		header:    http.Header{"X-Ratelimit-Remaining": {"4999"}},
@@ -290,8 +277,6 @@ func TestGraphQLRateLimitReadsTheEnvelopeAndNeverTheData(t *testing.T) {
 		secondary: true,
 		wait:      time.Minute,
 	}, {
-		// GitHub's secondary wording outranks a RATE_LIMITED entry beside it, as it does in the
-		// classifier and in the same body at 200.
 		name:      "a 403 with a RATE_LIMITED entry and the secondary wording",
 		status:    http.StatusForbidden,
 		body:      `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation"},{"message":"You have exceeded a secondary rate limit"}]}`,
@@ -299,8 +284,6 @@ func TestGraphQLRateLimitReadsTheEnvelopeAndNeverTheData(t *testing.T) {
 		secondary: true,
 		wait:      time.Minute,
 	}, {
-		// The classifier reads this body as a secondary limit, since requests remain; the entry
-		// says the GraphQL budget is spent, which only the GraphQL reader can read.
 		name:    "a 403 whose only entry is RATE_LIMITED, with requests left",
 		status:  http.StatusForbidden,
 		header:  http.Header{"X-Ratelimit-Remaining": {"4999"}},
@@ -308,9 +291,6 @@ func TestGraphQLRateLimitReadsTheEnvelopeAndNeverTheData(t *testing.T) {
 		limited: true,
 		wait:    time.Minute,
 	}, {
-		// The envelope reader takes GitHub's wording through githubrate.NamesSecondaryLimit, so each
-		// phrase of it counts where the classifier reads nothing, at 200, and above a RATE_LIMITED
-		// entry at 403.
 		name:      "a 200 whose errors entry names an abuse detection mechanism",
 		status:    http.StatusOK,
 		body:      `{"data":null,"errors":[{"message":"You have triggered an abuse detection mechanism. Please wait a few minutes before you try again."}]}`,
@@ -335,8 +315,6 @@ func TestGraphQLRateLimitReadsTheEnvelopeAndNeverTheData(t *testing.T) {
 			if (limited != nil) != want.limited {
 				t.Fatalf("the answer read as limited = %v (%v), want %v", limited != nil, limited, want.limited)
 			}
-			// GraphQLRateLimit is the same reading at time.Now, so it reads the answer as the
-			// reading at the row's moment does, whatever wait it asks for.
 			if wrapped, wrappedSecondary := githubapp.GraphQLRateLimit(want.status, header, []byte(want.body)); (wrapped != nil) != (limited != nil) || wrappedSecondary != secondary {
 				t.Errorf("GraphQLRateLimit read the answer as limited = %v and secondary = %v, want %v and %v, as the reading at the row's moment does", wrapped != nil, wrappedSecondary, limited != nil, secondary)
 			}
@@ -388,8 +366,6 @@ func TestTheTextOfA2xxAnswerLeavesItsBodyOut(t *testing.T) {
 // and a negative Retry-After or an already-passed reset needs no further wait.
 func TestRateLimitKeepsEveryWaitGitHubNames(t *testing.T) {
 	const rowsToDrive = 7
-	// GitHub sends the reset in whole seconds. The wait subtracts the client's time,
-	// fixed here a quarter of a second past a whole second, to the nanosecond.
 	now := time.Date(2026, 11, 14, 12, 0, 0, 250_000_000, time.UTC)
 	exhausted := func(reset string) http.Header {
 		return http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}}
@@ -416,8 +392,6 @@ func TestRateLimitKeepsEveryWaitGitHubNames(t *testing.T) {
 			if limited == nil {
 				t.Fatal("a 429 read as no rate limit")
 			}
-			// RateLimit is the same reading at time.Now, so it finds the limit the reading at the
-			// row's moment finds, whatever wait it asks for.
 			if githubapp.RateLimit(http.StatusTooManyRequests, row.header, nil) == nil {
 				t.Error("RateLimit read the 429 as no rate limit, where the reading at the row's moment found one")
 			}

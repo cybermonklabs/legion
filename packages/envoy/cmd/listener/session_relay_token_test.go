@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// tokenRowAcker is the acker of a frame TestARelayReplyTokenCannotBeGuessed publishes: it counts
-// each answer the relay gives the server for the frame's message, and sends none.
 type tokenRowAcker struct {
 	acks, progress, naks atomic.Int32
 }
@@ -25,11 +23,8 @@ func (a *tokenRowAcker) Ack() error                       { a.acks.Add(1); retur
 func (a *tokenRowAcker) InProgress() error                { a.progress.Add(1); return nil }
 func (a *tokenRowAcker) NakWithDelay(time.Duration) error { a.naks.Add(1); return nil }
 
-// answers is how many answers of any kind the relay gave for the frame.
 func (a *tokenRowAcker) answers() int32 { return a.acks.Load() + a.progress.Load() + a.naks.Load() }
 
-// counterStep reports whether next is one step after prev on a counter written in base 36, as the
-// relay once wrote its tokens: a session that read prev on its own frame could name next.
 func counterStep(prev, next string) bool {
 	before, ok := new(big.Int).SetString(prev, 36)
 	if !ok {
@@ -53,8 +48,6 @@ func counterStep(prev, next string) bool {
 // token acknowledges its frame once and ends it.
 func TestARelayReplyTokenCannotBeGuessed(t *testing.T) {
 	t.Parallel()
-	// The rig does not hold the durable binding, so no relay runs: every frame is one this test
-	// publishes through publishFrame, as a relay's pull loop does.
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	relays := rig.relays
 	sessions := [2]string{"ses_token_reader", "ses_token_victim"}
@@ -70,9 +63,6 @@ func TestARelayReplyTokenCannotBeGuessed(t *testing.T) {
 	}
 	ctx := testwait.Context(t)
 	var seq uint64
-	// publish relays one message to sessions[i] as a frame answered through acker and returns the
-	// token of the frame's reply subject, the subject token after the session's id, as the session
-	// reads it.
 	publish := func(i int, acker bus.SessionAcker) string {
 		t.Helper()
 		seq++
@@ -105,7 +95,6 @@ func TestARelayReplyTokenCannotBeGuessed(t *testing.T) {
 	for i := range tokens {
 		tokens[i] = publish(i%2, &tokenRowAcker{})
 	}
-	// Checked first, so a relay that counts its tokens fails here.
 	for i := 1; i < len(tokens); i++ {
 		if counterStep(tokens[i-1], tokens[i]) {
 			t.Fatalf("frame %d's token %q is one counter step after frame %d's token %q: a session that reads its own frame can name the next frame of any session",
@@ -134,17 +123,12 @@ func TestARelayReplyTokenCannotBeGuessed(t *testing.T) {
 		t.Fatalf("%d of the 128 bit positions take both values across %d tokens, want at least 120", both, len(tokens))
 	}
 
-	// The reader's own frame is the one the reader reads. The victim's frame goes to the other
-	// session right after it: under a counter its token was the reader's plus one. The finished
-	// frame is answered done before any guess.
 	ownAcker, victimAcker, finishedAcker := &tokenRowAcker{}, &tokenRowAcker{}, &tokenRowAcker{}
 	own := publish(0, ownAcker)
 	victim := publish(1, victimAcker)
 	finished := publish(1, finishedAcker)
 	forger := testnats.Connect(t, rig.url)
 	t.Cleanup(forger.Close)
-	// victimReply is the reply subject of the victim's frame whose token is token: the victim's own
-	// reply prefix, which a forger may publish to while its grant publishes every _INBOX. subject.
 	victimReply := func(token string) string { return relays.replyPrefix + sessions[1] + "." + token }
 	done := func(subject string) {
 		t.Helper()
@@ -155,10 +139,6 @@ func TestARelayReplyTokenCannotBeGuessed(t *testing.T) {
 			t.Fatalf("flush the done on %s: %v", subject, err)
 		}
 	}
-	// barrier publishes a frame to the victim's session, answers it done on the forger's
-	// connection and waits until the relay acknowledges it. The relay hears every reply on one
-	// subscription, in the order one connection sent them, so it has handled every reply the
-	// forger sent before.
 	barrier := func() {
 		t.Helper()
 		acker := &tokenRowAcker{}
@@ -209,7 +189,6 @@ func TestARelayReplyTokenCannotBeGuessed(t *testing.T) {
 		}
 	}
 
-	// The right token, twice: the second done names a frame that has ended.
 	done(victimReply(victim))
 	done(victimReply(victim))
 	barrier()

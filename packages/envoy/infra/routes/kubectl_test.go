@@ -29,21 +29,15 @@ import (
 	"github.com/sjawhar/envoy/infra/routes"
 )
 
-// canaryURL is a URL whose user information holds a planted password, built at run time so that
-// no URL with a credential stands in this file's text, which a leak check reads.
 func canaryURL(scheme, user, password, rest string) string {
 	return scheme + "://" + url.UserPassword(user, password).String() + "@" + rest
 }
 
-// exampleCA and otherCA are two clusters' CA certificates, as a client holds them, PEM. Neither is a
-// valid certificate: the Source hashes each certificate block's bytes and parses no certificate.
 const (
 	exampleCA = "-----BEGIN CERTIFICATE-----\nZXhhbXBsZSBjbHVzdGVyIENBLCBERVIgc3RhbmQtaW4=\n-----END CERTIFICATE-----\n"
 	otherCA   = "-----BEGIN CERTIFICATE-----\nb3RoZXIgY2x1c3RlciBDQSwgREVSIHN0YW5kLWlu\n-----END CERTIFICATE-----\n"
 )
 
-// caDigests is the sorted SHA-256, in hex, of each certificate's DER in a PEM bundle, as a record
-// holds them: nil for none.
 func caDigests(bundle string) []string {
 	var digests []string
 	for rest := []byte(bundle); ; {
@@ -58,25 +52,6 @@ func caDigests(bundle string) []string {
 	return digests
 }
 
-// fakeKubectl is a kubectl that answers from the files in $FAKE_KUBECTL_DIR, as the commands
-// OpenKubectl's Source runs: `config view --minify`, from config.json, and with `--flatten` and the
-// jsonpath of the cluster's certificate-authority-data, from ca.b64, each failing as kubectl does
-// with no kubeconfig when config.json is absent; `get statefulset`, `get pod <name>`, `port-forward pod/<name> ...
-// :<port>`, which writes its PID to pid-<name>-<port>, then prints the local port in
-// port-<name>-<port> and runs until killed, and `logs pod/<name> --container nats --timestamps`.
-// It appends every command line it is given to calls, and its KUBERC to kuberc-env, and refuses
-// any other. It cuts its arguments
-// joined into one string first, since bash, unlike dash, cuts ${*#...} from each argument apart. A
-// forward writes its PID before it prints its port, since the Source goes on once it reads the port
-// and a test may then read the PID; $FAKE_KUBECTL_FORWARD_DELAY, when set, is the seconds a forward
-// waits between the two. With get-stderr present, `get statefulset` fails, its stderr that file's
-// text; with forward-stderr present, so does `port-forward`, before it listens.
-//
-// The CA call fails as kubectl v1.36.4 does: with flatten-fails present, always, its stderr that
-// file's text; and for a context with no CA (no ca.b64) under a kuberc that sets
-// allow-missing-template-keys to false for `config view` (kuberc-strict present, KUBERC not off),
-// unless the call sets the flag itself, its stderr then the object its jsonpath was given, the
-// whole flattened kubeconfig, credentials and all, which kuberc-strict holds.
 const fakeKubectl = `#!/bin/sh
 dir="$FAKE_KUBECTL_DIR"
 args="$*"
@@ -108,9 +83,6 @@ echo "unexpected: $args" >&2
 exit 3
 `
 
-// kubePod is a pod as `kubectl get pod --output json` prints it, of what the Source reads: its
-// revision, the StatefulSet's update revision; its nats container's route variables; its Ready
-// condition; and the nats container's restart count and running start beside the reloader's.
 func kubePod(name, uid, ip string, ready bool, restarts int, startedAt time.Time) map[string]any {
 	status := "False"
 	if ready {
@@ -138,10 +110,6 @@ func kubePod(name, uid, ip string, ready bool, restarts int, startedAt time.Time
 	}
 }
 
-// fakeKubeHub writes the files fakeKubectl answers from for h's pods, each pod's monitoring port a
-// local HTTP server answering h's /varz and /routez and its route port a local listener that sends
-// h's INFO for it, and returns OpenKubectl's Source over that kubectl, under the kubeconfig context
-// example-context, its Cluster read, as routes record and routes check read it before any other.
 func fakeKubeHub(t *testing.T, h *fakeHub) (routes.Source, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -187,9 +155,6 @@ func fakeKubeHub(t *testing.T, h *fakeHub) (routes.Source, string) {
 	return src, dir
 }
 
-// routePort listens on a local port that sends each connection pod's route port INFO from h, as it
-// stands when the connection comes, then answers a CONNECT and its PING with h's answer to that
-// login, and closes the connection; and returns the port.
 func routePort(t *testing.T, h *fakeHub, pod string) int {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -202,8 +167,6 @@ func routePort(t *testing.T, h *fakeHub, pod string) int {
 				return
 			}
 			go func() {
-				// The client's reads are what a test judges; the stand-in's own close has no
-				// one to report to.
 				defer func() { _ = conn.Close() }()
 				_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 				info, _, err := h.RouteExchange(context.Background(), pod, nil)
@@ -408,8 +371,6 @@ func TestKubectlClusterInAPodWithNoKubeconfig(t *testing.T) {
 	kubectl := filepath.Join(dir, "kubectl")
 	t.Setenv("KUBERNETES_SERVICE_HOST", "10.96.0.1")
 	t.Setenv("KUBERNETES_SERVICE_PORT", "443")
-	// A pod whose ServiceAccount holds no CA: the record holds none, and compares the context and
-	// server alone (TestCheckKnowsTheClusterByItsCA holds one).
 	routes.SetServiceAccountCA(t, filepath.Join(t.TempDir(), "no-ca.crt"))
 	open := func(context string) routes.Source {
 		t.Helper()
@@ -463,9 +424,8 @@ func TestKubectlClusterInAPodWithNoKubeconfig(t *testing.T) {
 func TestCheckKnowsTheClusterByItsCA(t *testing.T) {
 	type side struct {
 		inPod bool
-		ca    string // the PEM the client holds; "" for none
+		ca    string
 	}
-	// The two other-cluster rows record exampleCA and check against otherCA.
 	otherCluster := []string{
 		"is the record of a cluster whose CA certificates have the SHA-256 " + strings.Join(caDigests(exampleCA), ", ") + "; the cluster read now",
 		"has " + strings.Join(caDigests(otherCA), ", ") + ", and they share none, so it is another cluster",
@@ -542,8 +502,6 @@ func TestCheckKnowsTheClusterByItsCA(t *testing.T) {
 	}
 }
 
-// kubectlCanary is a planted kubeconfig, as kubectl's jsonpath printer dumps the object it was
-// given: the user's token, key data and proxy password are each a canary no output may hold.
 var kubectlCanary = `map[string]interface {}{"users":[{"name":"u","user":{"token":"CANARY-TOKEN-INLINE",` +
 	`"client-key-data":"CANARY-KEY-DATA"}}],"clusters":[{"name":"c","cluster":{"proxy-url":"` + canaryURL("http", "u", "CANARY-PROXY-PASSWORD", "proxy") + `"}}]}`
 
@@ -676,7 +634,6 @@ func TestKubectlRefusesAServerWithACredential(t *testing.T) {
 				"clusters": []any{map[string]any{"name": "example", "cluster": map[string]any{"server": row.server}}}})
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "config.json"), config, 0o600))
-			// The failing read, as kubectl prints a refused connection, which names the server whole.
 			getFails := fmt.Sprintf("error: Get \"%s/apis/apps/v1/namespaces/envoy/statefulsets/envoy-nats\": dial tcp: connection refused\n", row.server)
 			if row.getFails {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, "get-stderr"), []byte(getFails), 0o600))
@@ -709,7 +666,6 @@ func TestKubectlRefusesAServerWithACredential(t *testing.T) {
 			require.NoError(t, err)
 			require.NotContains(t, string(calls), " get ", "record reads no object of the cluster through such a server")
 
-			// A record taken through a clean server, checked once the server carries the value.
 			clean, err := json.Marshal(map[string]any{"current-context": "example-context",
 				"clusters": []any{map[string]any{"name": "example", "cluster": map[string]any{"server": "https://example-context.example.invalid"}}}})
 			require.NoError(t, err)
@@ -749,7 +705,6 @@ func TestKubectlKeepsAProxysPasswordOutOfItsErrors(t *testing.T) {
 	const canary = "CANARY-PROXY-PASSWORD"
 	const unsupported = `unsupported scheme "socks6", must be http, https, or socks5`
 	socks6 := canaryURL("socks6", "u", canary, "proxy.example.invalid:1080")
-	// User information with a space and a quote, which no URL parse takes, printed as it stands.
 	unparsed := "http://u:" + canary + ` "x@proxy.example.invalid`
 	envProxy := canaryURL("http", "u", canary, "proxy.example.invalid:port")
 	refused := func(proxy, why string) string {
@@ -757,7 +712,7 @@ func TestKubectlKeepsAProxysPasswordOutOfItsErrors(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name, proxy, stderr string
-		forward             bool // the port-forward fails, after a record; else the get of the StatefulSet
+		forward             bool
 		want                string
 	}{
 		{"an unsupported scheme, as client-go refuses it", socks6, refused(socks6, unsupported), false,

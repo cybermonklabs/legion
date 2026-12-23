@@ -22,15 +22,6 @@ func gitHubReaderReadKey(key githubauthority.ReaderKey) string {
 	return store.GitHubCacheKey(string(encoded))
 }
 
-// snippetReader is the linked reader of caller, as optionalActor resolved the request's caller,
-// where it is a person at a browser (human): the connection of the verified principal that
-// browser's own credential names for that person (identity.PrincipalIdentity's Principal), read
-// without signing the person in again. It never derives a principal from an email, an actor's
-// owner or a bearer token. A connected connection whose access token has expired is refreshed
-// first (store.GitHubConnections.Refresh, one process at a time across replicas), and the reader
-// is the connection the refresh left: linked under the new token generation, or not linked where
-// the refresh ended the connection (reconnect_required) or could not reach GitHub. A server with
-// no GitHub OAuth client refreshes nothing, and an expired token links no reader.
 func (s *server) snippetReader(r *http.Request, caller model.Actor, human bool) (githubauthority.Reader, githubapp.Credential, error) {
 	var reader githubauthority.Reader
 	principals, ok := s.deps.Identity.(identity.PrincipalIdentity)
@@ -62,13 +53,10 @@ func (s *server) snippetReader(r *http.Request, caller model.Actor, human bool) 
 	return reader, githubapp.UserCredential(token, c.GitHubUserID), nil
 }
 
-// accessExpired reports whether c's access token has expired by the database's clock as c was
-// read: never for a token that does not expire.
 func accessExpired(c store.GitHubConnection) bool {
 	return !c.AccessExpiresAt.IsZero() && !c.Now.Before(c.AccessExpiresAt)
 }
 
-// currentSnippetReader ends an in-flight grant if its initiating connection changed.
 func (s *server) currentSnippetReader(ctx context.Context, reader githubauthority.Reader) (githubauthority.Reader, error) {
 	if !reader.Linked {
 		return reader, nil
@@ -84,7 +72,6 @@ func (s *server) currentSnippetReader(ctx context.Context, reader githubauthorit
 	return reader, nil
 }
 
-// waitForClaim waits before a request that lost the claim on the read named key reads again.
 func (c *gitHubSnippetFiles) waitForClaim(ctx context.Context, key string) error {
 	if c.lost != nil {
 		c.lost(key)
@@ -92,8 +79,6 @@ func (c *gitHubSnippetFiles) waitForClaim(ctx context.Context, key string) error
 	return clock.Real().Sleep(ctx, 25*time.Millisecond)
 }
 
-// gitHubSnippetPublication stores only evidence the credential actually established. A PUBLIC
-// answer never creates a proof. A user's denied read never changes shared repository visibility.
 func gitHubSnippetPublication(claim store.GitHubReadClaim, generation int64, reader githubauthority.Reader, as githubapp.Credential, repo githubapp.Repository, err error) store.GitHubPublication {
 	result := store.GitHubPublication{Generation: generation, RepositoryID: repo.ID}
 	if repo.ID > 0 {
@@ -110,8 +95,6 @@ func gitHubSnippetPublication(claim store.GitHubReadClaim, generation int64, rea
 	return result
 }
 
-// recheckSnippetAuthority coalesces checks by repository and, for a proof, by the complete reader
-// key. Claim acquisition and publication use separate short database transactions around HTTP.
 func (s *server) recheckSnippetAuthority(ctx context.Context, pool *store.Pool, repository, owner, name string, reader githubauthority.Reader, as githubapp.Credential, want githubauthority.Verdict) error {
 	key := "visibility " + repository
 	if want == githubauthority.AskProof {
@@ -164,7 +147,6 @@ func (s *server) recheckSnippetAuthority(ctx context.Context, pool *store.Pool, 
 					repo, fetchErr = s.deps.GitHub.RepositoryAuthorityREST(ctx, credential, owner, name)
 				}
 				publication := gitHubSnippetPublication(claim, a.Generation, reader, credential, repo, fetchErr)
-				// An App's definitive absence is a short repository denial on an authority recheck.
 				if credential.GitHubUserID() == 0 && errors.Is(fetchErr, githubapp.ErrRepositoryUnreadable) {
 					publication.Decision = &githubauthority.Decision{DecidedAt: claim.StartedAt, Generation: a.Generation}
 				}

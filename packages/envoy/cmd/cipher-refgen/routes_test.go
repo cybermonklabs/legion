@@ -383,8 +383,6 @@ func TestTheReleaseDocumentsEachNamesVariables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// fieldsOf is ref's fields as the page lists them, and holding is the object ref's field name
-	// holds, which the page lists under that field's path.
 	fieldsOf := func(ref structRef) []jsonField {
 		t.Helper()
 		fields, err := a.g.fields(ref)

@@ -35,7 +35,6 @@ func TestTheUserinfoReadRecordsATLSHandshakeTimeout(t *testing.T) {
 	var stderr logtest.Buffer
 	dir := t.TempDir()
 	base := &http.Transport{
-		// No proxy: TestMain's would take the CONNECT and close it, and no handshake would start.
 		Proxy:               nil,
 		DialContext:         tlstimeouttest.SilentDial(tlstimeouttest.Silent(t)),
 		TLSHandshakeTimeout: 500 * time.Millisecond,

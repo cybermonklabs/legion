@@ -79,8 +79,6 @@ func TestTheBrokerGivesLegionStatusToTheDaemonAlone(t *testing.T) {
 		claims["workflow_ref"] = repository + "/" + legionWorkflow + "@" + ref
 		claims["job_workflow_ref"] = claims["workflow_ref"]
 	}
-	// One policy holds every entry, so one broker mints every row's token. NewSet refuses two
-	// entries that fix one session name, so each entry below fixes a name of its own.
 	f := newSignInFixtureWith(t, func(*oauth.Config) {}, listingWithReads(
 		[]kubernetes.AccountEntry{
 			{Account: account, Project: project, Person: person},
@@ -196,8 +194,6 @@ func TestTheBrokerGivesLegionStatusToTheDaemonAlone(t *testing.T) {
 		if _, err := f.provider.RegisterPodSession(context.Background(), registrar, oauthstore.PodEvidence{Account: otherProjectAccount}, "pod-uid-otherp", "legion-daemon:OTHERP", "", 0); !errors.Is(err, exchange.ErrSessionInvalid) {
 			t.Errorf("the registration of %s's pod for legion-daemon:OTHERP = %v, want exchange.ErrSessionInvalid", otherProjectAccount, err)
 		}
-		// Each trade's subject is minted first: a machine login's subject is itself an access token
-		// (devBoxToken), which the count below must not take for one the refused trades minted.
 		podKey, devKey, boxKey := newKey(t), newKey(t), newKey(t)
 		trades := []struct {
 			name string
@@ -243,8 +239,7 @@ func newDispatchVerifier(t *testing.T) (*ciphertokentest.StubBroker, *ciphertoke
 		Replay:         unusedProofs{},
 		Address:        auth.ForwardedAddress,
 		ServesReadOnly: true,
-		// The tests read what the broker answers, not its five-second bound.
-		WaitArm: testwait.BoundArm(t),
+		WaitArm:        testwait.BoundArm(t),
 	})
 	if err != nil {
 		t.Fatalf("ciphertoken.New: %v", err)

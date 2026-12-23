@@ -31,10 +31,7 @@ func TestTheReplayScannersReadTheFenceCases(t *testing.T) {
 			opener := strings.TrimSpace(line)
 			switch {
 			case opener == ":::":
-				// A line that closes a directive block is no line scanMarkdown edits.
 			case strings.HasPrefix(opener, ":::"):
-				// A heading after a blank line, put inside the block this line opens, starts a
-				// section only if the line opened no block: if it were read as code.
 				probed := append(slices.Clone(lines[:c.Line+1]), append([]string{"", "# Probe"}, lines[c.Line+1:]...)...)
 				probe := end + len("\n\n")
 				if slices.Contains(sectionStarts(strings.Join(probed, "\n")), probe) {
@@ -62,7 +59,6 @@ func TestTheReplayScannersReadTheFenceCases(t *testing.T) {
 	}
 }
 
-// inCodeVerb says what a line that reads as reads does to its code block.
 func inCodeVerb(reads string) string {
 	if reads == "code" {
 		return "stands in"

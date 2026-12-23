@@ -70,8 +70,6 @@ func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing
 	if err != nil || other == nil {
 		t.Fatalf("the other process's take of the free hold = %v, %v; want its hold", other, err)
 	}
-	// Ends the other process's renewals when the row fails before the lapse; after the standby's
-	// take, the release finds no row of the other process's.
 	t.Cleanup(func() { _ = other.Release(context.Background()) })
 	if err := other.SetToken(ctx, intakeHoldToken{start: start}.String()); err != nil {
 		t.Fatalf("record the other process's take-over start: %v", err)
@@ -95,8 +93,6 @@ func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing
 	if err != nil {
 		t.Fatalf("read the durable the standby created: %v", err)
 	}
-	// Created after the stream's last message, as a durable with no start recorded is, it never
-	// delivers the messages from the recorded start to that end.
 	if created.Config.OptStartSeq != start {
 		t.Fatalf("the standby created the durable at stream sequence %d, want %d, the start the other process recorded; %s",
 			created.Config.OptStartSeq, start, consumerState(publisher))
@@ -104,9 +100,6 @@ func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing
 	requireDeliveredFromTheFloor(t, publisher, standby, acknowledged, unacknowledged)
 }
 
-// heldTake is one process's lease pool whose first take of a hold (duty.TryHold's statement) waits,
-// once the process sends it, until the row closes release: it closes reached as the take arrives.
-// Every other statement goes straight through.
 type heldTake struct {
 	DurableLeases
 	reached, release chan struct{}

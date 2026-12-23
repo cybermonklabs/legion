@@ -19,14 +19,8 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// edgeProject is the one project this package's edge listeners serve.
 const edgeProject = "PRIV"
 
-// startEdgeListenerProcess starts binary as an edge listener of projects (ENVOY_EDGE_PROJECTS),
-// machine machineID, against the NATS at uri, with env added to its environment: on a loopback port
-// the test holds (startListenerProcess says why), taking broker access tokens from the broker at
-// brokerURL, which it asks with accountToken, and no other credential, as an edge listener takes
-// them.
 func startEdgeListenerProcess(t *testing.T, binary, uri, machineID, projects, brokerURL, accountToken string, env ...string) *listenerProcess {
 	t.Helper()
 	held := cmdtest.HoldPort(t)

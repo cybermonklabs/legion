@@ -25,13 +25,11 @@ import (
 )
 
 const (
-	repairRepo = "octo-org/octo-repo"
-	repairSHA  = "6dcb09b5b57875f334f61aebed695e2e4193db5e"
-	// repairSubject is octo-org/octo-repo's repair subject.
+	repairRepo    = "octo-org/octo-repo"
+	repairSHA     = "6dcb09b5b57875f334f61aebed695e2e4193db5e"
 	repairSubject = "notifications.github.octo-org.octo-repo.ci.repair"
 )
 
-// repairRig is a Publisher over a test hub's notification stream and a GitHub stand-in.
 type repairRig struct {
 	publisher  *Publisher
 	js         nats.JetStreamContext
@@ -99,7 +97,6 @@ func newRepairRig(t *testing.T, change func(*nats.StreamConfig)) *repairRig {
 	return rig
 }
 
-// ciEventsConfig gives the notification stream a test-sized byte limit.
 func ciEventsConfig(t *testing.T) nats.StreamConfig {
 	t.Helper()
 	config := bus.StreamConfig()
@@ -107,14 +104,11 @@ func ciEventsConfig(t *testing.T) nats.StreamConfig {
 	return config
 }
 
-// stored is the message the notification stream holds at seq: its subject, its message id and its
-// payload decoded as a JSON object.
 type stored struct {
 	subject, id string
 	payload     map[string]json.RawMessage
 }
 
-// messages are the messages the notification stream holds, oldest first, from the sequence from on.
 func (r *repairRig) messages(t *testing.T, from uint64) []stored {
 	t.Helper()
 	info, err := r.js.StreamInfo(bus.Stream, testnats.MaxWait(t))
@@ -140,7 +134,6 @@ func (r *repairRig) messages(t *testing.T, from uint64) []stored {
 	return held
 }
 
-// state is the notification stream's last sequence and its epoch (microseconds, bus.StreamEpoch).
 func (r *repairRig) state(t *testing.T) (uint64, int64) {
 	t.Helper()
 	info, err := r.js.StreamInfo(bus.Stream, testnats.MaxWait(t))
@@ -150,7 +143,6 @@ func (r *repairRig) state(t *testing.T) (uint64, int64) {
 	return info.State.LastSeq, bus.StreamEpoch(info.Created)
 }
 
-// seed stores n messages on octo-org/octo-repo's workflow_job subject, so a boundary is no zero.
 func (r *repairRig) seed(t *testing.T, n int) {
 	t.Helper()
 	for i := range n {
@@ -173,7 +165,6 @@ func member[T any](t *testing.T, m stored, name string) T {
 	return v
 }
 
-// checkRunAnswer is GitHub's answer to a read of check run id, with an output text.
 func checkRunAnswer(id int64) string {
 	return fmt.Sprintf(`{"id":%d,"name":"build","head_sha":%q,"status":"completed","conclusion":"success",`+
 		`"output":{"title":"Build passed","summary":"all green","text":"a long text no reader keeps","annotations_count":0},`+
@@ -195,7 +186,6 @@ func TestTheRepairPublisherPublishesEachReadUnderItsOwnID(t *testing.T) {
 	ctx := testwait.Context(t)
 	object := Object{Kind: contracts.GithubCheckRun, Repo: repairRepo, HeadSHA: repairSHA, ID: 7001}
 	fields := Fields{Reason: contracts.RepairOverdue, Need: "1"}
-	// The stand-in stores one message on the lane while it answers each read of a check run.
 	rig.duringRead = func() {
 		if _, err := rig.js.Publish("notifications.github.octo-org.octo-repo.ci.workflow_job.completed", []byte(`{"during":"the read"}`)); err != nil {
 			t.Errorf("store a message during the read: %v", err)
@@ -255,7 +245,6 @@ func TestTheRepairPublisherPublishesEachReadUnderItsOwnID(t *testing.T) {
 		}
 	}
 
-	// A read GitHub answers 404: one message, status 404, no body.
 	acks, err := rig.publisher.Repair(ctx, Object{Kind: contracts.GithubCheckRun, Repo: repairRepo, HeadSHA: repairSHA, ID: 404}, fields, "ci_repair")
 	if err != nil || len(acks) != 1 {
 		t.Fatalf("Repair of a missing run = %v, %v; want one acknowledgement", acks, err)
@@ -268,7 +257,6 @@ func TestTheRepairPublisherPublishesEachReadUnderItsOwnID(t *testing.T) {
 		t.Fatalf("the 404 read's payload is %v, want no body and phase object", missing[0].payload)
 	}
 
-	// A reader of three answers: three messages.
 	rig.publisher.Readers[SuiteRuns] = func(_ context.Context, _ *githubapp.Client, _ string, o Object) ([]Answer, error) {
 		var answers []Answer
 		for id := int64(1); id <= 3; id++ {
@@ -333,7 +321,6 @@ func TestPublishReadSetsNeedOnEachAnswerAndTheListingOutcomeOnTheLast(t *testing
 	}
 }
 
-// listing is a read of n check runs, already made, as a caller hands PublishRead one.
 func listing(n int) Read {
 	read := Read{Object: Object{Kind: SuiteRuns, Repo: repairRepo, HeadSHA: repairSHA, ID: 900, Attempt: 1}, Boundary: 1, BoundaryEpoch: 1_796_083_200_000_000,
 		ReadAt: time.Date(2026, 12, 19, 3, 41, 7, 500_000_000, time.UTC)}
@@ -391,7 +378,6 @@ func TestPublishReadRetriesTheRemainingAnswersUnderTheirIDs(t *testing.T) {
 			last, _ := rig.state(t)
 			return last, last == 50
 		})
-		// The 51st publish is refused at once; the publisher's next try is a second after it.
 		testwait.Span(t, 300*time.Millisecond, "the publisher's refused try leaves no state on the stream to wait for; the limit must lift between that try and the next")
 		config := ciEventsConfig(t)
 		config.MaxMsgs, config.Discard = -1, nats.DiscardNew

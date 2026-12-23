@@ -188,9 +188,6 @@ func TestASlackEventIsAnsweredWhileGitHubHoldsTheBodyBudget(t *testing.T) {
 		}
 	}()
 	body := paddedBody(1 << 20)
-	// Fill GitHub's share until it refuses more bodies while its earlier
-	// publishes hold their charges. A single legacy shared pool would grow
-	// past the total here and prevent Slack from reading its first bytes.
 	for range 8 {
 		go func() { answered <- rig.serve(signedRequest(t, delivery.GitHub, "/webhook/github", body)).Code }()
 		select {
@@ -319,8 +316,6 @@ func TestABodyOfUnknownLengthPastItsRouteCapGets413(t *testing.T) {
 	}
 }
 
-// refuseEveryDelivery cuts rig's delivery stream's largest message below a delivery's headers, so
-// nats-server answers each publish of a delivery with a JetStream API error.
 func refuseEveryDelivery(t *testing.T, rig *intaketest.Rig) {
 	t.Helper()
 	info, err := rig.JS.StreamInfo(bus.IntakeDeliveriesStream)
@@ -344,7 +339,6 @@ func TestARefusalFromTheStreamDeletesTheObjectAndAnswersStoreError(t *testing.T)
 	require.Empty(t, rig.Objects(t), "the receiver kept the object of a delivery the stream refused")
 }
 
-// fixedClock is the real clock but for Now, which is at.
 type fixedClock struct {
 	clock.Clock
 	at time.Time
@@ -352,8 +346,6 @@ type fixedClock struct {
 
 func (c fixedClock) Now() time.Time { return c.at }
 
-// wireHeaderBlock is the length of header's block as NATS sends it: the version line, each
-// header's name, ": ", value and line end, and the blank line that ends the block.
 func wireHeaderBlock(header nats.Header) int {
 	n := len("NATS/1.0\r\n") + len("\r\n")
 	for name, values := range header {
@@ -396,7 +388,6 @@ func TestASlackObjectAtTheHeaderBlockCapKeepsItsEventAndOneByteMoreIsStoredWitho
 				}
 				return []byte(b + "}")
 			}
-			// published is the block of the delivery of a type of n bytes with its event.
 			published := func(n int) int {
 				b := body(n)
 				digest := sha256.Sum256(b)
@@ -408,7 +399,6 @@ func TestASlackObjectAtTheHeaderBlockCapKeepsItsEventAndOneByteMoreIsStoredWitho
 					headerLine("Envoy-Intake-Digest", hex.EncodeToString(digest[:])) +
 					headerLine("Envoy-Intake-Size", strconv.Itoa(len(b)))
 				if len(b) > delivery.InlineLimit {
-					// <route>.<token>.<digest>.<attempt>, the attempt a 22-byte nuid.
 					block += headerLine("Envoy-Intake-Object", "slack."+bus.SenderToken(sender)+"."+hex.EncodeToString(digest[:])+"."+strings.Repeat("a", 22))
 				}
 				return block
@@ -463,9 +453,6 @@ func TestASlackDeliveryAtTheLargestMessageIsStoredAndOneByteMoreIsRefusedBeforeI
 			body := func(id, pad int) []byte {
 				return []byte(fmt.Sprintf(`{"type":"e","event_id":%q,"pad":%q}`, strings.Repeat("E", id), strings.Repeat("p", pad)))
 			}
-			// stored is the size of the stored message of the delivery of b, whose event_id has id
-			// bytes: the headers a stored Slack delivery holds, and its content, the length-framed
-			// event_id and, for an inline body, the body.
 			stored := func(b []byte, id int) int {
 				sender := strings.Repeat("E", id)
 				digest := sha256.Sum256(b)
@@ -478,14 +465,10 @@ func TestASlackDeliveryAtTheLargestMessageIsStoredAndOneByteMoreIsRefusedBeforeI
 					headerLine("Envoy-Intake-Size", strconv.Itoa(len(b))) +
 					len(strconv.Itoa(id)) + len(":") + id
 				if len(b) > delivery.InlineLimit {
-					// <route>.<token>.<digest>.<attempt>, the attempt a 22-byte nuid.
 					return size + headerLine("Envoy-Intake-Object", "slack."+bus.SenderToken(sender)+"."+hex.EncodeToString(digest[:])+"."+strings.Repeat("a", 22))
 				}
 				return size + len(b)
 			}
-			// Each event_id byte adds one to an object-backed message, and two to an inline one,
-			// whose body holds the event_id too; the pad, which only the body holds, gives an
-			// inline message its odd byte.
 			id, perByte := 500_000, 2
 			if row.object {
 				id, perByte = 1_000_000, 1
@@ -510,7 +493,6 @@ func TestASlackDeliveryAtTheLargestMessageIsStoredAndOneByteMoreIsRefusedBeforeI
 			var puts atomic.Int32
 			served := newRouteRig(t, func(c *receiver.Config) {
 				c.Clock = fixedClock{Clock: clock.Real(), at: at}
-				// A 1 MiB object and a 1 MiB message, stored on a loaded test runner.
 				c.SlackBound = 7 * time.Second
 				c.Store = storeOps{Store: store, put: func(ctx context.Context, name string, body []byte) error {
 					puts.Add(1)

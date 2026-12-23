@@ -15,19 +15,10 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// natsModule is the import path of nats.go, whose package function NewInbox names an inbox under
-// the default prefix whatever the connection it is used on.
 const natsModule = "github.com/nats-io/nats.go"
 
-// envoyModule is this module's import path: the packages whose sources the walk below reads.
 const envoyModule = "github.com/sjawhar/envoy"
 
-// packageInboxCalls lists every call of nats.go's package function NewInbox in the non-test
-// sources of every package of this module the listener's binary links, as file:line from
-// packages/envoy. An edge listener's connections name their inboxes under a prefix of their own
-// (natsgrant.EdgeInboxPrefix), and its grant subscribes that prefix alone, so an inbox the package
-// function names is one the server refuses the listener a subscription to: every inbox is named by
-// the connection it is used on (nats.Conn.NewInbox), which applies the connection's prefix.
 func packageInboxCalls(t *testing.T) []string {
 	t.Helper()
 	list := exec.Command("go", "list", "-deps", "-f", `{{.ImportPath}}{{"\t"}}{{.Dir}}{{"\t"}}{{join .GoFiles " "}}`, ".")
@@ -40,7 +31,6 @@ func packageInboxCalls(t *testing.T) []string {
 		}
 		t.Fatalf("go list -deps .: %v", err)
 	}
-	// packages/envoy in the checkout go list read, which is not the runfiles tree under Bazel.
 	root, err := filepath.Abs(filepath.Join(list.Dir, "..", ".."))
 	if err != nil {
 		t.Fatal(err)
@@ -64,15 +54,12 @@ func packageInboxCalls(t *testing.T) []string {
 			}
 		}
 	}
-	// A walk that read no source of this module found nothing because it looked at nothing.
 	if read == 0 {
 		t.Fatalf("go list -deps . named no source of %s:\n%s", envoyModule, out)
 	}
 	return calls
 }
 
-// packageInboxCallsIn is the line of every call of nats.go's NewInbox in the Go file at path,
-// under whatever name the file imports nats.go.
 func packageInboxCallsIn(t *testing.T, path string) []int {
 	t.Helper()
 	fset := token.NewFileSet()

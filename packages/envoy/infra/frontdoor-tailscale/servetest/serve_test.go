@@ -53,9 +53,6 @@ func strongTag(b []byte) string {
 	return `"` + hex.EncodeToString(sum[:]) + `"`
 }
 
-// ifNoneMatch reports whether an If-None-Match field names tag, as Dispatch's ifNoneMatchMatches
-// reads it (packages/envoy/internal/dispatch/api/conditional_reads.go): * alone, or a
-// comma-separated list holding the tag with or without the W/ prefix.
 func ifNoneMatch(field, tag string) bool {
 	if strings.TrimSpace(field) == "*" {
 		return true
@@ -68,12 +65,6 @@ func ifNoneMatch(field, tag string) bool {
 	return false
 }
 
-// origin answers as Dispatch's document route does (api/openapi_serve.go, getOpenAPIV2): gzip to a
-// request whose Accept-Encoding names gzip and the identity bytes otherwise, each with its own
-// strong ETag, Vary, Cache-Control and the service-description link, and 304 with no body and no
-// Content-Encoding to an If-None-Match that names the chosen representation's tag. It records the
-// Accept-Encoding of the last request that reached it since forget, which tells a header the proxy
-// added from one the client sent.
 type origin struct {
 	identity, gzipped []byte
 	mu                sync.Mutex
@@ -124,7 +115,6 @@ func (o *origin) forget() {
 	o.received = nil
 }
 
-// last returns the Accept-Encoding of the last request since forget, and whether one arrived.
 func (o *origin) last() (string, bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -134,7 +124,6 @@ func (o *origin) last() (string, bool) {
 	return *o.received, true
 }
 
-// answer is what a read delivered: its status, the headers the case checks and its bytes.
 type answer struct {
 	status                                 int
 	etag, coding, cacheControl, link, vary string
@@ -171,14 +160,9 @@ func read(ctx context.Context, t *testing.T, transport *http.Transport, url, hos
 	}, nil
 }
 
-// startTailscaled runs the tailscaled binary as the front door: its own process in userspace
-// networking, with its state in a directory of the test, logged in to the test's control server.
-// It returns the client of its LocalAPI.
 func startTailscaled(ctx context.Context, t *testing.T, binary, controlURL string) *local.Client {
 	t.Helper()
 	dir := t.TempDir()
-	// The socket's directory is short, not t.TempDir(), whose path holds the test's name: Linux
-	// refuses a unix socket path over 107 bytes (docs/testing/unix-sockets-in-go-tests.md).
 	socketDir, err := os.MkdirTemp("", "ts")
 	if err != nil {
 		t.Fatal(err)
@@ -194,7 +178,6 @@ func startTailscaled(ctx context.Context, t *testing.T, binary, controlURL strin
 		t.Fatal(err)
 	}
 	cmd := exec.Command(binary, "--tun=userspace-networking", "--statedir="+dir, "--socket="+socket, "--port=0")
-	// No log upload, no port mapping, and no proxy between tailscaled and the local control server.
 	cmd.Env = append(os.Environ(), "TS_NO_LOGS_NO_SUPPORT=true", "TS_DISABLE_PORTMAPPER=1", "TS_ASSUME_NETWORK_UP_FOR_TEST=1",
 		"TS_NETCHECK_GENERATE_204_URL="+controlURL+"/generate_204",
 		"HTTP_PROXY=", "HTTPS_PROXY=", "http_proxy=", "https_proxy=")
@@ -268,8 +251,6 @@ func TestServeProxyKeepsEachRepresentation(t *testing.T) {
 	netns.SetEnabled(false)
 	t.Setenv("TS_NO_LOGS_NO_SUPPORT", "true")
 
-	// DisableCompression keeps the client's own transport from adding Accept-Encoding or decoding
-	// the body, so each read sends exactly the headers it names and reads the bytes delivered.
 	direct := &http.Transport{DisableCompression: true}
 	t.Cleanup(direct.CloseIdleConnections)
 
@@ -316,8 +297,6 @@ func TestServeProxyKeepsEachRepresentation(t *testing.T) {
 		},
 	}
 	t.Cleanup(proxied.CloseIdleConnections)
-	// The proxy passes the client's Host on (reverseProxy's Rewrite sets Out.Host to In.Host), so
-	// each direct read sends the same Host as its read through the proxy.
 	readDirect := func(t *testing.T, acceptEncoding, ifNoneMatch string) answer {
 		t.Helper()
 		a, err := read(ctx, t, direct, backendURL+documentPath, name, acceptEncoding, ifNoneMatch)
@@ -328,7 +307,6 @@ func TestServeProxyKeepsEachRepresentation(t *testing.T) {
 	}
 	readProxied := func(t *testing.T, acceptEncoding, ifNoneMatch string) answer {
 		t.Helper()
-		// The first read waits for the two nodes to reach each other over DERP.
 		deadline := time.Now().Add(time.Minute)
 		for {
 			a, err := read(ctx, t, proxied, "http://"+name+documentPath, name, acceptEncoding, ifNoneMatch)
@@ -342,8 +320,6 @@ func TestServeProxyKeepsEachRepresentation(t *testing.T) {
 		}
 	}
 
-	// The two representations and their tags, as the backend answers a read with no
-	// Accept-Encoding and one with gzip.
 	identity, gzipped := readDirect(t, "", ""), readDirect(t, "gzip", "")
 	if identity.status != http.StatusOK || gzipped.status != http.StatusOK || identity.coding != "" || gzipped.coding != "gzip" ||
 		!strings.HasPrefix(identity.etag, `"`) || !strings.HasPrefix(gzipped.etag, `"`) || identity.etag == gzipped.etag {
@@ -353,7 +329,7 @@ func TestServeProxyKeepsEachRepresentation(t *testing.T) {
 
 	for _, rep := range []struct {
 		name           string
-		acceptEncoding string // what the client sends, "" for no header
+		acceptEncoding string
 		own, other     answer
 	}{
 		{name: "no Accept-Encoding", own: identity, other: gzipped},
@@ -373,7 +349,6 @@ func TestServeProxyKeepsEachRepresentation(t *testing.T) {
 			{name: "the other representation's tag", ifNoneMatch: rep.other.etag},
 		} {
 			t.Run(rep.name+", "+c.name, func(t *testing.T) {
-				// The backend's own answer to the same read, which the proxy must pass on as it is.
 				want := readDirect(t, rep.acceptEncoding, c.ifNoneMatch)
 				wantStatus, wantCoding, wantBody := http.StatusOK, rep.own.coding, rep.own.body
 				if c.notModified {

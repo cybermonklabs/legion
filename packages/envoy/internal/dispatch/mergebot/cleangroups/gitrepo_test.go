@@ -14,8 +14,6 @@ import (
 	"testing"
 )
 
-// repo is a bare repository a test builds commits in with git's plumbing, under an environment of
-// its own, so no variable or configuration of the process reaches git.
 type repo struct {
 	t   *testing.T
 	dir string
@@ -46,9 +44,6 @@ func (r *repo) git(env []string, stdin string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// commit writes a commit on parents (none for a root) whose tree is the first parent's with files
-// written (a nil content removes the file). A bare repository has no work tree, so each entry goes
-// into the index through --index-info, where mode 0 removes one.
 func (r *repo) commit(files map[string]*string, parents ...string) string {
 	r.t.Helper()
 	env := []string{"GIT_INDEX_FILE=" + filepath.Join(r.t.TempDir(), "index")}

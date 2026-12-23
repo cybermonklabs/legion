@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
-// documentProcessOf is the host name documents names its process by (docs.ProcessHeader), read
-// off an answer the document service writes itself, with no layer of the API's in front of it. It
-// fails the test when the service names none, since an answer that names none could then not be
-// told from one that names it.
 func documentProcessOf(t *testing.T, documents docs.API) string {
 	t.Helper()
 	served, ok := documents.(http.Handler)
@@ -120,8 +116,6 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 			if why := notTheGatesRefusal(document, liveWant, token.cut); why != "" {
 				t.Errorf("%s: GET %s %s, want 403 %s, as GET %s answers it", token.name, room, why, liveWant, liveSocketPattern)
 			}
-			// A cut's refusal names the route that refused it, written out here so a refusal that
-			// named the live socket fails.
 			want := "this token reads Dispatch as of " + cutText(token.credential.Cut) + "; GET /ws/doc/{room} holds no past answer"
 			if refused := gateRefusalOf(document).Error; token.cut != "" && refused != want {
 				t.Errorf("%s: GET %s refused the token with the message %q, want %q", token.name, room, refused, want)

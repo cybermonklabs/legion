@@ -16,11 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// compareAnswers is a GitHub stand-in for the compare a deploy's attribution reads: for each pair of
-// a deploy's commit and a merge commit, the answer GitHub gave that the pair stands for
-// (internal/githubtest/testdata/compare-*.json, captured for cybermonklabs/legion, and for
-// google/material-design-icons where GitHub could not build the diff), or one of GitHub's failures.
-// It counts each pair it is asked.
 type compareAnswers struct {
 	t       *testing.T
 	mu      sync.Mutex
@@ -28,14 +23,6 @@ type compareAnswers struct {
 	asked   map[[2]string]int
 }
 
-// The answers a pair can stand for: the deploy holds the merge (behind, identical), or not (ahead,
-// diverged, and not available: GitHub's 422 `not_available`, "this diff is taking too long to
-// generate", which it answers only where the deploy does not hold the merge), or GitHub cannot
-// compute the pair (not found: the 404 GitHub answers for a commit a readable repository does not
-// hold, a failure of the pair), or GitHub fails for a reason of the repository: its own failure (a
-// 502), its rate limit (a 403 that carries the limit), a refusal (a 403 that is no rate limit: the
-// App may not read the repository), or a 422 that says nothing of the pair (GitHub's throttle of
-// the endpoint).
 const (
 	answerBehind       = "compare-behind.json"
 	answerIdentical    = "compare-identical.json"
@@ -51,8 +38,6 @@ const (
 
 func newCompareAnswers(t *testing.T, fake *fakeGitHub) *compareAnswers {
 	answers := &compareAnswers{t: t, answers: map[[2]string]string{}, asked: map[[2]string]int{}}
-	// The test reads each captured answer here, so the handler, which runs on the server's own
-	// goroutine, never stops a test that is not its own.
 	bodies := map[string][]byte{}
 	for _, name := range []string{answerBehind, answerIdentical, answerAhead, answerDiverged, answerNotAvailable} {
 		bodies[name] = githubtest.ReadFixture(t, name)
@@ -92,8 +77,6 @@ func newCompareAnswers(t *testing.T, fake *fakeGitHub) *compareAnswers {
 			if !captured {
 				t.Errorf("the compare of deploy %s with merge %s answers %q, which no captured answer holds", base, head, answer)
 			}
-			// compare-not-available.json holds GitHub's body alone, as every compare-*.json holds
-			// its own, so its 422 is sent here, as GitHub sent it.
 			if answer == answerNotAvailable {
 				w.WriteHeader(http.StatusUnprocessableEntity)
 			}
@@ -103,14 +86,12 @@ func newCompareAnswers(t *testing.T, fake *fakeGitHub) *compareAnswers {
 	return answers
 }
 
-// answer makes the compare of deploy with merge answer the fixture fixture.
 func (a *compareAnswers) answer(deploy, merge, fixture string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.answers[[2]string{deploy, merge}] = fixture
 }
 
-// calls is how many compares were asked, and the most any one pair was asked.
 func (a *compareAnswers) calls() (total, most int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -121,12 +102,8 @@ func (a *compareAnswers) calls() (total, most int) {
 	return total, most
 }
 
-// commitNumbered is the commit numbered n.
 func commitNumbered(n int) string { return fmt.Sprintf("%040x", n) }
 
-// commitReads is a GitHub stand-in for the read of a deploy's commit the attribution step makes
-// where the compare fails for a reason of the pair (readDeployCommit): the repository holds every
-// commit. It counts each read by repository and commit.
 type commitReads struct {
 	mu   sync.Mutex
 	read map[[2]string]int
@@ -143,7 +120,6 @@ func newCommitReads(fake *fakeGitHub) *commitReads {
 	return reads
 }
 
-// reads is how many times repo's commit was read, and how many reads of any commit were made.
 func (c *commitReads) reads(repo, commit string) (reads, total int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -153,8 +129,6 @@ func (c *commitReads) reads(repo, commit string) (reads, total int) {
 	return c.read[[2]string{repo, commit}], total
 }
 
-// attributionRig is a reconcile whose GitHub answers compares from compareAnswers and the reads of
-// a deploy's commit from commitReads, over a database of the test's own.
 type attributionRig struct {
 	ctx      context.Context
 	pool     *store.Pool
@@ -173,7 +147,6 @@ func newAttributionRig(t *testing.T) *attributionRig {
 	}
 }
 
-// merged stores pull request number of repo, merged at merged with the merge commit merge.
 func (rig *attributionRig) merged(t *testing.T, repo string, number int, merge string, merged time.Time) {
 	t.Helper()
 	created := merged.Add(-time.Hour)
@@ -185,8 +158,6 @@ func (rig *attributionRig) merged(t *testing.T, repo string, number int, merge s
 	}
 }
 
-// deployed stores a deploy of repo's program at commit, deployed at deployedAt and recorded now, and
-// answers its id.
 func (rig *attributionRig) deployed(t *testing.T, repo, program, commit string, deployedAt time.Time) int64 {
 	t.Helper()
 	var id int64
@@ -197,7 +168,6 @@ func (rig *attributionRig) deployed(t *testing.T, repo, program, commit string, 
 	return id
 }
 
-// pass runs one pass of the attribution step.
 func (rig *attributionRig) pass(t *testing.T) {
 	t.Helper()
 	if err := rig.r.reconcileDeployAttribution(rig.ctx); err != nil {
@@ -205,7 +175,6 @@ func (rig *attributionRig) pass(t *testing.T) {
 	}
 }
 
-// deployOf is the deploy stored for repo's pull request number, 0 for none.
 func (rig *attributionRig) deployOf(t *testing.T, repo string, number int) int64 {
 	t.Helper()
 	var deploy int64
@@ -216,7 +185,6 @@ func (rig *attributionRig) deployOf(t *testing.T, repo string, number int) int64
 	return deploy
 }
 
-// statusOf is the deployed status the delivery view reads for repo's pull request number.
 func (rig *attributionRig) statusOf(t *testing.T, repo string, number int) DeployedStatus {
 	t.Helper()
 	prs, err := ListPullRequestsInWindow(rig.ctx, rig.pool, time.Unix(0, 0), time.Now())
@@ -308,7 +276,7 @@ func TestARollbackDeploysNoPullRequestAgain(t *testing.T) {
 		t.Fatalf("acme/widgets#1 is deployed by %d, want %d", got, first)
 	}
 	rig.merged(t, "acme/widgets", 2, commitNumbered(102), merged.Add(2*time.Hour))
-	rig.deployed(t, "acme/widgets", "renderer", commitNumbered(0), merged.Add(3*time.Hour)) // the rollback
+	rig.deployed(t, "acme/widgets", "renderer", commitNumbered(0), merged.Add(3*time.Hour))
 	again := rig.deployed(t, "acme/widgets", "renderer", commitNumbered(4), merged.Add(4*time.Hour))
 	rig.compares.answer(commitNumbered(0), commitNumbered(102), answerAhead)
 	rig.compares.answer(commitNumbered(1), commitNumbered(102), answerAhead)

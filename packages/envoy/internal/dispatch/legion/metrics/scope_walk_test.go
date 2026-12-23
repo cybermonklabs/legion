@@ -18,28 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// scopeHistory writes the project TREES, whose issues take every shape the one tree step
-// (legion.TreeAbove) and the scope walks' stopping rules turn on, beside the project OTHER:
-//
-//   - T-1 is a root with T-2 below it by the parent link and T-3 below T-2; T-4 has no parent and
-//     the daemon reports it in T-1's tree, and T-5 stands below T-4 by its parent link;
-//   - T-6's parent is T-2, and the daemon reports it in T-20's tree, so it leaves T-1's; T-7
-//     stands below T-6 by its parent link, and T-17 is reported in the tree T-7 names, a tree
-//     that is no root;
-//   - T-8's parent is T-1, and the daemon reports T-8 as its own tree, so nothing stands above
-//     it; T-9 stands below T-8;
-//   - T-10 and T-11 are each other's parent, a chain that loops;
-//   - T-12 is reported in a tree of another project (OTHER-1), and T-16's parent is OTHER-1;
-//     T-18 is reported in that tree too, with T-19 below it by its parent link, so T-12, T-18
-//     and T-19 are one tree whose root no issue of TREES holds, and T-16 is no issue of it;
-//   - T-13's tree was T-1 and is now `null`, the daemon naming none any more; T-14's tree is a
-//     JSON number and T-15's the empty string, which name no tree either: all three stand below
-//     their parents (T-3, T-3 and T-2);
-//   - OTHER-2's daemon names the tree T-1, under the project OTHER, which is no tree of TREES.
-//
-// Beside them stand unrelated TREES issues, U-<n>, under roots of their own, each with a reported
-// tree and a phase, many times the rows of every tree above: what a read of the trees above must
-// not read.
 func scopeHistory(t *testing.T, unrelated int) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
@@ -111,8 +89,6 @@ func scopeHistory(t *testing.T, unrelated int) *store.Store {
 	return database
 }
 
-// scopeSeeds is the seed sets the scope tests walk from: each issue of TREES alone, a key of
-// another project and a key no project holds, and sets of several keys across trees.
 func scopeSeeds(whole *Population) [][]string {
 	seeds := [][]string{{"OTHER-1"}, {"NOPE-1"}, {"T-3", "T-9"}, {"T-7", "T-12"}, {"T-10", "T-16", "T-5"}}
 	for _, key := range whole.Keys {
@@ -123,8 +99,6 @@ func scopeSeeds(whole *Population) [][]string {
 	return seeds
 }
 
-// wholeLinks is every issue of a whole read by the issue its one tree step names (legion.TreeAbove),
-// from what the whole read holds of it: the tests' own reading of the project's links.
 func wholeLinks(whole *Population) map[string]string {
 	links := map[string]string{}
 	for _, key := range whole.Keys {
@@ -134,8 +108,6 @@ func wholeLinks(whole *Population) map[string]string {
 	return links
 }
 
-// parentsAbove is every issue above keys by the parent link alone that the whole read holds, the
-// issues a narrow read holds beside its scope for the depth of an issue in its tree (treeDepth).
 func parentsAbove(whole *Population, keys []string) map[string]bool {
 	above := map[string]bool{}
 	for _, key := range keys {
@@ -224,8 +196,6 @@ func TestTheScopeWalkInTheDatabaseIsTheScopeOfTheWholeProject(t *testing.T) {
 			if got, root := narrow.TreeRoot(key), whole.TreeRoot(key); got != root {
 				t.Errorf("the narrow read of %v puts %s under %s, and the whole read under %s", seeds, key, got, root)
 			}
-			// A scope issue the narrow read does not hold is a failure to report, not a nil to
-			// dereference: a panic would end the test binary and every test after this one.
 			held := narrow.Issues[key]
 			if held == nil {
 				t.Errorf("the narrow read of %v holds no %s, an issue of its scope %v", seeds, key, want)
@@ -276,10 +246,6 @@ func TestTheScopeWalkReadsTheTreesThroughTheirIndexes(t *testing.T) {
 	seeds := []string{"T-3"}
 	scope := whole.treeScopeKeys(seeds)
 	held := len(scope) + len(parentsAbove(whole, scope))
-	// Each issue reached costs a probe of issues and of legion_current twice over at most (the walk
-	// up, the walk down and the final read each probe it once), and each scope issue a range of each
-	// index of the step down, whose rows are the issues below it. Four times the issues held bounds
-	// that whatever the walk revisits, and stays far below the 800 rows of the unrelated issues.
 	bound := int64(4 * (held + 1))
 	if bound*2 >= unrelated {
 		t.Fatalf("the bound %d is no tenth of the %d unrelated issues, so it cannot tell a read of the trees from one of the project", bound, unrelated)
@@ -289,8 +255,6 @@ func TestTheScopeWalkReadsTheTreesThroughTheirIndexes(t *testing.T) {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
 	defer connection.Release()
-	// Both statements take the project, the seeds and no filed issue: the same values, under the plan
-	// for them and, as types and literals, under the generic plan.
 	args := []any{"TREES", seeds, []string{}}
 	types := []string{"text", "text[]", "text[]"}
 	literals := []string{"'TREES'", pgTextArrayLiteral(seeds), "'{}'::text[]"}

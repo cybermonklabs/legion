@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// expiredHead opens a store over a bucket of a 3 s MaxAge, records one check run of h in the given
-// status, and waits until the server has expired the record. The server removes it with no delete
-// or purge marker, so the copy still holds its row and its fence entry: expiredHead fails the test
-// where it does not, since a drop then would be the watcher's, and the test would show nothing of
-// the store's own expiry. The store has not read the MaxAge yet (learnMaxAge). It answers the
-// store and the connection it opened, which a caller that has the store read the bucket again
-// (Rewatch) needs.
 func expiredHead(t *testing.T, h head, status, conclusion string) (*Store, *natsgo.Conn) {
 	t.Helper()
 	conn, cleanup := connectNATS(t)
@@ -41,8 +34,6 @@ func expiredHead(t *testing.T, h head, status, conclusion string) (*Store, *nats
 	return s, conn
 }
 
-// copyHolds reports whether the copy holds a row of key, read under the store's lock and never
-// through cached, which drops an expired row itself, and whether its fence holds an entry at all.
 func copyHolds(s *Store, key string) (row, fenced bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

@@ -28,7 +28,6 @@ func TestARetryOfAGitHubDeliveryTheFullClusterStreamRefusedIsStoredOnceTheStream
 	js := cluster.JetStream(t)
 	testnats.AwaitSettledStream(t, js, Stream)
 
-	// delivery is the envelope the webhook publishes for a push to branch, GitHub's delivery id.
 	delivery := func(id, branch string) contracts.Envelope {
 		t.Helper()
 		var body map[string]any
@@ -60,7 +59,6 @@ func TestARetryOfAGitHubDeliveryTheFullClusterStreamRefusedIsStoredOnceTheStream
 		t.Fatalf("a window's send of the delivery into the full stream = %v, want ErrStreamFull", err)
 	}
 
-	// held reads item's message from the stream, nil when the stream holds none on its topic.
 	held := func(item contracts.Envelope) *nats.RawStreamMsg {
 		t.Helper()
 		msg, err := js.GetLastMsg(Stream, item.Topic)
@@ -72,7 +70,6 @@ func TestARetryOfAGitHubDeliveryTheFullClusterStreamRefusedIsStoredOnceTheStream
 		}
 		return msg
 	}
-	// copies is how many messages the stream holds on item's topic.
 	copies := func(item contracts.Envelope) uint64 {
 		t.Helper()
 		info, err := js.StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: item.Topic})
@@ -81,9 +78,6 @@ func TestARetryOfAGitHubDeliveryTheFullClusterStreamRefusedIsStoredOnceTheStream
 		}
 		return info.State.Subjects[item.Topic]
 	}
-	// retry publishes the refused delivery again through Publish and the sent one through a new
-	// window, as GitHub's redeliveries and Dispatch's outbox retries do, and returns each answer,
-	// failing the test on a success the stream does not hold and on a refusal.
 	retry := func(when string) (publishErr, sendErr error) {
 		t.Helper()
 		publishErr = client.Publish(published)
@@ -162,14 +156,12 @@ func TestAWindowSendTheFullStreamRefusedIsStoredOnceAndAPassedDeadlineSendsNothi
 		t.Fatal("the envelope publishes under no MsgId")
 	}
 	testnats.FillStream(t, client.JS(), Stream, "notifications.github.fill")
-	// The full stream refuses the envelope and stores nothing of it; a purge then leaves room.
 	if err := <-client.WindowUntil(nil).PublishAsync(item); !errors.Is(err, ErrStreamFull) {
 		t.Fatalf("a send into the full stream = %v, want ErrStreamFull", err)
 	}
 	if err := js.PurgeStream(Stream); err != nil {
 		t.Fatalf("purge the stream: %v", err)
 	}
-	// copies is how many messages the stream holds on the envelope's topic.
 	copies := func() uint64 {
 		t.Helper()
 		info, err := js.StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: item.Topic})

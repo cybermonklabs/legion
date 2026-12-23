@@ -1,28 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/proxy-chain-check.test.sh
-#
-# Proves, with no stack, no broker build and no Postgres, the parts of proxy-chain-check.sh its
-# verdicts rest on:
-#   (a) its arguments: a part it does not run, two parts and --old-client-ref with no ref each
-#       exit 2 and start nothing, and --help prints the usage;
-#   (b) call reads a call's answer as the check reads it - the client's exit, the HTTP status, how
-#       many certificates the broker presented, the leaf's start and end, and the serial of the
-#       certificate that signed it - from a transcript shaped like `openssl s_client -showcerts`
-#       output, holding a chain made here, and a call whose client failed reads as failed;
-#   (c) intermediates reads each "proxy intermediate" line of a broker's log, and await_count
-#       answers a count the log already holds at once, with no wait, and gives up on a count the
-#       log never reaches once its seconds pass;
-#   (d) set_clock_at writes the offset that makes clock_now read the moment asked for, through a
-#       file renamed over the clock file, and serial_norm reads openssl's serial as the broker's;
-#   (e) report says UNKNOWN, and fails, when the run evaluated no property, and names how many
-#       of how many failed;
-#   (f) policy_of, the ca stand's policy, names each kind's hosts and each dpop block's hosts,
-#       the hosts the broker asks its intermediate to permit, in a file of either alone or both;
-#   (g) wider_profiles, the file step 6 rolls a broker onto, is the stack's with t.airlock.test
-#       added to the stest kind and nothing else changed but its generation, the one after the
-#       stack's: a broker on a changed file at the stack's own generation is refused its start.
-# Each function is read out of the script that defines it and run in this shell. Needs bash,
-# jq and openssl.
 set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 script="$script_dir/proxy-chain-check.sh"
@@ -33,7 +9,7 @@ script="$script_dir/proxy-chain-check.sh"
 work="$(mktemp -d "${TMPDIR:-/tmp}/proxy-chain-check-test.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 failed=0
-check() { # <label> <command>...
+check() {
 	local label="$1"
 	shift
 	if "$@"; then
@@ -44,8 +20,7 @@ check() { # <label> <command>...
 	fi
 }
 
-# --- (a) the arguments. ---
-usage_exit() { # <want> <args>...
+usage_exit() {
 	local want="$1" status=0
 	shift
 	TMPDIR="$work" bash "$script" "$@" >"$work/usage.out" 2>&1 || status=$?
@@ -60,7 +35,6 @@ check "a usage error leaves no work directory behind" test -z "$(find "$work" -m
 
 SCRIPT_DIR="$script_dir"
 for function in serial_norm set_clock_at clock_now intermediates intermediate_count await_count policy_of wider_profiles call assert report digest shape; do
-	# A one-line function is its one line; any other runs to the first line that is a lone "}".
 	definition="$(grep -E "^${function}\(\) \{.*\}$" "$script" || true)"
 	if [ -z "$definition" ]; then
 		definition="$(sed -n "/^${function}() {/,/^}/p" "$script")"
@@ -72,10 +46,6 @@ for function in serial_norm set_clock_at clock_now intermediates intermediate_co
 	eval "$definition"
 done
 
-# --- (b) call, on a transcript of a chain made here: a root, an intermediate of path length 0
-# that it signs, and a leaf for s.airlock.test the intermediate signs. The stand-in agent-secrets
-# runs the client it is given as agent-secrets does, and the stand-in client writes what
-# s-client.sh writes: the transcript, the stderr and the exit status. ---
 cd "$work"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout root.key -out root.pem \
 	-days 30 -subj '/CN=test root' -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign' 2>/dev/null
@@ -134,7 +104,6 @@ check "a call whose client failed reads as failed, with no certificate, and says
 	test "$CALL_STATUS ${CALL_HTTP:-none} $CALL_CERTS" = "1 none 0"
 check "a failed call's summary carries the client's own error" grep -q 'certificate has expired' <<<"$CALL_SUMMARY"
 
-# --- (c) intermediates, on a log holding two intermediate lines among others. ---
 cat >"$work/broker.log" <<'EOF'
 {"time":"2026-01-01T00:00:00Z","severity":"INFO","message":"broker listening","addr":"127.0.0.1:1"}
 {"time":"2026-01-01T00:00:01Z","severity":"INFO","message":"proxy intermediate","serial":"ab12","names":"a.example b.example","not_before":"2026-01-01T00:00:00Z","not_after":"2026-01-08T00:00:00Z","self_signed":false}
@@ -148,20 +117,15 @@ check "intermediates reads each intermediate line, its serial, dates and names, 
 [ "$got" = "$want" ] || printf 'intermediates read:\n%s\n' "$got"
 check "intermediate_count counts them" test "$(intermediate_count "$work/broker.log")" = 2
 check "intermediate_count of a log with none is 0" test "$(intermediate_count /dev/null)" = 0
-# await_count is the shared polling loop behind the two log counters. A log that already has the
-# count answers at once and records no wait.
 AWAITED="unset"
 check "await_count answers an already-reached count" await_count intermediate_count "$work/broker.log" 2 1
 check "await_count answers an already-reached count without waiting" test "$AWAITED" = 0
-# A count the log never reaches gives up once the seconds pass, and AWAITED reads every second
-# given: each await_intermediates and await_failed_requests caller fails a property on this path.
 AWAITED="unset"
 gave_up=0
 await_count intermediate_count /dev/null 1 1 || gave_up=$?
 check "await_count gives up on a count the log never reaches" test "$gave_up" = 1
 check "await_count's give-up reads the seconds given as waited" test "$AWAITED" = 1
 
-# --- (d) the clock file and the serials. ---
 PROXY_CLOCK_OFFSET_FILE="$work/clock-offset"
 printf '0s\n' >"$PROXY_CLOCK_OFFSET_FILE"
 target=$(($(date +%s) + 5 * 86400 + 60))
@@ -173,7 +137,6 @@ check "set_clock_at leaves no half-written file beside the clock file" test ! -e
 check "serial_norm reads openssl's serial=00AB12 as ab12" test "$(serial_norm serial=00AB12)" = ab12
 check "serial_norm keeps a lone zero" test "$(serial_norm serial=00)" = 0
 
-# --- (e) report. ---
 # shellcheck disable=SC2034 # report reads each
 PART=test EXPECTED=() OBSERVED=() CONTROL=() VERDICTS=() PASSED=0 TOTAL=0
 report_status=0
@@ -185,10 +148,6 @@ report_status=0
 report >"$work/report.out" || report_status=$?
 check "a run with one property of two failing says so and fails" test "$report_status:$(tail -n1 "$work/report.out")" = "1:check test: failed (1 of 2)"
 
-# --- (f) policy_of. A kind's hosts and a dpop block's are both bound, and boundHosts
-# (cmd/cipherd/main.go) asks the intermediate to permit exactly them, so a policy without a dpop
-# block's host is one the pod refuses. A profile whose proxy is a kind's name binds nothing of its
-# own. ---
 cat >"$work/kind-and-dpop.json" <<'EOF'
 {"kinds": [{"name": "deel", "hosts": ["api.deel.com", "*.deel.example"], "ways": ["swap"]}],
  "profiles": [{"name": "DEEL_KEY", "proxy": "deel"},
@@ -199,7 +158,7 @@ cat >"$work/dpop-only.json" <<'EOF'
   {"name": "FIRST_TOKEN", "proxy": {"hosts": ["results.test"], "headers": ["Authorization"], "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}], "kind": "dpop"}}]}
 EOF
 printf '%s\n' '{"kinds": [{"name": "deel", "hosts": ["api.deel.com"], "ways": ["swap"]}]}' >"$work/kinds-only.json"
-policy_read() { # <file>: the policy, or the exit status of a policy_of that failed
+policy_read() {
 	local status=0 got
 	got="$(policy_of "$1" 2>/dev/null)" || status=$?
 	printf '%s:%s' "$status" "$got"
@@ -211,18 +170,13 @@ check "policy_of of a file of dpop blocks alone names their hosts" \
 check "policy_of of a file of kinds alone names the kinds' hosts" \
 	test "$(policy_read "$work/kinds-only.json")" = '0:{"names":["api.deel.com"]}'
 
-# --- (g) wider_profiles. Step 6's brokers share the stack's database, where the stack's broker
-# committed the stack's file at its generation; one generation names one file, so a broker's first
-# load of a changed file at that same generation is refused (policyrev.ErrConfiguration) and the
-# process ends before it listens. The file must be the stack's at the next generation, with the one
-# host added. ---
 cat >"$work/stack-profiles.json" <<'EOF'
 {"generation": 4,
  "kinds": [{"name": "stest", "hosts": ["s.airlock.test"], "ways": ["swap"]}, {"name": "aws", "hosts": ["aws.airlock.test"], "ways": ["sign"]}],
  "profiles": [{"name": "AIRLOCK_PLAIN_GITHUB", "source": "github-app", "github": {"accounts": ["example"], "permissions": {"contents": "read"}}}]}
 EOF
 jq 'del(.generation)' "$work/stack-profiles.json" >"$work/stack-profiles-unnumbered.json"
-wider_read() { # <stack's file>: the generation wider_profiles wrote, then the rest of its file
+wider_read() {
 	local wider
 	wider="$(wider_profiles "$1")" || return 1
 	printf '%s:%s' "$(jq -c '.generation' <<<"$wider")" "$(jq -cS 'del(.generation)' <<<"$wider")"

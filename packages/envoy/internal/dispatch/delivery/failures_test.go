@@ -21,8 +21,8 @@ func TestIsSummaryOrGuardJob(t *testing.T) {
 		{"Notify-Slack", true},
 		{"flow / build-recovered", true},
 		{"flow / rerun-refusal", true},
-		{"notify", false},             // no trailing hyphen: the prototype's rule is a prefix match on "notify-"
-		{"ci-verdict-summary", false}, // contains "verdict" but does not end with it -- a suffix match, not substring
+		{"notify", false},
+		{"ci-verdict-summary", false},
 		{"build", false},
 		{"widgets-release / widgets-release", false},
 	}

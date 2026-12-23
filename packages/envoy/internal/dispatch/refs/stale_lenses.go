@@ -11,12 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// staleLensesOn reads the row of each stale lens that is not gone (StaleSQL) whose current part_of
-// stands on the document node at the address $1 (StaleLensesOnSQL), in id order, as
-// graphstore.ScanNode reads a node row. A document a removal takes holds one empty version, whose
-// index holds no block, so no lens stands on a block of it. The statement is built on its first
-// read, since StaleSQL reads standingKinds, which this package's init fills and no initializer of
-// the package may read.
 var staleLensesOn = sync.OnceValue(func() string {
 	return StaleLensesOnSQL(graphstore.NodeColumnsOf(`stale`), `$1`) + `
 	order by stale.id`

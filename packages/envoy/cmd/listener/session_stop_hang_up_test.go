@@ -34,8 +34,6 @@ func TestAStopWhoseCallerHungUpIsStillCarriedOut(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerRig(t)
 
-	// hungUp serves the request a caller that has already gone sent, whose context is cancelled,
-	// and answers what the listener wrote to it.
 	hungUp := func(t *testing.T, method, token, path, body string) *httptest.ResponseRecorder {
 		t.Helper()
 		ctx, cancel := context.WithCancel(t.Context())
@@ -44,9 +42,6 @@ func TestAStopWhoseCallerHungUpIsStillCarriedOut(t *testing.T) {
 		rig.handler.ServeHTTP(recorder, brokerTokenRequest(t, rig.caller, method, path, token, body).WithContext(ctx))
 		return recorder
 	}
-	// session registers a session whose token the broker answers for, and answers that token;
-	// with warm, the verifier introspects the token once, on a request whose caller waits for its
-	// answer, so the cache holds the answer the next request on the token reads.
 	session := func(t *testing.T, id string, warm bool) string {
 		t.Helper()
 		token := "access-token-of-" + id
@@ -59,7 +54,6 @@ func TestAStopWhoseCallerHungUpIsStillCarriedOut(t *testing.T) {
 		}
 		return token
 	}
-	// carriedOut fails unless the stop answered 200 and wrote no rejection line.
 	carriedOut := func(t *testing.T, what string, answer *httptest.ResponseRecorder, logged, token string) {
 		t.Helper()
 		if answer.Code != http.StatusOK {

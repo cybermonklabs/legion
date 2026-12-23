@@ -33,12 +33,10 @@ func TestOfIsTheUIDThatOwnsTheFile(t *testing.T) {
 	}
 }
 
-// noStat is a FileInfo whose Sys carries nothing.
 type noStat struct{ os.FileInfo }
 
 func (noStat) Sys() any { return nil }
 
-// withStat is a FileInfo whose Sys is stat, as a file another user owns carries it.
 type withStat struct {
 	os.FileInfo
 	stat *syscall.Stat_t

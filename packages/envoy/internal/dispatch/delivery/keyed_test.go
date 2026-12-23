@@ -11,14 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// keyedItem is one item a keyedRunner test hands its runner: the key and a number naming it.
 type keyedItem struct {
 	key string
 	n   int
 }
 
-// keyedRecorder is a keyedRunner handler that records when each item starts and ends, and holds
-// any item whose number has a gate until the gate is closed.
 type keyedRecorder struct {
 	mu     sync.Mutex
 	events []string
@@ -41,7 +38,6 @@ func (r *keyedRecorder) record(what string, item keyedItem) {
 	r.events = append(r.events, fmt.Sprintf("%s %s%d", what, item.key, item.n))
 }
 
-// recorded is the events of items whose key is key, in the order they happened.
 func (r *keyedRecorder) recorded(key string) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -54,9 +50,6 @@ func (r *keyedRecorder) recorded(key string) []string {
 	return events
 }
 
-// awaitStart is the next item a handler started, read once every goroutine of the test's synctest
-// bubble has started what it can and blocked: the runner does no I/O, so what has started by then
-// is all that will until the test acts again.
 func awaitStart(t testing.TB, starts <-chan keyedItem) keyedItem {
 	t.Helper()
 	synctest.Wait()
@@ -69,10 +62,6 @@ func awaitStart(t testing.TB, starts <-chan keyedItem) keyedItem {
 	}
 }
 
-// releaseOnEnd closes the recorder's gate for item n once, where the row calls it and, deferred, as
-// the row ends: a row that failed while the item waited on its gate would otherwise leave its handler
-// blocked in the synctest bubble once the test goroutine had ended, which synctest.Test ends in a
-// panic rather than in the row's failure.
 func releaseOnEnd(r *keyedRecorder, n int) func() {
 	return sync.OnceFunc(func() { close(r.gates[n]) })
 }
@@ -97,9 +86,6 @@ func TestAKeyedRunnerRunsOneKeyInOrderAndKeysAtOnce(t *testing.T) {
 		if item := awaitStart(t, recorder.start); item.n != 3 {
 			t.Fatalf("start while a1 is held = %+v, want b3 (a2 waits behind a1)", item)
 		}
-		// awaitStart waited for every goroutine to block, so anything else that started is there,
-		// and intakeMessageTimeout on (testwait.Idle) so is anything a timer of its own up to a
-		// handler's own bound let start later.
 		testwait.Idle(t, intakeMessageTimeout, "keyedRunner arms no timer, and an intake's handler, which it runs, is "+
 			"bounded by the intake's message timeout, intakeMessageTimeout unless a test sets another: a runner that "+
 			"started a key's next item at a bound of its own shorter than that would run it beside a handler still inside "+

@@ -77,7 +77,6 @@ func TestUnfinishedBootRepairRetriesWithCappedExponentialBackoff(t *testing.T) {
 	}
 }
 
-// seedLegacyBootReviews writes n unhashed but hashable reviews, in UUID order, of a stored version.
 func seedLegacyBootReviews(t *testing.T, db *store.Store, n int) {
 	t.Helper()
 	migrateSQL(t, db, migrateProject+`

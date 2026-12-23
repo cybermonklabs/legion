@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// consumersCreated counts the consumers JetStream reports created on stream, from the moment it
-// returns: it subscribes to the server's consumer-created advisories for that stream on conn's
-// account and flushes, so a consumer created after the call is counted. read answers the count
-// after a flush, so every advisory sent before it has arrived.
 func consumersCreated(t *testing.T, conn *natsgo.Conn, stream string) (read func() int64) {
 	t.Helper()
 	var created atomic.Int64
@@ -103,7 +99,6 @@ func TestTheNewestEntryFromTheLeaderIsTheHistorysLastUnderConcurrentWrites(t *te
 	}
 	ctx := testwait.Context(t)
 
-	// write is one of the writer's writes: a put three times in five, else a delete or a purge.
 	written := 0
 	write := func() error {
 		written++

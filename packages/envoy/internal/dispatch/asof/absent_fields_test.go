@@ -13,10 +13,6 @@ import (
 
 var updateAbsentFields = flag.Bool("update", false, "rewrite testdata/absent-fields.json from asof.AbsentFields")
 
-// absentFieldsFixture is where TestTheAbsentFieldsFixtureIsAbsentFields commits the pointers of
-// asof.AbsentFields, from this package's directory. The dispatch command's test of the words of
-// its `Left out at` line (packages/envoy-client/src/__tests__/dispatch-as-of.test.ts) reads it, so
-// it holds those words to every pointer the table names, as data and not as Go source.
 const absentFieldsFixture = "testdata/absent-fields.json"
 
 // TestTheAbsentFieldsFixtureIsAbsentFields holds testdata/absent-fields.json to asof.AbsentFields:

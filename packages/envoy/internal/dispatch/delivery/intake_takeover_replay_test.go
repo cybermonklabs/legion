@@ -29,7 +29,6 @@ import (
 // one that keeps the durable delivers again only pull request 1, which the durable still owed.
 func TestATakeOverAfterAFirstDeliveryLeftUnsettledDeliversAtMostTheInFlightWindowAgain(t *testing.T) {
 	t.Parallel()
-	// Give up the held handler at the same stop budget, on the intake's fake clock.
 	tuningFor(t).stopBudget = 3 * time.Second
 	stopClock := fakeIntakeClock()
 	pool, ctx := deliveryTestPool(t)
@@ -43,7 +42,6 @@ func TestATakeOverAfterAFirstDeliveryLeftUnsettledDeliversAtMostTheInFlightWindo
 	holder := startIntakeProcessWith(t, pool, natsURL, func(number int) bool { return number == unsettled }, func(intake *Intake) {
 		intake.clock = stopClock
 	})
-	// Also release before runIntake's cleanup if the stop never gives the handler up.
 	t.Cleanup(holder.release)
 	awaitBoundDurable(t, publisher)
 
@@ -76,9 +74,6 @@ func TestATakeOverAfterAFirstDeliveryLeftUnsettledDeliversAtMostTheInFlightWindo
 	}()
 	stopDeadline := stopClock.Now().Add(tuningFor(t).stopBudget)
 	stopClock.AwaitArmedAt(t, "the holder's stop deadline, armed as its Run's context ended", stopDeadline)
-	// The deadline is armed as Run's context ends, before the stop drains. A give-up at the
-	// deadline before NATS has taken the drain would have its hand-back withheld (mayHandBack), so
-	// the clock moves only once the drain is taken, the order the real stop budget gives.
 	delivery := subscribedDelivery(holder.intake)
 	waitFor(t, func() bool {
 		delivery.mu.Lock()
@@ -281,19 +276,11 @@ func TestATakeOverThatKeepsTheDurableOfAKilledHolderReplacesItWithinTheStatedBou
 	}
 }
 
-// awaitReplayHandled orders the replay snapshot after the server has acknowledged every published
-// message and the standby has drained its subscription's callbacks and finished their handlers.
-// The floors alone do not wait for local work: a duplicate may already be buffered when an
-// earlier handling acknowledges its sequence. DrainSubscription first removes server interest,
-// then lets every buffered callback admit its message before closing the subscription. It does
-// not stop the keyed runner, so every admitted handler still runs before the idle boundary.
 func awaitReplayHandled(t *testing.T, publisher *bus.Client, standby *intakeProcess) {
 	t.Helper()
 	awaitEverythingAcknowledged(t, publisher)
 	conn := standby.client.Connection()
 	reconnects := conn.Stats().Reconnects
-	// nats.go's drain ignores its own flush's error, so a flush checked here first has the client
-	// read every delivery the server sent before its answer.
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the standby's replay connection: %v", err)
 	}
@@ -310,7 +297,6 @@ func awaitReplayHandled(t *testing.T, publisher *bus.Client, standby *intakeProc
 	}
 }
 
-// pullRequests is the numbers 1 to last.
 func pullRequests(last int) []int {
 	numbers := make([]int, last)
 	for i := range numbers {

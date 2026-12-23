@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/approve-check.test.sh
-#
-# approve-check.sh's exit status, from the steps library it records its steps with
-# (scripts/lib/approve-check-steps.sh), with no stack: each case runs a sequence of step results in
-# a subshell of its own and reads the status it ends with and the rows it wrote. The header of
-# approve-check.sh promises 1 when a step failed, 3 when none failed and one is UNKNOWN, and 0 when
-# every step passed; an early stop (a stack that did not start, a sign-in or a setup that did not
-# complete) is UNKNOWN, so after a FAIL it must still end 1, since a caller reads 3 as "nothing
-# failed". And each patch approve-check.sh makes a control build from still applies to this tree.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -16,8 +7,6 @@ ROOT="$(mktemp -d)"
 trap 'rm -rf "$ROOT"' EXIT
 failures=0
 
-# run_case <name> <want status> <want rows> <commands>: the commands, after sourcing the library,
-# in a subshell whose WORK is a directory of its own.
 run_case() {
   local name="$1" want="$2" rows="$3" commands="$4" work status got
   work="$(mktemp -d "$ROOT/case.XXXXXX")"
@@ -50,15 +39,6 @@ run_case "an early stop with nothing failed" 3 2 'result a PASS x; stop_unknown 
 run_case "a failure, then an early stop" 1 2 'result a FAIL x; stop_unknown "b stack" "did not start"; result c PASS z'
 run_case "an early stop first" 3 1 'stop_unknown "sign-in" "printed no code"'
 
-# approve-check.sh makes its control builds by applying each patch of scripts/approve to copies of
-# the files the patch names (build_with_patch), so an edit to one of those files that moves a
-# hunk's context stops approve-check before its first step, and nothing else would say so. Each
-# patch is applied here as build_with_patch applies it, patch -p1 on copies, as a dry run with no
-# fuzz, and checked by git apply too. GNU patch places a hunk that carries no context by its line
-# numbers and the lines it removes, so it takes a hunk whose place nothing pins, and could take it
-# at another place once the file moves; git apply refuses such a hunk anywhere but at a file's
-# start or end. A directory holding no patch is a failure: a check that read nothing has not
-# passed.
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 patches=0
 for patch_file in "$SCRIPT_DIR"/approve/*.patch; do

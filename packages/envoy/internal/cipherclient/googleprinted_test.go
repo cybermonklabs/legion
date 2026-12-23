@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipherclient/googleprinted_test.go
-//
-// What a mint through Google's token services prints: the call, the service's status and its
-// registered error code, and nothing of its answer's body, which a server can fill with anything,
-// an echo of the subject token it was sent included.
-
 package cipherclient
 
 import (

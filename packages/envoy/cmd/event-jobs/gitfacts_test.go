@@ -24,20 +24,8 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// sharedText is shared.txt with its third line set to third.
 func sharedText(third string) string { return "s1\ns2\n" + third + "\ns4\ns5\n" }
 
-// factsHistory is the repository most git facts tests read, and its commits:
-//
-//	c0  main, day -20, before gitBackfillSince: base.txt, shared.txt
-//	b1  main, day 1, "Add b1 (#10)": adds b1.txt
-//	b2  main, day 2, "Merge pull request #11 from example/b2": shared.txt line 3 to base-2
-//	#1  p1 on c0 (day 0.5) adds f1.txt; m1 (day 1.5) merges b1 into it, cleanly
-//	#2  p2 on c0 (day 0.6) sets shared.txt line 3 to pr-2, which conflicts with b2
-//	#3  p3 on c0 (day 0.7) sets shared.txt line 3 to pr-3; m3 (day 2.5) merges b2 into it, a
-//	    conflict resolved to #3's side
-//
-// GitHub holds #1, #2 and #3 open; the store holds no item of them.
 type factsHistory struct {
 	*factsFixture
 	c0, b1, b2, p1, m1, p2, p3, m3 string
@@ -65,7 +53,6 @@ func buildFactsHistory(t *testing.T) *factsHistory {
 
 func TestGitFactsBackfillReadsEachPullRequestsMergesAndConflicts(t *testing.T) {
 	h := buildFactsHistory(t)
-	// The controls: the fixture's merges and heads differ where the job's rows must.
 	if h.remote.handMergeTree(h.p1, h.b1) || !h.remote.handMergeTree(h.p3, h.b2) {
 		t.Fatal("control: a hand merge-tree of #1's merge parents conflicts, or of #3's does not")
 	}
@@ -103,7 +90,6 @@ func TestGitFactsBackfillReadsEachPullRequestsMergesAndConflicts(t *testing.T) {
 	if got := s.conflictsAt(stamp); !reflect.DeepEqual(got, wantConflicts) {
 		t.Errorf("git_conflicts = %+v, want %+v", got, wantConflicts)
 	}
-	// c0 is on the chain but before gitBackfillSince, so the backfill writes no row of it.
 	wantBase := []gitBaseCommitRow{
 		{Repo: survivalRepo, SHA: h.b2, CommittedAt: factsAt(2).Format(millisLayout), PR: 11, Files: []string{"shared.txt"}, RunAt: stamp},
 		{Repo: survivalRepo, SHA: h.b1, CommittedAt: factsAt(1).Format(millisLayout), PR: 10, Files: []string{"b1.txt"}, RunAt: stamp},
@@ -128,13 +114,10 @@ func TestGitFactsRunsAfterTheBackfillAskGitHubNothing(t *testing.T) {
 		if h.github.count() != asked {
 			t.Fatalf("the run at day %v read %v from GitHub, want nothing after the backfill", day, h.github.requests[asked:])
 		}
-		// The backfill found the three open pull requests, and the store holds no item of them:
-		// each run still reads each and writes its conflict row.
 		if got := slices.Sorted(maps.Keys(h.store.conflictsAt(stamp))); !slices.Equal(got, []uint64{1, 2, 3}) {
 			t.Fatalf("git_conflicts of the run at day %v = %v, want #1, #2 and #3", day, got)
 		}
 	}
-	// The control: a list from the stored items alone holds none of them.
 	items, _ := h.store.pullItems(context.Background(), survivalRepo)
 	if got := runList(items, nil); len(got) != 0 {
 		t.Fatalf("control: a list from the stored items alone = %+v, want none", got)
@@ -152,8 +135,6 @@ func TestGitFactsReadsAForwardMergePushedAfterTheLastRunOfAPullRequestThatLanded
 	landed := r.merge(factsAt(3.5), b3, m1b)
 	r.push(landed)
 	h.store.items = append(h.store.items, prItem(1, "merged", factsAt(3.5)))
-	// The control: a chain cut at the merge base with the new tip finds no merge, since the tip
-	// holds the head.
 	base := r.git(r.work, nil, "merge-base", m1b, landed)
 	if got := r.git(r.work, nil, "log", "--first-parent", "--merges", "--format=%H", m1b, "^"+base); got != "" {
 		t.Fatalf("control: the chain cut at the merge base with the new tip holds %q, want none", got)
@@ -174,8 +155,6 @@ func TestGitFactsReadsAForwardMergePushedAfterTheLastRunOfAPullRequestThatLanded
 func TestGitFactsReadsAStackedPullRequestThatLandsThroughAnother(t *testing.T) {
 	h := buildFactsHistory(t)
 	r := h.remote
-	// #4 is stacked on #1's head, merges the base forward, and lands when #1 merges it and then
-	// lands by its own merge commit.
 	p4 := r.commitOn(h.m1, factsAt(2.6), "fourth", map[string]string{"f4.txt": "f4\n"})
 	m4 := r.forwardMerge(factsAt(2.7), p4, h.b2)
 	r.pull(4, m4)
@@ -195,13 +174,9 @@ func TestGitFactsReadsAStackedPullRequestThatLandsThroughAnother(t *testing.T) {
 	if got := h.store.runsAt(stamp)[4]; got.State != "merged" || got.HeadSHA != m4 {
 		t.Fatalf("#4's git_pr_runs row = %+v, want merged at head %s", got, m4)
 	}
-	// #4's first-parent chain down to its merge base with the base before #1 landed: its own
-	// forward merge, and #1's that it was stacked on.
 	if got, want := h.store.mergesCurrent(survivalRepo, 4), slices.Sorted(slices.Values([]string{m4, h.m1})); !slices.Equal(got, want) {
 		t.Fatalf("#4's current merges = %v, want %v", got, want)
 	}
-	// #1's first-parent chain holds its merge of #4 and its own forward merge. #4's forward merge
-	// is on #1's history only through a second parent, so it is not #1's.
 	if got, want := h.store.mergesCurrent(survivalRepo, 1), slices.Sorted(slices.Values([]string{m1c, h.m1})); !slices.Equal(got, want) {
 		t.Fatalf("#1's current merges = %v, want %v", got, want)
 	}
@@ -212,7 +187,6 @@ func TestGitFactsReadsAClosedPullRequestOnceMoreAndThenNoMore(t *testing.T) {
 	first := h.run(3)
 	h.store.items = append(h.store.items, prItem(2, "closed", factsAt(3.2)))
 
-	// A run stops after its merge rows, before its git_pr_runs rows.
 	h.store.refuse = "git_pr_runs"
 	var unconfirmed *unconfirmedInsert
 	if err := h.job(factsAt(3.5)).run(context.Background()); !errors.As(err, &unconfirmed) {
@@ -226,15 +200,11 @@ func TestGitFactsReadsAClosedPullRequestOnceMoreAndThenNoMore(t *testing.T) {
 		if got := h.store.mergesCurrent(survivalRepo, pr); len(got) != 1 {
 			t.Fatalf("after the stopped run #%d's current merges = %v, want the last completed run's one", pr, got)
 		}
-		// The control: a view that keeps only the rows whose run_at equals the pull request's
-		// newest run reads none, since the stopped run's rows replaced them.
 		last := h.store.newestRuns(survivalRepo)[pr].RunAt
 		if last != first || slices.ContainsFunc(slices.Collect(maps.Values(h.store.mergesFinal(survivalRepo, pr))), func(m gitMergeRow) bool { return m.RunAt == last }) {
 			t.Fatalf("control: #%d's merges of its newest completed run %s still read with run_at equal to it", pr, last)
 		}
 	}
-	// The control: a list of the pull requests closed since the last run, the stopped run
-	// counting as a run, leaves #2 out.
 	if closedSince := factsAt(3.2).After(factsAt(3.5)); closedSince {
 		t.Fatal("control: #2 closed after the stopped run")
 	}
@@ -259,7 +229,6 @@ func TestGitFactsCountsOnlyTheNewChainAfterAForcePush(t *testing.T) {
 	if got := h.store.mergesCurrent(survivalRepo, 1); !slices.Equal(got, []string{h.m1}) {
 		t.Fatalf("control: #1's current merges = %v, want its forward merge", got)
 	}
-	// #1 is rebased on b1 and force-pushed: its head holds no merge.
 	rebased := h.remote.commitOn(h.b1, factsAt(3.2), "first, rebased", map[string]string{"f1.txt": lines("f1", 1, 3)})
 	h.remote.pull(1, rebased)
 	h.store.items = append(h.store.items, prItem(1, "open", factsAt(3.2)))
@@ -267,8 +236,6 @@ func TestGitFactsCountsOnlyTheNewChainAfterAForcePush(t *testing.T) {
 	if got := h.store.mergesCurrent(survivalRepo, 1); len(got) != 0 {
 		t.Fatalf("#1's current merges after the force-push = %v, want none", got)
 	}
-	// The control: a count over every row of events.git_merges, the union of the chains seen,
-	// keeps the dropped merge.
 	if got := h.store.mergesFinal(survivalRepo, 1); len(got) != 1 {
 		t.Fatalf("control: every merge row of #1 = %v, want the dropped one", got)
 	}
@@ -314,8 +281,6 @@ func TestGitFactsCountsTheLinesOfEachFixAfterARequestedChange(t *testing.T) {
 		reviewOf(5, 52, "submitted", "changes_requested", h1, reviewerLogin, factsAt(1.1)),
 		reviewOf(5, 53, "submitted", "changes_requested", h1, "someone-else", factsAt(1.15)),
 	}
-	// The control: h0..h1 changes two lines, both comments; a count that takes a comment for
-	// production reads 2.
 	if diff := r.git(r.work, nil, "diff", "-U0", h0, h1); strings.Count(diff, "\n-// note")+strings.Count(diff, "\n+// note") != 2 {
 		t.Fatalf("control: h0..h1 = %q, want one comment line removed and one added", diff)
 	}
@@ -329,8 +294,6 @@ func TestGitFactsCountsTheLinesOfEachFixAfterARequestedChange(t *testing.T) {
 	if !reflect.DeepEqual(x.store.fixes, want) {
 		t.Fatalf("git_return_fixes = %+v, want %+v", x.store.fixes, want)
 	}
-	// The control: a classifier that knows no comment opener counts the fix after 51 as 2
-	// production lines.
 	saved := commentOpeners
 	commentOpeners = nil
 	read := &repoRead{repo: codeRepository{name: survivalRepo}, dir: filepath.Join(x.workDir, "git-facts", survivalRepo+".git")}
@@ -380,7 +343,6 @@ func TestGitFactsFirstApprovalReadsTheBackfilledOneUntilItIsDismissed(t *testing
 	h7 := r.commitOn(c0, factsAt(2), "seven", map[string]string{"seven.txt": "7\n"})
 	r.pull(6, h6)
 	r.pull(7, h7)
-	// #6 was approved before the store's first item, which is #6's second approval, and #7 after.
 	x.github.addPull(6, factsAt(0.4), "open")
 	x.github.addPull(7, factsAt(2), "open")
 	x.github.addReview(6, 61, "a-person", "APPROVED", h6, factsAt(1))
@@ -402,8 +364,6 @@ func TestGitFactsFirstApprovalReadsTheBackfilledOneUntilItIsDismissed(t *testing
 	if got := x.store.firstApproval(survivalRepo, 7); got != 72 {
 		t.Fatalf("#7's first approval = %d, want 72, after 71's dismissal", got)
 	}
-	// The controls: a writer that takes the first stored review item reads #6's 62, and one that
-	// keeps the first approval it recorded reads #7's 71.
 	if first := x.store.items[0]; first.reviewID != 62 || x.store.items[1].reviewID != 71 {
 		t.Fatal("control: the first stored approvals are not 62 and 71")
 	}
@@ -418,7 +378,6 @@ func TestGitFactsFirstApprovalReadsTheBackfilledOneUntilItIsDismissed(t *testing
 	if x.github.count() != asked {
 		t.Fatalf("the run after the backfill read %v from GitHub", x.github.requests[asked:])
 	}
-	// A later run reads the same reviews again and changes nothing: a dismissal outlives it.
 	x.run(5)
 	if got := x.store.approvalsFinal(survivalRepo)[61].Dismissed; got != 1 {
 		t.Fatalf("61's dismissed = %d after a later run, want 1", got)
@@ -478,8 +437,6 @@ func TestGitFactsWritesNoPullRequestRunWhenItsMergesAreRefused(t *testing.T) {
 	if !slices.Equal(h.store.sent, []string{"git_base_commits", "git_merges"}) || len(h.store.runRows) != 0 || len(h.store.runs) != 0 {
 		t.Fatalf("inserts = %v, pull request runs %+v, runs %+v; want none after the refused merges", h.store.sent, h.store.runRows, h.store.runs)
 	}
-	// The control: the store takes the same run's merges, and its git_pr_runs rows follow them and
-	// every other fact of the run.
 	h.store.refuse = ""
 	h.run(3)
 	if got := h.store.sent[2:]; !slices.Equal(got, []string{"git_base_commits", "git_merges", "git_conflicts", "git_pr_runs", "git_runs"}) {
@@ -505,8 +462,6 @@ func TestGitFactsBackfillsTheNamedPullRequests(t *testing.T) {
 	old := h.remote.commitOn(h.c0, factsAt(-19), "old", map[string]string{"old.txt": "old\n"})
 	h.remote.pull(9, old)
 	h.github.addPull(9, factsAt(-19), "merged")
-	// The control: without the setting the backfill reads only the pull requests GitHub lists
-	// as created since gitBackfillSince or open.
 	h.run(3)
 	if _, read := h.store.runsAt(factsStamp(3))[9]; read || h.store.runs[0].BackfillFrom != gitBackfillSince.Format(millisLayout) {
 		t.Fatalf("control: without the setting #9 was read or backfill_from is %s", h.store.runs[0].BackfillFrom)
@@ -566,7 +521,6 @@ func TestGitHubClientWaitsOutARateLimit(t *testing.T) {
 	if _, err := client.pullsCreatedSince(context.Background(), survivalRepo, gitBackfillSince); err == nil || !strings.Contains(err.Error(), "403") || len(waits) != 2 {
 		t.Fatalf("control: a 403 that names no rate limit = %v after waits %v; want a failure and no wait", err, waits)
 	}
-	// One wait is at most maxReserveWait, whatever the answer says.
 	now := time.Now()
 	for _, header := range []http.Header{
 		{"Retry-After": {"7200"}},
@@ -749,8 +703,6 @@ func TestGitFactsTestSchemaHoldsWhatTheJobReadsAndWrites(t *testing.T) {
 			read[table[1]] = true
 		}
 	}
-	// events.git_pull_roots is the deployment's tree view, which the job reads where the store has
-	// it; the test schema leaves it out, so the container test runs a store with no tree.
 	delete(read, "git_pull_roots")
 	for table := range read {
 		if !created[table] {
@@ -766,7 +718,6 @@ func TestGitFactsTestSchemaHoldsWhatTheJobReadsAndWrites(t *testing.T) {
 	}
 }
 
-// fixRow answers the events.git_return_fixes row of review id that the run at stamp wrote.
 func (f *fakeGitStore) fixRow(stamp string, id uint64) (gitReturnFixRow, bool) {
 	for _, row := range f.fixes {
 		if row.RunAt == stamp && row.ReviewID == id {
@@ -870,7 +821,6 @@ func TestGitHubClientRetriesARateLimitedReadWithTheTokenItHoldsThen(t *testing.T
 	}
 }
 
-// gitWrapper writes an executable that runs script's lines, then the real git with its arguments.
 func gitWrapper(t *testing.T, script string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "git")
@@ -989,8 +939,6 @@ func TestGitFactsCountsAFixWithALineLongerThanAnyBuffer(t *testing.T) {
 // removes), and one whose no-break space a chunk's end splits: each counts as a comment, not
 // production. The control: the same fix with code after the indentation counts as production.
 func TestGitFactsCountsACommentBehindLongIndentationAsAComment(t *testing.T) {
-	// The patch line is "+" and the file line; the reader's chunk is 64 KiB from the line's start,
-	// so 64 KiB - 2 spaces put the next byte last in the first chunk.
 	edge := strings.Repeat(" ", 64<<10-2)
 	for name, row := range map[string]struct {
 		text        string

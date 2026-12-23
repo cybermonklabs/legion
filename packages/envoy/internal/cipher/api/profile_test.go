@@ -174,8 +174,6 @@ func TestTheGitHubAppFieldIsRefusedWithItsOwnCode(t *testing.T) {
 		body map[string]any
 	}{
 		{"a narrowing", map[string]any{"github_app": map[string]any{"owner": "ada", "read_only": true}}},
-		// encoding/json hands a JSON null to a json.RawMessage field as the bytes "null", so a
-		// null is a github_app the route carries like any other value.
 		{"null", map[string]any{"github_app": nil}},
 		{"a value of no narrowing's shape", map[string]any{"github_app": "ada"}},
 	} {
@@ -202,8 +200,6 @@ func TestTheGitHubAppFieldIsRefusedWithItsOwnCode(t *testing.T) {
 		t.Fatalf("the minter ran %d times for bodies carrying github_app, want none", len(minted))
 	}
 
-	// The accepted trade-off of the one read: github_app beside a field the route does not take
-	// is that route's unknown field, as the same field is without github_app.
 	for _, body := range []map[string]any{
 		{"github_app": map[string]any{"owner": "ada"}, "narrowing": true},
 		{"narrowing": true},

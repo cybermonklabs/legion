@@ -15,34 +15,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// sessionDirectGetDenied is the listener's grant with the session bucket's direct gets left out
-// and its gets from the stream's leader kept, and each subject of deny left out beside them. An
-// agent delivery reads the session's record with a direct get (session.SessionRegistry.Refresh),
-// so that read does not answer; the hand-off reads the same record from the leader
-// (RefreshFromLeader, a STREAM.MSG.GET), so its read answers that no record stands.
 func sessionDirectGetDenied(deny ...string) string {
 	bucket := "KV_" + bus.SessionBucket
 	return listenerGrant(append([]string{"$JS.API.DIRECT.GET." + bucket, "$JS.API.DIRECT.GET." + bucket + ".>"}, deny...)...)
 }
 
-// unreadHandoffRig is a delivery harness on a NATS server of its own whose session bucket holds no
-// record of sessionID, with the bucket's direct gets denied (sessionDirectGetDenied), and with a
-// hand-off over a Legion agent registry in which the project infra answers. named puts sessionID
-// in that registry as a stopped implementer of infra; deny names more subjects the grant leaves
-// out. The harness's session cache follows nothing, so every delivery reads the record from the
-// bucket. Its handler reads the record on the fake it returns, which the row moves past each read
-// that does not answer (endUnansweredReads) and no further, so the one attempt of the wake report
-// that follows (storeAgentWake) never ends on it. Its client's own timers (bus.WithClock) and its
-// bound on the stream's acknowledgement of a stored publish run on clocks held to the give-up
-// (heldToTheGiveUp): the bound of each bucket read the bus arms itself and of a publish that names
-// no deadline among them, and a row reads the report the stream stored however late the stream
-// acknowledges it. The hand-off's read contexts and its window (legionHandoff.clock,
-// listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks held to the give-up too, and the
-// registry store opens with handoffRegistryOptions: its listings' scan idle bound on such a clock,
-// and the time left to the shared give-up as the JetStream MaxWait of each get and put it makes.
-// The client's JetStream requests and its start's hang guard wait to the shared give-up too
-// (answeredRequests, startGuardAtGiveUp). So a call the server never answers ends at the give-up,
-// where the row fails by name.
 func unreadHandoffRig(t *testing.T, sessionID string, named bool, deny ...string) (*bus.Client, listenerDeliveryHarness, *clocktest.Fake) {
 	t.Helper()
 	server, uri := testnats.StartConfig(t, listenerGrant(), []string{"-js"}, false)
@@ -76,10 +53,6 @@ func unreadHandoffRig(t *testing.T, sessionID string, named bool, deny ...string
 	return client, harness, fake
 }
 
-// deliverLastTwo runs one envelope for sessionID through the harness's durable handler, which
-// takes only the stream's last two deliveries, moves fake, the handler's clock, past the bound of
-// the record read each of them makes, which does not answer (endUnansweredReads), and waits until
-// the handler has settled both.
 func deliverLastTwo(t *testing.T, harness listenerDeliveryHarness, fake *clocktest.Fake, sessionID string) (unplaceableDeliveryRun, uint64) {
 	t.Helper()
 	run, seen := startAloneDelivery(t, harness, sessionID, func(msg *natsgo.Msg, meta *natsgo.MsgMetadata) bool {

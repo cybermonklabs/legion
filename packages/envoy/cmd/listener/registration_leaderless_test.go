@@ -22,9 +22,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// leaderlessRead is the error of a read of consumer that a member of the hub answered 503 with
-// err_code 10008, "JetStream system temporarily unavailable", as the session consumers' read wraps
-// it (bus.SessionConsumers.Ensure).
 func leaderlessRead(consumer string) error {
 	return fmt.Errorf("bus: read session consumer %s: %w", consumer, &jetstream.APIError{
 		Code: http.StatusServiceUnavailable, ErrorCode: 10008, Description: "JetStream system temporarily unavailable",
@@ -117,8 +114,6 @@ func TestARegistrationReadsItsConsumerAgainAfterALeaderlessAnswer(t *testing.T) 
 	})
 }
 
-// leaderlessCreateAnswer is the answer a member of the hub that knows no meta leader gives a consumer
-// create, 503 err_code 10008, as nats-server writes it.
 var leaderlessCreateAnswer = []byte(`{"type":"io.nats.jetstream.api.v1.consumer_create_response","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`)
 
 // A registration whose create of the session's consumer the hub answers 503 err_code 10008 counts
@@ -138,8 +133,6 @@ func TestARegistrationWhoseCreateIsAnsweredLeaderlessCountsItAsMaybeWritten(t *t
 	for _, tc := range []struct {
 		name      string
 		sessionID string
-		// boundEnds drops every create, the one sent again after the 10008 included, and ends
-		// the create's sends there.
 		boundEnds bool
 	}{
 		{name: "a later create is answered", sessionID: "ses_leaderless_create_then_answered"},
@@ -165,9 +158,6 @@ func TestARegistrationWhoseCreateIsAnsweredLeaderlessCountsItAsMaybeWritten(t *t
 			create := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + consumer
 			relay.stallFirst(1, create)
 			body := consumerRegistration(tc.sessionID, "epoch-1")
-			// answerLeaderless answers the dropped create 10008 until returned reports that the call
-			// waiting on it has returned: the answer reaches the client only once the server holds
-			// the reply subscription the client sent just before the create.
 			answerLeaderless := func(what string, returned func() bool) {
 				dropped := testwait.Next(t, "the relay to drop the registration's create", &relay.dropped, func(request droppedRequest) bool {
 					return request.subject == create

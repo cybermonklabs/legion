@@ -19,30 +19,26 @@ import (
 // and Ask in the row's place, so an answer without the trees header is the bytes the row writes
 // (SessionAnswersWithTrees copies each field).
 type SessionAnswerWithTrees struct {
-	Kind     string     `json:"kind"`
-	Relation string     `json:"relation"`
-	ID       string     `json:"id"`
-	At       time.Time  `json:"at"`
-	EditedAt *time.Time `json:"edited_at,omitempty"`
-	// DeletedAt and DeletedBy are the mark of a deleted comment or message: Text is then empty,
-	// and a reader meets the post as deleted rather than as an empty line.
-	DeletedAt     *time.Time                `json:"deleted_at,omitempty"`
-	DeletedBy     *model.Actor              `json:"deleted_by,omitempty"`
-	Author        model.Actor               `json:"author"`
-	Text          string                    `json:"text"`
-	TextTree      DisplayTree               `json:"text_tree,omitempty"`
-	DispatchWords string                    `json:"dispatch_words,omitempty"`
-	Selected      []string                  `json:"selected,omitempty"`
-	SelectedTrees []DisplayTree             `json:"selected_trees,omitempty"`
-	Replaced      bool                      `json:"replaced,omitempty"`
-	Ask           *SessionAnswerAskWithTree `json:"ask,omitempty"`
-	Owner         *model.OpenAskOwner       `json:"owner"`
-	Ref           *string                   `json:"ref"`
-	Href          string                    `json:"href"`
-	// CommandOutcome marks a person's direct / or ! Send or Aside as command history.
+	Kind           string                            `json:"kind"`
+	Relation       string                            `json:"relation"`
+	ID             string                            `json:"id"`
+	At             time.Time                         `json:"at"`
+	EditedAt       *time.Time                        `json:"edited_at,omitempty"`
+	DeletedAt      *time.Time                        `json:"deleted_at,omitempty"`
+	DeletedBy      *model.Actor                      `json:"deleted_by,omitempty"`
+	Author         model.Actor                       `json:"author"`
+	Text           string                            `json:"text"`
+	TextTree       DisplayTree                       `json:"text_tree,omitempty"`
+	DispatchWords  string                            `json:"dispatch_words,omitempty"`
+	Selected       []string                          `json:"selected,omitempty"`
+	SelectedTrees  []DisplayTree                     `json:"selected_trees,omitempty"`
+	Replaced       bool                              `json:"replaced,omitempty"`
+	Ask            *SessionAnswerAskWithTree         `json:"ask,omitempty"`
+	Owner          *model.OpenAskOwner               `json:"owner"`
+	Ref            *string                           `json:"ref"`
+	Href           string                            `json:"href"`
 	CommandOutcome model.SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent,not_known"`
-	// Targeted marks a message the session's own delivery reached (model.SessionAnswer.Targeted).
-	Targeted bool `json:"targeted,omitempty" description:"True on a message the session's own delivery reached, whatever its target names: a direct message, a message on an issue sent to the session or to a role it holds, a reply continuing such a thread, or a broadcast copy, each delivered to the session by an attempt of its own. Omitted on every other item, a message that reached the session only through its issue's route, its claim or its author route among them."`
+	Targeted       bool                              `json:"targeted,omitempty" description:"True on a message the session's own delivery reached, whatever its target names: a direct message, a message on an issue sent to the session or to a role it holds, a reply continuing such a thread, or a broadcast copy, each delivered to the session by an attempt of its own. Omitted on every other item, a message that reached the session only through its issue's route, its claim or its author route among them."`
 }
 
 // SessionAnswerAskWithTree is the ask a session answer item answers, declines or replies in

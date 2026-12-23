@@ -52,7 +52,6 @@ func TestCoverageFetchesNoWindowRowByRowWhileTheStatisticsLagTheVisibilityMap(t 
 		t.Fatalf("the statistics record %.3f of embeddings as all-visible after its vacuum; the test needs every page", vacuumed)
 	}
 
-	// Half the pages written, and an ANALYZE that records it.
 	mustExec(t, database.Pool, updateOneRowOfPages("where ((ctid::text::point)[0])::int % 2 = 0"))
 	mustExec(t, database.Pool, `analyze embeddings`)
 	var recorded float64
@@ -63,16 +62,12 @@ func TestCoverageFetchesNoWindowRowByRowWhileTheStatisticsLagTheVisibilityMap(t 
 		t.Fatalf("the statistics record %.3f of embeddings as all-visible after half its pages were written; the test needs at least %g (laggingVisibleShare)",
 			recorded, laggingVisibleShare)
 	}
-	// Then one row of every other page written, with no ANALYZE after it: no page is all-visible,
-	// and the statistics still record the share above.
 	mustExec(t, database.Pool, updateOneRowOfPages("where ((ctid::text::point)[0])::int % 2 = 1"))
 
 	var windows int64
 	if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings where `+windowItems).Scan(&windows); err != nil {
 		t.Fatalf("count the window rows: %v", err)
 	}
-	// The statement writes the window kinds' base rows and deletes their delta rows, so it runs in a
-	// transaction that is rolled back.
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the recount's window statement's transaction: %v", err)
@@ -97,13 +92,10 @@ func TestCoverageFetchesNoWindowRowByRowWhileTheStatisticsLagTheVisibilityMap(t 
 		case "Index Only Scan":
 			fetched += node.HeapFetches
 		case "Index Scan":
-			// A plain index scan visits the heap for every row it returns.
 			fetched += node.Rows * node.Loops
 			rowByRow = append(rowByRow, node.Index)
 		}
 	}
-	// A heap fetch can visit a row version an update left behind, so a plan that fetches row by row
-	// can fetch more versions than there are window rows; half the rows is the bound.
 	if fetched*2 > float64(windows) {
 		t.Errorf("with no page of embeddings all-visible and the statistics recording %.3f, the recount's window statement made %.0f heap fetches, one row version at a time, to count %d window rows (plain index scans: %v):\n%s",
 			recorded, fetched, windows, rowByRow, explained)

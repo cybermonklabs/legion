@@ -8,14 +8,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// botQueueRead is one merge_bot_queue_reads row of acme/widgets: when its read began, and its
-// groups as Postgres writes the jsonb back as text.
 type botQueueRead struct {
 	readAt time.Time
 	groups string
 }
 
-// botQueueReads is every merge_bot_queue_reads row of acme/widgets, oldest first.
 func botQueueReads(t *testing.T, r *WindowReconcile) []botQueueRead {
 	t.Helper()
 	rows, err := r.pool.Query(t.Context(), `select read_at, groups::text from merge_bot_queue_reads where repo = 'acme/widgets' order by read_at`)
@@ -33,8 +30,6 @@ func botQueueReads(t *testing.T, r *WindowReconcile) []botQueueRead {
 	return reads
 }
 
-// asJSONB is text as Postgres writes it back once read as jsonb, so two spellings of one value
-// compare equal.
 func asJSONB(t *testing.T, r *WindowReconcile, text string) string {
 	t.Helper()
 	var out string
@@ -44,8 +39,6 @@ func asJSONB(t *testing.T, r *WindowReconcile, text string) string {
 	return out
 }
 
-// windowQueueEntryNode is one entry of the fake's merge queue: its merge group's head commit (nil
-// for none), the pull request it names (none for number 0) at head, its state and its place.
 func windowQueueEntryNode(group string, number int, head, state string, position int) map[string]any {
 	var commit, pull any
 	if group != "" {

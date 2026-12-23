@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipherclient/github_actions_test.go
-
 package cipherclient
 
 import (
@@ -17,15 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// runnerRequestToken is the bearer the stand-in runner endpoint takes, which no answer, error or
-// description may carry.
 const runnerRequestToken = "runner-request-bearer"
 
-// runnerAsked is one request the stand-in runner endpoint was asked.
 type runnerAsked struct{ path, apiVersion, audience, authorization string }
 
-// stubRunner is the runner's OIDC token endpoint: each request is answered by answer, numbered
-// from 1, and kept. Its URL carries a query, as the runner's own does.
 func stubRunner(t *testing.T, answer func(n int, w http.ResponseWriter)) (string, func() []runnerAsked) {
 	t.Helper()
 	var mu sync.Mutex

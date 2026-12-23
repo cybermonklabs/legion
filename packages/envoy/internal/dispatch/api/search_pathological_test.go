@@ -76,9 +76,6 @@ func TestSavingAPathologicalBodyIsBounded(t *testing.T) {
 			})
 		})
 	}
-	// A comment's whole body is one search_text run, as a document's is, so the same pathological
-	// shape is timed at the longest block a caller may send, in three rungs derived from it: the
-	// block bound is a thirty-second of the largest document rung, enough of a span for a ladder.
 	t.Run("comment a_", func(t *testing.T) {
 		const shape = "a_"
 		sizes := []int{contracts.DispatchBlockUnits / 32, contracts.DispatchBlockUnits / 4, contracts.DispatchBlockUnits}
@@ -95,42 +92,6 @@ func TestSavingAPathologicalBodyIsBounded(t *testing.T) {
 			return elapsed
 		})
 	})
-	// Replacing a document of many short blocks with as many others, every block changing type,
-	// takes time linear in its blocks. A pmdoc that writes each new block at its own index, walking
-	// the document to it, makes the replacement grow with the square of its blocks: on one machine
-	// at a load of 309 to 343, a quote of n headings replaced with a quote of n rules took 34 ms of
-	// server CPU at 682 blocks and 10.5 s at 21,844, the most one write's element limit allows of
-	// it, where a linear replacement took 27 ms and 1.5 s. Replaced blocks that stand apart, kept
-	// blocks between them, still cost a walk each in ygo (pmdoc's TestUpdateIsLinearInTheBlockCount).
-	// Each rung is timed in CPU, since a rung's wall time at these sizes is mostly the request's own
-	// cost and the runner's load, over as many replacements, each of a document of its own, as the
-	// clock needs to resolve their time (cputest.MeasureThread); each replacement's base is read
-	// before the window opens.
-	//
-	// Every rung holds more blocks than a write indexes in its own request (docs'
-	// deferBlockIndexBlocks, 2,000; the quote is a block of its own), so each rung's replacement
-	// leaves its blocks to the block-index reconciliation and every window does the same kinds of
-	// work. A first rung of 682 blocks would index its blocks in the request where the larger rungs
-	// do not, so it would time work they leave out, and the bound on them, a multiple of its time,
-	// would be looser by that work. The first rung is a tenth of the largest, so the ladder grows 5
-	// and 10 times: a save linear in its blocks grows at most that much, inside bounds of 20 and 40,
-	// and a quadratic one 25 and 100 times.
-	//
-	// The clock is the request's own thread's (cputest.OnThread), not the process's: the handler
-	// serves each request on this test's goroutine and the save does its work there, so the thread
-	// clock counts the save and leaves out the garbage collector's mark workers. Those mark the
-	// whole process's heap, which in a package run holds whatever earlier tests left live, and a
-	// collection lands in a window when it falls due, not because of what the window's save does.
-	// The thread clock needs no collector settings, and it also leaves out every other goroutine,
-	// which the process clock counts.
-	// Measured on a ladder of 682 to 21,844 blocks, the process clock read 26 ms at 3 KiB against
-	// 6.33 s at 127 KiB at a load of about 1,060, where the same test alone at that load read 21 ms
-	// against 968 ms. With 6 GiB kept live beside it and GOGC=5, so that a collection of that heap
-	// fell due in nearly every large window, the process clock failed those rungs 10 runs of 10,
-	// reading up to 19.6 s at 127 KiB, and the thread clock passed 10 of 10, reading 0.49-1.19 s
-	// there against 12-23 ms at 3 KiB. A quadratic step planted in pmdoc's Update or in the docs
-	// service's replacement still fails the ladder. This test is serial, and go test starts the
-	// package's parallel tests only once its serial tests have ended, so none runs beside it.
 	t.Run("replacing many blocks", func(t *testing.T) {
 		const from, to = "> #\n", "> ***\n"
 		owner := "/api/v1/issues/" + issue.Key + "/artifacts"
@@ -161,18 +122,8 @@ func TestSavingAPathologicalBodyIsBounded(t *testing.T) {
 	})
 }
 
-// growthAllowance is the permitted variation in time per input byte from the first rung. A linear
-// save takes no more time per input byte as it grows, so each later rung may take four times the
-// first rung's time per byte. Quadratic growth exceeds that headroom across this ladder's input
-// ratios.
 const growthAllowance = 4
 
-// growsLinearly times a three-rung ladder and compares each later rung with the first. The first
-// size, where the request's own cost is most of the time, is timed three times before the second
-// size and three times after it, and the fastest of the six kept: the first save's warm-up does
-// not count as that cost, and a load spike inflates it only if it lasts all six first-rung saves.
-// A rung over the bound is timed again and keeps the faster time, so a one-save load spike is not
-// read as growth.
 func growsLinearly(t *testing.T, what string, sizes []int, timed func(size int) time.Duration) {
 	t.Helper()
 	firstSize, secondSize, thirdSize := sizes[0], sizes[1], sizes[2]
@@ -220,7 +171,6 @@ func TestSearchFindsOrdinaryAndUnderscoredTextAfterSearchText(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{settle: pastTheRun})
 	corpus := seedSearchCorpus(t, handler)
-	// All writes finish before the independent searches run.
 	message := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+corpus.issueKey+"/messages", map[string]any{
 		"body": "set LEGION_E2E_MODEL_GATEWAY_URL and the pod_safety_overlay_name_for_each_role_in_the_bundle_of_prompts_the_daemon_snapshots_at_boot_time first",
 	}, "alice")
@@ -255,8 +205,6 @@ func TestSearchFindsOrdinaryAndUnderscoredTextAfterSearchText(t *testing.T) {
 	}
 }
 
-// Each pair of `)_` repetitions makes an emphasis node and two text nodes. Use just over
-// the limit, with an extra pair so the input remains over it at either end of a line.
 func markdownPastElementLimit() string {
 	return strings.Repeat(")_", 2*(pmdoc.MaxDocumentElements/3+2))
 }
@@ -333,7 +281,6 @@ func TestEveryMarkdownWriteRefusesMarkdownPastTheElementLimit(t *testing.T) {
 			}
 		})
 	}
-	// Edits share a document. Keep them sequential so each verdict reads its own result.
 	for _, edit := range []struct {
 		name string
 		op   map[string]string

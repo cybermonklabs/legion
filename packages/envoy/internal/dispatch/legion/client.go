@@ -46,9 +46,6 @@ const StatePath = "/legion/v1/state"
 // from holding its project's runner behind a daemon that accepts a connection and never answers.
 const RequestTimeout = 60 * time.Second
 
-// stateView is the view of StatePath a whole read asks for, `?view=observed`: the daemon's state
-// in only the members State decodes (state.go), at the same JSON paths. A daemon of an earlier
-// build ignores the query and serves its whole state, which the loose decode reads the same way.
 const stateView = "observed"
 
 // ResponseLimit is the most of a daemon's answer Dispatch reads: 64 MiB. A body over it is a
@@ -73,11 +70,6 @@ var ErrUnavailable = errors.New("the Legion daemon could not be read")
 // answers wraps it in responseTooLarge, which names what the read knows of the answer's size too.
 var ErrResponseTooLarge = fmt.Errorf("the answer is over the %d-byte cap", ResponseLimit)
 
-// responseTooLarge is an answer over ResponseLimit as a failed read names it, with what the read
-// knows of its size: where the answer declares a Content-Length over the cap, that length
-// (declared), which the read refuses before it reads the body; otherwise the ResponseLimit+1
-// bytes the read stopped at, so the answer is at least that long and nothing more of it is read.
-// It wraps ErrResponseTooLarge.
 type responseTooLarge struct {
 	size     int64
 	declared bool
@@ -96,8 +88,7 @@ func (responseTooLarge) Unwrap() error { return ErrResponseTooLarge }
 type Client struct {
 	baseURL string
 	http    *http.Client
-	// bearer is the read-only bearer State presents as its Authorization (WithBearer); "" for none.
-	bearer string
+	bearer  string
 }
 
 // Option configures a Client.
@@ -120,11 +111,7 @@ func New(baseURL string, options ...Option) *Client {
 	client := &Client{
 		baseURL: strings.TrimSuffix(strings.TrimSpace(baseURL), "/"),
 		http: &http.Client{
-			Timeout: RequestTimeout,
-			// A daemon answers its own routes; it redirects nowhere. Following one would read a
-			// state at a host the project's setting does not name, so a redirect is the answer the
-			// daemon gave and a failed call (ErrUnavailable, naming the status) rather than a
-			// second call.
+			Timeout:       RequestTimeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
@@ -134,12 +121,6 @@ func New(baseURL string, options ...Option) *Client {
 	return client
 }
 
-// callFailure is a failed call as legion_reads keeps it and the board's header carries it: the
-// transport's own reason, without the address Dispatch called. net/http wraps a transport failure
-// in a *url.Error carrying the whole URL, and the dial under it in a *net.OpError carrying the
-// host and port it resolved to; the daemon's address belongs to the deployment, and every reader
-// of the project's board reads this text (legion_reads.error, the board's header), so only the
-// innermost reason is kept — "connect: connection refused", "context deadline exceeded".
 func callFailure(err error) error {
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
@@ -173,7 +154,6 @@ func (c *Client) State(ctx context.Context) (State, int64, error) {
 	if c.bearer != "" {
 		request.Header.Set("Authorization", "Bearer "+c.bearer)
 	}
-	// A setting's URL carries no query (api/settings_legion.go), so the view is the whole query.
 	request.URL.RawQuery = url.Values{"view": {stateView}}.Encode()
 	response, err := c.http.Do(request)
 	if err != nil {
@@ -194,12 +174,6 @@ func (c *Client) State(ctx context.Context) (State, int64, error) {
 	return state, read, nil
 }
 
-// readBounded reads body, whose Content-Length is length (-1 for none), and refuses an answer over
-// ResponseLimit (responseTooLarge), so the refusal is never a parse of a truncated document. A
-// length over the cap is refused with that length before anything is read. Otherwise it reads one
-// byte past the cap at the most, to tell a body exactly at the cap from one over it, and refuses a
-// body that reaches that byte, with nothing more read: the answer is then at least ResponseLimit+1
-// bytes long. The size it returns is the bytes it read, or the size the refusal names.
 func readBounded(body io.Reader, length int64) ([]byte, int64, error) {
 	if length > ResponseLimit {
 		return nil, length, responseTooLarge{size: length, declared: true}

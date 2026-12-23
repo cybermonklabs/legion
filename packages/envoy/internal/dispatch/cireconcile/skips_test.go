@@ -19,7 +19,6 @@ func TestNoBucketYetNoPass(t *testing.T) {
 	h.github.setCheckRuns(gitHubRepository, headSHA,
 		checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"),
 	)
-	// A pass runs on the test's own goroutine, so a plain count is read and written by one.
 	binds := 0
 	bind := h.reconciler.Open
 	h.reconciler.Open = func() (Writer, error) {
@@ -45,9 +44,6 @@ func TestNoBucketYetNoPass(t *testing.T) {
 		t.Fatalf("a pass that bound no writer stamped the head read at %s", read)
 	}
 
-	// The listener boots and the bucket arrives with it, on its own clock: its store makes the
-	// bucket here on a fixture's connection (startListener), as `envoy-infra buckets` makes a
-	// deployment's before its listener starts.
 	h.startListener()
 	settlements := h.subscribe()
 

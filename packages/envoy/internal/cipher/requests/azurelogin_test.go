@@ -94,10 +94,9 @@ func TestAzureLoginReleaseUsesThePolicySecretNameAndTier(t *testing.T) {
 				}
 			}
 			machine := &Machine{
-				Policy:  policytest.Current(t, local, fixtureService),
-				Secrets: local,
-				Minters: map[string]Minter{policy.TypeAzureLogin: (secrets.AzureLogin{TokenFile: file, SecretName: "AZURE_LOGIN"}).Mint},
-				// As main wires it, beside the minter's SecretName.
+				Policy:           policytest.Current(t, local, fixtureService),
+				Secrets:          local,
+				Minters:          map[string]Minter{policy.TypeAzureLogin: (secrets.AzureLogin{TokenFile: file, SecretName: "AZURE_LOGIN"}).Mint},
 				AzureLoginSecret: "AZURE_LOGIN",
 			}
 			value, _, err := machine.release(t.Context(), granted, secret, false, "")
@@ -122,9 +121,6 @@ func TestAzureLoginReleaseUsesThePolicySecretNameAndTier(t *testing.T) {
 func TestOnlyTheConfiguredAzureSecretNeedsAPersonsApproval(t *testing.T) {
 	t.Parallel()
 	const minted = "stand-in-azure-document"
-	// operator asks for and owns every row's secret. Its email's local part is the namespace of
-	// azure.example.probe, so the policy serves that dotted name as its own rather than refusing
-	// it (policy.ReasonNamespaceOwnerMismatch).
 	const operator = "example@example.com"
 	for _, row := range []struct {
 		name, secret, tier, decision string

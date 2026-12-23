@@ -86,9 +86,6 @@ func TestClusteredNatsHubReloadRefusesACalloutChange(t *testing.T) {
 	})
 }
 
-// collectingConn connects to uri as the nkey user whose seed is seed, or with no credential when
-// seed is "", and returns the connection with the server's asynchronous errors, a permissions
-// violation among them, in the order the server sent them.
 func collectingConn(t *testing.T, uri, seed string) (*natsgo.Conn, <-chan error) {
 	t.Helper()
 	errs := make(chan error, 16)
@@ -98,11 +95,6 @@ func collectingConn(t *testing.T, uri, seed string) (*natsgo.Conn, <-chan error)
 	return conn, errs
 }
 
-// refusingAuthService is a stub auth service on the hub at uri, connected as the service user whose
-// seed is serviceSeed: it refuses each authorization request, with a refusal signed by issuer and
-// sealed to the server's xkey, and counts each one once its refusal is sent. A request it cannot
-// open, decode, sign or answer counts in failed. Neither handler calls the test, which may have
-// ended by the time a request arrives.
 type refusingAuthService struct {
 	answered, failed atomic.Int64
 }
@@ -210,15 +202,6 @@ func TestAClusteredHubsSeededListenerSkipsTheCallout(t *testing.T) {
 	})
 }
 
-// admittingAuthService is a stub auth service on the hub at uri, connected as the service user
-// whose seed is serviceSeed. It admits an authorization request only when its connect options
-// carry the user a service presents, "service" (natscred.ServiceUser), and token as the password,
-// answering a user named listener/<machineID> with core.ListenerPermissions(machineID), the grant
-// the auth service answers a listener entry with (natsgrant.Listener), in the global account and
-// lapsing an hour on; it refuses every other request. Each answer is signed by issuer and sealed
-// to the server's xkey, and counted in admitted or refused once it is sent; a request it cannot
-// open, decode, sign or answer counts in failed. Neither handler calls the test, which may have
-// ended by the time a request arrives.
 type admittingAuthService struct {
 	admitted, refused, failed atomic.Int64
 }
@@ -281,10 +264,6 @@ func startAdmittingAuthService(t *testing.T, uri, serviceSeed string, issuer, cu
 	return s
 }
 
-// unsignedListenerToken is an unsigned JWT naming account, issued now and lapsing an hour on, in
-// the shape of the projected token the kubelet writes for the listener: the stub auth service
-// compares it whole, and the listener's bus reads its expiry, neither verifying it (as natscred's
-// platformToken).
 func unsignedListenerToken(account string) string {
 	encode := func(v any) string {
 		raw, _ := json.Marshal(v)
@@ -295,16 +274,11 @@ func unsignedListenerToken(account string) string {
 		encode(map[string]any{"sub": account, "iat": now.Unix(), "exp": now.Add(time.Hour).Unix()}) + ".unsigned"
 }
 
-// hubConnection is one client connection a hub's monitoring port lists with the user the server
-// authorized it as (/connz?auth=1): a static user's public key, the session user's for a client
-// presenting no credential, and the name the auth service's answer gave a client it admitted.
 type hubConnection struct {
 	Name           string `json:"name"`
 	AuthorizedUser string `json:"authorized_user"`
 }
 
-// hubConnections is the client connections server lists in state: "open", or "all", the closed
-// ones too.
 func hubConnections(t *testing.T, server *testnats.Server, state string) []hubConnection {
 	t.Helper()
 	var connz struct {
@@ -314,7 +288,6 @@ func hubConnections(t *testing.T, server *testnats.Server, state string) []hubCo
 	return connz.Connections
 }
 
-// authorizedAs is how many of connections the server authorized as user.
 func authorizedAs(connections []hubConnection, user string) int {
 	n := 0
 	for _, c := range connections {
@@ -325,7 +298,6 @@ func authorizedAs(connections []hubConnection, user string) int {
 	return n
 }
 
-// requireRunning fails the test with the process's output when it has exited.
 func requireRunning(t *testing.T, process *cmdtest.Process, name string) {
 	t.Helper()
 	select {
@@ -387,15 +359,11 @@ func TestAClusteredHubsTokenListenerIsAdmittedThroughTheCallout(t *testing.T) {
 	require.Equal(t, machineID, rendered["ENVOY_MACHINE_ID"])
 	token := unsignedListenerToken("system:serviceaccount:envoy:" + clusteredListenerName)
 
-	// hub starts the rendered authorization's server with JetStream, which the listener's stream
-	// needs, and the stub admitting token beside it.
 	hub := func(t *testing.T) (*testnats.Server, string, *admittingAuthService) {
 		t.Helper()
 		server, uri := testnats.StartConfig(t, conf, []string{"-js"}, true)
 		return server, uri, startAdmittingAuthService(t, uri, serviceSeed, issuer, curve, token, machineID)
 	}
-	// A bind failure opens no NATS connection and sends the stub no request.
-	// The listener binds before connecting (cmd/listener/main.go).
 	start := func(t *testing.T, name, natsURL, presented string) *cmdtest.Process {
 		t.Helper()
 		file := ""
@@ -474,8 +442,6 @@ func TestAClusteredHubsTokenListenerIsAdmittedThroughTheCallout(t *testing.T) {
 		t.Parallel()
 		server, uri, stub := hub(t)
 		start(t, "the listener with no token file", uri, "")
-		// The listener's connections are named envoy (internal/bus); the server's own probe of
-		// its start (testnats.StartConfig) and the stub's connection carry no name.
 		connections := testwait.Until(t, "a connection of the listener's as the session user", func() ([]hubConnection, bool) {
 			connections := hubConnections(t, server, "all")
 			return connections, slices.ContainsFunc(connections, func(c hubConnection) bool {

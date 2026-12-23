@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// modernOpsNoStream drops only the selected modern method's first call. It does
-// not invoke the real handle for that call, so no write is stored. Every later
-// call delegates to the real jetstream handle with its context and arguments.
-// The legacy handle stays unwrapped so its stated leader-read policy survives.
 type modernOpsNoStream struct {
 	jetstream.KeyValue
 	method string
@@ -118,9 +114,6 @@ func TestACreateWithinNoStreamTookIsSentAgainAndStillRefusesALiveKey(t *testing.
 			base := modernNoStreamBucket(t, "kv_within_no_stream_create_"+name, opts...)
 			method := "Create"
 			if leader {
-				// createOverMarker writes through the modern Update twin. Its
-				// first no-stream answer reads a genuinely absent key, so the
-				// callee cannot store over a marker before writtenWithin retries.
 				method = "Update"
 			}
 			kv, fault := modernNoStreamHandle(base, method)
@@ -139,8 +132,6 @@ func TestACreateWithinNoStreamTookIsSentAgainAndStillRefusesALiveKey(t *testing.
 				t.Fatalf("CreateWithin must drop one modern call and delegate its retry: sends %d, want 2", fault.sends)
 			}
 
-			// A separately faulted live-key create must still lose at the real
-			// server; returning success or replacing Create with Put cannot pass.
 			conflicting, conflictFault := modernNoStreamHandle(base, method)
 			conflictRevision, conflict := conflicting.CreateWithin(ctx, key, []byte("must not replace the created value"))
 			kept, keptErr := base.Legacy().Get(key)
@@ -177,9 +168,6 @@ func TestAnUpdateWithinNoStreamTookIsSentAgainWithItsLastRevision(t *testing.T) 
 		t.Fatalf("UpdateWithin must drop one modern call and delegate its retry: sends %d, want 2", fault.sends)
 	}
 
-	// The real stream must reject the stale, nonzero last argument after its
-	// own dropped first call. Zeroing last, using the current revision instead,
-	// or replacing the operation with Put cannot preserve this result.
 	conflicting, conflictFault := modernNoStreamHandle(base, "Update")
 	conflictRevision, conflict := conflicting.UpdateWithin(ctx, key, []byte("must not replace the updated value"), older)
 	kept, keptErr := base.Legacy().Get(key)

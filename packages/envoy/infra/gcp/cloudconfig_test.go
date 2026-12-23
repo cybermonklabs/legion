@@ -90,7 +90,6 @@ func TestCloudConfigOrdersBootcmdFilesAndUnits(t *testing.T) {
 	}
 }
 
-// indexOf returns the index of the first entry of list that holds text.
 func indexOf(t *testing.T, list []string, text string) int {
 	t.Helper()
 	for i, entry := range list {
@@ -102,7 +101,6 @@ func indexOf(t *testing.T, list []string, text string) int {
 	return -1
 }
 
-// fileOf returns the content of the cloud-config's file at path.
 func fileOf(t *testing.T, doc gcp.CloudConfig, path string) string {
 	t.Helper()
 	for _, f := range doc.WriteFiles {
@@ -288,8 +286,6 @@ func TestCloudConfigRendersTheListenersBrokerCheck(t *testing.T) {
 		"the broker check is all that is new in the document")
 }
 
-// brokerCheckVars are the three variables the listener's broker check renders, written out here
-// rather than taken from core, so a rename of one is seen in the cloud-config the VM boots on.
 var brokerCheckVars = []string{"ENVOY_AGENT_SECRETS_URL", "ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE", "ENVOY_PUBLIC_URL"}
 
 // A hub without a listener starts none and writes an empty Serve configuration. Tailscale keeps

@@ -192,10 +192,6 @@ func TestAnEmptyListEnrollsWhenK3IsDownOrUnset(t *testing.T) {
 		_, err := enrolSession(t, svc, aliceLogin, "box-alice-refused")
 		uncheckable(t, err, dispatchread.ErrBrokerRefused, "a session naming no project while Dispatch refuses the broker's account")
 	})
-	// Base #4119's cfe6a5f216 adds two answers that are neither an outage nor a refusal of the
-	// list: a member kind the broker does not know (projectaccess.ErrUnknownMemberKind), and a
-	// token file the broker cannot read, which ErrBrokerRefused now covers. The exchange mints
-	// through neither, and no session enrols through them either, naming a project or not.
 	t.Run("Dispatch answers a member kind the broker does not know", func(t *testing.T) {
 		svc := newService(t)
 		dispatch := projectaccesstest.NewServer(t, nil, map[string]string{aliceLogin: "guest"})

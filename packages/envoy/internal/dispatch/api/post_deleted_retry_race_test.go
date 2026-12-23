@@ -29,7 +29,6 @@ func TestARetryQueuedBehindADeleteOpensNoAttemptOfTheDeletedPost(t *testing.T) {
 	}
 }
 
-// readyRetryOfADeletedMention is readyMentionRetry with the comment deleted while the Retry waits.
 func readyRetryOfADeletedMention(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	listener := itemRowSessionListener(t, "steer")
@@ -63,7 +62,6 @@ func readyRetryOfADeletedMention(t *testing.T, base routeFixture) lockedItemWrit
 	return write
 }
 
-// readyRetryOfADeletedMessage is readyMessageRetry with the message deleted while the Retry waits.
 func readyRetryOfADeletedMessage(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	listener := itemRowSessionListener(t, "btw")

@@ -24,7 +24,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Expected tokens deliberately do not call the production identity constructor.
 func expectedBodyToken(body []byte) string {
 	sum := sha256.Sum256(body)
 	return "body" + hex.EncodeToString(sum[:])[:28]
@@ -172,7 +171,6 @@ func TestSignedSlackNonObjectsAndMalformedJSONGet400(t *testing.T) {
 				require.Equal(t, http.StatusUnauthorized, answer.Code, "signature verification precedes parsing")
 			}
 			require.EqualValues(t, 0, rig.Stored(t))
-			// GitHub's signed bytes remain opaque, including malformed JSON.
 			require.Equal(t, http.StatusOK, served.serve(intaketest.GitHubRequest(t, "/webhook/github", "push", "opaque", body, nil)).Code)
 			msg := intaketest.Take(t, rig.JS, delivery.GitHub, 1)[0]
 			d, err := delivery.Read(testnats.Context(t), msg, nil)

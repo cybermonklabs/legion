@@ -1,17 +1,5 @@
 package api
 
-// post_deleted_event_reads_test.go holds R2 and R3 of dispatch://INFRA-1523 on the reads of the
-// event log the census found no test of after a post's delete: each kind of a post's own event
-// that a test of the issue's feed had not written before the delete (rows 3.2-3.6, and the
-// reply's own body of 3.11), and each read of the log other than the issue's feed (1.26-1.28),
-// with the issue's feed under a validator given before a message's delete (2.3).
-//
-// Every one of them reads through readEventRows, which masks the events of a deleted post at the
-// read (attachPostMarks): the stored payload is never rewritten.
-//
-// The row numbers in subtest names and comments are the rows of the issue's surface census,
-// dispatch://INFRA-1523/artifact/surface-census-md.
-
 import (
 	"encoding/json"
 	"net/http"
@@ -49,25 +37,16 @@ func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T)
 	}
 
 	rows := []struct {
-		kind string
-		// carried is each key beside the body that the post's events carried while it stood and
-		// that gives part of it: a suggestion's replacement text.
+		kind    string
 		carried []string
-		// keeps is how many of the issue's events keep the words after the delete: the
-		// artifact.version of the accept, which named the version it made after the body.
-		keeps int
-		// write makes the post on issue and writes the row's kind of event about it, and answers
-		// the post, the id of the actor that deletes it and the delete.
-		write func(t *testing.T, issue, phrase string) (id, by string, withdraw func())
+		keeps   int
+		write   func(t *testing.T, issue, phrase string) (id, by string, withdraw func())
 	}{
-		// 3.2: the edit's event carries the new body (editComment).
 		{kind: "comment.edited", write: func(t *testing.T, issue, phrase string) (string, string, func()) {
 			created, withdraw := comment(t, issue, map[string]any{"body": "The comment as first written."})
 			editThreadComment(t, handler, created.ID, phrase+" as corrected.", "alice")
 			return created.ID, "alice", withdraw
 		}},
-		// 3.3: a session's answer to the comment that mentioned it is its own comment, whose
-		// one event is comment.answered (replyComment); the session deletes it.
 		{kind: "comment.answered", write: func(t *testing.T, issue, phrase string) (string, string, func()) {
 			mentioned := decodeMentionedComment(t, postMentionedComment(t, handler, issue, map[string]any{
 				"body": "Can this ship?", "mentions": []map[string]any{{"target": "session:s1"}},
@@ -87,21 +66,16 @@ func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T)
 				}
 			}
 		}},
-		// 3.4: a reopen's event carries the comment as it stands, body and all.
 		{kind: "comment.reopened", write: func(t *testing.T, issue, phrase string) (string, string, func()) {
 			created, withdraw := comment(t, issue, map[string]any{"body": phrase + " to reopen."})
 			act(t, created.ID, "resolve")
 			act(t, created.ID, "reopen")
 			return created.ID, "alice", withdraw
 		}},
-		// 3.5: an anchor refresh rewrites the comment's event payload from the stored row
-		// (docs/anchor_refresh.go).
 		{kind: "comment.anchor_refreshed", write: func(t *testing.T, issue, phrase string) (string, string, func()) {
 			created, withdraw := comment(t, issue, map[string]any{
 				"body": phrase + " on the fox.", "anchor": map[string]any{"artifact": "spec", "quote": "fox"},
 			})
-			// Another suggestion's accept takes the anchored text out of the document, which
-			// refreshes the anchor of this comment.
 			competing, _ := comment(t, issue, map[string]any{
 				"body": "Rename the animal.", "anchor": map[string]any{"artifact": "spec", "quote": "brown fox"},
 				"suggestion": map[string]string{"replace_with": "brown dog"},
@@ -109,8 +83,6 @@ func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T)
 			act(t, competing.ID, "accept")
 			return created.ID, "alice", withdraw
 		}},
-		// 3.6: the accept's event carries the body and the suggestion; the version the accept
-		// named after the body keeps its artifact.version event as written (R3).
 		{kind: "suggestion.accepted", carried: []string{"suggestion"}, keeps: 1, write: func(t *testing.T, issue, phrase string) (string, string, func()) {
 			created, withdraw := comment(t, issue, map[string]any{
 				"body": "Say this instead, " + phrase + ".", "anchor": map[string]any{"artifact": "spec", "quote": "quick"},
@@ -119,7 +91,6 @@ func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T)
 			act(t, created.ID, "accept")
 			return created.ID, "alice", withdraw
 		}},
-		// 3.6: the reject's event carries the body and the suggestion.
 		{kind: "suggestion.rejected", carried: []string{"suggestion"}, write: func(t *testing.T, issue, phrase string) (string, string, func()) {
 			created, withdraw := comment(t, issue, map[string]any{
 				"body": "Say this instead, " + phrase + ".", "anchor": map[string]any{"artifact": "spec", "quote": "quick"},
@@ -128,8 +99,6 @@ func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T)
 			act(t, created.ID, "reject")
 			return created.ID, "alice", withdraw
 		}},
-		// 3.11: a reply's message.answered carries its own body, which its own delete takes;
-		// the preview it froze of the message it answers is not the deleted post's.
 		{kind: "message.answered", write: func(t *testing.T, issue, phrase string) (string, string, func()) {
 			root := createIssueMessage(t, handler, issue, map[string]any{"body": "Is the build green?"}, "bob")
 			reply := createIssueMessage(t, handler, issue, map[string]any{"body": phrase + ", it is green.", "in_reply_to": root.ID}, "alice")
@@ -218,8 +187,6 @@ func TestEveryReadOfTheEventLogGivesADeletedPostsEventsWithTheMarkAndNoBody(t *t
 		phrase: "zarquonloggedmessage",
 	}
 
-	// socketReplay is a socket of alice's subscribed to the event feed after since, and every
-	// event it is sent until one of each kind of want has arrived, as one JSON array.
 	socketReplay := func(t *testing.T, sub string, want ...string) []byte {
 		t.Helper()
 		client := rig.dialBuild(t, "dev", asUser("alice"))
@@ -240,8 +207,6 @@ func TestEveryReadOfTheEventLogGivesADeletedPostsEventsWithTheMarkAndNoBody(t *t
 		}
 		return encoded
 	}
-	// logRead is GET /api/v1/events/log, read once the horizon holds an event of each kind of
-	// want, as one JSON array of the log's events.
 	logRead := func(t *testing.T, want ...string) []byte {
 		t.Helper()
 		rows, byID := readEventLogBehindHorizon(t, handler, database, "the event log holding "+strings.Join(want, " and "), func(rows []eventLogRow) bool {
@@ -266,8 +231,6 @@ func TestEveryReadOfTheEventLogGivesADeletedPostsEventsWithTheMarkAndNoBody(t *t
 		}
 		return encoded
 	}
-	// feedETag is the validator the issue's feed gave before the delete, which the read after it
-	// is made under.
 	var feedETag string
 	feedRead := func(t *testing.T, deleted bool) []byte {
 		t.Helper()
@@ -287,12 +250,10 @@ func TestEveryReadOfTheEventLogGivesADeletedPostsEventsWithTheMarkAndNoBody(t *t
 	}
 
 	rows := []struct {
-		read  string
-		posts []logged
-		// answer is the read made before the delete, or after it where deleted is set.
+		read   string
+		posts  []logged
 		answer func(t *testing.T, deleted bool) []byte
 	}{
-		// attachPostMarks, through readEvents of the document's owner.
 		{"1.26 GET /api/v1/artifacts/{id}/events", []logged{comment}, func(t *testing.T, _ bool) []byte {
 			response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/events", nil, "alice")
 			if response.Code != http.StatusOK {
@@ -300,23 +261,18 @@ func TestEveryReadOfTheEventLogGivesADeletedPostsEventsWithTheMarkAndNoBody(t *t
 			}
 			return response.Body.Bytes()
 		}},
-		// attachPostMarks, through readEventsAfterID.
 		{"1.27 GET /api/v1/events/log", []logged{comment, message}, func(t *testing.T, deleted bool) []byte {
 			if deleted {
 				return logRead(t, "comment.deleted", "message.deleted")
 			}
 			return logRead(t, "comment.created", "message.created")
 		}},
-		// attachPostMarks, through replayThrough's readEventsAfterID and the relay's
-		// readEventsAfterIDOnLog.
 		{"1.28 GET /ws/live, the events view's replay", []logged{comment, message}, func(t *testing.T, deleted bool) []byte {
 			if deleted {
 				return socketReplay(t, "after", "comment.deleted", "message.deleted")
 			}
 			return socketReplay(t, "before", "comment.created", "message.created")
 		}},
-		// attachPostMarks, through readEvents of the issue; the delete appends message.deleted,
-		// which moves the validator (eventFeedETag).
 		{"2.3 GET /api/v1/issues/{key}/events under the ETag given before a message's delete", []logged{message}, feedRead},
 	}
 	for _, row := range rows {

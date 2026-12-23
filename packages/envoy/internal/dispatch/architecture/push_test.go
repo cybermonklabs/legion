@@ -29,10 +29,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// waitForPushWorkers returns once nothing of importer's runs: no push worker and no flight. A
-// worker is counted in importer.running from before its goroutine starts until it returns, and a
-// flight until it has answered, so once every Pushed call has returned this is "every push worker
-// has returned". It fails the test rather than hang when one never does.
 func waitForPushWorkers(t *testing.T, importer *Importer) {
 	t.Helper()
 	idle := make(chan struct{})
@@ -43,15 +39,12 @@ func waitForPushWorkers(t *testing.T, importer *Importer) {
 	testwait.Receive(t, "every push worker and flight to return", idle)
 }
 
-// pendingPushes counts the sources whose push worker importer still holds an entry for.
 func pendingPushes(importer *Importer) int {
 	importer.pushMu.Lock()
 	defer importer.pushMu.Unlock()
 	return len(importer.pushes)
 }
 
-// capturePushLogs makes a buffer the default logger's sink, as JSON lines, until the test ends,
-// and answers it. The push workers log from goroutines of their own, so the buffer is locked.
 func capturePushLogs(t *testing.T) *logtest.Buffer {
 	t.Helper()
 	logged := &logtest.Buffer{}
@@ -59,8 +52,6 @@ func capturePushLogs(t *testing.T) *logtest.Buffer {
 	return logged
 }
 
-// pushWarning is the one WARN line of logged whose message is msg, with want's fields as want
-// holds them, and fails the test where the log holds no such line or more than one.
 func pushWarning(t *testing.T, logged *logtest.Buffer, msg string, want map[string]any) {
 	t.Helper()
 	var found []map[string]any
@@ -86,12 +77,6 @@ func pushWarning(t *testing.T, logged *logtest.Buffer, msg string, want map[stri
 	}
 }
 
-// headClock is a fake GitHub's handler that keeps when its latest branch-head lookup arrived. An
-// import covers only the pushes recorded no later than it issued its head lookup
-// (syncFlight.headAt), and a push is recorded after the test asked for it, so an import that
-// covered a push looked the head up after the push was asked for. A last lookup that arrived
-// before the newest ask therefore proves a lost push. A last lookup that arrived after it is a
-// necessary condition only, and no proof that every push was covered.
 type headClock struct {
 	next http.Handler
 
@@ -303,7 +288,6 @@ func TestAPushWorkerStoppedByCloseSaysWhichPushesNoImportCovered(t *testing.T) {
 	if _, heads := fake.lookups(); heads-before != 1 {
 		t.Fatalf("the push's import held in its blob read cost %d head lookups; want 1: it looked the head up before the hold", heads-before)
 	}
-	// Close ends the held read by cancelling its request, and waits for the worker.
 	testwait.Returns(t, "Close to return after ending the push's held import and waiting for its worker", importer.Close)
 
 	if left := pendingPushes(importer); left != 0 {
@@ -385,7 +369,6 @@ func TestAPushWhoseImportFailsOnTheDatabaseLeavesItsSourceDue(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("make the database refuse the write of an import failure: %v", err)
 	}
-	// No request to the fake is in flight once the pass has returned.
 	fake.branchMissing = true
 	pushImport(t, importer)
 	if recorded := recordedImport(t, database); recorded != fake.commit {
@@ -400,9 +383,6 @@ func TestAPushWhoseImportFailsOnTheDatabaseLeavesItsSourceDue(t *testing.T) {
 	}
 }
 
-// seedPush records one push of main against CORE's source from archRepo on importer, at at, as
-// recordPush records the push that starts a worker, but starts none: the test plays the worker's
-// part. It answers the source's key.
 func seedPush(importer *Importer, at time.Time) string {
 	key := syncKey("CORE", archRepo)
 	importer.pushMu.Lock()
@@ -486,20 +466,15 @@ func TestAPushDuringAWorkersLastLookIsNotLost(t *testing.T) {
 	ctx := context.Background()
 	fake := &fakeSource{t: t, files: validFiles()}
 	_, database := newImporterFixture(t, fake)
-	// The fixture's own importer stays idle: this one asks the same fake through a clock of its
-	// head lookups.
 	heads := &headClock{next: fake.handler()}
 	importer := NewImporter(database, newGitHubClient(t, heads), events.NewBroker())
 	t.Cleanup(importer.Close)
-	// After the first import every import is the unchanged-head refresh, a short one, so a round
-	// holds several imports and several last looks for the pushes to race.
 	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
 		t.Fatalf("first import: %v", err)
 	}
 
 	const rounds, pushers, pushesEach = 10, 8, 20
 	for round := range rounds {
-		// asked[p] is when pusher p last asked for a push: no earlier than that push's record.
 		asked := make([]time.Time, pushers)
 		var group sync.WaitGroup
 		for p := range pushers {
@@ -527,32 +502,14 @@ func TestAPushDuringAWorkersLastLookIsNotLost(t *testing.T) {
 	}
 }
 
-// pushFixture is GitHub's push event as the webhook's fixtures hold it (packages/envoy/scripts).
 const pushFixture = "../../../scripts/fixtures/github/push.json"
 
-// pushBus is the way a push of GitHub's reaches the importer in the server: a NATS server, the
-// delivery intakes (delivery.StartIntakes), which hand each push of a branch to the importer, and
-// a bus.Connect publisher on the stream bustest.ProvisionStream provisions. It publishes each
-// push as Envoy's webhook does.
 type pushBus struct {
 	publisher *bus.Client
-	// sent counts the pushes published so far; it numbers each push's delivery id.
-	sent int
-	// stop stops the intakes and returns once they have stopped, their holds released; the test's
-	// cleanup calls it too, and a second call returns once the first has (delivery.StartIntakes).
-	stop func()
+	sent      int
+	stop      func()
 }
 
-// startPushBus starts a NATS server of the test's own and the real intakes on it, with importer
-// as what the delivery intake hands a push of a branch to, and returns once that intake has bound
-// its durable, so a push published after it is delivered at once. No delivery settings are saved:
-// the delivery intake binds its durable and routes a push whatever the settings say (delivery's
-// Intake.Run), and a push's handler reads none of them (delivery's handlePushEnvelope). The
-// intakes read GitHub through the importer's own App client, as the server's do, and a push costs
-// them no call of theirs.
-// architecture.Run is not started, so no timer pass imports anything: every import the test sees
-// is one a push or the test itself started. The intakes stop before the importer closes, and the
-// pool with it, because newImporterFixture registered its cleanups first.
 func startPushBus(t *testing.T, importer *Importer, database *store.Store) *pushBus {
 	t.Helper()
 	_, natsURL := testnats.Start(t)
@@ -591,13 +548,6 @@ func startPushBus(t *testing.T, importer *Importer, database *store.Store) *push
 	return pushes
 }
 
-// push publishes the one envelope Envoy's webhook makes of GitHub's push of ref to owner/name: the
-// push fixture with its repository and ref set to these, normalized and checked as the webhook
-// normalizes and checks it (contracts.GithubEnvelopes, Envelope.Validate), on the envelope's own
-// topic. Each push takes a delivery id of its own: the bus stores a GitHub envelope under a
-// message id made of its dedupe key, which holds the delivery id, and its topic, so two pushes of
-// one ref under one id would be stored once. The ids need only differ within this bus's stream,
-// which no other test shares.
 func (b *pushBus) push(t *testing.T, owner, name, ref string) {
 	t.Helper()
 	raw, err := os.ReadFile(pushFixture)
@@ -628,14 +578,6 @@ func (b *pushBus) push(t *testing.T, owner, name, ref string) {
 	}
 }
 
-// awaitHandedOver returns once the delivery intake has been handed every message the stream holds
-// and has acknowledged each: its durable has nothing pending, nothing awaiting acknowledgement, and
-// its acknowledgement floor at the stream's last sequence. The intake acknowledges a push only
-// after the importer's Pushed has returned, and Pushed counts each worker it starts before it
-// returns, so once this returns every push published so far has reached the importer, and
-// waitForPushWorkers then waits out every import those pushes started. A later push is no such
-// fence for an earlier one, because the intake handles the pushes of different repositories (two
-// intake keys) at the same time.
 func (b *pushBus) awaitHandedOver(t *testing.T) {
 	t.Helper()
 	stream, err := b.publisher.JS().StreamInfo(bus.Stream)
@@ -649,7 +591,6 @@ func (b *pushBus) awaitHandedOver(t *testing.T) {
 	})
 }
 
-// durable says what the NATS server holds of the delivery intake's durable, for a failure's text.
 func (b *pushBus) durable() string {
 	info, err := b.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 	if err != nil {
@@ -659,8 +600,6 @@ func (b *pushBus) durable() string {
 		info.PushBound, info.Delivered.Stream, info.AckFloor.Stream, info.NumPending, info.NumAckPending)
 }
 
-// recordedImport is what CORE's source from archRepo last recorded: its commit, or "never
-// imported", and its error, when it holds one.
 func recordedImport(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var recorded string
@@ -673,11 +612,6 @@ func recordedImport(t *testing.T, database *store.Store) string {
 	return recorded
 }
 
-// movedSource is newImporterFixture's source imported once, at commitOne, whose branch has since
-// moved to commitTwo with another tree, and whose fake holds every blob read from here on. So the
-// next import of it looks the head up, reads the new tree and stops at the hold: held after its
-// head lookup, where a push that arrives is no longer one that import covers (Pushed). It answers
-// the head lookups made so far, from which the caller counts its own.
 func movedSource(t *testing.T) (*fakeSource, *Importer, *store.Store, int) {
 	t.Helper()
 	fake := &fakeSource{t: t, files: validFiles()}
@@ -685,8 +619,6 @@ func movedSource(t *testing.T) (*fakeSource, *Importer, *store.Store, int) {
 	if _, err := importer.Sync(context.Background(), "CORE", archRepo); err != nil {
 		t.Fatalf("import the source at %s: %v", commitOne, err)
 	}
-	// Once Sync has answered, no request to the fake is in flight, so its fields change under no
-	// reader.
 	fake.commit, fake.files, fake.holdArchBlobs = commitTwo, infraFiles(), true
 	_, heads := fake.lookups()
 	return fake, importer, database, heads
@@ -760,8 +692,6 @@ func TestAPushToAComponentSourceStartsItsImport(t *testing.T) {
 		for range 3 {
 			pushes.push(t, "legion", "arch", "refs/heads/main")
 		}
-		// Every one of the three has reached the importer while the import the first push
-		// started is still held.
 		pushes.awaitHandedOver(t)
 		if _, heads := fake.lookups(); heads-before != 1 {
 			t.Fatalf("while the first push's import is held, four pushes cost %d head lookups; want 1: the held import's", heads-before)
@@ -780,13 +710,11 @@ func TestAPushToAComponentSourceStartsItsImport(t *testing.T) {
 		fake, importer, database, before := movedSource(t)
 		pushes := startPushBus(t, importer, database)
 
-		// The timer's pass imports each source by Sync (syncAll), as this import does.
 		timed := syncInBackground(importer)
 		fake.blobs.waitHeld(t)
 		for range 3 {
 			pushes.push(t, "legion", "arch", "refs/heads/main")
 		}
-		// Every one of the three has reached the importer while the five-minute import is held.
 		pushes.awaitHandedOver(t)
 		if _, heads := fake.lookups(); heads-before != 1 {
 			t.Fatalf("while the five-minute import is held, three pushes cost %d head lookups; want 1: the held import's", heads-before)

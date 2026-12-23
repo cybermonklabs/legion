@@ -14,18 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
-// The sessions a database written before the store existed names and no write of the store
-// recorded: the session that opened an ask, a second session that follows it, and a session an
-// ask.follower_added event named and that no longer follows.
 const (
 	preStoreAsker    = "ses_backfill_asker"
 	preStoreFollower = "ses_backfill_follower"
 	preStoreLeft     = "ses_backfill_left"
 )
 
-// seedPreStoreFollowers writes, as a build of the release before the store writes them, an ask a
-// session opened on CENS-1, its two follower rows and the event of a follower since removed, and
-// answers that event.
 func seedPreStoreFollowers(t *testing.T, writes addressingWrites) model.Event {
 	t.Helper()
 	ctx := context.Background()
@@ -107,16 +101,6 @@ func TestTheBackfillGivesEverySessionTheCensusNamesItsNode(t *testing.T) {
 	}
 }
 
-// requireTheSessionBatchLockOrder holds writeSessionBatch to its steps. The batch writes the node
-// of each session the census names that the store holds none of, as one statement on a pooled
-// connection: a session has no projection row, and the batch takes no owner lock and appends no
-// event. The two sessions' nodes are held as rows other transactions inserted and have not
-// committed, and the batch must queue behind them in ascending id, whatever order it read them in.
-// The issue's owner lock is held throughout, and the batch never queues behind it. The test
-// follows the session pass alone (backfillSessions): the asks and follower passes Backfill runs
-// after it take that lock, as the owner of the ask and the follower rows they state
-// (TestTheAskBatchesTakeEveryOwnerRowBeforeTheirRows), and following them would read their lock as
-// the session batch's.
 func requireTheSessionBatchLockOrder(t *testing.T) {
 	writes := newAddressingWrites(t)
 	database := writes.database

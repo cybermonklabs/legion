@@ -17,16 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// preStoreDocument is one document as a build before the node and tuple store left it: its id,
-// its address, and one document_blocks row per block that names no node.
 type preStoreDocument struct {
 	artifactID, refKey string
 }
 
-// seedPreStoreDocument writes issue CORE-1 with one document at version 1 and a document_blocks
-// row for each of blockIDs, each naming no node, which is what the backfill reads. The version
-// carries markdown, so migration 0122's trigger gives the document its document_block_versions
-// row, as a version gives one in production.
 func seedPreStoreDocument(t *testing.T, database *store.Store, blockIDs ...string) preStoreDocument {
 	t.Helper()
 	ctx := context.Background()
@@ -68,32 +62,22 @@ func seedPreStoreDocument(t *testing.T, database *store.Store, blockIDs ...strin
 	return document
 }
 
-// backfillAnswer is what one run of Backfill answered.
 type backfillAnswer struct {
 	report BackfillReport
 	err    error
 }
 
-// backfillRun is a run a test starts on a connection of its own (startRun): the whole Backfill
-// (wholeBackfill), or one pass of it.
 type backfillRun func(ctx context.Context, database *store.Store) (BackfillReport, error)
 
-// wholeBackfill is Backfill as a run, writing its report nowhere.
 func wholeBackfill(ctx context.Context, database *store.Store) (BackfillReport, error) {
 	return Backfill(ctx, database, io.Discard)
 }
 
-// startBackfill runs Backfill on a pool of one connection, off the test's goroutine, and answers
-// that connection's backend process id and the channel the run's answer arrives on. One
-// connection is what lets the test watch the run's own backend: every statement of the run
-// goes through it, and a session queued on the same lock with anything else is never taken for
-// it.
 func startBackfill(t *testing.T, database *store.Store) (uint32, <-chan backfillAnswer) {
 	t.Helper()
 	return startRun(t, database, wholeBackfill)
 }
 
-// startRun is startBackfill of run.
 func startRun(t *testing.T, database *store.Store, run backfillRun) (uint32, <-chan backfillAnswer) {
 	t.Helper()
 	backfiller := storetest.SingleConnection(t, database)
@@ -109,8 +93,6 @@ func startRun(t *testing.T, database *store.Store, run backfillRun) (uint32, <-c
 	return pid, answered
 }
 
-// awaitBackfill waits for the run's answer once the lock it waited on is released, and fails the
-// test if the run failed or did not finish.
 func awaitBackfill(t *testing.T, answered <-chan backfillAnswer) BackfillReport {
 	t.Helper()
 	answer := testwait.Receive(t, "the backfill to finish once the lock it waited on was released", answered)
@@ -120,7 +102,6 @@ func awaitBackfill(t *testing.T, answered <-chan backfillAnswer) BackfillReport 
 	return answer.report
 }
 
-// blockKind is the block kind's line of a backfill report.
 func blockKind(t *testing.T, report BackfillReport) KindBackfill {
 	t.Helper()
 	for _, done := range report.Kinds {
@@ -212,16 +193,11 @@ func TestTheBackfillWritesNoNodeForABlockAVersionDeletedWhileItWaited(t *testing
 			state, memberships, nodeKind, nodeAddress, refs.BlockNodeKind, kept)
 	}
 
-	// The report counts what the run wrote: one row, one node, its in_document tuple and the
-	// three base attributes its insert stated - visibility, state and the document's project -
-	// and one document owed a block index.
 	if blocks := blockKind(t, report); blocks.Rows != 1 || blocks.Nodes != 1 || blocks.Tuples != 4 ||
 		blocks.Owed != 1 || !blocks.Complete {
 		t.Errorf("the backfill reports %#v for blocks, want 1 row, 1 node, 4 tuples, 1 document owed and the cutover complete", blocks)
 	}
 
-	// The lock it waited at is the owner lock, the first of the two R23 names, which is the one
-	// the version write took first.
 	if !strings.HasPrefix(strings.ToLower(waited), lockstep.OwnerLockStatement) {
 		t.Errorf("the backfill waited behind the version write at %q, want the document's owner lock (%q)", waited, lockstep.OwnerLockStatement)
 	}
@@ -356,12 +332,9 @@ func TestTheBackfillStatesNoMentionAVersionDeletedWhileItWaited(t *testing.T) {
 	if nodeKind == nil || *nodeKind != refs.BlockNodeKind || nodeAddress == nil || *nodeAddress != block {
 		t.Errorf("the kept reference names (%v, %v), want (%s, %s)", nodeKind, nodeAddress, refs.BlockNodeKind, block)
 	}
-	// The report counts what the run wrote: the kept reference and its one tuple.
 	if done := reportedKind(t, report, "block_ref"); done.Rows != 1 || done.Tuples != 1 || !done.Complete {
 		t.Errorf("the backfill reports %#v for block references, want 1 row, 1 tuple and the cutover complete", done)
 	}
-	// The lock it waited at is the owner lock, the first of the two R23 names, which is the one the
-	// version write took first.
 	if !strings.HasPrefix(strings.ToLower(waited), lockstep.OwnerLockStatement) {
 		t.Errorf("the backfill waited behind the version write at %q, want the document's owner lock (%q)", waited, lockstep.OwnerLockStatement)
 	}

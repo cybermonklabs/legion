@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// jsonLogger is a JSON logger over a buffer, the shape of the one the listener hands a watcher, and
-// a reader that decodes its records back, so a test asserts a line's fields rather than its
-// rendering. Nothing reaches it through slog.Default(): a line the watcher writes anywhere but its
-// own logger is missing here.
 func jsonLogger(t *testing.T) (*slog.Logger, func() []map[string]any) {
 	t.Helper()
 	logs := &lockedBuffer{}
@@ -41,7 +37,6 @@ func jsonLogger(t *testing.T) (*slog.Logger, func() []map[string]any) {
 
 type lockedBuffer = logtest.Buffer
 
-// record returns the one record whose msg is msg, failing when there is none or more than one.
 func record(t *testing.T, records []map[string]any, msg string) map[string]any {
 	t.Helper()
 	var found []map[string]any
@@ -155,7 +150,6 @@ func TestATimedOutWarmUpSaysSoAndIsReadAgainByTheWatcher(t *testing.T) {
 	if err := w.Servable(); !errors.Is(err, kvwatch.ErrRefilling) || len(into.completions()) != 0 {
 		t.Fatalf("after the timed-out warm-up: Servable %v, %d reads completed; want %v and none", err, len(into.completions()), kvwatch.ErrRefilling)
 	}
-	// The watcher is live: a key written after the timeout still reaches the cache.
 	if _, err := kv.Put("after-the-timeout", []byte("1")); err != nil {
 		t.Fatalf("put after-the-timeout: %v", err)
 	}

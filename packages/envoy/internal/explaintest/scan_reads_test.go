@@ -8,26 +8,10 @@ import (
 	"testing"
 )
 
-// bitmapOrPlan is testdata/bitmap_or_scan_reads.json, PostgreSQL 18.7's `EXPLAIN (ANALYZE,
-// BUFFERS, FORMAT JSON)` of a nested loop that reads t once for each of u's ten rows by a bitmap
-// heap scan over a BitmapOr of two Bitmap Index Scans: one of t_a keyed by the outer row, and one
-// that reads the partial index t_b7 whole, with no Index Cond, since the index's predicate is its
-// arm's own condition. The heap scan's Filter removes rows, and u, which no index keys, is read by
-// a Seq Scan. It was captured at commit 76acf10ae5f7 of cybermonklabs/legion, on the server
-// LEGION_TEST_PG_DSN names, whose `select version()` answers "PostgreSQL 18.7 (Debian
-// 18.7-1.pgdg13+5) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit", by:
-//
-//	psql "$LEGION_TEST_PG_DSN" -X -q -At -o testdata/bitmap_or_scan_reads.json -f capture.sql
-//
-// where capture.sql is:
-//
-//	create temp table t as select g as a, g % 100 as b from generate_series(1, 100000) g; create index t_a on t (a); create index t_b7 on t (a) where b = 7; create temp table u as select g as x from generate_series(1, 10) g; analyze t; analyze u; set enable_seqscan = off; set enable_indexscan = off; explain (analyze, buffers, format json) select u.x, t.a from u, t where (t.a < u.x * 10 or t.b = 7) and t.a % 3 = 0;
 const bitmapOrPlan = "testdata/bitmap_or_scan_reads.json"
 
-// bitmapRecheckPlan is a lossy bitmap heap scan: its recheck discards some rows.
 const bitmapRecheckPlan = "testdata/bitmap_recheck.json"
 
-// fixturePlan is the one plan of the fixture at path.
 func fixturePlan(t *testing.T, path string) json.RawMessage {
 	t.Helper()
 	raw, err := os.ReadFile(path)

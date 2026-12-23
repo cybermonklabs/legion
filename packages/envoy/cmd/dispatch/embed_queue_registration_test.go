@@ -20,27 +20,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The lines of a process's own log the row below reads, as the binary writes them.
 const (
-	// registeredLine is joinRegistry's, once the process's row is written.
-	registeredLine = `msg="dispatch: registered this server process"`
-	// embeddingQueueLaunchLine is startEmbeddingQueue's synchronous log on the boot goroutine.
+	registeredLine           = `msg="dispatch: registered this server process"`
 	embeddingQueueLaunchLine = `msg="dispatch: starting embedding queue"`
-	// coveragePassLine is the embedding queue's boot coverage pass (embedqueue.Cover), which
-	// names the identity the process looked up as active (activeIdentity) and how many other
-	// identities' vectors it dropped (foreignVectorsDropped). Both INFO lines of the pass hold it:
-	// the one with the search coverage counts and the one logged while the counts loop has not
-	// filled them yet, since the pass can run before that loop's first fill.
-	coveragePassLine = `level=INFO msg="dispatch embedqueue: coverage pass`
+	coveragePassLine         = `level=INFO msg="dispatch embedqueue: coverage pass`
 )
 
-// seededEmbeddedAt is when every seeded vector says it was embedded: long before the row runs,
-// so a vector the row's processes dropped and embedded again is told from the one seeded.
 var seededEmbeddedAt = time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// retiredIdentity is the identity embedder_active records when the row starts: an embedder no
-// process of the row is configured with, as one a fleet ran before every process carrying it
-// left.
 const retiredIdentity = "azure:retired.example/embed-v-4-0"
 
 // Two processes that start at once with different embedders, while no live process carries an
@@ -71,8 +58,6 @@ const retiredIdentity = "azure:retired.example/embed-v-4-0"
 //
 //nolint:paralleltest // both refusals must be observed and the peer deleted before either process gives up admission, processes.LiveWindow and one processes.HeartbeatInterval after its first refusal, on the wall clock.
 func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVectors(t *testing.T) {
-	// Both processes run at once, so the test reserves both slots before its first start, and
-	// neither start sets requireRunsAlone's marker in the environment cmdtest.Build's memo key holds.
 	dispatchSlots.reserve(t, 2)
 	database := storetest.Open(t)
 	fake := startAzureEmbeddingsFake(t)
@@ -101,8 +86,6 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 	}
 	names := []string{"A", "B"}
 
-	// The synchronous queue-launch lines show an early launch even if neither queue goroutine
-	// runs here.
 	for _, name := range names {
 		named[name].awaitLog(t, registryRefusalLine)
 	}
@@ -157,8 +140,6 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 	}
 }
 
-// logAttributes is every key=value of one slog text line (logAttribute), a quoted value unquoted,
-// and the first of a key that repeats.
 func logAttributes(line string) map[string]string {
 	attributes := map[string]string{}
 	for _, match := range logAttribute.FindAllStringSubmatch(line, -1) {
@@ -173,10 +154,6 @@ func logAttributes(line string) map[string]string {
 	return attributes
 }
 
-// seedWindowVectors writes count comment windows holding a vector identity made, embedded at
-// their current text at seededEmbeddedAt, and returns their ids. The windows belong to no
-// comment: the coverage pass builds and repairs no window, so only its identity steps touch them,
-// and the queue has nothing to embed in them while they hold their vector.
 func seedWindowVectors(t *testing.T, database *store.Store, identity string, count int) []string {
 	t.Helper()
 	vector := make([]float32, embed.Dimension)
@@ -200,8 +177,6 @@ func seedWindowVectors(t *testing.T, database *store.Store, identity string, cou
 	return ids
 }
 
-// droppedVectors is each of ids whose row no longer holds the vector identity made at
-// seededEmbeddedAt: a vector dropped, whether or not it has been embedded again since.
 func droppedVectors(t *testing.T, database *store.Store, ids []string, identity string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -219,16 +194,11 @@ func droppedVectors(t *testing.T, database *store.Store, ids []string, identity 
 	return dropped
 }
 
-// azureEmbeddingsFake is an Azure AI Foundry embeddings endpoint on loopback over TLS, which
-// answers every deployment's every call with one unit vector per text, and the file of its
-// certificate, which a process trusts through SSL_CERT_FILE as it trusts a real endpoint's
-// authority: the process's embedder is the one DISPATCH_EMBEDDER=azure builds, unchanged.
 type azureEmbeddingsFake struct {
 	endpoint string
 	roots    string
 }
 
-// startAzureEmbeddingsFake serves the fake until the test ends.
 func startAzureEmbeddingsFake(t *testing.T) *azureEmbeddingsFake {
 	t.Helper()
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -262,7 +232,6 @@ func startAzureEmbeddingsFake(t *testing.T) *azureEmbeddingsFake {
 	return &azureEmbeddingsFake{endpoint: server.URL + "/models", roots: roots}
 }
 
-// settings is the environment that gives a process the fake's deployment as its embedder.
 func (f *azureEmbeddingsFake) settings(deployment string) map[string]string {
 	return map[string]string{
 		"DISPATCH_EMBEDDER":                      "azure",
@@ -274,11 +243,8 @@ func (f *azureEmbeddingsFake) settings(deployment string) map[string]string {
 	}
 }
 
-// fakeAzureEmbedKey is the key every process of the fake is given; the fake checks none.
 const fakeAzureEmbedKey = "azure-fake-key"
 
-// identity is the identity a process given settings(deployment) registers and embeds as, read
-// from the embedder that setting builds (azureEmbedderFor), as the process builds it.
 func (f *azureEmbeddingsFake) identity(t *testing.T, deployment string) string {
 	t.Helper()
 	return azureEmbedderFor(t, f.settings(deployment)).Identity()

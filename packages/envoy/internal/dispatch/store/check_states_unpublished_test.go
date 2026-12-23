@@ -2,8 +2,6 @@ package store
 
 import "testing"
 
-// The two migrations of the indexes of the check-state rows no check.state_changed event carried:
-// check_states_unpublished, then check_state_sets_unpublished.
 const (
 	checkStatesUnpublishedVersion    = 20261217070053
 	checkStateSetsUnpublishedVersion = 20261217070054

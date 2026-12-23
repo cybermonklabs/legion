@@ -45,7 +45,6 @@ func TestASendBackThatWaitedOnChildrenIsCounted(t *testing.T) {
 		observeString(legion.FieldPhase, hour(0), "implementing").
 		observeString(legion.FieldPhase, hour(1), "testing").
 		observeString(legion.FieldPhase, hour(2), "reviewing").
-		// The reviewer requested changes while a child of the issue was open.
 		observeString(legion.FieldPhase, hour(3), "awaiting_children").
 		observeString(legion.FieldPhase, hour(5), "implementing").
 		observeString(legion.FieldPhase, hour(6), "testing").
@@ -90,7 +89,6 @@ func TestASendBackOutOfRetroIsCountedOnTheObservedTimeline(t *testing.T) {
 		observeString(legion.FieldPhase, hour(1), "testing").
 		observeString(legion.FieldPhase, hour(2), "reviewing").
 		observeString(legion.FieldPhase, hour(3), "retro").
-		// The head started conflicting with its base during retro.
 		observeString(legion.FieldPhase, hour(4), "implementing").
 		observeString(legion.FieldPhase, hour(6), "done")
 	straight := newIssue("INFRA-2").worked("implementer", hour(0)).closedAt(hour(6)).
@@ -122,7 +120,6 @@ func TestAMoveFromTestingBackToImplementingIsASendBackOnTheObservedTimeline(t *t
 	issue := newIssue("INFRA-1").worked("implementer", hour(0)).closedAt(hour(5)).
 		observeString(legion.FieldPhase, hour(0), "implementing").
 		observeString(legion.FieldPhase, hour(1), "testing").
-		// The tester failed the change.
 		observeString(legion.FieldPhase, hour(2), "implementing").
 		observeString(legion.FieldPhase, hour(3), "testing")
 	if row := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll).fact(t, "INFRA-1"); !row.SentBack {

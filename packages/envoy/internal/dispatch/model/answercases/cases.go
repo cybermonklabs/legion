@@ -15,15 +15,12 @@ import (
 // writes it, null where the answer holds none, each decoded too, and the one line
 // model.AskAnswer.Line renders the answer as.
 type Case struct {
-	Name string
-	// Selected and Text are the row's labels and text as it writes them, for a test that stores
-	// them as a row or a payload holds them: a null rides as null.
+	Name     string
 	Selected json.RawMessage
 	Text     json.RawMessage
-	// Labels and Written are the two decoded: nil where the row writes null.
-	Labels  []string
-	Written *string
-	Line    string
+	Labels   []string
+	Written  *string
+	Line     string
 }
 
 // Read decodes the table at path, which the calling test names relative to its own

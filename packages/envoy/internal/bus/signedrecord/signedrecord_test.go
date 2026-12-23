@@ -172,8 +172,6 @@ func TestTheFloorAdmitsWithoutMovingAndKeepsTheLatestSigningTime(t *testing.T) {
 	if !errors.Is(err, signedrecord.ErrBackdated) {
 		t.Errorf("after gen 3 signed 4 minutes before gen 2, gen 4 signed 6 minutes before gen 2 was read as %v, want ErrBackdated", err)
 	} else if !strings.Contains(err.Error(), "before gen 2 signed at") || !strings.Contains(err.Error(), "12:00:00") {
-		// The refusal names the gen whose time it judged by, gen 2, not the floor's gen 3, whose time
-		// is 4 minutes earlier: fails while it prints gen 3 beside gen 2's time, as at 3d48321338.
 		t.Errorf("the refusal %q does not name gen 2 and its time, the latest signing time accepted", err)
 	}
 }

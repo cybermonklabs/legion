@@ -24,9 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// chunkSubjects is how many subjects under the chunk keys the known-session bucket's stream holds a
-// message on: live chunks and the markers replaced chunks left, read from the stream itself. The
-// read waits as long as the test's own waits (testnats.MaxWait), not nats.go's five seconds.
 func chunkSubjects(t *testing.T, conn *nats.Conn) int {
 	t.Helper()
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -67,11 +64,6 @@ func TestTheKnownSessionStoresMarkerPassRunsOnItsTimerClock(t *testing.T) {
 	requireKnownTopics(t, "the store after its background marker pass", rig.known, "ses_known_marked", kvchunktest.Topics("second", 400))
 }
 
-// markerRig is a tracing NATS server of a 64 KiB max payload whose one user may publish to
-// everything but deny, and the known-session store on it with a record clock the test moves and a
-// fake timer clock held until the test moves it. The session ses_known_marked has one replaced
-// chunk generation whose markers the watcher has delivered and whose grace has passed on the
-// record clock.
 type markerRig struct {
 	srv    *testnats.Server
 	conn   *nats.Conn
@@ -93,12 +85,6 @@ func newMarkerRig(t *testing.T, deny ...string) markerRig {
 		"{ publish: { allow: [\">\"], deny: [%s] }, subscribe: { allow: [\">\"] } } } ]\n}\n",
 		kvchunktest.MaxPayload, public, strings.Join(quoted, ", "))
 	srv, uri := testnats.StartConfig(t, config, []string{"-DV", "-js"}, false)
-	// A held bus client, not a raw connection: the serving open's second request, the jetstream
-	// handle's STREAM.INFO, is bounded by the owning client's bucket-read timeout, and on a
-	// connection no client owns that is bus.RequestTimeout's 10 s on the wall clock, which no
-	// option of the store's reaches (bus.wrapKeyValue). The client's clock is held until the test's
-	// give-up, and it closes with the test (bustest.Client). Its credential is the grant's seed
-	// alone, read from the environment the client is given, not the machine's.
 	conn := bustest.Fixture(bustest.HeldClient(t, uri, bus.WithEnvironment(testnats.SeedOnly(seed))).Connection())
 	clock := &knownClock{at: time.Now()}
 	timers := clocktest.New(clock.Now())
@@ -134,8 +120,6 @@ func newMarkerRig(t *testing.T, deny ...string) markerRig {
 		due := len(known.markers.Due(clock.Now()))
 		return due, due == replaced
 	})
-	// Inside the grace, a pass purges nothing: another listener's watcher may not have dropped the
-	// chunk yet.
 	clock.set(clock.Now().Add(kvchunk.MarkerGrace - time.Second))
 	if purged, err := known.purgeChunkMarkers(testwait.Context(t)); err != nil || purged != 0 {
 		t.Fatalf("a pass inside the grace purged %d markers (%v), want none", purged, err)
@@ -144,8 +128,6 @@ func newMarkerRig(t *testing.T, deny ...string) markerRig {
 	return rig
 }
 
-// traceThrough is every line of the server's log once the trace of a sentinel published after
-// everything the store sent is in it.
 func (r markerRig) traceThrough(t *testing.T) []string {
 	t.Helper()
 	sentinel := fmt.Sprintf("trace.sentinel.%d", time.Now().UnixNano())
@@ -164,7 +146,6 @@ func (r markerRig) traceThrough(t *testing.T) []string {
 	return strings.Split(log, "\n")
 }
 
-// tracedPurgeSubjects is the subject of every stream purge the server traced a client publishing.
 func tracedPurgeSubjects(trace []string) []string {
 	var subjects []string
 	for _, line := range trace {
@@ -207,7 +188,6 @@ func TestTheChunkMarkerPassSendsTheKnownSessionPurgeItsGrantMustAllow(t *testing
 	}
 }
 
-// purgeAnswer is what a marker pass answered: how many markers it purged, and its error.
 type purgeAnswer struct {
 	purged int
 	err    error
@@ -327,24 +307,6 @@ func TestTheChunkMarkerPassLeavesARecordsOwnMarker(t *testing.T) {
 	}
 }
 
-// openKnownOn opens the known-session store on conn with the clock now and any extra options,
-// and waits for its cache. Each bucket lookup the store's own options bound waits until the test's
-// give-up, not a fixed wait on the wall clock: the first (WithKnownSessionOpenWait), not
-// knownBucketOpenWait's 2 s, and the serving open's legacy lookup (WithKnownSessionServeWait), not
-// knownBucketServeWait's 10 s. Either answered later would leave the store with no bucket, whose
-// retry runs on the store's timer clock, which a test may hold, and whose writes then store
-// nothing. The serving open's other request, the jetstream handle's STREAM.INFO, no option of the
-// store's reaches: it waits the bucket-read timeout of the bus client owning conn,
-// bus.RequestTimeout's 10 s unless that client set bus.WithBucketReadTimeout, on that client's
-// clock, and on the wall clock where no client owns conn; so conn should be a held client's
-// (bustest.HeldClient), whose clock nothing moves before the test's give-up. A missing bucket's
-// create (bus.EnsureKeyValue) first opens a handle of its own: each send of its STREAM.INFO is cut
-// at its read limit, 630 ms at first and doubled after each send that draws no answer, up to
-// bus.RequestTimeout, and then sent again (bus.readAgain); the read is made again while the member
-// answering reports the bucket missing (bus.awaitBucketApplied); and the whole create runs under
-// the client's start hang guard (bus.WithStartHangGuard, 36 s unless set; a held client's is the
-// time left to the give-up). The read limits and the guard run on that client's clock, so on a held
-// client neither ends before the give-up. An extra option can set other waits.
 func openKnownOn(t *testing.T, conn *nats.Conn, now func() time.Time, extra ...KnownSessionsOption) *KnownSessions {
 	t.Helper()
 	options := append([]KnownSessionsOption{WithKnownSessionReplicas(1), WithKnownSessionClock(now),
@@ -360,11 +322,6 @@ func openKnownOn(t *testing.T, conn *nats.Conn, now func() time.Time, extra ...K
 	return known
 }
 
-// requireKnownBucket fails the test unless known's open opened the bucket: a lookup that ran to its
-// wait leaves the store with no watcher (known.watch() is nil), whose writes would then fail a
-// later step under that step's own text. The failure prints the whole WARN the store's open logged
-// (OpenKnownSessions', in logs, the store's logger), which carries the error with the rest of its
-// fields, or, when no line of logs carries that WARN's text, all of logs.
 func requireKnownBucket(t *testing.T, known *KnownSessions, logs *logtest.Buffer) {
 	t.Helper()
 	if known.watch() != nil {
@@ -377,8 +334,6 @@ func requireKnownBucket(t *testing.T, known *KnownSessions, logs *logtest.Buffer
 	t.Fatalf("the store's open did not open its bucket: %s", warned)
 }
 
-// rawKnown is the known-session bucket on conn as a raw handle, which reads what is stored with no
-// reassembly of its own.
 func rawKnown(t *testing.T, conn *nats.Conn) nats.KeyValue {
 	t.Helper()
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -392,11 +347,6 @@ func rawKnown(t *testing.T, conn *nats.Conn) nats.KeyValue {
 	return kv
 }
 
-// useKnownKV rebuilds the store's watcher over kv, a wrapper of its bucket handle that watches
-// through the handle's own jetstream one, so the store writes its records through kv from here on.
-// A write the store sends under its caller's context goes through the jetstream handle, so kv's
-// jetstream twin is installed there when kv has one, and the bucket's own jetstream handle when it
-// has none (watchHandleFor). The replaced watcher is stopped first.
 func useKnownKV(t *testing.T, known *KnownSessions, kv nats.KeyValue) {
 	t.Helper()
 	base := known.watch()
@@ -407,7 +357,6 @@ func useKnownKV(t *testing.T, known *KnownSessions, kv nats.KeyValue) {
 	}
 }
 
-// requireKnownTopics fails the test unless known answers sessionID's record with exactly want.
 func requireKnownTopics(t *testing.T, what string, known *KnownSessions, sessionID string, want []string) {
 	t.Helper()
 	record, ok := known.Get(sessionID)
@@ -531,8 +480,6 @@ func TestAKnownSessionRewriteThatShrinksOrGrowsLeavesNoStaleChunk(t *testing.T) 
 	requireKnownTopics(t, "the store after the growth", known, "ses_known_shrink", more)
 }
 
-// knownClock is a store clock (WithKnownSessionClock) the test sets by hand, read by the store's
-// own goroutines too.
 type knownClock struct {
 	mu sync.Mutex
 	at time.Time
@@ -550,11 +497,6 @@ func (c *knownClock) set(at time.Time) {
 	c.mu.Unlock()
 }
 
-// stillNow is a store clock that does not move: it reads the instant it was made at every call. A
-// store whose test needs no clock of its own to move opens on it (two of these tests move a clock of
-// their own for another store), so kvchunk.WriteBound, a minute from just before a chunked write's
-// first chunk is sent to its head, read off the store's clock, cannot end a write a loaded machine
-// paused.
 func stillNow() func() time.Time {
 	return (&knownClock{at: time.Now()}).Now
 }
@@ -595,7 +537,6 @@ func TestAKnownSessionWriteStoppedAtAnyStepLeavesTheOldRecordAndItsChunksCollect
 			t.Fatalf("a write stopped %s answered success", stopped.step)
 		}
 		t.Logf("a write stopped %s answered: %v", stopped.step, err)
-		// The clock the cutoff reads moved with the bound case; the retention reads it too.
 		clock.set(time.Now())
 		requireKnownTopics(t, "the store after a write stopped "+stopped.step, known, "ses_known_crashed", old)
 		testwait.Until(t, "another listener's store to answer the old record", func() (int, bool) {
@@ -670,8 +611,6 @@ func TestAKnownSessionChunkCollectionBehindTheBucketSkipsAndWarns(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Write the chunks as a store does, but keep the manifest back until the watcher has taken
-	// them. When the manifest then reaches Apply, the gate leaves it out of the copy.
 	var manifest []byte
 	written, err := kvchunk.Write(ctx, kv, id, record, nil, kvchunk.Layout{}, func(_ context.Context, _ bus.KeyValue, head []byte) (uint64, error) {
 		manifest = head
@@ -746,8 +685,6 @@ func TestAForgedKnownSessionManifestIsNoRecordAndTheNextWriteReplacesIt(t *testi
 	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
 	forged := `{"chunked":{"generation":"AAAAAAAAAAAAAAAAAAAAAAAAAA","chunks":4611686018427387904,"bytes":10,"sha256":"` + strings.Repeat("0", 64) + `"}}`
-	// The forgery is a well-formed manifest whose one fault is its chunk count, so the store meets
-	// that count rather than a decode error.
 	if !json.Valid([]byte(forged)) {
 		t.Fatalf("the forged manifest %s is not valid JSON, so the case would not reach its chunk count", forged)
 	}

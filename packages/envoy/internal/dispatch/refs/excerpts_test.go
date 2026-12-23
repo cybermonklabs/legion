@@ -55,8 +55,6 @@ func TestOwedExcerptsAreFoundThroughTheDriftIndexAndRecordedOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("record: %v", err)
 	}
-	// CORE-1 was answered with the document's name and now shows its block; CORE-2 lies in no
-	// block, so it is answered with the document's name still and did not move.
 	if want := []Target{{Kind: "issue", ID: "CORE-1"}}; !slices.Equal(moved, want) {
 		t.Fatalf("moved by the first record = %#v, want %#v", moved, want)
 	}
@@ -89,7 +87,6 @@ func TestOwedExcerptsAreFoundThroughTheDriftIndexAndRecordedOnce(t *testing.T) {
 	}
 }
 
-// owedDocument commits a document at version 1 whose one mention, of CORE-1, is owed an excerpt.
 func owedDocument(t *testing.T, database *store.Store, slug string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -114,8 +111,6 @@ func owedDocument(t *testing.T, database *store.Store, slug string) string {
 	return document
 }
 
-// backoffOf reads the document's backoff row: its version, its attempts, and how far after at,
-// the moment it was deferred at, its next attempt falls.
 func backoffOf(t *testing.T, database *store.Store, document string, at time.Time) (version, attempts int, wait time.Duration) {
 	t.Helper()
 	var seconds float64
@@ -284,11 +279,6 @@ func TestTheNextRetryCountsNoBackoffOfAnOlderVersion(t *testing.T) {
 	}
 }
 
-// owedChannel is the channel a mention left owed an excerpt announces itself on, written out here
-// rather than read from internal/dispatch/docs's ExcerptsOwedChannel: the name is the contract
-// between migration 0153's trigger and every reader of it, and a test that took it from one reader
-// would still pass if the trigger and that reader moved together. probeChannel is this test's own,
-// which no migration and no production reader knows.
 const (
 	owedChannel  = "dispatch_excerpts_owed"
 	probeChannel = "refs_excerpt_probe"
@@ -312,11 +302,6 @@ func TestAMentionLeftOwedAnExcerptNotifies(t *testing.T) {
 			t.Fatalf("listen on %s: %v", channel, err)
 		}
 	}
-	// next is the channel of the next notification this session is sent. Postgres hands a
-	// listening session its notifications in the order the transactions that queued them
-	// committed, so a write that must announce nothing is proved by the probe committed after it
-	// arriving next (silent): the test waits for an event rather than for a stretch of clock in
-	// which no event came, which a loaded machine stretches past any bound.
 	waited := testwait.Context(t)
 	next := func() string {
 		t.Helper()
@@ -415,7 +400,6 @@ func TestRecordExcerptsReportsTheMentionsWhoseExcerptMoved(t *testing.T) {
 	if moved := record(3, rewritten); len(moved) != 0 {
 		t.Fatalf("moved by unchanged blocks = %#v, want none", moved)
 	}
-	// A mention moved into another block keeps its text but jumps elsewhere, which moves it too.
 	reblocked := map[Target]model.GraphExcerpt{
 		core1: rewritten[core1],
 		core2: {BlockID: "b3", Text: first[core2].Text},
@@ -565,9 +549,6 @@ func TestQueuedExcerptsKeepAnExcerptOfTheSameVersion(t *testing.T) {
 	requireFreshness(t, tx, "the queued record of version 2", document, 2)
 }
 
-// clearExcerptsOnPool marks fromID's excerpts owed from a transaction of its own, as a caller
-// holding no write phase would: ClearExcerpts puts its statement on a batch, which a transaction
-// sends.
 func clearExcerptsOnPool(ctx context.Context, pool *store.Pool, fromID string) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {

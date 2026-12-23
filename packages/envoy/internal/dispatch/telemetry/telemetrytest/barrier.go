@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The hold of an InsertBarrier: barrierStages views of the test's own, each of which sleeps
-// barrierStage while the barrier is closed. ClickHouse refuses a sleep of more than 3 s a block,
-// so the hold is a chain of sleeps, one block each, and each view reads whether the barrier is open
-// as it starts, so an insert held when Open runs leaves within one stage. The whole hold, 40 s, is
-// under the shipped reader's read_timeout of 60 s (reader/redpanda-connect.yaml), so an insert the
-// test leaves held ends by itself before the reader gives up on it, and it is long past the time
-// the test takes to see the hold and kill what it kills.
 const (
 	barrierStages = 16
 	barrierStage  = 2500 * time.Millisecond
@@ -199,7 +192,6 @@ func (b *InsertBarrier) Remove(t testing.TB) {
 	}
 }
 
-// keys are the keys barrier_seen holds on server of the rows where says, in order.
 func (b *InsertBarrier) keys(t testing.TB, server, where string) []uint64 {
 	t.Helper()
 	var keys []uint64
@@ -213,8 +205,6 @@ func (b *InsertBarrier) keys(t testing.TB, server, where string) []uint64 {
 	return keys
 }
 
-// query answers statement on server as the administrator, in TabSeparated, with its last newline
-// cut.
 func (b *InsertBarrier) query(t testing.TB, server, statement string) string {
 	t.Helper()
 	format := " FORMAT TabSeparated"
@@ -228,7 +218,6 @@ func (b *InsertBarrier) query(t testing.TB, server, statement string) string {
 	return strings.TrimSuffix(answer, "\n")
 }
 
-// upServers names the store's servers that run, in order.
 func (s *Store) upServers() []string {
 	var names []string
 	for _, server := range s.servers {

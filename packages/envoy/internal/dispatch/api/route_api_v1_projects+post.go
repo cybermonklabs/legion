@@ -28,10 +28,8 @@ var _ = declareRoute(routeDecl{
 		"409 PROJECT_EXISTS.",
 		contracts.ProjectNameMax,
 	),
-	Handler:   (*server).createProject,
-	Successor: successorIs(http.MethodPost, "/projects"),
-	// Creating a project belongs to the deployment: a credential scoped to one project may not
-	// create another.
+	Handler:    (*server).createProject,
+	Successor:  successorIs(http.MethodPost, "/projects"),
 	WriteClass: scopeDeployment,
 	Shape:      routeShape{Status: http.StatusCreated, Response: createdProject{}, Request: createProjectInput{}},
 })

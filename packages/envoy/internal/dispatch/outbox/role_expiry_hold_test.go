@@ -23,10 +23,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// armTakeover sets deps's holdRead hook to make another process the publisher hold's holder
-// (writePublisherHold) the next time a holder transaction's first read runs while the returned
-// flag is set, and clears the flag when it does: a test sets the flag just before the pass whose
-// record it means to roll back, and a flag still set after that pass means no record ran.
 func armTakeover(t *testing.T, database *store.Store, deps *Deps) *atomic.Bool {
 	t.Helper()
 	armed := new(atomic.Bool)
@@ -217,8 +213,6 @@ func TestAnExpiryRecordWaitingOnTheOwnerLockKeepsThePublisherHold(t *testing.T) 
 	}
 	finalLock.Store(false)
 
-	// Another write holds the issue's row while the record that appends the event's
-	// role.undelivered record waits on it, for longer than the hold's loss window.
 	blocker, err := rig.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

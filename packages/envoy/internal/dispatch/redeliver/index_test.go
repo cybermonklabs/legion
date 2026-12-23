@@ -39,9 +39,6 @@ func TestPendingFiltersCoverTheWindowWithoutOverlapping(t *testing.T) {
 			if len(filters) > maxPendingFilters {
 				t.Fatalf("%d filters for the window %s, want no more than %d", len(filters), window, maxPendingFilters)
 			}
-			// Every minute of the window, and three hours of them on either side: a filter that
-			// reaches past the window reaches into the day, hour or minute beside it, so the
-			// minutes just outside are what catch it.
 			from, to := minute(tc.floor), minute(tc.ceiling)
 			used := make([]bool, len(filters))
 			for at := from.Add(-3 * time.Hour); !at.After(to.Add(3 * time.Hour)); at = at.Add(time.Minute) {
@@ -68,9 +65,6 @@ func TestPendingFiltersCoverTheWindowWithoutOverlapping(t *testing.T) {
 					t.Fatalf("the filter %s selects no minute of the window %s, so what it reads is not the window's", filter, window)
 				}
 			}
-			// A filter that selects a minute of the window and another far from it holds a
-			// wildcard where the window has a time, which the minutes beside the window cannot
-			// show.
 			for _, away := range []time.Duration{365 * 24 * time.Hour, 30 * 24 * time.Hour, 7 * 24 * time.Hour} {
 				for _, at := range []time.Time{from.Add(-away), to.Add(away)} {
 					key := pendingKey(pendingPrefix, at, "guid-a")
@@ -81,8 +75,6 @@ func TestPendingFiltersCoverTheWindowWithoutOverlapping(t *testing.T) {
 					}
 				}
 			}
-			// A GUID holding dots of its own is still one key: `>` selects every token after the
-			// minute, however many there are.
 			dotted := pendingKey(pendingPrefix, from, "guid.a.b")
 			matched := 0
 			for _, filter := range filters {

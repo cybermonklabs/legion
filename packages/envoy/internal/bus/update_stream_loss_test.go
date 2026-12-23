@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// readsWhileDown counts the reads of a stream (StreamInfo) made while conn is not connected: the
-// reads a step sends while nats.go reconnects conn, which nats.go refuses at once.
 type readsWhileDown struct {
 	nats.JetStreamContext
 	conn *nats.Conn
@@ -27,10 +25,6 @@ func (r *readsWhileDown) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.St
 	return r.JetStreamContext.StreamInfo(stream, opts...)
 }
 
-// updateLossOutage is how long the row below keeps the connection down once the update's answer
-// is lost: an update read back at once reads within a few milliseconds of the loss, so the outage
-// is long past that read on any box, and far inside awaitReconnect's RequestTimeout, so the read
-// after the reconnect still comes inside its wait.
 const updateLossOutage = 40 * bucketAppliedInterval
 
 // An update whose answer the drop of its connection lost

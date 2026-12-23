@@ -16,7 +16,6 @@ import (
 func TestATargetedMessageToAnUnknownSessionWithNoBusSettlesFailed(t *testing.T) {
 	t.Parallel()
 
-	// The listener holds no record of s1: its registry read answers 404 "no live session s1".
 	live := false
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)

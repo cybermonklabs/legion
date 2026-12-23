@@ -56,7 +56,6 @@ func TestR17UnrelatedAuthorCopyFirstPass(t *testing.T) {
 	t.Logf("R17 FIRST PASS: ses-u copy sent=%v reached=%v published=%v attempts=%d next re-read in %v",
 		sentFirst, reached, publishedAt(t, rig.database, comment.ID) != nil, attempts, reread.Round(10*time.Millisecond))
 
-	// The sender's resolution lands: ses-r claimed the role, the attempt is pinned to it and sent.
 	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
 	if _, err := rig.database.Pool.Exec(ctx, `update comment_deliveries set state = 'sent', session_id = coalesce(session_id, $2) where comment_id = $1 and target = $3`,
 		commentID, holder, target); err != nil {
@@ -107,7 +106,6 @@ func TestR17UnrelatedAuthorCopyOrder(t *testing.T) {
 	})
 
 	holding(t, rig.deps()).scan(ctx, unfenced{})
-	// The sender finds no holder and fails the attempt, as it does within a round trip.
 	if _, err := rig.database.Pool.Exec(ctx, `update comment_deliveries set state = 'failed', error = $3 where comment_id = $1 and target = $2`,
 		firstID, target, contracts.NoLiveSession); err != nil {
 		t.Fatal(err)

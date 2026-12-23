@@ -13,7 +13,6 @@ import (
 
 var groupTestActor = model.Actor{Kind: "user", ID: "alice"}
 
-// createCommittedGroup creates and commits a group named name holding sessions.
 func createCommittedGroup(t *testing.T, ctx context.Context, pool *store.Pool, name string, sessions ...string) SessionGroup {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
@@ -31,8 +30,6 @@ func createCommittedGroup(t *testing.T, ctx context.Context, pool *store.Pool, n
 	return group
 }
 
-// renameAndCommit renames the group id to name in tx, which it commits, and answers the rename's
-// answer.
 func renameAndCommit(t *testing.T, ctx context.Context, tx pgx.Tx, id, name string) SessionGroup {
 	t.Helper()
 	renamed, err := UpdateSessionGroup(ctx, tx, id, SessionGroupUpdate{Name: &name}, groupTestActor)

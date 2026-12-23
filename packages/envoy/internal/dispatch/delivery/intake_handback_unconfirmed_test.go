@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// lossWatchers is how many of durable's loss watchers still run (heldDurable.lossWatchers, raised as
-// subscribe starts a watcher and lowered as the watcher returns): that intake's alone, so a row that
-// counts them runs beside the others.
 func lossWatchers(durable *heldDurable) int {
 	return int(durable.lossWatchers.Load())
 }
@@ -67,7 +64,6 @@ func TestTakingTheDurableAgainUnderOneHoldLeavesNoLossWatcherPerAttempt(t *testi
 				}
 				return create(js, config, opts...)
 			}
-			// The stream the durable is on; the holder creates no stream of its own.
 			publisher := intakeTestClient(t)
 			tries := newHoldTries()
 			holder := startIntakeProcessWithDayLongRows(t, pool, testnats.URL(t), nil, tries.on)
@@ -111,12 +107,6 @@ func TestTakingTheDurableAgainUnderOneHoldLeavesNoLossWatcherPerAttempt(t *testi
 	}
 }
 
-// unconfirmedHandBack is a holder's stop whose hand-back went into the holder's socket's own kernel
-// send queue on a stalled link, unconfirmed (stopWithAnUnconfirmedHandBack): stopped closes once the
-// holder's Run has returned; from is the first durable event of the stop, and sequences the stream
-// sequences of the row's two messages. The holder, its two clocks, fakes only the row moves
-// (passStop, finalize), and the standby's tries for the hold, on a fake of its own, are the embedded
-// holderAndStandby's.
 type unconfirmedHandBack struct {
 	holderAndStandby
 	pool      *store.Pool
@@ -129,22 +119,6 @@ type unconfirmedHandBack struct {
 	logs      func() []map[string]any
 }
 
-// stopWithAnUnconfirmedHandBack starts a holder whose NATS client, with options, goes through a
-// relay that can stall it (testnats.StallRelay), and a standby on a link of its own. The holder's
-// handler holds one pull request with a second message of it waiting behind. The row stops the holder
-// and, from inside the stop's hand-back of the waiting message (beforeHandBackPublish), stalls the
-// relay and has the holder's connection write a 64 KiB filler, until the relay's reader has stopped:
-// the relay's window is then full, so the hand-back's -NAK is written into the holder's socket's own
-// kernel send queue, where nothing in user space reads it, and no flush can confirm it. It returns
-// once the hand-back's publish has returned, with the stop under way.
-//
-// The holder's stop deadline and its flushes' bounds and waits are on its two fakes, which stand
-// where the holder started until the row moves them (passStop, finalize), and the standby tries for
-// the hold only where the row moves its own (holdTries). The holder's takes and renewals give its row
-// a day on the database's clock (startHolderAndStandby), so the row stays live past anything the row
-// waits for, and only the holder frees it. Both intakes' ack wait is past
-// the run (ackWaitPastTheRun): the hand-back is what must bring the message to the standby, so the
-// server's own redelivery at the ack wait never comes inside the run.
 func stopWithAnUnconfirmedHandBack(t *testing.T, options ...bus.ConnectOption) unconfirmedHandBack {
 	t.Helper()
 	var row unconfirmedHandBack
@@ -172,9 +146,6 @@ func stopWithAnUnconfirmedHandBack(t *testing.T, options ...bus.ConnectOption) u
 		return fmt.Sprintf("control: %d message(s) wait behind the holder's handler, want the second message: %s", queuedBehindKeys(subscribedDelivery(holder.intake)), consumerState(row.publisher))
 	})
 
-	// The stop's hand-backs go out only once its drain has answered; the stop's calls wait for NATS
-	// with no bound of the row's, and the hook puts the wait back as the hand-back's publish begins
-	// (stopWithAHeldHandBack).
 	wait := tuning.callWait.Swap(math.MaxInt64)
 	restoreWait := sync.OnceFunc(func() { tuning.callWait.Store(wait) })
 	t.Cleanup(restoreWait)
@@ -209,9 +180,6 @@ func stopWithAnUnconfirmedHandBack(t *testing.T, options ...bus.ConnectOption) u
 	}
 	row.relay.AwaitParked(t)
 	release()
-	// The hook runs before the hand-back is admitted and counted, and until then handBacksLanded
-	// answers an already closed channel: the row first waits for the hand-back to be published
-	// (handedBack), and only then for that publish to return.
 	waitFor(t, delivery.handedBack, func() string {
 		return "control: the stop's hand-back was never published once the hook let it go: " + consumerState(row.publisher)
 	})
@@ -219,22 +187,16 @@ func stopWithAnUnconfirmedHandBack(t *testing.T, options ...bus.ConnectOption) u
 	return row
 }
 
-// passStop moves the holder's stop through what it waits for on its clocks until its Run returns
-// (passStopOn).
 func (row unconfirmedHandBack) passStop(t *testing.T) {
 	t.Helper()
 	passStopOn(t, row.stopClock, row.holdClock, row.callClock, row.stopped)
 }
 
-// finalize moves the holder's holdClock to each tick its hand-back's finalizer waits for, one
-// intakeFlushWait apart (finalizeHandBacks), and to each its loss watcher's flushes wait for, until
-// done reports true, through the shared wait, whose give-up prints what.
 func (row unconfirmedHandBack) finalize(t *testing.T, done func() bool, what func() string) {
 	t.Helper()
 	moveTicks(t, row.holdClock, intakeFlushWait, done, what)
 }
 
-// closedChannel reports whether ch has closed.
 func closedChannel(ch <-chan struct{}) bool {
 	select {
 	case <-ch:
@@ -244,8 +206,6 @@ func closedChannel(ch <-chan struct{}) bool {
 	}
 }
 
-// holdReleased reports whether the delivery durable's hold has no row at all: its holder released
-// it, which deletes the row (duty.Hold.Release), where a lapse keeps it with its token.
 func holdReleased(t *testing.T, pool *store.Pool) bool {
 	t.Helper()
 	var gone bool
@@ -256,8 +216,6 @@ func holdReleased(t *testing.T, pool *store.Pool) bool {
 	return gone
 }
 
-// writeFiller publishes a 64 KiB filler on conn and waits until nats.go has written it into the
-// socket, so a stalled relay's window fills with it.
 func writeFiller(conn *natsgo.Conn) error {
 	if err := conn.Publish("testdelivery.stall.filler", make([]byte, 64<<10)); err != nil {
 		return err
@@ -265,9 +223,6 @@ func writeFiller(conn *natsgo.Conn) error {
 	return writtenIntoTheSocket(conn)
 }
 
-// writtenIntoTheSocket waits until nats.go has written everything conn had buffered into its
-// socket. It runs in the stop's hand-back hook, where no t is at hand, so it waits through the
-// shared wait's form for a helper (testwait.InHelper), under the bound every shared wait has.
 func writtenIntoTheSocket(conn *natsgo.Conn) error {
 	var readErr error
 	waited := testwait.InHelper("writtenIntoTheSocket", "nats.go to write what it had buffered into its socket", func() bool {
@@ -284,9 +239,6 @@ func writtenIntoTheSocket(conn *natsgo.Conn) error {
 	return waited
 }
 
-// requireHandBackStillOnTheHolder fails the test when the relay read the hand-back's -NAK or holds
-// it in its socket's receive queue: the bytes would have left the holder's socket, which no reset can
-// withdraw, and the row would not measure the holder.
 func requireHandBackStillOnTheHolder(t *testing.T, relay *testnats.StallRelay) {
 	t.Helper()
 	if bytes.Contains(relay.ReadByRelay(t), []byte("-NAK")) {
@@ -294,11 +246,6 @@ func requireHandBackStillOnTheHolder(t *testing.T, relay *testnats.StallRelay) {
 	}
 }
 
-// moveAndRequireNoLateHandBack has the standby try for the released hold until it takes the durable
-// over (holdTries.untilDelivering) and waits for it to create the durable, lets the stalled link
-// move, waits until the server has handled everything the stalled socket still sent, and fails the
-// test when a -NAK reached the server after the creation, or when the standby's consumer delivered
-// one of the row's messages more than once (requireNoHandBackAfterCreation).
 func moveAndRequireNoLateHandBack(t *testing.T, row unconfirmedHandBack) {
 	t.Helper()
 	row.standby.untilDelivering(t, "the standby to take over the released hold")
@@ -449,8 +396,6 @@ func TestAHandBackAnEarlierDeliveryLeftUnconfirmedKeepsTheHoldAtTheStop(t *testi
 	}
 	durable.recorded, durable.subject = token, first.DeliverSubject
 	earlier := delivering(&durable)
-	// Run in reverse: the link moves and the holder stops before its finalizer is waited for, which
-	// then confirms its hand-back and releases the hold, its flushes a tick apart on the hold clock.
 	t.Cleanup(func() {
 		finalized := make(chan struct{})
 		go func() {
@@ -502,8 +447,6 @@ func TestAHandBackAnEarlierDeliveryLeftUnconfirmedKeepsTheHoldAtTheStop(t *testi
 		durable.stop(cancelled())
 		close(stopped)
 	}()
-	// The stop's flush of the frozen link gets no answer, so it ends at its bound on the hold clock
-	// (flushHandBacks), which the row moves past.
 	moveTicks(t, holdClock, intakeFlushWait, func() bool { return closedChannel(stopped) }, func() string {
 		return fmt.Sprintf("the holder's stop did not return once its flush's bound passed; its hold clock stands at %s, with %v armed", holdClock.Now(), holdClock.Armed())
 	})
@@ -511,9 +454,6 @@ func TestAHandBackAnEarlierDeliveryLeftUnconfirmedKeepsTheHoldAtTheStop(t *testi
 		t.Fatalf("the stop released its hold while the earlier delivery's hand-back was unconfirmed in the socket's send queue, so a standby can recreate the durable before the link moves and sends it; events %q", recorded.since(from))
 	}
 	relay.Move()
-	// The finalizer releases the hold once a flush confirms the hand-back reached the server, its
-	// flushes a tick apart on the hold clock (finalizeHandBacks); the standby then takes the
-	// durable over at a try the row brings.
 	moveTicks(t, holdClock, intakeFlushWait, func() bool { return !holdLive(t, pool, durable.holder) }, func() string {
 		return fmt.Sprintf("the holder kept its hold once the link moved: its finalizer never confirmed the hand-back; logged %q", loggedMessages(logs()))
 	})
@@ -521,7 +461,6 @@ func TestAHandBackAnEarlierDeliveryLeftUnconfirmedKeepsTheHoldAtTheStop(t *testi
 	requireHandBackBeforeCreation(t, recorded, from, publisher, sequences)
 }
 
-// delivering is the latest delivery durable subscribed (heldDurable.delivering), read under its lock.
 func delivering(durable *heldDurable) *intakeDelivery {
 	durable.mu.Lock()
 	defer durable.mu.Unlock()
@@ -596,8 +535,6 @@ func TestAnEarlierDeliverysHandBackAdmittedBeforeItsPublishKeepsTheHoldAtTheStop
 	}
 	durable.recorded, durable.subject = token, first.DeliverSubject
 	earlier := delivering(&durable)
-	// Registered before the hand-back's release, so that release runs first: a finalizer waits for
-	// the hand-back to land, and then flushes at its hold clock's ticks, which the cleanup moves.
 	t.Cleanup(func() {
 		finalized := make(chan struct{})
 		go func() {
@@ -628,9 +565,6 @@ func TestAnEarlierDeliverysHandBackAdmittedBeforeItsPublishKeepsTheHoldAtTheStop
 	}
 	earlier.afterHandBackAdmitted.Store(&hook)
 
-	// The stop's hand-back goes out only once its drain has answered, and only while its connected
-	// read answers: each of the stop's calls waits for NATS with no bound, the tests' tuning's
-	// callWait (tuningFor).
 	stopping, endStop := context.WithCancel(context.Background())
 	defer endStop()
 	firstStopped := make(chan struct{})
@@ -752,7 +686,6 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 	}
 	durable.recorded, durable.subject = token, first.DeliverSubject
 	earlier := delivering(&durable)
-	// Run in reverse: the link moves and the holder stops before its finalizer is waited for.
 	t.Cleanup(durable.waitFinalizers)
 	t.Cleanup(func() {
 		relay.Move()
@@ -775,10 +708,6 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 	testwait.Receive(t, "the first delivery's hand-back to be admitted (control)", admitted)
 	durable.StopDelivering(cancelled())
 
-	// Held until the link has frozen again after the release. The hand-back's publish records its
-	// write on the connection's mark before it takes this lock to stop counting the hand-back
-	// (publishHandBack), so a flush can confirm the mark while the first delivery's watcher, which
-	// reads whether the hand-back has landed under this lock, sends no flush (confirmHandBacks).
 	earlier.mu.Lock()
 	unlockEarlier := sync.OnceFunc(earlier.mu.Unlock)
 	t.Cleanup(unlockEarlier)

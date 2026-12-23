@@ -45,7 +45,6 @@ import (
 func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	stream := "KV_" + bus.SessionBucket
-	// The normal path's stream, on a server of its own, before the listener user's seed is set.
 	normalURI, normalJS := server(t)
 	if code, stdout, stderr := runCommand(t, &world{}, nil, "create", "--nats", normalURI, "--bucket", bus.SessionBucket); code != 0 {
 		t.Fatalf("the normal path's create = %d\n%s%s", code, stdout, stderr)
@@ -60,7 +59,6 @@ func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 	watcher, js := jetStream(t, uri)
 	requests := watchStreamRequests(t, server, watcher)
 
-	// The server's refusal reaches the connection as an async error, which the bus logs (slog).
 	logs := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	code, stdout, stderr := runCommand(t, &world{}, nil, "create", "--nats", uri, "--bucket", bus.SessionBucket)
@@ -92,9 +90,6 @@ func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 		!strings.Contains(logged[0], " "+bus.SessionBucket+" ") || !strings.Contains(logged[0], " on "+uri+",") {
 		t.Fatalf("create --break-glass logged %q, want one line naming break-glass, the operator, the bucket and the hub", stderr)
 	}
-	// The run's read, the create's own lookup (bus.CreateMissingCopiedBucket), the create, the
-	// lookup after it, which waits for the member to apply the create, and the handle open, each
-	// counted once however often the bus sent it (distinctSends).
 	if got, want := distinctSends(t, requests.take(t), resends), []string{"INFO." + stream, "INFO." + stream, "CREATE." + stream, "INFO." + stream, "INFO." + stream}; !slices.Equal(got, want) {
 		t.Fatalf("create --break-glass sent %v to the bucket's stream, want %v", got, want)
 	}
@@ -166,7 +161,7 @@ func TestBreakGlassLeavesABucketThatIsThereAsItIs(t *testing.T) {
 			2, "usage: envoy-infra buckets", nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			requests.take(t) // the test's own reads of the streams, after the run before
+			requests.take(t)
 			w := &world{}
 			code, stdout, stderr := runCommand(t, w, nil, append(c.args, "--nats", uri)...)
 			if code != c.code || !strings.Contains(stdout+stderr, c.says) || strings.Contains(stdout, "created") || len(w.calls) != 0 {
@@ -220,20 +215,15 @@ func TestBreakGlassIsRefusedWhereItIsMisused(t *testing.T) {
 	}
 }
 
-// holdingRelay relays a break-glass run's connections to a hub, the run's side a protocol message
-// at a time, and holds the run between two of its requests: once it has passed on the run's first
-// publish on trigger, it reads nothing more from the run until the hold ends. That publish reaches
-// the hub, which answers it, and nothing the run sends after it reaches the hub before the hold
-// ends, however the scheduler orders the run and the racer.
 type holdingRelay struct {
 	trigger  string
 	url      string
 	listener net.Listener
 	once     sync.Once
-	reply    string        // the held publish's reply subject, set before held is closed
-	held     chan struct{} // closed once the publish on trigger has been passed on
-	release  chan struct{} // closed by end
-	end      func()        // ends the hold; the test's end ends it too
+	reply    string
+	held     chan struct{}
+	release  chan struct{}
+	end      func()
 }
 
 func startHoldingRelay(t *testing.T, target, trigger string) *holdingRelay {
@@ -257,7 +247,6 @@ func startHoldingRelay(t *testing.T, target, trigger string) *holdingRelay {
 	return r
 }
 
-// serve joins each connection the relay accepts to the hub until the listener closes.
 func (r *holdingRelay) serve(target string) {
 	for {
 		client, err := r.listener.Accept()
@@ -278,10 +267,6 @@ func (r *holdingRelay) serve(target string) {
 	}
 }
 
-// pass relays what the client sends to the hub, a protocol message at a time, and holds after the
-// first publish on trigger. A client sends CONNECT, SUB, UNSUB, PING, PONG and publishes, and a
-// publish (`PUB <subject> [reply] <bytes>`, `HPUB <subject> [reply] <header bytes> <bytes>`) is
-// followed by that many bytes and a CRLF.
 func (r *holdingRelay) pass(client, server net.Conn) {
 	defer func() {
 		_ = client.Close()
@@ -326,21 +311,15 @@ func (r *holdingRelay) pass(client, server net.Conn) {
 	}
 }
 
-// racerInbox is the reply prefix of a racer's own requests, which the request watch leaves out.
 const racerInbox = "_RACER"
 
-// racer is another client of the hub, the watcher (listenerUsers) on the hub directly, that makes a
-// bucket while a holdingRelay holds a break-glass run.
 type racer struct {
-	answer string             // the hub's answer to the run's held request
-	made   *natsgo.StreamInfo // the bucket's stream once the racer made it
+	answer string
+	made   *natsgo.StreamInfo
 	err    error
 	done   chan struct{}
 }
 
-// race starts a racer on the hub at uri: once relay holds the run, it waits for the hub's answer to
-// the held request, makes the bucket whose stream is stream with makeBucket, waits until the hub
-// answers for that stream, and ends the hold.
 func race(t *testing.T, uri string, relay *holdingRelay, stream string, makeBucket func(natsgo.JetStreamContext) error) *racer {
 	t.Helper()
 	conn, err := testnats.ConnectSeed(t, uri, "", natsgo.CustomInboxPrefix(racerInbox))
@@ -352,8 +331,6 @@ func race(t *testing.T, uri string, relay *holdingRelay, stream string, makeBuck
 	if err != nil {
 		t.Fatalf("the racer's jetstream: %v", err)
 	}
-	// The run's replies arrive under nats.go's _INBOX. on the break-glass path and under the
-	// command's own prefix on the normal one, so both are watched.
 	replies := make(chan *natsgo.Msg, 1024)
 	for _, prefix := range []string{natsgo.InboxPrefix, InboxPrefix + "."} {
 		if _, err := conn.ChanSubscribe(prefix+">", replies); err != nil {
@@ -379,7 +356,6 @@ func race(t *testing.T, uri string, relay *holdingRelay, stream string, makeBuck
 		if r.err = makeBucket(js); r.err != nil {
 			return
 		}
-		// Only the test goroutine can fail; the racer must release the relay on give-up.
 		r.err = testwait.InHelper("race", "the hub to answer for "+stream, func() bool {
 			var err error
 			r.made, err = js.StreamInfo(stream)
@@ -389,7 +365,6 @@ func race(t *testing.T, uri string, relay *holdingRelay, stream string, makeBuck
 	return r
 }
 
-// answerTo is the payload of the first message on replies whose subject is reply.
 func answerTo(replies <-chan *natsgo.Msg, reply string) (string, error) {
 	deadline := time.After(10 * time.Second)
 	for {
@@ -404,20 +379,10 @@ func answerTo(replies <-chan *natsgo.Msg, reply string) (string, error) {
 	}
 }
 
-// resentRequest is the line the bus logs each time it sends a stream request again because the
-// server left the send before it unanswered (sentAgain, internal/bus/start_wait.go), naming the
-// request "<stream> <request>". A lookup or a handle open waits 630 ms for its answer before it
-// is read again (firstReadLimit), so a hub slow under load, or a holdingRelay holding the run,
-// receives that read more often than the run made it. Were the line renamed, no resend would be
-// counted and distinctSends would compare as strictly as a bare count: never more leniently.
 const resentRequest = "envoy nats stream request unanswered; sending it again"
 
-// resentAs is the request of streamRequests.take that each request the bus names in
-// resentRequest sends: a lookup, a stream read and a handle open are each one STREAM.INFO, and a
-// create one STREAM.CREATE after the account $JS.API.INFO, which take does not see.
 var resentAs = map[string]string{"STREAM.INFO": "INFO", "handle open": "INFO", "create": "CREATE", "STREAM.CREATE": "CREATE"}
 
-// recordResends records the default logger until t ends, for distinctSends.
 func recordResends(t *testing.T) *logtest.Recorder {
 	t.Helper()
 	recorder := &logtest.Recorder{}
@@ -425,11 +390,6 @@ func recordResends(t *testing.T) *logtest.Recorder {
 	return recorder
 }
 
-// distinctSends is requests, as streamRequests.take returns them, with each send the bus logged as
-// sent again (resentRequest) taken out. The run makes one request at a time, so a resend reaches
-// the hub right after the send it repeats, and is taken out there. A logged resend of a request
-// this cannot name, or one the hub did not receive after a send of the same request, fails t, so
-// a resend it misreads is never counted as one it can read.
 func distinctSends(t *testing.T, requests []string, logs *logtest.Recorder) []string {
 	t.Helper()
 	resent := map[string]int{}
@@ -445,7 +405,6 @@ func distinctSends(t *testing.T, requests []string, logs *logtest.Recorder) []st
 			verb, named := resentAs[request]
 			switch {
 			case stream == bus.Stream:
-				// take leaves the notification stream's requests out, and so does this.
 			case !named:
 				t.Errorf("the bus sent %q again, a request this test cannot name", attr.Value.String())
 			default:
@@ -512,10 +471,10 @@ func TestCreateLeavesABucketMadeAfterItsReadAsItIs(t *testing.T) {
 	for _, c := range []struct {
 		name, bucket, trigger string
 		makeBucket            func(natsgo.JetStreamContext) error
-		answered              string // what the hub answered the run's request on trigger
+		answered              string
 		code                  int
 		says                  []string
-		sent                  []string // the run's requests of the bucket's stream, by verb
+		sent                  []string
 	}{
 		{
 			name:    "at fewer copies when the run's read arrives",
@@ -553,8 +512,6 @@ func TestCreateLeavesABucketMadeAfterItsReadAsItIs(t *testing.T) {
 			code: 1,
 			says: []string{"refused: KV_" + bus.RoleClaimBucket + " was made by another client after the read", "KV_" + bus.RoleClaimBucket + " create", "stream name already in use",
 				"discard policy DiscardOld, want DiscardNew", "direct get false, want true"},
-			// The run's read, the create's lookup, the create, and the run's read again: no read of
-			// the stream after the create's "already in use", and no update.
 			sent: []string{"INFO", "INFO", "CREATE", "INFO"},
 		},
 		{
@@ -577,7 +534,6 @@ func TestCreateLeavesABucketMadeAfterItsReadAsItIs(t *testing.T) {
 				args := []string{"create", "--break-glass", "--operator", "op", "--bucket", c.bucket}
 				if path == "normal" {
 					args = []string{"create", "--bucket", c.bucket}
-					// No seed: the run connects as the hub's no_auth_user, the watcher.
 					t.Setenv("NATS_NKEY_SEED", "")
 					if err := os.Unsetenv("NATS_NKEY_SEED"); err != nil {
 						t.Fatalf("unset NATS_NKEY_SEED: %v", err)
@@ -598,7 +554,6 @@ func TestCreateLeavesABucketMadeAfterItsReadAsItIs(t *testing.T) {
 				if r.err != nil || !strings.Contains(r.answer, c.answered) {
 					t.Fatalf("the racer: %v; the hub answered the run's request %q, want %q", r.err, r.answer, c.answered)
 				}
-				// The run's requests are taken before the read below, which is the test's own.
 				var sent []string
 				for _, request := range distinctSends(t, requests.take(t), resends) {
 					verb, _ := strings.CutSuffix(request, "."+stream)

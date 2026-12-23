@@ -43,8 +43,6 @@ func TestARoleForwardWaitsForAnUnpinnedRoleMentionOfItsHolder(t *testing.T) {
 	route := "role:" + routed
 
 	rig := newRoleRig(t)
-	// One session holds both roles: the issue's route, which reaches it by a forward, and the
-	// role the comment mentions, which reaches it by that mention's own send.
 	rig.claim(t, routed, holder, session.SessionEntry{SelfSubscribed: true})
 	rig.claim(t, mentioned, holder, session.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, contracts.RoleTopicPrefix+routed)
@@ -60,12 +58,8 @@ func TestARoleForwardWaitsForAnUnpinnedRoleMentionOfItsHolder(t *testing.T) {
 		Payload: model.CommentEventPayload{
 			Comment: model.Comment{ID: commentID, IssueKey: new("T-1"), Body: body,
 				Mentions: []model.Mention{{Target: target, Delivery: "steer"}}},
-			// No suppression: the route is another role than the mention's target, so the
-			// route's copy stands and the batch forwards it to the role's holder.
 		},
 	})
-	// The attempt as the creating transaction leaves it: claimed, live, and naming no session,
-	// because only the sender's own resolution learns which session holds the role.
 	seedDelivery(t, rig.database, commentID, target, "", "pending")
 
 	before := databaseNow(t, rig.database)
@@ -92,9 +86,6 @@ func TestARoleForwardWaitsForAnUnpinnedRoleMentionOfItsHolder(t *testing.T) {
 		t.Fatalf("next_attempt_at = %v, want mentionPendingDelay = %v from the scan, the wait a blocked event takes", due, mentionPendingDelay)
 	}
 
-	// The sender's own resolution lands: it pins the session on the row and settles the attempt
-	// sent, as one does within the lease (coalesce(session_id, $6) in
-	// internal/dispatch/api/comment_delivery.go).
 	if _, err := rig.database.Pool.Exec(ctx, `
 		update comment_deliveries set state = 'sent', session_id = $2 where comment_id = $1 and target = $3
 	`, commentID, holder, target); err != nil {

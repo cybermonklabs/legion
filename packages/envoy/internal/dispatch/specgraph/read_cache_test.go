@@ -71,7 +71,6 @@ func TestAWriteIntoTheProblemsOfAReadReachesNoLaterRead(t *testing.T) {
 func TestDiagnosticsCountTowardTheReadCacheBound(t *testing.T) {
 	t.Parallel()
 	name, data := "problems.yaml", []byte("---\n1\n")
-	// The cache has room for the file's name and bytes, but not its diagnostics.
 	c := fileReadCache{bound: fileReadEntryCharge + len(name) + len(data)}
 	_, problems := readLayout(&c, map[string][]byte{name: data})
 	if len(problems) == 0 {

@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// consumerResumeRegistration is the registration body of a session in consumer mode at epoch
-// asking to resume after stream sequence seq of stream streamID, as the plugin sends it when it
-// comes back (packages/envoy-client/src/consumer-delivery.ts, registration).
 func consumerResumeRegistration(sessionID, epoch, streamID string, seq uint64) string {
 	body, err := json.Marshal(map[string]any{
 		"session_id":      sessionID,
@@ -105,8 +102,6 @@ func TestSessionConsumerStartTheAnswerCarriesIsWhereASessionThatReceivedNothingC
 	t.Parallel()
 	rig := newRelayRig(t)
 	const sessionID = "ses_resume_consumer_start"
-	// Another session's message, so the consumer's start is above the stream's first sequence
-	// and a floor of consumer_start - 1 names a message of the stream.
 	rig.store(t, contracts.LegacyAgentSubject("ses_resume_bystander"))
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 
@@ -121,12 +116,9 @@ func TestSessionConsumerStartTheAnswerCarriesIsWhereASessionThatReceivedNothingC
 	if start := rig.startSeq(t, sessionID); first.Delivery.ConsumerStart != start {
 		t.Fatalf("the answer carries consumer_start %d, want %d, the sequence its consumer was created at", first.Delivery.ConsumerStart, start)
 	}
-	// It is handed nothing: the floor below is all it has.
 	rig.requireNothingToDeliver(t, sessionID)
 
 	rig.deregister(t, sessionID, "")
-	// The delete runs after the answer, and this row is about what the registration below finds
-	// once it has run: the consumer gone and its floor on the resume lane.
 	rig.awaitNoConsumer(t, sessionID)
 	away, awaySeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	rig.subscribe(t, consumerResumeRegistration(sessionID, "epoch-2", rig.streamID(t), first.Delivery.ConsumerStart-1))
@@ -160,7 +152,6 @@ func TestASessionWhosePluginSendsNoResumePointLosesNothingToTheDelete(t *testing
 	const followed = "notifications.dispatch.issue.INFRA-2365.comment"
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", followed))
-	// It is handed nothing at all, which is the population this guard is for.
 	rig.requireNothingToDeliver(t, sessionID)
 
 	rig.deregister(t, sessionID, "")
@@ -168,7 +159,6 @@ func TestASessionWhosePluginSendsNoResumePointLosesNothingToTheDelete(t *testing
 	onTopic, topicSeq := rig.storeEvent(t, followed)
 	toSession, sessionSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 
-	// The old plugin's registration: a consumer, and no resume point of any kind.
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2", followed))
 
 	frames := standIn.receive(t, 2)
@@ -180,10 +170,6 @@ func TestASessionWhosePluginSendsNoResumePointLosesNothingToTheDelete(t *testing
 	rig.noneThroughMarker(t, standIn, sessionID)
 }
 
-// requireNothingToDeliver checks the consumer after the registration's answer, without giving
-// the plugin a resume point. The consumer has delivered nothing, has nothing pending for its
-// filter, and has nothing awaiting an ack. It can only deliver a message stored after this read,
-// and the test stores none for the session before deregistration.
 func (rig *relayRig) requireNothingToDeliver(t *testing.T, sessionID string) {
 	t.Helper()
 	info, err := rig.consumers.Info(testwait.Context(t), sessionID)
@@ -196,7 +182,6 @@ func (rig *relayRig) requireNothingToDeliver(t *testing.T, sessionID string) {
 	}
 }
 
-// requireSessionDeliveryCount checks the server's counter without sending a marker frame.
 func (rig *relayRig) requireSessionDeliveryCount(t *testing.T, sessionID string, want uint64) {
 	t.Helper()
 	info, err := rig.consumers.Info(testwait.Context(t), sessionID)

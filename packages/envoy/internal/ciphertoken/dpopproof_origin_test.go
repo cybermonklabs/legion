@@ -18,14 +18,10 @@ import (
 )
 
 const (
-	// inClusterResults is where the airlock sends a result write: an address of Dispatch inside
-	// its cluster, which is not the origin Dispatch serves under.
 	inClusterResults = "http://10.0.0.5:8766/api/v1/projects/P/results"
-	// publicResults is the same route under Dispatch's own origin (DISPATCH_SERVER_URL).
-	publicResults = dispatchOrigin + "/api/v1/projects/P/results"
+	publicResults    = dispatchOrigin + "/api/v1/projects/P/results"
 )
 
-// recordingTransport keeps the request a client's transport would send, and sends nothing.
 type recordingTransport struct{ last *http.Request }
 
 func (r *recordingTransport) RoundTrip(req *http.Request) (*http.Response, error) {

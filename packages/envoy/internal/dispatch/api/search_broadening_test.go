@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// searchRowsOf is a page as each row's kind and id, which is what a failure here has to show:
-// the rows that came back, without the snippet and the score of every one of them.
 func searchRowsOf(body displaymodel.SearchResponse) []string {
 	rows := make([]string, 0, len(body.Results))
 	for _, result := range body.Results {
@@ -20,15 +18,10 @@ func searchRowsOf(body displaymodel.SearchResponse) []string {
 	return rows
 }
 
-// searchStatementsSince is the SQL of every statement recorder saw after mark, which is a
-// len(recorder.Statements()) taken before the request under test: the statements that one
-// request made, with the seeding before it left out.
 func searchStatementsSince(recorder *storetest.StatementRecorder, mark int) []string {
 	return recorder.Statements()[mark:]
 }
 
-// searchStatementCount is how many of statements are sql exactly: a search of the present runs
-// its keyword statement once, so counting it by its own text says how many searches a request ran.
 func searchStatementCount(statements []string, sql string) int {
 	count := 0
 	for _, statement := range statements {
@@ -39,7 +32,6 @@ func searchStatementCount(statements []string, sql string) int {
 	return count
 }
 
-// searchPlaceOf is where the hit of kind and id stands on the page, and -1 where it is not on it.
 func searchPlaceOf(body displaymodel.SearchResponse, kind, id string) int {
 	for place, result := range body.Results {
 		if result.Kind == kind && result.ID == id {
@@ -61,14 +53,11 @@ func TestSearchRanksTheItemHoldingEveryWordAboveItemsHoldingSome(t *testing.T) {
 	database := storetest.Open(t)
 	recorder := &storetest.StatementRecorder{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, recorder, nil)}
-	// The caller's identity is resolved on the untraced pool, so what the recorder holds is the
-	// search's own statements and not the sign-in lookup every request makes.
 	handler, _, _ := newTestServer(t, testServerOptions{store: traced, identity: headerIdentity(database)})
 	ctx := context.Background()
 
 	issue := createInteractionIssue(t, handler, "SRCH", "Harbour pilot roster", "")
 	answer := searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
-	// Each decoy holds one of the answer's words and no decoy holds them all.
 	decoys := map[string]string{
 		"lighthouse": searchComment(t, handler, issue.Key, "alice", "The lighthouse glazing was replaced."),
 		"keeper":     searchComment(t, handler, issue.Key, "alice", "A keeper signed for the paraffin."),

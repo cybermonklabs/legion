@@ -49,9 +49,6 @@ func TestANoticeThatNamesNoCopyOfItsEventIsPassedOver(t *testing.T) {
 		t.Fatalf("remove the message at %d: %v", removed.Sequence, err)
 	}
 
-	// Each forged notice is stored under an id of its own: one under the id of the copy it names
-	// (bus.KeptExpiryMsgID) would take the place of that copy's real notice in the stream's
-	// duplicate window.
 	for _, forged := range []struct {
 		what     string
 		sequence uint64
@@ -71,7 +68,6 @@ func TestANoticeThatNamesNoCopyOfItsEventIsPassedOver(t *testing.T) {
 			t.Fatalf("store the notice naming %s: %v", forged.what, err)
 		}
 	}
-	// A copy of the first event, stored on the lane right after a notice that names it.
 	info, err := rig.client.JS().StreamInfo(bus.Stream)
 	if err != nil {
 		t.Fatalf("read the stream's last sequence: %v", err)
@@ -228,8 +224,6 @@ func TestACursorOfAnotherStreamIsSetBackToThisStreamsStart(t *testing.T) {
 	}
 }
 
-// noIdentity reads the lane and the cursor as its reader does, and answers that the stream carries
-// no identity (bus.ErrNoStreamID).
 type noIdentity struct{ KeptLaneReader }
 
 func (noIdentity) StreamID(context.Context) (string, error) { return "", bus.ErrNoStreamID }

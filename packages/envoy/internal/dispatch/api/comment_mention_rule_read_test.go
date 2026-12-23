@@ -40,8 +40,6 @@ func TestASendWhoseRuleReadFailsKeepsItsPlaceAndItsClaim(t *testing.T) {
 	sender.mu.Unlock()
 	served.mentions = sender
 
-	// No outbox runs, so the issue's earlier events stay unsent: the first comment's send parks
-	// behind them, its timer left to the test, and the second queues behind it on the held lane.
 	issue := createInteractionIssue(t, handler, "TEST", "A failed read of the copy rule", "before")
 	first := postMentionOfS1(t, handler, issue.Key, "the first")
 	unpark := <-timers
@@ -120,10 +118,7 @@ func TestASendWhoseRuleReadsKeepFailingReadsTheRuleAloneUntilOneAnswers(t *testi
 	t.Parallel()
 	const warning = `msg="dispatch: a comment mention's send waits behind an earlier event of its owner"`
 	for _, row := range []struct {
-		name string
-		// firstReadFails is that the first send's very first read of the rule fails, so it never
-		// waits behind an earlier event; otherwise it waits behind the issue's unsent events, and
-		// its reads fail only once those are sent.
+		name           string
 		firstReadFails bool
 	}{
 		{name: "it waited behind an earlier event before its reads failed"},
@@ -145,8 +140,6 @@ func TestASendWhoseRuleReadsKeepFailingReadsTheRuleAloneUntilOneAnswers(t *testi
 			sender.heldWarnAfter = time.Millisecond
 			sender.mu.Unlock()
 			served.mentions = sender
-			// heldCopies is what the held gauges must read while the first send waits: its two
-			// sends when it waited behind the issue's events, none when its only wait is a read.
 			heldCopies := int64(2)
 			if row.firstReadFails {
 				heldCopies = 0
@@ -158,7 +151,6 @@ func TestASendWhoseRuleReadsKeepFailingReadsTheRuleAloneUntilOneAnswers(t *testi
 				}
 			}
 
-			// No outbox runs, so the issue's events stay unsent until the test publishes them.
 			issue := createInteractionIssue(t, handler, "TEST", "Reads of the copy rule that keep failing", "before")
 			failer.failing.Store(row.firstReadFails)
 			first := postMentionOfS1(t, handler, issue.Key, "the first")
@@ -208,8 +200,6 @@ func TestASendWhoseRuleReadsKeepFailingReadsTheRuleAloneUntilOneAnswers(t *testi
 			failer.failing.Store(false)
 			unpark()
 			settledCommentDeliveries(t, database, second)
-			// A send's WARN as it goes (reportLate) comes after its attempt settles: the lanes are
-			// done with once no goroutine serves one.
 			waitUntil(t, "no goroutine serving a lane", func() bool {
 				sender.mu.Lock()
 				defer sender.mu.Unlock()
@@ -229,11 +219,6 @@ func TestASendWhoseRuleReadsKeepFailingReadsTheRuleAloneUntilOneAnswers(t *testi
 	}
 }
 
-// ruleReadFailer is a tracer that, once armed, fails the first read of the copy rule that follows
-// the take of an attempt's claim (claimedCommentDelivery.take): the read a held send's whole
-// delivery makes once it holds the claim (deliverResolvedCommentMention). It fails that read
-// before it is sent, as a statement timeout or a dropped connection would, by handing pgx a context
-// that is already done; every other statement passes.
 type ruleReadFailer struct {
 	stage  atomic.Int32
 	failed atomic.Int32
@@ -263,9 +248,6 @@ func (f *ruleReadFailer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data 
 
 func (f *ruleReadFailer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// ruleReadsFail is a tracer that fails every read of the copy rule while failing is set, as
-// ruleReadFailer fails one, and counts the reads of the rule and the statements on
-// comment_deliveries the server sends, and the writes among those, since its last take.
 type ruleReadsFail struct {
 	failing                   atomic.Bool
 	mu                        sync.Mutex
@@ -299,7 +281,6 @@ func (f *ruleReadsFail) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data p
 
 func (f *ruleReadsFail) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// take answers the counts since the last take and starts them again.
 func (f *ruleReadsFail) take() (reads, statements, writes int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

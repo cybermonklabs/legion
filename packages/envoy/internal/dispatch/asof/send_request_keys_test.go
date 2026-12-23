@@ -25,11 +25,9 @@ func TestTheAsOfReadOfAMessageGivesItsSendRequestKey(t *testing.T) {
 	made := when(t, "2026-11-10T09:00:00Z")
 	for _, row := range []struct {
 		name string
-		// open answers a world holding alice's direct Send id to s1, made at made, under key.
 		open func(t *testing.T) world
 	}{
 		{"on a new database", func(t *testing.T) world {
-			// api's createStoredMessage: the message's insert, then its key's, in its transaction.
 			w := newWorld(t)
 			w.exec(`
 				insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at)
@@ -39,8 +37,6 @@ func TestTheAsOfReadOfAMessageGivesItsSendRequestKey(t *testing.T) {
 			return w
 		}},
 		{"on a database that ran the column", func(t *testing.T) world {
-			// The insert of createStoredMessage in the release holding the column
-			// (storetest.SendRequestKeyColumnInsert), then the next release's boot.
 			w := world{t: t, database: storetest.OpenAtSendRequestKeyColumn(t)}
 			w.exec(storetest.SendRequestKeyColumnInsert,
 				id, nil, w.encode(alice), "Where is the dashboard?", "session:s1", nil, nil, nil, nil, made, key)

@@ -26,8 +26,6 @@ func TestTheDisplayCacheHoldsNoMoreLiveHeapThanItsBound(t *testing.T) {
 	useEmptyDisplayCache(t, DisplayCacheBytes)
 
 	before := liveHeap()
-	// Texts of 40 to 239 words, a comment's length, each read once: twice the bound's worth of
-	// trees, so the cache is full and has evicted for a while.
 	built, charged := 0, int64(0)
 	for charged < 2*DisplayCacheBytes {
 		markdown := fmt.Sprintf("Comment %d says %s", built, strings.Repeat("word ", 40+built%200))
@@ -74,11 +72,7 @@ func TestTheDisplayCacheHoldsNoMoreLiveHeapThanItsBound(t *testing.T) {
 func TestTheDisplayCacheTurnedOver60TimesHoldsNoMoreLiveHeapThanItsBound(t *testing.T) {
 	const limit = 16 << 20
 	const turnovers = 60
-	// entryCharge is what each tree is charged beyond its array (displayCacheEntrySize).
 	const entryCharge = int64(unsafe.Sizeof(displayCacheKey{})) + displayCacheEntryBytes
-	// Every key is new and none is read back, so the cache holds the newest trees, and the
-	// charges of the newest puts say how many trees it holds and what their arrays are. Made
-	// before any reading, and long enough for a cache full of the shortest trees.
 	charges := make([]int64, limit/(1_000+entryCharge))
 	source := make([]byte, 8_000+200)
 	for length := 1_000; length <= 8_000; length += 200 {
@@ -87,7 +81,6 @@ func TestTheDisplayCacheTurnedOver60TimesHoldsNoMoreLiveHeapThanItsBound(t *test
 			before := liveHeap()
 			puts := 0
 			put := func() int64 {
-				// Copied by append, as texttrees.Table.ReadKeys copies a stored row.
 				tree := append(json.RawMessage(nil), source[:length+puts%200]...)
 				PutStoredDisplayTree(TextSum(strconv.Itoa(puts)), DisplayLatest, tree)
 				charge := displayCacheEntrySize(tree)
@@ -95,7 +88,6 @@ func TestTheDisplayCacheTurnedOver60TimesHoldsNoMoreLiveHeapThanItsBound(t *test
 				puts++
 				return charge
 			}
-			// Full at the first put that evicts; then 60 times as many trees again.
 			for charged := int64(0); charged <= limit; {
 				charged += put()
 			}
@@ -155,8 +147,6 @@ func TestEachWayIntoTheDisplayCacheChargesATreeItsArrayItsKeyAndItsEntry(t *test
 	}
 }
 
-// useEmptyDisplayCache stands an empty display cache of limit bytes in for the process's own
-// until the test ends.
 func useEmptyDisplayCache(t *testing.T, limit int64) {
 	t.Helper()
 	held, heldBound := displayCache, displayCacheBound
@@ -168,7 +158,6 @@ func useEmptyDisplayCache(t *testing.T, limit int64) {
 	})
 }
 
-// liveHeap is the bytes of heap still live after two collections.
 func liveHeap() int64 {
 	runtime.GC()
 	runtime.GC()

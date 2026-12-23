@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// capped is a window of acme/widgets whose rules require the window check, whose queue cap is
-// limit and whose merge queue holds entries, front first.
 func capped(limit int, entries []mergewindow.QueueEntry, prs ...mergewindow.PullRequest) mergewindow.Snapshot {
 	s := window(prs...)
 	s.RequiredChecks = append(s.RequiredChecks, checknames.MergeWindowCheck)
@@ -21,8 +19,6 @@ func capped(limit int, entries []mergewindow.QueueEntry, prs ...mergewindow.Pull
 	return s
 }
 
-// inQueue is a merge queue that holds pull requests numbers, front first, each at its head h<n>
-// and at the position GitHub gives its place, with no merge group built for any of them.
 func inQueue(numbers ...int) []mergewindow.QueueEntry {
 	entries := make([]mergewindow.QueueEntry, len(numbers))
 	for k, n := range numbers {
@@ -31,7 +27,6 @@ func inQueue(numbers ...int) []mergewindow.QueueEntry {
 	return entries
 }
 
-// queuedPulls is pull requests numbers, each in the merge queue at place 37.
 func queuedPulls(numbers ...int) []mergewindow.PullRequest {
 	prs := make([]mergewindow.PullRequest, len(numbers))
 	for k, n := range numbers {
@@ -40,7 +35,6 @@ func queuedPulls(numbers ...int) []mergewindow.PullRequest {
 	return prs
 }
 
-// approvedAt dates every approval of a pull request at.
 func approvedAt(at time.Time) func(*mergewindow.PullRequest) {
 	return func(p *mergewindow.PullRequest) {
 		for k := range p.Approvals {
@@ -49,12 +43,10 @@ func approvedAt(at time.Time) func(*mergewindow.PullRequest) {
 	}
 }
 
-// evaluate is Evaluate of s with every conflict question answered clean but those edges name.
 func evaluate(s mergewindow.Snapshot, edges ...edge) mergewindow.Evaluation {
 	return mergewindow.Evaluate(s, answer(s, edges...))
 }
 
-// requireLine fails the test unless #n's line holds every phrase of says.
 func requireLine(t *testing.T, verdicts []mergewindow.HeadVerdict, n int, says ...string) {
 	t.Helper()
 	_, v := verdictOf(t, verdicts, n)
@@ -65,16 +57,10 @@ func requireLine(t *testing.T, verdicts []mergewindow.HeadVerdict, n int, says .
 	}
 }
 
-// capTitle is the title of a head whose first waiting pull request is #n under a cap of limit: it
-// names nothing that moves as the queue does.
 func capTitle(n, limit int) string {
 	return fmt.Sprintf("Waiting for the queue cap: #%d waits for a place in a queue capped at %d", n, limit)
 }
 
-// capWaitWords is what a line of a pull request that waits for the queue cap says it waits on:
-// the queue's length and cap, the places taken first and the pull requests that hold them, the
-// places given to heads above it in this pass, the places its head needs, and how many pull
-// requests wait above it, each count of 1 in the singular.
 func capWaitWords(length, limit int, taken []int, given, needed, above int) string {
 	entries := fmt.Sprintf("%d entries", length)
 	if length == 1 {
@@ -105,13 +91,6 @@ func capWaitWords(length, limit int, taken []int, given, needed, above int) stri
 		entries, limit, places(len(taken)), takenBy, places(given), places(needed), waiting)
 }
 
-// requireWait fails the test unless #n waits for the queue cap at a head it is the first of:
-// its title names the wait, #n and the cap; its line names the queue's length, the cap, the
-// places taken first with the pull requests that hold them, the places given to heads above it
-// in this pass, the places its head needs and how many pull requests wait above it; its figures
-// obey the sum rule, the queue's length and the places taken first, given and needed summing to
-// more than the cap unless a pull request waits above it; its head needs a place for each of its
-// pull requests that wait; and its verdict carries no layer below it.
 func requireWait(t *testing.T, verdicts []mergewindow.HeadVerdict, n, length, limit, above int) {
 	t.Helper()
 	requireKind(t, verdicts, n, mergewindow.WaitsForCap, capTitle(n, limit))
@@ -135,8 +114,6 @@ func requireWait(t *testing.T, verdicts []mergewindow.HeadVerdict, n, length, li
 	requireLine(t, verdicts, n, "waits for the queue cap: "+capWaitWords(length, limit, w.Taken, w.Given, w.Needed, above))
 }
 
-// requireWaitPlaces checks the taken, given and needed places independently of the other
-// figures and of the text checked by requireWait.
 func requireWaitPlaces(t *testing.T, verdicts []mergewindow.HeadVerdict, n int, taken []int, given, needed int) {
 	t.Helper()
 	_, v := verdictOf(t, verdicts, n)
@@ -594,8 +571,6 @@ func TestQueueCapNamesThePlaceTakenAtAQueuedHead(t *testing.T) {
 	}
 }
 
-// requireKept fails the test unless the head of #n is kept as it was published, nothing posted
-// there, and #n is neither freed nor given a wait by the cap: no admission names it.
 func requireKept(t *testing.T, e mergewindow.Evaluation, n int) {
 	t.Helper()
 	v, p := verdictOf(t, e.Heads, n)
@@ -607,8 +582,6 @@ func requireKept(t *testing.T, e mergewindow.Evaluation, n int) {
 	}
 }
 
-// keeping is the window of moved #3 with the record's three entries under a cap of limit, a run
-// published at #3's head, beside #10 at place 15 and #11 at place 65.
 func keeping(limit int, moved mergewindow.PullRequest) mergewindow.Snapshot {
 	s := capped(limit, inQueue(1, 2, 3), append(queuedPulls(1, 2), moved, pull(10, issueAt("ACME", 15)), pull(11, issueAt("ACME", 65)))...)
 	s.Published = []string{headOf(3)}
@@ -743,11 +716,6 @@ func TestQueueCapChargesAPullRequestAtAMovingHeadByItsOwnVerdict(t *testing.T) {
 	}
 }
 
-// requireBelow fails the test unless #n waits for #below, a layer under it that is neither queued
-// nor freed, and not for the cap: its verdict carries that layer and no wait for the cap, its title
-// names that layer alone, stable as the queue moves, and its line names the layer and that #n
-// cannot enter the queue before it, and names no queue length, cap or count above, so it never
-// moves as the queue does.
 func requireBelow(t *testing.T, verdicts []mergewindow.HeadVerdict, n, below int) {
 	t.Helper()
 	requireKind(t, verdicts, n, mergewindow.WaitsForLayer, fmt.Sprintf("Waiting for #%d, a layer below it, to enter first", below))

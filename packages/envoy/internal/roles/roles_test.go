@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// claims is a ClaimStore in memory: holder is the claim every read answers, readErr fails every
-// read, and reads counts them. It has no release and no write of any kind, as the interface it
-// implements has none.
 type claims struct {
 	holder  string
 	readErr error
@@ -30,9 +27,6 @@ func (c *claims) RoleClaim(context.Context, string) (store.RoleClaim, error) {
 	return store.RoleClaim{HolderSessionID: c.holder}, nil
 }
 
-// sessions is a SessionLookup in memory: entries are the records it holds, remembered what it can
-// still say of a session whose record has gone, and readErr fails every read. It judges a record
-// through the windows it carries, as Buckets does.
 type sessions struct {
 	roles.Windows
 	entries    map[string]session.SessionEntry
@@ -53,14 +47,10 @@ func (s sessions) Holder(_ context.Context, sessionID string) (session.SessionEn
 
 func (s sessions) LastSeen(sessionID string) int64 { return s.remembered[sessionID] }
 
-// judgedMoment is the moment every record of these tests is registered against and judged at
-// (Windows.Now), so a record's state follows its age alone and no reading of the wall clock.
 var judgedMoment = time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
 
-// judgedAt is judgedMoment as Windows.Now takes it.
 func judgedAt() time.Time { return judgedMoment }
 
-// registered is a record last written age before judgedMoment.
 func registered(age time.Duration) session.SessionEntry {
 	return session.SessionEntry{Title: "holder", UpdatedAt: judgedMoment.Add(-age).UnixMilli()}
 }

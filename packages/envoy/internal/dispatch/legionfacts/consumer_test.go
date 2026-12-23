@@ -26,18 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// testBuild is the build every test's loop runs under: one string for one process, as a build
-// is (Deps.Build), and never the empty string, which the loop refuses (run). A check that needs
-// a second build writes that build into the project's record (build_whole_read_test.go's
-// otherBuild) or runs a second loop under it (roll_test.go), and the check of the build a
-// released binary carries starts two stamped binaries rather than one process
-// (cmd/dispatch's TestASecondReleaseReadsTheProjectWholeAndRecordsItsOwnCommit).
 const testBuild = "legion-envoy-v0.0.0-test-build"
 
-// consumer is one test's loop: the seeded history, the Deps a pass reads through, and the clock
-// each pass runs at, which the test moves rather than the wall clock. A pass at a moment the test
-// chose is what lets a check say which rows a change moved, and that the clock moving alone moves
-// none.
 type consumer struct {
 	history
 	deps  Deps
@@ -45,18 +35,12 @@ type consumer struct {
 	at    time.Time
 }
 
-// newConsumer is a loop over a seeded history of trees trees, whose process started at the
-// history's own moment, the moment its first pass runs at.
 func newConsumer(t *testing.T, trees int) *consumer {
 	t.Helper()
 	seeded := seed(t, trees)
 	return startConsumer(seeded, testBuild, seeded.now)
 }
 
-// startConsumer is a loop of build over the history, with a horizon of its own and inputs it keeps
-// of its own (keptInputs), whose process started at the moment given, the moment its first pass
-// runs at: the process newConsumer starts, and the second process of a roll, which shares the
-// first one's database (roll_test.go).
 func startConsumer(seeded history, build string, at time.Time) *consumer {
 	run := &consumer{history: seeded, at: at}
 	run.deps = Deps{Pool: seeded.database.Pool, Build: build, Horizon: events.NewHorizon(seeded.database.Pool), kept: newKeptInputs()}
@@ -64,24 +48,12 @@ func startConsumer(seeded history, build string, at time.Time) *consumer {
 	return run
 }
 
-// restart is the loop's process starting again at the consumer's clock, under the same build:
-// what a second process of one release is, which judges every record of a whole read against its
-// own start (legionProjects) and holds no input of any issue (keptInputs).
 func (c *consumer) restart() {
 	c.deps.Horizon = events.NewHorizon(c.database.Pool)
 	c.deps.kept = newKeptInputs()
 	c.sched.started = c.at
 }
 
-// pass makes one pass as of the consumer's clock and answers the keys whose stored rows it
-// changed, sorted.
-//
-// It awaits the event log's safe horizon first, so the pass reads every event written before it,
-// as the server's pass reads the event whose commit woke it. A pass reads the horizon once and
-// waits on nothing (pass), so a pass straight after a write can read a horizon that stands below
-// it, and says so for its loop to ask for another soon (events.Horizon.HeldBack, runPass), which
-// the server's loop runs and a rig would have to run itself. With the horizon awaited no event
-// stands above what the pass reads, and attempt holds the pass to saying none did.
 func (c *consumer) pass(t *testing.T) []string {
 	t.Helper()
 	changed, err := c.attempt(t)
@@ -91,7 +63,6 @@ func (c *consumer) pass(t *testing.T) []string {
 	return changed
 }
 
-// attempt is pass, with the failure left to the caller: what a check of a pass that fails reads.
 func (c *consumer) attempt(t *testing.T) ([]string, error) {
 	t.Helper()
 	if _, err := c.deps.Horizon.Await(t.Context()); err != nil {
@@ -108,7 +79,6 @@ func (c *consumer) attempt(t *testing.T) ([]string, error) {
 	return changed, nil
 }
 
-// exec runs one statement of a test's own setup.
 func (c *consumer) exec(t *testing.T, what, statement string, args ...any) {
 	t.Helper()
 	if _, err := c.database.Pool.Exec(t.Context(), statement, args...); err != nil {
@@ -116,15 +86,11 @@ func (c *consumer) exec(t *testing.T, what, statement string, args ...any) {
 	}
 }
 
-// writeEvent writes one event of the issue at the moment given, as a Legion role's session
-// wrote it: the actor carries the session title the phase-work rule reads
-// (legiontest.SessionActor), so the event is work of that issue.
 func (c *consumer) writeEvent(t *testing.T, issue, role, kind, payload string, at time.Time) {
 	t.Helper()
 	c.writeEventAs(t, issue, legiontest.SessionActor(role, issue), kind, payload, at)
 }
 
-// rows is every stored row of the history's project, by issue key, with every column (readWhole).
 func (c *consumer) rows(t *testing.T) map[string]Row {
 	t.Helper()
 	stored, err := readWhole(t.Context(), c.database.Pool, c.fixture.Project)
@@ -134,19 +100,11 @@ func (c *consumer) rows(t *testing.T) map[string]Row {
 	return stored
 }
 
-// cursor is one row of issue_facts_cursor: where the cursor stands (position) and the moment its
-// row is stamped with (updatedAt, its updated_at), which advanceCursors sets for each cursor: the
-// events cursor and the roll row carry ran, the moment of the pass that last wrote them, which no
-// row is computed at; the cursor of the observations read ahead carries the moment of the last
-// page that wrote it, and the observations cursor the moment of the last page of the last pass
-// that ended holding none; and the change cursor carries when a page last read the change log to
-// its end (delivery.ChangeCursor.ReadAt).
 type cursor struct {
 	position  int64
 	updatedAt time.Time
 }
 
-// cursors is every row of issue_facts_cursor, by name, and no entry for a cursor with no row.
 func (c *consumer) cursors(t *testing.T) map[string]cursor {
 	t.Helper()
 	rows, err := c.database.Pool.Query(t.Context(), `select name, position, updated_at from issue_facts_cursor`)
@@ -169,8 +127,6 @@ func (c *consumer) cursors(t *testing.T) map[string]cursor {
 	return cursors
 }
 
-// head is where a feed itself stands, which is where a pass that read all of it leaves its
-// cursor.
 func (c *consumer) head(t *testing.T, statement string) int64 {
 	t.Helper()
 	var position int64
@@ -180,12 +136,8 @@ func (c *consumer) head(t *testing.T, statement string) int64 {
 	return position
 }
 
-// cursorNames is the four cursors that stand in a feed, each at a position of its feed: the
-// cursor rows a pass writes (cursorRows) less the roll row, which stands at no position.
 var cursorNames = []string{eventsCursor, observationsCursor, observationsAheadCursor, changesCursor}
 
-// feedHeads is where the feeds stand, by the cursor each is read by: the observations' head for
-// both of that feed's cursors, which a pass that holds no observation leaves there.
 func (c *consumer) feedHeads(t *testing.T) map[string]int64 {
 	t.Helper()
 	observations := c.head(t, `select coalesce(max(id), 0) from legion_observations`)
@@ -197,11 +149,6 @@ func (c *consumer) feedHeads(t *testing.T) map[string]int64 {
 	}
 }
 
-// statedSet is the set the pass about to run states for the project: the rows its changes touch
-// through the links as they stand (rowsTouchedBy) and the rows of the tree a moved issue left
-// (leftTrees), which is rowsToCompute of a page that read no repository move and no move of the
-// admission block, read here from the same database at the same moment, over the whole project's
-// links (projectLinks) where the pass reads those of its keys' trees alone.
 func statedSet(t *testing.T, run *consumer, keys []string, moved map[string]bool) []string {
 	t.Helper()
 	stated, err := rowsToCompute(t.Context(), run.database.Pool, run.fixture.Project, keys, moved, nil, false,
@@ -212,12 +159,6 @@ func statedSet(t *testing.T, run *consumer, keys []string, moved map[string]bool
 	return stated
 }
 
-// projectLinks is every issue of the project by the issue above it by the one tree step
-// (legion.TreeAbove), "" for an issue nothing stands above, read whole (metrics.ProjectTreeLinks,
-// which metrics' TestTheScopeWalkInTheDatabaseIsTheScopeOfTheWholeProject holds to the whole
-// read's links). It reads neither the scope walk the pass reads its links by
-// (metrics.TreeLinksOf) nor rowsTouchedBy, so a check that climbs or descends it states something
-// of both.
 func projectLinks(t *testing.T, pool *store.Pool, project string) map[string]string {
 	t.Helper()
 	links, err := metrics.ProjectTreeLinks(t.Context(), pool, project)
@@ -227,7 +168,6 @@ func projectLinks(t *testing.T, pool *store.Pool, project string) map[string]str
 	return links
 }
 
-// outside is the keys of got that want does not hold.
 func outside(got, want []string) []string {
 	left := []string{}
 	for _, key := range got {
@@ -245,8 +185,6 @@ func outside(got, want []string) []string {
 // and the pass says it held an input back, and a pass whose pages read at a later moment reads it.
 func TestOnePassWritesEveryIssueWithPhaseWorkAndAdvancesEveryCursor(t *testing.T) {
 	run := newConsumer(t, 4)
-	// A merged pull request of one issue, whose insert the delivery trigger logs as a change,
-	// so the third feed has a row for the pass to read and its cursor a position to move to.
 	run.exec(t, "seed a merged pull request", `
 		insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, issue_key)
 		values ('cybermonklabs/legion', 1, 'A pull request', 'https://example.test/pull/1', 'alice', $1, $2, $3)
@@ -268,11 +206,6 @@ func TestOnePassWritesEveryIssueWithPhaseWorkAndAdvancesEveryCursor(t *testing.T
 	if len(stored) != len(run.fixture.PhaseWork) {
 		t.Errorf("the pass stored %d rows, want the %d issues with Legion phase work", len(stored), len(run.fixture.PhaseWork))
 	}
-	// A cursor stands at its feed's head once the pass has read it, with one exception the facts
-	// feed makes for itself: the pass's own write appends an issue_facts change row for every row
-	// it wrote, after it read that feed, so the delivery_changes head runs ahead of the cursor by
-	// exactly those rows. Nothing is lost, and the second pass below is the proof: it reads them,
-	// keeps none, writes nothing and brings every cursor to its head.
 	heads, cursors := run.feedHeads(t), run.cursors(t)
 	for _, name := range cursorNames {
 		at, has := cursors[name]
@@ -301,7 +234,6 @@ func TestOnePassWritesEveryIssueWithPhaseWorkAndAdvancesEveryCursor(t *testing.T
 		}
 	}
 
-	// An observation of an open issue a minute after the moment the next pass computes at.
 	open := run.fixture.Open[0]
 	run.observe(t, open, legion.FieldPhase, legion.PhaseTesting, run.at.Add(time.Minute))
 	before := run.rows(t)[open]
@@ -391,8 +323,6 @@ func TestAMovedParentLinkChangesTheMovedIssuesSubtree(t *testing.T) {
 	run := newConsumer(t, 3)
 	run.pass(t)
 
-	// The second tree: its root, then its implemented, reviewed, open and no-measured-work
-	// children; its last child, which no Legion role worked, holds no row.
 	under := run.fixture.Roots[0]
 	moved, implemented, reviewed, open, instant := run.fixture.Keys[6], run.fixture.Keys[7], run.fixture.Keys[8], run.fixture.Keys[9], run.fixture.Keys[10]
 	if moved != run.fixture.Roots[1] {
@@ -413,8 +343,6 @@ func TestAMovedParentLinkChangesTheMovedIssuesSubtree(t *testing.T) {
 	changed := run.pass(t)
 	after := run.rows(t)
 
-	// The moved root now stands one link below the root it moved under, its children two and its
-	// reviewed child three, each storing that root; the root it moved under stays a root.
 	depths := map[string]int{under: 0, moved: 1, implemented: 2, open: 2, instant: 2, reviewed: 3}
 	for key, depth := range depths {
 		is, stored := after[key]
@@ -484,7 +412,6 @@ func TestAChildMovedBetweenClosedRootsChangesBothRootsRows(t *testing.T) {
 	if len(strayed) > 0 {
 		t.Errorf("the pass changed %d rows outside the set it stated: %v", len(strayed), strayed)
 	}
-	// Each of the two roots now holds the row a whole read of the project computes after the move.
 	whole, _, err := ComputeProject(t.Context(), run.database.Pool, run.fixture.Project, run.at)
 	if err != nil {
 		t.Fatalf("compute the project whole after the move: %v", err)
@@ -495,8 +422,6 @@ func TestAChildMovedBetweenClosedRootsChangesBothRootsRows(t *testing.T) {
 			continue
 		}
 		checked++
-		// The write's own moment is no fact: a rewrite at the moment of the row before it stores
-		// a microsecond past it (upsert).
 		row.UpdatedAt = after[row.Issue].UpdatedAt
 		if difference := rowDifference(after[row.Issue], row); difference != "" {
 			t.Errorf("%s, a root the move touched, stores a row a whole read of the project does not compute: %s", row.Issue, difference)
@@ -584,8 +509,6 @@ func TestAPassWithNoInputMovingWritesNoRowOpenOrClosed(t *testing.T) {
 		10*time.Minute, 72*time.Hour, moved, len(after), run.factsChanges(t)-logged, open, first[open].WorkHours, second[open].WorkHours, closed)
 }
 
-// factsChanges is how many changes of kind issue_facts the change log and its outbox hold, which
-// a write of a stored row records (migration 20261117100002).
 func (c *consumer) factsChanges(t *testing.T) int {
 	t.Helper()
 	var count int
@@ -614,7 +537,6 @@ func TestAPassDrainsTheChangesItsWriteLeftPending(t *testing.T) {
 		}
 		return count
 	}
-	// logged is the issue of each issue_facts change of the project the change log holds after seq.
 	logged := func(seq int64) ([]string, int64) {
 		t.Helper()
 		rows, err := run.database.Pool.Query(t.Context(), `
@@ -709,8 +631,6 @@ func TestAPassThatFailsPartWayLeavesItsCursorsWhereTheyWere(t *testing.T) {
 	run.pass(t)
 	before := run.cursors(t)
 
-	// A trigger that refuses every write of a row: the pass computes its rows, the write of the
-	// first of them fails, and the cursors it would have moved are in that transaction.
 	run.refuseRowWrites(t)
 	run.writeEvent(t, run.fixture.Open[0], "implementer", "comment.created", `{}`, run.at.Add(-time.Hour))
 	run.at = run.at.Add(10 * time.Minute)
@@ -738,8 +658,6 @@ func TestAPassThatFailsPartWayLeavesItsCursorsWhereTheyWere(t *testing.T) {
 		after[changesCursor].position, after[eventsCursor].updatedAt.UTC(), err)
 }
 
-// refuseRowWrites installs a trigger that refuses every write of a row, so a pass computes its
-// rows and the write of the first of them fails, and answers the statement that drops it again.
 func (c *consumer) refuseRowWrites(t *testing.T) string {
 	t.Helper()
 	c.exec(t, "refuse every write of a row", `
@@ -798,8 +716,6 @@ func TestAPassBelowAnOpenWriteWaitsForNothingAndAsksForAnotherSoon(t *testing.T)
 	run := newConsumer(t, 2)
 	ctx := t.Context()
 	run.pass(t)
-	// A pass whose horizon has proven nothing yet awaits it (SafeOrAwait), which the open write
-	// below would hold; the first pass proved the seeded events.
 	if run.deps.Horizon.Proven() == 0 {
 		t.Fatal("the first pass proved no event, so the pass below would await the open write rather than read below it")
 	}
@@ -811,8 +727,6 @@ func TestAPassBelowAnOpenWriteWaitsForNothingAndAsksForAnotherSoon(t *testing.T)
 		t.Fatalf("begin the lower write: %v", err)
 	}
 	t.Cleanup(func() { _ = lower.Rollback(context.Background()) })
-	// The write takes its transaction id before it draws its event id, as Broker.Append does: the
-	// writer invariant events.Horizon's proof rests on.
 	if _, err := lower.Exec(ctx, `select pg_current_xact_id()`); err != nil {
 		t.Fatalf("take the lower write's transaction id: %v", err)
 	}
@@ -833,8 +747,6 @@ func TestAPassBelowAnOpenWriteWaitsForNothingAndAsksForAnotherSoon(t *testing.T)
 		t.Fatalf("the event of %s drew id %d, not above the open write's %d", open, event, held)
 	}
 
-	// Each pass gets a deadline of its own, so a pass that waited for the open write fails on its
-	// own deadline rather than on what the passes before it left of a shared one.
 	bounded := func() (context.Context, context.CancelFunc) { return context.WithTimeout(ctx, 5*time.Second) }
 	first, cancel := bounded()
 	defer cancel()
@@ -885,8 +797,6 @@ func TestAPassBelowAnOpenWriteWaitsForNothingAndAsksForAnotherSoon(t *testing.T)
 // set alone, and the pass tests above it hold that a pass writes no row outside it
 // (TestAnEventChangesTheIssuesRowAndItsAncestorsAndNoRowOutsideThatSet).
 func TestTheSetOfRowsOneChangeTouches(t *testing.T) {
-	// One tree: ROOT over MIDDLE over LEAF and SIBLING, with OTHER a root of its own, and a
-	// pair whose parent links point at each other, which the walk must not follow for ever.
 	parents := map[string]string{
 		"ROOT": "", "MIDDLE": "ROOT", "LEAF": "MIDDLE", "SIBLING": "MIDDLE",
 		"OTHER": "", "LOOP-1": "LOOP-2", "LOOP-2": "LOOP-1",
@@ -947,10 +857,6 @@ func TestCursorAgeAnswersTheOldestCursor(t *testing.T) {
 	t.Logf("the cursors' age: none before a pass, and %s five minutes after one whose cursors were stamped %v before it", age, stamps)
 }
 
-// loopLatencyBound is how long after an event's commit the loop may take to store the row the
-// event moves in TestAnEventAfterTheBootPassMovesItsRowAtOnce: a pass of the rig's size takes well
-// under a second, so the bound holds on a loaded machine, and a loop whose MinGap held a pass to
-// 10 s after the start of the one before it would take about twice the bound.
 const loopLatencyBound = 5 * time.Second
 
 // TestAnEventAfterTheBootPassMovesItsRowAtOnce: the loop as the server runs it (run, under its
@@ -977,8 +883,6 @@ func TestAnEventAfterTheBootPassMovesItsRowAtOnce(t *testing.T) {
 		cancel()
 		<-done
 	})
-	// ran is how many passes have run: duty.Exclusive logs each one that ran under the lease, as
-	// it ends.
 	ran := func() int {
 		n := 0
 		for _, record := range recorder.Records() {
@@ -1055,16 +959,11 @@ func TestAPassHoldsTheFreshnessRequirement(t *testing.T) {
 			run := newConsumer(t, size.trees)
 			project := run.fixture.Project
 
-			// The first pass: it finds no record of a whole read, reads the project whole,
-			// records it and leaves the three feeds at their heads, so the pass after the event
-			// reads that event alone.
 			started := time.Now()
 			written := run.pass(t)
 			whole := time.Since(started)
 			open := run.fixture.Open[0]
 			run.writeEvent(t, open, "implementer", "issue.updated", `{"status":"in_progress"}`, run.at.Add(-time.Minute))
-			// The horizon is awaited before the timer starts, so the length is the pass's own:
-			// the wait is this test's (consumer.pass), which a server's woken pass does not make.
 			if _, err := run.deps.Horizon.Await(t.Context()); err != nil {
 				t.Fatalf("await the event log's safe horizon: %v", err)
 			}
@@ -1109,8 +1008,6 @@ func TestAPassHoldsTheFreshnessRequirement(t *testing.T) {
 	}
 }
 
-// timeOtherBuildsRows times otherBuildsRows under the consumer's build, best of five, and answers
-// how many rows of the history's project it found.
 func timeOtherBuildsRows(t *testing.T, run *consumer) (time.Duration, int) {
 	t.Helper()
 	best, found := time.Duration(0), 0
@@ -1129,18 +1026,12 @@ func timeOtherBuildsRows(t *testing.T, run *consumer) (time.Duration, int) {
 	return best, found
 }
 
-// readsIssues, readsCurrent and readsProjects are whether a statement reads the table issues, the
-// table legion_current and the table projects, by name in its own text: `from issues` or `join
-// issues`, `from legion_current` and `from projects`, each the table and not one whose name starts
-// with it (issues_parent_key).
 var (
 	readsIssues   = regexp.MustCompile(`(?i)\b(from|join)\s+issues\b`)
 	readsCurrent  = regexp.MustCompile(`(?i)\bfrom\s+legion_current\b`)
 	readsProjects = regexp.MustCompile(`(?i)\bfrom\s+projects\b`)
 )
 
-// tracedPass is one pass of the consumer on a pool a fresh timedTracer traces: the statements it
-// sent, each with the rows it answered, and the keys whose stored rows it changed.
 func tracedPass(t *testing.T, run *consumer) ([]timedStatement, []string) {
 	t.Helper()
 	tracer := &timedTracer{}
@@ -1191,8 +1082,6 @@ func TestANarrowPassReadsOnlyTheTouchedTrees(t *testing.T) {
 		from generate_series(1, 100) as n,
 			lateral (values ('phase', '"testing"'::jsonb), ('tree', to_jsonb($1 || '-' || (1000 + n)))) as observed (field, value)`,
 		project, run.at.Add(-47*time.Hour))
-	// Each issue in no tree carries Legion phase work, an event of its implementer's session, so it
-	// holds an open row: the rows a move of the admission block owes (openRows).
 	for n := 1; n <= 100; n++ {
 		key := fmt.Sprintf("%s-%d", project, 1000+n)
 		run.writeEvent(t, key, "implementer", "issue.updated", `{"status":"in_progress"}`, run.at.Add(-46*time.Hour))
@@ -1249,11 +1138,6 @@ func TestANarrowPassReadsOnlyTheTouchedTrees(t *testing.T) {
 	t.Logf("the pass sent %d statements; the walks answered %v, the widest read of issues answered %d rows of the project's %d, and legion_current's bound was %d rows",
 		len(statements), walks, widest, projectIssues, currentRows)
 
-	// The other side of the choice (projectSize.readsWhole): a move of the admission block owes
-	// every open row, the 100 issues in no tree and the rig's own open issues, past wholeReadFloor
-	// and past a wholeReadShare-th of the project's rows, so the pass reads the project's issues and
-	// the daemon's report whole, walks no tree for them, and writes what the whole computation
-	// answers. The block's waiting line names two of the open issues, whose reasons it moves.
 	run.at = run.at.Add(time.Minute)
 	run.observe(t, legion.AdmissionKey, legion.FieldAdmission, legion.Admission{Waiting: []string{project + "-1002", project + "-1001"}},
 		run.at.Add(-time.Second))
@@ -1286,18 +1170,10 @@ func TestANarrowPassReadsOnlyTheTouchedTrees(t *testing.T) {
 	}
 }
 
-// stampedTestBuild is a build a release stamped (releaseCommit), which an idle pass needs: a build
-// no release stamped is never idle (idlePass).
 const stampedTestBuild = "3663d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3"
 
-// idleReads is what an idle pass may not read or write: a project's standing, its stored rows and
-// filings, its issues and its daemon's report (`projects`, `issue_facts`, `issue_facts_computed`,
-// `issue_filings`, `issues`, `legion_current`), and any write, the cursors' stamps included.
 var idleReads = regexp.MustCompile(`(?i)\b(projects|issue_facts|issue_facts_computed|issue_filings|issues|legion_current)\b|^\s*(insert|update|delete|lock)\b`)
 
-// requireIdle runs one traced pass a minute after the last and fails the test unless it was idle:
-// no statement idleReads names, no key changed and every cursor row as it stood, its stamp
-// included, though the clock moved.
 func requireIdle(t *testing.T, run *consumer, what string) {
 	t.Helper()
 	run.at = run.at.Add(time.Minute)
@@ -1317,9 +1193,6 @@ func requireIdle(t *testing.T, run *consumer, what string) {
 	t.Logf("%s: the idle pass sent %d statements", what, len(statements))
 }
 
-// requireNotIdle runs one traced pass a minute after the last and fails the test unless it read
-// a page: it read the projects Legion works (legionProjects) and stamped its cursor rows. It
-// answers the keys the pass changed.
 func requireNotIdle(t *testing.T, run *consumer, what string) []string {
 	t.Helper()
 	run.at = run.at.Add(time.Minute)
@@ -1334,11 +1207,6 @@ func requireNotIdle(t *testing.T, run *consumer, what string) []string {
 	return changed
 }
 
-// sameCursorRows is whether two reads of issue_facts_cursor (cursors) hold the same rows: the same
-// names, each at the same position and stamped at the same instant. It compares the stamps with
-// time.Time.Equal and not ==, which also compares the Location and the monotonic reading, so two
-// reads of one instant that a decoder placed in different locations would read as a move, and
-// requireNotIdle would then pass a pass that wrote nothing.
 func sameCursorRows(a, b map[string]cursor) bool {
 	return maps.EqualFunc(a, b, func(x, y cursor) bool { return x.position == y.position && x.updatedAt.Equal(y.updatedAt) })
 }
@@ -1401,9 +1269,6 @@ func TestAPassWithEveryFeedAtItsHeadReadsNoProject(t *testing.T) {
 	requireIdle(t, run, "after the workflow write")
 }
 
-// untilIdle runs traced passes a minute apart until one is idle, as requireIdle reads one, and
-// fails the test unless one is within four: what a page owes after the one a probe brought back,
-// the change rows its write appended among them, is read by then.
 func untilIdle(t *testing.T, run *consumer, what string) {
 	t.Helper()
 	for range 4 {
@@ -1455,8 +1320,6 @@ func TestEachProbeOfAnIdlePassBringsBackAPage(t *testing.T) {
 	untilIdle(t, run, "after the event")
 
 	run.observe(t, open, legion.FieldPhase, legion.PhaseReviewing, run.at.Add(time.Hour))
-	// A pass that holds an observation says so (pass's held), which consumer.pass refuses, so these
-	// two run the pass themselves: each must read a page, its cursor rows stamped, and hold the row.
 	for _, what := range []string{"after an observation newer than the pass's moment", "while the observation is held"} {
 		run.at = run.at.Add(time.Minute)
 		before := run.cursors(t)
@@ -1482,11 +1345,6 @@ func TestEachProbeOfAnIdlePassBringsBackAPage(t *testing.T) {
 	requireNotIdle(t, run, "after the change the change cursor rests on was recorded again")
 	untilIdle(t, run, "after the change was recorded again")
 
-	// The record is the newer build's, dated ten minutes on, so the registry cannot judge its build
-	// for those ten minutes (registryLag) and every page in them yields the project: the passes in
-	// them read a page each because the page before yielded, the change rows of the observation's
-	// page read by the second of them. Once the clock passes the record's moment and its build
-	// serves no process, a page takes the project back.
 	yieldedUntil := run.at.Add(10 * time.Minute)
 	run.exec(t, "record the project as a newer build's", `update issue_facts_computed set computed_build = $1, computed_at = $2 where project_key = $3`,
 		newRelease, yieldedUntil, project)

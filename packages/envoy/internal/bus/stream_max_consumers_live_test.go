@@ -1,26 +1,5 @@
 //go:build natslive
 
-// The cases of the consumer cap that no server in this process can show, each against a real
-// nats-server image. packages/envoy/go.mod links nats-server v2.15.4, the server every in-process
-// test of this package runs, and a 2.15 release as the hubs run: the raise of an uncapped stream,
-// the keeper's restore of a cap an operator lowered or unset and the version read each pass makes
-// are therefore proved in process
-// (TestAStartRaisesAnUncappedStreamAndTheKeeperPutsBackACapAnOperatorLoweredOrUnset). What is
-// left needs a server this binary cannot link. One is the copy of nats:2.10
-// (testnats.LegacyImage): it is older than streamMaxConsumersFloor, so it refuses every update
-// that changes MaxConsumers on a stream that already exists (maxConsumersRefusal), and older
-// than 2.15, so it caps no stream that sets no cap and this binary leaves such a stream alone
-// there (serverDefaultsAnUnsetCap), and both of those cases are proved here. The other is the
-// image the clustered hub itself runs, nats:2.15.4-alpine, which the hub half below reconciles
-// the stream on: only a real image is the image the hub runs, and the issue's c-hub-reconcile
-// check names it.
-//
-// A real image needs a container runtime, which Envoy's agents do not have, so the file sits
-// behind the natslive tag, and the Bazel target bus_natslive_test (BUILD.bazel) runs the tests
-// that tag adds to this package, their names read off the source by the tagged-tests wrapper's
-// tag filter.
-// The runtime is reached only through testnats.StartImageConfig.
-
 package bus
 
 import (
@@ -34,26 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// liveServerArgs are the JetStream arguments the VM hub (gcp:NatsHub) runs nats-server with,
-// without its monitor port: the store the server keeps for the run lives at /data, as the hub's
-// does.
 var liveServerArgs = []string{"-js", "--store_dir", "/data"}
 
-// olderServerDeployedCap is the cap the stream carries where a subtest wants a start to raise one
-// rather than leave it: 1000, the number the hub's own uncapped stream behaved as, and below the
-// cap this binary compiles, so a start raises it and a server before streamMaxConsumersFloor
-// refuses that raise.
 const olderServerDeployedCap = 1000
 
-// liveServerEnvironment is the environment the starts below read (WithEnvironment): the opt-in to
-// a NATS server that is not this machine's, and nothing else. A container's client URL is the port
-// Docker publishes (testnats.ImageURL): on a loopback address of the container's own when the
-// Docker daemon is this machine (a unix socket, as on a CI runner), and otherwise at the daemon's
-// host, which is the machine DOCKER_HOST names, or the gateway through which a test running in a
-// container reaches the host's daemon. A start refuses every URL it cannot read as this machine's
-// (LocalNATSURL, refuseRemoteNATS) unless the environment opts in. Handing the environment also
-// keeps a NATS_NKEY_SEED the run happens to hold out of a connect to a server that wants no
-// credential.
 func liveServerEnvironment(key string) (string, bool) {
 	if key == AllowRemoteEnvVar {
 		return "1", true
@@ -61,8 +24,6 @@ func liveServerEnvironment(key string) (string, bool) {
 	return "", false
 }
 
-// liveServerJetStream starts image, connects to it and answers its JetStream context. The
-// connection is closed when the test ends.
 func liveServerJetStream(t *testing.T, image string) (string, nats.JetStreamContext) {
 	t.Helper()
 	_, public := testnats.User(t)
@@ -132,8 +93,6 @@ func TestAnUncappedStreamIsCappedOnTheHubsServerAndLeftAloneOnTheOlderOneWhereAL
 			t.Fatalf("the stream's consumer cap after the start = %d, want %d", capped.Config.MaxConsumers, streamMaxConsumers)
 		}
 
-		// An operator lowers the cap the start wrote; the client's keeper raises it back
-		// within a period, as it does every other setting this binary owns (keepStream).
 		lowered := capped.Config
 		lowered.MaxConsumers = streamMaxConsumers / 2
 		if _, err := js.UpdateStream(&lowered); err != nil {
@@ -143,11 +102,6 @@ func TestAnUncappedStreamIsCappedOnTheHubsServerAndLeftAloneOnTheOlderOneWhereAL
 			return info.Config.MaxConsumers == streamMaxConsumers
 		})
 
-		// The same operator now takes the cap off instead of lowering it, which is the stream
-		// this binary raises only where the server caps it itself. This server takes a -1 and a
-		// 0 alike and answers -1 for both, normalising the 0 as it reads the update
-		// (server/stream.go:1992 in v2.15.1), so the update carries the -1 it answers, and the
-		// value the keeper reads back is the one a deployment that never set a cap leaves.
 		unset := raised.Config
 		unset.MaxConsumers = -1
 		off, err := js.UpdateStream(&unset)
@@ -164,7 +118,6 @@ func TestAnUncappedStreamIsCappedOnTheHubsServerAndLeftAloneOnTheOlderOneWhereAL
 
 	t.Run("2.10", func(t *testing.T) {
 		t.Run("a stream with no cap is left exactly as it is", func(t *testing.T) {
-			// The client's logger, so every keeper pass of this subtest logs into it.
 			logs := captureLogs()
 			uri, js := liveServerJetStream(t, testnats.LegacyImage)
 			deployed := deployStreamWithCap(t, js, 0)
@@ -181,9 +134,6 @@ func TestAnUncappedStreamIsCappedOnTheHubsServerAndLeftAloneOnTheOlderOneWhereAL
 			heldFor(t, []*Client{client}, js, Stream, "the consumer cap", 6, func(info *nats.StreamInfo) bool {
 				return info.Config.MaxConsumers == deployed
 			})
-			// The cap above is unchanged whether the keeper sent nothing or sent a raise this
-			// server refused, and a refusal reaches no caller: the pass logs it and the next
-			// period tries again (keepPass). So the passes that just ran are read for it here.
 			if refusals := logs.recordsWithMsg(t, "envoy nats keeper could not restore the stream"); len(refusals) != 0 {
 				t.Fatalf("the keeper logged %v, want no pass that sent this server a cap change it refuses", refusals)
 			}
@@ -200,11 +150,6 @@ func TestAnUncappedStreamIsCappedOnTheHubsServerAndLeftAloneOnTheOlderOneWhereAL
 				client.Close()
 				t.Fatal("the start raised the cap on a server that cannot take the change, want a refusal")
 			}
-			// The first three names are the bus's own (refusedSettings) and the fourth is the
-			// server's own words, which the bus writes nowhere itself. The floor is written only
-			// where maxConsumersRefused holds, the predicate the production path reads, so a
-			// refusal naming it is that refusal and no other answer this server happened to give:
-			// asserting the floor asserts the predicate, and the test checks it no second time.
 			for _, want := range []string{"max_consumers", strconv.Itoa(streamMaxConsumers), streamMaxConsumersFloor, maxConsumersRefusal} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("the start's refusal %q does not name %q", err, want)

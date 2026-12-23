@@ -6,13 +6,6 @@ import (
 	"testing"
 )
 
-// sublistBlocks are the blocks an item with words can hold first in its sublist's first item, after
-// that item's empty paragraph: a code block, a footnote definition, a quote, a heading, a rule, a
-// table and a typed block. Each is the lines of the sub-item that holds it as the input writes them
-// and Go's Render writes them back (lines), and as both Proof writers write them (proofLines), given
-// where they differ from the first; the type of the node it reads as; and the words of the item
-// after it (next, `Q` when unset). Both Proof writers write a bullet list whose item opens with a
-// rule with `-` (proofBullet), since their `*` would make the marker line a rule.
 var sublistBlocks = []struct {
 	name, node        string
 	lines, proofLines []string
@@ -31,21 +24,13 @@ var sublistBlocks = []struct {
 	{name: "callout", node: "callout", lines: []string{`:::callout{#c1 kind="note" title="T"}`, "Body.", ":::"}},
 }
 
-// sublistLayout is how a writing lays out an item with words `P` whose sublist's first item holds
-// a block, and a second item after it.
 type sublistLayout struct {
-	// ordered writes `1.` and `2.`; otherwise bullet marks the outer list and subBullet the sublist.
 	ordered           bool
 	bullet, subBullet string
-	// onMarker writes the block's first line on the sub-item's marker line (`- P\n  - > q\n- Q\n`);
-	// otherwise the marker stands alone after a blank line and the block follows it
-	// (`* P\n\n  *\n    > q\n* Q\n`).
-	onMarker bool
-	// spread writes a blank line and then the paragraph `y` after the block, in the sub-item.
-	spread bool
+	onMarker          bool
+	spread            bool
 }
 
-// write writes block's lines in layout, then next as the second item's words.
 func (layout sublistLayout) write(lines []string, next string) string {
 	parent, sub, second := layout.bullet+" ", layout.subBullet+" ", layout.bullet+" "
 	if layout.ordered {
@@ -71,10 +56,6 @@ func (layout sublistLayout) write(lines []string, next string) string {
 	return out.String()
 }
 
-// comparedTree is node as an exact-tree row compares it: every node, attribute, mark and text, in
-// the JSON both readers' trees encode to, with block ids left out, and spread too unless
-// withSpread. A blank line between an item's words and its sublist reads back as the item spread,
-// which is what keeps a tight sublist's first item; a spread first item is kept without one.
 func comparedTree(t *testing.T, node *Node, withSpread bool) string {
 	t.Helper()
 	tree := withoutBlockIDs(node)
@@ -91,9 +72,6 @@ func comparedTree(t *testing.T, node *Node, withSpread bool) string {
 	return string(encoded)
 }
 
-// holdsSublistOpeningWith reports whether doc is an item with the words `P` whose sublist's first
-// item holds an empty paragraph and then a node of type block - and, when spread, is spread and
-// holds the paragraph `y` after it - the shape each row writes.
 func holdsSublistOpeningWith(doc *Node, block string, spread bool) bool {
 	if len(doc.Children) == 0 || !isList(doc.Children[0]) || len(doc.Children[0].Children) == 0 {
 		return false
@@ -160,8 +138,6 @@ func TestEachWriterKeepsASublistWhoseFirstItemOpensWithABlock(t *testing.T) {
 					next = "Q"
 				}
 				written := sublistLayout{ordered: ordered, bullet: "-", subBullet: "-", onMarker: true, spread: spread}
-				// Both Proof writers write a heading on the marker line in a tight row too
-				// (`writesSecondBlockOnMarkerLine`), as Go does.
 				onMarker := spread || block.node == "heading"
 				proof := sublistLayout{ordered: ordered, bullet: "*", subBullet: "*", onMarker: onMarker, spread: spread}
 				if spread && block.proofBullet != "" {
@@ -211,8 +187,6 @@ func TestEachWriterKeepsASublistWhoseFirstItemOpensWithABlock(t *testing.T) {
 		}
 		renderings[index] = rendered
 	}
-	// The engine reads each input, to give the tree its reading must come back as, and each
-	// writer's Markdown.
 	const perRow = 4
 	markdowns := make([]string, 0, perRow*len(rows))
 	for index, row := range rows {
@@ -225,10 +199,6 @@ func TestEachWriterKeepsASublistWhoseFirstItemOpensWithABlock(t *testing.T) {
 			t.Fatalf("%s: the engine does not read %q as an item with words whose sublist's first item holds an empty paragraph and then a %s", row.name, row.markdown, row.block)
 		}
 		goWant, engineWant := comparedTree(t, row.tree, row.spread), comparedTree(t, engineInput, row.spread)
-		// The headless writer writes every row byte for byte as the live editor does: both hand
-		// remark the list item through `sublistOnMarkerLineSchema` and join with
-		// `nonInterruptingSublistJoin`. So both are held to the same Markdown, and each is read
-		// back from the Markdown it wrote itself.
 		for _, written := range []struct {
 			writer, markdown, want string
 			engine                 *Node

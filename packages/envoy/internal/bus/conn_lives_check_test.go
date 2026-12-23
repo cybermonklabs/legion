@@ -60,20 +60,9 @@ func TestAConnectionsOwnCheckKeepsALifeAfterACleanReconnect(t *testing.T) {
 	t.Run("a drop between life and connected reads", func(t *testing.T) {
 		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(clocktest.Held()))
 		conn := client.Connection()
-		// The hook below holds a reconnect's handshake (Hold) until the pin has read its count; the
-		// attempt ends only when the row releases it, with a connect timeout of the test's own. The
-		// pin's own wait for a connection is on the client's window clock, a fake the row never moves
-		// (clocktest.Held), so it does not end inside the staged drop and reconnect, however long
-		// they take: only a pin ends it. The first send runs inside the shared wait (firstSend), which
-		// names the pin should the loop never take a life it can pin.
 		testnats.OwnConnectTimeout(t, conn)
 		w := client.WindowUntil(nil).(*window)
 		original := lifeOf(conn).current()
-		// The hooks run on the goroutine pinFirst's Bounded call starts, where no method of t may
-		// run: each waits through waitInHook, which writes its give-up at once, and hands its first
-		// error to hookFailed, which the subtest reads once pinToSend has returned. The cleanup closes
-		// ended, so a hook still waiting when the subtest ends returns then rather than at the shared
-		// wait's end.
 		hookFailed := make(chan error, 1)
 		ended := make(chan struct{})
 		failed := func(err error) {
@@ -241,8 +230,6 @@ func TestAWatchsReadLeavesALifeToAReportTheDrainHasNotTaken(t *testing.T) {
 	waitForLifeEnded(t, pinned)
 }
 
-// dropAndPin cuts conn through hold, lets it reconnect, and returns a window pinned before the
-// caller's check notices its listener was removed.
 func dropAndPin(t *testing.T, client *Client, conn *nats.Conn, hold *testnats.HandshakeHold) *window {
 	t.Helper()
 	before := conn.Stats().Reconnects
@@ -272,13 +259,7 @@ func waitForLifeEnded(t *testing.T, life <-chan struct{}) {
 	testwait.Receive(t, "control: nats.go's report of the drop to end the old life", life)
 }
 
-// waitInHook waits, inside a hook a product goroutine runs (a window's afterConnected or
-// pinCountRead, which pinFirst calls on its Bounded call's goroutine), until ch closes or the row
-// ends (stop closes): through testwait.ReceiveInHelper, so no method of t runs off the test
-// goroutine. It answers the wait's give-up, or that the row ended first, as an error the hook hands
-// to the test goroutine. A nil ch never closes.
 func waitInHook(what string, ch, stop <-chan struct{}) error {
-	// A closed ch answers at once: a pass after the margin must not report a fact it sees as missing.
 	select {
 	case <-ch:
 		return nil
@@ -303,8 +284,6 @@ func waitInHook(what string, ch, stop <-chan struct{}) error {
 	}
 }
 
-// cutUntilReconnecting waits, with the link cut, until nats.go reads conn as RECONNECTING: it has
-// reported the drop. The row's cleanup restores the link should the wait give up.
 func cutUntilReconnecting(t *testing.T, conn *nats.Conn) {
 	t.Helper()
 	testwait.Until(t, "control: nats.go to read the connection as reconnecting once the link is cut", func() (nats.Status, bool) {
@@ -313,8 +292,6 @@ func cutUntilReconnecting(t *testing.T, conn *nats.Conn) {
 	})
 }
 
-// waitForReconnect waits until nats.go has reconnected conn, with the reconnect counted past before,
-// bounded only by the test binary's deadline (testwait.Until).
 func waitForReconnect(t *testing.T, conn *nats.Conn, before uint64) {
 	t.Helper()
 	testwait.Until(t, "control: nats.go to reconnect after the cut, with the reconnect counted", func() (string, bool) {
@@ -323,8 +300,6 @@ func waitForReconnect(t *testing.T, conn *nats.Conn, before uint64) {
 	})
 }
 
-// pinAfterReconnect waits until nats.go has reconnected conn, with the reconnect counted past before,
-// and returns a new window of client whose first send pinned it.
 func pinAfterReconnect(t *testing.T, client *Client, conn *nats.Conn, before uint64) *window {
 	t.Helper()
 	waitForReconnect(t, conn, before)

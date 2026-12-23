@@ -17,22 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// stalledWriteDeadline is the write deadline the two rows below connect their holder with
-// (bus.WithWriteDeadline): a day, past any run. Each row's stalled write (HoldStalledWrite) holds
-// nats.go's connection lock until something ends it. Under nats.go's default deadline of a minute
-// (DefaultFlusherTimeout) the write ended by itself within that minute, so a sever that waited behind
-// the lock still came and closed the connection, and the row passed its defect well inside the
-// shared wait's give-up. Under a day only the sever ends the write, so a sever that waits behind the
-// lock never comes, and the row fails by name at its wait for the sever (loseHoldUntilSevered). It is
-// the row's own value, a socket deadline nats.go keeps on the wall clock that no clock of this module
-// reaches (INFRA-3149's item 9,
-// dispatch://INFRA-3149/comment/cc01d314-cbbc-4990-b232-cb40ac523f86), and no verdict reads its
-// length; each row requires only that its holder's connection writes with it.
 const stalledWriteDeadline = 24 * time.Hour
 
-// requireStalledWriteDeadline fails the row unless conn, its holder's connection, writes with
-// stalledWriteDeadline (its Opts.FlusherTimeout, which bus.WithWriteDeadline sets): with nats.go's
-// default the stalled write would end by itself, and the row would pass the defect it is written for.
 func requireStalledWriteDeadline(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
 	if got := conn.Opts.FlusherTimeout; got != stalledWriteDeadline {
@@ -47,8 +33,6 @@ func requireStalledWriteDeadline(t *testing.T, conn *natsgo.Conn) {
 func TestALostHoldSeversTwoPendingHandBacksBehindALiveWrite(t *testing.T) {
 	t.Parallel()
 	testnats.RequireSocketQueues(t)
-	// The hand-backs are what must bring the messages to the standby, so the server's own redelivery
-	// at the ack wait never comes inside the run (ackWaitPastTheRun).
 	ackWaitPastTheRun(t)
 	tuning := tuningFor(t)
 	var row heldHandBack
@@ -75,15 +59,11 @@ func TestALostHoldSeversTwoPendingHandBacksBehindALiveWrite(t *testing.T) {
 	})
 	row.sequences = append(row.sequences, publishMergedPullRequest(t, publisher, inFlight))
 	row.sequences = append(row.sequences, publishMergedPullRequest(t, publisher, inFlight))
-	// Both later messages must be queued before the stop so both hand-backs meet the held write.
 	row.delivery = subscribedDelivery(holder.intake)
 	waitFor(t, func() bool { return queuedBehindKeys(row.delivery) == 2 }, func() string {
 		return fmt.Sprintf("control: %d message(s) wait behind the holder's handler, want the second and third messages: %s", queuedBehindKeys(row.delivery), consumerState(publisher))
 	})
 
-	// The stop's hand-backs go out only once its drain has answered (mayHandBack), so the stop's
-	// calls wait for NATS with no bound of the row's, and the hook puts the wait back as the first
-	// hand-back's publish begins (stopWithAHeldHandBack).
 	wait := tuning.callWait.Swap(math.MaxInt64)
 	restoreWait := sync.OnceFunc(func() { tuning.callWait.Store(wait) })
 	t.Cleanup(restoreWait)
@@ -183,8 +163,6 @@ func TestALostHoldSeversAnUnconfirmedHandBackWhileTheFinalizersFlushWaits(t *tes
 	t.Parallel()
 	testnats.RequireSocketQueues(t)
 	logs := captureIntakeLogs(t)
-	// The hand-back is what must bring the message to the standby, so the server's own redelivery
-	// at the ack wait never comes inside the run (ackWaitPastTheRun).
 	ackWaitPastTheRun(t)
 	tuning := tuningFor(t)
 	pool, ctx := deliveryTestPool(t)
@@ -205,17 +183,11 @@ func TestALostHoldSeversAnUnconfirmedHandBackWhileTheFinalizersFlushWaits(t *tes
 		return "the holder never started on the first message: " + consumerState(publisher)
 	})
 	publishMergedPullRequest(t, publisher, inFlight)
-	// The second message has to be in the holder's hands, queued behind the first, before the stop
-	// begins, or the stop has nothing to hand back onto the frozen link; the durable's count of
-	// messages outstanding does not say that (stopWithAHeldHandBack).
 	delivery := subscribedDelivery(holder.intake)
 	waitFor(t, func() bool { return queuedBehindKeys(delivery) == 1 }, func() string {
 		return fmt.Sprintf("control: %d message(s) wait behind the holder's handler, want the second message: %s", queuedBehindKeys(delivery), consumerState(publisher))
 	})
 
-	// The stop's hand-backs go out only once its drain has answered; the stop's calls wait for NATS
-	// with no bound of the row's, and the hook puts the wait back as the hand-back's publish begins
-	// (stopWithAHeldHandBack).
 	wait := tuning.callWait.Swap(math.MaxInt64)
 	restoreWait := sync.OnceFunc(func() { tuning.callWait.Store(wait) })
 	t.Cleanup(restoreWait)
@@ -240,9 +212,6 @@ func TestALostHoldSeversAnUnconfirmedHandBackWhileTheFinalizersFlushWaits(t *tes
 	})
 	holder.release()
 	testwait.Receive(t, "the stop's hand-back to reach its publish (control)", frozen)
-	// frozen closes in the hook, before the hand-back is admitted and counted, and until then
-	// handBacksLanded answers an already closed channel: the row first waits for the hand-back to be
-	// published (handedBack), and only then for that publish to return.
 	waitFor(t, delivery.handedBack, func() string {
 		return "control: the stop's hand-back was never published after its hook: " + consumerState(publisher)
 	})
@@ -264,11 +233,6 @@ func TestALostHoldSeversAnUnconfirmedHandBackWhileTheFinalizersFlushWaits(t *tes
 	thaw()
 }
 
-// connectionClosed is a reading of whether conn is closed that never blocks the wait that asks it.
-// conn.IsClosed takes nats.go's connection lock, which a write to a stalled socket holds until
-// something fails that write, so each read runs on a goroutine of its own, one at a time, and the
-// reading takes a read's answer only once it has come: a read that has not answered is what it
-// says then.
 func connectionClosed(conn *natsgo.Conn) func() (string, bool) {
 	var asked chan bool
 	return func() (string, bool) {

@@ -80,7 +80,6 @@ func TestMergeBotOrderExtendsGeneratedPartialRanksInEveryInputOrder(t *testing.T
 				}
 			}
 			if set%2 == 0 {
-				// Keep the higher rank behind earlier readiness and a different project.
 				project := random.IntN(len(projects))
 				low := random.IntN(len(boardRanks) - 1)
 				high := low + 1 + random.IntN(len(boardRanks)-low-1)

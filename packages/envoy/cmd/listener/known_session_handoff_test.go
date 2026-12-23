@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// legionAgentEntry is the registry's entry for a phase worker of the Legion project infra.
 func legionAgentEntry(sessionID, issue, role string) legionagents.Entry {
 	return legionagents.Entry{
 		SessionID: sessionID, LegionProject: "infra", Issue: issue, Role: role,
@@ -25,7 +24,6 @@ func legionAgentEntry(sessionID, issue, role string) legionagents.Entry {
 	}
 }
 
-// putLegionAgent writes entry to the Legion agent registry, as the daemon writes it.
 func putLegionAgent(t *testing.T, agents *legionagents.Store, entry legionagents.Entry) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -34,7 +32,6 @@ func putLegionAgent(t *testing.T, agents *legionagents.Store, entry legionagents
 	}
 }
 
-// stateAnswering writes the project infra's answering record, as the daemon writes it.
 func stateAnswering(t *testing.T, agents *legionagents.Store, answering bool) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -45,11 +42,6 @@ func stateAnswering(t *testing.T, agents *legionagents.Store, answering bool) {
 	}
 }
 
-// withLegionAgent puts a Legion agent registry on d holding entry, states that the project infra
-// answers, and puts the hand-off on d over the registry as main wires it. The registry opens with
-// opts after WithReplicas(1) (handoffRegistryOptions for a row whose registry reads must not end on
-// the store's own bounds). It answers the registry, so a test can write the entry or the project's
-// flag again.
 func withLegionAgent(t *testing.T, d *listenerDeps, entry legionagents.Entry, opts ...legionagents.Option) *legionagents.Store {
 	t.Helper()
 	agents, err := legionagents.Open(t.Context(), d.client.Conn, append([]legionagents.Option{legionagents.WithReplicas(1)}, opts...)...)
@@ -132,8 +124,6 @@ func TestASendToAStoppedLegionAgentTheKnownStoreHoldsIsHandedToItsDaemon(t *test
 	requireStored(2, "the send to a project that does not answer")
 }
 
-// markedSendAnswer is one marked send's answer as the tests below read it: the status and raw
-// body, and the fields of a hand-off's 200 and of a keep's 202.
 type markedSendAnswer struct {
 	status int
 	raw    string
@@ -146,10 +136,6 @@ type markedSendAnswer struct {
 	KeptUntil      int64  `json:"kept_until"`
 }
 
-// sendMarkedByDispatch sends one message to target marked with role through the /v1 routes mux
-// holds, as Dispatch's send for a route to role arrives behind apiAuth: from principal, which the
-// routes' deps name as Dispatch's (useDispatchPrincipal) and the request's context carries as
-// apiAuth verified it (withVerifiedPrincipal), with Dispatch's own source and no source session.
 func sendMarkedByDispatch(t *testing.T, mux *http.ServeMux, principal, target, role, message string) markedSendAnswer {
 	t.Helper()
 	encoded, err := json.Marshal(map[string]any{

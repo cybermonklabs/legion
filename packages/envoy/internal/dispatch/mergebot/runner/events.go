@@ -7,10 +7,6 @@ import (
 	"time"
 )
 
-// This file is the contract of the runner's run events: their kinds, their fields, their identity
-// and the one mapping between an Event and its payload on the bus. The runner publishes them on
-// contracts.MergeBotRunSubject; the merge bot's consumer (mergebot.RunnerConsumer) reads them.
-
 // EventKind names one of a run's events.
 type EventKind string
 
@@ -34,23 +30,15 @@ type Event struct {
 	Arch       string
 	OccurredAt time.Time
 
-	// started: the executor service's name, the count of the architecture's requested labels,
-	// and the SHA-256 digest of the run's selection.json.
 	ExecutorService  string
 	RequestedTargets int
 	SelectionDigest  string
 
-	// finished: the verdict (green, red or unavailable, as RunnerEvidence.Verdict), its cause (a
-	// RequiredChecks ID or "tests", empty when green), and the failed-target file's count and
-	// digest.
 	Verdict             string
 	Cause               string
 	FailedTargets       int
 	FailedTargetsDigest string
 
-	// unavailable: the reason (runner_lost, cancelled, run_bound, bazel_exit_34/36/37,
-	// runner_setup, or no_executor_started with the start signal's reason as Detail), and the
-	// failures the run saw before it ended, their count and the digest of their file.
 	Reason             string
 	Detail             string
 	FailuresSeen       int
@@ -61,8 +49,6 @@ type Event struct {
 // Nats-Msg-Id, so a repeat of one event stores one message.
 func (e Event) SourceEventID() string { return e.RunID + ":" + string(e.Kind) }
 
-// projectToken is a Legion project token as a subject's one token: a value with a dot or a
-// wildcard in it would name another project's subject.
 var projectToken = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 // ValidProjectToken reports whether token can name a Legion project in a run event's subject.
@@ -73,10 +59,6 @@ var repoName = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 // ValidRepository reports whether repo is owner/name, each part letters, digits, '_', '.' or '-'.
 func ValidRepository(repo string) bool { return repoName.MatchString(repo) }
 
-// payload is an event's payload on the bus: the fields every event carries, and its kind's group.
-// A group's fields are pointers so that the kind's own fields are written even when zero and the
-// other kinds' are left out. MarshalPayload writes it and UnmarshalPayload reads it, the one
-// mapping between Event and the wire.
 type payload struct {
 	SourceEventID string    `json:"source_event_id"`
 	RunID         string    `json:"run_id"`
@@ -148,7 +130,6 @@ func UnmarshalPayload(kind EventKind, data []byte) (Event, error) {
 	return e, nil
 }
 
-// fill sets *field to *value when the payload carried the value.
 func fill[T any](field *T, value *T) {
 	if value != nil {
 		*field = *value

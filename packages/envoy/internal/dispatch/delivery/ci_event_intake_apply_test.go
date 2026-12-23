@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The CI intake's apply, end to end through a real hub: each batch one transaction, each message a
-// savepoint, each acknowledgement after the commit (D6).
-
-// writingRegistry is a registry with one handler of ciTestKind that stores each message in
-// ci_rig_rows, answering answer's error first where answer is set.
 func writingRegistry(calls *recordingCI, answer func(context.Context, pgx.Tx, cievents.Message) error) *cievents.Registry {
 	return cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_write", calls, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
 		if answer != nil {
@@ -113,8 +108,6 @@ func TestARepeatedDeliveryBeyondTheDuplicateWindowChangesNothing(t *testing.T) {
 	}
 }
 
-// poisonRows makes ci_rig_keys, whose key a handler writes, and the key a row of the batch then
-// collides with.
 func poisonKeysTable(t *testing.T, r *ciRig, taken string) {
 	t.Helper()
 	if _, err := r.pool.Exec(context.Background(), `create table ci_rig_keys (key text primary key)`); err != nil {
@@ -142,7 +135,6 @@ func TestAPoisonMessageInABatchIsParkedAndTheOther99Apply(t *testing.T) {
 		{name: "a handler's ErrPoison", wantParked: true, wantError: "the injected poison",
 			answer: func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
 				if msg.ID == "delivery-50" {
-					// It writes its row first: only its savepoint's rollback takes the row away.
 					if err := writeRow(ctx, tx, msg); err != nil {
 						return err
 					}
@@ -212,7 +204,6 @@ func TestAMessageThatFailsFiveTimesIsAppliedAloneAndParkedOnAnyError(t *testing.
 		if msg.ID != "delivery-7" {
 			return nil
 		}
-		// The timeout applies from the statement after the one that sets it.
 		if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '1', true)`); err != nil {
 			return err
 		}
@@ -267,7 +258,6 @@ func TestAMessageOfAKindWithNoHandlerIsParkedWithItsPayload(t *testing.T) {
 	}
 }
 
-// suiteRepair is a repair answer of check suite 7, of the kind W2-E2's handler applies.
 func suiteRepair(readAt time.Time) contracts.Envelope {
 	return contracts.GithubCIRepairEnvelope(contracts.RepairInput{
 		Kind: "check_suite", Repo: "octo-org/octo-repo", ObjectID: 7, Need: "2", HeadSHA: "abc123", Reason: contracts.RepairOverdue,
@@ -329,8 +319,6 @@ func TestAWorkflowJobMessageIsAcknowledgedNotParked(t *testing.T) {
 	}
 }
 
-// checkRunBody is a check_run delivery's body for run id at head abc123 of octo-org/octo-repo,
-// completed with conclusion.
 func checkRunBody(id int64, conclusion string) string {
 	return fmt.Sprintf(`{"action":"completed","check_run":{"id":%d,"head_sha":"abc123","name":"build","status":"completed",`+
 		`"conclusion":%q,"started_at":"2026-12-19T05:00:00Z","completed_at":"2026-12-19T05:01:00Z",`+
@@ -339,8 +327,6 @@ func checkRunBody(id int64, conclusion string) string {
 		`"repository":{"id":1,"full_name":"octo-org/octo-repo"}}`, id, conclusion, id)
 }
 
-// runRepair is a repair answer of run id read at readAt, whose body is the run completed with
-// conclusion, under the boundary (epoch, boundary).
 func runRepair(id int64, conclusion string, readAt time.Time, epoch int64, boundary uint64) contracts.Envelope {
 	var body map[string]any
 	_ = json.Unmarshal([]byte(checkRunBody(id, conclusion)), &body)
@@ -352,7 +338,6 @@ func runRepair(id int64, conclusion string, readAt time.Time, epoch int64, bound
 	})
 }
 
-// storedRun is the record's row of a run, as these tests read it.
 type storedRun struct {
 	conclusion   string
 	unresolved   bool
@@ -365,7 +350,6 @@ type storedRun struct {
 	delivery     string
 }
 
-// readRun reads run id's row of ci_check_runs.
 func (r *ciRig) readRun(id int64) storedRun {
 	r.t.Helper()
 	var run storedRun

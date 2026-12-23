@@ -42,10 +42,7 @@ var Analyzer = &analysis.Analyzer{
 }
 
 const (
-	// apiPackage is the package whose comment holds the order.
-	apiPackage = routes.APIPackage
-	// orderFile is the file that declares the method, and orderMethod the method whose doc
-	// comment is the order, declared on *server.
+	apiPackage  = routes.APIPackage
 	orderFile   = "inbox_read.go"
 	orderMethod = "markInboxReadThreads"
 	receiver    = "server"
@@ -93,7 +90,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// orderDeclaration is the method markInboxReadThreads of *server that file declares, or nil.
 func orderDeclaration(file *ast.File) *ast.FuncDecl {
 	for _, declaration := range file.Decls {
 		function, ok := declaration.(*ast.FuncDecl)
@@ -109,8 +105,6 @@ func orderDeclaration(file *ast.File) *ast.FuncDecl {
 	return nil
 }
 
-// folded is the run of // lines that ends the doc comment, as one lower-case line: the lines
-// joined by a space, each // a space, each run of whitespace one space (sqltext.Collapse).
 func folded(doc *ast.CommentGroup) string {
 	if doc == nil {
 		return ""

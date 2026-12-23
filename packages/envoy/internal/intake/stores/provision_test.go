@@ -2,8 +2,6 @@
 
 package stores_test
 
-//ci:reads packages/envoy/internal/intake/stores/testdata/provision/** TestTheProvisioningDriverKeepsExistingStoresWithoutReservingThemAgain cmdtest builds the real provisioning command
-
 import (
 	"fmt"
 	"os/exec"

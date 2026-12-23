@@ -127,16 +127,10 @@ func TestTableRowInsertAnswersAsTheDocumentWrite(t *testing.T) {
 	t.Parallel()
 	const table = "| Key | Value |\n| --- | --- |\n| A10 | old |\n"
 	for _, test := range []struct {
-		row string
-		// stored is the row as both paths store it, where both accept it as rows.
-		stored string
-		// refusal is the insert's refusal where both paths refuse the markdown: ErrTableWidth for a
-		// row too wide, ErrSchema for one the two parsers read as different blocks. The document
-		// write refuses either as ErrSchema.
+		row     string
+		stored  string
 		refusal error
-		// blocks marks markdown that is no table rows: the insert reports it is not rows, for the
-		// edit route to write as blocks, and the document write stores it as a block after the table.
-		blocks bool
+		blocks  bool
 	}{
 		{row: "| A11 | new | |", stored: "| A11 | new |"},
 		{row: "| A11 | new |   |  |", stored: "| A11 | new |"},
@@ -145,38 +139,23 @@ func TestTableRowInsertAnswersAsTheDocumentWrite(t *testing.T) {
 		{row: `| A11 | new | z \|`, refusal: ErrTableWidth},
 		{row: `| A11 | new \| extra |`, stored: `| A11 | new \| extra |`},
 		{row: `| A11 | new \\| extra |`, refusal: ErrTableWidth},
-		// A space outside ASCII at the fragment's first or last edge is a cell's text to goldmark and
-		// to the browser editor's parser, as it is on the fragment's other lines: the browser reads
-		// `| A11 | new |` then U+00A0 as three cells, and a U+00A0 before the row's first `|` moves
-		// A11 into the second column.
 		{row: "| A11 | new |\u00a0", refusal: ErrTableWidth},
 		{row: "\u00a0| A11 | new |", refusal: ErrTableWidth},
 		{row: "| A11 | x |\n| A12 | y |\u3000", refusal: ErrTableWidth},
 		{row: "| A11 | x |\u00a0\n| A12 | y |", refusal: ErrTableWidth},
-		// So are a vertical tab and a form feed, which goldmark's table transformer trims from no row.
 		{row: "| A11 | new |\v", refusal: ErrTableWidth},
 		{row: "| A11 | new |\f", refusal: ErrTableWidth},
 		{row: "\f| A11 | new |", refusal: ErrTableWidth},
-		// Beside a lone `|` or a line of hyphen cells, such a space is a cell too: the line yields a
-		// cell and an unescaped `|`, and is not delimiter-shaped, so the fragment is rows alone.
 		{row: "| A11 | x |\n\u00a0|", stored: "| A11 | x |\n| \u00a0 |  |"},
 		{row: "| A11 | x | y |\n\u00a0|", refusal: ErrTableWidth},
 		{row: "| A11 | x | y |\n|\f", refusal: ErrTableWidth},
 		{row: "| --- | --- |\u00a0", refusal: ErrTableWidth},
 		{row: "| \u00a0--- | --- |", stored: "| \u00a0--- | --- |"},
-		// The first row's indentation is read as any row's: three spaces are nothing, four or a tab
-		// open indented code, which the browser editor's parser reads after the table.
 		{row: "   | A11 | new |", stored: "| A11 | new |"},
 		{row: "    | A11 | new |", refusal: ErrSchema},
 		{row: "\t| A11 | new |", refusal: ErrSchema},
 		{row: "| A11 | x |\n    | A12 | y |", refusal: ErrSchema},
-		// A line markBlockRows refuses is refused as the upload refuses it, however many cells it
-		// holds: a list item that cannot interrupt a paragraph, here also too wide, is refused as
-		// that block, the refusal walk reading blocks before widths.
 		{row: "2. | a | b |", refusal: ErrSchema},
-		// A line that opens a list or a quote is no table row to either parser, so its marker is no
-		// cell and the insert is not a table-row insert: `- | a |` is written as a list after the
-		// table, and `- | a | b |` must be as well.
 		{row: "- | a | b |", blocks: true},
 		{row: "> | a | b |", blocks: true},
 		{row: "- | a |", blocks: true},
@@ -197,8 +176,6 @@ func TestTableRowInsertAnswersAsTheDocumentWrite(t *testing.T) {
 				t.Errorf("%q: insert = %v with rows %v, document write = %v, want no table rows and both accepted", test.row, insertErr, rows, writeErr)
 			}
 		case test.refusal != nil:
-			// A too-wide row is TABLE_WIDTH alone: an insert refusal that also read as a schema
-			// refusal would answer INVALID_OP on the edit route (docs.invalidSchemaOp).
 			if !errors.Is(insertErr, test.refusal) || (test.refusal == ErrTableWidth && errors.Is(insertErr, ErrSchema)) || !errors.Is(writeErr, ErrSchema) {
 				t.Errorf("%q: insert = %v, document write = %v, want both refused, the insert with %v", test.row, insertErr, writeErr, test.refusal)
 			}
@@ -331,9 +308,6 @@ func TestListBoundaryOfATargetInNoListIsBlockBoundary(t *testing.T) {
 	}
 }
 
-// moveFixture holds a requirement holding two paragraphs, a plan task holding one, a list of two
-// items, a quote, a callout holding a quote and a paragraph, and a paragraph at the document's own
-// level, then the paragraph the rows of TestMoveBlockLandsWhereAnInsertAnchoredThereLands move.
 const moveFixture = ":::requirement{#r1}\nThe read succeeds.\n\nWithin a second.\n:::\n\n" +
 	":::plan_task{#t1}\nDo the change.\n:::\n\n" +
 	"- one\n- two\n\n" +
@@ -341,7 +315,6 @@ const moveFixture = ":::requirement{#r1}\nThe read succeeds.\n\nWithin a second.
 	":::callout{#c1 kind=\"note\"}\n> Aside.\n\nNoted.\n:::\n\n" +
 	"After.\n\nMoved.\n"
 
-// blockOfText is the id and the range of the innermost block carrying an id whose text holds text.
 func blockOfText(t *testing.T, doc *Node, text string) (string, Range) {
 	t.Helper()
 	quote, err := FindQuote(doc, text, nil, nil)
@@ -385,10 +358,9 @@ func TestMoveBlockLandsWhereAnInsertAnchoredThereLands(t *testing.T) {
 		}
 	}
 	for _, test := range []struct {
-		name   string
-		target func(*testing.T, *Node) Range
-		after  bool
-		// old and new are the stretch of the fixture's rendering, Moved. taken out, the move rewrites.
+		name     string
+		target   func(*testing.T, *Node) Range
+		after    bool
 		old, new string
 	}{
 		{
@@ -456,8 +428,6 @@ func TestMoveBlockLandsWhereAnInsertAnchoredThereLands(t *testing.T) {
 			if id, _ := blockOfText(t, out, "Moved."); id != moved {
 				t.Errorf("the moved block carries %q, want %q", id, moved)
 			}
-			// What is stored is the rendering, so the tree the move writes must be the one its
-			// markdown reads back as, a list item's spread included.
 			if err := RefuseMisreadWrite(doc, out); err != nil {
 				t.Errorf("the moved tree reads back otherwise: %v", err)
 			}
@@ -473,8 +443,7 @@ func TestMoveBlockFindsItsAnchorAgainOnceTheBlockIsOut(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name, moved, anchor string
-		// edits are the stretches of the fixture's rendering the move rewrites, old to new, in turn.
-		edits [][2]string
+		edits               [][2]string
 	}{
 		{
 			name: "a block before its anchor in the same parent", moved: "The read succeeds.", anchor: "Within a second.",
@@ -535,10 +504,8 @@ func TestMoveBlockRefusesABlockItsParentCannotHold(t *testing.T) {
 		return id
 	}
 	for _, test := range []struct {
-		name, anchor string
-		after        bool
-		// holderType is the type of the parent the heading would land in, holder its id ("" for the
-		// item holding anchor), rule its content rule, and broken what of it the heading breaks.
+		name, anchor       string
+		after              bool
 		holderType, holder string
 		rule               BlockContentRule
 		broken             string
@@ -653,10 +620,8 @@ func TestASpliceAfterAListItemsTextWritesNoEmptyParagraph(t *testing.T) {
 		}
 	}
 	for _, place := range []struct {
-		name string
-		at   func(*testing.T, *Node) Range
-		// ahead and behind count the item's paragraphs the splice keeps before the blocks and
-		// after them.
+		name          string
+		at            func(*testing.T, *Node) Range
 		ahead, behind int
 	}{
 		{name: "inserted after the item's text", at: beside("one", true), ahead: 1, behind: 1},

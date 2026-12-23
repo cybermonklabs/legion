@@ -40,12 +40,6 @@ func TestEveryIssueComputedAloneHoldsTheFactsTheProjectComputedWhole(t *testing.
 		Waiting: []string{queued},
 		Blocked: []legion.BlockedIssue{{Issue: blocked, BlockedBy: []string{blocker}}},
 	})
-	// The first tree's root and its fourth child. The line names neither and no blocker link
-	// holds either, so the `admitted` phase with no slot of its own makes the child one its tree
-	// has not started, and the `implementing` phase gives the root the card the child is counted
-	// on. Every phase the rig leaves an issue in is `done` or `held`, and `done` stands in no
-	// column, so without the root's phase the climb finds no card and the child carries one of
-	// its own.
 	root, unstarted := seeded.fixture.Keys[0], seeded.fixture.Keys[4]
 	seedPhase(t, seeded, root, legion.PhaseImplementing, seeded.now)
 	seedPhase(t, seeded, unstarted, legion.PhaseAdmitted, seeded.now)
@@ -108,9 +102,6 @@ func TestEveryIssueComputedAloneHoldsTheFactsTheProjectComputedWhole(t *testing.
 		len(seeded.fixture.Keys), compared, differed, len(wholeRows), queued, blocked, unstarted, countedOn)
 }
 
-// seedPhase writes one phase observation of an issue as the Legion state intake writes it, which
-// makes that phase the newest the daemon reports of the issue. The moment is the caller's, so a
-// phase written as of the computation's own moment is the one every rule reads.
 func seedPhase(t *testing.T, seeded history, issue, phase string, at time.Time) {
 	t.Helper()
 	if _, err := seeded.database.Pool.Exec(t.Context(), `
@@ -121,10 +112,6 @@ func seedPhase(t *testing.T, seeded history, issue, phase string, at time.Time) 
 	}
 }
 
-// cardAbove is the card the waiting line counts the issue on, from the line this package's own
-// computation builds (rowsOf): the nearest issue above it in its tree that carries a card, and ""
-// for an issue the line draws a card of its own for. A caller reads it to state that the line
-// climbed a tree to answer the issue, which is the one rule of the facts that reads another issue.
 func cardAbove(t *testing.T, seeded history, key string) string {
 	t.Helper()
 	population, err := metrics.ReadProject(t.Context(), seeded.database.Pool, seeded.fixture.Project, seeded.now)

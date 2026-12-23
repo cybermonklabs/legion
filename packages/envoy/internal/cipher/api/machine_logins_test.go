@@ -414,7 +414,6 @@ func TestAPodRenewsCarryingItsCurrentToken(t *testing.T) {
 			if r.Level == slog.LevelWarn && r.Message == "broker: pod enrollment renewal refused: projected token required" && attrs["enrollment"] == id {
 				refusedWarn++
 			}
-			// The answer's own record, beside that line, names the session the proof proved.
 			if r.Level == slog.LevelWarn && r.Message == answer.RefusalMessage && attrs["code"] == "POD_TOKEN_REQUIRED" &&
 				attrs["caller_class"] == answer.CallerSession && attrs["caller"] == id {
 				recorded++

@@ -13,16 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// ciHeadOf is the head of pull in the harness's repository as a verify request names it: the
-// owner and name GitHub gives the repository.
 func ciHeadOf(pull fakePull) contracts.CIHead {
 	return contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: strconv.FormatInt(pull.number, 10), SHA: pull.sha}
 }
 
-// askVerify gives each head one finished check run on GitHub and writes a verify request of each
-// in turn, as the listener's summary loop writes one (mustPutVerifyRequest), so their revisions
-// are in the order of pulls. It waits until a listing holds every one of them, and answers their
-// revisions in the same order.
 func (h *harness) askVerify(kv nats.KeyValue, pulls ...fakePull) []uint64 {
 	h.t.Helper()
 	revisions := make([]uint64, len(pulls))
@@ -36,9 +30,6 @@ func (h *harness) askVerify(kv nats.KeyValue, pulls ...fakePull) []uint64 {
 	return revisions
 }
 
-// readOrder is the numbers of the pull requests among pulls in the order GitHub was first asked for
-// each one's check runs since from, a count read before the pass: the order the verify loop read
-// their heads in, since it reads one head whole before it begins the next.
 func (h *harness) readOrder(from int, pulls ...fakePull) []int64 {
 	var order []int64
 	for _, request := range h.github.received()[from:] {
@@ -74,7 +65,6 @@ func TestVerifyAnswersOpenHeadsFirst(t *testing.T) {
 
 	h.verifyPass()
 
-	// What the pass did is read here, on the test's own goroutine, and judged in the subtests.
 	order := h.readOrder(before, pulls...)
 	type answered struct {
 		runs, suites int
@@ -115,9 +105,6 @@ func TestVerifyAnswersOpenHeadsFirst(t *testing.T) {
 	})
 }
 
-// answerHook is the CI writer a verify pass binds, with during run as the pass writes its answer to
-// head's request (MarkVerified), before that write: a moment within the pass's answer to that
-// request, after its GitHub read.
 type answerHook struct {
 	Writer
 	head   contracts.CIHead

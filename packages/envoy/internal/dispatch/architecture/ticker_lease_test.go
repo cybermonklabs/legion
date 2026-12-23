@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// architectureLeases is the pool an import pass takes its lease on, the one cmd/dispatch gives
-// the ticker.
 func architectureLeases(t *testing.T, database *store.Store) duty.Leases {
 	t.Helper()
 	return storetest.Leases(t, database.Pool)
@@ -29,9 +27,6 @@ func TestAnImportPassWhoseLeaseIsHeldElsewhereReadsNothing(t *testing.T) {
 	importer, database := newImporterFixture(t, fake)
 	leases := architectureLeases(t, database)
 
-	// 0: this caller stands for the other process's pass while it is inside it, which is all
-	// this row is about, and records no pass of its own -- so what the passes below do is the
-	// lease's doing alone and not the import interval's.
 	taken, release := make(chan struct{}), make(chan struct{})
 	held := make(chan bool, 1)
 	go func() {
@@ -54,7 +49,6 @@ func TestAnImportPassWhoseLeaseIsHeldElsewhereReadsNothing(t *testing.T) {
 		t.Fatal("the other caller never held the lease, so the pass was free to import")
 	}
 
-	// The lease is the pass's, not the process's: the next pass takes it and imports.
 	syncAllLeased(ctx, importer, leases, time.Now())
 	if trees, _ := fake.reads(); trees == 0 {
 		t.Fatal("the pass read no tree with the lease free")

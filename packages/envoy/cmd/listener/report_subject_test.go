@@ -13,11 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// receiptReports is the report subject of the rows' daemon (receiptDaemon), where the listener
-// stores its receipts and the dead letters of its kept copies (bus.LegionReportSubject).
 var receiptReports = bus.LegionReportSubject(strings.TrimPrefix(receiptDaemon, "legion-daemon:"))
 
-// reportsOn is every envelope the stream holds on subject, in stream order.
 func reportsOn(t *testing.T, client *bus.Client, subject string) []contracts.Envelope {
 	t.Helper()
 	stored, err := readStored(testwait.Context(t), client, subject)

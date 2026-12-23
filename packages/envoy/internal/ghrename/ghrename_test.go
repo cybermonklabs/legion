@@ -81,10 +81,8 @@ func TestParsePairsIsACopy(t *testing.T) {
 
 func TestParseRefusals(t *testing.T) {
 	cases := []struct {
-		name  string
-		value string
-		// wantNames is what the refusal must name so an operator can fix the value from the
-		// listener's one refusal line.
+		name      string
+		value     string
 		wantNames []string
 	}{
 		{

@@ -13,14 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 )
 
-// searchPlainRoundTrips is what a plain search of the present sends to Postgres once the server
-// has read search_items ready (prepareSearchOfThePresent reads that once a process): the
-// viewer's projects, the query's reading with its numnode (searchEngine.nodes), the transaction's
-// begin, its settings with the bm25 read's plan settings (searchParameters.readScan), the
-// viewer's projects read again in the transaction, whose grants its rows are held to
-// (snapshotViewerOf), the bm25 read, the reset of the plan settings with the bound the read left
-// (readBM25), the capped count's batch and the bound the count left (countBM25), the page
-// statement, the rollback, the marks of the page's posts, their authors and the search's record.
 const searchPlainRoundTrips = 14
 
 // A plain search of the present, by keywords on a server with no embedder as the load test's
@@ -120,8 +112,6 @@ func TestAnswererSearchReadsItsEngineOnce(t *testing.T) {
 	handler, _, _, served := newRegisteredTestServer(t, options)
 	issue := createInteractionIssue(t, handler, "ENGINE", "Outbox latency", "")
 	drainSearchItems(t, context.Background(), database)
-	// Past every route, so the context holds the viewer the parameters name for the search's
-	// transaction to read (snapshotViewerOf), which sends no statement for a viewer held so.
 	ctx := context.WithValue(withHeldViewer(context.Background(), everyProjectViewer), countedRead{}, true)
 	origin := searchorigin.ForAnswerRun(httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil))
 	response, err := served.runSearch(ctx, origin, searchParameters{

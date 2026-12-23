@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// unmarkedAskKinds are the ask tie kinds whose rows the earlier release
-// wrote with no node, in the order the census reads them.
 var unmarkedAskKinds = []string{graphstore.TupleFollowedBy, "ask_parent", "ask_anchor", "ask_answer"}
 
 // The rule that a tie kind holding no row and no node is no refusal is for a
@@ -74,8 +72,6 @@ func TestTheCensusRefusesAskRowsNoBackfillMarked(t *testing.T) {
 	}
 }
 
-// statedMovedTo appends one moved_to tuple from the block address from to the block address to,
-// as the restore and the conversion state one.
 func statedMovedTo(t *testing.T, database *store.Store, from, to string) {
 	t.Helper()
 	ctx := context.Background()
@@ -95,7 +91,6 @@ func statedMovedTo(t *testing.T, database *store.Store, from, to string) {
 	}
 }
 
-// storeOnlyKind is the report's store-only line for one kind.
 func storeOnlyKind(t *testing.T, report *StoreReport, name string) StoreOnlyReport {
 	t.Helper()
 	for _, kind := range report.StoreOnly {
@@ -149,12 +144,8 @@ func TestTheCensusLeavesOutAMovedToIntoADocumentThatOwesItsBlockIndex(t *testing
 	}
 }
 
-// censusLens is the lens writeCensusLens writes.
 const censusLens = "00000000-0000-4000-8000-0000000004a1"
 
-// writeCensusLens writes the lens censusLens at state under CORE-1 through the store's writer,
-// with the tuples beside it: its first write states its part_of, and a write of a lens the store
-// holds moves its state alone, as the state route's write does.
 func writeCensusLens(t *testing.T, database *store.Store, state string, tuples ...graphstore.Tuple) {
 	t.Helper()
 	ctx := context.Background()
@@ -281,10 +272,6 @@ func TestTheCensusResolvesAMovedToIntoAnAskOnlyToAnAskNodeNotGone(t *testing.T) 
 	}
 }
 
-// planWithoutSeqScans is the plan Postgres builds for statement with sequential scans off, in a
-// transaction of its own, as api's helper of the same name builds one: a fixture's handful of rows
-// is read fastest whole however the statement is written, so only with that setting does the plan
-// say which index each read can take, and a read no index serves shows as a scan with none.
 func planWithoutSeqScans(t *testing.T, database *store.Store, statement string, arguments ...any) json.RawMessage {
 	t.Helper()
 	ctx := context.Background()
@@ -303,9 +290,6 @@ func planWithoutSeqScans(t *testing.T, database *store.Store, statement string, 
 	return explaintest.OnePlan(t, raw)
 }
 
-// requireKeyedTupleReads fails unless plan reads graph_tuples through no sequential scan and only
-// through index scans whose condition keys the first column of the index they read, and through
-// one of indexes alone where any are named, and answers how many such scans it holds.
 func requireKeyedTupleReads(t *testing.T, keys *explaintest.IndexKeys, what string, plan json.RawMessage, indexes ...string) int {
 	t.Helper()
 	if explaintest.SeqScansRelation(t, plan, "graph_tuples") {
@@ -404,9 +388,6 @@ func TestTheCensusReadsTheStoresLogThroughItsIndexes(t *testing.T) {
 	}
 }
 
-// typedBlock writes a block node of document at address, of supertag and in state, as the typed
-// node pass writes a decision's or a reading's (refs.PlanDecisionNodes), with the in_document and
-// the part_of to its document a block the document holds directly states, and with nothing else.
 func typedBlock(t *testing.T, database *store.Store, document preStoreDocument, address, supertag, state string) {
 	t.Helper()
 	now := time.Now().UTC()
@@ -520,7 +501,6 @@ func TestTheCensusReadsAReadingInACopyAsTheCopysChildOnlyWhereTheCopyNamesItsAsk
 		return made
 	}
 	source := document("asks")
-	// The long document's ref_key leaves room for g2's address and none for longID's.
 	long := document(strings.Repeat("l", graphstore.MaxAddressBytes-100-len("CORE-1/")))
 	longID := "a" + strings.Repeat("x", 199)
 	asked := map[string]string{}
@@ -582,8 +562,6 @@ func TestTheCensusReadsAReadingInACopyAsTheCopysChildOnlyWhereTheCopyNamesItsAsk
 		t.Fatalf("reading_parent read %d rows and %d tuples, want g1's and g2's, so its zero differences would prove nothing", parents.Rows, parents.Nodes)
 	}
 
-	// requireDiffers fails unless the census reads g1's row and g1's part_of to ask as differences
-	// of reading_parent and g1's row as one of the block kind, and refuses.
 	requireDiffers := func(what, ask string) {
 		t.Helper()
 		report := storeCensusOf(t, database)

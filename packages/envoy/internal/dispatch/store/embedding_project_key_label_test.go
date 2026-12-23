@@ -5,10 +5,6 @@ import (
 	"testing"
 )
 
-// openLabelTestStore is a migrated database of its own holding one project and one issue, with
-// the fill recorded finished: the state a deployment is in once the labelling is over and a
-// project-scoped meaning search reads embeddings.project_key alone (api/search.go,
-// meaningProjectScope).
 func openLabelTestStore(t *testing.T) *Store {
 	t.Helper()
 	ctx := context.Background()
@@ -31,7 +27,6 @@ func openLabelTestStore(t *testing.T) *Store {
 	return database
 }
 
-// projectKeyOf is the project a row carries, and whether it carries one at all.
 func projectKeyOf(t *testing.T, database *Store, kind, id string) (string, bool) {
 	t.Helper()
 	var key *string

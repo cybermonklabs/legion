@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// copyUnder copies the last message on subject from in stream, its bytes and its headers but its
-// Nats-Expected-* ones, onto key of the selection bucket, as a principal holding a direct get of
-// from can, and returns the sequence the copy was stored at.
 func copyUnder(t *testing.T, conn *natsgo.Conn, stream, from, key string) uint64 {
 	t.Helper()
 	request, err := json.Marshal(map[string]string{"last_by_subj": from})

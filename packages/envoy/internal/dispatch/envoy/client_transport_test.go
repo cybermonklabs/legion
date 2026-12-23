@@ -56,14 +56,10 @@ func TestTheListenerClientKeepsMoreThanTwoIdleConnections(t *testing.T) {
 	}
 	listener.Start()
 	t.Cleanup(listener.Close)
-	// Registered after the listener's Close, so it runs before it: a read a failed round left
-	// held at the stand-in ends, and Close does not wait on it.
 	t.Cleanup(func() { close(done) })
 	client := New(listener.URL)
 	t.Cleanup(client.httpClient.CloseIdleConnections)
 
-	// round makes atOnce reads at once, releases them once all have arrived, waits for every
-	// answer, and returns how many connections the round opened.
 	round := func(name string) int32 {
 		t.Helper()
 		before := opened.Load()

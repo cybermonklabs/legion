@@ -16,7 +16,6 @@ go_analysis_test(
     name = "cirecordwriters_test",
     srcs = ["cirecordwriters_test.go"],
     data = glob(["testdata/**"]) + [
-        # A census test stats each module file or package directory the analyzer's data names.
         "//packages/envoy:go_tree",  # keep
     ],
     deps = [

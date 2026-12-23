@@ -75,9 +75,6 @@ func (s *Server) checkedAddresses(ctx context.Context, host, port string) ([]net
 		s.logDialFailure(ctx, host, port, "", 0, dialUnresolved, refused.Error())
 		return nil, refused
 	}
-	// Every answer as every check below reads it and as the dial opens it (netaddr.Canonical):
-	// a resolver of a caller's own - Options.Resolve - may answer a zoned or mapped address, and
-	// a zoned address is inside no range at all. A copy, since the resolver may hold its slice.
 	canonical := make([]netip.Addr, len(addrs))
 	for i, addr := range addrs {
 		canonical[i] = netaddr.Canonical(addr)

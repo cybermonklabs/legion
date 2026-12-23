@@ -63,7 +63,6 @@ func watchCreateSignals() (stop func()) {
 		}
 	}
 	if len(watched) == 0 {
-		// signal.Notify naming no signal relays every signal.
 		return func() {}
 	}
 	signals := make(chan os.Signal, len(watched))
@@ -203,9 +202,6 @@ type pendingCreate struct {
 func runCreate(p *pendingCreate, readValue func(deadline time.Time) (string, error)) int {
 	end := p.watch()
 	defer end()
-	// The broker holds a secret waiting for its value for valueReadWindow from its making, so the
-	// window counts from before the store is asked to make it: the create gives up, and discards
-	// it, no later than the broker stops waiting.
 	asked := promptClock.Now()
 	if err := p.begin(); err != nil {
 		end()

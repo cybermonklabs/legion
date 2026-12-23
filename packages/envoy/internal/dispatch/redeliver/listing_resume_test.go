@@ -21,9 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// failSpread records 1,000 attempts over the three minutes before now, oldest first, the slots of
-// failed failing and the rest OK, and returns the failed ones newest first, the order the listing
-// reaches them. GitHub lists the newest 100 on page 1, so slot s falls on page (999-s)/100+1.
 func (h *harness) failSpread(failed ...int) []githubtest.Delivery {
 	now := h.clock.Now()
 	gap := 3 * time.Minute / 1000
@@ -109,10 +106,6 @@ func TestASweepReadsTheNewestAndTheDueRetriesBeforeTheBacklog(t *testing.T) {
 	}
 }
 
-// diesListing is the App webhook API as a sweeper sees it when its process is killed while it
-// asks for the page at call number at: the request ends the sweeping goroutine
-// (runtime.Goexit) before it reaches GitHub, so the sweep writes nothing it would once GitHub
-// answered. link is the page that request named.
 type diesListing struct {
 	redeliver.GitHub
 	at    int
@@ -183,9 +176,8 @@ func TestASweepThatDiesPartWayLeavesThePagesItFinished(t *testing.T) {
 func TestAListingThatCannotBeTakenUpIsReadAgainBackToTheCursor(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		link func(h *harness) string
-		// failWith is the status GitHub answers the stored page with, the head's one page read.
+		name     string
+		link     func(h *harness) string
 		failWith int
 	}{
 		{"a page GitHub refuses", func(h *harness) string { return h.webhook.URL() + "/app/hook/deliveries?per_page=100&cursor=v1_gone" }, 0},
@@ -200,9 +192,6 @@ func TestAListingThatCannotBeTakenUpIsReadAgainBackToTheCursor(t *testing.T) {
 			h.sweep(redeliver.Options{})
 			h.clock.Advance(redeliver.Interval)
 			now := h.clock.Now()
-			// The progress says the newest attempts were last listed a minute ago, so the
-			// listing of the newest attempts reaches back three minutes; the stretch before that,
-			// back to the cursor less the overlap, is the one it names a page of.
 			progress, err := json.Marshal(map[string]any{"at": now.Add(-time.Minute), "owed": []map[string]any{{"next": row.link(h), "bound": now.Add(-4 * time.Minute)}}})
 			if err != nil {
 				t.Fatal(err)
@@ -272,9 +261,6 @@ func TestASweepStopsAtItsDecisionCapAtTheEndOfAPage(t *testing.T) {
 	}
 }
 
-// generatedListing is GitHub's listing of n OK attempts, newest first at newest and a gap apart,
-// each page made when it is asked for and kept by nothing: what a sweep holds is its own doing.
-// Every sampleEvery pages it collects garbage and keeps the most heap that was still in use.
 type generatedListing struct {
 	newest      time.Time
 	gap         time.Duration

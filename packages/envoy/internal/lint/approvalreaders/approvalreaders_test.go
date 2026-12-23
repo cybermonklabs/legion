@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// testAnchors is the inventory of the tree at testdata: an anchor in each declaration and file
-// the tree allows, one of the model package's directory whose text stands in a file of it other
-// than model.go, one whose text starts before the declaration it runs into, one of a test file,
-// and three that cite text their file or directory does not hold.
 var testAnchors = []Anchor{
 	{"G1", "envoy/internal/dispatch/model/model.go", "type MyReviewRow struct {"},
 	{"G10", "envoy/internal/dispatch/model/", "type MyReviewSummary struct {"},

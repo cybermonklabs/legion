@@ -14,27 +14,22 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// The event store as gcp:EventStore's outputs give it: its ClickHouse's HTTP interface in its own
-// namespace, the schema login and that login's password.
 const (
 	eventStoreURL      = "http://event-store.event-store.svc.cluster.local:8123"
 	eventStoreUser     = "legion_schema"
 	eventStorePassword = "example-schema-password-not-a-secret"
 )
 
-// setEventStore sets eventStore to the store above.
 func setEventStore(a *gcp.DispatchArgs) {
 	a.EventStore = &gcp.DispatchEventStoreArgs{
 		Url: pulumi.String(eventStoreURL), SchemaUser: pulumi.String(eventStoreUser), SchemaPassword: pulumi.String(eventStorePassword),
 	}
 }
 
-// dispatchSecretKeys are the keys the Secret <hostname>-dispatch holds for dispatchArgs.
 var dispatchSecretKeys = []string{
 	"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY", "DISPATCH_PUSH_VAPID_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET",
 }
 
-// dispatchEventStoreGolden is the app's pod with eventStore set (setEventStore).
 const dispatchEventStoreGolden = "dispatch-pod-with-event-store.golden"
 
 // The app's pod gains exactly the three settings Dispatch reads the store by, after every variable
@@ -243,8 +238,6 @@ func TestDispatchTakesEveryEventStorePasswordDispatchTakes(t *testing.T) {
 	}
 }
 
-// eventStoreConstructInput is eventStore as a consumer's program sends it, each field the output of
-// the store it declares (upstream), the password a secret.
 func eventStoreConstructInput(url, user, password property.Value) property.Value {
 	deps := []resource.URN{upstream}
 	return property.New(property.NewMap(map[string]property.Value{

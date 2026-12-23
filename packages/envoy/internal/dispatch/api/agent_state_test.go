@@ -17,8 +17,6 @@ import (
 func TestPerUserAgentStateRoundTripsAndIsIsolated(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	// The route stores least(cutoff, now()) on the database's clock and the test reads it back
-	// equal, so the cutoff is a minute behind that clock, not the test process's.
 	cutoff := databaseNow(t, database.Pool).UTC().Add(-time.Minute).Truncate(time.Millisecond)
 	saved := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/planner-session/state", map[string]any{
 		"cleared_before": cutoff.Format(time.RFC3339Nano),
@@ -39,7 +37,6 @@ func TestPerUserAgentStateRoundTripsAndIsIsolated(t *testing.T) {
 		t.Fatalf("Alice agent state = %#v, want planner-session cleared before %s", state, cutoff.Format(time.RFC3339Nano))
 	}
 
-	// A second Clear moves the cutoff forward for the same session; it does not add a row.
 	later := cutoff.Add(30 * time.Second)
 	moved := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/planner-session/state", map[string]any{
 		"cleared_before": later.Format(time.RFC3339Nano),
@@ -60,8 +57,6 @@ func TestPerUserAgentStateRoundTripsAndIsIsolated(t *testing.T) {
 		t.Fatalf("Bob agent state = %q, want an empty object (not null)", bob.Body.String())
 	}
 
-	// The deployment's shared token holds no scope, so both routes refuse it by naming the one
-	// they need; Alice's own token holds that scope and reads the map her browser reads.
 	for _, probe := range []struct {
 		method string
 		path   string
@@ -92,16 +87,12 @@ func TestPerUserAgentStateRoundTripsAndIsIsolated(t *testing.T) {
 
 func TestPerUserAgentStateRejectsMalformedAndFutureCutoffs(t *testing.T) {
 	t.Parallel()
-	// The server runs on a fake that stands still, so each cutoff below is judged against a
-	// moment the test sets.
 	fake := clocktest.New(time.Date(2026, time.January, 1, 12, 0, 0, 0, time.UTC))
 	handler, _, _ := newTestServer(t, testServerOptions{clock: fake})
 	for name, body := range map[string]map[string]any{
 		"missing":    {},
 		"not a time": {"cleared_before": "yesterday"},
-		// The route judges a cutoff against its own clock plus agentStateCutoffSkew, and this one
-		// is a microsecond past that on the fake the server runs on.
-		"future": {"cleared_before": fake.Now().Add(agentStateCutoffSkew + time.Microsecond).Format(time.RFC3339Nano)},
+		"future":     {"cleared_before": fake.Now().Add(agentStateCutoffSkew + time.Microsecond).Format(time.RFC3339Nano)},
 	} {
 		response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/planner-session/state", body, "alice")
 		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_STATE"`) {
@@ -112,7 +103,6 @@ func TestPerUserAgentStateRejectsMalformedAndFutureCutoffs(t *testing.T) {
 	if len(state) != 0 {
 		t.Fatalf("a rejected cutoff was stored: %#v", state)
 	}
-	// A cutoff that is "now" by a client clock a few seconds ahead of the server's still lands.
 	ahead := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/planner-session/state", map[string]any{
 		"cleared_before": fake.Now().Add(5 * time.Second).Format(time.RFC3339Nano),
 	}, "alice")

@@ -126,9 +126,6 @@ func awsRequest(t *testing.T, method, target, body, service string, session bool
 	for i := 0; i+1 < len(headers); i += 2 {
 		request.Header.Set(headers[i], headers[i+1])
 	}
-	// What the command signs the body with: its own hash header when it sends one - a hex hash
-	// or UNSIGNED-PAYLOAD - and otherwise the hash of the body, which the proxy then has to
-	// read the body to make for itself.
 	payload := request.Header.Get("X-Amz-Content-Sha256")
 	if payload == "" {
 		payload = hashOf(body)
@@ -259,8 +256,6 @@ func TestAnAWSCallThatIsNotThisGrantsIsRefused(t *testing.T) {
 		if err := v4.NewSigner().SignHTTP(t.Context(), credentials, request, hashOf(""), "sts", awsRegion, time.Now().UTC()); err != nil {
 			t.Fatal(err)
 		}
-		// The key id is this grant's and the session token is not: a command that signed with
-		// the pair it was given and then put somebody else's token beside it.
 		request.Header.Set("X-Amz-Security-Token", "a session token of somebody else")
 		answer, body := sendAWS(t, client, request)
 		if answer.StatusCode != http.StatusForbidden || !strings.Contains(body, "X-Amz-Security-Token is not this grant's placeholder") {
@@ -378,12 +373,9 @@ func TestTheThreeAWSShapesTheAirlockRefuses(t *testing.T) {
 // however it ends.
 func TestTheAirlockHoldsOnlyItsBudgetOfBodiesToHash(t *testing.T) {
 	const body = "a body of thirty-two bytes, this"
-	// A budget of exactly one such body, so the second call of that size has to wait for it.
 	r := newRuledRig(t, awsRules(), Options{HashBudget: int64(len(body))})
 	awsGrant(r, false)
 
-	// The stand-in holds every call it is sent until the row lets them all answer, so a call
-	// that reached it is a call still in flight, holding whatever of the budget it took.
 	arrived := make(chan string, 3)
 	answer := make(chan struct{})
 	var answered sync.Once
@@ -395,8 +387,6 @@ func TestTheAirlockHoldsOnlyItsBudgetOfBodiesToHash(t *testing.T) {
 		_, _ = w.Write([]byte(awsStandInAnswer))
 		return true
 	})
-	// Two of the three calls are in flight at once, so each is sent from a goroutine of its
-	// own and reports its status here.
 	client := r.client(awsKeyPlaceholder)
 	status := make(chan int, 3)
 	send := func(request *http.Request) {
@@ -416,10 +406,6 @@ func TestTheAirlockHoldsOnlyItsBudgetOfBodiesToHash(t *testing.T) {
 	put := func(path string, headers ...string) *http.Request {
 		return awsRequest(t, http.MethodPut, "https://"+boundHost+path, body, "s3", false, headers...)
 	}
-	// next is the path of the next call the service is sent. While the stand-in holds every
-	// call it has, no call can end with an answer, so a status then is a call that failed on
-	// its way, and it ends the row; once the row has let them answer, the calls in flight end
-	// with their answers and only the wait itself goes on.
 	next := func(holding bool) string {
 		t.Helper()
 		failed := status
@@ -444,17 +430,12 @@ func TestTheAirlockHoldsOnlyItsBudgetOfBodiesToHash(t *testing.T) {
 	}
 	send(put("/waiting"))
 	send(put("/hashed", "X-Amz-Content-Sha256", hashOf(body)))
-	// The call carrying its own hash reaches the service although the whole budget is held,
-	// which is what proves it takes none of it, and the one that has to wait has not reached
-	// the service by the time that one has.
 	if path := next(true); path != "/hashed" {
 		t.Fatalf("the service was sent %q next; want the call that carries its own hash, which holds no body", path)
 	}
 	testwait.Quiet(t, "the call that has to wait for room to reach the service", arrived, 100*time.Millisecond,
 		"the budget is a semaphore.Weighted, which keeps no count this test can read: no state of the proxy says a call is parked on it, no later action's effect shows it, and the call is a real HTTP request, so synctest cannot see it either")
 
-	// Both calls in flight answer, which gives the first one's bytes back, and the waiting
-	// call goes through on them.
 	answerAll()
 	if path := next(false); path != "/waiting" {
 		t.Fatalf("the service was sent %q once the budget was free; want the call that was waiting", path)

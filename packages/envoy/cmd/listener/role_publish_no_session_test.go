@@ -20,17 +20,10 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// noSessionPublish is a publish to role's topic that names no source session, as Legion's hook
-// work-backs and a script that publishes over the HTTP API with no session send it.
 func noSessionPublish(role, message string) string {
 	return `{"topic":"` + contracts.RoleTopicPrefix + role + `","source":"agent","message":"` + message + `"}`
 }
 
-// requireDeliveredTo fails unless the publish was answered 200 naming holder with no kept field,
-// the holder's stand-in was forwarded the answered event once, and nothing was kept for role. The
-// route answers once the stream has stored its forward, so the holder's agent subject then holds
-// every forward the publish made, and a marker published after them on the client the route
-// forwards on reaches the stand-in before any frame they did not send.
 func requireDeliveredTo(t *testing.T, d *listenerDeps, frames <-chan contracts.Envelope, role, holder, body string) {
 	t.Helper()
 	recorder, answer := publishToRole(t, d, role, body)
@@ -70,11 +63,9 @@ func TestAPublishWithNoSourceSessionToAHeldRoleIsDelivered(t *testing.T) {
 func TestAPublishWithNoSourceSessionToARoleWithNoLiveHolderIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		role   string
-		holder string
-		// register leaves the holder's record as the row needs it. A record it writes into the
-		// session bucket itself is stamped from held, the clock the session registry judges it by.
+		name     string
+		role     string
+		holder   string
 		register func(t *testing.T, d *listenerDeps, held *clocktest.Fake, holder string)
 		reason   roles.State
 		state    session.State
@@ -257,10 +248,6 @@ func TestAPublishWithASourceSessionToARoleWithNoLiveHolderIsStillKept(t *testing
 	}
 }
 
-// claimlessRoleKV is a copy of the role bucket that has not applied role's claim, as a replica a
-// direct get reaches can be: a direct get of role answers nats.ErrKeyNotFound, and every other call
-// goes to the bucket. The leader's read of a key (store.Registry.RoleClaimFromLeader) is a stream
-// message get on the bucket's own connection, not a call on this handle, so it answers the claim.
 type claimlessRoleKV struct {
 	natsgo.KeyValue
 	role string
@@ -302,10 +289,6 @@ func TestAPublishWithNoSourceSessionReadsTheHolderFromTheLeaderWhileACopyIsBehin
 		t.Parallel()
 		d, _, held := heldSessionKeptRoleDeps(t)
 		const role, holder = "no-session-session-behind", "ses_no_session_session_behind"
-		// The cache stops following the bucket, so it never holds the registration below, and the
-		// holder is read from the bucket: by a direct get, which the copy behind answers, or from
-		// the stream's leader. The registration is stamped from the registry's held clock, so the
-		// holder is live however long the row takes.
 		d.sessions.StopWatch()
 		storeSessionHeartbeat(t, d.client, holder, held.Now())
 		if _, err := d.registry.SetRole(holder, "test-machine", role, false); err != nil {
@@ -348,9 +331,6 @@ func TestANoSessionResolutionNeverJudgesTheCachedHolder(t *testing.T) {
 		}
 		return start.Add(2 * time.Millisecond)
 	}
-	// The session registry's clock counts its reads, so the interest registry keeps the harness's
-	// own clock rather than add to them; the row's claim is written by the interest registry itself
-	// (claimRoleFor), and so stamped and judged on that one clock.
 	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t), session.WithSessionClock(clock))
 	const holder, role = "ses_cache_lapse", "cache-lapse"
 	claimRoleFor(t, harness.registry, harness.sessions, holder, role, nil)
@@ -359,9 +339,6 @@ func TestANoSessionResolutionNeverJudgesTheCachedHolder(t *testing.T) {
 	if entry, state := harness.sessions.Lookup(holder); entry.UpdatedAt != cachedAt.UnixMilli() || state != session.Live {
 		t.Fatalf("UNKNOWN: the cache holds %+v in state %s, not the old registration live, so the row tests nothing", entry, state)
 	}
-	// The holder's session reads keep their bound, roleHolderReadTimeout, on a clock the test never
-	// moves, so a read a loaded machine makes slow is not ended by it; the shared wait's context
-	// bounds every read here.
 	bounds := clocktest.New(time.Now())
 	ctx := testwait.Context(t)
 	armed.Store(true)

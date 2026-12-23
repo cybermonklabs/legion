@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 )
 
-// overlapTopics is a registration of the shape that outgrows one message in practice: a wildcard
-// over a project's issues, many issue topics under it, a role lane, and topics no wildcard covers.
 func overlapTopics() []string {
 	topics := []string{"notifications.dispatch.issue.K-0.>", contracts.RoleTopicPrefix + "legion-controller"}
 	for i := range 400 {
@@ -29,9 +27,6 @@ func overlapTopics() []string {
 	return topics
 }
 
-// requireMatchesEvery fails the test unless view matches every subject registered matches and
-// holds no topic beyond registered: an earlier build's subject index over view routes and counts
-// the session for exactly the topics it registered.
 func requireMatchesEvery(t *testing.T, what string, view, registered []string) {
 	t.Helper()
 	for _, topic := range registered {
@@ -106,14 +101,10 @@ func TestCoveringTopicsDropsOnlyWhatAnotherTopicCovers(t *testing.T) {
 	if want := []string{"notifications.team.x.*", "notifications.team.x.y.z"}; !slices.Equal(got, want) {
 		t.Fatalf("CoveringTopics answered %v, want %v: `*` covers one token, not two", got, want)
 	}
-	// An issue topic in its new form and its old form name the same subjects (contracts.TopicForms),
-	// so each covers the other, and one of them stays.
 	canonical, legacy := "notifications.dispatch.issue.INFRA.INFRA-1", "notifications.dispatch.issue.INFRA-1"
 	if got := CoveringTopics([]string{canonical, legacy}); !slices.Equal(got, []string{legacy}) {
 		t.Fatalf("CoveringTopics of a topic in both its forms answered %v, want the first, %s", got, legacy)
 	}
-	// A wildcard over the new form alone does not cover a topic whose old form it misses: the index
-	// matches both forms, so the topic stays.
 	wildcard := "notifications.dispatch.issue.INFRA.>"
 	if got := CoveringTopics([]string{wildcard, canonical}); !slices.Equal(got, []string{wildcard, canonical}) {
 		t.Fatalf("CoveringTopics answered %v, want both %s and %s: the wildcard misses the topic's old form", got, wildcard, canonical)
@@ -127,8 +118,6 @@ func TestAChunkedRecordViewFallsBackToTheReductionThenRefuses(t *testing.T) {
 	lane := contracts.RoleTopicPrefix + "legion-controller"
 	var topics []string
 	for i := range 200 {
-		// Two families that overlap without either containing the other, so covering keeps them all
-		// and the reduction merges them into one prefix.
 		topics = append(topics, fmt.Sprintf("notifications.team.f.%04d.*", i), fmt.Sprintf("notifications.team.f.*.%04d", i))
 	}
 	topics = append(topics, lane)
@@ -185,9 +174,6 @@ func TestARecordWithNoViewThatFitsIsRefusedAndWritesNothing(t *testing.T) {
 	}
 }
 
-// carriedFilter is what an earlier build's session consumer filters on for topics: each that the
-// stream stores and the server takes as a filter subject, as cmd/listener's sessionConsumerFilter
-// keeps them.
 func carriedFilter(topics []string) []string {
 	return slices.DeleteFunc(slices.Clone(topics), func(topic string) bool {
 		return !bus.StreamCaptures(topic) || bus.CheckFilterSubject(topic) != nil

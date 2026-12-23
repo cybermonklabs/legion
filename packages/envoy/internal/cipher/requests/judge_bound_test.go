@@ -138,10 +138,6 @@ func TestTheJudgedRowIsWrittenWhenTheDecisionsDispatchReadIsSlow(t *testing.T) {
 			if !c.granted && (!errors.As(err, &uncheckable) || !errors.Is(err, context.DeadlineExceeded)) {
 				t.Errorf("the judge's approval failed with %v; want a *projectaccess.MemberKindUncheckable cut short by the bound's deadline: its first Dispatch read was cut short", err)
 			}
-			// The slow case writes the costliest row LogJudged writes, one whose applied is
-			// unknown, so the row is written through the read that resolves it too, on what the
-			// approval left of the run. The fast case writes a referral's row, beside the
-			// approval's own.
 			row := map[string]any{"verdict": "approve"}
 			if !c.granted {
 				row = map[string]any{"verdict": "approve", "applied": AppliedUnknown, "not_applied": err.Error()}

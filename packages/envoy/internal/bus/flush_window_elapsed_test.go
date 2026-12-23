@@ -36,8 +36,6 @@ func TestASpentFlushWindowKeepsItsText(t *testing.T) {
 		}
 		return confirmFlushed(context.Background(), w.conn, subject, before, deadline)
 	}
-	// No span of its own: the server's answer can come late on a loaded machine with nothing wrong,
-	// so the control's window is the test binary's deadline less testwait's margin (30 s).
 	if err := flushWithin(time.Now().Add(testwait.Remaining(t, 30*time.Second))); err != nil {
 		t.Fatalf("control: a flush with its window to spend answered %v", err)
 	}

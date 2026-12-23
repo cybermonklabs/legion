@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The eval of the command bar's agent seeds a Dispatch (going/eval, WriteSeed) with the rows a
-// Dispatch that lived through the seed's history would hold, and with the events each write of
-// that history would have appended. It builds each event's payload through the functions of this
-// file, which call the ones the routes build theirs with, so this package stays the one owner of
-// each payload's shape. The seed holds only each item's end state, so a caller hands each
-// function the change that takes the row tx holds back to the moment of the event.
-
 // SeedIssueCreatedPayload is the payload of the issue.created event of the issue key, as the
 // create route builds it: the issue as it was created, which is the row tx holds with created
 // applied to it, its blocked_by edges counted from an issue with none, and every field it holds
@@ -98,8 +91,6 @@ func SeedAskAnsweredPayload(ask model.Ask, changes model.ReferenceChanges, scope
 	return answerTransition(model.Actor{}, nil, nil, answerOptions{}).Payload(model.NewAskEventPayload(ask, changes, scope))
 }
 
-// seededIssue is the issue key as tx holds it, read as every route reads an issue (loadIssue,
-// which reads only through the queryer it is given, so no server is needed for it).
 func seededIssue(ctx context.Context, tx pgx.Tx, key string) (model.Issue, error) {
 	return (*server)(nil).loadIssue(ctx, tx, key)
 }

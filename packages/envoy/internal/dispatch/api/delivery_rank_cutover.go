@@ -1,27 +1,5 @@
 package api
 
-// delivery_rank_cutover.go is the delivery-rank cutover: the one moment from which Dispatch ranks
-// every issue by one board order across projects (deliveryrank) and a process of the release
-// before this one, which ranks each project by its row of project_rank_orders, answers no
-// decision. That release refuses to rank a project whose value it does not know, so the cutover
-// stores such a value, one_board_order, in every project's row, inserts a row holding it for each
-// project that has none, and makes it the column's default, which the row of every project
-// created after it takes, whichever release creates it: each create of either release inserts its
-// project's row naming only project_key. This release reads the table in the cutover's check
-// (deliveryRankCutoverMade) at each announcer pass that finds the fleet agreeing on its build, and
-// writes a row at each project create, so the table's drop ships no earlier than the release after
-// the one that stops reading and writing it.
-//
-// The startup announcer runs it (startup.Deps.Agreed) in the transaction in which it finds every
-// live server process serving its own stamped commit, so the cutover waits for the last live
-// process of the release before to go, and commits with that agreement or not at all. Each later
-// agreement, a restart or a later build of this release, finds it made and does nothing. A
-// rollback that ran 20261207062052_project_rank_orders_one_board_order.down.sql holds across
-// restarts: the script narrows the check and keeps the migration's version row, so a boot applies
-// nothing, and the cutover refuses while the fleet's latest announced agreement is on this build.
-// Once another build has been announced, the release before's in a rollback, the next agreement on
-// a build of this release widens the check again and makes the cutover again.
-
 import (
 	"context"
 	"errors"
@@ -34,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// deliveryRankCutoverMade reads whether the cutover is made: the column's default is
-// one_board_order, no row holds another value or none, and no project lacks a row.
 const deliveryRankCutoverMade = `
 	select coalesce((
 			select pg_get_expr(d.adbin, d.adrelid) = '''one_board_order''::text'
@@ -45,31 +21,15 @@ const deliveryRankCutoverMade = `
 		and not exists (select from project_rank_orders where rank_order is distinct from 'one_board_order')
 		and not exists (select from projects p where not exists (select from project_rank_orders r where r.project_key = p.key))`
 
-// deliveryRankCutoverAdmitted reads from the catalogue whether the check of
-// project_rank_orders.rank_order admits one_board_order: every check constraint of the table names
-// the value, as the widening (deliveryRankCutoverMigration) writes it and the narrowed check its
-// rollback script puts back does not. A table with no check admits it.
 const deliveryRankCutoverAdmitted = `
 	select coalesce(bool_and(pg_get_constraintdef(c.oid) like '%''one_board_order''%'), true)
 	from pg_constraint c
 	where c.conrelid = 'project_rank_orders'::regclass and c.contype = 'c'`
 
-// deliveryRankCutoverMigration is the version of the migration that widens that check, whose
-// rollback script narrows it again and keeps the version recorded, so no boot applies it again:
-// the cutover applies its text itself once the rollback is over.
 const deliveryRankCutoverMigration = 20261207062052
 
-// errDeliveryRankCutoverRefused is the cutover's answer while the table's check admits no
-// one_board_order and the fleet's latest announced agreement is on this build or there is none:
-// after the rollback script of deliveryRankCutoverMigration, until the fleet has agreed on another
-// build, the release before's.
 var errDeliveryRankCutoverRefused = errors.New("the check of project_rank_orders.rank_order admits no one_board_order, as the rollback script of 20261207062052 leaves it: no delivery rank cutover until the fleet has agreed on another build, the release before's")
 
-// deliveryRankCutoverLockWait bounds each lock the cutover waits for: the table lock its default
-// takes, behind which every project create queues while it waits, and then the owner lock of every
-// project, each of which it appends an event for. It is below Postgres's deadlock_timeout (1 s), so
-// in a lock cycle with a request the cutover gives up first, and the announcer's next pass tries it
-// again.
 const deliveryRankCutoverLockWait = "500ms"
 
 // DeliveryRankCutover answers the hook the startup announcer runs in its transaction each time it
@@ -133,7 +93,6 @@ func (s *server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx, commit stri
 		return nil, fmt.Errorf("bound the delivery rank cutover's lock waits: %w", err)
 	}
 	defer func() {
-		// A failed statement leaves the transaction aborted, and the announcer rolls it back.
 		if tx.Conn().PgConn().TxStatus() != 'T' {
 			return
 		}
@@ -204,11 +163,6 @@ func (s *server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx, commit stri
 	}, nil
 }
 
-// widenAfterRollback answers errDeliveryRankCutoverRefused while the rollback holds: the fleet's
-// latest announced agreement is on commit, this build, or there is none, so no other build has
-// served since the rollback script ran. Otherwise it applies the text of the migration that widens
-// the check (deliveryRankCutoverMigration), whose version the script left recorded, in tx, which
-// holds the lock of project_rank_orders.
 func widenAfterRollback(ctx context.Context, tx pgx.Tx, commit string) error {
 	var latest *string
 	if err := tx.QueryRow(ctx, `select (select commit from server_build_announcements order by seq desc limit 1)`).Scan(&latest); err != nil {

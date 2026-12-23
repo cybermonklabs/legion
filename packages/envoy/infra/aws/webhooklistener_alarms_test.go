@@ -32,8 +32,6 @@ func TestWebhookListenerBucketMissingAlarmCountsKnownSessionWarnings(t *testing.
 	require.Equal(t, "BucketsMissing", transformation["name"].StringValue())
 	pattern := filter.Inputs["pattern"].StringValue()
 
-	// Evaluate the registered CloudWatch Logs JSON filter pattern (a disjunction of parenthesised
-	// conjunctions of `$.field = "literal-with-*-wildcards"`) against concrete JSON log records.
 	matches := func(record map[string]string) bool {
 		body := strings.TrimSpace(pattern)
 		require.True(t, strings.HasPrefix(body, "{") && strings.HasSuffix(body, "}"), "JSON filter braces: %s", pattern)
@@ -112,7 +110,6 @@ func TestWebhookListenerBucketMissingAlarmCountsKnownSessionWarnings(t *testing.
 	}
 }
 
-// cloudWatchWildcardMatch matches CloudWatch Logs' `*` string wildcard (zero or more of any byte).
 func cloudWatchWildcardMatch(pattern, value string) bool {
 	parts := strings.Split(pattern, "*")
 	if len(parts) == 1 {

@@ -355,8 +355,6 @@ func TestAScopeTokenIsSharedOnlyWhereEveryPartOfItsScopeIsTheSame(t *testing.T) 
 	f := newScopeFixture(t, false)
 	scope, _ := f.grant(t, "GITHUB_READ", scopeTarget)
 	scopeToken := f.token(t, scope, "GITHUB_READ")
-	// The control: a second grant of the same scope is served the same token, which is what lets
-	// the rows below tell a shared token from one of its own.
 	again, _ := f.grant(t, "GITHUB_READ", scopeTarget)
 	if token := f.token(t, again, "GITHUB_READ"); token != scopeToken || f.mints() != 1 {
 		t.Fatalf("a second grant of one scope was served another token, or minted: %d mints; want the scope's one token", f.mints())
@@ -573,8 +571,6 @@ func TestAScopeTokenIsMintedAgainOnceFiveMinutesBeforeItEnds(t *testing.T) {
 			tokens[i], errs[i] = values["GITHUB_READ"].Slots[requests.SlotValue], err
 		})
 	}
-	// Every release has read its stored value, so each is at its token or on its way to it,
-	// while the one token request sent so far is held.
 	testwait.Until(t, "every release to read its stored value", func() (int64, bool) {
 		read := reads.reads.Load()
 		return read, read >= int64(len(grants))

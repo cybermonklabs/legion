@@ -1,10 +1,4 @@
 # shellcheck shell=bash
-# packages/envoy/scripts/lib/daemon-release-gate-cases-image-clients-pins.sh
-#
-# The --clients scenarios for sessions image pins, the pi-envoy each daemon installs, and text
-# read from images. daemon-release-gate.test.sh sources this file through its group runner after
-# the harness and the client fixtures (daemon-release-gate-fixtures-clients.sh).
-# Do not run this file on its own.
 # shellcheck disable=SC2154 # every variable read here is set by the harness or the test that sources this file
 
 echo "case: --clients, the sessions/ pin read under the project name sessions/Pulumi.yaml declares"
@@ -28,8 +22,6 @@ check "refuses UNKNOWN naming the pin" \
   "$(has_line "UNKNOWN: sessions image: sessions/Pulumi.prod.yaml sets ${sessions_project}:image to --privileged ${session_image}, which is no image reference")"
 check "never runs docker with it" "$(lacks "--privileged" "$calls")"
 
-# An image is read only by digest: under a tag, docker would run whatever image it holds by that name,
-# which need not be the one deployed. The deployment pins by digest, and the gate holds it to that.
 echo "case: --clients, a sessions/ pin by tag, not by digest"
 new_case clients-sessions-tag
 clients_open
@@ -41,9 +33,6 @@ check "refuses UNKNOWN saying the image is not pinned by digest" \
   "$(grep -qF "UNKNOWN: sessions image: cannot run ghcr.io/cybermonklabs/agent-session:latest: ghcr.io/cybermonklabs/agent-session:latest is not pinned by digest" "$out" && echo true || echo false)"
 check "never runs docker with it" "$(grep '^docker run' "$calls" | grep -qF 'agent-session:latest' && echo false || echo true)"
 
-# The daemon's pi-envoy: the rendered legion.yaml's runtime.kubernetes.plugins.pi_envoy when it sets
-# one, else the pair `legion version` names on its second line, each judged by its release tag and
-# never by the image's build commit.
 echo "case: --clients, a daemonImage whose linked pi-envoy is behind the commit, its build ahead"
 box_case_full_fleet clients-daemon-linked-behind
 plugins_line "$worker_a" "plugins @sjawhar/pi-legion 19.28.1 @sjawhar/pi-envoy 17.39.0"
@@ -56,9 +45,6 @@ check "and INFRA's, which names the same image" \
 check "the build commit, ahead, opens nothing" "$(lacks "daemonImage (pi-envoy and claude-envoy)" "$out")"
 check "the verdict is GATE SHUT" "$(last_line_is "GATE SHUT")"
 
-# Every pin of the image passes: its build commit and the pi-envoy its legion links are ahead. The
-# project's rendered legion.yaml sets an older pi-envoy, which is what its daemon installs, so a gate
-# that read the linked pair alone would open on this fixture.
 echo "case: --clients, a daemonImage whose every pin passes, its rendered legion.yaml setting an older pi-envoy"
 box_case_full_fleet clients-daemon-golden
 golden LINUX 17.39.0
@@ -128,9 +114,6 @@ check "refuses UNKNOWN quoting the line" \
   "$(has_line "UNKNOWN: LINUX daemonImage ${daemon_label}: ${worker_a}'s /opt/legion/bin/legion version prints \"plugins @sjawhar/pi-legion 19.28.1\" as its second line, which names no @sjawhar/pi-envoy version")"
 check "the verdict is UNKNOWN, never GATE OPEN" "$(last_line_is "UNKNOWN")"
 
-# The image's legion prints whatever bytes it holds, and the gate quotes each of them. Under a
-# UTF-8 locale, a control byte after a byte that is no UTF-8 must reach the gate as the image
-# printed it: the line below ends in \x01, and a fake that read it as text would drop that byte.
 echo "case: --clients, a daemonImage whose legion version's second line holds control bytes and a byte that is no UTF-8"
 new_case clients-daemon-plugins-control-bytes
 clients_open
@@ -170,8 +153,6 @@ check "refuses UNKNOWN naming the key" \
   "$(has_line "UNKNOWN: <an entry with no key> names key null, which is no project key, so no legion/testdata golden is its own")"
 check "never runs its image" "$(lacks "$worker_a" "$calls")"
 
-# Text read from an image is printed with each control character written as \x<hh>, so no image
-# can start a line of the gate's output, a verdict among them.
 echo "case: --clients, an image whose package name holds a newline and a verdict"
 new_case clients-name-newline
 clients_open

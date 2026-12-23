@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// encoded is the wire bytes of messages, in order.
 func encoded[M interface{ Encode([]byte) ([]byte, error) }](t *testing.T, messages ...M) []byte {
 	t.Helper()
 	var bytes []byte
@@ -28,8 +27,6 @@ func encoded[M interface{ Encode([]byte) ([]byte, error) }](t *testing.T, messag
 	return bytes
 }
 
-// fed is a sendingConn on no network connection that has read written as the connection's writes
-// and then answered as the server's answers, each in pieces of width bytes.
 func fed(written, answered []byte, width int) (*SentStatements, *sendingConn) {
 	sent := &SentStatements{}
 	conn := newSendingConn(nil, sent)
@@ -42,7 +39,6 @@ func fed(written, answered []byte, width int) (*SentStatements, *sendingConn) {
 	return sent, conn
 }
 
-// startup is a startup packet of protocol 3.0 with no parameters.
 func startup() []byte {
 	packet := make([]byte, startupHeaderBytes)
 	binary.BigEndian.PutUint32(packet, startupHeaderBytes)
@@ -120,8 +116,6 @@ func TestSentStatementsReadEveryWriteWhateverItsCut(t *testing.T) {
 	}
 }
 
-// drain reads the server's messages up to its next ReadyForQuery, failing on an error unless
-// refused, and answers whether it refused one.
 func drain(t *testing.T, frontend *pgproto3.Frontend, refused bool) bool {
 	t.Helper()
 	failed := false
@@ -142,8 +136,6 @@ func drain(t *testing.T, frontend *pgproto3.Frontend, refused bool) bool {
 	}
 }
 
-// counted is how many statements recorded since the before'th one the server ran with the SQL
-// query, and how many it refused.
 func counted(sent *SentStatements, before int, query string) (ran, refused int) {
 	for _, statement := range sent.Statements()[before:] {
 		switch {

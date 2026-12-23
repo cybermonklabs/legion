@@ -40,7 +40,6 @@ func TestCoverageReadsNoWindowsTextAfterAnEmbedderChangeDropsEveryVector(t *test
 	database := openSmallCoverageCorpus(t)
 	ctx := context.Background()
 
-	// The embedder changes: the identity step drops every vector the old identity made.
 	const newIdentity = "azure:example.services.ai.azure.com/embed-v-5-0"
 	var dropped int64
 	for _, kind := range windowCoverageKinds {

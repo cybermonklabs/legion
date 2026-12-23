@@ -70,7 +70,6 @@ func TestTheListenerDropsAStatusEvent(t *testing.T) {
 	}
 
 	const sha = "0123456789abcdef0123456789abcdef01234567"
-	// Shaped from GitHub's documented status payload.
 	post("status", "d-status", `{
 		"id": 4021,
 		"sha": "`+sha+`",
@@ -86,8 +85,6 @@ func TestTheListenerDropsAStatusEvent(t *testing.T) {
 		"sender": {"login": "preview-bot[bot]", "type": "Bot"},
 		"repository": {"name": "widgets", "owner": {"login": "acme"}, "full_name": "acme/widgets"}
 	}`)
-	// The summary loop's first pass, and each pass it arms up to a tick past its debounce, settle
-	// nothing.
 	c.fake.AwaitArmedAt(t, "the summary loop's first pass", c.start.Add(loopTick))
 	c.runTo(t, c.start.Add(loopDebounce+loopTick))
 	post("pull_request", "d-pull-request", `{
@@ -96,8 +93,6 @@ func TestTheListenerDropsAStatusEvent(t *testing.T) {
 		"repository": {"name": "widgets", "owner": {"login": "acme"}}
 	}`)
 
-	// NATS hands a subscriber one connection's messages in the order they were published, and the
-	// handler, the loop and the pull_request delivery publish on one.
 	msg := nextMsg(t, sub, "the pull_request delivery's envelope on notifications.>")
 	var env contracts.Envelope
 	if err := json.Unmarshal(msg.Data, &env); err != nil {

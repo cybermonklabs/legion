@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 )
 
-// creditMentionFixture is what one row of
-// TestTheCreditsFilterKeepsACreditExactlyWhereAMentionDecidesItsCopy seeded and what the batch
-// must leave behind: the comment the row's mention attempts are of, the events to read through
-// checkSessionRecipients, the destinations a comment_fallback_copies row owns once the batch is
-// done, the event the mention rule holds back unpublished - nil wherever the pass publishes -
-// with the sessions that pass reached meanwhile, and whether every attempt of the comment must
-// have been settled failed by the pass.
 type creditMentionFixture struct {
 	comment       string
 	checks        []recipientCheck
@@ -60,16 +53,10 @@ func TestTheCreditsFilterKeepsACreditExactlyWhereAMentionDecidesItsCopy(t *testi
 	credit := model.Actor{Kind: "session", ID: "session-credit"}
 	other := model.Actor{Kind: "session", ID: "session-other"}
 	for _, tc := range []struct {
-		name string
-		// arrange seeds the comment, its mention attempts and the events of it, on an issue
-		// claimant claims whose document notes credits credit and no one else.
+		name    string
 		arrange func(t *testing.T, database *store.Store, broker *events.Broker, notes string) creditMentionFixture
 	}{
 		{
-			// The ordinary credit, and the state the whole filter rests on: the comment names
-			// another session, so the batch has a reading of it, and the credit's own key holds
-			// no attempt of it and no attempt resolved to it. A rule that kept a credit at
-			// mentionFailed would answer a person's one comment twice.
 			name: "a credit with no attempt of its own is dropped, mentionFailed deciding no copy",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker, notes string) creditMentionFixture {
 				head := seedThreadComment(t, database, "T-1", notes, sami, nil)
@@ -83,10 +70,6 @@ func TestTheCreditsFilterKeepsACreditExactlyWhereAMentionDecidesItsCopy(t *testi
 			},
 		},
 		{
-			// The zero reading: a comment.created that names no mention carries no reading of
-			// any attempt, and the edit of such a comment reads its failed mentions alone
-			// (lookup.mentionFallbackKeys). Both answer mentionFailed for every session, so the
-			// filter applies plainly to both and the credit hears neither.
 			name: "a credit of a comment that names no mention is dropped by its creation and by its edit",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker, notes string) creditMentionFixture {
 				head := seedThreadComment(t, database, "T-1", notes, sami, nil)
@@ -103,11 +86,6 @@ func TestTheCreditsFilterKeepsACreditExactlyWhereAMentionDecidesItsCopy(t *testi
 			},
 		},
 		{
-			// mentionFailed with the attempt there: the mention settled before the batch read
-			// it, so no mention decides this copy and the filter's other exemption gives the
-			// session the copy instead, keyed by that failed send (mentionDeliveries.
-			// fallbackKeys). The session hears the comment once, by the copy rather than by the
-			// mention.
 			name: "a credit whose mention settled failed takes the copy, mentionFailed deciding none of it",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker, notes string) creditMentionFixture {
 				head := seedThreadComment(t, database, "T-1", notes, sami, nil)
@@ -121,11 +99,6 @@ func TestTheCreditsFilterKeepsACreditExactlyWhereAMentionDecidesItsCopy(t *testi
 			},
 		},
 		{
-			// mentionSending: the mention's send is live, so the copy is the mention's to make
-			// and the event waits for it (destinations.leftTo, batchEvent.mentionPending). The
-			// keeping is what holds the event: a credit dropped here would publish the event to
-			// the claimant alone, leaving the session with neither the mention nor a copy should
-			// that send fail (TestACreditedSessionsPendingMentionDefersTheEventOfAClaimedIssue).
 			name: "a credit whose mention is being sent is kept and holds its event back, mentionSending deciding the copy",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker, notes string) creditMentionFixture {
 				head := seedThreadComment(t, database, "T-1", notes, sami, nil)
@@ -136,11 +109,6 @@ func TestTheCreditsFilterKeepsACreditExactlyWhereAMentionDecidesItsCopy(t *testi
 			},
 		},
 		{
-			// mentionResending: the send is past the lease the outbox waits one out for, so the
-			// copy is neither the event's nor a wait of it but a comment_fallback_copies row,
-			// which the pass that publishes those rows decides once that send has landed or
-			// failed. A credit dropped here would leave no row at all, and the session would
-			// hear nothing should the resend fail.
 			name: "a credit whose mention is past its lease is kept as a fallback row, mentionResending deciding the copy",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker, notes string) creditMentionFixture {
 				head := seedThreadComment(t, database, "T-1", notes, sami, nil)
@@ -155,12 +123,6 @@ func TestTheCreditsFilterKeepsACreditExactlyWhereAMentionDecidesItsCopy(t *testi
 			},
 		},
 		{
-			// mentionSent: the mention delivered the comment, so the session is kept by the
-			// filter and given no copy by the mention rule - two roads to "no copy", and the
-			// keeping costs nothing. This row pins that cost and nothing more: a predicate that
-			// answered no at mentionSent would make the filter drop this session and pass the
-			// row, and TestAScanDefersAClaimantCopyWhileItsMentionIsBeingSent is what catches
-			// that.
 			name: "a credit the mention reached takes no copy of its own, mentionSent deciding the copy",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker, notes string) creditMentionFixture {
 				head := seedThreadComment(t, database, "T-1", notes, sami, nil)
@@ -174,11 +136,6 @@ func TestTheCreditsFilterKeepsACreditExactlyWhereAMentionDecidesItsCopy(t *testi
 			},
 		},
 		{
-			// mentionAbandoned: no send is coming for the attempt and no sender holds it, so the
-			// outbox settles it failed, with its comment.delivery receipt, and then publishes
-			// the copy (mentionComment.settleAbandoned). The settle is the half of this a
-			// dropped credit loses silently: the session gets no copy and the attempt stays
-			// pending for ever, since the settle runs inside the copy's own rule.
 			name: "a credit whose mention was abandoned takes the copy and has its attempt settled, mentionAbandoned deciding the copy",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker, notes string) creditMentionFixture {
 				head := seedThreadComment(t, database, "T-1", notes, sami, nil)
@@ -193,15 +150,6 @@ func TestTheCreditsFilterKeepsACreditExactlyWhereAMentionDecidesItsCopy(t *testi
 			},
 		},
 		{
-			// The one input leftTo has that the predicate does not read, and the row that says
-			// so. The mention failed, as in the row whose mention settled failed, so the filter
-			// keeps this session through fallbackKeys and builds its copy - and leftTo answers
-			// mentionDeliveries.held before it reads any state, that destination being a row's
-			// already (loadMentionDeliveries), so the copy is left to the pass that publishes or
-			// settles that row and this pass sends none. Nothing is lost by the predicate reading
-			// no held: at mentionFailed with such a row it answers that no mention decides the
-			// copy, where leftTo says the copy is the row's, and neither gives this pass a copy
-			// to send.
 			name: "a credit a fallback row already owns takes no copy from the event, the row owning it",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker, notes string) creditMentionFixture {
 				head := seedThreadComment(t, database, "T-1", notes, sami, nil)
@@ -223,7 +171,6 @@ func TestTheCreditsFilterKeepsACreditExactlyWhereAMentionDecidesItsCopy(t *testi
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Each row has its own database and broker, and reads the test's actors only.
 			t.Parallel()
 			database := storetest.Open(t)
 			broker := events.NewBroker()
@@ -257,13 +204,6 @@ func TestTheCreditsFilterKeepsACreditExactlyWhereAMentionDecidesItsCopy(t *testi
 	}
 }
 
-// checkEventHeldForItsMention runs one batch and fails unless event was left unpublished, having
-// reached the own topics of reached's sessions and of no other. It is what the mentionSending row
-// reads in place of checkSessionRecipients: keeping a credit whose mention is still being sent is
-// what holds the event itself back (destinations.leftTo, batchEvent.mentionPending), so the pass
-// leaves published_at unset and checkSessionRecipients, which fails an event that was not
-// published, cannot say it. The destinations the pass did record are read here as that helper
-// reads them, in order.
 func checkEventHeldForItsMention(t *testing.T, database *store.Store, event model.Event, reached []string) {
 	t.Helper()
 	publisher := &recordingPublisher{}
@@ -319,9 +259,6 @@ func TestACreditThisReadResolvedTheRoleMentionToKeepsItsCopy(t *testing.T) {
 	claimIssue(t, rig.database, "T-1", claimant)
 	notes := seedDocument(t, rig.database, new("T-1"), "notes", credit, []model.Actor{credit})
 	head := seedThreadComment(t, rig.database, "T-1", notes, sami, nil)
-	// The attempt as the outbox reads it once its sender's claim has lapsed: past the lease, and
-	// naming no session, since only a sender's own resolution learns which session holds a role.
-	// This batch's own resolution names one, the role being claimed here.
 	seedDelivery(t, rig.database, head, target, "", "resumed")
 	created := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new("T-1"), Type: "comment.created", Actor: sami,

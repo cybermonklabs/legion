@@ -13,19 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The commits of a run: the commit its task's head was at when it started and when it ended, and
-// for a fix, a run that fixes a CI check failed at that head, the block id of that check. The
-// daemon writes them onto the run's record beside its start and its end, in any order with them.
-
-// Three commits of one task's head, in the order the head moved.
 const (
 	commitX = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
 	commitY = "b2c3d4e5f60718293a4b5c6d7e8f9012345678a1"
 	commitZ = "c3d4e5f60718293a4b5c6d7e8f9012345678a1b2"
 )
 
-// commitsOf is the write of a run's commits and fix check: its identity and each of the three that
-// is not "".
 func commitsOf(identity StepWrite, start, end, check string) StepWrite {
 	for _, field := range []struct {
 		value  string
@@ -129,8 +122,6 @@ func TestACommitsWriteRefusesAValueOutsideItsForm(t *testing.T) {
 	before := wholeLog(t, pool)
 	merge := retroOf(uuid.NewString())
 	merge.Kind = new(StepKindMerge)
-	// The retro's record, by its task, role and run alone: the write names no kind, so the kind the
-	// record holds is the one judged.
 	heldRetro := implementer(retro)
 	heldRetro.Kind, heldRetro.Place, heldRetro.Type = nil, nil, nil
 	for name, write := range map[string]StepWrite{

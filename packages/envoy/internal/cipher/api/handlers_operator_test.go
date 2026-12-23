@@ -137,11 +137,9 @@ func TestOperatorListsAndRevokesTheirOwnMachines(t *testing.T) {
 	if got, want := machineRows(t, body, false), machineRows(t, ts.uiGet(t, "/v1/launcher-credentials", testApprover), true); !slices.Equal(got, want) {
 		t.Fatalf("operator rows = %v, want Dispatch's page's rows for the operator's machines, %v", got, want)
 	}
-	// mallory's credential cannot revoke testApprover's machine
 	if status, body := ts.launcher(t, otherKey, otherID, http.MethodPost, "/v1/operator/machines/"+credID+"/revoke", nil); status != http.StatusForbidden || decode[wireError](t, body).Code != "NOT_APPROVER" {
 		t.Fatalf("cross-operator revoke: %d %s, want 403 NOT_APPROVER", status, body)
 	}
-	// revoking one's own ends its proofs
 	if status, body := ts.launcher(t, key, credID, http.MethodPost, "/v1/operator/machines/"+credID+"/revoke", nil); status != http.StatusOK || decode[stateBody](t, body).State != "revoked" {
 		t.Fatalf("self revoke: %d %s, want 200 revoked", status, body)
 	}

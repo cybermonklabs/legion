@@ -27,11 +27,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// closedByClientLine is the one line accesslog.ClosedByClient writes for a request its client
-// closed.
 const closedByClientLine = `level=DEBUG msg="dispatch: request closed by its client"`
 
-// captureDebugLog is captureLog with debug lines kept, so a test reads the closed request's line.
 func captureDebugLog(t *testing.T) *logBuffer {
 	t.Helper()
 	logged := &logBuffer{}
@@ -39,9 +36,6 @@ func captureDebugLog(t *testing.T) *logBuffer {
 	return logged
 }
 
-// handlerErrorLines are the lines a buffer holds that writeHandlerError wrote for a failure: the
-// closed request's debug line, writeHandlerError's own ERROR line, and any ERROR line naming a
-// cancel.
 func handlerErrorLines(logged *logBuffer) (closed, failures []string) {
 	for _, line := range strings.Split(logged.String(), "\n") {
 		switch {
@@ -59,7 +53,6 @@ func errorLines(logged *logBuffer) []string {
 	return errorLinesIn(logged.String())
 }
 
-// errorLinesIn are logged's level=ERROR lines in order, whoever wrote them, without line feeds.
 func errorLinesIn(logged string) []string {
 	var lines []string
 	for line := range strings.Lines(logged) {
@@ -70,7 +63,6 @@ func errorLinesIn(logged string) []string {
 	return lines
 }
 
-// routeLines are the request lines a buffer holds for method and route.
 func routeLines(t *testing.T, logged *logBuffer, method, route string) []string {
 	t.Helper()
 	var lines []string
@@ -82,7 +74,6 @@ func routeLines(t *testing.T, logged *logBuffer, method, route string) []string 
 	return lines
 }
 
-// oneRouteLine is the one request line logged holds for method and route; any other count fails t.
 func oneRouteLine(t *testing.T, logged *logBuffer, method, route string) string {
 	t.Helper()
 	named := routeLines(t, logged, method, route)
@@ -111,8 +102,6 @@ func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "CLOSED", title, spec)
 	processAllPending(t, database, embedder)
-	// The query shares no word with the issue, so the hit came from the meaning statement: that is
-	// the statement the closed search below waits in.
 	if healthy := searchResponse(t, handler, "q=wibbleflorp"); healthy.Degraded != "" || len(healthy.Results) != 1 || healthy.Results[0].ID != issue.Key {
 		t.Fatalf("search before the hold = %+v, want the issue %s found by meaning", healthy, issue.Key)
 	}
@@ -168,14 +157,10 @@ func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
 //nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
 func TestAServerCancelStillAnswers500WithItsErrorLine(t *testing.T) {
 	for _, test := range []struct {
-		name string
-		// closed is whether the request's own context, the one net/http cancels when its client
-		// goes, has ended by the time the handler fails.
+		name   string
 		closed bool
 		err    error
-		// fault is whether the failure is a server fault: line 500 and its ERROR line, against
-		// line 499 and the debug line. Every row is answered 500 INTERNAL.
-		fault bool
+		fault  bool
 	}{
 		{name: "the server cancelled the handler's context", err: fmt.Errorf("list projects: %w", context.Canceled), fault: true},
 		{name: "the handler's own deadline passed", err: fmt.Errorf("list projects: %w", context.DeadlineExceeded), fault: true},
@@ -314,8 +299,7 @@ func TestARequestLogsNoValueOfAHeaderThatNamesItsCaller(t *testing.T) {
 	handler, _ := newTestHandlerWithStore(t)
 	for _, test := range []struct {
 		name, header, value string
-		// failed is whether the request fails with 500 and its ERROR line.
-		failed bool
+		failed              bool
 	}{
 		{name: "the header identity's email", header: "X-Dispatch-User", value: canary + "\x00@example.com", failed: true},
 		{name: "a bearer token", header: "Authorization", value: "Bearer dsp_" + canary},
@@ -479,7 +463,6 @@ func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T)
 func TestAFootnoteReadLogsAParserRefusalWithoutDocumentText(t *testing.T) {
 	const address = "person-7@example.com"
 	logs := captureLog(t)
-	// The parser cache keys on markdown, so each run uses fresh text and reaches the log site.
 	markdown := ":::callout{#" + uuid.NewString() + " kind=\"" + address + "\"}\nBody.\n:::\n"
 	_, refusal := pmdoc.ParseRendering(markdown)
 	if !errors.Is(refusal, pmdoc.ErrUnknownElement) || !strings.Contains(refusal.Error(), address) {

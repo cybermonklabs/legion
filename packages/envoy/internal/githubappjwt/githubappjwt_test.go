@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 )
 
-// keySigner signs a digest with key, as Cloud KMS signs one with a key version it holds, and
-// records each digest it was asked to sign.
 type keySigner struct {
 	key     *rsa.PrivateKey
 	digests [][32]byte

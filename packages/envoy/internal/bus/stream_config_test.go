@@ -24,14 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// capsAnUnsetStream is what a test tells a start (ensureStreamWithConfig) or a keeper pass
-// (keepStream) about the server it writes to, which a deployed program reads off its connection
-// (serverDefaultsAnUnsetCap): that this server caps a stream carrying no consumer cap at a
-// default of its own, rather than leaving such a stream unlimited. Every server a test of this
-// package runs in process is the module's nats-server, v2.15.4 (go.mod), which caps such a
-// stream at JSDefaultMaxConsumersPerStream, 1000, so a test of anything but the cap hands this.
-// A test of the cap itself names a server version and reads the answer from the predicate
-// (TestOwnedStreamRaisesTheConsumerCapWhereItBindsAndKeepsAHigherDeployedOne).
 const capsAnUnsetStream = true
 
 type streamInfoJetStream struct {
@@ -79,9 +71,6 @@ func (js *streamInfoJetStream) ConsumerNames(_ string, _ ...nats.JSOpt) <-chan s
 	return names
 }
 
-// silentServers is how many listeners TestConnectWithContextBoundsMultipleUnresponsiveServers
-// walks: each accepts and never answers, so nats.go waits its whole per-server timeout at each,
-// the 5 s the outer deadline cuts connectTimeout to, and a walk of them all takes about 30 s.
 const silentServers = 6
 
 // A connect whose outer deadline passes while nats.go walks silent servers returns that deadline,
@@ -127,9 +116,6 @@ func TestConnectWithContextBoundsMultipleUnresponsiveServers(t *testing.T) {
 		}
 	})
 
-	// The bound under test, not a wait: the connect must end at this outer deadline, given it as a
-	// real context over a dial that reaches real sockets, and not with its ten attempts run out,
-	// which the row asserts below.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	type ended struct {
@@ -161,11 +147,6 @@ func TestConnectWithContextDoesNotPoisonAutomaticReconnect(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
 
-	// The property under test is that a connect context that is done by the time the server
-	// drops the connection does not poison automatic reconnect; cancel it explicitly instead of
-	// racing a short dial deadline against the freshly started server.
-	// It has no span of its own either: the dial can be answered late on a loaded machine with
-	// nothing wrong.
 	connectCtx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	reconnected := make(chan struct{}, 1)
@@ -187,19 +168,16 @@ func TestConnectWithContextDoesNotPoisonAutomaticReconnect(t *testing.T) {
 
 func TestEnsureStreamWithConfig_updatesMaxAgeWhenExistingStreamDiffers(t *testing.T) {
 	t.Parallel()
-	// Given
 	oldConfig := *streamCfg
 	oldConfig.MaxAge = time.Minute
 	js := &streamInfoJetStream{config: oldConfig}
 	desiredConfig := oldConfig
 	desiredConfig.MaxAge = 72 * time.Hour
 
-	// When
 	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, &desiredConfig, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("ensure stream: %v", err)
 	}
 
-	// Then
 	if js.config.MaxAge != desiredConfig.MaxAge {
 		t.Fatalf("stream MaxAge = %s, want %s", js.config.MaxAge, desiredConfig.MaxAge)
 	}
@@ -313,10 +291,6 @@ func TestConnectOwningStreamPurgesLegacyRoleMessagesBeforeDurableConsumerRestart
 	if _, err := legacyJS.Publish("notifications.role.legion-replay", []byte("legacy role message")); err != nil {
 		t.Fatalf("publish legacy role message: %v", err)
 	}
-	// The delivery and, below, the server's release of the binding each end their wait, bounded
-	// only by the test binary's deadline (testwait.Until): a loaded machine delays both without
-	// anything being wrong, and a fixed span (5 s and 10 s, before) failed the row when they came
-	// late.
 	if delivered := testwait.Until(t, "the legacy durable consumer to receive the role message", func() (int32, bool) {
 		delivered := legacyDelivery.Load()
 		return delivered, delivered != 0
@@ -339,9 +313,6 @@ func TestConnectOwningStreamPurgesLegacyRoleMessagesBeforeDurableConsumerRestart
 		t.Fatalf("legacy role messages remained in stream after migration: %d", info.State.Msgs)
 	}
 
-	// nats-server releases a push binding on the consumer's own goroutine, after the client's
-	// Close is answered, so only the consumer's own report tells this test that the durable may
-	// be bound again; Client.Subscribe does not retry a "consumer is already bound" refusal.
 	testwait.Until(t, "the server to report the legacy durable consumer unbound after the legacy connection closed", func() (bool, bool) {
 		consumer, err := client.JS().ConsumerInfo(Stream, "legacy-role-replay")
 		if err != nil {
@@ -356,12 +327,6 @@ func TestConnectOwningStreamPurgesLegacyRoleMessagesBeforeDurableConsumerRestart
 	}
 	t.Cleanup(func() { _ = restartedSub.Unsubscribe() })
 
-	// The row's proof of the purge is the empty stream read above (:335), before the durable comes
-	// back: a redelivery needs the stream's copy. The restart itself shows nothing more. The legacy
-	// message was delivered once and never acknowledged, so the server would send it again only once
-	// its ack wait (30 s by default) had passed, which the 500 ms window this row once watched after
-	// the restart could never see; and the durable's count of messages left to deliver (NumPending)
-	// is 0 whether or not the purge ran, since the message was delivered before it.
 }
 
 func TestStreamConfigExcludesRoleLanes(t *testing.T) {
@@ -391,17 +356,10 @@ func TestStreamConfigExcludesRoleLanes(t *testing.T) {
 	}
 }
 
-// streamGenerations pins the settings of every stream generation a build has shipped. A row is
-// never edited once a build carries it: a build that changes MaxAge, Duplicates or Subjects, or the
-// GitHub kinds its retention durable keeps, ships a new generation (streamConfigGeneration) and a
-// new row, so a running older build, which leaves a stream of a higher generation alone, never
-// reverts the change, and no two builds give one retention durable's name two filter sets.
 var streamGenerations = map[int]struct {
 	maxAge, duplicates time.Duration
 	subjects           []string
-	// githubKinds are the GitHub kinds the generation's retention durable keeps; empty before
-	// generation 6, which has the first.
-	githubKinds []string
+	githubKinds        []string
 }{
 	1: {
 		maxAge:     72 * time.Hour,
@@ -417,7 +375,6 @@ var streamGenerations = map[int]struct {
 			"notifications.envoy.exceptions.notifications.agent.>",
 		},
 	},
-	// Generation 2 adds the listener's kept lane (streamCarriedSubjects).
 	2: {
 		maxAge:     72 * time.Hour,
 		duplicates: 72 * time.Hour,
@@ -433,9 +390,6 @@ var streamGenerations = map[int]struct {
 			"notifications.envoy.kept.>",
 		},
 	},
-	// Generation 3 adds the listener's resume lane, the subject the stream carries the floor each
-	// deleted session consumer stopped at (SessionResumeSubjectPrefix, listenerOwnStreamLanes),
-	// which main's #3417 added to the stream's subjects.
 	3: {
 		maxAge:     72 * time.Hour,
 		duplicates: 72 * time.Hour,
@@ -452,11 +406,6 @@ var streamGenerations = map[int]struct {
 			"notifications.envoy.resume.>",
 		},
 	},
-	// Generation 4 adds a team's own topic and its exception lane, the one namespace an agent
-	// names itself (notifications.team.deploy-squad), which main's #2603 added to the stream's
-	// subjects: that is a change of Subjects, so under the rule above it ships as a generation
-	// of its own rather than as an edit of generation 3's row, and an older build that finds
-	// generation 4 deployed leaves those subjects alone instead of reverting them.
 	4: {
 		maxAge:     72 * time.Hour,
 		duplicates: 72 * time.Hour,
@@ -475,9 +424,6 @@ var streamGenerations = map[int]struct {
 			"notifications.envoy.resume.>",
 		},
 	},
-	// Generation 5 adds the listener's takeover lane, the subject the stream carries each role a
-	// session took from another on, with how far the copy of the other's role messages has read
-	// (TakeoverSubjectPrefix, listenerOwnStreamLanes).
 	5: {
 		maxAge:     72 * time.Hour,
 		duplicates: 72 * time.Hour,
@@ -497,7 +443,6 @@ var streamGenerations = map[int]struct {
 			"notifications.envoy.takeover.>",
 		},
 	},
-	// Generation 6 adds the opt-in retention transition without changing the carried subjects.
 	6: {
 		maxAge:     72 * time.Hour,
 		duplicates: 72 * time.Hour,
@@ -521,7 +466,6 @@ var streamGenerations = map[int]struct {
 			"issue", "job", "mention", "merge_group", "pr", "push", "repository", "review", "sub_issue", "workflow",
 		},
 	},
-	// Generation 7 keeps cipher's Event Streams without changing the carried subjects.
 	7: {
 		maxAge:     72 * time.Hour,
 		duplicates: 72 * time.Hour,
@@ -593,25 +537,11 @@ func TestTheStreamConfigEqualsItsGenerationsPinnedRow(t *testing.T) {
 func TestEveryStreamSubjectIsClassifiedForInterestRegistration(t *testing.T) {
 	t.Parallel()
 	notPrivate := []string{
-		// Dispatch's outbox: an issue's, a document's or a project's events
-		// (internal/dispatch/outbox envelope), each readable on its owner in Dispatch, and
-		// Dispatch's start (startup.Subject); a copy for one session goes to that session's agent
-		// subject, and an issue-less message has no owner and is not published (outbox publish).
 		"notifications.dispatch.>",
-		// A repository's GitHub webhook events (internal/webhook github, contracts.GithubEnvelopes)
-		// and the CI settlements derived from them (internal/cistore).
 		"notifications.github.>",
-		// A Slack channel's or thread's messages and app mentions (internal/webhook slack,
-		// contracts.SlackEnvelopes).
 		"notifications.slack.>",
-		// A Ghost Wispr recording's events, under its recording id, not an agent session's
-		// (the recorder's publishes through the listener's publish route, source ghostwispr).
 		"notifications.ghostwispr.>",
-		// A WhatsApp chat's messages the MCP bridge relays (internal/mcpbridge BuildEnvelope).
 		"notifications.whatsapp.>",
-		// A team's own topic, published by the listener's route for whoever registered it
-		// (cmd/listener publishHandler): a group's lane carries no one session's private payload,
-		// as its sender names the team and not a session.
 		"notifications.team.>",
 	}
 	for _, subject := range streamCfg.Subjects {
@@ -654,8 +584,6 @@ func TestEnsureStreamWithConfigReplacesTheLegacyRoleLaneCatchAll(t *testing.T) {
 func TestConnectOwningStreamKeepsTheSubjectsAnotherDeploymentOfTheStreamNeeds(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	// The other deployment was compiled before notifications.legion.> existed and carries a
-	// subject this binary does not know.
 	other := *streamCfg
 	other.Subjects = []string{"notifications.retired.>"}
 	for _, subject := range streamCfg.Subjects {
@@ -680,7 +608,6 @@ func TestConnectOwningStreamKeepsTheSubjectsAnotherDeploymentOfTheStreamNeeds(t 
 	t.Cleanup(client.Close)
 	assertStreamSubjectsInclude(t, client.JS(), append([]string{"notifications.retired.>"}, streamCfg.Subjects...))
 
-	// The other deployment restarts while this binary is still live.
 	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), otherJS, &other, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("the other deployment restarts: %v", err)
 	}
@@ -786,18 +713,11 @@ func TestEnsureStreamWithConfigStartsWhenADeployedSubjectOverlapsItsOwn(t *testi
 	}
 }
 
-// capturedLogs collects the JSON records one test's own logger writes (captureLogs). Its writes and
-// reads share a lock because the components the test gives the logger write from goroutines of
-// their own while the test reads: nats.go v1.55.0 queues the disconnected and closed callbacks on
-// its async dispatcher and returns without waiting for them.
 type capturedLogs struct {
 	logtest.Buffer
-	// logger writes its records into the buffer. The test gives it to each component whose lines
-	// it reads: a client (WithLogger), and a helper that takes a logger.
 	logger *slog.Logger
 }
 
-// records decodes every JSON record logged so far.
 func (l *capturedLogs) records(t *testing.T) []map[string]any {
 	t.Helper()
 	var records []map[string]any
@@ -814,7 +734,6 @@ func (l *capturedLogs) records(t *testing.T) []map[string]any {
 	return records
 }
 
-// recordsWithMsg decodes every JSON record logged so far whose msg is message.
 func (l *capturedLogs) recordsWithMsg(t *testing.T, message string) []map[string]any {
 	t.Helper()
 	var records []map[string]any
@@ -826,9 +745,6 @@ func (l *capturedLogs) recordsWithMsg(t *testing.T, message string) []map[string
 	return records
 }
 
-// captureLogs is a logger of the test's own, writing JSON records into the returned logs. Only the
-// components the test gives logs.logger write there, so the test reads their lines alone and can
-// run in parallel with the package's other tests.
 func captureLogs() *capturedLogs {
 	logs := &capturedLogs{}
 	logs.logger = slog.New(slog.NewJSONHandler(logs, nil))
@@ -932,9 +848,6 @@ func TestEnsureStreamWithConfigLogsNoReconciliationWhenTheUpdateFails(t *testing
 	}
 }
 
-// streamTestJetStream is a JetStream context in an account of the test's own, with no stream yet,
-// whose every request waits the span testnats.MaxWait reads once, as the context is made, from the
-// time left to the end of a wait on the server's own fact, not nats.go's five seconds.
 func streamTestJetStream(t *testing.T) nats.JetStreamContext {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
@@ -946,13 +859,6 @@ func streamTestJetStream(t *testing.T) nats.JetStreamContext {
 	return js
 }
 
-// answeredStart is the context a row hands ensureStreamWithConfig over a server's JetStream when
-// it needs the start answered: the shared wait's context (testwait.Context), carrying as the
-// start's hang guard the time left to the test's give-up (testwait.GiveUpAt, withStartGuard), as
-// answered gives a client's start through WithStartHangGuard. The bus's own guard, startHangGuard's
-// 36 s, which a start whose ctx carries none takes, is a margin a loaded runner can pass with
-// nothing wrong. The span is read once, here. Under -timeout 0, whose waits have no end, it carries
-// no guard and the start keeps the bus's.
 func answeredStart(t *testing.T) context.Context {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -1116,8 +1022,6 @@ func TestEnsureStreamWithConfigNeverReplacesTheStreamsID(t *testing.T) {
 	}
 }
 
-// createdMeanwhileJetStream answers its first StreamInfo with no stream, as a start sees it when
-// another start creates the stream between this one's read and its create.
 type createdMeanwhileJetStream struct {
 	nats.JetStreamContext
 	answered bool
@@ -1131,8 +1035,6 @@ func (js *createdMeanwhileJetStream) StreamInfo(stream string, opts ...nats.JSOp
 	return js.JetStreamContext.StreamInfo(stream, opts...)
 }
 
-// staleStreamInfoJetStream answers every StreamInfo with the stream as it stood before any update,
-// as two starts see it when both read the stream before either writes.
 type staleStreamInfoJetStream struct {
 	nats.JetStreamContext
 	read    nats.StreamInfo

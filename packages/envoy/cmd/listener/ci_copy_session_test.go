@@ -1,8 +1,5 @@
 package main
 
-// A session follows a CI delivery's copy on GitHub's lane only by naming its kind, ci: a session on
-// a wildcard of the lane is neither handed one nor woken by one.
-
 import (
 	"encoding/json"
 	"testing"

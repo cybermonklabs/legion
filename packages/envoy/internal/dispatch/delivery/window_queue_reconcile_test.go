@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// windowQueueBasis is #n's queue place as ReadWindow answers it, and whether Ready finds it
-// ready on the queued basis alone (no approval is given).
 func windowQueueBasis(t *testing.T, r *WindowReconcile, n int) string {
 	t.Helper()
 	facts := windowFactsOf(t, r, n).Facts
@@ -68,8 +66,6 @@ func TestAReconciledRetargetInvalidatesTheLastQueuePlace(t *testing.T) {
 			repo := windowRepo{full: "acme/widgets", owner: "acme", name: "widgets"}
 			observe := func(base string, stackUnread bool) {
 				t.Helper()
-				// The read begins on the database's clock, the one its write's fence compares the
-				// events' writes against (windowClock).
 				started, err := r.windowClock(t.Context())
 				if err != nil {
 					t.Fatal(err)
@@ -85,7 +81,6 @@ func TestAReconciledRetargetInvalidatesTheLastQueuePlace(t *testing.T) {
 			if got, want := windowQueueBasis(t, r, 7), `queued=true unread=false basis="queued"`; got != want {
 				t.Fatalf("the current base lost its queue place: got %s, want %s", got, want)
 			}
-			// GitHub's pull read sees the new base before the edit and dequeue events arrive.
 			observe("branch-8", unread)
 			if got, want := windowQueueBasis(t, r, 7), `queued=true unread=true basis=""`; got != want {
 				t.Fatalf("the previous base still grants readiness: got %s, want %s", got, want)
@@ -214,12 +209,6 @@ func TestQueueRefreshReadsCurrentMembership(t *testing.T) {
 		t.Parallel()
 		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 		ctx := t.Context()
-		// Run's woken loop waits its gap before each refresh a wake asks for, on the reconcile's
-		// fake clock, and the row moves the fake to the gap's end. The hub's own wake after its
-		// LISTEN is taken before Run starts, and the loop waits for the next period with no wake
-		// owed once the boot pass is done (startWokenWindowRun): so the first move's notification
-		// is the only cause of the loop's first gap, and the second move's the only possible cause
-		// of its second.
 		run, boot, readAt := startWokenWindowRun(t, r)
 		entered, release := make(chan struct{}), make(chan struct{})
 		fake.mu.Lock()
@@ -549,9 +538,6 @@ func TestAnEntryTheLastReadHeldKeepsItsHeldMarkBesideANewEntryAtItsHead(t *testi
 	}
 }
 
-// tornRead is a pool on which a queue read commits, once, between a window read's statements:
-// torn runs before the first statement that reads the queue record, whether that statement runs
-// on the pool itself or in a transaction the pool opened.
 type tornRead struct {
 	*store.Pool
 	torn func()

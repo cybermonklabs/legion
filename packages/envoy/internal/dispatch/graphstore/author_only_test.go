@@ -82,7 +82,6 @@ func TestTheStoreRefusesAuthorOnAKindItDoesNotAdmit(t *testing.T) {
 		{"a block of a document", reserved(blockKind, "CORE-1/spec#first"), blockKind},
 		{"a finding of a lens", reserved(blockKind, KindLens+"/33333333-3333-4111-8111-333333333333#first"), KindLensBlock},
 		{"a lens, which no registry here flags", reserved(KindLens, "44444444-4444-4111-8111-444444444444"), KindLens},
-		// A kind the catalogue's seed does not hold, since the store holds the seeded ones.
 		{"a lens kind", reserved(KindLensKind, "graphstore-test-kind"), KindLensKind},
 	} {
 		for _, writer := range writers {
@@ -175,9 +174,6 @@ func TestABlocksAddressKindIsReadOffItsID(t *testing.T) {
 	}
 }
 
-// requireVisibilityNotAdmitted fails unless err is the store's refusal of a node of kind reserved
-// for its author: the sentinel a route answers 400 VISIBILITY_NOT_ADMITTED for, and the typed
-// refusal naming the kind, in words.
 func requireVisibilityNotAdmitted(t *testing.T, err error, kind string) {
 	t.Helper()
 	if !errors.Is(err, ErrVisibilityNotAdmitted) {

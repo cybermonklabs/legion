@@ -9,8 +9,6 @@ import (
 	"testing"
 )
 
-// sequentialBlockIDs makes Parse stamp b1, b2, … in document order so tests can name
-// untyped blocks.
 func sequentialBlockIDs(t *testing.T) {
 	t.Helper()
 	next := 0
@@ -32,7 +30,6 @@ func parseFixture(t *testing.T, markdown string) *Node {
 
 func TestDeleteBlockRemovesAnyBlockByID(t *testing.T) {
 	sequentialBlockIDs(t)
-	// b1 heading, b2 ask body paragraph, b3 paragraph, b4 ordered list, b5 item, b6 item paragraph.
 	doc := parseFixture(t, "# Title\n\n:::ask{#decision urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich?\n:::\n\nBody.\n\n1. one\n")
 	for _, test := range []struct {
 		name, id, want string
@@ -70,15 +67,11 @@ func TestDeleteBlockReportsUnknownAndUnremovableBlocks(t *testing.T) {
 	if _, err := DeleteBlock(doc, "missing"); !errors.Is(err, ErrTargetNotFound) {
 		t.Fatalf("unknown block error = %v, want ErrTargetNotFound", err)
 	}
-	// b1 is the ask's only paragraph; removing it leaves an ask with no body.
 	if _, err := DeleteBlock(doc, "b1"); !errors.Is(err, ErrSchema) {
 		t.Fatalf("emptied typed block error = %v, want ErrSchema", err)
 	}
 }
 
-// heldExcept is the ids blockID's block and the blocks inside it carry, but for except: the held
-// a caller passes DeleteBlockKeeping where an earlier write of its edit put the blocks except
-// names inside that block.
 func heldExcept(t *testing.T, doc *Node, blockID string, except ...string) map[string]struct{} {
 	t.Helper()
 	valid, err := ValidateDocument(doc, "BlockDescendantIDs")
@@ -157,8 +150,6 @@ func TestDeleteBlockKeepingKeepsTheBlocksHeldDoesNotName(t *testing.T) {
 			}
 		})
 	}
-	// A list item holding a paragraph it did not hold keeps it as an item of its own, under a new
-	// id.
 	loose := parseFixture(t, "- one\n- two\n\n  Detail.\n")
 	second := loose.Children[0].Children[1]
 	valid, err := ValidateDocument(loose, "DeleteBlockKeeping")
@@ -173,7 +164,6 @@ func TestDeleteBlockKeepingKeepsTheBlocksHeldDoesNotName(t *testing.T) {
 	if len(kept) != 2 || kept[1].Type != "list_item" || id(kept[1]) == "" || id(kept[1]) == id(second) || TextContent(kept[1]) != "Detail." {
 		t.Fatalf("after deleting the item holding Detail. = %#v, want Detail. an item under a new id", kept)
 	}
-	// A row kept from a deleted table cannot stand outside it.
 	table := parseFixture(t, "| a |\n| --- |\n| b |\n| c |\n")
 	valid, err = ValidateDocument(table, "DeleteBlockKeeping")
 	if err != nil {
@@ -227,8 +217,7 @@ func TestDeleteTextblockHoistsANestedListIntoTheParentBulletsPlace(t *testing.T)
 			name:     "bullet list",
 			markdown: "- Parent\n  - child one\n  - child two\n- Sibling\n",
 			want:     "- child one\n- child two\n- Sibling\n",
-			// b1 list, b2 Parent item, b3 paragraph, b4 nested list, b5 child one, b6, b7 child two, b8, b9 Sibling.
-			hoisted: []string{"b5", "b7", "b9"},
+			hoisted:  []string{"b5", "b7", "b9"},
 		},
 		{
 			name:     "ordered list with a nested bullet list",
@@ -260,7 +249,6 @@ func TestDeleteTextblockHoistsANestedListIntoTheParentBulletsPlace(t *testing.T)
 
 func TestDeleteTextblockRefusesABulletWithOtherContentAndNamesTheItem(t *testing.T) {
 	sequentialBlockIDs(t)
-	// b1 list, b2 Parent item, b3 paragraph, b4 extra paragraph, b5 Sibling item.
 	doc := parseFixture(t, "- Parent\n\n  Extra paragraph.\n\n- Sibling\n")
 	r, err := FindQuote(doc, "Parent", nil, nil)
 	if err != nil {
@@ -279,7 +267,6 @@ func TestBlockRangeCoversTheBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// "Intro." paragraph is 8 positions; the list wraps the item.
 	if r != (Range{From: 8, To: 8 + nodeSize(doc.Children[1])}) {
 		t.Fatalf("list range = %#v", r)
 	}
@@ -346,7 +333,6 @@ func TestMoveBlockRejectsAnAnchorInsideTheMovedBlock(t *testing.T) {
 
 func TestMoveBlockRejectsABlockThatCannotStandAtDocumentLevel(t *testing.T) {
 	sequentialBlockIDs(t)
-	// b1 list, b2 item, b3 item paragraph, b4 paragraph.
 	doc := parseFixture(t, "- item\n\nAfter.\n")
 	anchor, err := FindQuote(doc, "After.", nil, nil)
 	if err != nil {
@@ -362,8 +348,6 @@ func TestMoveBlockRejectsABlockThatCannotStandAtDocumentLevel(t *testing.T) {
 // block takes there, beside the anchor inside the item holding it, could not take the item at all.
 func TestMoveBlockRelocatesAListItemInsideTheAnchorsList(t *testing.T) {
 	sequentialBlockIDs(t)
-	// b1 top list, b2 item a, b3 its paragraph, b4 nested list, b5 item x, b6 its paragraph,
-	// b7 item y, b8 its paragraph, b9 item b, b10 its paragraph.
 	doc := parseFixture(t, "- a\n  - x\n  - y\n- b\n")
 	anchor, err := blockRange(doc, "b6")
 	if err != nil {
@@ -384,8 +368,6 @@ func TestMoveBlockRelocatesAListItemInsideTheAnchorsList(t *testing.T) {
 // A move onto a list's own block takes the item as that list's last or first item.
 func TestMoveBlockOntoAListsOwnBlockTakesTheItemIntoIt(t *testing.T) {
 	sequentialBlockIDs(t)
-	// b1 top list, b2 item a, b3 its paragraph, b4 nested list, b5 item x, b6 its paragraph,
-	// b7 item b, b8 its paragraph.
 	doc := parseFixture(t, "- a\n  - x\n- b\n")
 	nested, err := blockRange(doc, "b4")
 	if err != nil {
@@ -404,8 +386,6 @@ func TestMoveBlockOntoAListsOwnBlockTakesTheItemIntoIt(t *testing.T) {
 // carry the nested list nobody named, so the paragraph moves alone.
 func TestMoveBlockTakesTheItemAParagraphIsTheWholeOf(t *testing.T) {
 	sequentialBlockIDs(t)
-	// b1 top list, b2 item a, b3 its paragraph, b4 nested list, b5 item x, b6 its paragraph,
-	// b7 item y, b8 its paragraph, b9 item b, b10 its paragraph.
 	doc := parseFixture(t, "- a\n  - x\n  - y\n- b\n")
 	anchor, err := blockRange(doc, "b6")
 	if err != nil {
@@ -417,8 +397,6 @@ func TestMoveBlockTakesTheItemAParagraphIsTheWholeOf(t *testing.T) {
 	}
 	assertRenderedMarkdown(t, out, "- a\n  - x\n  - b\n  - y\n")
 
-	// Item a holds its paragraph and the nested list, so naming its paragraph names that
-	// paragraph alone, and taking it out would leave item a opening with its nested list.
 	if _, err := MoveBlock(doc, "b3", anchor, true); !errors.Is(err, ErrSchema) {
 		t.Fatalf("moving the paragraph of an item that holds a nested list = %v, want ErrSchema", err)
 	}
@@ -427,7 +405,6 @@ func TestMoveBlockTakesTheItemAParagraphIsTheWholeOf(t *testing.T) {
 // A move that empties the very list it anchored on has nowhere to put the item, and says so.
 func TestMoveBlockRejectsAListAnchorTheMoveEmpties(t *testing.T) {
 	sequentialBlockIDs(t)
-	// b1 list, b2 item, b3 its paragraph, b4 paragraph.
 	doc := parseFixture(t, "- only\n\nAfter.\n")
 	list, err := blockRange(doc, "b1")
 	if err != nil {
@@ -548,12 +525,10 @@ func TestPadTablesPlacesOnlyTheCellsOfTheRowsTheSpliceCut(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name, markdown string
-		// short are the rows, the header row 0, that keep only their first cell before the
-		// splice, as rows a live document holds short.
-		short, empty []int
-		duplicateIDs bool
-		from, to     string
-		want         [][]string
+		short, empty   []int
+		duplicateIDs   bool
+		from, to       string
+		want           [][]string
 	}{
 		{
 			name:     "a paragraph into the header row, above two rows already short",
@@ -796,7 +771,6 @@ func TestPadTablesStopsAtTheFirstNestedTablePastTheBudget(t *testing.T) {
 	}
 }
 
-// tableCellTexts is the text of each cell of doc's first table, row by row.
 func tableCellTexts(t *testing.T, doc *Node) [][]string {
 	t.Helper()
 	var rows [][]string

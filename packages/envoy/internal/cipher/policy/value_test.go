@@ -173,8 +173,6 @@ func TestANewVersionIsReadOnceAndASecretOfNoTypeIsNeverRead(t *testing.T) {
 			}
 		}, 1},
 		{"a new value of the type secret", func() {
-			// The same fields with a trailing line feed: new bytes, so a new version, which the
-			// shape rule trims back to a value the decoder reads.
 			changed := login
 			changed.Value += "\n"
 			store.Put(changed)
@@ -375,7 +373,7 @@ func TestASecretThatLeavesTheListingDropsItsValueRefusal(t *testing.T) {
 	cur, registry, logged := valueCurrent(t, store)
 	gained := logChecker(logged)
 	id := policytest.ID("APP_KEY")
-	gained() // the first load's refusal, which TestTheBootLoadRefusesAValueTheDecoderRefusesBeforeTheFirstRequest pins
+	gained()
 
 	for _, step := range []struct {
 		name   string
@@ -508,7 +506,6 @@ func TestAFailedReadRecordedAfterASuccessfulReadOfTheSameValueRecordsNothing(t *
 		t.Fatalf("the first load logged:\n%s", got)
 	}
 
-	// A new value that decodes, so a new version for both to read.
 	local.Put(typeSecret("APP_KEY", policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)+"\n"))
 	entered, release := store.stall()
 	reloaded := make(chan error, 1)
@@ -611,8 +608,6 @@ func TestAValueReadWaitsForTheWriterLockOnlyWhileItsCallerDoes(t *testing.T) {
 		}
 		id := policytest.ID("APP_KEY")
 
-		// A new version no decoder reads, which this pod has not decoded: the reread lists it and
-		// reads its value.
 		local.Put(typeSecret("APP_KEY", policy.TypeGoogleLogin, undecodable))
 		readEntered, readRelease := store.armRead()
 		const deadline = 300 * time.Millisecond
@@ -625,7 +620,6 @@ func TestAValueReadWaitsForTheWriterLockOnlyWhileItsCallerDoes(t *testing.T) {
 		}()
 		<-readEntered
 
-		// A reload whose listing hangs takes the writer lock while the reread's value read is out.
 		listEntered, listRelease := store.holdList()
 		reloadDone := make(chan struct{})
 		var reloadErr error
@@ -643,9 +637,6 @@ func TestAValueReadWaitsForTheWriterLockOnlyWhileItsCallerDoes(t *testing.T) {
 		}
 		t.Cleanup(func() { letGo(); <-reloadDone; <-rereadDone })
 
-		// The reread's value read answers and it waits for the writer lock the reload holds:
-		// synctest.Wait returns once every other goroutine of the bubble is durably blocked, so
-		// the deadline passes while it waits there, and the second Wait lets it answer.
 		close(readRelease)
 		synctest.Wait()
 		time.Sleep(deadline)
@@ -728,25 +719,17 @@ func TestAMintsRefusalUnderAKeyARetagReplacedRefusesNothing(t *testing.T) {
 // pin those lines take the detail from the decoder itself (decodeWhy), so a decoder whose words
 // quoted the value passes them and fails this one.
 func TestARefusalOfAStoredValueHoldsNoPartOfIt(t *testing.T) {
-	// marker appears in no name or other input here. It is digits alone, so the github-app object,
-	// whose app_id holds it, passes the id check and is refused at its private_key, which
-	// githubappjwt.ParseKey reads.
 	const marker = "6271804935518260473917402658"
 	objects := map[string]string{
-		policy.TypeGitHubApp: `{"app_id": "` + marker + `", "private_key": "` + marker + `"}`,
-		// The app_id passes the id check, so the object is refused at its kms_key_version, which
-		// names no key version.
+		policy.TypeGitHubApp:    `{"app_id": "` + marker + `", "private_key": "` + marker + `"}`,
 		policy.TypeGitHubAppKMS: `{"app_id": "` + marker + `", "kms_key_version": "` + marker + `"}`,
-		// The account is keyed acme, since the decoder names an account once it reads it as a
-		// login, and expires_at names a time, without which the object does not decode at all.
 		policy.TypeGitHubInstallations: `{"shapeVersion": 1, "installations": {"acme": {"installation_id": 41, "token": "` + marker +
 			`", "expires_at": "2030-01-01T00:00:00Z", "permissions": {"contents": "` + marker + `"}, "repository_selection": "` + marker +
 			`", "repositories": ["` + marker + `"], "installation_repositories": ["` + marker + `"], "repository_scope": "` + marker + `"}}}`,
 		policy.TypeGoogleLogin: `{"type": "` + marker + `", "client_id": "` + marker + `", "client_secret": "` + marker +
 			`", "refresh_token": "` + marker + `"}`,
 		policy.TypeGoogleServiceAccount: `{"service_account": "` + marker + `"}`,
-		// The decoder takes any text but white space alone for either id.
-		policy.TypeAzureLogin: `{"tenant_id": "` + marker + `", "client_id": " "}`,
+		policy.TypeAzureLogin:           `{"tenant_id": "` + marker + `", "client_id": " "}`,
 		policy.TypeAnthropicFederation: `{"organization_id": "` + marker + `", "federation_rule_id": "` + marker +
 			`", "service_account_id": "` + marker + `", "service_account": "` + marker + `", "workspace_id": "` + marker + `"}`,
 		policy.TypeSlackLogin: `{"client_id":"c","token_url":"https://slack.com/api/oauth.v2.user.access","refresh_token":"` + marker + `"}`,

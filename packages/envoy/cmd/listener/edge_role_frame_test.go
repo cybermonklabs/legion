@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// edgeRoleFrameDroppedLine is the line an edge relay wrote for a role frame it acknowledged with
-// no delivery, before it sent every frame again (takeOverFrame); no row may find it.
 const edgeRoleFrameDroppedLine = "listener edge session relay acknowledged a role message with no delivery"
 
 // TestAnEdgeRelaySendsEveryRoleFrameToItsSession: an edge listener's grant publishes no kept role

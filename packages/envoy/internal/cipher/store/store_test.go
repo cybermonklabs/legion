@@ -63,11 +63,6 @@ func TestMigrationFiveShapesTheRecordTables(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The whole test runs inside one transaction that is always rolled back, never committed, so
-	// the fixed record id below can never collide with a leftover row from a prior run against the
-	// same long-lived database. Each statement expected to fail runs inside its own savepoint
-	// (tx.Begin on a pgx.Tx opens a SAVEPOINT), since a failed statement would otherwise abort the
-	// whole outer transaction and every later statement.
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -124,14 +119,6 @@ func TestMigrationFiveHandlesPreexistingLauncherCredentialsRow(t *testing.T) {
 	}
 	defer s.Pool.Close()
 
-	// Migration 0005 adds NOT NULL columns to launcher_credentials, a table migration 0001
-	// created, not 0005 itself. Postgres refuses ALTER TABLE ... ADD COLUMN ... NOT NULL with no
-	// DEFAULT the instant the table holds even one row - exactly the state every deployed v8
-	// launcher credential leaves behind. This applies 0001-0004 by hand inside an isolated
-	// schema (dropped on rollback, so it can never collide with the shared long-lived database's
-	// own already-migrated public schema), inserts a v8-shaped row against that schema, then
-	// runs 0005 and confirms it both succeeds and clears the table - the exact scenario every
-	// other test misses, since Migrate always starts from an empty database.
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -651,9 +638,6 @@ func TestMigrationThirtyThreeDismissesWhatTheSweepAlreadyTookOut(t *testing.T) {
 		values ($1, 'session', 'session-1', 'tp-session', $2, now() + interval '1 hour')`, enrollment, credential); err != nil {
 		t.Fatalf("insert enrollment: %v", err)
 	}
-	// Each time is minutes from the transaction's now(): deadline is the record's and its request's
-	// pending_expires_at, decided the request's decided_at (nil for one still pending), and event
-	// the record's terminal event ("" for none).
 	event := func(recordID, name string) {
 		t.Helper()
 		if name == "" {

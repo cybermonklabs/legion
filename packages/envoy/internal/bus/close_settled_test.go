@@ -13,17 +13,8 @@ import (
 )
 
 const (
-	// closeHeldWindow is how long TestAFailedStartTryHasFinishedClosingWhenItReturns holds a
-	// failed start's close, once the close's handling has begun, before it releases it. A
-	// constructor that waits for that handling cannot return inside it: the test sets its wait's
-	// bound to closeHeldBound, far past it. A constructor that does not wait returns as soon as it
-	// has closed its connection, which takes microseconds, so the window is what the test gives it
-	// to show that; a scheduler that kept such a constructor from running for the whole window would
-	// let it through, and the test's control (the close not waited for) is run to show it does not.
 	closeHeldWindow = 500 * time.Millisecond
-	// closeHeldBound is the bound of the close's wait in that test (WithCloseSettleBound), far past
-	// the window, so the bound never ends a wait the test is holding.
-	closeHeldBound = 2 * time.Minute
+	closeHeldBound  = 2 * time.Minute
 )
 
 // A start that failed has finished closing the client it made when the constructor returns, as long
@@ -47,23 +38,16 @@ func TestAFailedStartTryHasFinishedClosingWhenItReturns(t *testing.T) {
 	t.Parallel()
 	errCheck := errors.New("the start check failed")
 	for _, row := range []struct {
-		name string
-		// server starts the row's server and answers its URL and the environment the constructor
-		// reads its credential from (WithEnvironment), on the test's goroutine.
-		server func(t *testing.T) (url string, environment func(string) (string, bool))
-		// connect is the constructor under test, run on a goroutine of its own. It takes the row's
-		// t, for a client whose JetStream requests wait to the row's give-up (answered).
+		name    string
+		server  func(t *testing.T) (url string, environment func(string) (string, bool))
 		connect func(t *testing.T, urls []string, options ...ConnectOption) (*Client, error)
 		want    error
 	}{
 		{
 			name: "a start check that fails",
-			// The URL names the user of the test's own account, so the environment holds nothing.
 			server: func(t *testing.T) (string, func(string) (string, bool)) {
 				return testnats.URL(t), testnats.SeedOnly("")
 			},
-			// Its one JetStream request, the start's read of the deployed stream's subjects, waits
-			// its own firstStreamSubjectsRead (readDeployedSubjects), and no verdict reads it.
 			connect: func(_ *testing.T, urls []string, options ...ConnectOption) (*Client, error) {
 				return Connect(urls, append(options, WithStartCheck(func(*Client) error { return errCheck }))...)
 			},
@@ -76,8 +60,6 @@ func TestAFailedStartTryHasFinishedClosingWhenItReturns(t *testing.T) {
 				grant := testnats.StartNkeyGranted(t, public, "_INBOX.>", jsAPI("INFO"), jsAPI("STREAM.CREATE", Stream))
 				return grant.URL, testnats.SeedOnly(seed)
 			},
-			// The ensure's read of the stream is the request the grant refuses, and the row needs
-			// that refusal as its answer, so the client's requests wait to the test's give-up.
 			connect: func(t *testing.T, urls []string, options ...ConnectOption) (*Client, error) {
 				return ConnectOwningStream(urls, answered(t, options...)...)
 			},
@@ -86,10 +68,6 @@ func TestAFailedStartTryHasFinishedClosingWhenItReturns(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			// records is the handler of the client's own logger (WithLogger): nats.go's callbacks
-			// for the connection (options) and the recovery (c.log) write the three lines through it
-			// on both rows' paths, the start that fails before the connection is the client's
-			// (startClient) among them.
 			var records logtest.Recorder
 			name := "failed-start-" + t.Name()
 			url, environment := row.server(t)
@@ -97,8 +75,6 @@ func TestAFailedStartTryHasFinishedClosingWhenItReturns(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
 			var enter, releasing sync.Once
 			releaseClose := func() { releasing.Do(func() { close(release) }) }
-			// A test that fails while it holds the close lets it go, so the constructor's goroutine
-			// and the client's callbacks end with the test.
 			t.Cleanup(releaseClose)
 			hold := func() {
 				enter.Do(func() { close(entered) })
@@ -128,10 +104,6 @@ func TestAFailedStartTryHasFinishedClosingWhenItReturns(t *testing.T) {
 			case <-testwait.Context(t).Done():
 				t.Fatal("the client's handling of the failed start's close had not begun by the test's deadline")
 			}
-			// The constructor must not return while the close's handling is held, so the test holds
-			// it for closeHeldWindow and then reads, without waiting, whether the constructor
-			// returned. A Span and that read rather than Quiet, so a client the constructor returned
-			// inside the span is closed (fail).
 			testwait.Span(t, closeHeldWindow, "no state reaches a return while the close is held, since the client the constructor waits on is not the test's until it returns; no later action does, since the one left is the release, which ends the hold; synctest.Wait does not, since the constructor dials a real NATS server, whose network I/O a bubble does not wait for")
 			select {
 			case got := <-returned:

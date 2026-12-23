@@ -123,7 +123,6 @@ func TestATakeoverClaimWhoseRecordDidNotStoreWritesNoClaim(t *testing.T) {
 		if got := records(role); got != 0 {
 			t.Fatalf("the stream holds %d takeover records of %s, want none: the stream refused each", got, role)
 		}
-		// Age makes room in a deployment; the purge of the fill makes it here.
 		if err := client.JS().PurgeStream(bus.Stream, &nats.StreamPurgeRequest{Subject: bustest.FillSubject + ".>"}); err != nil {
 			t.Fatalf("purge the fill: %v", err)
 		}

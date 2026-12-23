@@ -16,14 +16,8 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// lateAnswer is a second past the bound of each of Apply's reads (requestTimeout), so a write
-// bounded as a read fails on it.
 const lateAnswer = reconcile.RequestTimeout + time.Second
 
-// lateAnswers forwards every request to the hub through Requester. A request whose subject starts
-// with prefix and whose body holds contains, when contains is set, the hub answers at once, but its
-// answer reaches the caller only delay later, or not at all when ctx ends first: from the caller's
-// side, the server answered that write late, with the store already made or changed.
 type lateAnswers struct {
 	reconcile.Requester
 	prefix, contains string
@@ -119,10 +113,6 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 	})
 }
 
-// leaderlessAnswers forwards every request to the hub through Requester, and answers a request
-// whose subject starts with prefix and whose body holds contains, when contains is set, with
-// nats-server's "temporarily unavailable" answer after the hub has taken it, as a member that knows
-// no leader answers a write that the leader chosen next then makes.
 type leaderlessAnswers struct {
 	reconcile.Requester
 	prefix, contains string
@@ -191,8 +181,6 @@ func TestApplyNamesTheChangeOfAWriteAnsweredTemporarilyUnavailable(t *testing.T)
 	}
 }
 
-// deadlineAnswers answers a request whose subject starts with prefix with context.DeadlineExceeded
-// at once, as a transport could, while no context has ended.
 type deadlineAnswers struct {
 	reconcile.Requester
 	prefix string

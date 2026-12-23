@@ -224,8 +224,6 @@ func newLauncherAPI(t *testing.T, pool *pgxpool.Pool) *launcherAPI {
 	if err != nil {
 		t.Fatalf("machine.New: %v", err)
 	}
-	// Every row logs one person and one service in from one address many times, which the
-	// launcher limits' buckets would refuse 429 long before the rows are done.
 	unbounded := ratelimit.Limit{Every: time.Nanosecond, Burst: 1000}
 	api.Register(mux, api.Deps{
 		PublicURL:      srv.URL,
@@ -439,8 +437,6 @@ func TestNoKeyIsBothAReadTokensAndALauncherCredentials(t *testing.T) {
 			if bound := f.readTokensOn(t, tr.key); bound != 0 {
 				t.Errorf("%d read tokens are bound to the key a launcher credential holds", bound)
 			}
-			// With a holder key, or for the read entry's trade asking for no scope, which may
-			// send no holder proof, with a key that holds no credential, the same trade mints.
 			again := c.trade(t)
 			if c.scope == "" {
 				again.key = newKey(t)

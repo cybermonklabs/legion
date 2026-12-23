@@ -1,9 +1,5 @@
 package oidc
 
-// keys_order_test.go holds Keys to the order its reads end in, under testing/synctest, whose fake
-// clock does not move while a read runs: a read that succeeds and the read after it that fails end
-// at the same instant, so nothing that compares their times can tell which came first.
-
 import (
 	"context"
 	"crypto/ecdsa"
@@ -22,8 +18,6 @@ import (
 	jose "github.com/go-jose/go-jose/v4"
 )
 
-// scriptedKeySet is a key-set endpoint inside the synctest bubble: it answers at once, with the
-// set it holds or a 503 while it fails, and counts the reads it gets.
 type scriptedKeySet struct {
 	mu      sync.Mutex
 	body    string
@@ -62,7 +56,6 @@ func (s *scriptedKeySet) readCount() int {
 	return s.reads
 }
 
-// keySetBody is a key set holding one ES256 key named kid.
 func keySetBody(t *testing.T, kids ...string) string {
 	t.Helper()
 	set := jose.JSONWebKeySet{}
@@ -80,7 +73,6 @@ func keySetBody(t *testing.T, kids ...string) string {
 	return string(body)
 }
 
-// scriptedKeys is a key source reading endpoint, with the package's defaults.
 func scriptedKeys(endpoint *scriptedKeySet) *Keys {
 	keys := NewKeysAt("https://keys.example/keys")
 	keys.HTTPClient = &http.Client{Transport: endpoint}

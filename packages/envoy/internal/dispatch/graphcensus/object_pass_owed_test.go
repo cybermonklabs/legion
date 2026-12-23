@@ -25,17 +25,12 @@ func TestAnEventOwesTheObjectPassOnlyWhileItLeavesARowAndItsNodeApart(t *testing
 		values ('CORE-1', 'CORE', 1, 'One', '{"kind":"user","id":"alice"}', 'U');
 	`)
 	writeEveryOwedNode(t, database)
-	// removedRef is the address of the document the "a document" case makes and the removal case
-	// removes.
 	var removedRef string
 	for _, event := range []struct {
-		name string
-		// write leaves the store one row with no node or one node with no row, and appends its
-		// event, in one transaction, as a build before this one does.
+		name  string
 		write func(t *testing.T)
-		// cure is the pass's part that cures it, nil for writeEveryOwedNode.
-		cure func(t *testing.T)
-		owed bool
+		cure  func(t *testing.T)
+		owed  bool
 	}{
 		{name: "an issue", owed: true, write: func(t *testing.T) {
 			executeStatements(t, database, `
@@ -94,9 +89,6 @@ func TestAnEventOwesTheObjectPassOnlyWhileItLeavesARowAndItsNodeApart(t *testing
 			`)
 		}},
 		{name: "a reply to a message", owed: true, write: func(t *testing.T) {
-			// The message the "a message" case made holds its node by now. A session's reply keeps
-			// its parent's target (api's insertSessionReply) and appends message.answered, not
-			// message.created.
 			executeStatements(t, database, `
 				with reply as (
 					insert into messages (issue_key, author, body, target, in_reply_to)
@@ -110,7 +102,6 @@ func TestAnEventOwesTheObjectPassOnlyWhileItLeavesARowAndItsNodeApart(t *testing
 			`)
 		}},
 		{name: "a removed document whose node stands", owed: true, write: func(t *testing.T) {
-			// The document the "a document" case made holds its node by now.
 			if err := database.Pool.QueryRow(context.Background(), `
 				with removed as (
 					delete from artifacts where issue_key = 'CORE-1' and slug = 'notes' returning id, ref_key
@@ -152,8 +143,6 @@ func TestAnEventOwesTheObjectPassOnlyWhileItLeavesARowAndItsNodeApart(t *testing
 	}
 }
 
-// executeStatements runs statements on the pool, as one implicit transaction, failing the test
-// where they fail.
 func executeStatements(t *testing.T, database *store.Store, statements string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), statements); err != nil {
@@ -161,8 +150,6 @@ func executeStatements(t *testing.T, database *store.Store, statements string) {
 	}
 }
 
-// writeEveryOwedNode runs the object pass with no bound, so every row of the four kinds holds its
-// node.
 func writeEveryOwedNode(t *testing.T, database *store.Store) {
 	t.Helper()
 	if pass, err := WriteOwedObjectNodes(context.Background(), database, 0); err != nil || pass.More || pass.Moved != nil {
@@ -170,7 +157,6 @@ func writeEveryOwedNode(t *testing.T, database *store.Store) {
 	}
 }
 
-// newestEventID is the id of the newest event the log holds, 0 where it holds none.
 func newestEventID(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var newest int64
@@ -180,7 +166,6 @@ func newestEventID(t *testing.T, database *store.Store) int64 {
 	return newest
 }
 
-// requireObjectPassOwed fails unless EventsOweObjectPass over (after, through] answers want.
 func requireObjectPassOwed(t *testing.T, database *store.Store, after, through int64, want bool, when string) {
 	t.Helper()
 	owed, err := EventsOweObjectPass(context.Background(), database.Pool, after, through)

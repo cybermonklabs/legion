@@ -12,11 +12,8 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 )
 
-// dispatchWorkspaceDomains is signInWorkspaceDomains as a consumer sets it: the other domains the
-// Workspace owns beside signInDomain (example.com in the default fixture).
 var dispatchWorkspaceDomains = []string{"example.net", "example.org"}
 
-// withWorkspaceDomains is base with signInWorkspaceDomains set to domains.
 func withWorkspaceDomains(base func() *gcp.DispatchArgs, domains ...string) func() *gcp.DispatchArgs {
 	return func() *gcp.DispatchArgs {
 		args := base()
@@ -41,7 +38,6 @@ func TestDispatchSignInWorkspaceDomainsRenderWithSignIn(t *testing.T) {
 		{"one entry", "DISPATCH_SIGNIN_DOMAIN", "example.net", withWorkspaceDomains(dispatchArgs, "example.net")},
 		{"internationalized entries", "DISPATCH_SIGNIN_DOMAIN", "bücher.example,xn--bcher-kva.example.net",
 			withWorkspaceDomains(dispatchArgs, "bücher.example", "xn--bcher-kva.example.net")},
-		// Dispatch trims each entry, so the component takes a padded one and renders it trimmed.
 		{"entries with surrounding whitespace", "DISPATCH_SIGNIN_DOMAIN", "example.net,example.org",
 			withWorkspaceDomains(dispatchArgs, " example.net", "example.org\t")},
 	} {

@@ -10,14 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// titlesIssue is the issue the session titles fixture writes its events against, in its own
-// number band among this package's fixtures (intake_test.go's bands).
 const (
 	titlesIssue     = "TTLS-1"
 	titlesIssueBand = 3000
 )
 
-// seedTitlesIssue writes titlesIssue in deliveryProject.
 func seedTitlesIssue(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	seedDeliveryProject(t, ctx, pool)
@@ -29,9 +26,6 @@ func seedTitlesIssue(t *testing.T, ctx context.Context, pool *store.Pool) {
 	}
 }
 
-// writeSessionEvent appends one event of titlesIssue at at, stamped with actor as the writer
-// stored it: a write's actor is JSONB on the events row, and the trigger on events records the
-// title it stamps in session_titles, which is where ResolveSessionTitles reads it from.
 func writeSessionEvent(t *testing.T, ctx context.Context, pool *store.Pool, at time.Time, actor json.RawMessage) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `
@@ -43,8 +37,6 @@ func writeSessionEvent(t *testing.T, ctx context.Context, pool *store.Pool, at t
 	}
 }
 
-// actorJSON is the actor a write stamps, as json.Marshal stores it: ActorOrigin's fields are
-// omitempty, so an origin holding no title is stored as {} and a nil one not at all.
 func actorJSON(t *testing.T, actor model.Actor) json.RawMessage {
 	t.Helper()
 	stamped, err := json.Marshal(actor)
@@ -74,8 +66,6 @@ func TestASessionKeepsItsNameAfterAWriteThatCarriesNoTitle(t *testing.T) {
 		Kind: "session", ID: named, Origin: &model.ActorOrigin{SessionTitle: "Release sender"},
 	}))
 	writeSessionEvent(t, ctx, pool, at.Add(time.Minute), actorJSON(t, model.Actor{Kind: "session", ID: named}))
-	// An empty title reaches a row through a write that builds its actor in SQL rather than
-	// through json.Marshal, which drops the field: both must fail the read's title condition.
 	writeSessionEvent(t, ctx, pool, at.Add(2*time.Minute),
 		json.RawMessage(`{"kind":"session","id":"`+named+`","origin":{"session_title":""}}`))
 	writeSessionEvent(t, ctx, pool, at.Add(3*time.Minute), actorJSON(t, model.Actor{Kind: "session", ID: nameless}))

@@ -8,10 +8,6 @@ import (
 	"time"
 )
 
-// precisionTolerance is how far apart a grown fact and the computation at the same moment may
-// stand: a ten-thousandth of an hour, what R2 holds a stored row read at its own clock to, and
-// 1e-9 beside it, so floating-point noise in the sum of a value and its rate times the hours
-// fails no run.
 const precisionTolerance = 1e-4 + 1e-9
 
 // TestFactsGrownToAMomentAreTheComputationAtThatMomentToATenThousandthOfAnHour: over the closing

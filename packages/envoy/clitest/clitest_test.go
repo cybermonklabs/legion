@@ -25,93 +25,42 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Every fake is this test binary run again with fakeEnv set: TestMain then runs the command line
-// fakeRoot builds instead of the tests, as the tests of internal/cmdtest and of the daemon's
-// internal/claudebridge run their stand-ins. One binary serves every fake, so no test builds a
-// program, and the cobra fake links the cobra the test binary links.
 const (
-	// fakeEnv names the fake a run of this binary is: noDefect, the command line Conformance
-	// passes, or one of the defects below, each that same command line with one fault put in.
-	fakeEnv = "CLITEST_FAKE"
-	// fakeURLEnv is the recorder's URL, which the fake's commands call.
+	fakeEnv    = "CLITEST_FAKE"
 	fakeURLEnv = "CLITEST_FAKE_URL"
-	// childEnv makes TestConformanceChild run Conformance on the fake or the Case it names, in a
-	// process of its own, so a control reads a failing run's report and its exit status.
-	childEnv = "CLITEST_CHILD"
+	childEnv   = "CLITEST_CHILD"
 )
 
-// The fakes. Each defect is noDefect with one fault put in on purpose, so a control that fails
-// on it fails for that fault alone.
 const (
-	noDefect = "cobra"
-	// typoExits1: an unknown command is an error that exits 1, not a usage error, a shell
-	// completion does not know among them, since completion is a group of the fake.
-	typoExits1 = "typo-exits-1"
-	// flagErrorExits1: no SetFlagErrorFunc, so an unknown flag exits 1.
-	flagErrorExits1 = "flag-error-exits-1"
-	// typoIsData: the root reads a word it does not know as a secret's name and asks the server
-	// for it, instead of refusing the word.
-	typoIsData = "typo-is-data"
-	// emptyBashCompletion: `completion bash` exits 2 and prints nothing.
-	emptyBashCompletion = "empty-bash-completion"
-	// invalidBashCompletion: `completion bash` prints a script bash -n refuses.
-	invalidBashCompletion = "invalid-bash-completion"
-	// hiddenCompletes: `internal`, which only a program runs, does not set Hidden.
-	hiddenCompletes = "hidden-completes"
-	// visibleIsHidden: `alpha`, which a person runs, sets Hidden.
-	visibleIsHidden = "visible-is-hidden"
-	// prefixCompletesNothing: __complete of a command's first letters lists nothing.
-	prefixCompletesNothing = "prefix-completes-nothing"
-	// silentHelp: help prints nothing and exits 0.
-	silentHelp = "silent-help"
-	// helpIgnoresItsCommand: `help <command>` prints the root's help, which names every command,
-	// whatever word follows help.
-	helpIgnoresItsCommand = "help-ignores-its-command"
-	// completionUnknownShellExits0: completion is cobra's own, which has no Run, so a shell it
-	// does not know prints its help and exits 0.
+	noDefect                     = "cobra"
+	typoExits1                   = "typo-exits-1"
+	flagErrorExits1              = "flag-error-exits-1"
+	typoIsData                   = "typo-is-data"
+	emptyBashCompletion          = "empty-bash-completion"
+	invalidBashCompletion        = "invalid-bash-completion"
+	hiddenCompletes              = "hidden-completes"
+	visibleIsHidden              = "visible-is-hidden"
+	prefixCompletesNothing       = "prefix-completes-nothing"
+	silentHelp                   = "silent-help"
+	helpIgnoresItsCommand        = "help-ignores-its-command"
 	completionUnknownShellExits0 = "completion-unknown-shell-exits-0"
-	// helpUnknownTopicExits0: help is cobra's own, which prints the root's help for a topic Find
-	// does not resolve and exits 0.
-	helpUnknownTopicExits0 = "help-unknown-topic-exits-0"
-	// flagsBeforeArgumentsOnly: every command stops reading flags at its first positional, as Go's
-	// flag package does, and alpha takes any words, so it runs with --help as one of them.
-	flagsBeforeArgumentsOnly = "flags-before-arguments-only"
-	// hangingHelp: `help pass` asks the recorder for hangingPath, then never exits.
-	hangingHelp = "hanging-help"
-	// helpUnknownTopicExits1: help refuses a topic Find does not resolve with an error that exits
-	// 1, not a usage error.
-	helpUnknownTopicExits1 = "help-unknown-topic-exits-1"
-	// panicsOnUsageError: every usage error dereferences nil, which the Go runtime ends with exit
-	// 2 and a trace that names no refused word.
-	panicsOnUsageError = "panics-on-usage-error"
-	// panicsNamingTheWord: every usage error is panic(err), whose exit is 2 and whose trace starts
-	// with the error, so it names the refused word.
-	panicsNamingTheWord = "panics-naming-the-word"
-	// rootFlagErrorExits1: an unknown flag exits 1 at the root and 2 under every command.
-	rootFlagErrorExits1 = "root-flag-error-exits-1"
-	// typoMakesATLSContact: each unknown word opens a TLS connection to the recorder first, which
-	// sends no request the recorder reads.
-	typoMakesATLSContact = "typo-makes-a-tls-contact"
-	// completionLeavesAnAsker: completion starts a process that asks the recorder for latePath
-	// once this one has exited, then refuses the unknown shell and exits.
-	completionLeavesAnAsker = "completion-leaves-an-asker"
-	// leftoverAsker is the process completionLeavesAnAsker leaves behind.
-	leftoverAsker = "leftover-asker"
-	// outputHeldPastTheRun: `-h` starts a process that holds the fake's standard output for an
-	// hour, past the run's bound, where the harness kills the run's process group.
-	outputHeldPastTheRun = "output-held-past-the-run"
-	// outputHolder reads its standard input to the fake's exit, then keeps the fake's
-	// standard output for an hour.
-	outputHolder = "output-holder"
+	helpUnknownTopicExits0       = "help-unknown-topic-exits-0"
+	flagsBeforeArgumentsOnly     = "flags-before-arguments-only"
+	hangingHelp                  = "hanging-help"
+	helpUnknownTopicExits1       = "help-unknown-topic-exits-1"
+	panicsOnUsageError           = "panics-on-usage-error"
+	panicsNamingTheWord          = "panics-naming-the-word"
+	rootFlagErrorExits1          = "root-flag-error-exits-1"
+	typoMakesATLSContact         = "typo-makes-a-tls-contact"
+	completionLeavesAnAsker      = "completion-leaves-an-asker"
+	leftoverAsker                = "leftover-asker"
+	outputHeldPastTheRun         = "output-held-past-the-run"
+	outputHolder                 = "output-holder"
 )
 
-// The paths the fake that hangs and the process a fake leaves behind ask the recorder for, which
-// the hooks TestConformanceChild puts on the recorder look for.
 const (
-	// hangingPath is what hangingHelp's `help pass` asks for before it sleeps.
 	hangingPath = "/v1/hanging"
-	// latePath is what leftoverAsker asks for once the fake that left it has exited.
-	latePath = "/v1/late"
+	latePath    = "/v1/late"
 )
 
 // TestMain runs this binary as the fake fakeEnv names, where it names one, and runs the tests
@@ -160,8 +109,6 @@ func TestAProcessStartedAsAFakeStartsNoCopy(t *testing.T) {
 func TestTheRecorderCountsAConnectionItHasNotTakenYet(t *testing.T) {
 	t.Parallel()
 	rec := NewRecorder(t)
-	// The hold runs on the server's goroutine, which has no t. Where the count never begins to
-	// wait, the test's end lets the hold go, before the recorder closes.
 	countWaits := make(chan struct{})
 	begun := sync.OnceFunc(func() { close(countWaits) })
 	t.Cleanup(begun)
@@ -408,8 +355,6 @@ func TestTheEndOfATestRemovesAnOutputFileARunNeverDropped(t *testing.T) {
 			t.Fatalf("make a run's output file: %v", err)
 		}
 		left = out.file.Name()
-		// Closed, so a system that removes no open file can remove it, and not removed: removing
-		// it is drop's work, which such a run never reaches.
 		if err := out.file.Close(); err != nil {
 			t.Fatal(err)
 		}
@@ -494,11 +439,6 @@ func TestConformanceChild(t *testing.T) {
 	Conformance(t, testBinary(t), c)
 }
 
-// endTheHangingRunAtItsBound arms each run's bound on a fake clock, and moves the fake to the
-// bound, production's minute, once the recorder has recorded the hanging fake's request
-// (hangingPath). The bound of a run is armed before the run starts, and the request comes once the
-// hanging run runs, before it sleeps, so the move ends that run alone: every earlier run ended its
-// own bound, and every later one arms its bound past the moment the move reached.
 func endTheHangingRunAtItsBound(t *testing.T, rec *Recorder) {
 	fake := clocktest.New(time.Unix(0, 0))
 	before := runClock
@@ -513,11 +453,6 @@ func endTheHangingRunAtItsBound(t *testing.T, rec *Recorder) {
 	}
 }
 
-// endTheHeldRunAtItsBound arms each run's bound on a fake clock, and moves the fake to the bound,
-// production's minute, once the harness has begun to wait for the process group of `-h`, whose
-// holder keeps the fake's standard output for an hour (outputHeldPastTheRun). The move ends that
-// wait alone: every earlier run ended its own bound, and every later one arms its bound past the
-// moment the move reached.
 func endTheHeldRunAtItsBound(t *testing.T) {
 	fake := clocktest.New(time.Unix(0, 0))
 	before, beforeWait := runClock, groupWaitBegins
@@ -530,12 +465,6 @@ func endTheHeldRunAtItsBound(t *testing.T) {
 	t.Cleanup(func() { runClock, groupWaitBegins = before, beforeWait })
 }
 
-// holdTheLateRequest has the recorder hold the leftover asker's request (latePath), before it
-// records it, until the harness has begun to wait for the process group of the run that left the
-// asker: completion with the unknown shell. The held asker keeps that group alive, so the
-// harness's wait for it returns once the request is recorded and answered. The hold runs on the
-// server's goroutine, which has no t; a request still held when the test ends is let go then,
-// before the recorder closes.
 func holdTheLateRequest(t *testing.T, rec *Recorder) {
 	groupWaits := make(chan struct{})
 	begun := sync.OnceFunc(func() { close(groupWaits) })
@@ -556,7 +485,6 @@ func holdTheLateRequest(t *testing.T, rec *Recorder) {
 	}
 }
 
-// fakeCase is the Case of the command line fakeRoot builds, run as defect.
 func fakeCase(rec *Recorder, defect string) Case {
 	return Case{
 		Commands: [][]string{{"alpha"}, {"group"}, {"group", "child"}},
@@ -566,21 +494,10 @@ func fakeCase(rec *Recorder, defect string) Case {
 	}
 }
 
-// oneP runs a copy of this test binary on one P. The parallel tests keep dozens of copies alive
-// at once, controls and the fakes their Conformance runs, and a copy left to size GOMAXPROCS to
-// the host starts a thread for each P its collector's idle mark workers take, about 80 on a
-// 288-CPU host.
 const oneP = "GOMAXPROCS=1"
 
-// copyWaitDelay is how long a test's wait for a copy of this binary it started gives a process
-// that copy started, which may still hold the copy's output, once the copy has exited or the
-// test's waits have given up, before it closes that output itself and returns what was read. It
-// bounds nothing a copy does while it runs.
 const copyWaitDelay = time.Second
 
-// copyCommand is a run of a copy of this binary with args, killed where the test's waits give up
-// (testwait.Context) and given copyWaitDelay; each caller sets its own environment, directory and
-// input.
 func copyCommand(t *testing.T, args ...string) *exec.Cmd {
 	t.Helper()
 	cmd := exec.CommandContext(testwait.Context(t), testBinary(t), args...)
@@ -588,9 +505,6 @@ func copyCommand(t *testing.T, args ...string) *exec.Cmd {
 	return cmd
 }
 
-// requireFails runs TestConformanceChild on child in a process of its own, with path as its PATH
-// when path is not empty, fails unless that process failed, the checks that failed are exactly
-// failed, and its report says each of says, and answers that report.
 func requireFails(t *testing.T, child, path string, failed []string, says ...string) string {
 	t.Helper()
 	var env []string
@@ -613,9 +527,6 @@ func requireFails(t *testing.T, child, path string, failed []string, says ...str
 	return out
 }
 
-// runChild runs TestConformanceChild on child in a process of its own, on one P (oneP), with env
-// added to this process's environment and a line on its standard input, which no run of the
-// binary may read, and answers its output and how it ended.
 func runChild(t *testing.T, child string, env ...string) (string, error) {
 	t.Helper()
 	cmd := copyCommand(t, "-test.run=^TestConformanceChild$", "-test.v", "-test.count=1")
@@ -625,11 +536,8 @@ func runChild(t *testing.T, child string, env ...string) (string, error) {
 	return string(out), err
 }
 
-// failedLine is a failed subtest of TestConformanceChild in go test -v's output.
 var failedLine = regexp.MustCompile(`(?m)^\s*--- FAIL: TestConformanceChild/(\S+) \(`)
 
-// failedChecks is the subtests of TestConformanceChild that failed, sorted, leaving out a subtest
-// whose failure is a subtest of its own that failed.
 func failedChecks(output string) []string {
 	var names []string
 	for _, m := range failedLine.FindAllStringSubmatch(output, -1) {
@@ -645,8 +553,6 @@ func failedChecks(output string) []string {
 	return leaves
 }
 
-// testBinary is the path of this test binary, from which every fake and every control's child
-// runs. It fails t where fakeCopyRefusal refuses.
 func testBinary(t *testing.T) string {
 	t.Helper()
 	if err := fakeCopyRefusal(); err != nil {
@@ -659,14 +565,8 @@ func testBinary(t *testing.T) string {
 	return self
 }
 
-// binaryName is the file name of this test binary, by which a report of Conformance on it names
-// the root's runs: clitest.test under go test, and the target's name, clitest_test, under Bazel.
 var binaryName = filepath.Base(os.Args[0])
 
-// fakeCopyRefusal is why this process may start no copy of this test binary, nil when it may. A
-// process that has fakeEnv set was started as a fake, and TestMain runs such a process as the fake,
-// so one that runs the tests runs in a build without TestMain, and a copy started there would run
-// the tests again.
 func fakeCopyRefusal() error {
 	if defect, ok := os.LookupEnv(fakeEnv); ok {
 		return fmt.Errorf("this process has %s=%s, so a test started it as a fake, but it runs the tests: this build of the tests has no TestMain that runs a fake, and a copy started here would run the tests again", fakeEnv, defect)
@@ -674,17 +574,14 @@ func fakeCopyRefusal() error {
 	return nil
 }
 
-// usageError is a usage error, on which the fake exits 2 as a conversion's main does.
 type usageError struct{ error }
 
 func (e usageError) Unwrap() error { return e.error }
 
-// exitCode ends the fake with that code and prints nothing.
 type exitCode int
 
 func (e exitCode) Error() string { return fmt.Sprintf("exit %d", int(e)) }
 
-// runFake runs the fake command line as defect on args and answers its exit code.
 func runFake(defect string, args []string) int {
 	switch {
 	case defect == prefixCompletesNothing && len(args) > 1 && args[0] == cobra.ShellCompRequestCmd && args[len(args)-1] != "":
@@ -694,15 +591,12 @@ func runFake(defect string, args []string) int {
 		_ = fetch(hangingPath)
 		time.Sleep(time.Hour)
 	case defect == outputHolder:
-		// Its standard input ends when the fake that started it exits.
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		time.Sleep(time.Hour)
 		return 0
 	case defect == outputHeldPastTheRun && slices.Equal(args, []string{"-h"}):
 		holdOutput()
 	case defect == leftoverAsker:
-		// The read returns once the fake that left this process behind has exited: that fake
-		// holds the pipe's one write end (leaveAnAsker).
 		_, _ = io.ReadAll(os.NewFile(askerPipe, "the pipe of the fake that left this process behind"))
 		_ = fetch(latePath)
 		return 0
@@ -721,7 +615,7 @@ func runFake(defect string, args []string) int {
 		switch defect {
 		case panicsOnUsageError:
 			var none *usageError
-			fmt.Fprintln(os.Stderr, none.error) // a nil dereference, as a crash on a word does
+			fmt.Fprintln(os.Stderr, none.error)
 		case panicsNamingTheWord:
 			panic(err)
 		}
@@ -733,8 +627,6 @@ func runFake(defect string, args []string) int {
 	return 1
 }
 
-// fakeRoot is the root the package documentation's "A cobra root that passes" describes, with
-// defect's one fault put in.
 func fakeRoot(defect string) *cobra.Command {
 	root := &cobra.Command{
 		Use:                        "fake",
@@ -817,8 +709,6 @@ func fakeRoot(defect string) *cobra.Command {
 			return nil
 		}
 	}
-	// cobra's own completion and help commands answer a word they do not know with help and exit
-	// 0: completion takes a group's Args and Run, and help an Args that refuses a topic.
 	if !root.CompletionOptions.DisableDefaultCmd && defect != completionUnknownShellExits0 {
 		root.InitDefaultCompletionCmd()
 		completion := subcommand(root, "completion")
@@ -832,8 +722,6 @@ func fakeRoot(defect string) *cobra.Command {
 	return root
 }
 
-// unknownCommand refuses a word that names no command of cmd, suggesting the commands it may have
-// meant as cobra's own suggestion does ("Did you mean this?", one name a line), with a usage error.
 func unknownCommand(defect string) cobra.PositionalArgs {
 	return func(cmd *cobra.Command, args []string) error {
 		if len(args) == 0 {
@@ -847,9 +735,6 @@ func unknownCommand(defect string) cobra.PositionalArgs {
 		case typoExits1:
 			return err
 		case typoMakesATLSContact:
-			// The contact is the TCP connection, which the recorder counts when its server takes
-			// it. The handshake after it, which the recorder's server answers with no TLS, has a
-			// deadline of its own that no verdict reads.
 			addr := strings.TrimPrefix(os.Getenv(fakeURLEnv), "http://")
 			if conn, err := net.Dial("tcp", addr); err == nil {
 				host, _, _ := net.SplitHostPort(addr)
@@ -866,7 +751,6 @@ func unknownCommand(defect string) cobra.PositionalArgs {
 	}
 }
 
-// fakeCommand is a run of this binary as defect with args.
 func fakeCommand(defect string, args ...string) *exec.Cmd {
 	self, err := os.Executable()
 	if err != nil {
@@ -877,10 +761,6 @@ func fakeCommand(defect string, args ...string) *exec.Cmd {
 	return cmd
 }
 
-// leaveAnAsker starts this binary as leftoverAsker, which asks the recorder once this process has
-// exited, and does not wait for it. The asker gets the read end of a pipe (askerPipe), and this
-// process alone holds the write end (fakeExit), which its exit closes: the asker's read of the
-// pipe returns then.
 func leaveAnAsker() {
 	read, write, err := os.Pipe()
 	if err != nil {
@@ -895,18 +775,10 @@ func leaveAnAsker() {
 	fakeExit = write
 }
 
-// askerPipe is the descriptor of the pipe leaveAnAsker hands the asker: its first ExtraFiles
-// entry, which a started process gets as descriptor 3.
 const askerPipe = 3
 
-// fakeExit is the end of a pipe this process holds until it exits, whose other end the process
-// leaveAnAsker or holdOutput starts reads: this process's exit closes it, which ends that read. A
-// package variable, so the collector never closes it.
 var fakeExit *os.File
 
-// holdOutput starts this binary as outputHolder, which keeps this process's standard output for an
-// hour once this process has exited, and does not wait for it. The holder joins this process's
-// group.
 func holdOutput() {
 	read, write, err := os.Pipe()
 	if err != nil {
@@ -921,8 +793,6 @@ func holdOutput() {
 	fakeExit = write
 }
 
-// knownTopic refuses, with a usage error, a help topic Find does not resolve to a command, for
-// which cobra's own help prints the root's help and exits 0.
 func knownTopic(defect string) cobra.PositionalArgs {
 	return func(cmd *cobra.Command, args []string) error {
 		if _, rest, err := cmd.Root().Find(args); err != nil || len(rest) > 0 {
@@ -936,7 +806,6 @@ func knownTopic(defect string) cobra.PositionalArgs {
 	}
 }
 
-// subcommand is root's command named name, which the fake has.
 func subcommand(root *cobra.Command, name string) *cobra.Command {
 	for _, c := range root.Commands() {
 		if c.Name() == name {
@@ -946,7 +815,6 @@ func subcommand(root *cobra.Command, name string) *cobra.Command {
 	panic("the fake has no command " + name)
 }
 
-// completionCommand is the fake's own completion command, whose bash script defect breaks.
 func completionCommand(root *cobra.Command, defect string) *cobra.Command {
 	return &cobra.Command{
 		Use:       "completion bash|zsh|fish|powershell",
@@ -974,7 +842,6 @@ func completionCommand(root *cobra.Command, defect string) *cobra.Command {
 	}
 }
 
-// fetch asks the recorder for path.
 func fetch(path string) error {
 	base := os.Getenv(fakeURLEnv)
 	if base == "" {

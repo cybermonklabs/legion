@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// consumerNamesRenderings are the consumer-name settings a component takes, each with the
-// variable its creators' environments then hold: none when it is unset, where a creator runs
-// fixed. The name is written out here rather than taken from core, so a rename is seen in what the
-// creators read.
 var consumerNamesRenderings = []struct {
 	name, value string
 	want        []string
@@ -29,13 +25,8 @@ var consumerNamesRenderings = []struct {
 	{"fresh", "fresh", []string{"ENVOY_CONSUMER_NAMES=fresh"}},
 }
 
-// consumerNamesRefusals are settings every component refuses before it registers anything, since
-// a creator refuses each at its start: case and surrounding whitespace count, and a list is no
-// mode.
 var consumerNamesRefusals = []string{"Fresh", "fresh ", "on", "fixed,fresh"}
 
-// consumerNamesVars is the consumer-name variable a container's environment holds, NAME=value, or
-// none.
 func consumerNamesVars(env map[string]any) []string {
 	if value, ok := env["ENVOY_CONSUMER_NAMES"]; ok {
 		return []string{"ENVOY_CONSUMER_NAMES=" + value.(string)}
@@ -43,12 +34,6 @@ func consumerNamesVars(env map[string]any) []string {
 	return nil
 }
 
-// withoutCreatorsConsumerNames is objects, renderedObjects of a render with the setting, with
-// ENVOY_CONSUMER_NAMES taken out of the containers of the creators' Deployments, named creators,
-// and of no other object, so it compares with the render without the setting on everything else:
-// a variable that reached any other container, an init container of a creator's included, still
-// differs; a container with no environment is left as it is. It edits objects, which
-// renderedObjects builds afresh on each call.
 func withoutCreatorsConsumerNames(objects map[string]any, creators ...string) map[string]any {
 	for _, name := range creators {
 		deployment := objects[deploymentType+"::"+name].(map[string]any)
@@ -71,9 +56,6 @@ func withoutCreatorsConsumerNames(objects map[string]any, creators ...string) ma
 	return objects
 }
 
-// renderedObjects is every registration of m, its inputs with every output and secret wrapper off,
-// keyed by type and name, since the SDK registers from goroutines of its own and the order is not
-// the render's.
 func renderedObjects(m *pulumitest.Mocks) map[string]any {
 	objects := map[string]any{}
 	for _, r := range m.Registrations() {
@@ -82,10 +64,6 @@ func renderedObjects(m *pulumitest.Mocks) map[string]any {
 	return objects
 }
 
-// heldDeployment is a Deployment's rendered inputs as the writer hold's update rule changes them:
-// the annotation that keeps pulumi from waiting for its rollout on the Deployment's own metadata,
-// and the Recreate strategy, which carries no rollingUpdate block, in place of whatever it had.
-// Nothing else differs, its pod template least of all, so the change rolls no pod by itself.
 func heldDeployment(t *testing.T, rendered any) map[string]any {
 	t.Helper()
 	held := maps.Clone(rendered.(map[string]any))
@@ -99,9 +77,6 @@ func heldDeployment(t *testing.T, rendered any) map[string]any {
 	return held
 }
 
-// requireRecreatedWithNoRollingUpdate requires the Deployment key of rendered to update by
-// Recreate and to carry no rollingUpdate block at all, which the API server refuses beside
-// Recreate ("may not be specified when strategy type is 'Recreate'").
 func requireRecreatedWithNoRollingUpdate(t *testing.T, rendered map[string]any, key string) {
 	t.Helper()
 	strategy := rendered[key].(map[string]any)["spec"].(map[string]any)["strategy"].(map[string]any)
@@ -109,9 +84,6 @@ func requireRecreatedWithNoRollingUpdate(t *testing.T, rendered map[string]any, 
 	require.NotContains(t, strategy, "rollingUpdate", "%s renders no rollingUpdate under Recreate", key)
 }
 
-// creatorDeployments renders the Deployments of m named names, each without its pod template,
-// whose goldens requirePodGolden holds, as one indented JSON object keyed by name: what the writer
-// hold's update rule may change.
 func creatorDeployments(t *testing.T, m *pulumitest.Mocks, names ...string) string {
 	t.Helper()
 	deployments := map[string]any{}
@@ -127,9 +99,6 @@ func creatorDeployments(t *testing.T, m *pulumitest.Mocks, names ...string) stri
 	return string(b) + "\n"
 }
 
-// clusteredListenerPlaces are the two places gcp:ClusteredNatsHub's session listener is declared
-// at, each with the path its refusals name: inside the tailnet entry, and as the hub's own input,
-// which requires a credential of every caller (ownListener sets one).
 var clusteredListenerPlaces = []struct {
 	path string
 	at   func(*gcp.ClusteredNatsHubArgs) *gcp.ClusteredHubListenerArgs

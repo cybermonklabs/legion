@@ -42,10 +42,6 @@ func OnThread(op func()) time.Duration {
 	return thread() - start
 }
 
-// resolution and threadResolution are the smallest steps Process and the thread clock move in on
-// this machine, each measured once (smallestStep). A Linux kernel moves them in steps far under a
-// millisecond; gVisor moves both in whole ticks of 10 ms, so there a call shorter than 10 ms reads
-// as 0 or 10 ms on either clock.
 var (
 	resolution       = sync.OnceValue(func() time.Duration { return smallestStep(Process) })
 	threadResolution = sync.OnceValue(func() time.Duration {
@@ -55,8 +51,6 @@ var (
 	})
 )
 
-// smallestStep is the fewest nanoseconds between two readings of clock that differ, over
-// resolutionSamples spins.
 func smallestStep(clock func() time.Duration) time.Duration {
 	var step time.Duration
 	for range resolutionSamples {
@@ -72,15 +66,8 @@ func smallestStep(clock func() time.Duration) time.Duration {
 	return step
 }
 
-// resolutionSamples is how many changes of a clock smallestStep waits for. A sample that also
-// counts another goroutine's CPU time reads a larger step, never a smaller one, so the smallest
-// of a few is the clock's own step.
 const resolutionSamples = 5
 
-// windowSteps is how many steps of its clock's resolution a timed window must last before
-// Measure or MeasureThread divides it by its runs. A reading is off by up to one step at each end,
-// so this keeps that error near 4% of the reading, where a single call shorter than a step reads
-// as 0 or as one whole step.
 const windowSteps = 50
 
 // Measure returns the CPU time one run of an operation takes. batch runs the operation runs times
@@ -98,13 +85,12 @@ func Measure(batch func(runs int) (time.Duration, error)) (time.Duration, error)
 // MeasureThread times window on its thread and calls prepare with more runs until a window lasts
 // windowSteps steps of the thread clock's resolution, then divides that window's time by its runs.
 func MeasureThread(prepare func(runs int) (window func())) time.Duration {
-	took, _ := measure(threadResolution(), func(runs int) (time.Duration, error) { // OnThread has no error to report
+	took, _ := measure(threadResolution(), func(runs int) (time.Duration, error) {
 		return OnThread(prepare(runs)), nil
 	})
 	return took
 }
 
-// measure is Measure and MeasureThread, on a clock whose resolution is resolution.
 func measure(resolution time.Duration, batch func(runs int) (time.Duration, error)) (time.Duration, error) {
 	want := windowSteps * resolution
 	for runs := 1; ; {
@@ -119,8 +105,6 @@ func measure(resolution time.Duration, batch func(runs int) (time.Duration, erro
 			runs *= 10
 			continue
 		}
-		// Aim a quarter past the window, so a run that takes a little longer than this one's
-		// average still lands the next window past it.
 		runs = max(runs*2, int(int64(runs)*int64(want)*5/(int64(took)*4))+1)
 	}
 }
@@ -213,7 +197,6 @@ func TimedWithoutCollections(limit int64, work func()) (time.Duration, error) {
 	return took, nil
 }
 
-// gcCycles is how many collections this process has completed.
 func gcCycles() uint64 {
 	sample := []metrics.Sample{{Name: "/gc/cycles/total:gc-cycles"}}
 	metrics.Read(sample)

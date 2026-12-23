@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
 
-// The list of terms of a root (R50) is the term lines of the person-approved version of the
-// root's terms.md, and of the latest approved version of each covered document under the root.
-// A covered document that defines a term of the list again is refused, and the refusal names the
-// term and the document that defines it.
-
 const (
 	sessionDefinition = "One conversation of an agent, with its id, in which the agent does its work."
 	otherSession      = "The record of one agent process in Envoy."
@@ -30,33 +25,26 @@ const (
 	twoSentences      = "The registration that a session sends again. It comes every 90 seconds."
 )
 
-// termLine is the text of the term line that defines term as definition, after its list marker:
-// an edit replaces the text of a list item, not its marker.
 func termLine(term, definition string) string {
 	return "**" + term + "**: " + definition
 }
 
-// termList is lines as the items of a bullet list.
 func termList(lines []string) string {
 	return "- " + strings.Join(lines, "\n- ") + "\n"
 }
 
-// specWithTerms is a spec whose heading Terms holds lines.
 func specWithTerms(lines ...string) string {
 	return "# Spec\n\n## Terms\n\n" + termList(lines)
 }
 
-// termsMd is a terms.md that holds lines.
 func termsMd(lines ...string) string {
 	return "# Terms\n\n" + termList(lines)
 }
 
-// alreadyDefines is the detail of a second definition of a term that where defines.
 func alreadyDefines(where string) string {
 	return where + " already defines this term. Use that definition, or change it there and request approval of that document. When that issue has the status done, reopen it first"
 }
 
-// approveFormDocument is alice's approval of the document from its header, which must pass.
 func approveFormDocument(t *testing.T, handler http.Handler, artifactID string) {
 	t.Helper()
 	if response := reviewFormDocument(t, handler, artifactID, "approved", ""); response.Code != http.StatusCreated {
@@ -64,7 +52,6 @@ func approveFormDocument(t *testing.T, handler http.Handler, artifactID string) 
 	}
 }
 
-// approveTermsMd uploads markdown as the terms.md of issue and approves it as alice.
 func approveTermsMd(t *testing.T, tree specFormTree, issue, markdown string) model.Artifact {
 	t.Helper()
 	terms := uploadFormDocument(t, tree.handler, issue, "terms.md", markdown)
@@ -72,8 +59,6 @@ func approveTermsMd(t *testing.T, tree specFormTree, issue, markdown string) mod
 	return terms
 }
 
-// definitionFinding is the finding of the definition of term in version of the document name
-// whose id is artifactID, which breaks rule with detail.
 func definitionFinding(name, artifactID string, version int, term, definition, rule, detail string) specFormFinding {
 	return specFormFinding{
 		Document: name, ArtifactID: artifactID, Version: version,
@@ -84,12 +69,10 @@ func definitionFinding(name, artifactID string, version int, term, definition, r
 	}
 }
 
-// findingLine is the refusal's line for finding.
 func findingLine(finding specFormFinding) string {
 	return fmt.Sprintf("- %s %s in %s: %s.", finding.Kind, finding.Node, finding.Where, finding.Detail)
 }
 
-// requireTerms fails t unless the read of the document answers want as its list of terms.
 func requireTerms(t *testing.T, handler http.Handler, artifactID string, want ...specFormTerm) {
 	t.Helper()
 	if want == nil {
@@ -100,7 +83,6 @@ func requireTerms(t *testing.T, handler http.Handler, artifactID string, want ..
 	}
 }
 
-// secondSession is a spec's definition of session, which the root's terms.md version 1 defines.
 var secondSession = formFault{
 	name: "a second definition", node: "session", kind: specform.KindDefinition,
 	clean: termLine("lease", leaseDefinition), broken: termLine("session", otherSession), excerpt: otherSession,
@@ -303,9 +285,6 @@ func TestARequestOfTwoDocumentsRefusesASecondDefinition(t *testing.T) {
 	requireFormRequestOpened(t, requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, nil))
 }
 
-// termLineFinding is the finding of a line in the form of a term line outside Terms, in the
-// document name whose id is artifactID, that names term, which where defines, with definition as
-// its own text.
 func termLineFinding(name, artifactID string, version int, term, definition, where string) specFormFinding {
 	return specFormFinding{Document: name, ArtifactID: artifactID, Version: version, Finding: specform.Finding{
 		Node: term, Kind: "term_line", Where: fmt.Sprintf("%s version %d", name, version),
@@ -406,9 +385,9 @@ func TestARequestRefusesALineOutsideTermsThatItsOtherDocumentDefines(t *testing.
 	}
 	for _, c := range []struct {
 		name               string
-		spec, verification string // the heading of the line of lease in each document
-		refused            string // the document whose line is refused, "" for none
-		definition, keeper string // the text of the refused line, and the document that defines lease
+		spec, verification string
+		refused            string
+		definition, keeper string
 	}{
 		{"the spec defines lease, and the Verification document names it under Notes", "Terms", "Notes", "verification.md", otherLease, "spec.md"},
 		{"the spec names lease under Notes, and the Verification document defines it", "Notes", "Terms", "spec.md", leaseDefinition, "verification.md"},
@@ -480,7 +459,6 @@ func TestTwoApprovalsAtOneTimeLeaveOneDefinitionOfANewTerm(t *testing.T) {
 		requireFormRequestOpened(t, requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, nil))
 		return issue
 	}
-	// The control: one approval after the other refuses the second.
 	first, second := open("ledger", "The record of the work that one session did."), open("ledger", "The list of the costs that one project paid.")
 	approveFormDocument(t, tree.handler, first.PrimaryArtifactID)
 	if response := reviewFormDocument(t, tree.handler, second.PrimaryArtifactID, "approved", ""); response.Code != http.StatusConflict {
@@ -711,8 +689,6 @@ func TestWhenTermsMdDropsATermTheDefinitionThatJoinedNextGoverns(t *testing.T) {
 		specform.ActRequest, []string{findingLine(finding)}, finding)
 }
 
-// approveRevisionThrough replaces find with with in the document of issue, which makes its
-// version number, and approves that version through handler.
 func approveRevisionThrough(t *testing.T, tree specFormTree, handler http.Handler, issue formIssue, find, with string, number int) {
 	t.Helper()
 	reviseDocument(t, tree.handler, issue.PrimaryArtifactID, find, with, number)
@@ -739,7 +715,7 @@ func TestEachDefinitionJoinsTheListAtItsOwnApproval(t *testing.T) {
 		keeper  formIssue
 		want    specFormTerm
 		other   formIssue
-		version int // the version of other that its read judges
+		version int
 	}
 	for _, c := range []struct {
 		name string
@@ -753,9 +729,6 @@ func TestEachDefinitionJoinsTheListAtItsOwnApproval(t *testing.T) {
 			approveRevisionThrough(t, tree, older, a, termLine("sirocco", sirocco), termLine("lease", otherLease), 2)
 			return outcome{b, specFormTerm{Term: "lease", Definition: leaseDefinition, Document: "spec.md", Version: 1, Issue: b.Key}, a, 2}
 		}},
-		// A review's created_at is the start of its transaction, so an approval that committed
-		// later can carry the earlier time. Here A's second approval carries a time before its
-		// first one, and the order in which the events committed still decides.
 		{"A adds lease in its second version, after B defined it, and that approval's time is before A's first", func(t *testing.T, tree specFormTree, older http.Handler) outcome {
 			a := createFormIssue(t, tree.handler, tree.root, "A, approved first with no lease, its times reversed", specWithTerms(termLine("sirocco", sirocco)))
 			approveFormDocument(t, older, a.PrimaryArtifactID)
@@ -829,11 +802,8 @@ func TestTwoDocumentsThatJoinAtOneMoveKeepTheOrderOfTheirApprovals(t *testing.T)
 	}
 }
 
-// driftDefinition is a definition that the line of termsLineFault holds in another form.
 const driftDefinition = "The slow change of the clock of one machine."
 
-// termsLineFault is a line under Terms in another form than a term line: the colon in the bold. Its
-// finding names the line by the text that a person reads, with no marks of emphasis.
 var termsLineFault = formFault{
 	name: "a line under Terms that is no term line", node: `"drift: ` + driftDefinition + `"`, kind: specform.KindLine,
 	clean: termLine("drift", driftDefinition), broken: "**drift:** " + driftDefinition, excerpt: "drift: " + driftDefinition,
@@ -861,7 +831,6 @@ func TestEveryApprovalRouteRefusesALineUnderTermsThatIsNoTermLine(t *testing.T) 
 		specform.ActRequest, []string{findingLine(finding)}, finding)
 }
 
-// listedOf is the one definition of term that the read of artifactID lists, and how many it lists.
 func listedOf(t *testing.T, handler http.Handler, artifactID, term string) (specFormTerm, int) {
 	t.Helper()
 	var found specFormTerm
@@ -1003,7 +972,6 @@ func TestWhenTheKeeperMovesOutTheListHoldsTheDefinitionThatJoinedNext(t *testing
 		approveFormDocument(t, tree.handler, arrived.PrimaryArtifactID)
 		arrivals = append(arrivals, arrived)
 	}
-	// The one approved last moves in first.
 	reparentFormIssue(t, tree.handler, arrivals[1].Key, tree.root)
 	reparentFormIssue(t, tree.handler, arrivals[0].Key, tree.root)
 	if got, count := listedOf(t, tree.handler, keeper.PrimaryArtifactID, "lease"); count != 1 || got.Issue != keeper.Key {
@@ -1024,10 +992,6 @@ func TestWhenTheKeeperMovesOutTheListHoldsTheDefinitionThatJoinedNext(t *testing
 	}
 }
 
-// olderBuild is a server of this release on tree's database whose setting names no root of The
-// Spec. To the list of terms it does what the release before this one does with a move: it
-// writes the issue and its events, takes no lock of a list and writes nothing else, since it
-// knows no root.
 func olderBuild(t *testing.T, tree specFormTree) http.Handler {
 	t.Helper()
 	handler, _, _ := newTestServer(t, testServerOptions{store: tree.database})

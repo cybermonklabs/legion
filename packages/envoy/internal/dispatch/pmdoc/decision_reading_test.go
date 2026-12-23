@@ -173,9 +173,6 @@ func TestAReadingStandsOnlyAfterTheContentOfItsParent(t *testing.T) {
 			t.Errorf("%s: %v, want the refusal to name the reading", name, err)
 		}
 	}
-	// An ask is kept whatever order a browser leaves its blocks and readings in, for settlement to
-	// flag (validateTypedBlock), so markdown written in whole holding a reading before the ask's
-	// options is refused by the ask's content rule, which names the reading.
 	midAsk, err := ParseForWrite("::::ask{#a1}\nWhich day?\n\n"+reading+"\n- Friday\n- Monday\n::::\n", nil)
 	if err != nil {
 		t.Fatalf("an ask holding a reading before its options is not kept: %v", err)
@@ -230,8 +227,6 @@ func TestALiveDecisionKeepsItsReadingWhateverOrderItsBlocksStandIn(t *testing.T)
 	if err != nil {
 		t.Fatalf("the decision's rendering %q does not read back: %v", rendered, err)
 	}
-	// A paragraph's id is not written in the markdown, so the read-back is compared without block
-	// ids, and the typed blocks' own ids, which are, one by one.
 	held := back.Children[0]
 	if !back.Equal(doc) || held.ID() != "d1" || len(held.Children) != 3 || held.Children[1].ID() != "r1" {
 		t.Fatalf("the decision's rendering %q reads back as %s, want the tree it was rendered from", rendered, BlockNames(held.Children))
@@ -279,8 +274,6 @@ func TestADecisionHoldsAnyBlocksItsUncertaintyHasNoDefaultAndReplacedReadsFalse(
 		if got, ok := decision.Attrs.Block["uncertainty"]; ok != (value != "") || ok && got != value {
 			t.Errorf("uncertainty %q reads %v (present %t), want no default and each declared choice read back", value, got, ok)
 		}
-		// A build that cannot create an attribute yet writes no default of it, and the
-		// declaration supplies the value when the stored block does not name it.
 		got, present := decision.Attrs.Block["replaced"]
 		if !present {
 			attrs, _ := BlockTypeAttributes(decision.Type)

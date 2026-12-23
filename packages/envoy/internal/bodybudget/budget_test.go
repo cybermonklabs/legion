@@ -60,7 +60,6 @@ func TestReservedBodyRoomCannotBeTakenByTheOtherRoute(t *testing.T) {
 func TestABodyReadWaitingForRoomAllocatesNothing(t *testing.T) {
 	const step = 16 << 10
 	bodies := NewBodyBudget(step, nil)
-	// A read larger than the budget takes the one right to go past it, so the next read must wait.
 	over := bodies.begin(5 * time.Second)
 	defer over.release()
 	if _, err := over.grow(context.Background(), nil, 2*step); err != nil {
@@ -84,10 +83,6 @@ func TestABodyReadWaitingForRoomAllocatesNothing(t *testing.T) {
 	}
 }
 
-// observedBody is a request body that sees what a read takes from it: how often it was read, how
-// many bytes it gave, what the read held when it first read, and the most bytes it was asked to
-// fill beyond what the read had charged at that moment. held reads what the budget or partition
-// holds, and other is what it held for other bodies when the read began.
 type observedBody struct {
 	held      func() int64
 	other     int64
@@ -122,7 +117,6 @@ func (b *observedBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// payload is size bytes that differ from their neighbours, so a body read out of order differs.
 func payload(size int) []byte {
 	data := make([]byte, size)
 	for i := range data {

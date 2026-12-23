@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// unreadableGitHubBases are DISPATCH_GITHUB_API_BASE values credentialURLRefusal cannot read,
-// each holding a made-up token: an unencoded "%" or a space in the password (net/url parses
-// neither), the scheme dropped (`ghuser:<token>@…`, read as the scheme `ghuser` and an opaque
-// rest), and a host read as the scheme (`ghe.invalid:<token>@…`).
 func unreadableGitHubBases(host string) map[string]string {
 	const token = "madeUpGitHubToken0123"
 	at := "@"

@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
 
-// linkPrincipals is a durable principal store that binds principal to email at run alone, as the
-// people store's binding would after one verified sign-in.
 type linkPrincipals struct {
 	email, run string
 	principal  auth.Principal
@@ -53,9 +51,6 @@ const (
 
 var linkPrincipal = auth.Principal{Issuer: "https://issuer.example/pool", Subject: "subject-a"}
 
-// linkRouter is the router of a cookie-identity server at linkOrigin whose people store binds
-// linkPrincipal to linkEmail at linkRun, with alice's sessions at linkGeneration, and link, its
-// GitHub link settings; and the cookies a verified sign-in left alice's browser.
 func linkRouter(t *testing.T, link GitHubLink) (http.Handler, []*http.Cookie) {
 	t.Helper()
 	sessions := &memorySessionStore{generations: map[string]int64{linkEmail: linkGeneration}}
@@ -77,8 +72,6 @@ func linkRouter(t *testing.T, link GitHubLink) (http.Handler, []*http.Cookie) {
 	return handler, signedInAt(t, linkGeneration)
 }
 
-// startLink answers method at the link start from handler for a browser holding cookies, from
-// origin, with headers.
 func startLink(handler http.Handler, method, origin string, cookies []*http.Cookie, headers map[string]string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(method, linkStartTarget, nil)
 	if origin != "" {
@@ -95,7 +88,6 @@ func startLink(handler http.Handler, method, origin string, cookies []*http.Cook
 	return response
 }
 
-// flowCookieOf is the link flow cookie response set, nil for none.
 func flowCookieOf(response *httptest.ResponseRecorder) *http.Cookie {
 	for _, cookie := range response.Result().Cookies() {
 		if cookie.Name == githubLinkCookie {
@@ -215,7 +207,6 @@ func TestBrowserPrincipalTheLinkStartStartsNothingWithoutAVerifiedBrowserPrincip
 		"a GET of the start's address": {http.MethodGet, "", cookies, nil, 0, ""},
 	} {
 		response := startLink(handler, tc.method, tc.origin, tc.cookies, tc.headers)
-		// A GET is answered as a path no route serves, or a method its route does not serve.
 		if tc.status == 0 && (response.Code != http.StatusNotFound && response.Code != http.StatusMethodNotAllowed) ||
 			tc.status != 0 && (response.Code != tc.status || tc.code != "" && errorCodeOf(t, response) != tc.code) {
 			t.Errorf("%s: %d %s, want %d %s", name, response.Code, response.Body.String(), tc.status, tc.code)

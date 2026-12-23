@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// deliveryProductionJobNamesVersion is the migration that turns delivery_settings' production job
-// into a list and adds the apply step (LEGION-761).
 const deliveryProductionJobNamesVersion = 109
 
 // TestMigrationTurnsTheProductionJobIntoAList runs the shipped files: the stored name becomes a

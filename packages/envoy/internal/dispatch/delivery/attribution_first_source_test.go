@@ -16,18 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The attribution stops at the first of the five sources that names an issue of the pull
-// request's repository, or, for a link, any issue (attribution.go): of that source's issues it
-// takes the first that resolves to the pull request's repository, and where a link names none it
-// credits nobody rather than an issue a later source names. A key that names no issue and a key of
-// an issue of another repository both name nothing, so the walk goes on past either, and the
-// commit messages are read wherever their trailers can outrank the sources already read.
-//
-// The pull requests here are in acme/gadgets: GDGT-<n> resolves there (seedGadgetsIssue) and
-// HEAD-<n> to acme/widgets (seedHeadIssue).
-
-// firstSourceIssues are the three issues the pull requests here name: other resolves to
-// acme/widgets, and own and bystander to acme/gadgets, the pull requests' own repository.
 type firstSourceIssues struct {
 	other, own, bystander string
 }
@@ -41,15 +29,6 @@ func seedFirstSourceIssues(t *testing.T, ctx context.Context, pool *store.Pool) 
 	}
 }
 
-// firstSourcePull is what one pull request says about itself: its title and body, its head
-// branch, its commit messages in commit order, the issue whose external link is its URL, if any,
-// whether it is merged (open where it is not), its updated_at (firstSourceUpdated where it is
-// empty), the repository its head branch lives in (acme/gadgets, its own, where it is empty,
-// and none where forkDeleted: GitHub names no repository for a deleted fork's head), and the
-// repository GitHub names for its base (acme/gadgets where it is empty; another name is what
-// GitHub answers after a rename or a transfer, which Dispatch's stored key does not follow).
-// A merged one's merge time is firstSourceUpdated whatever its updated_at, so an edit after the
-// merge moves its updated_at and not its merge time.
 type firstSourcePull struct {
 	title, body, branch string
 	commits             []string
@@ -61,7 +40,6 @@ type firstSourcePull struct {
 	forkDeleted         bool
 }
 
-// headRepository is the repository pull's head branch lives in, "" for a deleted fork's.
 func (pull firstSourcePull) headRepository() string {
 	if pull.forkDeleted {
 		return ""
@@ -69,7 +47,6 @@ func (pull firstSourcePull) headRepository() string {
 	return cmp.Or(pull.headRepo, "acme/gadgets")
 }
 
-// baseRepository is the repository GitHub names for pull's base.
 func (pull firstSourcePull) baseRepository() string {
 	return cmp.Or(pull.baseRepo, "acme/gadgets")
 }
@@ -84,14 +61,11 @@ var firstSourceMerged = func() time.Time {
 	return at
 }()
 
-// firstSourcePick is what one of the three places the pick is made concluded about a pull request:
-// the issue ("" for nobody) and the source that named it.
 type firstSourcePick struct {
 	key    string
 	source attributionSource
 }
 
-// creditedTo is the issue a stored row credits, "" for nobody.
 func creditedTo(issue *string) string {
 	if issue == nil {
 		return ""
@@ -124,7 +98,6 @@ func firstSourcePullJSON(number int, pull firstSourcePull) map[string]any {
 	return answer
 }
 
-// headRepositoryJSON is a pull request's head.repo as GitHub answers it: null for a deleted fork.
 func headRepositoryJSON(repo string) any {
 	if repo == "" {
 		return nil
@@ -132,9 +105,6 @@ func headRepositoryJSON(repo string) any {
 	return map[string]any{"full_name": repo}
 }
 
-// firstSourceEnvelope is the payload the listener's normalizer makes of GitHub's `pull_request`
-// webhook for action on pull request number of acme/gadgets as pull says it is (envelopePayload),
-// so a body longer than the envelope's cap reaches the intake cut, as contracts cuts it.
 func firstSourceEnvelope(t *testing.T, number int, action string, pull firstSourcePull) map[string]string {
 	t.Helper()
 	return envelopePayload(t, map[string]any{
@@ -143,8 +113,6 @@ func firstSourceEnvelope(t *testing.T, number int, action string, pull firstSour
 	})
 }
 
-// firstSourceCommitsJSON is pull's commit messages as GitHub writes the commit list of its pull
-// request, each authored at firstSourceUpdated.
 func firstSourceCommitsJSON(pull firstSourcePull) []any {
 	commits := []any{}
 	for _, message := range pull.commits {
@@ -155,17 +123,11 @@ func firstSourceCommitsJSON(pull firstSourcePull) []any {
 	return commits
 }
 
-// serveFirstSourcePull answers GitHub's two reads of pull request number in acme/gadgets, the pull
-// request (firstSourcePullJSON) and its commits (firstSourceCommitsJSON), from pull as it stands
-// at each read, and counts the commit reads.
 func serveFirstSourcePull(t *testing.T, fake *fakeGitHub, number int, pull *firstSourcePull) *atomic.Int32 {
 	t.Helper()
 	return serveFirstSourcePullWith(t, fake, number, pull, nil)
 }
 
-// serveFirstSourcePullWith is serveFirstSourcePull with beforeCommits, which runs as each read of
-// the commits arrives, before it is answered: it may change pull, which the answer is then made
-// from, or answer the read itself and say so (true). A nil beforeCommits does neither.
 func serveFirstSourcePullWith(t *testing.T, fake *fakeGitHub, number int, pull *firstSourcePull, beforeCommits func(w http.ResponseWriter) (answered bool)) *atomic.Int32 {
 	t.Helper()
 	path := "/repos/acme/gadgets/pulls/" + strconv.Itoa(number)
@@ -183,13 +145,6 @@ func serveFirstSourcePullWith(t *testing.T, fake *fakeGitHub, number int, pull *
 	return &commitReads
 }
 
-// storeFirstSourceDelivery stores pull as the merged delivery row of pull request number of
-// acme/gadgets, credited to issue (nil for nobody), with the attribution inputs, the head
-// repository a read of GitHub stores for it (headRepositoryOf: the row's own key where GitHub
-// names one repository for the head and the base, else the head's own name) and the session
-// trailers a read of pull makes (attributionInputsFrom, sessionTrailers), as completePullRequest
-// stores them: the one setup of a stored delivery row here, so an input a later change adds
-// reaches every test that stores one.
 func storeFirstSourceDelivery(t *testing.T, ctx context.Context, pool *store.Pool, number int, pull firstSourcePull, issue *string) {
 	t.Helper()
 	inputs := attributionInputsFrom(attributionFacts{
@@ -210,8 +165,6 @@ func storeFirstSourceDelivery(t *testing.T, ctx context.Context, pool *store.Poo
 	}
 }
 
-// eraseFirstSourceTrailerKeys sets the two trailer columns of pull request number's delivery row
-// to null, as a row stored before 20261128154633, or by the release before it, holds them.
 func eraseFirstSourceTrailerKeys(t *testing.T, ctx context.Context, pool *store.Pool, number int) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `
@@ -221,21 +174,12 @@ func eraseFirstSourceTrailerKeys(t *testing.T, ctx context.Context, pool *store.
 	}
 }
 
-// firstSourcePicks is what the three places the pick is made concluded about one pull request
-// (attributeEachWay): the head row the reconcile's refresh writes, one stored pull request's pick,
-// and the issue the stored rows' batch credits ("" for nobody), which stores no source; and how
-// many times the refresh read the pull request's commits.
 type firstSourcePicks struct {
 	head, stored firstSourcePick
 	batch        string
 	commitReads  int32
 }
 
-// attributeEachWay runs pull, as pull request number of acme/gadgets, through each of the three
-// places the pick is made, which must answer alike: the head row the reconcile's refresh writes
-// (RefreshPullRequestHead, through headAttribution and attributeHead, the one path that reads the
-// commit messages from GitHub, and only where it must), one stored pull request's pick
-// (resolvedKey), and the stored rows' pick in SQL (AttributePullRequests).
 func attributeEachWay(t *testing.T, ctx context.Context, pool *store.Pool, number int, pull firstSourcePull) firstSourcePicks {
 	t.Helper()
 	url := firstSourceURL(number)
@@ -277,8 +221,6 @@ func attributeEachWay(t *testing.T, ctx context.Context, pool *store.Pool, numbe
 	return picks
 }
 
-// headSetHolds reports whether issue's head set (HeadsAttributedTo, what the results read compares
-// a before_merge check with) holds pull request number of acme/gadgets.
 func headSetHolds(t *testing.T, ctx context.Context, pool *store.Pool, issue string, number int) bool {
 	t.Helper()
 	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
@@ -293,10 +235,6 @@ func headSetHolds(t *testing.T, ctx context.Context, pool *store.Pool, issue str
 	return false
 }
 
-// firstSourceCase is one pull request, as pull request number of acme/gadgets, and what each of
-// the three places the pick is made must conclude about it: the issue ("" for nobody) and the
-// source that named it, and whether the refresh reads the commit messages, which it does only
-// where no source above them names an issue.
 type firstSourceCase struct {
 	name         string
 	number       int
@@ -306,14 +244,6 @@ type firstSourceCase struct {
 	readsCommits bool
 }
 
-// wantAttributedEachWay runs tc through the three places the pick is made (attributeEachWay) and
-// fails where any of them credits another issue than tc.want, or names another source than tc.from
-// (the batch stores no source), or where the refresh reads the commit messages when
-// tc.readsCommits says it must not, or the other way round. It also fails where the head set of an
-// issue of acme/gadgets (headSetHolds) holds the pull request though the issue is not credited, or
-// lacks it though it is: that set is what a before_merge check of the issue is compared with. An
-// issue of another repository is left out, since its head set also holds a pull request of
-// acme/gadgets that it links (linkedPullRequestTerms).
 func wantAttributedEachWay(t *testing.T, ctx context.Context, pool *store.Pool, issues firstSourceIssues, tc firstSourceCase) {
 	t.Helper()
 	picks := attributeEachWay(t, ctx, pool, tc.number, tc.pull)
@@ -513,7 +443,6 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Not parallel: the rows share the test's one database, every stored row of which each
-			// row's batch (AttributePullRequests) reads.
 			wantAttributedEachWay(t, ctx, pool, issues, tc)
 		})
 	}
@@ -538,17 +467,13 @@ func TestATruncatedEnvelopeBodyLeavesTheAttributionToTheReconcile(t *testing.T) 
 	pool, ctx := deliveryTestPool(t)
 	issues := seedFirstSourceIssues(t, ctx, pool)
 	evidence := strings.Repeat("Evidence. ", 300)
-	// declares is a long body whose first line is a trailer naming issue; mentions is a long body
-	// whose first line mentions issue and whose trailer, past the cut, names issues.own.
 	declares := func(issue string) string { return "Dispatch: " + issue + "\n\n" + evidence }
 	mentions := func(issue string) string {
 		return "Keeps the " + issue + " rows.\n\n" + evidence + "\n\nDispatch: " + issues.own
 	}
 	for _, tc := range []struct {
-		name   string
-		number int
-		// earlier is the body GitHub answers a read made before the envelopes, "" for no read;
-		// body is the body the envelopes carry, and GitHub answers after them.
+		name          string
+		number        int
 		earlier, body string
 		actions       []string
 	}{
@@ -571,7 +496,6 @@ func TestATruncatedEnvelopeBodyLeavesTheAttributionToTheReconcile(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Not parallel: the rows share the test's one database, every unread row of which each
-			// row's reconcile pass (runOnce) reads.
 			pull := firstSourcePull{title: "feat: the work", body: tc.earlier, branch: "topic", commits: []string{"Do the work"}}
 			fake := newFakeGitHub(t)
 			serveFirstSourcePull(t, fake, tc.number, &pull)
@@ -649,7 +573,6 @@ func TestTheReconcileTakesAStoredPullRequestFromAnIssueOnlyItsMergeCommitMention
 			fake := newFakeGitHub(t)
 			serveFirstSourcePull(t, fake, number, &pull)
 
-			// The row as rule 8 left it: credited to the mentioned issue, read a day ago.
 			read := time.Now().Add(-24 * time.Hour)
 			broker := events.NewBroker()
 			if err := UpsertPullRequestHead(ctx, pool, broker, PullRequestHead{
@@ -828,8 +751,7 @@ func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *te
 	for _, tc := range []struct {
 		name   string
 		number int
-		// fail answers a read of the commits as GitHub fails to answer it.
-		fail func(t *testing.T, w http.ResponseWriter)
+		fail   func(t *testing.T, w http.ResponseWriter)
 	}{
 		{name: "a 503", number: 5823, fail: func(_ *testing.T, w http.ResponseWriter) {
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -846,9 +768,6 @@ func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *te
 				commits: []string{"Do the work\n\nDispatch: " + issues.own},
 			}
 			fake := newFakeGitHub(t)
-			// GitHub fails every read of the commits until the test turns failing off, after the
-			// first refresh. Go's transport sends a GET again on another connection when a reused
-			// one closes before any byte of its answer, so that refresh may ask more than once.
 			var failing atomic.Bool
 			failing.Store(true)
 			reads := serveFirstSourcePullWith(t, fake, number, &pull, func(w http.ResponseWriter) bool {
@@ -861,7 +780,6 @@ func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *te
 			client := fake.newTestClient()
 			broker := events.NewBroker()
 
-			// The row as the rule before this one left it: credited to the title's issue, read an hour ago.
 			read := time.Now().Add(-time.Hour)
 			if err := UpsertPullRequestHead(ctx, pool, broker, PullRequestHead{
 				Repo: "acme/gadgets", Number: number, HeadSHA: firstSourceHead(number), HeadRef: pull.branch, BaseRef: "main",
@@ -943,10 +861,6 @@ func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *te
 	}
 }
 
-// closeWithNoAnswer closes the connection a request came on before any byte of an answer, so the
-// client's read fails as on a reset or dropped connection: a failure with no status and no
-// timeout. The fake serves HTTP/1.1 (httptest.NewServer), whose ResponseWriter hands over its
-// connection (http.Hijacker).
 func closeWithNoAnswer(t *testing.T, w http.ResponseWriter) {
 	t.Helper()
 	hijacker, ok := w.(http.Hijacker)

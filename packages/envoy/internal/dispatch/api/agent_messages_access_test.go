@@ -35,7 +35,6 @@ func TestAgentMessageListRespectsIssueVisibility(t *testing.T) {
 	delivered := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "The second draft", "target": "session:s1", "delivery": "btw",
 	}, "alice")
-	// Force the two roots to exercise different sides of the target/delivery union.
 	seedExec(t, database, "a target-only root", `delete from message_deliveries where message_id = $1`, targeted.ID)
 	seedExec(t, database, "a delivery-only root", `update messages set target = null where id = $1`, delivered.ID)
 	seedExec(t, database, "the delivery-only root sorts first", `update messages set created_at = now() - interval '1 hour' where id = $1`, targeted.ID)
@@ -121,9 +120,6 @@ func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 		}, login)
 		issueRoots = append(issueRoots, root.ID)
 	}
-	// The session replies with the shared agent token, which sees the public projects alone
-	// (access.Resolve), and the sight gate holds the reply to that, so it replies while VAULT is
-	// still public; what is read below is read after VAULT turned private.
 	for _, id := range issueRoots {
 		if response := replyTo(t, handler, id, "Seen."); response.Code != http.StatusCreated {
 			t.Fatalf("reply to the issue message: %d %s", response.Code, response.Body.String())
@@ -139,11 +135,6 @@ func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 		}
 	})
 
-	// The session's replies to the people's direct messages are written as rows, as
-	// TestAgentReadsKeepTheVisibilitySnapshot writes its late replies: the shared agent token the
-	// test's listener replies with acts as no person and proves no session, so while VAULT is
-	// private the sight gate holds POST /messages/{id}/reply to a conversation of a session it
-	// cannot read as one nobody holds (access.PartyClause). What is counted below is the rows.
 	roots := map[string]string{}
 	for _, login := range []string{"alice", "bob"} {
 		response := postAgentMessage(t, handler, "s1", map[string]any{"body": "Please check the server.", "delivery": "btw"}, login)

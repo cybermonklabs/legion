@@ -71,24 +71,14 @@ func TestAForwardKeyedByADeliveredMentionSkipsTheWaitForAnUnnamedMention(t *test
 				mentionOf(holder),
 				model.Mention{Target: firstTarget, Delivery: "steer"},
 				model.Mention{Target: secondTarget, Delivery: "steer"})},
-			// No suppression: nobody held the route when the comment was written.
 		},
 	})
-	// The mention of the holder itself reached it: its host claimed that send's key.
 	seedMentionDelivery(t, rig.database, commentID, holder, "sent")
-	// Both role mentions' senders died with their sends in flight, so a resend of each is owed
-	// and the outbox waits neither out any longer (model.MentionResumedSQL). Neither role is
-	// claimed, so this read can name no holder for either and no one key stands for them
-	// (unpinnedRoleMentions.keyFor).
 	seedDelivery(t, rig.database, commentID, firstTarget, "", "resumed")
 	seedDelivery(t, rig.database, commentID, secondTarget, "", "resumed")
 
-	// The role is claimed after the comment was written, which is how its holder comes to have
-	// a mention of that comment delivered already.
 	rig.claim(t, routed, holder, session.SessionEntry{SelfSubscribed: true})
 
-	// The owner's next event of the same issue, which a waiting forward holds behind the
-	// holder's key (destination.key, planChains).
 	laterBody := "and one more thing"
 	laterID := seedComment(t, rig.database, "T-1", alice, laterBody, nil)
 	later := appendEvent(t, rig.database, rig.broker, model.Event{
@@ -175,10 +165,7 @@ func TestAForwardKeyedByAFailedMentionStillWaitsForAnUnnamedMention(t *testing.T
 				model.Mention{Target: secondTarget, Delivery: "steer"})},
 		},
 	})
-	// The mention of the holder itself failed: its send may never have landed, so nothing says
-	// that host claimed the key it went under.
 	seedMentionDelivery(t, rig.database, commentID, holder, "failed")
-	// Both role mentions are owed a resend and no one key stands for them, as above.
 	seedDelivery(t, rig.database, commentID, firstTarget, "", "resumed")
 	seedDelivery(t, rig.database, commentID, secondTarget, "", "resumed")
 

@@ -227,7 +227,6 @@ func TestAProfileWhoseSourceIsItsOwnNameAndAbsentIsRefusedAsAbsent(t *testing.T)
 // and pod, so any list narrows it; a listed source takes a subset of its list; and a profile with
 // no list takes the source's.
 func TestAProfileLooserThanItsSourceIsRefused(t *testing.T) {
-	// outcome is how a file holding readProfile and profile answers profile's name.
 	outcome := func(t *testing.T, profile string) *policy.Set {
 		t.Helper()
 		cur, _ := profiled(t, everySource(), readProfile, profile)
@@ -469,8 +468,6 @@ func TestASourceIsServedOnlyThroughItsProfiles(t *testing.T) {
 		`{"name": "LISTED_LONG", "source": "LISTED_APP", "maxGrant": "2h", `+acmeRead+`}`,
 		`{"name": "PLAIN_READ", "source": "PLAIN_KEY", `+apiProxy+`}`)
 	set := cur.Get()
-	// GITHUB_WIDE names an account its source's github-owners does not, and LISTED_LONG a
-	// maxGrant above its source's max-grant: each row below is about a profile the set refuses.
 	refusedProfile(t, set, "GITHUB_WIDE", policy.ReasonProfileBlockMismatch)
 	refusedProfile(t, set, "LISTED_LONG", policy.ReasonProfileLooser)
 	for _, row := range []struct {
@@ -713,8 +710,6 @@ func TestRereadingAWordRereadsItsApp(t *testing.T) {
 		t.Errorf("github.alice.push is still served after its App was deleted")
 	}
 
-	// The App is created again after the last load, so the live set holds no word of it: a reread
-	// of a word reads the App by the word's shape, and answers the word served.
 	described.take()
 	store.Put(aliceApp(policy.TierAgent))
 	lk, err = cur.RefreshOne(t.Context(), "github.alice.read")
@@ -725,7 +720,6 @@ func TestRereadingAWordRereadsItsApp(t *testing.T) {
 		t.Errorf("the reread of a word of a new App described %v; want its App alone, %s", ids, policytest.ID("github.alice"))
 	}
 
-	// A name of a word's shape whose App gets no words is answered as the policy answers it.
 	installations := policytest.TypeSecret("github.alice", alice, policy.TierAgent, policy.TypeGitHubInstallations, policytest.TypeValue(policy.TypeGitHubInstallations))
 	installations.Tags[policy.TagGitHubOwners] = "acme"
 	narrowed := policytest.Narrowed(policytest.Proxied(aliceApp(policy.TierAgent), "github"))
@@ -851,8 +845,6 @@ func TestTheFirstPublishWritesTheProfilesLine(t *testing.T) {
 // set serves GITHUB_READ, or refuses it with its source's reason.
 func TestEveryPublishedSetHoldsTheProfiles(t *testing.T) {
 	cur, store := profiled(t, everySource(), readProfile)
-	// holds checks the live set after step: GITHUB_READ served when reason is "", else refused with
-	// a detail naming reason, its source's.
 	holds := func(step, reason string) {
 		t.Helper()
 		set := cur.Get()
@@ -891,8 +883,6 @@ func TestEveryPublishedSetHoldsTheProfiles(t *testing.T) {
 	}
 	holds("a mint's RefuseValue", policy.ReasonValueMalformed)
 
-	// A new value of the source, which the reload lists and its value read then decodes: the
-	// refusal RefuseValue made ends at the read, which readValues publishes.
 	source := appSource()
 	source.Value += " "
 	store.Put(source)
@@ -976,7 +966,6 @@ func TestARereadMovesTheNamesOfAMintedSourceOnlyWhenItMovesItsValueVersion(t *te
 				readProfile,
 			), daemonService)
 			if row.newValue {
-				// A new version of the App's value: a trailing space, which the decoder still reads.
 				store.Put(policytest.TypeSecret(appSourceName, appOwner, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)+" "))
 			}
 			lk, err := cur.RefreshOne(t.Context(), row.reread)

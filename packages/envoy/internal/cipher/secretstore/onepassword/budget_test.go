@@ -315,22 +315,16 @@ func TestOneDayStaysInTheBudgetWithALowLimit(t *testing.T) {
 // spending past the 720 because the window dropped them early.
 func TestTheOldestPartlyOverlappingHourStaysInTheWindow(t *testing.T) {
 	r := newBudgetRig(t, 900)
-	// Mid-hour, so the oldest row of the window is the one the day's edge falls inside.
 	r.clock.Set(time.Date(2026, 11, 23, 9, 50, 0, 0, time.UTC))
 	store := r.replica()
 	ctx := context.Background()
 
-	// The replica reads the vault once while there is room, so it holds an earlier result and the
-	// calls below take the ordinary metadata path rather than the cold start's reserve.
 	if _, err := store.List(ctx, testPrefix, secretstore.ReadOptions{}); err != nil {
 		t.Fatalf("the first List: %v", err)
 	}
 
-	// 720 requests late in this hour, the budget's four fifths of metadata.
 	r.setCount(t, 720)
 
-	// The next day, at 09:00, those 720 were spent at 09:50 the day before, 23 hours 10 minutes
-	// ago: not yet a day, so they must still count, and a metadata call must hold.
 	r.clock.Set(time.Date(2026, 11, 24, 9, 0, 0, 0, time.UTC))
 	if _, err := store.List(ctx, testPrefix, secretstore.ReadOptions{}); err != nil {
 		t.Fatalf("the List an hour-boundary later: %v", err)
@@ -342,7 +336,6 @@ func TestTheOldestPartlyOverlappingHourStaysInTheWindow(t *testing.T) {
 		t.Fatalf("no %q line: with 720 of a 900 budget spent 23h10m ago, a metadata call is past four fifths and must hold:\n%s", heldLine, r.log.String())
 	}
 
-	// Once they are a full day old, the window lets them go and the call runs.
 	r.clock.Set(time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC))
 	before := r.fake.Calls()[onepasswordtest.CallList]
 	if _, err := store.List(ctx, testPrefix, secretstore.ReadOptions{}); err != nil {
@@ -363,7 +356,6 @@ func TestAnArchiveUnderAHeldBudgetIsStillServed(t *testing.T) {
 	ctx := context.Background()
 	id := r.titles[0]
 
-	// The replica has read the vault, so it holds a list and the item's value.
 	first, err := store.List(ctx, testPrefix, secretstore.ReadOptions{})
 	if err != nil || len(first) != len(r.titles) {
 		t.Fatalf("the first List = %d secrets, %v; want %d", len(first), err, len(r.titles))
@@ -379,8 +371,6 @@ func TestAnArchiveUnderAHeldBudgetIsStillServed(t *testing.T) {
 		t.Fatalf("the first Read = %q, %v; want a-key-value", value, err)
 	}
 
-	// Outside a hold, the first reload after an archive stops serving it: that is the one an
-	// operator counts on, and the control for the held case below.
 	r.archive(t, r.ids[0])
 	r.clock.Advance(onepassword.ReadLag + time.Minute)
 	after, err := store.List(ctx, testPrefix, secretstore.ReadOptions{})
@@ -393,8 +383,6 @@ func TestAnArchiveUnderAHeldBudgetIsStillServed(t *testing.T) {
 		}
 	}
 
-	// Under a metadata hold it does not. The item is back, read once so the replica
-	// holds it, then archived with the count at the List threshold, below the ceiling.
 	held := r.fake.Hold(onepassword.Item{Title: id, Credential: "a-key-value", Cipher: owned()})
 	r.clock.Advance(onepassword.ReadLag + time.Minute)
 	heldList, err := store.List(ctx, testPrefix, secretstore.ReadOptions{})
@@ -409,8 +397,6 @@ func TestAnArchiveUnderAHeldBudgetIsStillServed(t *testing.T) {
 	r.archive(t, held.ID)
 	r.setCount(t, r.limit-r.limit/5)
 
-	// Inside the read lag, with the budget held, the value read answers what the store kept: the
-	// archived secret is still released.
 	if got, err := store.Read(ctx, source, secretstore.ReadOptions{}); err != nil || got != "a-key-value" {
 		t.Fatalf("inside the read lag the Read = %q, %v; want the kept a-key-value", got, err)
 	}
@@ -429,8 +415,6 @@ func TestAnArchiveUnderAHeldBudgetIsStillServed(t *testing.T) {
 	if !served {
 		t.Fatalf("under a held budget the reload dropped the archived %s; the store must answer its last list, which the revocation text says", id)
 	}
-	// A metadata hold can answer that kept listing, but the hard ceiling is an
-	// error, not a successful held reload. The policy retains its last good set.
 	r.setCount(t, r.limit)
 	beforeRequests := r.fake.Requests()
 	if listings, err := store.List(ctx, testPrefix, secretstore.ReadOptions{}); !errors.Is(err, onepassword.ErrBudgetSpent) || listings != nil {
@@ -439,15 +423,10 @@ func TestAnArchiveUnderAHeldBudgetIsStillServed(t *testing.T) {
 	if r.fake.Requests() != beforeRequests || r.count(t) != r.limit {
 		t.Fatal("a refused reload called 1Password or changed the count")
 	}
-	// At the whole-budget ceiling, an expired value is refused without asking the
-	// vault. The listing can persist, but the old value must stop flowing.
 	if got, err := store.Read(ctx, source, secretstore.ReadOptions{}); got != "" || !errors.Is(err, onepassword.ErrBudgetSpent) {
 		t.Fatalf("past the read lag at the ceiling the Read = %q, %v; want ErrBudgetSpent and no value", got, err)
 	}
 
-	// The hold lifts only once the window's requests age out. The count was set
-	// in this hour, so it stays counted for the current hour and the 24 after it.
-	// A real List call and its resumed line prove that the hold lifted.
 	r.clock.Advance(25 * time.Hour)
 	before := r.fake.Calls()[onepasswordtest.CallList]
 	resumed, err := store.List(ctx, testPrefix, secretstore.ReadOptions{})

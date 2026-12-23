@@ -88,8 +88,6 @@ func TestTheWritersClientsSendEachBodyThroughAWSBody(t *testing.T) {
 	if _, err := writer.ListSecrets(ctx, &secretsmanager.ListSecretsInput{}); err != nil {
 		t.Fatalf("ListSecrets: %v", err)
 	}
-	// The stand-in answers JSON, which STS's query protocol does not parse: the call fails after the
-	// body it sent is recorded, and the body is what this test reads.
 	_, _ = caller.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
 	if len(recorder.writeTos) != 2 {
 		t.Fatalf("the stand-in saw %d request bodies, want one for each of the two calls", len(recorder.writeTos))

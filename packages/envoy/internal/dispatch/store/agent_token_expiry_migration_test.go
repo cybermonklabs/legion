@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgerrcode"
 )
 
-// agentTokenExpiryVersion is the migration that gives each personal token an expiry.
 const agentTokenExpiryVersion = 20261222114300
 
 // TestTheExpiryMigrationGivesEachTokenNinetyDaysAndAnOldMintTheDefault: on a database at the
@@ -58,7 +57,6 @@ func TestTheExpiryMigrationGivesEachTokenNinetyDaysAndAnOldMintTheDefault(t *tes
 				table.table, expiresAt.UTC().Format(time.RFC3339Nano), applied.UTC().Format(time.RFC3339Nano))
 		}
 
-		// The release before's mint, which names no expires_at.
 		if err := insertAgentTokenRow(ctx, store, table.table, "minted by the release before", table.scopes); err != nil {
 			t.Fatalf("the release before's mint into %s after the migration: %v", table.table, err)
 		}

@@ -77,7 +77,6 @@ func StandIn(t *testing.T, uri, seed, sessionID, running string) {
 		Stoppable bool   `json:"stoppable"`
 		TurnID    string `json:"turnId,omitempty"`
 	}
-	// NATS runs this subscription's callbacks serially. They alone update the turn and its sequence.
 	seq := 0
 	nextTurn := func() turnFrame {
 		seq++

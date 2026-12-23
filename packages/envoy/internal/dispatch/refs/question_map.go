@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// revisionSum is the kept revision of one question-map key, the sum of the weights of its rows
-// (aliased r) in one of the three question-map revision tables, 0 for a key with no row: a map's
-// statements read it beside each key they cover (documentRevisionSQL, ownerRevisionSQL,
-// projectRevisionSQL), and a validator's check reads it for every key its tags hold
-// (ReadQuestionMapRevisions).
 const revisionSum = `coalesce(sum(r.weight), 0)::bigint`
 
 func documentRevisionSQL(artifactExpr string) string {
@@ -58,9 +53,6 @@ type QuestionMapRevisions struct {
 	Projects       map[string]int64
 }
 
-// questionMapRevisionsQuery reads the revision of every key $1 to $4 name, one row per key some
-// row holds, each tagged with the kind of its key, from the three question-map revision tables and
-// no other.
 const questionMapRevisionsQuery = `
 		select 'd'::text as kind, r.artifact_id::text as key, ` + revisionSum + ` as rev
 		from question_document_revisions r
@@ -133,57 +125,26 @@ type CopySourceDoc struct {
 // the question map's validator (api's question_map_etag.go) needs, read in the same statements as
 // the map.
 type QuestionMapMeta struct {
-	// Questions is the map of declared block id -> ask reference visible to the reader. Until
-	// QuestionMapCopies has read them (HasPendingCopies), it holds no copied block.
-	Questions map[string]text.Ref
-	// Stored is whether the artifacts row for the document existed in the snapshot.
-	Stored bool
-	// Visible is whether the document was stored and visible to the reader. A map that is not
-	// answers as a document no row holds does: no question, and no validator, so neither its
-	// revisions nor its owner reach the reader.
-	Visible bool
-	// Slug and Name are the document's own, and DeletedAt and DeletedBy its deleted mark
-	// (deleted_at, deleted_by, read through model.DeletedPostMark), both nil for a live document,
-	// read in the map's own statement, so a caller that refuses a deleted document
-	// (api.readQuestionMap) sends no statement of its own for it.
-	Slug, Name string
-	DeletedAt  *time.Time
-	DeletedBy  *model.Actor
-	// DocumentRev is the document's revision from question_document_revisions.
-	DocumentRev int64
-	// OwnerIssueKey and OwnerArtifactID name the document's owner: its issue_key when an issue
-	// owns it, else the document's own canonical id when stored.
-	OwnerIssueKey   string
-	OwnerArtifactID string
-	// OwnerRev is the document's owner revision from question_owner_revisions.
-	OwnerRev int64
-	// ProjectKey is the document's project_key, or "" when none.
-	ProjectKey string
-	// ProjectRev is the document's project revision from question_project_revisions.
-	ProjectRev int64
-	// CopySourceDocs holds the deduplicated, sorted documents copy blocks of the map are read
-	// from (whether or not the reader may see the source ask or its document), each with its
-	// revision at the snapshot.
-	CopySourceDocs []CopySourceDoc
-	// NoTagOpeningLineOnly is true when any copied block with no ask of its own took its source
-	// from its opening line instead of a standing copied_from tuple: the map route answers 200
-	// with no ETag.
+	Questions            map[string]text.Ref
+	Stored               bool
+	Visible              bool
+	Slug, Name           string
+	DeletedAt            *time.Time
+	DeletedBy            *model.Actor
+	DocumentRev          int64
+	OwnerIssueKey        string
+	OwnerArtifactID      string
+	OwnerRev             int64
+	ProjectKey           string
+	ProjectRev           int64
+	CopySourceDocs       []CopySourceDoc
 	NoTagOpeningLineOnly bool
-	// NoTagUnbackedCopy is true when any copied block's source ask was not found in asks or was
-	// found on no document, a shape no route writes: the map route answers 200 with no ETag.
-	NoTagUnbackedCopy bool
+	NoTagUnbackedCopy    bool
 
-	// document is the document the map is of, as its caller named it, which a failure of
-	// QuestionMapCopies names.
-	document string
-	// pendingCopies are the asks the map's copied blocks name, which QuestionMap leaves for
-	// QuestionMapCopies to read: each source ask once, in the order the latest version first
-	// copies it, with the blocks that copy it.
+	document      string
 	pendingCopies []pendingCopy
 }
 
-// pendingCopy is one ask a question map's copied blocks name and QuestionMap has not read: its
-// canonical id and the ids of the blocks that copy it, in the latest version's order.
 type pendingCopy struct {
 	ask    string
 	blocks []string
@@ -195,8 +156,6 @@ func (m QuestionMapMeta) HasPendingCopies() bool {
 	return len(m.pendingCopies) > 0
 }
 
-// deleted reports whether the document's delete marked it, as the API's refusal reads a mark: its
-// time and its actor both set.
 func (m QuestionMapMeta) deleted() bool {
 	return m.DeletedAt != nil && m.DeletedBy != nil
 }
@@ -251,10 +210,6 @@ func QuestionMapCopies(ctx context.Context, q store.Queryer, who model.Actor, me
 	return copiedQuestions(ctx, q, &who, meta)
 }
 
-// questionMap is the whole question map of doc for who, or for no person at all where who is
-// nil: the index-time resolver's read (Reader.Questions), which answers no reader. It is
-// QuestionMap's statement and, where that map holds a pending copy, QuestionMapCopies', on the
-// same q.
 func questionMap(ctx context.Context, q store.Queryer, who *model.Actor, doc string, cache *QuestionBlocksCache) (QuestionMapMeta, error) {
 	meta, err := documentQuestions(ctx, q, who, doc, cache)
 	if err != nil {
@@ -263,33 +218,6 @@ func questionMap(ctx context.Context, q store.Queryer, who *model.Actor, doc str
 	return copiedQuestions(ctx, q, who, meta)
 }
 
-// documentQuestions is QuestionMap for who, or for no person where who is nil. Its order:
-//
-//  1. A text this transaction queued is parsed first (and never kept in cache), and one that
-//     declares no question block is answered empty with no statement, so a write that indexes such
-//     a text with a `#` candidate sends nothing for this read.
-//  2. One statement, from a one-row values list left joined to artifacts, so a document whose
-//     row this write has only queued still gives a row: whether who may see the document, the
-//     owner columns its asks' addresses read, its name and deleted mark, its kept
-//     document/owner/project revisions, the newest document version's number and stamp (with its
-//     text, read through versions.TextOf, only when (number, stamp) is not among cache's bound
-//     pairs, or was bumped by this transaction), as three arrays the block id, id and issue of
-//     every ask on a block of it that who may see, and, as two arrays, the block id and source ask
-//     of every block node of it holding a standing copied_from tuple. The newest document version
-//     is read as the newest whole version (versions.IsWhole), which it always is, so the statement
-//     reads no form row (artifact_version_forms), a table no question-map revision trigger watches.
-//  3. The rules each of those parts answered by, in their order, in Go: a document with no stored
-//     row drops its entries from cache; a reader is answered nothing for a document no row holds,
-//     one it may not see or one its delete marked; a stored text is needed where none is queued
-//     (cache's snapshot on a hit, or a parse offered to cache on a miss,
-//     QuestionBlocksCache.versionBlocks); a queued block ask
-//     wins over the stored ask of its block; a block ask counts only for a block the latest version
-//     declares, and only where the artifacts row exists.
-//  4. Every declared block with no ask of its own that copies one is kept as a pending copy of
-//     the ask it names (copiedQuestions reads them). A stored version prefers the node's standing
-//     copied_from tuple, since an older build can write a stale opening line. A queued version
-//     prefers a nonempty source on its opening line, which settlement has not yet claimed on the
-//     node, and uses the tuple only where the line names none.
 func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, doc string, cache *QuestionBlocksCache) (QuestionMapMeta, error) {
 	if cache == nil {
 		panic("refs: a question-map read takes a QuestionBlocksCache: DefaultQuestionBlocksCache, or a test's own")
@@ -310,10 +238,6 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 			return QuestionMapMeta{}, nil
 		}
 	}
-	// Each placeholder and predicate is rendered before the call that sends the statement, as
-	// scopeOf's are, and the statement is written at the call. The three arrays of block asks are
-	// ordered alike, by block id, which is unique on a document, so their entries line up; the two
-	// arrays of copied_from tuples are ordered alike too, by block id and ask id.
 	var args queryArgs
 	key := args.param(doc)
 	var (
@@ -329,10 +253,6 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 		cachedNumbers, cachedStamps, cachedByNum = cache.snapshot(cacheKey)
 		numParam := args.param(cachedNumbers)
 		stampParam := args.param(cachedStamps)
-		// A reader is answered nothing for a document it may not see or one its delete marked (the
-		// return after the statement), so the statement sends neither's markdown, which that return
-		// would throw away. The read for no person, the resolver's, still reads a deleted document's
-		// blocks, so there the mark skips nothing.
 		skipped := `not dv.visible`
 		if who != nil {
 			skipped += ` or (a_deletion.deleted_at is not null and a_deletion.deleted_by is not null)`
@@ -462,9 +382,6 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 				questions[blockID] = questionRef(askIDs[index], issueKeys[index], project, slug)
 			}
 		}
-		// A block the transaction has queued a write of is read from that write alone, which is
-		// the row as it will stand: its ask is set after the stored ones, over the stored ask of
-		// its block.
 		if pending != nil {
 			for _, ask := range pending.PendingBlockAsks(doc) {
 				if _, isDeclared := declared[ask.BlockID]; isDeclared {
@@ -511,18 +428,8 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 	return meta, nil
 }
 
-// copySourceDocument is the document the source ask (aliased k) of a copied block stands on
-// (askDocuments): its block's, else its anchor's, else its owner's. It is AskScopeColumn without
-// that column's last document, the spec of the ask's issue, and the omission is the rule: a copy
-// is read from the document its source ask stands on, and an ask that stands on none is still
-// the copy's question but brings no document the copy is read from, so the map marks it
-// NoTagUnbackedCopy and takes no tag, rather than tie the copy to a spec it was not copied from.
 var copySourceDocument = `coalesce(` + askDocuments("k") + `)`
 
-// copiedQuestions is QuestionMapCopies for who, or for no person where who is nil: one statement
-// reads every pending copy's source ask, with the visibility predicates in its select list, so
-// every source ask's document and revision are collected even when hidden from who, while only
-// visible asks on visible documents enter Questions.
 func copiedQuestions(ctx context.Context, q store.Queryer, who *model.Actor, meta QuestionMapMeta) (QuestionMapMeta, error) {
 	if len(meta.pendingCopies) == 0 {
 		return meta, nil
@@ -531,8 +438,6 @@ func copiedQuestions(ctx context.Context, q store.Queryer, who *model.Actor, met
 	for index, copied := range meta.pendingCopies {
 		sources[index] = copied.ask
 	}
-	// The predicates and the placeholder are rendered before the call that sends the statement, in
-	// the order it reads them, as documentQuestions' are.
 	var args queryArgs
 	askVisible := args.visible(who, "ask", `k.id::text`)
 	docVisible := args.visible(who, "artifact", `a.ref_key`)
@@ -577,13 +482,6 @@ func copiedQuestions(ctx context.Context, q store.Queryer, who *model.Actor, met
 	return meta, nil
 }
 
-// copiedFromTupleJoin is the lateral join c over graph_tuples that answers, for each block row
-// aliased by alias (document_blocks), the newest copied_from tuple from its block node to each ask
-// node, as c.to_id, with that tuple's asserted column, c.asserted: whether it asserts or retracts
-// (graphstore.CurrentTupleRead). So it answers retracted copies too, and each of its two callers,
-// documentQuestions and DocumentCopiedFrom, keeps only the rows where c.asserted. The cut is not
-// in CurrentTupleRead's narrow predicate, which filters before distinct on picks the newest
-// tuple: there a retraction would bring back an older assertion.
 func copiedFromTupleJoin(alias string) string {
 	return `cross join lateral (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_id, t.asserted`,
 		`t.from_kind = `+alias+`.node_kind and t.from_id = `+alias+`.node_address and t.kind = '`+graphstore.TupleCopiedFrom+`'
@@ -641,11 +539,6 @@ func AskRef(ref text.Ref) string {
 	return itemRef("ask", nil, ref.Project, ref.Document, ref.ID)
 }
 
-// scanCopiedQuestions reads rows of (ask id, issue key, source doc id, source doc project, source
-// doc slug, source doc revision, ask visible, source doc visible). Every source ask's backing
-// document and its revision are collected into copyDocs even when hidden from the reader, since a
-// tag must move with them, while only rows visible on both sides enter visible. unbacked is true
-// if any returned ask has no backing document row.
 func scanCopiedQuestions(rows pgx.Rows, err error) (visible map[string]text.Ref, copyDocs map[string]int64, found int, unbacked bool, scanErr error) {
 	if err != nil {
 		return nil, nil, 0, false, err
@@ -674,12 +567,6 @@ func scanCopiedQuestions(rows pgx.Rows, err error) (visible map[string]text.Ref,
 	return visible, copyDocs, found, unbacked, rows.Err()
 }
 
-// questionRef is the reference of ask id on issue issueKey, or, where it is on none, on the
-// document of project and slug: an ask on an issue as `dispatch://<KEY>/ask/<id>` reads, one on a
-// project document as `dispatch://<PROJECT>/artifact/<slug>/ask/<id>` does (itemRef writes
-// both, and the document of the second is the owner its reference names). An ask whose document
-// is an agent conversation's has no address (itemRef answers none); it is still the ask the
-// `#id` names, and the edge stored for it is the one its id makes.
 func questionRef(id string, issueKey, project *string, slug string) text.Ref {
 	ref := text.Ref{Kind: "ask", ID: id}
 	if issueKey != nil {

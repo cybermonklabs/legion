@@ -46,8 +46,6 @@ func TestEverySendHeldPastTheThresholdIsReportedOnce(t *testing.T) {
 			attempt: 1, claimed: fake.Now(),
 		})
 	}
-	// parkAgain waits for the timer of the lane's pending park and moves the fake to its deadline,
-	// which starts the lane's next try.
 	parkAgain := func(park int) {
 		t.Helper()
 		fake.Set(fake.AwaitArmed(t, fmt.Sprintf("the timer of park %d of A-1's held lane", park), 1)[0])
@@ -61,7 +59,6 @@ func TestEverySendHeldPastTheThresholdIsReportedOnce(t *testing.T) {
 		t.Fatalf("%d WARN lines once the lane parked past the threshold, want three, one for each held send:\n%s", got, logs.String())
 	}
 
-	// Five more parks, each past the threshold: the timer of the ninth says the last has run.
 	for park := 4; park <= 8; park++ {
 		parkAgain(park)
 	}
@@ -114,9 +111,6 @@ func TestASendWhoseWaitPassesTheThresholdInFlightIsReportedAsItGoes(t *testing.T
 	sender.clock = fake
 	sender.mu.Unlock()
 	testcleanup.Add(t, func() { stopMentionSender(t, stop, sender) })
-	// a-first's retry waits on release until the row lets it go, and the sender's wait above
-	// returns only once it has. Cleanups run last first, so this one lets the retry go before that
-	// wait: a row that fails while the retry is held fails by name rather than hang in it.
 	letRetryGo := sync.OnceFunc(func() { close(release) })
 	testcleanup.Add(t, letRetryGo)
 	first := mentionSend{
@@ -127,15 +121,10 @@ func TestASendWhoseWaitPassesTheThresholdInFlightIsReportedAsItGoes(t *testing.T
 	second.comment = model.Comment{ID: "a-second", IssueKey: new("A-1")}
 	sender.enqueue(context.Background(), first)
 	sender.enqueue(context.Background(), second)
-	// The park's 50 ms is under the threshold; the retry is then in flight 1475 ms more, past it.
 	fake.Set(fake.AwaitArmed(t, "the timer of a-first's park behind event 42", 1)[0])
 	testwait.Receive(t, "a-first's retry in flight", retrying)
 	fake.Advance(1475 * time.Millisecond)
 
-	// A WARN is logged only by a park or as a send leaves its held lane (park, reportLate), each on
-	// the goroutine serving that lane, which is in a-first's retry, held: both sends are still held
-	// (a send leaves held before its late WARN, claimedDuring), a-second waits on the lane behind
-	// the retry, and no park has armed a timer since the one the test fired.
 	held := heldLane(first.lane(), first.owner())
 	sender.mu.Lock()
 	holding, behind := len(sender.held), len(sender.lanes[held])
@@ -148,10 +137,6 @@ func TestASendWhoseWaitPassesTheThresholdInFlightIsReportedAsItGoes(t *testing.T
 	if got := strings.Count(logs.String(), marker); got != 0 {
 		t.Fatalf("%d WARN lines before either send's wait ended, want none: no park saw the threshold pass", got)
 	}
-	// Both sends were stamped as the fake stood when they were queued, and neither moves it again:
-	// 1525 ms since then, which the WARN rounds to the second (warnHeld) as 2 s, where a stamp at
-	// a-first's retry would give 1 s (1475 ms) and a stamp as a send leaves 0 s, under the threshold,
-	// which logs no WARN at all.
 	want := fake.Now().Sub(queuedAt).Round(time.Second)
 	letRetryGo()
 	waitUntil(t, "A-1's two sends gone", func() bool {
@@ -160,8 +145,6 @@ func TestASendWhoseWaitPassesTheThresholdInFlightIsReportedAsItGoes(t *testing.T
 		return len(sender.held) == 0
 	})
 
-	// A send leaves held (claimedDuring) before its goroutine logs its late WARN (reportLate):
-	// join that goroutine before reading the log.
 	stopMentionSender(t, stop, sender)
 	logged := logs.String()
 	t.Logf("WARN lines: %d", strings.Count(logged, marker))
@@ -251,8 +234,6 @@ func TestAReparkedHeldLaneHasOneGoroutine(t *testing.T) {
 	sender.after = func(_ time.Duration, f func()) { f() }
 	sender.mu.Unlock()
 	testcleanup.Add(t, func() { stopMentionSender(t, stop, sender) })
-	// Cleanups run last first, so this one runs before the sender's wait: a row that failed while a
-	// send was held in flight lets it go.
 	testcleanup.Add(t, func() { close(abort) })
 	for _, id := range []string{"a-first", "a-second"} {
 		sender.enqueue(context.Background(), mentionSend{
@@ -260,10 +241,6 @@ func TestAReparkedHeldLaneHasOneGoroutine(t *testing.T) {
 			attempt: 1, claimed: time.Now(),
 		})
 	}
-	// a-first's three waits, its send, then a-second's. The goroutine that parked the lane leaves
-	// the lane it served (next) a moment after the one the timer started may have taken the held
-	// lane, so the count of goroutines serving settles at one; a second goroutine on the held lane
-	// would be a second send in flight, which fails the wait at once.
 	for index := range 5 {
 		id := testwait.Receive(t, fmt.Sprintf("send %d of A-1's in flight", index+1), entered)
 		testwait.Until(t, fmt.Sprintf("one goroutine serving lanes while %s is held in flight", id), func() (string, bool) {
@@ -401,8 +378,6 @@ func TestASendParkedForAFailedClaimReadIsNoHeldCopy(t *testing.T) {
 			sender.mu.Lock()
 			sender.heldWarnAfter = 0
 			sender.after = func(_ time.Duration, f func()) { timers <- f }
-			// Every goroutine the sender may start counts as busy, so the send waits ready on its
-			// lane until its claim is unknown.
 			sender.serving = mentionSendLanes
 			sender.mu.Unlock()
 			testcleanup.Add(t, func() { stopMentionSender(t, stop, sender) })
@@ -443,9 +418,6 @@ func TestASendParkedForAFailedClaimReadIsNoHeldCopy(t *testing.T) {
 	}
 }
 
-// heldWaitBehindEvent42 is how long TestASendParkedForAFailedClaimReadLogsNoHeldWarnAsItGoes moves
-// its sender's fake on, once A-1's head has waited behind event 42, before it fires that park's
-// timer: more than a second, so a wait read backwards is a negative one at slog's rounding.
 const heldWaitBehindEvent42 = 1200 * time.Millisecond
 
 // A send parked only because its unknown claim could not be read waited behind no event, so when
@@ -462,11 +434,9 @@ const heldWaitBehindEvent42 = 1200 * time.Millisecond
 func TestASendParkedForAFailedClaimReadLogsNoHeldWarnAsItGoes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		readFail bool
-		// second joins a-second to the lane the failed read parked, before the read answers.
-		second bool
-		// headWaits makes a-first's first try wait behind event 42 for s1.
+		name      string
+		readFail  bool
+		second    bool
 		headWaits bool
 	}{
 		{name: "control: the claim read answers"},
@@ -506,7 +476,6 @@ func TestASendParkedForAFailedClaimReadLogsNoHeldWarnAsItGoes(t *testing.T) {
 			sender.heldWarnAfter = 30 * time.Millisecond
 			sender.clock = fake
 			sender.after = func(_ time.Duration, f func()) { timers <- f }
-			// No lane goroutine may take the send before its claim is unknown.
 			sender.serving = mentionSendLanes
 			sender.mu.Unlock()
 			testcleanup.Add(t, func() { stopMentionSender(t, stop, sender) })
@@ -515,8 +484,6 @@ func TestASendParkedForAFailedClaimReadLogsNoHeldWarnAsItGoes(t *testing.T) {
 				attempt: 1, claimed: fake.Now(),
 			}
 			sender.enqueue(context.Background(), item)
-			// A refresh lost its answer naming this claim, which is therefore unknown
-			// (refreshHeldClaims); set here so that the refresh's own re-read spends no failure.
 			sender.mu.Lock()
 			state := sender.held[item.key()]
 			state.unsure, state.lost = true, state.lost+1
@@ -525,8 +492,6 @@ func TestASendParkedForAFailedClaimReadLogsNoHeldWarnAsItGoes(t *testing.T) {
 			sender.mu.Unlock()
 			sender.unpark(item.lane())
 			joined := false
-			// Each park's timer is fired once the fake has moved past the threshold; the run ends
-			// when the sender holds no send. A reading that finds neither names the sends it holds.
 			for {
 				var fire func()
 				testwait.Until(t, "a park's timer, or the sender holding no send", func() (string, bool) {
@@ -554,15 +519,12 @@ func TestASendParkedForAFailedClaimReadLogsNoHeldWarnAsItGoes(t *testing.T) {
 					break
 				}
 				if tc.second && !joined {
-					// The lane the failed read parked holds a-first and no wait: a-second joins it.
 					joined = true
 					sender.enqueue(context.Background(), mentionSend{
 						comment: model.Comment{ID: "a-second", IssueKey: new("A-1")}, mention: ResolvedMention{Target: "session:s1"},
 						attempt: 1, claimed: fake.Now(),
 					})
 				}
-				// The outage lasts past the threshold, then the read answers. The wait behind
-				// event 42, once the head's try has met it, is heldWaitBehindEvent42.
 				wait := 60 * time.Millisecond
 				if headTries.Load() > 0 {
 					wait = heldWaitBehindEvent42
@@ -573,8 +535,6 @@ func TestASendParkedForAFailedClaimReadLogsNoHeldWarnAsItGoes(t *testing.T) {
 			if tc.second && !joined {
 				t.Fatal("the failed read parked no lane for a-second to join")
 			}
-			// reportLate runs after a send leaves held, on the goroutine that served it: join that
-			// goroutine before reading the log.
 			stopMentionSender(t, stop, sender)
 			const marker = `msg="dispatch: a comment mention's send waits behind an earlier event of its owner"`
 			var lines []string
@@ -590,11 +550,6 @@ func TestASendParkedForAFailedClaimReadLogsNoHeldWarnAsItGoes(t *testing.T) {
 				}
 				return
 			}
-			// Each send waited behind event 42 exactly the span the test moved the fake on since
-			// the park that stamped it: a send stamped at no time would report the age of the zero
-			// time instead, and one measured backwards a negative wait. Each field is read as the
-			// line's own (horizontest.Field), so a quoted value that holds "event_id=42" or
-			// "held_for=0s" cannot stand in for it.
 			want := heldWaitBehindEvent42.Round(time.Second)
 			second := false
 			for _, line := range lines {

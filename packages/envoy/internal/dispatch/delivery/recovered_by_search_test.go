@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
-// recoveredLines is each recovered_by_search record of logs, by what it names: the repository
-// and the pull request or run, then what it recovered.
 func recoveredLines(logs []map[string]any) map[string]map[string]any {
 	lines := map[string]map[string]any{}
 	for _, record := range logs {
@@ -95,7 +93,6 @@ func TestTheMergedPullRequestSearchLogsWhatNoDeliveryBrought(t *testing.T) {
 	}
 }
 
-// deployRunListed is one run of the deploy workflow's listing in the row below.
 type deployRunListed struct {
 	id, attempt int
 	ended       bool

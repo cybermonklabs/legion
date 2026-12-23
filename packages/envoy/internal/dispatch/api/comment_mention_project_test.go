@@ -10,9 +10,6 @@ import (
 	"testing"
 )
 
-// mentionFrame is what a comment mention's send carries for its listener (comment_delivery.go,
-// deliverResolvedCommentMention): the comment's comment.created event, by the owner and project
-// that event names, and the attempt it is.
 type mentionFrame struct {
 	Event struct {
 		IssueKey   *string `json:"issue_key"`
@@ -69,7 +66,6 @@ func TestACommentsMentionFrameNamesItsOwnersProject(t *testing.T) {
 	}))
 	defer listener.Close()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
-	// OWN is the mentioned session's own project, OTHER a project its token does not list.
 	createTestProject(t, handler, "OWN", "OTHER")
 	strand := func(t *testing.T, what, statement, commentID string) {
 		t.Helper()
@@ -102,7 +98,6 @@ func TestACommentsMentionFrameNamesItsOwnersProject(t *testing.T) {
 			comment := decodeMentionedComment(t, keyedRequest(t, handler, http.MethodPost, path, body, "alice", key))
 			settledCommentDeliveries(t, database, comment.ID)
 
-			// The create's process died after its send: a repeat of the create sends the attempt again.
 			strand(t, "leave attempt 1 pending after its send", `
 				update comment_deliveries set state = 'pending', envelope_id = null, claimed_at = now() - interval '2 minutes'
 				where comment_id = $1 and attempt = 1
@@ -118,7 +113,6 @@ func TestACommentsMentionFrameNamesItsOwnersProject(t *testing.T) {
 				t.Fatalf("retry the mention: status=%d body=%s", retry.Code, retry.Body.String())
 			}
 
-			// A retry's process died before its send: once its claim lapses, the sweep sends it.
 			strand(t, "leave attempt 3 owed", `
 				insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at, created_at)
 				values ($1, 'session:s1', 3, 'steer', 'pending', now() - interval '2 minutes', now() - interval '2 minutes')

@@ -56,11 +56,8 @@ func TestAListedSubjectIsHeldToItsOwnListsRoutes(t *testing.T) {
 	}
 }
 
-// walkWildcard is a wildcard of a route's pattern: {name}, {name...} or {$}.
 var walkWildcard = regexp.MustCompile(`\{[^}]*\}`)
 
-// walkTarget is a path pattern names, each wildcard filled with a value no stored object has and
-// no literal segment of the table spells, and {$} with nothing.
 func walkTarget(pattern string) string {
 	return walkWildcard.ReplaceAllStringFunc(pattern, func(wildcard string) string {
 		if wildcard == "{$}" {

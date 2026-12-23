@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// minimalListenerArgs are the inputs aws:WebhookListener requires and nothing else: a listener that
-// serves no webhook.
 func minimalListenerArgs() *envoyaws.WebhookListenerArgs {
 	full := exampleListenerArgs()
 	return &envoyaws.WebhookListenerArgs{
@@ -24,9 +22,6 @@ func minimalListenerArgs() *envoyaws.WebhookListenerArgs {
 	}
 }
 
-// runListenerWithRandom constructs example-listener from args with an aws and a random provider,
-// which a listener that makes its API token needs, and returns what the mocks saw, failing the test
-// on an error.
 func runListenerWithRandom(t *testing.T, args *envoyaws.WebhookListenerArgs) map[string]pulumitest.Registration {
 	t.Helper()
 	m := newMocks()
@@ -46,8 +41,6 @@ func runListenerWithRandom(t *testing.T, args *envoyaws.WebhookListenerArgs) map
 	return childrenOf(t, m)
 }
 
-// runListenerOK constructs example-listener from args with an aws provider and returns what the
-// mocks saw and its outputs, failing the test on an error.
 func runListenerOK(t *testing.T, args *envoyaws.WebhookListenerArgs) (map[string]pulumitest.Registration, map[string]string) {
 	t.Helper()
 	m, out, err := runListener(t, args, true)
@@ -55,7 +48,6 @@ func runListenerOK(t *testing.T, args *envoyaws.WebhookListenerArgs) (map[string
 	return childrenOf(t, m), out
 }
 
-// listenerEnv returns the listener container's environment as a map.
 func listenerEnv(t *testing.T, children map[string]pulumitest.Registration) map[string]string {
 	t.Helper()
 	containers := containerDefinitions(t, children, "example-listener-task")
@@ -524,15 +516,11 @@ func TestWebhookListenerRefusesANameTooLongForItsRolesOrItsCloudMapNames(t *test
 			a.NamePrefix = "example-"
 			return a
 		}},
-		// With its own short service name, the namespace the component makes, <name>.internal, is
-		// still refused on a first label of 64 characters.
 		{strings.Repeat("l", 64), "cloudMapNamespaceName", func() *envoyaws.WebhookListenerArgs {
 			a := minimalListenerArgs()
 			a.NamePrefix, a.CloudMapServiceName = "example-", "hooks"
 			return a
 		}},
-		// In a namespace the operator names, the service's name the component derives is still
-		// refused on 64 characters.
 		{strings.Repeat("l", 64), "cloudMapServiceName", func() *envoyaws.WebhookListenerArgs {
 			a := minimalListenerArgs()
 			a.NamePrefix = "example-"

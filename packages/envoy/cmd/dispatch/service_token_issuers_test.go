@@ -84,11 +84,6 @@ func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 		})
 	}
 
-	// Beside named issuers a token is admitted only as an entry of a subject list, so with none
-	// listed neither cluster's token is a caller anywhere: an unscoped caller of two clusters would
-	// let a service account of one name in either act as the other's, since an actor a write
-	// records names its subject alone. The control: one bare issuer URL and no list keeps today's
-	// unscoped caller.
 	whoami := func(t *testing.T, settings map[string]string, token string) (int, string) {
 		t.Helper()
 		boot := resolveWith(t, settings)

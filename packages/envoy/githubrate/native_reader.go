@@ -348,8 +348,6 @@ func (r *costReader) readReceipts(input io.Reader, name string) {
 		hasMarker := bytes.Contains(body, []byte(marker))
 		oversized := err == bufio.ErrBufferFull
 		for err == bufio.ErrBufferFull {
-			// Keep only a marker-sized boundary while draining this line.
-			// ReadSlice reuses its buffer, so save the suffix before reading.
 			var boundary [2 * (len(marker) - 1)]byte
 			n := 0
 			if !hasMarker {
@@ -365,7 +363,6 @@ func (r *costReader) readReceipts(input io.Reader, name string) {
 			r.problem("receipt file %s cannot be read completely: %v", name, err)
 			return
 		}
-		// Production stderr includes ordinary JSON/text logs and old readings.
 		if !hasMarker {
 			continue
 		}
@@ -509,8 +506,6 @@ func (r *costReader) addAttempt(a *receiptAttempt, amount *int64, outcome string
 	}
 	if amount == nil {
 		total.Upper = nil
-		// Retain other callers separately; missing price on the judged caller
-		// cannot become zero or a timeout-based upper bound.
 		if start.Caller == m.Caller && chargesInstallation(start.Credential) {
 			r.problem("%s %s attempt on process %s has no bounded native amount", outcome, start.API, start.Instance)
 		}
@@ -535,32 +530,10 @@ func (r *costReader) addAttempt(a *receiptAttempt, amount *int64, outcome string
 	}
 }
 
-// chargesInstallation says whether a call made with credential can spend an installation's
-// budget: an installation token's, or a token no registration names. An App JWT, a person's user
-// access token and a call with no token spend none.
 func chargesInstallation(credential string) bool {
 	return credential == "installation" || credential == "unknown"
 }
 
-// closeSkew is how long before a participant's closing boundary, the earlier of the interval's
-// end and its leave, its stream's close can come and still cover it. After the close no attempt
-// of a client on the counter goes to GitHub without a receipt, but for one daemon exception.
-// Dispatch closes it when main returns (cmd/dispatch/main.go, deferred), without waiting for its
-// GitHub loops, and its three installation-token clients (the API's, the CI reconcile's and the
-// merge-group cancel App's) stay on the counter, so an attempt any of them makes after the close
-// is refused (errReceiptStreamClosed). Its webhook redelivery sweep calls with the App's JWT
-// alone, which GitHub charges to no installation, and is on no counter.
-// The daemon closes it last in its workflow's stop
-// (packages/daemon/internal/daemon/workflow_lifecycle.go), after it takes the counter off its REST
-// transport. The exception: a daemon API handler that outlives the API drain's deadline (8 s of
-// the 10 s stop budget, stopBudget in packages/daemon/internal/daemon/daemon.go) can reach GitHub
-// through the default client after the stop, until the process exits, with no receipt. After
-// the close the process exits within the 30 s a pod gets between SIGTERM and SIGKILL, so a leave
-// the census measures at the exit follows the close by less than that, and one minute leaves
-// room for the census's own clock. A close further before the boundary disagrees with the
-// census, as a missed restart does, and stays UNKNOWN. The residual risk: a restart the census
-// missed in the last minute before the boundary, with the replacement's receipts absent, still
-// passes.
 const closeSkew = time.Minute
 
 func (r *costReader) checkMembership(m NativeMembership) {
@@ -586,8 +559,6 @@ func (r *costReader) checkMembership(m NativeMembership) {
 		if p.identity != participant.ProcessIdentity || p.opened.IsZero() || p.opened.Before(participant.Joined) {
 			r.problem("process %s conflicts with membership identity/join", id)
 		}
-		// A join's open precedes all sending clients. An already-running
-		// participant, however, needs opening coverage before the interval.
 		if !participant.Joined.After(interval.Start) && p.opened.After(interval.Start) {
 			r.problem("process %s has no opening coverage at interval start", id)
 		}

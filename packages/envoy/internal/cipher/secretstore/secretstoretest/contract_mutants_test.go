@@ -134,8 +134,6 @@ func (s *refStore) Read(_ context.Context, source string, opts secretstore.ReadO
 	defer s.mu.Unlock()
 	_, id, _ := strings.Cut(source, ":")
 	held, ok := s.held[id]
-	// Within its read lag the store answers what its last List saw; the mutant trusts that a
-	// minute longer than the lag it declares.
 	trust := refReadLag
 	if s.mutant == "read-trust-past-lag" {
 		trust += time.Minute
@@ -192,14 +190,9 @@ func TestStoreContractOnMutants(t *testing.T) {
 		"off-key-on":            "OnKey answers the agent-secrets key",
 		"missing-key-reference": "OnKey answers the agent-secrets key",
 		"describe-differs":      "Describe answers what List answers for one name",
-		// A store whose Reads trust what it listed a minute past the lag it declares: a removed
-		// secret's value is still read once the contract has waited the lag out.
-		"read-trust-past-lag": "Read of a source the store no longer holds is ErrNotFound",
+		"read-trust-past-lag":   "Read of a source the store no longer holds is ErrNotFound",
 	} {
 		t.Run(mutant, func(t *testing.T) {
-			// The child's deadline cuts a case's wait for a read to settle (settleBound) to
-			// seconds: the reference store's clock moves only by Pass, so a mutant read that
-			// never settles waits until the case gives up.
 			cmd := exec.Command(os.Args[0], "-test.run", "^TestStoreContractOnMutant$", "-test.count=1", "-test.timeout=40s")
 			cmd.Env = append(os.Environ(), mutantVariable+"="+mutant)
 			out, err := cmd.CombinedOutput()

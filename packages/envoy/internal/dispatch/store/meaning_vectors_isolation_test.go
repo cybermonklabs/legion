@@ -36,7 +36,6 @@ func TestMeaningVectorCopiesRequireReadCommitted(t *testing.T) {
 			t.Fatalf("repeatable-read copy %q returned %v, want isolation error SQLSTATE %s", statement, copyErr, pgerrcode.ActiveSQLTransaction)
 		}
 	}
-	// Controls: the same copy paths remain available at the default isolation.
 	if _, err := db.Pool.Exec(ctx, `update embeddings set model='other' where kind='issue' and id='LABL-1'`); err != nil {
 		t.Fatalf("read-committed embedding copy: %v", err)
 	}
@@ -89,8 +88,6 @@ func TestMeaningVectorFixedSnapshotRemovalDuringFillIsRefused(t *testing.T) {
 					if _, err := db.Pool.Exec(ctx, strings.Replace(def, newGuard, oldGuard, 1)); err != nil {
 						t.Fatal(err)
 					}
-					// Restore the per-row delete and clear triggers for the legacy control: the
-					// statement-level triggers do not call meaning_vectors_sync.
 					if _, err := db.Pool.Exec(ctx, `create or replace function public.meaning_vectors_embedding_delete_legacy() returns trigger
 						language plpgsql as $$ begin perform public.meaning_vectors_sync(old.kind, old.id, old.project_key); return old; end; $$;
 						drop trigger meaning_vectors_delete on public.embeddings;
@@ -140,9 +137,6 @@ func TestMeaningVectorFixedSnapshotRemovalDuringFillIsRefused(t *testing.T) {
 				done := make(chan error, 1)
 				go func() { _, err := writer.Exec(ctx, operation.sql); done <- err }()
 				if mode.iso != pgx.RepeatableRead || mode.legacy {
-					// The writer's sync waits on the fill's hold of the owner key. A fixed-snapshot
-					// writer under the current triggers is refused before it takes the key, so it
-					// does not wait.
 					testwait.Eventually(t, "writer to wait for the fill's owner key", func() bool {
 						var blocked bool
 						err := db.Pool.QueryRow(ctx, `select $1::int = any(pg_blocking_pids($2))`, fillPID, writerPID).Scan(&blocked)

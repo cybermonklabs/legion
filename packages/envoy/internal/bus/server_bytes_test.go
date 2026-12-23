@@ -16,13 +16,6 @@ import (
 	"github.com/sjawhar/envoy/natsconn"
 )
 
-// fakeNATS is the address of a server that admits one client, answers its first PING, then writes
-// after, raw protocol lines, to it, and reads what the client sends until the connection ends; it is
-// closed when t ends. pong receives true once the server has read a PONG the client sent after
-// after was written: the client sends one only to answer a PING of the server's (nats.go v1.55.0
-// processPing), once its parser has taken that PING, and the client's own PINGs are not PONGs.
-// pong is closed, so a receive gives false, when no such PONG came before the connection ended, or
-// before t ended when no client came.
 func fakeNATS(t *testing.T, after string) (address string, pong <-chan bool) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -38,8 +31,6 @@ func fakeNATS(t *testing.T, after string) (address string, pong <-chan bool) {
 		defer conn.Close()
 		_, _ = io.WriteString(conn, `INFO {"server_id":"fake","version":"2.10.0","proto":1,"max_payload":1048576}`+"\r\n")
 		lines := bufio.NewReader(conn)
-		// next reads the client's lines until one starts with op, and reports whether one did
-		// before the connection ended.
 		next := func(op string) bool {
 			for {
 				line, err := lines.ReadString('\n')
@@ -116,11 +107,6 @@ func TestAServersUnreadableBytesReachNoBusLine(t *testing.T) {
 				require.Equal(t, natsconn.ConnectionProtocolError, disconnect()["error"], "the disconnect's cause is not the protocol class")
 				return
 			}
-			// The client answers the server's PING with a PONG once its parser has taken the PING,
-			// and a parse failure ends the connection with no PONG, which closes pong. So the PONG
-			// is the later action's effect the row waits for before it reads the connection and the
-			// log: by then the client has handled the PING. The fake answers only the handshake's
-			// PING, so the control flushes nothing.
 			if !testwait.Receive(t, "the server to read the client's PONG to its PING", pong) {
 				t.Fatalf("the connection ended before the client answered a valid PING:\n%s", logs)
 			}

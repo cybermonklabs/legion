@@ -21,17 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// What one event carries of an item is bounded in UTF-16 units and sent in bytes, so every
-// bound here is proved against the server's own maximum payload rather than counted on paper.
-// These tests run a real NATS server.
-
-// widestText is text of exactly units UTF-16 units at its worst case in bytes: a character
-// outside ASCII but inside the Basic Multilingual Plane is one unit and three bytes, so a bound
-// in units buys three times as many bytes as units, more than any other shape of text can. The
-// markers at its ends make a truncation at either end visible in a failure.
 func widestText(t *testing.T, units int) string {
 	t.Helper()
-	// ASCII, so each marker's bytes are its UTF-16 units.
 	const head, tail = "HEAD:", ":TAIL"
 	text := head + strings.Repeat("あ", units-len(head)-len(tail)) + tail
 	if got := len(utf16.Encode([]rune(text))); got != units {
@@ -40,14 +31,11 @@ func widestText(t *testing.T, units int) string {
 	return text
 }
 
-// capBody is the longest body an event carries whole, at its worst case in bytes.
 func capBody(t *testing.T) string {
 	t.Helper()
 	return widestText(t, contracts.DispatchEventBodyMax)
 }
 
-// eventPayload is the payload of the one event that arrived on topic, decoded out of its
-// envelope. It fails the test when nothing arrives before the test binary's deadline.
 func eventPayload(t *testing.T, received <-chan *natsgo.Msg, topic string) (contracts.Envelope, map[string]any) {
 	t.Helper()
 	message := testwait.Receive(t, "an event on "+topic, received)
@@ -115,7 +103,6 @@ func TestRunDeliversTheWidestAnsweredAskThroughNATS(t *testing.T) {
 	received := subscribe(t, subscriber, issueTopic)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
-	// The question and the option labels share one bound, and the answer's text has its own.
 	label := widestText(t, 1_000)
 	question := widestText(t, contracts.DispatchEventBodyMax-1_000)
 	answer := capBody(t)
@@ -491,8 +478,6 @@ func TestRunStandInKeepsAnAnswersNamedPartiesWholeThroughNATS(t *testing.T) {
 		t.Fatalf("the stand-in's named_targets is %v, want the answer's %d parties whole and in order: %v",
 			payload["named_targets"], len(named), named)
 	}
-	// Everything the outbox published was answered before the event was marked published, so the
-	// server has queued it to the subscriber ahead of the PONG this flush waits for.
 	flushSubscriber(t, subscriber)
 	select {
 	case message := <-unaddressed:

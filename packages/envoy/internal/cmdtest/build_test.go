@@ -15,11 +15,7 @@ import (
 )
 
 const (
-	// buildPathsEnv names the file TestBuildChild appends each path it was handed to.
 	buildPathsEnv = "CMDTEST_BUILD_PATHS"
-	// goLogEnv names the file the go stand-in (goStandIn) appends each build it is asked for to,
-	// goRealEnv the go it then runs, and goFailOnceEnv a file whose presence makes it fail the next
-	// build, once, removing the file.
 	goLogEnv      = "CMDTEST_GO_LOG"
 	goRealEnv     = "CMDTEST_GO_REAL"
 	goFailOnceEnv = "CMDTEST_GO_FAIL_ONCE"
@@ -38,7 +34,6 @@ func TestPrebuiltCommandSelection(t *testing.T) {
 	}{
 		{Command{Name: "envoy-listener"}, filepath.Join(root, "_main/default")},
 		{Command{Name: "envoy-listener", Flags: []string{"-ldflags", "-X main.flag=1"}}, filepath.Join(root, "_main/variant")},
-		// Dir and Target say where the host go finds the package; the manifest names the binary.
 		{Command{Name: "envoy-listener", Dir: "other"}, filepath.Join(root, "_main/default")},
 		{Command{Name: "envoy-listener", Target: "./other"}, filepath.Join(root, "_main/default")},
 	} {
@@ -282,16 +277,12 @@ func TestBuildChild(t *testing.T) {
 	}
 }
 
-// buildRun is what one run of a build row's process left: the paths its tests were handed, the
-// builds the go stand-in was asked for, the process's pid, exit code and output.
 type buildRun struct {
 	paths, builds []string
 	pid, exit     int
 	out           string
 }
 
-// runBuildChild runs this test binary's TestBuildChild as a process of its own, with mode as
-// buildChildEnv, the go stand-in first on PATH, and env added to its environment.
 func runBuildChild(t *testing.T, mode string, env ...string) buildRun {
 	t.Helper()
 	real, err := exec.LookPath("go")
@@ -324,8 +315,6 @@ func runBuildChild(t *testing.T, mode string, env ...string) buildRun {
 	return run
 }
 
-// goStandIn is a go that appends each build it is asked for to goLogEnv's file, fails it once
-// where goFailOnceEnv's file is there, and otherwise runs goRealEnv's go.
 const goStandIn = `#!/bin/sh
 if [ "$1" = build ]; then
   echo "$*" >>"$` + goLogEnv + `"
@@ -338,7 +327,6 @@ fi
 exec "$` + goRealEnv + `" "$@"
 `
 
-// readLines is path's lines, none where it does not exist.
 func readLines(t *testing.T, path string) []string {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -354,7 +342,6 @@ func readLines(t *testing.T, path string) []string {
 	return nil
 }
 
-// requireGone fails t where path is still there.
 func requireGone(t *testing.T, path string) {
 	t.Helper()
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {

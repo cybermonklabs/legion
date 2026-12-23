@@ -37,8 +37,6 @@ var CommentsSQL string
 //go:embed trace.sql
 var TraceSQL string
 
-// applicationName is how the runner's connection appears in pg_stat_activity, so an operator
-// reading the activity of the database sees which pass holds it.
 const applicationName = "envoy-dispatch delivery-audit"
 
 // Run runs script on the database databaseURL names and writes each of its statements' results to
@@ -78,15 +76,11 @@ func Run(ctx context.Context, databaseURL, script string, variables map[string]s
 	return nil
 }
 
-// statement is one statement of a script with its psql variables bound: its SQL, and the value of
-// each of its parameters as text, $1's first.
 type statement struct {
 	sql    string
 	values [][]byte
 }
 
-// prepare splits script into its statements (splitStatements) and binds each one's psql variables
-// to variables (bind). A variable no statement reads is an error.
 func prepare(script string, variables map[string]string) ([]statement, error) {
 	read := map[string]bool{}
 	var statements []statement
@@ -110,15 +104,8 @@ func prepare(script string, variables map[string]string) ([]statement, error) {
 	return statements, nil
 }
 
-// psqlVariable matches psql's quoted interpolation of a variable, :'name'.
 var psqlVariable = regexp.MustCompile(`:'([A-Za-z_][A-Za-z0-9_]*)'`)
 
-// bind rewrites statement's psql variables (:'name') as positional parameters, the first variable
-// it reads as $1 and so on, a variable read twice taking the one parameter, and returns the
-// variables' names in their parameters' order. So the statement psql runs is the statement a
-// driver runs: psql quotes the variable's text into the statement as a literal, and each script
-// casts every variable where it reads it, so a parameter sent as text with no type of its own is
-// read as that literal is. A variable statement reads that variables lacks is an error.
 func bind(statement string, variables map[string]string) (string, []string, error) {
 	var names, missing []string
 	bound := psqlVariable.ReplaceAllStringFunc(statement, func(match string) string {
@@ -142,9 +129,6 @@ func bind(statement string, variables map[string]string) (string, []string, erro
 	return bound, names, nil
 }
 
-// splitStatements splits script into its statements: each ends with a semicolon that ends its
-// line, which is how both scripts are written. A piece holding only comments and blank lines is
-// dropped.
 func splitStatements(script string) []string {
 	var statements []string
 	var current strings.Builder
@@ -169,12 +153,6 @@ func splitStatements(script string) []string {
 	return statements
 }
 
-// runStatement runs one bound statement on conn, its parameters sent as text and every column of
-// its result read in Postgres's text format, the form psql receives each value in, and writes the
-// result to out once the statement succeeds: its column names, then each row. A statement that
-// answers no rows, as a SET does, writes nothing, as psql -q prints nothing for it; one that fails
-// after Postgres has sent its header or rows writes nothing either, as psql (with no FETCH_COUNT)
-// does.
 func runStatement(ctx context.Context, conn *pgconn.PgConn, s statement, out io.Writer) error {
 	result := conn.ExecParams(ctx, s.sql, s.values, nil, nil, nil)
 	var scratch bytes.Buffer
@@ -200,11 +178,6 @@ func runStatement(ctx context.Context, conn *pgconn.PgConn, s statement, out io.
 	return nil
 }
 
-// writeRecord writes one line of CSV in the bytes psql --csv writes (csv_print_field in psql's
-// print.c): the fields joined by commas, and a LF at the end. A field is quoted, each double quote
-// in it doubled, when it holds a comma, a double quote, a CR or a LF, or is exactly \. (the line
-// COPY reads as the end of its data); every other field is written bare, as the server's text form
-// gives it, and a NULL and an empty text are both an empty field.
 func writeRecord(out *bytes.Buffer, fields [][]byte) {
 	for index, field := range fields {
 		if index > 0 {

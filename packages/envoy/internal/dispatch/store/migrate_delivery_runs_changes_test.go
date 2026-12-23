@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// deliveryRunsChangesVersion is the migration that adds delivery_runs.jobs_complete and the
-// table's change trigger (LEGION-690).
 const deliveryRunsChangesVersion = 102
 
 // TestARunWrittenAfterTheMigrationStartsIncomplete runs the shipped migration files: a run stored

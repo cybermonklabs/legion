@@ -22,15 +22,10 @@ import (
 // Code is one refusal code. Its zero value is no code at all: the API's writers answer it 500
 // INTERNAL and log where it was written.
 type Code struct {
-	// name and status are what /api/v2 answers; name is empty for a code /api/v2 never answers.
-	name   string
-	status int
-	// v1Name and v1Status are what /api/v1 answers; v1Name is empty for a code /api/v1 never
-	// answers.
+	name     string
+	status   int
 	v1Name   string
 	v1Status int
-	// fromCall marks the code whose status is the call's rather than the code's
-	// (AnswerNotKept): its statuses are 0, and writeErrorAt writes it.
 	fromCall bool
 }
 
@@ -77,7 +72,6 @@ func (c Code) String() string {
 	return fmt.Sprintf("v2 %s, v1 %s", pair(c.name, c.status), pair(c.v1Name, c.v1Status))
 }
 
-// all is the codes this file declares, in declaration order.
 var all []Code
 
 // All is the codes the API can answer, in declaration order.
@@ -88,27 +82,22 @@ func declare(c Code) Code {
 	return c
 }
 
-// both is a code both versions answer with one name and one status.
 func both(name string, status int) Code {
 	return declare(Code{name: name, status: status, v1Name: name, v1Status: status})
 }
 
-// renamed is a code /api/v2 answers under another name than /api/v1 does, at one status.
 func renamed(v1Name string, status int, name string) Code {
 	return declare(Code{name: name, status: status, v1Name: v1Name, v1Status: status})
 }
 
-// v2Only is a code only /api/v2 answers.
 func v2Only(name string, status int) Code {
 	return declare(Code{name: name, status: status})
 }
 
-// v1Only is a code only /api/v1 answers.
 func v1Only(name string, status int) Code {
 	return declare(Code{v1Name: name, v1Status: status})
 }
 
-// statusFromCall is a code both versions answer by one name, with the status its call names.
 func statusFromCall(name string) Code {
 	return declare(Code{name: name, v1Name: name, fromCall: true})
 }
@@ -1120,14 +1109,6 @@ var (
 	ServiceLogsInWithToken   = v2Only("SERVICE_LOGS_IN_WITH_TOKEN", http.StatusBadRequest)
 	SigninIDInput            = v2Only("SIGNIN_ID_INPUT", http.StatusBadRequest)
 	StateInput               = v2Only("STATE_INPUT", http.StatusBadRequest)
-
-	// The broker's refusals of Dispatch's own call, which it answers on any of those routes
-	// before the route runs (accountAuth in its route table), each under the broker's name: those
-	// of Dispatch's own ServiceAccount token, RATE_LIMITED, which spends the bucket of the
-	// address Dispatch calls from before any token is verified, and ISSUER_UNAVAILABLE, its 503
-	// when it could not check that token at all. The broker refused Dispatch, not the caller, so
-	// none is answered at the 401, 403 or 429 the broker wrote, which would tell the caller its own
-	// credential failed or that it sent too many.
 
 	// AccountLacksPower is the broker's 403 to Dispatch's account, listed in its
 	// BROKER_API_ACCOUNTS without the power the route needs. It is answered 502: the broker

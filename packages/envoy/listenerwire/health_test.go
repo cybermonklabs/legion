@@ -40,9 +40,6 @@ func TestTheHealthAnswerWritesItsKeysInTheOrderTheMapDid(t *testing.T) {
 	if err := json.Unmarshal(got, &fields); err != nil {
 		t.Fatalf("decode the answer %s: %v", got, err)
 	}
-	// Every key of the contract with the value set on it: DurableLag's zero values, and the two
-	// durations of SessionCache set apart from each other and from its zero fields, so each value is
-	// read under its own key. role_claim_repair is as its own type writes it.
 	repair, err := json.Marshal(full.RoleClaimRepair)
 	if err != nil {
 		t.Fatalf("encode the role claim repair: %v", err)
@@ -91,8 +88,6 @@ func TestTheHealthAnswerWritesItsKeysInTheOrderTheMapDid(t *testing.T) {
 	if starting, _ := json.Marshal(listenerwire.Health{Status: listenerwire.HealthStarting}); string(starting) != `{"google":null,"oidc":null,"status":"starting"}` {
 		t.Fatalf("the starting answer is %s, want {\"google\":null,\"oidc\":null,\"status\":\"starting\"}", starting)
 	}
-	// A consumer decodes the starting reason without a service-local health type. Checks
-	// that do not apply stay null, and the reason survives another encoding of the value.
 	const waiting = `{"error":"waiting for NATS stores","google":null,"oidc":null,"status":"starting"}`
 	var consumer listenerwire.Health
 	if err := json.Unmarshal([]byte(waiting), &consumer); err != nil {

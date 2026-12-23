@@ -23,17 +23,12 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// The CI-results runs these tests list: scheduled runs of ci-results.yaml on main of the harness's
-// repository at runsHead, whose one job go-checks reports one passing test, TestWidget, of the one
-// check of the spec files at runsHead.
 const (
 	runsHead    = "3333333333333333333333333333333333333333"
 	runsPackage = "example.com/widgets"
 	runsJobID   = 601
 )
 
-// runsSpecFiles is .dispatch/spec at runsHead: one statement and one program check of the job
-// go-checks, whose test is TestWidget.
 var runsSpecFiles = map[string]string{"widgets.yaml": `---
 type: requirement
 id: the-widgets-hold
@@ -57,7 +52,6 @@ failing_example:
   - A widget test that fails.
 `}
 
-// runsWorkflow is ci-results.yaml at runsHead: its one job, go-checks.
 const runsWorkflow = `name: CI results
 on:
   workflow_call:
@@ -70,7 +64,6 @@ jobs:
       - run: go test ./...
 `
 
-// runsReport is go-checks' go test -json report: TestWidget passes.
 func runsReport(t *testing.T) []byte {
 	t.Helper()
 	var report bytes.Buffer
@@ -105,16 +98,6 @@ func runsReport(t *testing.T) []byte {
 	return zipped.Bytes()
 }
 
-// ciResultsRuns is the GitHub a pass reads CI-results runs of, on the harness's stand-in: the
-// listing of each of the two workflows' runs of the harness's repository, each run, its attempt's
-// jobs, the report each attempt of it uploaded (spec-report--go-checks--<attempt>), as GitHub
-// lists a run's artifacts by name, and each one's download, a redirect to a storage of its own, and
-// the files at runsHead. The listing of ci-results.yaml answers the runs of runs created in the
-// window its created= names, both ends included, newest first and paged, as GitHub answers one, and
-// records each window it was asked for in asked; the push workflow lists none. A run add lists is
-// an hour older than now, the clock h's Reconciler lists runs up to (Reconciler.clock): ciClock's
-// moment, never the wall's, until a test gives the Reconciler a clock of its own (clockAt). Each
-// attempt's jobs are the one job go-checks, but for a run in jobless, of which GitHub lists none.
 type ciResultsRuns struct {
 	mu      sync.Mutex
 	runs    map[int64]map[string]any
@@ -123,12 +106,8 @@ type ciResultsRuns struct {
 	now     func() time.Time
 }
 
-// window is one created= range a listing asked for.
 type window struct{ since, until time.Time }
 
-// newCIResultsRuns mounts the CI-results reads on h's stand-in, grants the App's installation
-// Actions read beside what it grants, and gives h's Reconciler a reader of CI-results runs on its
-// own client, as ciReconciler does.
 func newCIResultsRuns(t *testing.T, h *harness) *ciResultsRuns {
 	t.Helper()
 	g := &ciResultsRuns{runs: map[int64]map[string]any{}, jobless: map[int64]bool{}, now: h.reconciler.clock}
@@ -244,14 +223,10 @@ func newCIResultsRuns(t *testing.T, h *harness) *ciResultsRuns {
 	return g
 }
 
-// add lists run id, a scheduled run of ci-results.yaml on main at runsHead with status, an hour
-// older than the Reconciler's clock.
 func (g *ciResultsRuns) add(id int64, status string) {
 	g.addAt(id, status, g.now().UTC().Add(-time.Hour))
 }
 
-// addAt lists run id, a scheduled run of ci-results.yaml on main at runsHead with status, created
-// at created.
 func (g *ciResultsRuns) addAt(id int64, status string, created time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -263,39 +238,30 @@ func (g *ciResultsRuns) addAt(id int64, status string, created time.Time) {
 	}
 }
 
-// setStatus gives run id status, as GitHub's listing and its read of the run answer it.
 func (g *ciResultsRuns) setStatus(id int64, status string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.runs[id]["status"] = status
 }
 
-// withoutJobs makes GitHub list no job of any attempt of run id, as it lists none of a run it left
-// queued for good.
 func (g *ciResultsRuns) withoutJobs(id int64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.jobless[id] = true
 }
 
-// withJobs makes GitHub list the one job of each attempt of run id again, as it does once it gives
-// a run it held queued its jobs.
 func (g *ciResultsRuns) withJobs(id int64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	delete(g.jobless, id)
 }
 
-// rerun makes attempt the latest of run id, completed, as GitHub answers a re-run: its creation
-// time is the run's.
 func (g *ciResultsRuns) rerun(id int64, attempt int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.runs[id]["run_attempt"], g.runs[id]["status"] = attempt, "completed"
 }
 
-// requeue makes attempt the latest of run id, queued since started, as GitHub answers a re-run
-// that has not started: its creation time is the run's, and its run_started_at the attempt's.
 func (g *ciResultsRuns) requeue(id int64, attempt int, started time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -303,21 +269,12 @@ func (g *ciResultsRuns) requeue(id int64, attempt int, started time.Time) {
 	g.runs[id]["run_started_at"] = started.UTC().Format(time.RFC3339)
 }
 
-// windows is every window the listing of ci-results.yaml was asked for from index from on, oldest
-// first.
 func (g *ciResultsRuns) windows(from int) []window {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.asked[from:])
 }
 
-// afterTheRecentListing is windows, the windows a process's first pass asked the listing of
-// ci-results.yaml for, without the first, which fails the test unless it is the process's recent
-// window as the pass at at opens and ends it: from CIResultsRecentReach and one loop period of r
-// (Reconciler.period, Interval for the harness's Reconciler, whose PassTimeout is zero) before at,
-// to at, the pass's moment (Reconciler.recentSince and recentUntil). A process's first listing
-// makes it ahead of its sweep (readRecentRuns), in one window where it holds at most
-// ciResultsRunsPerWindow runs.
 func afterTheRecentListing(t *testing.T, r *Reconciler, windows []window, at time.Time) []window {
 	t.Helper()
 	if since := at.Add(-r.period() - CIResultsRecentReach); len(windows) == 0 || !windows[0].since.Equal(since) || !windows[0].until.Equal(at) {
@@ -326,7 +283,6 @@ func afterTheRecentListing(t *testing.T, r *Reconciler, windows []window, at tim
 	return windows[1:]
 }
 
-// createdWindow is the window a listing's created= names, start..end in RFC 3339.
 func createdWindow(t *testing.T, created string) window {
 	t.Helper()
 	since, until, found := strings.Cut(created, "..")
@@ -338,26 +294,19 @@ func createdWindow(t *testing.T, created string) window {
 	return window{since: start, until: end}
 }
 
-// runRead is the path of the read of run id, as the reader asks GitHub for it.
 func runRead(id int64) string {
 	return fmt.Sprintf("/repos/%s/actions/runs/%d", rowRepository, id)
 }
 
-// jobsRead is the path of the listing of the jobs of attempt of run id, as a pass asks GitHub for
-// it.
 func jobsRead(id int64, attempt int) string {
 	return fmt.Sprintf("/repos/%s/actions/runs/%d/attempts/%d/jobs", rowRepository, id, attempt)
 }
 
-// readOf is the read recorded of attempt 1 of run id of the harness's repository, and whether one
-// is.
 func (h *harness) readOf(id int64) (specresults.StoredRead, bool) {
 	h.t.Helper()
 	return h.readOfAttempt(id, 1)
 }
 
-// readOfAttempt is the read recorded of attempt of run id of the harness's repository, and whether
-// one is.
 func (h *harness) readOfAttempt(id, attempt int64) (specresults.StoredRead, bool) {
 	h.t.Helper()
 	stored, found, err := specresults.ReadOf(h.ctx, h.pool, specresults.RunKey{Repository: rowRepository, RunID: id, Attempt: attempt})
@@ -367,8 +316,6 @@ func (h *harness) readOfAttempt(id, attempt int64) (specresults.StoredRead, bool
 	return stored, found
 }
 
-// runCounts is the CI-results run counts of the pass's line: listed, read, recorded, refused,
-// pending and failed.
 func runCounts(t *testing.T, line map[string]any) [6]int {
 	t.Helper()
 	var got [6]int
@@ -509,8 +456,6 @@ func TestAListingOfAWorkflowTheRepositoryDoesNotHoldIsNoFailure(t *testing.T) {
 			if stored, found := h.readOf(8001); !found || stored.Outcome != specresults.ReadRecorded {
 				t.Fatalf("the record of run 8001's read = %+v, %v; want recorded: the other workflow's runs are listed", stored, found)
 			}
-			// Run 8001, created an hour before the pass, is listed by the hour's listing, which
-			// reads it (readRecentRuns), and again by the sweep.
 			if got, want := runCounts(t, h.passLine()), [6]int{2, 1, 1, 0, 0, 0}; got != want {
 				t.Fatalf("the pass line's run counts = %v, want %v", got, want)
 			}
@@ -518,7 +463,6 @@ func TestAListingOfAWorkflowTheRepositoryDoesNotHoldIsNoFailure(t *testing.T) {
 	}
 }
 
-// clearLimits forgets every rate limit the shared ledger holds, as their end passing does.
 func (h *harness) clearLimits() {
 	h.t.Helper()
 	if _, err := h.pool.Exec(h.ctx, `delete from github_rate_limits`); err != nil {
@@ -580,8 +524,6 @@ func TestARunTheListingDidNotFinishIsListedAndReadInTheNextPass(t *testing.T) {
 		unread func(*harness, *ciResultsRuns)
 		mend   func(*harness, *ciResultsRuns)
 	}{
-		// Run 8004, created an hour before the first pass, is listed by the hour's listing, which
-		// reads it (readRecentRuns), and again by the sweep.
 		{
 			name:   "a run not completed",
 			first:  [6]int{3, 2, 2, 0, 0, 0},
@@ -771,8 +713,6 @@ func TestAPassReadsAtMostCIResultsReadsPerPassRuns(t *testing.T) {
 	if read, capped := number(t, line, "ci_results_runs_read"), number(t, line, "ci_results_runs_capped"); read != CIResultsReadsPerPass || capped == 0 {
 		t.Fatalf("the first pass read %d runs and left %d to the cap, want %d read and some left", read, capped, CIResultsReadsPerPass)
 	}
-	// The hour's listing read run 8999, created an hour before the pass, and the sweep the oldest
-	// CIResultsReadsPerPass less one, runs 8895 to 8993; the cap left runs 8994 to 8998.
 	for k := int64(1); k <= 105; k++ {
 		if 1 < k && k <= 6 {
 			continue
@@ -825,7 +765,7 @@ func TestTheDailySweepReadsAReRunOfARunOlderThanTheWatermark(t *testing.T) {
 			for k := int64(1); k <= 25; k++ {
 				runs.addAt(8000+k, "completed", start.Add(-time.Duration(k)*6*time.Hour))
 			}
-			const rerun = 8020 // created 120 hours before start
+			const rerun = 8020
 			created := start.Add(-120 * time.Hour)
 			readOfSecond := func() bool {
 				t.Helper()
@@ -945,10 +885,6 @@ func TestTheDailySweepReadsAReRunOfARunCreatedMoreThanSevenDaysAgo(t *testing.T)
 	}
 }
 
-// restart stands for a restart of the process h's Reconciler runs in: h's Reconciler is a new one,
-// with a GitHub client and a reader of CI-results runs of its own over the same stand-in, database,
-// NATS and shared rate limits (replica), on h's log and clock, and with nothing the passes before
-// it kept in memory: no listing's watermark, sweep position or sweep time.
 func (h *harness) restart() {
 	h.t.Helper()
 	fresh := h.replica()
@@ -985,7 +921,6 @@ func TestTheSweepReadsAReRunThatCompletedPastTheRerunLimit(t *testing.T) {
 			moveTo := func(when time.Time) { advance(when.Sub(now)); now = when }
 			runs := newCIResultsRuns(t, h)
 			const rerun = 8001
-			// The run's re-run limit ends an hour before the day's sweep after the first pass is due.
 			created := start.Add(CIResultsSweepInterval - time.Hour - CIResultsRerunLimit)
 			limit := created.Add(CIResultsRerunLimit)
 			runs.addAt(rerun, "completed", created)
@@ -1032,7 +967,6 @@ func TestTheSweepReadsAReRunThatCompletedPastTheRerunLimit(t *testing.T) {
 			want, from := created, "the run's creation, where the sweep stopped"
 			next := runs.windows(asked)
 			if row.restart {
-				// The restarted process's first listing lists its recent window first.
 				want, from = now.Add(-CIResultsSweepReach), "CIResultsSweepReach ago: the restarted process's first pass is a sweep"
 				next = afterTheRecentListing(t, h.reconciler, next, now)
 			}
@@ -1085,7 +1019,6 @@ func TestAPassRecordsACIResultsRunTheIntakeAcknowledgedWithoutARead(t *testing.T
 
 			runs.addAt(8002, "completed", start.Add(time.Minute))
 			row.unread(h, runs)
-			// The intake's reader, as newIntake builds it: on the same pool and App client.
 			intake := delivery.NewCIResults(h.pool, h.reconciler.GitHub)
 			read, err := intake.Read(h.ctx, "CIR1", specresults.RunKey{Repository: rowRepository, RunID: 8002, Attempt: 1})
 			if row.pending && (err != nil || read.Outcome != delivery.CIRunPending) || !row.pending && err == nil {
@@ -1128,12 +1061,7 @@ func TestAPassRecordsACIResultsRunTheIntakeAcknowledgedWithoutARead(t *testing.T
 func TestADailySweepCutShortGoesOnFromItsOwnPosition(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// older is how many runs, 8001 on, were created more than CIResultsRetention ago: run
-		// 8000+k 8 days and 4k hours ago. stop is the k of the run the sweep stops at, and failing
-		// the one whose read GitHub fails in the first pass, 0 for none. Runs 9001 and 9002 are 2
-		// hours and 1 hour old: the hour's listing (readRecentRuns) reads run 9002 first, so the cap
-		// leaves one run more of the sweep than it would without it.
+		name                 string
 		older, stop, failing int64
 		firstRead, nextRead  int
 	}{
@@ -1200,8 +1128,6 @@ func TestADailySweepCutShortGoesOnFromItsOwnPosition(t *testing.T) {
 	}
 }
 
-// skippedLine is the line a process logs once of each CI-results run it moves past because GitHub
-// left it queued for more than a day (abandonedRun).
 const skippedLine = "ci reconcile skips a CI-results run GitHub left queued for more than a day"
 
 // TestASweepPassesARunGitHubLeftQueuedWithNoJob: GitHub can leave a run queued with no job for

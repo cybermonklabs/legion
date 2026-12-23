@@ -8,13 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// An edit rewrites a block's text as one span of the text the block held, counted in the UTF-16
-// units Yjs counts in. Two characters outside the Basic Multilingual Plane that share a high
-// surrogate (U+1F4CA and U+1F4CB, both D83D xxxx) or a low one (U+1F60A and U+1FA0A, both xxxx DE0A)
-// agree on one unit of their pairs, so a span placed by comparing units would begin or end inside a
-// pair, and half a pair stores as U+FFFD. These tests send the edit through the route and read the
-// document back, so the stored text is what they hold, not a helper's return value.
-
 func applyEdits(t *testing.T, handler http.Handler, artifactID string, ops []map[string]any) {
 	t.Helper()
 	edited := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{"ops": ops}, "alice")
@@ -23,7 +16,6 @@ func applyEdits(t *testing.T, handler http.Handler, artifactID string, ops []map
 	}
 }
 
-// requireStored fails unless the stored markdown holds no U+FFFD and holds every one of parts.
 func requireStored(t *testing.T, markdown string, parts ...string) {
 	t.Helper()
 	if strings.ContainsRune(markdown, '\uFFFD') {

@@ -47,7 +47,6 @@ func FuzzReadBackSkips(f *testing.F) {
 	})
 }
 
-// sameRead fails t unless two readers read markdown to equal nodes and errors of the same text.
 func sameRead(t *testing.T, markdown string, labels []string, name string, nodes []*Node, err error, otherName string, otherNodes []*Node, otherErr error) {
 	t.Helper()
 	if errorText(err) != errorText(otherErr) {

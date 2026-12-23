@@ -78,7 +78,6 @@ func TestHealthzReadyzAnswersAFrozenBus503AtItsBudget(t *testing.T) {
 		t.Fatalf("/readyz with the bus answering = %+v, want 200 serving", got)
 	}
 
-	// Cleanups run last-in first-out, so the thaw precedes the client's Close.
 	t.Cleanup(server.Freeze(t))
 	budgetEnd := fake.Now().Add(healthzBudget)
 	answered := serve()

@@ -21,25 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// These tests sit inside the package because the pieces they run are unexported; they reach the
-// shell through shellCommand, by /bin/sh or the words of ENVOY_TEST_SHELL, so the scripts run
-// under both dash and bash. A missing shell or tool fails the test rather than
-// skipping it.
-
-// The stand-ins every script test puts first on PATH, all logging to FAKE/calls, each line
-// starting with the fake clock in FAKE/clock:
-//   - tailscale answers `status --json --peers=false` as the indented JSON the CLI prints, for the
-//     node in FAKE/self-id (failing without one), with the self node's service-host capability
-//     listing another Service always and SVC only while FAKE/approved and FAKE/advertised both
-//     exist; a second capability names SVC too, which must not count. It keeps the advertisement
-//     in FAKE/advertised, answers a certificate order for CERT by FAKE/cert-mode (ok, fail, or by
-//     default `invalid domain`), and logs out by forgetting the node.
-//   - sleep moves the clock on, runs FAKE/hook with $now and $d set, and ends the script once the
-//     clock reaches FAKE/limit.
-//   - date prints the fake clock for +%s; timeout logs its bound and runs the rest.
-//
-// They read their files with the shell's read, not cat: each program a step of the fake clock
-// starts costs wall time, and a slow runner multiplies it.
 const fakeTailnetTailscale = `#!/bin/sh
 d=FAKE
 a="$*"
@@ -102,15 +83,8 @@ shift
 exec "$@"
 `
 
-// tailnetRigStart is the clock every rig starts at.
 const tailnetRigStart = 1000
 
-// tailnetRigStuckSeconds is the first stuck bound the stuck-advertisement test renders
-// (tailnetServiceHost.stuckSeconds); production keeps tailnetAdvertiseStuckSeconds, 120 s. That
-// test's wall time is its fake-clock steps, and each step starts programs, which a slow runner
-// starts slowly: 5 s, one period of the advertiser, makes 17 fake-clock steps across the test's
-// two runs where production's 120 s makes 134. At 10 s the second run's limit would fall inside
-// a third recovery, between its drain and its log line.
 const tailnetRigStuckSeconds = 5
 
 const (
@@ -120,15 +94,11 @@ const (
 	tailnetRigNode        = "nAAAACNTRL"
 )
 
-// tailnetRig is one pod's state volume, rooted in a test directory, with the stand-ins first on
-// PATH and the host the scripts are rendered from.
 type tailnetRig struct {
 	fake string
 	host tailnetServiceHost
 }
 
-// newTailnetRig is a rig for a host each configure shapes (tailnetWithCertificate), whose
-// tailscaled runs as node selfID ("" for none).
 func newTailnetRig(t *testing.T, selfID string, configure ...func(*tailnetServiceHost)) *tailnetRig {
 	t.Helper()
 	shell := strings.Fields(os.Getenv("ENVOY_TEST_SHELL"))
@@ -162,7 +132,6 @@ func newTailnetRig(t *testing.T, selfID string, configure ...func(*tailnetServic
 	for _, d := range []string{r.fake, r.host.paths.mount, bin} {
 		require.NoError(t, os.MkdirAll(d, 0o755))
 	}
-	// The paths go in as shell words: the test's directory may hold a space or a quote.
 	q := core.ShellQuote
 	fill := strings.NewReplacer("FAKE", q(r.fake), "READY", q(r.host.paths.ready()), "REALDATE", q(realDate),
 		"SVC", r.host.service(), "CERT", tailnetRigCertificate)
@@ -182,17 +151,13 @@ func newTailnetRig(t *testing.T, selfID string, configure ...func(*tailnetServic
 
 func tailnetWithCertificate(h *tailnetServiceHost) { h.certificate = tailnetRigCertificate }
 
-// set writes one of the stand-ins' files.
 func (r *tailnetRig) set(t *testing.T, name, content string) {
 	t.Helper()
 	require.NoError(t, os.WriteFile(filepath.Join(r.fake, name), []byte(content+"\n"), 0o644))
 }
 
-// hook has every stand-in sleep run body, with $now the clock it moved to and $d the stand-ins'
-// directory, which body quotes: the test's directory may hold a space.
 func (r *tailnetRig) hook(t *testing.T, body string) { r.set(t, "hook", body) }
 
-// flag writes the advertise gate's flag naming node, as a consumer's gate writes it.
 func (r *tailnetRig) flag(t *testing.T, node string) {
 	t.Helper()
 	require.NoError(t, os.WriteFile(r.host.paths.advertiseFlag(), []byte(node+" claim 1/example-host-a\n"), 0o644))
@@ -228,10 +193,6 @@ func (r *tailnetRig) events(t *testing.T) []tailnetEvent {
 	return out
 }
 
-// run runs the advertiser until the clock has moved seconds on, and returns the calls it made and
-// what it printed. The fake sleep ends the script at that limit, which is the run's end: the shell
-// is bounded only by the test's deadline (shellCommandUntilTheTestDeadline), since the wall time
-// the fake clock's steps take is the machine's.
 func (r *tailnetRig) run(t *testing.T, seconds int) ([]tailnetEvent, string) {
 	t.Helper()
 	clock, err := os.ReadFile(filepath.Join(r.fake, "clock"))
@@ -247,7 +208,6 @@ func (r *tailnetRig) run(t *testing.T, seconds int) ([]tailnetEvent, string) {
 	return r.events(t), string(out)
 }
 
-// tailnetIndexOf is the first event at or after from that contains substr, or -1.
 func tailnetIndexOf(ev []tailnetEvent, from int, substr string) int {
 	for i := max(from, 0); i < len(ev); i++ {
 		if strings.Contains(ev[i].what, substr) {
@@ -257,7 +217,6 @@ func tailnetIndexOf(ev []tailnetEvent, from int, substr string) int {
 	return -1
 }
 
-// tailnetCount is the number of events in ev[from:to] that contain substr.
 func tailnetCount(ev []tailnetEvent, from, to int, substr string) int {
 	n := 0
 	for i := max(from, 0); i < min(to, len(ev)); i++ {
@@ -268,7 +227,6 @@ func tailnetCount(ev []tailnetEvent, from, to int, substr string) int {
 	return n
 }
 
-// tailnetReadyWhile is the first sleep in ev[from:to] that saw the ready file, or -1.
 func tailnetReadyWhile(ev []tailnetEvent, from, to int) int {
 	for i := max(from, 0); i < min(to, len(ev)); i++ {
 		if strings.HasPrefix(ev[i].what, "sleep ") && strings.HasSuffix(ev[i].what, "ready=yes") {
@@ -315,9 +273,6 @@ func TestTailnetServiceAdvertiserExitsOnSIGTERM(t *testing.T) {
 	realSleep, err := exec.LookPath("sleep")
 	require.NoError(t, err, "sleep is not on PATH")
 	r := newTailnetRig(t, "")
-	// A sleep that waits for real until the test ends it (a day, longer than any test binary runs),
-	// after logging that the advertiser is waiting. It first lets go of the advertiser's output, so
-	// Wait does not wait for it once the advertiser is gone, and records its PID.
 	sleep := "#!/bin/sh\nexec >/dev/null 2>&1\necho \"$(cat FAKE/clock) sleep $1\" >>FAKE/calls\necho $$ >FAKE/sleep-pid\nexec REALSLEEP 86400\n"
 	sleep = strings.NewReplacer("FAKE", core.ShellQuote(r.fake), "REALSLEEP", core.ShellQuote(realSleep)).Replace(sleep)
 	require.NoError(t, testexec.WriteFile(filepath.Join(filepath.Dir(r.fake), "bin", "sleep"), []byte(sleep), 0o755))
@@ -325,15 +280,9 @@ func TestTailnetServiceAdvertiserExitsOnSIGTERM(t *testing.T) {
 	cmd.Env = r.env()
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
-	// The advertiser leads a process group of its own, which the test's cleanup kills with every
-	// process it started: its sleep outlives it, and may not have recorded its PID yet when the test
-	// fails.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	require.NoError(t, cmd.Start())
 	t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
-	// The shimmed sleep logs its line before it records its PID, so the wait is for the PID: the
-	// whole line, since a read while the shim writes it can see a prefix of the number. It is the
-	// advertiser's first wait, the fact the SIGTERM must land in.
 	testwait.Until(t, fmt.Sprintf("the advertiser's first wait (with no logged-in node it retries every %d s)", tailnetAdvertiserPeriodSeconds), func() (string, bool) {
 		recorded, err := os.ReadFile(filepath.Join(r.fake, "sleep-pid"))
 		if errors.Is(err, os.ErrNotExist) {
@@ -615,8 +564,6 @@ func TestTailnetServicePreStopDrainsThenLogsOut(t *testing.T) {
 	require.True(t, tailnetFileHolds(r.host.paths.draining(), fmt.Sprintf("%s %d", tailnetRigNode, tailnetRigStart)),
 		"the draining file does not name the node and the time it began")
 
-	// With no node id (tailscaled never ran as a node) there is nothing to keep from being
-	// advertised: no draining file, and the drain and logout still run.
 	r = newTailnetRig(t, "")
 	cmd = shellCommand(t, "-c", tailnetPreStopScript(r.host))
 	cmd.Env = r.env()

@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// resultsToken is the answer a results token the broker minted for a result entry's grant gets
-// (BROKER_EXCHANGE_RESULT_WORKFLOWS): the one scope results, the project scope results, the
-// entry's person and project, the session of its workflow, and the run it was granted for. They
-// are the claims the broker's own test holds a result grant to (internal/cipher/oauth,
-// TestAResultGrantHoldsItsRun).
 func resultsToken(jkt string, life time.Duration) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active:       true,
@@ -34,12 +29,8 @@ func resultsToken(jkt string, life time.Duration) ciphertoken.Introspection {
 	}
 }
 
-// resultsSession is the session a result entry's token writes under, its workflow's own.
 const resultsSession = "ci-results:example-org/example-repo/.github/workflows/ci-results.yaml"
 
-// resultsRun is the run resultsToken carries, a fresh copy each call so a test may spoil one
-// field of it: a run of a branch whose job is written in the result entry's workflow at the
-// default branch, at a commit of that file other than the one the run tested.
 func resultsRun() *ciphertoken.CIRun {
 	return &ciphertoken.CIRun{
 		Repository: "example-org/example-repo", WorkflowRef: "example-org/example-repo/.github/workflows/ci-results.yaml@refs/heads/main",
@@ -48,8 +39,6 @@ func resultsRun() *ciphertoken.CIRun {
 	}
 }
 
-// decides is what Verify and LiveUntil answer for token on rig, failing the test when either
-// answers otherwise than the other.
 func decides(t *testing.T, rig *rig, caller *signer, token string) (ciphertoken.Caller, error) {
 	t.Helper()
 	decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
@@ -60,8 +49,6 @@ func decides(t *testing.T, rig *rig, caller *signer, token string) (ciphertoken.
 	return decided, err
 }
 
-// sameCaller reports whether got is want, the run and the projects each carries compared by what
-// they hold: a Caller holds the run by pointer and the projects as a slice.
 func sameCaller(got, want ciphertoken.Caller) bool {
 	return reflect.DeepEqual(got, want)
 }

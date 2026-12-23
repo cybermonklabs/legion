@@ -22,8 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// refusedPublish is an envelope of the shape the publish route builds for a role-lane publish,
-// carrying payload as its machine payload.
 func refusedPublish(payload string) contracts.Envelope {
 	return contracts.Envelope{
 		EventID:        "evt-refused",
@@ -38,8 +36,6 @@ func refusedPublish(payload string) contracts.Envelope {
 	}
 }
 
-// exceptionPayloadOf decodes the exception's own payload, the shape the Legion daemon's consumer
-// reads (packages/daemon/internal/daemon/notice_exceptions.go, roleLaneException).
 func exceptionPayloadOf(t *testing.T, exception contracts.Envelope) deliveryExceptionPayload {
 	t.Helper()
 	var payload deliveryExceptionPayload
@@ -128,7 +124,6 @@ func TestARefusalExceptionDoesNotWaitForTheBus(t *testing.T) {
 	})
 }
 
-// unavailableRefusalBus starts no sockets. Every dial fails, so the NATS client stays reconnecting.
 type unavailableRefusalBus struct{}
 
 func (unavailableRefusalBus) InProcessConn() (net.Conn, error) {
@@ -143,7 +138,6 @@ func subscribeRefusalFrames(t *testing.T, conn *natsgo.Conn, subject string) (*n
 		t.Fatalf("subscribe to %s: %v", subject, err)
 	}
 	t.Cleanup(func() { _ = probe.Unsubscribe() })
-	// SUB and this publish travel down the same connection, in that order.
 	if err := conn.Publish(subject, nil); err != nil {
 		t.Fatalf("publish the subscription marker on %s: %v", subject, err)
 	}
@@ -151,9 +145,6 @@ func subscribeRefusalFrames(t *testing.T, conn *natsgo.Conn, subject string) (*n
 	return probe, frames
 }
 
-// requireNoRouteException waits 250 ms for a frame that must not come. A flush or a later request
-// can overtake a detached publisher that has not run yet. The route exposes no completion state
-// for that goroutine, and the live NATS transport cannot run under synctest.
 func requireNoRouteException(t *testing.T, conn *natsgo.Conn, probe *natsgo.Subscription, frames <-chan *natsgo.Msg, what string) {
 	t.Helper()
 	testwait.Quiet(t, what, frames, 250*time.Millisecond,
@@ -170,8 +161,6 @@ func TestARefusalExceptionIsRaisedOnlyForASharedNoHolderReason(t *testing.T) {
 	clientLogs := &cmdtest.LockedBuffer{}
 	client := setupPublishTestClient(t, bus.WithLogger(logging.NewWithWriter("test", clientLogs).Slog()))
 	client.Close()
-	// Close returns before nats.go's disconnect and close callbacks. The recovery log comes
-	// after both have signalled the connection change, before the bubble takes that channel.
 	testwait.Until(t, "the closed client's recovery to be cancelled", func() (string, bool) {
 		lines := clientLogs.String()
 		return lines, strings.Contains(lines, `"msg":"envoy nats recovery cancelled"`)
@@ -182,8 +171,6 @@ func TestARefusalExceptionIsRaisedOnlyForASharedNoHolderReason(t *testing.T) {
 		item := refusedPublish("{}")
 		item.Topic = contracts.RoleTopicPrefix + "unknown-refusal"
 
-		// The closed client does no network I/O. Any detached publish attempt fails and logs
-		// before the bubble settles. A shared reason exercises the same path as a control.
 		publishRefusalException(client, logger, nil, item, roles.Resolution{State: roles.State("not_live")})
 		synctest.Wait()
 		if lines := logs.String(); lines != "" {

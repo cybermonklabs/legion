@@ -38,27 +38,17 @@ func TestLineFieldsAreTheWireStructsFields(t *testing.T) {
 	require.Equal(t, tags, lineFields, "lineFields is not line's JSON fields, in order")
 }
 
-// fakeInfo is one answer of a fake stream's info: its last_seq, and when the stream was made.
 type fakeInfo struct {
 	last    uint64
 	created time.Time
 }
 
-// fakeStream answers the STREAM.INFO and STREAM.MSG.GET requests of KV_<bucket> on a server with no
-// JetStream: infos is what each info request answers in turn, the last one again once they run
-// out, and every sequence up to the highest is a message of the key k<seq>.
 func fakeStream(t *testing.T, nc *nats.Conn, bucket string, infos ...fakeInfo) {
 	t.Helper()
 	var asked atomic.Int64
 	serveStream(t, nc, bucket, func() fakeInfo { return infos[min(int(asked.Add(1))-1, len(infos)-1)] }, func() {})
 }
 
-// movingStream answers the STREAM.INFO and STREAM.MSG.GET requests of KV_<bucket> on a server with
-// no JetStream as a stream the walk's own gets move, made at created: it starts with one message,
-// each get stores one more message before it answers, as a stream that republished each get onto
-// the bucket did on a real server, and each info answers the last_seq those gets have made. The
-// stream so moves after every pass by that pass's gets alone, whatever the machine's speed, and
-// stands still for a walk that fetches no message.
 func movingStream(t *testing.T, nc *nats.Conn, bucket string, created time.Time) {
 	t.Helper()
 	var last atomic.Uint64
@@ -66,8 +56,6 @@ func movingStream(t *testing.T, nc *nats.Conn, bucket string, created time.Time)
 	serveStream(t, nc, bucket, func() fakeInfo { return fakeInfo{last.Load(), created} }, func() { last.Add(1) })
 }
 
-// serveStream answers KV_<bucket>'s STREAM.INFO requests with info's answer and its STREAM.MSG.GET
-// requests, after it calls got, with the message of the key k<seq> at the sequence asked for.
 func serveStream(t *testing.T, nc *nats.Conn, bucket string, info func() fakeInfo, got func()) {
 	t.Helper()
 	infoSub, err := nc.Subscribe("$JS.API.STREAM.INFO.KV_"+bucket, func(msg *nats.Msg) {
@@ -95,10 +83,6 @@ func serveStream(t *testing.T, nc *nats.Conn, bucket string, info func() fakeInf
 	require.NoError(t, nc.Flush())
 }
 
-// holdWalkClock has every walk until t ends time its passes after the first on a fake clock that
-// nothing moves (walkClock), so the catch-up bound (maxCatchUp) never ends a walk and a walk that
-// cannot catch its stream meets the pass bound (maxPasses), however slow the machine is. No test
-// of this package runs in parallel, so no other walk reads the clock while t holds it.
 func holdWalkClock(t *testing.T) {
 	t.Helper()
 	previous := walkClock
@@ -191,8 +175,6 @@ func TestAWalkAcrossAStreamMadeAgainFails(t *testing.T) {
 		}
 		first := created()
 		require.NoError(t, js.DeleteStream("KV_made_again"))
-		// The stream was its account's last, so the delete's own goroutine can still be removing
-		// the account's streams directory when the create comes (testnats.AwaitStreamDeleteCleanups).
 		testnats.AwaitStreamDeleteCleanups(t)
 		second := created()
 		require.False(t, first.IsZero())

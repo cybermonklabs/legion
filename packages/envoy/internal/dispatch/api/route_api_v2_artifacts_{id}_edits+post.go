@@ -29,8 +29,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Body: requestBody{Kind: bodyJSON, Type: editArtifactInput{}},
 		Shape: routeShape{
 			Status: http.StatusOK, Response: editArtifactResponse{}, Advice: writeAdvice{},
-			// A document of no issue, or one whose issue advice could not be read, carries the
-			// document half alone (applyEdits, the withRawAdvice arm).
 			OtherAdvice: []any{documentWriteAdvice{}},
 			Refusals: []routeAnswer{
 				{Status: http.StatusConflict, Body: editPreconditionError{}},
@@ -56,8 +54,6 @@ var _ = declareRow(func(s *server) routeRow {
 	}
 })
 
-// editDecodeCapDescription is what both versions of the edits route say of an edit past the decode
-// cap, up to the code each version refuses it with.
 var editDecodeCapDescription = routeDescriptionNumbers.Sprintf("A live document keeps the items its earlier versions "+
 	"deleted, so an edit can leave a live state past the %d items ygo decodes in one update even with small text. When "+
 	"no process may hold the document's room, Dispatch then replaces the stored history with a single update, keeps "+

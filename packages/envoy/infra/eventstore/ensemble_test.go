@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// claimHost is a loopback address of the test's own, released when it ends, so servers of
-// several tests listen on one port each on an address of their own.
 func claimHost(t *testing.T) string {
 	t.Helper()
 	host, err := testport.Claim(testport.ClaimDir(), os.Getpid())
@@ -26,7 +24,6 @@ func claimHost(t *testing.T) string {
 	return host
 }
 
-// testKeeperHosts are the three members the ensemble goldens name.
 var testKeeperHosts = []string{
 	"store-keeper-0.store-keeper.ns.svc.cluster.local",
 	"store-keeper-1.store-keeper.ns.svc.cluster.local",
@@ -92,8 +89,6 @@ func TestKeeperConfigXMLNamesEveryMemberAndTakesItsIDFromTheEnvironment(t *testi
 	}
 }
 
-// fakeKeeper answers mntr on host's Keeper client port with the given server state, as Keeper
-// answers a four-letter word and closes the connection.
 func fakeKeeper(t *testing.T, host, state string) {
 	t.Helper()
 	listener, err := net.Listen("tcp", net.JoinHostPort(host, fmt.Sprint(eventstore.KeeperPort)))

@@ -9,8 +9,6 @@ import (
 	"testing"
 )
 
-// environment is the environment Load reads holding exactly values: a key present is set, even
-// when its value is empty, as os.LookupEnv answers.
 func environment(values map[string]string) func(string) (string, bool) {
 	return func(key string) (string, bool) {
 		value, set := values[key]
@@ -18,12 +16,10 @@ func environment(values map[string]string) func(string) (string, bool) {
 	}
 }
 
-// userFile is the user envoy.json under home when XDG_CONFIG_HOME is unset.
 func userFile(home string) string {
 	return filepath.Join(home, ".config", "legion", "envoy.json")
 }
 
-// checkoutFile is the checkout's envoy.json under cwd.
 func checkoutFile(cwd string) string {
 	return filepath.Join(cwd, ".envoy", "envoy.json")
 }
@@ -360,7 +356,6 @@ func TestLoadIgnoresTheOldCheckoutFile(t *testing.T) {
 		t.Errorf("warnings: got %+v, want only %+v", cfg.Warnings, want)
 	}
 
-	// A .envoy/envoy.json beside it is read, and the old file is not named.
 	mustWrite(t, checkoutFile(cwd), `{"dispatch": {"serverUrl": "https://new.dispatch.example"}}`)
 	cfg, err = Load(environment(nil), LoadOptions{CWD: cwd, HomeDir: t.TempDir()})
 	if err != nil {

@@ -526,8 +526,6 @@ func TestAirlockValuesAnswersEachSlotsRealValue(t *testing.T) {
 			if !held.Expires.Equal(wantExpires) {
 				t.Errorf("expiry = %v, want %v: the minter's own, and none for a stored value", held.Expires, wantExpires)
 			}
-			// The slots the proxy holds values for are exactly the slots the release mints
-			// placeholders for, which is what one walk of the value rather than two buys.
 			release, err := m.Values(t.Context(), grantID, enr, ReleaseCall{})
 			if err != nil {
 				t.Fatalf("Values: %v", err)
@@ -556,7 +554,6 @@ func TestTheProxyPasswordIsTheFirstPairInSortedOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Values: %v", err)
 	}
-	// AWS_KEY sorts before ZULU_TOKEN, and aws-access-key-id before aws-secret-access-key.
 	want := release.Airlock.Names["AWS_KEY"].Slots[SlotAWSAccessKeyID]
 	if release.Airlock.ProxyPassword != want {
 		t.Fatalf("proxy password = %q; want AWS_KEY's %s placeholder %q", release.Airlock.ProxyPassword, SlotAWSAccessKeyID, want)

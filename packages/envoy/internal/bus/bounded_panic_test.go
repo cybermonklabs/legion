@@ -134,9 +134,7 @@ func TestABoundedCallCanRecoverTheOriginalInnerPanic(t *testing.T) {
 func TestAPanicAsABoundedWaitLeavesReachesItsCaller(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// atCtxEnd is a wait that leaves at ctx's end, its Done closed and its error
-		// context.Canceled; otherwise it leaves at its connection's loss, under a ctx that never ends.
+		name     string
 		atCtxEnd bool
 		wait     func(ctx context.Context, call func() (int, error))
 	}{
@@ -144,8 +142,6 @@ func TestAPanicAsABoundedWaitLeavesReachesItsCaller(t *testing.T) {
 			_, _, _ = boundedBeside(ctx, discardLog, func() connWatch { return connWatch{} }, call)
 		}},
 		{"BoundedOn's wait, at its connection's loss", false, func(ctx context.Context, call func() (int, error)) {
-			// A zero Client holds no connection, so lostRequest reads the request lost once the
-			// watch reads its closed event channel.
 			changed := make(chan struct{})
 			close(changed)
 			watch := connWatch{client: &Client{}, conn: &nats.Conn{}, changed: changed}
@@ -180,9 +176,7 @@ func TestAPanicAsABoundedWaitLeavesReachesItsCaller(t *testing.T) {
 func TestABoundedBesideCallsPanicAfterItsWaitEndedEndsTheProcess(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// leave runs the wait on call until it ends without call's answer, once call has started
-		// (started), and returns the wait's error, which wraps want.
+		name  string
 		leave func(call func() (int, error), started <-chan struct{}) error
 		want  error
 	}{
@@ -196,8 +190,6 @@ func TestABoundedBesideCallsPanicAfterItsWaitEndedEndsTheProcess(t *testing.T) {
 			return err
 		}, context.Canceled},
 		{"at its connection's loss", func(call func() (int, error), _ <-chan struct{}) error {
-			// A zero Client holds no connection, so lostRequest reads the request lost once the
-			// watch reads its closed event channel.
 			changed := make(chan struct{})
 			close(changed)
 			watch := connWatch{client: &Client{}, conn: &nats.Conn{}, changed: changed}
@@ -230,16 +222,11 @@ func TestABoundedBesideCallsPanicAfterItsWaitEndedEndsTheProcess(t *testing.T) {
 				t.Fatalf("the wait ended with %v, want %v", err, row.want)
 			}
 			close(release)
-			// Only the call's panic ends this copy. A panic its goroutine swallowed leaves the copy
-			// here until -test.timeout, whose panic the parent does not read as the call's.
 			select {}
 		})
 	}
 }
 
-// requireCarried fails t unless the caller recovered the value the call panicked with and logs
-// holds one ERROR line of the panic, carrying the stack of the call's goroutine, in which frame
-// is the call.
 func requireCarried(t *testing.T, recovered any, logs *logtest.Buffer, frame string) {
 	t.Helper()
 	if recovered != carriedPanic {
@@ -255,23 +242,14 @@ func requireCarried(t *testing.T, recovered any, logs *logtest.Buffer, frame str
 	}
 }
 
-// recoverFrom runs wait and returns what it panicked with, nil when it returned.
 func recoverFrom(wait func()) (recovered any) {
 	defer func() { recovered = recover() }()
 	wait()
 	return nil
 }
 
-// discardLog is the log of a wait whose lines no test reads.
 func discardLog() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
-// panicsAsTheWaitLeaves is a ctx for a wait whose call (its call method) holds until the wait is
-// on its way out, then panics. A wait reads Err once before it starts the call; its next read is
-// the one it makes on its way out, after its last look for a ready answer and before it leaves
-// (the err it hands boundedRun.leave). That read lets the call go on to its panic, waits until the
-// call's goroutine has put the panic in the answer's channel and ended (synctest.Wait), and gives
-// end. done is what Done gives. It implements AfterFunc, as neverEnds does, so
-// context.WithCancelCause starts no goroutine of its own on it.
 type panicsAsTheWaitLeaves struct {
 	context.Context
 	done, started, release chan struct{}
@@ -302,8 +280,6 @@ func (c *panicsAsTheWaitLeaves) call() (int, error) {
 	panic(carriedPanic)
 }
 
-// panicsInABoundedBesideCall and panicsInABoundedCall are the calls the rows bound, named so their
-// frames can be read in the log.
 func panicsInABoundedBesideCall() (int, error) {
 	panic(carriedPanic)
 }
@@ -312,20 +288,12 @@ func panicsInABoundedCall() (int, error) {
 	panic(carriedPanic)
 }
 
-// panicsInANestedBoundedCall is the call the nested row's inner wait bounds, named so its frame
-// can be read in the log.
 func panicsInANestedBoundedCall() (int, error) {
 	panic(carriedPanic)
 }
 
-// carriedPanic is what a call panics with while its wait runs.
 const carriedPanic = "a bounded call panicked"
 
-// latePanic is what the call of TestABoundedBesideCallsPanicAfterItsWaitEndedEndsTheProcess panics
-// with once its wait has ended.
 const latePanic = "a bounded call panicked after its wait ended"
 
-// latePanicChildEnv marks the copy of the test binary that
-// TestABoundedBesideCallsPanicAfterItsWaitEndedEndsTheProcess reads the late panic from: set, the
-// test makes the panic instead of starting a copy.
 const latePanicChildEnv = "ENVOY_BUS_LATE_PANIC_CHILD"

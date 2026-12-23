@@ -160,7 +160,6 @@ func TestApprovalsCountRefusesABadPeriodAndInputItCannotRead(t *testing.T) {
 	if err := os.WriteFile(null, []byte(`null`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// A grant-log line of a day after the period whose lifetime is a string, not a number.
 	outside := filepath.Join(dir, "outside.json")
 	if err := os.WriteFile(outside, []byte(`[{"timestamp": "2026-12-05T10:00:00Z", "jsonPayload": {"message": "broker: grant log", "kind": "request.created",
 		"request_id": "00000000-0000-4000-8000-000000000001", "lifetime_seconds": "900"}}]`), 0o600); err != nil {

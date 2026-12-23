@@ -9,11 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// phaseWorkDay is the fixture's first moment.
 var phaseWorkDay = time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC)
 
-// seedTitledIssueEvent seeds a root issue and one comment event a session wrote on it, stamping the
-// given session title, which the phase-work read resolves.
 func seedTitledIssueEvent(t *testing.T, database *store.Store, issue string, number int, session, title string) {
 	t.Helper()
 	ctx := context.Background()

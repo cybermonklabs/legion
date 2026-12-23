@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// cutMarker is the marker Cause ends a cut text with, n being the storable text's length.
 func cutMarker(n int) string { return " … (cut from " + strconv.Itoa(n) + " bytes)" }
 
 // A cause is at most CauseLimit bytes of storable text. A text up to the limit is kept whole; a
@@ -49,8 +48,6 @@ func TestCauseCutsAStorableTextToTheLimitOnARuneBoundary(t *testing.T) {
 		value: "status 503: a\xffb\xc3",
 		want:  "status 503: a\uFFFDb\uFFFD",
 	}, {
-		// 1,023 bytes and a U+0000 are 1,024 bytes as given and 1,026 once storable, so the
-		// storable text is what is measured and cut.
 		name:  "a U+0000 that makes the storable text pass the limit",
 		value: ascii(1023) + "\x00",
 		want:  ascii(CauseLimit-len(cutMarker(1026))) + cutMarker(1026),
@@ -77,7 +74,6 @@ func TestCauseLeavesOutWholeAMultibyteCharacterAcrossTheCut(t *testing.T) {
 	for _, character := range []string{"é", "€", "😀"} {
 		for into := 1; into < len(character); into++ {
 			t.Run(character+" cut after byte "+strconv.Itoa(into), func(t *testing.T) {
-				// The character starts into bytes before the cut, so the cut lands inside it.
 				head := strings.Repeat("a", at-into)
 				value := head + character + strings.Repeat("b", total-len(head)-len(character))
 				got := Cause(value)
@@ -112,7 +108,6 @@ func TestTheCauseIsTheFirstFailureNoted(t *testing.T) {
 		t.Fatalf("after two failures: sent %v, failed %v, cause %q; want the first", sent, failed, cause)
 	}
 
-	// No attempt: nothing to note on, and nothing panics.
 	plain := context.Background()
 	NoteSent(plain)
 	NoteFailure(plain, errors.New("noted on nothing"))
@@ -148,7 +143,6 @@ func TestAHeldScopesNotesReachTheAttemptOnlyWhenKept(t *testing.T) {
 		NoteSent(held)
 		NoteFailure(held, failure)
 		scope.Drop()
-		// Notes after the scope settled follow its choice.
 		NoteFailure(held, errors.New("after the drop"))
 		scope.Keep()
 		if sent, failed, cause := attempt.Outcome(); !sent || failed || cause != "" {
@@ -266,8 +260,6 @@ func TestAHeldScopeReachedGitHubBySendingOrByAFailure(t *testing.T) {
 	})
 }
 
-// countedError is an error that counts the calls of its Error(), so a test sees whether a note
-// made its text.
 type countedError struct{ calls int }
 
 func (e *countedError) Error() string {
@@ -332,7 +324,6 @@ func TestANoteThatCannotBeTheCauseMakesNoText(t *testing.T) {
 	})
 }
 
-// recorded is one call of a test's Recorder.
 type recorded struct {
 	read      Read
 	succeeded bool
@@ -363,7 +354,6 @@ func TestFinishRecordsTheAttemptsOutcome(t *testing.T) {
 		record: true,
 		want:   &recorded{read: CIReconcile, cause: failure.Error(), deadline: true},
 	}, {
-		// A request a recorded limit held is noted though nothing was sent.
 		name:   "a failure noted with nothing sent",
 		note:   func(ctx context.Context) { NoteFailure(ctx, failure) },
 		record: true,
@@ -455,7 +445,6 @@ func TestBeginNamesThePassesCallerKindAndTheReadFinishRecords(t *testing.T) {
 	}
 }
 
-// loadAnswer is what one of the test's loads of the record answers.
 type loadAnswer struct {
 	rows []Recorded
 	err  error
@@ -486,7 +475,6 @@ func TestCopyLoadsAtStartAndAfterAWakeAndKeepsItsCopyOnAFailedLoad(t *testing.T)
 		defer close(ran)
 		copied.Run(ctx, load, wake, slog.New(logs))
 	}()
-	// started waits for the next load, which begins only after the one before it has ended.
 	started := func(what string) {
 		t.Helper()
 		if bounded := testwait.Receive(t, what+": a load to start", calls); !bounded {

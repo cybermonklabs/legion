@@ -14,29 +14,18 @@ import (
 )
 
 const (
-	// replicaConnectionName is the connection name of a Cloud SQL instance the component does not
-	// make, as a consumer's replica's connectionName gives it: the instance example-replica of
-	// project example-project in us-central1.
-	replicaConnectionName = "example-project:us-central1:example-replica"
-	// domainScopedConnectionName is an instance of a domain-scoped project, whose connection name
-	// has four parts: the domain, the project, the region and the instance.
+	replicaConnectionName      = "example-project:us-central1:example-replica"
 	domainScopedConnectionName = "example.com:example-project:us-central1:example-replica"
-	// randomPasswordType is the random provider's RandomPassword, every generated secret's type.
-	randomPasswordType = "random:index/randomPassword:RandomPassword"
-	// databaseInstanceURNPart is what the URN of any DatabaseInstance the component registers
-	// holds.
-	databaseInstanceURNPart = "$" + sqlInstanceType + "::"
+	randomPasswordType         = "random:index/randomPassword:RandomPassword"
+	databaseInstanceURNPart    = "$" + sqlInstanceType + "::"
 )
 
-// existingDatabaseInstanceArgs is dispatchArgs with existingDatabaseInstance naming the replica.
 func existingDatabaseInstanceArgs() *gcp.DispatchArgs {
 	args := dispatchArgs()
 	args.ExistingDatabaseInstance = pulumi.String(replicaConnectionName)
 	return args
 }
 
-// proxyConnectionName is the app pod's cloud-sql-proxy sidecar's last argument, the connection
-// name of the instance it connects to.
 func proxyConnectionName(t *testing.T, m *pulumitest.Mocks) any {
 	t.Helper()
 	args := proxyContainer(t, deploymentPodTemplate(t, m, "example-dispatch"))["args"].([]any)
@@ -182,8 +171,6 @@ func TestDispatchRefusesAnExistingDatabaseInstanceThatIsNoConnectionName(t *test
 			_, err := runDispatch(t, args, true)
 			require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: existingDatabaseInstance")
 			requireInputError(t, err, "existingDatabaseInstance")
-			// Every string holds the empty one, so only a value with something in it can be looked
-			// for in the refusal.
 			if row.value != "" {
 				require.NotContains(t, err.Error(), row.value, "the refusal quotes the value")
 			}

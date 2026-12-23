@@ -22,9 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// seedLinkIssues writes project LINK, whose default repository is acme/widgets, and its issues
-// LINK-1 to LINK-<count>, each at its key as its board rank: below ten issues, a lower number
-// ranks higher in the window.
 func seedLinkIssues(t *testing.T, ctx context.Context, pool *store.Pool, count int) {
 	t.Helper()
 	seedProjectRepository(t, ctx, pool, "LINK", "Link", "acme/widgets")
@@ -38,8 +35,6 @@ func seedLinkIssues(t *testing.T, ctx context.Context, pool *store.Pool, count i
 	}
 }
 
-// seedReadHead writes the head row of repo#number (open, closed or merged) as a complete
-// read left it: read now, credited to issue ("" for nobody) by its title.
 func seedReadHead(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, state, issue string) {
 	t.Helper()
 	read := time.Now()
@@ -54,17 +49,10 @@ func seedReadHead(t *testing.T, ctx context.Context, pool *store.Pool, repo stri
 	}
 }
 
-// windowAttributor is the Attributor of a process whose merge window runs for acme/widgets alone:
-// what marks a link as the API of such a process does (Attributor.WithMergeWindow).
 func windowAttributor() *Attributor {
 	return NewAttributor().WithMergeWindow([]string{"acme/widgets"})
 }
 
-// linkPull makes issue the one issue that links url, as an issue write stores its links
-// (issue_external_links), owing in the same transaction the merge window's reads that change owes
-// (Attributor.QueueLinkedReads), and then marks the pull request's head row as that write does
-// after its commit (Attributor.LeaveLinkedHeadsUnread), in a process whose merge window runs for
-// acme/widgets.
 func linkPull(t *testing.T, ctx context.Context, pool *store.Pool, issue string, urls ...string) {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
@@ -83,9 +71,6 @@ func linkPull(t *testing.T, ctx context.Context, pool *store.Pool, issue string,
 	commitLinkChange(t, ctx, pool, tx, windowAttributor(), urls)
 }
 
-// markLinks is an issue write's change of the links urls as a process whose Attributor is a
-// leaves it, the links themselves aside: the merge window's reads owed in a transaction of its
-// own, then the head rows left unread after its commit.
 func markLinks(t *testing.T, ctx context.Context, pool *store.Pool, a *Attributor, urls ...string) {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
@@ -96,9 +81,6 @@ func markLinks(t *testing.T, ctx context.Context, pool *store.Pool, a *Attributo
 	commitLinkChange(t, ctx, pool, tx, a, urls)
 }
 
-// commitLinkChange owes on tx, last, the merge window's reads the change of the links urls owes
-// (Attributor.QueueLinkedReads), commits tx, and then leaves the pull requests' head rows unread
-// (Attributor.LeaveLinkedHeadsUnread), as api's writeIssue does.
 func commitLinkChange(t *testing.T, ctx context.Context, pool *store.Pool, tx pgx.Tx, a *Attributor, urls []string) {
 	t.Helper()
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
@@ -182,7 +164,6 @@ func testHeadAndUncommittedLink(t *testing.T, reopen bool) {
 	}
 }
 
-// headIssue is a head row's issue and whether a read has decided it, as one line.
 func headIssue(row storedHead) string {
 	issue, read := "no issue", "unread"
 	if row.IssueKey != nil {
@@ -246,8 +227,6 @@ func TestALinkMarkWakesTheWindowRefreshOfItsRepositoryAlone(t *testing.T) {
 	}
 }
 
-// linkTestPull is GitHub's answer to the REST read of open pull request acme/widgets#number,
-// titled title, from a branch of acme/widgets.
 func linkTestPull(number int, title string) map[string]any {
 	return map[string]any{
 		"number": number, "title": title, "body": "", "html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
@@ -257,8 +236,6 @@ func linkTestPull(number int, title string) map[string]any {
 	}
 }
 
-// windowRESTReads is how many REST reads of each pull request the window test's fake GitHub has
-// answered, keyed by "owner/repo#number".
 func windowRESTReads(fake *windowTestGitHub) map[string]int {
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
@@ -442,8 +419,6 @@ func TestALinkThatOvertakesTheWindowsReadIsReadAgain(t *testing.T) {
 	}
 }
 
-// pauseAfterQuery pauses after the first matching SQL statement answers, whether it was sent
-// alone or in a batch. Closing release lets the caller continue.
 type pauseAfterQuery struct {
 	sql     string
 	once    sync.Once
@@ -597,7 +572,6 @@ func TestAnOlderCommitReadCannotReplaceACompletedLinkRead(t *testing.T) {
 		mustEncode(t, w, []any{payload})
 	})
 
-	// The results route can finish its GitHub read before the newer link is written.
 	pulls, err := r.attributor.ReadCommitPulls(ctx, pool, r.github, nil, repo, "head-20", time.Now())
 	if err != nil || !pulls.AtHead || len(pulls.Heads) != 1 || !pulls.Heads[0].AttributionComplete ||
 		pulls.Heads[0].IssueKey == nil || *pulls.Heads[0].IssueKey != "LINK-3" {
@@ -764,8 +738,6 @@ func TestALinkChangeDuringAHeadReadLeavesTheRowForAnotherRead(t *testing.T) {
 	}
 }
 
-// linkReadOwed is whether the merge window owes repo#number the read an issue link asked for
-// (pull_request_link_reads).
 func linkReadOwed(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int) bool {
 	t.Helper()
 	var owed bool
@@ -776,8 +748,6 @@ func linkReadOwed(t *testing.T, ctx context.Context, pool *store.Pool, repo stri
 	return owed
 }
 
-// seedWindowRepository records the window's last complete read of acme/widgets as just now, at
-// main's head "base", with ci-ok required.
 func seedWindowRepository(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `
@@ -787,7 +757,6 @@ func seedWindowRepository(t *testing.T, ctx context.Context, pool *store.Pool) {
 	}
 }
 
-// setIssueRank gives issue key the board rank rank.
 func setIssueRank(t *testing.T, ctx context.Context, pool *store.Pool, key, rank string) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `update issues set rank = $2 where key = $1`, key, rank); err != nil {
@@ -795,10 +764,6 @@ func setIssueRank(t *testing.T, ctx context.Context, pool *store.Pool, key, rank
 	}
 }
 
-// seedReadyPull writes acme/widgets#number as a ready pull request of the window: open at
-// head-<number> on main, read and credited to issue by its title, alice's approval at that head as
-// a writers-only read returns one, and a settlement of its checks there in which each check the
-// window's repository requires passed (recordGreenSettlement).
 func seedReadyPull(t *testing.T, ctx context.Context, pool *store.Pool, number int, issue string) {
 	t.Helper()
 	head := fmt.Sprintf("head-%d", number)
@@ -808,11 +773,6 @@ func seedReadyPull(t *testing.T, ctx context.Context, pool *store.Pool, number i
 	recordGreenSettlement(t, ctx, pool, number, head)
 }
 
-// windowSnapshotNow is the moment a test hands LoadWindowSnapshot: the database's clock, which
-// stamps the repository's last complete read (merge_window_repositories.read_at,
-// seedWindowRepository and the pass's windowClock), so the snapshot's bound on that read's age
-// (mergewindow.GitHubReadBound) compares two readings of one clock, never the process's clock
-// against the database's.
 func windowSnapshotNow(t testing.TB, ctx context.Context, pool *store.Pool) time.Time {
 	t.Helper()
 	var now time.Time
@@ -822,16 +782,11 @@ func windowSnapshotNow(t testing.TB, ctx context.Context, pool *store.Pool) time
 	return now
 }
 
-// windowVerdicts is each head of acme/widgets as the merge window judges it now, from the snapshot
-// the evaluator loads (Attributor.LoadWindowSnapshot) through the process's Attributor, at the
-// database's clock (windowSnapshotNow), with every conflict question answered a conflict: its
-// conclusion and its title.
 func windowVerdicts(t *testing.T, ctx context.Context, pool *store.Pool) map[string]string {
 	t.Helper()
 	return windowVerdictsBy(t, ctx, pool, windowAttributor())
 }
 
-// windowVerdictsBy is windowVerdicts from the snapshot a loads.
 func windowVerdictsBy(t *testing.T, ctx context.Context, pool *store.Pool, a *Attributor) map[string]string {
 	t.Helper()
 	s, err := a.LoadWindowSnapshot(ctx, pool, "acme/widgets", windowSnapshotNow(t, ctx, pool))
@@ -850,7 +805,6 @@ func windowVerdictsBy(t *testing.T, ctx context.Context, pool *store.Pool, a *At
 	return verdicts
 }
 
-// requireVerdicts fails the test unless got is want.
 func requireVerdicts(t *testing.T, step string, got, want map[string]string) {
 	t.Helper()
 	if !maps.Equal(got, want) {
@@ -858,7 +812,6 @@ func requireVerdicts(t *testing.T, step string, got, want map[string]string) {
 	}
 }
 
-// windowFree is the conclusion and title of a merge-window pass of pull request n.
 func windowFree(n int) string {
 	return fmt.Sprintf("success No ready pull request of higher delivery rank conflicts with #%d", n)
 }
@@ -997,8 +950,6 @@ func TestTheWindowsEvaluatorWakesWhenALinkReadIsOwedAndWhenItEnds(t *testing.T) 
 	fake.restRefused = true
 	fake.mu.Unlock()
 	evaluator := listenConn(t, ctx, r.pool, mergewindow.MergeWindowChannel)
-	// wakes is how often the evaluator was woken since the last count: what the listener receives
-	// before a marker notified after the test's writes committed (notificationsBeforeMarker).
 	wakes := func() int {
 		return len(notificationsBeforeMarker(t, ctx, r.pool, evaluator, mergewindow.MergeWindowChannel))
 	}
@@ -1020,7 +971,6 @@ func TestTheWindowsEvaluatorWakesWhenALinkReadIsOwedAndWhenItEnds(t *testing.T) 
 	fake.mu.Lock()
 	fake.restRefused = false
 	fake.mu.Unlock()
-	// The refused read's wait has passed.
 	if _, err := r.pool.Exec(ctx, `
 		update pull_request_link_reads set due_at = clock_timestamp() - interval '1 second'
 		where repo = 'acme/widgets' and number = 20`); err != nil {
@@ -1081,8 +1031,6 @@ func TestLinkReadsPastTheCapFromOneWakeEndBeforeThePeriodicPass(t *testing.T) {
 		}
 		return left
 	}
-	// The links' one wake: the loop's gap, then a refresh that reads windowHeadReads of them and
-	// asks for another; the loop's next gap, then the refresh that reads the last.
 	run.clock.Set(run.nextGap(t, "the loop's gap before the refresh the links' wake asks for"))
 	run.clock.Set(run.nextGap(t, "the loop's gap before the refresh a refresh of windowHeadReads reads asks for"))
 	waitFor(t, func() bool { return len(owed()) == 0 }, func() string {
@@ -1099,8 +1047,6 @@ func TestLinkReadsPastTheCapFromOneWakeEndBeforeThePeriodicPass(t *testing.T) {
 	}
 }
 
-// windowRepositoryRead is whether the window has recorded a complete read of repo
-// (merge_window_repositories).
 func windowRepositoryRead(t *testing.T, ctx context.Context, pool *store.Pool, repo string) bool {
 	t.Helper()
 	var read bool
@@ -1220,8 +1166,8 @@ func TestAStampOnlyAnswerLeavesTheLinkReadOwed(t *testing.T) {
 		name    string
 		refuse  func(*windowTestGitHub)
 		restore func(*windowTestGitHub)
-		reads   int  // the REST reads of #20 that the refused refreshes make
-		noToken bool // no installation token is minted while GitHub refuses
+		reads   int
+		noToken bool
 	}{
 		{"a 403 that is no rate limit", func(g *windowTestGitHub) { g.restForbidden = true }, func(g *windowTestGitHub) { g.restForbidden = false }, 1, false},
 		{"no installation", func(g *windowTestGitHub) { g.app.answerInstallation("acme/widgets", http.StatusNotFound) },
@@ -1232,9 +1178,6 @@ func TestAStampOnlyAnswerLeavesTheLinkReadOwed(t *testing.T) {
 			t.Parallel()
 			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 			ctx := t.Context()
-			// The window's last complete read of acme/widgets, as the window's records hold it, with
-			// no read of GitHub: the reconcile's client asks GitHub for nothing before the refreshes
-			// below, so the installation lookup the "no installation" row answers 404 is the first.
 			seedWindowRepository(t, ctx, r.pool)
 			seedLinkIssues(t, ctx, r.pool, 3)
 			seedReadyPull(t, ctx, r.pool, 20, "LINK-1")
@@ -1265,7 +1208,6 @@ func TestAStampOnlyAnswerLeavesTheLinkReadOwed(t *testing.T) {
 			fake.mu.Lock()
 			row.restore(fake)
 			fake.mu.Unlock()
-			// The refused read's wait has passed.
 			if _, err := r.pool.Exec(ctx, `
 				update pull_request_link_reads set due_at = clock_timestamp() - interval '1 second'
 				where repo = 'acme/widgets' and number = 20`); err != nil {
@@ -1329,7 +1271,6 @@ func TestARefusedCommitReadDoesNotSettleARemovedLink(t *testing.T) {
 	ctx := t.Context()
 	seedWindowRepository(t, ctx, r.pool)
 	seedLinkIssues(t, ctx, r.pool, 3)
-	// The board's order the other way round: LINK-3 highest, LINK-1 lowest.
 	setIssueRank(t, ctx, r.pool, "LINK-1", "c")
 	setIssueRank(t, ctx, r.pool, "LINK-2", "b")
 	setIssueRank(t, ctx, r.pool, "LINK-3", "a")

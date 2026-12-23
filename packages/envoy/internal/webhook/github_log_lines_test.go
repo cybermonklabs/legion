@@ -29,10 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// publishedLine is the github published line of a push of sharedDelivery on topic, from the App
-// targetID, with the stream's answer result to a publish that was not sent again, of a route with
-// no bodies (body=none) whose delivery's body is bodyBytes long. The delivery, the key and the hook
-// target's id are logged quoted (%q).
 func publishedLine(topic, targetID, result string, bodyBytes int) string {
 	return fmt.Sprintf("github published delivery=%q event=push action= topic=%s key=%q target_id=%q result=%s resent=false body=none body_bytes=%d",
 		sharedDelivery, topic, "github."+sharedDelivery, targetID, result, bodyBytes)
@@ -154,9 +150,6 @@ func TestAGitHubDeliveryWithNoHookTargetIsPublishedWithAnEmptyTarget(t *testing.
 	}
 }
 
-// capturedLog reads the lines written to the standard logger since the buffer was created or last
-// reset. Concurrent writes from other goroutines (such as NATS reconnect callbacks) share the
-// embedded logtest.Buffer's mutex; Reset and String are called on the test goroutine alone.
 type capturedLog struct {
 	logtest.Buffer
 	from int
@@ -172,8 +165,6 @@ func (l *capturedLog) String() string {
 	return l.Buffer.String()[l.from:]
 }
 
-// captureLog sends the standard logger to a synchronized buffer with no date or time until the test
-// ends, and answers the buffer.
 func captureLog(t *testing.T) *capturedLog {
 	t.Helper()
 	var logged capturedLog
@@ -184,7 +175,6 @@ func captureLog(t *testing.T) *capturedLog {
 	return &logged
 }
 
-// linesStarting are the lines of logged that start with prefix, in order.
 func linesStarting(logged string, prefix string) []string {
 	var lines []string
 	for line := range strings.SplitSeq(logged, "\n") {
@@ -195,8 +185,6 @@ func linesStarting(logged string, prefix string) []string {
 	return lines
 }
 
-// logFields splits a log line into its key=value fields as a reader of the listener's log does:
-// at spaces outside a double-quoted value, a quoted value's backslash escaping the next byte.
 func logFields(line string) []string {
 	var fields []string
 	var field strings.Builder
@@ -219,7 +207,6 @@ func logFields(line string) []string {
 	return append(fields, field.String())
 }
 
-// fieldCount is how many of fields have key.
 func fieldCount(fields []string, key string) int {
 	n := 0
 	for _, field := range fields {
@@ -267,8 +254,6 @@ func TestAForgedHookTargetHeaderAddsNoFieldToTheGitHubLines(t *testing.T) {
 		if n := fieldCount(fields, "target_id"); n != 1 || !slices.Contains(fields, "target_id="+strconv.Quote(forgedTarget)) {
 			t.Errorf("a reader of %q finds %d target_id= fields, want one holding %q whole", line, n, forgedTarget)
 		}
-		// A published line writes one result= of its own, and a key built from the delivery; the
-		// sender line writes neither.
 		want := 0
 		if strings.HasPrefix(line, "github published ") {
 			want = 1
@@ -423,7 +408,6 @@ func TestAMergeGroupsPublishedLineNamesItsHeadBaseAndReason(t *testing.T) {
 		group := row.body["merge_group"].(map[string]any)
 		for i, line := range lines {
 			fields := logFields(line)
-			// The fields every line has, then the group's five, in the order the line writes them.
 			want := []string{
 				"delivery=" + strconv.Quote(row.delivery), "event=merge_group", "action=" + row.action, "topic=" + topics[i],
 				"key=" + strconv.Quote("github."+row.delivery), "target_id=" + strconv.Quote("5341240"), "result=stored", "resent=false",

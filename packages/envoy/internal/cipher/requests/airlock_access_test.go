@@ -52,9 +52,6 @@ func TestAnAccessPlaceholderIsMintedOnceAndGoesWithTheGrant(t *testing.T) {
 		t.Fatalf("the grant holds %d rows; want the release's %d and the one access row", len(rows), len(released))
 	}
 
-	// The row goes with the grant: it opens a connection of that grant, and the name it opens
-	// carries the slot the exchange was encoded into, which is what lets another pod serve a
-	// request that carries this placeholder.
 	conn, err := m.AirlockConnection(t.Context(), first)
 	if err != nil {
 		t.Fatalf("AirlockConnection with the access placeholder: %v", err)
@@ -66,14 +63,10 @@ func TestAnAccessPlaceholderIsMintedOnceAndGoesWithTheGrant(t *testing.T) {
 		t.Fatalf("the connection's AUTO_TOKEN slots = %v; want %s holding %q", conn.Names["AUTO_TOKEN"].Slots, accessSlot, first)
 	}
 
-	// A slot that is no access slot is refused: every other slot of a name is the broker's own
-	// to mint, and this is the one the proxy writes.
 	if _, err := m.AirlockAccessPlaceholder(t.Context(), grantID, "AUTO_TOKEN", SlotValue); err == nil {
 		t.Fatalf("AirlockAccessPlaceholder minted a %q slot; want a refusal", SlotValue)
 	}
 
-	// And it ends with the grant, as every placeholder of it does, and goes with the grant's rows
-	// once the sweep no longer keeps them.
 	if err := m.RevokeGrant(t.Context(), grantID, enr, nil); err != nil {
 		t.Fatalf("revoke the grant: %v", err)
 	}

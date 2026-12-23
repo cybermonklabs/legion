@@ -85,9 +85,6 @@ type claimsSubject struct {
 // machine's as the actor.
 func claimsDecider(t *testing.T) (*Provider, []claimsSubject) {
 	t.Helper()
-	// The keys are never read: decide verifies no signature. It checks a token's audience against
-	// the configured issuer's (audience, hasAudience), and the library, which is what resolves a
-	// token's key, is not in this call at all.
 	unread := oidc.NewKeysAt("https://keys.example/unread")
 	cluster := []oidc.NamedIssuer{{URL: claimsIssuer}}
 	pods, err := kubernetes.New(kubernetes.Config{
@@ -99,8 +96,6 @@ func claimsDecider(t *testing.T) (*Provider, []claimsSubject) {
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
 	}
-	// The person's own token is checked against Google's issuer too, under the device-flow
-	// client's audience; the actor token below is the machine's, under Google's own.
 	machines, err := google.New(google.Config{
 		Issuer: claimsGoogleIssuer, Keys: unread, Audience: claimsGoogleAudience, PersonAudience: claimsDeviceAudience,
 		SignInDomain: claimsSignInDomain, Machines: []google.GoogleEntry{{Account: claimsGoogleAccount, Service: claimsGoogleService}},
@@ -108,7 +103,6 @@ func claimsDecider(t *testing.T) (*Provider, []claimsSubject) {
 	if err != nil {
 		t.Fatalf("google.New: %v", err)
 	}
-	// The result entry's workflow, whose runs write that project's results and nothing else.
 	runs, err := github.New(github.Config{
 		Issuer: claimsGitHubIssuer, Keys: unread, Audience: claimsGitHubAudience,
 		Results: []github.ResultEntry{{
@@ -236,13 +230,10 @@ func decideOn(t *testing.T, provider *Provider, subject claimsSubject, session *
 		request.Form.Set(formRequestedTokenType, subject.requested)
 	}
 	if subject.cut != "" {
-		// Where the library puts the scopes a request names, which is where decide looks for read.
 		request.RequestedScope = oauth2.Arguments{oauthwire.ScopeRead}
 		request.Form.Set(oauthwire.FormAsOf, subject.cut)
 	}
 	if subject.actor != nil {
-		// Where the library puts an actor token it has validated, which decide reads a person's
-		// sign-in through (rfc8693.CustomJWTTypeHandler).
 		session.SetActorToken(subject.actor)
 	}
 	if _, err := provider.decide(context.Background(), request, subject.token); err != nil {

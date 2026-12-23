@@ -94,8 +94,6 @@ func seedModeStagings(t *testing.T, pool *store.Pool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Both resumable writes are ready before the step: a new push and an old ref
-	// deletion. Inactive modes must ignore persisted intents, not only new groups.
 	for _, row := range []struct {
 		id    string
 		ended bool
@@ -194,7 +192,6 @@ func TestMergeBotStageReadsTheSeededSentPushsRun(t *testing.T) {
 	bot.OnPass(t.Context(), botRepo)
 	bot.Step(t.Context())
 	read, writes := g.requests()
-	// The request log holds the path alone; the reader asks it for the push runs (EventRuns).
 	if !slices.Contains(read, "GET /repos/"+botRepo+"/actions/workflows/ci.yaml/runs") {
 		t.Fatalf("stage-mode bot did not read the seeded push's run: reads=%v writes=%v", read, writes)
 	}
@@ -204,7 +201,6 @@ func TestMergeBotStageWritesOnlyStagingRefs(t *testing.T) {
 	database := storetest.Open(t)
 	seedModeStagings(t, database.Pool)
 	g, client := newRecordingGitHub(t)
-	// The staging's push reads its member's changed files, which choose its access.
 	g.pull(1, time.Time{}, "a/a.go")
 	paths := &modeWritePaths{}
 	records := mergebotstore.New(database.Pool)

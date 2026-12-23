@@ -28,8 +28,6 @@ func TestMain(m *testing.M) {
 	os.Exit(status)
 }
 
-// migratedStore is a store with every migration applied, its reader running and a user of each
-// reader role, on the servers the environment names (telemetrytest.EnvOptions).
 func migratedStore(t *testing.T) *telemetrytest.Store {
 	t.Helper()
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
@@ -38,9 +36,6 @@ func migratedStore(t *testing.T) *telemetrytest.Store {
 	return store
 }
 
-// migratedStoreWith is migratedStore on servers of its own, which telemetrytest.Start makes with
-// options: for a test whose store needs another size than the shared servers'
-// (telemetrytest.Options.ClickHouseMemory).
 func migratedStoreWith(t *testing.T, options telemetrytest.Options) *telemetrytest.Store {
 	t.Helper()
 	store := telemetrytest.Start(t, options)
@@ -101,8 +96,6 @@ func TestStoreFixtureResetsTheDatabaseAndStreams(t *testing.T) {
 	})
 }
 
-// reaches reports whether a publish on lane is stored: the CI stream's lane always, and a
-// notification lane where the listener's stream, as testnatsstream.Provision makes it, captures it.
 func reaches(store *telemetrytest.Store, lane string) bool {
 	return lane == testnatsstream.CIFilter || slices.Contains(store.Carried, lane)
 }
@@ -161,8 +154,6 @@ func TestOneRecord(t *testing.T) {
 	}
 }
 
-// caseCount is the counts of table that the case testdata/one-record/<name> answered, failing t
-// where it answered none, or no owner id there.
 func caseCount(t *testing.T, counts map[string]telemetrytest.CaseCounts, name, table string) telemetrytest.TableCounts {
 	t.Helper()
 	n, ok := counts[absolute(t, filepath.Join("testdata", "one-record", name))][table]
@@ -172,10 +163,6 @@ func caseCount(t *testing.T, counts map[string]telemetrytest.CaseCounts, name, t
 	return n
 }
 
-// caseDirs are the cases under testdata/one-record and the one TELEMETRY_RIG_EVENTS names
-// (packages/envoy/scripts/telemetry-rig.sh sets it), each once, as absolute paths: the named case
-// is one of those where it holds the same files (telemetrytest.SameCase), as a case under Bazel's
-// runfiles does the checkout's.
 func caseDirs(t *testing.T) []string {
 	t.Helper()
 	entries, err := os.ReadDir(filepath.Join("testdata", "one-record"))
@@ -202,7 +189,6 @@ func caseDirs(t *testing.T) []string {
 	return dirs
 }
 
-// absolute is path made absolute.
 func absolute(t *testing.T, path string) string {
 	t.Helper()
 	abs, err := filepath.Abs(path)

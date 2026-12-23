@@ -84,9 +84,6 @@ func TestTheBucketAgeAdviceNamesWhoMayRaiseTheAge(t *testing.T) {
 	}
 }
 
-// startBucketAgeListener starts a listener as machineID on the NATS at uri and returns once it is
-// healthy and has logged its ready line. That line comes after the start's session bucket check
-// in the same goroutine, so the output read after it holds every line that check wrote.
 func startBucketAgeListener(t *testing.T, binary, uri, machineID string) *listenerProcess {
 	t.Helper()
 	listener := startListenerProcess(t, binary, uri, machineID)
@@ -95,8 +92,6 @@ func startBucketAgeListener(t *testing.T, binary, uri, machineID string) *listen
 	return listener
 }
 
-// sessionAgeWarnings is every WARN line of the listener's output that is about the session
-// bucket's age: a JSON record at WARN that names ENVOY_SESSION_MAX_AGE or session_max_age.
 func sessionAgeWarnings(p *listenerProcess) []string {
 	var warnings []string
 	for line := range strings.SplitSeq(p.Output.String(), "\n") {
@@ -111,7 +106,6 @@ func sessionAgeWarnings(p *listenerProcess) []string {
 	return warnings
 }
 
-// bucketAgeHealth is the listener's healthy /healthz answer, decoded.
 func bucketAgeHealth(t *testing.T, p *listenerProcess) map[string]any {
 	t.Helper()
 	status, body := do(t, mustRequest(t, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(p.port)+"/healthz"))

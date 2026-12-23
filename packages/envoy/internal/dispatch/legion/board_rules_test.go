@@ -7,21 +7,13 @@ import (
 	"time"
 )
 
-// laterPhase is a phase no column holds and no daemon reports today: one a later daemon adds,
-// which every card rule answers as it answers a phase it cannot place.
 const laterPhase = "a_phase_a_later_daemon_adds"
 
-// The slots the rows below hold of their own: a slot under the cap, and the slot of a P0 holder
-// above it. The daemon starts a P0 issue outside a full cap and counts it in admission.p0Holders;
-// the card rules read whether an issue holds a slot of its own and never its number nor the cap,
-// so a P0 holder answers as every slot holder does. Its slot here is numbered past a cap of six.
 var (
 	underTheCap = new(3)
 	aboveTheCap = new(6)
 )
 
-// The moments the waiting rows read: when an issue entered its phase, when a person was asked,
-// and when the person answered.
 var (
 	rulesEntered  = time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC)
 	rulesAsked    = time.Date(2026, 11, 3, 8, 0, 0, 0, time.UTC)
@@ -96,8 +88,6 @@ func TestTheWaitForAMergedIssuesChecksHasAColumnOfItsOwn(t *testing.T) {
 	}
 }
 
-// slotUseRow is one row of the slot rule's state table: the plain values its one reader, the
-// board's cards, passes, which are the whole input, and the use the rule answers.
 type slotUseRow struct {
 	name       string
 	phase      string
@@ -107,9 +97,6 @@ type slotUseRow struct {
 	use        string
 }
 
-// slotUseRows is the slot rule's state table: the five uses a slot an issue holds of its own is
-// put to, and the empty answer for an issue that holds no slot, with a row for every phase and
-// rows for a P0 holder above the cap.
 var slotUseRows = []slotUseRow{
 	{"a worker is in a turn", PhaseImplementing, []string{"implementer"}, underTheCap, false, SlotUseWorking},
 	{"an architect is in a turn", PhaseAccepting, []string{"architect"}, underTheCap, true, SlotUseWorking},
@@ -128,18 +115,11 @@ var slotUseRows = []slotUseRow{
 	{"nobody is in a turn in retro", PhaseRetro, nil, underTheCap, false, SlotUseBetweenTurns},
 	{"a merger is in a turn", PhaseMerging, []string{"merger"}, underTheCap, false, SlotUseWorking},
 	{"a child of the tree works while the merge waits", PhaseAwaitingMerge, nil, underTheCap, true, SlotUseHeldChildren},
-	// A merged issue whose close waits for its checks holds no slot: the daemon gives none to
-	// `verifying`.
 	{"a merged issue waiting for its checks holds no slot", PhaseVerifying, nil, nil, false, ""},
-	// A parent waiting on its children keeps no slot: the daemon gives it none while it waits, so
-	// it carries no use, even while a child of its tree works.
 	{"a parent waits on its children", PhaseAwaitingChildren, nil, nil, true, ""},
-	// The daemon keeps a held root's slot (its own state.json holds LEGION-210 in `held` with a
-	// slot), and nobody of it is in a turn in a phase of its own.
 	{"a held root keeps its slot", PhaseHeld, nil, underTheCap, false, SlotUseBetweenTurns},
 	{"a finished issue holds no slot", PhaseDone, nil, nil, false, ""},
 	{"a slot holder in a phase a later daemon adds", laterPhase, nil, underTheCap, false, SlotUseBetweenTurns},
-	// A P0 holder above the cap answers as every slot holder does.
 	{"a P0 holder above the cap is in a turn", PhaseImplementing, []string{"implementer"}, aboveTheCap, false, SlotUseWorking},
 	{"a P0 holder above the cap holds its slot for a child that works", PhaseAccepting, nil, aboveTheCap, true, SlotUseHeldChildren},
 	{"a P0 holder above the cap waits on a person", PhaseAwaitingPerson, nil, aboveTheCap, false, SlotUseHeldPerson},
@@ -172,9 +152,6 @@ func TestARootInAcceptingHoldsItsSlotForAChildAtAStep(t *testing.T) {
 	}
 }
 
-// waitingRow is one row of the waiting rule's state table: what the rule reads of one issue, and
-// the reason it answers, "" where it answers that the issue waits for nothing, with the moment
-// the wait began.
 type waitingRow struct {
 	name   string
 	in     WaitingInput
@@ -182,10 +159,6 @@ type waitingRow struct {
 	since  time.Time
 }
 
-// cardWaitingRows is the waiting rule's state table: the four reasons an issue waits for, and the
-// nil answer for an issue that waits for nothing, with a row for every phase and rows for a P0
-// holder above the cap. Since is the phase entry, and the moment a person was asked where the
-// issue waits for that person.
 var cardWaitingRows = []waitingRow{
 	{
 		name:   "ready for the daemon to start it",
@@ -229,14 +202,10 @@ var cardWaitingRows = []waitingRow{
 		reason: WaitingPerson, since: rulesAsked,
 	},
 	{
-		// Neither the line nor the Queue column nor the awaiting-a-person column holds it.
 		name: "it is at work in its own slot",
 		in:   WaitingInput{Phase: PhaseImplementing, Column: ColumnImplementing, PhaseSince: &rulesEntered},
 	},
 	{
-		// A parent waits on its children and on no slot. The daemon lists it as blocked on its open
-		// children (admission.blocked), which the waiting line answers as its BlockedBy, and its
-		// card stands in its own column, neither in the line nor in the Queue.
 		name: "a parent waits on its open children",
 		in: WaitingInput{
 			Phase: PhaseAwaitingChildren, Column: ColumnAwaitingChildren,
@@ -245,8 +214,6 @@ var cardWaitingRows = []waitingRow{
 		reason: WaitingBlocked, since: rulesEntered,
 	},
 	{
-		// Its last child closed and the pass that returns it has not run: no list names it, and
-		// it still waits in the phase.
 		name:   "a parent whose last child closed waits for the pass that returns it",
 		in:     WaitingInput{Phase: PhaseAwaitingChildren, Column: ColumnAwaitingChildren, PhaseSince: &rulesEntered},
 		reason: WaitingBlocked, since: rulesEntered,
@@ -276,16 +243,11 @@ var cardWaitingRows = []waitingRow{
 		reason: WaitingSlot, since: rulesEntered,
 	},
 	{name: "a root awaits its merge in its slot", in: WaitingInput{Phase: PhaseAwaitingMerge, Column: ColumnMerging, PhaseSince: &rulesEntered}},
-	// A merged issue whose close waits for its checks holds no slot and is in no line: it waits for
-	// none of the four reasons the rule names.
 	{name: "a merged issue waits for its checks in its own column", in: WaitingInput{Phase: PhaseVerifying, Column: ColumnVerifying, PhaseSince: &rulesEntered}},
 	{name: "a root at the design gate in its slot", in: WaitingInput{Phase: PhaseAdmitted, Column: ColumnDesign, PhaseSince: &rulesEntered}},
 	{name: "a held issue", in: WaitingInput{Phase: PhaseHeld, Column: ColumnHeld, PhaseSince: &rulesEntered}},
-	// An issue on no column carries no card, and the rule answers that it waits for nothing.
 	{name: "a finished issue is on no card", in: WaitingInput{Phase: PhaseDone, PhaseSince: &rulesEntered}},
 	{name: "an issue in a phase a later daemon adds is on no card", in: WaitingInput{Phase: laterPhase, PhaseSince: &rulesEntered}},
-	// WaitingInput carries no slot: a slot holder is known by the column it stands in, so a P0
-	// holder above the cap answers as the slot holders above do.
 	{
 		name: "a P0 holder above the cap is at work in its slot",
 		in:   WaitingInput{Phase: PhaseImplementing, Column: ColumnImplementing, PhaseSince: &rulesEntered},
@@ -331,8 +293,6 @@ func TestCardWaitingAnswersOneReasonPerWait(t *testing.T) {
 	}
 }
 
-// columnRow is one row of the column rule's state table: the phase, the slot the issue holds of
-// its own, what the reader knows of the daemon's waiting line, and the column the rule answers.
 type columnRow struct {
 	name   string
 	phase  string
@@ -341,8 +301,6 @@ type columnRow struct {
 	column string
 }
 
-// columnRows is the column rule's state table over the three things a reader can know of the
-// daemon's waiting line, with a row for every phase and rows for a P0 holder above the cap.
 var columnRows = []columnRow{
 	{"the line names an unstarted issue", PhaseAdmitted, nil, QueuedYes, ColumnQueue},
 	{"the line names a slot holder", PhaseAdmitted, underTheCap, QueuedYes, ColumnDesign},
@@ -363,16 +321,12 @@ var columnRows = []columnRow{
 	{"no block was read of an issue merging", PhaseMerging, nil, QueuedUnread, ColumnMerging},
 	{"the line names nobody of a root awaiting its merge", PhaseAwaitingMerge, underTheCap, QueuedNo, ColumnMerging},
 	{"the line names nobody of a merged issue waiting for its checks", PhaseVerifying, nil, QueuedNo, ColumnVerifying},
-	// A parent waiting on its children keeps its own column whatever the reader knows of the line:
-	// the daemon's blocked list names it while one of its children is open, no list names it once
-	// its last child closed, and a read that recorded no block knows neither.
 	{"the blocked list names a parent waiting on its children", PhaseAwaitingChildren, nil, QueuedYes, ColumnAwaitingChildren},
 	{"no list names a parent whose last child closed", PhaseAwaitingChildren, nil, QueuedNo, ColumnAwaitingChildren},
 	{"no block was read of a parent waiting on its children", PhaseAwaitingChildren, nil, QueuedUnread, ColumnAwaitingChildren},
 	{"the line names nobody of a held issue", PhaseHeld, nil, QueuedNo, ColumnHeld},
 	{"a phase a later daemon adds is on no column", laterPhase, nil, QueuedUnread, ""},
 	{"the line names an issue in a phase a later daemon adds", laterPhase, nil, QueuedYes, ColumnQueue},
-	// A P0 holder above the cap answers as every slot holder does.
 	{"the line names nobody of a P0 holder above the cap at the design gate", PhaseAdmitted, aboveTheCap, QueuedNo, ColumnDesign},
 	{"no block was read of a P0 holder above the cap", PhaseAdmitted, aboveTheCap, QueuedUnread, ColumnDesign},
 	{"the line names nobody of a P0 holder above the cap at work", PhaseImplementing, aboveTheCap, QueuedNo, ColumnImplementing},

@@ -66,21 +66,19 @@ func NatsHubAuthConf(args *NatsHubArgs) (string, error) {
 // ClusteredNatsHubSettings is the resolved gcp:ClusteredNatsHub configuration the external tests
 // assert. Tailnet is nil without tailnet, and Listener without a session listener.
 type ClusteredNatsHubSettings struct {
-	Name, Namespace, ServiceName, ServiceURL string
-	NatsImage, ReloaderImage, ExporterImage  string
-	NatsReplicas, StreamMaxBytes             int
-	DiskSizeGb, MaxFileStoreGb               int
-	NatsCPU, NatsMemory                      string
-	StorageClassName, PriorityClassName      string
-	ClientNamespaces                         []string
-	MonitorNamespaces                        []string
-	MetricsNamespaces                        []string
-	AuthConf                                 string
-	PodSelector                              map[string]string
-	Tailnet                                  *ClusteredHubTailnetSettings
-	Listener                                 *ClusteredHubListenerSettings
-	// RouteSecretName, RouteSecretKey and RouteStage are routeAuthorization's, all empty without
-	// it.
+	Name, Namespace, ServiceName, ServiceURL    string
+	NatsImage, ReloaderImage, ExporterImage     string
+	NatsReplicas, StreamMaxBytes                int
+	DiskSizeGb, MaxFileStoreGb                  int
+	NatsCPU, NatsMemory                         string
+	StorageClassName, PriorityClassName         string
+	ClientNamespaces                            []string
+	MonitorNamespaces                           []string
+	MetricsNamespaces                           []string
+	AuthConf                                    string
+	PodSelector                                 map[string]string
+	Tailnet                                     *ClusteredHubTailnetSettings
+	Listener                                    *ClusteredHubListenerSettings
 	RouteSecretName, RouteSecretKey, RouteStage string
 }
 
@@ -185,24 +183,20 @@ const (
 // DispatchSettings is the resolved Dispatch configuration the external tests assert without
 // exporting the component's internal representation.
 type DispatchSettings struct {
-	DatabaseVersion string
-	// DatabaseName and DatabaseUser are the database and the login DATABASE_URL names, and
-	// ExistingNetwork the network as the lookup compares it, "" when its input is unset.
-	DatabaseName     string
-	DatabaseUser     string
-	ExistingNetwork  string
-	AgentSecretsURL  string
-	AppClientID      string
-	AppID            string
-	AppKeySecretName string
-	AppKeySecretKey  string
-	AppCPU           string
-	AppMemory        string
-	AppEphemeral     string
-	ProxyEphemeral   string
-	PprofPort        int
-	// ServerURL is DISPATCH_SERVER_URL and the url output. SignInDomain and SignInWorkspaceDomains
-	// are DISPATCH_SIGNIN_DOMAIN and DISPATCH_SIGNIN_WORKSPACE_DOMAINS' entries as rendered.
+	DatabaseVersion        string
+	DatabaseName           string
+	DatabaseUser           string
+	ExistingNetwork        string
+	AgentSecretsURL        string
+	AppClientID            string
+	AppID                  string
+	AppKeySecretName       string
+	AppKeySecretKey        string
+	AppCPU                 string
+	AppMemory              string
+	AppEphemeral           string
+	ProxyEphemeral         string
+	PprofPort              int
 	ServerURL              string
 	SignInDomain           string
 	SignInWorkspaceDomains []string

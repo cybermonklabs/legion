@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// scrape answers registry's /metrics body.
 func scrape(t *testing.T, registry *metrics.Registry) string {
 	t.Helper()
 	response := httptest.NewRecorder()
@@ -68,13 +67,9 @@ func TestAHeldMentionSendIsCountedAndReportedOnce(t *testing.T) {
 		envoyURL: listener.URL, envoyTimeout: 30 * time.Second, outboxPublishes: true, metrics: registry,
 		store: storetest.SentStore(t, database, sent), logger: logger,
 	})
-	// A sender whose claim refresh cannot tick while the test runs, with the held gauges read off
-	// it on a registry of its own (the server's read the sender it replaces).
 	withMentionClaimRefresh(t, served, time.Hour)
 	registry = metrics.New()
 	served.registerHeldGauges(registry)
-	// The sender's park timer: until the test steps the lane, each park's timer starts as the
-	// sender starts it; from then each park hands its timer's run to the test instead.
 	parked := make(chan func(), 4)
 	var stepping atomic.Bool
 	served.mentions.mu.Lock()
@@ -93,8 +88,6 @@ func TestAHeldMentionSendIsCountedAndReportedOnce(t *testing.T) {
 	state.mu.Lock()
 	state.landed = view.mentionLanded
 	state.mu.Unlock()
-	// The outbox runs on a pool of its own, as cmd/dispatch's does, so the traced pool counts the
-	// server's statements alone.
 	outboxDeps := deps
 	outboxDeps.Store = database
 	runOutboxBeside(t, outboxDeps, view)
@@ -124,14 +117,9 @@ func TestAHeldMentionSendIsCountedAndReportedOnce(t *testing.T) {
 		return strings.Contains(scrape(t, registry), "envoy_dispatch_mention_sends_held 1\n") &&
 			strings.Contains(logs.String(), warning)
 	})
-	// The held send's own read of the rule: its comment's event, and its destination.
 	heldRead := fmt.Sprintf("event %d to %s", commentEventID(t, database, mention.ID), contracts.LegacyAgentSubject("s1"))
 	var unrecognised []string
 	pings := 0
-	// window reads the statements recorded since the last window ended, up to now, and answers how
-	// many read the rule for the held send; the next window starts where this one ended. A strict
-	// window allows nothing else but the pool's idle-connection check; the first allows the
-	// comment's own statements, but no read of the rule for another send.
 	scanned := posted
 	window := func(strict bool) (reads int) {
 		statements := sent.Statements()
@@ -153,10 +141,6 @@ func TestAHeldMentionSendIsCountedAndReportedOnce(t *testing.T) {
 		return reads
 	}
 
-	// The parked lane stepped one try at a time: each park's timer is held and the test runs it,
-	// so the statements between one park and the next are one try's, with nothing else of the
-	// lane in flight. The first window runs from the comment to the first park the test holds,
-	// over the tries that decided the send held.
 	stepping.Store(true)
 	unpark := nextPark(t, parked)
 	decidedOn := window(false)
@@ -169,9 +153,6 @@ func TestAHeldMentionSendIsCountedAndReportedOnce(t *testing.T) {
 		unpark = nextPark(t, parked)
 		readsPerTry = append(readsPerTry, window(true))
 	}
-	// Scraped while the lane is parked: the gauges leave out a held lane's head while a try of it
-	// is in flight, which the run of the last timer would start. The last window runs from the last
-	// park to here, the lane parked, so it holds no read of the rule.
 	body := scrape(t, registry)
 	if reads := window(true); reads != 0 {
 		unrecognised = append(unrecognised, fmt.Sprintf("%d reads of the rule while the lane was parked", reads))
@@ -208,7 +189,6 @@ func TestAHeldMentionSendIsCountedAndReportedOnce(t *testing.T) {
 			t.Errorf("the WARN line does not name %q: %s", want, warningLine(logged, warning))
 		}
 	}
-	// The cause: the outbox's ERROR for event 1's topic send, naming the event and its topic.
 	cause := warningLine(logged, `level=ERROR msg="dispatch outbox: publish event"`)
 	if !strings.Contains(cause, fmt.Sprintf("event_id=%d", first)) || !strings.Contains(cause, "publish owner topic") {
 		t.Errorf("the outbox's ERROR for event 1's failed topic send is %q, want one naming event %d and its owner topic", cause, first)
@@ -228,7 +208,6 @@ func TestAHeldMentionSendIsCountedAndReportedOnce(t *testing.T) {
 	}
 }
 
-// heldLines is the held gauges' lines of a /metrics body.
 func heldLines(body string) string {
 	var lines []string
 	for line := range strings.SplitSeq(body, "\n") {
@@ -239,7 +218,6 @@ func heldLines(body string) string {
 	return strings.Join(lines, "\n")
 }
 
-// warningLine is the first line of logged holding marker, "" for none.
 func warningLine(logged, marker string) string {
 	for line := range strings.SplitSeq(logged, "\n") {
 		if strings.Contains(line, marker) {
@@ -249,15 +227,11 @@ func warningLine(logged, marker string) string {
 	return ""
 }
 
-// nextPark waits for the sender's next park and answers its timer's run, which the test makes.
-// A try takes milliseconds, and a park the sender started before the test held the timers waits
-// at most its own delay; the wait's one bound is the test binary's deadline (testwait.Receive).
 func nextPark(t *testing.T, parked <-chan func()) func() {
 	t.Helper()
 	return testwait.Receive(t, "the held send's next park", parked)
 }
 
-// firstChars is statement's first n characters, its runs of white space each one space.
 func firstChars(statement string, n int) string {
 	text := strings.Join(strings.Fields(statement), " ")
 	if len(text) > n {
@@ -266,9 +240,6 @@ func firstChars(statement string, n int) string {
 	return text
 }
 
-// ruleRead is whether statement is the rule's own statement (model.MentionCopyRuleSQL), byte for
-// byte, and which send it reads for: the event and the destination bound to it, as "event <id> to
-// <destination>".
 func ruleRead(statement storetest.SentStatement) (string, bool) {
 	if statement.SQL != model.MentionCopyRuleSQL {
 		return "", false
@@ -281,8 +252,6 @@ func ruleRead(statement storetest.SentStatement) (string, bool) {
 	return fmt.Sprintf("event %d to %s", event, destination), true
 }
 
-// refusedStatement describes a statement the server refused or that failed while it ran, which
-// may have read the rule in part, so the read-bound tests count none as expected.
 func refusedStatement(statement storetest.SentStatement) string {
 	return fmt.Sprintf("a statement the server answered with error %s: %s", statement.Code, firstChars(statement.SQL, 160))
 }

@@ -27,8 +27,6 @@ func TestACIReconcileGivesUpAParentsHeadWithoutReadingIt(t *testing.T) {
 	if _, err := h.pool.Exec(h.ctx, `update pull_request_heads set read_via = $2 where repo = $1 and number = 22415`, parent, gitHubRepository); err != nil {
 		t.Fatalf("read %s#22415 through %s: %v", parent, gitHubRepository, err)
 	}
-	// The fork's suites at the head name the parent's pull request, whose base is the parent, as
-	// GitHub lists a suite of a fork's commit that heads a pull request of its parent.
 	suite := checkSuite(900, "completed", "success", otherApp, "2026-11-05T03:01:00Z")
 	suite["head_sha"] = sha
 	suite["pull_requests"] = []object{{

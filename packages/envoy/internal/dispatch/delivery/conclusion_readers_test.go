@@ -1,8 +1,5 @@
 package delivery_test
 
-// This file is an external test package because it reads delivery/measures, which imports
-// delivery: an internal test would be an import cycle.
-
 import (
 	"testing"
 
@@ -31,7 +28,6 @@ func TestTheIntakeTheMeasuresAndTheResultsReadUseOneClassForEachConclusion(t *te
 		"waiting":         cievidence.ClassNotCompleted,
 		"":                cievidence.ClassNotCompleted,
 	}
-	// What each stored column's check constraint accepts.
 	runStores := map[string]bool{"success": true, "failure": true, "cancelled": true}
 	jobStores := map[string]bool{"success": true, "failure": true, "cancelled": true, "skipped": true, "timed_out": true}
 	counted := map[cievidence.ConclusionClass]measures.Outcome{

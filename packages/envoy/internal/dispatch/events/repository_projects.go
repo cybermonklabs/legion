@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// repositoryProjectsQuery is the projects that name $1, a repository in lower case, as one of
-// theirs, in key order: as their default repository, or as the repository one of their issues
-// names as its own, the two every issue of a project resolves to (api's
-// projectsNameRepositoryQuery). Both columns hold lower case, and the second read takes the
-// issues_repo index.
 const repositoryProjectsQuery = `
 	select key from projects where default_repo = $1
 	union

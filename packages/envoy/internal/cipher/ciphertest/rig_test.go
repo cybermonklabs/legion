@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipher/ciphertest/rig_test.go
-
 package ciphertest
 
 import (

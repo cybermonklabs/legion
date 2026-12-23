@@ -454,8 +454,6 @@ func TestARegistrationTheGenerationRuleRefusesLogsALineOfItsOwn(t *testing.T) {
 func TestARegistrarRegistersAnyPodButTheOneItRunsIn(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, withExchangeAccounts(t, daemonAccount, workerAccount))
-	// The daemon's own token, which it presents as its login and which names the pod it runs in:
-	// an account BROKER_SERVICE_LOGINS and BROKER_EXCHANGE_ACCOUNTS both list.
 	own := ts.accountToken(t, daemonAccount, "pod-uid-daemon", time.Hour)
 
 	t.Run("the pod it runs in", func(t *testing.T) {

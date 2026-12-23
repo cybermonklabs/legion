@@ -11,8 +11,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 )
 
-// podRegistries opens the session registry twice on one bucket, each over its own NATS connection,
-// as two listener pods of one machine do, and returns both once their caches are warm.
 func podRegistries(t *testing.T) (a, b *SessionRegistry) {
 	t.Helper()
 	open := func(name string) *SessionRegistry {
@@ -33,7 +31,6 @@ func podRegistries(t *testing.T) (a, b *SessionRegistry) {
 	return open("a"), open("b")
 }
 
-// storedSession reads sessionID's registration from the session bucket itself, as raw JSON keys.
 func storedSession(t *testing.T, reg *SessionRegistry, sessionID string) map[string]json.RawMessage {
 	t.Helper()
 	entry, err := reg.watcher.KV().Get(sessionID)
@@ -74,8 +71,6 @@ func TestAStoredFieldThisBuildDoesNotKnowSurvivesAHeartbeatOnAPodWhoseCacheTrail
 	}
 }
 
-// conflictingSessionKV is a session bucket another writer races on every write: before each Create
-// or Update it writes the key itself, so the write's expected revision is always stale.
 type conflictingSessionKV struct {
 	natsgo.KeyValue
 	writes int

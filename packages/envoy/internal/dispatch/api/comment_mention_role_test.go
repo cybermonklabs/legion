@@ -59,8 +59,6 @@ func TestTheAPIsMentionWaitsForARoleRouteItsSessionHoldsNow(t *testing.T) {
 		{name: "control: keyed on the holder at the time of the record", owed: []string{contracts.LegacyAgentSubject("ses_stale_holder")}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			// Recorded as of the issue's last event, as a batch that read every event of it writes
-			// it: owed_seq at the issue's last_seq, so the keys alone decide.
 			if _, err := database.Pool.Exec(ctx, `
 				update events set published_at = case when id = $2 then null else coalesce(published_at, now()) end,
 					owed_keys = case when id = $2 then $3::text[] else owed_keys end,

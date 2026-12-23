@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/infra/nats"
 )
 
-// The callout keys of the tests in this package: the auth service's user, the account whose seed
-// signs its answers, and the curve key its requests are sealed to. Public keys only; their seeds
-// were discarded when they were made.
 const (
 	keyAuth       = "UDOLL5K64CAO7IWO3XJTHILQNTX2L4MQ7IWIAATEEPU42KK2I4QTPOT4"
 	calloutIssuer = "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G"
@@ -30,8 +27,6 @@ func authCallout() *nats.AuthCalloutArgs {
 	return &nats.AuthCalloutArgs{Issuer: calloutIssuer, XKey: calloutXKey, ServiceUser: "example-auth"}
 }
 
-// privateNatsHub is the one gcp:NatsHub R12 lets hold a private project: the auth service's user
-// alone behind the callout, with no listener of its own and no session user.
 func privateNatsHub() *gcp.NatsHubArgs {
 	args := exampleArgs()
 	args.Users = []gcp.NATSUserArgs{authServiceUser()}
@@ -40,8 +35,6 @@ func privateNatsHub() *gcp.NatsHubArgs {
 	return args
 }
 
-// privateClusteredHub is the one gcp:ClusteredNatsHub R12 lets hold a private project, as
-// privateNatsHub is gcp:NatsHub's.
 func privateClusteredHub() *gcp.ClusteredNatsHubArgs {
 	args := withoutTailnet(clusteredArgs())
 	args.Users = []gcp.NATSUserArgs{authServiceUser()}
@@ -50,21 +43,12 @@ func privateClusteredHub() *gcp.ClusteredNatsHubArgs {
 	return args
 }
 
-// privateProjectsRefusal is one hub privateProjects cannot be set on: edit makes the private hub's
-// users, session user and callout into it, who names what a client could connect as past the auth
-// service, and want is the refusal.
 type privateProjectsRefusal struct {
 	name, who string
 	edit      func(users *[]gcp.NATSUserArgs, session **gcp.SessionUserArgs, callout **nats.AuthCalloutArgs)
 	want      string
 }
 
-// privateProjectsRefusals are the ways a hub could hold a private project while a client can
-// connect past the auth service, which c-private-needs-callout names: a session user, whom a client
-// presenting no credential becomes; a client user with a seed; no callout at all; and, from the
-// review of #4118 at e7c174fa1b, a client's user named as the auth service's (a host here, whose
-// grant and seed are a host's), or a service user granted more than an auth service needs, either
-// of which nats-server admits by its seed alone, past the service.
 func privateProjectsRefusals() []privateProjectsRefusal {
 	return []privateProjectsRefusal{
 		{
@@ -104,9 +88,6 @@ func privateProjectsRefusals() []privateProjectsRefusal {
 	}
 }
 
-// requirePrivateProjectsRefusal requires err to refuse privateProjects as row says, as a
-// core.InputError naming privateProjects. A hub that took the row instead fails naming who it
-// would have admitted past the auth service.
 func requirePrivateProjectsRefusal(t *testing.T, row privateProjectsRefusal, err error) {
 	t.Helper()
 	require.ErrorContains(t, err, row.want, "privateProjects was taken beside %s", row.who)
@@ -176,9 +157,6 @@ func TestPrivateProjectsNeedTheAuthService(t *testing.T) {
 				require.Empty(t, m.Registrations(), "nothing registered")
 			})
 		}
-		// nats-server's monitoring port answers /connz, /subsz and /jsz with no authentication,
-		// naming the subjects, connections and consumers of every client, a private project's
-		// among them, so a private hub opens it to no namespace.
 		t.Run("beside monitorNamespaces", func(t *testing.T) {
 			args := privateClusteredHub()
 			args.MonitorNamespaces = []string{"legion"}
@@ -258,7 +236,6 @@ func TestPrivateProjectsAcceptATokenListenerThatRequiresACredential(t *testing.T
 			l, path := clusteredListenerAt(args)
 			byToken(l)
 			if args.Listener == nil {
-				// A tailnet.listener requires a caller's token only with clientNamespaces.
 				withCredential(l).ClientNamespaces = []string{"legion"}
 			}
 			_, err := gcp.ResolveClusteredNatsHub(args)
@@ -287,7 +264,6 @@ func TestPrivateProjectsRefuseAnOpenTokenListener(t *testing.T) {
 	t.Parallel()
 	const want = "tailnet.listener and privateProjects: a tailnet.listener with no clientNamespaces serves /v1 with no credential (ENVOY_API_ALLOW_UNAUTHENTICATED)"
 	args := privateClusteredHub()
-	// clusteredArgs' tailnet entry, whose listener has no clientNamespaces.
 	full := clusteredArgs()
 	args.Tailnet, args.TailnetAuthKey = full.Tailnet, full.TailnetAuthKey
 	byToken(args.Tailnet.Listener)
@@ -318,8 +294,6 @@ func TestPrivateProjectsRefuseAnOpenTokenListener(t *testing.T) {
 func TestAPrivateClusteredHubsChartWaitsForItsNetworkPolicy(t *testing.T) {
 	t.Parallel()
 	policy := clusteredChildURN(networkPolicyType, "envoy-nats")
-	// chartDependencies is the chart's registered dependencies, in a hub that registers the
-	// policy, so a row whose list lacks the policy is about a policy that is there.
 	chartDependencies := func(t *testing.T, args *gcp.ClusteredNatsHubArgs) []string {
 		t.Helper()
 		m := runClusteredHub(t, args)

@@ -96,8 +96,6 @@ func TestNewBlocksKeepOnlyTheirOwnAttributes(t *testing.T) {
 	}
 }
 
-// asTheLiveDocumentHoldsIt is doc with each table cell's null alignment written "none", and each
-// code block's null language and image's null title "".
 func asTheLiveDocumentHoldsIt(doc *Node) *Node {
 	out := *doc
 	switch doc.Type {
@@ -345,7 +343,6 @@ func TestALiveNullReadsAbsentWhereTheAttributeHasNoWrittenDefault(t *testing.T) 
 	}
 }
 
-// firstNodeOfType is the first node of type in node's tree, in document order, or nil.
 func firstNodeOfType(node *Node, nodeType string) *Node {
 	if node.Type == nodeType {
 		return node
@@ -436,11 +433,10 @@ func TestUpdatePreservesMarksAcrossAstralEdit(t *testing.T) {
 func TestUpdateRewritesEmojiThatShareHalfOfAPair(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct{ was, now string }{
-		"a shared high surrogate": {was: "before \U0001F4CA after", now: "before \U0001F4CB after"},
-		"a shared low surrogate":  {was: "before \U0001F60A after", now: "before \U0001FA0A after"},
-		"a run of them":           {was: "\U0001F4CA\U0001F4CA\U0001F4CA", now: "\U0001F4CA\U0001F4CB\U0001F4CA"},
-		"marked text":             {was: "before **\U0001F4CA** after", now: "before **\U0001F4CB** after"},
-		// The text a split pair left behind: ygo counts each U+FFFD as one unit, as the diff does.
+		"a shared high surrogate":           {was: "before \U0001F4CA after", now: "before \U0001F4CB after"},
+		"a shared low surrogate":            {was: "before \U0001F60A after", now: "before \U0001FA0A after"},
+		"a run of them":                     {was: "\U0001F4CA\U0001F4CA\U0001F4CA", now: "\U0001F4CA\U0001F4CB\U0001F4CA"},
+		"marked text":                       {was: "before **\U0001F4CA** after", now: "before **\U0001F4CB** after"},
 		"text a split pair already damaged": {was: "\uFFFD\uFFFD PIPE", now: "\U0001F4CA PIPE"},
 	} {
 		t.Run(name, func(t *testing.T) {

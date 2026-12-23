@@ -9,12 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// pullRequestTextsRepositoryIDsVersion is the migration that adds GitHub's repository ids to
-// pull_request_texts.
 const pullRequestTextsRepositoryIDsVersion = 20261130131134
 
-// pullRequestReadMigrations are the migrations of the pull request heads' reads of GitHub, from
-// the mark of a row a read wrote to the repository ids of the texts, in version order.
 var pullRequestReadMigrations = []int{
 	pullRequestHeadsGitHubReadVersion, 20261130131123, pullRequestHeadsOlderReadVersion,
 	pullRequestTextsVersion, pullRequestHeadsReadStartVersion, attributionReadingVersion,
@@ -22,8 +18,6 @@ var pullRequestReadMigrations = []int{
 	20261130131132, 20261130131133, pullRequestTextsRepositoryIDsVersion,
 }
 
-// catalogOfTheSchema is one line for each column, constraint, index, function and trigger of the
-// store's schema, in one order, so two stores' schemas compare as two strings.
 const catalogOfTheSchema = `
 	select string_agg(line, E'\n' order by line collate "C") from (
 		select 'column ' || c.table_name || '.' || c.column_name || ' ' || c.data_type || ' ' ||
@@ -132,7 +126,6 @@ func TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem(t *
 	}
 }
 
-// lineDiff is each line only one of two texts holds, marked with the side that holds it.
 func lineDiff(upgraded, fresh string) string {
 	a, b := strings.Split(upgraded, "\n"), strings.Split(fresh, "\n")
 	var out []string

@@ -27,7 +27,6 @@ type RecordPublication struct {
 	Expired                                      bool
 }
 
-// producedMainRecord is whether p came from the main-record workflow on main of repo itself.
 func (p RecordPublication) producedMainRecord(repo string) bool {
 	return p.Workflow == MainRecordWorkflow && p.Branch == "main" && p.HeadRepository == repo
 }
@@ -119,7 +118,6 @@ type recordArtifactKey struct {
 	id   int64
 }
 
-// mainRecordBytesCacheLimit bounds immutable record bytes retained across lookups.
 const mainRecordBytesCacheLimit = 16 << 20
 
 type FlakyRecord struct {
@@ -177,8 +175,6 @@ func (f *FlakyRecord) Read(ctx context.Context, repo string, asOf time.Time) (Ma
 		publications = append(publications, RecordPublication{ID: a.ID, CreatedAt: a.CreatedAt, Expired: a.Expired})
 		byID[a.ID] = a.FetchedArtifact
 	}
-	// A producer can publish several artifacts. Its conclusion is read again on the next
-	// selection because a rerun can change it; only this walk shares those producer facts.
 	producers := make(map[int64]delivery.RecordProducer)
 	return selectMainRecord(ctx, repo, publications, func(ctx context.Context, p RecordPublication) (RecordPublication, error) {
 		run := byID[p.ID].RunID

@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heldSessionLock takes a connection of leases and the session-level advisory lock key on it.
 func heldSessionLock(t *testing.T, leases duty.Leases, key int64) *pgxpool.Conn {
 	t.Helper()
 	conn, err := leases.Acquire(context.Background())
@@ -30,8 +29,6 @@ func heldSessionLock(t *testing.T, leases duty.Leases, key int64) *pgxpool.Conn 
 	return conn
 }
 
-// requireLockFree waits until a session of the shared pool can take key, which it can once the
-// session that held it unlocked it or ended, and gives it back.
 func requireLockFree(t *testing.T, pool *store.Pool, key int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -52,8 +49,6 @@ func requireLockFree(t *testing.T, pool *store.Pool, key int64) {
 	}
 }
 
-// requireConnections waits for the pool to hold total connections, idle of them idle: a
-// connection released closed is destroyed by the pool on a goroutine of its own.
 func requireConnections(t *testing.T, leases interface{ Stat() *pgxpool.Stat }, total, idle int32, why string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the pool after FreeSessionLock to hold total %d, idle %d: %s", total, idle, why), func() (string, bool) {

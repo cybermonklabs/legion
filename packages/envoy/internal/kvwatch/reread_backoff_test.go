@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// backoff is the re-read backoff these tests give a watcher, which no other wait they arm shares.
 var backoff = kvwatch.Backoff{First: 3 * time.Second, Max: 12 * time.Second}
 
 // A re-read that meets its watcher's connection closed ends the watcher. A watcher with a re-read
@@ -127,8 +126,6 @@ func TestARereadBackoffDoublesToItsCapAndStartsAgainOnceAReadCompletes(t *testin
 		defer arm.mu.Unlock()
 		return len(arm.idles)
 	}
-	// timesOut ends the stalled scan of the read whose idle wait is the read-th armed, and answers
-	// the wait of the re-read it arms, the reread-th.
 	timesOut := func(read, reread int) time.Duration {
 		t.Helper()
 		eventually(t, fmt.Sprintf("read %d's idle wait", read), func() bool { return idles() >= read })

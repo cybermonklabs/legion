@@ -50,10 +50,6 @@ func TestAFlapDuringTheEnsuresRequestRunsTheSecondDisconnectHookAtOnce(t *testin
 	}
 }
 
-// flapProxy forwards every connection to upstream. cutAndArm closes every open connection and
-// refuses new ones for refuse; the first connection after that is forwarded until the client
-// writes a $JS.API.STREAM request, which is not forwarded: both sides are closed there, the time is
-// sent on dropped, and new connections are refused for three seconds.
 type flapProxy struct {
 	t        *testing.T
 	ln       net.Listener

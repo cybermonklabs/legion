@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// unreadableLegionRecord is bytes no read of the Legion agent registry decodes, as an entry or as
-// a project's answering record.
 const unreadableLegionRecord = "not a registry record"
 
 // A record the legion_agents bucket holds and the listener cannot decode is answered
@@ -47,8 +45,6 @@ func TestALegionRegistryRecordThatDoesNotDecodeIsAServerError(t *testing.T) {
 	requests := []struct {
 		name, method, target, body, names string
 
-		// read marks the requests the control asks again with NATS stopped; batch the one whose
-		// answer carries written.
 		read, batch bool
 	}{
 		{name: "a session's entry", method: http.MethodGet, target: "/v1/legion/agents/sessions/ses-bad", names: "legion agent ses-bad", read: true},

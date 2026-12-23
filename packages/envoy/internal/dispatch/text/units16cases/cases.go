@@ -57,22 +57,22 @@ var Seeds = []string{
 	"",
 	"abc",
 	"\x00",
-	"\u00e9",           // two bytes in UTF-8
-	"\u26A1",           // three bytes in UTF-8
-	"\uFFFD",           // written literally, not standing for an invalid byte
-	"\uFFFF",           // the last character of one unit
-	"\U00010000",       // the first character of two units
-	"\U0010FFFF",       // the last character of Unicode
-	"\U0001F4CA",       // D83D DCCA
-	"\U0001F4CB",       // D83D DCCB, the same high surrogate
-	"\U0001F60A",       // D83D DE0A
-	"\U0001FA0A",       // D83E DE0A, the same low surrogate under another high one
-	"\xff",             // a lone invalid byte
-	"\xed\xa0\x80",     // an encoded surrogate, three invalid bytes
-	"\xf4\x90\x80\x80", // above U+10FFFF, four invalid bytes
-	"\xc3",             // a truncated two-byte sequence
-	"\xe2\x9a",         // a truncated three-byte sequence
-	"\xf0\x9f\x93",     // a truncated four-byte sequence
+	"\u00e9",
+	"\u26A1",
+	"\uFFFD",
+	"\uFFFF",
+	"\U00010000",
+	"\U0010FFFF",
+	"\U0001F4CA",
+	"\U0001F4CB",
+	"\U0001F60A",
+	"\U0001FA0A",
+	"\xff",
+	"\xed\xa0\x80",
+	"\xf4\x90\x80\x80",
+	"\xc3",
+	"\xe2\x9a",
+	"\xf0\x9f\x93",
 	"a\u00e9\u26A1\U0001F4CA\x00z",
 	"\xff\U0001F60A\xe2\x9ab\uFFFD\xf4\x90\x80\x80",
 	"\U0001FA0A\xc3\U0010FFFF\xed\xa0\x80",

@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// windowTestUnapprovedPull is GitHub's answer to the window's read of open pull request #number on
-// base at head, with no opinionated review.
 func windowTestUnapprovedPull(number int, base, head string) map[string]any {
 	pull := windowTestPull(number, base)
 	pull["headRefOid"] = head
@@ -21,9 +19,6 @@ func windowTestUnapprovedPull(number int, base, head string) map[string]any {
 	return pull
 }
 
-// seedUnapprovedWindowPull writes open pull request acme/widgets#number at head-<number> on main
-// as its events would have: its head row, and window facts that say it is no draft. No review
-// names it.
 func seedUnapprovedWindowPull(t *testing.T, ctx context.Context, pool *store.Pool, number int) {
 	t.Helper()
 	seedWindowHead(t, ctx, pool, "acme/widgets", number, "main")
@@ -31,8 +26,6 @@ func seedUnapprovedWindowPull(t *testing.T, ctx context.Context, pool *store.Poo
 		"head_sha": fmt.Sprintf("head-%d", number), "base_ref": "main", "draft": "false"})
 }
 
-// windowHeadAndDraft is acme/widgets#number's window facts as one line: the head they are of and
-// the draft flag.
 func windowHeadAndDraft(t *testing.T, ctx context.Context, pool *store.Pool, number int) string {
 	t.Helper()
 	var line string
@@ -44,8 +37,6 @@ func windowHeadAndDraft(t *testing.T, ctx context.Context, pool *store.Pool, num
 	return line
 }
 
-// everyWindowSelection is the numbers of the pull requests the window answers for acme/widgets as
-// a repository whose merge bot is on reads it (readWindow's every, Attributor.LoadEveryWindowSnapshot).
 func everyWindowSelection(t *testing.T, ctx context.Context, pool *store.Pool) []int {
 	t.Helper()
 	read, err := readWindow(ctx, pool, windowPullRequests, "acme/widgets", mergewindow.ApprovalCheck{}, true)

@@ -247,9 +247,6 @@ func TestASharedRequestWithNoResponsiblePersonIsListedForEveryone(t *testing.T) 
 		{name: "the issue has no assignee", claim: legionPlanner, assignees: &standInAssignees{}},
 		{name: "Dispatch answers too late", claim: legionPlanner, assignees: &standInAssignees{answer: dave, block: make(chan struct{})},
 			warned: true, boundReached: true, errorText: context.DeadlineExceeded.Error()},
-		// The read panics with a value naming the reader's token, as a defect could: the request
-		// is listed as a failed read leaves it, and the line says the read panicked and nothing of
-		// the value. Unrecovered, the panic ends the test binary, as it would the broker.
 		{name: "the read panics", claim: legionPlanner, assignees: &standInAssignees{panics: "the reader's token is the-dispatch-token"},
 			warned: true, errorText: "the assignee read panicked: a panic of type string"},
 		{name: "a machine whose fleet names no person", machine: true},

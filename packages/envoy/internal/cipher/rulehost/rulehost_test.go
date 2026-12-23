@@ -37,7 +37,6 @@ func TestTheGrammarAgreesWithHostShapeOKOnTheAirlocksOwnHosts(t *testing.T) {
 			accepted++
 		}
 	}
-	// The control: the rows hold hosts of both kinds, so the comparison above can fail either way.
 	if accepted == 0 || accepted == len(hostShapeRows) {
 		t.Fatalf("proxyrules.HostShapeOK accepts %d of the %d rows; want some of each", accepted, len(hostShapeRows))
 	}
@@ -70,11 +69,6 @@ func (c refusalRow) absents() []string {
 // cmd/cipherd drives a few of these spellings through `profiles check` and the boot, the ones a
 // reader of the profiles file could change before Refusal reads them.
 var refusalRows = func() []refusalRow {
-	// An IP address is refused in every spelling, each with what it would do served: the
-	// canonical spelling and upper-case IPv6 bind and are decrypted, a trailing dot makes a name
-	// the resolver refuses, and every other spelling binds nothing and is tunnelled unread. Where
-	// the file writes the address another way than netaddr.Canonical's, the refusal names that
-	// form.
 	ip := func(does []string, canonical string) []string {
 		want := append([]string{"is an IP address", "carries no secret there", "name the service by its host name"}, does...)
 		if canonical != "" {
@@ -91,9 +85,6 @@ var refusalRows = func() []refusalRow {
 	}
 	const numbered = "clients read such a host differently"
 	const notDNS = "is no DNS name"
-	// decryptedDot is the reason of one trailing dot after a name the resolver reads: a CONNECT
-	// that writes the dot binds the entry and is decrypted, and every request it carries is
-	// refused, whatever else is wrong with the name.
 	decryptedDot := []string{"ends in a dot", "proxy decrypts a CONNECT to it", "sni mismatch"}
 	longLabel := strings.Repeat("a", 64) + ".example"
 	longName := strings.Repeat(strings.Repeat("b", 63)+".", 4) + "example"
@@ -115,11 +106,7 @@ var refusalRows = func() []refusalRow {
 		{"an IPv6 address with a trailing dot", "2001:db8:7::1.", ip(dotted, "2001:db8:7::1"), "::1."},
 		{"an IPv4 address with a port", "93.184.216.34:443", ip(tunnelled, "93.184.216.34"), ":443"},
 		{"an IPv6 address in brackets with a port", "[2001:db8:7::1]:443", ip(tunnelled, "2001:db8:7::1"), "]:443"},
-		// A host name written another way than the grammar's: the refusal names the grammar's
-		// spelling of the same host, in lower case.
 		{"a host name with a trailing dot", "api.github.com.", formed("sni mismatch", "api.github.com"), "github.com."},
-		// In mixed case and with a trailing dot the host binds, since proxyrules.HostBound folds
-		// case, and so it is decrypted and refused as the same name in lower case is.
 		{"a host name in mixed case with a trailing dot", "API.GitHub.com.", append(formed("ends in a dot", "api.github.com"), "sni mismatch"), "GitHub"},
 		{"a wildcard with a trailing dot", "*.googleapis.com.", append(formed("ends in a dot", "*.googleapis.com"), "sni mismatch"), "googleapis.com."},
 		{"a wildcard in mixed case with a trailing dot", "*.GoogleAPIs.com.", append(formed("ends in a dot", "*.googleapis.com"), "sni mismatch"), "GoogleAPIs"},
@@ -129,7 +116,6 @@ var refusalRows = func() []refusalRow {
 		{"a host name ending in an ideographic full stop", "api.github.com\u3002", formed("is not ASCII", "api.github.com"), "\u3002"},
 		{"a host name ending in a full-width full stop", "api.github.com\uff0e", formed("is not ASCII", "api.github.com"), "\uff0e"},
 		{"a trailing dot and a zero-width space", "api.github.com.\u200b", formed("is not ASCII", "api.github.com"), "\u200b"},
-		// Text that is no host name in any spelling: the refusal names no form.
 		{"an empty host", "", noForm("is empty", "binds nothing"), ""},
 		{"a wildcard alone", "*", noForm("has a * other than one leading", "binds nothing"), ""},
 		{"a wildcard over a wildcard", "*.*", noForm("has a * other than one leading", "binds nothing"), ""},
@@ -143,8 +129,6 @@ var refusalRows = func() []refusalRow {
 		{"a trailing space", "api.github.com ", noForm("white space", "binds nothing"), "github"},
 		{"a trailing dot and a space", "api.github.com. ", noForm("white space", "binds nothing"), "github"},
 		{"a trailing dot and a newline", "api.github.com.\n", noForm("white space", "binds nothing"), "github"},
-		// A port is digits after a colon; a colon before anything else is no DNS name's, and its
-		// refusal says nothing of a port.
 		{"a host name with a port", "api.github.com:443", noForm("holds a port", "without its port", "binds nothing"), ":443"},
 		{"a scheme with one slash", "https:/slack.com", noForm(notDNS), "https:"},
 		{"a user and a password", "user:pw@slack.com", noForm(notDNS), "pw@"},
@@ -160,38 +144,24 @@ var refusalRows = func() []refusalRow {
 		{"a label ending in a hyphen", "api-.github.com", noForm("starts or ends with a hyphen"), "api-"},
 		{"a label with -- as its third and fourth characters", "ab--cd.example", noForm("as its third and fourth characters", "reserved form"), "ab--cd"},
 		{"an xn-- label that is no punycode", "xn--zz.example", noForm("xn-- label the IDNA lookup profile refuses", "Fake A-label"), "xn--zz"},
-		// The punycode of the ﬁ ligature: punycode decodes it, and the IDNA lookup profile, which
-		// maps ﬁ to fi, refuses it as no A-label.
 		{"an xn-- label that decodes but no lookup reads", "xn--le-1b1n.example", noForm("xn-- label the IDNA lookup profile refuses", "Fake A-label"), "xn--le-1b1n"},
 		{"a label over 63 characters", longLabel, noForm("label longer than 63 characters", "binds nothing"), strings.Repeat("a", 64)},
 		{"a name over 253 characters", longName, noForm("longer than 253 characters", "binds nothing"), strings.Repeat("b", 63)},
 		{"a name of 254 characters", longestHost + "c", noForm("longer than 253 characters", "binds nothing"), strings.Repeat("c", 63)},
 		{"a trailing dot after text that is no host name", "api github.com.", noForm("ends in a dot", "no host name either", "binds nothing"), "api github"},
 		{"two trailing dots", "api.github.com..", noForm("ends in a dot", "no host name either", "binds nothing"), "github.com."},
-		// One trailing dot after text Go's resolver does not read as a name either: digits
-		// alone, a label with a hyphen at an end, a label over 63 characters, a name over 253.
 		{"a trailing dot after numbers alone", "1.2.3.", noForm("ends in a dot", "no host name either", "binds nothing"), "1.2.3"},
 		{"a trailing dot after a label starting with a hyphen", "-api.github.com.", noForm("ends in a dot", "no host name either", "binds nothing"), "-api"},
 		{"a trailing dot after a label ending in a hyphen", "api-.github.com.", noForm("ends in a dot", "no host name either", "binds nothing"), "api-"},
 		{"a trailing dot after a label over 63 characters", strings.Repeat("a", 64) + ".example.", noForm("ends in a dot", "no host name either", "binds nothing"), strings.Repeat("a", 64)},
 		{"a trailing dot after a name of 254 characters", longestHost + "c.", noForm("ends in a dot", "no host name either", "binds nothing"), strings.Repeat("c", 63)},
-		// One trailing dot after a name the resolver reads and the grammar refuses: a CONNECT
-		// with the dot binds and is refused "sni mismatch", and the refusal names why the name
-		// without its dot is refused as well.
 		{"an underscore before a trailing dot", "a_b.example.com.", noForm(append(decryptedDot, "without the dot it holds an underscore")...), "a_b"},
 		{"a -- label before a trailing dot", "ab--cd.example.", noForm(append(decryptedDot, "without the dot it has a label with", "as its third and fourth characters")...), "ab--cd"},
 		{"a Fake A-label before a trailing dot", "xn--zz.example.", noForm(append(decryptedDot, "without the dot it has an xn-- label")...), "xn--zz"},
 		{"a last label of digits before a trailing dot", "foo.123.", noForm(append(decryptedDot, "without the dot it ends in a number")...), "foo.123"},
-		// A wildcard with a trailing dot is read as the names it matches, the shortest of which
-		// is "a." and its suffix: a.216.34. and a.123. are names the resolver reads, so the
-		// wildcard binds and is decrypted as they are, and a suffix of 252 characters matches
-		// no name of 253 or fewer.
 		{"a wildcard over the last labels of an address before a trailing dot", "*.216.34.", noForm(append(decryptedDot, "without the dot it is a wildcard whose last label is a number")...), "216.34"},
 		{"a wildcard over a number before a trailing dot", "*.123.", noForm(append(decryptedDot, "without the dot it is a wildcard whose last label is a number")...), "123"},
 		{"a wildcard over 252 characters before a trailing dot", "*." + strings.Repeat(strings.Repeat("e", 63)+".", 3) + strings.Repeat("e", 60) + ".", noForm("ends in a dot", "no host name either", "binds nothing"), strings.Repeat("e", 60)},
-		// The boundary: "a." and a suffix of 251 characters is a name of exactly 253, which the
-		// resolver reads, so this wildcard binds and is decrypted with its dot, and its refusal
-		// names the wildcard without the dot as the form to write.
 		{"a wildcard over 251 characters before a trailing dot", "*." + strings.Repeat(strings.Repeat("f", 63)+".", 3) + strings.Repeat("f", 59) + ".",
 			formed("sni mismatch", "*."+strings.Repeat(strings.Repeat("f", 63)+".", 3)+strings.Repeat("f", 59)), ""},
 		{"an IPv4 address with a leading zero", "093.184.216.34", noForm("ends in a number", "leading zero", numbered), "093.184"},
@@ -200,15 +170,12 @@ var refusalRows = func() []refusalRow {
 		{"an IPv4 address written in hex", "0x5db8d822", noForm("ends in a number", "hex part", numbered), "0x5db8"},
 		{"a name whose last label is a number", "foo.123", noForm("ends in a number", numbered), "foo.123"},
 		{"a name whose last label is 0x alone", "foo.0x", noForm("ends in a number", numbered), "foo.0x"},
-		// In upper case the hex is read as its lower case, as the proxy and HostBound read it.
 		{"a last label of hex digits in upper case", "foo.0X1F", noForm("ends in a number", numbered), "0X1F"},
 		{"one label before 0x alone", "a.0x", noForm("ends in a number", numbered), "a.0x"},
 		{"a number before 0x alone", "10.0x", noForm("ends in a number", numbered), "10.0x"},
 		{"0x alone", "0x", noForm("ends in a number", numbered), ""},
 		{"a wildcard over the last labels of an address", "*.216.34", noForm("wildcard whose last label is a number", "addresses by their text"), "*.216"},
 		{"a wildcard over 0x alone", "*.0x", noForm("wildcard whose last label is a number", "addresses by their text"), "*.0x"},
-		// The hosts of the proxyrules package's own HostShapeOK rows that no row above already
-		// spells, each refused ahead of proxyrules.Validate, whose refusal would quote it.
 		{"a bare wildcard with a trailing dot", "*.", noForm("ends in a dot", "no host name either"), ""},
 		{"a path", "slack.com/x", noForm("holds a character other than a letter, a digit, a hyphen and a dot"), "slack.com/"},
 		{"a wildcard inside a name", "*.*.com", noForm("has a * other than one leading"), "*.*"},

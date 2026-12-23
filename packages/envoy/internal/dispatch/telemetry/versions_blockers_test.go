@@ -12,29 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The versions, prompts, releases and blockers fixture, in project TL, published through each
-// producer's own route (Dispatch's outbox, the listener's publish route for the worker lane), every
-// time set by hand so each number below is a hand count:
-//
-//   - TL-7, 2026-12-13: its spec's first version with the issue at 09:00, two later spec versions
-//     (09:30, and 10:00 by two authors, which a second event at 10:05 names again), its plan
-//     created at 10:30 and changed at 11:00, and a Verification document, which is neither. Its
-//     implementer session ses_i7 gets five deliveries: dA sent twice, each send answered sent (the
-//     shim answers a re-send from its record); dB accepted then refused, sent again, unanswered and
-//     then confirmed by the worker's result; dC unanswered (unknown); dD refused; dE a send error.
-//     Launched fresh under legion-v60.0.0 at 11:50, its pod released at 13:30 and 15:00, resumed
-//     under its own id at 14:00 (legion-v61.0.0) and ended at 15:30; ses_i7b resumes it at 16:00,
-//     and ses_i7c resumes ses_i7b at 17:00, both under legion-v61.0.0. A tester (12:10) and a
-//     reviewer (16:30) launch fresh under legion-v61.0.0; ses_r7 resumes the tester at 18:00 under
-//     legion-v62.0.0, and ses_x7 at 19:00 resumes ses_gone, which the lane never saw launched.
-//   - TL-8, whose creation is older than the store: two spec versions known by the document's
-//     name, and a notes document, which is neither.
-//   - TL-9 to TL-15, 2026-12-14: TL-9 is done at 15:00. TL-10 waits on it 09:00-12:00 and
-//     13:00-15:00 (it is out of the set 12:00-13:00, and in it still while TL-9 is done until
-//     TL-10's own done at 16:00): 5 hours. TL-11, filed at 10:00 blocked by TL-9 and TL-12 (an
-//     issue the store holds no event of), is done 14:00-14:30 and done again at 15:30: 4.5 hours on
-//     TL-9 and 5 on TL-12. TL-14 waits on TL-12 from 09:00 and is never done. TL-15 waits on PV-1,
-//     an issue of a project not marked public.
 func versionsBlockersIssues(t *testing.T) *timelineFixture {
 	f := newTimelineFixture(t)
 	d := func(day, hm string) string { return "2026-12-" + day + "T" + hm + ":00Z" }
@@ -50,7 +27,6 @@ func versionsBlockersIssues(t *testing.T) *timelineFixture {
 	}
 	proof := []string{"type:proof"}
 
-	// TL-7's documents. issue.created carries the whole issue, its spec named as primary_artifact_id.
 	f.dispatch("TL-7", "issue.created", d("13", "09:00"), person, map[string]any{"key": "TL-7", "title": "TL-7 title", "status": "todo",
 		"labels": proof, "blocked_by": []string{}, "assignee": "ann@example.com", "created_at": d("13", "09:00"), "primary_artifact_id": "spec-7"})
 	version("TL-7", d("13", "09:30"), arch, "spec-7", "spec.md", 2, arch)
@@ -64,7 +40,6 @@ func versionsBlockersIssues(t *testing.T) *timelineFixture {
 	version("TL-8", d("13", "09:10"), arch, "spec-8", "spec.md", 5, arch)
 	version("TL-8", d("13", "09:20"), arch, "notes-8", "notes.md", 2, arch)
 
-	// TL-7's worker lane.
 	lane := func(kind, session, role string, fields ...any) map[string]any {
 		event := map[string]any{"kind": kind, "issue": "TL-7", "role": role, "session": session}
 		for i := 0; i+1 < len(fields); i += 2 {
@@ -104,7 +79,6 @@ func versionsBlockersIssues(t *testing.T) *timelineFixture {
 	f.worker(d("13", "18:00"), launch("ses_r7", "tester", "legion-v62.0.0", "resume", "ses_t7"))
 	f.worker(d("13", "19:00"), launch("ses_x7", "implementer", "legion-v62.0.0", "resume", "ses_gone"))
 
-	// The blockers.
 	f.issue("TL-9", "issue.created", d("14", "08:00"), d("14", "08:00"), "todo", proof, []string{}, "")
 	f.issue("TL-9", "issue.updated", d("14", "09:00"), d("14", "08:00"), "in_progress", proof, []string{}, "")
 	f.issue("TL-9", "issue.closed", d("14", "15:00"), d("14", "08:00"), "done", proof, []string{}, "")
@@ -123,10 +97,8 @@ func versionsBlockersIssues(t *testing.T) *timelineFixture {
 	return f
 }
 
-// versionsBlockersMigration is the migration of the views these tests read.
 const versionsBlockersMigration = "20261222063651_versions_prompts_blockers.up.sql"
 
-// versionsBlockersStore is a migrated store holding the fixture above.
 func versionsBlockersStore(t *testing.T) *telemetrytest.Store {
 	t.Helper()
 	store := migratedStore(t)
@@ -134,8 +106,6 @@ func versionsBlockersStore(t *testing.T) *telemetrytest.Store {
 	return store
 }
 
-// versionsRefill is what an agent runs once on a store whose events.issue_facts held rows before the
-// migration (REFERENCE.md, "Document versions, prompts, releases and blockers").
 var versionsRefill = []string{
 	"INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at)\n" +
 		"SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at\n" +
@@ -377,8 +347,6 @@ func TestTheHoursIssuesWaitedOnABlocker(t *testing.T) {
 		restore()
 	}
 
-	// read answers the rows one read of TL's blocker summary read, from system.query_log, which can
-	// take the read's row a moment after its answer: each try flushes the logs and reads again.
 	admin := store.Client(telemetrytest.Admin)
 	read := func() int {
 		t.Helper()
@@ -426,7 +394,6 @@ func TestTheHoursIssuesWaitedOnABlocker(t *testing.T) {
 func TestLegionReaderReadsTheVersionsPromptsAndWaitsOfAPublicProjectAlone(t *testing.T) {
 	store := versionsBlockersStore(t)
 
-	// Each view's count of TL's rows, {suffix} standing for the view's suffix.
 	const counts = "SELECT (SELECT count() FROM events.document_versions{suffix} WHERE project = 'TL'), " +
 		"(SELECT count() FROM events.document_versions_by_issue{suffix} WHERE project = 'TL'), " +
 		"(SELECT count() FROM events.prompts{suffix} WHERE project = 'TL'), " +
@@ -436,9 +403,6 @@ func TestLegionReaderReadsTheVersionsPromptsAndWaitsOfAPublicProjectAlone(t *tes
 		"(SELECT count() FROM events.issue_blocker_waits{suffix}(issues = 'TL-%')), " +
 		"(SELECT count() FROM events.issue_blocker_waits_summary{suffix}(issues = 'TL-%', since = '2026-12-14 00:00:00', until = '2026-12-15 00:00:00'))"
 	public, own := strings.ReplaceAll(counts, "{suffix}", "_public"), strings.ReplaceAll(counts, "{suffix}", "")
-	// TL-7's 5 versions, TL-8's 2 and the first spec versions of TL-9, TL-10, TL-11, TL-14 and
-	// TL-15, 12; 7 issues; 2 prompts; 1 session; 7 sessions; 2 releases; 8 waits, TL-15's on PV-1
-	// among them; 3 blockers, PV-1 among them.
 	const wantOwn = "12\t7\t2\t1\t7\t2\t8\t3"
 	if got := store.Query(t, telemetrytest.DispatchReader, own); got != wantOwn {
 		t.Errorf("control: legion_dispatch_reader reads %q of TL's views, want %q", got, wantOwn)

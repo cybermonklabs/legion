@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// countRecipientsOf is the publish route's count of a message on subject from lostLaneSender, on
-// the transport the route's send decides for it (bus.Client.PublishTakesJetStream).
 func countRecipientsOf(t *testing.T, d *listenerDeps, subject string) *int {
 	t.Helper()
 	recipients, _ := recipientCounts(t.Context(), d, subject, lostLaneSender, d.client.PublishTakesJetStream(t.Context(), subject))
@@ -68,9 +66,8 @@ func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 		subject  string
 		held     bool
 		narrowed bool
-		// merge, when set, is the subject the filter's reduction merges topics into.
-		merge string
-		want  int
+		merge    string
+		want     int
 	}{
 		{"a controller lane whose role the session does not hold", []string{lostLane}, lostLane, false, false, "", 0},
 		{"another session's inbox in the old form", []string{victimOld}, victimOld, false, false, "", 0},
@@ -144,9 +141,6 @@ func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 				}
 				recipients := countRecipientsOf(t, rig.deps, row.subject)
 				if row.merge != "" {
-					// No stream subject captures the pair's subject, so its publish takes core NATS
-					// and carries no count (recipientCounts); the count's judgment of the session is
-					// read as it judges a publish the stream stores, where main counted it anyway.
 					recipients, _ = recipientCounts(t.Context(), rig.deps, row.subject, lostLaneSender, true)
 				}
 				if recipients == nil || *recipients != row.want {
@@ -203,7 +197,6 @@ func TestAPublishOnATopicNoStreamSubjectCapturesLeavesBothCountsOut(t *testing.T
 	}
 }
 
-// countOrNone is *p, or -1 for a count left out, for a failure message.
 func countOrNone(p *int) int {
 	if p == nil {
 		return -1
@@ -211,7 +204,6 @@ func countOrNone(p *int) int {
 	return *p
 }
 
-// retireStreamSubject plays an operator retiring subject from the stream: it removes it.
 func retireStreamSubject(t *testing.T, js natsgo.JetStreamContext, subject string) {
 	t.Helper()
 	info, err := js.StreamInfo(bus.Stream)
@@ -225,13 +217,6 @@ func retireStreamSubject(t *testing.T, js natsgo.JetStreamContext, subject strin
 	}
 }
 
-// transportRowClient is the listener's client of a row that judges a topic on the deployed
-// stream's subjects as they change under it: it owns the stream on dial, holds off its own
-// periodic reads of the subjects (bus.WithKeepInterval, bus.WithStreamSubjectsRefresh), so the
-// row's reads are the only ones, and its requests wait to the shared give-up with its own bounds
-// held (heldClient). A read of the subjects a row's premise waits for ends when the server
-// answers it, not at the 2 s a client with no request wait gives it (bus's
-// firstStreamSubjectsRead), which a loaded runner outlasts. options are added after those.
 func transportRowClient(t *testing.T, dial string, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{dial}, heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(1),
@@ -357,9 +342,6 @@ func TestThePublishRouteCountsAndSendsOnItsOneDecisionOfTheTransport(t *testing.
 	if err != nil {
 		t.Fatalf("open the row's JetStream: %v", err)
 	}
-	// between is what lands between the route's decision and its send, once, for the row's
-	// topic: what it found is read once the route has answered, on this goroutine, which the
-	// route's handler runs on.
 	var (
 		client     *bus.Client
 		decided    atomic.Bool

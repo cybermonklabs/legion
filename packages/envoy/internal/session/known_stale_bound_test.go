@@ -29,8 +29,6 @@ func TestAStaleStoreLeavesTheCountsOutPastItsBound(t *testing.T) {
 		t.Fatalf("record: %v", err)
 	}
 
-	// The connection drops and the move to the recovered one fails: the copy stops following its
-	// bucket, and its stale episode begins at the disconnect.
 	grant.Grant(t, "nothing.this.store.uses")
 	known.Disconnected()
 	if err := known.Rewatch(context.Background(), conn); err == nil {
@@ -62,11 +60,6 @@ func TestAStaleStoreLeavesTheCountsOutPastItsBound(t *testing.T) {
 	if _, ok := known.Get(stale); !ok {
 		t.Error("the repaired store answers no record of the session written before the failed move")
 	}
-	// Opened is the moved watcher's read completed, on the watcher's own goroutine, and the line
-	// saying the store is back is written by the retry once its move has returned (attemptRepair),
-	// so the two are not ordered: a count read when Opened turns true can find no line yet. The
-	// retry retires at an attempt after the one that wrote the line, both under repairMu, so its
-	// retirement is what the count waits for, and no attempt after it writes a second line.
 	awaitKnown(t, 60*time.Second, "the repair did not retire once it had nothing left to repair", func() bool {
 		return !repairRunning(known)
 	})
@@ -75,10 +68,6 @@ func TestAStaleStoreLeavesTheCountsOutPastItsBound(t *testing.T) {
 	}
 }
 
-// heldClock is a clock that moves only when the test advances it, as kvwatch's own tests hold
-// theirs: a stale bound measured on it is passed by the test's advance, never by how long the
-// steps before that advance took. The package's other clock (clock) follows the real time, which
-// a stale episode would then measure too.
 type heldClock struct {
 	mu  sync.Mutex
 	now time.Time

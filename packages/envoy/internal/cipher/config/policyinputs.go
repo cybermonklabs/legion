@@ -107,11 +107,6 @@ func LoadPolicyInputs(getenv func(string) string) (PolicyInputs, error) {
 	if c.UppercaseNamesOff, err = parseUppercaseNames(getenv(uppercaseNamesSetting)); err != nil {
 		return PolicyInputs{}, err
 	}
-	// The store comes from the registry; each store parses its own variables (ParseConfig, below)
-	// and every other store's are refused, so a deployment moved between stores cannot keep the
-	// old store's settings and silently mean nothing by them. The name is read in orDefault's form,
-	// the one the configuration reference reads a default from (cmd/cipher-refgen), and storeName
-	// keeps it as set, for the refusal of an unset name.
 	storeName := getenv("BROKER_SECRETS_STORE")
 	backend, err := lookupStore(orDefault(getenv("BROKER_SECRETS_STORE"), secretstore.DefaultName))
 	if err != nil {
@@ -130,8 +125,6 @@ func LoadPolicyInputs(getenv func(string) string) (PolicyInputs, error) {
 	if p.Secrets, err = backend.ParseConfig(prefix, getenv); err != nil {
 		return PolicyInputs{}, err
 	}
-	// The store reads BROKER_SECRETS_SECOND_PREFIX or refuses it (Backend.ParseConfig), so its
-	// answer is the one reading of the setting.
 	if err := secondPrefixRefusal(p.Secrets.Prefix(), p.Secrets.SecondPrefix()); err != nil {
 		return PolicyInputs{}, err
 	}
@@ -140,13 +133,6 @@ func LoadPolicyInputs(getenv func(string) string) (PolicyInputs, error) {
 		return PolicyInputs{}, err
 	}
 	p.ServicesByAccount = servicesByAccount(services)
-	// An account BROKER_SERVICES already binds may be listed in BROKER_SERVICE_LOGINS too, which
-	// is a pod of that service's own account logging the service in with its own projected token
-	// and enrolling itself (agent-secrets enroll --pod). What narrows such a login to one pod is
-	// enroll.Service.podUnderTokenLogin rather than this parse, as Config.ServiceLogins' doc says.
-	// An account BROKER_POD_OPERATORS maps is the exception: Load's mappedAccountRefusal refuses
-	// it. Each login's issuer names are read once the providers' settings are (Load's
-	// serviceLogins).
 	if p.loginEntries, err = parseServiceAccounts("BROKER_SERVICE_LOGINS", getenv("BROKER_SERVICE_LOGINS"), true); err != nil {
 		return PolicyInputs{}, err
 	}
@@ -156,15 +142,11 @@ func LoadPolicyInputs(getenv func(string) string) (PolicyInputs, error) {
 	if c.ServiceAccounts, err = parseServiceAccountSecrets("BROKER_SERVICE_ACCOUNT_SECRETS", getenv("BROKER_SERVICE_ACCOUNT_SECRETS")); err != nil {
 		return PolicyInputs{}, err
 	}
-	// The name is compared as given with the stored secret a release reads, so it is held to an
-	// agent-secret name, as each stored name is.
 	if c.AzureLoginSecret = getenv("BROKER_AZURE_LOGIN_SECRET"); c.AzureLoginSecret != "" {
 		if _, err := policy.NameToSlug(c.AzureLoginSecret); err != nil {
 			return PolicyInputs{}, fmt.Errorf("BROKER_AZURE_LOGIN_SECRET: %w", err)
 		}
 	}
-	// The URL alone decides whether the project check is configured; that it comes with its token
-	// file is Load's cross-check, since the file's path is a credential's.
 	if p.ProjectAccessURL = strings.TrimRight(strings.TrimSpace(getenv("BROKER_PROJECT_ACCESS_URL")), "/"); p.ProjectAccessURL != "" {
 		if err := httpURLSetting("BROKER_PROJECT_ACCESS_URL", p.ProjectAccessURL); err != nil {
 			return PolicyInputs{}, err
@@ -178,8 +160,6 @@ func LoadPolicyInputs(getenv func(string) string) (PolicyInputs, error) {
 	c.KeySelection = p.Secrets.KeySelection()
 	c.RegisteredServices = registeredServices(p.ServicesByAccount, p.ServiceBindings.Services())
 	c.ProjectChecks = p.ProjectAccessURL != ""
-	// Each enroller's pod services by name, the service-delegation relation: which accounts prove
-	// those services is identity, which the descriptor leaves out.
 	c.ServiceEnrollers = make(map[string]string, len(p.ServiceEnrollers))
 	for enroller, pods := range p.ServiceEnrollers {
 		c.ServiceEnrollers[enroller] = strings.Join(pods, " ")

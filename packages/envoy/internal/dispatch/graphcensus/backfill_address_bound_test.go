@@ -25,7 +25,7 @@ func TestTheBackfillLeavesOutAnOwnedByTuplePastTheBound(t *testing.T) {
 		`insert into projects (key, name, default_assignee) values ('CBF', 'CBF project', 'alice')`); err != nil {
 		t.Fatalf("create the project: %v", err)
 	}
-	slug := randText(2688) // ref_key CBF/<slug> is 2,692 incompressible bytes, so the owned_by tuple keys past the btree on old code
+	slug := randText(2688)
 	var artifactID, refKey string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into artifacts (project_key, slug, name, kind, created_by)
@@ -38,7 +38,6 @@ func TestTheBackfillLeavesOutAnOwnedByTuplePastTheBound(t *testing.T) {
 		t.Fatalf("the document's ref_key fits the store bound, so this proves nothing")
 	}
 
-	// A comment written before the store existed names no node (node_kind null).
 	var commentID string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into comments (artifact_id, author, body)
@@ -53,8 +52,6 @@ func TestTheBackfillLeavesOutAnOwnedByTuplePastTheBound(t *testing.T) {
 	}
 	requireNoAddressPastTheBound(t, database)
 
-	// The comment is left whole out of the store: no node, its row names none, and the old comments
-	// arm of graph_edges answers its owned_by edge once.
 	if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindComment, commentID); err != nil || held {
 		t.Fatalf("the store holds the comment's node %t (err %v), want none", held, err)
 	}
@@ -102,8 +99,6 @@ func TestTheCensusHoldsNoAuthorOfACommentPastTheBound(t *testing.T) {
 		`insert into projects (key, name, default_assignee) values ('LKY', 'Long keys', 'alice')`); err != nil {
 		t.Fatalf("create the project: %v", err)
 	}
-	// ref_key LKY/<slug> is 2,692 incompressible bytes: past the store's bound and inside the
-	// btree bound artifacts_ref_key_key holds its own rows to.
 	slug := randText(2688)
 	var artifactID, refKey string
 	if err := database.Pool.QueryRow(ctx, `
@@ -117,9 +112,6 @@ func TestTheCensusHoldsNoAuthorOfACommentPastTheBound(t *testing.T) {
 		t.Fatalf("the document's ref_key fits the store bound, so this proves nothing")
 	}
 
-	// Two comments on that document, each by a writer no other row of this database names: a
-	// person, and a session. Both rows are written as the comment path leaves one it cannot
-	// key - no node, and null node columns - and the backfill passes over them too.
 	const longKeyPerson, longKeySession = "longkey-person", "longkey-session"
 	for _, author := range []string{
 		`{"kind":"user","id":"` + longKeyPerson + `"}`,
@@ -147,9 +139,6 @@ func TestTheCensusHoldsNoAuthorOfACommentPastTheBound(t *testing.T) {
 	}
 	report := storeCensusOf(t, database)
 	requireTheCensusAgrees(t, "the census over a comment past the bound", report)
-	// Zero differences alone would pass a census that never counted the two comments at all.
-	// They are left out of the store on purpose, so the census must count them past the bound,
-	// as a class of their own, and not pass over them in silence.
 	pastBound := censusKind(t, report, "comment").PastBound
 	if pastBound < 2 {
 		t.Fatalf("the census counts %d comment(s) past the bound, want at least the two on the long-keyed document", pastBound)
@@ -157,11 +146,6 @@ func TestTheCensusHoldsNoAuthorOfACommentPastTheBound(t *testing.T) {
 	t.Logf("the census counts %d comment(s) past the bound", pastBound)
 }
 
-// requireNoAddressPastTheBound reads graph_nodes and graph_tuples whole for an address past the
-// store's bound: a node whose id is, or a tuple with either end that is. The reads around it ask
-// after the comment's own node and tuples by name, and a backfill that kept the comment out but
-// keyed something else by the long ref_key would pass every one of them. A value is no address,
-// so a value's to_id is not counted.
 func requireNoAddressPastTheBound(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -184,8 +168,6 @@ func requireNoAddressPastTheBound(t *testing.T, database *store.Store) {
 	}
 }
 
-// randText is an incompressible string of n lower-case alphanumeric bytes: a btree compresses a
-// run of one byte, so a control needs an address the index cannot shrink under its bound.
 func randText(n int) string {
 	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
 	b := make([]byte, n)

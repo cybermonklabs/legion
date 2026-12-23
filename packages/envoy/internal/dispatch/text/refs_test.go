@@ -216,7 +216,6 @@ func TestExtractMatchesTheSharedTextTable(t *testing.T) {
 
 	for _, row := range rows {
 		if row.Grammar {
-			// Only mentions.Mentions, which reads a bare key, a `#id` and an id prefix, cites these.
 			continue
 		}
 		t.Run(row.Body, func(t *testing.T) {
@@ -252,8 +251,6 @@ func TestExtractMatchesTheSharedTextTable(t *testing.T) {
 	}
 }
 
-// blockFragment writes a parsed block reference's fragment canonically: `#b-`, the id as
-// EncodeBlockID writes it, and `@v<N>` for a pinned one.
 func blockFragment(ref Ref) string {
 	fragment := "#b-" + EncodeBlockID(ref.Block)
 	if ref.Pin != 0 {
@@ -262,8 +259,6 @@ func blockFragment(ref Ref) string {
 	return fragment
 }
 
-// tableRefs is each reference a row of the shared table writes, parsed as Extract reads that
-// address on its own.
 func tableRefs(t *testing.T, written []string, server string) []Ref {
 	t.Helper()
 	refs := []Ref{}
@@ -277,10 +272,6 @@ func tableRefs(t *testing.T, written []string, server string) []Ref {
 	return refs
 }
 
-// inCodeRefs is the distinct references of located that a code context holds, in the order they
-// are first read. A reference written both inside code and outside it is not one of them: the
-// party set keeps a party named anywhere outside code (api.commentPartiesOf), so the row's
-// column names only what nothing outside code names.
 func inCodeRefs(located []Located) []Ref {
 	refs := []Ref{}
 	outside := []Ref{}
@@ -346,7 +337,6 @@ func TestFormatBlockRefWritesTheCanonicalReference(t *testing.T) {
 			t.Errorf("FormatBlockRef(%#v) = %q, %t; want %q", tc.ref, got, ok, tc.want)
 			continue
 		}
-		// What it writes is the one reference text reads back, and canonical.
 		if read, ok := CanonicalBlockRef(got); !ok || read != tc.ref {
 			t.Errorf("CanonicalBlockRef(%q) = %#v, %t; want %#v", got, read, ok, tc.ref)
 		}
@@ -535,7 +525,6 @@ func TestABlockReferenceIsBoundedByItsWholeTargetID(t *testing.T) {
 func TestABlockIDPastTheBoundIsReadByARequestAndCitedByNoText(t *testing.T) {
 	const server = "https://dispatch.test"
 	document := Ref{Kind: "artifact", IssueKey: "CORE-1", ID: "spec"}
-	// `é` is two bytes, written %C3%A9: the count is of the decoded id's bytes.
 	atBound := strings.Repeat("é", MaxBlockIDBytes/2)
 	for _, test := range []struct {
 		name, id string
@@ -581,13 +570,10 @@ func TestABlockIDPastTheBoundIsReadByARequestAndCitedByNoText(t *testing.T) {
 func TestEveryReferenceIsBoundedByItsTargetID(t *testing.T) {
 	const server = "https://dispatch.test"
 	for _, test := range []struct {
-		name string
-		// The text before and after the long run in a `dispatch://` reference and on a dashboard
-		// page (none when page is empty), and the run's character.
+		name                                           string
 		reference, referenceTail, page, pageTail, char string
-		// The target id's bytes besides the run.
-		overhead int
-		ref      func(run string) Ref
+		overhead                                       int
+		ref                                            func(run string) Ref
 	}{
 		{"an issue", "dispatch://CORE-1", "", server + "/issues/CORE-1", "", "0", len("CORE-1"),
 			func(run string) Ref { return Ref{Kind: "issue", IssueKey: "CORE-1" + run, ID: "CORE-1" + run} }},

@@ -304,7 +304,6 @@ func listeningPorts(t *testing.T, pid int) []int {
 		}
 		for line := range strings.Lines(string(data)) {
 			fields := strings.Fields(line)
-			// sl local_address rem_address st tx_queue:rx_queue tr:tm->when retrnsmt uid timeout inode
 			if len(fields) < 10 || fields[3] != "0A" || !sockets[fields[9]] {
 				continue
 			}
@@ -526,10 +525,6 @@ func TestTheEdgeServesTheDeviceLoginFromTheBinary(t *testing.T) {
 			}
 		}
 	}
-	// The edge's answers count in broker_answers_total beside the API port's, labelled
-	// port="edge", and the metric's HELP says so: the two EDGE_WORKSPACE_LOGIN refusals above are
-	// samples of it on the metrics port, and the binary records the edge through
-	// answer.EdgeMiddleware.
 	scrape := metricsScrape(t, broker.MetricsAddr(t))
 	if !strings.Contains(scrape, "# HELP broker_answers_total "+answersHelpPrefix) {
 		t.Errorf("the metrics port's HELP for broker_answers_total does not begin %q:\n%s", answersHelpPrefix, scrape)
@@ -607,8 +602,6 @@ func TestTheEdgesGateRefusalsAreCountedAndWriteNoLine(t *testing.T) {
 		t.Fatalf("a device authorization at the edge signed for another audience = %d %v, want the device login's 400 REQUEST_INVALID with an answer id", status, body)
 	}
 
-	// The line is written before its answer, so once the control's line has arrived every line
-	// the four refusals before it could write has too.
 	broker.AwaitRecord(t, answer.RefusalMessage, map[string]any{"answer_id": controlID, "port": answer.PortEdge, "code": "REQUEST_INVALID"})
 	if lines := recordsWith(broker.Log(), answer.RefusalMessage, map[string]any{"port": answer.PortEdge}); len(lines) != 1 {
 		t.Errorf("the edge wrote %d refusal lines, want 1, the device login's own refusal %s: %v", len(lines), controlID, lines)

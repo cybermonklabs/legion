@@ -1,62 +1,6 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/legacy-subjects-gate.test.sh
-#
-# Run one group alone: bash scripts/legacy-subjects-gate.test.sh <group>
-# List the groups: bash scripts/legacy-subjects-gate.test.sh --groups
-#
-# Verdict test for legacy-subjects-gate.sh, behind a fake kubectl and a fake curl that answer from
-# a case directory and record every call, so it reads no cluster and no bus. The NATS Job's log is
-# written here in the Job's own format (lib/legacy-subjects-gate-nats.sh: five tab-separated fields,
-# the answers in base64, `end` last), its answers shaped as the nats CLI of the pinned nats-box
-# printed them against nats-server 2.15.1 under the in-cluster listener's grant; and the Job's own
-# script is run under sh behind a fake nats, so the log it writes is the log the gate is given.
-#
-# Each surface the gate exists to read has a case that shuts the gate or makes it UNKNOWN for that
-# reason alone, beside the clean fleet that is the only case that opens it: at the second reading, a
-# listener's count that rose between the readings, under any kind, a Legion daemon's consumer still
-# on an old filter, an old-form message still on the stream, named apart when it came after the
-# first reading's last stream sequence, and an interest record holding an old-form topic; at
-# either, a consumer list that cannot be read
-# at all, a listener whose counter cannot be read, a listener whose restart only its start-time
-# gauge shows, a listener offline at the reading, a list that moved between its pages, a stream that
-# is not the first reading's, a second reading sooner than a counter line may be old, and an answer
-# that is no JSON object. A first reading on a bus that still holds old-form messages, interests and
-# consumer
-# filters is a first reading that names each. A listener's durable and a Legion daemon's under a
-# fresh name (ENVOY_CONSUMER_NAMES=fresh, <durable>~<random>) are read as the durable their
-# metadata envoy.logical names, and one whose envoy.logical is missing or names another durable is
-# UNKNOWN by its name. A listener that dials the bus by another address
-# than the listener Deployment's is skipped, and its durable unread, until --bus-alias names that
-# address, and is then held to its restarts as any listener is, while a listener on another bus
-# stays skipped, its NATS_URLS printed with any credential masked, and makes the reading UNKNOWN
-# when it serves as the machine of a listener read (its machine read trimmed, as the listener reads
-# it), or sets its machine as no literal value (a $(VAR) reference among them), and a container that
-# lists ENVOY_MACHINE_ID or NATS_URLS twice makes it UNKNOWN too. At a second reading it reads the
-# five facts, each with a case that shuts the gate or makes it UNKNOWN for that fact alone: a pin
-# behind the new-form commit (a1), a census of pins that read none, a connected client at an older
-# build (a2), a connection that names no build, a hub server that does not answer the census, a
-# census with no connection, a census whose list moved under it at an unchanged count, a user of
-# the hub that may publish a notification subject mapped to no pin or to one the census of
-# listener pins shut (a3), a hub with no such user, each shape of publish permission that reaches
-# a notification subject and two that reach none, the auth service's entries behind an auth
-# callout, an entry of a kind the gate's list does not classify and a list that classifies none,
-# an auth service's Deployment that has not settled on its spec, an auth.conf line that holds more
-# than its value, a user's object of another key or written otherwise than Render writes it,
-# Render's own text, a count of ConfigMaps as BSD wc pads it, and a ConfigMap, an auth.conf, an
-# auth service or a hub server it cannot read, a
-# consumer that has not acknowledged the last old-form message it takes (b), a session's as well
-# as a daemon's, an empty consumer list, a consumer the server could not read, a list shorter than
-# the server's count and one with no daemon's consumer, a read of a family that saw nothing (b and
-# c), and an old-form message still on the stream (c); new pins with one older client still
-# connected keep the gate shut, and the purge driver refuses that reading and each reading whose
-# (a3) or (b) is unknown; and a required-mode listener's connection, its build before its trailing
-# privacy suffix, is judged by that build. Every case runs from the same clean
-# fixture with one thing changed, so each fails for its own reason. The old-form rule itself is
-# held row by row. The summary counts cases.
 set -euo pipefail
 
-# CPU seconds at main 8e248d6c, run 46127046034 (job 140924069070), longest first:
-# publishers 23.2, readings 21.5, rules 18.1, facts 15.8.
 readonly groups=(publishers readings rules facts)
 
 is_group() {
@@ -83,8 +27,6 @@ readonly group=$1
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
-# fake <path> [function ...]: writes a fake command from the named functions and its body on stdin.
-# Use this bash's path so each call does not start env to find bash.
 fake() {
   {
     printf '#!%s\n' "$BASH"
@@ -94,9 +36,6 @@ fake() {
   chmod +x "$1"
 }
 
-# read_fixture <file> <variable>: uses LC_ALL=C because Bash read can drop a byte from invalid
-# UTF-8 in a UTF-8 locale. At EOF it keeps every byte, including trailing newlines. A NUL or
-# read error makes it fail, so print_fixture uses the real cat.
 read_fixture() {
   local read_status=0
   [[ -f $1 && -r $1 ]] || return 1
@@ -111,11 +50,6 @@ print_fixture() {
     cat "$1"
   fi
 }
-# The gate runs from a copy of this directory's gate and lib/, beside a fake daemon-release-gate.sh
-# (the census of pinned builds (a1) and of listener pins (a3) read), which adds its arguments as a
-# line to $FAKE/release-gate.args and, with --listeners, prints $FAKE/release-gate-listeners.out
-# and exits $FAKE/release-gate-listeners.rc, else prints $FAKE/release-gate.out and exits
-# $FAKE/release-gate.rc (0 when absent).
 mkdir -p "$root/gate/lib"
 cp "$here/legacy-subjects-gate.sh" "$root/gate/"
 cp "$here"/lib/legacy-subjects-gate-*.* "$root/gate/lib/"
@@ -138,7 +72,6 @@ fail() {
   case_failed=1
 }
 
-# --- the fakes ------------------------------------------------------------------------------------
 mkdir -p "$root/bin"
 fake "$root/bin/kubectl" read_fixture print_fixture <<'EOF'
 # A fake kubectl that answers from the case directory $FAKE and records each call in $FAKE/calls.
@@ -279,7 +212,6 @@ else echo "curl: (7) Failed to connect to $host port 9020" >&2; exit 7
 fi
 EOF
 
-# --- the clean fixture ----------------------------------------------------------------------------
 readonly envoy_image="ghcr.io/cybermonklabs/legion/envoy@sha256:1111111111111111111111111111111111111111111111111111111111111111"
 readonly listener_start=1794900000
 readonly hub_start=1794800000
@@ -288,13 +220,8 @@ readonly durable_lapse_ns=604800000000000
 
 readonly bus_url="nats://envoy-hub.envoy.svc.cluster.local:4222"
 
-# at is the @ that ends a URL's userinfo. The fake users and passwords of the masking cases are
-# joined to their hosts with it at run time, so no line of this file holds a URL with a user and a
-# password in it, which a secret scanner takes for a leaked credential.
 readonly at=@
 
-# pod NS NAME UID CONTAINER IMAGE COMMAND(JSON) RESTARTS STATE MACHINE [NATS_URLS] prints one pod,
-# its container on the listener Deployment's bus unless NATS_URLS names another.
 pod() {
   jq -n --arg ns "$1" --arg name "$2" --arg uid "$3" --arg container "$4" --arg image "$5" \
     --argjson command "$6" --argjson restarts "$7" --arg state "$8" --arg machine "$9" --arg urls "${10-$bus_url}" '
@@ -307,9 +234,6 @@ pod() {
        state: {($state): {}}}]}}'
 }
 
-# metrics INTEREST ROLE [START [ROLE_READ [MACHINE]]] prints a listener's metrics text: the
-# counter's kinds, each when above zero, and the start-time gauge when START is given, under label
-# machine when MACHINE is given.
 metrics() {
   echo "# HELP envoy_listener_legacy_subjects_total Names a caller gave in their old form"
   echo "# TYPE envoy_listener_legacy_subjects_total counter"
@@ -327,14 +251,10 @@ metrics() {
   fi
 }
 
-# line LEG ARG STATUS OUT ERR prints one line of the Job's log.
 line() {
-  # The base64 of an empty field is empty.
   printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "${4:+$(printf '%s' "$4" | base64 -w 0)}" "${5:+$(printf '%s' "$5" | base64 -w 0)}"
 }
 
-# consumer NAME FILTERS(JSON) [PUSH_BOUND [INACTIVE_THRESHOLD_NS [ACK_FLOOR_STREAM_SEQ]]] prints one
-# ConsumerInfo, its ack floor at stream sequence 900 unless ACK_FLOOR_STREAM_SEQ is given.
 consumer() {
   jq -cn --arg name "$1" --argjson filters "$2" --argjson bound "${3:-null}" --argjson lapse "${4:-null}" --argjson floor "${5:-900}" '
     {stream_name: "ENVOY_NOTIFICATIONS", name: $name,
@@ -345,20 +265,14 @@ consumer() {
     + (if $bound == null then {} else {push_bound: $bound} end)'
 }
 
-# consumers_page CONSUMER... prints one consumer list answer holding them all.
 consumers_page() {
   printf '%s\n' "$@" | jq -cs '{type: "io.nats.jetstream.api.v1.consumer_list_response", total: length, offset: 0, limit: 256, consumers: .}'
 }
 
-# fresh PATTERN prints each ConsumerInfo line it reads, those whose name matches the regex PATTERN
-# as the fresh naming mode names them (consumernames.FreshName: the logical name, `~` and 22 random
-# letters and digits) and carrying the metadata envoy.logical, the logical name
-# (consumernames.LogicalMetadataKey); the others as read.
 fresh() {
   jq -c --arg p "$1" 'if (.name | test($p)) then .config.metadata = {"envoy.logical": .name} | .name += "~Ab12Cd34Ef56Gh78Ij90Kl" | .config.durable_name = .name else . end'
 }
 
-# subjects_page SUBJECT... prints one stream info answer listing the subjects, one message each.
 subjects_page() {
   printf '%s\n' "$@" | jq -cRs 'split("\n") | map(select(length > 0)) as $s
     | {type: "io.nats.jetstream.api.v1.stream_info_response", total: ($s | length), offset: 0,
@@ -368,8 +282,6 @@ subjects_page() {
          subjects: (if ($s | length) == 0 then null else ($s | map({key: ., value: 1}) | from_entries) end)}}'
 }
 
-# interest SESSION TOPIC... prints one interest record as the Job prints it: its session id and its
-# topics alone.
 interest() {
   local session=$1
   shift
@@ -377,7 +289,6 @@ interest() {
     | {session_id: $s, topics: $t}'
 }
 
-# stream_info [FIRST_TS [STREAM_ID [LAST_SEQ]]] prints the stream's info answer.
 stream_info() {
   jq -cn --arg first "${1:-2026-11-18T00:00:00.123456789Z}" --arg id "${2-stream-id-1}" --argjson last "${3:-900}" '
     {type: "io.nats.jetstream.api.v1.stream_info_response", created: "2026-11-01T00:00:00Z",
@@ -386,21 +297,13 @@ stream_info() {
      state: {messages: 9, first_ts: $first, last_seq: $last}}'
 }
 
-# last_message SUBJECT SEQ prints the Job's line of the last message of SUBJECT, as the Job prints a
-# stream message get's answer: its subject, sequence and time alone.
 last_message() {
   line old_last "$1" 0 "$(jq -cn --arg s "$1" --argjson q "$2" '{type: "io.nats.jetstream.api.v1.stream_msg_get_response", error: null, message: {subject: $s, seq: $q, time: "2026-11-20T10:00:00Z"}}')" ""
 }
 
-# A request the grant refuses, as nats-box 0.19.0 answered it against nats-server 2.15.1 under the
-# listener's grant: status 0, nothing on standard output, and the server's error logged on standard
-# error with the time first.
 readonly user_info_refused="04:10:18 Unexpected NATS error from server nats://envoy-hub.envoy.svc.cluster.local:4222: nats: permissions violation: Permissions Violation for Publish to \"\$SYS.REQ.USER.INFO\""
 readonly consumer_list_refused="04:10:18 Unexpected NATS error from server nats://envoy-hub.envoy.svc.cluster.local:4222: nats: permissions violation: Permissions Violation for Publish to \"\$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS\""
 
-# clean_consumers prints the clean fleet's consumers: a Legion daemon's three, on today's filters;
-# a session's consumer filtering both forms of its own agent subject; and the three listeners'
-# durables, bound, which the server drops after 7 days unbound.
 clean_consumers() {
   consumer legion-go-ACME-dispatch '["notifications.dispatch.issue.>"]'
   consumer legion-go-ACME-github '["notifications.github.>"]'
@@ -411,19 +314,14 @@ clean_consumers() {
   consumer listener-envoy-hub '["notifications.agent.>","notifications.dispatch.>"]' true "$durable_lapse_ns"
 }
 
-# The five facts' fixture. new_form is the commit from which every client writes only new-form
-# names; newer is a later one. Each build a connection names has its compare with new_form in
-# $FAKE/compare/<head>.
 readonly new_form=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 readonly newer=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 
-# conn CID NAME [USER] prints one connection as the census Job prints it.
 conn() {
   jq -cn --argjson cid "$1" --arg name "$2" --arg user "${3:-UCLIENT}" \
     '{cid: $cid, name: $name, account: "ENVOY", lang: "go", version: "1.55.0", authorized_user: $user}'
 }
 
-# census_reply SERVER [CONNECTION...] prints one server's census answer as the Job prints it.
 census_reply() {
   local server=$1
   shift
@@ -431,15 +329,12 @@ census_reply() {
     | {server: {name: $s, id: "N\($s)"}, error: null, data: {total: ($c | length), offset: 0, limit: 1024, connections: $c}}'
 }
 
-# clean_census prints the clean fleet's census: on each of the hub's three servers, connections
-# that each name a build at or after new_form, the census connection's own among them.
 clean_census() {
   census_reply envoy-nats-0 "$(conn 11 "envoy legion@$new_form")" "$(conn 12 "omp-ses_a @sjawhar/pi-envoy@21.0.0")" "$(conn 13 "@CENSUS_NAME@" UCENSUS)"
   census_reply envoy-nats-1 "$(conn 21 "legion-daemon ACME legion@$newer")" "$(conn 22 "dispatch legion@$new_form")"
   census_reply envoy-nats-2 "$(conn 31 "claude-envoy-channel-ses_b @sjawhar/claude-envoy@6.0.0")"
 }
 
-# job_log CONSUMERS_PAGE ISSUE_SUBJECTS_PAGE [INTEREST_KEYS] prints a whole Job log.
 job_log() {
   local keys=${3-$'ses_a\nses_b\n'}
   line credential nkey 0 "$listener_nkey" ""
@@ -469,10 +364,8 @@ mkdir -p "$base/metrics" "$base/outside"
 {
   pod envoy envoy-listener-7f9c envoy-uid-1 envoy-listener "$envoy_image" null 0 running gke
   pod dispatch dispatch-listener-55d1 dispatch-uid-1 envoy-listener "$envoy_image" null 0 running dispatch
-  # The Dispatch server and the broker run the same image with a command of their own: no listener.
   pod dispatch dispatch-6c2a dispatch-app-uid envoy-dispatch "$envoy_image" '["/usr/local/bin/envoy-dispatch"]' 0 running ""
   pod dispatch envoy-broker-1 broker-uid envoy-broker "$envoy_image" '["/usr/local/bin/envoy-broker"]' 0 running ""
-  # Another program called envoy, from another image path: no listener.
   pod lean-build front-door-1 front-door-uid envoy "us-west1-docker.pkg.dev/example/lean-build/envoy@sha256:2222" '["envoy"]' 0 running ""
 } | jq -s '{items: .}' >"$base/pods.json"
 metrics 4 1 "$listener_start" 0 gke >"$base/metrics/envoy.envoy-listener-7f9c"
@@ -493,17 +386,10 @@ jq -n '{metadata: {name: "envoy-nats"},
   spec: {replicas: 3, template: {spec: {volumes: [{name: "config", configMap: {name: "envoy-nats-config"}}, {name: "pid", emptyDir: {}}]}}},
   status: {replicas: 3, currentRevision: "envoy-nats-7d9", updateRevision: "envoy-nats-7d9"}}' >"$base/statefulset.json"
 
-# pyjson is the text Python's json.dumps writes with sort_keys and its default separators, as
-# infra/core's PyJSON writes each user's object of Authorization.Render's auth.conf. It is this
-# test's own, apart from the gate's reader, so the reader's check of a user's text is held against
-# a writer it does not share; the golden row below holds both to Render's own text.
 # shellcheck disable=SC2016 # jq's $-variables, not the shell's
 readonly pyjson='def pyjson: if type == "object" then "{" + (to_entries | sort_by(.key) | map("\(.key | tojson): \(.value | pyjson)") | join(", ")) + "}"
   elif type == "array" then "[" + (map(pyjson) | join(", ")) + "]" else tojson end;'
 
-# auth_conf [--callout] NAME=PERMISSIONS...: the hub's auth.conf as infra/core's Authorization.Render
-# writes it, a user per NAME with the permissions object PERMISSIONS, the fifth its no_auth_user;
-# --callout adds the auth callout's block and the ping lines it ends the text with.
 auth_conf() {
   local callout=0 n=0 user
   if [ "${1:-}" = --callout ]; then
@@ -525,8 +411,6 @@ auth_conf() {
   fi
 }
 
-# hub_configmap DIR [auth_conf ARG...]: DIR's ConfigMap envoy-nats-config, which the hub's
-# StatefulSet mounts: its nats.conf and the auth.conf auth_conf writes.
 hub_configmap() {
   local dir=$1
   shift
@@ -535,8 +419,6 @@ hub_configmap() {
     >"$dir/configmaps/envoy-nats-config.json"
 }
 
-# The hub's users: Dispatch and the listener publish every notification subject, and the daemon,
-# the legacy-cutover user and the sessions' fallback user none.
 # shellcheck disable=SC2016 # $JS and $SYS begin NATS subjects, not the shell's expansions
 readonly clean_users=(
   'dispatch={"publish": {"allow": ["notifications.>", "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"]}, "subscribe": {"allow": ["_INBOX.>"]}}'
@@ -546,15 +428,10 @@ readonly clean_users=(
   'members={"publish": {"allow": ["_INBOX.>", "agentstream.*.frames"]}, "subscribe": {"allow": ["notifications.envoy.deliver.*", "agentstream.*.control"]}}'
 )
 hub_configmap "$base" "${clean_users[@]}"
-# The auth service's Deployment: its services, a listener's, Dispatch's, a daemon's, the
-# measurement job's, an edge listener's, the operator's and the hold probe's, which a hub behind
-# its callout admits, and a status settled on its spec, every replica of this generation and
-# available, none terminating.
 jq -n --arg services "listener/host-a/*=system:serviceaccount:envoy:host-a dispatch/example-dispatch/*=system:serviceaccount:dispatch:dispatch daemon/-/-=system:serviceaccount:legion:daemon measure/-/*=google:measure@example-project.iam.gserviceaccount.com edge-listener/edge-a/PRIV=system:serviceaccount:edge:edge-a operator/-/*=system:serviceaccount:envoy-operator:envoy-operator probe/-/*=system:serviceaccount:envoy-operator:envoy-hold-probe" \
   '{metadata: {name: "envoy-broker", generation: 7}, spec: {replicas: 2, template: {spec: {containers: [{name: "envoy-broker",
     env: [{name: "BROKER_NATS_URLS", value: "nats://envoy-nats.envoy.svc.cluster.local:4222"}, {name: "BROKER_NATS_SERVICES", value: $services}]}]}}},
     status: {observedGeneration: 7, replicas: 2, updatedReplicas: 2, readyReplicas: 2, availableReplicas: 2, terminatingReplicas: 0}}' >"$base/broker.json"
-# The census of listener pins: no VM hub, and each pin at or after the commit.
 printf '%s\n' "NO VM HUB: envoy/ at eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee declares no gcp:NatsHub" \
   "PASS: envoy-cluster runs $new_form (identical to $new_form)" "PASS: dispatch runs $newer (ahead of $new_form)" \
   "PASS: dispatch-server runs $newer (ahead of $new_form)" "GATE OPEN" >"$base/release-gate-listeners.out"
@@ -567,16 +444,10 @@ for head in "$newer" pi-envoy-v21.0.0 claude-envoy-v6.0.0; do
 done
 echo '{"status":"behind","behind_by":12}' >"$base/compare/pi-envoy-v19.0.0"
 
-# facts_default are the five facts' flags a second reading takes, the operator's map of the hub's
-# publishers among them, and facts the ones a case's second readings take: new_case sets it to
-# facts_default, and a case may change it before it reads.
 readonly facts_default=(--deployment example/deploy --new-form-commit "$new_form" --hub-statefulset envoy-nats
   --broker dispatch/envoy-broker --publisher dispatch=dispatch --publisher dispatch=dispatch-server --publisher listener=envoy-cluster)
 facts=("${facts_default[@]}")
 
-# --- running a case -------------------------------------------------------------------------------
-# new_case NAME copies the clean fixture into a fresh case directory, sets FAKE to it and names the
-# case.
 new_case() {
   case_name=$1
   case_failed=0
@@ -587,8 +458,6 @@ new_case() {
   export FAKE
 }
 
-# run_gate ARG... runs the gate on the case with the fakes first on PATH, keeping its output in
-# $output and its exit status in $status.
 run_gate() {
   set +e
   output=$(PATH="$root/bin:$PATH" bash "$gate" "$@" 2>&1)
@@ -596,16 +465,12 @@ run_gate() {
   set -e
 }
 
-# reading [ARG...] runs the gate as a reading of the case, with the hub's listener named, writing
-# $FAKE/record.json; a second reading (--since) takes the five facts' flags (facts) too.
 reading() {
   local extra=()
   case " $* " in *" --since "*) extra=("${facts[@]}") ;; esac
   run_gate --context example-cluster --record "$FAKE/record.json" --listener envoy-hub=https://envoy-hub.example-tailnet.ts.net:9020 "$@" ${extra[@]+"${extra[@]}"}
 }
 
-# replace_row LEG ARG [LINE...] replaces, in the case's Job log, the one row that is the read LEG of
-# ARG with the lines given (none deletes it), failing the case unless exactly one row is that read.
 replace_row() {
   local leg=$1 arg=$2 row row_leg row_arg matched=0
   shift 2
@@ -649,29 +514,16 @@ done_case() {
   fi
 }
 
-# first_reading_of HOURS_AGO takes a first reading of the case and writes it, moved HOURS_AGO hours
-# into the past, to $FAKE/earlier.json, as a reading taken then would read.
 first_reading_of() {
   first_reading_with "$1" reading
 }
 
-# first_reading_with HOURS_AGO READER [ARG...] does the same with the reading READER [ARG...] takes.
-# A first reading that wrote no record fails the case and leaves no $FAKE/earlier.json, so the
-# case's second reading fails too and the test goes on to count the cases after it.
 first_reading_with() {
   local hours=$1
   shift
   first_reading_secs "$((hours * 3600))" "$@"
 }
 
-# first_reading_inputs prints the hash of the case directory's first-reading inputs: each path, its
-# type, its mode and its bytes in a stable order, independent of copy times.
-# calls, record.json and earlier.json are reading bookkeeping, not fixture answers.
-# Only a second reading uses the hub's statefulset{.json,.fail}, configmaps/ and configmap.fail,
-# the auth service's broker{.json,.fail}, release-gate{,-listeners}.{out,rc} and release-gate.args
-# for the pin reads, census.cut for the connection census, compare/ for its build checks, and
-# bsdbin/ for the case that puts a BSD wc on PATH for its second reading.
-# Keep all of job.log: the first reading reads its non-census rows.
 first_reading_inputs() {
   LC_ALL=C tar -C "$FAKE" --sort=name --format=gnu --mtime=@0 --owner=0 --group=0 \
     --anchored --no-wildcards \
@@ -685,29 +537,18 @@ first_reading_inputs() {
     -cf - . | sha256sum
 }
 
-# The first readings this group took, one for each reader with its arguments: the directory each
-# ran in, the hash of its inputs, its exit status and its output.
 declare -A first_dirs=() first_inputs=() first_statuses=() first_outputs=()
 
-# first_reading_secs SECONDS_AGO READER [ARG...] is first_reading_with, moved SECONDS_AGO seconds.
-# The group takes one first reading for each reader with its arguments, in a copy of the first
-# case directory that asks for it, and a later case whose first-reading inputs hash the same uses
-# it: its status and output, the Job manifest it made, and its record moved so that it finished
-# SECONDS_AGO seconds before this call, as a reading taken now and moved that far would read. A
-# case whose inputs differ takes its own first reading.
 first_reading_secs() {
   local seconds=$1 reader inputs record_dir=$FAKE now=null
   shift
   printf -v reader '%q ' "$@"
-  # An existing record makes the gate refuse the path. A racer writes to the original case
-  # directory, and a fixed log timestamp must be judged against the clock of this read.
   if [[ ! -e "$FAKE/record.json" && ! -L "$FAKE/record.json" &&
         ! -e "$FAKE/record.racer" && ! -e "$FAKE/log_at" ]]; then
     inputs=$(first_reading_inputs)
     if [ -z "${first_dirs[$reader]:-}" ]; then
       record_dir="$root/first-reading-${#first_dirs[@]}"
       cp -a "$FAKE" "$record_dir"
-      # The reading runs on the copy: FAKE names it for the reader and the fakes it starts.
       FAKE=$record_dir "$@"
       first_dirs[$reader]=$record_dir
       first_inputs[$reader]=$inputs
@@ -723,7 +564,6 @@ first_reading_secs() {
     "$@"
   else
     printf -v now '%(%s)T' -1
-    # The fake kubectl writes only this Job manifest and calls at a cacheable first reading.
     if [ -f "$record_dir/created-job.json" ]; then
       cp "$record_dir/created-job.json" "$FAKE/created-job.json"
     fi
@@ -739,11 +579,6 @@ first_reading_secs() {
   : >"$FAKE/calls"
 }
 
-# The Job's own script, run under sh behind a fake nats that answers as the hub does. The fake
-# records every call, refuses the consumer list the way nats-server refuses a publish the grant
-# lacks (status 0, no output, the violation on standard error), and answers every other read: the
-# agent family lists one old-form subject, whose last message it answers whole, content and
-# headers with it, as the server does.
 mkdir -p "$root/natsbin"
 fake "$root/natsbin/nats" <<'EOF'
 printf '%s\n' "$*" >>"$CALLS"
@@ -783,8 +618,6 @@ case "$1 $2" in
   *) echo "fake nats: no answer for $*" >&2; exit 99 ;;
 esac
 EOF
-# A fake nsc that fails as nsc can, after echoing what it read: the seed in the key directory the
-# Job's script gave it.
 fake "$root/natsbin/nsc" <<'EOF'
 dir=""
 while [ "$#" -gt 0 ]; do
@@ -798,9 +631,6 @@ echo "nsc: could not import the keys above"
 exit 1
 EOF
 
-# run_reads [ENV...] runs lib/legacy-subjects-gate-nats.sh as the gate's Job runs it (sh -c with the
-# script's text), with the fake nats first on PATH, for at most 20 seconds, keeping its output in
-# $FAKE/reads.out, its calls in $FAKE/reads.calls and its exit status in $status.
 run_reads() {
   : >"$FAKE/reads.calls"
   : >"$FAKE/reads.calls.credentials"
@@ -810,17 +640,12 @@ run_reads() {
   set -e
 }
 
-# The bus a second reading finds before the purge: every producer has moved and the old-form
-# messages are still stored. ACME-13's old-form subject's last message is stream sequence 812.
-# old_stream_rows replaces the case's issue subjects with one that still holds it.
 old_stream_rows() {
   replace_row subjects "notifications.dispatch.issue.> 0" \
     "$(line subjects "notifications.dispatch.issue.> 0" 0 "$(subjects_page notifications.dispatch.issue.ACME.ACME-12.comment.created notifications.dispatch.issue.ACME-13.comment.created)" "")" \
     "$(last_message notifications.dispatch.issue.ACME-13.comment.created 812)"
 }
 
-# purge_refuses FACT WORDS runs legacy-subjects-purge.sh on the case's record and fails the case
-# unless it refuses, naming FACT read as WORDS, before any call.
 purge_refuses() {
   : >"$FAKE/calls"
   set +e
@@ -832,8 +657,6 @@ purge_refuses() {
   [ ! -s "$FAKE/calls" ] || fail "the refused purge called $(head -n 1 "$FAKE/calls")"
 }
 
-# census_page SERVER OFFSET LIMIT TOTAL [CONNECTION...] prints one server's census answer for the
-# page asked at OFFSET.
 census_page() {
   local server=$1 offset=$2 limit=$3 total=$4
   shift 4
@@ -841,8 +664,6 @@ census_page() {
     | {server: {name: $s, id: "N\($s)"}, error: null, data: {total: $t, offset: $o, limit: $l, connections: $c}}'
 }
 
-# Consumer pages, as the Job reads a list longer than one answer: each page from the last item of
-# the page before. pages_of TOTAL OFFSET:NAME,NAME... prints one consumers row per page.
 pages_of() {
   local total=$1 page offset names
   shift
@@ -856,8 +677,6 @@ pages_of() {
   done
 }
 
-# A uid with no passwd entry (a container run as an arbitrary uid) has no name for `id -un`: the
-# reading goes on with the Job's owner `unknown`, and ends in a verdict and a record.
 mkdir -p "$root/idbin"
 fake "$root/idbin/id" <<'EOF'
 if [ "${1:-}" = -un ]; then
@@ -867,29 +686,20 @@ fi
 exec /usr/bin/id "$@"
 EOF
 
-# A hub moved into the cluster is one bus by two names: Service envoy-hub, which the listener
-# Deployment dials, selects the hub's own pods, and the hub's session listener, which serves as
-# machine envoy-hub and is bound to its durable listener-envoy-hub, dials the hub's own Service.
-# The listener outside the cluster that served as envoy-hub before has left the bus, so these
-# readings name no --listener.
 readonly hub_service_url="nats://envoy-nats.envoy.svc.cluster.local:4222"
 
-# moved_cluster adds the hub's session listener, on the hub's own Service, to the case's cluster.
 moved_cluster() {
   jq --argjson p "$(pod envoy envoy-nats-listener-5c7d hub-listener-uid-1 listener "$envoy_image" null 0 running envoy-hub "$hub_service_url")" \
     '.items += [$p]' "$base/pods.json" >"$FAKE/pods.json"
   metrics 7 0 "$hub_start" 0 envoy-hub >"$FAKE/metrics/envoy.envoy-nats-listener-5c7d"
 }
 
-# moved_reading [ARG...] runs the gate as a reading of the case, naming no listener outside the
-# cluster, writing $FAKE/record.json.
 moved_reading() {
   local extra=()
   case " $* " in *" --since "*) extra=("${facts[@]}") ;; esac
   run_gate --context example-cluster --record "$FAKE/record.json" "$@" ${extra[@]+"${extra[@]}"}
 }
 
-# hub_pod_set JQ sets the hub's session listener's pod in the case's cluster by the jq update JQ.
 hub_pod_set() {
   jq "(.items[] | select(.metadata.name == \"envoy-nats-listener-5c7d\")) |= ($1)" "$FAKE/pods.json" >"$FAKE/pods.json.new"
   mv "$FAKE/pods.json.new" "$FAKE/pods.json"
@@ -897,10 +707,7 @@ hub_pod_set() {
 
 readonly loadtest_url="nats://loadtest-nats.loadtest.svc.cluster.local:4222"
 
-# Each group is one function, called by name below. Its case bodies stay at the file's left margin,
-# so the text of each here-document in them is written byte for byte.
 group_readings() {
-# --- the old-form rule, row by row ----------------------------------------------------------------
 case_name="the old-form rule"
 case_failed=0
 while IFS=$'\t' read -r want topic; do
@@ -999,7 +806,6 @@ ROWS
   fail "printable does not write control characters as \\x<hh>"
 done_case
 
-# --- usage ----------------------------------------------------------------------------------------
 new_case "no --context reads nothing"
 run_gate --record "$FAKE/record.json"
 expect_status 2
@@ -1033,9 +839,6 @@ run_gate --context example-cluster --record "$FAKE/record.json" --bus-alias envo
 expect_status 2
 expect_line "--bus-alias envoy-nats.envoy.svc.cluster.local:4222 is not a NATS_URLS"
 [ ! -s "$FAKE/calls" ] || fail "the gate called $(head -n 1 "$FAKE/calls")"
-# The other forms an alias is refused in: empty, two lines, a trailing comma, a user and password,
-# a space after a comma, and a scheme in capitals. Each starts with no record and no call, so a form
-# the gate took fails for itself and not for the one before.
 for alias in "" $'nats://a:4222\nnats://b:4222' "nats://a:4222," "nats://alias-user:alias-pass${at}envoy-nats.envoy.svc.cluster.local:4222" \
   "nats://a:4222, nats://b:4222" NATS://envoy-nats.envoy.svc.cluster.local:4222; do
   rm -f "$FAKE/record.json"
@@ -1090,7 +893,6 @@ expect_status 4
 grep -qF -- "curl -sS --max-time 15 -o" "$FAKE/calls" || fail "the http listener was not read with --insecure"
 done_case
 
-# --- the clean fleet ------------------------------------------------------------------------------
 new_case "a clean fleet's first reading is a first reading, never GATE OPEN"
 reading
 expect_status 4
@@ -1173,8 +975,6 @@ expect_status 4
 expect_line "IDENTITY: the server answers that the NATS reads ran as user $listener_nkey, account \$G"
 done_case
 
-# No wait for the stream's retention: a second reading 200 s after the first, with the five facts
-# true, opens.
 new_case "a clean fleet read twice, 200 s apart, with the five facts true, opens"
 first_reading_secs 200 reading
 reading --since "$FAKE/earlier.json"
@@ -1190,15 +990,12 @@ expect_line "PASS: (a3) the publishers: each of the 2 user(s) of the hub that ma
 [ "$(jq -r .verdict "$FAKE/record.json")" = complete ] || fail "an open reading's record is $(jq -r .verdict "$FAKE/record.json"), want complete, a first reading for the next"
 [ "$(jq -c '.facts | {a1, a2, a3, b, c, new_form_commit}' "$FAKE/record.json")" = "{\"a1\":\"true\",\"a2\":\"true\",\"a3\":\"true\",\"b\":\"true\",\"c\":\"true\",\"new_form_commit\":\"$new_form\"}" ] ||
   fail "the record's facts are $(jq -c .facts "$FAKE/record.json")"
-# The record keeps the operator's map as given, each entry with its key's verdict.
 [ "$(jq -c .facts.publishers "$FAKE/record.json")" = '{"map":[{"identity":"dispatch","key":"dispatch","verdict":"pass"},{"identity":"dispatch","key":"dispatch-server","verdict":"pass"},{"identity":"listener","key":"envoy-cluster","verdict":"pass"}],"users":["dispatch","listener"]}' ] ||
   fail "the record's publishers are $(jq -c .facts.publishers "$FAKE/record.json")"
 [ "$(cat "$FAKE/release-gate.args" 2>/dev/null)" = "--deployment example/deploy --clients $new_form"$'\n'"--deployment example/deploy --listeners $new_form" ] ||
   fail "the release gate was run as $(cat "$FAKE/release-gate.args" 2>/dev/null)"
 grep -qxF -- "--context example-cluster --request-timeout=60s -n envoy get configmap envoy-nats-config -o json" "$FAKE/calls" ||
   fail "the hub's auth.conf was not read from the ConfigMap its StatefulSet mounts"
-# The census runs in a Job of its own, as the legacy-cutover user's ServiceAccount with that user's
-# seed alone mounted; the listener-identity Job takes nothing of the census.
 jq -e '.spec.template.spec as $s
   | .metadata.labels["created-by"] == "legacy-subjects-gate-census" and .spec.ttlSecondsAfterFinished == 600 and .spec.backoffLimit == 0
   and $s.serviceAccountName == "legacy-cutover" and $s.automountServiceAccountToken == false and $s.securityContext.runAsUser == 65534
@@ -1219,8 +1016,6 @@ for job in "$FAKE/created-job.json" "$FAKE/created-census-job.json"; do
 done
 done_case
 
-# Both readings read the oversized /metrics page. Linux refuses one argument over 128 KiB, so the
-# gate must not pass the page to jq as one.
 new_case "an outside listener whose /metrics page is over 128 KiB is read, and the reading opens with its record"
 printf '# padding %0256d\n' {1..512} >>"$FAKE/outside/envoy-hub.example-tailnet.ts.net"
 first_reading_secs 200 reading
@@ -1232,8 +1027,6 @@ jq -e '.verdict == "complete"' "$FAKE/record.json" >/dev/null ||
   fail "the open reading did not write a record with verdict complete"
 done_case
 
-# The first reading records every old-form subject it found. A long list can put the record over
-# Linux's 128 KiB argument limit, but the second reading still reads it and writes its own record.
 new_case "a second reading with a --since record over 128 KiB opens and writes its record"
 first_reading_secs 200 reading
 jq -c '.subjects_old += [range(1; 4001) | "notifications.dispatch.issue.ACME-\(.).updated"]' \
@@ -1247,10 +1040,6 @@ jq -e '.verdict == "complete"' "$FAKE/record.json" >/dev/null ||
   fail "the open reading did not write a record with verdict complete"
 done_case
 
-# The time a first reading names must open a clean fleet however old each listener's counter line
-# is at the second reading: the first reading read each line at or before its own end, and the
-# second takes a line up to three minutes old, so the time named is those three minutes after the
-# first reading's end, and each listener's line then is later than the one the first reading read.
 new_case "a second reading at the time the first reading names opens a clean fleet, its counter lines however old"
 reading
 expect_status 4
@@ -1266,7 +1055,6 @@ expect_status 0
 expect_last "GATE OPEN"
 done_case
 
-# --- each reason the gate shuts or cannot say -----------------------------------------------------
 new_case "a listener whose count rose between the readings shuts the gate"
 first_reading_of 73
 metrics 5 1 "$listener_start" >"$FAKE/metrics/envoy.envoy-listener-7f9c"
@@ -1295,10 +1083,6 @@ expect_line "GATE SHUT: consumer legion-go-ZED-dispatch filters notifications.di
 expect_no_line "consumer ses_twin"
 done_case
 
-# The bus a first reading takes once every producer has moved: the stream still holds old-form
-# messages from before the move, and an interest record and a daemon's consumer filter are still in
-# an old form. Under the rule that shut a first reading on any of them, no first reading could be
-# taken on this bus until the stream's retention had passed and every reader had moved.
 new_case "a first reading with old-form messages, interests and consumer filters prints FIRST READING, naming each"
 replace_row consumers 0 "$(line consumers 0 0 "$(consumers_page "$(clean_consumers)" "$(consumer legion-go-ZED-dispatch '["notifications.dispatch.issue.ZED-7.>"]')")" "")"
 replace_row subjects "notifications.dispatch.issue.> 0" \
@@ -1327,9 +1111,6 @@ expect_line "UNKNOWN: the stream's consumers: the request \$JS.API.CONSUMER.LIST
 expect_last "UNKNOWN"
 done_case
 
-# Taken in from Tester4688's red test (nats-reads-end-on-an-empty-answer.test.sh), its assertions
-# unchanged: a refused list is read once and the reads go on to their end line, where the script
-# once asked for it again until the Job's deadline; and the gate names the request refused.
 new_case "the NATS reads end on a refused consumer list, and the gate names the refused request"
 run_reads REFUSE_LIST=1
 asks=$(grep -c 'CONSUMER.LIST' "$FAKE/reads.calls" || true)
@@ -1365,8 +1146,6 @@ while IFS=$'\t' read -r _ _ _ out _; do printf '%s' "$out" | base64 -d; echo; do
   fail "the Job printed no count of 0 old-form subjects skipped under its cap of 1000"
 done_case
 
-# The last-message reads decide no verdict, so the Job reads at most OLD_LAST_MAX of them and counts
-# the rest: a stream full of old-form subjects cannot push the Job past its deadline.
 new_case "the NATS reads read at most OLD_LAST_MAX last messages and count the rest"
 run_reads OLD_LAST_MAX=0
 [ "$status" = 0 ] || fail "the NATS reads exited $status: $(cat "$FAKE/reads.err")"
@@ -1376,8 +1155,6 @@ run_reads OLD_LAST_MAX=0
 [ "$(tail -n 1 "$FAKE/reads.out" | cut -f1)" = end ] || fail "the NATS reads did not reach their end line"
 done_case
 
-# A last message's answer that is no JSON object reaches the log as no answer, never as it came, so
-# the log holds no message's content however the server answers.
 new_case "a last-message answer that is no JSON object is logged as no answer"
 run_reads FAKE_MSG_RAW=1
 [ "$status" = 0 ] || fail "the NATS reads exited $status: $(cat "$FAKE/reads.err")"
@@ -1387,10 +1164,6 @@ while IFS=$'\t' read -r _ _ _ out _; do printf '%s' "$out" | base64 -d; echo; do
 ! grep -q -- "a private message" "$FAKE/reads.decoded" || fail "the Job's log holds a message's content"
 done_case
 
-# The census Job's own script, under sh, behind a fake nats that answers $SYS.REQ.SERVER.PING.CONNZ
-# as one server holding 2000 connections does, cids 1 to 2000 in order, one page of the limit asked
-# from the offset asked. Each page after the first is asked from the last connection of the page
-# before, so the judge can read a list that moved between two pages.
 mkdir -p "$root/censusbin"
 fake "$root/censusbin/nats" <<'EOF'
 subject=${*: -2:1}
@@ -1414,9 +1187,6 @@ read_cids=$(awk -F'\t' '$1 == "census" {print $4}' "$FAKE/census.out" | while IF
 [ "$(tail -n 1 "$FAKE/census.out" | cut -f1)" = end ] || fail "the census did not reach its end line"
 done_case
 
-# A hub behind the auth service admits a service by CONNECT's user `service` and the token as its
-# password (natscred.Service; natscallout's credentialKind), and reads a bare token as no
-# credential at all.
 new_case "with a projected token the NATS reads connect as the auth service's service user"
 printf '%s' "eyJhbGciOiJSUzI1NiJ9.$(printf '{"sub":"system:serviceaccount:envoy:envoy-listener","aud":["nats"]}' | base64 -w 0 | tr '+/' '-_' | tr -d '=').c2ln" >"$FAKE/token"
 run_reads NATS_TOKEN_FILE="$FAKE/token"
@@ -1442,10 +1212,6 @@ expect_no_line "GATE SHUT: the stream still holds"
   fail "the record names $(jq -c .subjects_old "$FAKE/record.json") as old subjects"
 done_case
 
-# The second reading opens only on a stream that holds no old-form message at all: with the stream
-# keeping the window, a clean second reading says the stream is wholly new-form when the code that
-# reads the old form goes. An old-form message still stored at the second reading shuts it, though
-# it came before the first reading's last sequence.
 new_case "a stream still holding an old-form subject at the second reading shuts it, though its message came before the first reading"
 first_reading_of 73
 replace_row subjects "notifications.dispatch.issue.> 0" \
@@ -1458,9 +1224,6 @@ expect_no_line "with a message published after the first reading's last stream s
 expect_last "GATE SHUT"
 done_case
 
-# The last-message reads name what a reading found and decide nothing: a first reading whose
-# old-form subjects' last messages were not read (beyond the Job's cap, or a read that failed) is a
-# first reading that says so, never UNKNOWN; a second reading shuts on such a subject all the same.
 new_case "an old-form subject whose last message was not read is named, at a first reading and a second"
 replace_row subjects "notifications.dispatch.issue.> 0" \
   "$(line subjects "notifications.dispatch.issue.> 0" 0 "$(subjects_page notifications.dispatch.issue.ACME.ACME-12.comment.created notifications.dispatch.issue.ACME-13.comment.created notifications.dispatch.issue.ZED-7.comment.created)" "")" \
@@ -1490,11 +1253,6 @@ expect_line "GATE SHUT: the interest record of session ses_a holds notifications
 expect_no_line "notifications.agent.ses_a, in an old form"
 done_case
 
-# An issue filter with a wildcard where the old form names the key, of the old form's fixed length,
-# hears old-form names alone (notifications.dispatch.issue.*.comment.created: the new form of
-# comment.created has one token more), so a reader on it goes deaf when Dispatch publishes the new
-# form. As a consumer's filter it shuts the second reading unless the consumer also filters its
-# new form; as a stored interest it shuts it too.
 new_case "a consumer on an old-only wildcard issue filter shuts the second reading; one that also filters its new form does not"
 first_reading_of 73
 replace_row consumers 0 "$(line consumers 0 0 "$(consumers_page "$(clean_consumers)" \
@@ -1516,9 +1274,6 @@ expect_line "GATE SHUT: the interest record of session ses_a holds notifications
 expect_last "GATE SHUT"
 done_case
 
-# A filter reaching the issue family through a wildcard in the family's own tokens
-# (notifications.dispatch.*.*.comment.created) is an issue filter all the same, and old-only for the
-# same reason, so it shuts the second reading as a stored interest and as a consumer's filter.
 new_case "an interest record holding an old-only filter that reaches the issue family through a wildcard shuts the second reading"
 first_reading_of 73
 replace_row interest ses_a "$(line interest ses_a 0 "$(interest ses_a notifications.agent.ses_a 'notifications.dispatch.*.*.comment.created')" "")"
@@ -1537,10 +1292,6 @@ expect_line "GATE SHUT: consumer ses_fam filters notifications.dispatch.*.*.comm
 expect_last "GATE SHUT"
 done_case
 
-# A twin covers the old filter only when it covers every project the old filter's names carry:
-# beside notifications.dispatch.issue.*.comment.created, whose names carry any project,
-# notifications.dispatch.issue.ACME.*.comment.created hears ACME's alone, so the consumer still
-# goes deaf to every other project's events when Dispatch publishes the new form.
 new_case "a consumer whose new-form filter covers one project of an old-only filter's names shuts the second reading"
 first_reading_of 73
 replace_row consumers 0 "$(line consumers 0 0 "$(consumers_page "$(clean_consumers)" \
@@ -1568,7 +1319,6 @@ done_case
 
 new_case "a restart only the start-time gauge shows is caught through the gauge"
 first_reading_of 73
-# Same pod, same restart count; the process started again, so the counter began from nothing.
 metrics 0 0 "$((listener_start + 100000))" >"$FAKE/metrics/envoy.envoy-listener-7f9c"
 reading --since "$FAKE/earlier.json"
 expect_status 3
@@ -1585,9 +1335,6 @@ expect_status 3
 expect_line "restarted between the readings (restart count 0 then 1)"
 done_case
 
-# A listener's start-time gauge names its machine (label machine). An outside listener is named by
-# the operator (--listener <machine>=<url>), and only its gauge shows the URL serves that machine:
-# one that names none, or names another, leaves the named machine's counter unread.
 new_case "a listener outside the cluster that names no machine on its start-time gauge is UNKNOWN"
 metrics 7 0 >"$FAKE/outside/envoy-hub.example-tailnet.ts.net"
 reading
@@ -1624,11 +1371,6 @@ expect_line "UNKNOWN: listener machine laptop has its durable listener-laptop on
 expect_line "read again while it runs, naming it with --listener laptop=<url> if it runs outside the cluster, or its NATS_URLS with --bus-alias if it runs in the cluster and dials the bus by another address"
 done_case
 
-# The fresh naming mode (ENVOY_CONSUMER_NAMES=fresh) names a listener's durable
-# listener-<machine>~<random>, its metadata envoy.logical naming the durable listener-<machine>
-# (consumernames.DurableNaming): the census reads the machine from that metadata, never from the
-# name past its ~, and a fresh name whose metadata does not name the durable its name holds is no
-# machine's.
 new_case "listeners on fresh durable names are read as their machines, and a clean fleet read twice opens"
 replace_row consumers 0 "$(line consumers 0 0 "$(consumers_page "$(clean_consumers | fresh '^listener-')")" "")"
 first_reading_secs 200 reading
@@ -1662,9 +1404,6 @@ expect_line "UNKNOWN: listener durable listener-gke~Ab12Cd34Ef56Gh78Ij90Kl has a
 expect_no_line "listener machine"
 done_case
 
-# A Legion daemon's durable in the fresh naming mode is legion-go-<project>-<kind>~<random>, its
-# envoy.logical the durable's name (consumernames.LogicalNaming): it is the daemon's consumer the
-# census of consumers requires, at both readings.
 new_case "a Legion daemon's consumers on fresh names are the daemon's, and a clean fleet read twice opens"
 replace_row consumers 0 "$(line consumers 0 0 "$(consumers_page "$(clean_consumers | fresh '^legion-go-')")" "")"
 first_reading_secs 200 reading
@@ -1708,9 +1447,6 @@ done_case
 
 new_case "a listener whose counter line is no later than the one the first reading read shuts the gate"
 first_reading_secs 200 reading
-# The listener stopped logging after the first reading read its line: its newest line now is that
-# same line, though it is younger than three minutes. One clock read gives both readings that line's
-# time, so a second boundary between two reads cannot make the lines differ.
 line_at=$(($(date -u +%s) - 30))
 jq --argjson line_at "$line_at" '.listeners |= map(if .uid == "envoy-uid-1" then .read_at = $line_at else . end)' "$FAKE/earlier.json" >"$FAKE/earlier.tmp"
 mv "$FAKE/earlier.tmp" "$FAKE/earlier.json"
@@ -1729,8 +1465,6 @@ expect_status 3
 expect_line "UNKNOWN: the stream is not the one the first reading read: its envoy_stream_id was stream-id-1 and is stream-id-2"
 done_case
 
-# The purge moves the stream's first message on, and the wait for the stream's retention is gone:
-# a stream whose first message is ten hours old opens a clean second reading.
 new_case "a stream whose first message is younger than its retention opens a clean second reading"
 first_reading_secs 200 reading
 replace_row stream_info - "$(line stream_info - 0 "$(stream_info "$(jq -rn 'now - 36000 | floor | todate')")" "")"
@@ -1741,7 +1475,6 @@ done_case
 }
 
 group_facts() {
-# --- the five facts -------------------------------------------------------------------------------
 new_case "a second reading given none of the five facts' flags is UNKNOWN, naming each"
 first_reading_secs 200 reading
 run_gate --context example-cluster --record "$FAKE/record.json" --listener envoy-hub=https://envoy-hub.example-tailnet.ts.net:9020 --since "$FAKE/earlier.json"
@@ -1790,7 +1523,6 @@ expect_line "GATE SHUT: (a2) the running clients: 1 connection(s) run @sjawhar/p
 [ "$(jq -r .facts.a2 "$FAKE/record.json")" = false ] || fail "the record's (a2) is $(jq -r .facts.a2 "$FAKE/record.json")"
 done_case
 
-# A compare answer with no JSON document or more than one leaves the build UNKNOWN.
 for answer in "no JSON document" "two JSON documents"; do
 new_case "(a2) GitHub's compare answered with ${answer}, so the build is UNKNOWN and the reading writes its record"
 first_reading_secs 200 reading
@@ -1819,10 +1551,6 @@ expect_status 3
 expect_line "UNKNOWN: (a2) the running clients: 1 connection(s) name no build: omp-ses_custom (server envoy-nats-2, cid 33, user UCUSTOM)"
 done_case
 
-# The event store's reader, Redpanda Connect, connects as the auth callout's user
-# clickhouse/<user key>, which the callout gives no other client, and names no build, which no
-# program but Legion's can. It builds no subject: it reads only its durables, which fact (b)
-# judges. So (a2) judges it by that user, and its name stays out of the builds.
 readonly reader_user=clickhouse/UAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 new_case "(a2) the event store's reader, user clickhouse/<user key>, is judged by its user and opens the gate"
 first_reading_secs 200 reading
@@ -1834,8 +1562,6 @@ expect_line "PASS: (a2) the running clients: every one of the 5 connection(s) on
 expect_no_line "name no build"
 done_case
 
-# The control: the same names under any other user, a user named clickhouse with no user key
-# among them, name no build and stay UNKNOWN.
 for user in UCUSTOM clickhouse/not-a-user-key dispatch/rp_clickhouse; do
 new_case "(a2) the reader's connection name under the user $user is UNKNOWN"
 first_reading_secs 200 reading
@@ -1846,8 +1572,6 @@ expect_line "UNKNOWN: (a2) the running clients: 1 connection(s) name no build: r
 done_case
 done
 
-# A census whose clients are all the reader's has read no client that writes, so it passes
-# nothing.
 new_case "(a2) a census of the reader's connections alone is UNKNOWN"
 first_reading_secs 200 reading
 replace_row census 0 "$(line census 0 0 "$(census_reply envoy-nats-0 "$(conn 13 "@CENSUS_NAME@" UCENSUS)" "$(conn 14 rp_clickhouse_notifications "$reader_user")"; census_reply envoy-nats-1; census_reply envoy-nats-2)" "")"
@@ -1856,8 +1580,6 @@ expect_status 3
 expect_line "UNKNOWN: (a2) the running clients: the census of 3 hub server(s) (envoy-nats-0, envoy-nats-1, envoy-nats-2) enumerated no connection but its own and 1 of the event store's reader, and a census that read nothing passes nothing"
 done_case
 
-# A listener in required privacy mode keeps natsgrant.PrivacyRequiredSuffix last, its build before
-# it (internal/bus's connectionName), and (a2) reads that build from the word before the suffix.
 new_case "(a2) a required-mode listener's connection is judged by the build before its privacy suffix"
 first_reading_secs 200 reading
 replace_row census 0 "$(line census 0 0 "$(census_reply envoy-nats-0 "$(conn 11 "envoy-listener legion@$new_form privacy-required")" "$(conn 12 "omp-ses_a @sjawhar/pi-envoy@21.0.0")" "$(conn 13 "@CENSUS_NAME@" UCENSUS)"; clean_census | sed '1d')" "")"
@@ -1913,7 +1635,6 @@ replace_row consumers 0 "$(line consumers 0 0 "$(consumers_page "$(clean_consume
 reading --since "$FAKE/earlier.json"
 expect_status 1
 expect_line "GATE SHUT: (b) the consumers: consumer legion-go-ZED-dispatch has acknowledged up to stream sequence 700, before the last old-form message it takes, notifications.dispatch.issue.ACME-13.comment.created at stream sequence 812"
-# One that has acknowledged it, at its ack floor, is past it.
 expect_no_line "consumer legion-go-ACME-dispatch has acknowledged"
 [ "$(jq -r .facts.b "$FAKE/record.json")" = false ] || fail "the record's (b) is $(jq -r .facts.b "$FAKE/record.json")"
 done_case
@@ -1949,8 +1670,6 @@ expect_line "PASS: (a2) the running clients:"
   fail "the record's facts are $(jq -c .facts "$FAKE/record.json")"
 done_case
 
-# The reading the purge exists for, less one client: the pins are new and every consumer is past
-# the stored old-form messages, but one older client is still connected and could publish more.
 new_case "new pins with one older client still connected keep the gate shut, and the purge driver refuses that reading"
 first_reading_secs 200 reading
 old_stream_rows
@@ -1969,9 +1688,6 @@ expect_line "REFUSED: the reading $FAKE/record.json read (a2) the running client
 [ ! -s "$FAKE/calls" ] || fail "the refused purge called $(head -n 1 "$FAKE/calls")"
 done_case
 
-# The reading the purge exists for, with the consumer list the server answered not whole: (b)
-# reads no consumer it could not read, so it is unknown, and the purge, which reads (b) alone of
-# the consumers, refuses it.
 new_case "(b) a consumer the server could not read is unknown, and the purge driver refuses that reading"
 first_reading_secs 200 reading
 old_stream_rows
@@ -2005,8 +1721,6 @@ expect_line "UNKNOWN: (b) the consumers: no Legion daemon consumer (legion-go-<p
 purge_refuses "(b) the consumers" unknown
 done_case
 
-# A whole read of the agent family that lists no subject saw nothing (the surface line's rule), so
-# neither fact that reads the stream holds: its old-form messages are not known.
 new_case "(b) and (c) are unknown when a read of the agent family saw nothing, and the purge driver refuses that reading"
 first_reading_secs 200 reading
 old_stream_rows
@@ -2019,11 +1733,6 @@ expect_line "UNKNOWN: (c) the stream: the stream's subjects under notifications.
 purge_refuses "(b) the consumers" unknown
 done_case
 
-# A server's list moved under the census: between its first two pages, connections 12 and 13
-# closed below the page read and 17 and 18 opened above it, so the count stayed 6 and every later
-# connection moved down two places. Connection 14, an older client's, moved onto the page already
-# read and is on no page; the second page, asked from the first's last connection, begins with 15
-# and not 13, which is how the shift is read.
 new_case "(a2) a census whose list moved under it at an unchanged count is UNKNOWN"
 first_reading_secs 200 reading
 replace_row census 0 \
@@ -2038,9 +1747,6 @@ done_case
 }
 
 group_publishers() {
-# --- (a3) the publishers --------------------------------------------------------------------------
-# The reading the purge exists for, with the listener's user mapped to no pin: (a3) is unknown, and
-# the purge driver refuses it. The record keeps the map as the operator gave it.
 new_case "(a3) a hub user no --publisher maps is UNKNOWN, and the purge driver refuses that reading"
 facts=(--deployment example/deploy --new-form-commit "$new_form" --hub-statefulset envoy-nats --broker dispatch/envoy-broker
   --publisher dispatch=dispatch --publisher dispatch=dispatch-server)
@@ -2079,9 +1785,6 @@ expect_line "UNKNOWN: (a3) the publishers: no user of the hub may publish a noti
 [ "$(jq -r .facts.a3 "$FAKE/record.json")" = unknown ] || fail "the record's (a3) is $(jq -r .facts.a3 "$FAKE/record.json"), want unknown"
 done_case
 
-# Each shape of publish permission that can reach a notification subject makes its user one of the
-# hub's publishers, which the map must name: a user named extra, mapped by none, is UNKNOWN. The
-# clean fixture's own users hold the first shape, notifications.>.
 publisher_shapes=(
   'notifications.<x>.>|{"publish": {"allow": ["notifications.agent.>"]}, "subscribe": {"allow": ["_INBOX.>"]}}'
   '*.>|{"publish": {"allow": ["*.>"]}, "subscribe": {"allow": ["_INBOX.>"]}}'
@@ -2099,8 +1802,6 @@ for shape in "${publisher_shapes[@]}"; do
   done_case
 done
 
-# And the shapes that reach none: a deny of every notification subject beside an allow of every
-# subject, and a one-token subject, which no notification subject is. The gate opens.
 # shellcheck disable=SC2016 # $JS begins a NATS subject, not a shell expansion
 silent_shapes=(
   '> with a deny of notifications.>|{"publish": {"allow": [">"], "deny": ["notifications.>"]}, "subscribe": {"allow": ["_INBOX.>"]}}'
@@ -2117,11 +1818,6 @@ for shape in "${silent_shapes[@]}"; do
   done_case
 done
 
-# Behind an auth callout, each entry of the auth service whose kind's grant publishes a notification
-# subject (lib/legacy-subjects-gate-callout-publishers.json) is a publisher too, by the name the
-# service gives its user: the edge listener's among them, since natsgrant.Edge publishes its
-# projects' agent and role subjects. The edge listener's entry is mapped to envoy-cluster, the
-# stack the deployment names the edge listener's replicas under (the scripts README, (a3)).
 new_case "(a3) behind an auth callout, the auth service's dispatch, edge listener and listener entries are publishers, and its daemon's, measurement job's, operator's and hold probe's are not"
 hub_configmap "$FAKE" --callout "${clean_users[@]}"
 facts+=(--publisher listener/host-a=envoy-cluster --publisher dispatch/example-dispatch=dispatch-server --publisher edge-listener/edge-a=envoy-cluster)
@@ -2147,9 +1843,6 @@ expect_no_line "probe/system:serviceaccount:envoy-operator:envoy-hold-probe may 
 expect_line "UNKNOWN: (a3) the publishers: edge-listener/edge-a may publish a notification subject, and no --publisher maps it to a listener pin"
 done_case
 
-# An entry may name the issuers its account's token is taken from, =<issuer name>[,<issuer name>…]
-# after its account, and its user's name is still config.NATSService Name's: a listener's
-# <kind>/<machine id>, and a daemon's, of no machine id, <kind>/<account>, the account alone.
 new_case "(a3) an auth service's entry that names its issuers is read by its machine id, or with none by its account alone"
 got=$(jq -nc -L "$here/lib" --arg s "listener/host-a/*=system:serviceaccount:envoy:host-a=cluster-a,cluster-b daemon/-/-=system:serviceaccount:legion:daemon=cluster-a" \
   'include "legacy-subjects-gate-publishers"; $s | nats_services')
@@ -2157,8 +1850,6 @@ got=$(jq -nc -L "$here/lib" --arg s "listener/host-a/*=system:serviceaccount:env
   fail "nats_services read the entries as $got"
 done_case
 
-# A Google account's entry writes its account google:<address>, and config.NATSService Name of one
-# of no machine id is <kind>/<address>, the tag removed, as ParseAccount reads the account.
 new_case "(a3) an auth service's Google entry of no machine id is read by its address without its google: tag"
 got=$(jq -nc -L "$here/lib" --arg s "measure/-/*=google:measure@example-project.iam.gserviceaccount.com" \
   'include "legacy-subjects-gate-publishers"; $s | nats_services')
@@ -2176,7 +1867,6 @@ expect_status 3
 expect_line "UNKNOWN: (a3) the publishers: the hub runs an auth callout, whose services this gate reads from the auth service's Deployment: name it with --broker <namespace>/<deployment>"
 done_case
 
-# An auth service the operator's account cannot read is UNKNOWN, never a callout with no service.
 new_case "(a3) an auth service's Deployment the operator cannot read is UNKNOWN, never passed over"
 hub_configmap "$FAKE" --callout "${clean_users[@]}"
 touch "$FAKE/broker.fail"
@@ -2187,8 +1877,6 @@ expect_status 3
 expect_line "UNKNOWN: (a3) the publishers: the hub runs an auth callout, and the services its auth service admits could not be read: the Deployment dispatch/envoy-broker could not be read: Error from server (Forbidden): deployments.apps \"envoy-broker\" is forbidden"
 done_case
 
-# An answer for the auth service's Deployment that is no JSON document, or more than one, is no
-# Deployment: the reading is UNKNOWN by name and writes its record, never a stop on jq's own error.
 for answer in "no JSON document" "two JSON documents"; do
 new_case "(a3) an auth service's Deployment answered with ${answer} is UNKNOWN, and the reading writes its record"
 hub_configmap "$FAKE" --callout "${clean_users[@]}"
@@ -2217,10 +1905,6 @@ expect_status 3
 expect_line "UNKNOWN: (a3) the publishers: the hub runs an auth callout, and the services its auth service admits could not be read: the Deployment dispatch/envoy-broker: its BROKER_NATS_SERVICES is no literal value (set through valueFrom)"
 done_case
 
-# The auth service's replicas each admit by the list they read when they started, and all answer
-# the callout in one queue group, so a Deployment that has not settled on its spec may still admit,
-# through an older pod, an entry the spec no longer lists. A rollout whose new pod fails its
-# readiness stalls with the older pods serving: UNKNOWN, and the purge driver refuses that reading.
 new_case "(a3) an auth service's Deployment whose rollout stalled is UNKNOWN, and the purge driver refuses that reading"
 hub_configmap "$FAKE" --callout "${clean_users[@]}"
 facts+=(--publisher listener/host-a=envoy-cluster --publisher dispatch/example-dispatch=dispatch-server --publisher edge-listener/edge-a=envoy-cluster)
@@ -2235,7 +1919,6 @@ expect_line "UNKNOWN: (a3) the publishers: the hub runs an auth callout, and the
 purge_refuses "(a3) the publishers" unknown
 done_case
 
-# Each sign of a Deployment not settled on its spec, alone, from the settled fixture.
 unsettled_brokers=(
   'its controller has not yet seen its newest spec|.metadata.generation = 8'
   'a replica of an older spec still runs|.status.updatedReplicas = 1'
@@ -2255,8 +1938,6 @@ for unsettled in "${unsettled_brokers[@]}"; do
   done_case
 done
 
-# An entry of a kind the gate's list does not classify, which a broker newer than this checkout
-# can admit, is UNKNOWN: whether its grant publishes a notification subject is not known here.
 new_case "(a3) behind an auth callout, an entry of a kind the gate's list does not classify is UNKNOWN, and the purge driver refuses that reading"
 hub_configmap "$FAKE" --callout "${clean_users[@]}"
 facts+=(--publisher listener/host-a=envoy-cluster --publisher dispatch/example-dispatch=dispatch-server --publisher edge-listener/edge-a=envoy-cluster)
@@ -2271,8 +1952,6 @@ expect_line "UNKNOWN: (a3) the publishers: the hub runs an auth callout, and its
 purge_refuses "(a3) the publishers" unknown
 done_case
 
-# A list that names kinds without classifying each, and says nothing of a session, as the list did
-# before it classified every kind, is UNKNOWN behind a callout. Only this case's copy changes.
 new_case "(a3) behind an auth callout, a list of kinds that does not classify each kind and a session is UNKNOWN"
 hub_configmap "$FAKE" --callout "${clean_users[@]}"
 facts+=(--publisher listener/host-a=envoy-cluster --publisher dispatch/example-dispatch=dispatch-server --publisher edge-listener/edge-a=envoy-cluster)
@@ -2292,8 +1971,6 @@ expect_status 3
 expect_line "UNKNOWN: (a3) the publishers: the hub's users could not be read: the ConfigMap envoy/envoy-nats-config the StatefulSet mounts could not be read: Error from server (Forbidden)"
 done_case
 
-# An auth.conf of another shape than the rendering this gate reads, here one with an accounts
-# block, is UNKNOWN: a user the reader passed over could be a publisher.
 new_case "(a3) an auth.conf of another shape, with an accounts block, is UNKNOWN"
 jq '.data["auth.conf"] |= sub("\nauthorization \\{"; "\naccounts {\n  CLIENTS: {}\n}\nauthorization {")' \
   "$FAKE/configmaps/envoy-nats-config.json" >"$FAKE/configmap.tmp" && mv "$FAKE/configmap.tmp" "$FAKE/configmaps/envoy-nats-config.json"
@@ -2303,9 +1980,6 @@ expect_status 3
 expect_line "UNKNOWN: (a3) the publishers: the ConfigMap envoy-nats-config's auth.conf is not the rendering this gate reads, so a user it holds could be passed over: line 2, accounts {, comes before its authorization block"
 done_case
 
-# A line is read only whole: nats-server ends a value at `;` and reads on, so an accounts block
-# after no_auth_user's value, on its line, holds users this reader would pass over. UNKNOWN, and
-# the purge driver refuses that reading.
 new_case "(a3) an auth.conf line after the block that holds an accounts block after its value is UNKNOWN, and the purge driver refuses that reading"
 jq --arg hidden "$(printf 'U%055d' 9)" '.data["auth.conf"] |= sub("\nno_auth_user: (?<v>\"U[0-9]{55}\")\n"; "\nno_auth_user: \(.v); accounts { HIDDEN: { users: [ {nkey: \"\($hidden)\", permissions: {publish: {allow: [\">\"]}}} ] } }\n")' \
   "$FAKE/configmaps/envoy-nats-config.json" >"$FAKE/configmap.tmp" && mv "$FAKE/configmap.tmp" "$FAKE/configmaps/envoy-nats-config.json"
@@ -2329,10 +2003,6 @@ expect_status 3
 expect_line "could be passed over: line 18,     xkey: \"XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL\", timeout: 1, is no line of its auth_callout block"
 done_case
 
-# nats-server reads pub as publish, and of the two keeps the one it reads last; a user's object
-# with any key Render does not write is UNKNOWN, never read by the key this reader knows. Here the
-# user other may publish notifications.> by pub, and publish allows only inboxes. The purge
-# driver refuses that reading.
 new_case "(a3) a user's object that spells publish twice, as pub and as publish, is UNKNOWN, and the purge driver refuses that reading"
 hub_configmap "$FAKE" "${clean_users[@]}" 'other={"pub": {"allow": ["notifications.>"]}, "publish": {"allow": ["_INBOX.>", "agentstream.*.frames"]}, "subscribe": {"allow": ["_INBOX.>"]}}'
 first_reading_secs 200 reading
@@ -2345,8 +2015,6 @@ expect_line "is no user's JSON object as the rendering writes it: the keys nkey 
 purge_refuses "(a3) the publishers" unknown
 done_case
 
-# A key written twice: this reader keeps the last, and whichever nats-server keeps, the two could
-# be read apart. The daemon's object here first allows every subject, then its own list.
 new_case "(a3) a user's object that names a key twice is UNKNOWN, whichever of the two a reader keeps"
 jq '.data["auth.conf"] |= sub("\\{\"nkey\": \"(?<k>U0{54}2)\", \"permissions\": \\{\"publish\": "; "{\"nkey\": \"\(.k)\", \"permissions\": {\"publish\": {\"allow\": [\">\"]}, \"publish\": ")' \
   "$FAKE/configmaps/envoy-nats-config.json" >"$FAKE/configmap.tmp" && mv "$FAKE/configmap.tmp" "$FAKE/configmaps/envoy-nats-config.json"
@@ -2357,8 +2025,6 @@ expect_line "could be passed over: line 7, "
 expect_line "is no user's JSON object as the rendering writes it"
 done_case
 
-# Render's own text, infra/core's golden auth.conf with a callout (its non-ASCII subject among it),
-# is read whole: its three users that may publish are read beside the auth service's entries.
 new_case "(a3) Render's golden auth.conf is read whole, its users that may publish beside the auth service's"
 jq -n --rawfile auth "$here/../infra/core/testdata/authorization-callout.golden" \
   '{metadata: {name: "envoy-nats-config"}, data: {"nats.conf": "include auth.conf\n", "auth.conf": $auth}}' >"$FAKE/configmaps/envoy-nats-config.json"
@@ -2372,8 +2038,6 @@ expect_last "GATE OPEN"
 expect_line "PASS: (a3) the publishers: each of the 6 user(s) of the hub that may publish a notification subject runs a listener pin the census passed at or after $new_form: dispatch/example-dispatch (dispatch-server); edge-listener/edge-a (envoy-cluster); example-dispatch (dispatch-server); example-hub (envoy-cluster); example-sessions (envoy-cluster); listener/host-a (envoy-cluster)"
 done_case
 
-# BSD's and macOS's wc -l pad the count to eight columns: the one ConfigMap that holds auth.conf
-# is still read as one.
 new_case "(a3) a count of the ConfigMaps that hold auth.conf as BSD wc pads it is read as the number it is"
 mkdir -p "$FAKE/bsdbin"
 cat >"$FAKE/bsdbin/wc" <<'EOF'
@@ -2469,8 +2133,6 @@ expect_line "UNKNOWN: the stream's consumers: the list read 7 distinct of the 8 
 done_case
 
 new_case "a consumer page that does not begin with the last of the page before is UNKNOWN"
-# A consumer before the boundary went between the two reads and another came after it: the count
-# holds, the second page starts one further on, and listener-dispatch's successor was never read.
 replace_row consumers 0 "$(pages_of 7 "0:legion-go-ACME-dispatch,legion-go-ACME-github,legion-go-ACME-wake,listener-dispatch" "3:listener-envoy-hub,listener-gke,ses_twin,ses_zz")"
 reading
 expect_status 3
@@ -2509,10 +2171,6 @@ expect_status 3
 expect_line "UNKNOWN: the stream's info: the request \$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS: the server answered 404: stream not found"
 done_case
 
-# A consumer list answer that carries the server's error is no list, whatever else it holds: read
-# as one, it would be an empty list. jq binds a function parameter's name as a filter too, so a
-# judge whose parameter were named `type` would read `.error | type` as that parameter and take
-# this answer for a list (jq 1.7.1, as CI runs it; jaq does not bind it so).
 new_case "a consumer list answer carrying the server's error is UNKNOWN, naming the error"
 replace_row consumers 0 "$(line consumers 0 0 '{"type":"io.nats.jetstream.api.v1.consumer_list_response","total":0,"offset":0,"limit":256,"consumers":[],"error":{"code":503,"err_code":10039,"description":"jetstream not enabled for account"}}' "")"
 reading
@@ -2581,7 +2239,6 @@ expect_no_line "ses_gone"
 done_case
 
 new_case "a Job log cut short is UNKNOWN"
-# The `end` line's place is what this case is about, so it cuts the log's last line.
 sed '$d' "$base/job.log" >"$FAKE/job.log"
 reading
 expect_status 3
@@ -2611,7 +2268,6 @@ expect_line "was not shown deleted; delete it: kubectl --context example-cluster
 expect_last "UNKNOWN"
 done_case
 
-# --- the operator's environment -------------------------------------------------------------------
 new_case "a uid with no name reads all the same, its Job's owner unknown"
 set +e
 output=$(PATH="$root/idbin:$root/bin:$PATH" bash "$gate" --context example-cluster --record "$FAKE/record.json" --listener envoy-hub=https://envoy-hub.example-tailnet.ts.net:9020 2>&1)
@@ -2622,7 +2278,6 @@ expect_status 4
 [ "$(jq -r .verdict "$FAKE/record.json" 2>/dev/null)" = complete ] || fail "no complete record was written"
 done_case
 
-# The gate deletes only a Job it made: one whose create was refused is never reported deleted.
 new_case "a Job that could not be created is named so, and never reported deleted"
 touch "$FAKE/create.fail"
 reading
@@ -2633,8 +2288,6 @@ expect_no_line "was not shown deleted"
 ! grep -qF -- "delete job" "$FAKE/calls" || fail "the gate deleted a Job it never made"
 done_case
 
-# The record is a new file: one made at its path while the gate ran is left as it is, and the
-# reading, which cannot be kept, is UNKNOWN.
 new_case "a record made at --record while the gate runs is left as it is, and the reading is UNKNOWN"
 echo "$FAKE/record.json" >"$FAKE/record.racer"
 reading
@@ -2644,8 +2297,6 @@ expect_last "UNKNOWN"
 [ "$(jq -r .made "$FAKE/record.json" 2>/dev/null)" = "while the gate ran" ] || fail "the record made meanwhile was overwritten: $(cat "$FAKE/record.json")"
 done_case
 
-# A listener container on another bus than the listener Deployment's (a load-test stack on its own
-# NATS) is no listener of the bus the reading is about: named, and not read.
 new_case "a listener on another bus than the listener Deployment's is named and not read"
 jq --argjson p "$(pod loadtest envoy-listener-lt1 lt-uid-1 envoy-listener "$envoy_image" null 0 running lt-1 nats://loadtest-nats.loadtest.svc.cluster.local:4222)" \
   '.items += [$p]' "$base/pods.json" >"$FAKE/pods.json"
@@ -2655,9 +2306,6 @@ expect_line "SKIP: listener pod loadtest/envoy-listener-lt1 container envoy-list
 ! grep -qF -- "-n loadtest logs" "$FAKE/calls" || fail "the listener on another bus was read"
 done_case
 
-# A NATS_URLS may carry a user and password, or a token, with a scheme or with none: the SKIP line
-# prints each masked, the listener Deployment's as well as the skipped listener's. A nats CLI error
-# names the server it is connected to by its URL, the Deployment's: that line masks it too.
 new_case "every line masks a URL's user, password and token: a SKIP line's NATS_URLS and a nats CLI error's server"
 bus_url_with_password="nats://bus-user:bus-pass-1e8f${at}envoy-hub.envoy.svc.cluster.local:4222"
 jq --arg urls "$bus_url_with_password" \
@@ -2726,8 +2374,6 @@ expect_line "UNKNOWN: listener pod envoy/envoy-nats-listener-5c7d container list
 expect_last "UNKNOWN"
 done_case
 
-# A listener read through --bus-alias that restarted between the readings is caught as any
-# listener in the cluster is: by its pod's restart count, its start-time gauge, or a new pod.
 new_case "a listener read through --bus-alias that restarted between the readings, as Kubernetes shows it, is UNKNOWN"
 moved_cluster
 first_reading_with 73 moved_reading --bus-alias "$hub_service_url"
@@ -2772,10 +2418,6 @@ expect_line "UNKNOWN: listener pod envoy/envoy-nats-listener-5c7d container list
 expect_last "UNKNOWN"
 done_case
 
-# A listener on another bus that serves as the machine of a listener read: an operator who names
-# the load-test stack's bus with --bus-alias, and not the hub's own Service, while a load-test
-# listener runs as machine envoy-hub, reads the load-test listener as envoy-hub, so the durable
-# listener-envoy-hub looks read, and the hub's session listener, bound to it, is never read.
 new_case "a listener on another bus that serves as the machine of a listener read is UNKNOWN, naming both"
 moved_cluster
 jq --argjson p "$(pod loadtest envoy-listener-lt1 lt-uid-1 envoy-listener "$envoy_image" null 0 running envoy-hub "$loadtest_url")" \
@@ -2786,9 +2428,6 @@ moved_reading --bus-alias "$loadtest_url"
 expect_status 3
 expect_line "UNKNOWN: listener pod envoy/envoy-nats-listener-5c7d container listener, on another bus (NATS_URLS $hub_service_url) and not read, serves as machine envoy-hub, as listener pod loadtest/envoy-listener-lt1 container envoy-listener, which this reading read, does: the durable listener-envoy-hub on the bus can be either's"
 expect_last "UNKNOWN"
-# A second reading does not open on it either, whatever the first reading's record says: here it
-# says complete, as a gate without this rule wrote it, and the hub's session listener, never read,
-# counted an old-form name between the readings.
 jq --argjson s "$((73 * 3600))" '.verdict = "complete" | .unknown = [] | .started_at -= $s | .finished_at -= $s
   | .read_at = (.started_at | todate) | .listeners |= map(.read_at -= $s)' "$FAKE/record.json" >"$FAKE/earlier.json"
 rm -f "$FAKE/record.json"
@@ -2799,8 +2438,6 @@ expect_line "UNKNOWN: listener pod envoy/envoy-nats-listener-5c7d container list
 expect_no_line "GATE OPEN"
 done_case
 
-# A listener on another bus whose ENVOY_MACHINE_ID is no literal value: the gate cannot read its
-# machine, so whether a listener the reading read serves as that machine cannot be told.
 new_case "a listener on another bus whose ENVOY_MACHINE_ID is no literal value is UNKNOWN, naming it"
 jq --argjson p1 "$(pod loadtest envoy-listener-lt1 lt-uid-1 envoy-listener "$envoy_image" null 0 running lt-1 "$loadtest_url" |
   jq '.spec.containers[0].env |= map(if .name == "ENVOY_MACHINE_ID" then {name, valueFrom: {fieldRef: {fieldPath: "metadata.name"}}} else . end)')" \
@@ -2817,11 +2454,6 @@ expect_last "UNKNOWN"
 ! grep -qF -- "-n loadtest logs" "$FAKE/calls" || fail "a listener on another bus was read"
 done_case
 
-# A listener on another bus whose ENVOY_MACHINE_ID, as the pod spec writes it, is not the machine
-# it runs as: the listener trims the value (internal/config Load), and Kubernetes expands
-# $(VAR_NAME) in it from the variables before it (EnvVar.value). Each form is the case above with
-# the hub's session listener's machine written that way: it runs as envoy-hub all the same, so the
-# load-test listener read as envoy-hub leaves it unread, and the reading must not count as a first.
 new_case "a listener on another bus whose ENVOY_MACHINE_ID as written is not the machine it runs as is UNKNOWN"
 # shellcheck disable=SC2016 # $(HUB_MACHINE) is Kubernetes' reference, not the shell's
 for form in ' envoy-hub' 'envoy-hub ' '$(HUB_MACHINE)'; do
@@ -2841,8 +2473,6 @@ for form in ' envoy-hub' 'envoy-hub ' '$(HUB_MACHINE)'; do
 done
 done_case
 
-# The lines each form prints: a value with white space around it is read as the listener trims it,
-# so it is the collision of the rule above; a value holding a $(VAR) reference cannot be read.
 new_case "a machine written with white space is read trimmed, and one with a \$(VAR) reference is named as such"
 # shellcheck disable=SC2016 # $(HUB_MACHINE) is Kubernetes' reference, not the shell's
 for form in ' envoy-hub' '$(HUB_MACHINE)'; do
@@ -2865,11 +2495,6 @@ for form in ' envoy-hub' '$(HUB_MACHINE)'; do
 done
 done_case
 
-# A container that lists ENVOY_MACHINE_ID or NATS_URLS twice: the kubelet takes the last entry and
-# the gate the first. With the machine listed as hub-old then envoy-hub, the hub's session
-# listener runs as envoy-hub while the gate skipped it as hub-old, and the load-test listener read
-# as envoy-hub stood in for it (the tester's M3); with NATS_URLS listed twice, the bus it dials is
-# not the one the gate placed it on. Each is UNKNOWN, naming every value.
 new_case "a listener that lists ENVOY_MACHINE_ID or NATS_URLS twice is UNKNOWN, naming both values"
 for name in ENVOY_MACHINE_ID NATS_URLS; do
   rm -f "$FAKE/record.json"
@@ -2895,7 +2520,6 @@ for name in ENVOY_MACHINE_ID NATS_URLS; do
 done
 done_case
 
-# nsc's output on a failure may echo the seed it read: the Job logs a fixed line instead.
 new_case "a failed nkey read logs a fixed line, never nsc's own output"
 printf 'SUFAKESEEDFORTHEGATETESTONLY\n' >"$FAKE/seed"
 run_reads NATS_NKEY="$FAKE/seed"
@@ -2907,7 +2531,6 @@ while IFS=$'\t' read -r _ _ _ out err; do { printf '%s' "$out" | base64 -d; echo
 ! grep -q -- "SUFAKESEED" "$FAKE/reads.decoded" || fail "the Job's log holds the seed"
 done_case
 
-# --- each UNKNOWN rule of the judge, on its own ---------------------------------------------------
 new_case "subjects read fewer than the server counts are UNKNOWN"
 replace_row subjects "notifications.dispatch.issue.> 0" "$(line subjects "notifications.dispatch.issue.> 0" 0 "$(clean_issue_subjects | jq -c '.total = 3')" "")"
 reading
@@ -2984,7 +2607,6 @@ expect_line "UNKNOWN: listener pod envoy/envoy-listener-7f9c container envoy-lis
 done_case
 }
 
-# A group function the list does not name would never run in CI, which queues the list alone.
 for name in $(compgen -A function group_); do
   if ! is_group "${name#group_}"; then
     printf 'legacy-subjects-gate.test.sh: the group function %s is not in the list of groups\n' "$name" >&2

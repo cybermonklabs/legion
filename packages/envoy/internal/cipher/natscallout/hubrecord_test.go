@@ -165,9 +165,6 @@ type hubVerdicts struct {
 // request and every refusal the server queued before it has arrived too.
 func (r *hubRecord) read(t *testing.T, server monitoredHub, closeAnswerer func()) hubVerdicts {
 	t.Helper()
-	// One context bounds every read of the server's connections below, so a monitor read that
-	// stalls, in the request or in its body, fails by name at testwait's margin before the test
-	// binary's deadline, as the poll around it does.
 	ctx := testwait.Context(t)
 	require.Positive(t, connectionsNamed(t, ctx, server, connectionName),
 		"the server lists no connection named %q, so the wait for its close would see nothing", connectionName)

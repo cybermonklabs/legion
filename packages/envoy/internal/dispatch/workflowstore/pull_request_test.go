@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The pull request of a run: the repository, owner/name, and the number of the pull request the
-// run worked on, which the daemon writes onto the run's record with the run's own writes, so a
-// reader can tell which of an issue's pull requests a run accepted.
-
-// pullRequestOf is identity with the pull request repo#number.
 func pullRequestOf(identity StepWrite, repo string, number int) StepWrite {
 	identity.PullRequest = &StepPullRequest{Repo: repo, Number: number}
 	return identity

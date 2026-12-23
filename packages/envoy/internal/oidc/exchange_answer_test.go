@@ -81,8 +81,6 @@ func TestCodeFlowExchangeReadsABodyThatBreaksOffAsAnOutage(t *testing.T) {
 			}
 			c.cut(issuer)
 			client := *flow.http
-			// The stalled row's subject is net/http's own Client.Timeout ending the body read; its
-			// timer runs on the wall clock, which no clock of the test's reaches.
 			client.Timeout = 300 * time.Millisecond
 			flow.http = &client
 			_, err := flow.Exchange(context.Background(), flowRedirect, "a-code", "a-nonce")
@@ -176,9 +174,6 @@ func TestCodeFlowExchangeTheCallerLeftIsNoIssuerOutage(t *testing.T) {
 	}
 }
 
-// leaveAfterAnswer is a transport that ends its caller's context once the token endpoint's answer,
-// or the failure to get one, is in hand: a browser that leaves the callback just as the issuer
-// answers. It reads the answer's body first, so the exchange still reads the answer whole.
 type leaveAfterAnswer struct {
 	base  http.RoundTripper
 	leave context.CancelFunc
@@ -206,10 +201,8 @@ func (l leaveAfterAnswer) RoundTrip(request *http.Request) (*http.Response, erro
 // though the caller is still there.
 func TestCodeFlowExchangeReadsTheCallerGoneOnlyFromItsOwnContext(t *testing.T) {
 	for _, c := range []struct {
-		name string
-		fail func(issuer *oidctest.Issuer)
-		// leave ends the caller's context once the answer is in hand; otherwise the flow's token
-		// request times out first.
+		name  string
+		fail  func(issuer *oidctest.Issuer)
 		leave bool
 	}{
 		{"a 503 answered as the caller leaves", func(i *oidctest.Issuer) { i.FailToken(http.StatusServiceUnavailable, "invalid_grant") }, true},
@@ -228,8 +221,6 @@ func TestCodeFlowExchangeReadsTheCallerGoneOnlyFromItsOwnContext(t *testing.T) {
 			if c.leave {
 				client.Transport = leaveAfterAnswer{base: client.Transport, leave: cancel}
 			} else {
-				// This row's subject is net/http's own Client.Timeout, which the issuer outlasts; its
-				// timer runs on the wall clock, which no clock of the test's reaches.
 				client.Timeout = 200 * time.Millisecond
 			}
 			flow.http = &client

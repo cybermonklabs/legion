@@ -15,15 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// attemptRunID is the deploy run the rows of this file re-run.
 const attemptRunID = 950
 
-// attemptStart is when the run's attempt starts: each attempt starts an hour after the one before.
 func attemptStart(attempt int) time.Time {
 	return time.Date(2026, 12, 1, attempt, 0, 0, 0, time.UTC)
 }
 
-// attemptRun is the run's row at attempt, concluded where ended says so.
 func attemptRun(attempt int, ended bool) DeliveryRun {
 	run := changeTestRun(attemptRunID, DeliveryRunKindDeploy, attemptStart(1).Add(-time.Minute), attemptStart(attempt))
 	run.CreatedAt = new(attemptStart(1))
@@ -36,8 +33,6 @@ func attemptRun(attempt int, ended bool) DeliveryRun {
 	return run
 }
 
-// attemptJobs is the complete listing of the run's jobs at attempt: the same two names at every
-// attempt, each ending at a time of that attempt alone.
 func attemptJobs(attempt int) []DeliveryRunJob {
 	start := attemptStart(attempt)
 	conclusion := DeliveryJobConclusionSuccess
@@ -50,8 +45,6 @@ func attemptJobs(attempt int) []DeliveryRunJob {
 	}
 }
 
-// attemptGitHub is a fake GitHub whose deploy workflow lists the run at the attempt the row sets,
-// concluded, and answers that attempt's jobs, counting the reads of the run's jobs.
 type attemptGitHub struct {
 	*fakeGitHub
 	attempt  atomic.Int32
@@ -89,14 +82,12 @@ func newAttemptGitHub(t *testing.T, attempt int) *attemptGitHub {
 	return fake
 }
 
-// pass runs one reconcile pass against the fake and answers how many times it read the run's jobs.
 func (f *attemptGitHub) pass(ctx context.Context, pool *store.Pool) int32 {
 	before := f.jobReads.Load()
 	NewReconcile(pool, f.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
 	return f.jobReads.Load() - before
 }
 
-// runJobsProof reads the run's jobs_complete and jobs_complete_attempt.
 func runJobsProof(t *testing.T, ctx context.Context, pool *store.Pool) (bool, *int) {
 	t.Helper()
 	var complete bool
@@ -108,8 +99,6 @@ func runJobsProof(t *testing.T, ctx context.Context, pool *store.Pool) (bool, *i
 	return complete, attempt
 }
 
-// requireJobsProof fails t unless the run's proof is complete for attempt, or, where attempt is
-// nil, is no proof at all: jobs_complete false and no attempt.
 func requireJobsProof(t *testing.T, ctx context.Context, pool *store.Pool, attempt *int, when string) {
 	t.Helper()
 	complete, stored := runJobsProof(t, ctx, pool)
@@ -131,8 +120,6 @@ func describeAttempt(attempt *int) string {
 	return fmt.Sprint(*attempt)
 }
 
-// storedJobsAttempt answers the attempt whose listing the run's stored jobs are, by when each
-// ended, 0 for none stored and -1 for jobs no single attempt listed.
 func storedJobsAttempt(t *testing.T, ctx context.Context, pool *store.Pool) int {
 	t.Helper()
 	stored, err := ListRunJobs(ctx, pool, "acme/widgets", attemptRunID)
@@ -202,8 +189,6 @@ func TestAnOldAttemptsReadFinishingAfterTheNewAttemptStartedProvesNothing(t *tes
 	if err := UpsertRun(ctx, pool, attemptRun(1, true)); err != nil {
 		t.Fatalf("store attempt 1: %v", err)
 	}
-	// A reader read attempt 1 and listed its jobs; before its write lands, the re-run's start is
-	// stored.
 	if err := UpsertRun(ctx, pool, attemptRun(2, false)); err != nil {
 		t.Fatalf("store attempt 2's start: %v", err)
 	}
@@ -229,10 +214,6 @@ func TestAnOldAttemptsReadFinishingAfterTheNewAttemptStartedProvesNothing(t *tes
 	requireJobsProof(t, ctx, pool, new(2), "after the pass")
 }
 
-// olderRunJobsStatement is the statement with which the release before this one writes a run's
-// jobs (UpsertRunJobs at cybermonklabs/legion 178cdb14), as written there: it writes jobs of
-// whatever attempt its caller listed and keeps jobs_complete once set. While both releases run,
-// a replica of that release writes through it.
 const olderRunJobsStatement = `
 		with locked as materialized (
 			select repo, run_id from delivery_runs where repo = $1 and run_id = $2 for no key update
@@ -258,8 +239,6 @@ const olderRunJobsStatement = `
 		select exists (select 1 from locked)
 	`
 
-// writeRunJobsAsTheOlderRelease writes jobs, each of a name of its own, through
-// olderRunJobsStatement.
 func writeRunJobsAsTheOlderRelease(t *testing.T, ctx context.Context, pool *store.Pool, jobs []DeliveryRunJob, complete bool) {
 	t.Helper()
 	var names []string

@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// workspaceAccount is a verified Google ID token's claims, as a domain-mode code flow reads them,
-// for an account of the Workspace domain flowDomain.
 func workspaceAccount() Claims {
 	return Claims{Subject: "110169484474386276334", Email: "A.Person@example.com", EmailVerified: true, HostedDomain: flowDomain}
 }

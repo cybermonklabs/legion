@@ -83,16 +83,12 @@ func TestASignalledReceiveEndsAtItsBound(t *testing.T) {
 	requireThreadRecord(t)
 	const bound = time.Second
 	var last *signalledReceive
-	// Registered before serveOnce, so it runs after serveOnce's cleanup closed the socket, which
-	// ends the last receive whatever it does; only then does it take the hook away.
 	t.Cleanup(func() {
 		if last != nil && last.r != nil {
 			<-last.r.returned
 		}
 		boundTry = nil
 	})
-	// The kernel completes each connection in the listener's backlog, so a receive waits on a
-	// connection the server holds and never writes to, accepted or not.
 	name, _ := serveOnce(t)
 	giveUp := time.Now().Add(testwait.Bounded(t, time.Minute, time.Second))
 	for receives := 1; ; receives++ {
@@ -117,8 +113,6 @@ func TestASignalledReceiveEndsAtItsBound(t *testing.T) {
 	}
 }
 
-// signalledReceive is one receive of the bound row: when the test started it, its result, the tries
-// boundTry recorded, the signals the test sent it, and whether it returned before the row gave up.
 type signalledReceive struct {
 	start   time.Time
 	r       *receiving
@@ -127,7 +121,6 @@ type signalledReceive struct {
 	ended   bool
 }
 
-// boundedTry is one try of a receive as boundTry saw it: its receive timeout, and when it was set.
 type boundedTry struct {
 	timeout time.Duration
 	at      time.Time
@@ -136,7 +129,6 @@ type boundedTry struct {
 func signalReceive(t *testing.T, s *signalledReceive, name string, bound time.Duration, giveUp time.Time) {
 	t.Helper()
 	s.start = time.Now()
-	// The receiving thread appends to tries; the test reads them only after the receive returned.
 	boundTry = func(timeout syscall.Timeval) {
 		s.tries = append(s.tries, boundedTry{timeout: time.Duration(timeout.Nano()), at: time.Now()})
 	}
@@ -156,10 +148,6 @@ func signalReceive(t *testing.T, s *signalledReceive, name string, bound time.Du
 	})
 }
 
-// checkTries fails the row when a try of s was bounded by more than the time left of its bound. The
-// receive took its deadline before it bounded its first try, so that deadline is no later than the
-// first try's record plus the bound; and it read each try's time left after s started and after
-// the try before was recorded. A try's timeout is that time left rounded up to the microsecond.
 func checkTries(t *testing.T, s *signalledReceive, bound time.Duration) {
 	t.Helper()
 	if len(s.tries) == 0 {
@@ -193,9 +181,6 @@ func TestAKernelThatKeepsNoThreadRecordIsNamed(t *testing.T) {
 	}
 }
 
-// threadRecord is the file under /proc/self/task/<tid> where the kernel writes what that thread is
-// asleep in. It is a variable for TestAKernelThatKeepsNoThreadRecordIsNamed, which points it at a
-// name no thread has, to stand for a kernel that keeps none.
 var threadRecord = "syscall"
 
 var errNoThreadRecord = errors.New("the kernel keeps no record of what each thread of this process is asleep in (/proc/self/task/<tid>/syscall), as gVisor keeps none")
@@ -214,12 +199,6 @@ func threadRecordKept() error {
 	return err
 }
 
-// requireThreadRecord stops a row where the kernel keeps no thread record, under the rule the
-// daemon's launcher tests follow for a test this machine cannot run (skipOutsideCI): under
-// GITHUB_ACTIONS it fails, since CI's runners keep the record and a runner that keeps none is
-// broken, never a green job with the proof gone from it; anywhere else it skips, naming why. Any
-// other failure to read the record fails the row: then it has no answer, not a clean one. This
-// module cannot import the daemon's test helpers, so the rule is written here.
 func requireThreadRecord(t *testing.T) {
 	t.Helper()
 	err := threadRecordKept()
@@ -236,8 +215,6 @@ func requireThreadRecord(t *testing.T) {
 	}
 }
 
-// receiving is a receive running on a goroutine locked to its own thread. fd and err are written
-// before returned closes and read only after it has.
 type receiving struct {
 	tid      int
 	returned chan struct{}
@@ -269,8 +246,6 @@ func (r *receiving) ended() bool {
 	}
 }
 
-// serveOnce serves a fresh abstract unix socket and returns its name and the one connection it
-// accepts. When the test ends it closes the socket and any connection no row took.
 func serveOnce(t *testing.T) (string, <-chan *net.UnixConn) {
 	t.Helper()
 	name := fmt.Sprintf("@legion-heldport-receive-test-%d-%d", os.Getpid(), time.Now().UnixNano())
@@ -294,7 +269,6 @@ func serveOnce(t *testing.T) (string, <-chan *net.UnixConn) {
 	return name, accepted
 }
 
-// signal sends thread tid of this process SIGURG, the signal the Go runtime preempts with.
 func signal(t *testing.T, tid int) {
 	t.Helper()
 	if err := syscall.Tgkill(os.Getpid(), tid, syscall.SIGURG); err != nil {
@@ -302,9 +276,6 @@ func signal(t *testing.T, tid int) {
 	}
 }
 
-// waitInRecvmsg waits until r's thread sleeps in recvmsg again (sleepsInRecvmsgAgain) and returns
-// its voluntary switches and true, or until the receive returns, and then returns false.
-// testwait's bound is only the hang guard of a thread that does neither.
 func waitInRecvmsg(t *testing.T, r *receiving, after int) (int, bool) {
 	t.Helper()
 	switches, again := 0, false
@@ -319,10 +290,6 @@ func waitInRecvmsg(t *testing.T, r *receiving, after int) (int, bool) {
 	return switches, again
 }
 
-// sleepsInRecvmsgAgain reports whether thread tid of this process sleeps in recvmsg now with more
-// voluntary context switches than after, with that count. Every sleep raises the count, one in
-// recvmsg or any other (a futex, a page fault), so a count above after means the thread slept at
-// least once since after was read, and sleeps in recvmsg now.
 func sleepsInRecvmsgAgain(t *testing.T, tid, after int) (int, bool) {
 	t.Helper()
 	in, err := inRecvmsg(tid)
@@ -339,9 +306,6 @@ func sleepsInRecvmsgAgain(t *testing.T, tid, after int) (int, bool) {
 	return switches, switches > after
 }
 
-// inRecvmsg reports whether thread tid of this process sleeps in recvmsg: the kernel's
-// /proc/<pid>/task/<tid>/syscall starts with the number of the system call a thread is blocked in,
-// and reads "running" or a negative number otherwise.
 func inRecvmsg(tid int) (bool, error) {
 	raw, err := os.ReadFile(threadRecordPath(tid))
 	if err != nil {

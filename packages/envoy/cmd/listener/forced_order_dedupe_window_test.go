@@ -1,9 +1,5 @@
 //go:build odatrace
 
-// The forced-order control for the two-update cut of the stream's duplicate window
-// (stored_copy_edges_test.go#cutTheDuplicateWindow): it runs the purge of remembered ids where
-// nats-server v2.15.1's own scheduling runs it only sometimes.
-
 package main
 
 import (
@@ -38,8 +34,6 @@ func TestForcedOrderARepeatIsStoredThoughThePurgeRanAtTheCut(t *testing.T) {
 	if ok, why := testnats.DedupeReset.Exists(); !ok {
 		t.Skipf("nats-server %s has no %s: %s", natsserver.VERSION, testnats.DedupeReset, why)
 	}
-	// The keeper is held off for the reason TestARepeatAfterTheStreamForgetsTheIdStoresANewCopy
-	// holds it off: a pass of it between the cut and the forget would put the deployed window back.
 	rig, server := newSenderLimitRigOnServer(t, bus.WithKeepInterval(backgroundReadsHeld))
 	hooks := testnats.Hook(t)
 	js := rig.harness.client.JS()
@@ -49,8 +43,6 @@ func TestForcedOrderARepeatIsStoredThoughThePurgeRanAtTheCut(t *testing.T) {
 
 	first := held(t, rig.publishFrom(t, sender, subject, key))
 	first.requireStatus(t, "the first publish", http.StatusOK)
-	// Control: while the stream remembers the id, a repeat answers the first copy as a duplicate,
-	// so the reading after the cut, a repeat with its own envelope, is one that does change.
 	remembered := rig.publishFrom(t, sender, subject, key)
 	remembered.requireStatus(t, "the repeat while the stream remembers the id", http.StatusOK)
 	if !remembered.Duplicate || remembered.EventID != first.envelope.EventID {
@@ -67,8 +59,6 @@ func TestForcedOrderARepeatIsStoredThoughThePurgeRanAtTheCut(t *testing.T) {
 		testnats.Where("under the deployed window "+deployed.String(), func(e testnats.Event) bool { return e.Window == deployed })}
 	hold := hooks.Hold(testnats.DedupeReset, onTheStream...)
 
-	// The cut runs in a goroutine of its own: its first update is the one the hold parks, and the
-	// stream answers that update only once the hold is released.
 	cut := make(chan error, 1)
 	go func() { cut <- cutTheDuplicateWindow(js, info.Config, forgottenIdWindow) }()
 	reached := hold.Reached(t)

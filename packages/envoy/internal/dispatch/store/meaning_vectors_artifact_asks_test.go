@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// indexedAsksPredicate is meaning_vectors_owner_changed's lookup of the asks an artifact owns,
-// written so asks_artifact_id and asks_block_artifact_id can answer it (migration 20261215213326).
 const indexedAsksPredicate = `(k.artifact_id = v_artifact or (k.artifact_id is null and k.block_artifact_id = v_artifact))`
 
 // A removal of an artifact reads, of asks, only the rows of the asks that name it. 200 asks name

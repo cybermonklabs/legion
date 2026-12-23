@@ -19,22 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// The reads below answer nodes and each binds the registry's predicate of every kind it answers
-// (visibility.go). Each test reserves one node of its fixture for its author and reads it twice:
-// as another person, who is answered nothing of it, and as its author, who is answered it. The
-// census holds every such read to the registry by its SQL
-// (TestEveryNodeKindAnswersAVisibilityPredicate); these hold each one to what it answers.
-
-// privateAuthor writes the nodes these tests reserve, and privateReader is anybody else.
 var (
 	privateAuthor = model.Actor{Kind: "user", ID: "alice"}
 	privateReader = model.Actor{Kind: "user", ID: "bob"}
 )
 
-// reserveForAuthor reserves the store's node of kind and id for privateAuthor, as the rows a
-// write that asked for `author` would store, seeded straight into the store
-// (graphseedtest.SeedAuthorOnly), since its writer takes a node reserved for its author of no
-// kind these reads answer (graphstore.ErrVisibilityNotAdmitted). What is under test is the read.
 func reserveForAuthor(t *testing.T, tx pgx.Tx, kind, id string) {
 	t.Helper()
 	if err := graphseedtest.SeedAuthorOnly(context.Background(), tx, graphstore.Node{
@@ -45,7 +34,6 @@ func reserveForAuthor(t *testing.T, tx pgx.Tx, kind, id string) {
 	}
 }
 
-// closureOf is the members of CORE-1's references as who reads them.
 func closureOf(t *testing.T, tx pgx.Tx, who model.Actor) []Member {
 	t.Helper()
 	references, err := Closure(context.Background(), tx, who, "CORE-1", text.Origins{})
@@ -83,7 +71,6 @@ func TestTheClosureAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing.
 	}
 }
 
-// referencesOf is CORE-1's references as who reads them.
 func referencesOf(t *testing.T, tx pgx.Tx, who model.Actor) References {
 	t.Helper()
 	references, err := Closure(context.Background(), tx, who, "CORE-1", text.Origins{})
@@ -135,9 +122,6 @@ func TestTheClosureAnswersADocumentReservedForItsAuthorTwoHopsAwayToThatAuthorAl
 	}
 }
 
-// linkedFromOf is the nodes that link to CORE-1 or to its own content, as who reads them, each as
-// the tests compare a row of linked_from (relatedSummary): its node, its name, the kinds of its
-// links and its via, sorted.
 func linkedFromOf(t *testing.T, tx pgx.Tx, who model.Actor) []string {
 	t.Helper()
 	references := referencesOf(t, tx, who)
@@ -336,9 +320,7 @@ func TestResolvePrefixesAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *tes
 		{Kind: "block", Scope: Scope{Document: documentKey, Version: 1}, Prefix: privateBlock[:8]},
 	}
 	for _, read := range []struct {
-		who model.Actor
-		// named is the item each id names, by its position in ids, and ambiguous the ids two
-		// items carry; an id in neither names nothing.
+		who       model.Actor
 		named     map[int]string
 		ambiguous []int
 	}{
@@ -358,7 +340,6 @@ func TestResolvePrefixesAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *tes
 			if want := slices.Contains(read.ambiguous, index); ambiguous[id] != want {
 				t.Errorf("ResolvePrefixes as %s marks the %s prefix %q in %+v ambiguous %t; want %t", who.ID, id.Kind, id.Prefix, id.Scope, ambiguous[id], want)
 			}
-			// The same id through ResolvePrefix, as the same reader, names the same item.
 			single, err := ResolvePrefix(ctx, tx, who, id.Kind, id.Scope, id.Prefix, Viewer{Human: true, Projects: everyProject})
 			var many *ErrPrefixAmbiguous
 			switch {

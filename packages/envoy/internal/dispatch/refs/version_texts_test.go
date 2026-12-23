@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// storeUnread is the Queryer of a read that reads nothing of the store: each statement fails t.
 type storeUnread struct{ t *testing.T }
 
 func (s storeUnread) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
@@ -25,13 +24,10 @@ func (s storeUnread) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, e
 	return nil, errors.New("the store is not read here")
 }
 
-// unreadRow is the row storeUnread and storeAsked answer, which scans nothing.
 type unreadRow struct{}
 
 func (unreadRow) Scan(...any) error { return errors.New("the store is not read here") }
 
-// storeAsked is the Queryer of a read that reads the store: it counts each statement in asked and
-// answers it with nothing to scan, so the read ends at its first statement.
 type storeAsked struct{ asked *int }
 
 func (s storeAsked) QueryRow(context.Context, string, ...any) pgx.Row {
@@ -44,9 +40,6 @@ func (s storeAsked) Query(context.Context, string, ...any) (pgx.Rows, error) {
 	return nil, errors.New("the store is not read here")
 }
 
-// heldVersions is the numbers of the versions c holds, the most recently read first, read off its
-// list without marking any read. It fails t unless c's map finds each of them at its own element
-// and holds no other.
 func heldVersions(t *testing.T, c *VersionTexts) []int {
 	t.Helper()
 	c.mu.Lock()

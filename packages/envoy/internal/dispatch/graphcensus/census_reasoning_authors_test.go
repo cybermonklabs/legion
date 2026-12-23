@@ -82,10 +82,6 @@ func TestTheCensusHoldsEachReasoningNodesAuthorToANode(t *testing.T) {
 			t.Fatalf("state the author of %s/%s: %v", written.kind, written.id, err)
 		}
 		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-			// A finding reserved for its author is a node of a kind the store takes no such node
-			// of until its registry entry is flagged (graphstore.ErrVisibilityNotAdmitted), so its
-			// row and its base attributes are seeded as the reasoning write would store them, and
-			// the rest of what that write states goes through the store's writer.
 			if written.visibility == graphstore.VisibilityAuthor {
 				if err := graphseedtest.SeedAuthorOnly(ctx, tx, node); err != nil {
 					return err

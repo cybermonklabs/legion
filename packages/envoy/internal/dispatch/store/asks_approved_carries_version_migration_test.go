@@ -20,27 +20,16 @@ import (
 
 const asksApprovedCarriesVersionVersion = 20261210180602
 
-// asksBackfillLimit is the carries_version migration's bound on pg_total_relation_size of asks,
-// 1 GiB, which the migration writes once, as the value of limit_bytes.
 const asksBackfillLimit int64 = 1 << 30
 
-// carriesVersionSizeURLEnv names a Postgres server that
-// TestCarriesVersionMigrationRefusesARealAsksTableAboveOneGiB may create a database of more than
-// a gigabyte on, checkpoint and drop: a server of its own, which holds nothing else of value and
-// serves no other test's databases. CI never sets it, so that test skips there. Its database path
-// is ignored, as DISPATCH_TEST_DATABASE_URL's is.
 const carriesVersionSizeURLEnv = "DISPATCH_CARRIES_VERSION_SIZE_URL"
 
-// The times of alice's approvals of the fixture spec's versions 1, 2 and 3
-// (seedCarriesVersionReviews).
 const (
 	carriesVersionAt1 = "2026-12-01T00:00:00.123456Z"
 	carriesVersionAt2 = "2026-12-01T00:00:01.123456Z"
 	carriesVersionAt3 = "2026-12-01T00:00:03.123456Z"
 )
 
-// unreadableApprovalIdentities are the ten ways a stored approval's review identity can be
-// unreadable: each sets one member of the identity to a value no fill can read.
 var unreadableApprovalIdentities = []struct {
 	name  string
 	path  []string
@@ -155,8 +144,6 @@ func TestTheCarriesVersionMigrationFillsEveryApprovalRequestItMatches(t *testing
 				t.Fatal(err)
 			}
 			defer tx.Rollback(ctx)
-			// Some identities are already excluded by the request's check. Remove
-			// it only inside this rolled-back fixture to exercise every cast guard.
 			if _, err := tx.Exec(ctx, `alter table asks drop constraint asks_approval_kind_check`); err != nil {
 				t.Fatal(err)
 			}
@@ -189,8 +176,6 @@ func TestCarriesVersionMigrationRefusesUnreadableStoredApprovals(t *testing.T) {
 	ctx := context.Background()
 	database := openMigratedTestStore(t, asksApprovedCarriesVersionVersion-1)
 	artifactID := seedCarriesVersionReviews(t, database)
-	// Some unreadable identities are excluded by the request's check. This database is the test's
-	// own, so the check goes for good here, and the migration reads every shape stored.
 	if _, err := database.Pool.Exec(ctx, `alter table asks drop constraint asks_approval_kind_check`); err != nil {
 		t.Fatal(err)
 	}
@@ -284,13 +269,11 @@ func TestCarriesVersionMigrationMeasuresTheWholeAsksRelationAgainstItsBound(t *t
 	t.Parallel()
 	ctx := context.Background()
 	database := openMigratedTestStore(t, asksApprovedCarriesVersionVersion-1)
-	// No autovacuum adds a page to a fork of asks between this test's reading and the migration's.
 	if _, err := database.Pool.Exec(ctx, `alter table asks set (autovacuum_enabled = off, toast.autovacuum_enabled = off)`); err != nil {
 		t.Fatal(err)
 	}
 	artifactID := seedCarriesVersionReviews(t, database)
 	carried := insertCarriesVersionRequest(t, database, artifactID, "carried", 2, carriesVersionAt2)
-	// A question too wide for its row, so the TOAST relation holds data pages.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into asks (issue_key, author, question)
 		select 'CVR-1', '{"kind":"session","id":"session-cvr"}', string_agg(md5(g::text), '')
@@ -344,7 +327,6 @@ func TestCarriesVersionMigrationRefusesARealAsksTableAboveOneGiB(t *testing.T) {
 	}
 	admin, err := url.Parse(server)
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatalf("%s does not parse", carriesVersionSizeURLEnv)
 	}
 	admin.Path = "/postgres"
@@ -360,19 +342,12 @@ func TestCarriesVersionMigrationRefusesARealAsksTableAboveOneGiB(t *testing.T) {
 	if err := database.MigrateSet(ctx, migrationsThrough(t, asksApprovedCarriesVersionVersion-1)); err != nil {
 		t.Fatalf("migrate %s to just below the carries_version migration: %v", name, err)
 	}
-	// No autovacuum adds a page to a fork of asks between this test's last reading and the migration's.
 	if _, err := database.Pool.Exec(ctx, `alter table asks set (autovacuum_enabled = off, toast.autovacuum_enabled = off)`); err != nil {
 		t.Fatal(err)
 	}
 	artifactID := seedCarriesVersionReviews(t, database)
 	carried := insertCarriesVersionRequest(t, database, artifactID, "carried", 2, carriesVersionAt2)
 
-	// pg_total_relation_size sums whole pages: each fork of asks, of each of its indexes and of its
-	// TOAST relation holds a whole number of 8,192-byte pages, and an empty btree index is its
-	// metapage alone, one page. So the questions fill asks to padPages pages, or a few more, below
-	// the size refused, one page above the bound, and as many empty indexes as there are pages left
-	// bring it to that size exactly. The room for padPages indexes keeps asks below the bound where
-	// a last batch grows it by more pages than the batches before it measured.
 	const (
 		page       = 8192
 		padPages   = 16
@@ -381,12 +356,6 @@ func TestCarriesVersionMigrationRefusesARealAsksTableAboveOneGiB(t *testing.T) {
 	)
 	refused := asksBackfillLimit + page
 
-	// fill writes batches of questions, each of digests md5 digests of 32 hex digits, which pglz
-	// cannot shrink by the quarter it needs to compress. It sizes each batch by the most one
-	// question has grown asks so far, and by no less than a question's width: at most 64 questions,
-	// and no more than would fill half the room left below goal. It answers asks's sizes once that
-	// room is less than two questions' growth. Each batch commits and is checkpointed, so the server
-	// keeps no more than a batch or two of write-ahead log.
 	fill := func(digests int, goal int64) asksSizes {
 		t.Helper()
 		sizes := readAsksSizes(t, database)
@@ -415,9 +384,6 @@ func TestCarriesVersionMigrationRefusesARealAsksTableAboveOneGiB(t *testing.T) {
 			sizes = grown
 		}
 	}
-	// Questions of 1 MiB (32,768 digests) bring asks near the goal. Questions of 7,936 bytes (248
-	// digests), which TOAST stores in four chunks, one page of its relation, bring it within a few
-	// pages of it.
 	sizes := fill(32768, refused-padPages*page)
 	sizes = fill(248, refused-padPages*page)
 	pads := (refused - sizes.total) / page
@@ -449,7 +415,6 @@ func TestCarriesVersionMigrationRefusesARealAsksTableAboveOneGiB(t *testing.T) {
 	t.Logf("carries-version-size: asks %d bytes (heap %d, indexes %d, toast %d), above the %d-byte bound; refused with SQLSTATE %s and left nothing",
 		sizes.total, sizes.heap, sizes.indexes, sizes.toast, asksBackfillLimit, pgerrcode.ProgramLimitExceeded)
 
-	// With one empty index fewer, asks is exactly at the bound, which the migration admits.
 	if _, err := database.Pool.Exec(ctx, `drop index asks_size_pad_0`); err != nil {
 		t.Fatalf("drop an empty index of asks: %v", err)
 	}
@@ -467,10 +432,6 @@ func TestCarriesVersionMigrationRefusesARealAsksTableAboveOneGiB(t *testing.T) {
 		sizes.total, sizes.heap, sizes.indexes, sizes.toast, asksBackfillLimit)
 }
 
-// seedCarriesVersionReviews seeds, below the carries_version migration, the issue CVR-1, its spec
-// with versions 1 to 3, and alice's approvals of them: version 1 is no carry, version 2 carries
-// version 1, and version 3 is approved twice at one time, so a request naming it matches two
-// reviews. It answers the spec's id.
 func seedCarriesVersionReviews(t *testing.T, database *Store) string {
 	t.Helper()
 	ctx := context.Background()
@@ -510,9 +471,6 @@ func seedCarriesVersionReviews(t *testing.T, database *Store) string {
 	return artifactID
 }
 
-// insertCarriesVersionRequest stores, as an older build writes one, an approval request on the
-// spec artifactID asking question, whose approval names alice's review of version at at and holds
-// no carries_version, and answers its id.
 func insertCarriesVersionRequest(t *testing.T, database *Store, artifactID, question string, version int, at string) string {
 	t.Helper()
 	var id string
@@ -529,8 +487,6 @@ func insertCarriesVersionRequest(t *testing.T, database *Store, artifactID, ques
 	return id
 }
 
-// carriesVersionStored is the carries_version the request id stores, as JSON text, or "absent"
-// where its approval holds no such key.
 func carriesVersionStored(t *testing.T, database *Store, id string) string {
 	t.Helper()
 	var stored string
@@ -543,7 +499,6 @@ func carriesVersionStored(t *testing.T, database *Store, id string) string {
 	return stored
 }
 
-// storedApprovals is every approval request's approval as the database holds it, by the ask's id.
 func storedApprovals(t *testing.T, database *Store) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select id::text, approval::text from asks where kind = 'approval'`)
@@ -565,9 +520,6 @@ func storedApprovals(t *testing.T, database *Store) map[string]string {
 	return approvals
 }
 
-// requireCarriesVersionMigrationLeftNothing fails t unless a refused carries_version migration
-// left the database as before found it: no trigger or function of the migration, no recorded
-// version, and every approval request's approval as before holds it.
 func requireCarriesVersionMigrationLeftNothing(t *testing.T, database *Store, before map[string]string) {
 	t.Helper()
 	var triggers, functions, versions int
@@ -595,14 +547,10 @@ func requireCarriesVersionMigrationLeftNothing(t *testing.T, database *Store, be
 	}
 }
 
-// asksSizes is what pg_total_relation_size sums for asks (total) and parts of it: the heap's
-// main fork, its indexes, its TOAST relation with that relation's index, and that relation's data
-// alone.
 type asksSizes struct {
 	total, heap, indexes, toast, toastData int64
 }
 
-// readAsksSizes reads asks's asksSizes.
 func readAsksSizes(t *testing.T, database *Store) asksSizes {
 	t.Helper()
 	var sizes asksSizes
@@ -616,8 +564,6 @@ func readAsksSizes(t *testing.T, database *Store) asksSizes {
 	return sizes
 }
 
-// carriesVersionMigrationsWithLimit is migrationsThrough the carries_version migration, with that
-// migration's one size bound, asksBackfillLimit, replaced by limit and nothing else changed.
 func carriesVersionMigrationsWithLimit(t *testing.T, limit int64) fstest.MapFS {
 	t.Helper()
 	set := migrationsThrough(t, asksApprovedCarriesVersionVersion)

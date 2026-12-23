@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// heldDisconnectLine is a slog handler whose write of the client's first `envoy nats disconnected`
-// line waits until release is closed, as a write that waits on its sink (a file under write-back,
-// a full pipe) does. Every other record returns at once.
 type heldDisconnectLine struct {
 	release chan struct{}
 	once    sync.Once
@@ -51,8 +48,6 @@ func TestALostRequestFailsAtTheDropWhileTheDisconnectLineIsHeld(t *testing.T) {
 	h := &heldDisconnectLine{release: make(chan struct{})}
 	client, js := lostRelayedJetStream(t, relay, WithLogger(slog.New(h)))
 	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
-	// Cleanups run last-registered first, so the held line is let go before the bucket's delete
-	// and the client's Close, and no write the row held outlives it.
 	t.Cleanup(func() { close(h.release) })
 	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	if err != nil {

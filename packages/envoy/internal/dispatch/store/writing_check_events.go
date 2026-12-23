@@ -28,19 +28,10 @@ type WritingCheckEvent struct {
 	Rules      []string
 	Fields     []string
 	Detail     string
-	// Reader is the login of the person who reads the write's text, as the server decided it from
-	// the record; "" where no person reads it. A Rewrite request (rewrite_requested) names the
-	// person who asked for it, who reads the text.
-	Reader string
-	// Project is the project of the text's issue or document, "" where the writer did not record
-	// it.
-	Project string
-	// WriteID is the id of the write the row decides, where more than one row records one write;
-	// "" for a row that is its write's only one.
-	WriteID string
-	// At is when the row was decided: the server's clock, which a test fixes; zero is the
-	// database's now().
-	At time.Time
+	Reader     string
+	Project    string
+	WriteID    string
+	At         time.Time
 }
 
 // InsertWritingCheckEvent records one decision of the writing check. It runs in a transaction of

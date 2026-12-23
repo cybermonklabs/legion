@@ -15,8 +15,6 @@ go_test(
     data = [
         ":commands_go_srcs",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
-        # The image the tests run (ENVOY_SMOKE_IMAGE), which its target builds
-        # (//packages/envoy:smoke_image): a change to an input of the image reaches these tests too.
         "//packages/envoy:smoke_image",  # keep
     ],
     deadline = 300,  # keep
@@ -24,10 +22,7 @@ go_test(
         "ENVOY_SMOKE_IMAGE",
         "TESTCONTAINERS_RYUK_DISABLED",
     ],  # keep
-    # Every test file of the package is //go:build smoke, so the target is the smoke build of
-    # them (go_test's tagged): without the tag it holds no test.
     tagged = "smoke",  # keep
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -49,9 +44,6 @@ go_test(
     ],
 )
 
-# The systemroots probe rdsbundle_test.go builds with the host go (cmdtest.BuildCommand), as its
-# sources (bazel/go:srcs.bzl): no test runs a binary Bazel built, so a run of smoke_test compiles
-# nothing of it.
 # keep
 go_srcs(
     name = "commands_go_srcs",

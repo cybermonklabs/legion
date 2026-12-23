@@ -21,9 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// freshSessionRecord reads sessionID's selection record through admin, with its revision. The read
-// runs under the test's context (testwait.Context): with no deadline, the store bounds it by 5 s on
-// the machine's clock (consumernames.KVStore), which a loaded machine can pass.
 func freshSessionRecord(t *testing.T, admin *natsgo.Conn, sessionID string) (consumernames.Record, uint64) {
 	t.Helper()
 	record, revision, err := consumernames.NewKVStore(bus.ConnRequester{Conn: admin}).Read(testwait.Context(t), sessionID)
@@ -33,7 +30,6 @@ func freshSessionRecord(t *testing.T, admin *natsgo.Conn, sessionID string) (con
 	return record, revision
 }
 
-// registerFresh registers sessionID on a fresh delivery and answers its record's current.
 func registerFresh(t *testing.T, admin *natsgo.Conn, register func(string) (*deliveryRefusal, sessionDeliveryOutcome), sessionID string) string {
 	t.Helper()
 	if refusal, _ := register(sessionID); refusal != nil {
@@ -90,7 +86,6 @@ func TestARelayRestartThenARemovedCurrentResumesAtTheFirstUnackedMessage(t *test
 	if _, err := pull.Release(pullCtx); err != nil {
 		t.Fatal(err)
 	}
-	// Ack only publishes; a restart before the server applies it can reset the current to the first message.
 	waitFor(t, "the server to apply the first message's ack before the relay restarts", func() bool {
 		info, err := delivery.consumers.Info(ctx, sessionID)
 		if err != nil {
@@ -215,8 +210,6 @@ func TestARelayInTheFreshModeWritesItsLastFloorAgainOnceALostWritesConnectionIsB
 		stopRelay()
 		testwait.Receive(t, "the relay to return once its context ended", returned)
 	}()
-	// This wait reads the hold and the frame subscription apart too, but it is safe: while the hold
-	// keeps back the write's reply, a correct relay sends no frame, so a frame seen here is only a defect.
 	reached := testwait.Until(t, "the relay's first write to the selection bucket to be withheld, or its first frame", func() (string, bool) {
 		select {
 		case <-held.Withheld():
@@ -246,17 +239,7 @@ func TestARelayInTheFreshModeWritesItsLastFloorAgainOnceALostWritesConnectionIsB
 	if line != waits {
 		t.Fatalf("the relay's last floor write that lost its connection ended with %q, want it to wait for the connection:\n%s", line, rig.harness.logs.String())
 	}
-	// Both subjects deliver into one channel on one connection, which nats.go fills from its read
-	// loop in the order the server sent them (processMsg), so the first value is the first of the
-	// two the relay sent. The relay sends them in that order, in one goroutine on one connection: the
-	// read of the selection bucket its write begins with (recordLastFloor, session_relay.go:2207),
-	// then the frame its pull after that write publishes (publishFrame, session_relay.go:2386). Two
-	// subscriptions sampled one after the other cannot see that order: a non-blocking check of the
-	// read, then a wait on the frame, reports the frame first whenever both arrive during that
-	// wait, which a loaded machine stretches.
 	readSubject := "$JS.API.STREAM.MSG.GET.KV_" + consumernames.SessionBucket
-	// A small buffer for the few messages the two subjects carry; only the first value is read, and
-	// both subscriptions are dropped once it is, so the record polls below cannot fill it.
 	ordered := make(chan *natsgo.Msg, 16)
 	var orderedSubs []*natsgo.Subscription
 	for _, s := range []string{readSubject, frameSubject} {
@@ -288,7 +271,6 @@ func TestARelayInTheFreshModeWritesItsLastFloorAgainOnceALostWritesConnectionIsB
 	}
 }
 
-// liveSessions is a sweep's registry over which every session is live and the copy is trusted.
 type liveSessions struct{}
 
 func (liveSessions) CacheReady() bool { return true }
@@ -398,8 +380,6 @@ func TestAnEdgeListenersSweepLeavesReplayModeToTheSharedListeners(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		// The orphan is a consumer of the session's own make that its record does not select, as a
-		// recovery after a lost store lists the consumers no record selects.
 		consumer, err := js.Consumer(ctx, bus.Stream, current)
 		if err != nil {
 			t.Fatal(err)

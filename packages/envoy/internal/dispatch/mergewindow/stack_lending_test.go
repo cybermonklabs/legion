@@ -153,7 +153,6 @@ func TestAPassThatCannotCompleteItsStackLendingKeepsTheLastCompletedLendingAndRu
 	}
 	requireStackLending(t, h, completedAt, completedAt, readyStackLending)
 	publicationSQL(t, h, `alter table merge_window_stack_lending drop constraint refuse_lending`)
-	// Past the stored retry time, which Postgres keeps to the microsecond.
 	h.Clock.Set(next.Add(time.Millisecond))
 	before := h.Clock.Now()
 	h.Pass()
@@ -163,16 +162,11 @@ func TestAPassThatCannotCompleteItsStackLendingKeepsTheLastCompletedLendingAndRu
 	requireStackLending(t, h, before, after, replaced)
 }
 
-// readyStackLending is the lending openReadyStack's stack stores, short of its pass's time.
 var readyStackLending = deliveryrank.StackLending{Issue: "ACME-3",
 	PullRequest: deliveryrank.PullRequestRef{Repository: mergewindowtest.Repo, Number: 1},
 	Lender:      "ACME-1", LenderPullRequest: deliveryrank.PullRequestRef{Repository: mergewindowtest.Repo, Number: 2},
 	Stack: deliveryrank.StackRef{Repository: mergewindowtest.Repo, Number: 3, Trunk: "main"}}
 
-// openReadyStack opens a ready stack through the intake and answers its heads: #1, of ACME-3 at
-// place 40, on l1 into main, its own read showing no stack, as a bottom layer opened before its
-// stack does; and #2, of ACME-1 at place 20, on l2 into l1, a layer of stack 3 on main. Both are
-// approved and pass ci-ok.
 func openReadyStack(t *testing.T, h *mergewindowtest.Harness) (l1, l2 string) {
 	t.Helper()
 	base := h.Origin.SHA("main")
@@ -192,9 +186,6 @@ func openReadyStack(t *testing.T, h *mergewindowtest.Harness) (l1, l2 string) {
 	return l1, l2
 }
 
-// requireStackLending fails t unless the stored stack lending of the harness's repository is
-// exactly want, in lower- then lender-pull-request order, each completed between before and after, as
-// Postgres keeps a time to the microsecond.
 func requireStackLending(t *testing.T, h *mergewindowtest.Harness, before, after time.Time, want ...deliveryrank.StackLending) {
 	t.Helper()
 	rows, err := h.Store.Pool.Query(t.Context(), `

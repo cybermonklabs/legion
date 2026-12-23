@@ -141,8 +141,6 @@ func TestAThreeCopyStreamKeepsALeaderAndTakesAPublishWithOneMemberStopped(t *tes
 		t.Fatalf("open JetStream: %v", err)
 	}
 	cluster.CreateStream(t, natsgo.StreamConfig{Name: "THREE", Subjects: []string{"three.>"}, Replicas: 3, Storage: natsgo.FileStorage})
-	// The create is answered once the group has a leader, before every member routes the
-	// stream's subjects: a publish through a member that does not yet is answered no responders.
 	info := AwaitStreamLeader(t, js, "THREE", "")
 	cluster.AwaitStream(t, "THREE", "three.before")
 	if _, err := js.Publish("three.before", []byte("before")); err != nil {
@@ -159,14 +157,6 @@ func TestAThreeCopyStreamKeepsALeaderAndTakesAPublishWithOneMemberStopped(t *tes
 	cluster.Servers[leader].Stop(t)
 	cluster.AwaitReady(t)
 	AwaitStreamLeader(t, js, "THREE", cluster.Name(leader))
-	// Only a stream's leader subscribes to its subjects, so the stopped leader's interest went
-	// with it. A member answers a stream info once its Raft node leads the stream's group
-	// (isStreamLeader, nats-server's server/jetstream_cluster.go), which is what AwaitStreamLeader
-	// reads, and subscribes only later, when its monitorStream goroutine takes that leader change
-	// (processStreamLeaderChange, then setLeader and subscribeToStream in server/stream.go). The
-	// interest then reaches the other running member over the routes. A publish before either is
-	// answered no responders, which nats.go retries twice, 250 ms apart, and then gives as
-	// `nats: no response from stream`, as for the first publish before the create's interest.
 	cluster.AwaitStream(t, "THREE", "three.after")
 	ack, err := js.Publish("three.after", []byte("after"))
 	if err != nil {
@@ -178,15 +168,12 @@ func TestAThreeCopyStreamKeepsALeaderAndTakesAPublishWithOneMemberStopped(t *tes
 
 	cluster.Servers[leader].Start(t)
 	cluster.AwaitReady(t)
-	// The restarted member has caught up once the stream again holds three settled copies.
 	info = AwaitStreamCopies(t, js, "THREE", 3)
 	if info.State.Msgs != 2 || info.State.LastSeq != 2 {
 		t.Fatalf("stream state = %+v, want both messages", info.State)
 	}
 }
 
-// connectCluster connects to every member of cluster in one server list, reconnecting to another
-// member when the one it holds stops.
 func connectCluster(t *testing.T, cluster *Cluster) *natsgo.Conn {
 	t.Helper()
 	Connect(t, cluster.URL()).Close()
@@ -194,11 +181,6 @@ func connectCluster(t *testing.T, cluster *Cluster) *natsgo.Conn {
 		natsgo.MaxReconnects(-1), natsgo.ReconnectWait(reconnectWait))
 }
 
-// dialCluster dials cluster's server list with options until a dial connects and connected holds
-// of its connection, closing each other connection, and returns that one, closed at the test's
-// end. A dial that fails or lands elsewhere is made again until the end of a wait on a server's
-// own fact (until, testDeadline), as Connect's own wait makes its dial again, so a dial that
-// nats.go's own two seconds ran out on costs the test time and not its result.
 func dialCluster(t *testing.T, cluster *Cluster, what string, connected func(*natsgo.Conn) bool, options ...natsgo.Option) *natsgo.Conn {
 	t.Helper()
 	dial := until(t, boundOf(t), what, func() (dialAttempt, bool) {
@@ -237,9 +219,6 @@ func TestTheClusterIsNotReadyUntilEveryMembersReplyWildcardIsRouted(t *testing.T
 		t.Fatalf("connect to member n1: %v", err)
 	}
 	defer conn.Close()
-	// The answer is beside the point (the meta leader may be another member, which the frozen
-	// routes keep the request from): the request's crossing of the JetStream import makes n1's
-	// wildcard, and the flush returns once n1 has read it.
 	if err := conn.PublishRequest("$JS.API.INFO", natsgo.NewInbox(), nil); err != nil {
 		t.Fatalf("send the request through member n1: %v", err)
 	}
@@ -257,7 +236,4 @@ func TestTheClusterIsNotReadyUntilEveryMembersReplyWildcardIsRouted(t *testing.T
 	}
 }
 
-// reconnectWait is nats.go's own wait between a client's reconnect attempts, shortened from its
-// two seconds so a test that waits for a client to move to another member is not held by it; no
-// verdict here rests on an attempt not being made within it.
 const reconnectWait = 100 * time.Millisecond

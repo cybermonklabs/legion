@@ -41,12 +41,6 @@ func KeepLinkWords(answer string, items Items) string {
 	})
 }
 
-// says reports whether words, the words a link to the target was given, say more than the bar
-// draws for it, case and punctuation aside (terms). Words that are a run of the words of one of
-// these say no more: what the bar draws (drawn) - an issue's key, its status and its title, the
-// head of an ask's, a comment's or a message's text, a document's name; the key of an issue the
-// bar draws with its title, either way round, "OPS-4: Rotate the keys"; and the link's own
-// reference, as href writes it, bare (Reference) or short (Short). No words say nothing.
 func (t Target) says(words, href string, items Items) bool {
 	said := terms(words)
 	if len(said) == 0 {

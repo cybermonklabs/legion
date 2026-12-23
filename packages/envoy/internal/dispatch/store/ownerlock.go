@@ -88,15 +88,6 @@ type OwnerLocker interface {
 	SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults
 }
 
-// The owner lock statements. Each names what it calls owner_lock and spells its keys' text type,
-// so a session waiting on one is told apart in pg_stat_activity from a wait on the copy lock
-// (docs.projectCopiesLock), and no scan of this module's SQL mistakes one for the other.
-//
-// A read phase calls public.owner_lock with the namespace and the owners' lock keys. The last two
-// arguments are unused; the function still accepts them for the previous release. Exclusive and
-// shared take every key once in hash order; try returns the keys it took in the order given.
-//
-// QueueLockOwner takes again a lock the transaction already holds in its write phase.
 const (
 	ownerLock        = `select pg_advisory_xact_lock($1, hashtext($2::text)) as owner_lock`
 	ownersLock       = `select locked_key from public.owner_lock('exclusive', $1, $2::text[], 0, 0) as owner_lock`
@@ -104,8 +95,6 @@ const (
 	ownersTryLock    = `select locked_key from public.owner_lock('try', $1, $2::text[], 0, 0) as owner_lock`
 )
 
-// ownerLockLevel holds the statement and error wording for each read-phase advisory lock.
-// At a level that skips, the statement returns only the keys whose locks it took.
 type ownerLockLevel struct {
 	statement string
 	skips     bool
@@ -118,7 +107,6 @@ var (
 	ownerLockTry       = &ownerLockLevel{statement: ownersTryLock, skips: true, named: " without waiting"}
 )
 
-// failed is err, the failure of level's owner lock statement for owners, naming what it locked.
 func (level *ownerLockLevel) failed(owners []Owner, err error) error {
 	if len(owners) == 1 {
 		return fmt.Errorf("lock %s %s%s: %w", owners[0].Kind, owners[0].Key, level.named, err)
@@ -126,7 +114,6 @@ func (level *ownerLockLevel) failed(owners []Owner, err error) error {
 	return fmt.Errorf("lock owners %v%s: %w", lockKeys(owners), level.named, err)
 }
 
-// scan runs the lock statement to its end and returns the owners whose locks it took.
 func (level *ownerLockLevel) scan(rows pgx.Rows, owners []Owner, keys []string) ([]Owner, error) {
 	if !level.skips {
 		rows.Close()
@@ -185,9 +172,6 @@ func LockOwners(ctx context.Context, q OwnerLocker, owners ...Owner) error {
 	return err
 }
 
-// lockOwnersAt takes the advisory locks of owners at level in one statement. When read is not
-// nil, it runs as the next statement in the same batch, under the locks but without another
-// round trip.
 func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, owners []Owner, read *guardedRead) ([]Owner, error) {
 	keys := lockKeys(owners)
 	var (
@@ -237,16 +221,12 @@ func LockOwnersAndRead(ctx context.Context, tx pgx.Tx, owners []Owner, read stri
 	return err
 }
 
-// guardedRead is the read a read-phase owner lock guards when the lock sends it
-// (LockOwnersAndRead): its statement and arguments, and what its one row is scanned into.
 type guardedRead struct {
 	sql  string
 	args []any
 	dest []any
 }
 
-// scan scans read's row, the next result of results, into its destinations and closes results.
-// Its failure comes back as Scan returned it, pgx.ErrNoRows included.
 func (read *guardedRead) scan(results pgx.BatchResults) error {
 	err := results.QueryRow().Scan(read.dest...)
 	if closeErr := results.Close(); err == nil {
@@ -263,7 +243,6 @@ func QueueLockOwner(b *WriteBatch, owner Owner) {
 	b.Queue(fmt.Sprintf("lock %s %s", owner.Kind, owner.Key), ownerLock, OwnerLockNamespace, owner.LockKey())
 }
 
-// lockKeys is each owner's lock key, in owners' order.
 func lockKeys(owners []Owner) []string {
 	keys := make([]string, len(owners))
 	for index, owner := range owners {

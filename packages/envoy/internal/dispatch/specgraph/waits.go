@@ -15,13 +15,6 @@ type Unit struct {
 	WaitsOn []string `json:"waits_on" input:"present: [] waits on no statement"`
 }
 
-// unitsFault is the refusal of the first unit of units that sets no id, an id of no letter and no
-// digit (hasWord), which would read as a unit named "" or named nothing, the id of a unit before
-// it, which would read as one unit with the relations of both and can close a cycle that the units
-// do not have, no serves, needs or waits_on, which would read as one with none and hide a cycle of
-// waits (R29), or one of them that holds an id of no letter and no digit, which names no statement
-// or unit; and "" when each unit is whole. The reader of units.json and WaitCycle both refuse units
-// by it.
 func unitsFault(units []Unit) string {
 	ids := make(map[string]bool, len(units))
 	for i, u := range units {

@@ -34,8 +34,6 @@ func TestEveryAccountRouteDeclaresItsPower(t *testing.T) {
 			}
 		})
 	}
-	// A table that lost its accountAuth rows, or an auth constant renamed out from under this
-	// walk, would otherwise pass this test by having nothing to check.
 	if accountRoutes == 0 {
 		t.Fatal("the route table has no accountAuth route at all: this test walked nothing")
 	}

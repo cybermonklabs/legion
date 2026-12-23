@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// keySweep is the statement a pass of the key sweep is recognised by (sweepRequestKeys).
 const keySweep = "delete from request_keys"
 
 // Two envoy-dispatch processes run the maintenance sweep on one database, each on a pool of its
@@ -32,11 +31,6 @@ func TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners(t *testing.T) {
 		return countStatements(recorders[0].Statements(), keySweep) +
 			countStatements(recorders[1].Statements(), keySweep)
 	}
-	// The resume is the last step of a pass, run after the key sweep's delete has returned and
-	// still under the lease, so no pass of the other runner is in flight while it runs: there the
-	// key sweeps that ever started are exactly the passes that ran, this one included. The
-	// recorder sees a delete as it starts, so a count taken anywhere else could include a pass
-	// still in its round trip.
 	var resumes atomic.Int64
 	var unpaired atomic.Pointer[string]
 	resume := func(context.Context) error {

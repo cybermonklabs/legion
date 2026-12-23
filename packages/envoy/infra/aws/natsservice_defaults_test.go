@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// The types of what a component makes when the consumer names nothing.
 const (
 	vpcType                   = "aws:ec2/vpc:Vpc"
 	subnetType                = "aws:ec2/subnet:Subnet"
@@ -40,12 +39,10 @@ const (
 	exampleBoundary           = "arn:aws:iam::000000000000:policy/example-boundary"
 )
 
-// ecsTasksTrust is the trust policy of every role a component makes.
 const ecsTasksTrust = `{"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ecs-tasks.amazonaws.com"}, "Action": "sts:AssumeRole"}]}`
 
 const ecsExecPolicy = `{"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": ["ssmmessages:CreateControlChannel", "ssmmessages:CreateDataChannel", "ssmmessages:OpenControlChannel", "ssmmessages:OpenDataChannel"], "Resource": "*"}]}`
 
-// minimalNatsArgs are the inputs aws:NatsService requires and nothing else.
 func minimalNatsArgs() *envoyaws.NatsServiceArgs {
 	full := exampleArgs()
 	return &envoyaws.NatsServiceArgs{
@@ -57,8 +54,6 @@ func minimalNatsArgs() *envoyaws.NatsServiceArgs {
 	}
 }
 
-// runNats constructs example-nats from args with an aws provider and returns what the mocks saw,
-// failing the test on an error.
 func runNats(t *testing.T, args *envoyaws.NatsServiceArgs) (*pulumitest.Mocks, map[string]pulumitest.Registration) {
 	t.Helper()
 	m, _, err := run(t, args, true)
@@ -66,7 +61,6 @@ func runNats(t *testing.T, args *envoyaws.NatsServiceArgs) (*pulumitest.Mocks, m
 	return m, childrenOf(t, m)
 }
 
-// inputsOf returns the inputs of the child named name, failing the test when there is none.
 func inputsOf(t *testing.T, children map[string]pulumitest.Registration, name string) map[string]any {
 	t.Helper()
 	c, ok := children[name]
@@ -74,7 +68,6 @@ func inputsOf(t *testing.T, children map[string]pulumitest.Registration, name st
 	return c.Inputs.Mappable()
 }
 
-// requireRegistered requires a child of type typ named name.
 func requireRegistered(t *testing.T, children map[string]pulumitest.Registration, typ, name string) {
 	t.Helper()
 	c, ok := children[name]
@@ -82,7 +75,6 @@ func requireRegistered(t *testing.T, children map[string]pulumitest.Registration
 	require.Equal(t, typ, c.Type, "%s's type", name)
 }
 
-// requireNoneOf requires no child of any of types.
 func requireNoneOf(t *testing.T, children map[string]pulumitest.Registration, types ...string) {
 	t.Helper()
 	for name, c := range children {
@@ -90,7 +82,6 @@ func requireNoneOf(t *testing.T, children map[string]pulumitest.Registration, ty
 	}
 }
 
-// requireInputError requires err to be a core.InputError refusing input.
 func requireInputError(t *testing.T, err error, input string) {
 	t.Helper()
 	var refused *core.InputError
@@ -98,7 +89,6 @@ func requireInputError(t *testing.T, err error, input string) {
 	require.Equal(t, input, refused.Input, "the refused input: %v", err)
 }
 
-// containerDefinitions returns the task definition's containers.
 func containerDefinitions(t *testing.T, children map[string]pulumitest.Registration, task string) []map[string]any {
 	t.Helper()
 	var containers []map[string]any
@@ -106,8 +96,6 @@ func containerDefinitions(t *testing.T, children map[string]pulumitest.Registrat
 	return containers
 }
 
-// requireTasksInPrivateSubnets requires the service <name>-service, and each mount target, to be in
-// the private subnets the component made, with no public address.
 func requireTasksInPrivateSubnets(t *testing.T, children map[string]pulumitest.Registration, name string) {
 	t.Helper()
 	private := []any{name + "-private-0-id", name + "-private-1-id"}
@@ -121,9 +109,6 @@ func requireTasksInPrivateSubnets(t *testing.T, children map[string]pulumitest.R
 	}
 }
 
-// requireOwnNetwork requires the network <name> makes: one VPC, two private and two public subnets
-// in the provider's first two zones, an internet gateway, one NAT gateway in public subnet 0, and
-// the private subnets routed through it.
 func requireOwnNetwork(t *testing.T, children map[string]pulumitest.Registration, name string, tagged map[string]any) {
 	t.Helper()
 	require.Equal(t, map[string]any{
@@ -240,7 +225,7 @@ func TestNatsServiceRefusesANameTooLongForItsRoles(t *testing.T) {
 // refusal says to give both. A 64-character name registers once both are given.
 func TestNatsServiceBoundsTheCloudMapNamesItDerives(t *testing.T) {
 	named := func(args *envoyaws.NatsServiceArgs) *envoyaws.NatsServiceArgs {
-		args.NamePrefix = "example-" // lifts the role bound, which is not under test here
+		args.NamePrefix = "example-"
 		return args
 	}
 	register := func(name string, args *envoyaws.NatsServiceArgs) (int, error) {
@@ -286,7 +271,6 @@ func TestNatsServiceOnANamedNetworkWaitsForNoEgress(t *testing.T) {
 	require.ElementsMatch(t, want, children["example-nats-service"].RPC.GetDependencies())
 }
 
-// inputDependencies are the resources c's inputs come from, each once.
 func inputDependencies(c pulumitest.Registration) []string {
 	seen := map[string]bool{}
 	var urns []string
@@ -381,7 +365,6 @@ func TestNatsServiceWithoutRolesMakesItsOwn(t *testing.T) {
 	task := inputsOf(t, children, "example-nats-task")
 	require.Equal(t, "arn:example:role/example-nats-execution-role", task["executionRoleArn"])
 	require.Equal(t, "arn:example:role/example-nats-task-role", task["taskRoleArn"])
-	// The task starts only once its roles may do what it does.
 	deps := children["example-nats-task"].RPC.GetDependencies()
 	for _, policy := range []string{"rolePolicyAttachment:RolePolicyAttachment::example-nats-execution-role-policy-0",
 		"rolePolicy:RolePolicy::example-nats-execution-tailnet-oauth-read", "rolePolicy:RolePolicy::example-nats-task-efs-write",
@@ -590,7 +573,6 @@ func TestNatsServiceOutputsTheNamedPieces(t *testing.T) {
 	requireNoneOf(t, childrenOf(t, m), vpcType, clusterType, roleType, namespaceType)
 }
 
-// namedNatsOutputs are the outputs naming the pieces exampleArgs name.
 var namedNatsOutputs = map[string]any{
 	"vpcId": "example-vpc", "subnetIds": []string{"example-subnet-a", "example-subnet-b"},
 	"securityGroupId": "example-nats-sg", "clusterArn": "example-cluster-arn",
@@ -641,12 +623,10 @@ func TestNatsServiceNetworkOutputsFeedAListener(t *testing.T) {
 		"urn:pulumi:s::p::"+natsServiceType+"$aws:ec2/securityGroup:SecurityGroup::example-nats-sg")
 }
 
-// newAWSProvider registers the aws provider a test passes a component.
 func newAWSProvider(ctx *pulumi.Context) (*aws.Provider, error) {
 	return aws.NewProvider(ctx, "example-aws", &aws.ProviderArgs{Region: pulumi.String("example-region-1")})
 }
 
-// awaitAny awaits each of outputs inside the program and returns its value under its name.
 func awaitAny(ctx *pulumi.Context, outputs map[string]pulumi.Output) (map[string]any, error) {
 	values := map[string]any{}
 	for name, output := range outputs {

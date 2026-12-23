@@ -24,17 +24,14 @@ func TestMain(m *testing.M) {
 	os.Exit(storetest.Main(m))
 }
 
-// day is the UTC day the tests record in.
 var day = time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 
-// openStore is a Store on a database of the test's own, and that database's pool.
 func openStore(t *testing.T) (*mergebotstore.Store, *store.Pool) {
 	t.Helper()
 	pool := storetest.Open(t).Pool
 	return mergebotstore.New(pool), pool
 }
 
-// newID is a fresh group id, a UUIDv7 as the bot makes them.
 func newID(t *testing.T) uuid.UUID {
 	t.Helper()
 	id, err := uuid.NewV7()
@@ -44,8 +41,6 @@ func newID(t *testing.T) uuid.UUID {
 	return id
 }
 
-// The member and omitted issue inherit a private cross-project rank, so a round trip must retain
-// both own and effective facts, not only the display fields.
 func group(t *testing.T, pool *store.Pool, repo string, passAt time.Time) mergebot.Group {
 	t.Helper()
 	priority := 1
@@ -72,7 +67,6 @@ func group(t *testing.T, pool *store.Pool, repo string, passAt time.Time) mergeb
 	}
 }
 
-// record records g and fails the test unless the call recorded it.
 func record(t *testing.T, s *mergebotstore.Store, g mergebot.Group) {
 	t.Helper()
 	if recorded, err := s.RecordGroup(t.Context(), g); err != nil || !recorded {
@@ -80,7 +74,6 @@ func record(t *testing.T, s *mergebotstore.Store, g mergebot.Group) {
 	}
 }
 
-// ids is each group's id, in order.
 func ids(groups []mergebot.Group) []uuid.UUID {
 	out := make([]uuid.UUID, len(groups))
 	for k, g := range groups {
@@ -89,8 +82,6 @@ func ids(groups []mergebot.Group) []uuid.UUID {
 	return out
 }
 
-// sameGroup reports whether got is want as the store keeps it: every field, the pass's time at
-// the microsecond Postgres keeps, compared as an instant.
 func sameGroup(got, want mergebot.Group) bool {
 	if !got.PassAt.Equal(want.PassAt) {
 		return false
@@ -299,8 +290,6 @@ func TestDayGroupsAnswersOnlyThatUTCDaysGroupsOfTheRepositoryInJudgementOrder(t 
 	}
 }
 
-// insertQueueRead writes one queue read of repo begun at readAt, groups as the JSON the merge
-// window's queue read writes (delivery.windowQueueReadGroup).
 func insertQueueRead(t *testing.T, ctx context.Context, pool *store.Pool, repo string, readAt time.Time, groups string) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `insert into merge_bot_queue_reads (repo, read_at, groups) values ($1, $2, $3::jsonb)`, repo, readAt, groups); err != nil {

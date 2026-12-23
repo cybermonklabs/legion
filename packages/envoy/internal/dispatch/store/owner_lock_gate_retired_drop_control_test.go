@@ -101,7 +101,6 @@ func TestDroppingTheLegacyObjectsBreaksAnInFlightLastReleaseOwnerLockCall(t *tes
 	answered := make(chan error, 1)
 	callCtx, cancelCall := context.WithCancel(ctx)
 	callFinished := make(chan struct{})
-	// The old call's goroutine alone uses its transaction, and rolls it back.
 	go func() {
 		defer close(callFinished)
 		const exclusive = `select locked_key, legacy_fleet from public.owner_lock('exclusive', $1, $2::text[], $3, $4) as owner_lock`
@@ -117,8 +116,6 @@ func TestDroppingTheLegacyObjectsBreaksAnInFlightLastReleaseOwnerLockCall(t *tes
 		_ = oldCall.Rollback(context.Background())
 		answered <- err
 	}()
-	// A failure below cancels the old call and waits for its goroutine, which rolls the old call
-	// back, so the test's goroutine never touches the transaction while the call is in its query.
 	defer func() {
 		cancelCall()
 		<-callFinished

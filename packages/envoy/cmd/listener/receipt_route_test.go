@@ -68,8 +68,6 @@ func TestADaemonsRolePublishUnderItsOwnSessionAsksForReceipts(t *testing.T) {
 func TestADaemonsRolePublishToALiveHolderOwesItsReceiptInTheForward(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerRig(t)
-	// A forward to a live holder first reads the route's own confirmation record
-	// (roleSend.settledBeforeForward), which main wires and the broker rig leaves out.
 	rig.deps.confirmed = newConfirmedRecord(t)
 	const (
 		daemonToken = "access-token-of-the-live-receipt-daemon"
@@ -79,7 +77,6 @@ func TestADaemonsRolePublishToALiveHolderOwesItsReceiptInTheForward(t *testing.T
 	rig.broker.Says(daemonToken, daemonAnswer("EXAMPLE", "ada@example.com", rig.caller.JKT()))
 	rig.broker.Says(agentToken, sessionAnswer(agent, "ada@example.com", rig.caller.JKT()))
 	keepNone := false
-	// Each row has a key of its own, so no row's send reads as a repeat of another's.
 	for _, row := range []struct {
 		name, token, sender, role, holder, key string
 		keep                                   *bool
@@ -121,10 +118,6 @@ func TestADaemonsRolePublishToALiveHolderOwesItsReceiptInTheForward(t *testing.T
 	}
 }
 
-// publishForReceipts sends body to the publish route under the broker token token, or, when token is
-// empty, under the shared bearer on the listener that requires it and takes broker tokens beside it
-// (rig.daemon): the bearer every caller of that listener holds, which a row presents to name a
-// daemon's session without the daemon's token.
 func publishForReceipts(t *testing.T, rig *brokerRig, token, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	if token != "" {

@@ -120,7 +120,6 @@ func TestARetriedEventLeavesTheHolderANewerEventStated(t *testing.T) {
 			rows, retried, stated)
 	}
 	recordResolution(t, deps, role, newer, second, newerAt)
-	// The retry carries the resolution its first record made, older than event 11's.
 	recordResolution(t, deps, role, retried, first, retriedAt)
 
 	if holder := currentHolder(t, database, role); holder != second {
@@ -166,7 +165,6 @@ func TestARetriedEventLeavesARoleANewerEventUnclaimedUnheld(t *testing.T) {
 	recordResolution(t, deps, role, stated, first, statedAt)
 	recordResolution(t, deps, role, retried, first, retriedAt)
 	recordResolution(t, deps, role, newer, "", newerAt)
-	// The retry carries the resolution its first record made, older than event 11's.
 	recordResolution(t, deps, role, retried, first, retriedAt)
 
 	if holder := currentHolder(t, database, role); holder != "" {
@@ -225,8 +223,6 @@ func TestALaterResolutionRecordedUnderAnOlderEventMovesTheRole(t *testing.T) {
 	}
 }
 
-// recordResolution records event released, as a batch whose one event routed to role and whose
-// resolution read holder at resolvedAt states it (resolvedRoleWrite).
 func recordResolution(t *testing.T, deps Deps, role string, event int64, holder string, resolvedAt time.Time) {
 	t.Helper()
 	reached := resolvedRoleWrite(role, event, holder, resolvedAt)
@@ -235,11 +231,6 @@ func recordResolution(t *testing.T, deps Deps, role string, event int64, holder 
 	}
 }
 
-// resolvedRoleWrite is what the publisher's record of one event states when the event routed to
-// role and the batch's resolution read holder at resolvedAt, the role unclaimed for an empty
-// holder: the resolution made into the route's forward (forwardOf) and the forward into the
-// record's facts (deliveredGraph), the role's held_by and its holder's part_of the role among
-// them. The record's other rows are dated by when it is made.
 func resolvedRoleWrite(role string, event int64, holder string, resolvedAt time.Time) graphWrite {
 	resolution := roles.Resolution{State: roles.Unclaimed}
 	if holder != "" {
@@ -255,7 +246,6 @@ func resolvedRoleWrite(role string, event int64, holder string, resolvedAt time.
 	return deliveredGraph([]*batchEvent{routed}, nil, fixtureTime)
 }
 
-// tuplesUnder is how many rows of the log name event as their cause, whatever they are about.
 func tuplesUnder(t *testing.T, database *store.Store, event int64) int {
 	t.Helper()
 	var rows int
@@ -266,8 +256,6 @@ func tuplesUnder(t *testing.T, database *store.Store, event int64) int {
 	return rows
 }
 
-// claimTuplesUnder is the held_by tuples of one role that name event as their cause, in the
-// order the log holds them.
 func claimTuplesUnder(t *testing.T, database *store.Store, role string, event int64) []claimTuple {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -361,7 +349,6 @@ func TestAFallbackCopyThePassPublishedIsADelivery(t *testing.T) {
 				nodes, check.session, ins, check.nodes, check.ins)
 		}
 	}
-	// A later pass that publishes the same copy again states nothing new under the repeat key.
 	if _, err := recordFallbackCopies(ctx, Deps{Store: database}, uuid.New(), records[:1]); err != nil {
 		t.Fatalf("record the copy again: %v", err)
 	}
@@ -376,8 +363,6 @@ func TestAFallbackCopyThePassPublishedIsADelivery(t *testing.T) {
 	}
 }
 
-// holdStoreWrite writes nodes and tuples in hold's own transaction and leaves it uncommitted: a
-// writer's insert of the same key waits to learn whether this row commits.
 func holdStoreWrite(t *testing.T, database *store.Store, hold *lockstep.Hold, nodes []graphstore.Node, tuples []graphstore.Tuple) {
 	t.Helper()
 	lockstep.Begin(t, database, hold)

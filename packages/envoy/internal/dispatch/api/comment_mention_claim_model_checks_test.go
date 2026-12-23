@@ -7,16 +7,6 @@ import (
 	"time"
 )
 
-// The sender claim model's checks (comment_mention_claim_model_test.go says what each one
-// holds): unnamed (checkHeldReport), stale (checkClaims) and dropped (checkDropped).
-
-// checkHeldReport is the unnamed check: every held lane's wait names the earlier event its send
-// waited behind, and every queued send that waited, and has had no WARN, names a real earlier event
-// through what its late WARN would report (reportedWaitLocked): a send parked with no event to
-// wait behind - its claim could not be read - is no held copy, and a WARN of it would name event 0.
-// It reads the sender's state alone, which changes only in a section of the sender's lock
-// (cmLock.sections), so a step that locked none leaves it as the last check found it, and the
-// check reads it again only after one that did.
 func (r *cmRun) checkHeldReport() {
 	r.lock.Mutex.Lock()
 	defer r.lock.Mutex.Unlock()
@@ -51,16 +41,10 @@ func cmLaneName(lane laneKey) string {
 	return "own lane"
 }
 
-// checkClaims is the stale check: every claim the sender records and trusts is its row's, unless a
-// refresh has written rows it has not recorded yet, a try has claimed the row for itself and not
-// parked yet, or the sweep is handing the attempt over.
 func (r *cmRun) checkClaims() {
 	if r.refresh != nil && r.refresh.stmt != nil && r.refresh.stmt.wrote {
 		return
 	}
-	// The trusted claims are read out under the lock and weighed after it, since the weighing
-	// reads the model's own state and may fail the run. They go into a buffer this run reuses
-	// rather than a map made again on every step of every replay.
 	r.lock.Mutex.Lock()
 	r.trusted = r.trusted[:0]
 	for key, state := range r.sender.held {
@@ -87,15 +71,11 @@ func (r *cmRun) checkClaims() {
 	}
 }
 
-// cmTrusted is one claim the sender records and trusts, as checkClaims reads it out.
 type cmTrusted struct {
 	key     mentionKey
 	claimed time.Time
 }
 
-// checkDropped is the dropped check: an attempt pending under a claim live at every timing is held
-// by the sender, or the sweep is handing it over; otherwise nothing sends it until the claim
-// lapses and the sweep takes it, a lease on.
 func (r *cmRun) checkDropped() {
 	for c, row := range r.rows {
 		if !row.committed || !row.pending || r.cmFree(row.claim) || r.sweeps[c] != nil {

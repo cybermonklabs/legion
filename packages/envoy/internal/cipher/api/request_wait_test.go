@@ -563,8 +563,6 @@ func TestReadRequestWaitEndedByItsCallerIsNoFailure(t *testing.T) {
 
 	arrived := fake.Now()
 	read := ts.startRead(t, key, enrollmentID, "/v1/requests/"+asked.RequestID, "wait=10")
-	// The read's steps up to a second into its wait, which is where its caller goes away, the read
-	// holding for its next step.
 	for step := heldStep(t, fake, read); !step.After(arrived.Add(time.Second)); step = heldStep(t, fake, read) {
 		fake.Set(step)
 	}

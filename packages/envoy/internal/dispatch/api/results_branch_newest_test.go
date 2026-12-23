@@ -13,8 +13,6 @@ import (
 	"testing"
 )
 
-// branchNewestChecks is c9, a check compared with the branch the work merged into, and d9, a
-// check compared with the default branch alone.
 const branchNewestChecks = ":::check{#c9 when=\"after_merge\"}\n" +
 	"Production runs the image of the merged commit.\n" +
 	":::\n\n" +
@@ -22,9 +20,6 @@ const branchNewestChecks = ":::check{#c9 when=\"after_merge\"}\n" +
 	"The trunk builds at the merged commit.\n" +
 	":::\n"
 
-// The commits of these tests. branchNewestC is the commit the issue's pull request merged into
-// main as, and branchNewestH that pull request's final head. X, Y and Z are three later commits of
-// main, each of whose history holds C. branchNewestW is a commit whose compare read fails.
 const (
 	branchNewestC = "1d0adea3bdada61b2c393bfd3bff5888093cbe8d"
 	branchNewestH = "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e"
@@ -34,12 +29,8 @@ const (
 	branchNewestW = "7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d"
 )
 
-// branchNewestStands is a check's pass_stands, with only the members this test reads.
 type branchNewestStands = afterMergeStands
 
-// branchNewestRig is a Dispatch whose issue's pull request #31 merged into main as branchNewestC,
-// and whose GitHub says main carries C, X, Y and Z, that the history of X, Y and Z holds C, and
-// answers 502 for each compare read of branchNewestW.
 type branchNewestRig struct {
 	rig   *afterMergeRig
 	issue string
@@ -57,13 +48,11 @@ func newBranchNewestRig(t *testing.T) branchNewestRig {
 	return branchNewestRig{rig: rig, issue: issue}
 }
 
-// record records role's verdict of check at commit, and answers the stored result's id.
 func (r branchNewestRig) record(t *testing.T, check, role, verdict, commit string) string {
 	t.Helper()
 	return r.rig.record(t, r.issue, check, role, verdict, commit)
 }
 
-// stands is check's pass_stands as the results read answers it.
 func (r branchNewestRig) stands(t *testing.T, check string) branchNewestStands {
 	t.Helper()
 	read, held := r.rig.read(t, r.issue)[check]
@@ -78,9 +67,6 @@ func (r branchNewestRig) stands(t *testing.T, check string) branchNewestStands {
 // their commit.
 func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 	t.Parallel()
-	// The case production printed as a pass from tester: the tester's pass at the merged commit,
-	// then two fails at the same commit. A commit holds one answer, so a pass and a fail there make
-	// it not known, named by the pass and the newer fail.
 	t.Run("a pass then two fails", func(t *testing.T) {
 		t.Parallel()
 		rig := newBranchNewestRig(t)
@@ -92,7 +78,6 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 			t.Fatalf("c9 answers %+v, want unknown for pass_and_fail, named by the pass %s and the newer fail %s at %s", got, pass, newer, branchNewestC)
 		}
 	})
-	// The other order reads the same, and a later pass at that commit does not end it.
 	t.Run("a fail then a pass", func(t *testing.T) {
 		t.Parallel()
 		rig := newBranchNewestRig(t)
@@ -108,7 +93,6 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 			t.Fatalf("after a later pass c9 answers %+v, want unknown for pass_and_fail, named by the later pass %s and the fail %s at %s", got, later, fail, branchNewestC)
 		}
 	})
-	// Over three commits of main that hold the merge, the newest result decides.
 	t.Run("three commits", func(t *testing.T) {
 		t.Parallel()
 		rig := newBranchNewestRig(t)

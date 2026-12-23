@@ -18,19 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// readAgainAfter is the delay of the re-read a read that completes nothing arms (rereadDelay).
 const readAgainAfter = 5 * time.Second
 
-// newestUnread is the line a read logs when its read of the newest record of its keys fails.
 const newestUnread = "test cache could not read the newest record of its keys once its scan ended; its cache is read again"
 
-// newestUnreadRereadFailed is the line the re-read of such a read logs when its own watch fails: it
-// names the failed newest-record read as its cause (newestUnreadCause).
 const newestUnreadRereadFailed = "test cache re-read of a read that could not read the newest record of its keys failed; it is tried again"
 
-// leaderReads is a bucket's legacy handle that counts its reads of the newest record of a pattern
-// of keys from the stream's leader (bus.KeyValue.LastRevisionFromLeader), which fail while fail is
-// set and are the real bucket's read otherwise.
 type leaderReads struct {
 	natsgo.KeyValue
 	real  bus.KeyValue
@@ -38,7 +31,6 @@ type leaderReads struct {
 	fail  *atomic.Bool
 }
 
-// newLeaderReads is kv's legacy handle counting its leader reads, none failing yet.
 func newLeaderReads(kv bus.KeyValue) leaderReads {
 	return leaderReads{KeyValue: kv.Legacy(), real: kv, calls: &atomic.Int32{}, fail: &atomic.Bool{}}
 }
@@ -121,8 +113,6 @@ func TestAReadWhoseNewestRecordNeverArrivesIsReadAgainAtItsIdleWait(t *testing.T
 	}
 	now.advance(kvwatch.ScanIdleTimeout)
 	r.timers.lastIdle(t).fire()
-	// The re-read is armed (readAgainLater) before readiness is released (readEnded): the row
-	// waits for both, or for a completion.
 	eventually(t, "the read to arm its re-read and release readiness, or to complete", func() bool {
 		return (len(r.timers.armed(readAgainAfter)) == 1 && r.w.Ready()) || len(r.into.completions()) != 0
 	})
@@ -213,12 +203,6 @@ func TestAStreamReadAnotherCopyAnsweredVouchesForNoRead(t *testing.T) {
 	}
 }
 
-// notLeaderAnswers are the two shapes in which nats-server v2.15.4 answers a stream read from a
-// copy of the stream other than its leader (bus.StreamState.FromLeader): a member answering from
-// its own store during an election names no leader and lists itself; the preferred member of a
-// scale-up from one copy, which answers while another server already leads (as when the listener
-// raises its buckets' copies), names that leader among its peers. Either store's last sequence can
-// lack a write the stream acknowledged.
 var notLeaderAnswers = []struct {
 	name    string
 	cluster *jetstream.ClusterInfo
@@ -229,8 +213,6 @@ var notLeaderAnswers = []struct {
 		Leader: "envoy-nats-0", Replicas: []*jetstream.PeerInfo{{Name: "envoy-nats-0", Current: true}, {Name: "envoy-nats-2"}}}},
 }
 
-// answeredBy is a JetStream whose reads of the bucket's stream answer as a copy that names cluster
-// answers: the stream's own state, with that cluster.
 type answeredBy struct {
 	jetstream.JetStream
 	cluster *jetstream.ClusterInfo
@@ -284,8 +266,6 @@ func TestACacheHearsTheScanEndBetweenTheScanAndTheRecordsTheReadWaitsFor(t *test
 	}
 }
 
-// hookOrder is a seen that records, in order, each hook the watcher calls on it, ScanEnd's
-// EndScan among them.
 type hookOrder struct {
 	*seen
 	mu    sync.Mutex

@@ -7,9 +7,6 @@ import (
 	"github.com/jackc/pgerrcode"
 )
 
-// issueRepoNeedsNoMappingVersion drops the foreign key 0113 put on issues.repo and the unique
-// constraint on repo_projects (repo, project) that backed it, so an issue's own repository is any
-// owner/name (INFRA-2543 R3).
 const issueRepoNeedsNoMappingVersion = 20261112004945
 
 // TestMigrationLetsAnIssueNameAnyRepository runs the shipped files over rows written as the
@@ -32,9 +29,6 @@ func TestMigrationLetsAnIssueNameAnyRepository(t *testing.T) {
 		t.Fatalf("seed as the release before %d wrote: %v", issueRepoNeedsNoMappingVersion, err)
 	}
 
-	// The negative control of the three cases below, inside this one run: at the schema the
-	// release before this one carried, the foreign key refuses each of them, so taking them
-	// afterwards is this migration's doing and not a rule that was never there.
 	for name, statement := range map[string]string{
 		"a repository another project maps": `update issues set repo = 'other/tools' where key = 'CORE-1'`,
 		"a repository no project maps":      `update issues set repo = 'acme/nobody' where key = 'CORE-1'`,
@@ -74,16 +68,12 @@ func TestMigrationLetsAnIssueNameAnyRepository(t *testing.T) {
 			t.Errorf("%s after %d: %v, want it taken", name, issueRepoNeedsNoMappingVersion, err)
 		}
 	}
-	// An insert carries the same rule as an update, and it is the statement the server's create
-	// sends: an issue of CORE naming a repository no project maps is stored.
 	if _, err := store.Pool.Exec(ctx, `
 		insert into issues (key, project_key, number, title, created_by, rank, repo)
 			values ('CORE-2', 'CORE', 2, 'Two', '{"kind":"user","id":"alice"}', 'V', 'acme/nobody')
 	`); err != nil {
 		t.Errorf("insert an issue naming a repository no project maps: %v", err)
 	}
-	// What the dropped unique constraint said is still true, because repo_projects' primary key
-	// says it: one repository maps to one project, so dropping the pair lost no rule.
 	if _, err := store.Pool.Exec(ctx, `
 		insert into repo_projects (repo, project, created_by)
 			values ('other/tools', 'CORE', '{"kind":"user","id":"alice"}')
@@ -92,7 +82,6 @@ func TestMigrationLetsAnIssueNameAnyRepository(t *testing.T) {
 	}
 }
 
-// constraintExists answers whether the database holds a table constraint of that name.
 func constraintExists(t *testing.T, store *Store, name string) bool {
 	t.Helper()
 	var exists bool

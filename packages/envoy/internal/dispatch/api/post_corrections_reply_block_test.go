@@ -27,9 +27,6 @@ func TestABlockReplysDeleteEventNamesTheBlockItAnswersAndNoTextOfIt(t *testing.T
 
 	events := decodedIssueEvents(t, handler, issue.Key)
 	for _, reply := range []struct {
-		// created is the event of the reply's creation: message.answered for a reply message,
-		// comment.created for a reply comment. routing is each field that routes the reply,
-		// which that event carries.
 		id, created, deleted string
 		routing              []string
 	}{

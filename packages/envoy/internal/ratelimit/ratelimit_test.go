@@ -38,7 +38,7 @@ func TestKeyedDropsOnlyFullBucketsAtItsBound(t *testing.T) {
 	for i := range maxBuckets - 1 {
 		k.AllowAt(fmt.Sprintf("idle-%d", i), t0)
 	}
-	t1 := t0.Add(time.Minute) // every idle bucket has refilled to its burst
+	t1 := t0.Add(time.Minute)
 	if !k.AllowAt("flood", t1) {
 		t.Fatal("flood's first request was refused")
 	}
@@ -102,23 +102,15 @@ func TestASharedRefusalSpendsNothingOfTheKeys(t *testing.T) {
 // call of the give-back returns nothing more.
 func TestAGivenBackRequestComesBackAfterALaterTake(t *testing.T) {
 	limit := Limit{Every: time.Minute / 60, Burst: 60}
-	later := 3 * limit.Every // the key's next take, three requests' refill after the one given back
+	later := 3 * limit.Every
 	for _, row := range []struct {
-		name string
-		// spent is how many requests the key takes at t0 before the take it gives back.
-		spent int
-		// givenBack is how long after t0 the give-back is stamped, and want how many requests the
-		// bucket holds at the later of that stamp and the key's later take.
+		name      string
+		spent     int
 		givenBack time.Duration
 		want      int
 	}{
-		// The two takes leave 2 requests at the later one, and the give-back makes them 3.
 		{"an emptied bucket", limit.Burst - 1, later, 3},
-		// The two takes leave 59 at the later one, 59.5 half an Every on, and the give-back fills
-		// the bucket to its 60 and not to 60.5.
 		{"a bucket refilled close to its burst", 0, later + limit.Every/2, limit.Burst},
-		// The two takes leave 2 requests at the later one, and the give-back stamped an Every
-		// before it makes them 3 there, and not the 4 a refill of that Every a second time would.
 		{"a give-back stamped before the later take", limit.Burst - 1, later - limit.Every, 3},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -135,8 +127,6 @@ func TestAGivenBackRequestComesBackAfterALaterTake(t *testing.T) {
 			}
 			giveBack(t0.Add(row.givenBack))
 			giveBack(t0.Add(row.givenBack))
-			// The bucket is counted at its last event: the give-back, or the later take where the
-			// give-back is stamped before it.
 			at := t0.Add(max(row.givenBack, later))
 			taken := 0
 			for taken <= limit.Burst && k.AllowAt("a", at) {
@@ -145,8 +135,6 @@ func TestAGivenBackRequestComesBackAfterALaterTake(t *testing.T) {
 			if taken != row.want {
 				t.Fatalf("after the give-back a's bucket allowed %d requests, want %d", taken, row.want)
 			}
-			// Those takes left the bucket empty to the nanosecond, so it held whole requests and no
-			// part of one more.
 			if wait := k.WaitAt("a", at); wait != limit.Every {
 				t.Fatalf("after its %d requests a's bucket waits %s, want %s", taken, wait, limit.Every)
 			}
@@ -226,7 +214,6 @@ func TestKeyedWaitAt(t *testing.T) {
 // caller a fresh burst at each change of the fleet's size.
 func TestSetRatesAtKeepsEachKeysTokensAndSlowsItsRefill(t *testing.T) {
 	k := NewKeyed(Limit{Every: time.Second, Burst: 2})
-	// A depth no row here can reach, so the only refusal below is the per-key one.
 	free := Limit{Every: time.Millisecond, Burst: 1000}
 	shared := NewBucket(free)
 	if _, ok := k.AllowBothAt("a", shared, t0); !ok {
@@ -256,7 +243,6 @@ func TestSetRatesAtKeepsEachKeysTokensAndSlowsItsRefill(t *testing.T) {
 // limit AllowBothAt answers (api.refuseReread), so a stale limit there would tell a caller to
 // come back while the bucket is still empty.
 func TestSetRatesAtMovesTheSharedBucketAndItsRefusal(t *testing.T) {
-	// A per-key depth no row here can reach, so the only refusal below is the shared one.
 	free := Limit{Every: time.Millisecond, Burst: 1000}
 	k, shared := NewKeyed(free), NewBucket(Limit{Every: time.Second, Burst: 1})
 	if _, ok := k.AllowBothAt("a", shared, t0); !ok {

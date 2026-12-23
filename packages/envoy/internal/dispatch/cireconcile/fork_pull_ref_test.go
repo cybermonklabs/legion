@@ -60,7 +60,6 @@ func TestAForkHeadsRerunOnItsOwnBranchIsReadThoughAnotherAppsSuiteRunsOnItsPullR
 		t.Fatalf("the record after the first read is %+v (held %t), want GitHub Actions' test failing", state, ok)
 	}
 
-	// The rerun: run 3 of the same job, green, in GitHub Actions' suite on the fork's branch.
 	rerun := onForkBranch(checkRun(3, "test", "completed", "success", githubActionsApp, "2026-11-05T04:01:00Z"))
 	h.github.setCheckRuns(gitHubRepository, headSHA, rerun, posted)
 	h.github.setCheckSuites(gitHubRepository, headSHA, suites("success", "2026-11-05T04:01:00Z")...)

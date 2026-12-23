@@ -36,16 +36,11 @@ type callerTimeout struct {
 // naming the row.
 func TestEachBoundedRouteEndsBeforeItsCallersGiveUp(t *testing.T) {
 	t.Parallel()
-	// The Go clients: agent-secrets and agent-secrets-helper, whose HTTP clients carry
-	// leasetime.RenewClientTimeout, and every client of internal/cipherclient.
 	goClients := []callerTimeout{
 		{"leasetime.RenewClientTimeout", leasetime.RenewClientTimeout},
 		{"cipherclient.HTTPClient().Timeout", cipherclient.HTTPClient().Timeout},
 	}
-	// Dispatch's broker client, the one caller of the routes Dispatch's server relays.
 	dispatch := []callerTimeout{{"dispatchcipher.CallTimeout", dispatchcipher.CallTimeout}}
-	// The OAuth provider's callers: Dispatch's sign-in code flow to a broker that is its issuer,
-	// whose calls internal/oidc bounds, and the Go clients.
 	oauthCallers := append([]callerTimeout{{"oidc.TokenTimeout", oidc.TokenTimeout}}, goClients...)
 	callers := map[string][]callerTimeout{
 		http.MethodPost + " /v1/grants/{id}/values":             goClients,

@@ -49,8 +49,6 @@ func TestStageOneSettlementPreservesOrdinaryRepositoryScope(t *testing.T) {
 	waitForSettlementOwed(t, database, artifactID, false)
 	_, initialMarkdown, _ := latestVersion(t, database, artifactID)
 
-	// The live browser peer adds ordinary ci_repo without going through the API's write path.
-	// A second paragraph ensures settlement writes version 2 even if scope is lost.
 	editor := process.openEditor(t, artifactID, initialMarkdown)
 	defer editor.Close()
 	fragment := editor.Doc.GetXmlFragment("prosemirror")

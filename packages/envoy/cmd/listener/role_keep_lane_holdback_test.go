@@ -30,7 +30,6 @@ func TestADrainedKeepTimeLaneLeavesTheDefaultLaneItsBusyClaimRetry(t *testing.T)
 	)
 	ctx := testwait.Context(t)
 
-	// A copy Dispatch kept for 3 hours, which a walk has already finished.
 	finished := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-claim-beside-drained-lane-3h")
 	if _, err := keepRoleMessage(harness.config, role, finished, bus.Keep{For: 3 * time.Hour, Key: finished.DedupeKey}); err != nil {
 		t.Fatalf("keep the 3-hour copy; the listener log says why:\n%s", harness.logs.String())
@@ -43,7 +42,6 @@ func TestADrainedKeepTimeLaneLeavesTheDefaultLaneItsBusyClaimRetry(t *testing.T)
 		t.Fatalf("finish role %s's 3-hour lane: %v", role, err)
 	}
 
-	// The default lane: one copy, claimed by a walk that was killed before its forward.
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-claim-beside-drained-lane-00")
 	if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil {
 		t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
@@ -139,7 +137,6 @@ func TestASweepDoesNotReportLaneDiscoveryItsShutdownCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 
-	// The sweep discovers lanes again only after a takeover pass tries to store a copy.
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-00")
 	ack, err := client.PublishStoredAck(ctx, contracts.LegacyAgentSubject(previous), item, "")
 	if err != nil {
@@ -195,7 +192,6 @@ func TestASweepWhoseLaneDiscoveryFailsStillWalksTheDefaultLane(t *testing.T) {
 		t.Fatalf("read the takeover record: got %v, %v; want one record", records, err)
 	}
 
-	// The pass starts at record.Next and needs no stream info. The first request is discovery.
 	relay.Arm(1)
 	done := make(chan struct{})
 	go func() {

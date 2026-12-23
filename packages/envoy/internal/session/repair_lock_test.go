@@ -25,10 +25,8 @@ import (
 func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// open is the store and the connection its Rewatch is handed.
-		open func(t *testing.T) (*KnownSessions, *nats.Conn)
-		// returns is what Rewatch must answer once ctx has ended.
+		name    string
+		open    func(t *testing.T) (*KnownSessions, *nats.Conn)
 		returns func(ctx context.Context) error
 	}{
 		{
@@ -63,7 +61,6 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 				known, err := OpenKnownSessions(t.Context(), conn,
 					WithKnownSessionReplicas(1),
 					WithKnownSessionLogger(slog.New(slog.NewTextHandler(&lockedWriter{}, nil))),
-					// The retry the open arms waits an hour, so only the Rewatch's wake moves it.
 					withKnownSessionRetry(time.Hour, time.Hour))
 				if err != nil {
 					t.Fatalf("open the store over a bucket its user may not open: %v", err)
@@ -88,7 +85,6 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 					known.repairMu.Unlock()
 				}
 			}
-			// Registered after the store's StopWatch, so it runs first.
 			t.Cleanup(unlock)
 
 			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)

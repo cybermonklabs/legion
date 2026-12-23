@@ -19,25 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// This file is the production form of the split of search's buffer reads (search_split_test.go,
-// steps 1 and 3 of its pipeline), and the report of the joined statement's plans beside the split.
-//
-// The production form follows the rules of the production read-only login (the deployment
-// repository's read-only database access rules): one psql run of the login's one command for each
-// read, in the read-only transaction psql opens itself, so no file sends BEGIN, ROLLBACK, PREPARE,
-// EXECUTE, a session SET or a psql backslash command, and a read written by hand writes `public.`
-// before each name of the database. subjects-read.sql is subjects.sql's read with the words passed
-// over written in. Each file of split-read/ is one explain: `set local search_path = public`, the
-// run's settings, and the server's statement text byte for byte with each parameter written in as
-// its value cast to its type (searchSplitWrittenIn). Under that search_path Postgres looks up each
-// bare name of the text in pg_catalog and then in public alone, matching explicit `public.`
-// qualification while preserving the server's exact SQL text. Each
-// file's plan goes to the file split.sql writes for the same run, so the report reads the plans of
-// either form alike.
-
-// searchSplitSubjectsRead is subjects-read.sql, the production form: searchSplitSubjectsQuery
-// with the words passOver lists (searchSplitPassOverEnv, a comma list) written in as a text
-// array, and no psql variable or backslash command. psql prints the JSON alone with -A and -t.
 func searchSplitSubjectsRead(t *testing.T, passOver string) string {
 	t.Helper()
 	words := []string{}
@@ -54,21 +35,6 @@ func searchSplitSubjectsRead(t *testing.T, passOver string) string {
 ` + searchSplitSubjectsQuery(searchSplitLiteral(t, words, "")+"::text[]")
 }
 
-// searchSplitJoinedFile is one plan of the joined meaning statement in the one-project form, on
-// one side (the head's weighted joined statement, search_split_test.go says what runs it, and
-// main's mainAt4975SearchQueryMeaningJoined). Main's search ran it for a project while the
-// embeddings project_key fill was not done, and for every request that named a filter
-// (meaningStatementFor), and under Postgres's default auto plan cache its plan
-// can change from the plan made for the values bound (a custom plan) to the generic plan after a
-// connection's fifth run of it. So the report prints, beside
-// the split and judged by no rule, each run's custom plan of it for each word, and the generic
-// plan of each side's text.
-//
-// Plan is the name of one of searchSplitPlanCustom, searchSplitPlanPlain and
-// searchSplitPlanGeneric. A custom plan is the split's own run of the statement where the split
-// runs it (Extra false: the fill is not done), and otherwise a run of the production form beside
-// the split, which split.sql does not run (Extra true). Word, Lexeme and Run are empty for the
-// generic plan, which no value shapes, and Run for the plain one.
 type searchSplitJoinedFile struct {
 	File   string `json:"file"`
 	Plan   string `json:"plan"`
@@ -79,11 +45,6 @@ type searchSplitJoinedFile struct {
 	Extra  bool   `json:"extra"`
 }
 
-// searchSplitJoinedRuns lists the plans of the joined statement beside the split, in the order
-// the production form runs them after the split's runs: where the one-project form runs another
-// meaning statement, runs custom runs a side of the joined one for each word, alternating the
-// sides; for each word and side its custom plan explained without ANALYZE; and for each side its
-// generic plan, under searchMeaningScan's settings alone. split.sql runs none of them.
 func searchSplitJoinedRuns(t *testing.T, subjects searchSplitSubjects, runs int, settings []string,
 	statements map[string]map[string]searchSplitSQL) []searchSplitExplain {
 	t.Helper()
@@ -124,12 +85,6 @@ func searchSplitJoinedRuns(t *testing.T, subjects searchSplitSubjects, runs int,
 	return list
 }
 
-// writeSearchSplitRead writes the production form, split-read/ under out: one file for each of
-// explains, numbered in their order, and list.tsv, one line a file: the file, the plan file it
-// writes and its part (searchSplitPlanKind), tab-separated, each path relative to out. Each text
-// with its values written in is prepared again on connection, which must find no parameter left,
-// and each generic plan is explained there with its parameters, so that a text Postgres could not
-// read fails here rather than on production.
 func writeSearchSplitRead(t *testing.T, connection *pgxpool.Conn, out string, explains []searchSplitExplain,
 	types map[string][]string) {
 	t.Helper()
@@ -174,9 +129,6 @@ func writeSearchSplitRead(t *testing.T, connection *pgxpool.Conn, out string, ex
 	writeSearchSplitFile(t, filepath.Join(dir, "list.tsv"), list.String())
 }
 
-// searchSplitValues is literals as the production form writes them in: split.sql's own, so both
-// forms explain each run with the same values, with the query vector written whole where
-// split.sql reads psql's variable, since the production form sets no variable.
 func searchSplitValues(literals []string, vector string) []string {
 	values := slices.Clone(literals)
 	for index, literal := range values {
@@ -187,21 +139,8 @@ func searchSplitValues(literals []string, vector string) []string {
 	return values
 }
 
-// searchSplitParameter is a parameter of the server's text: a dollar and its digits.
 var searchSplitParameter = regexp.MustCompile(`\$[0-9]+`)
 
-// searchSplitWrittenIn is statement, the server's text, with each parameter written in as its
-// value cast to its type, in parentheses so that the cast takes the value alone wherever the
-// parameter stands: `$3` with the value 20 of type bigint is `(20::bigint)`. Postgres plans the text
-// with the values written in as it plans the prepared statement for the same values under
-// `plan_cache_mode = force_custom_plan`: in both plans each value is a constant. Every other byte
-// of the text is the server's.
-//
-// A parameter is found as Postgres's lexer finds it (sqlSpans): a dollar and digits in code, and
-// not in a string constant of any kind, a quoted identifier or a comment, since the texts hold
-// dollars in constants (the regular expressions `'...{12}$'`) and apostrophes in comments
-// (`-- a document's`). A dollar and digits that an identifier byte touches on the left is part of
-// that identifier.
 func searchSplitWrittenIn(t *testing.T, statement string, types, values []string) string {
 	t.Helper()
 	if len(types) != len(values) {
@@ -231,15 +170,6 @@ func searchSplitWrittenIn(t *testing.T, statement string, types, values []string
 	return written.String()
 }
 
-// reportSearchSplitJoined prints the joined statement's plans (searchSplitJoinedFile), apart from
-// the split and judged by no rule: for each plan file its side, word, plan and run, its top node
-// and total cost, and for a custom plan its execution time and shared buffers; then, for each side
-// and word, the custom plan's median time and buffers beside the custom plan explained without
-// ANALYZE and the side's generic plan, the line a pull request body names both plans by. A run the
-// login's 30 s bound cut twice has no plan file and a `.refused` file beside it holding the refusal
-// (packages/envoy/scripts/README.md, "The split of search's buffer reads"), and is printed as cut
-// with it. A plan file that is not there is printed as not run: split.sql runs none of the plans
-// beside the split, which the production form runs.
 func reportSearchSplitJoined(t *testing.T, in string, manifest searchSplitManifest) {
 	t.Helper()
 	if len(manifest.Joined) == 0 {
@@ -328,8 +258,6 @@ func reportSearchSplitJoined(t *testing.T, in string, manifest searchSplitManife
 	t.Log(report.String())
 }
 
-// searchSplitSummary is what the report names a plan by: its top node and total cost, and for a
-// plan explained with ANALYZE its execution time and its shared buffers.
 type searchSplitSummary struct {
 	node               string
 	cost, milliseconds float64
@@ -337,9 +265,6 @@ type searchSplitSummary struct {
 	analyzed           bool
 }
 
-// readSearchSplitSummary reads the plan file at path, or answers why it has none: "cut" with the
-// refusal a `.refused` file beside it holds, or "not run". An empty plan file is one psql opened
-// for a run that wrote nothing.
 func readSearchSplitSummary(t *testing.T, path string) (searchSplitSummary, string) {
 	t.Helper()
 	raw, err := os.ReadFile(path)

@@ -56,8 +56,6 @@ func TestAHeldCopyWaitsForALiveUnnamedMentionBesideALapsedOne(t *testing.T) {
 				{Target: lapsed, Delivery: "steer"}, {Target: live, Delivery: "steer"}}},
 		},
 	})
-	// The first attempt's sender died with the send in flight, so the delivery sweep owes it a
-	// resend; the second is a send that stays live through the test.
 	seedDelivery(t, rig.database, commentID, lapsed, "", "resumed")
 	seedDelivery(t, rig.database, commentID, live, "", "pending")
 
@@ -70,8 +68,6 @@ func TestAHeldCopyWaitsForALiveUnnamedMentionBesideALapsedOne(t *testing.T) {
 		t.Fatalf("%s was sent %v by the batch, want nothing: its copy is the row's", holder, keysOf(got))
 	}
 
-	// The lapsed attempt's resend fails; the live one is still being sent, and its sender can
-	// pin it to this very claimant.
 	if _, err := rig.database.Pool.Exec(ctx, `
 		update comment_deliveries set state = 'failed', error = $3 where comment_id = $1 and target = $2
 	`, commentID, lapsed, contracts.NoLiveSession); err != nil {
@@ -90,8 +86,6 @@ func TestAHeldCopyWaitsForALiveUnnamedMentionBesideALapsedOne(t *testing.T) {
 			row.settled, row.published, row.attempts)
 	}
 
-	// The live attempt's sender finds no session and fails it: nothing is pinned, so the copy is
-	// the outbox's and the pass that reads the row next publishes it.
 	if _, err := rig.database.Pool.Exec(ctx, `
 		update comment_deliveries set state = 'failed', error = $3 where comment_id = $1 and target = $2
 	`, commentID, live, contracts.NoLiveSession); err != nil {

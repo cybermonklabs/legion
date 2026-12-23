@@ -8,11 +8,6 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
 )
 
-# Its tests read the receiver's and the listener's dependencies with go list -deps, which they run
-# with the declared go and module proxy in the tree of the files declared here (source_tree,
-# testcheckout): the two commands' sources (commands_go_srcs) and the workspace and module files
-# (the go tool's //:go_work). A file it does not declare is not in the tree, so it runs in the
-# sandbox and Bazel can reuse its result.
 go_test(
     name = "importtest_test",
     srcs = ["imports_test.go"],
@@ -25,8 +20,6 @@ go_test(
     deps = ["//packages/envoy/testcheckout"],
 )
 
-# The sources of the two commands imports_test.go lists the imports of, and of every package of
-# this repository they import (bazel/go/srcs.bzl).
 # keep
 go_srcs(
     name = "commands_go_srcs",

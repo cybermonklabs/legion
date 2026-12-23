@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// requireMountsDeclared checks every task definition among children: each mountPoint of each of its
-// containers names a volume the task definition declares, or ECS refuses to register it.
 func requireMountsDeclared(t *testing.T, children map[string]pulumitest.Registration) int {
 	t.Helper()
 	checked := 0

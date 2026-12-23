@@ -9,10 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// visitVersionsMigration is the migration that makes events.stage_visit_versions.
 const visitVersionsMigration = "schema/20261222063453_stage_visit_versions.up.sql"
 
-// versionsQuery reads the workflow version of each visit of one issue of project TL.
 const versionsQuery = "SELECT stage, visit, start_record, workflow_version, base, version_source, missing_reason " +
 	"FROM events.stage_visit_versions WHERE project = 'TL' AND issue_key = '%s' ORDER BY started_at, vid"
 
@@ -91,9 +89,6 @@ func TestEachVisitNamesItsWorkflowVersion(t *testing.T) {
 	}
 }
 
-// changedVersionsView makes events.stage_visit_versions again with old replaced by new, as the
-// schema login; the replacement must change the text, so a control cannot pass because its rule
-// moved. restore makes the view as the migration writes it.
 func changedVersionsView(t *testing.T, store *telemetrytest.Store, old, new string) (restore func()) {
 	t.Helper()
 	text, err := telemetry.SchemaFiles.ReadFile(visitVersionsMigration)

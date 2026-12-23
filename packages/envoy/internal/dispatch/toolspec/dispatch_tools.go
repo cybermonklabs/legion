@@ -43,8 +43,6 @@ type DispatchTool struct {
 	Example     json.RawMessage `json:"example"`
 }
 
-// Each generated entry links to its successor instead of copying a shared tool list.
-// Adding a tool changes its own file and its predecessor, not every later tool.
 type dispatchToolEntry struct {
 	next *dispatchToolEntry
 	tool DispatchTool

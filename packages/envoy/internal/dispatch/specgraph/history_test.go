@@ -12,13 +12,6 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// runTestGit runs git -C dir with args for the setup of a test, and gives its output with no blank
-// at its ends; the test fails when git exits with an error. No setting of the machine reaches it:
-// no system and no global configuration, no variable GIT_* of the process (GIT_CONFIG_COUNT and
-// its keys give configuration too, and GIT_DIR names another clone), and no hook: core.hooksPath
-// is /dev/null on the command line, which no configuration file and no variable overrides, and with
-// it a wrapper of git on PATH that gives each commit hooks of its own gives none. Author A writes
-// each commit.
 func runTestGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "core.hooksPath=/dev/null"}, args...)...)
@@ -166,8 +159,6 @@ func TestGitHistoryIsTheSameUnderEachSetting(t *testing.T) {
 		return git(c, "rev-parse", "HEAD")
 	}
 	const sub1, sub2 = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
-	// submodule commits A with the submodule sub at sub1 and .gitmodules with ignore, then B with sub
-	// at sub2: a gitlink names a commit of the submodule, which this clone does not need to hold.
 	submodule := func(c clone, ignore string) (string, string) {
 		c.t.Helper()
 		modules := "[submodule \"sub\"]\n\tpath = sub\n\turl = ./sub.git\n"
@@ -185,7 +176,7 @@ func TestGitHistoryIsTheSameUnderEachSetting(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name string
-		make func(c clone) (a, b string, h GitHistory) // the commits, after the row's setting
+		make func(c clone) (a, b string, h GitHistory)
 		want []string
 		ok   bool
 	}{
@@ -264,11 +255,6 @@ func TestGitHistoryIsTheSameUnderEachSetting(t *testing.T) {
 			write(c, "a.go", "1\n")
 			return a, commit(c, "B"), GitHistory{Dir: c.dir}
 		}, []string{"a.go"}, true},
-		// For a list of names git runs no diff.external, applies no textconv and colours no name, so
-		// Changed passes no flag for them (a probe with git 2.43.0 gave the same bytes with and
-		// without --no-ext-diff, --no-textconv and --no-color, and ran no external program); this row
-		// holds that on the git that runs the test. Its control: a patch of A and B, with the same
-		// settings, is the external program's output, so the settings are live.
 		{"diff.external, a textconv of each file and color always, set together", func(c clone) (string, string, GitHistory) {
 			external := filepath.Join(c.t.TempDir(), "external.sh")
 			if err := testexec.WriteFile(external, []byte("#!/bin/sh\necho EXTERNAL\n"), 0o700); err != nil {

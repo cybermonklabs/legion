@@ -1,11 +1,3 @@
-// packages/envoy/scripts/approve/scan.test.ts
-//
-// The scan of scripts/approve/scan.ts (approve-check.sh step 1e) compares the thumbprint of
-// "each private key, as PEM or JWK" it finds on the box with the bindings the broker logged. A
-// signed-in box keeps its own key as a PEM inside a JSON string (the sign-in record's box_key), so
-// a broker key that leaked in that same form must be found too. Each case runs the scan as
-// approve-check runs it, as a process, against a broker log naming one binding and a box holding
-// that key in one form; Dispatch is a stand-in that answers every diagnostic 401.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash, generateKeyPairSync, type KeyObject } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -14,7 +6,6 @@ import { join } from "node:path";
 
 const SCAN = join(import.meta.dir, "scan.ts");
 
-/** The stand-in Dispatch: the port it took, and its stop. */
 let dispatch: { readonly port: number | undefined; stop(force?: boolean): void };
 let work: string;
 
@@ -50,7 +41,6 @@ async function scan(name: string, plant: (box: string, pem: string) => void) {
     `${JSON.stringify({ message: "broker: minted a grant's token", grant: "g", token_sha256: "0".repeat(64), jkt })}\n`
   );
   plant(box, privateKey.export({ format: "pem", type: "sec1" }).toString());
-  // Spawned, not spawnSync: the stand-in Dispatch answers the diagnostic from this process.
   const run = Bun.spawn([process.execPath, SCAN, log, box], {
     env: {
       PATH: process.env["PATH"] ?? "",

@@ -11,17 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The catalogue of lens kinds and the constraints a requirement or a kind is held to
-// (spec requirement r-lens-catalogue): a lens_kind node is a kind of the catalogue,
-// addressed `dispatch://lens_kind/<slug>`, and a constraint node is addressed
-// `dispatch://constraint/<uuid>`. Both are nodes of the store alone, with no projection row, so
-// each is read from graph_nodes and its text from the attributes its row carries: a lens kind's
-// words, and a constraint's standard or, for one that holds a measurement, the measurement.
-
-// loadLensKindNodes resolves lens_kind nodes. A kind of the catalogue stands under no issue and in
-// no project, has no parent, and is always project-visible, so every viewer reads it; it is read
-// through the predicate all the same, as every node is. One the store holds gone is absent, as a
-// node that does not exist is.
 func loadLensKindNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, `
 		select id, made_by, made_at, state, visibility, coalesce(attributes->>'`+graphstore.AttributeWords+`', '')
@@ -49,14 +38,6 @@ func loadLensKindNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 	return rows.Err()
 }
 
-// loadConstraintNodes resolves constraint nodes. A constraint written under an issue stands under
-// it through its current part_of tuple, so it is located by that issue - its IssueKey, its parent,
-// and the project its row names - and a route of `/issues/{key}/nodes/{id}/…` finds it there; a
-// constraint of the catalogue, the far end of a lens kind's constrained_by tuple, stands under no
-// issue and answers none of the three. Its text is its standard, or its measurement where it holds
-// no standard (standingText). Through the predicate of its kind, which compares the author a
-// credential proved, a constraint reserved for its author reaches that author alone. One the store
-// holds gone is absent.
 func loadConstraintNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, `
 		select id, made_by, made_at, state, visibility, project_key,

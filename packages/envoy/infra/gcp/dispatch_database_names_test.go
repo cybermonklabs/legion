@@ -16,21 +16,13 @@ import (
 )
 
 const (
-	// exampleDatabaseName and exampleDatabaseUser are the database and the login of a second
-	// deployment on an instance another program owns, neither the name a component with both
-	// inputs unset uses; exampleDatabasePassword is the password that program gave the login.
 	exampleDatabaseName     = "example_database"
 	exampleDatabaseUser     = "example_user"
 	exampleDatabasePassword = "example-database-password"
-	// generatedPassword is the result the mocks give RandomPassword example-dispatch-password, the
-	// password DATABASE_URL carries without databasePassword.
-	generatedPassword = "example-dispatch-password-result"
-	// defaultDatabaseURL is DATABASE_URL with the three inputs unset: the login dispatch with the
-	// generated password, and the database dispatch.
-	defaultDatabaseURL = "postgres://dispatch:" + generatedPassword + "@127.0.0.1:5432/dispatch?sslmode=disable"
+	generatedPassword       = "example-dispatch-password-result"
+	defaultDatabaseURL      = "postgres://dispatch:" + generatedPassword + "@127.0.0.1:5432/dispatch?sslmode=disable"
 )
 
-// databaseURL is the DATABASE_URL the Secret <hostname>-dispatch holds.
 func databaseURL(t *testing.T, m *pulumitest.Mocks) string {
 	t.Helper()
 	value := unwrappedProperty(dispatchSecretData(t, m)["DATABASE_URL"])
@@ -38,18 +30,12 @@ func databaseURL(t *testing.T, m *pulumitest.Mocks) string {
 	return value.StringValue()
 }
 
-// databaseConnection is what Dispatch connects with, read off DATABASE_URL the way envoy-dispatch
-// reads it: store.PoolConfig, pgx's own parse, which cuts the user info at the first "@" before
-// the first "/", splits it at the first ":" and decodes each part, and reads sslmode off the
-// query.
 type databaseConnection struct {
 	user, password, host, database string
 	port                           uint16
 	tls                            bool
 }
 
-// dispatchDatabaseConfig is databaseConnection for the DATABASE_URL the Secret <hostname>-dispatch
-// holds.
 func dispatchDatabaseConfig(t *testing.T, m *pulumitest.Mocks) databaseConnection {
 	t.Helper()
 	config, err := store.PoolConfig(databaseURL(t, m))
@@ -58,8 +44,6 @@ func dispatchDatabaseConfig(t *testing.T, m *pulumitest.Mocks) databaseConnectio
 	return databaseConnection{user: c.User, password: c.Password, host: c.Host, database: c.Database, port: c.Port, tls: c.TLSConfig != nil}
 }
 
-// sqlInput is input key of the Database or the User <hostname>, typ, unwrapped: a name, or the
-// login's password, as the component registered it.
 func sqlInput(t *testing.T, m *pulumitest.Mocks, typ, key string) string {
 	t.Helper()
 	value := unwrappedProperty(m.Named(t, typ, "example-dispatch").Inputs[resource.PropertyKey(key)])
@@ -218,8 +202,6 @@ func TestDispatchDatabaseInputsBesideAnExistingInstanceShapeTheURLAlone(t *testi
 	require.Equal(t, "postgres://"+exampleDatabaseUser+":"+exampleDatabasePassword+"@127.0.0.1:5432/"+exampleDatabaseName+"?sslmode=disable", databaseURL(t, m))
 	require.Equal(t, replicaConnectionName, proxyConnectionName(t, m))
 
-	// existingDatabaseInstance alone keeps the contract it always had: the login dispatch with the
-	// generated password, on the database dispatch.
 	alone, err := runDispatch(t, existingDatabaseInstanceArgs(), true)
 	require.NoError(t, err)
 	require.Equal(t, defaultDatabaseURL, databaseURL(t, alone))

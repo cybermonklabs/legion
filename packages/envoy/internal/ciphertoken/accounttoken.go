@@ -28,8 +28,6 @@ const AccountTokenCacheTTL = 30 * time.Second
 // Read is called on the path of one introspection, so an implementation caches what it read: the
 // credentials behind both implementations rotate, which is why neither is read once at boot.
 type Account interface {
-	// Read is the bearer to present, or an error that never reached the broker: a deployment's
-	// own credential it could not read is never an empty bearer for the broker to refuse.
 	Read() (string, error)
 }
 
@@ -42,15 +40,9 @@ type Account interface {
 //
 // A projected token rotates, so the path is read at call time and never once at boot.
 type AccountToken struct {
-	// Setting names the setting that holds Path, as an error names the file: the setting's name,
-	// never the path, which is where a token pasted in place of the path would print.
 	Setting string
-	// Path is the file the token is read from.
-	Path string
-	// TTL is how long Read reuses what it read, AccountTokenCacheTTL for every reader
-	// NewAccountToken builds. A test that proves a rewritten file is picked up lapses the cache
-	// by zeroing it.
-	TTL time.Duration
+	Path    string
+	TTL     time.Duration
 
 	mu     sync.Mutex
 	cached string
@@ -69,12 +61,9 @@ func NewAccountToken(setting, path string) *AccountToken {
 // its own type because what is wrong is Dispatch's deployment, not the broker, and a route must
 // say so rather than send the operator to a broker that was never asked.
 type AccountTokenError struct {
-	// Setting names the setting that holds Path.
 	Setting string
-	// Path is the token file Dispatch tried to read.
-	Path string
-	// Err is why it could not: the read's own error, or errEmptyAccountToken.
-	Err error
+	Path    string
+	Err     error
 }
 
 // Error names the file by the setting that holds it, and why it could not be read in fileerr's
@@ -93,7 +82,6 @@ func (e *AccountTokenError) Error() string {
 
 func (e *AccountTokenError) Unwrap() error { return e.Err }
 
-// errEmptyAccountToken is an AccountTokenError's reason when the file reads but holds nothing.
 var errEmptyAccountToken = errors.New("the file is empty")
 
 // Read is the bearer a call presents: Path's trimmed contents, read again once the copy it cached

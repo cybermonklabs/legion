@@ -41,18 +41,13 @@ type membershipRig struct {
 	now        time.Time
 }
 
-// newMembershipRig signs memberEmail in through a fake pool at rig.now, the people store's clock,
-// as the sign-in callback does, and returns the membership that renews it.
 func newMembershipRig(t *testing.T) *membershipRig {
 	t.Helper()
 	return newMembershipRigFor(t, GroupRule{Group: memberGroup}, "", memberClaims(memberGroup), "")
 }
 
-// memberDomain is the Workspace domain of memberEmail, the domain rule's.
 const memberDomain = "d.example"
 
-// googleMemberClaims is a Google ID token's claims for memberEmail, a verified account of
-// memberDomain.
 func googleMemberClaims() map[string]any {
 	return map[string]any{
 		"sub":            "google-subject",
@@ -62,9 +57,6 @@ func googleMemberClaims() map[string]any {
 	}
 }
 
-// newDomainMembershipRig signs memberEmail in with Google for memberDomain at rig.now, the people
-// store's clock, as the sign-in callback does, recording the account's subject, and returns the
-// membership that renews it.
 func newDomainMembershipRig(t *testing.T) *membershipRig {
 	t.Helper()
 	return newMembershipRigFor(t, DomainRule{Domain: memberDomain}, memberDomain, googleMemberClaims(), "google-subject")
@@ -92,8 +84,6 @@ func newMembershipRigFor(t *testing.T, rule SignInRule, hostedDomain string, cla
 		sessions: sessions,
 		now:      time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC),
 	}
-	// rig.now is the people store's clock, which stands in for the database's: it dates each
-	// confirmation and measures its age. The refresh bound does not use this clock.
 	rig.people.now = func() time.Time { return rig.now }
 	if err := rule.WriteSignIn(context.Background(), rig.people, memberEmail, subject, session.RefreshToken, session.Claims.Name); err != nil {
 		t.Fatalf("record sign-in: %v", err)
@@ -159,9 +149,6 @@ func TestDomainMembershipEndsTheSessionWhenTheRefreshedAccountNoLongerQualifies(
 	})
 }
 
-// slowAnswer is how long the slow token endpoint below waits on the fake clock before each answer.
-// One answer fits both the membership and token request bounds. Two answers do not fit the
-// membership bound.
 const slowAnswer = 7600 * time.Millisecond
 
 // A refresh Google refuses from a slow token endpoint still ends the sign-in after a restart.
@@ -180,7 +167,6 @@ func TestDomainMembershipEndsTheSignInASlowTokenEndpointRefusesAfterARestart(t *
 	rig.issuer.RevokeGrants()
 	rig.issuer.DelayTokenOn(fake, slowAnswer)
 	t.Cleanup(func() {
-		// Release any held request before the issuer closes, even if an arm never appeared.
 		fake.Advance(2 * slowAnswer)
 	})
 	rig.now = rig.now.Add(2 * time.Hour)
@@ -200,7 +186,6 @@ func TestDomainMembershipEndsTheSignInASlowTokenEndpointRefusesAfterARestart(t *
 		return got, len(result) != 0 || len(got) > 1
 	})
 	if len(requests) > 1 {
-		// Reach the refresh bound without releasing the second answer. The retry must time out.
 		fake.Advance(refreshTimeout - slowAnswer)
 	}
 	if err := testwait.Receive(t, "Confirm's result", result); !errors.Is(err, ErrNoIdentity) {
@@ -436,7 +421,6 @@ func assertSessionEnded(t *testing.T, rig *membershipRig) {
 	}
 }
 
-// refresherFunc is a Refresher a test writes inline.
 type refresherFunc func(ctx context.Context, refreshToken string) (oidc.Session, error)
 
 func (f refresherFunc) Refresh(ctx context.Context, refreshToken string) (oidc.Session, error) {

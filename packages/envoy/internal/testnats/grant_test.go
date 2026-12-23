@@ -12,15 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// authErrorEvent is the subject on which nats-server publishes, into a refused client's account,
-// the event of each refusal of that client's credential (nats-server v2.15.1 server/events.go:65,
-// sent from server/auth.go:702).
 const authErrorEvent = "$SYS.ACCOUNT.CLIENT.AUTH.ERR"
 
-// authErrorClientName reads, from the data of the server's authErrorEvent for a refusal, the name
-// the refused client gave its connect (client.name). The server leaves the key out for a client
-// that gave no name, as StartGranted's awaitAuth gives none, and that event reads as the empty
-// string.
 func authErrorClientName(data []byte) (string, error) {
 	var event struct {
 		Client struct {
@@ -59,7 +52,6 @@ func TestAGrantedServerHoldsEachUserToItsGrant(t *testing.T) {
 		t.Fatalf("the server's URL %s names a user", granted.URL())
 	}
 
-	// The admin's credential is in its URL, so the connect presents no seed of its own.
 	admin, err := AwaitConnectSeed(t, granted.AdminURL, "")
 	if err != nil {
 		t.Fatalf("connect as the admin: %v", err)

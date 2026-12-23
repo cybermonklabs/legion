@@ -263,7 +263,6 @@ func TestEveryPodOfAnAccountHoldsItsOwnLoginAtOnce(t *testing.T) {
 	if live := r.liveRows(t, selfAccount); live != 2 {
 		t.Fatalf("live credentials of %s = %d, want one per pod", selfAccount, live)
 	}
-	// The first pod's credential still reads back as its own, key and pod unmoved.
 	again, err := r.svc.CredentialForKey(context.Background(), first.ID.String(), firstKey.thumbprint)
 	if err != nil || again.PodUID != "pod-uid-one" {
 		t.Fatalf("the first pod's credential after the second logged in = %+v, %v; want it still pod-uid-one's", again, err)
@@ -559,8 +558,6 @@ func TestUnderARowTwoPodsSharedAPodEndsNoOtherPodsEnrollment(t *testing.T) {
 		t.Fatalf("Create(the first session pod's own enrollment) = %v", err)
 	}
 
-	// The second pod's login as it was before migration 0064: the first pod's row moved onto the
-	// second pod's key and pod, keeping its id.
 	key := newLoginKey(t)
 	if _, err := r.svc.Store.Pool.Exec(ctx, `update launcher_credentials set key_thumbprint=$1, public_jwk=$2, pod_uid=$3 where id=$4`,
 		key.thumbprint, key.jwk, "pod-uid-shared-two", first.ID); err != nil {

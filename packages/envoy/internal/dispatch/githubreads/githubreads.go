@@ -56,8 +56,6 @@ const CauseLimit = 1024
 // an attempt.
 const Channel = "dispatch_github_read_attempts"
 
-// recordTimeout bounds Finish's write and loadTimeout each read of the record Copy makes: one
-// statement each, which a healthy database answers in milliseconds.
 const (
 	recordTimeout = 5 * time.Second
 	loadTimeout   = 5 * time.Second
@@ -87,29 +85,21 @@ type Attempt struct {
 // it.
 type Held struct {
 	attempt *Attempt
-	// parent is the enclosing held scope, nil when the attempt itself encloses this one.
-	parent *Held
-	// reached is whether a request was sent in the scope or in one it encloses (NoteSent), or a
-	// failure reached it (Reached). It is apart from mu because NoteSent marks every scope a
-	// request is sent in on each request a pass sends, and takes no scope's lock for it.
+	parent  *Held
 	reached atomic.Bool
 
-	mu sync.Mutex
-	// settled is whether Keep or Drop has run, and kept which of the two. A note that arrives
-	// after Keep goes straight on to the enclosing scope, and one after Drop is forgotten.
+	mu      sync.Mutex
 	settled bool
 	kept    bool
 	failed  bool
 	cause   string
 }
 
-// frame is what a context carries: the attempt, and the innermost held scope, nil outside any.
 type frame struct {
 	attempt *Attempt
 	held    *Held
 }
 
-// frameKey is the context key of the frame.
 type frameKey struct{}
 
 // Begin returns ctx carrying a new Attempt of read, and the Attempt. The context it returns also
@@ -164,8 +154,6 @@ func NoteFailuref(ctx context.Context, format string, args ...any) {
 	}
 }
 
-// unfailed returns the frame ctx carries while its attempt holds no failure: a note made after
-// the attempt's first failure can never become its cause, in a held scope or out of one.
 func unfailed(ctx context.Context) (frame, bool) {
 	current, ok := ctx.Value(frameKey{}).(frame)
 	if !ok {
@@ -177,7 +165,6 @@ func unfailed(ctx context.Context) (frame, bool) {
 	return current, true
 }
 
-// note holds err in the innermost held scope, or notes it on the attempt outside any.
 func (f frame) note(err error) {
 	if f.held != nil {
 		f.held.note(err)
@@ -186,7 +173,6 @@ func (f frame) note(err error) {
 	f.attempt.fail(Cause(err.Error()))
 }
 
-// fail keeps cause as the attempt's when it is the first failure to reach it.
 func (a *Attempt) fail(cause string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -210,8 +196,6 @@ func Hold(ctx context.Context) (context.Context, *Held) {
 	return context.WithValue(ctx, frameKey{}, frame{attempt: current.attempt, held: held}), held
 }
 
-// note holds err's cause while the scope is unsettled and holds none yet, passes it on once the
-// scope was kept, and forgets it otherwise, making the cause's text only in the first two cases.
 func (h *Held) note(err error) {
 	h.reached.Store(true)
 	h.mu.Lock()
@@ -227,8 +211,6 @@ func (h *Held) note(err error) {
 	}
 }
 
-// fail holds cause, a note an inner scope kept, while the scope is unsettled, passes it on once
-// the scope was kept, and forgets it once the scope was dropped.
 func (h *Held) fail(cause string) {
 	h.reached.Store(true)
 	h.mu.Lock()
@@ -244,9 +226,6 @@ func (h *Held) fail(cause string) {
 	}
 }
 
-// passOn hands cause to the enclosing scope, or to the attempt. h.mu is held, so the notes of
-// one scope pass on in the order they arrived; an inner scope's lock is always taken before an
-// outer one's, so two scopes never wait on each other.
 func (h *Held) passOn(cause string) {
 	if h.parent != nil {
 		h.parent.fail(cause)
@@ -368,12 +347,10 @@ func Finish(caller context.Context, attempt *Attempt, record Recorder, logger *s
 
 // Recorded is one row of the record: a read's newest attempt.
 type Recorded struct {
-	Read Read
-	// At is when the attempt was recorded, by the database's clock.
+	Read      Read
 	At        time.Time
 	Succeeded bool
-	// Cause is the first failure's text, "" when Succeeded.
-	Cause string
+	Cause     string
 }
 
 // Copy holds the last successful load of github_read_attempts in each process with a GitHub App.
@@ -403,8 +380,6 @@ func (c *Copy) Run(ctx context.Context, load func(context.Context) ([]Recorded, 
 	}
 }
 
-// load reads the record once and keeps it. A load the ending of ctx cut short is not logged: it
-// is the process stopping, not the database failing.
 func (c *Copy) load(ctx context.Context, load func(context.Context) ([]Recorded, error), logger *slog.Logger) {
 	bounded, cancel := context.WithTimeout(ctx, loadTimeout)
 	defer cancel()

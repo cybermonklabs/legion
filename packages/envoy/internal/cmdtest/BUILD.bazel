@@ -1,9 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
 
-# The tests of the host-build path: each runs a copy of this test binary whose BuildCommand runs
-# go build of testdata/hello with the declared go and module proxy, in the tree of the files
-# cmdtest_host_go_test declares (source_tree, testcheckout), which runs them in the sandbox.
 # keep
 HOST_GO = [
     "TestAFailedBuildFailsEveryTestThatAsksUnderMain",
@@ -70,7 +67,6 @@ go_test(
         "build_test.go",
         "cmdtest_test.go",
     ],
-    # The host-build tests run in cmdtest_host_go_test.
     args = [
         "-test.skip",
         anchored(HOST_GO),
@@ -117,8 +113,6 @@ go_test(
     }),
 )
 
-# The host-build tests (HOST_GO): the declared go and module proxy build testdata/hello in the tree
-# of the files declared here (source_tree, testcheckout), in the sandbox.
 # keep
 go_test_part(
     name = "cmdtest_host_go_test",

@@ -56,19 +56,11 @@ const (
 	XidSoftirqGapHold = 2400 * time.Microsecond
 )
 
-// xidSoftirqVector is one softirq vector /proc/softirqs counts: its name there, and whether a
-// machine's devices and network traffic raise it (HI, NET_TX, NET_RX, BLOCK, IRQ_POLL, TASKLET),
-// so that its count may stand for time on the gap's thread. The tick and the scheduler raise
-// TIMER, SCHED, HRTIMER and RCU on every CPU every few milliseconds - on the 288-CPU machine, SCHED
-// about 18 and RCU about 11 times in 100 ms on the median CPU - so a count of them would widen the
-// bound of every gap long on a CPU, the code's own included.
 type xidSoftirqVector struct {
 	name   string
 	device bool
 }
 
-// xidSoftirqVectors are the vectors in the kernel's order (include/linux/interrupt.h), the order
-// of /proc/softirqs' lines.
 var xidSoftirqVectors = [...]xidSoftirqVector{
 	{"HI", true}, {"TIMER", false}, {"NET_TX", true}, {"NET_RX", true}, {"BLOCK", true},
 	{"IRQ_POLL", true}, {"TASKLET", true}, {"SCHED", false}, {"HRTIMER", false}, {"RCU", false},
@@ -103,9 +95,6 @@ func (s XidSoftirqs) String() string {
 	return strings.Join(moved, ", ")
 }
 
-// xidInterruptTimeCharged reports whether this kernel charges a CPU's interrupt time to the
-// thread the interrupt lands on (xidReadInterruptTimeCharged). Only there can a gap's softirqs
-// hold any of its time. A variable so that a test can name either kernel (XidChargeInterruptTime).
 var xidInterruptTimeCharged = xidReadInterruptTimeCharged
 
 // XidChargeInterruptTime makes the rig judge t's windows as on a kernel that charges interrupt
@@ -119,10 +108,6 @@ func XidChargeInterruptTime(t testing.TB) {
 	testcleanup.Add(t, func() { xidInterruptTimeCharged = xidReadInterruptTimeCharged })
 }
 
-// xidSoftirqReading is one reading of the softirq counts of the CPU a held thread is pinned to
-// (readXidSoftirqs): the counts, the CPU, and the thread's CPU time the read took, which is the
-// rig's own work inside a statement and not the statement's. ok is false where the thread is not
-// held and pinned, or was not on its CPU.
 type xidSoftirqReading struct {
 	counts XidSoftirqs
 	cpu    int
@@ -130,10 +115,6 @@ type xidSoftirqReading struct {
 	ok     bool
 }
 
-// countGap fills in gap's softirq counts from before's end reading to after's start reading, where
-// both were taken on one CPU of a gap read off its thread's clocks. The kernel keeps each count in
-// 32 bits (kstat's softirqs, an unsigned int) and prints it unsigned, so a count that wrapped in
-// the gap reads less after than before; the difference is taken in 32 bits, which reads it right.
 func countGap(gap *XidGap, before, after XidStatement) {
 	from, to := before.endedIRQ, after.startedIRQ
 	if !gap.Read || !from.ok || !to.ok || from.cpu != to.cpu {

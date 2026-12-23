@@ -101,8 +101,6 @@ func TestAGrantWhosePersonBecameRestrictedIsRefusedAtTheNextCall(t *testing.T) {
 	}
 	restricted := fmt.Errorf("%w: restricted member: this grant is released to no restricted member's session", requests.ErrGrantNotLive)
 	r.grants.refuseConnection(workerPlaceholder, restricted)
-	// The same client, so the same connection the first call left open: nothing but the read
-	// each request makes can refuse it.
 	answer, body = r.get(client, "https://"+boundHost+"/v1/things", "Authorization", "Bearer "+workerPlaceholder)
 	if answer.StatusCode != http.StatusProxyAuthRequired || !strings.Contains(body, restricted.Error()) {
 		t.Fatalf("the call after the person became restricted answered %d %q; want 407 in the broker's words", answer.StatusCode, body)

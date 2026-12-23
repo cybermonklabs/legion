@@ -14,8 +14,6 @@ import (
 	"time"
 )
 
-// listenerAnswering is a stand-in listener whose registration route answers the i-th request with
-// answers[i], and every request past them with the last.
 func listenerAnswering(t *testing.T, answers ...func(http.ResponseWriter)) (string, *atomic.Int64) {
 	t.Helper()
 	var sent atomic.Int64
@@ -30,8 +28,6 @@ func listenerAnswering(t *testing.T, answers ...func(http.ResponseWriter)) (stri
 	return server.URL, &sent
 }
 
-// busUnanswered is the listener's answer to a registration whose store work the bus did not answer
-// within its budget (writeStoreError), with the Retry-After it names.
 func busUnanswered(retryAfter string) func(http.ResponseWriter) {
 	return func(w http.ResponseWriter) {
 		if retryAfter != "" {
@@ -49,7 +45,6 @@ func status(code int, body string) func(http.ResponseWriter) {
 	}
 }
 
-// clock is a fake clock that each pause moves on, recording the pauses.
 type clock struct {
 	at     time.Time
 	pauses []time.Duration
@@ -62,8 +57,6 @@ func (c *clock) pause(d time.Duration) {
 	c.at = c.at.Add(d)
 }
 
-// register runs registerOne against url on a fresh fake clock, returning its error, the pauses it
-// made and the refusals it reported.
 func register(url, id string) ([]time.Duration, []string, error) {
 	c := &clock{at: time.Unix(0, 0)}
 	var reported []string
@@ -160,7 +153,6 @@ func TestAWorkerBeginsNoRegistrationOnceTheRunHasFailed(t *testing.T) {
 	}
 }
 
-// stdoutOf runs run with os.Stdout taken by a pipe, and returns run's error and what it printed.
 func stdoutOf(t *testing.T, run func() error) (string, error) {
 	t.Helper()
 	reader, writer, err := os.Pipe()

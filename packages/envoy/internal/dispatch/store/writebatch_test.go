@@ -85,7 +85,6 @@ func TestAFailedBuildEndsThePartAtItsStatement(t *testing.T) {
 func TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// A database of the test's own: its temporary table and its transaction touch no other test's.
 	admin := adminDatabaseURL(t)
 	config, err := ConnConfig(testdb.DatabaseOn(t, admin.String(), "", "dispatch_test"))
 	if err != nil {
@@ -111,12 +110,9 @@ func TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder(t *testing.T) {
 		t.Fatalf("create the table the write phase inserts into: %v", err)
 	}
 
-	// Each statement carries a payload a little over a quarter of the bound, so no part holds
-	// more than three statements. Every statement shares the one payload string.
 	const statements = 12
 	payload := strings.Repeat("x", sendBound/4+1)
 
-	// Each statement inserts a row naming its place in the phase, its first argument.
 	const insert = `insert into parted_send (statement, bytes) values ($1, length($2::text))`
 	var batch WriteBatch
 	var ran []int
@@ -171,8 +167,6 @@ func TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder(t *testing.T) {
 	if !slices.Equal(ran, want) {
 		t.Errorf("the callbacks ran for statements %v, want %v, each once and in order", ran, want)
 	}
-	// A part ends where the next begins, so the statement after each batch's last begins a later
-	// part, unless that batch ends the phase.
 	var missing []int
 	for _, carried := range sent.batches {
 		if first := carried[len(carried)-1] + 1; first < statements && !slices.Contains(inserted, first) {
@@ -184,8 +178,6 @@ func TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder(t *testing.T) {
 	}
 }
 
-// sentBatches is a pgx tracer that records, for each batch its connection sends, the statements
-// the batch carried, each by its first argument.
 type sentBatches struct{ batches [][]int }
 
 func (s *sentBatches) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {

@@ -11,17 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/routing"
 )
 
-// spreadFollowers is how many sessions spreadInterests gives the broad topics, and spreadOthers how
-// many follow topics of their own.
 const (
 	spreadFollowers = 50
 	spreadOthers    = 2000
 	spreadStopped   = 20
 )
 
-// spreadSubjects are the subjects the tests below match: the two broad topics the followers of
-// spreadInterests follow, one of a hundred team topics others share, one session's inbox in its
-// old form and in its new, and a topic nobody follows.
 var spreadSubjects = []string{
 	"notifications.team.broad",
 	"notifications.github.broad.pr.1",
@@ -31,12 +26,6 @@ var spreadSubjects = []string{
 	"notifications.slack.nobody",
 }
 
-// spreadInterests is the interest rows of the tests below, the live ones on machines machines by
-// turns: spreadFollowers sessions that follow a team topic as it is spelled and a GitHub
-// repository through a wildcard; spreadOthers sessions that each follow their own inbox, one of a
-// hundred team topics, one of a hundred repositories through a wildcard, and, one in ten, the
-// first pull request of every repository through a "*"; and spreadStopped stopped rows, which name
-// no machine (Interest.Stopped), on the broad team topic or one of the hundred.
 func spreadInterests(machines int, withFollowers bool) map[string]Interest {
 	machine := func(i int) string { return fmt.Sprintf("machine-%02d", i%machines) }
 	rows := map[string]Interest{}
@@ -71,7 +60,6 @@ func spreadInterests(machines int, withFollowers bool) map[string]Interest {
 	return rows
 }
 
-// indexOf is a subject index of rows.
 func indexOf(rows map[string]Interest) *subjectIndex {
 	x := newSubjectIndex()
 	for key, item := range rows {
@@ -80,8 +68,6 @@ func indexOf(rows map[string]Interest) *subjectIndex {
 	return x
 }
 
-// walkAllMachines is how many nodes one all-machines match of subject enters in x, and the sorted
-// keys it visits, each once.
 func walkAllMachines(x *subjectIndex, subject string) (int, []string) {
 	var keys []string
 	nodes := x.matchAllMachines(subject, func(key string) {
@@ -93,8 +79,6 @@ func walkAllMachines(x *subjectIndex, subject string) (int, []string) {
 	return nodes, keys
 }
 
-// followingKeys is the sorted keys of rows, on whatever machine, whose topics, in one of their
-// forms (contracts.TopicForms, as the index stores them), match subject by routing.Match.
 func followingKeys(rows map[string]Interest, subject string) []string {
 	keys := []string{}
 	for key, item := range rows {
@@ -108,7 +92,6 @@ func followingKeys(rows map[string]Interest, subject string) []string {
 	return keys
 }
 
-// onMachine is those of keys whose rows name machine, in their order.
 func onMachine(rows map[string]Interest, keys []string, machine string) []string {
 	return slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return rows[key].MachineID != machine })
 }
@@ -207,8 +190,6 @@ func TestAMachinesMatchStillAnswersOnlyItsOwnInterests(t *testing.T) {
 	}
 }
 
-// interestIDs is the sorted session ids of items, a repeat kept, so a read that answers a session
-// twice differs from the ids it should answer.
 func interestIDs(items []Interest) []string {
 	ids := make([]string, 0, len(items))
 	for _, item := range items {

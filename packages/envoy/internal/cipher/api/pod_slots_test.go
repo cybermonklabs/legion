@@ -221,9 +221,6 @@ func TestRolesAndGenerationsOfOnePodEnrollRequestAndReleaseIndependently(t *test
 		}
 	}
 
-	// The policy follows owner and tier alone and names no pod or service account: every slot of a
-	// worker pod gets the shared agent-tier WORKER_TOKEN at once, and so does a pod of another
-	// account, whose request for DEEL_API_KEY waits for its owner as a worker's does.
 	for _, s := range []podSession{implementer, reviewer, sessions["implementer-g2"]} {
 		if created := s.request(t, ts, "WORKER_TOKEN"); created.State != "granted" {
 			t.Fatalf("WORKER_TOKEN as worker %s = %+v, want granted", s.slot, created)

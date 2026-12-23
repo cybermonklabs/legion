@@ -38,8 +38,6 @@ func TestAForwardTheStreamDoesNotAcknowledgeDoesNotDelayAnotherIssuesEvents(t *t
 	rig := newRoleRigWithAckClock(t, ack)
 	rig.claim(t, stalledRole, stalledHolder, session.SessionEntry{SelfSubscribed: true})
 	rig.claim(t, liveRole, liveHolder, session.SessionEntry{SelfSubscribed: true})
-	// The stream stores and acknowledges the live holder's forwards alone, so the stalled
-	// holder's wait out their whole acknowledgement wait.
 	rig.narrowAgentCapture(t, liveHolder)
 	stalled := rig.receiver(t, stalledHolder)
 	live := rig.receiver(t, liveHolder)
@@ -52,7 +50,6 @@ func TestAForwardTheStreamDoesNotAcknowledgeDoesNotDelayAnotherIssuesEvents(t *t
 	held := rig.routedEvent(t, "T-1", stalledRole, model.Actor{Kind: "user", ID: "alice"})
 	testwait.Receive(t, "the stalled holder's forward", stalled.arrived)
 
-	// Arm the stalled forward's wait before committing the other issue's first event.
 	ack.AwaitArmedAt(t, "the stalled forward waiting for the stream's acknowledgement", ack.Now().Add(roleForwardAckTimeout))
 	rig.routedEvent(t, "T-2", liveRole, model.Actor{Kind: "user", ID: "alice"})
 	testwait.Receive(t, "T-2's forward while the stalled forward still waits for its acknowledgement", live.arrived)

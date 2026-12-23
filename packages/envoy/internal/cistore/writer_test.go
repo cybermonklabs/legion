@@ -25,10 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// openListener marks conn as a fixture's (bustest.Fixture), so the open creates the CI bucket.
-// It opens the listener's store with its own options (one copy, an hour's TTL, the test's IO
-// timeout clock) and then the caller's, so an explicit WithClock replaces the default for tests
-// that move time, and waits for its cache watcher, which a writer does not have.
 func openListener(t *testing.T, conn *natsgo.Conn, options ...cistore.Option) *cistore.Store {
 	t.Helper()
 	defaults := []cistore.Option{cistore.WithReplicas(1), cistore.WithTTL(time.Hour), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))}
@@ -42,10 +38,6 @@ func openListener(t *testing.T, conn *natsgo.Conn, options ...cistore.Option) *c
 	return store
 }
 
-// writerJS is the legacy JetStream context a row hands a writer it opens on conn
-// (cistore.OpenWriter): its requests wait as long as testnats.MaxWait says, where a bus client's
-// own context (bus.Client.JS) waits the product's ten seconds, so a KV call of the writer's that
-// takes no context is answered late on a loaded machine rather than failed.
 func writerJS(t *testing.T, conn *natsgo.Conn) natsgo.JetStreamContext {
 	t.Helper()
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -134,8 +126,6 @@ func TestAWriterRecordSettlesThroughTheListenersSummaryLoop(t *testing.T) {
 		t.Fatalf("settlement = %+v, want one passing check of %s", sum, sha)
 	}
 
-	// Read straight from the bucket, which is where the listener's store writes the head's record
-	// too: one key per head, whichever process wrote it.
 	raw, err := ciBucket(t, client.Conn).Get(testnats.Context(t), cistore.Key(owner, repo, number, sha))
 	if err != nil {
 		t.Fatalf("get the head's record under cistore.Key: %v", err)
@@ -245,8 +235,6 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 			return store.RecordSuite(ctx, suite("46", sha, "15368", "action_required", false))
 		}, false, true},
 		{"a record that overflowed", "47", func(sha string) error {
-			// Job names at the envelope text cap, in a character that costs six bytes in the record:
-			// 200 of them pass the record's bound, and the record is written empty, marked overflowed.
 			runs := make([]contracts.CIObservation, 0, 200)
 			for i := range 200 {
 				runs = append(runs, contracts.CIObservation{Owner: owner, Repo: repo, Number: "47", SHA: sha,
@@ -374,8 +362,6 @@ func TestAWriterReportsWhetherTheObservationChangedTheRecord(t *testing.T) {
 		t.Fatalf("bus connect: %v", err)
 	}
 	defer client.Close()
-	// The listener's store makes the bucket a writer only binds; no cache of this test's own is
-	// read, since the writer answers from what it wrote.
 	openListener(t, client.Conn)
 	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")), cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
@@ -442,8 +428,6 @@ func TestConcurrentCallersOfOneHeadEachReportTheirOwnChange(t *testing.T) {
 		t.Fatalf("bus connect: %v", err)
 	}
 	defer client.Close()
-	// The listener's store makes the bucket a writer only binds; the record itself is read out of
-	// that bucket below, since a writer keeps no cache to read it from.
 	openListener(t, client.Conn)
 	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")), cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
@@ -494,16 +478,10 @@ func TestConcurrentCallersOfOneHeadEachReportTheirOwnChange(t *testing.T) {
 		func() (bool, error) { return writer.RecordSuite(ctx, newSuite) },
 		func() (bool, error) { return writer.RecordSuite(ctx, newSuite) },
 	}
-	// The two observations the seeded record lacks, which is how many of the six callers can
-	// have changed it.
 	const wantChanged = 2
 
 	answers := make([]bool, len(callers))
 	failures := make([]error, len(callers))
-	// Every caller waits on one channel rather than on a sleep, so they reach the record
-	// together whatever the machine is doing, and the test waits for all six rather than for a
-	// moment by the clock, through the shared wait (testwait.Returns), which names the callers if
-	// one never returns.
 	start := make(chan struct{})
 	var running sync.WaitGroup
 	running.Add(len(callers))
@@ -530,9 +508,6 @@ func TestConcurrentCallersOfOneHeadEachReportTheirOwnChange(t *testing.T) {
 		t.Fatalf("%d of the %d concurrent callers report a change, want %d: only the new run and the new suite were not in the record (%v)",
 			changed, len(callers), wantChanged, answers)
 	}
-	// Both assertions hold whatever order the callers arrive in: the two calls of a pair carry
-	// identical observations, so whichever applies first changes the record and the other finds
-	// its own observation already there.
 	if answers[2] || answers[3] {
 		t.Fatalf("a caller whose run the record already held reports a change: %v", answers)
 	}

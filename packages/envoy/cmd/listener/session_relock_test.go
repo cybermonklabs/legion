@@ -36,9 +36,6 @@ func TestARelockPastItsBudgetGivesUpRatherThanWaitForAnotherHolder(t *testing.T)
 	const sessionID = "ses_relock_budget"
 	unlock := m.locks.lock(sessionID)
 
-	// The loss is a request in flight that the drop cut off: main's request helper waits for a
-	// connection that is down rather than answering the loss of a request made then, so the
-	// request is sent first and the cut ends it (bus.RequestOnConnection).
 	sent := make(chan struct{})
 	answered := make(chan error, 1)
 	go func() {
@@ -64,12 +61,9 @@ func TestARelockPastItsBudgetGivesUpRatherThanWaitForAnotherHolder(t *testing.T)
 	defer end()
 	retried := make(chan bool, 1)
 	go func() { retried <- m.relockAfterReconnect(budget, sessionID, &unlock, lost) }()
-	// The other holder takes the lock the moment the relock releases it, and keeps it to the end;
-	// this returns once the relock has released it.
 	other := m.locks.lock(sessionID)
 	t.Cleanup(other)
 	proxy.Restore()
-	// Once the connection is back the relock waits for the lock: it is the lock's second user.
 	testwait.Until(t, "the relock to wait for the lock as its second user (the last read is the lock's users)", func() (int, bool) {
 		users := lockUsers(&m.locks, sessionID)
 		if users < 2 {
@@ -86,7 +80,6 @@ func TestARelockPastItsBudgetGivesUpRatherThanWaitForAnotherHolder(t *testing.T)
 	if again := testwait.Receive(t, "the relock's answer once its budget had ended, another holder keeping the lock", retried); again {
 		t.Fatal("the relock reported a retry once its budget had ended, with another holder keeping the lock")
 	}
-	// The release the caller makes on its way out releases nothing: the other holder still holds.
 	unlock()
 	if users := lockUsers(&m.locks, sessionID); users != 1 {
 		t.Fatalf("%d callers hold or wait for the lock after the caller's release, want the other holder alone", users)

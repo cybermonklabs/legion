@@ -59,10 +59,6 @@ func TestAKeepWhoseOwnSendWentUnansweredSaysMaybeStoredHoweverItEnds(t *testing.
 				_, err := storeKeptRoleCopy(ctx, cfg, "own-send", item, publish, bus.Keep{})
 				ended <- err
 			}()
-			// The keep answers each send before it pauses, and no pause ends until the row moves the
-			// clock past it, so a keep that pauses or ends has made one send more than the pauses the
-			// row passed. A send past that count came with no pause before it: the row fails there at
-			// once, naming it, rather than waiting for a pause that does not come.
 			type keepStep struct {
 				paused, ended bool
 				err           error

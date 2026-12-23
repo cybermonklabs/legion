@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// dueDateField reads the JSON `due_date` member from a raw JSON object, distinguishing absence,
-// JSON null, and a string value.
 func dueDateField(t *testing.T, raw map[string]json.RawMessage, context string) (value *string, present bool) {
 	t.Helper()
 	member, ok := raw["due_date"]
@@ -243,7 +241,6 @@ func TestARefusedDueDateChangesNothingAndWritesNoEvent(t *testing.T) {
 
 	for _, version := range []string{"v1", "v2"} {
 		for _, bad := range badDays {
-			// Refused PATCH
 			patchResp := dispatchRequest(t, handler, http.MethodPatch, "/api/"+version+"/issues/"+issue.Key, map[string]any{
 				"due_date": bad,
 			}, "alice")
@@ -270,7 +267,6 @@ func TestARefusedDueDateChangesNothingAndWritesNoEvent(t *testing.T) {
 				t.Fatalf("after refused PATCH %s %q: event count=%d, want %d", version, bad, gotEvents, beforeEvents)
 			}
 
-			// Refused create
 			createResp := dispatchRequest(t, handler, http.MethodPost, "/api/"+version+"/issues", map[string]any{
 				"project": "ACME", "title": "Should not exist " + version + " " + bad, "due_date": bad, "force": true,
 			}, "alice")
@@ -292,8 +288,6 @@ func TestARefusedDueDateChangesNothingAndWritesNoEvent(t *testing.T) {
 	}
 }
 
-// typeHoldsIssue reports whether typ is or recursively contains model.Issue or displaymodel.IssueSummary
-// through pointers, slices, arrays, maps, struct fields, and embedded structs.
 func typeHoldsIssue(typ reflect.Type, seen map[reflect.Type]bool) bool {
 	if typ == nil {
 		return false
@@ -358,7 +352,6 @@ func TestEveryRouteAnsweringAnIssueCarriesItsDueDate(t *testing.T) {
 	}
 	key := decodeBody[model.Issue](t, created).Key
 
-	// Pin the issue so the pinned and pinned-paged listing forms return it.
 	if pin := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/issues/"+key+"/state", map[string]any{
 		"pinned": true,
 	}, "alice"); pin.Code != http.StatusOK {
@@ -393,7 +386,6 @@ func TestEveryRouteAnsweringAnIssueCarriesItsDueDate(t *testing.T) {
 		assertDueDateMember(t, findRow(t, rows, context), want, context)
 	}
 
-	// Deterministic run order: claims before releases.
 	checks := []struct {
 		name string
 		run  func(t *testing.T)
@@ -401,27 +393,22 @@ func TestEveryRouteAnsweringAnIssueCarriesItsDueDate(t *testing.T) {
 		{
 			name: "GET /api/v1/issues",
 			run: func(t *testing.T) {
-				// unpaged
 				unpaged := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=ACME", nil, "alice")
 				if unpaged.Code != http.StatusOK {
 					t.Fatalf("unpaged: status=%d body=%s", unpaged.Code, unpaged.Body.String())
 				}
 				assertDueDateMember(t, findRow(t, decodeBody[[]map[string]json.RawMessage](t, unpaged), "v1 unpaged"), want, "GET /api/v1/issues unpaged")
 
-				// paged
 				checkPage(t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=ACME&limit=10&offset=0", nil, "alice"), "issues", "GET /api/v1/issues paged")
 
-				// pinned
 				pinned := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=ACME&pinned=true", nil, "alice")
 				if pinned.Code != http.StatusOK {
 					t.Fatalf("pinned: status=%d body=%s", pinned.Code, pinned.Body.String())
 				}
 				assertDueDateMember(t, findRow(t, decodeBody[[]map[string]json.RawMessage](t, pinned), "v1 pinned"), want, "GET /api/v1/issues pinned")
 
-				// pinned paged
 				checkPage(t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=ACME&pinned=true&limit=10&offset=0", nil, "alice"), "issues", "GET /api/v1/issues pinned paged")
 
-				// at a past time (as_of)
 				atCut := dispatchRequest(t, handler, http.MethodGet, withAsOf(t, "/api/v1/issues?project=ACME", cut), nil, "alice")
 				if atCut.Code != http.StatusOK {
 					t.Fatalf("as_of: status=%d body=%s", atCut.Code, atCut.Body.String())
@@ -558,9 +545,6 @@ func TestEveryRouteAnsweringAnIssueCarriesItsDueDate(t *testing.T) {
 				assertDueDateMember(t, decodeBody[map[string]json.RawMessage](t, resp), want, "PATCH /api/v2/issues/{key}")
 			},
 		},
-		// The marked status write at /api/v1 moves the issue back to backlog and the one at /api/v2
-		// moves it to todo again, so the claims after them find the issue as the status change left
-		// it.
 		{
 			name: "POST /api/v1/issues/{key}/status-writes",
 			run: func(t *testing.T) {
@@ -647,8 +631,6 @@ func TestAnIssueReadAtACutAnswersTheDueDateItHeldThen(t *testing.T) {
 		t.Helper()
 		settleServed(t, served)
 		cut := databaseCut(t, database)
-		// Wait for the database's clock to pass cut before the next write starts so the next
-		// write's event timestamp is strictly after cut.
 		testwait.UntilPolling(t, 5*time.Millisecond, fmt.Sprintf("the database's clock to pass cut %s", cut), func() (asof.Cut, bool) {
 			next := databaseCut(t, database)
 			return next, next.Time().After(cut.Time())
@@ -735,7 +717,6 @@ func TestADueDateIsRefusedOnAClosedIssue(t *testing.T) {
 	}
 	key := decodeBody[model.Issue](t, created).Key
 
-	// Seed an external link so a subset external_links write is otherwise permitted on a closed issue.
 	existingLinks := []model.ExternalLink{{URL: "https://example.com/issue/1", Kind: "url"}}
 	if resp := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{
 		"external_links": existingLinks,
@@ -783,7 +764,6 @@ func TestADueDateIsRefusedOnAClosedIssue(t *testing.T) {
 		}
 	}
 
-	// Reopen, then set the due date.
 	if reopen := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{
 		"status": "todo",
 	}, "alice"); reopen.Code != http.StatusOK {

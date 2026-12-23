@@ -61,8 +61,6 @@ func TestTheDecisionsReadListsADecisionAnAskAndAReadingAtEveryStateButGone(t *te
 	}
 	requireListed("all three live", graphstore.StateLive)
 
-	// Each node by the store address the state route takes: a block's own node id, and the ask's
-	// kind and id.
 	addresses := []string{d1, g1, graphstore.KindAsk + "/" + askID}
 	for _, address := range addresses {
 		if response := writeStateAs(t, handler, issue.Key, address, graphstore.StateProposed, "alice"); response.Code != http.StatusOK {
@@ -84,7 +82,6 @@ func TestTheDecisionsReadListsADecisionAnAskAndAReadingAtEveryStateButGone(t *te
 	}
 	requireListed("all three overtaken", graphstore.StateOvertaken)
 
-	// A proposed decision a deferred version drops.
 	agentUploadAs(t, handler, issue.Key, "drops.md", ":::decision{#d1}\nKeep one.\n:::\n\n:::decision{#d2}\nDrop one.\n:::\n", nil)
 	drops := readDecisionDocument(t, database, issue.Key, "drops-md")
 	if indexed := blockIndexVersion(t, database, drops.id); indexed == nil || *indexed != 1 {

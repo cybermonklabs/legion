@@ -32,8 +32,6 @@ func TestCodeNames(t *testing.T) {
 	}
 }
 
-// codeNamesRows are the rows of TestCodeNames: a text, and the names of code that CodeNames finds in
-// it, in the order found.
 var codeNamesRows = []struct {
 	text string
 	want []string
@@ -52,32 +50,20 @@ var codeNamesRows = []struct {
 	{text: "3/4 of a_ value", want: nil},
 	{text: "a `code` span and lib/x.ts", want: []string{"`code`", "lib/x.ts"}},
 	{text: "a\u202fspan\u202fin\u202f`go`", want: []string{"`go`"}},
-	// v-check-shape: "a program check whose procedure names a test". A Go test is named in Go's
-	// own form, with no underscore; the word Test alone, and Tests, name no test.
 	{text: "runs TestARestartLosesNoMessage, then TestB.", want: []string{"TestARestartLosesNoMessage", "TestB"}},
 	{text: "the TestARestart_LosesNoClaim test", want: []string{"TestARestart_LosesNoClaim"}},
 	{text: "Test results. Tests of the daemon, a Testament and Test's end", want: nil},
-	// R4: a symbol with an underscore, in lower camel case, as a package and its symbol, or
-	// with "()".
 	{text: "the read_set value", want: []string{"read_set"}},
 	{text: "readSet gives each message an owner, as isValid says", want: []string{"readSet", "isValid"}},
 	{text: "pmdoc.ReadSet gives each message an owner, and so does notes.ReadSet's set.", want: []string{"pmdoc.ReadSet", "notes.ReadSet"}},
 	{text: "ReadSet() gives each message an owner", want: []string{"ReadSet()"}},
-	// The reviewer's, not the program's: a word with a capital at the start of each part, unless
-	// it has the form of a Go test's name, and a bare package word have the shape of a product
-	// name and a plain word.
 	{text: "ReadSet and the pmdoc package, GitHub and JetStream", want: nil},
 	{text: "e.g. one message, i.e. the first, at 9 a.m. on example.com", want: nil},
 	{text: "gRPC on macOS, iOS, tvOS and the iPhone, at 5 kHz and 64 kB, through eBPF, vCPU and jQuery", want: nil},
-	// Each character that is no letter, no digit and no underscore ends a name, in each script
-	// of quotes and brackets; the bare word Test stays a plain word.
 	{text: "runs \u201cTestMessagesSurvive\u201d. Then \u00abTestB\u00bb, \u2018TestC\u2019, \u300cTestD\u300d and TestE\u2019s end", want: []string{"TestMessagesSurvive", "TestB", "TestC", "TestD", "TestE"}},
 	{text: "TestF\u2026 and TestG\u2014then", want: []string{"TestF", "TestG"}},
 	{text: "the \u201creadSet\u201d and \u201epmdoc.ReadSet\u201c names", want: []string{"readSet", "pmdoc.ReadSet"}},
 	{text: "\u201cTest\u201d results of \u201cGitHub\u201d", want: nil},
-	// The examples that doc.go and the action's README give: each
-	// word of the first row has a shape of code and is refused, and each of the second has none
-	// or is a product name of productNames.
 	{text: "I/O and/or client/server https://example.com/docs mmHg ownCloud works.Then Three.js TestFlight https://bun.sh",
 		want: []string{"I/O", "and/or", "client/server", "https://example.com/docs", "mmHg", "ownCloud", "works.Then", "Three.js", "TestFlight", "https://bun.sh"}},
 	{text: "mmHg-based, véloCity, https://example.com/2024, https://10.0.0.1/api, https://example.com/été and Node.js", want: nil},
@@ -153,9 +139,6 @@ func FuzzCodeNamesIsItsFormWithNoByteCheck(f *testing.F) {
 	})
 }
 
-// codeNamesEdges is the edge table of the two forms of CodeNames: texts at the edge of each
-// expression, of the trims around a word, and of each character that CodeNames looks for before
-// it runs an expression.
 var codeNamesEdges = func() []string {
 	edges := []string{
 		"",
@@ -165,8 +148,6 @@ var codeNamesEdges = func() []string {
 		"a `span\nacross` a line break",
 		"`one` and ` a lone one",
 		"`\xff`",
-		// fileEnding's (?i) folds ſ (U+017F) into s and the Kelvin sign (U+212A) into k; a dot
-		// leader (U+2024) and a full-width stop (U+FF0E) are no ASCII dot.
 		"run.\u017fh",
 		"file.lo\u212a",
 		"FILE.LO\u212a",
@@ -178,7 +159,6 @@ var codeNamesEdges = func() []string {
 		"main.go\u2019s",
 		"TestA's",
 		"Test's",
-		// The quotes and brackets of several scripts around a word.
 		"\u201csettings.go\u201d",
 		"\u00abTestA\u00bb",
 		"\u201ereadSet\u201c",
@@ -196,20 +176,17 @@ var codeNamesEdges = func() []string {
 		"<run.sh>",
 		"\"x/y\"",
 		"'a_b'",
-		// "()" after a letter, a digit, an underscore and a sign.
 		"a()", "\u00e9()", "\u0663()", "_()", "+()", "x+()", "()", "(", "a(b)", "Read()s", "Read().",
 		"a_b", "a_", "_a", "_", "\u00e9_b", "a_\u00e9",
 		"x/y", "x/", "/y", "/", "\u00e9/y", "3/4",
 		"Test", "Tests", "Test_", "TestA", "xTestA", "Test1", "Testament", "Test\u00c9", "TestA.", "TestA/TestB", "TestA-TestB", "aTest_b", "TestTest",
 		"pkg.Symbol", "pkg.symbol", "Pkg.Symbol", "pkg.\u00c9", "p.S", "e.g.", "i.e.", "e.G", "example.com",
 		"readSet", "readSET", "iPhone", "mmHg", "r\u00e9adSet", "readS\u00e9t",
-		// The A and Z edges of the ASCII capitals that lowerCamel and packageSymbol must find.
 		"readZip", "pkg.Zap", "readAll", "pkg.Api", "readZip,", "pkg.Zap.", "readAll;", "pkg.Api!",
 		"\u201creadZip\u201d", "\u201cpkg.Zap\u201d", "\"readAll\"", "'pkg.Api'", "(readZip)", "\u00abpkg.Api\u00bb",
 		strings.Repeat("a", 100000),
 		strings.Repeat("a", 100000) + ".go",
 		"Test" + strings.Repeat("A", 100000),
-		// Invalid UTF-8.
 		"\xff", "a\xffb", "Test\xff", "Test\xffA", "file.\xffgo", "file.go\xff", "x\xc0/y", "read\xffSet", "a\xff()", "\xe2\x80", "\xe2\x80\x9cTestA",
 	}
 	for _, name := range productNames {
@@ -220,10 +197,6 @@ var codeNamesEdges = func() []string {
 	return edges
 }()
 
-// codeNamesTexts is each text of the files under dir, and how many files it read: each line of
-// each file, each string scalar of each document of a YAML file, and each string of a JSON file
-// and of each line of a JSON Lines file, its keys included. A document or a value that does not
-// parse, as some of the testdata is meant not to, gives no text but its lines.
 func codeNamesTexts(t *testing.T, dir string) (texts []string, files int) {
 	t.Helper()
 	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
@@ -268,7 +241,6 @@ func codeNamesTexts(t *testing.T, dir string) (texts []string, files int) {
 	return texts, files
 }
 
-// yamlStrings is texts and each string scalar of node and of the nodes under it, keys included.
 func yamlStrings(texts []string, node *yaml.Node) []string {
 	if node.Kind == yaml.ScalarNode && node.ShortTag() == "!!str" {
 		texts = append(texts, node.Value)
@@ -279,8 +251,6 @@ func yamlStrings(texts []string, node *yaml.Node) []string {
 	return texts
 }
 
-// jsonStrings is texts and each string of value, a value that encoding/json reads into any, keys
-// included.
 func jsonStrings(texts []string, value any) []string {
 	switch value := value.(type) {
 	case string:
@@ -297,14 +267,6 @@ func jsonStrings(texts []string, value any) []string {
 	return texts
 }
 
-// codeNamesWithNoByteCheck is CodeNames with no byte check before an expression: the body of
-// CodeNames before the byte checks, as it stands at commit 467dfdcae9cbb5d9d1c9b2eb34c48a5daac0c527,
-// where INFRA-6355's pull request started, over the expressions of the package as they stand.
-// codenames.go and selector.go are the same there and at the pull request's merge base, commit
-// f25c200d272dbbde47095e6ad3109b64720eacc2, and the pull request changes no expression of either
-// file, so at the pull request it is the form of CodeNames at the merge base; and since it reads
-// the expressions as they stand, a later change to an expression is held to that expression's byte
-// check too.
 func codeNamesWithNoByteCheck(text string) []string {
 	found := backtickSpan.FindAllString(text, -1)
 	for _, token := range strings.Fields(backtickSpan.ReplaceAllString(text, " ")) {

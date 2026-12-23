@@ -11,8 +11,6 @@ import (
 // ErrSelector is the refusal of a selector that picks no one test or model property.
 var ErrSelector = errors.New("specgraph: selector is not <import path> <TopLevelTestName> for runner go or <model id> <property> for runner models")
 
-// topLevelTestName is the name of a top-level Go test: Test, then nothing or an identifier that
-// does not start with a lower-case letter, as go test runs it. A subtest's "/" is not part of it.
 var topLevelTestName = regexp.MustCompile(`^Test(?:[A-Z0-9_][A-Za-z0-9_]*)?$`)
 
 // ParseSelector reads the selector of a go check: a Go import path and the name of one top-level

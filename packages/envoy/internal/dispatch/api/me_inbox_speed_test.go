@@ -26,13 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// meInboxSpeedReader is the login a seeded corpus gives a heavy reader's Inbox
-// (`dispatch-seed --profile expert-press --inbox-reader inbox-reader@example.com`).
 const meInboxSpeedReader = "inbox-reader@example.com"
 
-// The benchmark's sizes (decision 10 of dispatch://INFRA-1152/artifact/plan-md): 200 alternating
-// samples of each arm, a bootstrap of 10,000 resamples, and at most two reruns of an undecided gate
-// with twice the samples each.
 const (
 	meInboxSpeedSamples    = 200
 	meInboxSpeedResamples  = 10_000
@@ -84,9 +79,6 @@ func TestMeInboxNoSlowerOnSeededCorpus(t *testing.T) {
 		{"number", []string{"/api/v2/me/inbox?shape=counts"},
 			[]string{"/api/v1/me/asks/waiting-count", "/api/v1/me/replies?kind=reply,agent&limit=1"}},
 	}
-	// Every read is served twice before any is timed: a text the clone holds no display tree of is
-	// read for display and its tree stored by the first read that meets it, as a server's
-	// text-tree fill would have stored it, so no timed read pays that reading.
 	for _, gate := range gates {
 		for range 2 {
 			bench.serve(t, gate.new)
@@ -103,8 +95,6 @@ func TestMeInboxNoSlowerOnSeededCorpus(t *testing.T) {
 	}
 	t.Run("body", func(t *testing.T) { bench.checkBody(t, scale) })
 	t.Run("the /api/v2 pair, reported", func(t *testing.T) {
-		// A list that renders each ask whole reads at most includedPageMax a page, so the asks are
-		// read in as many pages of that as the reader's waiting asks fill.
 		var pair []string
 		for offset := 0; offset < waiting; offset += includedPageMax {
 			pair = append(pair, fmt.Sprintf("/api/v2/asks?state=open&waiting_on=me&include=thread&limit=%d&offset=%d", includedPageMax, offset))
@@ -117,7 +107,6 @@ func TestMeInboxNoSlowerOnSeededCorpus(t *testing.T) {
 	})
 }
 
-// meInboxVerdict is a gate's decision: passed, failed or undecided.
 type meInboxVerdict string
 
 const (
@@ -126,8 +115,6 @@ const (
 	meInboxUndecided meInboxVerdict = "undecided"
 )
 
-// meInboxBench serves the reader's requests on one server over the clone, with the reader's own
-// signed session cookie and the display trees, as the page reads.
 type meInboxBench struct {
 	handler http.Handler
 	cookie  *http.Cookie
@@ -156,10 +143,6 @@ func newMeInboxBench(t *testing.T, database *store.Store) *meInboxBench {
 	return &meInboxBench{handler: handler, cookie: cookie, db: db, random: rand.New(rand.NewPCG(1152, 5))}
 }
 
-// serve sends the reads of one arm together, as the page sends them, and answers the wall time
-// of the slowest and the database time of all of them; each read must answer 200. Each read runs
-// under the pprof label reads, its arm's targets, which every goroutine it starts inherits, so a
-// CPU profile of the run (go test -cpuprofile) gives each arm's own CPU time (pprof -tagfocus).
 func (b *meInboxBench) serve(t *testing.T, targets []string) (time.Duration, time.Duration) {
 	t.Helper()
 	before := b.db.total.Load()
@@ -189,7 +172,6 @@ func (b *meInboxBench) serve(t *testing.T, targets []string) (time.Duration, tim
 	return elapsed, time.Duration(b.db.total.Load() - before)
 }
 
-// meInboxSamples is one arm's wall times and database times.
 type meInboxSamples struct {
 	wall, db []time.Duration
 }
@@ -198,7 +180,6 @@ func (s meInboxSamples) percentile(p int) time.Duration { return percentileOf(s.
 
 func (s meInboxSamples) dbPercentile(p int) time.Duration { return percentileOf(s.db, p) }
 
-// sample serves targets count times.
 func (b *meInboxBench) sample(t *testing.T, targets []string, count int) meInboxSamples {
 	t.Helper()
 	var samples meInboxSamples
@@ -209,8 +190,6 @@ func (b *meInboxBench) sample(t *testing.T, targets []string, count int) meInbox
 	return samples
 }
 
-// alternate serves first and second count times each, one after the other in turn, so drift over
-// the run falls on both.
 func (b *meInboxBench) alternate(t *testing.T, first, second []string, count int) (meInboxSamples, meInboxSamples) {
 	t.Helper()
 	var a, c meInboxSamples
@@ -223,8 +202,6 @@ func (b *meInboxBench) alternate(t *testing.T, first, second []string, count int
 	return a, c
 }
 
-// decide times newer against older and older against itself, and decides the gate by decision 10's
-// rule for p50 and p90; a gate passes only where both pass.
 func (b *meInboxBench) decide(t *testing.T, newer, older []string) meInboxVerdict {
 	t.Helper()
 	count := meInboxSpeedSamples
@@ -259,13 +236,6 @@ func (b *meInboxBench) decide(t *testing.T, newer, older []string) meInboxVerdic
 	}
 }
 
-// checkBody holds the one read's body to the reads it replaces: no larger than the page's two
-// reads together, GET /api/v1/inbox and GET /api/v1/me/replies?kind=reply,agent&state=inbox, and
-// no larger than the items its entries equal, GET /api/v1/inbox?assignee=me's and the
-// /api/v2/me/threads pages', with meInboxSpeedEntryBytes an entry for what an entry adds. On the
-// scale-1 corpus, where the reader can see other people's open asks as production readers do, it
-// is also smaller than GET /api/v1/inbox's alone (dispatch://INFRA-1152/spec#b-r-p99): at 0.001
-// that read answers little more than the reader's own asks.
 func (b *meInboxBench) checkBody(t *testing.T, scale string) {
 	t.Helper()
 	read := func(target string) []byte {
@@ -313,8 +283,6 @@ func (b *meInboxBench) checkBody(t *testing.T, scale string) {
 	}
 }
 
-// bootstrapDifference is the 95% interval of the p-th percentile of newer less that of older,
-// over meInboxSpeedResamples resamples of each with replacement.
 func bootstrapDifference(random *rand.Rand, newer, older []time.Duration, p int) (time.Duration, time.Duration) {
 	differences := make([]time.Duration, meInboxSpeedResamples)
 	a, c := make([]time.Duration, len(newer)), make([]time.Duration, len(older))
@@ -331,7 +299,6 @@ func bootstrapDifference(random *rand.Rand, newer, older []time.Duration, p int)
 	return differences[meInboxSpeedResamples*25/1000], differences[meInboxSpeedResamples*975/1000-1]
 }
 
-// percentileOf is the p-th percentile of values, nearest rank.
 func percentileOf(values []time.Duration, p int) time.Duration {
 	if len(values) == 0 {
 		return 0
@@ -342,7 +309,6 @@ func percentileOf(values []time.Duration, p int) time.Duration {
 	return sorted[rank-1]
 }
 
-// meInboxDBTime sums the time of every statement the server sends (a pgx.QueryTracer).
 type meInboxDBTime struct {
 	total atomic.Int64
 }
@@ -359,10 +325,6 @@ func (d *meInboxDBTime) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.Tr
 	}
 }
 
-// openInboxSpeedClone opens the clone dsn names, which must be the database dispatch_press_trace
-// on a loopback PostgreSQL, with no password in the URL (PGPASSWORD gives it), no TLS fallback and
-// no other startup parameter than the store's own, at scale 0.001 or 1. It admits any port, unlike
-// openExpertPressClone, so a builds Job runs it on its PostgreSQL sidecar (inbox-speed-job.sh).
 func openInboxSpeedClone(t *testing.T, dsn, scale string) *store.Store {
 	t.Helper()
 	if scale != "0.001" && scale != "1" {

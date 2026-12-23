@@ -1,10 +1,5 @@
 //go:build twobuild
 
-// The typed-node half of the two-build suite: what this build's drain of the live queue
-// (refs_decisions_forms_owed) gives a version that a build without the typed-node pass wrote of a
-// document holding decisions, readings and an ask's shaped (twobuild_harness_test.go holds the
-// harness every half starts its builds with).
-
 package main
 
 import (
@@ -20,23 +15,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// typedNodesSession is the session the shared agent bearer writes this file's spec as, through
-// each build: the author of every decision and reading the agent adds.
 const typedNodesSession = "ses_two_builds_typed_nodes"
 
-// typedNodesSpec is the spec this file's issue is created with: prose, the requirements r1 and r2
-// a shaped names, and the ask blocks a1 and a2, neither giving a shaped yet.
 const typedNodesSpec = "The spec opens with prose.\n\n" +
 	":::requirement{#r1}\nOne.\n:::\n\n:::requirement{#r2}\nTwo.\n:::\n\n" +
 	":::ask{#a1 urgency=\"med\" multiple=\"false\"}\nWhich transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::\n\n" +
 	":::ask{#a2 urgency=\"med\" multiple=\"false\"}\nWhich store?\n\n- Postgres: Relational\n- Redis: In memory\n:::\n"
 
-// typedNodesMarkdown is the spec as the agent writes it on the issue key once a1's ask, askID,
-// holds an answer: a1 gives shaped to r1, and the decision d1, settling a1 and shaping r1 with a
-// level and a reason, holds the reading g1. later adds what a build without the typed-node pass
-// accepts beside them, since the document already holds each element (pmdoc's refuseUncreatable):
-// a2's shaped to r2, the reading g2 in d1, and the decision d2, whose level is d1's, so that build
-// creates no enum value the document does not hold.
 func typedNodesMarkdown(key, askID string, later bool) string {
 	pointer := func(block string) string { return "dispatch://" + key + "/spec#b-" + block }
 	fromAsk := "dispatch://" + key + "/ask/" + askID
@@ -56,14 +41,10 @@ func typedNodesMarkdown(key, askID string, later bool) string {
 		":::reading{#g1}\nThe agent reads REST as the transport of every service.\n:::\n" + secondReading + "::::\n" + secondDecision
 }
 
-// typedNodesActor is the body member that names the agent's session on a request of the shared
-// agent bearer (agentBearer).
 func typedNodesActor() map[string]string {
 	return map[string]string{"kind": "session", "id": typedNodesSession}
 }
 
-// uploadTypedSpec uploads content as the issue's spec through p, as the agent's session, over the
-// version the spec holds now as p reads it.
 func uploadTypedSpec(t *testing.T, p *dispatchProcess, issue, content string) {
 	t.Helper()
 	artifacts := "/api/v1/issues/" + issue + "/artifacts"
@@ -73,13 +54,11 @@ func uploadTypedSpec(t *testing.T, p *dispatchProcess, issue, content string) {
 	}
 }
 
-// typedNodesReads is what the store holds of one node, read off the pair's database.
 type typedNodesReads struct {
 	t      *testing.T
 	builds *twoBuilds
 }
 
-// supertag is the supertag of the block node at address, "(no node)" where the store holds none.
 func (r typedNodesReads) supertag(address string) string {
 	r.t.Helper()
 	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), r.builds.database.Pool, refs.BlockNodeKind, address)
@@ -92,8 +71,6 @@ func (r typedNodesReads) supertag(address string) string {
 	return node.Supertag
 }
 
-// ties is what the node kind/id states now under the tuple kind (graphstore.CurrentOut), each as
-// kind:id of its far end.
 func (r typedNodesReads) ties(kind, id, tuple string) []string {
 	r.t.Helper()
 	held, err := graphstore.CurrentOut(context.Background(), r.builds.database.Pool, kind, id, []string{tuple})
@@ -107,7 +84,6 @@ func (r typedNodesReads) ties(kind, id, tuple string) []string {
 	return far
 }
 
-// value is the value the block node at address holds now of attribute, "" for none.
 func (r typedNodesReads) value(address, attribute string) string {
 	r.t.Helper()
 	value, _, err := graphstore.CurrentValue(context.Background(), r.builds.database.Pool, refs.BlockNodeKind, address, attribute)
@@ -117,7 +93,6 @@ func (r typedNodesReads) value(address, attribute string) string {
 	return value
 }
 
-// requireTies fails unless the node kind/id states exactly want under the tuple kind, each kind:id.
 func (r typedNodesReads) requireTies(what, kind, id, tuple string, want ...string) {
 	r.t.Helper()
 	if held := r.ties(kind, id, tuple); strings.Join(held, " ") != strings.Join(want, " ") {
@@ -125,9 +100,6 @@ func (r typedNodesReads) requireTies(what, kind, id, tuple string, want ...strin
 	}
 }
 
-// decisionsFormsOwed reports whether the live queue of the Decisions page's reading
-// (refs_decisions_forms_owed) owes the document artifactID, and whether the document holds a
-// block-index mark (store_owed_at) that a pass has still to clear.
 func decisionsFormsOwed(t *testing.T, builds *twoBuilds, artifactID string) (owed, marked bool) {
 	t.Helper()
 	if err := builds.database.Pool.QueryRow(context.Background(), `
@@ -193,8 +165,6 @@ func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuil
 	}
 	builds := newTwoBuildsOf(t, build)
 	dispatchSlots.reserve(t, 2)
-	// This build starts alone and writes first, as a roll that brings the previous build back
-	// starts from a fleet of this build.
 	builds.startCurrent(t, nil)
 	current := builds.current()
 	ctx := context.Background()
@@ -253,8 +223,6 @@ func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuil
 	if creates {
 		when = "after the previous build's own write"
 	} else {
-		// The version as the previous build left it, read while this build is stopped: no pass of
-		// this build has read it yet.
 		if supertag := read.supertag(decision); supertag != refs.BlockSupertag {
 			t.Fatalf("the %s left the decision block %s it added with the supertag %s, want block: a build without the typed-node pass tags every block's node block, so this row proves nothing",
 				builds.previousName(), decision, supertag)

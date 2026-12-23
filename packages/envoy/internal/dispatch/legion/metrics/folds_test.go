@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 )
 
-// sampleDay is a hand-built sample part of series on day 2026-11-<day>: values, and their sum.
 func sampleDay(day int, series string, values ...float64) measures.DayPart {
 	sum := 0.0
 	for _, value := range values {
@@ -22,7 +21,6 @@ func sampleDay(day int, series string, values ...float64) measures.DayPart {
 	}
 }
 
-// showFold is a sample fold as `n=… sum=… median=… p90=…`, or `no value`.
 func showFold(fold *SampleFold) string {
 	if fold == nil {
 		return "no value"
@@ -47,7 +45,6 @@ func TestFoldSlotWaitMergesTheDaysSamplesOfItsCut(t *testing.T) {
 		sampleDay(4, SeriesHours, 10),
 		sampleDay(3, CutSeries(SeriesHours, ScopeRoots), 4),
 		sampleDay(4, CutSeries(SeriesHours, ScopeRoots)),
-		// Another eval's series, which a caller that hands over a mixed set must not see counted.
 		sampleDay(3, "architect", 100),
 	}
 	for _, one := range []struct {

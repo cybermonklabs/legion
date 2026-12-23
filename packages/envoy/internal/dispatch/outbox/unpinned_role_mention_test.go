@@ -60,13 +60,9 @@ func TestACommentAnUnansweredRoleMentionNotYetPinnedReachesThatSessionOnce(t *te
 		Payload: model.CommentEventPayload{
 			Comment: model.Comment{ID: commentID, IssueKey: new("T-1"), Body: body,
 				Mentions: []model.Mention{{Target: target, Delivery: "steer"}}},
-			// What the creating transaction records when the lookup of the route's own target
-			// went unanswered: the route string alone, no session.
 			SuppressRoute: true, SuppressedRoute: route,
 		},
 	})
-	// The attempt as the creating transaction leaves it: claimed, live, and naming no session,
-	// because only the sender's own resolution learns which session holds the role.
 	if _, err := rig.database.Pool.Exec(ctx, `
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at, claimed_at)
 		values ($1, $2, 1, 'steer', null, 'pending', now() + $3::interval, now() + $3::interval)
@@ -76,8 +72,6 @@ func TestACommentAnUnansweredRoleMentionNotYetPinnedReachesThatSessionOnce(t *te
 
 	holding(t, rig.deps()).scan(ctx, unfenced{})
 
-	// Whatever the batch does with the event itself, the session the mention is about to reach
-	// must not have been sent a copy of this comment on its own topic.
 	_, _, reached := eventState(t, rig.database, comment.ID)
 	subject := contracts.LegacyAgentSubject(holder)
 	if slices.Contains(reached, subject) {

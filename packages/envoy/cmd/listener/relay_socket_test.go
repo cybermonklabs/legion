@@ -170,8 +170,6 @@ func TestARelaySocketRefusesASubjectAndAReplyItWasNotGranted(t *testing.T) {
 	client, _ := rig.open(t, session)
 	held := rig.client.Connection().NumSubscriptions()
 
-	// refused waits for sid's err, and answers whether one came: a sub answered nothing within the
-	// wait is one the replica took, which the frame below then shows.
 	refused := func(sid int, subject string) bool {
 		t.Helper()
 		select {
@@ -193,8 +191,6 @@ func TestARelaySocketRefusesASubjectAndAReplyItWasNotGranted(t *testing.T) {
 		t.Errorf("the replica holds %d subscriptions after two refused subs, want the %d it held before", now, held)
 	}
 	publisher := testnats.Connect(t, rig.owner.url)
-	// The frame names an event of the token's project, which the edge's rule passes to this
-	// socket (edgeFrameVerdict), so only the socket's subscriptions keep it away.
 	stray := &natsgo.Msg{Subject: bus.DeliverSubject(other), Reply: bus.RelayReplyPrefix + "stray.1", Data: []byte(`{"stray":true}`),
 		Header: natsgo.Header{bus.RelayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}}
 	if err := publisher.PublishMsg(stray); err != nil {
@@ -466,7 +462,6 @@ func TestARelaySocketRefusesASessionThatIsNotOneSubjectToken(t *testing.T) {
 			}
 		})
 	}
-	// Control of the rule's reach: a session that is one subject token, on the same rig, opens.
 	rig.open(t, "ses_edge_one_token")
 }
 
@@ -483,9 +478,8 @@ func TestARelaySocketRefusesASessionThatIsNotOneSubjectToken(t *testing.T) {
 //nolint:paralleltest // the stop and revoke rows each require the connection to close within their grace.
 func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 	for _, row := range []struct {
-		name  string
-		close func(t *testing.T, rig *relaySocketRig, token string)
-		// within is how long after close the connection must be dropped.
+		name   string
+		close  func(t *testing.T, rig *relaySocketRig, token string)
 		within time.Duration
 	}{
 		{name: "a revoke", within: 2*relaySocketTestCheck + relaySocketCloseGrace + time.Second,
@@ -546,8 +540,6 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 				row.close(t, rig, token)
 			}()
 			t.Cleanup(func() { held.release(); <-closed })
-			// Read only after the close starts. The gate remains shut, so reading cannot unblock
-			// the writer; it lets us observe the TCP close before releasing that writer.
 			dropped := make(chan error, 1)
 			go func() {
 				var b [4096]byte
@@ -565,8 +557,6 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 			case <-timer.C:
 				t.Fatalf("the connection was still open %s after %s, want it dropped within %s", time.Since(started).Round(time.Millisecond), row.name, row.within)
 			}
-			// Release the gate so the pump's held write goes through and the socket's cleanup
-			// finishes. The TCP close was already observed above within the row's bound.
 			held.release()
 			<-closed
 			if !testwait.Holds(2*time.Second, 10*time.Millisecond, func() bool { return rig.holds(session) == 0 }) {
@@ -593,8 +583,6 @@ func TestARelaySocketWhoseWriteFailsIsDroppedAtOnce(t *testing.T) {
 	token := "access-token-of-a-socket-whose-write-fails"
 	rig.broker.Says(token, relaySocketAnswer(session, rig.caller.JKT(), 2*time.Hour, relaySocketProject))
 	conn, _ := rig.dialStalled(t, session, token)
-	// The client reads nothing and keeps its read deadline alive: an unsub of a sid it never
-	// subscribed is nothing to the socket.
 	sending := make(chan struct{})
 	t.Cleanup(func() { close(sending) })
 	go func() {
@@ -657,9 +645,6 @@ func TestARelaySocketWhoseSubscriptionFallsBehindClosesSlowConsumer(t *testing.T
 	}
 }
 
-// relaySocketFrameWire is about what one flood frame (512 KiB of data, base64 inside its JSON)
-// takes on the wire; the order rows below call a control frame behind half of it, or more, one
-// that waited for the frame's data.
 const relaySocketFrameWire = 700 << 10
 
 // A socket that closes 1013 slow_consumer while a data frame is being written to its client
@@ -693,9 +678,6 @@ func TestARelaySocketsCloseGoesBetweenTheFragmentsOfAFrame(t *testing.T) {
 	token := "access-token-of-a-held-writer"
 	rig.broker.Says(token, relaySocketAnswer(session, rig.caller.JKT(), time.Hour, relaySocketProject))
 	conn, counted, socket := rig.dialCounted(t, session, token)
-	// nats.go's own pending limits on the subscription are the socket's 2 frames; a frame counts
-	// there until enqueue returns, so they are raised above the 3 frames the row sends, leaving the
-	// socket's own limit of 2 the one that closes it.
 	if err := socket.awaitSubscription(t).SetPendingLimits(1<<16, 1<<30); err != nil {
 		t.Fatalf("raise the subscription's pending limits: %v", err)
 	}
@@ -741,8 +723,6 @@ func TestARelaySocketsPingGoesBetweenTheFragmentsOfAFrame(t *testing.T) {
 	token := "access-token-of-a-held-pinged-writer"
 	rig.broker.Says(token, relaySocketAnswer(session, rig.caller.JKT(), time.Hour, relaySocketProject))
 	conn, counted, socket := rig.dialCounted(t, session, token)
-	// pinged carries how many bytes the client had read in all when the first ping came, or -1
-	// when its read ended first (ended then holds why).
 	pinged := make(chan int64, 1)
 	conn.SetPingHandler(func(data string) error {
 		select {
@@ -890,7 +870,6 @@ func TestARelaySocketsReplicaHoldsNoMoreThanItsBudget(t *testing.T) {
 	for _, session := range sessions {
 		flood(t, rig.owner.url, session, frames)
 	}
-	// Each socket has either taken every frame sent to it or closed.
 	testwait.Eventually(t, "each socket to take every frame sent to it or close", func() bool {
 		for _, socket := range sockets {
 			if held, _ := socket.held(); !socket.ended.Load() && held != frames {
@@ -1064,10 +1043,6 @@ func TestARelaySocketOfAPromptClientTakesABacklogPastItsPendingLimits(t *testing
 	}
 	client, _ := rig.open(t, session)
 	client.subscribeOwn(session)
-	// The relay sent the first relayEdgeInFlight frames to no socket, and the registration below
-	// restarts it at the floor, which deletes the consumer holding them and creates it again, so
-	// the row waits for that many in flight and then for the consumer's stored state
-	// (awaitSessionConsumerStored).
 	awaitAckState(t, rig.owner.consumers, session, relayEdgeInFlight, 0)
 	awaitSessionConsumerStored(t, rig.owner.harness.client.Conn, session)
 	rig.owner.subscribe(t, consumerRegistration(session, "epoch-2"))
@@ -1101,7 +1076,6 @@ func TestARelaySocketClosesOnAFrameOverItsReadLimit(t *testing.T) {
 	rig := newRelaySocketRig(t)
 	const session = "ses_edge_oversized"
 	client, _ := rig.open(t, session)
-	// A pub of a reply never forwarded, padded to just under the bound, is read and refused.
 	padding := strings.Repeat("a", relaySocketReadLimit-200)
 	client.send(map[string]any{"op": "pub", "subject": "notifications.envoy.relayreply.padded", "data": "", "padding": padding})
 	if frame := client.next(5 * time.Second); frame.Code != "publish_not_granted" {

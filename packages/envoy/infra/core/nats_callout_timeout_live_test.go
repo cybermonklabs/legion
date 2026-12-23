@@ -14,16 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// serverDefaultAuthTimeout is nats-server's authorization timeout, in seconds, when the
-// configuration sets none (v2.15.1 server/const.go AUTH_TIMEOUT).
 const serverDefaultAuthTimeout = 2
 
-// calloutAnswerBudget is how soon the auth service must answer: the budget core/nats_callout.go and
-// the README state, half a second inside the client's first PING.
 const calloutAnswerBudget = 1500 * time.Millisecond
 
-// renderedTimeout is the authorization timeout, in seconds, that text sets, or nats-server's
-// default when it sets none, as the callout block does.
 func renderedTimeout(t *testing.T, text string) int {
 	t.Helper()
 	match := regexp.MustCompile(`(?m)^  timeout: (\d+)$`).FindStringSubmatch(text)
@@ -63,9 +57,6 @@ func TestACalloutAnswerInsideTheRenderedTimeoutAdmitsTheClient(t *testing.T) {
 			uri := rig.startOn(t, text, row.delay)
 			before := rig.requests.Load()
 			start := time.Now()
-			// ConnectSeed's own connect timeout, which the test's deadline sets: the server's verdict,
-			// its admission or its refusal at the rendered timeout, decides the row, not the client
-			// giving up first.
 			conn, err := testnats.ConnectSeed(t, uri, "", natsgo.Token(sessionToken))
 			require.NoError(t, err, "the auth service's configured callback-to-publish target was %s against the rendered timeout of %d s, and the client was refused after %s",
 				row.delay, timeout, time.Since(start).Round(100*time.Millisecond))

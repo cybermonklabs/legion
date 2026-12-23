@@ -73,8 +73,6 @@ func TestAWaitingCopyHoldsNoCopyOfItsOwnEvent(t *testing.T) {
 	holding(t, rig.deps()).scan(ctx, unfenced{})
 	after := databaseNow(t, rig.database)
 
-	// The defect's own signature: an event held by a blocker carrying itself reads an outcome
-	// settleEvent has not written, whose zero state holdBack takes for a released one.
 	released := 0
 	var firstReleased string
 	for line := range strings.SplitSeq(logged.String(), "\n") {
@@ -109,8 +107,6 @@ func TestAWaitingCopyHoldsNoCopyOfItsOwnEvent(t *testing.T) {
 		t.Fatalf("published_at = %v while the role forward waits on the comment's unpinned mentions", at)
 	}
 
-	// Both senders resolve, find no session and fail their attempts, as they do within a round
-	// trip: the forward goes then, under the event's own key prefixed.
 	if _, err := rig.database.Pool.Exec(ctx, `
 		update comment_deliveries set state = 'failed', error = $2 where comment_id = $1
 	`, commentID, contracts.NoLiveSession); err != nil {

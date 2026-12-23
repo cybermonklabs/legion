@@ -53,7 +53,6 @@ func TestAStaleIndexPassKeepsTheTuplesAnotherWriterStatesOutOfAKeptBlock(t *test
 	later := versionOf("See the requirement above.\n")
 	r1, p1 := document.address("r1"), document.address("p1")
 
-	// The run whose interaction version 1's blocks are marked changed by.
 	interactionNodes, interactionTuples := graphstore.InteractionFacts(graphstore.Interaction{
 		ID: run, Author: writer, Project: parentProject("STALE"),
 		Words: "Cache every read for a minute.", At: at, EndsAt: at.Add(time.Minute),
@@ -81,7 +80,6 @@ func TestAStaleIndexPassKeepsTheTuplesAnotherWriterStatesOutOfAKeptBlock(t *test
 			[]string{graphstore.KindInteraction + "/" + run}, "after version 1, indexed for the run")
 	}
 
-	// The pointer route's write: a constraint node and r1's constrained_by to it.
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		return graphstore.Write(ctx, tx, []graphstore.Node{{
 			Kind: graphstore.KindConstraint, ID: constraint, Supertag: graphstore.KindConstraint,
@@ -98,8 +96,6 @@ func TestAStaleIndexPassKeepsTheTuplesAnotherWriterStatesOutOfAKeptBlock(t *test
 	constrained := []string{graphstore.KindConstraint + "/" + constraint}
 	requireCurrentOut(t, database.Pool, r1, graphstore.TupleConstrainedBy, constrained, "after the pointer's write")
 
-	// Version 2, as the release before this one writes and indexes it: the mention's row deleted,
-	// the version recorded indexed and the document's blocks standing at it, and no store write.
 	document.writeVersion(t, 2, later.markdown, writer)
 	for _, statement := range []string{
 		`delete from block_refs where artifact_id = $1::uuid and kind = 'mentions'`,
@@ -135,8 +131,6 @@ func TestAStaleIndexPassKeepsTheTuplesAnotherWriterStatesOutOfAKeptBlock(t *test
 	}
 }
 
-// requireCurrentOut fails unless the block node address holds exactly the current relations of
-// kind want names, each `<to_kind>/<to_id>`, in the store's order.
 func requireCurrentOut(t *testing.T, q store.Queryer, address, kind string, want []string, when string) {
 	t.Helper()
 	held, err := graphstore.CurrentOut(context.Background(), q, BlockNodeKind, address, []string{kind})

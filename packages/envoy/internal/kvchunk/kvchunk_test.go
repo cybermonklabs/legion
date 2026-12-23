@@ -25,7 +25,6 @@ func TestAChunkMarkerAPutFollowsIsNotDueForItsPurge(t *testing.T) {
 	}
 	markers.Delivered(kvwatch.Entry{Key: a, Op: kvwatch.OpDelete}, start.Add(MarkerGrace))
 	markers.Delivered(kvwatch.Entry{Key: b, Op: kvwatch.OpPut}, start.Add(time.Second))
-	// A store asks for the markers due at now as Due(now - MarkerGrace).
 	dueAt := func(now time.Time) []string { return markers.Due(now.Add(-MarkerGrace)) }
 	if due := dueAt(start.Add(MarkerGrace - time.Second)); len(due) != 0 {
 		t.Fatalf("inside the grace the markers due are %v, want none", due)

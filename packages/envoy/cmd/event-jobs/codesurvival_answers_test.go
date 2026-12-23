@@ -53,9 +53,6 @@ func TestCodeSurvivalAsksGitHubAboutNoDirectPushBeforeTheTrustedPoint(t *testing
 	}
 }
 
-// answerRun is a store that trusts GitHub's messages from day 1 and a GitHub that answers merged
-// none for each commit, served through a server that ends the read's context at the read numbered
-// stopAt, before it answers it, as a run's deadline does.
 type answerRun struct {
 	t      *testing.T
 	store  *fakeCodeStore
@@ -93,8 +90,6 @@ func newAnswerRun(t *testing.T, commits int) *answerRun {
 	return a
 }
 
-// read runs the job's read of the commits' pull requests over what the store holds, and answers
-// how many commits it asked GitHub about and its error.
 func (a *answerRun) read(ctx context.Context) (int, error) {
 	answers, _ := a.store.commitPulls(ctx, survivalRepo)
 	repo := codeRepository{name: survivalRepo, names: []string{survivalRepo}, start: survivalT0}

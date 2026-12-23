@@ -145,9 +145,6 @@ func TestACalloutStormAfterAServerRestartAdmitsEveryConnection(t *testing.T) {
 	var decided, slowest atomic.Int64
 	introspect := introspector(sessions...)
 	timed := timedDecide(func(_ Request, _ error, elapsed time.Duration) {
-		// The swap compares with the one value this decision read, so a longer decision recorded
-		// between that read and the swap fails it, and the loop reads again: two reads, one for the
-		// comparison and one for the swap, would let this shorter one replace that longer one.
 		took := int64(elapsed)
 		for current := slowest.Load(); took > current && !slowest.CompareAndSwap(current, took); current = slowest.Load() {
 		}
@@ -179,10 +176,6 @@ func TestACalloutStormAfterAServerRestartAdmitsEveryConnection(t *testing.T) {
 	require.NoError(t, errors.Join(errs...), "a first connection was not admitted")
 	require.EqualValues(t, connections, decided.Load(), "every first connection was decided")
 
-	// Keep the service off the bus until every client has signed two new nonces. The record
-	// resubscribes before back starts, so it observes every request sent to back and the refusals
-	// while the service was away. back keeps every successful nonce, every decision's duration,
-	// and its reporter's log (startStormService).
 	record := recordHub(t, url, recordSeed, keys)
 	service.Close()
 	clients.mark()
@@ -203,8 +196,6 @@ func TestACalloutStormAfterAServerRestartAdmitsEveryConnection(t *testing.T) {
 	})
 	_, closed := countConnections(conns)
 	require.Zero(t, closed, "%d connections closed for good while the service was away", closed)
-	// Every client is connected, so every request the server sent back has been answered or given
-	// up on. Stopping back writes its reporter's last line; read the record after that close.
 	verdicts := record.read(t, server, func() { back.process.Stop(t) })
 	backed := back.decisions(t)
 	decisions := decided.Load() + backed.introspected
@@ -238,8 +229,6 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 	renewed := *a
 	renewed.token = "renewed-access-token-of-ses_a"
 	read := introspector(a, &renewed)
-	// The callout reads the expiry on another goroutine. Publish it before dialing so
-	// the hub, callout, and publisher startup do not use up the short session life.
 	armed := make(chan struct{})
 	deps := Deps{Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
 		<-armed
@@ -267,9 +256,6 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 	require.NoError(t, nc.Flush())
 	receives := func(payload string) {
 		t.Helper()
-		// A round trip on nc first: after a reconnect nats.go has written the subscription again,
-		// but the server reads nc's socket and pub's on goroutines of their own, so without it the
-		// publish can reach the server before the subscription does and go to no one.
 		require.NoError(t, nc.Flush())
 		require.NoError(t, pub.Publish(bus.DeliverSubject(a.id), []byte(payload)))
 		require.NoError(t, pub.Flush())
@@ -308,8 +294,6 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 func TestASessionsConnectionCarriesNothingPastTenMinutesFromItsDecision(t *testing.T) {
 	t.Parallel()
 	const userLeft = 5 * time.Second
-	// closeGrace is how long past the user's expiry the server's expiration timer, its close and
-	// nats.go's disconnect callback may take.
 	const closeGrace = time.Second
 	keys := testnats.NewCalloutKeys(t)
 	static, staticSeed := publisher(t)
@@ -350,9 +334,6 @@ func TestASessionsConnectionCarriesNothingPastTenMinutesFromItsDecision(t *testi
 		nats.ReconnectHandler(func(*nats.Conn) { reconnected.Add(1) }))
 	require.NoError(t, err)
 	defer nc.Close()
-	// The decision came between the dial and Connect's return. Its user's expiry is that moment's
-	// ten minutes on the service's clock, written in whole seconds, so on the wall clock it falls
-	// no sooner than a second before dialed+userLeft and no later than expired.
 	expired := time.Now().Add(userLeft)
 	soonest := dialed.Add(userLeft - time.Second)
 	delivered := make(chan *nats.Msg, 8)
@@ -361,8 +342,6 @@ func TestASessionsConnectionCarriesNothingPastTenMinutesFromItsDecision(t *testi
 	require.NoError(t, nc.Flush())
 	inbox := nats.NewInbox()
 
-	// The broker stops holding the token live; the open connection still carries both ways, since
-	// the server asks nothing again before the user expires.
 	revoked.Store(true)
 	require.NoError(t, nc.Publish(bus.SessionReplySubject(inbox, a.id), []byte("from ses_a, before")))
 	require.NoError(t, nc.Flush())

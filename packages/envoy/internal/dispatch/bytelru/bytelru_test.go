@@ -179,7 +179,6 @@ func TestAnEntryCostsNoMoreHeapAfterTheCacheTurnsOverForLong(t *testing.T) {
 		put(number)
 	}
 	turned := live() - before
-	// The cache is held past the reading, so the collection that reads it cannot free it.
 	runtime.KeepAlive(cache)
 	t.Logf("%d entries hold %.1f bytes each when the cache is first full and %.1f after it has turned over 40 times",
 		entries, float64(full)/entries, float64(turned)/entries)

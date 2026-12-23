@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// beginTitlesWrite opens a transaction on a connection of store's pool, rolled back when the test
-// ends unless it has committed, and answers it with its backend's pid.
 func beginTitlesWrite(t *testing.T, store *Store, what string) (pgx.Tx, int32) {
 	t.Helper()
 	ctx := context.Background()
@@ -29,9 +27,6 @@ func beginTitlesWrite(t *testing.T, store *Store, what string) (pgx.Tx, int32) {
 	return tx, pid
 }
 
-// waitsForALock reports whether backend pid, connected to the test's own database, waits for a
-// lock. The read names that database because the package's tests run beside each other on one
-// server.
 func waitsForALock(t *testing.T, store *Store, pid int32) bool {
 	t.Helper()
 	var waits bool
@@ -57,8 +52,6 @@ func waitsForALock(t *testing.T, store *Store, pid int32) bool {
 func TestTwoTitledWritesOfOneSessionInOppositeLockOrdersBothCommit(t *testing.T) {
 	t.Parallel()
 	store := migratedTitlesStore(t)
-	// The writes lock an issue their events are not on: an event's insert takes its own issue's
-	// row FOR KEY SHARE through the foreign key, which the second write's FOR UPDATE would wait on.
 	const lockedIssue = "TITLES-2"
 	if _, err := store.Pool.Exec(context.Background(), `
 		insert into issues (key, project_key, number, title, created_by, rank)
@@ -70,8 +63,6 @@ func TestTwoTitledWritesOfOneSessionInOppositeLockOrdersBothCommit(t *testing.T)
 	firstAt := time.Date(2026, 9, 1, 9, 0, 0, 0, time.UTC)
 	first, firstPid := beginTitlesWrite(t, store, "the first write")
 	second, secondPid := beginTitlesWrite(t, store, "the second write")
-	// Every statement below runs on a context cancelled when the test ends, and every goroutine
-	// has returned before the cleanups above roll the two transactions back.
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	var running sync.WaitGroup
 	t.Cleanup(func() {
@@ -96,8 +87,6 @@ func TestTwoTitledWritesOfOneSessionInOppositeLockOrdersBothCommit(t *testing.T)
 	if err := lockIssue(second); err != nil {
 		t.Fatalf("the second write's lock of %s: %v", lockedIssue, err)
 	}
-	// Each result channel has one slot and its goroutine sends once, so a result stays in it,
-	// and len shows it, until the test takes it.
 	inserted := make(chan error, 1)
 	running.Go(func() { inserted <- insertEvent(second, 2, "Second write", firstAt.Add(time.Minute)) })
 	testwait.Until(t, "the second write's event to be stored or its backend to wait for a lock", func() (string, bool) {

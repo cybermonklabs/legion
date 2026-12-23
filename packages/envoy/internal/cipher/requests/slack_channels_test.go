@@ -26,10 +26,6 @@ func slackFixture(t *testing.T, rows map[string]projectaccesstest.Row) (*Machine
 	rules := bound(rule(slackToken, "slack"), rule("PRIV_KEY", "example"))
 	m, enr, key, _ := newProjectFixture(t, rules, publicTeam)
 	dispatch := answerFrom(t, m, rows)
-	// release grants names to the session and reads them as the proxy does, answering the values
-	// and how many calls Dispatch took of its project route for the two (beside the member-kind
-	// reads every grant and release of a person's session makes, restrictedOperator), from a client
-	// of its own so that no answer an earlier release cached stands in.
 	release := func(names ...string) (map[string]AirlockSecret, int) {
 		t.Helper()
 		fresh := answerFrom(t, m, rows)
@@ -138,7 +134,6 @@ func TestAPrivateProjectsSlackGrantCarriesItsOwnersChannels(t *testing.T) {
 func TestAJobPodsSlackTokenIsLimitedByItsList(t *testing.T) {
 	t.Parallel()
 	privateLists := []string{privProject, "public," + privProject}
-	// released grants the Slack token to pod and reads it as the proxy does.
 	released := func(t *testing.T, m *Machine, pod jobPod) AirlockSecret {
 		t.Helper()
 		_, grantID := grantOf(t, m, pod.enrollmentID, pod.key, "post the release notes", slackToken)

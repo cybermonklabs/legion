@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// forcedMetaParked is how long the bucket row keeps the meta leader's meta layer parked after the
-// bucket's sentinel is written: long past the rig's own steps from the create to the first read.
 const forcedMetaParked = 10 * time.Second
 
 // The first read of a selection bucket a rig made waits until the meta leader has applied the
@@ -45,8 +43,6 @@ func TestForcedOrderASelectionBucketIsReadOnlyOnceTheMetaLeaderHasAppliedIt(t *t
 	if leader < 0 {
 		t.Fatal("no member of the ready cluster leads its meta group")
 	}
-	// The rig's connection is the meta leader's own, the order CI met: the bucket's create and every
-	// read the rig makes go through the member that refuses them while it is parked.
 	r.conn = testnats.Connect(t, r.Servers.Servers[leader].URL())
 	t.Cleanup(r.conn.Close)
 	const parked = "forced-meta-parked"
@@ -55,15 +51,11 @@ func TestForcedOrderASelectionBucketIsReadOnlyOnceTheMetaLeaderHasAppliedIt(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The create is answered by the consumer's leader among the other two members; the row needs
-	// only the meta leader's apply of it, held.
 	go func() {
 		_, _ = js.AddConsumer(Stream, &natsgo.ConsumerConfig{Durable: parked, AckPolicy: natsgo.AckExplicitPolicy})
 	}()
 	t.Logf("held %s", meta.Reached(t))
 
-	// released lets the meta leader go on, then every API worker held before; one held after it is
-	// let go as it is reached.
 	var mu sync.Mutex
 	var released bool
 	var api []*testnats.Hold
@@ -81,22 +73,12 @@ func TestForcedOrderASelectionBucketIsReadOnlyOnceTheMetaLeaderHasAppliedIt(t *t
 	var parkedAtSentinel atomic.Bool
 	leaderAtSentinel.Store(-1)
 	sentinel := r.Hooks.Hold(testnats.StreamApply, testnats.Stream(forcedSelectionStream))
-	sentinel.Release() // reached and recorded, never parked
-	// The release runs on its own after the test too, harmlessly: a Release only lets a hold go.
+	sentinel.Release()
 	testnats.SetOnReached(sentinel, func() {
 		leaderAtSentinel.Store(int64(r.Cluster.MetaLeader()))
 		parkedAtSentinel.Store(!meta.Released())
 		time.AfterFunc(forcedMetaParked, release)
 	})
-	// The create's own read of the sentinel (createBucket) goes to every member's API, and the parked
-	// meta leader answers it "stream not found" too, racing the bucket's leader. createBucket reads
-	// again on that answer, but the meta leader stays parked until the sentinel is written, so a
-	// meta leader that wins every race leaves the create waiting out its 30 s bound: CI's run
-	// 45007471119 failed so ("envoy_session_consumers did not answer after its create: ... 10059
-	// stream not found"), the rig's connection then on the meta leader. So the meta leader's API
-	// worker is held at the bucket's first read, the create's, and the bucket leader's answer is the
-	// only one the create can take. It is let go once the rig is made, so the meta leader answers the
-	// first registration's read below as the flake's did.
 	read := "$JS.API.STREAM.MSG.GET." + forcedSelectionStream
 	createRead := r.Hooks.Hold(testnats.APIWorker, testnats.OnServer(r.Servers.Servers[leader]), testnats.Subject(read))
 	r.makeSelection(t)

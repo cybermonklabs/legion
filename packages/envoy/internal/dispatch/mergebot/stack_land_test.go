@@ -22,9 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// stackWrites are the landing's writes with a stack's merge sent as the bot's App client sends it
-// (mergebotgithub.LandWrites), to stackGitHub; merge-bot posts and the merge of a pull request alone
-// go to the stand-in directly.
 type stackWrites struct {
 	mergebotgithub.LandWrites
 	g *landingGitHub
@@ -38,22 +35,12 @@ func (w stackWrites) SquashMerge(ctx context.Context, repo string, number int, h
 	return w.g.SquashMerge(ctx, repo, number, head, workflows)
 }
 
-// stackGrants is the broker's session as the stack's merge sees it: each profile's grant carries a
-// placeholder of its own, which the stand-in GitHub takes as it takes any token.
 type stackGrants struct{}
 
 func (stackGrants) Grant(_ context.Context, profile string) (brokertokens.Grant, error) {
 	return brokertokens.Grant{Profile: profile, Placeholder: "stack-placeholder-" + profile}, nil
 }
 
-// stackGitHub is GitHub's REST API for a stack's merge in front of the stand-in GitHub: PUT
-// /pulls/{top}/merge-async and the read of its request. Every request but a read and the App's
-// token mint is a write and is recorded with its body, so a call GitHub would take that the landing
-// must not make, an unstack among them, shows. As GitHub does, it runs a stack merge only on the top
-// layer of an open stack at that layer's head (landingGitHub.MergeStack), fails the merge_queue
-// action for an App (stack-merge-async-probe: "Enqueuer is not authorized to merge"), and, under
-// rules that take squash merges alone, a call with no merge_method squash. It answers an unstack as
-// GitHub does: the stack's layers then stand alone.
 type stackGitHub struct {
 	t *testing.T
 	g *landingGitHub
@@ -61,7 +48,6 @@ type stackGitHub struct {
 	mu     sync.Mutex
 	writes []string
 	bodies []map[string]any
-	// atCall is the App's merge-bot on each layer of the named stack at each merge-async call.
 	atCall []map[string]string
 }
 
@@ -149,7 +135,6 @@ func (h *stackGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// layerChecks is the App's merge-bot at the head of each layer of the stack whose top layer is top.
 func (g *landingGitHub) layerChecks(top int) map[string]string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -161,15 +146,12 @@ func (g *landingGitHub) layerChecks(top int) map[string]string {
 	return checks
 }
 
-// failRequest makes stack merge request id read failed with reason, GitHub's message, and merge
-// nothing.
 func (g *landingGitHub) failRequest(id, reason string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.requests[id].status, g.requests[id].reason = mergebot.StackMergeFailed, reason
 }
 
-// unstack takes apart the GitHub stack whose number, its lowest layer's, is stack.
 func (g *landingGitHub) unstack(stack int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -186,9 +168,6 @@ func (h *stackGitHub) record() (writes []string, bodies []map[string]any, atCall
 	return slices.Clone(h.writes), slices.Clone(h.bodies), slices.Clone(h.atCall)
 }
 
-// newStackLandRig is a landing rig whose group of four, #1 and #4 alone and #2 under #3 as one
-// GitHub stack, has passed its staging, with the stack's merge sent over HTTP to stackGitHub
-// through the App client and adapter cmd/dispatch builds the bot's writes with.
 func newStackLandRig(t *testing.T) (*stagingRig, *landingGitHub, *stackGitHub) {
 	t.Helper()
 	r, g := newLandingRig(t, 2, 3)
@@ -203,7 +182,6 @@ func newStackLandRig(t *testing.T) (*stagingRig, *landingGitHub, *stackGitHub) {
 	return r, g, h
 }
 
-// landStack steps the rig's bot until GitHub has run the stack's merge and the group could land.
 func landStack(t *testing.T, r *stagingRig, g *landingGitHub) {
 	t.Helper()
 	g.pending = 1
@@ -212,7 +190,6 @@ func landStack(t *testing.T, r *stagingRig, g *landingGitHub) {
 	}
 }
 
-// oneBody is the body of the one merge-async call the landing made.
 func oneBody(t *testing.T, h *stackGitHub) map[string]any {
 	t.Helper()
 	writes, bodies, _ := h.record()

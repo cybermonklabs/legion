@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// everyForm holds each form of a text of The Spec that ExtractDocument reads, and a term-shaped
-// line outside Terms.
 const everyForm = "# Fixture\n" +
 	"\n" +
 	":::requirement{#ship-at-head}\n" +
@@ -68,8 +66,6 @@ func TestExtractReadsEachFormOfText(t *testing.T) {
 		{Node: "dispatch-inbox", Kind: KindPurpose, Body: "It shows a person what waits on that person.", Where: fixtureWhere},
 		{Node: "stray", Kind: KindTermLine, Body: "This line is no term.", Where: fixtureWhere},
 	}
-	// No text of the fixture holds code font, so the page shows each one as its body. The run and
-	// the negative_control of a check are attributes, which a text holds as they are written.
 	for index, text := range want {
 		if text.Kind != KindProcedure && text.Kind != KindFailingExample {
 			want[index].Held.Shown = text.Body

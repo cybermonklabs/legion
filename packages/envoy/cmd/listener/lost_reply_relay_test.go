@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heldReplyListener is a listener's /v1 routes and session consumers on a server of their own,
-// with every NATS connection of the listener through a hold (testnats.ReplyHold), the server's own
-// URL for the stand-ins and reads a test makes beside it, and the listener's own client, whose
-// connection the registry's and the session store's reads go through.
 func heldReplyListener(t *testing.T) (*sessionConsumerRig, *testnats.ReplyHold, string, *bus.Client) {
 	t.Helper()
 	url := testnats.URL(t)
@@ -68,18 +64,12 @@ func TestARelayRestartWhoseInterestReadTheDropCutOffGivesTheSessionUpAndRestarts
 	}
 	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
 	const sessionID = "ses_lost_restart"
-	// Registered while the listener holds no durable binding, so no relay restarts the
-	// session's consumer until the hold is in place.
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	standIn := startSessionStandIn(t, url, sessionID, answerDone)
-	// The interest row read is a KV direct get, which sends no flush behind it: it waits for its
-	// reply from the moment the hold withholds it.
 	held := hold.Hold("$JS.API.DIRECT.GET.KV_" + bus.InterestBucket + ".")
 	relays.setOwned(true)
 	testwait.Receive(t, "the relay restart to read an interest row (the hold to withhold its reply)", held.Withheld())
 
-	// The restart holds the session's lock over the read whose reply the hold keeps from it; a
-	// registration of the session takes the same lock.
 	locked := make(chan time.Time, 1)
 	go func() {
 		unlock := rig.deps.consumers.locks.lock(sessionID)
@@ -89,13 +79,10 @@ func TestARelayRestartWhoseInterestReadTheDropCutOffGivesTheSessionUpAndRestarts
 	dropped := time.Now()
 	hold.Cut()
 	at := testwait.Receive(t, "the relay restart to give the session's lock up", locked)
-	// nats.go's own status: client.Connected's flag moves only on the connection's callbacks,
-	// which can run after the restart's read was lost at nats.go's report of the drop.
 	if client.Connection().IsConnected() {
 		t.Fatalf("the session's lock was given up %s after the drop only once the listener was connected again, want it given up while the listener was disconnected", at.Sub(dropped))
 	}
 	t.Logf("the session's lock was given up %s after the drop, the listener still disconnected", at.Sub(dropped))
-	// The restart logs its read's end after it gives the lock up (storedFilterFailed).
 	const lost, ranOut = "session relay lost its NATS connection to read the session's interests", "session relay could not read the session's interests"
 	testwait.Until(t, "the relay restart to log the end of its read (the last read is whether it had)", func() (bool, bool) {
 		logs := rig.harness.logs.String()
@@ -105,7 +92,6 @@ func TestARelayRestartWhoseInterestReadTheDropCutOffGivesTheSessionUpAndRestarts
 	if logs := rig.harness.logs.String(); !strings.Contains(logs, lost) || strings.Contains(logs, ranOut) {
 		t.Fatalf("the relay restart's read ended other than at the drop, before its own deadline: want %q and not %q in the listener log", lost, ranOut)
 	}
-	// Only now can the listener reconnect: what follows runs on the new connection.
 	hold.Restore()
 
 	recorder := httptest.NewRecorder()
@@ -116,7 +102,6 @@ func TestARelayRestartWhoseInterestReadTheDropCutOffGivesTheSessionUpAndRestarts
 	}
 	t.Logf("the registration sent after the drop answered 200 in %s", time.Since(sent))
 
-	// The relay restarts on the new connection: a message stored now reaches the session.
 	js, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream on the server: %v", err)
@@ -154,9 +139,6 @@ func TestARegistrationsConfirmWhoseReadTheDropCutOffIsMadeAgainOnTheNewConnectio
 	if err != nil {
 		t.Fatalf("open JetStream on the server: %v", err)
 	}
-	// The first confirm pass takes the consumer away, as a delete on another listener does
-	// between this registration's consumer call and its entry write, and holds the reply to the
-	// session record read the pass makes next.
 	var held atomic.Pointer[testnats.HeldReplies]
 	var first atomic.Bool
 	rig.deps.consumers.beforeRepairPlan = func() {
@@ -191,10 +173,6 @@ func TestARegistrationsConfirmWhoseReadTheDropCutOffIsMadeAgainOnTheNewConnectio
 	}
 }
 
-// refusalWindow is how long the hub refuses the listener's connection in the row below, longer
-// than a registration's budget on the machine's clock (sendRequestBudget, 3.5 s). The rig holds
-// that budget (holdRouteBounds), so the registration sent at the cut is not answered 503 at its
-// end: it waits out the window and is the one answered 200 once the admit lets the connection back.
 const refusalWindow = 4 * time.Second
 
 // A hub that refuses the listener's connection for a while and then admits it again has the
@@ -260,9 +238,6 @@ func TestARegistrationAfterARefusalWindowAnswersWithinAReconnectWaitOfTheAdmit(t
 			}
 		}
 	}()
-	// The refusal window's span is the row's subject, not a wait for a fact: the row measures how
-	// soon after an outage of that length a registration answers 200, so it holds the proxy cut for
-	// it on the real clock.
 	time.Sleep(refusalWindow)
 	admitted := time.Now()
 	proxy.Restore()

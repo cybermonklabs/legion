@@ -7,13 +7,6 @@ import (
 	"testing"
 )
 
-// directiveLikeTextFixture is testdata/directive-like-text.json, which the browser editor's
-// writers and strict reader are held to as well
-// (packages/proof-editor/tests/directive-like-text.test.ts). Each row puts a text in a block - its
-// context's markdown with the word directiveLikeTextPlace read and replaced by the text - and
-// gives the bytes each writer writes for that document, so each language reads the other writer's
-// bytes as well as its own. Each reading is a markdown and whether a reader refuses it, which
-// both readers answer alike.
 type directiveLikeTextFixture struct {
 	Contexts map[string]string `json:"contexts"`
 	Rows     []struct {
@@ -28,7 +21,6 @@ type directiveLikeTextFixture struct {
 	} `json:"readings"`
 }
 
-// readDirectiveLikeTextFixture reads testdata/directive-like-text.json.
 func readDirectiveLikeTextFixture(t *testing.T) directiveLikeTextFixture {
 	t.Helper()
 	raw, err := os.ReadFile("testdata/directive-like-text.json")
@@ -42,7 +34,6 @@ func readDirectiveLikeTextFixture(t *testing.T) directiveLikeTextFixture {
 	return fixture
 }
 
-// directiveLikeTextPlace is the word of a context's markdown that a row's text replaces.
 const directiveLikeTextPlace = "PLACE"
 
 // Both readers refuse a paragraph line that, past the whitespace it opens with, reads as a
@@ -111,8 +102,6 @@ func TestDirectiveLikeReadingsAgree(t *testing.T) {
 	}
 }
 
-// placeDirectiveLikeText puts text in place of directiveLikeTextPlace in each text node of doc
-// that holds it, and answers how many it changed.
 func placeDirectiveLikeText(doc *Node, text string) int {
 	placed := 0
 	Walk(doc, func(node *Node) bool {

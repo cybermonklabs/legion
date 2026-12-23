@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// githubRateCase is the one-record case of the github_rate messages.
 var githubRateCase = filepath.Join("testdata", "one-record", "github-rate")
 
 // A github_rate message the store takes twice is one row of events.github_rate, keyed by its
@@ -154,8 +153,6 @@ func TestAGithubRateMessageTakenTwiceIsOneRowAndOneOnTheRetiredSubjectIsNone(t *
 	}
 }
 
-// githubRateTimeRule is the view's rule for a time field: RFC 3339 in UTC with Z, 0 to 9 fraction
-// digits, as events.github_rate_mv's query holds it.
 const githubRateTimeRule = `'^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?Z$'`
 
 // Each field out of the contract of INFRA-3663's intake plan (section W1-I) makes its row
@@ -258,9 +255,6 @@ func TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed(t *testing.T) {
 	if got := store.Query(t, telemetrytest.Reader, "SELECT field, sum(messages) FROM events.github_rate_malformed GROUP BY field ORDER BY field"); got != strings.TrimSuffix(counted.String(), "\n") {
 		t.Errorf("legion_reader reads in events.github_rate_malformed (field, messages):\n%s\nwant:\n%s", got, counted.String())
 	}
-	// legion_reader reads events.github_rate_malformed, so its columns name no project and no
-	// subject, which could name a private project. Control: the view with a project column added
-	// gives legion_reader another column list.
 	const columns = "SELECT arrayStringConcat(groupArray(name), ',') FROM (SELECT name FROM system.columns WHERE database = 'events' AND table = 'github_rate_malformed' ORDER BY position)"
 	const malformedColumns = "hour,program,deployment,field,messages"
 	if got := store.Query(t, telemetrytest.Reader, columns); got != malformedColumns {

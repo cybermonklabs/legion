@@ -173,8 +173,6 @@ func TestEvaluateAdmitsAGroupMember(t *testing.T) {
 	if got := evaluate("TEAM_KEY", member); got.Outcome != policy.Approval || got.Approver != approversOwner {
 		t.Errorf("a member of a stale group, agent tier: Evaluate = %+v, want an approval request to %s", got, approversOwner)
 	}
-	// A list naming a group no fresh read lists the person on cannot say the person is off it:
-	// the deny says so, and a pod with no person, which no group lists, is denied as not listed.
 	for _, r := range []policy.Requester{member, outsider} {
 		if got := evaluate("LISTED_KEY", r); got.Outcome != policy.Deny || got.Reason != policy.ReasonRequesterGroupUnread {
 			t.Errorf("%s, listed by a stale group: Evaluate = %+v, want %s", r.Operator, got, policy.ReasonRequesterGroupUnread)

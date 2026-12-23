@@ -38,8 +38,6 @@ func TestTheSessionReaperAStartedListenerRunsDeletesTheReapedSessionsConsumer(t 
 		"ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL="+reapWiringSweepInterval(t).String(),
 	)
 	listener.waitHealthy(t)
-	// The test's own view of the session consumers, so what it reads of them is what the server
-	// holds and not what the listener believes.
 	consumers, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil)
 	if err != nil {
 		t.Fatalf("connect the test's view of the session consumers: %v", err)
@@ -59,8 +57,6 @@ func TestTheSessionReaperAStartedListenerRunsDeletesTheReapedSessionsConsumer(t 
 		t.Fatalf("the registration of %s did not report a consumer and its start: %s", sessionID, body)
 	}
 
-	// The reaper calls its consumer deleter synchronously before logging the record delete.
-	// After this line, a consumer still on the stream is a failure, not a reason to wait.
 	listener.WaitForOutput(t, `"msg":"session reaper deleted the record of a session that reached the gone horizon with no clean stop"`)
 	if output := listener.Output.String(); !strings.Contains(output, `"session_id":"`+sessionID+`"`) {
 		t.Fatalf("the pass the listener ran names no record of %s:\n%s", sessionID, output)
@@ -71,9 +67,6 @@ func TestTheSessionReaperAStartedListenerRunsDeletesTheReapedSessionsConsumer(t 
 	}
 }
 
-// A long interval alone does not rule out a sweep during the test: the first tick is at a
-// hostname-derived phase of that interval. Choose an interval whose next tick is beyond the
-// test binary's deadline (or at least an hour away when running with -timeout=0).
 func reapWiringSweepInterval(t *testing.T) time.Duration {
 	t.Helper()
 	now := time.Now()

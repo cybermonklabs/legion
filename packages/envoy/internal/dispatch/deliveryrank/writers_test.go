@@ -100,7 +100,6 @@ func TestEveryRankInputAdvancesItsRevision(t *testing.T) {
 				t.Errorf("unrelated write assertion: the %s write through Dispatch's writer advanced the revisions of %v", write.name, advanced)
 			}
 		}
-		// Each write took: a test whose writes were refused or lost would pass the loop above.
 		var title string
 		var claimed bool
 		var tasksDone *int
@@ -124,8 +123,6 @@ func TestEveryRankInputAdvancesItsRevision(t *testing.T) {
 	})
 }
 
-// serveDispatch is Dispatch's API on db, as a deployment registers it, for alice and the shared
-// agent token.
 func serveDispatch(t *testing.T, db *store.Store) http.Handler {
 	t.Helper()
 	people := peoplestore.NewPgPeopleStore(db.Pool, auth.SingleSigningKey("delivery-rank-tests"), nil)
@@ -155,7 +152,6 @@ func serveDispatch(t *testing.T, db *store.Store) http.Handler {
 	return mux
 }
 
-// send serves one JSON request: from the shared agent token when agent, else from alice.
 func send(t *testing.T, handler http.Handler, method, target string, body any, agent bool) *httptest.ResponseRecorder {
 	t.Helper()
 	data, err := json.Marshal(body)
@@ -174,7 +170,6 @@ func send(t *testing.T, handler http.Handler, method, target string, body any, a
 	return response
 }
 
-// documentToken is the token a document's text read carries, which an upload replacing it names.
 func documentToken(t *testing.T, handler http.Handler, document string) string {
 	t.Helper()
 	response := send(t, handler, http.MethodGet, "/api/v1/artifacts/"+document+"/text", nil, false)

@@ -123,9 +123,6 @@ func TestARegistrationsConfirmCutOffByAReplacedConnectionMakesNoPassBeforeItsSto
 	requireFilters(t, rig, sessionID)
 }
 
-// waitingForHandleMove reports whether a goroutine whose stack holds caller waits in the bus for a
-// run of the reconnect hooks to end before it calls a bucket handle again (bus.Reconnected's
-// awaitHandleMoved), with that goroutine's trace.
 func waitingForHandleMove(caller string) (string, bool) {
 	for _, trace := range goroutinetest.Traces() {
 		if strings.Contains(trace, ".(*Client).awaitHandleMoved(") && strings.Contains(trace, caller) {

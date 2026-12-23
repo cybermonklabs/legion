@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/infra/eventstore"
 )
 
-// testBackupURL is the backups' prefix the backup goldens name.
 const testBackupURL = "https://storage.googleapis.com/example-backups/events/"
 
 // The goldens are the files the backup adds to the server, and the job's script, which a change

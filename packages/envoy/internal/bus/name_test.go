@@ -42,7 +42,6 @@ func TestWithNameNamesEveryConnectionTheClientDials(t *testing.T) {
 		t.Fatalf("the server lists %v, want one connection named dispatch-intake and one named envoy", listed)
 	}
 
-	// Closed underneath it, the client dials a replacement (recover).
 	named.Conn.Close()
 	testwait.UntilPolling(t, 100*time.Millisecond, fmt.Sprintf("the server to list a new connection named dispatch-intake after the client replaced connection %d (the last read is what it listed)", first[0]), func() (map[string][]uint64, bool) {
 		listed := connections()
@@ -50,7 +49,6 @@ func TestWithNameNamesEveryConnectionTheClientDials(t *testing.T) {
 		return listed, len(replaced) == 1 && replaced[0] != first[0]
 	})
 
-	// One line from a connection callback, one from the recovery.
 	for _, message := range []string{"envoy nats connection closed", "envoy nats recovery successful"} {
 		testwait.UntilPolling(t, 100*time.Millisecond, fmt.Sprintf("a %q record with name dispatch-intake (the last read is every record)", message), func() (string, bool) {
 			return logs.String(), loggedWithName(logs, message, "dispatch-intake")
@@ -58,7 +56,6 @@ func TestWithNameNamesEveryConnectionTheClientDials(t *testing.T) {
 	}
 }
 
-// loggedWithName reports whether logs holds a record with message msg whose name is name.
 func loggedWithName(logs *busLogs, msg, name string) bool {
 	for _, line := range logs.lines() {
 		var record struct{ Msg, Name string }
@@ -69,8 +66,6 @@ func loggedWithName(logs *busLogs, msg, name string) bool {
 	return false
 }
 
-// serverConnections reads the open connections of the server srv runs from its monitoring
-// endpoint, as each name's connection ids.
 func serverConnections(t *testing.T, srv *testnats.Server) func() map[string][]uint64 {
 	t.Helper()
 	return func() map[string][]uint64 {

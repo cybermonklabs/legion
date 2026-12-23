@@ -15,11 +15,6 @@ import (
 	"testing"
 )
 
-// guarded are the directories, from the module root, whose Go files register every cleanup through
-// Add: the Dispatch API's tests, the document service's tests and the helpers they share, the
-// broker and Google stand-ins among them. A cleanup registered there with t.Cleanup is held by
-// testing until the package's last parallel test ends, with all it captured. Each directory is read
-// with every directory below it.
 var guarded = []string{
 	"internal/ciphertoken/ciphertokentest",
 	"internal/dispatch/api",
@@ -92,9 +87,6 @@ func TestTheCleanupCheckFindsWhatItLooksFor(t *testing.T) {
 	}
 }
 
-// cleanupCalls names, as file:line and the selector, every selector named Cleanup in the Go files
-// under dir, written from root. A file whose bytes do not hold "Cleanup" is not parsed: an offence
-// is reported from a selector named Cleanup, copied from these same bytes.
 func cleanupCalls(t *testing.T, root, dir string) []string {
 	t.Helper()
 	var offences []string
@@ -137,7 +129,6 @@ func cleanupCalls(t *testing.T, root, dir string) []string {
 	if err != nil {
 		t.Fatalf("read %s: %v", dir, err)
 	}
-	// A directory moved or emptied would leave nothing to read, and the check would pass on it.
 	if read == 0 {
 		t.Fatalf("read no Go file under %s: the check has nothing to guard", dir)
 	}

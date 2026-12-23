@@ -26,7 +26,6 @@ const (
 	personLock      = `select pg_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
 	tryPersonLock   = `select pg_try_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
 
-	// Read paths use the same window as the sweep, based on the newest run of the conversation.
 	visibleRun = `r.id = $1::uuid and r.author_login = $2 and r.state is not null and
 		greatest(r.created_at, (select max(c.created_at) from going_runs c where c.conversation_id = r.conversation_id))
 		> now() - make_interval(secs => $3)`
@@ -115,8 +114,6 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	if run.Continues != nil {
 		var state string
 		var latest bool
-		// The first child is enough to disqualify its parent. Unlike a timestamp comparison,
-		// this also holds if two start transactions began in a different order than they locked.
 		err := tx.QueryRow(ctx, `
 			select coalesce(r.conversation_id, r.id)::text, r.state,
 			  not exists (select 1 from going_runs n where n.continues = r.id)

@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// withOwedTrigger is thingsBase plus a pending 0002 that adds a row trigger to things: a function and
-// a create trigger, which takes SHARE ROW EXCLUSIVE on things and so waits behind an open write.
 func withOwedTrigger() fstest.MapFS {
 	return fstest.MapFS{
 		"migrations/0001_things.up.sql": thingsBase["migrations/0001_things.up.sql"],
@@ -27,9 +25,6 @@ func withOwedTrigger() fstest.MapFS {
 	}
 }
 
-// holdWrite opens a connection of its own and leaves a transaction open that has written to
-// things, holding ROW EXCLUSIVE on it, as a request that writes and has not committed does. It
-// returns the transaction and the holder's backend pid.
 func holdWrite(t *testing.T, store *Store) (pgx.Tx, uint32) {
 	t.Helper()
 	ctx := context.Background()
@@ -75,12 +70,9 @@ func TestMigrateTriesALockTimeoutAgainAndAppliesOnceTheWriterCommits(t *testing.
 	held, pid := holdWrite(t, store)
 	migrated := make(chan error, 1)
 	go func() { migrated <- store.migrate(ctx, withOwedTrigger()) }()
-	// The trigger's wait for the writer, which the runner's pause after the first attempt, or
-	// migrate's return, says is over.
 	pause := fake.Now().Add(retryPause(1))
 	began := lockWaitBegan(t, store, "relation", func() bool { return len(migrated) > 0 || slices.ContainsFunc(fake.Armed(), pause.Equal) })
 	watchReadsTheWait(t, store, fake, "things", "ShareRowExclusiveLock")
-	// Past the first attempt's lock_timeout and into the pause, then let the writer go.
 	awaitThePause(t, fake, 1)
 	if waited := waitedSince(t, store, began); waited < pgmigrate.LockTimeout {
 		t.Errorf("the first attempt gave up %s after its wait for the writer began, on the database's clock, short of the store's %s lock_timeout: something shorter ended its wait",

@@ -58,8 +58,6 @@ func TestLensKindAddWritesOneKindAndRefusesAHeldID(t *testing.T) {
 	}
 
 	nodes, tuples := count()
-	// Each refusal names what it refuses: the id the catalogue holds, by itself and by its address,
-	// the id that is no slug, the part that is empty.
 	for _, refused := range []struct {
 		name  string
 		args  []string

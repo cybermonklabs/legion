@@ -14,25 +14,15 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// dispatchClusterOnlyArgs are every input the cluster-only mode takes: clusterOnly itself and the
-// region and hostname that name the cloud resources. deletionProtection, regionalNetwork and
-// rbacSecurityGroup are the fourth, fifth and sixth inputs the mode keeps live and are left unset
-// here, the first two to their defaults and the third to no security group; every other input is
-// refused by name (TestDispatchClusterOnlyRefusesEveryDispatchInput).
 func dispatchClusterOnlyArgs() *gcp.DispatchArgs {
 	return &gcp.DispatchArgs{Region: "us-central1", Hostname: "example-dispatch", ClusterOnly: pulumi.BoolRef(true)}
 }
 
-// runDispatchClusterOnly runs args through the mock engine with a gcp provider and no random one,
-// as a cluster-only consumer's program declares it: the mode registers no RandomPassword, so it
-// requires no random provider.
 func runDispatchClusterOnly(t *testing.T, args *gcp.DispatchArgs) (*pulumitest.Mocks, error) {
 	t.Helper()
 	return runDispatchWithProviders(t, "example-dispatch", args, newGCPProvider)
 }
 
-// dispatchClusterOnlyTypes are the resources the mode registers: the VPC, its subnetwork, the
-// router and Cloud NAT the private nodes reach the internet through, and the Autopilot cluster.
 var dispatchClusterOnlyTypes = []string{
 	"gcp:compute/network:Network",
 	"gcp:compute/subnetwork:Subnetwork",
@@ -41,12 +31,6 @@ var dispatchClusterOnlyTypes = []string{
 	"gcp:container/cluster:Cluster",
 }
 
-// dispatchClusterOnlyGolden is the whole cluster-only declaration, taken from the default mode's
-// registration golden: the component, the test's gcp provider and the five resources above, each
-// under the name and the parent the default mode gives it. Reading those from the golden rather
-// than writing them out again is what holds the two modes to one cluster: a resource the default
-// mode renames or reparents moves this expectation with it, and a resource the cluster-only mode
-// adds or drops is a line this file does not hold.
 func dispatchClusterOnlyGolden(t *testing.T) string {
 	t.Helper()
 	keep := append([]string{dispatchType, gcpProviderType}, dispatchClusterOnlyTypes...)
@@ -60,12 +44,6 @@ func dispatchClusterOnlyGolden(t *testing.T) string {
 	return strings.Join(lines, "")
 }
 
-// dispatchGoldenWithout is the whole declaration of a mode that registers what the default mode
-// registers less the resources dropped names, each a child of the component by its type and name:
-// the default mode's registration golden less the one line of each. Reading it from the golden
-// rather than writing it out again holds the two to one declaration: a resource the default
-// renames or reparents moves this expectation with it. The golden must hold exactly one line for
-// each resource dropped names.
 func dispatchGoldenWithout(t *testing.T, dropped ...dispatchResourceName) string {
 	t.Helper()
 	var kept strings.Builder
@@ -154,21 +132,11 @@ func TestDispatchClusterOnlyTakesRegionalNetworkTrueAndRefusesFalse(t *testing.T
 	require.Equal(t, dispatchClusterOnlyGolden(t), dispatchRegistrations(m))
 }
 
-// dispatchInput is one row of an input table: the input's schema name, and what sets that input,
-// and nothing else, to a value a consumer would plausibly send. A row is applied to whatever
-// DispatchArgs a test hands it, alone on a cluster-only fixture here and on top of other inputs
-// in the sandbox's own tables, so it never assumes what the rest of the arguments hold.
 type dispatchInput struct {
 	input string
 	set   func(*gcp.DispatchArgs)
 }
 
-// dispatchClusterOnlyRefusals is every input the cluster-only mode refuses, one row each, holding
-// a value a consumer would plausibly send. The rows of the tailnet, sign-in and cancel App groups
-// come from the groups' own tables (dispatchSandboxTailnetGroup, dispatchSandboxSignInGroup,
-// dispatchCancelAppGroup). The two tailnet credentials each have a row, since clusterOnly refuses
-// both by name. TestDispatchEveryInputIsLiveOrRefusedUnderClusterOnly holds the table complete
-// against DispatchArgs itself.
 func dispatchClusterOnlyRefusals() []dispatchInput {
 	return slices.Concat(dispatchSandboxTailnetGroup, dispatchSandboxSignInGroup, dispatchCancelAppGroup, []dispatchInput{
 		{"signInWorkspaceDomains", func(a *gcp.DispatchArgs) { a.SignInWorkspaceDomains = []string{"example.net"} }},
@@ -291,7 +259,6 @@ func TestDispatchClusterOnlyRefusesEveryDispatchInput(t *testing.T) {
 			require.Equal(t, row.input, refused.Input)
 		})
 	}
-	// The same inputs unset, which is what a cluster-only consumer sends, resolve.
 	_, err := gcp.ResolveDispatch(dispatchClusterOnlyArgs())
 	require.NoError(t, err)
 }
@@ -322,14 +289,7 @@ func TestDispatchEveryInputIsLiveOrRefusedUnderClusterOnly(t *testing.T) {
 		require.NotEmpty(t, name, "%s carries a pulumi tag", field.Name)
 		inputs = append(inputs, name)
 	}
-	// The six inputs both modes use: clusterOnly itself, region and hostname, which name every
-	// cloud resource, deletionProtection, which guards the cluster as well as the database,
-	// regionalNetwork, which shapes the network half both modes build (false is refused here by a
-	// rule of its own, TestDispatchClusterOnlyTakesRegionalNetworkTrueAndRefusesFalse), and
-	// rbacSecurityGroup, which configures the cluster both modes make
-	// (TestDispatchSetsTheRbacSecurityGroup).
 	covered := []string{"clusterOnly", "region", "hostname", "deletionProtection", "regionalNetwork", "rbacSecurityGroup"}
-	// The resolver rejects retired inputs before deciding whether to build Dispatch.
 	covered = append(covered, "outsideOrigin", "signInOutside", "signInPasskey")
 	for _, row := range dispatchClusterOnlyRefusals() {
 		covered = append(covered, row.input)

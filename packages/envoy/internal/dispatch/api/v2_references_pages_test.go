@@ -32,8 +32,6 @@ func TestEachV2ReferencesListPagesPastItsLimit(t *testing.T) {
 	issue := createReferenceAPIIssue(t, handler, "CORE")
 	other := createReferenceAPIIssue(t, handler, "OPS")
 	otherOwner := "/api/v1/issues/" + other.Key
-	// want is each list's nodes, each with whether its row carries its document's row; names is
-	// the name of each document the issue links to, by its id.
 	want := map[string]map[[2]string]bool{
 		"members":     {},
 		"links":       {{"issue", other.Key}: false},

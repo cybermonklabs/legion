@@ -12,28 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// shapeCount is one shape of a seeded data set and the rows the seed wrote of it.
 type shapeCount struct {
 	name  string
 	count int
 }
 
-// seedShapes is the census of a seeded database: one count for each shape a test of the seed
-// can lose by seeding at a smaller scale, sorted by name. The shapes are
-//
-//   - each table's rows (rowCountsOf), as "table <name>";
-//   - each arm of graph_edges, as assertEveryGraphArmHoldsRows splits the view's own text into
-//     them (graphEdgeArms), as "graph arm <position> <kind>-><to_kind>", the pair being the
-//     arm's literals where it states them;
-//   - each markdown size band's versions as the run counted them (run.bands), as
-//     "size band <band>";
-//   - the comments and the asks of each anchor shape the plan hangs them on (anchorShapes), as
-//     "anchor <shape> comments" and "anchor <shape> asks".
-//
-// Every name is fixed by the schema and the code, never by the draw, so the census of a seed at
-// one scale and the census of a seed at another under the same schema name the same shapes. A
-// smaller scale is a faster test only where it holds a row of every shape the base seed held: a
-// shape that falls to zero is a part of the seed the test no longer exercises.
 func seedShapes(t *testing.T, database *store.Store, run *seedRun) []shapeCount {
 	t.Helper()
 	ctx := context.Background()
@@ -86,12 +69,6 @@ func seedShapes(t *testing.T, database *store.Store, run *seedRun) []shapeCount 
 	return shapes
 }
 
-// assertSeedKeepsItsShapes holds the census of t's seed (seedShapes) to a row of every shape its
-// seed at 0.01 held: each name testdata/seed-shapes-<t.Name()>.txt lists, the census of that seed
-// on the commit its head names, is a shape of shapes with a count above zero. A name the census no
-// longer holds fails as well, since the file then names a part of the seed that nothing reads; a
-// change of the schema or the seed that drops one captures the file again, as its head says. On a
-// failure the whole census is logged, so the reader sees what the smaller data set does hold.
 func assertSeedKeepsItsShapes(t *testing.T, shapes []shapeCount) {
 	t.Helper()
 	test := t.Name()
@@ -123,7 +100,6 @@ func assertSeedKeepsItsShapes(t *testing.T, shapes []shapeCount) {
 			lost = true
 		}
 	}
-	// A file that names no shape would hold the seed to nothing and pass whatever it seeded.
 	if names == 0 {
 		t.Fatalf("%s names no shape, so it holds %s's seed to nothing", path, test)
 	}
@@ -132,8 +108,6 @@ func assertSeedKeepsItsShapes(t *testing.T, shapes []shapeCount) {
 	}
 }
 
-// formatShapes prints a census one "name<TAB>count" line per shape, in its order: seedShapes's
-// census is sorted by name.
 func formatShapes(shapes []shapeCount) string {
 	var out strings.Builder
 	for _, shape := range shapes {
@@ -142,9 +116,6 @@ func formatShapes(shapes []shapeCount) string {
 	return out.String()
 }
 
-// graphEdgeArms is each arm of graph_edges as its own query, in the view's order, as
-// assertEveryGraphArmHoldsRows and seedShapes run them. The arms come from pg_get_viewdef, the
-// view's own text, so they are those of the schema the database holds and not a list kept here.
 func graphEdgeArms(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	var definition string
@@ -159,7 +130,6 @@ func graphEdgeArms(t *testing.T, database *store.Store) []string {
 	return arms
 }
 
-// armRows is how many rows arm, the one at index of graphEdgeArms, answers as its own query.
 func armRows(t *testing.T, database *store.Store, index int, arm string) int {
 	t.Helper()
 	var rows int
@@ -169,8 +139,6 @@ func armRows(t *testing.T, database *store.Store, index int, arm string) int {
 	return rows
 }
 
-// armPair is the kind and the target kind arm states as its literals, and false where it does not
-// state both (armKindLiteral, armToKindLiteral).
 func armPair(arm string) (kind, toKind string, ok bool) {
 	kindLiteral := armKindLiteral.FindStringSubmatch(arm)
 	toKindLiteral := armToKindLiteral.FindStringSubmatch(arm)
@@ -180,15 +148,8 @@ func armPair(arm string) (kind, toKind string, ok bool) {
 	return kindLiteral[1], toKindLiteral[1], true
 }
 
-// sizeBands are the markdown size bands versionBytes draws a version's size in, by the names it
-// counts them under in run.bands. They are listed so that a band no version of a run fell in is
-// counted as zero rather than left out of the census.
 var sizeBands = []string{band1To5KB, band5To10KB, band10To20KB, band100To660KB}
 
-// anchorShapes are the anchors the plan hangs an anchored comment or ask on (planAsks,
-// planComments): the first paragraph of the latest version (firstParagraphBlock) or the first
-// table's body row (TableRow, run.tableRow), in the anchored document the anchor reads are
-// measured on or in another document (documentForAnchor).
 var anchorShapes = []struct {
 	name             string
 	tableRow         bool

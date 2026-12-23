@@ -15,13 +15,8 @@ import (
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
 )
 
-// envoyInfraInImage is where the Envoy image ships envoy-infra (docker/Dockerfile), the path a Job
-// names as its command in place of the image's ENTRYPOINT, envoy-listener.
 const envoyInfraInImage = "/usr/local/bin/envoy-infra"
 
-// buildCommitFlag is the linker flag the Dockerfile stamps every binary of the image with, the
-// image's LEGION_COMMIT as internal/buildversion's commit, which each NATS connection of the binary
-// names after its name (legion@<commit>) for legacy-subjects-gate.sh's census.
 const buildCommitFlag = "-X github.com/sjawhar/envoy/internal/buildversion.commit="
 
 // TestEnvoyInfraInImage checks that the image ships envoy-infra at envoyInfraInImage as an
@@ -40,7 +35,6 @@ func TestEnvoyInfraInImage(t *testing.T) {
 	ctx := context.Background()
 	container, err := testcontainers.Run(ctx, image,
 		testcontainers.WithEntrypoint("sleep", "300"),
-		// The image only sleeps while the command prints its usage.
 		capped(1, 256),
 	)
 	testcontainers.CleanupContainer(t, container)

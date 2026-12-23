@@ -65,8 +65,6 @@ func TestTheDurableCreatorNamesAsTheFamilyTable(t *testing.T) {
 			t.Errorf("%s: CheckFamily for the durable's key = %v; want served %t", c.name, err, c.served)
 		}
 	}
-	// Its owner check is OwnsFamily's for its key: one implementation, alike on its own consumer, its
-	// fixed one, another durable's and an unmarked one.
 	consumer := func(name string, metadata map[string]string) *jetstream.ConsumerInfo {
 		return &jetstream.ConsumerInfo{Name: name, Config: jetstream.ConsumerConfig{Durable: name, Metadata: metadata}}
 	}

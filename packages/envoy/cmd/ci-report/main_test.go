@@ -19,9 +19,6 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
-// quickReadCheck is a spec file's one check of the job go-checks whose test ran and passed in
-// the probe's report.jsonl: a file of it that the reporter reads gives one more line and one more
-// call than probe.stored holds.
 const quickReadCheck = `---
 type: check
 id: a-read-of-one-claim-ends-in-time-here
@@ -66,9 +63,6 @@ func TestEachTestThatRanWritesOneResult(t *testing.T) {
 		}
 	})
 
-	// The step reads the check nodes of the files at its commit, through git, and never the files
-	// of the working tree (R12). A step before it that changes the files and commits nothing
-	// changes no line and no call.
 	for _, row := range []struct {
 		name   string
 		change func(t *testing.T, spec string)
@@ -79,18 +73,14 @@ func TestEachTestThatRanWritesOneResult(t *testing.T) {
 			}
 		}},
 		{"a check's test that the working tree changed after the commit is read as the commit names it", func(t *testing.T, spec string) {
-			// The commit's check names the test that failed; the working tree's names one that passed.
 			replaceIn(t, filepath.Join(spec, "probe.yaml"), "selector: example.com/acme/probe/claims TestTheOwnerStaysAfterARestart\n",
 				"selector: example.com/acme/probe/claims TestTheClaimStaysAfterARestart\n")
 		}},
 		{"a check's job that the working tree changed after the commit is read as the commit names it", func(t *testing.T, spec string) {
-			// The commit gives the check whose test failed to go-checks; the working tree gives it
-			// to lint, which would take its line and its call away.
 			replaceIn(t, filepath.Join(spec, "probe.yaml"), "selector: example.com/acme/probe/claims TestTheOwnerStaysAfterARestart\n  job: go-checks\n",
 				"selector: example.com/acme/probe/claims TestTheOwnerStaysAfterARestart\n  job: lint\n")
 		}},
 		{"a spec file that the working tree added and the commit does not hold is not read", func(t *testing.T, spec string) {
-			// A check of the job whose test ran and passed: read, it would get a line and a call.
 			writeFile(t, filepath.Join(spec, "added.yaml"), quickReadCheck)
 		}},
 	} {
@@ -108,11 +98,6 @@ func TestEachTestThatRanWritesOneResult(t *testing.T) {
 		})
 	}
 
-	// A spec file is a regular file directly in the directory whose name ends in .yaml
-	// (specgraph.IsFile), the rule Dispatch's results route reads a commit's spec directory by. A
-	// spec file of the old markdown form and a node written to a file ending in .yml are no spec
-	// files: each holds a check of the job whose test ran and passed, so either one read would add
-	// a line and a call.
 	t.Run("each entry of the directory at the commit that is not a spec file is a warning, a submodule included", func(t *testing.T) {
 		t.Parallel()
 		spec := copyOf(t, probeSpec)
@@ -133,7 +118,6 @@ Failing example: A read that waits for a lock that nobody holds.
 			t.Fatal(err)
 		}
 		dir, first := checkout(t, spec)
-		// A submodule exists only in the commit: git keeps it as a commit entry of the tree.
 		git(t, dir, "update-index", "--add", "--cacheinfo", "160000,"+first+",.dispatch/spec/module")
 		git(t, dir, "commit", "-q", "-m", "a submodule")
 		commit := strings.TrimSpace(git(t, dir, "rev-parse", "HEAD"))
@@ -191,10 +175,6 @@ Failing example: A read that waits for a lock that nobody holds.
 		expectLines(t, got.stdout, p.stored())
 	})
 
-	// The probe's cached.jsonl is the second of two runs of ./slow/'s TestTheQuickReadEnds, which go
-	// test replayed from its test cache. A build tool's reuse of an unchanged run of the test counts
-	// as a run at the commit (The Spec R48), so its check, the one of web-checks, gets the one call
-	// of the pass that go test replayed, and its line is a stored pass.
 	t.Run("a test of a package that go test replayed from its cache gets the one call of the outcome go test replayed", func(t *testing.T) {
 		t.Parallel()
 		dir, commit := checkout(t, probeSpec)
@@ -240,25 +220,15 @@ func TestEachAnswerOfTheDispatchCommand(t *testing.T) {
 	grantEndedWhy := func(printed string) string { return grantEnded + " The dispatch command printed: " + printed }
 	for _, row := range []struct {
 		name, mode string
-		// code is the reporter's exit status, and counted the end of its last line.
-		code    int
-		lines   []line
-		counted string
-		// grantEnds is how many printed lines name the end of the result grant: their why starts
-		// with "GRANT_NOT_LIVE: ".
-		grantEnds int
+		code       int
+		lines      []line
+		counted    string
+		grantEnds  int
 	}{
-		// The command prints {"landed_without_answer":"<code>"} and exits 0 when the write landed
-		// and its answer is gone: Dispatch's KEY_COMMITTED for a repeat of a write that it stored,
-		// and the client's own ANSWER_LOST for a 2xx whose body it could not read. The reporter
-		// reads each code as a stored result, Dispatch's or not.
 		{"a write that landed with its answer lost is a result: its line says so, with no id, and it is no failure (KEY_COMMITTED)",
 			"landed", 0, p.answered(0, landed(contracts.IdempotencyKeyCommitted)), "3 results written, 0 calls failed", 0},
 		{"a write that landed with its answer lost is a result: its line says so, with no id, and it is no failure (ANSWER_LOST)",
 			"answer-lost", 0, p.answered(0, landed(answerLost)), "3 results written, 0 calls failed", 0},
-		// The command prints {"write_outcome_unknown":"<code>"} and exits 1 when the write went
-		// out and no answer said whether it stored the result: a failure that names the code, and
-		// never a stored result, whatever the command's exit status.
 		{"a write whose outcome is unknown is a failure that names its code, and never a stored result",
 			"unknown", 1, p.answered(1, unknownWhy), "0 results written, 3 calls failed", 0},
 		{"a write whose outcome is unknown is a failure that names its code, and never a stored result, when the command exits 0",
@@ -267,15 +237,6 @@ func TestEachAnswerOfTheDispatchCommand(t *testing.T) {
 			"no-id", 1, p.answered(0, "the dispatch command exited 0 and printed no stored result with an id"), "0 results written, 3 calls failed", 0},
 		{"a write the airlock refused prints its words on each recorded check and exits 1",
 			"refuse", 1, p.answered(1, noPlaceholderLine), "0 results written, 3 calls failed", 0},
-		// The result grant lasts at most 15 minutes from the step's start, and the airlock refuses
-		// each write after its end with its code GRANT_NOT_LIVE, 407 at the CONNECT and inside an
-		// open tunnel, which the command prints as the code of its airlock_refused line. The line of
-		// such a call names the grant's end and the code, and so does the line of a write whose
-		// outcome GRANT_NOT_LIVE left unknown. The reporter reads the code and not the status: the
-		// airlock's 503 at the CONNECT is a grant it could not read just then, and its 407 with
-		// another code is no end of the grant, and the line of each holds the command's words
-		// alone. A write whose outcome a refused tunnel left unknown carries no status, so its line
-		// names both and not the grant's end alone.
 		{"a write refused 407 at the CONNECT names the grant's end and GRANT_NOT_LIVE on its line",
 			"grant-ended", 1, p.answered(1, grantEndedWhy(tunnelRefused407Line)), "0 results written, 3 calls failed", 3},
 		{"a write the airlock refused GRANT_NOT_LIVE inside an open tunnel names the grant's end on its line",
@@ -324,8 +285,6 @@ func TestEachAnswerOfTheDispatchCommand(t *testing.T) {
 		if got.code != 1 {
 			t.Errorf("exit %d, want 1; stderr:\n%s", got.code, got.stderr)
 		}
-		// Each recorded check's why is the error of the start, which names the command: read, it
-		// is set to one text, so the lines compare whole.
 		lines := parseLines(t, got.stdout)
 		const named = "an error that names the command"
 		for i, l := range lines {
@@ -421,7 +380,6 @@ func TestAnInputItCannotReadWritesNoResult(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "ci-report")
 	p := newProbe(t)
-	// refused fails the test unless got is exit 2, with no line, and stderr ends with want.
 	refused := func(t *testing.T, got result, stub stub, want string) {
 		t.Helper()
 		if got.code != 2 || got.stdout != "" || !strings.HasSuffix(got.stderr, want) {
@@ -435,7 +393,6 @@ func TestAnInputItCannotReadWritesNoResult(t *testing.T) {
 		dir := t.TempDir()
 		copyFS(t, filepath.Join(dir, ".dispatch", "spec"), probeSpec)
 		stub := newStub(t)
-		// GIT_CEILING_DIRECTORIES keeps git from finding a repository above the directory.
 		got := runReporter(t, binary, dir, append(stub.env("store"), "GIT_CEILING_DIRECTORIES="+filepath.Dir(dir)), p.args(stub.path)...)
 		if got.code != 2 || got.stdout != "" || strings.Count(got.stderr, "\n") != 1 || !strings.HasPrefix(got.stderr, "ci-report: git rev-parse HEAD: ") {
 			t.Errorf("exit %d, stdout %q, stderr %q; want exit 2, no line on stdout and one line naming git rev-parse HEAD", got.code, got.stdout, got.stderr)
@@ -472,7 +429,6 @@ func TestAnInputItCannotReadWritesNoResult(t *testing.T) {
 	t.Run("a spec directory that the commit holds as a submodule is refused in the reporter's words, and no result is written", func(t *testing.T) {
 		t.Parallel()
 		dir, _ := checkout(t, "")
-		// A submodule's commit is another repository's, so this one holds no object of it.
 		git(t, dir, "update-index", "--add", "--cacheinfo", "160000,"+otherSHA+",.dispatch/spec")
 		git(t, dir, "commit", "-q", "-m", "a submodule where the spec directory goes")
 		commit := strings.TrimSpace(git(t, dir, "rev-parse", "HEAD"))
@@ -495,9 +451,6 @@ func TestAnInputItCannotReadWritesNoResult(t *testing.T) {
 		if !strings.Contains(got.stderr, problem) {
 			t.Errorf("stderr holds no line %q:\n%s", problem, got.stderr)
 		}
-		// Dispatch reads the files with specgraph.Judge too, so the lines are its problems in its
-		// order, the first first. The files show the case: Validate's problem is first in that
-		// order, and Parse's, which Parse finds first, is after it.
 		_, problems := specgraph.Judge(filesOf(t, spec), specgraph.Options{})
 		var want, rules []string
 		for _, p := range problems {
@@ -518,10 +471,6 @@ func TestAnInputItCannotReadWritesNoResult(t *testing.T) {
 		}
 	})
 
-	// The set's bounds are notes.CheckSet's, which every reader of spec files applies from its
-	// listing before it reads a file: more than notes.MaxFiles files, or more than
-	// notes.MaxSetSize bytes in sum, refuses the tree with the shared reader's words, and no file is
-	// read. A git of the test's own, first on PATH, logs each git command the reporter runs.
 	realGit, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
@@ -537,7 +486,6 @@ func TestAnInputItCannotReadWritesNoResult(t *testing.T) {
 		t.Run("a spec directory with "+row.name+" is refused by notes.CheckSet, and no result is written", func(t *testing.T) {
 			t.Parallel()
 			dir, _ := checkout(t, "")
-			// One blob, listed once for each file: the listing holds every size, and git stores one.
 			blob := filepath.Join(t.TempDir(), "blob")
 			writeFile(t, blob, strings.Repeat("x", row.size))
 			sha := strings.TrimSpace(git(t, dir, "hash-object", "-w", blob))
@@ -633,9 +581,6 @@ func TestTheArguments(t *testing.T) {
 		}
 	})
 
-	// A job's step passes each flag from a variable (.github/actions/dispatch-results), so an empty
-	// variable gives the flag with an empty value: refused as a flag left out is, before any call,
-	// and never sent on as an empty --project.
 	t.Run("each required flag left out or given empty exits 2 with the usage", func(t *testing.T) {
 		t.Parallel()
 		all := p.args("dispatch")[:8]
@@ -662,8 +607,6 @@ func TestTheArguments(t *testing.T) {
 	})
 }
 
-// replaceIn replaces the one from in the file at path with to, and fails the test when the file
-// does not hold it, since the row would then not show its case.
 func replaceIn(t *testing.T, path, from, to string) {
 	t.Helper()
 	text, err := os.ReadFile(path)

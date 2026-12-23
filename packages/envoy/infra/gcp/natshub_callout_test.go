@@ -31,8 +31,6 @@ func calloutClusteredHub() *gcp.ClusteredNatsHubArgs {
 	return args
 }
 
-// calloutBlock is the callout's lines of an authorization block Render wrote for keys, the keyed
-// users in their order. It sets no authorization timeout, so nats-server's default of 2 s stands.
 func calloutBlock(keys ...string) string {
 	return "  auth_callout {\n" +
 		`    issuer: "` + calloutIssuer + `"` + "\n" +
@@ -41,14 +39,10 @@ func calloutBlock(keys ...string) string {
 		"  }\n"
 }
 
-// calloutPingLines are the top-level lines core renders after the authorization block beside a
-// callout.
 const calloutPingLines = "# a replica of the auth service that answers nothing is dropped from the callout's queue group within 80 s\n" +
 	"ping_interval: \"20s\"\n" +
 	"ping_max: 2\n"
 
-// privateProjectsTagLines are the lines core renders after the ping lines beside privateProjects:
-// the server tag nats-server copies into each authorization request.
 const privateProjectsTagLines = "# this hub is rendered with privateProjects: nats-server names this tag in each authorization request it sends the auth service\n" +
 	`server_tags: ["envoy-private-projects"]` + "\n"
 
@@ -90,11 +84,6 @@ func TestAHubWithoutTheCalloutRendersNoCalloutLine(t *testing.T) {
 	require.NotContains(t, podAnnotations(values), "envoy-infra.sjawhar.dev/auth-callout")
 }
 
-// clusteredListenerPlacements are the places gcp:ClusteredNatsHub's session listener can be
-// declared, each an edit that adds it to a hub with no tailnet: tailnet.listener, which the tailnet
-// always runs, or the hub's own listener input. Applied to calloutClusteredHub, the tailnet edit
-// gives clusteredArgs behind the callout. A third placement is added here, once, for every test
-// that reads the list.
 func clusteredListenerPlacements() []struct {
 	name string
 	edit func(a *gcp.ClusteredNatsHubArgs)
@@ -232,10 +221,6 @@ func TestClusteredNatsHubRollsThePodsForACalloutChange(t *testing.T) {
 	args.Users[1].Permissions.Publish.Allow = []string{"notifications.>"}
 	require.Equal(t, before, annotation(t, args), "a grant change alone leaves the callout's lines, and the pods, as they were")
 
-	// The server tag is a callout line, so setting privateProjects rolls every pod and removing it
-	// rolls them back: nats-server also reloads server_tags, and each reload decides every callout
-	// connection again, but the roll is what brings a change of these lines to every server at one
-	// known moment, its restart, after the ConfigMap is applied.
 	public := privateClusteredHub()
 	public.PrivateProjects = false
 	untagged := annotation(t, public)

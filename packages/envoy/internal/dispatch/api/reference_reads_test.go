@@ -21,13 +21,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// referenceReadsOf is the path of one read of several records, under version, of reads in order.
 func referenceReadsOf(version string, reads ...string) string {
 	return "/api/" + version + "/reference-reads?" + url.Values{"read": reads}.Encode()
 }
 
-// compactJSON is body as one line of JSON, so two answers of the same value compare equal
-// whatever whitespace their writers ended them with.
 func compactJSON(t *testing.T, body []byte) string {
 	t.Helper()
 	var compacted bytes.Buffer
@@ -247,7 +244,6 @@ func TestAReadOfSeveralRecordsItsClientClosedWritesNoErrorLine(t *testing.T) {
 		s.writeHandlerError(w, r, fmt.Errorf("read comment %s: %w", r.PathValue("id"), r.Context().Err()))
 	})
 	s.referenceReads = mux
-	// The route's query as register's decoder reads it, which the handler reads (v2Query).
 	row := madeUpRow()
 	row.Query, row.List = referenceReadsQuery{}, listBounds{Default: referenceTargetsMax, Max: referenceTargetsMax}
 	route := madeUpV2Route(row)

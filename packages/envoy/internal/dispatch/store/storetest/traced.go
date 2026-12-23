@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// reopenedPool opens a second pool on pool's database, from the configuration pool was opened
-// with and whatever change configure makes to a copy of it, and closes it after t ends
-// (closeThroughTheSharedWait). The production pool is built in store.Open and is not a seam a test
-// may configure, so every test that needs a pool of its own shape opens it here: Traced, Reopened,
-// SingleConnection and SecondProcess.
 func reopenedPool(t testing.TB, pool *store.Pool, configure func(*pgxpool.Config)) *store.Pool {
 	t.Helper()
 	config := pool.Config()
@@ -188,7 +183,6 @@ func NewCommitBetweenReads(tables ...string) *CommitBetweenReads {
 	return &CommitBetweenReads{tables: tables}
 }
 
-// commitsAtEnd marks the context of the statement whose end runs the armed commit.
 type commitsAtEnd struct{}
 
 func (c *CommitBetweenReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {

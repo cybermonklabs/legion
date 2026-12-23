@@ -238,8 +238,6 @@ func (m pairedMove) tookAllOfIt(t *testing.T, moved Enrollment) {
 	if left := readCarryState(t, m.svc, m.old.ID); !left.Ended || left.Dormant || left.LiveGrants != 0 || left.Pending != 0 {
 		t.Fatalf("the replaced pod is %+v, want it ended, no longer dormant and holding nothing, so the carry sweep has nothing of it to revoke", left)
 	}
-	// The grant's request moves beside the pending one: insertLiveGrant writes the granted
-	// request its grant was issued for, and the session rule moves every request off the row.
 	want := []adoption{{From: m.old.ID, Rule: "session", Grants: 1, Requests: 2, Withheld: 1}}
 	if got := adoptionsOf(t, m.svc, moved.ID); !slices.Equal(got, want) {
 		t.Fatalf("the moved account's pod has enrollment.adopted rows %+v, want %+v: the paired take is the session rule's, with its trail", got, want)
@@ -355,10 +353,6 @@ func TestASessionNameAnotherPrincipalHoldsIsRefusedAndTakesNothing(t *testing.T)
 			if !strings.Contains(err.Error(), session) {
 				t.Fatalf("the refusal reads %q, want it to name the session %s the caller reached for", err, session)
 			}
-			// The refusal gives the refused caller nothing of whoever holds the name: neither the
-			// principal the broker recorded nor the login or account inside it, which is the half
-			// a reader would recognise. What the refusal says beyond the session is nobody's to
-			// depend on, so none of its wording is pinned here.
 			_, identity, split := strings.Cut(held, ":")
 			if !split || identity == "" {
 				t.Fatalf("the first principal reads %q, want <kind>:<identity>: both halves are measured against the refusal", held)
@@ -449,8 +443,6 @@ func TestAPodsEnrollmentAndTheExchangeHoldItsNameUnderTheSameAccount(t *testing.
 	svc := newService(t)
 	issuer, key := withPodVerifier(t, svc)
 	const subject = "system:serviceaccount:legion:worker"
-	// The exchange as the cluster's deployment lists this account: the entry fixes no session
-	// name, so the name the pod asks under is the name it writes, which is the name it enrols.
 	set, err := kubernetesPods([]kubernetes.AccountEntry{{Account: subject, Project: "LEGION", Person: "ada@example.com"}})
 	if err != nil {
 		t.Fatalf("exchange.NewSet: %v", err)
@@ -479,7 +471,6 @@ func TestAPodsEnrollmentAndTheExchangeHoldItsNameUnderTheSameAccount(t *testing.
 		if got := sessionNameHolder(t, svc, session); got != claims.Principal {
 			t.Fatalf("the name %s is held by %q, want the exchange's own %q", session, got, claims.Principal)
 		}
-		// And the exchange's own claim of the name the enrolment has bound is no refusal.
 		if _, err := binder.BindSession(ctx, session, claims.Principal, false, hour); err != nil {
 			t.Fatalf("the pod's trade under the name it enrolled = %v, want it claimed: the pod exchanges under its own name after enrolling", err)
 		}

@@ -2,9 +2,6 @@ package asof
 
 import "slices"
 
-// askStateTypes are the events whose payload is the whole ask (model.AskEventPayload, flat, and
-// the edit's and the answer's payloads that embed it). The follower events carry no ask and are
-// not among them.
 var askStateTypes = []string{
 	"ask.opened", "ask.answered", "ask.edited", "ask.resolved",
 	"ask.handed_back", "ask.asked_of", "ask.anchor_refreshed",
@@ -17,11 +14,6 @@ var askStateTypes = []string{
 // compares created_at, as askEvents does (ownEvents says why).
 func AskStateTypes() []string { return slices.Clone(askStateTypes) }
 
-// askEvents is the read of the state events of the ask whose id the expression id gives, by the
-// id in their payload, through events_ask_state: ownEvents, dated, since that index's predicate
-// holds created_at is not null. It names every state type, and a read of one of them tests its
-// type outside, as rewriteAfterCut does, so that each read of an ask's state takes that index: a
-// list of ask.opened alone implies the predicate of events_ask_payload_id too.
 func askEvents(id string) string { return ownEvents("id", id, askStateList, true) }
 
 // AskEventsAtCut is a from item for a read at a cut of the events of each ask whose id the text[]
@@ -121,12 +113,8 @@ func AsksWordingUnknownSQL(ids, cut string) string {
 	end`
 }
 
-// askWording is the wording of an ask as four SQL expressions: its question, its options (a JSON
-// array), whether it takes several options, and its urgency.
 type askWording struct{ question, options, multiple, urgency string }
 
-// askWordingOf is the wording that the JSON object payload holds, as the asks shadow gives it:
-// each key that a payload of an older shape lacks reads as the column's default.
 func askWordingOf(payload string) askWording {
 	return askWording{
 		question: `coalesce(` + payload + `->>'question', '')`,
@@ -136,10 +124,6 @@ func askWordingOf(payload string) askWording {
 	}
 }
 
-// The wordings that AsksWordingUnknownStatement compares: the ask's at the cut, of its newest
-// state event at the cut (s), which the asks shadow gives too; its row's (r); and the previous
-// wording of its first edit after the cut (n), where each part that the edit does not record is
-// the wording at the cut's.
 var (
 	askWordingAt            = askWordingOf(`s.payload`)
 	askWordingOfTheRow      = askWording{question: `r.question`, options: `r.options`, multiple: `r.multiple`, urgency: `r.urgency`}
@@ -151,26 +135,18 @@ var (
 	}
 )
 
-// askWordingDiffers is the SQL test that wording a is not wording b, the options of each read
-// with no part id (optionsWithoutIDs).
 func askWordingDiffers(a, b askWording) string {
 	return `((` + a.question + `, ` + optionsWithoutIDs(a.options) + `, ` + a.multiple + `, ` + a.urgency + `) is distinct from (` +
 		b.question + `, ` + optionsWithoutIDs(b.options) + `, ` + b.multiple + `, ` + b.urgency + `))`
 }
 
-// optionsWithoutIDs is the JSON array of options options with no id in any option, in their
-// order.
 func optionsWithoutIDs(options string) string {
 	return `(select coalesce(jsonb_agg(o.value - 'id' order by o.ordinality), '[]'::jsonb)
 		from jsonb_array_elements(` + options + `) with ordinality o)`
 }
 
-// commentCreatedTypes are the events that create a comment: comment.created, and comment.answered,
-// which a delivery callback's reply is created with (api/comment_delivery.go).
 var commentCreatedTypes = []string{"comment.created", "comment.answered"}
 
-// The type lists of the asks' shadows and of the creating events of a comment as SQL lists
-// (sqlList), each quoted once.
 var (
 	askStateList       = sqlList(askStateTypes)
 	askFollowerList    = sqlList(askFollowerTypes)
@@ -185,37 +161,6 @@ var (
 // AsksWordingUnknownStatement: a block id that the backfill wrote leaves the ask's wording known.
 var AskAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("asks", askEvents)
 
-// asksShadow is decision 2's asks: the newest ask.* payload of each ask at the cut, by event id,
-// the follower events excepted. An ask none of whose events is at the cut did not exist then.
-// Columns no write changes after the insert (id, issue_key, author, created_at, artifact_id, kind,
-// written_version, which its insert trigger sets) are the row's. Every other column is the
-// payload's, a key a payload of an older shape lacks reading as the column's default (asked_of,
-// asked_of_by and asked_of_at before event 438,269), with these exceptions:
-//   - block_artifact_id: the payload's block_artifact.id where the payload carries one; the
-//     payload carries the field only where its writer hydrated it, so elsewhere the row's.
-//   - search: what the asks_search trigger computes, from the question, options and answer at
-//     the cut.
-//   - handed_back_reply_id: no payload carries it. A hand-back records the thread's newest reply
-//     as it runs, under the owner lock every reply takes (handBackApprovalAsk, api/reviews.go), so
-//     at the cut it is the reply whose creating event is the last of the ask's thread before the
-//     newest ask.handed_back at the cut (one owner's events commit in id order); null when no
-//     hand-back is at the cut.
-//   - approval: the payload's as written. An approval written before event 186,599 holds no
-//     documents, which migration 20261102110100 filled in the row with no event: the field is
-//     absent at such a cut (reason B).
-//   - node_kind and node_address: none. A read of the present takes the answer state of an ask
-//     whose row names its node from that node (asks.NodeAnswerColumn, asks.NodeAnswer), and a
-//     read at a cut takes it from this shadow: the node's tuples give no answer state that the
-//     boot step's backfill folded into one fact, and every write of an answer state appends the
-//     ask's state event with the row that the node projects into (asks.Settle). So the shadow
-//     names no node, every read at a cut reads the answer off the row, and no read at a cut reads
-//     a tuple (graph_tuples' shadow, noRowAtAnyCut, which holds none).
-//   - answer and resolution: the payload's, laid as a read of the present lays the node's over the
-//     row (asks.NodeAnswer.ApplyTo) where the present row names its node: the answer only on an
-//     ask answered at the cut, and the resolution only on one resolved then. The row keeps an
-//     answer when its ask is reopened, handed back or resolved, and its node does not. A row that
-//     names no node, one past the store's bound (graphstore.AskFacts) among them, is read as its
-//     row holds it at the present, and so the payload's are given whole.
 func asksShadow(cut string) string {
 	question, options := askWordingAt.question, askWordingAt.options
 	answer := jsonValue(`s.payload->'answer'`)
@@ -267,16 +212,6 @@ func asksShadow(cut string) string {
 	) s`
 }
 
-// askFollowersShadow is decision 2's ask_followers: of each ask, the sessions that followed it at
-// the cut. Every follow is one of three writes, each in a transaction that appends the event
-// read here: a session that opens the ask (ask.opened, its author), a session that writes in its
-// thread (the reply's comment.created or comment.answered, its author), and a follow or an
-// unfollow (ask.follower_added, ask.follower_removed; a renewed approval request appends
-// ask.follower_added for its session). The insert keeps the first follow's time (on conflict do
-// nothing, asks/followers.go), so since is the earliest follow after the session's last unfollow
-// at the cut, and a session whose last word at the cut is an unfollow follows not. It names no
-// follower node (node_kind and node_address), as the asks shadow names no ask node: no read at a
-// cut reads a tuple.
 func askFollowersShadow(cut string) string {
 	return `select a.id as ask_id, f.session_id as session_id, f.since as since,
 		null::text as node_kind, null::text as node_address
@@ -308,21 +243,12 @@ func askFollowersShadow(cut string) string {
 	where f.since is not null`
 }
 
-// askFollowerTypes are the events of a follow and an unfollow, which name the ask as ask_id in
-// their payload. The predicate of the partial index events_ask_follower names exactly these
-// types, in this order, so that the planner can prove that the index serves askFollowersShadow's
-// read of them: a change here needs a new index.
 var askFollowerTypes = []string{"ask.follower_added", "ask.follower_removed"}
 
 // AskFollowerTypes are the event types the ask followers shadow reads a follow and an unfollow
 // from, in the order of the predicate of events_ask_follower.
 func AskFollowerTypes() []string { return slices.Clone(askFollowerTypes) }
 
-// commentCreatedEvent is the event that created the comment aliased comment: its id, its
-// created_at and its payload, read by the comment's id in their payload (postEvents), at or
-// before cut when cut is not empty, the time tested, the order and the limit outside that read. It
-// is one row, for a lateral join: PostgreSQL keeps no statistics of payload->>'id', and a plain
-// join of the comments to their events it plans as a hash of every comment.created.
 func commentCreatedEvent(comment, cut string) string {
 	bound := ""
 	if cut != "" {

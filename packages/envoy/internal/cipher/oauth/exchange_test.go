@@ -614,8 +614,6 @@ func TestAWorkflowTokenIsRefusedTheSecondTime(t *testing.T) {
 	if status != http.StatusBadRequest || body["error"] != "invalid_request" {
 		t.Fatalf("the second exchange of one workflow token = %d %v, want 400 invalid_request", status, body)
 	}
-	// A fresh run presents a fresh token, and is the same workflow, so it writes under the same
-	// session name.
 	fresh := f.workflowToken(t, "4243", nil)
 	f.exchanged(t, exchangeForm(fresh, oauthwire.SubjectTokenTypeGitHub, "ci-release"), key)
 }
@@ -676,8 +674,6 @@ func TestASessionNameAnotherPrincipalHoldsIsRefused(t *testing.T) {
 	t.Parallel()
 	f := newExchangeFixture(t, func(*oauth.Config) {})
 	key := newKey(t)
-	// Both pods are registered for what they ask: the refusal below is the claim on the name, not
-	// a missing registration, and a registration names no holder.
 	f.registers(t, account, "pod-uid-1", "implementer-g1")
 	f.registers(t, otherAccount, "pod-uid-2", "implementer-g1")
 	f.registers(t, otherAccount, "pod-uid-2", "implementer-g2")
@@ -1212,8 +1208,6 @@ func TestAnotherPrincipalIsRefusedANameAfterItsHoldersTokenLapses(t *testing.T) 
 	before := time.Now().UTC()
 	first := f.exchanged(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, role), key)
 	after := time.Now().UTC()
-	// The library sets the token's expiry during the trade, the lifetime past a moment between
-	// before and after; a second either way is slack.
 	minted := f.storedExpiry(t, first)
 	if earliest, latest := before.Add(lifetime-time.Second), after.Add(lifetime+time.Second); minted.Before(earliest) || minted.After(latest) {
 		t.Errorf("the holder's token is stored to expire at %s, want the fixture's access lifetime, %v, past its trade, between %s and %s", minted, lifetime, earliest, latest)
@@ -1225,8 +1219,6 @@ func TestAnotherPrincipalIsRefusedANameAfterItsHoldersTokenLapses(t *testing.T) 
 	if want := minted.Add(oauthstore.SessionRetention); claimed.Before(want.Add(-time.Second)) || claimed.After(want.Add(time.Second)) {
 		t.Errorf("the holder's claim on %s runs out at %s, want SessionRetention past its token's stored expiry, %s", role, claimed, want)
 	}
-	// The token lapses in the store (expire), which is what fosite reads its life from, so no
-	// clock has to pass its expiry.
 	f.expire(t, first)
 	if answer, err := f.provider.IntrospectAs(context.Background(), first, testReader); err != nil || answer.Active {
 		t.Fatalf("Introspect of the holder's token past its lifetime = %+v, %v, want it lapsed", answer, err)
@@ -1268,8 +1260,6 @@ func TestANameAnEntryFixesIsRefusedToEveryOtherCaller(t *testing.T) {
 		status, body := f.exchange(t, exchangeForm(machine, oauthwire.SubjectTokenTypeAccessToken, session), key)
 		refusedTheName(t, status, body, session)
 	}
-	// Registered for the name, so what refuses the pod of the other account is the entry that
-	// fixes the name for the daemon's account, which no registration of another pod touches.
 	f.registers(t, otherAccount, "pod-uid-other", fixed)
 	status, body := f.exchange(t, exchangeForm(f.podTokenOf(t, otherAccount, "pod-uid-other"), oauthwire.SubjectTokenTypeKubernetes, fixed), key)
 	refusedTheName(t, status, body, fixed)
@@ -1311,9 +1301,6 @@ func TestARePointedNameIsItsNewEntrysWhicheverReplicaReservesLast(t *testing.T) 
 			{Repository: repository, Workflow: workflow, Ref: ref, Project: project, Person: person},
 			{Repository: repository, Workflow: deployWorkflow, Ref: ref, Project: project, Person: person, Session: deploySession},
 		}))
-	// On the new configuration the first account's entry fixes no name, so its pod is registered
-	// for the one it asks for below: what refuses it there is the entry that now fixes that name for
-	// another account, and not a missing registration.
 	next.registers(t, daemonAccount, "pod-uid-daemon", pointed)
 	next.introspectsAs(t, otherToken(next), pointed, otherPerson, otherProject)
 
@@ -1349,8 +1336,6 @@ func TestAPrincipalReclaimsItsOwnNameAsOftenAsItLikes(t *testing.T) {
 	const role = "019a-role-session"
 	var token string
 	for _, uid := range []string{"pod-uid-1", "pod-uid-1", "pod-uid-relaunched", "pod-uid-1", "pod-uid-relaunched"} {
-		// Each pod of the account is registered for the name as its deployment starts it; a
-		// relaunch is a second uid registered for the same name, which is why the name survives it.
 		f.registers(t, account, uid, role)
 		token = f.exchanged(t, exchangeForm(f.podToken(t, uid, nil), oauthwire.SubjectTokenTypeKubernetes, role), key)
 		f.introspectsAs(t, token, role, person, project)
@@ -1363,7 +1348,6 @@ func TestAPrincipalReclaimsItsOwnNameAsOftenAsItLikes(t *testing.T) {
 	if err := f.pool.QueryRow(context.Background(), `select expires_at from oauth_session_bindings where session = $1`, role).Scan(&claimed); err != nil {
 		t.Fatalf("read the claim: %v", err)
 	}
-	// The answer's exp is whole seconds, so the claim lies within a second of it either way.
 	if issued := time.Unix(answer.ExpiresAt, 0).Add(oauthstore.SessionRetention); claimed.Before(issued.Add(-time.Second)) || claimed.After(issued.Add(time.Second)) {
 		t.Errorf("the claim runs out at %s, want SessionRetention past the issued token's expiry, %s", claimed, issued)
 	}
@@ -1410,8 +1394,6 @@ func TestIntrospectingATokenTheBrokerCannotStandBehind(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			if token == expired {
-				// The library set its expiry during its trade, the lifetime past a moment between
-				// before and after; a second either way is slack.
 				if earliest, latest := before.Add(lifetime-time.Second), after.Add(lifetime+time.Second); minted.Before(earliest) || minted.After(latest) {
 					t.Errorf("the token was minted to expire at %s, want the fixture's access lifetime, %v, past its trade, between %s and %s", minted, lifetime, earliest, latest)
 				}
@@ -1442,8 +1424,6 @@ func TestIntrospectingALiveTokenWithACharacterAddedIsNotLive(t *testing.T) {
 	ctx := context.Background()
 	f.registers(t, account, "pod-uid-1", "implementer-g1")
 	token := f.exchanged(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), newKey(t))
-	// The control: the token as it was minted is live, so each refusal below is the added
-	// character's.
 	if live := f.introspected(t, token); !live.Active {
 		t.Fatalf("Introspect of the token as minted = %+v, want it live", live)
 	}
@@ -1565,8 +1545,6 @@ func TestIntrospectingATokenWhoseRowDoesNotDecodeIsABrokerFailure(t *testing.T) 
 	ctx := context.Background()
 	f.registers(t, account, "pod-uid-1", "implementer-g1")
 	token := f.exchanged(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), newKey(t))
-	// The control: the token's row as it was written is live, so the failure below is the
-	// rewrite's.
 	if live := f.introspected(t, token); !live.Active {
 		t.Fatalf("Introspect of the token as minted = %+v, want it live", live)
 	}
@@ -1989,9 +1967,6 @@ func TestATokenStoredBeforeTheListIsNotLive(t *testing.T) {
 		t.Fatalf("Introspect of a machine login's own token = %+v, %v; want live with neither project claim", answer, err)
 	}
 
-	// A person token stored before the list wrote its scope and no project claim at all, which
-	// meant then what an empty list means now: it is read as the person token naming no project
-	// it always was, so a deployment with no private project keeps every such token live.
 	boxKey := newKey(t)
 	traded := f.exchanged(t, exchangeForm(f.devBoxToken(t, boxKey, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), boxKey)
 	tag, err = f.pool.Exec(ctx, `update oauth_access_tokens set request = request #- '{session,extra,projects}'
@@ -2074,8 +2049,6 @@ func TestANamedTradeMintsAsTodayWithNoProjectAccess(t *testing.T) {
 	unchecked.introspectsProjects(t, unchecked.exchanged(t, exchangeForm(unchecked.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key),
 		oauthwire.ProjectScopeNamed, []string{project})
 
-	// A person's list, though, is never minted unchecked: with no check configured, a trade
-	// naming a project is refused naming the setting that would check it.
 	status, body := unchecked.exchange(t, withProjects(exchangeForm(unchecked.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), "PRIV"), key)
 	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "BROKER_PROJECT_ACCESS_URL")
 }
@@ -2558,7 +2531,6 @@ func TestTheNamedPodGrantsIssueCreateAcrossDynamicSessionsAndDropsItOnRead(t *te
 			Account: controllerAccount, Project: project, Person: person, IssueCreatePod: controllerPod,
 		})
 	})
-	// controllerToken is the token of controllerAccount's pod named controllerPod, of uid.
 	controllerToken := func(uid string) string {
 		return f.podToken(t, uid, func(claims map[string]any) {
 			claims["sub"] = controllerAccount

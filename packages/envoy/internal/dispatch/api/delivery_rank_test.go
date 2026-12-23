@@ -114,7 +114,6 @@ func TestDeliveryRankRouteComparesHoldersWithoutUnreadableInputs(t *testing.T) {
 	}
 	rig.makePrivate(t)
 	seedExec(t, rig.database, "lender sequence", `update issues set last_seq = 800003123 where key = $1`, hidden)
-	// The lower issue is both returned and holding; it must not be above itself.
 	request := deliveryRankRequest{
 		Returned: []string{low}, Starting: []string{waiter}, Holding: []string{borrower, low}, Waiting: []string{waiter},
 	}
@@ -179,7 +178,6 @@ func TestDeliveryRankRouteReadsOnlyReadableInputs(t *testing.T) {
 	for issue, rank := range map[string]string{lender: "a", middle: "m", candidate: "z"} {
 		setBoardRank(t, rig.database, issue, rank)
 	}
-	// Use distinct sequences so the raw-byte check can distinguish a leak from visible inputs.
 	seedExec(t, rig.database, "lender sequence", `update issues set last_seq = 800001123 where key = $1`, lender)
 	publicProjectSeq := rankProjectSeq(t, rig.database, privateTestProject)
 
@@ -273,7 +271,6 @@ func TestDeliveryRankRouteRefusesBadInputAndWrongScope(t *testing.T) {
 	}
 }
 
-// setBoardRank puts issue at board place rank, written straight to its row.
 func setBoardRank(t *testing.T, db *store.Store, issue, rank string) {
 	t.Helper()
 	seedExec(t, db, "the board rank of "+issue, `update issues set rank = $2 where key = $1`, issue, rank)
@@ -288,8 +285,6 @@ func rankProjectSeq(t *testing.T, db *store.Store, project string) int64 {
 	return seq
 }
 
-// requireDeliveryRank fails t unless response is a decision of project by board rank alone with
-// bands and a snapshot time.
 func requireDeliveryRank(t *testing.T, response *httptest.ResponseRecorder, project string, bands []deliveryrank.BandEntries) deliveryRankDecision {
 	t.Helper()
 	if response.Code != http.StatusOK {

@@ -70,7 +70,6 @@ func TestConnectOwningStreamStillReconcilesTheDeployedStream(t *testing.T) {
 // of the test's (reachThroughTestProxy), which is handed the server as the URL writes it.
 func TestConnectOwningStreamRefusesANATSServerThatIsNotThisMachines(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv
-	// (bus.AllowRemoteEnvVar, and bus.SOCKS5ProxyEnvVar through reachThroughTestProxy).
 	uri := testnats.URL(t)
 	js := deployStream(t, uri)
 	before := streamConfig(t, js)
@@ -94,7 +93,6 @@ func TestConnectOwningStreamRefusesANATSServerThatIsNotThisMachines(t *testing.T
 		t.Fatalf("stream subjects = %v, want the deployed %v", after.Subjects, before.Subjects)
 	}
 
-	// The deployment says so, and the start reconciles that server as it always did.
 	t.Setenv(bus.AllowRemoteEnvVar, "1")
 	proxy := reachThroughTestProxy(t, uri)
 	client, err := bus.ConnectOwningStream([]string{remote})
@@ -171,7 +169,6 @@ func TestConnectRefusesANATSServerThatIsNotThisMachines(t *testing.T) {
 // (reachThroughTestProxy), which is handed the server as the URL writes it.
 func TestConnectReachesANonLocalNATSWhenTheRunSaysSo(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv
-	// (bus.AllowRemoteEnvVar, and bus.SOCKS5ProxyEnvVar through reachThroughTestProxy).
 	uri := testnats.URL(t)
 	js := deployStream(t, uri)
 	before := streamConfig(t, js)
@@ -197,7 +194,6 @@ func TestConnectReachesANonLocalNATSWhenTheRunSaysSo(t *testing.T) {
 // ConnectOwningStream and Dial alike. Every case fails before it dials.
 func TestAHandedEnvironmentReplacesTheProcessEnvironment(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv
-	// (bus.AllowRemoteEnvVar), which is the environment the row reads back.
 	const remote = "nats://nats.example:4222"
 	t.Setenv(bus.AllowRemoteEnvVar, "1")
 	t.Setenv("NATS_NKEY_SEED_FILE", filepath.Join(t.TempDir(), "the process's seed"))
@@ -287,18 +283,11 @@ func TestASetProxyIsRemoteReach(t *testing.T) {
 	if got := len(fake.Requests()); got != len(connects) {
 		t.Fatalf("the proxy received %d requests, want one for each of the %d connects", got, len(connects))
 	}
-	// The count the refusals above read as zero counts these connects, so a refusal that dialled the
-	// proxy first would have shown there.
 	if accepted := fake.Accepted(); accepted < int64(len(connects)) {
 		t.Fatalf("the proxy accepted %d connections after %d connects through it, want at least %d", accepted, len(connects), len(connects))
 	}
 }
 
-// remoteLookingURL is uri, its scheme, user info and port kept, naming 192.0.2.1 as its host: an
-// address of RFC 5737's TEST-NET-1, which the refusal reads as another machine's NATS and on which
-// no server answers. No address of this machine stands in for it, since CI's sandbox gives the
-// test loopback alone. It starts nothing: a connect the refusal lets through reaches the NATS the
-// test started only through a proxy that carries it there (reachThroughTestProxy).
 func remoteLookingURL(t *testing.T, uri string) string {
 	t.Helper()
 	_, port, err := net.SplitHostPort(hostOf(t, uri))
@@ -312,16 +301,8 @@ func remoteLookingURL(t *testing.T, uri string) string {
 	return remote
 }
 
-// refusalBound is how long refusedAtOnce waits for a connect to return. A refusal reads the URL
-// and dials nothing, so it returns at once. A missed refusal makes the bus's ten attempts a second
-// apart, nine seconds at least, and outside a sandbox each dial of TEST-NET-1 waits out the bus's
-// connect timeout, five seconds: either way it is still dialling at this bound.
 const refusalBound = 5 * time.Second
 
-// refusedAtOnce runs connect on a goroutine of its own and returns its error, and fails t where
-// connect has not returned within refusalBound. A refusal is otherwise waited for with
-// testwait.Receive, which sets no span of its own; this wait keeps one so that a missed refusal
-// fails fast, rather than after the attempts of a connect that dials.
 func refusedAtOnce(t *testing.T, connect func() error) error {
 	t.Helper()
 	answer := make(chan error, 1)
@@ -333,9 +314,6 @@ func refusedAtOnce(t *testing.T, connect func() error) error {
 	return err
 }
 
-// reachThroughTestProxy sends every bus connection of the process through a SOCKS5 server of the
-// test's own, which carries each to the server at uri whatever address its request names
-// (testsocks5.Start), and returns that server. It sets bus.SOCKS5ProxyEnvVar with t.Setenv.
 func reachThroughTestProxy(t *testing.T, uri string) *testsocks5.Server {
 	t.Helper()
 	proxy := testsocks5.Start(t, hostOf(t, uri))
@@ -343,9 +321,6 @@ func reachThroughTestProxy(t *testing.T, uri string) *testsocks5.Server {
 	return proxy
 }
 
-// requireProxiedAsWritten fails t unless proxy received at least one request and every one named
-// remote's own host and port as an IPv4 address (address type 0x01): the connect handed the proxy
-// the server as the URL writes it.
 func requireProxiedAsWritten(t *testing.T, proxy *testsocks5.Server, remote string) {
 	t.Helper()
 	want := testsocks5.Request{AddressType: 0x01, Address: hostOf(t, remote)}
@@ -355,11 +330,6 @@ func requireProxiedAsWritten(t *testing.T, proxy *testsocks5.Server, remote stri
 	}
 }
 
-// checkRefusal fails t unless err, a connect's refusal of remote, the one URL of its list, names
-// the URL by its position and the override, and carries none of remote: the refusal is logged, so
-// it names no part of the URL. nats.go authenticates with a URL's userinfo, a user name alone as a
-// token and user:password as a password, so either part is a secret, and a URL's host can be a
-// piece of a credential a comma split (refuseRemoteNATS).
 func checkRefusal(t *testing.T, err error, remote string) {
 	t.Helper()
 	parsed, parseErr := url.Parse(remote)
@@ -385,10 +355,6 @@ func checkRefusal(t *testing.T, err error, remote string) {
 		if part == "" {
 			continue
 		}
-		// Each part as a whole token, not a substring: the test server's accounts are tN with the
-		// password tN, short enough to sit inside an unrelated word of the refusal. The edges are
-		// (^|\W) and (\W|$) rather than \b, which finds no boundary beside a part that starts or
-		// ends with a non-word character.
 		token := regexp.MustCompile(`(^|\W)` + regexp.QuoteMeta(part) + `(\W|$)`)
 		if token.MatchString(refusal) {
 			t.Errorf("refusal %q carries the %s %q of %s", refusal, name, part, remote)

@@ -14,20 +14,13 @@ import (
 	"testing"
 )
 
-// repairMentionPackages are the packages whose production files the mention search reads, as
-// paths in the module.
 var repairMentionPackages = []string{"cmd/listener", "internal/session", "internal/store", "internal/bus"}
 
-// repairMentionPhrase is the mention search's phrase on one line; repairMentionWrap is the same
-// phrase with its line broken between the two words inside a // comment.
 var (
 	repairMentionPhrase = regexp.MustCompile(`(?i)next (heartbeat|registration)`)
 	repairMentionWrap   = regexp.MustCompile(`(?im)next[ \t]*\n[ \t]*//[ \t]*(heartbeat|registration)`)
 )
 
-// repairMentionKey is what a mention is keyed by, as repairMention keys it: the file as a path in
-// the module, the declaration that encloses it, the sentence that holds it, and whether the phrase
-// wraps across a line break.
 type repairMentionKey struct {
 	file, function, sentence string
 	wrapped                  bool
@@ -41,15 +34,6 @@ func (k repairMentionKey) String() string {
 	return fmt.Sprintf("%s, %s%s: %q", k.file, k.function, wrapped, k.sentence)
 }
 
-// repairMention is one place where the production code of cmd/listener, internal/session,
-// internal/store or internal/bus leaves a repair to a session's later registration, which a
-// registration that takes the unchanged path no longer makes: a mention of the phrase "next"
-// followed by "heartbeat" or "registration", on one line or wrapped across a comment's line break.
-// It is keyed by file (its path in the module), the declaration that encloses it (function,
-// Type.Method, or Type.Field) and the sentence that holds it, its comment lines joined by single
-// spaces or, for a mention in a string, the string itself; wrapped marks one the phrase wraps
-// across a line break of. It is linked to the cause of a full registration that makes the repair
-// (cause), or says why it leaves none (noRepair).
 type repairMention struct {
 	file, function, sentence string
 	wrapped                  bool
@@ -57,9 +41,6 @@ type repairMention struct {
 	noRepair                 string
 }
 
-// repairMentions is every such mention, one row for each, so a sentence that holds two has two
-// rows. It lives in this test file, so the search that checks it reads every non-test Go file of
-// the four packages.
 var repairMentions = []repairMention{
 	{file: "cmd/listener/api.go", function: "roleSetHandler", sentence: "A narrowing that did not land by then is logged at WARN naming the role, the lane and both sessions, and the lane stays on the former holder's consumer until its next registration (a heartbeat, at most 90 s) or its relay's restart.", wrapped: true, cause: causeFormerHolderUnnarrowed},
 	{file: "cmd/listener/api.go", function: "roleSetHandler", sentence: "An edge relay holds the session's frames to the projects of the token this replica admitted it on (edgeAdmissions), and relays nothing to a session it admitted none of, so the claim records the admission of its own token first, as a registration does (subscribeHandler): the relay the refresh starts here has it, and the session's messages keep reaching it before its next registration.", noRepair: "the role claim records the admission of its own token, as a registration does"},
@@ -243,15 +224,11 @@ func TestEveryRepairLeftToTheNextRegistrationHasACause(t *testing.T) {
 	}
 }
 
-// foundRepairMention is one mention the search found: its key and the line the phrase starts on.
 type foundRepairMention struct {
 	key  repairMentionKey
 	line int
 }
 
-// repairMentionsIn is every mention in the Go file at path, which is file in the module. It fails
-// the test for a line on which either search finds more mentions than the comments and strings
-// the keying reads hold.
 func repairMentionsIn(t *testing.T, path, file string) []foundRepairMention {
 	t.Helper()
 	source, err := os.ReadFile(path)
@@ -285,7 +262,6 @@ func repairMentionsIn(t *testing.T, path, file string) []foundRepairMention {
 		return true
 	})
 
-	// Both searches as the lines read them, against what the keying found on each line.
 	searched := map[[2]int]int{}
 	for index, line := range strings.Split(string(source), "\n") {
 		if n := len(repairMentionPhrase.FindAllStringIndex(line, -1)); n > 0 {
@@ -315,9 +291,6 @@ func repairMentionsIn(t *testing.T, path, file string) []foundRepairMention {
 	return mentions
 }
 
-// commentRepairMentions is every mention in group: the phrase in the group's lines joined by one
-// space, each line with its comment marker and its surrounding white space taken off, so a phrase
-// broken across two // lines is found as one, and marked wrapped.
 func commentRepairMentions(fset *token.FileSet, parsed *ast.File, file string, group *ast.CommentGroup) []foundRepairMention {
 	var lines []string
 	var lineNumbers []int
@@ -335,7 +308,6 @@ func commentRepairMentions(fset *token.FileSet, parsed *ast.File, file string, g
 			lineNumbers = append(lineNumbers, first+index)
 		}
 	}
-	// starts[i] is where line i begins in joined.
 	starts := make([]int, len(lines))
 	var joined strings.Builder
 	for index, line := range lines {
@@ -366,9 +338,6 @@ func commentRepairMentions(fset *token.FileSet, parsed *ast.File, file string, g
 	return mentions
 }
 
-// sentenceAround is the sentence of text that holds text[from:to]: from just after the last period
-// and space before it to the first period followed by a space, or the end, after it, with its runs
-// of white space made one space.
 func sentenceAround(text string, from, to int) string {
 	start := strings.LastIndex(text[:from], ". ")
 	if start < 0 {
@@ -383,11 +352,6 @@ func sentenceAround(text string, from, to int) string {
 	return strings.Join(strings.Fields(text[start:end]), " ")
 }
 
-// enclosingDeclaration names the top-level declaration of parsed that holds pos, its doc comment
-// included: a function, Type.Method for a method, the name of a type, const or var, and Type.Field
-// for a field of a struct type (Type.Method for a method of an interface type). The doc comment of
-// a declaration of one type, const or var names that one. A position outside every declaration,
-// and one in a group of several that none of them holds, is named by nothing.
 func enclosingDeclaration(parsed *ast.File, pos token.Pos) string {
 	at := sourcePosition{pos}
 	for _, declared := range parsed.Decls {
@@ -418,15 +382,12 @@ func enclosingDeclaration(parsed *ast.File, pos token.Pos) string {
 	return ""
 }
 
-// sourcePosition is a position of a parsed file, and which nodes and comments hold it.
 type sourcePosition struct{ pos token.Pos }
 
 func (p sourcePosition) in(node ast.Node) bool { return node.Pos() <= p.pos && p.pos < node.End() }
 
 func (p sourcePosition) inComment(group *ast.CommentGroup) bool { return group != nil && p.in(group) }
 
-// specDeclaration names spec when it holds at, its doc and line comments included, and is empty
-// otherwise.
 func specDeclaration(spec ast.Spec, at sourcePosition) string {
 	switch s := spec.(type) {
 	case *ast.ValueSpec:
@@ -459,7 +420,6 @@ func specDeclaration(spec ast.Spec, at sourcePosition) string {
 	return ""
 }
 
-// specName is the name spec declares: a type's, or the first of a const or var spec's names.
 func specName(spec ast.Spec) string {
 	switch s := spec.(type) {
 	case *ast.ValueSpec:
@@ -470,8 +430,6 @@ func specName(spec ast.Spec) string {
 	return ""
 }
 
-// receiverTypeName is the name of the type expr names, with a pointer and type arguments taken
-// off.
 func receiverTypeName(expr ast.Expr) string {
 	for {
 		switch e := expr.(type) {
@@ -491,8 +449,6 @@ func receiverTypeName(expr ast.Expr) string {
 	}
 }
 
-// sortedRepairMentionKeys is the keys of keyed in a stable order, for messages that read the same
-// at each run.
 func sortedRepairMentionKeys[V any](keyed map[repairMentionKey]V) []repairMentionKey {
 	keys := make([]repairMentionKey, 0, len(keyed))
 	for key := range keyed {

@@ -81,9 +81,6 @@ func TestSendCoreGivesNoVerdictForASendAReconnectOvertook(t *testing.T) {
 		sub, accepted, err := client.sendCore(recoverableSubscription{transport: coreSubscription, subject: subject, queue: queue, handler: func(*nats.Msg) {}}, conn, client.js, reconnects)
 		answered <- answer{sub, accepted, err}
 	}()
-	// The PING is the one thing a reconnecting connection buffers here: the bind's SUB waits for
-	// the reconnect, which sends every subscription again. A send that ended before it bound
-	// anything buffers nothing, so the wait also ends when the answer arrives.
 	var got answer
 	pinged, done := false, false
 	testwait.UntilPolling(t, time.Millisecond, "the flush's PING in the reconnect buffer, or the send's answer (the last read is how many bytes nats.go buffered)", func() (int, bool) {
@@ -112,9 +109,6 @@ func TestSendCoreGivesNoVerdictForASendAReconnectOvertook(t *testing.T) {
 		t.Fatalf("the flush timed out, so no answer was read; the test proves nothing: %v", got.err)
 	}
 
-	// The restarted server accepted every subscription it was sent. nats.go reads CONNECTED before
-	// it sends the subscriptions again, under the connection's lock, so this flush's PING follows
-	// them and its PONG comes once the server has read, and traced, every one.
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the reconnected connection: %v", err)
 	}
@@ -167,8 +161,6 @@ func TestSendCoreGivesNoVerdictAndDrainsASendItsConnectionReconnectedUnder(t *te
 			status := conn.Status()
 			return status, status == nats.CONNECTED && conn.Stats().Reconnects > reconnects
 		})
-		// nats.go reads CONNECTED before it sends the subscriptions again, under the connection's
-		// lock, so this flush's PONG comes once the server holds the subscription it was sent.
 		if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the reconnected connection: %v", err)
 		}
@@ -182,8 +174,6 @@ func TestSendCoreGivesNoVerdictAndDrainsASendItsConnectionReconnectedUnder(t *te
 				t.Fatalf("publish %s: %v", topic, err)
 			}
 		}
-		// The server delivers each message as it reads it, so both are on their way to the client
-		// before this flush's PONG, and so before the PONG of the send's own flush.
 		if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the publishes: %v", err)
 		}
@@ -259,8 +249,6 @@ func TestAReleasedAttemptIsNotSentAgainByAReconnectDuringItsDrain(t *testing.T) 
 			status := conn.Status()
 			return status, status == nats.CONNECTED && conn.Stats().Reconnects > reconnects
 		})
-		// nats.go reads CONNECTED before it sends the subscriptions again, under the connection's
-		// lock, so this flush's PONG comes once the server holds every subscription it was sent.
 		if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the reconnected connection: %v", err)
 		}
@@ -365,11 +353,6 @@ func TestALateReconnectCallbackDoesNotCutAReleasedAttemptsDrain(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	conn = client.Conn
-	// nats.go runs its callbacks on one goroutine, in order, so the reconnect's callback waits
-	// behind the restart's disconnect callback, which this hook holds until unhold. It holds for no
-	// span of its own, only until unhold or the end of the test's waits (testwait.Context): the
-	// restart, the reconnect and the send can take longer on a loaded machine with nothing wrong, and
-	// a hook that let go first would let the reconnect's callback begin before sendCore returned.
 	held := make(chan struct{})
 	unhold := sync.OnceFunc(func() { close(held) })
 	t.Cleanup(unhold)
@@ -413,9 +396,6 @@ func TestALateReconnectCallbackDoesNotCutAReleasedAttemptsDrain(t *testing.T) {
 	}
 	unhold()
 	testwait.Receive(t, "the reconnect's callback to run, without which the test proves nothing", callbackRan)
-	// The watch wakes at the event the callback reported; this gives it the time to act on it
-	// before the handler is let go. A watch slower than this could let a cut drain pass here,
-	// never fail one that is kept.
 	time.Sleep(200 * time.Millisecond)
 	let()
 	for _, which := range []string{"first", "second"} {
@@ -482,8 +462,6 @@ func TestSendCoreGivesNoVerdictForAnAnswerReadAfterItsConnectionDropped(t *testi
 		status := conn.Status()
 		return status, status == nats.CONNECTED && conn.Stats().Reconnects > start
 	})
-	// nats.go reads CONNECTED before it sends the subscriptions again, so this flush's PONG comes
-	// once the server has read every one.
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the reconnected connection: %v", err)
 	}

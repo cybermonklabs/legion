@@ -85,8 +85,6 @@ func TestARoleForwardIsStoredOncePerMessageAndTwoUnderOneChosenKeyTwice(t *testi
 					t.Fatalf("delivery %d forwarded %d times, the last returning %v; want one forward that returned nil", index+1, forwards, forwardErr)
 				}
 			}
-			// The stream takes the messages one connection sends in order, so once it has
-			// acknowledged a later one, every forward before it is stored or dropped.
 			if _, err := harness.client.JS().Publish(subject+"_after", []byte("{}")); err != nil {
 				t.Fatalf("publish the message after the forwards: %v", err)
 			}

@@ -1,8 +1,5 @@
 package importtest
 
-//ci:builds packages/envoy ./cmd/intake-receiver TestTheReceiverImportsNoCIStoreOrGitHubClient goList reads the receiver's dependencies with go list -deps
-//ci:builds packages/envoy ./cmd/listener TestTheListenerImportsNoIntakePackage goList reads the listener's dependencies with go list -deps
-
 import (
 	"errors"
 	"os"
@@ -15,16 +12,10 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// envoyModule is this module's import path.
 const envoyModule = "github.com/sjawhar/envoy"
 
-// envoyRoot is the module's directory, packages/envoy, from this one.
 var envoyRoot = filepath.Join("..", "..", "..")
 
-// goList runs go list with args in the module's directory, as cmd/cipher's and cmd/listener's
-// tests run it, with -mod=readonly added to the caller's GOFLAGS so the list reads go.mod and
-// go.sum as they are, and answers each line it prints. A list that prints nothing fails the test:
-// it enumerated nothing.
 func goList(t *testing.T, args ...string) []string {
 	t.Helper()
 	command := exec.Command("go", append([]string{"list"}, args...)...)
@@ -45,17 +36,10 @@ func goList(t *testing.T, args ...string) []string {
 	return lines
 }
 
-// internalUnder reports whether importPath is a package of the module's internal tree dir, or
-// one below it.
 func internalUnder(importPath, dir string) bool {
 	return strings.HasPrefix(importPath, envoyModule+"/internal/"+dir+"/")
 }
 
-// cipherContracts are the broker's pure contract packages that natscred links through its Cipher
-// client (internal/cipherclient), not the receiver's own packages: the wire contract of the
-// broker's OAuth endpoints (oauthwire), the proof a client signs (proof), the credential-request
-// record and its signature (record) and the shapes of GitHub's names that record checks
-// (githubname). None holds a secret, a store or a server.
 var cipherContracts = []string{
 	envoyModule + "/internal/cipher/oauthwire",
 	envoyModule + "/internal/cipher/proof",

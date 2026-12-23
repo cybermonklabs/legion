@@ -130,17 +130,11 @@ func TestRenderTableCellParagraph(t *testing.T) {
 	}
 }
 
-// typedFenceRun is a typed block's fence, whose length is syntax: the engine writes three colons
-// around a callout whose code holds a `:::` line, which its own parser then reads as the callout's
-// end, where the renderer writes the longer fence both parsers read.
 var typedFenceRun = regexp.MustCompile(`(?m)^(\s*):{3,}`)
 
 func plain(markdown string) string {
 	markdown = typedFenceRun.ReplaceAllString(markdown, "$1:::")
-	// An attribute holding the empty string reads the same written bare, as the engine writes
-	// it (`title`), or quoted, as the renderer does (`title=""`).
 	markdown = emptyAttribute.ReplaceAllString(markdown, "$1")
-	// A setext underline's length is syntax: the engine writes one `=`, the renderer three.
 	markdown = setextEquals.ReplaceAllString(markdown, "$1=")
 	markdown = html.UnescapeString(markdown)
 	markdown = orderedMarker.ReplaceAllString(markdown, "")
@@ -221,7 +215,6 @@ func TestRenderEscapesOrderedListLookingParagraphs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The line feed inside the text node is written as the hard break the browser editor draws.
 	want := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
 		{Type: "text", Text: "1. not a list"},
 		{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}},
@@ -533,7 +526,6 @@ func TestRenderParseRoundTripPreservesTableCellPipes(t *testing.T) {
 			htmlValue: "<span data-label=\"one&#124;two\">",
 		},
 		{
-			// The browser editor's parser decodes the label's escaped pipe, in the cell and out.
 			name:          "footnote label",
 			markdown:      "| header |\n| :--- |\n| [^one\\|two] |\n\n[^one\\|two]: note\n",
 			footnoteLabel: "one|two",
@@ -859,9 +851,7 @@ func TestRenderWritesOneBlankLineBetweenTheItemsOfALooseList(t *testing.T) {
 	const callout = `:::callout{#c1 kind="note" title="T"}`
 	rows := []struct {
 		name, markdown, want string
-		// lists and items are every list's and every list item's spread, in document order, as
-		// the rendering reads back (readCodeAndSpread).
-		lists, items []bool
+		lists, items         []bool
 	}{
 		{name: "a bullet list", markdown: "- a\n\n- b\n\n- c\n", want: "- a\n\n- b\n\n- c\n",
 			lists: []bool{true}, items: []bool{false, false, false}},
@@ -877,36 +867,25 @@ func TestRenderWritesOneBlankLineBetweenTheItemsOfALooseList(t *testing.T) {
 			lists: []bool{true}, items: []bool{false, false}},
 		{name: "a list in a typed block in a quote", markdown: "> " + callout + "\n> - a\n>\n> - b\n> :::\n", want: "> " + callout + "\n> - a\n>\n> - b\n> :::\n",
 			lists: []bool{true}, items: []bool{false, false}},
-		// In a footnote definition the blank line spreads the item before it, and the list stays
-		// tight, as the browser editor reads it.
 		{name: "a list in a footnote definition", markdown: "Text[^f].\n\n[^f]: - a\n\n    - b\n", want: "Text[^f].\n\n[^f]: - a\n\n    - b\n",
 			lists: []bool{false}, items: []bool{true, false}},
 		{name: "a list in a footnote definition in a quote", markdown: "> Text[^f].\n>\n> [^f]: - a\n>\n>     - b\n", want: "> Text[^f].\n>\n> [^f]: - a\n>\n>     - b\n",
 			lists: []bool{false}, items: []bool{true, false}},
-		// In a quote the blank lines after an item ending in a list are that list's, and the
-		// browser editor's parser reads it spread only after two.
 		{name: "in a quote, after an item ending in a list two blank lines spread", markdown: "> - a\n>   - n\n>\n>\n> - b\n", want: "> - a\n>   - n\n>\n>\n> - b\n",
 			lists: []bool{false, true}, items: []bool{false, false, false}},
 		{name: "in a quote and a footnote definition, after an item ending in a list two blank lines spread", markdown: "> Text[^f].\n>\n> [^f]: - a\n>       - n\n>\n>\n>     - b\n", want: "> Text[^f].\n>\n> [^f]: - a\n>       - n\n>\n>\n>     - b\n",
 			lists: []bool{false, true}, items: []bool{false, false, false}},
-		// A list its own blank line spreads needs none after the item it ends.
 		{name: "in a quote, after an item ending in a list its own lines spread", markdown: "> - a\n>   - b\n>\n>   - c\n> - z\n", want: "> - a\n>   - b\n>\n>   - c\n> - z\n",
 			lists: []bool{false, true}, items: []bool{false, false, false, false}},
-		// In a quote the blank lines after an item ending in a footnote definition are the
-		// definition's: two spread an item none of its own lines spreads, and one spreads nothing
-		// and is not written.
 		{name: "in a quote, after an item holding only a footnote definition that two blank lines spread", markdown: "> - [^d]: d\n>\n>\n> - b\n", want: "> - [^d]: d\n>\n>\n> - b\n",
 			lists: []bool{false}, items: []bool{true, false}},
 		{name: "in a quote, after an item ending in a footnote definition that one blank line does not spread", markdown: "> - a\n>   [^d]: d\n>\n> - b\n", want: "> - a\n>   [^d]: d\n> - b\n",
 			lists: []bool{false}, items: []bool{false, false}},
-		// Goldmark ends the item around the list at a blank line after an empty item, so none is
-		// written there, and one after another item spreads the list.
 		{name: "after an empty item in a nested list", markdown: "- x\n  - a\n\n  - \n  - b\n\n  - c\n", want: "- x\n  - a\n\n  - \n  - b\n\n  - c\n",
 			lists: []bool{false, true}, items: []bool{false, false, false, false, false}},
 		{name: "after an empty item in a nested list in a quote", markdown: "> - x\n>   - a\n>\n>   - \n>   - b\n>\n>   - c\n", want: "> - x\n>   - a\n>\n>   - \n>   - b\n>\n>   - c\n",
 			lists: []bool{false, true}, items: []bool{false, false, false, false, false}},
 	}
-	// An empty item is written as its marker alone, whose space ends the line.
 	emptyItem := regexp.MustCompile(`^[> ]*(?:[-*+]|[0-9]+[.)]) $`)
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -1079,7 +1058,6 @@ func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
 		return &Node{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Null[string]()}}, Children: []*Node{{Type: "text", Text: "x = 1"}}}
 	}
 	quote := func() *Node { return &Node{Type: "blockquote", Children: []*Node{paragraph("Q")}} }
-	// list is a list whose first item holds first and blocks, with a sibling S after it.
 	list := func(checked any, first string, blocks []*Node, sibling any) *Node {
 		return &Node{Type: "doc", Children: []*Node{bulletList(false,
 			taskItem(checked, append([]*Node{paragraph(first)}, blocks...)...),
@@ -1104,7 +1082,6 @@ func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Render() = %v, want the plain item %q", err, test.want)
 				}
-				// The plain item: the same list with the emptied item's box removed.
 				plain := list(nil, "", test.blocks(), false)
 				if markdown != test.want || markdown != mustRender(t, plain) {
 					t.Fatalf("Render() = %q, want the plain item's bytes %q", markdown, test.want)
@@ -1119,8 +1096,6 @@ func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
 			})
 		}
 	}
-	// A task with words keeps its box over any block, an empty task with nothing after it is written
-	// as an empty item, and a plain or a mixed list writes no box on an item that has none.
 	for _, test := range []struct {
 		name string
 		doc  *Node
@@ -1238,8 +1213,7 @@ func TestRenderWritesALeadingByteOrderMarkOfTheTextAsAReference(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name, markdown string
-		// text is the paragraph's text the markdown reads as, and want its rendering.
-		text, want string
+		text, want     string
 	}{
 		{"a decimal reference", "&#65279;x", "\ufeffx", "&#xFEFF;x\n"},
 		{"a hexadecimal reference", "&#xFEFF;x", "\ufeffx", "&#xFEFF;x\n"},

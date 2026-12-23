@@ -26,8 +26,6 @@ func TestARelayHandsOverALapsedSessionsMessagesToTheConsumerThatStands(t *testin
 	t.Parallel()
 	rig, sessionID, silent, stored := relayHoldingOneMessage(t, "ses_lapsed_handover_")
 
-	// The record alone, as a lapse takes it: no clean stop and no reap, so nothing deletes the
-	// session's consumer.
 	if err := rig.harness.sessions.Delete(context.Background(), sessionID); err != nil {
 		t.Fatalf("delete the record of %s, as the lapse of that record does: %v", sessionID, err)
 	}
@@ -38,13 +36,8 @@ func TestARelayHandsOverALapsedSessionsMessagesToTheConsumerThatStands(t *testin
 		t.Fatalf("read the consumer of %s after the hand-over: %v; want it standing, which is what a lapse leaves and what holds the naked message", sessionID, err)
 	}
 
-	// The session registers again, as a laptop that woke registers, and is delivered the message
-	// the hand-over gave back. The first stand-in's connection goes first, so the frame reaches
-	// the one that returned and no other.
 	silent.close()
 	returned := startSessionStandIn(t, rig.url, sessionID, answerDone)
-	// The registration starts a relay, whose restart at the ack floor deletes the consumer holding
-	// the message given back and creates it again.
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
 	waitForRelayEvent(t, returned, stored)

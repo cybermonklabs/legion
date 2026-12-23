@@ -7,7 +7,6 @@ import (
 	"testing"
 )
 
-// Embed TB for its unexported method. Only Helper and Fatalf are used in this test.
 type recordingTB struct {
 	testing.TB
 	message string
@@ -18,7 +17,7 @@ type replayFatal struct{}
 func (*recordingTB) Helper() {}
 func (t *recordingTB) Fatalf(format string, args ...any) {
 	t.message = fmt.Sprintf(format, args...)
-	panic(replayFatal{}) // Stop the adapter as testing.TB.Fatalf would.
+	panic(replayFatal{})
 }
 
 func TestReplayStopsAtFirstDifference(t *testing.T) {

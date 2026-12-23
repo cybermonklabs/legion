@@ -26,19 +26,12 @@ func CompareRank(a, b DeliveryRank) Order {
 	return compareBy(a, b, deliveryrank.CompareRanked)
 }
 
-// compareEffective orders a against b as a hold compares them: by effective rank alone
-// (deliveryrank.Compare of each Ranked.Effective), with CompareRank's rules for a pull request
-// with no issue. Two different issues that share an effective rank, such as an unfinished start
-// prerequisite and an issue it blocks, or two prerequisites of one issue, are equal, so neither
-// holds the other. It reads no Known, as CompareRank reads none.
 func compareEffective(a, b DeliveryRank) Order {
 	return compareBy(a, b, func(a, b deliveryrank.Ranked) deliveryrank.Order {
 		return deliveryrank.Compare(a.Effective, b.Effective)
 	})
 }
 
-// compareBy orders a against b: a pull request with an issue above one with none, two with none
-// equal, and two with an issue as order orders their ranks.
 func compareBy(a, b DeliveryRank, order func(a, b deliveryrank.Ranked) deliveryrank.Order) Order {
 	switch {
 	case !a.HasIssue && !b.HasIssue:
@@ -57,10 +50,6 @@ func compareBy(a, b DeliveryRank, order func(a, b deliveryrank.Ranked) deliveryr
 	return Equal
 }
 
-// postOrder orders a before b (-1), after it (1) or with it (0), as the evaluator posts
-// verdicts (installationOrder): a rank read before one not read, then CompareRank's order. Two
-// read ranks CompareRank leaves equal are of one issue, or of no issue, so they are one rank, and
-// installationOrder orders their posts by repository and head.
 func postOrder(a, b DeliveryRank) int {
 	switch {
 	case a.Known != b.Known:

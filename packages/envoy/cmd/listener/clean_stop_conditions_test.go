@@ -42,9 +42,6 @@ func TestACleanStopUnderEachConditionKeepsTheKnownSessionRecord(t *testing.T) {
 		instanceReason = "the registration belongs to another client instance"
 		laterReason    = "the registration was written after the moment the delete belongs to"
 	)
-	// The if_not_registered_after of a row's stop, against the moment the registration was written
-	// (session.SessionEntry.UpdatedAt): none, that very moment, a millisecond after it, or a
-	// millisecond before it.
 	const (
 		noMoment = iota
 		atTheRegistration
@@ -52,14 +49,11 @@ func TestACleanStopUnderEachConditionKeepsTheKnownSessionRecord(t *testing.T) {
 		beforeTheRegistration
 	)
 	for i, tc := range []struct {
-		name string
-		// instance is the client_instance_id the stop names, "" for none, and moment its
-		// if_not_registered_after.
+		name     string
 		instance string
 		moment   int
 		deleted  bool
-		// reason is what a stop that keeps the registration answers.
-		reason string
+		reason   string
 	}{
 		{"no condition", "", noMoment, true, ""},
 		{"the client instance that registered", registered, noMoment, true, ""},
@@ -224,8 +218,6 @@ func TestAConditionalStopThatKeepsTheRegistrationReadsNoKnownRecord(t *testing.T
 	}
 }
 
-// knownRecordAtTheLeader is sessionID's known-session record as the bucket stream's leader holds
-// it (session.KnownSessions.Read), which must be there.
 func knownRecordAtTheLeader(t *testing.T, known *session.KnownSessions, sessionID string) session.KnownSession {
 	t.Helper()
 	record, found, err := known.Read(testwait.Context(t), sessionID)

@@ -16,34 +16,23 @@ import (
 	"testing"
 )
 
-// cutRuleProblem is one break of rules 1 to 5 of the walk's acceptance: rule is the rule it
-// breaks, or cutFixtureFault, and text is the failure's message.
 type cutRuleProblem struct {
 	rule int
 	text string
 }
 
-// cutFixtureFault is the rule of a problem of the fixture rather than of the head: main's own list
-// holds a run of more than one owner that crosses the limit (cutWalkRules).
 const cutFixtureFault = 0
 
-// cutWalkSide is what one side gives one meaning arm, as cutWalkRules reads it: rows, the walk's
-// own rows in its order (cutWalkWindows); eligible, how many windows of each distance pass the
-// arm's test (cutWalkEligible); and representatives, each owner's representative window
-// (cutWalkByOwner).
 type cutWalkSide struct {
 	rows            []string
 	eligible        map[string]int
 	representatives map[string]string
 }
 
-// clone is s with rows and representatives of its own, which a control may change.
 func (s cutWalkSide) clone() cutWalkSide {
 	return cutWalkSide{rows: slices.Clone(s.rows), eligible: s.eligible, representatives: maps.Clone(s.representatives)}
 }
 
-// representativeRows is s's representative windows in their owners' order, the rows rule 5 holds
-// equal (cutStageProblems).
 func (s cutWalkSide) representativeRows() []string {
 	rows := make([]string, 0, len(s.representatives))
 	for _, owner := range slices.Sorted(maps.Keys(s.representatives)) {
@@ -52,40 +41,12 @@ func (s cutWalkSide) representativeRows() []string {
 	return rows
 }
 
-// cutWalkRun is a run of one side's list (cutWalkRuns): the identities of every window the side
-// keeps at one exact distance, in the list's order wherever they stand in it, how many of them
-// each owner holds (cutWalkOwner), and whether the run crosses the limit.
 type cutWalkRun struct {
 	members []string
 	owners  map[string]int
 	crosses bool
 }
 
-// cutWalkRules holds the walk of one meaning arm, of kind, on the head's side (the live statement,
-// searchAsOfMeaningScopedQuery) to main's (the frozen oracle, cutMainMeaningQuery) by rules 1 to 4
-// of the walk's acceptance, and answers each break it finds, or none. limit is the arm's window
-// limit (cutWalkLimit). main sorts the windows by distance alone, so it gives no order among
-// windows of one exact distance, and no rule compares the order a list gives them in. A run is
-// every window a side keeps at one exact distance, wherever it stands in the list; it crosses the
-// limit where the side's list is full and fewer windows of its distance are kept than are eligible
-// (cutWalkRuns).
-//
-//  1. Both sides keep the same count of each exact distance.
-//  2. A run that crosses the limit on neither side holds the same windows on both.
-//  3. A run that crosses the limit keeps the same count on both sides, and holds the same windows,
-//     or else every window it holds on either side has one owner, and that owner's representative
-//     window is the same on both.
-//  4. A run that crosses the limit, has more than one owner and holds other windows on each side
-//     fails; it is never passed as unknown.
-//  5. Every stage after the walk is the same on both sides (cutStageProblems).
-//  6. No meaning arm reads more blocks under the head's statement at the cut than under main's
-//     statement of the same search at the same cut, both measured in the same run
-//     (cutReadsCostProblems); and the floor, reach, visibility and the limits do not change
-//     (cutRoutedPages).
-//
-// The fixture holds no run of more than one owner that crosses the limit, since rule 4 would then
-// judge two accidents of main's sort; such a run on main's side is a fault of the fixture
-// (cutFixtureFault).
 func cutWalkRules(kind string, limit int, head, main cutWalkSide) []cutRuleProblem {
 	headRuns, mainRuns := cutWalkRuns(head, limit), cutWalkRuns(main, limit)
 	distances := slices.Collect(maps.Keys(headRuns))
@@ -147,9 +108,6 @@ func cutWalkRules(kind string, limit int, head, main cutWalkSide) []cutRuleProbl
 	return problems
 }
 
-// cutWalkRuns is each run of side's list, by its exact distance: a run crosses limit where the
-// list is full, as long as limit, and keeps fewer windows than side.eligible holds for its
-// distance.
 func cutWalkRuns(side cutWalkSide, limit int) map[string]cutWalkRun {
 	runs := make(map[string]cutWalkRun)
 	for _, row := range side.rows {
@@ -170,8 +128,6 @@ func cutWalkRuns(side cutWalkSide, limit int) map[string]cutWalkRun {
 	return runs
 }
 
-// cutWalkCrossing is the run of side's list, the first by distance, that crosses limit with one
-// owner, and false where none does.
 func cutWalkCrossing(side cutWalkSide, limit int) (string, cutWalkRun, bool) {
 	runs := cutWalkRuns(side, limit)
 	for _, distance := range slices.Sorted(maps.Keys(runs)) {
@@ -182,10 +138,6 @@ func cutWalkCrossing(side cutWalkSide, limit int) (string, cutWalkRun, bool) {
 	return "", cutWalkRun{}, false
 }
 
-// cutStageProblems holds one stage after the walk, on the head's side and main's, by rule 5 of the
-// walk's acceptance (cutWalkRules): each stage's rows come in an order its keys give in full, so
-// the two sides hold the same rows, row for row. It answers one problem for a stage whose rows
-// differ, naming how many and the first, or none.
 func cutStageProblems(stage string, head, main []string) []cutRuleProblem {
 	differ, first := 0, -1
 	for at := range max(len(head), len(main)) {
@@ -203,7 +155,6 @@ func cutStageProblems(stage string, head, main []string) []cutRuleProblem {
 		stage, differ, len(head), len(main), first, cutRowAt(head, first), cutRowAt(main, first))}}
 }
 
-// cutRowAt is rows' row at, or "(end)" past its last.
 func cutRowAt(rows []string, at int) string {
 	if at < len(rows) {
 		return rows[at]
@@ -211,8 +162,6 @@ func cutRowAt(rows []string, at int) string {
 	return "(end)"
 }
 
-// cutWalkWindow splits a row of a walk (cutWalkWindows) into its window's identity and its exact
-// distance, at its last colon: no distance holds one.
 func cutWalkWindow(row string) (identity, distance string) {
 	at := strings.LastIndexByte(row, ':')
 	if at < 0 {
@@ -221,15 +170,12 @@ func cutWalkWindow(row string) (identity, distance string) {
 	return row[:at], row[at+1:]
 }
 
-// cutWalkOwner is the item a window of identity belongs to: its window id up to #, all of an issue
-// window's id, which is the issue's key.
 func cutWalkOwner(identity string) string {
 	window, _, _ := strings.Cut(identity, ":")
 	owner, _, _ := strings.Cut(window, "#")
 	return owner
 }
 
-// cutWalkCounts is how many times members holds each of its members.
 func cutWalkCounts(members []string) map[string]int {
 	counts := make(map[string]int, len(members))
 	for _, member := range members {
@@ -238,7 +184,6 @@ func cutWalkCounts(members []string) map[string]int {
 	return counts
 }
 
-// cutWalkDistances is how many of rows, rows of a walk (cutWalkWindows), stand at each distance.
 func cutWalkDistances(rows []string) map[string]int {
 	counts := make(map[string]int)
 	for _, row := range rows {
@@ -248,8 +193,6 @@ func cutWalkDistances(rows []string) map[string]int {
 	return counts
 }
 
-// cutWalkMissing is each member of want that got holds fewer times, sorted, with how many times
-// fewer where that is more than one.
 func cutWalkMissing(want, got map[string]int) []string {
 	var missing []string
 	for _, member := range slices.Sorted(maps.Keys(want)) {
@@ -263,9 +206,6 @@ func cutWalkMissing(want, got map[string]int) []string {
 	return missing
 }
 
-// cutWalkOrderBreaks is each place where rows, rows of a walk (cutWalkWindows), give a distance
-// below the one before it. No rule fails one: the walk runs under hnsw.iterative_scan =
-// relaxed_order (searchMeaningScan), which may give one, and cutWalksHold logs them.
 func cutWalkOrderBreaks(rows []string) []string {
 	var breaks []string
 	previous, previousText := math.Inf(-1), ""
@@ -280,9 +220,6 @@ func cutWalkOrderBreaks(rows []string) []string {
 	return breaks
 }
 
-// cutWalkArm is one meaning arm of a case on the head's side and main's (cutWalkArmOf): its kind,
-// its window limit (cutWalkLimit), each side, and unlimited, the rows of main's walk of the arm
-// with its limit removed where cutWalkEligible read them, nil where the raw counts decided.
 type cutWalkArm struct {
 	kind       string
 	limit      int
@@ -290,8 +227,6 @@ type cutWalkArm struct {
 	unlimited  []string
 }
 
-// cutStageHolds fails the test on each rule 5 problem of stage (cutStageProblems), and logs both
-// sides' rows of a stage that differs.
 func cutStageHolds(t *testing.T, stage string, head, main []string) {
 	t.Helper()
 	problems := cutStageProblems(stage, head, main)
@@ -304,8 +239,6 @@ func cutStageHolds(t *testing.T, stage string, head, main []string) {
 	}
 }
 
-// cutControl fails the test unless problems, what a checker found where a control planted one
-// fault (plant names it), hold a problem of rule, the rule that fault breaks.
 func cutControl(t *testing.T, rule int, plant string, problems []cutRuleProblem) {
 	t.Helper()
 	found := make([]string, len(problems))
@@ -319,12 +252,6 @@ func cutControl(t *testing.T, rule int, plant string, problems []cutRuleProblem)
 	t.Errorf("the control of rule %d planted %s, and the checker found no problem of rule %d; it found %q", rule, plant, rule, found)
 }
 
-// cutControlTies plants the faults of rules 1 and 2 on copies of what the head's side gave the
-// arm's tie group, the run at the least distance of its list (newCutReadsCorpus's forty tied
-// windows), and fails the test unless cutWalkRules finds each (cutControl). For rule 1, one window
-// of the group moves to the distance of the list's first window beyond the group. For rule 2,
-// that window and the one beyond swap places, each keeping its row's distance, so that the group,
-// which does not cross the limit, holds a window main's does not.
 func cutControlTies(t *testing.T, arm cutWalkArm) {
 	t.Helper()
 	least, tie := math.Inf(1), ""
@@ -365,15 +292,6 @@ func cutControlTies(t *testing.T, arm cutWalkArm) {
 		cutWalkRules(arm.kind, arm.limit, swapped, arm.main))
 }
 
-// cutControlCrossing plants the faults of rules 3 and 4 on copies of what the head's side gave the
-// arm's run of one owner that crosses the limit (cutWalkCrossing; cutReadsCrossingFixture's
-// message), and fails the test unless cutWalkRules finds each (cutControl). Both take the window
-// they plant from main's walk of the arm without its limit (cutWalkArm.unlimited), one that
-// neither side keeps. For rule 3, a window of the run's distance takes the place of one the head
-// kept, and the owner's representative window moves to it: rule 3 judges a representative only
-// where the run's windows differ. For rule 4, a window of another owner takes that place, so that
-// the head's run has two owners and holds a window main's does not, while main's own run keeps its
-// one owner.
 func cutControlCrossing(t *testing.T, arm cutWalkArm) {
 	t.Helper()
 	distance, run, crossing := cutWalkCrossing(arm.head, arm.limit)
@@ -435,9 +353,6 @@ func cutControlCrossing(t *testing.T, arm cutWalkArm) {
 		cutWalkRules(arm.kind, arm.limit, mixed, arm.main))
 }
 
-// cutControlPage plants the fault of rule 5 on a copy of what the head's side gave one routed page,
-// its first result's rank one float64 step higher, and fails the test unless cutStageProblems finds
-// it (cutControl).
 func cutControlPage(t *testing.T, page cutRoutedPage) {
 	t.Helper()
 	if len(page.head.Results) == 0 {

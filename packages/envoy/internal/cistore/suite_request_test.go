@@ -55,7 +55,6 @@ func TestASuiteRequestLeavesTheRecordAsItWas(t *testing.T) {
 			"repository": {"name": "example-repo", "owner": {"login": "example-org"}}
 		}`, action, status, conclusion, sha)
 	}
-	// stored is the record's revision and the suite 9200 it holds, nil for none.
 	stored := func() (uint64, map[string]any) {
 		t.Helper()
 		entry, err := kv.Get(testnats.Context(t), key)

@@ -118,9 +118,6 @@ func TestAnExternalAccountMintsFailureSaysWhatFailed(t *testing.T) {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"echo: ` + secret + `"}`))
 	})
-	// x509Missing is the credential_source of an X.509 credential whose files are in a directory
-	// named secret, less the one missing names; chain names a trust chain file, which is never
-	// written, where it is set.
 	x509Missing := func(t *testing.T, missing func(x509Files) string, chain string) map[string]any {
 		t.Helper()
 		dir := filepath.Join(t.TempDir(), secret)
@@ -139,8 +136,6 @@ func TestAnExternalAccountMintsFailureSaysWhatFailed(t *testing.T) {
 		}
 		return map[string]any{"certificate": certificate}
 	}
-	// x509Configured is the credential_source of an X.509 credential whose files are in a
-	// directory named secret, and whose certificate configuration holds config.
 	x509Configured := func(t *testing.T, config string) map[string]any {
 		t.Helper()
 		source := x509Missing(t, nil, "")
@@ -150,8 +145,6 @@ func TestAnExternalAccountMintsFailureSaysWhatFailed(t *testing.T) {
 		}
 		return source
 	}
-	// x509Edited is the credential_source of an X.509 credential whose files are in a directory
-	// named secret, after edit changed them; it names the trust chain file edit answers, if any.
 	x509Edited := func(t *testing.T, edit func(t *testing.T, f x509Files) (chain string)) map[string]any {
 		t.Helper()
 		dir := filepath.Join(t.TempDir(), secret)
@@ -165,8 +158,6 @@ func TestAnExternalAccountMintsFailureSaysWhatFailed(t *testing.T) {
 		}
 		return map[string]any{"certificate": certificate}
 	}
-	// write puts content in the file at path; chainOf writes a trust chain of content beside the
-	// certificate f names, and answers its path.
 	write := func(t *testing.T, path, content string) {
 		t.Helper()
 		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
@@ -227,8 +218,6 @@ func TestAnExternalAccountMintsFailureSaysWhatFailed(t *testing.T) {
 		{"a private key that is not there", func(t *testing.T) map[string]any {
 			return x509Missing(t, func(f x509Files) string { return f.key }, "")
 		}, "read the private key its certificate configuration names: open: no such file or directory"},
-		// Google's library fails on each of these before it sends the exchange, or in its TLS
-		// handshake, so each is named, never as "the request failed": a call that got no answer.
 		{"a certificate that does not parse", func(t *testing.T) map[string]any {
 			return x509Edited(t, func(t *testing.T, f x509Files) string { write(t, f.cert, "not a certificate "+secret); return "" })
 		}, "the certificate its certificate configuration names is not a PEM certificate"},
@@ -253,9 +242,6 @@ func TestAnExternalAccountMintsFailureSaysWhatFailed(t *testing.T) {
 		{"control: the token service refuses the exchange", func(t *testing.T) map[string]any {
 			return map[string]any{"file": subjectTokenFile(t, "the.workload.credential")}
 		}, "the token service the credential names: the server answered HTTP 400 invalid_grant"},
-		// Google's library makes an X.509 certificate's exchange on its own client, which no
-		// refusal recorder wraps, and quotes the answer in its error's text; this row fails when a
-		// release of the library words that text differently (libraryAnswer).
 		{"control: the token service refuses an X.509 certificate's exchange", func(t *testing.T) map[string]any {
 			return x509Missing(t, nil, "")
 		}, "the token service the credential names: the server answered HTTP 400 invalid_grant"},
@@ -342,8 +328,6 @@ func TestOnlyTheLibrarysOwnQuoteIsReadAsAnAnswer(t *testing.T) {
 	}
 }
 
-// externalAccountJSON is an external_account credential whose security token service is sts and
-// whose subject token comes from source, with no service account to act as.
 func externalAccountJSON(t *testing.T, sts string, source map[string]any) []byte {
 	t.Helper()
 	data, err := json.Marshal(map[string]any{
@@ -359,8 +343,6 @@ func externalAccountJSON(t *testing.T, sts string, source map[string]any) []byte
 	return data
 }
 
-// subjectTokenFile is a file, in a directory of its own, holding token: the subject token of a
-// credential_source of the file kind.
 func subjectTokenFile(t *testing.T, token string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "subject")
@@ -424,8 +406,6 @@ func TestAnEnterpriseCertificateProxyConfigurationRunsNothing(t *testing.T) {
 	}
 }
 
-// captureStderr is what fn wrote to os.Stderr. A file has no buffer for a long log to fill, as a
-// pipe does; os.Stderr is restored however fn ends.
 func captureStderr(t *testing.T, fn func()) string {
 	t.Helper()
 	captured, err := os.CreateTemp(t.TempDir(), "stderr")

@@ -70,8 +70,6 @@ func TestCoverageReadsNoWindowsTextWhileFewPagesOfEmbeddingsAreAllVisible(t *tes
 	t.Cleanup(pool.Close)
 	single := &store.Store{Pool: store.NewPool(pool)}
 
-	// One row of each page of embeddings updated, so no page is all-visible, and the statistics
-	// say so.
 	mustExec(t, single.Pool, `update embeddings e set pending_since = e.pending_since
 		from (select distinct on ((ctid::text::point)[0]) ctid from embeddings
 		      order by (ctid::text::point)[0], ctid) s
@@ -102,14 +100,10 @@ func TestCoverageReadsNoWindowsTextWhileFewPagesOfEmbeddingsAreAllVisible(t *tes
 	}
 }
 
-// embeddingScans is how often embeddings was read by a sequential scan and each window index by
-// an index scan, as the statistics hold them.
 type embeddingScans struct {
 	sequential, embedded, unembedded int64
 }
 
-// embeddingsScans flushes the statistics of the one connection of single's pool, then reads
-// embeddings' scans from them in a statement of its own.
 func embeddingsScans(t *testing.T, single *store.Store) embeddingScans {
 	t.Helper()
 	ctx := context.Background()

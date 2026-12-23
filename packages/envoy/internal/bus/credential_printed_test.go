@@ -22,9 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// takingListener is the address of a loopback listener that takes connections and answers none,
-// closed when t ends: a client reaches what it does once connected, a websocket handshake among
-// them.
 func takingListener(t *testing.T) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -33,15 +30,10 @@ func takingListener(t *testing.T) string {
 	return listener.Addr().String()
 }
 
-// printedRun is the shortest run of a credential's characters no printed text may hold: the run
-// the TypeScript clients' scrub withholds (@legion/contracts/held-secrets, SCRUB_RUN).
 const printedRun = 10
 
-// printedCredential is a made-up credential, by the words a failure names it with.
 type printedCredential struct{ name, value string }
 
-// requirePrintsNoCredential fails t, naming the run, when text holds printedRun or more characters
-// in a row of any of credentials.
 func requirePrintsNoCredential(t *testing.T, what, text string, credentials []printedCredential) {
 	t.Helper()
 	for _, c := range credentials {
@@ -54,7 +46,6 @@ func requirePrintsNoCredential(t *testing.T, what, text string, credentials []pr
 	}
 }
 
-// madeUpSeed is the nkey seed of prefix's type whose raw seed is a hash of words, and its public key.
 func madeUpSeed(t *testing.T, prefix nkeys.PrefixByte, words string) (seed, public string) {
 	t.Helper()
 	raw := sha256.Sum256([]byte(words))
@@ -67,8 +58,6 @@ func madeUpSeed(t *testing.T, prefix nkeys.PrefixByte, words string) (seed, publ
 	return string(encoded), public
 }
 
-// madeUpServiceToken is a platform identity token of fixed made-up claims, an unsigned JWT with a
-// made-up signature naming a listener's account and lapsing at the start of 2099.
 func madeUpServiceToken() string {
 	segment := func(v any) string {
 		raw, _ := json.Marshal(v)
@@ -80,8 +69,6 @@ func madeUpServiceToken() string {
 		base64.RawURLEncoding.EncodeToString(signature[:])
 }
 
-// lookupOf is a lookup over exactly the variables values names, whatever the shell running the
-// test set.
 func lookupOf(values map[string]string) func(string) (string, bool) {
 	return func(name string) (string, bool) {
 		value, set := values[name]
@@ -132,25 +119,15 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 	}
 	mistyped := seed[:20] + string(letter) + seed[21:]
 	token := madeUpServiceToken()
-	// Passwords that hold a "/", "?", "#", space or comma, which end url.Parse's authority or its
-	// URL early or split the URL in a caller's list (about four in ten base64 credentials hold a
-	// "/"), and a token holding a "/".
 	slashed := sha256.Sum256([]byte("a made-up NATS credential holding a slash"))
 	tail := base64.RawURLEncoding.EncodeToString(slashed[:12])
 	slashedPassword, queryPassword := "madeUpNatsPassword/"+tail, "madeUpNatsPassword?"+tail
 	fragmentPassword, spacedPassword := "madeUpNatsPassword#"+tail, "madeUpNatsPassword "+tail
 	commaPassword := "madeUpNatsPassword," + tail
-	// A password holding a comma after a head of digits, which url.Parse reads as a port once the
-	// list is split, a token holding a comma, whose head it reads as the host, and a password that
-	// parses, written with white space around its URL.
 	digitsPassword, commaToken := "8472915603918274,"+tail, "madeUpNatsToken,"+tail
 	plainPassword := "madeUpNatsPasswordPlain" + tail
 	slashedToken := "madeUpNatsToken/" + base64.RawURLEncoding.EncodeToString(slashed[12:24])
-	// A token holding a comma followed by a scheme, whose second piece names one nats.go does not
-	// dial.
 	schemedToken := "madeUpNatsToken,x://" + tail
-	// An opaque token, and tokens holding a comma and then each scheme NATS servers are written
-	// with, whose head is a host name and whose piece after the comma names that scheme.
 	opaqueRaw := sha256.Sum256([]byte("a made-up opaque token pasted as a path"))
 	opaque := "madeUpOpaqueToken" + hex.EncodeToString(opaqueRaw[:])
 	splitHead := "madeUpNatsTokenHead" + hex.EncodeToString(slashed[:8])
@@ -170,13 +147,10 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 	for scheme, split := range splitTokens {
 		credentials = append(credentials, printedCredential{"the made-up token holding a comma and " + scheme + "://", split})
 	}
-	// splitURLs is the server URL naming the token that holds a comma and scheme:// as its user, split
-	// as every caller splits its list.
 	splitURLs := func(scheme string) []string { return strings.Split("nats://"+splitTokens[scheme]+"@127.0.0.1:1", ",") }
 	fileUnread := func(variable string) []string { return []string{variable + " names", "could not be read", "open: "} }
 	unparsed := []string{"NATS server URL 1 of 1 cannot be read", "does not parse as a URL"}
 	remote := map[string]string{AllowRemoteEnvVar: "1"}
-	// withPassword is a server URL whose user legion has password.
 	withPassword := func(password string) string { return "nats://legion:" + password + "@127.0.0.1:1" }
 
 	dir := t.TempDir()
@@ -279,8 +253,6 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 				env: remote, wraps: ErrUnreadableNATSURL, names: []string{"NATS server URL 1 of 1 cannot be read", `an "@" stands after its host`}},
 			{name: "a server URL that does not parse with the token in its query", urls: []string{"nats://127.0.0.1:1/%zz?token=" + token},
 				wraps: ErrUnreadableNATSURL, names: unparsed},
-			// A listener that takes the connection, so nats.go reaches its websocket handshake, as it
-			// does against a server, where the handshake's parse error quotes the URL it rebuilt.
 			{name: "a websocket URL with the token in its query whose path stops parsing once decoded", urls: []string{"ws://" + takingListener(t) + "/%25zz?token=" + token},
 				wraps: ErrUnreadableNATSURL, names: []string{"NATS server URL 1 of 1 cannot be read", "does not parse once decoded", "%2525"}},
 			{name: "a ws list's later URL with no scheme, the token in its query, whose path stops parsing once decoded",
@@ -314,9 +286,6 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 				}
 			})
 		}
-		// The URLs these rules let through. A later URL that carries a user name and names a NATS
-		// scheme; the first URL of a list, which names none, with a user name (index 0 is no comma's
-		// tail); and a websocket URL whose path parses once decoded.
 		for _, passes := range [][]string{
 			{"nats://127.0.0.1:4222", "tls://legion:" + plainPassword + "@127.0.0.1:4223"},
 			{"legion:" + plainPassword + "@127.0.0.1:4222"},
@@ -325,9 +294,6 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 			_, err := checkedNATSURLs(passes)
 			require.NoError(t, err, "a list the rules let through was refused")
 		}
-		// The list is trimmed once, and the trimmed list is what every check and nats.go read: a URL
-		// with white space around it whose password parses is dialled, in the background, and no
-		// parse error quotes it.
 		trimmed, err := checkedNATSURLs([]string{" nats://127.0.0.1:4222 ", "\t127.0.0.1:4223\n"})
 		require.NoError(t, err)
 		require.Equal(t, []string{"nats://127.0.0.1:4222", "127.0.0.1:4223"}, trimmed)
@@ -336,9 +302,6 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 		untrimmed.Close()
 	})
 
-	// The failed-reconnect line of a list a comma in a token split, for each scheme NATS servers are
-	// written with after the comma: nats.go dials the head as a host, whose lookup fails, and hands
-	// that failure, naming the host, to the reconnect callback.
 	t.Run("the reconnect line of a list a comma in a token split", func(t *testing.T) {
 		logs := captureLogs()
 		for scheme := range splitTokens {
@@ -369,9 +332,6 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 			}
 			return false
 		}
-		// requireLogged waits for lines under the shared wait alone (testwait.Until): nats.go hands each
-		// callback to its async dispatcher, which a loaded machine delays with nothing wrong. Its
-		// failure prints the lines still missing and the log so far.
 		requireLogged := func(what string, lines ...[2]string) {
 			t.Helper()
 			testwait.Until(t, what+": its lines logged, so the check below sees them", func() (string, bool) {
@@ -392,9 +352,6 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 			return parsed.String()
 		}
 
-		// The seed's user, admitted at first, is one the restarted server no longer has: nats.go
-		// reconnects, is refused twice and closes the connection (TestANkeyConnectionRefusedTwice-
-		// ClosesAsAtTheMergeBase).
 		server, seedURL := testnats.StartNkeyAuthorizedServer(t, public)
 		seeded, err := Dial("printed-seed-refused", []string{seedURL}, lookupOf(map[string]string{NkeySeedEnvVar: seed}), WithLogger(logs.logger))
 		require.NoError(t, err)
@@ -405,14 +362,11 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 			[2]string{"printed-seed-refused", "envoy nats disconnected"}, [2]string{"printed-seed-refused", "envoy nats async error"},
 			[2]string{"printed-seed-refused", "envoy nats connection closed"})
 
-		// A service token the server refuses from the first connect, in the background, which logs
-		// each refusal until the connection connects (reportRefusalsUntilConnected).
 		_, serviceURL := testnats.StartConfig(t, "authorization {\n  users = [ { user: \"service\", password: \"another-service-password\" } ]\n}\n", nil, false)
 		serviced, err := Dial("printed-token-refused", []string{serviceURL}, lookupOf(map[string]string{ServiceTokenFileEnvVar: tokenFile}), WithConnectInBackground(), WithLogger(logs.logger))
 		require.NoError(t, err)
 		defer serviced.Close()
 
-		// The same token written as the server URL's user name, which nats.go presents as a token.
 		_, tokenServerURL := testnats.StartConfig(t, "authorization {\n  token: \"another-nats-token\"\n}\n", nil, false)
 		refusedInURL, err := Dial("printed-url-token-refused", []string{withUser(t, tokenServerURL, token)}, lookupOf(nil), WithConnectInBackground(), WithLogger(logs.logger))
 		require.NoError(t, err)
@@ -420,11 +374,6 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 		requireLogged("the refusals of the service token and of the URL's token",
 			[2]string{"printed-token-refused", "envoy nats authorization refused"}, [2]string{"printed-url-token-refused", "envoy nats authorization refused"})
 
-		// The token in the URL admitted: its connect, a slow consumer's asynchronous error with the
-		// subscription's subject, the disconnect while the server is stopped, and the reconnect once
-		// it starts again. testnats holds the stopped server's port and refuses each connection
-		// there after accepting it, which nats.go since v1.56.0 reports to ReconnectErrCB as a
-		// failed reconnect attempt (doReconnect, nats-io/nats.go#2229).
 		admitting, admittingURL := testnats.StartConfig(t, fmt.Sprintf("authorization {\n  token: %q\n}\n", token), nil, false)
 		admittedInURL, err := Dial("printed-url-token-admitted", []string{withUser(t, admittingURL, token)}, lookupOf(nil), WithConnectInBackground(), WithLogger(logs.logger))
 		require.NoError(t, err)
@@ -443,13 +392,11 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 		admitting.Start(t)
 		requireLogged("the reconnect", [2]string{"printed-url-token-admitted", "envoy nats reconnected"})
 
-		// The token in the URL of a server nothing answers at: each failed dial is logged.
 		unanswered, err := Dial("printed-url-token-unanswered", []string{"nats://" + token + "@127.0.0.1:1"}, lookupOf(nil), WithConnectInBackground(), WithLogger(logs.logger))
 		require.NoError(t, err)
 		defer unanswered.Close()
 		requireLogged("the failed dial", [2]string{"printed-url-token-unanswered", "envoy nats reconnect attempt failed"})
 
-		// Every client closed, and its close logged, before the lines are read.
 		for _, nc := range []*nats.Conn{seeded, serviced, refusedInURL, admittedInURL, unanswered} {
 			nc.Close()
 		}

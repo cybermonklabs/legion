@@ -22,10 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// stepsLine is the steps field of a run that makes two model calls, the second asked again: the
-// seeding search, the model call whose reply the check refused, and the call that asks again,
-// each with its start and end in milliseconds and each model call with what the pacer drew for it
-// and what it spent.
 var stepsLine = regexp.MustCompile(`^search (\d+)-(\d+); ` +
 	`model (\d+)-(\d+) drew (\d+) spent 2200; model (\d+)-(\d+) drew (\d+) spent 3300 asked again$`)
 
@@ -44,13 +40,11 @@ func TestTheShortAnswerLogsEachFieldOfItsSteps(t *testing.T) {
 		return json.RawMessage(fmt.Sprintf(`{"prompt_tokens":%d,"completion_tokens":%d,"total_tokens":%d}`, prompt, completion, prompt+completion))
 	}
 	replies := []goingtest.Reply{
-		// A count no item gave, which the check refuses.
 		{Final: &goingtest.Final{Answer: "DEMO has 42 issues in progress."}, Usage: usage(2000, 200)},
 		{Final: &goingtest.Final{Answer: "The DEMO issues in progress are on DEMO's board."}, Usage: usage(3000, 300)},
 	}
 	for _, c := range []struct {
-		name string
-		// tokensPerMinute is the deployment's quota, none where zero.
+		name            string
 		tokensPerMinute int
 		fields          []string
 	}{
@@ -96,8 +90,6 @@ func TestTheShortAnswerLogsEachFieldOfItsSteps(t *testing.T) {
 				n, _ := strconv.Atoi(match[at])
 				return n
 			}
-			// Each step's start and end, in the order stepsLine writes them: each step starts where
-			// the one before it ended.
 			times := []int{number(1), number(2), number(3), number(4), number(6), number(7)}
 			if !slices.IsSorted(times) || times[2] != times[1] || times[4] != times[3] {
 				t.Errorf("steps = %q, want each step to start where the one before it ended", steps)
@@ -111,7 +103,6 @@ func TestTheShortAnswerLogsEachFieldOfItsSteps(t *testing.T) {
 				"asked_again": true, "ended": "answered", "code": "",
 			}
 			if c.tokensPerMinute > 0 {
-				// The answerer's share of the deployment's quota is a quarter of it.
 				want["pacer_tokens_a_minute"] = float64(c.tokensPerMinute / 4)
 			}
 			for field, value := range want {
@@ -126,9 +117,6 @@ func TestTheShortAnswerLogsEachFieldOfItsSteps(t *testing.T) {
 	}
 }
 
-// noReplyLine is the steps field of a run whose one model call was out as its attempt ended short
-// of an answer: the seeding search, then that call, marked as one that left no step, with what the
-// pacer drew for it.
 var noReplyLine = regexp.MustCompile(`^search (\d+)-(\d+); model (\d+)-(\d+) drew (\d+) no reply$`)
 
 // TestTheShortAnswerLogsTheCallOutAsItsAttemptEnds: a run whose deadline passes while the model
@@ -183,8 +171,6 @@ func TestTheShortAnswerLogsTheCallOutAsItsAttemptEnds(t *testing.T) {
 	}
 }
 
-// pacedLine is the steps field of a run whose one model call the pacer held first: the seeding
-// search, the pacer's hold, and the call, which starts where the hold ended.
 var pacedLine = regexp.MustCompile(`^search (\d+)-(\d+); pacer (\d+)-(\d+); model (\d+)-(\d+) drew (\d+) spent 0$`)
 
 // TestTheShortAnswerLogsThePacersHoldBeforeItsCall: where the pacer holds a run's model call, the
@@ -255,14 +241,11 @@ func TestTheShortAnswerLogsThePacersHoldBeforeItsCall(t *testing.T) {
 	if held < want || held > want+time.Microsecond {
 		t.Errorf("the pacer held the call %s, want %s: the %d tokens owed and the %d the call drew, at %d a minute", held, want, owed, drew, share)
 	}
-	// Each end of a step is logged in whole milliseconds of the wall clock, so the hold's length
-	// there is the hold's whole milliseconds, or one more.
 	if length, whole := number(4)-number(3), int(want/time.Millisecond); (length != whole && length != whole+1) || number(5) != number(4) {
 		t.Errorf("steps = %q, want a pacer step of the %s the pacer held, and the model call to start where it ended", steps, want)
 	}
 }
 
-// stepsRecord is the fields of the one "going: the short answer's steps" line that logged holds.
 func stepsRecord(t *testing.T, logged string) map[string]any {
 	t.Helper()
 	var line map[string]any

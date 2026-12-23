@@ -97,8 +97,6 @@ func TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor(t *testi
 	for number := 1; number <= last; number++ {
 		sequences[number] = publishMergedPullRequest(t, publisher, number)
 	}
-	// The negative control withinStream(floor+2, ends) fails the row only when pull request 4 is
-	// stored right after pull request 3.
 	if sequences[unsettled] != sequences[acknowledged]+1 {
 		t.Fatalf("the row is not arranged: pull request %d is stored at %d, not right after pull request %d at %d: stream sequences %v",
 			unsettled, sequences[unsettled], acknowledged, sequences[acknowledged], sequences)
@@ -132,8 +130,6 @@ func TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor(t *testi
 		t.Fatalf("the row is not arranged: the cut-off renewal affected %d rows: %v", renewal.rows, renewal.err)
 	}
 	testwait.Receive(t, "the confirmed renewal to cut the holder off", cutOff)
-	// Park the relay's already-waiting read before loss can send a drain. The frozen holder
-	// must retain its server-side subscription throughout the take-over.
 	if err := holder.client.Connection().Publish("testdelivery.cutoff.park", nil); err != nil {
 		t.Fatalf("park the frozen holder's link: %v", err)
 	}

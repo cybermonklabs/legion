@@ -69,7 +69,6 @@ func TestSettingsAnswersTheNamespaceAndKey(t *testing.T) {
 	if got != want {
 		t.Fatalf("settings = %+v, want %+v", got, want)
 	}
-	// The AWS fields are omitted, not empty, so a client reading the raw body sees no AWS key.
 	if strings.Contains(string(body), "kms_key_name") || strings.Contains(string(body), "gcp_project") {
 		t.Fatalf("an AWS broker's settings carry GCP fields: %s", body)
 	}
@@ -133,8 +132,6 @@ func TestSettingsNameTheGoogleExchangeAudienceOnEitherStore(t *testing.T) {
 				mux := http.NewServeMux()
 				deps := storeDeps(t, b.ID())
 				deps.Policy = cur
-				// The google identity provider's own field, merged beside the store's as
-				// cmd/cipherd merges identity/boot's Boot.SettingsFields.
 				if google != "" {
 					if err := settingsfields.Merge(deps.SettingsFields, map[string]string{"google_exchange_audience": google}); err != nil {
 						t.Fatal(err)
@@ -202,14 +199,10 @@ func TestRereadServesANewSecretAndDropsADeletedOne(t *testing.T) {
 	if status, body = ts.req(t, http.MethodPost, "/v1/secrets/not_a_name/reread", nil, nil); status != http.StatusBadRequest || decode[wireError](t, body).Code != "SECRET_NAME_INVALID" {
 		t.Fatalf("malformed name: %d %s, want 400 SECRET_NAME_INVALID", status, body)
 	}
-	// A name whose Secrets Manager name would pass the 512-character limit names no secret.
 	tooLong := "A" + strings.Repeat("B", 512-len(policytest.Prefix))
 	if status, body = ts.req(t, http.MethodPost, "/v1/secrets/"+tooLong+"/reread", nil, nil); status != http.StatusBadRequest || decode[wireError](t, body).Code != "SECRET_NAME_INVALID" {
 		t.Fatalf("over-long name: %d %s, want 400 SECRET_NAME_INVALID", status, body)
 	}
-	// A dotted name that breaks the rules of one names no secret either: a label that holds an
-	// underscore, and a name of 201 characters. The control is a dotted name no secret carries,
-	// which is a name, so a session's reread of it reads the store and answers it absent.
 	for _, name := range []string{"github.leg_ion", "github.alice." + strings.Repeat("a", 188)} {
 		if status, body = ts.req(t, http.MethodPost, "/v1/secrets/"+name+"/reread", nil, nil); status != http.StatusBadRequest || decode[wireError](t, body).Code != "SECRET_NAME_INVALID" {
 			t.Fatalf("the dotted name %s: %d %s, want 400 SECRET_NAME_INVALID", name, status, body)
@@ -236,8 +229,6 @@ func TestARereadNamesTheTypeItServes(t *testing.T) {
 		t.Fatalf("reread of a stored secret = %s, want served with no type", body)
 	}
 	for _, secretType := range policy.Types {
-		// An anthropic-federation secret is served at human tier alone (policy.ReasonTypeHumanTier);
-		// every other type at agent tier, as before.
 		tier := policy.TierAgent
 		if secretType == policy.TypeAnthropicFederation {
 			tier = policy.TierHuman
@@ -270,7 +261,6 @@ func TestARereadNamesTheTypeItServes(t *testing.T) {
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 func TestARereadWhoseRequestEndedLogsNoError(t *testing.T) {
 	verifier, sign := oneSession(t)
-	// route is the reread route over a policy of store, telling the other pods through notifier.
 	route := func(store secretstore.Store, notifier *recordingNotifier) *http.ServeMux {
 		loader := policytest.Loader(store)
 		cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
@@ -281,7 +271,6 @@ func TestARereadWhoseRequestEndedLogsNoError(t *testing.T) {
 		api.Register(mux, api.Deps{PublicURL: oneSessionBroker, Proof: verifier, Policy: cur, SecretsStore: aws.Name, SecretsPrefix: policytest.Prefix, SettingsFields: awsSettings(t), NotifyReread: notifier.notify})
 		return mux
 	}
-	// signed is a session's reread of name, on ctx.
 	signed := func(ctx context.Context, name string) *http.Request {
 		path := "/v1/secrets/" + name + "/reread"
 		request := httptest.NewRequestWithContext(ctx, http.MethodPost, path, nil)
@@ -298,8 +287,6 @@ func TestARereadWhoseRequestEndedLogsNoError(t *testing.T) {
 	valueMux := route(abandoningReader{Store: valueLocal, cancel: cancelValue}, valueNotifier)
 	valueLocal.Put(policytest.TypeSecret("APP_KEY", testApprover, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
 	logged := policytest.CaptureLog(t)
-	// answers counts each answer the recorder sees, as the broker's own server does around this
-	// route.
 	registry := metrics.New()
 	answers := answer.NewAnswers(registry)
 
@@ -669,8 +656,6 @@ func TestRereadNotifiesEveryOtherPodOnEvery200(t *testing.T) {
 	if status, body := ts.sessionReread(t, "NEW_KEY"); status != http.StatusOK {
 		t.Fatalf("reread of a name the broker now serves: %d %s, want 200", status, body)
 	}
-	// MISSING_KEY is a well-formed name no secret under the prefix carries: still a 200, with
-	// served=false, and still a notification, since a peer that does serve it must drop it.
 	status, body := ts.sessionReread(t, "MISSING_KEY")
 	if r := decode[wireReread](t, body); status != http.StatusOK || r.Served {
 		t.Fatalf("reread of a name the broker does not serve: %d %+v, want 200 served=false", status, r)

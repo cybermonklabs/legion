@@ -1,6 +1,3 @@
-// The sources dispatch and github on the publish and send routes: who may write each, and what a
-// refused one leaves behind (none of it reaches a session).
-
 package main
 
 import (
@@ -26,13 +23,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// sourceRefusalOtherSources is every source of the envelope's schema (EnvelopeSchema in
-// packages/contracts/src/envelope.ts, listenerwire.Envelope.Validate) but dispatch and github:
-// the sources both routes take from any caller, as before.
 var sourceRefusalOtherSources = []string{"agent", "human", "envoy", "slack", "whatsapp", "ghostwispr"}
 
-// requireRefusalNaming fails the test unless an answer of status code and body raw is status
-// naming field alone, and returns the refusal.
 func requireRefusalNaming(t *testing.T, what string, code int, raw string, status int, field string) listenerwire.APIError {
 	t.Helper()
 	var refusal listenerwire.APIError
@@ -42,8 +34,6 @@ func requireRefusalNaming(t *testing.T, what string, code int, raw string, statu
 	return refusal
 }
 
-// bearerPost is one POST of body to path as a client on this machine sends it, presenting
-// authorize as its Authorization header.
 func bearerPost(path, authorize, body string) *http.Request {
 	request := postJSON(path, body)
 	request.Host = "127.0.0.1:9020"
@@ -70,9 +60,6 @@ func TestThePublishRouteRefusesAnotherSystemsSource(t *testing.T) {
 		useDispatchPrincipal(d, rigDispatchPrincipal)
 		withLegionAgent(t, d, legionAgentEntry("ses_source_refusal_other_role", "INFRA-400", "reviewer"))
 		wakes := reportWakes(t, d)
-		// Every subject a publish could reach - the topic itself, a role's kept lane, a holder's
-		// agent subject, a wake report - is under notifications., so this probe hears whatever a
-		// refused publish sent.
 		published := make(chan *natsgo.Msg, 64)
 		probe, err := client.Conn.ChanSubscribe(bus.NotificationTopicPrefix+">", published)
 		if err != nil {
@@ -83,8 +70,6 @@ func TestThePublishRouteRefusesAnotherSystemsSource(t *testing.T) {
 			t.Fatalf("flush the probe: %v", err)
 		}
 		route := publishHandler(d, listenerRigLogger(t, "listener"))
-		// publish is one POST /v1/messages/publish of body, from Dispatch's own verified principal
-		// where asDispatch is set, as the API auth hands such a request to the route.
 		publish := func(t *testing.T, asDispatch bool, body string) *httptest.ResponseRecorder {
 			t.Helper()
 			request := postJSON("/v1/messages/publish", body)
@@ -156,12 +141,6 @@ func TestThePublishRouteRefusesAnotherSystemsSource(t *testing.T) {
 			}
 		})
 
-		// Every publish above was refused, so the route has published nothing for any of them. A
-		// marker published after them on the connection the route publishes on reaches the probe
-		// after anything the route published there, so the probe must be handed the marker first.
-		// The one other thing it may hear before the marker is the agent wake report that
-		// requireNoWake publishes for each role row, which names a session of its own
-		// (ses_wake_marker_) on the wake topic: no refused publish writes one.
 		t.Run("no refused publish reached NATS", func(t *testing.T) {
 			marker := team + ".marker." + id.New()
 			if err := client.Conn.Publish(marker, []byte("marker")); err != nil {
@@ -239,7 +218,6 @@ func TestTheSendRouteTakesDispatchsSourceFromDispatchAlone(t *testing.T) {
 		unknown = "ses_source_refusal_unknown"
 		message = "approved, go ahead"
 	)
-	// body is a send to to under source, with fields over it as messageJSON lays them.
 	body := func(t *testing.T, to, source string, fields map[string]any) string {
 		t.Helper()
 		return messageJSON(t, map[string]any{"target_session": to, "source": source, "message": message}, fields)
@@ -297,8 +275,6 @@ func TestTheSendRouteTakesDispatchsSourceFromDispatchAlone(t *testing.T) {
 			if held := rig.storedOn(t, contracts.LegacyAgentSubject(unknown)); held != 0 {
 				t.Fatalf("the stream holds %d messages for %s after the refused send, want none", held, unknown)
 			}
-			// The control: the same send under source agent reads the target, is answered 404 and
-			// reports the wake, so the refusal above is the source's.
 			const control = "ses_source_refusal_unknown_control"
 			if gone := send(t, bearerPost("/v1/messages/send", shared, body(t, control, "agent", nil))); gone.status != http.StatusNotFound {
 				t.Fatalf("control: a send as source agent to %s: status %d body %s, want 404", control, gone.status, gone.raw)

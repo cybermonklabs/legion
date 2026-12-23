@@ -10,8 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// countingStatements counts, on every connection of a pool, the queries whose text is one of its
-// own.
 type countingStatements struct {
 	text  string
 	count atomic.Int64
@@ -26,8 +24,6 @@ func (c *countingStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d
 
 func (c *countingStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// countingPool is openIsolatedStoreWithPool's configure for a pool whose connections count the
-// queries of one text.
 func countingPool(counter *countingStatements) func(*pgxpool.Config) {
 	return func(config *pgxpool.Config) { config.ConnConfig.Tracer = counter }
 }
@@ -105,7 +101,6 @@ func TestABootJudgesOnlyTheMigrationsItsPrepareDidNotReadAsRecorded(t *testing.T
 	}
 }
 
-// recordedVersionCount is how many versions schema_migrations records.
 func recordedVersionCount(t *testing.T, store *Store) int {
 	t.Helper()
 	var rows int

@@ -39,8 +39,6 @@ func TestRestartAtFloorAfterAOneCopyStreamLostDataDeliversThePendingMessagesAgai
 	owner, consumers := cutClients(t, uri, nil)
 	ctx := testwait.Context(t)
 	const session = "ses_data_loss"
-	// before is how many messages the stream holds when the consumer is created, and acked how
-	// many the session then takes and acks.
 	const before, acked = 20, 4
 	name, _ := SessionConsumerName(session)
 	agent := contracts.LegacyAgentSubject(session)

@@ -14,25 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The sender claim model's runner (comment_mention_claim_model_test.go holds the model's state
-// and what it checks): a run's bubble and the sender in it, the model's clock and the claim
-// rules it restates from their SQL, the statements of the sender's sends, re-reads and the
-// delivery sweep, and the start and settling of the sender's goroutines.
-
-// cmLogs is the discarding logger every model run's mention sender writes to. The sender logs
-// every lost answer and failed read at ERROR, which the model makes by the thousand; a handler
-// that is never enabled drops each record before slog builds it, where a text handler writing to
-// io.Discard formatted every one first. One logger serves every run, since a run is made for
-// every edge the search walks.
 var cmLogs = slog.New(slog.DiscardHandler)
 
 func newCmRun(v cmVariant, periods int, tracing bool) *cmRun {
 	lifetime, stop := context.WithCancel(context.Background())
-	// Each arrivals channel holds two: a cmArrival is about a kilobyte, the search makes a run for
-	// every edge it walks, and a buffer of sixteen was the largest allocation of each. One
-	// arrival is all a step may make, and settle fails the model on more, so two is what that
-	// check needs to see; a third goroutine waits on the send, and the two the drain reads
-	// already end the run.
 	r := &cmRun{
 		v: v, slots: periods * cmSlots, stop: stop, done: make(chan struct{}), tracing: tracing,
 		arrivals: make(chan cmArrival, 2), locks: make(chan cmLockArrival, 2), tries: map[int]*cmTry{},
@@ -87,8 +72,6 @@ func newCmRun(v cmVariant, periods int, tracing bool) *cmRun {
 		},
 		func(context.Context, []mentionClaim) error { return nil },
 	)
-	// The sender's own goroutine so far, keepClaims, takes the lock only at its ticker's tick,
-	// which a refresh period of 1,000 hours never brings.
 	r.lock = &cmLock{r: r}
 	r.sender.mu = r.lock
 	r.sender.after = func(_ time.Duration, f func()) {
@@ -112,8 +95,6 @@ func (r *cmRun) log(format string, args ...any) {
 	}
 }
 
-// road is how a send reached s1, as the trace writes it, and nothing when the run writes no
-// trace: every delivery of every replay built one, and only a traced run reads it.
 func (r *cmRun) road(format string, args ...any) string {
 	if !r.tracing {
 		return ""
@@ -121,64 +102,46 @@ func (r *cmRun) road(format string, args ...any) string {
 	return fmt.Sprintf(format, args...)
 }
 
-// failModel records the model's own failure, the first one, which stops the run.
 func (r *cmRun) failModel(format string, args ...any) {
 	if r.fault == "" {
 		r.fault = "the model: " + fmt.Sprintf(format, args...)
 	}
 }
 
-// now is a claim written now: in this slot, after every claim before it.
 func (r *cmRun) now() time.Time {
 	r.seq++
 	return cmBase.Add(time.Duration(r.slot)*cmSlot + r.seq)
 }
 
-// cmSlotOf is the slot claim was written in.
 func cmSlotOf(claim time.Time) int {
 	return int(claim.Sub(cmBase) / cmSlot)
 }
 
-// age is how many slots ago claim was written.
 func (r *cmRun) age(claim time.Time) int {
 	return r.slot - cmSlotOf(claim)
 }
 
-// lapsed is whether claim has lapsed at every timing within the slots: written more than a lease
-// and a slot ago. A claim a lease and part of a slot old may have lapsed or not.
 func (r *cmRun) lapsed(claim time.Time) bool {
 	return !claim.IsZero() && r.age(claim) > cmLapseSlots
 }
 
-// cmFree is model.DeliveryClaimFreeSQL on a row carrying claim, read now, at some timing within
-// the slots: no claim, or one written a lease or more ago.
 func (r *cmRun) cmFree(claim time.Time) bool {
 	return claim.IsZero() || r.age(claim) >= cmLapseSlots
 }
 
-// cmOwns is model.DeliveryClaimSinceSQL(recorded) on a row carrying row, at some timing within the
-// slots: a claim at or past recorded and less than a lease after it, the lease counted to the slot.
-// The take (claimCommentDeliveryAttempt) and the re-read (rereadMentionClaims) both read it.
 func cmOwns(row, recorded time.Time) bool {
 	return !row.IsZero() && !row.Before(recorded) && cmSlotOf(row)-cmSlotOf(recorded) <= cmLapseSlots
 }
 
-// cmRefreshWrites is whether the refresh's statement (refreshMentionClaims) writes a row that is
-// pending and carries row, naming named, read now: the row carries the claim named, which is live
-// at some timing within the slots - or, for the control's refresh that writes a lapsed claim, at all.
 func (r *cmRun) cmRefreshWrites(row cmRow, named time.Time) bool {
 	return row.pending && row.claim.Equal(named) && (r.v.revivesLapsed || !r.lapsed(named))
 }
 
-// owed is whether the delivery sweep takes comment c's attempt: pending, committed a lease ago,
-// and with no live claim on it (model.OwedMentionAttemptSQL), each at every timing within the
-// slots.
 func (r *cmRun) owed(c int) bool {
 	row := r.rows[c]
 	return row.committed && row.pending && (row.claim.IsZero() || r.lapsed(row.claim)) && r.lapsed(row.created)
 }
 
-// name is claim as the trace writes it, and nothing when the run writes no trace.
 func (r *cmRun) name(claim time.Time) string {
 	switch {
 	case !r.tracing:
@@ -202,8 +165,6 @@ func (r *cmRun) names(claims []mentionClaim) string {
 	return "[" + strings.Join(names, ", ") + "]"
 }
 
-// gName is goroutine g as the trace writes it, and nothing when the run writes no trace: the
-// search replays millions of runs without one, and this formatted every lock step of each.
 func (r *cmRun) gName(g *cmG) string {
 	if !r.tracing {
 		return ""
@@ -221,7 +182,6 @@ func cmIndex(comment string) int {
 	return slices.Index(cmComments[:], comment)
 }
 
-// cmItem is comment c's send, as the sender is handed it.
 func cmItem(c int) mentionSend {
 	session := "s1"
 	return mentionSend{
@@ -230,11 +190,8 @@ func cmItem(c int) mentionSend {
 	}
 }
 
-// cmItemKeys is each comment's send key, made once: the dropped check reads it on every step of
-// every replay, and building the send and its key there was most of that check's cost.
 var cmItemKeys = [len(cmComments)]mentionKey{cmItem(0).key(), cmItem(1).key()}
 
-// commit is comment c committing its attempt claimed and queuing its send (createCommentFor).
 func (r *cmRun) commit(c int) {
 	now := r.now()
 	r.rows[c] = cmRow{committed: true, pending: true, created: now, claim: now}
@@ -245,12 +202,6 @@ func (r *cmRun) commit(c int) {
 	r.settle()
 }
 
-// deliver is s1 taking comment c, by road; bySweep is that the delivery sweep sent it itself. The
-// sweep takes only an attempt whose claim has lapsed - its sender stopped, or wrote no claim for
-// a lease - and sends the attempts it finds owed side by side (resumeOwedDeliveries), so it keeps
-// no order between two comments: an A-2 it sends first, and an A-2 the lane sends after the sweep
-// took A-1, are "lapsed", which the spec puts outside this change and the model counts apart.
-// Every other A-2 that s1 takes first is "order".
 func (r *cmRun) deliver(c int, road string, bySweep bool) {
 	r.log("%s sends %s to s1", road, cmComments[c])
 	switch {
@@ -267,7 +218,6 @@ func (r *cmRun) deliver(c int, road string, bySweep bool) {
 	r.rows[c].pending = false
 }
 
-// fail records that the step being taken broke check kind, unless the run broke it before.
 func (r *cmRun) fail(kind, format string, args ...any) {
 	if slices.Contains(r.broke, kind) {
 		return
@@ -277,13 +227,10 @@ func (r *cmRun) fail(kind, format string, args ...any) {
 	r.log("BROKEN (%s): %s", kind, fmt.Sprintf(format, args...))
 }
 
-// ended is whether the run stops here: s1 took the comments out of order or one of them twice.
 func (r *cmRun) ended() bool {
 	return slices.Contains(r.broke, "order") || slices.Contains(r.broke, "twice")
 }
 
-// runRead is a re-read's statement (rereadMentionClaims): each row named that is pending and
-// carries a claim this sender owns by the one named (cmOwns).
 func (r *cmRun) runRead(read *cmRead) {
 	read.ran = true
 	if r.v.blind {
@@ -297,10 +244,6 @@ func (r *cmRun) runRead(read *cmRead) {
 	}
 }
 
-// runTry is a try's statements (sendCommentMention): a send that waited before reads the rule
-// alone and, while an earlier event still owes s1 a send, writes nothing; otherwise the try
-// claims the attempt as claimCommentDeliveryAttempt does - the row's claim free (cmFree), or one
-// the send owns (cmOwns) - and then waits behind an earlier event or sends.
 func (r *cmRun) runTry(try *cmTry) {
 	try.ran = true
 	item := try.item
@@ -336,9 +279,6 @@ func (r *cmRun) runTry(try *cmTry) {
 	r.deliver(c, r.road("%s's try claims its attempt %s and", cmComments[c], r.name(row.claim)), false)
 }
 
-// sweepClaims is the delivery sweep's first statement on comment c's owed attempt
-// (resumeOwedDelivery, deliverResolvedCommentMention): it claims it, and sends it, or, while an
-// earlier event still owes s1 a send, goes on to hand it to the sender.
 func (r *cmRun) sweepClaims(c int) {
 	row := &r.rows[c]
 	row.claim = r.now()
@@ -358,9 +298,6 @@ func (r *cmRun) sweepClaims(c int) {
 		by.EventID)
 }
 
-// start is the record of a goroutine the step being taken started: the refresh, or a lane
-// goroutine serving the one lane no other goroutine is on, none waits for one in ready, and none
-// is parked, its timer pending or about to start (queueLocked, unpark).
 func (r *cmRun) start(refresh bool) *cmG {
 	g := &cmG{refresh: refresh, born: r.slot, last: -1}
 	r.gs = append(r.gs, g)
@@ -388,17 +325,8 @@ func (r *cmRun) start(refresh bool) *cmG {
 	return g
 }
 
-// settle waits for every goroutine of the bubble to stop, then takes in where the one the step
-// let go on, or started, came to - the sender's lock, or one of its statements - and the park
-// timer the step started, and drops the goroutine it let go on when it came nowhere, which has
-// ended.
 func (r *cmRun) settle() {
 	synctest.Wait()
-	// At most one arrival is allowed, and more than one fails the model, so the drain counts them
-	// and keeps the first rather than growing a slice: settle runs on every step of every replay,
-	// and a cmArrival is about a kilobyte. Every goroutine of the bubble is blocked now, so a
-	// buffer's length is what is left to read of it: a receive that frees a place lets a blocked
-	// sender's arrival in, which the length then counts.
 	var first cmArrival
 	var lock cmLockArrival
 	arrived, locked := 0, 0
@@ -478,7 +406,6 @@ func (r *cmRun) settle() {
 	}
 }
 
-// release lets goroutine g go on: the one the step lets go on.
 func (r *cmRun) release(g *cmG) {
 	if r.released != nil {
 		r.failModel("a step let two goroutines go on")

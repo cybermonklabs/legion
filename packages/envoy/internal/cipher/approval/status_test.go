@@ -89,7 +89,6 @@ func TestSignInStatusReportsWhatHappenedOnThePage(t *testing.T) {
 		t.Fatalf("the decision moved the last sign-in's time: %s", body)
 	}
 
-	// A failure now: a code the provider will not exchange. The facts already written stay.
 	b2 := r.browser(t)
 	callback := b2.Authorize(t, b2.StartSignIn(t, "/approve/"+p.recordID), person(ada))
 	u, err := url.Parse(callback)
@@ -112,7 +111,6 @@ func TestSignInStatusReportsWhatHappenedOnThePage(t *testing.T) {
 		t.Fatalf("the failure lost an earlier fact: %s", body)
 	}
 
-	// Nothing in the answer names a person, a record or a secret.
 	for _, forbidden := range []string{ada, ben, p.recordID, p.requestID, "TEST_SECRET", "forged-code"} {
 		if strings.Contains(body, forbidden) {
 			t.Fatalf("the public status carries %q: %s", forbidden, body)
@@ -162,8 +160,6 @@ func TestSignInStatusWritesAFailedSignInWithACodeFromTheClosedSet(t *testing.T) 
 			r := newRig(t)
 			enrollmentID, key := r.benSession(t, "ben-box")
 			p := r.request(t, enrollmentID, key, "deploy", nil, "", "TEST_SECRET")
-			// One named failure first, so a case that must write nothing is seen not to: the
-			// reason afterwards is still this one.
 			r.failSignIn(t, p.recordID, nil, false, func(u *url.URL) {
 				q := u.Query()
 				q.Set("code", "forged-code")
@@ -191,7 +187,7 @@ func TestSignInStatusWritesAFailedSignInWithACodeFromTheClosedSet(t *testing.T) 
 			status, body := r.signInStatus(t)
 			want := c.want
 			if want == "" {
-				want = "invalid_grant" // unchanged: the failure this case makes has no code
+				want = "invalid_grant"
 				if status.LastFailedSignInAt == nil || !status.LastFailedSignInAt.Equal(*first.LastFailedSignInAt) {
 					t.Fatalf("after %s the failure time = %s, want the first failure's, unchanged", c.name, body)
 				}
@@ -227,8 +223,6 @@ func (r *rig) signInCallback(t *testing.T, recordID string, claims map[string]an
 	b := r.browser(t)
 	authURL := b.StartSignIn(t, "/approve/"+recordID)
 	if foreignKey {
-		// Under the published key's own id, so the key set resolves and only the signature
-		// fails - oidctest.Key.KeyID's one shape.
 		r.issuer.EnableCodeFlow(oidctest.NewKey(t, "signing-key"), clientID, ciphertest.SignInClientSecret, ciphertest.SignInCallbacks...)
 	}
 	callback := b.Authorize(t, authURL, claims)
@@ -351,10 +345,6 @@ func TestSignInStatusWritesIssuerUnreachableWhenTheProviderCannotBeReached(t *te
 	enrollmentID, key := r.benSession(t, "ben-box")
 	p := r.request(t, enrollmentID, key, "deploy", nil, "", "TEST_SECRET")
 
-	// The sign-in in progress is written by hand, not started on the page: the page reads the
-	// provider's discovery document when it starts one, and a read that has succeeded is kept
-	// for the life of the process, so a sign-in started here would leave the callback with a
-	// provider it could still reach.
 	r.issuer.FailDiscovery(http.StatusInternalServerError)
 	pending := map[string]string{
 		"state": "a-state", "nonce": "a-nonce", "verifier": strings.Repeat("v", 43),
@@ -400,10 +390,6 @@ func TestSignInStatusWritesNoDecisionWhenThePostDecidedNothing(t *testing.T) {
 		t.Fatalf("after ada's approval the status = %s, want the decision's own time", body)
 	}
 	decided := *status.LastDecisionAt
-	// The row's own version, which no two writes can share whatever their stamps are: an
-	// update of signin_status writes a new row version and so a new xmin, including one that
-	// writes the value it already held. Two decisions inside one microsecond would leave
-	// last_decision_at alone and this changed.
 	wrote := r.statusVersion(t)
 
 	if res := b.FromPage(t, "/approve", ciphertest.Decision(form, "approve")); res.Status != http.StatusSeeOther {

@@ -15,27 +15,22 @@ import (
 	"testing"
 )
 
-// fakeGit answers Plan's probes from rules over pull-request numbers. A head is "h<n>", a tree
-// "t:<n>,<n>..." and a commit "c:<n>,<n>...", each listing the candidates merged in; the base is
-// "base" and the main commit "main".
 type fakeGit struct {
-	paths         map[int][]string    // paths a candidate changes
-	adds          map[int][]string    // paths a candidate adds
-	baseConflicts map[int][]string    // files a candidate conflicts with the base in
-	forks         map[int][]string    // fork points where not the one "fork"
-	holds         map[int][]int       // the other heads a candidate's head holds
-	baseFiles     map[string][]string // the base's files under each directory
+	paths         map[int][]string
+	adds          map[int][]string
+	baseConflicts map[int][]string
+	forks         map[int][]string
+	holds         map[int][]int
+	baseFiles     map[string][]string
 	rules         []fakeRule
 
 	missingAncestors map[string][]string
 
 	mu         sync.Mutex
 	treeMerges [][2]int
-	mergeBases map[string]string // the merge base of each merge, by "onto head"
+	mergeBases map[string]string
 }
 
-// fakeRule makes a merge that brings members together conflict in files. A treesOnly rule holds
-// only for a merge of two trees over the base, as two stacked layers conflict there.
 type fakeRule struct {
 	members   []int
 	files     []string
@@ -166,7 +161,6 @@ func (f *fakeGit) Commit(_ context.Context, parent, tree string, number int, hea
 	return setID("c", numbersOf(tree)), nil
 }
 
-// queue is a queue with one candidate for each way to stand, each listed in the test below.
 func queue() (Input, *fakeGit) {
 	git := &fakeGit{
 		paths: map[int][]string{
@@ -359,7 +353,6 @@ func TestThePlanIsTheSameWhateverTheOrderOfTheCandidates(t *testing.T) {
 	}
 }
 
-// failingGit is fakeGit whose Unique fails, as git does on a clone it cannot read.
 type failingGit struct{ *fakeGit }
 
 func (failingGit) Unique(context.Context, string, string) ([]string, error) {
@@ -637,7 +630,6 @@ func TestRepairRetriesAfterRebuildingInLandingOrder(t *testing.T) {
 		},
 		mergeBases: map[string]string{},
 	}}
-	// The exact solver initially picks #2 over #1 and #3, which both go through repair.
 	in.Candidates[0].Rank = 2
 	in.Candidates[1].Rank = 1
 	git.adds = map[int][]string{

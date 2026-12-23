@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// deniedIntakeServer is a server whose intake user may publish anything but deny
-// (testnats.StartNkeyDenied), with the stream provisioned under the server's admin grant and the
-// admin's client returned, and the intake user's seed, which the row's process connects with
-// (bus.WithEnvironment, testnats.SeedOnly) rather than the process's environment, so the row runs
-// beside the others.
 func deniedIntakeServer(t *testing.T, deny ...string) (uri string, admin *bus.Client, seed string) {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -63,7 +58,6 @@ func TestATakeOverStepTheGrantRefusesGivesUpAtOnce(t *testing.T) {
 			seedDeliverySettings(t, ctx, pool)
 			uri, admin, seed := deniedIntakeServer(t, row.deny...)
 			if row.unbound {
-				// A durable no process delivers from, so the take-over deletes it and creates it again.
 				unbound := deliveryConsumerConfig(tuningFor(t))
 				if _, err := admin.JS().AddConsumer(bus.Stream, &unbound); err != nil {
 					t.Fatalf("the admin creates the unbound durable: %v", err)
@@ -114,9 +108,6 @@ func TestATakeOverStepTheGrantRefusesGivesUpAtOnce(t *testing.T) {
 	}
 }
 
-// loggedStep is one read of the logs of TestATakeOverStepTheGrantRefusesGivesUpAtOnce: every record
-// logged so far, and the index among them of the step's ERROR or first retry line, -1 until either
-// is logged.
 type loggedStep struct {
 	records []map[string]any
 	index   int

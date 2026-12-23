@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// healthzRoleViewRig is a listener's /healthz over a live bus, a complete role claim view and a
-// bound durable: the state every test here starts from, with the handler reached as the listener
-// mounts it. It answers the request and the decoded body.
 func healthzRoleViewRig(t *testing.T, consumer string) (func() (int, map[string]any), *store.Registry, *bus.Client) {
 	t.Helper()
 	client := setupTestNATS(t)
@@ -77,9 +74,6 @@ func TestHealthzReportsTheConsumerNamesUnknownWhenTheDurableReadFails(t *testing
 	}
 }
 
-// breakRoleClaimView leaves registry's role claim view where a listener start leaves it before
-// its first complete read of the role bucket: the watcher runs, the buckets answer, and the view
-// refuses every read (refuseRoleClaimView).
 func breakRoleClaimView(t *testing.T, registry *store.Registry) {
 	t.Helper()
 	refuseRoleClaimView(t, registry)

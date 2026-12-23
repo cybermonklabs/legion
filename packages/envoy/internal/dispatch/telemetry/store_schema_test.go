@@ -65,7 +65,6 @@ func TestGitHubCIReceiptsStayOutOfDeliveryAndCIFacts(t *testing.T) {
 		}
 		insert(receipt)
 		if name == "public" {
-			// A source regression would send the receipt through the same classifier as a delivery.
 			control := receipt
 			control.Source = "github"
 			control.EventID = "github-source-control"
@@ -123,19 +122,10 @@ func TestTheRunnerRecordsWhenItAppliedEachVersion(t *testing.T) {
 	}
 }
 
-// ciReadDeadline bounds the wait for the reader to read a CI stream that appeared after it started.
-// The reader's CI input fails its connect while the durable clickhouse-ci does not exist, and tries
-// again at a pause that doubles from 100 ms to at most 1 s (reader/redpanda-connect.yaml's header:
-// benthos v4.86.0 internal/component/input/async_reader.go lines 50-53), so three minutes is a
-// reader that does not try again.
 const ciReadDeadline = 3 * time.Minute
 
-// readerConnectFailure is the line Redpanda Connect logs at each failed connect of an input
-// (async_reader.go line 139).
 const readerConnectFailure = "Failed to connect to"
 
-// ciConnectFailures counts the reader's failed connects of its CI input in log: each line of the
-// failure that names the input's label or its durable.
 func ciConnectFailures(log string) int {
 	failures := 0
 	for line := range strings.Lines(log) {
@@ -180,7 +170,6 @@ func TestTheMigrationsApplyBeforeTheCIStreamExists(t *testing.T) {
 	if before := count(t, store, ciRows); before != 0 {
 		t.Fatalf("control: events.ci_jobs holds %d of the CI case's rows before its stream exists", before)
 	}
-	// The input tries again at least once a second, so 30 s is a reader that logs no failed connect.
 	waited := time.Now()
 	absent := testwait.Until(t, "two failed connects of the reader's CI input while the CI stream is absent", func() (int, bool) {
 		failed := ciConnectFailures(store.ReaderLog(t))
@@ -263,8 +252,6 @@ func TestTwoRunnersApplyEachVersionOnceUnderTheKey(t *testing.T) {
 	})
 }
 
-// versionInserts is how many inserts into events.legion_schema_versions the store's server
-// finished from since on, after it writes its query log out.
 func versionInserts(t *testing.T, store *telemetrytest.Store, since string) int {
 	t.Helper()
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
@@ -273,8 +260,6 @@ func versionInserts(t *testing.T, store *telemetrytest.Store, since string) int 
 	return count(t, store, "SELECT count() FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Insert' AND has(tables, 'events.legion_schema_versions') AND event_time_microseconds >= toDateTime64('"+since+"', 6)")
 }
 
-// runTwo runs two runners at once with lock and answers how many versions the set holds, failing
-// t on either runner's error.
 func runTwo(t *testing.T, client *telemetry.Client, lock telemetry.Lock) int {
 	t.Helper()
 	var wait sync.WaitGroup
@@ -294,9 +279,6 @@ func runTwo(t *testing.T, client *telemetry.Client, lock telemetry.Lock) int {
 	return max(len(results[0]), len(results[1]))
 }
 
-// newReadBarrier is a proxy in front of the ClickHouse at target that holds every statement after
-// a read of the recorded versions until runners runners have each made that read, so each runner
-// reads the versions before any runner applies one. It answers the proxy's URL.
 func newReadBarrier(t *testing.T, target string, runners int) string {
 	t.Helper()
 	upstream, err := url.Parse(target)
@@ -332,22 +314,6 @@ func newReadBarrier(t *testing.T, target string, runners int) string {
 	return server.URL
 }
 
-// readerWithheld are the tables legion_reader may not read: the raw rows, which hold every
-// project's; every typed table but the version table, which it reads only through the views that
-// leave a private project's rows out (laneViews, repositoryViews, dispatch_events_public,
-// dispatch_records_public, bus_freshness, and the GitHub use views github_use_hourly,
-// github_refused_hourly, github_quota and github_holds); each project's visibility; the sets of
-// public projects and private repositories those views read; githubUseEngine, which it reads
-// through github_use_hourly and github_refused_hourly; the deployment's repository list,
-// code_repositories, which can name private projects and repositories and has no view; the
-// timeline's tables and views, each view of which it reads through its public view; the views
-// of the versions, prompts and blockers migration, of the acceptance and edges migration and of the
-// project deploys migration, each of which it reads through its public view; the prerequisite
-// edges migration's records and waits, which it reads only as edges through
-// issue_blocked_by_edges_public; the step and repository CI views, each of which it reads through
-// its public view, and their inputs; and Dispatch's views (dispatchReadViews), each read through
-// its public view too. events.github_rate's malformed count, events.github_rate_malformed, names
-// no project, and legion_reader reads it.
 var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", "dispatch_events_history", "dispatch_records", "project_visibility", "project_visibility_ranked", "public_projects",
 	"private_repositories", "legion_state_events", "legion_worker_events", "github_deliveries", "envoy_delivery_ends",
 	"ci_jobs", "ci_runs", "ci_markers", "github_rate", "github_rate_hour_cells", "github_rate_stream_hours", "github_rate_stream_days",
@@ -357,54 +323,29 @@ var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", 
 	"ci_run_requests", "ci_job_steps", "repository_ci_heads", "repository_ci_double_runs", "repository_ci_queue_moves"}, timelineViews,
 	versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, prerequisiteEdgesObjects, repositoryCIViews, dispatchReadViews)
 
-// timelineViews are the views of the timeline migration, 20261222030000_issue_timeline, of the
-// tree migration, 20261222030200_tree_facts, and the visit versions of
-// 20261222063453_stage_visit_versions; each has a public view, <name>_public, that legion_reader
-// reads.
 var timelineViews = []string{"issue_lives", "issue_state_spans", "issue_pull_requests", "person_waits", "stage_visits",
 	"issue_intervals", "issue_timeline", "issue_events", "issues_finished", "stage_stats", "issue_type_summaries", "issue_roots", "first_starts",
 	"stage_visit_versions"}
 
-// versionsBlockersViews are the views of the versions, prompts and blockers migration,
-// 20261222063651_versions_prompts_blockers; each has a public view, <name>_public, that
-// legion_reader reads.
 var versionsBlockersViews = []string{"document_versions", "document_versions_by_issue", "prompts", "prompts_by_session",
 	"session_releases", "release_windows", "issue_blocker_waits", "issue_blocker_waits_summary"}
 
-// acceptanceEdgesViews are the views of the acceptance and edges migration,
-// 20261222070702_acceptance_edges; each has a public view, <name>_public, that legion_reader reads.
 var acceptanceEdgesViews = []string{"issue_check_results", "issue_deploys", "issue_blocked_by_edges"}
 
-// projectDeploysViews are the views of the project deploys migration, 20261222073103_project_deploys;
-// each has a public view, <name>_public, that legion_reader reads.
 var projectDeploysViews = []string{"project_deploys"}
 
-// prerequisiteEdgesObjects are the table and view of the prerequisite edges migration,
-// 20261222075634_prerequisite_edges, that legion_reader does not read: they name repositories and
-// pull requests of projects not marked public.
 var prerequisiteEdgesObjects = []string{"pull_request_prerequisite_records", "pull_request_prerequisites"}
 
-// repositoryCIViews are the repository CI views of 20261222110830_repository_ci; each has a public
-// view, <name>_public, that legion_reader reads.
 var repositoryCIViews = []string{"repository_ci_runs", "repository_ci_jobs", "repository_ci_job_times", "repository_ci_queue_times",
 	"repository_ci_queue_removals", "repository_ci_rework", "repository_ci_rework_summary", "repository_ci_runner_minutes",
 	"repository_ci_merges", "repository_ci_waits", "repository_ci_wait_summary", "repository_ci_wait_parts",
 	"repository_ci_wait_part_ranks", "repository_ci_r5_counts", "repository_ci_ceilings", "repository_ci_completeness"}
 
-// dispatchReadViews are the views of the numbers Dispatch shows, 20261222150030_dispatch_reads;
-// each has a public view, <name>_public, that legion_reader reads.
 var dispatchReadViews = []string{"issue_segment_figures", "issue_stage_figures", "project_ci_runs", "project_ci_jobs", "project_lead_times"}
 
-// sampleValues stand for a parameterized view's parameter, by its type: a read of the view with
-// them reads no issue, as no project is named NONE, and no repository, as none is named NONE-%.
 var sampleValues = map[string]string{"String": "'NONE-%'", "DateTime64(3, 'UTC')": "'2026-01-01 00:00:00'",
 	"DateTime64(9, 'UTC')": "'2026-01-01 00:00:00'", "DateTime('UTC')": "'2026-01-01 00:00:00'", "Array(String)": "['ci-ok']"}
 
-// sampleArguments gives each parameterized view of the store the argument list a read of it takes,
-// with a sample value (sampleValues) for each parameter system.tables lists for it
-// (parameterized_view_parameters); a table that takes none is not in the map. A view with a
-// parameter of a type no sample stands for is a problem, and is not in the map, so a test that
-// reads every table reports it rather than leave it unread.
 func sampleArguments(t *testing.T, store *telemetrytest.Store) (map[string]string, []string) {
 	t.Helper()
 	answer := store.Query(t, telemetrytest.Admin, "SELECT name, p.1, p.2 FROM system.tables ARRAY JOIN parameterized_view_parameters AS p WHERE database = 'events' ORDER BY name")
@@ -496,11 +437,6 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	if got, want := store.Query(t, telemetrytest.DispatchReader, settings), "5\t2\t2000000000\t200000000\t100000\tthrow\tthrow\tthrow"; got != want {
 		t.Errorf("legion_dispatch_reader's limits are %q, want %q", got, want)
 	}
-	// Both roles keep each join's right side as a view writes it (the timeline migration's ALTER
-	// ROLE) and read with the query condition cache off (the reader query condition cache
-	// migration's), from the role, with no setting on the query, and both migrations
-	// kept the limits above. The control is the admin login, which holds neither role and reads
-	// ClickHouse's defaults.
 	const roleSettings = "SELECT getSetting('query_plan_join_swap_table'), getSetting('use_query_condition_cache')"
 	for _, login := range []telemetry.Login{telemetrytest.DispatchReader, telemetrytest.Reader} {
 		if got := store.Query(t, login, roleSettings); got != "false\tfalse" {
@@ -517,8 +453,6 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 		{"an answer past 100,000 rows", "SELECT number FROM numbers(100001) FORMAT Null", tooManyRows},
 		{"a read past 200 MB", "SELECT sum(number) FROM numbers(40000000)", tooManyBytes},
 		{"a raised row limit", "SELECT 1 SETTINGS max_result_rows = 200000", constraintViolation},
-		// ClickHouse reads 0 as no limit, and 0 is under every maximum, so a limit written MAX
-		// alone is one a query takes away with 0. Each of the four is written MIN 1 MAX <n>.
 		{"a query that turns off its time limit", "SELECT 1 SETTINGS max_execution_time = 0", constraintViolation},
 		{"a query that turns off its memory limit", "SELECT 1 SETTINGS max_memory_usage = 0", constraintViolation},
 		{"a query that turns off its read limit", "SELECT sum(number) FROM numbers(40000000) SETTINGS max_bytes_to_read = 0", constraintViolation},
@@ -538,9 +472,6 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	if threads := threadsOf(store.Query(t, telemetrytest.DispatchReader, "SELECT getSetting('max_threads') SETTINGS max_threads = 1")); threads != 1 {
 		t.Errorf("legion_dispatch_reader lowering its thread count to 1 runs on %d threads, want 1", threads)
 	}
-	// max_threads = 0 is ClickHouse's own count of the server's cores, which the maximum of 2
-	// refuses where the server has more than 2 and lets through where it has 2 or fewer: either
-	// way, no query of the role runs on more than 2 threads.
 	answer, err := store.Client(telemetrytest.DispatchReader).Query(t.Context(), "SELECT getSetting('max_threads') SETTINGS max_threads = 0")
 	if err == nil {
 		if threads := threadsOf(answer); threads < 1 || threads > 2 {
@@ -577,8 +508,6 @@ func TestTheSchemaLoginHoldsNoSettingsProfileGrant(t *testing.T) {
 	}
 }
 
-// threadsOf is the thread count getSetting('max_threads') answers, which ClickHouse writes as the
-// number or as auto(<number>); -1 for an answer that holds no number.
 func threadsOf(answer string) int {
 	threads, err := strconv.Atoi(strings.Trim(strings.TrimSpace(answer), "'autoAUTO()"))
 	if err != nil {
@@ -587,7 +516,6 @@ func threadsOf(answer string) int {
 	return threads
 }
 
-// ClickHouse's exception codes the limits answer with.
 const (
 	accessDenied        = 497
 	tooManyRows         = 396
@@ -619,8 +547,6 @@ func TestTheReferencePageListsEveryColumn(t *testing.T) {
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "CREATE VIEW events.reference_control AS SELECT {n:UInt8} AS n"); err != nil {
 		t.Fatalf("control: make a view of a parameter no sample stands for: %v", err)
 	}
-	// The view's parameter has no sample, so the read reports it, and reads none of its columns, so
-	// the page check would not see it: both must be problems, or the view goes unchecked.
 	_, problems = storeColumns(t, store)
 	for _, want := range []string{"events.reference_control takes n of type UInt8", "the check read no column of events.reference_control"} {
 		if !slices.ContainsFunc(problems, func(problem string) bool { return strings.Contains(problem, want) }) {
@@ -632,9 +558,6 @@ func TestTheReferencePageListsEveryColumn(t *testing.T) {
 	}
 }
 
-// storeColumns is each table's column types, as system.columns lists them, and for a
-// parameterized view as DESCRIBE answers a read of it with sample arguments (sampleArguments). Its
-// problems name each parameter no sample stands for and each table of which it read no column.
 func storeColumns(t *testing.T, store *telemetrytest.Store) (map[string]map[string]string, []string) {
 	t.Helper()
 	columns := columnsOf(store.Query(t, telemetrytest.Admin, "SELECT table, name, type FROM system.columns WHERE database = 'events' AND table IN (SELECT name FROM system.tables WHERE database = 'events' AND engine != 'MaterializedView') ORDER BY table, position"))
@@ -673,8 +596,6 @@ func TestTheReferencePageCheckFindsAColumnThePageLacks(t *testing.T) {
 	}
 }
 
-// columnsOf reads system.columns' answer, table, column and type a line in TabSeparated, which
-// writes a type's quote as \', into each table's column types.
 func columnsOf(answer string) map[string]map[string]string {
 	unescape := strings.NewReplacer(`\\`, `\`, `\'`, `'`, `\t`, "\t", `\n`, "\n")
 	tables := map[string]map[string]string{}
@@ -696,7 +617,6 @@ var (
 	referenceRow     = regexp.MustCompile("^\\| `(\\w+)` \\| `([^`]+)` \\| .+ \\|$")
 )
 
-// referenceProblems compares the page's sections and rows with tables, both ways.
 func referenceProblems(tables map[string]map[string]string, page string) []string {
 	described := map[string]map[string]string{}
 	section := ""
@@ -733,16 +653,11 @@ func referenceProblems(tables map[string]map[string]string, page string) []strin
 	return problems
 }
 
-// dispatchEvent is a row of Dispatch's event log as the outbox's route publishes it
-// (telemetrytest.Publish's dispatch-outbox), of project on issue, or on the project where issue is
-// empty; a project of "" is an issue event of no project, on its legacy subject alone. A session
-// wrote it (dispatchEventBy names the writer).
 func dispatchEvent(t *testing.T, id int64, project, issue, kind string, payload any) telemetrytest.Publish {
 	t.Helper()
 	return dispatchEventBy(t, id, project, issue, kind, payload, model.Actor{Kind: "session", ID: "ses_private_rule"})
 }
 
-// dispatchEventBy is dispatchEvent written by actor.
 func dispatchEventBy(t *testing.T, id int64, project, issue, kind string, payload any, actor model.Actor) telemetrytest.Publish {
 	t.Helper()
 	event := model.Event{ID: id, Project: project, Type: kind, Actor: actor, CreatedAt: time.Now().UTC(), Payload: payload}
@@ -756,23 +671,16 @@ func dispatchEventBy(t *testing.T, id int64, project, issue, kind string, payloa
 	return telemetrytest.Publish{Route: "dispatch-outbox", Event: data}
 }
 
-// dispatchRecord is a step.recorded of project's issue as Dispatch publishes a record: a
-// dispatch-outbox publish, which outbox.Envelope sends on
-// notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded alone, written by the project's
-// daemon (dispatchRecordBy names the writer).
 func dispatchRecord(t *testing.T, id int64, project, issue string) telemetrytest.Publish {
 	t.Helper()
 	return dispatchRecordBy(t, id, project, issue, model.Actor{Kind: "session", ID: "legion-daemon:" + project})
 }
 
-// dispatchRecordBy is dispatchRecord written by actor.
 func dispatchRecordBy(t *testing.T, id int64, project, issue string, actor model.Actor) telemetrytest.Publish {
 	t.Helper()
 	return dispatchEventBy(t, id, project, issue, "step.recorded", map[string]any{"issue": issue, "role": "tester", "step": 1}, actor)
 }
 
-// privateRowsSeen counts what legion_reader reads of project PV and of the row of no project
-// (event 9301): their rows in the two public views.
 func privateRowsSeen(t *testing.T, store *telemetrytest.Store) int {
 	t.Helper()
 	answer := store.Query(t, telemetrytest.Reader, "SELECT (SELECT count() FROM events.dispatch_events_public WHERE project_key IN ('PV', '') OR event_id IN (9201, 9202, 9301)) + (SELECT count() FROM events.dispatch_records_public WHERE project_key = 'PV' OR event_id = 9203)")
@@ -832,7 +740,6 @@ func TestAPrivateProjectsRowsReachNoViewLegionReaderReads(t *testing.T) {
 		t.Errorf("legion_reader reads no row of public project PB's event")
 	}
 
-	// The freshness of the dispatch lane, as legion_reader reads it, is PB's rows alone.
 	freshness := store.Query(t, telemetrytest.Reader, "SELECT sum(row_count), toString(max(newest_written_at)) FROM events.bus_freshness WHERE stream = 'ENVOY_NOTIFICATIONS' AND lane = 'dispatch'")
 	public := store.Query(t, telemetrytest.Admin, "SELECT count(), toString(max(written_at)) FROM (SELECT written_at FROM events.dispatch_events WHERE project_key = 'PB' UNION ALL SELECT written_at FROM events.dispatch_records WHERE project_key = 'PB')")
 	if freshness != public || strings.HasPrefix(freshness, "0\t") {
@@ -853,7 +760,6 @@ func TestAPrivateProjectsRowsReachNoViewLegionReaderReads(t *testing.T) {
 	}
 }
 
-// knownRowsSeen counts what legion_reader reads of project NV's events in dispatch_events_public.
 func knownRowsSeen(t *testing.T, store *telemetrytest.Store) int {
 	t.Helper()
 	answer := store.Query(t, telemetrytest.Reader, "SELECT count() FROM events.dispatch_events_public WHERE project_key = 'NV'")
@@ -907,8 +813,6 @@ func TestTheViewsKeepAProjectOutUntilItsVisibilityIsKnown(t *testing.T) {
 	}
 }
 
-// busInRows are the messages of every case of testdata/one-record and one refused_message_end,
-// which no case publishes yet, as rows of events.bus_in in JSONEachRow, and how many there are.
 func busInRows(t *testing.T) (string, int) {
 	t.Helper()
 	type row struct {
@@ -994,8 +898,6 @@ func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 			t.Errorf("events.%s holds no row of legion_bus_writer's insert into events.bus_in", table)
 		}
 	}
-	// The same insert again, as the reader makes it for a batch the bus delivered again: each of its
-	// rows is a row of events.bus again, since no table of the store drops a block as a copy.
 	if err := writer.Exec(ctx, insert); err != nil {
 		t.Fatalf("legion_bus_writer inserting the same %d rows into events.bus_in again: %v", inserted, err)
 	}
@@ -1016,8 +918,6 @@ func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 	release := store.HoldAcks(t, []string{subject}, time.Second, 2500*time.Millisecond)
 	defer release()
 	telemetrytest.Direct(t, store, daemon.Publishes[0])
-	// The first insert takes 2.5 s, so the durable's 1 s wait expires and the
-	// durable delivers the same message again.
 	waited := time.Now()
 	copies := testwait.Until(t, "the stream's second delivery of "+subject+" inserted into events.bus, or three minutes", func() (int, bool) {
 		found := count(t, store, "SELECT count() FROM events.bus WHERE subject = '"+subject+"' AND written_at >= toDateTime64('"+held+"', 3, 'UTC')")
@@ -1034,13 +934,9 @@ func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 	}
 	release()
 
-	// The control: the same view with a definer that may read events.bus_in and may not insert
-	// into events.bus refuses the same insert, so the definer's rights, not the inserting login's,
-	// carry the insert into events.bus.
 	store.StopReader(t)
 	admin := store.Client(telemetrytest.Admin)
 	t.Cleanup(func() {
-		// ClickHouse refuses to drop a user that defines a view, so the view goes first.
 		for _, statement := range []string{"DROP VIEW IF EXISTS events.bus_in_mv SYNC", "DROP USER IF EXISTS legion_weak_definer"} {
 			if err := admin.Exec(context.Background(), statement); err != nil {
 				t.Errorf("drop the control's definer: %s: %v", statement, err)
@@ -1061,9 +957,6 @@ func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 	}
 }
 
-// tiedRowsSeen counts what legion_reader reads of project PT on threads threads: its rows in
-// dispatch_events_public and dispatch_records_public, and the rows of bus_freshness's dispatch
-// lane, which holds PT's rows alone in the store of the test that reads it.
 func tiedRowsSeen(t *testing.T, store *telemetrytest.Store, threads int) int {
 	t.Helper()
 	answer := store.Query(t, telemetrytest.Reader, fmt.Sprintf("SELECT (SELECT count() FROM events.dispatch_events_public WHERE project_key = 'PT') + "+
@@ -1106,8 +999,6 @@ func TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID(t *testing.T) {
 	store.Settle(t)
 	schema := store.Client(telemetrytest.Schema)
 	for _, visibility := range []string{model.ProjectPublic, model.ProjectPrivate} {
-		// Two boots' snapshots are minutes apart; here each row waits until ClickHouse's clock has
-		// passed the rows before it, so the two rows' written_at, which counts milliseconds, differ.
 		store.AwaitLaterVisibilityWrite(t)
 		if err := telemetry.StoreSnapshot(ctx, schema, []telemetry.Visibility{{Project: "PT", Visibility: visibility, EventID: 9601}}); err != nil {
 			t.Fatalf("store PT's %s snapshot row: %v", visibility, err)
@@ -1141,8 +1032,6 @@ func TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID(t *testing.T) {
 	t.Logf("control: ranked by (event_id, is_snapshot) alone, legion_reader reads %d rows of PT over 1, 2 and 4 threads", shown)
 }
 
-// recordUnder is publish, a dispatch-outbox publish, stored on subject: the outbox's envelope of
-// its event, on a subject the outbox would not choose.
 func recordUnder(t *testing.T, subject string, publish telemetrytest.Publish) telemetrytest.Publish {
 	t.Helper()
 	messages, err := publish.Messages()
@@ -1204,17 +1093,12 @@ func TestADispatchRowOfNoProjectCarriesItsOwnerAndParties(t *testing.T) {
 	}
 }
 
-// laneViews are the typed tables whose rows can name a project, each with the view legion_reader
-// reads it through and the lane of bus_freshness its rows count in. GitHub's and the CI lane's rows
-// name no project; their views keep a row by its repository (repositoryViews).
 var laneViews = []struct{ table, view, lane string }{
 	{"legion_state_events", "legion_state_events_public", "legion"},
 	{"legion_worker_events", "legion_worker_events_public", "legion"},
 	{"envoy_delivery_ends", "envoy_delivery_ends_public", "envoy"},
 }
 
-// laneMessages are one message of each lane of laneViews naming project, a project of "" naming
-// none, as the rows of events.bus_in the reader inserts, in JSONEachRow.
 func laneMessages(t *testing.T, project string) string {
 	t.Helper()
 	tag := cmp.Or(project, "none")
@@ -1251,14 +1135,11 @@ func laneMessages(t *testing.T, project string) string {
 	return lines.String()
 }
 
-// projectsIn is the projects the rows of events.<table> name as login reads them, the empty
-// string standing for a row of no project.
 func projectsIn(t *testing.T, store *telemetrytest.Store, login telemetry.Login, table string) string {
 	t.Helper()
 	return store.Query(t, login, "SELECT arraySort(groupUniqArray(project_key)) FROM events."+table)
 }
 
-// freshRows is how many rows bus_freshness counts for lane, as legion_reader reads it.
 func freshRows(t *testing.T, store *telemetrytest.Store, lane string) int {
 	t.Helper()
 	answer := store.Query(t, telemetrytest.Reader, "SELECT sum(row_count) FROM events.bus_freshness WHERE stream = 'ENVOY_NOTIFICATIONS' AND lane = '"+lane+"'")
@@ -1269,7 +1150,6 @@ func freshRows(t *testing.T, store *telemetrytest.Store, lane string) int {
 	return rows
 }
 
-// laneRows is how many rows the tables of lane hold of projects.
 func laneRows(t *testing.T, store *telemetrytest.Store, lane, projects string) int {
 	t.Helper()
 	rows := 0
@@ -1339,7 +1219,4 @@ func TestLegionReaderReadsNoLaneRowOfAProjectNotMarkedPublic(t *testing.T) {
 	}
 }
 
-// repositoryViews are the views legion_reader reads GitHub's and the CI lane's tables through,
-// which keep a row by its repository (cmd/dispatch's
-// TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository).
 var repositoryViews = []string{"github_deliveries_public", "ci_jobs_public", "ci_runs_public", "ci_markers_public"}

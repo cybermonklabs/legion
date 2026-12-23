@@ -11,14 +11,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// The single-node compose file: read is the path from this package's directory, path names the
-// same file from the repository root for a failure read in CI.
 var (
 	singleNodeComposeRead = filepath.Join("..", "..", "deploy", "compose", "single-node.compose.yml")
 	singleNodeComposePath = "packages/envoy/deploy/compose/single-node.compose.yml"
 )
 
-// composeService is the part of a Compose service this check reads.
 type composeService struct {
 	Command   []string `yaml:"command"`
 	DependsOn map[string]struct {

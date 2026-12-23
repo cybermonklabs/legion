@@ -33,18 +33,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// answered is a channel already holding err, the outcome of a test publisher that answers each
-// publish before it returns: the outbox reads such an answer the moment it sends, as it reads one
-// a bus.Client.WindowUntil window's PublishAsync decides before anything is sent.
 func answered(err error) <-chan error {
 	answer := make(chan error, 1)
 	answer <- err
 	return answer
 }
 
-// publishOnly completes Publisher and bus.Sender for a test publisher the outbox only publishes
-// through: a Request answers that it is not served, and the publisher is always connected, so its
-// connection never changes. A test publisher that takes role forwards serves Request itself.
 type publishOnly struct{}
 
 func (publishOnly) Request(subject string, _ contracts.Envelope, _ bus.RequestOptions) <-chan error {
@@ -61,13 +55,6 @@ func (publishOnly) Connected() bool { return true }
 
 func (publishOnly) ConnectionChanged() <-chan struct{} { return nil }
 
-// deadlineWindow is the window of a stand-in publisher, as a bus window with no window clock is.
-// passed compares the deadline with the default hold clock. That is right for the two kinds of
-// row that send through one: a row that runs its hold on the default clock (Outbox.holdClock
-// unset), whose deadline is on that clock, and a row that sends under a stub fence and runs no
-// hold (unfenced, fenceAfterFirstSend and their kin), whose fixed deadline, passedDeadline or
-// openDeadline, is passed or open on any clock that reads the present. Tests that send under a
-// fake hold use a bus.Client with its window clock set to the hold's clock.
 type deadlineWindow struct {
 	bus.Sender
 	deadline func() time.Time
@@ -77,8 +64,6 @@ func (w deadlineWindow) passed() bool {
 	return w.deadline != nil && !defaultHoldClock().Now().Before(w.deadline())
 }
 
-// defaultHoldClock is the clock an outbox's publisher hold runs on when no test sets
-// Outbox.holdClock, read through holdTime as the outbox reads its own hold's deadline.
 func defaultHoldClock() clock.Clock { return (&Outbox{}).holdTime() }
 
 func (w deadlineWindow) PublishAsync(item contracts.Envelope) <-chan error {
@@ -102,32 +87,19 @@ func (w deadlineWindow) PublishStoredAsync(subject string, item contracts.Envelo
 	return w.Sender.PublishStoredAsync(subject, item, msgID)
 }
 
-// fixtureTime dates test data that does not need a live clock.
 var fixtureTime = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 
-// Stub fences switch between these two deadlines without waiting for time to pass.
 var (
 	passedDeadline = time.Unix(0, 0).UTC()
 	openDeadline   = time.Date(9999, time.December, 31, 0, 0, 0, 0, time.UTC)
 )
 
-// unfenced is a publisher hold whose deadline never comes, for a test that scans without one. The
-// record's back-offs need the hold's row too (recordBatch): holding gives an outbox one.
 type unfenced struct{}
 
 func (unfenced) Deadline() time.Time { return openDeadline }
 
-// errMentionPending is what publish returns when the event's destinations held a copy back for a
-// mention still being sent - a mentioned session's own (destinations.leftToMention), or a role
-// route's copy waiting for the mention its key comes from (resolveRoleHolders) - and nothing
-// else kept the event from finishing: the batch blocks such an event for mentionPendingDelay
-// (settleEvent).
 var errMentionPending = errors.New("a mention's delivery is still undecided")
 
-// publish sends event to each of its destinations not in delivered, as a batch of that one event
-// would, one at a time - a role route forwarded to its holder as deps resolves it - and returns
-// every failure, each named by its destination, or errMentionPending when there is none and a
-// mentioned session's copy was held back.
 func publish(ctx context.Context, deps Deps, event model.Event, slug string, routing routing, delivered map[string]struct{}) error {
 	if event.IssueKey == nil && event.ArtifactID == nil && event.Project == "" {
 		return nil
@@ -147,8 +119,6 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 	if err != nil {
 		return err
 	}
-	// As a batch does before it reads any destination, and the roles it resolved there are the
-	// ones its own role routes read (resolveDestinations, resolveRoleHolders).
 	resolvedRoles := resolveUnpinnedRoleMentions(ctx, deps, found.readings()...)
 	to, resolveErr := eventDestinations(ctx, deps, single, found)
 	single.destinationsOf, single.mentionPending = to.list, to.mentionPending
@@ -160,9 +130,6 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 			continue
 		}
 		if dest.waiting {
-			// A role copy waiting on a mention sends nothing this read, as a batch's own plan
-			// sends nothing for it (destination.waiting, planChains); it holds its key there,
-			// which one event has nothing to hold.
 			continue
 		}
 		routed := item
@@ -198,9 +165,6 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 	return nil
 }
 
-// routeTopics runs add, one of an event's route rules, over event with the followers and authors
-// it asks for read as a batch reads them, and returns the subjects it added. The event's issue
-// has no route and no claimant here (routing), as none of these events' issues is claimed.
 func routeTopics(t *testing.T, database *store.Store, event model.Event, add func(model.Event, routing, lookup, *destinations) error) []string {
 	t.Helper()
 	want := newWanted()
@@ -332,7 +296,6 @@ func TestRunPublishesAskAnswerEnvelope(t *testing.T) {
 	stop := run(t, database, publisher, broker)
 	defer stop()
 
-	// The issue topic and, because the asker follows its own ask, the asker's own topic.
 	waitFor(t, "ask answer publication", func() bool {
 		return len(publisher.all()) == 3 && publishedAt(t, database, event.ID) != nil
 	})
@@ -675,8 +638,6 @@ func TestRunRoutesDocumentEventsToTheDocumentTopicAndTheirAuthor(t *testing.T) {
 	stop := run(t, database, publisher, broker)
 	defer stop()
 
-	// Project documents have no route, so the follower route is the only way the
-	// asking session ever learns about this human reply.
 	waitFor(t, "document event publication", func() bool {
 		return len(publisher.all()) == 2 && publishedAt(t, database, event.ID) != nil
 	})
@@ -805,8 +766,6 @@ func TestRunPublishesADeletedCommentsCreateAsRecordedAndItsDeleteAfterIt(t *test
 		IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
 		Payload: model.CommentEventPayload{Comment: model.Comment{ID: commentID, IssueKey: new("T-1"), Author: alice, Body: body}},
 	})
-	// The delete, before the outbox has run: the row's body cleared and marked, as
-	// clearDeletedPostBody leaves it, and the delete's own event appended.
 	var deletedAt time.Time
 	if err := database.Pool.QueryRow(context.Background(), `
 		update comments set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}'
@@ -827,8 +786,6 @@ func TestRunPublishesADeletedCommentsCreateAsRecordedAndItsDeleteAfterIt(t *test
 	waitFor(t, "the create's and the delete's publication", func() bool {
 		return publishedAt(t, database, created.ID) != nil && publishedAt(t, database, deleted.ID) != nil
 	})
-	// Where each event reached, by destination, and the order each destination was handed them
-	// in. Each form of the issue topic names the event's type.
 	reached := map[int64][]string{}
 	order := map[string][]int64{}
 	for _, item := range publisher.all() {
@@ -974,9 +931,6 @@ func TestRunRoutesHumanReplyToCommentAuthor(t *testing.T) {
 	stop := run(t, database, publisher, broker)
 	defer stop()
 
-	// The root author is not subscribed to the issue's route (there is none here), so
-	// without a direct author route the session that wrote the root comment never
-	// learns a human replied to it.
 	waitFor(t, "comment author route publication", func() bool {
 		return len(publisher.all()) == 3 && publishedAt(t, database, event.ID) != nil
 	})
@@ -1009,9 +963,6 @@ func TestRunRoutesHumanReplyToMessageAuthor(t *testing.T) {
 	stop := run(t, database, publisher, broker)
 	defer stop()
 
-	// The root author is not subscribed to the issue's route (there is none here), so
-	// without a direct author route the session that wrote the root message never
-	// learns a human replied to it.
 	waitFor(t, "message author route publication", func() bool {
 		return len(publisher.all()) == 3 && publishedAt(t, database, event.ID) != nil
 	})
@@ -1073,8 +1024,6 @@ func TestRunRoutesHumanAnsweredReplyToRouteAndMessageAuthor(t *testing.T) {
 		}
 	}
 
-	// An agent's own answer through a targeted attempt stays quiet: the card shows it and the
-	// asker already reads the issue stream.
 	target := "session:session-writer"
 	quiet := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"),
@@ -1119,8 +1068,6 @@ func TestRunRoutesReplyToReplyToBothTheRootAndParentAuthors(t *testing.T) {
 	stop := run(t, database, publisher, broker)
 	defer stop()
 
-	// A reply to a reply must still reach the thread root's author (the comment
-	// humans reply under), not just the comment it directly targets.
 	waitFor(t, "nested reply author route publication", func() bool {
 		return len(publisher.all()) == 4 && publishedAt(t, database, event.ID) != nil
 	})
@@ -1154,8 +1101,6 @@ func TestRunRoutesCommentResolutionToRootAuthor(t *testing.T) {
 	stop := run(t, database, publisher, broker)
 	defer stop()
 
-	// A resolved root comment carries neither reply_to nor ask_id, so the root
-	// author route must key off the resolved comment's own id.
 	waitFor(t, "comment resolution author route publication", func() bool {
 		return len(publisher.all()) == 3 && publishedAt(t, database, event.ID) != nil
 	})
@@ -1258,10 +1203,6 @@ func TestRunRetriesSubscriptionRemovedWhenTheAuthorRoutePublishFails(t *testing.
 			"topics":     []any{"notifications.dispatch.issue.T-1.>"},
 		},
 	})
-	// The notice IS the feature for subscription.removed (unlike ask/comment
-	// author routes, where a failed notice is merely logged): a failed
-	// author-route publish must leave the event unpublished so the outbox
-	// retries, rather than losing the removed session's only notice for good.
 	publisher := &recordingPublisher{failTopic: "notifications.agent.planner"}
 	stop, retryNow := startRetryTest(t, outboxOn(database, publisher, broker))
 	defer stop()
@@ -1295,9 +1236,6 @@ func TestLoadRootCommentAuthorsTerminatesOnACycle(t *testing.T) {
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
 	commentID := seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: "session-writer"}, "Draft done.", nil)
-	// comments.reply_to carries no acyclicity constraint; a comment can end up pointing
-	// at itself (or a longer cycle). The walk must terminate promptly rather than spin
-	// the recursive query and stall the outbox scan.
 	if _, err := database.Pool.Exec(context.Background(), `update comments set reply_to = $1 where id = $1`, commentID); err != nil {
 		t.Fatalf("create self-referential comment: %v", err)
 	}
@@ -1346,9 +1284,6 @@ func TestRunStillPublishesWhenTheRootWalkHitsAReplyToCycle(t *testing.T) {
 	stop := run(t, database, publisher, broker)
 	defer stop()
 
-	// A malformed cycle must not stop the event from reaching its own issue topic or the
-	// author of the comment it replies to, which the bounded walk up visited; only the
-	// thread root, which the walk cannot find, is missing.
 	waitFor(t, "cyclic reply_to publication", func() bool {
 		return len(publisher.all()) == 3 && publishedAt(t, database, event.ID) != nil
 	})
@@ -1689,7 +1624,6 @@ func TestRunPublishesEveryEventButRoutesOnlyNotifyingEvents(t *testing.T) {
 	waitFor(t, "all event publication", func() bool {
 		return len(publisher.all()) == 5 && publishedAt(t, database, silent.ID) != nil && publishedAt(t, database, notifying.ID) != nil
 	})
-	// Each issue subject takes the events in id order. The role route gets only the notifying event.
 	var issueTopic, projectTopic, roleRoute []contracts.Envelope
 	for _, item := range publisher.all() {
 		switch item.Topic {
@@ -1800,10 +1734,6 @@ func TestEnvelopePayloadStatesWhetherTheEventIsQuiet(t *testing.T) {
 		})
 	}
 
-	// What a reader is actually given: the outbox answers Quiet for the event it scanned out of
-	// Postgres, whose payload decoded into a map rather than the typed value the append held, and
-	// a targeted message is quiet either way - the session it names already had it through the
-	// synchronous listener send, so the issue's followers are not shown it a second time.
 	t.Run("a targeted message the outbox scanned out of Postgres", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -1969,9 +1899,6 @@ func TestAFullBatchOfFailingEventsHoldsBackOnlyItsOwnIssue(t *testing.T) {
 	})
 	publisher := &recordingPublisher{failSummary: "T-1 message created: poison"}
 
-	// A scan that left failed rows due would read the same full batch again and never return; the
-	// test binary's deadline less testwait's margin turns that into a named failure instead of a
-	// package timeout.
 	ctx := testwait.Context(t)
 	frozenStore, frozen := frozenDatabaseClock(t, database)
 	holding(t, Deps{Store: frozenStore, Publisher: publisher, Broker: broker}).scan(ctx, unfenced{})
@@ -2038,8 +1965,6 @@ func TestScanPublishesTheEventBehindAnUnreadableRow(t *testing.T) {
 		Actor:    model.Actor{Kind: "session", ID: "worker"},
 		Payload:  model.Message{ID: "behind", IssueKey: new("T-1"), Body: "deliver"},
 	})
-	// A null element of published_destinations is a destination the code cannot read, which is how
-	// a column the code cannot read looks from here.
 	if _, err := database.Pool.Exec(context.Background(), `
 		update events set published_destinations = array[null]::text[] where id = $1
 	`, unreadable.ID); err != nil {
@@ -2188,31 +2113,20 @@ func TestRunSettlesAReferencesPublishedEventWithoutASend(t *testing.T) {
 	}
 }
 
-// run runs an outbox on database, publishing through publisher, until the returned func stops it.
 func run(t *testing.T, database *store.Store, publisher Publisher, broker *events.Broker) func() {
 	t.Helper()
 	return runOn(t, outboxOn(database, publisher, broker))
 }
 
-// outboxOn is the outbox run runs: on database, publishing through publisher, its LISTEN
-// connection on database's pool and every role's holder held (withHeldRoles). The attempt test
-// builds it here to set a hook (restReading) before Run starts; a test that needs other Deps, as
-// the idle test does, builds its own with New. Either runs it with runOn.
 func outboxOn(database *store.Store, publisher Publisher, broker *events.Broker) *Outbox {
 	return New(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener}))
 }
 
-// runDeps runs New(deps) until the returned func stops it (runOn). A test that needs more of
-// Deps than run's store, publisher and broker - a metrics counter among them - builds it itself
-// and calls this.
 func runDeps(t *testing.T, deps Deps) func() {
 	t.Helper()
 	return runOn(t, New(deps))
 }
 
-// runOn runs outbox until the returned func stops it, which waits for Run to return through
-// the shared wait, with no span of its own. (runOutbox, beside the throughput test, runs one as
-// cmd/dispatch wires it.)
 func runOn(t *testing.T, outbox *Outbox) func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -2224,7 +2138,6 @@ func runOn(t *testing.T, outbox *Outbox) func() {
 	}
 }
 
-// runResting installs the timer clock and rest reader before starting Run.
 func runResting(t *testing.T, outbox *Outbox, timers *clocktest.Fake) (stop func(), atRest func(string)) {
 	t.Helper()
 	outbox.clock = timers
@@ -2232,7 +2145,6 @@ func runResting(t *testing.T, outbox *Outbox, timers *clocktest.Fake) (stop func
 	return runOn(t, outbox), atRest
 }
 
-// notify coalesces hook calls while a wake is already buffered.
 func notify(wake chan<- struct{}) func() {
 	return func() {
 		select {
@@ -2242,14 +2154,11 @@ func notify(wake chan<- struct{}) func() {
 	}
 }
 
-// appendEvent appends event through broker in a transaction of its own, and returns it as appended.
 func appendEvent(t *testing.T, database *store.Store, broker *events.Broker, event model.Event) model.Event {
 	t.Helper()
 	return appendEvents(t, database, broker, event)[0]
 }
 
-// appendEvents appends written through broker in one transaction, in order, so a batch that reads
-// one of them reads them all, and returns them as appended.
 func appendEvents(t *testing.T, database *store.Store, broker *events.Broker, written ...model.Event) []model.Event {
 	t.Helper()
 	tx, err := database.Pool.Begin(context.Background())
@@ -2287,8 +2196,6 @@ func seedIssue(t *testing.T, database *store.Store, key string, route *string) {
 	}
 }
 
-// seedAsk inserts an ask the way every insert site does: the row plus its author as
-// a follower when the author is a session.
 func seedAsk(t *testing.T, database *store.Store, issueKey string, author model.Actor, question string) string {
 	t.Helper()
 	authorJSON, err := json.Marshal(author)
@@ -2320,8 +2227,6 @@ func seedFollower(t *testing.T, database *store.Store, askID, sessionID string) 
 	})
 }
 
-// inFollowTransaction runs follow in a transaction of its own and commits it: a follow writes
-// its session's node beside the follower row, and the store writes only inside a transaction.
 func inFollowTransaction(t *testing.T, database *store.Store, follow func(pgx.Tx) error) {
 	t.Helper()
 	ctx := context.Background()
@@ -2377,32 +2282,6 @@ func publishedAt(t *testing.T, database *store.Store, eventID int64) *time.Time 
 	return value
 }
 
-// outboxTestParallelism is how many of this package's tests run at once when the command line
-// names no -parallel. Each test has a database of its own (storetest.Open) and its own NATS server
-// or account, and run alone it spends almost all its time waiting: on a 4-CPU pod the package's
-// test process used 15-28 CPU-s over 377-504 s of wall (0.05 of a core), so go test's default of
-// GOMAXPROCS (four on CI's runner) would leave the waits mostly serial.
-//
-// Tests run in parallel unless they change shared process state (for example the
-// default logger), or their //nolint:paralleltest directive above the function gives another reason.
-//
-// A test's wait for a fact is bounded by the test binary's deadline alone (waitFor,
-// testwait.Until, testwait.Receive, testwait.Context). Publisher renewal, loss,
-// takeover and retry rows read the work done at deadlines on a fake clock. In
-// TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce neither timer clock moves:
-// the standby takes the hold on the release notification, not a timer.
-//
-// The remaining wall-clock dependencies are:
-//   - The rows that put a mention back in flight set claimed_at to the database's now().
-//     The product reads the claim as live for model.DeliveryClaimLapse (60 s), and these
-//     rows scan or pass at once after writing it. The agedUnnamedAttempts rows instead read
-//     from a frozen database clock.
-//
-// TestTheOutboxDoesNotScanWhileIdle keeps a named 12 s span to catch a periodic
-// scan on the wall clock that the outbox's timer state cannot expose. Its back-off
-// is due on the database's clock, and the test moves the retry timer itself.
-//
-// go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const outboxTestParallelism = 8
 
 // TestMain sets the package's default -parallel (outboxTestParallelism), and has a past-time
@@ -2416,8 +2295,6 @@ func TestMain(m *testing.M) {
 	os.Exit(storetest.Main(m))
 }
 
-// waitFor waits until condition holds. Its one bound is the test binary's deadline less testwait's
-// margin (testwait.Until). Use the product's clock or a causal witness for timing verdicts.
 func waitFor(t *testing.T, what string, condition func() bool) {
 	t.Helper()
 	testwait.Until(t, what, func() (struct{}, bool) { return struct{}{}, condition() })

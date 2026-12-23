@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// captureRequestLines sends the default logger's lines to a buffer for the test's lifetime, as
-// cmd/dispatch's text handler writes them.
 func captureRequestLines(t *testing.T) *logtest.Buffer {
 	t.Helper()
 	logged := &logtest.Buffer{}
@@ -30,13 +28,10 @@ func captureRequestLines(t *testing.T) *logtest.Buffer {
 	return logged
 }
 
-// serveLogged serves one request to handle through an access-log line (accesslog.Handler).
 func serveLogged(handle http.HandlerFunc) {
 	accesslog.Handler("/r", handle).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 }
 
-// requestTimingsOf is the four timings of the one access-log line logged holds, in the line's
-// order: db_ms, db_calls, db_wait_ms and roster_wait_ms.
 func requestTimingsOf(t *testing.T, logged *logtest.Buffer) [4]int64 {
 	t.Helper()
 	lines := accesslogtest.Lines(logged.String())
@@ -120,9 +115,6 @@ func TestARequestsLineCountsEveryStatementItRanAndTheirTime(t *testing.T) {
 	}
 }
 
-// requestAcquires is a pool tracer that sends on its channel when an acquire on a request's
-// context begins. Installed after the store's own tracer, it sends once requestTimer has started
-// timing that wait.
 type requestAcquires chan<- struct{}
 
 func (requestAcquires) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
@@ -167,8 +159,6 @@ func TestARequestsLineCountsItsWaitForAPooledConnection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hold the pool's one connection: %v", err)
 	}
-	// Given back before the pool's close, which waits for every connection in use, should the
-	// test stop before it gives it back itself.
 	giveBack := sync.OnceFunc(holder.Release)
 	t.Cleanup(giveBack)
 	logged := captureRequestLines(t)

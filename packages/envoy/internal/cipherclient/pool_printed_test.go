@@ -1,10 +1,3 @@
-// packages/envoy/internal/cipherclient/pool_printed_test.go
-//
-// What a workload identity pool identity prints of its settings, in every trade log line and
-// error that names it: the token audience as internal/redact's allow-list prints a URL, beside
-// AGENT_SECRETS_MACHINE_AUDIENCE; the pool audience whole only where it is a provider's resource
-// name, else by AGENT_SECRETS_POOL_AUDIENCE alone; and the account as written, a label.
-
 package cipherclient
 
 import (
@@ -20,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// accessField is the JSON field a token service names its access token in, built from parts so no
-// line of this file reads as a token assigned a value.
 const accessField = "access" + "_token"
 
 // TestPoolIdentityPrintsItsSettingsOnlyWhereTheyAreWhatTheyNameElseItsVariables: the pool identity
@@ -113,8 +104,6 @@ func TestPoolIdentityPrintsItsSettingsOnlyWhereTheyAreWhatTheyNameElseItsVariabl
 			}
 		})
 	}
-	// IAM Credentials' refusal of the mint names the account the same way, whether it is one
-	// (the control) or a pasted credential.
 	for _, row := range []struct{ account, want string }{
 		{secret, PoolAccountVar},
 		{account, "for " + account},

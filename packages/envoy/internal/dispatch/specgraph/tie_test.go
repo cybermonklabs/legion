@@ -28,7 +28,7 @@ func TestTieCovers(t *testing.T) {
 		"go.work.sum":         false,
 		"pp/a.go":             false,
 		"p":                   false,
-		"p/testdata":          true, // a file named testdata directly in p
+		"p/testdata":          true,
 		"p/testdatax/y.json":  false,
 	} {
 		if got := tie.Covers(path); got != want {

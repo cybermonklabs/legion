@@ -40,7 +40,6 @@ func TestALensOnADeletedDocumentStaysLive(t *testing.T) {
 	for _, node := range stood {
 		writers[node] = rowWriter(t, settle.database, node)
 	}
-	// reads is each reader's two reads of its lens, by the lens's address.
 	reads := func() map[string]deletedReadAnswer {
 		t.Helper()
 		answers := map[string]deletedReadAnswer{}
@@ -81,8 +80,6 @@ func TestALensOnADeletedDocumentStaysLive(t *testing.T) {
 	}
 }
 
-// rowWriter is the xmin of the row the store holds of the node address names, the id of the
-// transaction that last wrote it, failing where it holds none.
 func rowWriter(t *testing.T, database *store.Store, address string) string {
 	t.Helper()
 	kind, id, ok := decodeNodeAddress(address)
@@ -97,8 +94,6 @@ func rowWriter(t *testing.T, database *store.Store, address string) string {
 	return xmin
 }
 
-// reasoningWrites is how many nodes of the reasoning kinds a request writes - lenses, findings
-// and risks - and how many tuples out of them the store holds.
 func reasoningWrites(t *testing.T, database *store.Store) (nodes, tuples int64) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -184,14 +179,11 @@ func TestAWriteOnANodeThatStandsOnADeletedDocumentIsRefused(t *testing.T) {
 	for _, node := range nodes {
 		rig.writeState(node.address, graphstore.StateProposed)
 	}
-	// tuplesOut is how many tuples the store holds out of the node address names.
 	tuplesOut := func(address string) int64 {
 		t.Helper()
 		kind, id, _ := decodeNodeAddress(address)
 		return countRows(t, rig.database, `select count(*) from graph_tuples where from_kind = $1 and from_id = $2`, refs.StoredKindOf(kind), id)
 	}
-	// write is one route's body for a node, and the status and the code the route answers it with
-	// once D is restored ("" for none).
 	type write struct {
 		body   map[string]any
 		status int
@@ -199,7 +191,7 @@ func TestAWriteOnANodeThatStandsOnADeletedDocumentIsRefused(t *testing.T) {
 	}
 	routes := []struct {
 		route string
-		on    [2]write // D's own node, then LD
+		on    [2]write
 	}{
 		{"settle", [2]write{{map[string]any{}, http.StatusOK, ""}, {map[string]any{}, http.StatusOK, ""}}},
 		{"state", [2]write{

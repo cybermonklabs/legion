@@ -26,8 +26,6 @@ func TestNoSettingGivesARoleNamespacesSessionAccountARole(t *testing.T) {
 	handover := func(from, to string) string {
 		return `[{"session":"example-session","from":"` + from + `","to":"` + to + `","registrar":"system:serviceaccount:example-ns:example-daemon"}]`
 	}
-	// exchange sets the token exchange's audience and the issuer whose tokens it takes, the person
-	// pods' cluster's, which an exchange entry needs.
 	exchange := func(e map[string]string) {
 		e["BROKER_EXCHANGE_K8S_AUDIENCE"] = "dispatch"
 		e["BROKER_EXCHANGE_K8S_ISSUER"] = secondIssuer.Name

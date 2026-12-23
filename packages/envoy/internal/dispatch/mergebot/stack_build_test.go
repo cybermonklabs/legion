@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// githubStack is a GitHub stack of n ready layers numbered from first, read now as stack first
-// with trunk main: its bottom is based on main and each layer above on the head branch of the
-// layer below. Every layer has one priority, so their board ranks order them by number.
 func githubStack(first, n int) []mergewindow.PullRequest {
 	prs := make([]mergewindow.PullRequest, n)
 	for i := range prs {
@@ -25,7 +22,6 @@ func githubStack(first, n int) []mergewindow.PullRequest {
 	return prs
 }
 
-// plainPulls is n ready pull requests numbered from first, based on main and read in no stack.
 func plainPulls(first, n int) []mergewindow.PullRequest {
 	prs := make([]mergewindow.PullRequest, n)
 	for i := range prs {
@@ -35,7 +31,6 @@ func plainPulls(first, n int) []mergewindow.PullRequest {
 	return prs
 }
 
-// numbers is first to last, ascending.
 func numbers(first, last int) []int {
 	var out []int
 	for n := first; n <= last; n++ {
@@ -44,9 +39,6 @@ func numbers(first, last int) []int {
 	return out
 }
 
-// windowRead is one pass of the window over prs as the bot reads it, at N = 8: the window
-// evaluates the snapshot with each conflict question answered clean but those between the heads
-// of a pair of conflicting numbers, which conflict, and every issue's results pass.
 func windowRead(prs []mergewindow.PullRequest, conflicting ...[2]int) mergebot.Input {
 	s := mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA, RequiredChecks: botRequired, PullRequests: prs}
 	answers := mergewindow.Answers{}
@@ -69,8 +61,6 @@ func windowRead(prs []mergewindow.PullRequest, conflicting ...[2]int) mergebot.I
 	return in
 }
 
-// windowPass is windowRead with no conflict, and fails t unless the window frees each pull
-// request, so a case judges the bot's group and not the window's verdicts.
 func windowPass(t *testing.T, prs []mergewindow.PullRequest) mergebot.Input {
 	t.Helper()
 	in := windowRead(prs)
@@ -82,7 +72,6 @@ func windowPass(t *testing.T, prs []mergewindow.PullRequest) mergebot.Input {
 	return in
 }
 
-// requireGroup fails t unless g applies members in that order and leaves out exactly want.
 func requireGroup(t *testing.T, g mergebot.Group, members []int, want []mergebot.LeftOut) {
 	t.Helper()
 	if !slices.Equal(botMembers(g), members) || !leftOutEqual(g.LeftOut, want) {
@@ -90,8 +79,6 @@ func requireGroup(t *testing.T, g mergebot.Group, members []int, want []mergebot
 	}
 }
 
-// rows is a left-out row with reason for each of numbers, in that order, at its head and rank
-// in prs.
 func rows(prs []mergewindow.PullRequest, reason mergebot.LeftOutReason, numbers ...int) []mergebot.LeftOut {
 	var out []mergebot.LeftOut
 	for _, n := range numbers {
@@ -101,8 +88,6 @@ func rows(prs []mergewindow.PullRequest, reason mergebot.LeftOutReason, numbers 
 	return out
 }
 
-// stackCase is one pass of the window over plain pull requests and GitHub stacks, in rank order,
-// and the group the bot builds of it.
 type stackCase struct {
 	name    string
 	prs     []mergewindow.PullRequest
@@ -229,10 +214,6 @@ func TestMergeBotStackALayerThatLeavesTakesEveryLayerAboveIt(t *testing.T) {
 			t.Fatalf("the staging that runs once more holds %v, want [1 2 6]: the layers below #3 stay and the layers above it leave", got)
 		}
 	})
-	// Through the real window: a layer the window holds by a higher-ranked conflict has no
-	// admission, and neither have the layers above it, so none of the three goes in and none has a
-	// row; a draft layer has no admission either, and the layers above it wait for it. Either way
-	// the layers below go in and the layers above do not.
 	for _, real := range []struct {
 		name    string
 		read    func() mergebot.Input
@@ -263,7 +244,6 @@ func TestMergeBotStackALayerThatLeavesTakesEveryLayerAboveIt(t *testing.T) {
 	}
 }
 
-// setKind makes the window's admission of number one of kind.
 func setKind(in *mergebot.Input, number int, kind mergewindow.VerdictKind) {
 	for i := range in.Evaluation.Admissions {
 		if in.Evaluation.Admissions[i].Number == number {
@@ -289,8 +269,6 @@ func TestMergeBotStackTakesNoPullRequestWhoseTrunkIsAnotherBranch(t *testing.T) 
 		in.Results[2] = mergebot.IssueResults{Read: true}
 		requireGroup(t, mergebot.Build(in), []int{1}, nil)
 	})
-	// The window gives that pull request no admission (it lands on no trunk the window frees), so
-	// the case above hands Build one to show that Build refuses it by its own trunk read too.
 	t.Run("based on another pull request's branch, in no stack, in the window", func(t *testing.T) {
 		t.Parallel()
 		prs := plainPulls(1, 2)

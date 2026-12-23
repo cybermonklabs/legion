@@ -105,8 +105,6 @@ func TestASeveredConnectionSendsNothingAPublishWaitedBehindAHeldWrite(t *testing
 			client.Sever()
 			close(severed)
 		}()
-		// A Sever that waits for nats.go's lock waits until the write is thawed, which only the
-		// test's end does (HoldStalledWrite's cleanup), so the wait names it.
 		testwait.Receive(t, "Sever to return while a write holds nats.go's lock", severed)
 		testwait.Receive(t, "the marker's publish to answer after the sever", published)
 		if !conn.IsClosed() {

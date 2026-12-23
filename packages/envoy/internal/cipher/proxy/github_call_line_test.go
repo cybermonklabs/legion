@@ -132,8 +132,6 @@ func TestTheCallLineOfAnAnswerTheChooserMadeNamesItsRoute(t *testing.T) {
 	if answer, body := rr.call(http.MethodPost, "/graphql", read, rr.holder(routedApp, "acme")); answer.StatusCode != http.StatusBadGateway {
 		t.Fatalf("the node read answered %d %q; want the chooser's 502", answer.StatusCode, body)
 	}
-	// The call's line names its route though the chooser answered it: every call line of a call to
-	// the GitHub API host does (callFields).
 	if got := rr.logs.callsAtLeast(t, 1)[0].fields["route"]; got != "graphql query node" {
 		t.Errorf("the 502's call line names the route %#v; want graphql query node", got)
 	}

@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// foreignRowsMainStatement is main's foreignRows at 6fe28d84be, frozen verbatim as the oracle for
-// foreignRows' answers and as the control its plan check must reject. It takes the covered kinds
-// ($1, coverageKinds, as main's foreignRowsExist passed them) and the identity ($2).
 const foreignRowsMainStatement = `
 	select exists (
 		select 1 from embeddings where kind = any($1) and embedding is not null and model is distinct from $2
@@ -21,24 +18,16 @@ const foreignRowsMainStatement = `
 		select 1 from embeddings where kind = any($1) and dead and dead_model is distinct from $2
 	)`
 
-// The two indexes foreignRows' probes read (migrations 20261204071104 and 20261204071105).
 const (
 	vectorModelIndex = "embeddings_vector_model"
 	deadModelIndex   = "embeddings_dead_model"
 )
 
-// The identities the foreign rows tests compare beside configuredIdentity: one that sorts before
-// it, one that sorts after it (foreignIdentity), and one that sorts after every model the tests
-// write. requireForeignRowsIdentitiesSort holds the database to that order.
 const (
 	identityBeforeConfigured = "amazon:titan-embed-text-v2"
 	identityAfterEveryModel  = "zz:sorts-after-every-model"
 )
 
-// requireForeignRowsIdentitiesSort fails the test unless the database sorts
-// identityBeforeConfigured before configuredIdentity, configuredIdentity before foreignIdentity,
-// and foreignIdentity before identityAfterEveryModel, under the collation the probes compare
-// model by, so each case below reaches the probe it is written for.
 func requireForeignRowsIdentitiesSort(t *testing.T, q querier) {
 	t.Helper()
 	var sorted bool
@@ -52,14 +41,8 @@ func requireForeignRowsIdentitiesSort(t *testing.T, q querier) {
 	}
 }
 
-// zeroVector is a vector of embed.Dimension zeros, as the vector column takes it. foreignRows and
-// main's statement read only whether a row holds a vector, and a column stored EXTENDED
-// compresses this one to under 100 bytes (coverage_corpus.sql's "Disk").
 var zeroVector = embed.Literal(make([]float32, embed.Dimension))
 
-// foreignRowsRow is one row of embeddings as the foreign rows tests stage it: its kind and id,
-// whether it holds a vector and the identity that made it (nil for a null model), and whether it
-// is dead and the identity it died under (nil for a null dead_model).
 type foreignRowsRow struct {
 	kind, id  string
 	vector    bool
@@ -68,9 +51,6 @@ type foreignRowsRow struct {
 	deadModel *string
 }
 
-// stageForeignRowsRow inserts row into embeddings through q, with a text of its own. A row with a
-// vector holds it at that text, or, where it is dead, at an older one; a dead row carries the
-// confirmed failures seedRowsCorpus gives one.
 func stageForeignRowsRow(t *testing.T, q querier, row foreignRowsRow) {
 	t.Helper()
 	mustExec(t, q, `
@@ -84,10 +64,6 @@ func stageForeignRowsRow(t *testing.T, q querier, row foreignRowsRow) {
 		row.kind, row.id, row.vector, row.model, zeroVector, row.dead, row.deadModel)
 }
 
-// noForeignRows is, for each covered kind, a row in every state that holds no identity other than
-// configuredIdentity: two embedded by it, one waiting for its first vector with no model, one
-// dead under it with no vector, and one dead under it that keeps the vector it made of an older
-// text.
 func noForeignRows() []foreignRowsRow {
 	var rows []foreignRowsRow
 	for _, kind := range coverageKinds {
@@ -103,7 +79,6 @@ func noForeignRows() []foreignRowsRow {
 	return rows
 }
 
-// readForeignRows answers statement, foreignRows or main's statement, with arguments, through q.
 func readForeignRows(t *testing.T, q querier, statement string, arguments ...any) bool {
 	t.Helper()
 	var foreign bool
@@ -140,9 +115,6 @@ func TestForeignRowsAnswersWhatMainsStatementAnswers(t *testing.T) {
 		t.Fatalf("a migrated database holds %d embeddings rows, want none for the empty table's case", held)
 	}
 
-	// anyRow is the answers of a state holding a vector or a dead row of a covered kind, given its
-	// answer for the configured identity: no stored model or dead_model is the empty identity or
-	// sorts after every model, so both of those answer true there.
 	type answers struct{ configured, empty, afterEvery bool }
 	anyRow := func(configured bool) answers { return answers{configured: configured, empty: true, afterEvery: true} }
 	with := func(row foreignRowsRow) []foreignRowsRow { return append(noForeignRows(), row) }
@@ -206,9 +178,6 @@ func TestForeignRowsAnswersWhatMainsStatementAnswers(t *testing.T) {
 	}
 }
 
-// foreignRowsPlanRowsPerKind is how many rows of each covered kind the plan test's fixture holds:
-// enough that main's statement reads embeddings by a Seq Scan under both plans, which the test
-// holds its fixture to, and few enough to keep the table under 20 MB.
 const foreignRowsPlanRowsPerKind = 8000
 
 // TestForeignRowsReadsEmbeddingsThroughTheModelIndexes pins foreignRows' plan on an analyzed
@@ -236,8 +205,6 @@ func TestForeignRowsReadsEmbeddingsThroughTheModelIndexes(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	mustExec(t, database.Pool, `alter table embeddings alter column embedding set storage extended`)
-	// The planner fixture reads only embeddings. Suppress the coverage triggers while
-	// seeding so the insert does not also refresh coverage for 8,000 synthetic issue IDs.
 	withTableTriggersOff(t, database, "embeddings", func(q querier) {
 		mustExec(t, q, `
 			insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding,
@@ -251,8 +218,6 @@ func TestForeignRowsReadsEmbeddingsThroughTheModelIndexes(t *testing.T) {
 			     lateral (select t.text, `+contentHash("t.text")+` as hash) s`,
 			coverageKinds, configuredIdentity, zeroVector, foreignRowsPlanRowsPerKind)
 	})
-	// A plan is chosen on the table's statistics, which a table just filled has none of until it
-	// is analyzed; the vacuum marks its pages all-visible, as autovacuum has production's.
 	mustExec(t, database.Pool, `vacuum analyze embeddings`)
 
 	if readForeignRows(t, database.Pool, foreignRowsMainStatement, coverageKinds, configuredIdentity) ||
@@ -316,16 +281,6 @@ func TestForeignRowsReadsEmbeddingsThroughTheModelIndexes(t *testing.T) {
 		})
 }
 
-// requireForeignRowsProbed holds plan, an analyzed plan of foreignRows or of main's statement over
-// a table holding no row of another identity, to foreignRows' six probes: no Seq Scan of
-// embeddings and no scan of any relation without an index condition
-// (explaintest.ScansWithoutIndexCond); every read of embeddings an Index Scan or an Index Only
-// Scan of embeddings_vector_model or embeddings_dead_model under a condition on that index's key,
-// which ran, since no probe finds a row there to stop the statement before it, and read and
-// answered at most one row; and three such reads of each index, one for each side of the identity
-// and one for the nulls. A bitmap scan is no probe: it reads every entry its condition matches,
-// and the statement would sort them for the first. Every failure is reported through t.Errorf, so
-// explaintest.RequireControlFails can run the same check over main's statement.
 func requireForeignRowsProbed(t testing.TB, keys *explaintest.IndexKeys, plan json.RawMessage, subject string) {
 	t.Helper()
 	outline := explaintest.Outline(t, plan)

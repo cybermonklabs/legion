@@ -201,8 +201,6 @@ func TestARestrictedTokensLifetimeCountsFromItsProjectCheck(t *testing.T) {
 		answered <- answer{status: response.StatusCode, body: body, err: err}
 	}()
 
-	// The trade waits on the lock only after its project check returned: the check runs before its
-	// transaction opens (exchangeGrant).
 	testwait.Until(t, "the trade to wait on its launcher credential's row lock", func() (int, bool) {
 		var n int
 		if err := f.pool.QueryRow(ctx, `select count(*) from pg_stat_activity
@@ -295,7 +293,6 @@ func TestARestrictedMembersTradeIsRefusedWhenDispatchRefusesOrNamesAnUnknownKind
 	if stored := f.tokensOf(t, "ada-devbox"); stored != 0 {
 		t.Fatalf("the refused trades stored %d tokens, want none", stored)
 	}
-	// The count's own control: the trade Dispatch answers again is stored, and counted.
 	access.set(func(a *fakeAccess) { a.kinds[person] = projectaccess.MemberRestricted })
 	status, body = f.machineTrade(t, machine, project, key)
 	f.introspectsProjects(t, accessTokenOf(t, status, body), oauthwire.ProjectScopeNamed, []string{project})

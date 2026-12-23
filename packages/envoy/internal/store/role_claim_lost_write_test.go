@@ -1,8 +1,3 @@
-// A claim whose write did not land reads the record that stands, and what it may answer for it:
-// success only where the claim standing there is the claimant's own process's, since a session
-// id names no process and the claim that stands under the claimant's session id can be a second
-// process's (RoleClaim.HeldByProcess, SetRoleWithPrevious).
-
 package store
 
 import (

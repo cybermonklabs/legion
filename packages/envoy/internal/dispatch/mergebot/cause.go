@@ -257,16 +257,12 @@ func FindCause(artifacts []FailedJob, members []MemberChange) Cause {
 		switch f.Version {
 		case FailedTargetsVersion:
 		case FailedTargetsVersionOne:
-			// Its complete did not ask whether each failed test ran in Bazel's sandbox with no
-			// server the job's tests share, so a failure no member reaches may be the group's.
 			f.Complete = false
 		default:
 			c.Unknown = fmt.Sprintf("failed-target file %d is of version %d, and this reader reads versions %d and %d", i+1, f.Version, FailedTargetsVersionOne, FailedTargetsVersion)
 			continue
 		}
 		if f.Infrastructure != "" {
-			// The leg may have failed for a cause no member's change made. Its targets are still
-			// read, for the run's record, but name no member.
 			c.Unknown = fmt.Sprintf("failed-target file %d: %s, so it names no member", i+1, f.Infrastructure)
 		}
 		if len(f.Packages) == 0 || len(f.GlobalNames) == 0 {
@@ -281,14 +277,10 @@ func FindCause(artifacts []FailedJob, members []MemberChange) Cause {
 		rule := newReachRule(f)
 		for _, t := range f.Targets {
 			if !slices.Contains(FailedStatuses, t.Status) {
-				// A target that did not fail (one that never ran has no status) shows nothing a
-				// member broke, so it names no member, and the run is not shown whole.
 				c.Complete = false
 				continue
 			}
 			if len(t.Inputs) == 0 {
-				// Every rule reads its own BUILD file, so a target with no inputs is one whose
-				// inputs the writer could not read: it cannot show that no member reaches it.
 				c.Complete = false
 			}
 			ct := CauseTarget{Label: t.Label, Status: t.Status, Keys: slices.Clone(t.FailedInputKeys), Log: t.Log, Unknown: t.UnknownBuildFailure()}
@@ -329,8 +321,6 @@ func (t FailedTarget) UnknownBuildFailure() string {
 	case t.Infrastructure:
 		return fmt.Sprintf("for a cause of infrastructure (%s)", t.Class)
 	case t.Exit > 128 && t.Exit <= 128+64:
-		// 128 plus the number of a Linux signal, 1 to 64, is the exit a shell gives a process that
-		// signal ended.
 		return fmt.Sprintf("when a signal ended it (signal %d, exit %d)", t.Exit-128, t.Exit)
 	case t.Exit >= 128:
 		return fmt.Sprintf("with exit %d, 128 or more, as a signal or a crash leaves it", t.Exit)
@@ -378,8 +368,6 @@ func (c Cause) Verdict() (CauseVerdict, []int) {
 	return CauseLands, nil
 }
 
-// reachRule is a failed-target file's rule for which changed paths reach a target beyond its
-// inputs: its global files and its packages.
 type reachRule struct {
 	globalNames    map[string]bool
 	globalSuffixes []string
@@ -416,7 +404,6 @@ func (r reachRule) global(p string) bool {
 	return false
 }
 
-// pkg is the package that holds p: the nearest directory above it that is a package.
 func (r reachRule) pkg(p string) (string, bool) {
 	for dir := path.Dir(p); ; dir = path.Dir(dir) {
 		key := dir
@@ -444,9 +431,6 @@ func (r reachRule) reaches(m MemberChange, inputs map[string]bool) bool {
 		}
 	}
 	for _, p := range m.Added {
-		// A BUILD file added makes a package of its directory, which takes the directory's files
-		// out of the globs of the package above it. (A removed one puts them back; the removed
-		// path's own rule below already reaches the targets of that package.)
 		if base := path.Base(p); base == "BUILD" || base == "BUILD.bazel" {
 			if pkg, ok := r.pkg(path.Dir(p)); ok && readsBuildOf(pkg) {
 				return true

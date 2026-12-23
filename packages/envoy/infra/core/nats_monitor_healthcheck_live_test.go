@@ -19,13 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// healthCheckArgs are the server arguments the README gives aws:NatsService, the store left out: the
-// task's health check reads monitoring on 8222, which --http_port opens.
 var healthCheckArgs = []string{"-js", "--http_port", "8222"}
 
-// taskHealthCheck is the NATS container's health check command as aws:NatsService registers it in
-// the task definition for a, and the configuration its start script writes. ECS runs a CMD-SHELL
-// health check with /bin/sh -c in the container.
 func taskHealthCheck(t *testing.T, a core.Authorization) (command, config string) {
 	t.Helper()
 	configPath := filepath.Join(t.TempDir(), "nats-server.conf")
@@ -42,21 +37,12 @@ func taskHealthCheck(t *testing.T, a core.Authorization) (command, config string
 	require.Equal(t, "CMD-SHELL", check[0])
 	script := nats["command"].([]any)[0].(string)
 
-	// Run the start script with a stub nats-server first on PATH: it writes the configuration the
-	// task's server reads and its exec ends at once.
 	runStartScript(t, script)
 	written, err := os.ReadFile(configPath)
 	require.NoError(t, err)
 	return check[1].(string), string(written)
 }
 
-// runTaskHealthCheck runs the hub's image on config with healthCheckArgs, as the task's start
-// script execs nats-server, waits until monitoring answers on 127.0.0.1, and then runs the task's
-// health check command in the container, as ECS does. The container starts on config itself,
-// with no restart (testnats.StartImageReady says why): in envoy-infra-go a restart of it once
-// failed, "address already in use". It fails as UNKNOWN when the container's loopback has no IPv6
-// address: there `localhost` names 127.0.0.1 alone, and no run can tell a health check that reads
-// only 127.0.0.1 from one that reads either loopback.
 func runTaskHealthCheck(t *testing.T, config, command string) (int, string) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -77,8 +63,6 @@ func runTaskHealthCheck(t *testing.T, config, command string) (int, string) {
 	require.NoError(t, err)
 	require.Equal(t, 0, code, "read the container's loopback IPv6 setting: %s", v6)
 	require.True(t, strings.HasSuffix(v6, "0"), "UNKNOWN: this container's loopback has no IPv6 (disable_ipv6 %q), so localhost names 127.0.0.1 alone and the run cannot see the defect", v6)
-	// How long the container takes to answer on 8222 is not what this run measures: the wait ends at
-	// monitoring's first answer, or at the test's deadline.
 	testwait.Until(t, "monitoring to answer on 127.0.0.1:8222 in the container", func() (string, bool) {
 		code, out, err := run("wget -qO- http://127.0.0.1:8222/healthz")
 		require.NoError(t, err)

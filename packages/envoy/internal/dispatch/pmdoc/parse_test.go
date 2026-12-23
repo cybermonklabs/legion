@@ -89,20 +89,14 @@ func TestParsePreservesTaskListCheckboxState(t *testing.T) {
 func TestParseKeepsRawHTMLInAnImageAltText(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ markdown, alt string }{
-		// A declaration at a lowercase letter: inline raw HTML to both readers
-		// (inlineRawHTMLParser), so its characters are the alt's.
 		{"![p <!a> q](i.png)\n", "p <!a> q"},
 		{"![<!a>](i.png)\n", "<!a>"},
 		{"![p <!a> q](i.png \"t\")\n", "p <!a> q"},
-		// Every other kind of raw HTML in a label, which both readers read as raw HTML.
 		{"![r <b> s](i.png)\n", "r <b> s"},
 		{"![r <!A> s](i.png)\n", "r <!A> s"},
 		{"![r <!-- c --> s](i.png)\n", "r <!-- c --> s"},
 		{"![r <?x?> s](i.png)\n", "r <?x?> s"},
 		{"![r <![CDATA[x]]> s](i.png)\n", "r <![CDATA[x]]> s"},
-		// An anchor span, which parseInlineMarks reads as a mark everywhere but in a label. The
-		// mark would reach nothing here, an attribute holding none, and the engine's alt carries
-		// the span's characters.
 		{"![a <span data-proof=\"comment\" data-id=\"c1\" data-by=\"user:x\">b</span> c](i.png)\n", "a <span data-proof=\"comment\" data-id=\"c1\" data-by=\"user:x\">b</span> c"},
 	} {
 		t.Run(row.markdown, func(t *testing.T) {
@@ -728,9 +722,6 @@ func TestParseWithSourceStartsPlacesEveryTopLevelBlock(t *testing.T) {
 // the callout and after it, are the document's. A typed block no line of its own closes ends where
 // the typed block holding it ends, and holds the heading after its opening line.
 func TestRenderingOutlinePlacesHeadingsAndTypedBlocksAsTheParserDoes(t *testing.T) {
-	// heading is a heading as the test writes it: what its line holds ahead of its `#`, the
-	// markdown from its LineStart to its Start; its line from its Start; the markdown from its
-	// Start to its ContainerEnd, "" where that is -1; and its Within.
 	type heading struct {
 		prefix, line, container string
 		within                  int

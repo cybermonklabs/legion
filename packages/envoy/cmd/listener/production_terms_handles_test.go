@@ -9,7 +9,6 @@ import (
 	"strconv"
 )
 
-// callee is the function call names, with the expression of its receiver for a method.
 func (p *writerProgram) callee(call *ast.CallExpr) (*types.Func, ast.Expr) {
 	fun := ast.Unparen(call.Fun)
 	switch generic := fun.(type) {
@@ -37,7 +36,6 @@ func (p *writerProgram) callee(call *ast.CallExpr) (*types.Func, ast.Expr) {
 	return nil, nil
 }
 
-// receiverTypeIs reports whether fn is a method of the type named name in the package at path.
 func receiverTypeIs(fn *types.Func, path, name string) bool {
 	receiver := fn.Signature().Recv()
 	if receiver == nil {
@@ -51,9 +49,6 @@ func receiverTypeIs(fn *types.Func, path, name string) bool {
 	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == path && named.Obj().Name() == name
 }
 
-// writeHandle is the handle a call writes a bucket through, and whether the call is such a write.
-// bus.KeyValue's writes include the forms that send under a context (CreateWithin, UpdateWithin,
-// PutWithin, DeleteWithin).
 func (p *writerProgram) writeHandle(call *ast.CallExpr) (ast.Expr, bool) {
 	fn, recv := p.callee(call)
 	if fn == nil || fn.Pkg() == nil {
@@ -82,24 +77,12 @@ func (p *writerProgram) writeHandle(call *ast.CallExpr) (ast.Expr, bool) {
 	return nil, false
 }
 
-// handleOrigin is where a handle comes from: a bucket, a parameter of the function being walked,
-// or neither, which why describes.
 type handleOrigin struct {
 	bucket string
 	param  int
 	why    string
 }
 
-// resolveHandle is where expr, a handle or the watcher that holds one in in's body, comes from,
-// reading the result index of it where it answers several. A handle's copy that counts its sends
-// (bus.KeyValue.CountingSends) is of the handle's bucket. A parameter of in is that parameter,
-// whose handle the walk reads from the argument at each call of in, and each value in's body sets
-// it to. The handle parameter of a function literal kvchunk.Write alone calls (heads: it reaches
-// Write's head argument and is used nowhere but as such an argument) is the handle that Write call
-// was handed, whose write the walk reads at the call, and each value the literal sets it to: it
-// comes from nowhere of its own until the literal sets it. A parameter of any other function
-// literal is unknown: whoever calls that literal chooses its handle, and that holds for a literal
-// Write is handed that is also called, passed or kept anywhere else.
 func (p *writerProgram) resolveHandle(expr ast.Expr, in *writerFunction, index int, seen map[ast.Expr]bool) []handleOrigin {
 	expr = ast.Unparen(expr)
 	if seen[expr] {
@@ -116,16 +99,12 @@ func (p *writerProgram) resolveHandle(expr ast.Expr, in *writerFunction, index i
 			object = p.info.Defs[e]
 		}
 		if _, ok := object.(*types.Nil); ok {
-			// A nil handle or watcher writes nothing: a store with no bucket open answers before
-			// any write.
 			return nil
 		}
 		variable, ok := object.(*types.Var)
 		if !ok {
 			return unknown("the value")
 		}
-		// A parameter is also each value its function sets it to, which recordSets records as it
-		// does a local variable's.
 		var origins []handleOrigin
 		if param, ok := p.params[variable]; ok {
 			if param.in != in {
@@ -133,10 +112,6 @@ func (p *writerProgram) resolveHandle(expr ast.Expr, in *writerFunction, index i
 			}
 			origins = append(origins, handleOrigin{param: param.index})
 		} else if lit := p.literalParams[variable]; lit != nil {
-			// kvchunk.Write calls a head with the handle Write was handed (writeHandle reads it as
-			// call.Args[1]), and the head writes through that handle or one it sets the parameter
-			// to; a literal no Write is handed, or one also called or held anywhere else, may be
-			// called with any handle.
 			if !p.heads[lit] {
 				return unknown("a parameter of a function literal,")
 			}
@@ -171,8 +146,6 @@ func (p *writerProgram) resolveHandle(expr ast.Expr, in *writerFunction, index i
 	return unknown("the expression")
 }
 
-// returnOrigins is where the result index of call, a call in in's body of the accessor fn, comes
-// from: what fn returns there, with a parameter of fn read from call's argument.
 func (p *writerProgram) returnOrigins(fn *writerFunction, index int, call *ast.CallExpr, in *writerFunction, seen map[ast.Expr]bool) []handleOrigin {
 	var origins []handleOrigin
 	ast.Inspect(fn.decl.Body, func(n ast.Node) bool {
@@ -198,7 +171,6 @@ func (p *writerProgram) returnOrigins(fn *writerFunction, index int, call *ast.C
 	return origins
 }
 
-// where is node's position as file:line from packages/envoy.
 func (p *writerProgram) where(node ast.Node) string {
 	position := p.fset.Position(node.Pos())
 	path, err := filepath.Rel(p.root, position.Filename)
@@ -208,16 +180,11 @@ func (p *writerProgram) where(node ast.Node) string {
 	return filepath.ToSlash(path) + ":" + strconv.Itoa(position.Line)
 }
 
-// writerReach is what a function reaches: each bucket it writes, with where one such write is, and
-// each of its parameters a handle it writes through comes from.
 type writerReach struct {
 	buckets map[string]string
 	params  map[int]string
 }
 
-// writerStep is one write or call of a function of internal/session or internal/store, its
-// function literals included: a write's handle origins, or the function a call or a function value
-// reaches and the call (nil for a value).
 type writerStep struct {
 	where   string
 	origins []handleOrigin
@@ -225,8 +192,6 @@ type writerStep struct {
 	call    *ast.CallExpr
 }
 
-// steps are the writes and calls of each function of internal/session and internal/store, with
-// each write through a handle the field table does not hold in problems.
 func (p *writerProgram) steps() (map[*writerFunction][]writerStep, []string) {
 	steps := map[*writerFunction][]writerStep{}
 	var problems []string
@@ -278,7 +243,6 @@ func (p *writerProgram) steps() (map[*writerFunction][]writerStep, []string) {
 	return steps, problems
 }
 
-// calleeObject is the function call names, or nil.
 func (p *writerProgram) calleeObject(call *ast.CallExpr) types.Object {
 	if fn, _ := p.callee(call); fn != nil {
 		return fn
@@ -286,7 +250,6 @@ func (p *writerProgram) calleeObject(call *ast.CallExpr) types.Object {
 	return nil
 }
 
-// walkedFunction is the function of internal/session or internal/store object is, or nil.
 func (p *writerProgram) walkedFunction(object types.Object) *writerFunction {
 	fn, ok := object.(*types.Func)
 	if !ok {
@@ -299,8 +262,6 @@ func (p *writerProgram) walkedFunction(object types.Object) *writerFunction {
 	return target
 }
 
-// referencedNotCalled reports whether the last node of stack, a function's name or selector, is
-// taken as a value rather than called (or instantiated for a call) by its parent.
 func referencedNotCalled(stack []ast.Node) bool {
 	if len(stack) < 2 {
 		return false
@@ -315,8 +276,6 @@ func referencedNotCalled(stack []ast.Node) bool {
 	return true
 }
 
-// reach is what each function of internal/session and internal/store reaches through its writes
-// and calls; stopAt names the functions whose writes are not followed (the members).
 func (p *writerProgram) reach(steps map[*writerFunction][]writerStep, stopAt map[string]bool) (map[*writerFunction]*writerReach, []string) {
 	reach := map[*writerFunction]*writerReach{}
 	for fn := range steps {

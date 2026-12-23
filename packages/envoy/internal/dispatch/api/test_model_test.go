@@ -15,16 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The Dispatch-Test-Model header (test_model.go): under the test hooks a person's Define and a
-// person's Rewrite of an ask call the test model the header names in place of their model group; a
-// name DISPATCH_TEST_MODELS does not list is refused; and a server without the test hooks refuses
-// the header before any model is called.
-
-// testModelName is the one test model of these tests, called over Anthropic Messages while the
-// group speaks OpenAI chat, so a request tells the two apart by its protocol and its model.
 const testModelName = "candidate-x"
 
-// testModelRequest is dispatchRequest with the Dispatch-Test-Model header naming model.
 func testModelRequest(t *testing.T, handler http.Handler, method, target string, body any, login, model string) *httptest.ResponseRecorder {
 	t.Helper()
 	data, err := json.Marshal(body)
@@ -40,8 +32,6 @@ func testModelRequest(t *testing.T, handler http.Handler, method, target string,
 	return response
 }
 
-// testModelRig is a server with Rewrite and Define on, their group at the stand-in, the test
-// model at the same stand-in, and an ask the writer session opened on an issue alice holds.
 type testModelRig struct {
 	handler  http.Handler
 	database *store.Store
@@ -80,8 +70,6 @@ func newTestModelRig(t *testing.T, hooks bool) *testModelRig {
 	}](t, response).ID}
 }
 
-// modelsSince are the protocol and the model of each request the stand-in got after the first
-// from of them.
 func (rig *testModelRig) modelsSince(from int) []string {
 	var models []string
 	for _, request := range rig.stand.Requests()[from:] {
@@ -108,20 +96,16 @@ func TestTheTestModelHeaderIsRefusedWithoutTheTestHooks(t *testing.T) {
 		}, http.StatusBadRequest)
 		wantCode(t, refused.response, "TEST_MODEL_REFUSED")
 	}
-	// The negative control: the same Define with no header is answered by the group's model.
 	wantModels(t, rig, 0, func() *httptest.ResponseRecorder {
 		return dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/definitions", define, "alice")
 	}, http.StatusCreated, "chat reviewer")
 }
 
-// seenRequest is one request a test made and how many requests the stand-in had seen after it.
 type seenRequest struct {
 	response *httptest.ResponseRecorder
 	seen     int
 }
 
-// wantModels makes the request send and wants its status, and the stand-in's requests after the
-// first from of them to name want, in order.
 func wantModels(t *testing.T, rig *testModelRig, from int, send func() *httptest.ResponseRecorder, status int, want ...string) seenRequest {
 	t.Helper()
 	response := send()
@@ -140,7 +124,6 @@ func wantModels(t *testing.T, rig *testModelRig, from int, send func() *httptest
 	return seenRequest{response: response, seen: from + len(got)}
 }
 
-// wantCode wants response to carry the error code.
 func wantCode(t *testing.T, response *httptest.ResponseRecorder, code string) {
 	t.Helper()
 	var body struct {

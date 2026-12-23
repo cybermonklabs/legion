@@ -46,8 +46,6 @@ func TestANamedTradeMintsUncheckedOnlyForAnEmptyList(t *testing.T) {
 		dispatch func(*testing.T) projectaccess.Access
 	}{
 		{"a transport failure", func(t *testing.T) projectaccess.Access {
-			// A port the test holds and nothing listens on, so every dial is refused and no other
-			// process can take the port and answer (testport.Refused).
 			return projectaccess.New("http://"+testport.Refused(t), projectaccesstest.StaticAccount("token"), nil)
 		}},
 		{"a 500", answering(http.StatusInternalServerError, `{"code":"INTERNAL","error":"boom"}`)},

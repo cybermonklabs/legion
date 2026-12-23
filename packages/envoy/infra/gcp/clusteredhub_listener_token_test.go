@@ -12,13 +12,8 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 )
 
-// clusteredNatsAudience is the audience of the projected ServiceAccount token a clustered hub's
-// session listener presents to the auth service in the token mode: the broker's
-// BROKER_NATS_K8S_AUDIENCE, on a placeholder.
 const clusteredNatsAudience = "example-nats-audience"
 
-// clusteredListenerAt is args' session listener and the path its refusals name: listener where it
-// is declared as the hub's own input, and tailnet.listener otherwise.
 func clusteredListenerAt(a *gcp.ClusteredNatsHubArgs) (*gcp.ClusteredHubListenerArgs, string) {
 	if a.Listener != nil {
 		return a.Listener, "listener"
@@ -26,15 +21,11 @@ func clusteredListenerAt(a *gcp.ClusteredNatsHubArgs) (*gcp.ClusteredHubListener
 	return a.Tailnet.Listener, "tailnet.listener"
 }
 
-// byToken puts l in the token mode and returns it: natsAudience set to clusteredNatsAudience, and
-// none of the seed's three inputs.
 func byToken(l *gcp.ClusteredHubListenerArgs) *gcp.ClusteredHubListenerArgs {
 	l.NKey, l.SeedSecretName, l.SeedSecretKey, l.NatsAudience = "", "", "", clusteredNatsAudience
 	return l
 }
 
-// tokenClusteredHub is calloutClusteredHub with its session listener declared by placement, an edit
-// of clusteredListenerPlacements, in the token mode.
 func tokenClusteredHub(placement func(*gcp.ClusteredNatsHubArgs)) *gcp.ClusteredNatsHubArgs {
 	args := calloutClusteredHub()
 	placement(args)
@@ -177,14 +168,12 @@ func TestAClusteredHubsListenerAudienceRefusals(t *testing.T) {
 			[]string{`%[1]s.natsAudience "example-nats\x00audience" holds whitespace or a control character`}},
 		{"the listener's own oidcAudience", "natsAudience", func(a *A, l *L) {
 			if a.Listener == nil {
-				// A tailnet.listener requires a caller's token only with clientNamespaces.
 				withCredential(l).ClientNamespaces = []string{"legion"}
 			}
 			l.NatsAudience = l.OidcAudience
 		}, []string{"%[1]s.natsAudience is %[1]s.oidcAudience's audience"}},
 		{"the listener's own oidcIssuer", "natsAudience", func(a *A, l *L) {
 			if a.Listener == nil {
-				// A tailnet.listener requires a caller's token only with clientNamespaces.
 				withCredential(l).ClientNamespaces = []string{"legion"}
 			}
 			l.NatsAudience = l.OidcIssuer

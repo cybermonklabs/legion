@@ -1,11 +1,5 @@
 package session
 
-// stop_scope_test.go holds the two clean-stop schedules a broker role claim can meet between its
-// write of the live entry's credential and its write of the known-session record's scope, as the
-// claim route and the stop route (cmd/listener's roleSetHandler and deleteSessionHandler) make
-// them: the stop deletes the live entry and touches the known-session record, and a registration
-// writes the live entry and then the record.
-
 import (
 	"context"
 	"slices"
@@ -15,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// stopScopeRig is one session's live registry and known-session store, on a clock frozen in one
-// millisecond, so only the registrations' admission tokens tell them apart.
 type stopScopeRig struct {
 	r     *SessionRegistry
 	known *KnownSessions
@@ -31,9 +23,6 @@ func newStopScopeRig(t *testing.T) stopScopeRig {
 	return stopScopeRig{r: openBindingRegistry(t, setupNATS(t), WithSessionClock(now)), known: openKnown(t, now)}
 }
 
-// registers is a registration of the session with admission token admission and a broker token
-// listing projects: its live entry, then its known-session record, as the registration route
-// writes them; it waits for the store's copy of the record, which the stop's touch reads.
 func (s stopScopeRig) registers(t *testing.T, admission string, projects ...string) {
 	t.Helper()
 	entry := SessionEntry{MachineID: "edge-a", Projects: projects, BrokerToken: true, AdmissionToken: admission}
@@ -49,8 +38,6 @@ func (s stopScopeRig) registers(t *testing.T, admission string, projects ...stri
 	})
 }
 
-// claimsLive is a broker claim's refresh and its write of the live entry's credential, projects:
-// what the claim route does before its known-session record write, which claimsKnown makes.
 func (s stopScopeRig) claimsLive(t *testing.T, projects ...string) ClaimRegistration {
 	t.Helper()
 	_, _, registration, err := s.r.PutClearingGap(testwait.Context(t), stopScopeSession, "edge-a", true)
@@ -63,7 +50,6 @@ func (s stopScopeRig) claimsLive(t *testing.T, projects ...string) ClaimRegistra
 	return registration
 }
 
-// claimsKnown is the claim's write of the known-session record's scope, projects.
 func (s stopScopeRig) claimsKnown(t *testing.T, registration ClaimRegistration, projects ...string) {
 	t.Helper()
 	live := func(ctx context.Context) (SessionEntry, bool, error) {
@@ -74,18 +60,11 @@ func (s stopScopeRig) claimsKnown(t *testing.T, registration ClaimRegistration, 
 	}
 }
 
-// stops is the stop route's clean stop of the session up to its touch of the known-session record
-// - the fenced stop (StopWithin), which copies the scope of the live revision it deletes onto the
-// record and deletes that revision - and answers the touch, which the row makes when the schedule
-// says. At 780c8451 the stop deleted the live entry first (DeleteFor) and stamped the deleted
-// entry's token on the record at its touch; both rows failed there.
 func (s stopScopeRig) stops(t *testing.T) (touch func()) {
 	t.Helper()
 	return s.stopsPausing(t, func() {})
 }
 
-// requireScope fails the test unless the known-session record, as the bucket's leader holds it,
-// is scoped to want, recorded.
 func (s stopScopeRig) requireScope(t *testing.T, want ...string) {
 	t.Helper()
 	record, found, err := s.known.Read(testwait.Context(t), stopScopeSession)
@@ -133,11 +112,6 @@ func TestAStopAndAClaimOfAnOlderRegistrationLeaveANewerRegistrationsScope(t *tes
 	s.requireScope(t, "PRIV")
 }
 
-// stopsPausing is a clean stop, as the stop route makes it (StopWithin, which copies the scope of
-// the live revision it is about to delete onto the known-session record), that runs pause once,
-// between its first copy and its delete, as a stop's request can pause there; it answers the
-// touch, as stops does. At 03f623c9 the stop copied the live entry read on its own and then
-// deleted whatever revision a separate read found; the third schedule's row failed there.
 func (s stopScopeRig) stopsPausing(t *testing.T, pause func()) (touch func()) {
 	t.Helper()
 	paused := false
@@ -192,10 +166,6 @@ func TestAStopDeletesOnlyTheRevisionWhoseScopeItCopied(t *testing.T) {
 	s.requireScope(t, "PRIV")
 }
 
-// stopsPausingBeforeCopy is a clean stop, as the stop route makes it, that runs pause once,
-// between its read of the live revision and its copy of that revision's scope; it answers the
-// touch, as stops does. At 65567704 the copy wrote the revision it was handed without reading the
-// live entry again; the fourth schedule's row failed there.
 func (s stopScopeRig) stopsPausingBeforeCopy(t *testing.T, pause func()) (touch func()) {
 	t.Helper()
 	paused := false

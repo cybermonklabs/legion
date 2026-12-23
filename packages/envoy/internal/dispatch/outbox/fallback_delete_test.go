@@ -19,11 +19,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// commitAtStatementStart runs the commit it was armed with, once, as the first statement its
-// matches answers true for starts on the pool it traces (storetest.Traced), before that
-// statement is sent: that statement's snapshot holds the commit, and every statement the code
-// sent before it does not. The commit runs on a pool it does not trace, since a statement of its
-// own on the traced pool would arm nothing and could wait for this one.
 type commitAtStatementStart struct {
 	matches func(sql string) bool
 	mu      sync.Mutex
@@ -31,12 +26,10 @@ type commitAtStatementStart struct {
 	fired   bool
 }
 
-// commitAtStatement fires at the first statement whose SQL is sql, byte for byte.
 func commitAtStatement(sql string) *commitAtStatementStart {
 	return &commitAtStatementStart{matches: func(sent string) bool { return sent == sql }}
 }
 
-// commitAtStatementContaining fires at the first statement whose SQL holds text.
 func commitAtStatementContaining(text string) *commitAtStatementStart {
 	return &commitAtStatementStart{matches: func(sent string) bool { return strings.Contains(sent, text) }}
 }
@@ -74,14 +67,6 @@ func (c *commitAtStatementStart) Fired() bool {
 	return c.fired
 }
 
-// deleteOfTheComment is the delete's own writes on comment, as one commit of another process:
-// its settle of the post's pending attempts (queueDeletedPostSettlement in internal/dispatch/api),
-// its clear of the comment (clearDeletedPostBody) and its settle of the comment's unsettled held
-// copies (deleteComment), which the delete sends in that one transaction. deletes false is the
-// control: the mention fails for a reason of its own and nothing is deleted or settled. It
-// answers how many held rows the settle found, -1 for a control. It runs on database, a pool the
-// test does not trace, since it can run inside a statement of the pass, whose connection the
-// pass's tracked context holds.
 func deleteOfTheComment(t *testing.T, database *store.Store, commentID string, deletes bool) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -149,13 +134,9 @@ func TestAFallbackPassPublishesNoCopyOfACommentItsAuthorDeleted(t *testing.T) {
 		sessionTopic = "notifications.agent.s1"
 	)
 	for _, tc := range []struct {
-		name string
-		// atAttempts is whether the commit lands at the start of the pass's read of the comment's
-		// attempts, rather than at the end of its claim.
+		name       string
 		atAttempts bool
-		// deletes is whether the commit is the author's delete; otherwise the mention fails for a
-		// reason of its own and nothing is deleted.
-		deletes bool
+		deletes    bool
 	}{
 		{name: "the delete commits as the pass's claim ends", deletes: true},
 		{name: "the delete commits as the pass's read of the comment's attempts starts", atAttempts: true, deletes: true},
@@ -173,9 +154,6 @@ func TestAFallbackPassPublishesNoCopyOfACommentItsAuthorDeleted(t *testing.T) {
 			publisher := &recordingPublisher{}
 			deps := Deps{Store: traced, Publisher: publisher, Broker: events.NewBroker()}
 			commentID := seedHeldFallbackCopy(ctx, t, deps)
-			// The mention is being sent again: a sender claimed its attempt just now, a lease
-			// after the attempt was made, so a pass that read it before the commit would leave
-			// the row to a later pass (TestAFallbackCopyWhoseMentionIsStillBeingSentIsClaimedAgainOnlyOnceItsWaitHasPassed).
 			if _, err := database.Pool.Exec(ctx, `
 				update comment_deliveries set state = 'pending', error = null, claimed_at = now() where comment_id = $1
 			`, commentID); err != nil {
@@ -261,8 +239,6 @@ func TestAFallbackPassPublishesNoCopyHeldAfterItsCommentWasDeleted(t *testing.T)
 				Store: storetest.TracedStore(t, database, atInsert), Publisher: publisher,
 				Broker: events.NewBroker(),
 			}
-			// The comment of seedHeldFallbackCopy, whose scan this test runs itself: its mention
-			// is resumed past the lease, so the scan holds s1's copy as a row.
 			route := "session:s1"
 			seedIssue(t, deps.Store, "T-1", &route)
 			alice := model.Actor{Kind: "user", ID: "alice"}

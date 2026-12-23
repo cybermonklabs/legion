@@ -104,9 +104,6 @@ func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 	})
 }
 
-// requirePinnedAtCreation fails unless the comment answered with one attempt for each of its
-// mentions, each pinned to the session its target resolves to (sessions, by target): the pin is
-// what lets that session's reply to its own delivery through before the mention's sender runs.
 func requirePinnedAtCreation(t *testing.T, comment mentionedCommentRead, sessions map[string]string) {
 	t.Helper()
 	pinned := make(map[string]string, len(comment.Deliveries))
@@ -334,9 +331,6 @@ func TestASenderPastItsLeaseLeavesTheResumedAttemptsReceiptAlone(t *testing.T) {
 	}))
 	settledCommentDeliveries(t, database, comment.ID)
 
-	// Attempt 1 as a sender that claimed it two minutes ago and has not come back left it:
-	// pending, and past the claim lease. lapsed is that sender's own claim, the token its
-	// settle transaction carries.
 	ctx := context.Background()
 	var lapsed time.Time
 	if err := database.Pool.QueryRow(ctx, `
@@ -348,8 +342,6 @@ func TestASenderPastItsLeaseLeavesTheResumedAttemptsReceiptAlone(t *testing.T) {
 		t.Fatalf("leave attempt 1 claimed by a stalled sender: %v", err)
 	}
 
-	// The retry resumes attempt 1 under a claim of its own, and the session answers its frame
-	// mid-send, so that sender's settle transaction pays the receipt the answered row owes.
 	answerTheSend = true
 	resumed := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries", map[string]any{
 		"delivery": "steer",
@@ -361,16 +353,12 @@ func TestASenderPastItsLeaseLeavesTheResumedAttemptsReceiptAlone(t *testing.T) {
 		t.Fatalf("the retry took attempt %d, want the lapsed attempt 1 resumed", attempt.Attempt)
 	}
 	answerTheSend = false
-	// Attempt 1 already carried the receipt its creation send recorded, which the reset above
-	// left behind; the resumed send pays the one the reply left owing, and it is that one that
-	// has to agree with the row.
 	row := commentAttemptRow(t, database, comment.ID, "session:s1", 1)
 	before := commentDeliveryReceipts(t, database, comment.ID, "session:s1", 1)
 	if before != "sent///s1 | "+row {
 		t.Fatalf("receipts after the resumed send = %q, want the creation receipt and the one %q the answered row owes", before, row)
 	}
 
-	// The stalled sender finally returns and settles the attempt it still thinks it holds.
 	stalled := directServer(deps)
 	stored, err := stalled.loadComment(ctx, database.Pool, comment.ID)
 	if err != nil {
@@ -461,8 +449,6 @@ func TestReplyDuringAMentionRetrySendStillRecordsTheDeliveryReceipt(t *testing.T
 	}))
 	settledCommentDeliveries(t, database, comment.ID)
 
-	// The retry opens attempt 2 beside the settled first one, and the session answers that
-	// frame while the retry's send is still in flight.
 	answerTheSend = true
 	retry := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries", map[string]any{
 		"delivery": "steer",
@@ -520,9 +506,6 @@ func TestASessionAnswersAnAttemptStrandedBetweenItsSendAndItsSettle(t *testing.T
 	}))
 	settledCommentDeliveries(t, database, comment.ID)
 
-	// The retry's sender claimed attempt 2, named the session, sent the frame and died before its
-	// settle. A client's giving up no longer strands a send (every delivery runs on a context its
-	// client cannot cancel), so the dead process's row is written as it leaves it.
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at)
 		values ($1, 'session:s1', 2, 'steer', 's1', 'pending', now())
@@ -533,7 +516,6 @@ func TestASessionAnswersAnAttemptStrandedBetweenItsSendAndItsSettle(t *testing.T
 		t.Fatalf("attempt 2 = %q, want it left pending, naming the session its frame reached", stranded)
 	}
 
-	// The frame did reach the session, and it answers the attempt its sender abandoned.
 	reply := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 2,
 		"target": "session:s1", "body": "It arrived before that sender died.",
@@ -597,8 +579,6 @@ func TestASettledDeliveryStatesTheSessionNodeUnderItsReceipt(t *testing.T) {
 	})
 }
 
-// settleReceipt is the id of the one receipt of kind eventType whose payload names id under
-// field: the event a delivery's settle appended for its one attempt.
 func settleReceipt(t *testing.T, database *store.Store, eventType, field, id string) int64 {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
@@ -616,9 +596,6 @@ func settleReceipt(t *testing.T, database *store.Store, eventType, field, id str
 	return receipts[0]
 }
 
-// requireSessionStatedUnder holds the node of session to the receipt that caused it: its node
-// row's source_event is receipt, and each base attribute is stated by exactly one tuple, whose
-// source_event is receipt too.
 func requireSessionStatedUnder(t *testing.T, database *store.Store, session string, receipt int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -649,11 +626,6 @@ func requireSessionStatedUnder(t *testing.T, database *store.Store, session stri
 	}
 }
 
-// commentDeliveryReceipts is every comment.delivery event recorded for one attempt of one of a
-// comment's mention targets, oldest first and pipe-separated, each rendered the way
-// commentAttemptRow renders the row itself - the session the receipt names included, so a
-// receipt that disagrees with its own row about who holds the frame fails wherever the two are
-// compared.
 func commentDeliveryReceipts(t *testing.T, database *store.Store, commentID, target string, attempt int) string {
 	t.Helper()
 	var receipts string
@@ -672,10 +644,6 @@ func commentDeliveryReceipts(t *testing.T, database *store.Store, commentID, tar
 	return receipts
 }
 
-// awaitCommentDeliveryReceipts waits until the attempt carries a comment.delivery receipt - the
-// mention sender appends it in its settle transaction, after the comment's create has answered -
-// and returns the receipts as commentDeliveryReceipts renders them. Its one bound is the test
-// binary's deadline (testwait.Until).
 func awaitCommentDeliveryReceipts(t *testing.T, database *store.Store, commentID, target string, attempt int) string {
 	t.Helper()
 	what := fmt.Sprintf("a comment.delivery receipt on attempt %d of %s for %s", attempt, commentID, target)
@@ -685,8 +653,6 @@ func awaitCommentDeliveryReceipts(t *testing.T, database *store.Store, commentID
 	})
 }
 
-// commentAttemptRow renders one attempt of one of a comment's mention targets the way a receipt
-// for it reads, so the two can be compared directly.
 func commentAttemptRow(t *testing.T, database *store.Store, commentID, target string, attempt int) string {
 	t.Helper()
 	var row string

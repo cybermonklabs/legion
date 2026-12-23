@@ -100,8 +100,6 @@ func TestSetReplicasMovesTheLiveRereadBuckets(t *testing.T) {
 			rate, _ := newRereadRate(budget.budget)
 			perAddress, shared := rate.Buckets()
 			rate.SetReplicas(3)
-			// At or after the instant SetReplicas moved the rates at, so both buckets are
-			// full: every instant below is this one plus an exact offset.
 			start := time.Now()
 
 			for sent := range budget.budget.Burst {
@@ -119,9 +117,6 @@ func TestSetReplicasMovesTheLiveRereadBuckets(t *testing.T) {
 				t.Fatalf("the shared bucket gave no reread back after %s", budget.shared)
 			}
 
-			// The address bucket on its own: AllowAt spends it and leaves the shared bucket
-			// alone, which is the only way to reach an address's own rate — the shared
-			// bucket, a third of its depth, refuses a flood through AllowBothAt first.
 			const address = "198.51.100.4"
 			for sent := range api.DefaultRereadBurst {
 				if !perAddress.AllowAt(address, start) {
@@ -166,8 +161,6 @@ func TestABucketSpentBeforeASetReplicasKeepsItsRereads(t *testing.T) {
 	if perAddress.AllowAt(address, start) {
 		t.Fatalf("the bucket served more than the %d rereads it held: the rate change refilled it", api.DefaultRereadBurst-spent)
 	}
-	// 4.5 s is the three-pod rate; at the two-pod rate of one every 2 s the reread two seconds
-	// on would be served.
 	if !perAddress.AllowAt(address, start.Add(4500*time.Millisecond)) {
 		t.Fatal("the bucket gave no reread back after the three-pod rate of 4.5s")
 	}

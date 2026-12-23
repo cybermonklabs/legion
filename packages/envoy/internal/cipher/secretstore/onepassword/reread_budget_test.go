@@ -56,8 +56,6 @@ func TestOneDayStaysInTheBudgetWithRereads(t *testing.T) {
 				}
 				accepted := 1
 				if signed {
-					// Each of two pods accepts every Every; each acceptance fans out
-					// to both replicas. Include each pod's whole undivided burst.
 					accepted = 0
 					if at%(every/2) == 0 {
 						accepted = 1

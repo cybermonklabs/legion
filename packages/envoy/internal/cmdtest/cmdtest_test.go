@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// buildChildEnv makes this test binary run TestBuildChild under Main when set to "main".
 const buildChildEnv = "CMDTEST_BUILD_CHILD"
 
 // TestMain runs a build row's child under Main and other tests without it.
@@ -22,19 +21,10 @@ func TestMain(m *testing.M) {
 	os.Exit(testwait.Run(m))
 }
 
-// waitGiveUpChildEnv tells a copy of this test binary that it runs a row's child (runFailingChild):
-// the copy runs only the row -test.run names, so the variable selects that row's child part alone.
 const waitGiveUpChildEnv = "CMDTEST_WAIT_GIVE_UP_CHILD"
 
-// waitGiveUpGuard is the -timeout of a row's child (testwait.RunChild): a hang guard only, which a
-// child whose wait never gives up, or never notes its process's exit, runs into, and never what
-// decides the row. A child's whole run, its start and its process's start included, measured 0.018
-// to 0.03 s (the three rows in an issue pod of 2 CPUs); two minutes is over four thousand times
-// that, and a setup a loaded machine holds up to the child's give-up still reaches its step.
 const waitGiveUpGuard = 2 * time.Minute
 
-// runFailingChild runs test, the row's own top-level test, as a child of t with env set, requires the
-// child to fail, and returns what it wrote.
 func runFailingChild(t *testing.T, test string, env ...string) string {
 	t.Helper()
 	stdout, stderr, err := testwait.RunChild(t, os.Args[0], waitGiveUpGuard, "^"+test+"$", env...)
@@ -45,10 +35,6 @@ func runFailingChild(t *testing.T, test string, env ...string) string {
 	return text
 }
 
-// requireWaitGivesUp runs test's child (runFailingChild) and requires it to fail by name: its wait
-// gives up at the shared wait's give-up, which the child takes as a step of its own once its process
-// has started (testwait.SetUpDone), writing "testwait: <test>: gave up waiting for <what>", and its
-// test fails, with no panic.
 func requireWaitGivesUp(t *testing.T, test, what string) {
 	t.Helper()
 	text := runFailingChild(t, test, waitGiveUpChildEnv+"=1")

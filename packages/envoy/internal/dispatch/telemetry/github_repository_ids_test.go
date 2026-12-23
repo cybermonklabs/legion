@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// githubRepository is a repository as a GitHub delivery names it: its owner/name at the time of the
-// delivery, and GitHub's numeric and node ids of it, which no rename changes. GitHub's deliveries
-// always name both ids; a repository of id 0 here names neither, so the listener's payload of it
-// is the payload the listener published before it carried the ids.
 type githubRepository struct {
 	owner, name string
 	id          int64
@@ -34,9 +30,6 @@ func (r githubRepository) body() map[string]any {
 	return repository
 }
 
-// pullRequestDeliveries are the listener's envelopes of three deliveries of repository: its pull
-// request #7 opened, a review of it submitted, and a finished Actions job of its default branch,
-// each delivery GUID tag-<kind>.
 func pullRequestDeliveries(t *testing.T, repository githubRepository, tag string) []contracts.Envelope {
 	t.Helper()
 	slug := repository.owner + "/" + repository.name
@@ -77,10 +70,6 @@ func pullRequestDeliveries(t *testing.T, repository githubRepository, tag string
 	return envelopes
 }
 
-// ciCopies are two of the listener's envelopes of CI deliveries of repository on GitHub's lane: a
-// check run's copy, GitHub's body whole (contracts.GithubCICopy), and the marker that stands for a
-// check suite's copy past the hub's max payload (contracts.GithubCICopyMarker), as the webhook
-// route publishes them, with event ids tag-check_run and tag-check_suite.
 func ciCopies(t *testing.T, repository githubRepository, tag string) []contracts.Envelope {
 	t.Helper()
 	checkRun := contracts.GithubEnvelopeInput{Event: "check_run", Delivery: tag + "-check_run", EventID: tag + "-check_run", Body: map[string]any{
@@ -103,7 +92,6 @@ func ciCopies(t *testing.T, repository githubRepository, tag string) []contracts
 	return []contracts.Envelope{runCopy, contracts.GithubCICopyMarker(suiteCopy, checkSuite, 2<<20, "too large to publish whole")}
 }
 
-// busRows are envelopes as the rows of events.bus_in the reader inserts, in JSONEachRow.
 func busRows(t *testing.T, envelopes []contracts.Envelope) string {
 	t.Helper()
 	var rows strings.Builder
@@ -173,8 +161,6 @@ func TestTwoRepositoriesOfOneNameReadAsTwo(t *testing.T) {
 	if got := strings.TrimSpace(stored); got != strings.TrimSpace(want.String()) {
 		t.Fatalf("events.github_deliveries holds, by delivery (delivery, repository, repository_id, repository_node_id):\n%s\nwant:\n%s", got, want.String())
 	}
-	// A copy and a marker are no delivery of the listener's own key (delivery_id ''), so each is the
-	// row of its event id.
 	copies := store.Query(t, telemetrytest.Admin,
 		"SELECT event_id, repository_id, repository_node_id FROM events.github_deliveries FINAL WHERE delivery_id = '' ORDER BY event_id")
 	wantCopies := "control-ci-check_run\t0\t\ncontrol-ci-check_suite\t0\t\nreused-ci-check_run\t1146927990\tR_kgDORFy7dg\nreused-ci-check_suite\t1146927990\tR_kgDORFy7dg"

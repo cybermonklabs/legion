@@ -26,8 +26,6 @@ func TestAPrunedCursorChangeComputesNothingWholeAndAVanishedYoungOneDoes(t *test
 	run.pass(t)
 	run.at = run.at.Add(time.Minute)
 	run.pass(t)
-	// restsOn logs one change recorded age before the database's clock, the clock the prune cuts
-	// by, has a pass read it, and answers its seq, which the change cursor then rests on.
 	restsOn := func(ref string, age time.Duration) int64 {
 		t.Helper()
 		var seq int64
@@ -55,7 +53,6 @@ func TestAPrunedCursorChangeComputesNothingWholeAndAVanishedYoungOneDoes(t *test
 			t.Fatalf("the change at %d, which the cursor rests on, is still in the log, so this test examined nothing", seq)
 		}
 	}
-	// wholeAfter is whether the next pass, at the consumer's clock, computed the project whole.
 	wholeAfter := func() bool {
 		t.Helper()
 		before := computedWholeAt(t, run)[project]
@@ -63,8 +60,6 @@ func TestAPrunedCursorChangeComputesNothingWholeAndAVanishedYoungOneDoes(t *test
 		after := computedWholeAt(t, run)[project]
 		return !after.Equal(before) && after.Equal(run.at)
 	}
-	// prunedThrough ages every change at or below seq past its retention, as the day's clock
-	// leaves a log whose changes are recorded in the order of their seqs, and prunes the log.
 	prunedThrough := func(seq int64) {
 		t.Helper()
 		run.exec(t, "age the log through the cursor past its retention",
@@ -74,7 +69,6 @@ func TestAPrunedCursorChangeComputesNothingWholeAndAVanishedYoungOneDoes(t *test
 		}
 		gone(seq)
 	}
-	// logged logs one change no pass has read yet, recorded now, and answers its seq.
 	logged := func(ref string) int64 {
 		t.Helper()
 		var seq int64
@@ -86,8 +80,6 @@ func TestAPrunedCursorChangeComputesNothingWholeAndAVanishedYoungOneDoes(t *test
 		return seq
 	}
 
-	// The change the cursor rests on and every change below it pass their 24 hours and are
-	// pruned, and a newer change arrives, which wakes the pass: it reads on from the cursor.
 	quiet := restsOn("quiet", 25*time.Hour)
 	prunedThrough(quiet)
 	newer := logged("newer")
@@ -100,8 +92,6 @@ func TestAPrunedCursorChangeComputesNothingWholeAndAVanishedYoungOneDoes(t *test
 		t.Errorf("after the pass that read a pruned change as no loss the change cursor rests at %d, want %d, the change after it", resting, newer)
 	}
 
-	// The change the cursor rests on is deleted younger than its 24 hours, with a newer change
-	// still in the log.
 	young := restsOn("young", 0)
 	after := logged("after the young one")
 	run.exec(t, "delete the young change by hand", `delete from delivery_changes where seq = $1`, young)

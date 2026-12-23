@@ -213,13 +213,9 @@ const resultsProxy = `"proxy": {"hosts": ["dispatch.example.test"], "headers": [
 // proxy block of kind dpop. The control is the name and the dpop block alone, which parses into
 // the airlock's entry of kind dpop.
 func TestParseProfilesHoldsTheResultsProfileToANameAndAProxyBlock(t *testing.T) {
-	// results is a profile of the results capability's name: the fields given, then its proxy
-	// block.
 	results := func(fields string) string {
 		return `{"name": "` + oauthwire.AirlockResultsName + `", ` + fields + resultsProxy + `}`
 	}
-	// resultsOfKind is the results capability's profile with resultsProxy's block, its kind member
-	// written as kind ("" for none).
 	resultsOfKind := func(kind string) string {
 		return `{"name": "` + oauthwire.AirlockResultsName + `", ` + strings.Replace(resultsProxy, `"kind": "dpop",`, kind, 1) + `}`
 	}

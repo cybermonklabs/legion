@@ -58,8 +58,6 @@ func TestTheLivenessHandlerFailsWhileTheCalloutLoopIsStalled(t *testing.T) {
 		return Decision{}, nil
 	}
 	stalled := startTuned(t, stalledURL, keys, Deps{Clock: fake}, stuck, replicaLiveness(tick, bound), replicaSlots(1))
-	// Registered after startTuned's own Close, so it runs first: Close waits for the decision
-	// it holds, which ends only here.
 	t.Cleanup(func() { close(release) })
 	a := newSession(t, "ses_stuck", 15*time.Minute)
 	connectSessionInBackground(t, stalledURL, a)

@@ -19,11 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// denyThenDrop serves a NATS client: it answers the handshake, then answers the first publish's
-// flush with the server's permissions violation for subject and the PONG, and closes the
-// connection. That is what a server restarted just behind a denied publish looks like to the
-// client. With reconnectable false it closes its listener too, so the client stays reconnecting;
-// with it true it serves the client's next connection, so the reconnect completes.
 func denyThenDrop(t *testing.T, subject string, reconnectable bool) string {
 	t.Helper()
 	listener, err := testport.ListenLoopback()
@@ -52,9 +47,6 @@ func denyThenDrop(t *testing.T, subject string, reconnectable bool) string {
 	return "nats://" + listener.Addr().String()
 }
 
-// serveFake speaks just enough of the NATS protocol to one client: INFO, then a PONG for every
-// PING. When deny names a subject, the first publish's flush is answered with the permissions
-// violation for it and the PONG, and the connection is closed.
 func serveFake(conn net.Conn, deny string) {
 	defer conn.Close()
 	fmt.Fprintf(conn, "INFO {\"server_id\":\"fake\",\"version\":\"2.10.29\",\"proto\":1,\"headers\":true,\"max_payload\":1048576}\r\n")
@@ -102,13 +94,9 @@ func TestConfirmPublishedRefusesADenialAReconnectCleared(t *testing.T) {
 	if err := conn.Publish(subject, []byte("{}")); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
-	// No span of its own: the flush's answer can come late on a loaded machine with nothing wrong.
-	// rowWait, since FlushWithContext refuses a context with no deadline (-timeout 0).
 	if err := conn.FlushWithContext(rowWait(t)); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
-	// nats.go queues the disconnect callback after the reconnect has cleared the last error
-	// (doReconnect), so once it runs the violation is gone and the reconnect has not counted.
 	testwait.Receive(t, "the client to see the server drop the connection", disconnected)
 	if err := confirmPublished(t.Context(), conn, subject, before); !errors.Is(err, ErrPublishUnconfirmed) {
 		t.Fatalf("a denied publish read as %v, want unconfirmed: last error %v, reconnecting %t",
@@ -138,20 +126,15 @@ func TestConfirmPublishedRefusesADenialACompletedReconnectCleared(t *testing.T) 
 	if err := conn.Publish(subject, []byte("{}")); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
-	// No span of its own: the flush's answer can come late on a loaded machine with nothing wrong.
-	// rowWait, since FlushWithContext refuses a context with no deadline (-timeout 0).
 	if err := conn.FlushWithContext(rowWait(t)); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
-	// nats.go queues the reconnect callback once the new connection is marked connected.
 	testwait.Receive(t, "the client to reconnect", reconnected)
 	if err := confirmPublished(t.Context(), conn, subject, before); !errors.Is(err, ErrPublishUnconfirmed) {
 		t.Fatalf("a denied publish read as %v, want unconfirmed: before %+v, after %+v", err, before, observe(conn))
 	}
 }
 
-// sliceError is an error whose value cannot be compared: its interface field holds a slice, though
-// its type reads as comparable.
 type sliceError struct{ cause any }
 
 func (sliceError) Error() string { return "slice error" }
@@ -168,13 +151,6 @@ func TestSameErrorTreatsAValueThatCannotBeComparedAsChanged(t *testing.T) {
 	}
 }
 
-// answeringServer serves one NATS client and stays up: it answers every flush that follows a
-// publish with the permissions violation for deny, when deny is not empty, and then the PONG,
-// and, when ack is not empty, then sends each line of ack, in order, to the publish's reply
-// subject as a reply of its own, as the notification stream's acknowledgement of a captured agent
-// subject answers a forward (storedAck is a stored copy's). A publish with headers (HPUB, as a
-// forward with its Nats-Msg-Id is) is read whole by its length, since its header block spans
-// lines.
 func answeringServer(t *testing.T, deny string, ack string) *nats.Conn {
 	t.Helper()
 	listener, err := testport.ListenLoopback()
@@ -252,7 +228,6 @@ func TestPublishConfirmedReadsTheStateBeforeThePublish(t *testing.T) {
 	subject := "notifications.role.reviewer"
 	conn := answeringServer(t, subject, "")
 	client := &Client{Conn: conn}
-	// A publish whose own flush has the server's violation recorded before it returns.
 	answered := func(msg *nats.Msg) error {
 		if err := conn.PublishMsg(msg); err != nil {
 			return err
@@ -260,8 +235,6 @@ func TestPublishConfirmedReadsTheStateBeforeThePublish(t *testing.T) {
 		return conn.FlushWithContext(testnats.Context(t))
 	}
 
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong. rowWait,
-	// since publishConfirmed reads a context with no deadline (-timeout 0) as a spent window.
 	ctx := rowWait(t)
 	err := client.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, answered)
 	if !errors.Is(err, ErrPublishDenied) {
@@ -303,7 +276,6 @@ func TestAnUnconfirmedForwardWithoutTheStreamsAcknowledgementIsNotStored(t *test
 	}
 }
 
-// storedAck is the notification stream's acknowledgement of a copy it stored at sequence 1.
 const storedAck = `{"stream":"ENVOY_NOTIFICATIONS","seq":1}`
 
 // A forward's Wait returns the stream's acknowledgement: a duplicate's sequence and verdict, which
@@ -315,8 +287,6 @@ const storedAck = `{"stream":"ENVOY_NOTIFICATIONS","seq":1}`
 // says, and Wait passes it over for the stream's acknowledgement after it.
 func TestAForwardsWaitReturnsTheStreamsVerdict(t *testing.T) {
 	t.Parallel()
-	// window is long beside any answer's time on a loaded runner, so only a wait that does not end
-	// on the answer reaches it.
 	const window = 30 * time.Second
 	forward := func(t *testing.T, ack string) (StoredAck, bool, error) {
 		t.Helper()

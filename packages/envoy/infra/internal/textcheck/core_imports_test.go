@@ -16,8 +16,6 @@ import (
 // `go list -deps ./cmd/...`, the path list a plugin release is cut from (README.md, "Changing the
 // module"), so an edit to Envoy's config would cut a plugin release.
 func TestCoreCompilesNoListenerConfigPackage(t *testing.T) {
-	// The two tests of this package each start a `go list -deps`, which is seconds of work and no
-	// shared state, so they run beside each other rather than one after the other.
 	t.Parallel()
 	for _, dep := range moduleDeps(t, "./core") {
 		require.NotEqual(t, "github.com/sjawhar/envoy/internal/config", dep,
@@ -25,9 +23,6 @@ func TestCoreCompilesNoListenerConfigPackage(t *testing.T) {
 	}
 }
 
-// moduleDeps is the whole import graph of one package pattern of this module, its tests' imports
-// aside. go list resolves a relative pattern against the directory it runs in, which is this
-// package's, so the command runs at the module root and names the package from there.
 func moduleDeps(t *testing.T, pattern string) []string {
 	t.Helper()
 	list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", pattern)

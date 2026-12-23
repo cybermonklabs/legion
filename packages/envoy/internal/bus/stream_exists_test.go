@@ -61,7 +61,6 @@ func TestStreamExistsAnswersByWhatTheServerSays(t *testing.T) {
 		}
 	})
 	t.Run("no stream leader", func(t *testing.T) {
-		// Keep metadata quorum when two of the stream's three members stop.
 		cluster := testnats.StartCluster(t, 5)
 		cluster.CreateStream(t, nats.StreamConfig{
 			Name: Stream, Subjects: []string{"notifications.agent.>"}, Replicas: 3,
@@ -111,8 +110,6 @@ func TestStreamExistsAnswersAtItsContextsEndWhileTheClientsMutexIsHeld(t *testin
 	}
 }
 
-// streamLossWithin is how long after the drop a stream read whose reply the drop lost may take to
-// answer the loss: Dispatch's start check bounds its read to the same 5 s (startStreamReadWait).
 const streamLossWithin = 5 * time.Second
 
 // A stream read whose reply the drop of its connection lost answers the loss while the connection
@@ -150,18 +147,11 @@ func TestAStreamReadLostWithItsConnectionAnswersTheLossWhileItsConnectionIsDown(
 	}
 }
 
-// streamReadArm is the order in which a cut-off row has the stream read's wait take its request's
-// answer and its listener's report (streamReadWatch).
 type streamReadArm uint8
 
 const (
-	// noArm holds nothing: the read on a connection closed before it began.
 	noArm streamReadArm = iota
-	// answerFirst holds the wait until the request has answered, so the wait finds the answer, and
-	// the report beside it, already ready.
 	answerFirst
-	// reportFirst holds the request's answer until the wait has taken the report, and the wait
-	// until the answer is there, so the wait reads the answer after the report.
 	reportFirst
 )
 
@@ -185,13 +175,10 @@ func TestAStreamReadCutOffByAForcedReconnectOrACloseAnswersTheLoss(t *testing.T)
 	closed := func(t *testing.T, client *Client) { client.Connection().Close() }
 	stop := func(t *testing.T, client *Client) { client.Close() }
 	for _, row := range []struct {
-		name string
-		arm  streamReadArm
-		// cut cuts the read's request off once its reply is withheld.
-		cut func(t *testing.T, client *Client)
-		// before closes the client's connection, with every reconnect refused, before the read.
-		before bool
-		// stopped is a client stopped by the cut, whose close lasts.
+		name    string
+		arm     streamReadArm
+		cut     func(t *testing.T, client *Client)
+		before  bool
 		stopped bool
 	}{
 		{name: "a forced reconnect, the answer read first", arm: answerFirst, cut: forced},
@@ -249,8 +236,6 @@ func TestAStreamReadCutOffByAForcedReconnectOrACloseAnswersTheLoss(t *testing.T)
 	}
 }
 
-// holdStreamReadArm sets streamReadStepHook, for client's stream read, to the order arm
-// (streamReadArm), and restores the hook at the test's end. Each hold ends at ctx's end too.
 func holdStreamReadArm(t *testing.T, ctx context.Context, client *Client, arm streamReadArm) {
 	t.Helper()
 	if arm == noArm {
@@ -360,8 +345,6 @@ func provisionStreamForRead(t *testing.T, client *Client) {
 	})
 }
 
-// observeStreamReadStep signals the first time client reaches step. Other steps and later calls
-// do not block the goroutine the hook runs on.
 func observeStreamReadStep(t *testing.T, client *Client, step streamReadStep) <-chan struct{} {
 	t.Helper()
 	entered := make(chan struct{})

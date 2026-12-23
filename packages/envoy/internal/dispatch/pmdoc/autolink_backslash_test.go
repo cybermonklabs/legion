@@ -8,12 +8,8 @@ import (
 )
 
 const (
-	// autolinkParagraph is a document holding one paragraph: the text `see ` and then the text node
-	// the verb takes.
 	autolinkParagraph = `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"see "},%s]}]}`
-	// autolinkTable is a document holding a one-column table: a header cell holding the text `h`,
-	// and one body cell holding only the text node the verb takes.
-	autolinkTable = `{"type":"doc","content":[{"type":"table","content":[` +
+	autolinkTable     = `{"type":"doc","content":[{"type":"table","content":[` +
 		`{"type":"table_header_row","content":[{"type":"table_header","attrs":{"colspan":1,"rowspan":1,"colwidth":null,"alignment":"none"},` +
 		`"content":[{"type":"paragraph","content":[{"type":"text","text":"h"}]}]}]},` +
 		`{"type":"table_row","content":[{"type":"table_cell","attrs":{"colspan":1,"rowspan":1,"colwidth":null,"alignment":"none"},` +
@@ -189,9 +185,6 @@ func TestRenderAutolinkBackslash(t *testing.T) {
 		t.Helper()
 		return engineReadings(t, markdowns)
 	}
-	// Each writer runs in a subtest of its own, so that while gen/engine-answers.sh records the
-	// questions, a writer whose answers are not there yet skips alone and the others still ask
-	// theirs.
 	writers := []autolinkWriter{
 		{
 			name: "the live writer",
@@ -232,8 +225,6 @@ func TestRenderAutolinkBackslash(t *testing.T) {
 			written := writer.write(t, trees, docs)
 			firsts := written[:len(rows)]
 			engine := writer.engineRead(t, names, firsts)
-			// Each reader's reading of each row's writing, and the writer's writing of each reading
-			// there is, asked in one batch.
 			readings := make([][2]*Node, len(rows))
 			refusals := make([][2]error, len(rows))
 			var again []*Node
@@ -292,18 +283,12 @@ func TestRenderAutolinkBackslash(t *testing.T) {
 	}
 }
 
-// autolinkLink is the text node a row's template holds: text under a link to href, titled title
-// where title is not nil, and in strong too where strong says so.
 type autolinkLink struct {
 	text, href string
 	title      any
 	strong     bool
 }
 
-// autolinkRow is a row of TestRenderAutolinkBackslash: its name, the document's JSON template, the
-// link the template holds, and the markdown each writer is pinned to write for it, in the order of
-// the test's writers (the live writer, the headless writer, Go's Render), "" pinning none. build
-// fills tree and its JSON, doc, which the browser writers are asked to write.
 type autolinkRow struct {
 	name     string
 	template string
@@ -334,20 +319,12 @@ func (row *autolinkRow) build(t *testing.T) {
 	row.doc = string(encoded)
 }
 
-// autolinkWriter is a writer of TestRenderAutolinkBackslash. write writes each tree, docs holding
-// each tree's JSON; engineRead is the engine's reading of each writing, names holding each row's
-// name.
 type autolinkWriter struct {
 	name       string
 	write      func(t *testing.T, trees []*Node, docs []string) []string
 	engineRead func(t *testing.T, names, markdowns []string) []*Node
 }
 
-// autolinkReadsBack returns an error naming the first difference between tree's content and
-// reading's, nil where there is none. The content is each node in document order (autolinkContent):
-// each block as the types of the blocks from the document down to it, so a paragraph and a table
-// cell's paragraph differ, and each inline node as its type, a text node's text, and each mark on
-// it, a link with its href and title. Block ids and other attributes are not compared.
 func autolinkReadsBack(tree, reading *Node) error {
 	want, got := autolinkContent(tree), autolinkContent(reading)
 	for index := range max(len(want), len(got)) {
@@ -365,8 +342,6 @@ func autolinkReadsBack(tree, reading *Node) error {
 	return nil
 }
 
-// autolinkContent is the content autolinkReadsBack compares, one entry for each node of doc in
-// document order.
 func autolinkContent(doc *Node) []string {
 	var content []string
 	var walk func(node *Node, path string)
@@ -392,7 +367,6 @@ func autolinkContent(doc *Node) []string {
 				entry.WriteString(" " + mark.Type)
 				continue
 			}
-			// A null title and an empty one both write a link with no title.
 			link := attrsOf[LinkAttrs](mark.Attrs.Core)
 			fmt.Fprintf(&entry, " linked to %q", link.Href.Value())
 			if title := link.Title.Value(); title != "" {
@@ -405,8 +379,6 @@ func autolinkContent(doc *Node) []string {
 	return content
 }
 
-// autolinkWritesAgain returns an error where second, a writer's writing of a reading of its first
-// writing, is not first byte for byte, naming the first byte where they part.
 func autolinkWritesAgain(first, second string) error {
 	if first == second {
 		return nil

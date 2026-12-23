@@ -16,12 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// catchupBucket is the bucket the rows below create on a cluster, one per row.
 const catchupBucket = "envoy_catchup_test"
 
-// memberJetStream is a JetStream context on member i of cluster alone, as a program of the
-// deployment that connected to that member holds: every request a start makes goes to that one
-// member, so a member that has not applied a create answers for it.
 func memberJetStream(t *testing.T, cluster *testnats.Cluster, i int) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	conn := testnats.Connect(t, cluster.Servers[i].URL())
@@ -33,23 +29,6 @@ func memberJetStream(t *testing.T, cluster *testnats.Cluster, i int) (*nats.Conn
 	return conn, js
 }
 
-// behindMember is a JetStream context on a real cluster that answers as a member which has not
-// applied a create of the bucket yet, for its first misses reads of the bucket's stream, and
-// reaches the cluster for everything else:
-//   - a bucket lookup (KeyValue) answers ErrBucketNotFound, the answer such a member gives a read
-//     of a stream it has no assignment for, and which a start cannot tell from a bucket that is
-//     not there;
-//   - a read of the stream (StreamInfo), which a create the cluster answers "stream name already
-//     in use" makes (createBucketStream), answers ErrStreamNotFound, as the same member does.
-//
-// Each such answer takes one of misses, which is atomic because a read a start abandons at its
-// read limit runs on beside the read sent after it. A create of the stream (AddStream) goes to the
-// cluster's metadata leader, as it does from any member, and its answer is recorded in creates.
-//
-// A clustered create is answered once the metadata group has committed it, not once every member
-// has applied it: a probe over 25 fresh three-member clusters asked every member for a bucket's
-// stream the instant CreateKeyValue answered, and 67 of the 75 member reads still said "stream not
-// found", the slowest 206 ms later, including the member the create was sent through.
 type behindMember struct {
 	nats.JetStreamContext
 	misses  atomic.Int32
@@ -57,7 +36,6 @@ type behindMember struct {
 	creates []error
 }
 
-// behind takes one of b's misses and reports whether there was one.
 func (b *behindMember) behind() bool {
 	for {
 		left := b.misses.Load()
@@ -92,7 +70,6 @@ func (b *behindMember) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*n
 	return info, err
 }
 
-// created is the answer each create of the stream got, in order.
 func (b *behindMember) created() []error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -129,9 +106,7 @@ func TestASecondStartOpensABucketAMemberHasNotAppliedYet(t *testing.T) {
 		misses       int32
 		answer       error
 	}{
-		// The lookup and the lookup after the create.
 		{"a second create equal to the first", catchupBucket + "_same", 1, 2, nil},
-		// The lookup, the create's read of the stream and the lookup after the create.
 		{"a second create of another configuration", catchupBucket + "_other", 2, 3, nats.ErrStreamNameAlreadyInUse},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -160,9 +135,6 @@ func TestASecondStartOpensABucketAMemberHasNotAppliedYet(t *testing.T) {
 	}
 }
 
-// refusalWait is how long a refused create may take before this row calls it a wait rather than an
-// answer: a server's refusal is one round trip, so a refusal that took this long waited for
-// something.
 const refusalWait = 2 * time.Second
 
 // A create the server refuses is an answer, not a member that has not caught up, so it comes back
@@ -191,17 +163,6 @@ func TestARefusedCreateFailsAtOnceRatherThanWaitingOutTheDeadline(t *testing.T) 
 	}
 }
 
-// raiseWatcher is a JetStream context on a real cluster that counts the stream reads a start makes
-// and can answer the first behind of them, once the raise has been written, as a cluster whose new
-// copy has not caught up answers: that copy not current, with a lag. nats-server reports exactly
-// that on a copy a raise has just added, and hands it the direct-get queue group at 90% caught up
-// anyway (server/jetstream_cluster.go:2622-2641, v2.10.29), so a KV read taken then can miss a key
-// the bucket holds. A read that finds the stream with no leader yet, as the reads right after a
-// raise do, is answered as it is: a copy is behind its leader only once there is one. With
-// laggedThen set, the read after the first lagging answer calls it first, so a row can end the
-// caller's context once the start has read a copy as behind, on that fact and not on a clock.
-// Its counts are atomic, because a read the start abandons at its read limit runs on beside the
-// read sent after it.
 type raiseWatcher struct {
 	nats.JetStreamContext
 	replicas   int
@@ -210,8 +171,6 @@ type raiseWatcher struct {
 	laggedThen func()
 }
 
-// newRaiseWatcher is a raiseWatcher over js for a stream of replicas copies whose first behind
-// reads lag.
 func newRaiseWatcher(js nats.JetStreamContext, replicas int, behind int64, laggedThen func()) *raiseWatcher {
 	watcher := &raiseWatcher{JetStreamContext: js, replicas: replicas, laggedThen: laggedThen}
 	watcher.behind.Store(behind)
@@ -290,8 +249,6 @@ func TestAStartThatRaisesNothingWaitsForNothing(t *testing.T) {
 	}
 	const unlimited = 1 << 30
 	watcher := newRaiseWatcher(js, 3, unlimited, nil)
-	// A hang guard: a start that waited for the copies would wait until this context ended. It has
-	// no span of its own: an answer can come late on a loaded machine with nothing wrong.
 	ctx := countedReads(testwait.Context(t))
 	if _, err := EnsureKeyValue(ctx, conn, watcher, config); err != nil {
 		t.Fatalf("ensure the bucket a start raises nothing on: %v", err)
@@ -385,8 +342,6 @@ func TestARaiseThatNeverSettlesEndsAtTheHangGuard(t *testing.T) {
 // error carries both that end and the member's own answer, "bucket not found".
 func TestAMemberThatNeverAppliesACreateEndsAtTheCallersContext(t *testing.T) {
 	t.Parallel()
-	// A window, not a wait: the member never applies the create, and the context must end for the
-	// wait to answer context.DeadlineExceeded with the member's own answer.
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
 	reads := 0

@@ -19,14 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// seededLensSources is the source and the reference each kind c-lens-catalogue names the source of
-// holds on its constraint, as this change's research task read each in the source itself. For the
-// ten kinds of the lens research the catalogue is seeded from (a record outside this repository),
-// six are the sources that research cites, with second-order taking Bastiat (1850) where it cited
-// Chesterton's fence, and best-practice, first-principles, conway and botec take the four the
-// research task found and checked. The eleventh is chestertons-fence, the further kind R7 gives
-// Chesterton (1929). Written here, character for character, so a seed that moves one fails this
-// test rather than passing on whatever the migration says.
 var seededLensSources = map[string]struct{ source, reference string }{
 	"pre-mortem": {
 		`Gary Klein, "Performing a Project Premortem", Harvard Business Review, September 2007 (Forethought section)`,
@@ -74,7 +66,6 @@ var seededLensSources = map[string]struct{ source, reference string }{
 	},
 }
 
-// seededLensKinds is the ten ids of that lens research, in its order.
 var seededLensKinds = []string{
 	"pre-mortem", "boring-solution", "best-practice", "first-principles", "inversion",
 	"trade-off", "reversibility", "second-order", "conway", "botec",
@@ -130,7 +121,6 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 	}
 	requireEverySeededConstraintIsOneKindsSource(t, ctx, database)
 
-	// One further kind, added at runtime as lens-kind-add adds one.
 	added := graphstore.LensKind{
 		ID: "catalogue-test-kind", Words: "a kind added after the seed",
 		Source: "A source the test names", Reference: "the reference the test names",
@@ -166,7 +156,6 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 		t.Errorf("the catalogue holds %d kinds after one add, want %d", len(again.LensKinds), len(read.LensKinds)+1)
 	}
 
-	// A lens of the new kind, written through the store's writer with its has_kind tuple.
 	lens := uuid.NewString()
 	at := time.Now().UTC()
 	who := model.Actor{Kind: "user", ID: "alice"}
@@ -203,8 +192,6 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 		t.Errorf("the added kind resolves as %+v (found %t, %v), want its node at dispatch://lens_kind/%s", node, found, err, added.ID)
 	}
 
-	// A has_kind tuple to a kind id no lens_kind node holds, through the lens route, which writes
-	// a lens's kind: refused, naming the kind, with nothing stored.
 	const unknown = "catalogue-test-unknown-kind"
 	if _, held, err := graphstore.ReadNode[graphstore.LensKindAttributes](ctx, database.Pool, graphstore.KindLensKind, unknown); err != nil || held {
 		t.Fatalf("read the lens_kind %s before the write: held %t, %v; want no node to hold it", unknown, held, err)
@@ -243,10 +230,6 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 	}
 }
 
-// requireEverySeededConstraintIsOneKindsSource holds every constraint node the migrated store
-// holds - each one the seed's, since nothing else has written one - to being the far end of exactly
-// one current constrained_by tuple from a lens_kind node, so the seed holds no constraint outside
-// the catalogue's shape (cybermonklabs/legion#4177's project clause reads it as the catalogue).
 func requireEverySeededConstraintIsOneKindsSource(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
 	constraints, err := graphstore.NodesOfKind[graphstore.ConstraintAttributes](ctx, database.Pool, graphstore.KindConstraint)
@@ -274,8 +257,6 @@ func requireEverySeededConstraintIsOneKindsSource(t *testing.T, ctx context.Cont
 	}
 }
 
-// storeSchemaVersion is the block schema version the store's type nodes build (schemanodes.Read),
-// the version a server installs.
 func storeSchemaVersion(t *testing.T, ctx context.Context, database *store.Store) int {
 	t.Helper()
 	schema, err := schemanodes.Read(ctx, database.Pool)

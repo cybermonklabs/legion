@@ -1,7 +1,5 @@
 package gcp_test
 
-// A red test from the independent test of the route check at 5fcd79511e: it fails at that head.
-
 import (
 	"strings"
 	"testing"

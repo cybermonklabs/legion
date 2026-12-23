@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// attributionEvent is one stored issue.pull_request_attribution_changed event, as the API and the
-// issue's timeline read it.
 type attributionEvent struct {
 	Seq     int
 	Actor   model.Actor
@@ -31,7 +29,6 @@ type attributionEvent struct {
 	}
 }
 
-// attributionEvents reads one issue's stored attribution events, oldest first.
 func attributionEvents(t *testing.T, ctx context.Context, pool *store.Pool, issue string) []attributionEvent {
 	t.Helper()
 	rows, err := pool.Query(ctx, `
@@ -62,8 +59,6 @@ func attributionEvents(t *testing.T, ctx context.Context, pool *store.Pool, issu
 	return found
 }
 
-// attributedHeadRow is the head of an open pull request attributed to issue, complete, so the
-// write may replace what the row holds.
 func attributedHeadRow(number int, issue *string, source attributionSource) PullRequestHead {
 	head := PullRequestHead{
 		Repo: "acme/widgets", Number: number, HeadSHA: "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a",
@@ -96,7 +91,6 @@ func TestAnAttributionThatMovesIsRecordedOnBothIssues(t *testing.T) {
 	if err := UpsertPullRequestHead(ctx, pool, broker, attributedHeadRow(170, &left, sourceTitleBody)); err != nil {
 		t.Fatalf("store the head attributed to %s: %v", left, err)
 	}
-	// Reaching an issue from nobody is a move too: one event, on the issue it reached.
 	first := attributionEvents(t, ctx, pool, left)
 	if len(first) != 1 || first[0].Payload.From != nil || first[0].Payload.To == nil || *first[0].Payload.To != left {
 		t.Fatalf("%s carries %+v, want one event reaching it from nobody", left, first)
@@ -135,7 +129,6 @@ func TestAnAttributionThatMovesIsRecordedOnBothIssues(t *testing.T) {
 		}
 	}
 
-	// A pull request that reaches nobody records that too, on the issue it left alone.
 	if err := UpsertPullRequestHead(ctx, pool, broker, attributedHeadRow(170, nil, sourceNone)); err != nil {
 		t.Fatalf("uncredit the head: %v", err)
 	}
@@ -222,14 +215,12 @@ func TestAnAttributionThatStaysIsRecordedNowhere(t *testing.T) {
 	}
 	for _, again := range []PullRequestHead{
 		attributedHeadRow(172, &issue, sourceBranch),
-		// The same issue from another source is no move either: the row credits the same issue.
 		attributedHeadRow(172, &issue, sourceTitleBody),
 	} {
 		if err := UpsertPullRequestHead(ctx, pool, broker, again); err != nil {
 			t.Fatalf("write the head again: %v", err)
 		}
 	}
-	// An incomplete write cannot replace the row's issue, so it cannot move one either.
 	incomplete := attributedHeadRow(172, nil, sourceNone)
 	incomplete.AttributionComplete = false
 	if err := UpsertPullRequestHead(ctx, pool, broker, incomplete); err != nil {
@@ -258,7 +249,6 @@ func TestTheMergedArmTakesARowAnOlderRuleCredited(t *testing.T) {
 		head.State, head.EventAt, head.CheckedAt = "merged", &eventAt, &read
 		return head
 	}
-	// #173 was judged by the rule before this one, #174 by this one.
 	for _, number := range []int{173, 174} {
 		if err := UpsertPullRequestHead(ctx, pool, nil, merged(number)); err != nil {
 			t.Fatalf("store the merged head #%d: %v", number, err)
@@ -305,7 +295,6 @@ func TestOnePassOffersBoundedlyManyRowsARaisedRuleBroughtBack(t *testing.T) {
 		}
 		stampLegacyAttributionRule(t, ctx, pool, "acme/widgets", number)
 	}
-	// An open row an event left unread: its read is what a reader of its head waits on.
 	open := attributedHeadRow(400, &issue, sourceTitleBody)
 	open.State, open.EventAt = "open", &eventAt
 	if err := UpsertPullRequestHead(ctx, pool, nil, open); err != nil {
@@ -352,8 +341,6 @@ func TestAnAttributionMoveTakesBothIssuesLocksInLockKeyOrder(t *testing.T) {
 	if !firstSortsFirst {
 		low, high = second, first
 	}
-	// The move leaves the issue whose lock sorts last for the one whose lock sorts first, so its
-	// own appends would reach the two in the opposite order to the lock key's.
 	head := PullRequestHead{Repo: "acme/widgets", Number: 7300, URL: "https://github.com/acme/widgets/pull/7300",
 		IssueKey: &low, AttributionSource: "branch"}
 

@@ -30,20 +30,10 @@ import (
 func TestATokenOfAnIssuerWhoseDiscoveryHangsIsAnswered503OnEveryRoute(t *testing.T) {
 	t.Parallel()
 	const (
-		// exchanger is the account whose pods trade at the token exchange, under the session its
-		// entry fixes, so a trade needs no registration; namedWorker's entry fixes none, so the
-		// registration route writes for its pods.
 		exchanger       = "system:serviceaccount:legion:legion-exchanger"
 		exchangeSession = "example-session-exchange"
-		// waitedOnARead is how long a call of B's token takes at least to count as one that waited
-		// on a read of B under way: a call answered from the last read's failure takes
-		// milliseconds, and one that waited takes until the read ended or until the route's keys
-		// deadline, 2 seconds into GET /v1/pending and 3 into the token exchange.
-		waitedOnARead = time.Second
-		// routeLimit is how long a route is sent B's tokens for a call that waits on a read of B:
-		// a read is under way 10 seconds of every 15 or so, the 5-second spacing after a failed
-		// read between them.
-		routeLimit = time.Minute
+		waitedOnARead   = time.Second
+		routeLimit      = time.Minute
 	)
 	a, b := oidctest.New(t), oidctest.New(t)
 	aKey, bKey := a.PublishKey(t, "a-key"), b.PublishKey(t, "b-key")
@@ -59,7 +49,6 @@ func TestATokenOfAnIssuerWhoseDiscoveryHangsIsAnswered503OnEveryRoute(t *testing
 	broker.Await(t, "token exchange")
 	base := "http://" + broker.Addr
 
-	// A's login and pod, which enrollment and renewal present each cluster's tokens to.
 	setup := namedClient{t: t, base: base}
 	got, loginOfA := setup.tokenLogin(clusterToken(t, a, aKey, namedDaemonA, ""), proofKey(t))
 	if got.status != http.StatusOK || loginOfA.credentialID == "" {
@@ -70,8 +59,6 @@ func TestATokenOfAnIssuerWhoseDiscoveryHangsIsAnswered503OnEveryRoute(t *testing
 		t.Fatalf("the enrollment of A's pod, which renewal renews, answered %s, want 201", got)
 	}
 
-	// cluster is one issuer whose tokens a route is sent: the name it goes by, its issuer and key,
-	// and its daemon's account, which registers pods.
 	type cluster struct {
 		name   string
 		issuer *oidctest.Issuer
@@ -80,12 +67,6 @@ func TestATokenOfAnIssuerWhoseDiscoveryHangsIsAnswered503OnEveryRoute(t *testing
 	}
 	clusterA := cluster{"a", a, aKey, namedDaemonA}
 	clusterB := cluster{"b", b, bKey, namedDaemonB}
-	// Each route sends a token of c where the route checks one, and A's where it needs a sound
-	// credential beside it: A's login enrolls, A's pod renews, A's daemon registers a pod of c,
-	// and c's daemon registers A's pod. The token login logs namedDaemonB in, whose entry names
-	// both issuers, from c: a login moves its account's one launcher credential to the login's
-	// key, so a login of namedDaemonA would end the credential A's login holds, which enrolls the
-	// pods. pass is the status a token of A gets.
 	routes := []struct {
 		name  string
 		bound time.Duration
@@ -145,8 +126,6 @@ func TestATokenOfAnIssuerWhoseDiscoveryHangsIsAnswered503OnEveryRoute(t *testing
 		}
 	})
 	t.Run("a token of B gets 503 ISSUER_UNAVAILABLE with Retry-After before each route's bound", func(t *testing.T) {
-		// The routes run at the same time, whatever -parallel allows, so a read of B one of them
-		// starts is under way for the others to meet.
 		var sent sync.WaitGroup
 		for _, route := range routes {
 			sent.Go(func() {

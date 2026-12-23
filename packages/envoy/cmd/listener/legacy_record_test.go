@@ -1,11 +1,5 @@
 package main
 
-// legacy_record_test.go holds what a listener does with a session record an earlier build wrote,
-// one naming no key (session.SessionEntry.SessionID empty): every listener, the edge included,
-// reads it as its session's for its own bookkeeping, so the edge's fleet-wide sweep keeps a live
-// session's consumer; and the edge's scope test reads it as no project's, so the edge lists it to
-// nobody and answers a send to it as to a missing session.
-
 import (
 	"context"
 	"encoding/json"
@@ -25,11 +19,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// rewriteAsEarlierBuild writes sessionID's record again as a listener of an earlier build writes
-// it: the same fields, its registration time among them, and no session_id. The registration time
-// is the one the registry that wrote the record stamped on its own clock
-// (session.SessionRegistry.PutWithin), so the registry that reads the rewrite judges it on its own
-// clock, against no moment the test took.
 func rewriteAsEarlierBuild(t *testing.T, conn *natsgo.Conn, sessionID string) {
 	t.Helper()
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -61,7 +50,6 @@ func rewriteAsEarlierBuild(t *testing.T, conn *natsgo.Conn, sessionID string) {
 	}
 }
 
-// awaitEarlierBuildRecord waits until registry reads sessionID's record as live and naming no key.
 func awaitEarlierBuildRecord(t *testing.T, registry *session.SessionRegistry, sessionID string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the registry to read %s as the earlier build's record, live and naming no key", sessionID), func() (string, bool) {
@@ -83,10 +71,6 @@ func TestTheSweepKeepsTheConsumerOfALiveSessionAnEarlierBuildRegistered(t *testi
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			// The registry runs on the harness's session clock, a fake that stands still: the row
-			// never moves it, so the session is as live when the sweep judges it as when it
-			// registered, inside every window below, an hour of that clock. The routes run on it
-			// too (onStillClock).
 			rig := newSessionConsumerRig(t,
 				session.WithSessionTTL(time.Hour),
 				session.WithSessionLiveWindow(time.Hour),
@@ -140,9 +124,6 @@ func TestAnEdgeGrantsNoScopeToARecordNamingNoKey(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig := newEdgeRigServing(t, []string{"PRIV"})
-			// The routes run on the harness's session clock, which this row never moves
-			// (onStillClock), set before the rig's first request: no row here waits a route bound
-			// out.
 			onStillClock(rig.deps, rig.harness.sessionClock)
 			const reader, target = "ses_edge_legacy_reader", "ses_inhouse_legacy"
 			token := rig.personToken(reader, "PRIV")

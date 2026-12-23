@@ -74,8 +74,6 @@ func RequireOnlyRowsOf(t testing.TB, database *store.Store, want []Written) {
 	requireRows(t, database, want, true)
 }
 
-// requireRows holds each event of want to the rows it starts and, with only, every other event of
-// the table to none.
 func requireRows(t testing.TB, database *store.Store, want []Written, only bool) {
 	t.Helper()
 	expected := make(map[int64]int, len(want))
@@ -143,10 +141,6 @@ func AwaitRows(t testing.TB, database *store.Store, ids []int64, each func()) {
 	testwait.Until(t, what, read)
 }
 
-// awaitRowsRead is what AwaitRows and AwaitRowsUntil wait on: the text their failure names, the
-// events of ids and the rows counted, and their read, which counts the rows of ids, reports
-// whether every event has its one row, and runs each, when it is set, after a read that finds a
-// row missing.
 func awaitRowsRead(t testing.TB, database *store.Store, ids []int64, each func()) (string, func() (int, bool)) {
 	return fmt.Sprintf("one row of each of the events %v, the rows counted", ids), func() (int, bool) {
 		rows := RowsOf(t, database, ids...)

@@ -163,8 +163,6 @@ func TestTheSweepOfASignInOffBrokerDeniesWhatAnEarlierRunLeftPending(t *testing.
 	if err != nil || decided.GrantID == "" {
 		t.Fatalf("ApplyDecision = %+v, %v; want a grant", decided, err)
 	}
-	// A request another broker sharing this database wrote, signed for its own public URL: that
-	// broker still serves its approval page, so this one's sweep must leave it alone.
 	third, thirdKey := newEnrollment(t, m.Store, "session", "box-c-"+t.Name(), new(fixtureOperator), nil)
 	m.Audience = anotherBroker
 	foreign, err := m.Create(ctx, third, signRequest(t, m, thirdKey, "asked of the other broker", "DEEL_API_KEY"), "")
@@ -188,8 +186,6 @@ func TestTheSweepOfASignInOffBrokerDeniesWhatAnEarlierRunLeftPending(t *testing.
 		t.Fatalf("with sign-in on, the sweep woke %+v; want no one", woken)
 	}
 
-	// The broker's clock and the database's need not agree: a request row whose created_at, the
-	// database's own time, is an hour ahead of the sweep's clock is denied all the same.
 	if _, err := m.Store.Pool.Exec(ctx, `update requests set created_at = now() + interval '1 hour' where id = $1`, owned.ID); err != nil {
 		t.Fatalf("move %s's created_at ahead: %v", owned.ID, err)
 	}
@@ -243,8 +239,6 @@ func TestTheSweepOfASignInOffBrokerDeniesWhatAnEarlierRunLeftPending(t *testing.
 		t.Fatalf("a second sweep woke %+v; want no one, nothing being pending", woken)
 	}
 
-	// A request written with sign-in on after the earlier sweeps uses the same database and public
-	// URL. This pod's next sweep, at the committed policy head, denies it too.
 	m.SignInOff = false
 	fresh, err := m.Create(ctx, enr, signRequest(t, m, key, "asked of a pod with sign-in on", "DEEL_API_KEY"), "")
 	m.SignInOff = true

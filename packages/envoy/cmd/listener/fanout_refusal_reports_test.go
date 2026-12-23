@@ -29,8 +29,6 @@ func subscribeExceptionFrames(t *testing.T, client *bus.Client, subject string) 
 	return received
 }
 
-// exceptionFramesThroughMarker reads the exception subscription through a later publish
-// on the same connection. Call it after the handler returns or the durable has acknowledged.
 func exceptionFramesThroughMarker(t *testing.T, client *bus.Client, received <-chan *natsgo.Msg, topic string) []contracts.Envelope {
 	t.Helper()
 	subject := bus.ExceptionTopicPrefix + topic
@@ -96,25 +94,13 @@ func requireFanoutException(t *testing.T, exceptions []contracts.Envelope, item 
 func TestTheFanoutReportsItsOwnRefusalsForTheSessionsItDeliversTo(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// entry is the recipient's session entry, nil for a recipient that has none.
-		entry   *session.SessionEntry
-		payload string
-		// wantException is whether the fan-out publishes a delivery_failed exception naming the
-		// recipient, and wantLog the line it writes for it.
+		name          string
+		entry         *session.SessionEntry
+		payload       string
 		wantException bool
 		wantLog       string
-		// wantAttempt is whether an attempt record of the recipient is left behind, which is what
-		// makes a redelivery inside the window a dedupe skip rather than a second exception.
-		wantAttempt bool
-		// core hands the message to the core lane rather than to the durable, so both lanes are
-		// driven here. The verdict is the same either way, because judgeFollowedTopic is never
-		// told the lane: its signature takes no deliveryMessage, so a core message earns the
-		// verdict a durable one would. The durable path does read a stored message for each of
-		// these recipients, an entry no consumer of its own backs and an entry there is none of
-		// alike (durableNeedsDelivery): a message only the consumers of the sessions following
-		// its topic hold is the one it acknowledges unread.
-		core bool
+		wantAttempt   bool
+		core          bool
 	}{
 		{
 			name:          "a self-subscribed session on the core path does not advertise the mode",
@@ -135,19 +121,12 @@ func TestTheFanoutReportsItsOwnRefusalsForTheSessionsItDeliversTo(t *testing.T) 
 			core:          true,
 		},
 		{
-			// Refused, since judgeFollowedTopic reads a mode nobody can advertise before it looks
-			// for an entry, but recorded nowhere: the resolution of this recipient fails
-			// (session.ErrNoSessionRecord), and an attempt record names a delivery that was never
-			// made.
 			name:          "a session with no entry is sent a mode that cannot be read",
 			payload:       `{"delivery":{"mode":"bogus"}}`,
 			wantException: true,
 			wantLog:       "listener delivery mode cannot be read unambiguously",
 		},
 		{
-			// No entry is no refusal: a mode nobody advertises cannot be judged against an entry
-			// there is none of (judgeFollowedTopic), so the message is taken and the resolution
-			// fails instead, which records nothing.
 			name:    "a session with no entry cannot be judged against a mode it does not advertise",
 			payload: `{"delivery":{"mode":"btw"}}`,
 			wantLog: "listener delivery failed",
@@ -164,13 +143,6 @@ func TestTheFanoutReportsItsOwnRefusalsForTheSessionsItDeliversTo(t *testing.T) 
 				if err := harness.sessions.Put(sessionID, *tc.entry); err != nil {
 					t.Fatalf("register %s's entry: %v", sessionID, err)
 				}
-				// A write reaches the cache the fan-out reads through the handle's epoch
-				// (session.SessionRegistry.PutWithin, kvwatch.Copy.Put), which drops it where
-				// the watcher's own warm-up has moved that epoch since; the row then arrives
-				// with the watcher's delivery of it instead, a moment later. Every row below
-				// turns on the entry this path read -- an attempt record is left only for a
-				// session whose entry it read and nothing reaches (fanoutDelivery) -- so the
-				// message goes to the handler once that read answers, never on the write alone.
 				testwait.Eventually(t, "the seeded entry of "+sessionID+" to be readable", func() bool {
 					_, err := harness.sessions.Get(sessionID)
 					return err == nil
@@ -226,23 +198,15 @@ func TestTheFanoutRecordsARecipientItCannotReachBeforeItsException(t *testing.T)
 	if _, err := harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{topic}); err != nil {
 		t.Fatalf("register %s's interest: %v", sessionID, err)
 	}
-	// The entry of a session on no delivery path at all: no consumer of its own holding its
-	// messages, so the fan-out's one resolution of it is session.ErrNoSessionRecord.
 	if err := harness.sessions.Put(sessionID, session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine"}); err != nil {
 		t.Fatalf("register %s's entry: %v", sessionID, err)
 	}
-	// The attempt record this test is about is left only for a session whose entry the fan-out
-	// read, so the message goes to the handler once that read answers rather than on the write
-	// alone (the wait above the table).
 	testwait.Eventually(t, "the seeded entry of "+sessionID+" to be readable", func() bool {
 		_, err := harness.sessions.Get(sessionID)
 		return err == nil
 	})
 	probe := subscribeExceptionFrames(t, harness.client, bus.ExceptionTopicPrefix+">")
 
-	// The refusal: a delivery mode this entry does not advertise. The core lane carries it, as it
-	// carries every message such a session is fanned out, the durable path acknowledging a stored
-	// one unread (durableNeedsDelivery).
 	item := listenerTestEnvelope(topic, "fanout-no-path-"+id.New())
 	item.Payload = `{"delivery":{"mode":"btw"}}`
 	message := marshalListenerEnvelope(t, item)
@@ -252,7 +216,6 @@ func TestTheFanoutRecordsARecipientItCannotReachBeforeItsException(t *testing.T)
 		t.Fatalf("the fan-out published the exception of %s and recorded no attempt for it: every redelivery inside the window raises another", sessionID)
 	}
 
-	// The identical message again, as a redelivery of the same stored copy reaches this listener.
 	harness.coreHandler(&natsgo.Msg{Data: message})
 	if got := exceptionFramesThroughMarker(t, harness.client, probe, topic); len(got) != 0 {
 		t.Fatalf("the exception lane carried %d exceptions after an identical redelivery, want none", len(got))
@@ -275,8 +238,7 @@ func TestTheFanoutRecordsARecipientItCannotReachBeforeItsException(t *testing.T)
 func TestTheFanoutReportsARefusalOfASessionOnConsumerDelivery(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// payload is what the publisher sends.
+		name    string
 		payload string
 	}{
 		{
@@ -284,22 +246,16 @@ func TestTheFanoutReportsARefusalOfASessionOnConsumerDelivery(t *testing.T) {
 			payload: `{"delivery":{"mode":"btw"}}`,
 		},
 		{
-			// Any publisher can send this: the publish route reads the mode only for sends and
-			// role forwards.
 			name:    "the mode cannot be read",
 			payload: `{"delivery":{"mode":"bogus"}}`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Unowned, so no relay runs: the fan-out is the only path that reads the message, and
-			// the test orders them by construction rather than by timing.
 			rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 			relayed := "ses_consumer_mode_" + id.New()
 			topic := "notifications.github.acme.consumer-mode-" + id.New() + ".mention"
 			exceptions := subscribeExceptionFrames(t, rig.harness.client, bus.ExceptionTopicPrefix+">")
 
-			// The session under test: on consumer delivery, following the topic, and advertising
-			// no delivery mode at all.
 			rig.subscribe(t, consumerRegistration(relayed, "epoch-1", topic))
 			if entry := rig.entry(t, relayed); entry.Delivery != session.DeliveryConsumer {
 				t.Fatalf("the session's entry records delivery %q, want the consumer's", entry.Delivery)
@@ -333,8 +289,6 @@ func TestTheFanoutReportsARefusalOfASessionOnConsumerDelivery(t *testing.T) {
 // event skipped as one the session already has (INFRA-594).
 func TestTheRelaySendsAFollowedTopicTheDurablePathAlsoReads(t *testing.T) {
 	t.Parallel()
-	// Unowned, so no relay runs until the fan-out has read the message: the test orders the two
-	// paths by construction rather than by timing.
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	relayed := "ses_consumer_take_" + id.New()
 	topic := "notifications.github.acme.consumer-take-" + id.New() + ".mention"
@@ -377,8 +331,6 @@ func TestTheRelaySendsAFollowedTopicTheDurablePathAlsoReads(t *testing.T) {
 // it (durableNeedsDelivery), and the fan-out would never judge it.
 func TestTheFanoutSkipsAMessageOnAFollowedTopicAsAnEchoOfTheSessionThatPublishedIt(t *testing.T) {
 	t.Parallel()
-	// Unowned, so no relay runs until the fan-out has read the message: the test orders the two
-	// paths by construction rather than by timing.
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	run := id.New()
 	sender := "ses_echo_sender_" + run
@@ -422,8 +374,6 @@ func TestTheFanoutSkipsAMessageOnAFollowedTopicAsAnEchoOfTheSessionThatPublished
 		t.Fatalf("the fan-out logged %d echoes, want one naming %s:\n%s", len(echoes), sender, rig.harness.logs.String())
 	}
 
-	// The message the fan-out handed to nobody is still the other session's to receive: the
-	// relay of its own consumer is what sends it.
 	rig.relays.setOwned(true)
 	requireFrames(t, standIn.receive(t, 1), item)
 	rig.noneThroughMarker(t, standIn, other)

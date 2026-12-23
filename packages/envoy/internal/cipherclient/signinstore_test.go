@@ -1,10 +1,3 @@
-// packages/envoy/internal/cipherclient/signinstore_test.go
-//
-// The rules a machine's sign-ins are kept and chosen by. They live here rather than in
-// cmd/cipher, whose own tests cannot run in a pod under gVisor (no SO_PEERPIDFD), so the
-// one thing a person's sign-in must never get wrong — reading one colleague's secrets under
-// another's name — is locked by a test that runs anywhere.
-
 package cipherclient
 
 import (
@@ -20,13 +13,11 @@ import (
 	"time"
 )
 
-// storeFor is an empty store in a directory of this test's own.
 func storeFor(t *testing.T) SignInStore {
 	t.Helper()
 	return SignInStore{Dir: filepath.Join(t.TempDir(), "signins")}
 }
 
-// signedIn is the record `agent-secrets login` keeps for person, with a box key of its own.
 func signedIn(t *testing.T, person string) SignInRecord {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -68,7 +59,6 @@ func TestASecondPersonSignsInBesideTheFirst(t *testing.T) {
 		t.Error("the two sign-ins share a refresh token or a box key; each person's is their own")
 	}
 
-	// Signing in again as one of them replaces that person's record, and only that one.
 	again := signedIn(t, "ada@example.com")
 	again.EnrollmentID = "enrollment-2"
 	if err := store.Write(again); err != nil {

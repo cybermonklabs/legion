@@ -6,15 +6,8 @@ import "slices"
 // read from packages/envoy.
 type Coverage struct {
 	Pattern string
-	// Loads says whether the pattern covers a package that go's ... wildcard loads: a directory of
-	// packages/envoy's walk (TreePackages) outside any directory whose name starts with . or _ or is
-	// testdata, not below an element vendor, that no ignore line of packages/envoy/go.mod matches,
-	// and that holds a non-test .go file that build.Default.MatchFile accepts.
-	Loads bool
-	// Lints says whether it covers a package that the lint must load, of those SameCoverage
-	// compares: one that holds a non-test file that a module claims, or that lies under
-	// ./internal/dispatch/... or ./cmd/dispatch/....
-	Lints bool
+	Loads   bool
+	Lints   bool
 }
 
 // CoverageOf reads the module notes and the tree in the repository at root and returns, for each

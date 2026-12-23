@@ -186,8 +186,6 @@ func TestTheDialRuleRefusesEveryIPv6FormOfARefusedIPv4Address(t *testing.T) {
 			}
 		}
 	})
-	// An ISATAP interface identifier sits in the last 64 bits, so a 6to4 address can carry two
-	// IPv4 addresses, its prefix's and its identifier's; each is read, and either refuses it.
 	t.Run("an ISATAP identifier under 6to4", func(t *testing.T) {
 		metadata := netaddr.DialRefusal(netip.MustParseAddr("169.254.169.254"), ranges)
 		for v6, want := range map[string]string{
@@ -241,8 +239,6 @@ func TestTheProxyOpensNoTunnelToAnIPv6FormOfARefusedIPv4Address(t *testing.T) {
 	for _, v6 := range publicIPv6 {
 		admitted = append(admitted, target{name: v6, addr: netip.MustParseAddr(v6)})
 	}
-	// Each address is wired as the proxy dials it, which for an IPv4-mapped address is the IPv4
-	// address it holds (netaddr.Canonical).
 	for _, row := range slices.Concat(refused, admitted) {
 		r.dialTo[net.JoinHostPort(netaddr.Canonical(row.addr).String(), "443")] = echo
 	}
@@ -251,7 +247,6 @@ func TestTheProxyOpensNoTunnelToAnIPv6FormOfARefusedIPv4Address(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			before := r.dials.Load()
 			answer, _, _ := r.connectRaw(net.JoinHostPort(row.addr.String(), "443"), basic(workerPlaceholder))
-			// The status first: a CONNECT answered 200 is an open tunnel, whose body never ends.
 			if answer.StatusCode != http.StatusForbidden {
 				t.Fatalf("CONNECT %s = %d after %d dial(s); want 403 and none", row.addr, answer.StatusCode, r.dials.Load()-before)
 			}

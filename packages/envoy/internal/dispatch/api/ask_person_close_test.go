@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// askCloses is each route that resolves or retracts an ask without an answer, with the body that
-// makes the close (recordResolution).
 var askCloses = []struct {
 	name, method, path string
 	body               map[string]any
@@ -22,9 +20,6 @@ var askCloses = []struct {
 	{"retracts it on /api/v2", http.MethodPut, "/api/v2/asks/%s/state", map[string]any{"state": "retracted", "reason": "Settled in the call."}},
 }
 
-// requireCloser fails t unless ask's close, its ask.resolved event and its stored resolution, names
-// want; for a person, with the session their act names in the stored resolution's act, and with no
-// act where session is empty, a browser's, whose actor names no agent.
 func requireCloser(t *testing.T, rig *legionStatusRig, what, ask string, want model.Actor, session string) {
 	t.Helper()
 	resolution := storedAskResolution(t, rig.database, ask).Actor
@@ -54,8 +49,6 @@ func requireCloser(t *testing.T, rig *legionStatusRig, what, ask string, want mo
 func TestACloseOfAnotherSessionsAskIsRecordedAsTheCredentialsPerson(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)
-	// The session each person-scope credential's act names: none at a browser, the body's for a
-	// personal token, which proves no session, and the one a broker token proved.
 	actsFor := map[string]string{legionBrowserSignIn: "", "a personal token holding person": sessionActor()["id"].(string), legionPersonScopedToken: brokerTestSession}
 	for _, credential := range rig.credentials {
 		if credential.verdict == legionRefusedFirst {

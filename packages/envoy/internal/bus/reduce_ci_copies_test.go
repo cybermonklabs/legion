@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// takesACICopy reports whether one of filters takes a CI delivery's copy of some repository.
 func takesACICopy(filters []string) bool {
 	return slices.ContainsFunc(filters, func(filter string) bool {
 		return SubjectsOverlap(filter, "notifications.github.*.*."+contracts.GithubCIKind+".>")

@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// hashLegacyValue keeps each secret marked while comparing its exact bytes by digest.
 func hashLegacyValue(t *testing.T, value resource.PropertyValue) resource.PropertyValue {
 	t.Helper()
 	switch {
@@ -51,7 +50,6 @@ func TestLegacySecretDigestTracksExactBytes(t *testing.T) {
 	require.NotEqual(t, first.SecretValue().Element.StringValue(), second.SecretValue().Element.StringValue())
 }
 
-// legacyValue preserves secret markers in the same representation as the oracle.
 func legacyValue(t *testing.T, v resource.PropertyValue) any {
 	t.Helper()
 	if v.IsSecret() {
@@ -103,7 +101,7 @@ func TestLegacyInputsReproduceMain(t *testing.T) {
 	for _, component := range []string{"nats", "listener", "dispatch", "broker"} {
 		for _, placement := range []string{"made", "named"} {
 			if component == "broker" && placement == "named" {
-				continue // the broker's one case is its made store on a tailnet
+				continue
 			}
 			t.Run(component+"-"+placement, func(t *testing.T) {
 				var children map[string]pulumitest.Registration

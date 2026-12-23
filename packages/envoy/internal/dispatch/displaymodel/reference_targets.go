@@ -48,52 +48,20 @@ import (
 // included, since that fence closes nothing in its text. Only a member whose Kind is block carries
 // one, and only for a caller that sent `Dispatch-Trees: 1`.
 type ReferenceTarget struct {
-	Ref    string `json:"ref"`
-	Kind   string `json:"kind"`
-	Name   string `json:"name"`
-	Gone   bool   `json:"gone"`
-	Status string `json:"status,omitempty" description:"the issue's status, for a member naming an issue that is not gone"`
-	// Ambiguous is true for a reference whose short id two or more items carry in the scope
-	// that the reference names. Such a member is gone, with the name "", and every other
-	// member of the read is answered. The key is left out otherwise.
-	Ambiguous bool `json:"ambiguous,omitempty"`
-	// EditedAt is the time the author of a comment or a message last edited it, on a member
-	// naming the post or a block of it, as the post's graph node carries it; absent on a post
-	// never edited and on a member of any other kind.
-	EditedAt *time.Time `json:"edited_at,omitempty"`
-	// DeletedAt and DeletedBy mark a comment or a message its author deleted, as every read of
-	// the post carries them (model.Comment, model.Message). A member naming the post is not gone, since the
-	// post keeps its place, and its name is "", the body the delete cleared; a member naming a
-	// block of it is gone, with no name and no tree, since the delete removed every block, and
-	// the mark says why. A deleted document and its blocks are not gone and carry the same
-	// mark. The document keeps its name, but its blocks have no name or tree.
-	// Both fields are absent on live targets and on other kinds.
-	DeletedAt *time.Time   `json:"deleted_at,omitempty"`
-	DeletedBy *model.Actor `json:"deleted_by,omitempty"`
-	// Author is the actor that made the target, on a member naming a comment, a message or an
-	// ask, a block of a comment or a message, or a part of an ask, as the target's graph node
-	// carries its first maker (model.GraphNode.MadeBy): a comment's or a message's author, and so a
-	// block of one's, an ask's asker, and for a part of an ask the one that made that part, the
-	// asker for the question and an option and the answerer for the answer. A deleted post's
-	// member carries it, since the post keeps its place. Absent on a member of any other kind,
-	// on a gone member, a block of a deleted post among them, and where no maker is recorded.
-	Author *model.Actor `json:"author,omitempty"`
-	// AskPart is the type of a part of an ask, on a member naming that part: question, option
-	// or answer (refs.AskParts). Absent on a gone member and on every other kind, a block of a
-	// comment or a message included.
-	AskPart string `json:"ask_part,omitempty" enum:"question,option,answer"`
-	// DocumentName is the name of the project document an ask or a comment is written on, as
-	// every read of that document names it (model.Artifact.Name), on a member naming the ask or the
-	// comment, a part of the ask or a block of the comment: the owner such a reference names
-	// in place of an issue. Absent on a member naming an item of an issue, an item of that
-	// issue's documents included, on a gone member and on every other kind.
-	DocumentName string      `json:"document_name,omitempty"`
-	TextTree     DisplayTree `json:"text_tree,omitempty"`
-	// NameTree is Name as the tree a reader is shown, on a member naming an interaction, a lens,
-	// a risk, a constraint or a lens kind that is not gone, whose name is the head of its stored
-	// text, and only for a caller that sent `Dispatch-Trees: 1`. A member of any other kind
-	// carries none: a block's whole text is its TextTree.
-	NameTree DisplayTree `json:"name_tree,omitempty"`
+	Ref          string       `json:"ref"`
+	Kind         string       `json:"kind"`
+	Name         string       `json:"name"`
+	Gone         bool         `json:"gone"`
+	Status       string       `json:"status,omitempty" description:"the issue's status, for a member naming an issue that is not gone"`
+	Ambiguous    bool         `json:"ambiguous,omitempty"`
+	EditedAt     *time.Time   `json:"edited_at,omitempty"`
+	DeletedAt    *time.Time   `json:"deleted_at,omitempty"`
+	DeletedBy    *model.Actor `json:"deleted_by,omitempty"`
+	Author       *model.Actor `json:"author,omitempty"`
+	AskPart      string       `json:"ask_part,omitempty" enum:"question,option,answer"`
+	DocumentName string       `json:"document_name,omitempty"`
+	TextTree     DisplayTree  `json:"text_tree,omitempty"`
+	NameTree     DisplayTree  `json:"name_tree,omitempty"`
 }
 
 // ReferenceTargets is GET /api/v1/reference-targets: one member per ?ref= the request named, in

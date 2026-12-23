@@ -18,22 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The tests of this file hold what dispatch://INFRA-7808 asks of a version that cannot cut its
-// excerpts in its request - one of more than 2,000 blocks written through the upload path, or an
-// unrendered upload. It owes its document in one row (OweExcerpts, reference_excerpt_owed) and
-// writes no mention row, and the pass that records it writes each mention row once where its
-// excerpt changed (R1). It adds no trigger to refs, and the reconciliation finds each owed
-// document through an index of refs or in the owed table, read whole, which holds a row only for
-// a document owed whole or one a record of the release before left (R2). Every read answers as
-// the release before answers (R3): no read serves an excerpt of an owed document until a record
-// of either build ends the owed state, and while a process of the release before lives the version
-// sets each mention row null as well (ClearExcerpts), as that release does.
-
-// previousRecordStatement is the release before's QueueRecordExcerpts statement, as
-// dispatch://INFRA-7790 left it at 9329b4b176af421b11728f73b6f6e1097948e957: the record rule's
-// rules 2 to 5, the freshness write among them, and no delete of an owed row, a table that release
-// does not know. It is copied as it was, so that what it writes is that release's write, whatever
-// this build's statement becomes.
 const previousRecordStatement = `
 	with e(kind, id, block_id, text) as (select * from unnest($3::text[], $4::text[], $5::text[], $6::text[])),
 	document as (
@@ -67,17 +51,11 @@ const previousRecordStatement = `
 	where (w.served_block, w.served_text) is distinct from (w.block_after, w.text_after)
 	order by w.to_kind, w.to_id`
 
-// previousQueueRecordExcerpts is the release before's QueueRecordExcerpts, which runs
-// previousRecordStatement bound by main's columns (mainExcerptColumns).
 func previousQueueRecordExcerpts(b *store.WriteBatch, fromID string, version int, excerpts map[Target]model.GraphExcerpt) {
 	kinds, ids, blockIDs, texts := mainExcerptColumns(excerpts)
 	b.Queue("record reference excerpts of "+fromID+" as the release before does", previousRecordStatement, fromID, version, kinds, ids, blockIDs, texts)
 }
 
-// previousMarkStaleDocumentStatement is the release before's mark of one document in its
-// MarkStaleExcerpts, as dispatch://INFRA-7790 left it at 9329b4b176af: the rows of the document $1
-// stamped below its latest version set null where its freshness is missing or below that version,
-// and the freshness moved to that version. It reads no owed row.
 const previousMarkStaleDocumentStatement = `
 	with document as (
 		select (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = $1::text::uuid) as latest,
@@ -96,11 +74,6 @@ const previousMarkStaleDocumentStatement = `
 	)
 	select count(*) from owed`
 
-// oweVersion writes version number of document in tx as a version too large to cut does (docs'
-// replaceVersionRefs with no excerpts): the version's row, then one write phase holding the
-// reconciliation of its references and the owe of its document, with every mention row set null
-// as well (ClearExcerpts) where byRow says a process of the release before lives. It returns how
-// many rows of refs that phase updated.
 func oweVersion(t *testing.T, tx pgx.Tx, document string, number int, cut cutText, byRow bool) int64 {
 	t.Helper()
 	return writeVersion(t, tx, document, number, cut, func(b *store.WriteBatch) {
@@ -111,7 +84,6 @@ func oweVersion(t *testing.T, tx pgx.Tx, document string, number int, cut cutTex
 	})
 }
 
-// owedVersionOf is the version reference_excerpt_owed holds for document, 0 where it holds no row.
 func owedVersionOf(t *testing.T, q store.Queryer, document string) int {
 	t.Helper()
 	var version int
@@ -123,8 +95,6 @@ func owedVersionOf(t *testing.T, q store.Queryer, document string) int {
 	return version
 }
 
-// writeOwedRow writes document's owed row at version straight into the table, as OweExcerpts
-// leaves it.
 func writeOwedRow(t *testing.T, q Execer, document string, version int) {
 	t.Helper()
 	if _, err := q.Exec(context.Background(), `
@@ -134,9 +104,6 @@ func writeOwedRow(t *testing.T, q Execer, document string, version int) {
 	}
 }
 
-// servedBy is what this build's StoredExcerpts, or the release before's where mains is set
-// (storedExcerptsOf), serves document for each of targets for a reader who sees all: "block:
-// text", or "" where it serves none.
 func servedBy(t *testing.T, q store.Queryer, mains bool, document string, targets []string) map[string]string {
 	t.Helper()
 	served := make(map[string]string, len(targets))
@@ -149,7 +116,6 @@ func servedBy(t *testing.T, q store.Queryer, mains bool, document string, target
 	return served
 }
 
-// cutAnswers is what the route serves of each of targets once cut is recorded.
 func cutAnswers(cut cutText, targets []string) map[string]string {
 	answers := make(map[string]string, len(targets))
 	for _, target := range targets {
@@ -161,8 +127,6 @@ func cutAnswers(cut cutText, targets []string) map[string]string {
 	return answers
 }
 
-// driftOf is the drift (DriftedExcerptsAt) at the moment at, nil for the database's now(), with a
-// limit of limit documents.
 func driftOf(t *testing.T, q store.Queryer, limit int, at *time.Time) []ExcerptDrift {
 	t.Helper()
 	drifted, err := DriftedExcerptsAt(context.Background(), q, limit, at)
@@ -234,8 +198,6 @@ func TestALargeVersionOwesItsDocumentInOneRowAndItsPassWritesOnlyTheChangedRows(
 	unchanged := cutOf(largeParts(citingParts(mentions, nil, "A paragraph that cites nothing, edited."), 2001), "")
 	rewritten := cutOf(largeParts(citingParts(mentions, map[int]string{7: "Paragraph 7, rewritten, cites dispatch://CORE-7."},
 		"A paragraph that cites nothing, edited."), 2001), "")
-	// reconciliation and blockIndexPass record version number of document in tx with cut, as the
-	// reconciliation and the block-index pass do, and return how many rows of refs they updated.
 	reconciliation := func(tx pgx.Tx, document string, number int, cut cutText) int64 {
 		return refsUpdatesOf(t, tx, func() {
 			if _, err := RecordExcerpts(ctx, tx, document, number, cut.excerpts); err != nil {
@@ -402,7 +364,6 @@ func TestAnOwedDocumentIsReadAsOwedUntilARecordOfEitherBuildEndsIt(t *testing.T)
 		}
 	}
 
-	// Backoff: ours fails at version 2, and so do two documents that hold no mention.
 	at := time.Date(2026, time.December, 5, 12, 0, 0, 0, time.UTC)
 	const base, ceiling = time.Minute, time.Hour
 	for _, document := range []struct {
@@ -440,7 +401,6 @@ func TestAnOwedDocumentIsReadAsOwedUntilARecordOfEitherBuildEndsIt(t *testing.T)
 		t.Errorf("after the retry read the backoff rows are of %v, want the owed document's alone (%s): those of documents that hold no mention owe nothing", left, ours.id)
 	}
 
-	// This build's record of ours, and the release before's of previous.
 	recorded := map[Target]model.GraphExcerpt{{Kind: "issue", ID: "CORE-1"}: {BlockID: "b-CORE-1", Text: "the cut of CORE-1, recorded"}}
 	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		if _, err := RecordExcerpts(ctx, tx, ours.id, 2, recorded); err != nil {
@@ -472,7 +432,6 @@ func TestAnOwedDocumentIsReadAsOwedUntilARecordOfEitherBuildEndsIt(t *testing.T)
 		t.Errorf("after the records the backoff rows are of %v, want none: the recorded document owes nothing", left)
 	}
 
-	// A rollback: the release before's first pass marks the document owed whole.
 	if got := servedBy(t, database.Pool, true, rollback.id, []string{"CORE-3"}); got["CORE-3"] == "" {
 		t.Errorf("before its marking the release before serves %s nothing of CORE-3; want the stamped excerpt it serves until its first pass", rollback.id)
 	}
@@ -489,8 +448,6 @@ func TestAnOwedDocumentIsReadAsOwedUntilARecordOfEitherBuildEndsIt(t *testing.T)
 		t.Errorf("after the release before's marking the drift lists %+v, want %s at version 2", got, rollback.id)
 	}
 
-	// The orphan sweep deletes the owed row of a document that is gone. A delete removes no
-	// document now (it marks it), so no other write deletes an owed row of a document.
 	if _, err := sweepOrphans(ctx, database.Pool); err != nil {
 		t.Fatalf("sweep the orphans: %v", err)
 	}
@@ -572,21 +529,11 @@ func TestMarkStaleExcerptsLeavesADocumentOwedWholeAsItIs(t *testing.T) {
 	}
 }
 
-// requireDriftReadThroughKeys fails the test for each read of plan, the drift query's, of
-// reference_excerpt_freshness that no index condition keys, and for each read of refs other than
-// the walk of refs_excerpt_drift, the partial index whose predicate is the drift's own condition
-// and holds exactly the null rows, that is not a read of refs_pkey keyed by from_id: a sequential
-// scan of either among them. It takes any read of reference_excerpt_owed, a whole one included,
-// since that table holds a row only while its document is owed whole, beside the rows the release
-// before's records leave behind. It holds artifact_retirements to probes of its key
-// (requireRetirementsReadThroughKey). A plan that reads neither the owed rows nor
-// refs_excerpt_drift proves nothing, and fails too.
 func requireDriftReadThroughKeys(t testing.TB, subject string, plan json.RawMessage) {
 	t.Helper()
 	readOwed, readDrift := false, false
 	for _, node := range explaintest.Nodes(t, plan) {
 		if node.Type == "Bitmap Heap Scan" {
-			// Its bitmap index scan, a node of its own, names the index and its condition.
 			continue
 		}
 		_, refsIndex := refsIndexes[node.Index]
@@ -611,18 +558,11 @@ func requireDriftReadThroughKeys(t testing.TB, subject string, plan json.RawMess
 	requireRetirementsReadThroughKey(t, subject, plan)
 }
 
-// requireRetirementsReadThroughKey fails the test for each read of plan, subject's, of
-// artifact_retirements that is not a probe of its primary key, artifact_retirements_pkey, keyed by
-// an index condition on artifact_id (DocumentRetired): a sequential scan of it, or a read of its
-// index with no index condition, which a hashed or merged anti-join makes of the whole table. A
-// plan that reads no artifact_retirements proves nothing, and fails too.
 func requireRetirementsReadThroughKey(t testing.TB, subject string, plan json.RawMessage) {
 	t.Helper()
 	read := false
 	for _, node := range explaintest.Nodes(t, plan) {
 		if node.Type == "Bitmap Heap Scan" || node.Relation != "artifact_retirements" && node.Index != "artifact_retirements_pkey" {
-			// A bitmap heap scan's bitmap index scan, a node of its own, names the index and its
-			// condition.
 			continue
 		}
 		read = true
@@ -676,8 +616,6 @@ func TestTheDriftQueryReadsTheOwedRowsAndRefsThroughAnIndex(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `insert into artifact_retirements (artifact_id) values ($1::uuid)`, retired.id); err != nil {
 		t.Fatalf("retire the document %s: %v", retired.id, err)
 	}
-	// Each document failed at its latest version an hour before the moment the fixture is read at,
-	// so each backoff row is due then.
 	at := time.Date(2026, time.December, 5, 12, 0, 0, 0, time.UTC)
 	failed := at.Add(-time.Hour)
 	for _, document := range []markedDocument{nullRow, owedWhole, retired} {
@@ -726,8 +664,6 @@ func TestTheDriftQueryReadsTheOwedRowsAndRefsThroughAnIndex(t *testing.T) {
 		"a probe of refs_pkey for each owed document's mention from a read of refs with no index condition", control,
 		func(tb testing.TB) { requireDriftReadThroughKeys(tb, "the control", control) })
 
-	// unkeyedRetired is DocumentRetired(id) compared as text, which no index of
-	// artifact_retirements keys.
 	unkeyedRetired := func(id string) string {
 		return `(select 1 from artifact_retirements x where x.artifact_id::text = ` + id + `::text limit 1) is not null`
 	}

@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// inlineSummaries is inlineSummary of each block in doc that holds inline content, in document
-// order, so a reading in a table cell shows as one in a paragraph does.
 func inlineSummaries(doc *Node) string {
 	if doc == nil {
 		return "nothing"
@@ -72,8 +70,6 @@ func TestAnEmailAutolinkIsAMailLinkInGoAndTheEngine(t *testing.T) {
 		if len(addresses) == 0 {
 			t.Errorf("%q: Go reads no link: %s", markdown, inlineSummaries(doc))
 		}
-		// The label carries the address's other marks, so the rendering is checked for the
-		// destination; the reading back below checks the label.
 		for _, address := range addresses {
 			if want := "](mailto:" + address + ")"; !strings.Contains(rendering, want) {
 				t.Errorf("%q: Render = %q, which does not link to %q", markdown, rendering, "mailto:"+address)

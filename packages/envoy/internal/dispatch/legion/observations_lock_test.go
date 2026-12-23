@@ -34,8 +34,6 @@ func TestAnObservationWaitsForTheWriterBeforeItSoNoCursorSkipsIt(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from legion_observations`).Scan(&before); err != nil {
 		t.Fatalf("read the newest observation: %v", err)
 	}
-	// written is the project of each observation committed after before, in id order: what a
-	// reader that pages the table by id reads.
 	written := func() []string {
 		t.Helper()
 		rows, err := database.Pool.Query(ctx, `select project from legion_observations where id > $1 order by id`, before)
@@ -77,8 +75,6 @@ func TestAnObservationWaitsForTheWriterBeforeItSoNoCursorSkipsIt(t *testing.T) {
 		}()
 	}()
 
-	// BRAVO's write either waits on the observations' lock while ALPHA's transaction is open, or
-	// has committed past it.
 	type moment struct {
 		committed bool
 		err       error

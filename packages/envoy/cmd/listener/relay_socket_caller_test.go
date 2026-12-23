@@ -1,11 +1,5 @@
 package main
 
-// relay_socket_caller_test.go holds the relay socket's in-process rows of what one caller takes
-// from a replica and is handed: at most its cap of the replica's sockets (relaySocketMaxPerCaller)
-// and its share of the replica's byte budget (relaySocketCallerPendingBytes), each given back once
-// its sockets close, and the frames of its own session's receipts alone (relayReceiptOf). They run
-// on the rig of relay_socket_fixture_test.go.
-
 import (
 	"net/http"
 	"strconv"
@@ -19,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// relaySocketOtherPerson is a second person, whose sockets the rows hold apart from the rig's.
 const relaySocketOtherPerson = "another-outside@example.com"
 
 // One person holds at most relaySocketMaxPerCaller sockets on a replica, over all of their
@@ -81,7 +74,6 @@ func TestOnePersonsSocketsHoldNoMoreThanTheirShareOfTheBudget(t *testing.T) {
 	for i, n := range sent {
 		flood(t, rig.owner.url, sockets[i].session, n)
 	}
-	// Each socket has either taken every frame sent to it or closed.
 	if !testwait.Holds(listenerWaitBound(t), 10*time.Millisecond, func() bool {
 		for i, socket := range sockets {
 			if frames, _ := socket.held(); !socket.ended.Load() && frames != sent[i] {
@@ -190,8 +182,6 @@ func TestARelaySocketGivesItsPlaceBackOnlyAfterItsPumpsLastFrame(t *testing.T) {
 		t.Fatal("the socket took no frame within the time this package gives a wait")
 	}
 	_ = client.conn.Close()
-	// The pump cannot let its frame go while the row holds the write lock, so with the fix no
-	// release can come in this window; without it the release comes as soon as the reader ends.
 	if testwait.Holds(time.Second, 10*time.Millisecond, func() bool { return rig.holds(session) == 0 }) {
 		t.Fatalf("the replica gave the socket's place back while its pump still held a frame; the person's record counts %d bytes and the replica keeps %d caller records", socket.caller.buffered.Load(), rig.callerRecords())
 	}
@@ -219,10 +209,6 @@ func TestARelaySocketForwardsNoFrameWhoseReceiptNamesAnotherSession(t *testing.T
 	client.subscribeOwn(session)
 
 	publisher := testnats.Connect(t, rig.owner.url)
-	// The strays carry the same relay header subject of the token's project as the session's own
-	// frame, so the frame rule passes them and only the receipt check (relayReceiptOf) keeps them
-	// from the client: without it the strays would be withheld by the frame rule whether or not
-	// their receipt named another session, and the control below could not fail.
 	strayHeader := natsgo.Header{bus.RelayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}
 	for _, reply := range []string{
 		relayFrameReceipt(other),

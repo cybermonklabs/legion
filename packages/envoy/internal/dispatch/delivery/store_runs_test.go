@@ -16,7 +16,6 @@ func TestListRunsStartedInIsHalfOpenAndOrderedByStart(t *testing.T) {
 	from := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
 	to := time.Date(2026, 9, 8, 0, 0, 0, 0, time.UTC)
 	headCommit := from.Add(-time.Hour)
-	// Seeded newest start first, so the order the query returns is its own.
 	for i, started := range []time.Time{to, to.Add(-time.Second), from, from.Add(-time.Second)} {
 		if err := UpsertRun(ctx, pool, DeliveryRun{
 			Repo: "acme/widgets", RunID: int64(900 + i), Kind: DeliveryRunKindDeploy, HeadSHA: "abc",
@@ -25,8 +24,6 @@ func TestListRunsStartedInIsHalfOpenAndOrderedByStart(t *testing.T) {
 			t.Fatalf("seed run %d: %v", 900+i, err)
 		}
 	}
-	// A PR-checks run inside the window and a deploy run of another repository are not this
-	// query's.
 	prNumber := 7
 	if err := UpsertRun(ctx, pool, DeliveryRun{
 		Repo: "acme/widgets", RunID: 950, Kind: DeliveryRunKindPRChecks, PRNumber: &prNumber, HeadSHA: "def",

@@ -290,7 +290,6 @@ go_test(
     }),
 )
 
-# The tests of testnats_test's //go:build natslive files, in its build with that tag.
 # keep
 go_tagged_test(
     name = "testnats_natslive_test",
@@ -304,8 +303,6 @@ go_tagged_test(
     ],
 )
 
-# The NATS image pin, which .github/scripts/check-ci-images.sh reads as a file of CI's reach, for
-# that check's package mode and its tests (//.github/scripts, families/images.bzl).
 # keep
 exports_files(
     [

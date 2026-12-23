@@ -8,9 +8,9 @@ import (
 type Act string
 
 const (
-	ActRequest  Act = "request"  // an agent's approval request
-	ActApproval Act = "approval" // a person's approval
-	ActRestore  Act = "restore"  // a reopen or the repair pass, which leaves the request resolved
+	ActRequest  Act = "request"
+	ActApproval Act = "approval"
+	ActRestore  Act = "restore"
 )
 
 const listedFindings = 20
@@ -142,8 +142,6 @@ func refusal(head string, findings []Finding, total int, more string, notes []st
 	return Words{Refusal: out.String(), NextStep: next}
 }
 
-// textsOf is how many texts hold one of findings. The findings of one text name its node, its
-// kind, its place and its excerpt: two definitions of one term in one document share the node.
 func textsOf(findings []Finding) int {
 	texts := map[[4]string]bool{}
 	for _, finding := range findings {

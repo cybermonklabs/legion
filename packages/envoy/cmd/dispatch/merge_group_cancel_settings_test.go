@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// cancelEnvironment is the three DISPATCH_CANCEL_APP_* settings of a cancel App whose key is pem,
-// with overrides applied over them; an override of "" leaves the variable empty.
 func cancelEnvironment(pem string, overrides map[string]string) map[string]string {
 	values := map[string]string{
 		"DISPATCH_CANCEL_APP_CLIENT_ID": "Iv1.cancel",
@@ -33,10 +31,6 @@ func cancelEnvironment(pem string, overrides map[string]string) map[string]strin
 	return values
 }
 
-// cancelAppSigns builds the cancel client main builds from the cancel App settings values hold,
-// beside a cancel list, against a stand-in for GitHub, and has it ask for a read token. It answers
-// the issuer of the App JWT the stand-in was sent, whose signature it checks against public, and
-// the App ID the request observer was handed with that call.
 func cancelAppSigns(t *testing.T, values map[string]string, public *rsa.PublicKey) (issuer string, appID int64) {
 	t.Helper()
 	authorizations := make(chan string, 1)
@@ -155,17 +149,13 @@ func TestCancelSettingsRefusePartialCredentials(t *testing.T) {
 	t.Parallel()
 	_, pem := githubtest.Key(t)
 	encoded := base64.StdEncoding.EncodeToString([]byte(pem))
-	// PEM armour around bytes that are no key, built here rather than written out, since a PEM
-	// header in an added line reads to the push's leak check as a key.
 	garbageArmour := string(encodingpem.EncodeToMemory(&encodingpem.Block{Type: "RSA PRIVATE KEY", Bytes: []byte("not a key")}))
 	const list = "acme/widgets/ci.yaml"
 	for _, row := range []struct {
-		name   string
-		values map[string]string
-		// refusal names what the error must name, and unnamed what it must not; nil accepts.
+		name             string
+		values           map[string]string
 		refusal, unnamed []string
-		// client says a cancel client is built.
-		client bool
+		client           bool
 	}{
 		{name: "the list with no App", values: map[string]string{"DISPATCH_MERGE_GROUP_CANCELS": list},
 			refusal: []string{"DISPATCH_CANCEL_APP_CLIENT_ID", "DISPATCH_CANCEL_APP_ID", "DISPATCH_CANCEL_APP_PEM_B64"}},
@@ -249,7 +239,6 @@ func TestCancelCredentialsRespectDevSignInFence(t *testing.T) {
 		maps.Copy(merged, overrides)
 		return merged
 	}
-	// Unset, the cancel App calls https://api.github.com.
 	for base, shown := range map[string]string{
 		"":                               "",
 		"https://api.github.com":         "https://api.github.com",
@@ -267,7 +256,6 @@ func TestCancelCredentialsRespectDevSignInFence(t *testing.T) {
 			}
 		}
 	}
-	// A throwaway key against a fake on a loopback host signs, beside a primary App's key or not.
 	for _, base := range []string{"http://127.0.0.1:9022", "http://localhost:9022", "http://[::1]:9022"} {
 		boot := devSignInBoot(t, with(withKey, map[string]string{"DISPATCH_GITHUB_API_BASE": base}))
 		for _, app := range []*auth.AppConfig{nil, {ClientID: "Iv1.app", PEM: "app private key"}} {
@@ -276,7 +264,6 @@ func TestCancelCredentialsRespectDevSignInFence(t *testing.T) {
 			}
 		}
 	}
-	// Without the flag, and with no cancel App, the fence asks nothing of the cancel key.
 	if err := devSignInLoadedFence(devSignInBoot(t, with(withKey, map[string]string{"DISPATCH_DEV_SIGNIN": ""})), devSignInOrigin, nil, appCredentialSource{}); err != nil {
 		t.Errorf("a cancel key reaching GitHub without the flag: %v, want accepted", err)
 	}

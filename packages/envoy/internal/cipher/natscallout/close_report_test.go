@@ -29,7 +29,6 @@ func TestAClosingReplicaLogsWhatItCountedSinceItsLastLine(t *testing.T) {
 		quickHub                    bool
 		counted                     func(*testing.T, *metrics.Registry) int
 	}{
-		// Connections holding no credential, each refused in a decision slot.
 		"refusals": {
 			waitingBound: maxWaiting, refusingBound: maxRefusing,
 			line: "refused NATS connections", count: "no_credential=2",
@@ -38,7 +37,6 @@ func TestAClosingReplicaLogsWhatItCountedSinceItsLastLine(t *testing.T) {
 				return refusedFor(t, registry, labelNoCredential)
 			},
 		},
-		// Requests past both bounds, each dropped unanswered.
 		"drops": {
 			line: "dropped authorization requests", count: "past_bounds=2", quickHub: true,
 			counted: func(t *testing.T, registry *metrics.Registry) int {

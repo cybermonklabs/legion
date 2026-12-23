@@ -9,9 +9,6 @@ import (
 	"testing"
 )
 
-// authorizeAt sends the authorization request a browser follows for clientID to redirect to
-// redirectURI, and answers the status, the Location the issuer sent the browser to and the body,
-// following no redirect.
 func authorizeAt(t *testing.T, issuer *Issuer, clientID, redirectURI string) (status int, location, body string) {
 	t.Helper()
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -28,8 +25,6 @@ func authorizeAt(t *testing.T, issuer *Issuer, clientID, redirectURI string) (st
 	return response.StatusCode, response.Header.Get("Location"), string(raw)
 }
 
-// wantRedirectedTo fails the test unless the authorization answered 302 to target with a code and
-// the request's state, and nothing else in its query.
 func wantRedirectedTo(t *testing.T, status int, location, body, target string) {
 	t.Helper()
 	sent, err := url.Parse(location)
@@ -43,9 +38,6 @@ func wantRedirectedTo(t *testing.T, status int, location, body, target string) {
 	}
 }
 
-// wantRefusedMismatch fails the test unless the authorization was refused 400 as Google refuses a
-// redirect URI its client did not register, sending the browser nowhere (RFC 6749 section
-// 4.1.2.1).
 func wantRefusedMismatch(t *testing.T, redirectURI string, status int, location, body string) {
 	t.Helper()
 	if status != http.StatusBadRequest || location != "" || !strings.Contains(body, "redirect_uri_mismatch") {

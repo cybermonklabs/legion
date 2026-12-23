@@ -31,8 +31,6 @@ func TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBound(t *testing.T) 
 			t.Parallel()
 			memory, artifactID := storedCopyForConsumer(t, shape).open(t)
 			server := memory.start(t)
-			// The edit swaps the sentinel word for its other spelling, so it is one word of the
-			// document and leaves the document's length as it was.
 			peak := server.peakAboveIdle(t, func() {
 				answer := server.edit(t, artifactID, map[string]any{"op": "replace", "find": sentinelWord, "with": "wird"})
 				if answer.status != http.StatusOK {
@@ -49,11 +47,8 @@ func TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBound(t *testing.T) 
 	}
 }
 
-// sentinelWord is a word no heaviest admitted document holds but where withSentinelWord puts it.
 const sentinelWord = "wurd"
 
-// withSentinelWord is markdown with the first word of its padding (heaviestAdmitted) made
-// sentinelWord, so a one-word edit finds it once and leaves the document's length as it was.
 func withSentinelWord(t *testing.T, markdown string) string {
 	t.Helper()
 	at := strings.LastIndex(markdown, "\n\nword ")

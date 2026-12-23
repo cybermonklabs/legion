@@ -24,9 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heldListenerClient connects an owning listener bus client through a ReplyHold on an account of
-// the shared test server so each row can withhold one reply, cut the connection and observe the
-// caller's recovery without touching any other test's stream or buckets.
 func heldListenerClient(t *testing.T) (*bus.Client, *testnats.ReplyHold) {
 	t.Helper()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
@@ -39,8 +36,6 @@ func heldListenerClient(t *testing.T) (*bus.Client, *testnats.ReplyHold) {
 	return client, hold
 }
 
-// listenerAwaitWithheld waits until hold has withheld the reply of a request on prefix (and, when
-// flush is true, forwarded the PONG of its flush), failing the test if answers receives first.
 func listenerAwaitWithheld(t *testing.T, what string, held *testnats.HeldReplies, flush bool, answers <-chan error) {
 	t.Helper()
 	testwait.Until(t, "the hold to withhold the reply of "+what, func() (struct{}, bool) {
@@ -65,9 +60,6 @@ func listenerAwaitWithheld(t *testing.T, what string, held *testnats.HeldReplies
 	})
 }
 
-// listenerLossAnswered holds replies on prefix, runs call, cuts the connection once the reply is
-// withheld, requires call to answer while nats.go still reads the connection down, then restores
-// the hold and waits for the client to reconnect for what the row verifies next.
 func listenerLossAnswered(t *testing.T, hold *testnats.ReplyHold, client *bus.Client, what, prefix string, flush bool, call func() error) error {
 	t.Helper()
 	held := hold.Hold(prefix)
@@ -87,7 +79,6 @@ func listenerLossAnswered(t *testing.T, hold *testnats.ReplyHold, client *bus.Cl
 	return err
 }
 
-// listenerLostWhileCut is listenerLossAnswered for a caller that must answer the loss itself.
 func listenerLostWhileCut(t *testing.T, hold *testnats.ReplyHold, client *bus.Client, what, prefix string, flush bool, call func() error) {
 	t.Helper()
 	if err := listenerLossAnswered(t, hold, client, what, prefix, flush, call); !errors.Is(err, bus.ErrRequestLostWithConnection) {
@@ -147,7 +138,6 @@ func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T)
 		}); err != nil {
 			t.Fatalf("durableProbe whose read the drop lost = %v, want nil (unclassified error counts as success)", err)
 		}
-		// Control: once reconnected, deleting the durable makes durableProbe report ErrConsumerNotFound.
 		if err := client.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
 			t.Fatalf("delete the durable for the control read: %v", err)
 		}
@@ -214,7 +204,6 @@ func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T)
 		t.Parallel()
 		const consumer = "listener-loss-update-consumer"
 		client, hold := heldListenerClient(t)
-		// Pre-create the durable with a drifted AckWait so startListenerSubscription sends UpdateConsumer.
 		drifted := nats.ConsumerConfig{
 			Durable:        consumer,
 			DeliverSubject: client.Connection().NewInbox(),
@@ -254,8 +243,6 @@ func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T)
 
 	t.Run("streamReader.present", func(t *testing.T) {
 		t.Parallel()
-		// Create the stream through a direct owning client, then connect a non-owning edge client
-		// through the hold so no owning-stream ensure interferes with the STREAM.INFO hold.
 		uri := testnats.URL(t)
 		owner, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 		if err != nil {
@@ -312,7 +299,6 @@ func TestEveryProbeAndDPoPCallLostWithItsConnectionAnswersTheLoss(t *testing.T) 
 		t.Cleanup(client.Close)
 		logs := &logtest.Buffer{}
 		logger := logging.NewWithWriter("test", logs)
-		// A standing fake clock prevents the 1 s probe timeout from firing: only the drop ends the probe.
 		fake := clocktest.New(time.Now())
 		var connected bool
 		if err := listenerLossAnswered(t, hold, client, "probeSessionConnection", bus.DeliverSubject(sessionID), true, func() error {
@@ -358,8 +344,6 @@ func TestEveryProbeAndDPoPCallLostWithItsConnectionAnswersTheLoss(t *testing.T) 
 		if used || spend.key != "" {
 			t.Fatalf("after a lost create: used=%v spend=%+v, want used=false and empty spend", used, spend)
 		}
-		// Once reconnected, presenting the same proof sees the landed create as a replay, while a
-		// fresh proof succeeds and records its spend.
 		if replay, err := store.CheckAndSetDPoPProofUsed(testwait.Context(t), "jti-loss-1", "", "", "", "https://envoy.example/v1/sessions", time.Time{}); err != nil || !replay {
 			t.Fatalf("presenting the same proof after reconnect = (%v, %v), want (true, nil)", replay, err)
 		}
@@ -405,7 +389,6 @@ func TestEveryProbeAndDPoPCallLostWithItsConnectionAnswersTheLoss(t *testing.T) 
 			!strings.Contains(lines, bus.ErrRequestLostWithConnection.Error()) {
 			t.Fatalf("proofReleasingWriter logged %q, want a WARN naming %q", logs.String(), bus.ErrRequestLostWithConnection)
 		}
-		// Control: once reconnected, spending and releasing a fresh proof succeeds and lets it be presented again.
 		var fresh proofSpend
 		if used, err := store.CheckAndSetDPoPProofUsed(withProofSpend(testwait.Context(t), &fresh), "jti-release-2", "", "", "", "https://envoy.example/v1/sessions", time.Time{}); err != nil || used || fresh.key == "" {
 			t.Fatalf("record the control proof: used=%v err=%v spend=%+v", used, err, fresh)
@@ -500,7 +483,6 @@ func TestARoleForwardLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 			_, err = wait()
 			return err
 		})
-		// Resending under the same Nats-Msg-Id once reconnected recovers the stored copy as a duplicate.
 		wait, err := forward(context.Background(), subject, item, msgID, 10*time.Second, bus.Keep{})
 		if err != nil {
 			t.Fatalf("startRoleForward resend once reconnected: %v", err)
@@ -575,10 +557,6 @@ func TestACopiedBucketReadLostWithItsConnectionIsReadAgainAtTheNextTick(t *testi
 	}
 }
 
-// freshLossRig is a lone server with the stream and the selection bucket, its sentinel saying the
-// cutover is done; an owning client in the fresh naming mode on the server itself, which sets up
-// each row's consumers and records; and a non-owning listener client in the fresh mode through a
-// hold (testnats.ReplyHold), whose bind of the listener's durable each row loses one reply of.
 type freshLossRig struct {
 	setup   *bus.Client
 	client  *bus.Client
@@ -610,7 +588,6 @@ func newFreshLossRig(t *testing.T) *freshLossRig {
 	return &freshLossRig{setup: setup, client: client, hold: hold, durable: bus.ListenerDurable("fresh-loss-" + id.New()), logs: &logtest.Buffer{}}
 }
 
-// record is the durable's selection record as the bucket holds it.
 func (r *freshLossRig) record(t *testing.T) consumernames.Record {
 	t.Helper()
 	record, _, err := r.setup.SelectionStore().Read(testwait.Context(t), consumernames.DurableKey(r.durable))
@@ -620,7 +597,6 @@ func (r *freshLossRig) record(t *testing.T) consumernames.Record {
 	return record
 }
 
-// seed writes record as the durable's first record, as an operator's tool leaves one.
 func (r *freshLossRig) seed(t *testing.T, record consumernames.Record) {
 	t.Helper()
 	if _, err := r.setup.SelectionStore().Write(testwait.Context(t), consumernames.DurableKey(r.durable), record, 0); err != nil {
@@ -628,8 +604,6 @@ func (r *freshLossRig) seed(t *testing.T, record consumernames.Record) {
 	}
 }
 
-// create makes consumer name on the stream with config, delivering to the setup client's inbox,
-// at deliver policy new.
 func (r *freshLossRig) create(t *testing.T, config nats.ConsumerConfig) {
 	t.Helper()
 	config.DeliverPolicy = nats.DeliverNewPolicy
@@ -638,10 +612,6 @@ func (r *freshLossRig) create(t *testing.T, config nats.ConsumerConfig) {
 	}
 }
 
-// loseThenBind binds the durable while the hold withholds the first reply to a request on prefix,
-// cuts the connection once it is withheld, and requires the bind to log the loss while the
-// connection is still down; it then restores the hold and requires the bind to land once the
-// connection is back, on an attempt after the lost one.
 func (r *freshLossRig) loseThenBind(t *testing.T, prefix string) {
 	t.Helper()
 	held := r.hold.Hold(prefix)

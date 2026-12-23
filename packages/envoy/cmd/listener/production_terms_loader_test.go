@@ -20,52 +20,29 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// writerProgram is internal/session, internal/store and cmd/listener, type-checked from source.
 type writerProgram struct {
-	fset *token.FileSet
-	info *types.Info
-	// root is packages/envoy in the checkout, which the positions this test reports are relative
-	// to.
-	root string
-	// files are the production files of the three packages, by import path.
-	files map[string][]*ast.File
-	// functions are the three packages' declared functions and methods with a body.
-	functions map[*types.Func]*writerFunction
-	byName    map[string]*writerFunction
-	// params maps each parameter of a declared function to it; literalParams maps each parameter
-	// of a function literal to the literal.
+	fset          *token.FileSet
+	info          *types.Info
+	root          string
+	files         map[string][]*ast.File
+	functions     map[*types.Func]*writerFunction
+	byName        map[string]*writerFunction
 	params        map[*types.Var]writerParam
 	literalParams map[*types.Var]*ast.FuncLit
-	// assigned is what each variable, a parameter included, is set to, and fieldSets what each
-	// struct field is set to, in a composite literal or an assignment.
-	assigned  map[*types.Var][]writerValue
-	fieldSets map[*types.Var][]writerValue
-	// callers are the production calls of each function of the three packages.
-	callers map[*types.Func][]writerCall
-	// heads are the function literals kvchunk.Write alone calls: each reaches Write's head argument
-	// (reachHeads) and is used nowhere but as such an argument (headOnly). Write calls such a
-	// literal with the handle that Write call was handed, so resolveHandle reads a write through
-	// the literal's handle parameter at the Write call, and as each handle the literal sets that
-	// parameter to. A literal outside heads is called by whoever holds it, with a handle of that
-	// caller's choosing: so is a literal Write is handed that is also called, passed or kept
-	// anywhere else.
-	heads map[*ast.FuncLit]bool
-	// literalUses is where each function literal stands, and variableUses where each use of a
-	// variable of function type stands, which headOnly reads. They hold these expressions alone,
-	// not the parent of every node: the three packages are large.
-	literalUses  map[*ast.FuncLit]writerUse
-	variableUses map[*types.Var][]writerUse
+	assigned      map[*types.Var][]writerValue
+	fieldSets     map[*types.Var][]writerValue
+	callers       map[*types.Func][]writerCall
+	heads         map[*ast.FuncLit]bool
+	literalUses   map[*ast.FuncLit]writerUse
+	variableUses  map[*types.Var][]writerUse
 
 	sent       types.Type
 	counters   *types.Named
 	sentSeries *types.Func
-	// chunkWrite is kvchunk.Write, which writes a record's head through the head its caller hands
-	// it, and chunkHead the index of that head among Write's parameters.
 	chunkWrite *types.Func
 	chunkHead  int
 }
 
-// writerFunction is one declared function or method of the three packages.
 type writerFunction struct {
 	object *types.Func
 	decl   *ast.FuncDecl
@@ -78,30 +55,23 @@ type writerParam struct {
 	index int
 }
 
-// writerValue is an expression a variable or field is set to, and the result of it the variable
-// takes where the expression answers several.
 type writerValue struct {
 	value ast.Expr
 	index int
 	in    *writerFunction
 }
 
-// writerUse is where an expression stands: the nearest node above it that is not a parenthesis,
-// and the expression under that node, which is the expression itself or the outermost parenthesis
-// around it.
 type writerUse struct {
 	parent ast.Node
 	child  ast.Expr
 }
 
-// writerCall is one production call: where it is, the function it is in, and what it calls.
 type writerCall struct {
 	call   *ast.CallExpr
 	in     *writerFunction
 	within string
 }
 
-// writerListedPackage is the part of go list -json the inventory reads.
 type writerListedPackage struct {
 	ImportPath string
 	Dir        string
@@ -112,9 +82,6 @@ type writerListedPackage struct {
 	Module     *struct{ Main bool }
 }
 
-// writerImporter type-checks from source the packages the inventory reads and every package of
-// this module that imports one of them, since such a package's export data carries its own copy of
-// their types, and imports every other package from its export data.
 type writerImporter struct {
 	fset     *token.FileSet
 	listed   map[string]writerListedPackage
@@ -152,7 +119,6 @@ func (m *writerImporter) Import(path string) (*types.Package, error) {
 		}
 		files = append(files, file)
 	}
-	// Only the three packages' syntax is read, so only theirs is recorded.
 	var info *types.Info
 	switch path {
 	case writerSessionPackage, writerStorePackage, writerListenerPackage:
@@ -165,7 +131,6 @@ func (m *writerImporter) Import(path string) (*types.Package, error) {
 	return pkg, nil
 }
 
-// writerGoList runs go list in dir with args and decodes each package it lists.
 func writerGoList(dir string, args ...string) ([]writerListedPackage, error) {
 	command := exec.Command("go", append([]string{"list"}, args...)...)
 	command.Dir = dir
@@ -188,9 +153,6 @@ func writerGoList(dir string, args ...string) ([]writerListedPackage, error) {
 	}
 }
 
-// loadWriterProgram lists cmd/listener in the checkout, then the export data of every package it
-// imports, without the listener's own (which go list would compile), and type-checks the three
-// packages from the files on disk.
 func loadWriterProgram() (*writerProgram, error) {
 	dir, err := testcheckout.Find()
 	if err != nil {
@@ -285,9 +247,6 @@ func loadWriterProgram() (*writerProgram, error) {
 	return program, nil
 }
 
-// writerFunctionName is a declared function's name as the inventory names it: its package's name,
-// its receiver's type for a method, and its own (session.SessionRegistry.PutWithin,
-// main.recordFollowedTopics).
 func writerFunctionName(fn *types.Func) string {
 	name := fn.Pkg().Name() + "."
 	if receiver := fn.Signature().Recv(); receiver != nil {
@@ -302,8 +261,6 @@ func writerFunctionName(fn *types.Func) string {
 	return name + fn.Name()
 }
 
-// writerFieldName is a struct field's name as writerHandleFields names it: its package's name, its
-// struct type's and its own.
 func writerFieldName(selection *types.Selection) string {
 	recv := selection.Recv()
 	if pointer, ok := recv.(*types.Pointer); ok {
@@ -316,12 +273,6 @@ func writerFieldName(selection *types.Selection) string {
 	return field.Pkg().Name() + "." + field.Name()
 }
 
-// index records the three packages' functions, their parameters, what each variable and field is
-// set to, every production call, and where each function literal and each use of a variable of
-// function type stands, then the function literals kvchunk.Write alone calls (heads), from the
-// head argument of each production call of Write (reachHeads). It makes each of these maps anew,
-// since index runs again when a file is added (plantSessionFile) and they must hold what the files
-// now hold.
 func (p *writerProgram) index() {
 	p.functions = map[*types.Func]*writerFunction{}
 	p.byName = map[string]*writerFunction{}
@@ -384,14 +335,6 @@ func (p *writerProgram) index() {
 	}
 }
 
-// reachHeads adds to heads each function literal expr carries that is used nowhere but as a head
-// argument of kvchunk.Write (headOnly): expr itself where it is one; for a parameter of a declared
-// function of the three packages, each argument a production call of that function hands it; for
-// a local variable, each value it is set to. Any other expression (a field, a call's result, a
-// method value, a package-level variable) can be set where the walk does not look, so it reaches
-// nothing: a literal that flows to Write only through one stays out of heads, and a write through
-// its handle parameter fails the inventory. seen ends a loop through variables and parameters
-// that carry each other.
 func (p *writerProgram) reachHeads(expr ast.Expr, seen map[ast.Expr]bool) {
 	expr = ast.Unparen(expr)
 	if seen[expr] {
@@ -425,24 +368,11 @@ func (p *writerProgram) reachHeads(expr ast.Expr, seen map[ast.Expr]bool) {
 	}
 }
 
-// headOnly reports whether every use of lit is a head argument of kvchunk.Write (headUse). A
-// literal that is also called, or passed or kept anywhere else, may be called there with a handle
-// its caller chose, though Write is handed it too, so the walk cannot read that write at a Write
-// call.
 func (p *writerProgram) headOnly(lit *ast.FuncLit) bool {
 	use, ok := p.literalUses[lit]
 	return ok && p.headUse(use, map[*types.Var]bool{})
 }
 
-// headUse reports whether use, where a function literal or a variable that may hold one stands,
-// is a head argument of kvchunk.Write: the argument at Write's head; an argument of a declared
-// function of the three packages whose parameter there is used only as one; the value of a local
-// variable, one value to each name, that is used only as one. The variable an assignment sets is
-// not used there, so that use passes. Anything else does not: the literal or variable called, an
-// argument of any other call, a comparison, a return, a field, an element of a composite literal,
-// a package-level variable. seen holds the variables already judged for the literal, so a loop
-// through variables and parameters that carry each other ends; a revisit passes, since the first
-// visit judges that variable's uses.
 func (p *writerProgram) headUse(use writerUse, seen map[*types.Var]bool) bool {
 	var variable *types.Var
 	switch parent := use.parent.(type) {
@@ -494,10 +424,6 @@ func (p *writerProgram) headUse(use writerUse, seen map[*types.Var]bool) bool {
 	return p.usedAsHead(variable, seen)
 }
 
-// usedAsHead reports whether every use of variable, a local variable or a parameter, is a head
-// argument of kvchunk.Write (headUse). Only the uses of a variable of function type are recorded
-// (variableUses); a variable of any other type (an interface, the slice of a variadic parameter)
-// holds the literal where the walk does not follow it, so it is not used only as a head.
 func (p *writerProgram) usedAsHead(variable *types.Var, seen map[*types.Var]bool) bool {
 	if _, ok := variable.Type().Underlying().(*types.Signature); !ok {
 		return false
@@ -514,7 +440,6 @@ func (p *writerProgram) usedAsHead(variable *types.Var, seen map[*types.Var]bool
 	return true
 }
 
-// indexNode records what a declaration sets and calls. in is nil for a package-level declaration.
 func (p *writerProgram) indexNode(node ast.Node, in *writerFunction) {
 	var stack []ast.Node
 	ast.Inspect(node, func(n ast.Node) bool {
@@ -570,7 +495,6 @@ func (p *writerProgram) indexNode(node ast.Node, in *writerFunction) {
 	})
 }
 
-// useOf is where the last node of stack, the path from a declaration to an expression, stands.
 func useOf(stack []ast.Node) writerUse {
 	child := stack[len(stack)-1].(ast.Expr)
 	index := len(stack) - 2
@@ -584,7 +508,6 @@ func useOf(stack []ast.Node) writerUse {
 	return writerUse{parent: stack[index], child: child}
 }
 
-// recordSets records what each variable or field of lhs is set to by rhs.
 func (p *writerProgram) recordSets(lhs, rhs []ast.Expr, in *writerFunction) {
 	for index, target := range lhs {
 		var set writerValue
@@ -615,9 +538,6 @@ func (p *writerProgram) recordSets(lhs, rhs []ast.Expr, in *writerFunction) {
 	}
 }
 
-// literalWithin describes the innermost function literal of stack, the path from a declaration to
-// a node, that is handed to a call: the call's function and its first argument where that is a
-// string (HandleFunc("/v1/interests/unsubscribe")). It is empty for a node no such literal holds.
 func literalWithin(stack []ast.Node) string {
 	for index := len(stack) - 2; index > 0; index-- {
 		lit, ok := stack[index].(*ast.FuncLit)

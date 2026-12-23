@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/infra/routes"
 )
 
-// opener opens h through the target's context, and records the target.
 func opener(h *fakeHub, opened *routes.Target) routes.Opener {
 	return func(target routes.Target) (routes.Source, error) {
 		*opened = target
@@ -25,7 +24,6 @@ func opener(h *fakeHub, opened *routes.Target) routes.Opener {
 	}
 }
 
-// runRoutes runs `envoy-infra routes` with args over h.
 func runRoutes(h *fakeHub, args ...string) (int, string, string, routes.Target) {
 	var stdout, stderr bytes.Buffer
 	var opened routes.Target

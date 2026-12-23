@@ -88,7 +88,7 @@ func TestGCPSecretCreateTheStoreRefusesAsksForNoValue(t *testing.T) {
 			gcptest.UseIdentity(t, &stores.gcp, "", machineEmail)
 			broker := startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
 			if terminal {
-				useTerminal(t) // types nothing: a read at the prompt fails t
+				useTerminal(t)
 			} else {
 				refuseValueReads(t)
 			}
@@ -445,8 +445,6 @@ func TestGCPSecretCreateWhoseCreateAnswerIsAmbiguousSettlesWhatItMade(t *testing
 					t.Fatalf("NEW_TEST is %v; want the other write's secret left as it was", entry.Secret)
 				}
 			case held == 1:
-				// The secret is this create's: it carries a label of the create's own, which a
-				// read that fails names, so a person can tell it from another's.
 				label := entry.Secret.GetLabels()[secretstore.CreateLabel]
 				if !createLabelValue.MatchString(label) || (row.refuse["GetSecret"] != codes.OK && !strings.Contains(stderr, label)) {
 					t.Fatalf("NEW_TEST's %s label is %q, stderr %q; want a random value of the create's own, named by a read that failed", secretstore.CreateLabel, label, stderr)

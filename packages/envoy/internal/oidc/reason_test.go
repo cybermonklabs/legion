@@ -53,14 +53,8 @@ func TestVerifyDoesNotCallAnEndedRequestAForgery(t *testing.T) {
 	}
 	token := issuer.Mint(t, signing, issuer.Claims(testSubject, testAudience))
 
-	// The token here is sound, so this case exists only while the key-set read
-	// is what fails. It fails for certain: the caller's wait on the key-set read
-	// ends at once with its context, and classify reads the context first. The
-	// read itself runs on, detached, and reaches the issuer after the delay.
 	issuer.DelayKeys(2 * time.Second)
 
-	// Cancelled before the first Verify, so the key-set fetch is what fails:
-	// the token itself is sound and would verify on a live context.
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err = verifier.Verify(cancelled, token)
@@ -87,7 +81,6 @@ func TestEndedRequestOutranksTheTokensOwnFault(t *testing.T) {
 	issuer := oidctest.New(t)
 	keys, signing := keysFor(t, issuer, "signing-key")
 	verifier := NewWithKeys(issuer.URL(), testAudience, keys)
-	// Same key id as the published key, different key material: a forgery.
 	forged := issuer.Mint(t, oidctest.NewKey(t, signing.KeyID()),
 		issuer.Claims(testSubject, testAudience))
 
@@ -101,11 +94,6 @@ func TestEndedRequestOutranksTheTokensOwnFault(t *testing.T) {
 		t.Fatalf("on an ended context the forgery = %q, want cancelled", Reason(err))
 	}
 
-	// A token bad by its claims, not its signature: the only fixture that tells
-	// "the context is read first" apart from "the context is read last, in the
-	// residue arm". Both report the forgery above as cancelled; only the first
-	// reports this one that way, and only the first makes Reason's "a genuinely
-	// bad token presented on an ended request reads cancelled" true.
 	wrongAudience := issuer.Claims(testSubject, testAudience)
 	wrongAudience["aud"] = []string{"somebody-else"}
 	claimBad := issuer.Mint(t, signing, wrongAudience)
@@ -126,14 +114,10 @@ func TestEndedRequestOutranksTheTokensOwnFault(t *testing.T) {
 func TestAKeySetOutageIsNotAForgery(t *testing.T) {
 	issuer := oidctest.New(t)
 	keys, signing := keysFor(t, issuer, "signing-key")
-	// The read once the key set answers again is due at once: this is the verdict after a
-	// recovery, not the spacing between failed reads (TestAKeySetThatFailsAtOnceIsReadOncePerSpacing).
 	keys.FailureSpacing = 0
 	verifier := NewWithKeys(issuer.URL(), testAudience, keys)
 	sound := issuer.Mint(t, signing, issuer.Claims(testSubject, testAudience))
 
-	// No set has been read yet, so the outage is what answers rather than a cached key: an
-	// issuer that is down stops no verification it does not have to (Keys.Key).
 	issuer.FailKeys(http.StatusInternalServerError)
 	_, err := verifier.Verify(context.Background(), sound)
 	if !errors.Is(err, ErrIssuerUnavailable) {

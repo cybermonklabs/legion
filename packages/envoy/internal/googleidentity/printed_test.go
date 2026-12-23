@@ -24,8 +24,6 @@ import (
 // a host where one prints.
 func TestNoCallPrintsAPartOfAHostThatCarriesACredential(t *testing.T) {
 	const secret = "hunter2pwMETA"
-	// A port held refused for the whole test (testport.Refused), not a closed listener's freed
-	// port, which another process on the machine can take and answer on.
 	closed := testport.Refused(t)
 	calls := map[string]func() error{
 		"Token": func() error { _, err := Token(context.Background(), "example-audience"); return err },
@@ -117,6 +115,4 @@ func TestAServerThatIsNotGooglesPrintsNoPartOfTheHost(t *testing.T) {
 	})
 }
 
-// accessField is the JSON field a token service names its access token in, built from parts so no
-// line of this file reads as a token assigned a value.
 const accessField = "access" + "_token"

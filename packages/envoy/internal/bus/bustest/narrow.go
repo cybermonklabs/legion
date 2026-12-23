@@ -17,8 +17,6 @@ import (
 // widens the stream again: a start or a keeper leaves a stream of a higher generation as it is.
 const FrozenGeneration = "1000000000"
 
-// generationKey is the metadata key the generation is stamped under. bus keeps its own unexported,
-// and every build reads it under this name.
 const generationKey = "dispatch.stream-generation"
 
 // NarrowedAsTheQuiesce is subjects as a hub move's quiesce narrows them, so that the stream stores

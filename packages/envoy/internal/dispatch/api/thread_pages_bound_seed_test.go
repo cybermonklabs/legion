@@ -18,37 +18,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// How c-bound's database is built: R7's two issues and the issues around them, written with the
-// store's own statements rather than through the routes, each item with what its route's reads
-// need, then settled and vacuumed. The measurement itself is api/thread_pages_bound_test.go's; this
-// file is what was in the database when it ran.
-
-// The counts R7 names, and the issues around them that make a scan of a table cost more than a
-// read of its index (the plan's decision 11).
 const (
-	boundAgentComments  = 9_252
-	boundDaemonThreads  = 1_022
-	boundAgentAsks      = 213
-	boundPersonThreads  = 25
-	boundSecondComments = 7
-	boundSecondAsks     = 20
-	// The first-page weights R7 sizes the second issue to, from production's heaviest first pages:
-	// the rows alone, with display trees.
+	boundAgentComments      = 9_252
+	boundDaemonThreads      = 1_022
+	boundAgentAsks          = 213
+	boundPersonThreads      = 25
+	boundSecondComments     = 7
+	boundSecondAsks         = 20
 	boundSecondCommentBytes = 353_244
 	boundSecondAskBytes     = 203_055
 	boundOtherIssues        = 40
 	boundOtherComments      = 1_000
 	boundOtherMessages      = 300
 	boundOtherAsks          = 50
-	// boundBodyBytes is the seed command's item size (cmd/dispatch-seed's itemBodyBytes), and
-	// boundShortBody the size the second issue's bodies start at before they are fitted.
-	boundBodyBytes = 600
-	boundShortBody = 64
-	boundBatch     = 1_000
+	boundBodyBytes          = 600
+	boundShortBody          = 64
+	boundBatch              = 1_000
 )
 
-// The people and sessions that write: the person whose threads All and Mine read, two agents, and
-// the project's Legion daemon, whose untargeted roots the person filters leave out.
 const (
 	boundProject    = "ACME"
 	boundPerson     = "alice"
@@ -56,12 +43,8 @@ const (
 	boundOtherAgent = "0193f0a4-3b2c-7d5e-8f60-1a2b3c4d5e02"
 )
 
-// boundBase is the time every seeded entry is dated from, so the order of the threads is the
-// seed's and not the clock's.
 var boundBase = time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
 
-// boundShape is the seeded database, the server over it, and the threads each first page of the
-// large issue must answer, newest first.
 type boundShape struct {
 	handler        http.Handler
 	database       *store.Store
@@ -73,8 +56,6 @@ type boundShape struct {
 	personAsks     []string
 }
 
-// boundItem is one comment, message or ask as its row is written. author is the actor's JSON;
-// parent is a comment's reply_to or a message's in_reply_to; ask is a comment's ask_id.
 type boundItem struct {
 	id, author, body    string
 	parent, ask, target *string
@@ -96,13 +77,10 @@ var (
 	boundDaemonActor = boundActor("session", legionDaemonSessionOf(boundProject+"-1"))
 )
 
-// boundWords are plain lowercase words: a body of them is one paragraph that JSON writes byte for
-// byte, so its weight on a page grows by a known amount per character (fitBoundRows).
 var boundWords = strings.Fields(`the page reads each thread of the issue and answers its newest
 	entries first while the reader waits for the view to draw who wrote in which thread and when an
 	agent posted its review of the plan against the spec`)
 
-// boundText is size bytes of words, labelled so a body says what wrote it.
 func boundText(label string, n, size int) string {
 	var b strings.Builder
 	b.Grow(size + 16)
@@ -128,9 +106,6 @@ func (item boundItem) under(parent string) boundItem { item.parent = &parent; re
 func (item boundItem) onAsk(ask string) boundItem    { item.ask = &ask; return item }
 func (item boundItem) to(target string) boundItem    { item.target = &target; return item }
 
-// seedBound builds the whole database: the two issues of R7, the 40 around them, every item's
-// blocks settled, and statistics as a production table has them. It asserts the counts before the
-// caller times anything, because a measurement over a seed that did not land is worse than none.
 func seedBound(t *testing.T, handler http.Handler, database *store.Store) *boundShape {
 	t.Helper()
 	started := time.Now()
@@ -140,14 +115,9 @@ func seedBound(t *testing.T, handler http.Handler, database *store.Store) *bound
 	seedBoundLargeIssue(t, shape)
 	secondComments, secondAsks := seedBoundSecondIssue(t, shape)
 	seedBoundOtherIssues(t, database)
-	// The second issue is fitted before anything is indexed, so each block is indexed from the
-	// body the item is left holding.
 	fitBoundRows(t, shape, second, "comments", "&person=in", boundSecondCommentBytes, secondComments)
 	fitBoundRows(t, shape, second, "asks", "&thread=1", boundSecondAskBytes, secondAsks)
 	settleBoundItems(t, database)
-	// A freshly loaded table has no all-visible page, so the planner avoids an index-only scan on
-	// it however good its statistics are (docs/site/src/content/docs/dispatch/server/large-test-database.md,
-	// "A large test database").
 	if _, err := database.Pool.Exec(context.Background(), "vacuum (analyze)"); err != nil {
 		t.Fatalf("vacuum the seed: %v", err)
 	}
@@ -158,9 +128,6 @@ func seedBound(t *testing.T, handler http.Handler, database *store.Store) *bound
 	return shape
 }
 
-// seedBoundLargeIssue writes R7's issue, oldest first: under everything, the threads a person
-// wrote in and the agents' own message threads; then the 213 asks; then the daemon's 1,022
-// threads; then the 9,252 agent posts, newest of all.
 func seedBoundLargeIssue(t *testing.T, shape *boundShape) {
 	t.Helper()
 	var comments, messages, asks []boundItem
@@ -216,9 +183,6 @@ func seedBoundLargeIssue(t *testing.T, shape *boundShape) {
 	}
 }
 
-// seedBoundSecondIssue writes the second issue of R7 with short bodies, which fitBoundRows then
-// sizes: 7 comment threads a person is in (an agent's review and three replies, two of them the
-// person's) and 20 asks, each with the person's reply and an agent's. It writes no message.
 func seedBoundSecondIssue(t *testing.T, shape *boundShape) (comments, asks []boundRow) {
 	t.Helper()
 	var commentItems, askItems, askComments []boundItem
@@ -253,8 +217,6 @@ func seedBoundSecondIssue(t *testing.T, shape *boundShape) (comments, asks []bou
 	return comments, asks
 }
 
-// seedBoundOtherIssues files the 40 issues around R7's two, each with 1,000 comments in 500
-// threads, 300 message threads and 50 asks, dated before both.
 func seedBoundOtherIssues(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -301,7 +263,6 @@ func seedBoundOtherIssues(t *testing.T, database *store.Store) {
 	}
 }
 
-// boundColumns are a batch's columns, as the unnest of each writer below takes them.
 func boundColumns(items []boundItem) (ids, authors, bodies []string, parents, asks, targets []*string, ats []time.Time) {
 	for _, item := range items {
 		ids, authors, bodies = append(ids, item.id), append(authors, item.author), append(bodies, item.body)
@@ -311,8 +272,6 @@ func boundColumns(items []boundItem) (ids, authors, bodies []string, parents, as
 	return
 }
 
-// writeBoundComments inserts comments in batches, parents before their replies. A reply answers
-// its root, as the create route records it.
 func writeBoundComments(t *testing.T, database *store.Store, issue string, items []boundItem) {
 	t.Helper()
 	for batch := range slices.Chunk(items, boundBatch) {
@@ -329,7 +288,6 @@ func writeBoundComments(t *testing.T, database *store.Store, issue string, items
 	}
 }
 
-// writeBoundMessages inserts issue messages in batches, roots before their replies.
 func writeBoundMessages(t *testing.T, database *store.Store, issue string, items []boundItem) {
 	t.Helper()
 	for batch := range slices.Chunk(items, boundBatch) {
@@ -346,11 +304,6 @@ func writeBoundMessages(t *testing.T, database *store.Store, issue string, items
 	}
 }
 
-// writeBoundAsks inserts asks in batches, each batch in one transaction with the ask.opened event
-// of each ask, which every read of an ask resolves: api's loadAsk in the ask's own row statement
-// (events.AskOpenedEventIDSQL), and every other read by events.OpenedEventIDs's statement. The
-// events take their sequences from issues.last_seq, as events.Append does, so the issue's counter
-// stays the highest.
 func writeBoundAsks(t *testing.T, database *store.Store, issue string, items []boundItem) {
 	t.Helper()
 	ctx := context.Background()
@@ -388,19 +341,12 @@ func writeBoundAsks(t *testing.T, database *store.Store, issue string, items []b
 	}
 }
 
-// boundRow is one text of a second-issue row that fitBoundRows sizes: the table it is stored in,
-// and its share of the row's characters.
 type boundRow struct {
 	table  string
 	item   boundItem
 	weight int
 }
 
-// fitBoundRows sizes the texts of one first page so its rows weigh want bytes, and at most 0.5 %
-// more, read through the route with display trees. A text of these words weighs two bytes on the
-// page per character, once as itself and once in its tree, so the first fit is read from the
-// page's weight at the short bodies and the last text then takes up what is left. It never fails:
-// a page whose rows do not grow as rows should is what the measurement reports.
 func fitBoundRows(t *testing.T, shape *boundShape, issue, route, filters string, want int, rows []boundRow) {
 	t.Helper()
 	aim := want + want/400
@@ -435,8 +381,6 @@ func fitBoundRows(t *testing.T, shape *boundShape, issue, route, filters string,
 	t.Logf("fitted %s: its rows weigh %d bytes, for %d", boundTarget(issue, route, filters), weighed, want)
 }
 
-// resizeBoundRows stores each row's text in its column. Each write marks its item's blocks owed,
-// which settleBoundItems settles with the rest.
 func resizeBoundRows(t *testing.T, database *store.Store, rows []boundRow) {
 	t.Helper()
 	for _, column := range [][2]string{{"comments", "body"}, {"asks", "question"}} {
@@ -459,10 +403,6 @@ func resizeBoundRows(t *testing.T, database *store.Store, rows []boundRow) {
 	}
 }
 
-// settleBoundItems indexes every item the triggers marked owed, with the server's own indexers -
-// refs.IndexItem for a comment's and a message's body, as cmd/dispatch-seed does, and for an ask
-// refs.IndexItemIfOwed, the drain of its parts - in batches of one transaction each, walking the
-// ids upwards so every pass moves on.
 func settleBoundItems(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -524,8 +464,6 @@ func settleBoundItems(t *testing.T, database *store.Store) {
 	}
 }
 
-// assertBoundSeed holds the seed to R7's counts and to the state a settled server leaves, before
-// anything is timed.
 func assertBoundSeed(t *testing.T, shape *boundShape) {
 	t.Helper()
 	var posts, daemon, threads, asks, unopened, owed, neighbours int

@@ -38,19 +38,9 @@ const (
 type PassState string
 
 const (
-	// outcomeComplete is a pass that took up every head it set out to take up in this interval
-	// and ended of its own accord.
-	outcomeComplete PassState = "complete"
-	// outcomeDeadline is a pass its own five-minute bound cut short, which leaves the heads it
-	// did not reach for the next pass.
-	outcomeDeadline PassState = "deadline"
-	// outcomeRateLimit is a pass a shared GitHub rate limit ended where it stood.
+	outcomeComplete  PassState = "complete"
+	outcomeDeadline  PassState = "deadline"
 	outcomeRateLimit PassState = "rate_limit"
-	// outcomeCancelled is a pass the caller whose loop runs it cancelled, which is the process
-	// shutting down. It is recorded apart from the three above because the pass did not finish
-	// what it set out to read and nothing in its counts says so: the heads it never reached
-	// were not read, and a reader of a row that said `complete` would take the gap they leave
-	// for a pass that found nothing there.
 	outcomeCancelled PassState = "cancelled"
 
 	// PassStateRunning is a row with no end time whose pass is still running: its process is
@@ -66,18 +56,10 @@ const (
 // PassOutcomes are the stored outcomes; running and abandoned are read-time states.
 var PassOutcomes = []PassState{outcomeComplete, outcomeDeadline, outcomeRateLimit, outcomeCancelled}
 
-// insertPass opens a pass's row. The counts and the outcome are left null: a pass that has not
-// ended has counted nothing, and a zero would read as a pass that found nothing to do.
 const insertPass = `
 	insert into ci_reconcile_passes (instance, started_at) values ($1, now())
 	returning id`
 
-// updatePass closes it, with the counts the pass's one log line carries that the row keeps and the
-// outcome, which the line does not: a cancelled pass logs the same line as a complete one. The
-// columns a release before this one also filled -- the GraphQL queries and points, the REST reads
-// answered 304, the heads read over REST and the cursor -- belong to the open pull request listing
-// that release walked, and are left null: the release before this one still writes them while the
-// two serve side by side (docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once"), and no answer reads them.
 const updatePass = `
 	update ci_reconcile_passes set
 		ended_at = now(),
@@ -88,40 +70,8 @@ const updatePass = `
 		heads_known = $6
 	where id = $1`
 
-// prunePasses deletes the rows past PassRetention. It runs with the pass that ends rather than on
-// a loop of its own: the passes are the only writer of this table, so there is nothing to prune
-// between two of them, and a deployment whose pass has stopped running has a dead loop to look at
-// rather than a table to tidy.
 const prunePasses = `delete from ci_reconcile_passes where started_at < now() - make_interval(secs => $1)`
 
-// beginPass writes the row this pass fills in when it ends, and answers its id; zero is no row,
-// which every later step of the pass reads as nothing to record.
-//
-// A pass writes no row before its process holds one in the registry of live server processes.
-// The registry row is what says whether a pass with no end time is still running (RecentPasses),
-// and cmd/dispatch registers the process after it has started its loops -- registration waits for
-// a live peer whose signing keys do not match to lapse, and the loops must not wait on that --
-// so the first pass or two of a process can run before its instance id exists. Such a pass logs
-// its line and records nothing, which is honest: a row naming no process could never be read as
-// running or as ended without completing.
-//
-// It writes on a bounded context of its own, the one endPass writes on (duty.LeaseCall), and
-// never on the pass's. The pass's caller cancels the pass's context when the process shuts down.
-// Were the insert on the pass's context, a cancellation while the insert was in flight -- after
-// Postgres had committed the row but before the pass had read its id back -- would fail that read
-// and part the pass from its row. The pass would close nothing, and the row would read as
-// PassStateAbandoned once the pass was over (until then RecentPasses would read it as running).
-// That would report a process killed in the middle of a pass instead of a pass its caller
-// cancelled, which records outcomeCancelled. Within its five-second bound, a pass whose row was
-// written holds that row's id: the bound is a deadline, and pgx fails the read on a deadline as
-// it does on a cancellation, so an insert Postgres takes longer than that to answer parts the
-// pass from its row in the same way.
-//
-// r.Pool.QueryRow acquires its connection from the shared pool on that same context, so the
-// five-second bound also limits the wait for a connection. The pass's own context used to bound
-// that wait only at the pass's interval. A pass that gets no connection within the bound writes
-// no row, logs "ci reconcile pass recorded no start", and records nothing at its end (endPass
-// skips an id of zero).
 func (r *Reconciler) beginPass() int64 {
 	if r.Instance == nil {
 		return 0
@@ -140,30 +90,10 @@ func (r *Reconciler) beginPass() int64 {
 	return id
 }
 
-// endPass closes the row beginPass opened and prunes the rows past PassRetention. id of zero is a
-// pass that opened none, which records nothing and prunes nothing: the prune belongs to a pass
-// that wrote, so a process with no registry row never deletes another process's record.
-//
-// at is the rate limit that ended the pass, nil for a pass no limit stopped, and cancelled says
-// the caller whose loop runs the pass cancelled it, which is the process going down.
 func (r *Reconciler) endPass(id int64, c *counts, at *stop, cancelled bool) {
 	if id == 0 {
 		return
 	}
-	// The end is recorded on a context detached from the pass's own and bounded at five
-	// seconds, which is duty.LeaseCall, the context a lease's own statements run on, taken here
-	// for the same two reasons.
-	//
-	// Detached, because the pass's own context is the one thing that is reliably dead at this
-	// moment. A pass is bound at its loop's interval, and a pass that ran out of that bound is
-	// precisely the pass whose row must say so: recording its end on a context whose deadline
-	// has passed would write nothing at all and leave a row that reads as a pass that vanished,
-	// which is the one state this record exists to tell apart from a deadline. The same holds
-	// for a shutdown that cancelled the pass.
-	//
-	// Bounded, because a statement with no deadline at all wedges the loop's goroutine on a
-	// half-open connection, where a send draws neither an answer nor an error, while an update
-	// of one row by its primary key answers at once on a connection that works.
 	ctx, done := duty.LeaseCall()
 	defer done()
 	if _, err := r.Pool.Exec(ctx, updatePass, id, string(passOutcome(c, at, cancelled)),
@@ -175,13 +105,6 @@ func (r *Reconciler) endPass(id int64, c *counts, at *stop, cancelled bool) {
 	}
 }
 
-// passOutcome is how the pass ended, as the row records it. A rate limit outranks the bound: a
-// pass both stopped reading at a limit and ran out of its interval is a pass the limit ended,
-// since what it would have done with the time left is nothing. A cancellation is read after
-// both, so it displaces only outcomeComplete: a pass that had already stopped reading at a
-// limit or at its own bound was over before its caller's shutdown reached it, and the limit or
-// the bound is what ended it. What a cancellation must never be read as is a pass that
-// finished.
 func passOutcome(c *counts, at *stop, cancelled bool) PassState {
 	switch {
 	case at != nil:
@@ -198,38 +121,22 @@ func passOutcome(c *counts, at *stop, cancelled bool) PassState {
 // PassRecord is one row of ci_reconcile_passes as GET /api/v1/ci-reconcile/passes and GET
 // /api/v2/ci-reconcile-passes answer it.
 type PassRecord struct {
-	// ID is the row's own identity, which orders two passes that started in the same instant.
-	ID int64 `json:"id"`
-	// Instance is the server_processes instance id of the process that ran the pass. The
-	// process may be long gone: the row outlives it by up to PassRetention.
-	Instance string `json:"instance"`
-	// StartedAt is when the pass started and EndedAt when it ended, null for a pass that is
-	// running and for one that died before it could record its end. State tells those apart.
-	StartedAt time.Time  `json:"started_at"`
-	EndedAt   *time.Time `json:"ended_at"`
-	// State is the pass's own outcome once it has ended, and PassStateRunning or
-	// PassStateAbandoned for a row with no end time.
-	State PassState `json:"state"`
-	// Counts is what the pass did, null until it ended.
-	Counts *PassCounts `json:"counts"`
+	ID        int64       `json:"id"`
+	Instance  string      `json:"instance"`
+	StartedAt time.Time   `json:"started_at"`
+	EndedAt   *time.Time  `json:"ended_at"`
+	State     PassState   `json:"state"`
+	Counts    *PassCounts `json:"counts"`
 }
 
 // PassCounts is what one pass did, four of the numbers its one log line carries.
 type PassCounts struct {
-	// RESTRequests is the REST reads the pass sent GitHub.
 	RESTRequests int `json:"rest_requests"`
-	// Records is the CI records the pass changed, one per head however many objects it wrote.
-	Records int `json:"records"`
-	// Heads is the heads the pass read from GitHub whole, and HeadsKnown the heads the pass took
-	// up: the open heads an event left unread for CI, and beside the older listener, where the
-	// process knows which listener ran in the last hour, every open head, stamped or not; each one
-	// it found recorded by the webhooks already, each one it read, and each one whose read failed.
-	Heads      int `json:"heads"`
-	HeadsKnown int `json:"heads_known"`
+	Records      int `json:"records"`
+	Heads        int `json:"heads"`
+	HeadsKnown   int `json:"heads_known"`
 }
 
-// recentPasses reads the rows of the last PassWindow, newest first, each with whether the process
-// that wrote it is still live by the registry's own clock.
 const recentPasses = `
 	select p.id, p.instance::text, p.started_at, p.ended_at, p.outcome,
 	       coalesce(p.rest_requests, 0), coalesce(p.records, 0), coalesce(p.heads, 0), coalesce(p.heads_known, 0),
@@ -280,8 +187,6 @@ func RecentPasses(ctx context.Context, pool *store.Pool, liveWindow time.Duratio
 		if err != nil {
 			return nil, err
 		}
-		// The rows come newest first, so the first of them is the newest row there is: a row
-		// outside this window cannot be newer than one inside it.
 		newest := len(passes) == 0
 		pass.State = passState(pass, live && held && newest)
 		passes = append(passes, pass)
@@ -292,10 +197,6 @@ func RecentPasses(ctx context.Context, pool *store.Pool, liveWindow time.Duratio
 	return passes, nil
 }
 
-// passesWithin reads the rows that started at or after $2, or PassWindow ($4) before the
-// database's now() where $2 is null, and before $3 where it is not null, newest first: each with
-// whether the process that wrote it is still live by the registry's own clock, and whether it is
-// the newest row the table holds, inside the window or not.
 const passesWithin = `
 	select p.id, p.instance::text, p.started_at, p.ended_at, p.outcome,
 	       coalesce(p.rest_requests, 0), coalesce(p.records, 0), coalesce(p.heads, 0), coalesce(p.heads_known, 0),
@@ -342,8 +243,6 @@ func Passes(ctx context.Context, pool *store.Pool, liveWindow time.Duration, fro
 	return passes, nil
 }
 
-// passState is the state the route answers: the outcome the pass recorded, or, for a row with no
-// end time, whether the three liveness facts hold (RecentPasses, Passes).
 func passState(pass PassRecord, running bool) PassState {
 	switch {
 	case pass.EndedAt != nil:
@@ -355,12 +254,6 @@ func passState(pass PassRecord, running bool) PassState {
 	}
 }
 
-// scanPass reads one row, with whether its process is live, and each column the statement selects
-// after those into more. The counts are null exactly while the pass has not ended, which the
-// table's own check holds to the end time, so the statement reads each of them through a coalesce
-// to its own zero and the outcome, the one column that says which kind of row this is, is the one
-// nullable scan: a row with no outcome is a pass that has not ended, whose counts the answer leaves
-// null.
 func scanPass(row pgx.Row, more ...any) (pass PassRecord, live bool, err error) {
 	var outcome *string
 	var counts PassCounts

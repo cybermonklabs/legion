@@ -23,7 +23,6 @@ func TestTheListenerBinaryRefusesAnAccountListThatNamesNoAccount(t *testing.T) {
 	binary := cmdtest.Build(t, "envoy-listener")
 	uri := testnats.URL(t)
 	for _, value := range []string{"   ", ", ,"} {
-		// The start refuses at once; the test's give-up (testwait.Context) ends a start that hangs.
 		cmd := exec.CommandContext(testwait.Context(t), binary)
 		cmd.Env = []string{
 			"PORT=0", "ENVOY_LISTEN_HOST=127.0.0.1", "ENVOY_MACHINE_ID=oidc-accounts-blank", "NATS_URLS=" + uri,
@@ -63,8 +62,6 @@ func TestTheListenerBinaryHoldsProjectedTokensToItsListAndCountsThem(t *testing.
 	}{
 		{name: "held to ENVOY_OIDC_ACCOUNTS", machineID: "oidc-accounts-held", env: append([]string{"ENVOY_OIDC_ACCOUNTS=" + listenerListedSubject}, pair...),
 			wantUnlisted: http.StatusUnauthorized, wantOIDC: 1},
-		// Written with commas, the list holds the listed subject itself, not "<subject>,", so its
-		// caller is admitted.
 		{name: "held to a list written with commas", machineID: "oidc-accounts-commas",
 			env:          append([]string{"ENVOY_OIDC_ACCOUNTS=" + listenerListedSubject + ", system:serviceaccount:example:other"}, pair...),
 			wantUnlisted: http.StatusUnauthorized, wantOIDC: 1},

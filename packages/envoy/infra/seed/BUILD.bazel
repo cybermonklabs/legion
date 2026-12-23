@@ -49,9 +49,6 @@ go_test(
         "seededname_test.go",
         "store_contract_test.go",
     ],
-    # Its plain build runs the stores against fakes in the process, so it runs in the sandbox and
-    # Bazel can reuse its result. Its live tests, which start NATS containers through
-    # testcontainers, are seed_natslive_test's.
     deadline = 1800,  # keep
     embed = [":seed"],
     deps = [
@@ -85,7 +82,6 @@ go_test(
     ],
 )
 
-# The tests of seed_test's //go:build natslive files, in its build with that tag.
 # keep
 go_tagged_test(
     name = "seed_natslive_test",

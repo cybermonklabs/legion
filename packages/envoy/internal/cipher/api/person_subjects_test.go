@@ -239,8 +239,6 @@ func TestRevokingAReplacedAccountEndsWhatItAndNoAccountMade(t *testing.T) {
 	ts.pageSession(t, testApprover, "replaced page", &replaced)
 	ts.pageSession(t, testApprover, "legacy page", nil)
 	ts.pageSession(t, testApprover, "holder page", &holder)
-	// Another address's session under the very account replaced here: the revoke is of one
-	// address, so the account's `sub` alone ends nothing.
 	ts.pageSession(t, signInGrace, "grace page", &replaced)
 
 	got := ts.revokedSubject(t, testApprover, replaced, holder, 1)

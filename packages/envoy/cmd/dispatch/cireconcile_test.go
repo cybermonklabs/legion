@@ -42,8 +42,6 @@ func TestWiredCIRecordReadersSeparateTheSettlersLookupFromMergeWindow(t *testing
 		askedOwner, askedRepo   string
 		number                  string
 	}{
-		// The webhook keys the record under GitHub's case, and Dispatch stores the repository
-		// lower-cased.
 		{name: "a spelling that differs in case alone", storedOwner: "Acme", storedRepo: "Widgets", askedOwner: "acme", askedRepo: "widgets", number: "70"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -143,8 +141,6 @@ func TestWindowJournalKeepsCompletionTimePastReconcileReadDeadline(t *testing.T)
 			map[string]json.RawMessage{"check_runs": json.RawMessage(`[{"name":"ci-ok","id":901,"conclusion":"success"}]`)}, "")
 	}()
 	testwait.Receive(t, "the intake's CI lookup to reach the proxy", gate.Held())
-	// The bounded lookup starts after the journal's request. Its timeout proves the
-	// journal's request was held past a full reconcile attempt before the proxy lets it through.
 	if _, found, err := startup.windowReconcileRecords.Head(readCtx, owner, repo, "7", sha); found || !nettimeout.InChain(err) || readCtx.Err() != nil {
 		t.Fatalf("bounded CI lookup: found %t, error %v, parent error %v; want only the lookup to time out", found, err, readCtx.Err())
 	}

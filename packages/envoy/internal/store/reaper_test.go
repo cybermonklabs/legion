@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// storeRoleClaim stores claim under role through the bucket's own handle, which is how a case
-// seeds a record for a pass to read rather than claiming the role through the registry.
 func storeRoleClaim(t *testing.T, kv natsgo.KeyValue, role string, claim RoleClaim) {
 	t.Helper()
 	value, err := json.Marshal(claim)
@@ -29,10 +27,6 @@ func storeRoleClaim(t *testing.T, kv natsgo.KeyValue, role string, claim RoleCla
 	}
 }
 
-// putRenewedRoleClaim stores role's claim for holder, naming instance as the process holding it
-// and answered as the moment that process last answered for the claim (RoleClaim.RenewedAt). It
-// is how a case seeds the first thing a pass weighs: a process that is still renewing its claim,
-// and one that has stopped.
 func putRenewedRoleClaim(t *testing.T, kv natsgo.KeyValue, role, holder, instance string, answered time.Time) {
 	t.Helper()
 	storeRoleClaim(t, kv, role, RoleClaim{
@@ -43,9 +37,6 @@ func putRenewedRoleClaim(t *testing.T, kv natsgo.KeyValue, role, holder, instanc
 	})
 }
 
-// putHandedBackRoleClaim stores that same claim carrying the mark its holder's own release left
-// on it (RoleClaim.HandedBack), which is the one thing that frees a claim past a holder session
-// isAlive reports alive.
 func putHandedBackRoleClaim(t *testing.T, kv natsgo.KeyValue, role, holder, instance string, answered time.Time) {
 	t.Helper()
 	storeRoleClaim(t, kv, role, RoleClaim{
@@ -87,10 +78,6 @@ func TestARoleClaimPassKeepsAClaimItsHolderStillRenews(t *testing.T) {
 	assertRoleHolder(t, reg, renewing, holder)
 	assertRoleHolder(t, reg, stopped, "")
 
-	// And a pass over the claim that was kept, asked again: the renewal is the whole of what
-	// keeps it, so a second pass over the very same record frees nothing either. The release
-	// behind the pass weighs no renewal of its own (releaseReadExpiredRoleClaim), which is why
-	// this is asked of the pass and not of it.
 	sweep, err = reg.ReapRoleClaims(context.Background(), func(string) bool { return false }, 0, liveWindow)
 	if err != nil || sweep != (RoleClaimSweep{}) {
 		t.Fatalf("a second pass over the renewed claim = %+v, %v; want nothing freed: the holder still renews it", sweep, err)
@@ -98,12 +85,6 @@ func TestARoleClaimPassKeepsAClaimItsHolderStillRenews(t *testing.T) {
 	assertRoleHolder(t, reg, renewing, holder)
 }
 
-// clockedColdRegistry is a cold registry (coldRegistry) on a clock of the test's own: a clocktest
-// fake that starts at a fixed moment, start, which the registry reads its time from (Registry.now)
-// and its loops wait on (Registry.timers). It comes with the role bucket's own handle to seed claims
-// through (putRenewedRoleClaim). A pass weighs a claim's renewal, and this registry's refusal to
-// answer one, against this clock, and a reaper loop's tick comes only when the case moves the fake
-// past it, so a case moves time rather than waiting for it.
 func clockedColdRegistry(t *testing.T) (reg *Registry, roles natsgo.KeyValue, start time.Time, fake *clocktest.Fake) {
 	t.Helper()
 	conn, cleanup := connectNATS(t)
@@ -228,8 +209,6 @@ func TestAPassKeepsALapsedClaimThatNamesNoProcessWhileItsHolderIsAlive(t *testin
 		holder     = "ses_holding_a_claim_from_an_earlier_build"
 		liveWindow = time.Minute
 	)
-	// The pass (ReapRoleClaims) and the holder read (RoleHolder) use the role bucket alone, so the
-	// registry holds that bucket and a fake clock of the test's own (Registry.now, Registry.timers).
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -262,11 +241,6 @@ func TestAPassKeepsALapsedClaimThatNamesNoProcessWhileItsHolderIsAlive(t *testin
 	assertRoleHolder(t, reg, role, "")
 }
 
-// restoredRoleClaimRegistry seeds the role bucket through the bucket's own handle and then
-// opens a registry over it, so every claim seed stores is one that registry restored at its own
-// start: the restart grace is given to no other claim (releaseReadExpiredRoleClaim). seed is
-// handed that handle and the moment the registry's clock starts at, a clocktest fake of the
-// test's own (WithClock), and the advance returned sets that clock that far past the start.
 func restoredRoleClaimRegistry(t *testing.T, seed func(roles natsgo.KeyValue, start time.Time)) (*Registry, func(time.Duration)) {
 	t.Helper()
 	conn, cleanup := connectNATS(t)
@@ -368,7 +342,6 @@ func TestARestoredClaimItsHolderHandedBackTakesNoRestartGrace(t *testing.T) {
 	assertRoleHolder(t, reg, unmarked, "")
 }
 
-// logLine returns the first line of logs carrying msg, for a test that holds what one line says.
 func logLine(t *testing.T, logs *lockedBuffer, msg string) string {
 	t.Helper()
 	for _, line := range strings.Split(logs.String(), "\n") {
@@ -380,8 +353,6 @@ func logLine(t *testing.T, logs *lockedBuffer, msg string) string {
 	return ""
 }
 
-// logLines counts the lines of logs carrying msg, for a test that holds how many a pass wrote
-// rather than what one of them says.
 func logLines(logs *lockedBuffer, msg string) int {
 	count := 0
 	for _, line := range strings.Split(logs.String(), "\n") {
@@ -411,9 +382,6 @@ func logLines(logs *lockedBuffer, msg string) int {
 // covers: that one is deleted rather than skipped, and the two must not be confused.
 func TestTheRoleClaimReaperGoesPastAClaimItCouldNotRead(t *testing.T) {
 	t.Parallel()
-	// The pass (ReapRoleClaims) and the holder read (RoleHolder) use the role bucket alone, so the
-	// registry holds that bucket, a logger of the test's own and a fake clock of the test's own
-	// (Registry.now, Registry.timers).
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -439,9 +407,6 @@ func TestTheRoleClaimReaperGoesPastAClaimItCouldNotRead(t *testing.T) {
 		}
 		putRoleClaim(t, raw, role, "ses_gone", reg.now)
 	}
-	// Stored by a direct put, because a record this build cannot decode is not one putRoleClaim
-	// can write: valid JSON that is not a claim, which the bus hands over and DecodeRoleClaim
-	// refuses.
 	if _, err := raw.Put(unreadable, []byte(`["not a role claim"]`)); err != nil {
 		t.Fatalf("store a record this build cannot decode under %s: %v", unreadable, err)
 	}
@@ -486,8 +451,6 @@ func TestTheRoleClaimReaperGoesPastAClaimItCouldNotRelease(t *testing.T) {
 	for _, role := range roles {
 		putRoleClaim(t, raw, role, holder, reg.now)
 	}
-	// The delete fails the way a loaded bucket fails one key's, so nothing says the next pass
-	// cannot make it either.
 	refusal := errors.New("nats: the bus refused the delete")
 	countRoleBucketCalls(t, reg, &sweepRoleKeyValue{failDelete: map[string]error{undeletable: refusal}})
 
@@ -513,13 +476,6 @@ func TestTheRoleClaimReaperGoesPastAClaimItCouldNotRelease(t *testing.T) {
 	}
 }
 
-// endedContextRoleKeyValue is the role bucket's legacy handle with every release's delete
-// failing, the first of them ending the context the pass was given. The delete is the only call
-// a pass makes per role now that every claim comes from the one scan (roleClaimsUntil), so it is
-// where the two outages that reach a pass after that scan answered land: the listener's
-// shutdown, which ends the reaper loop's context under the pass, and a bus that stops answering
-// mid-pass under a request-scoped deadline. Both leave a pass holding every claim the bucket
-// holds and no call it can still make.
 type endedContextRoleKeyValue struct {
 	natsgo.KeyValue
 
@@ -537,17 +493,12 @@ func (kv *endedContextRoleKeyValue) Delete(key string, opts ...natsgo.DeleteOpt)
 	return errors.New("nats: no responders available for request")
 }
 
-// count is how many deletes reached the bucket. It is guarded because the pass makes them on
-// bus.BoundedOn's goroutine and the test reads the count on its own, which -race would report.
 func (kv *endedContextRoleKeyValue) count() int {
 	kv.mu.Lock()
 	defer kv.mu.Unlock()
 	return kv.deletes
 }
 
-// failRoleClaimDeletesAndEndTheContext installs such a handle over reg's role bucket handle for
-// the rest of the test (swapRoleBucketHandle), so the pass still scans the bucket and only the
-// deletes it owes fail.
 func failRoleClaimDeletesAndEndTheContext(t *testing.T, reg *Registry, end func()) *endedContextRoleKeyValue {
 	t.Helper()
 	return swapRoleBucketHandle(t, reg, func(legacy natsgo.KeyValue) *endedContextRoleKeyValue {
@@ -597,11 +548,6 @@ func TestTheRoleClaimReaperEndsThePassWhenItsContextEnds(t *testing.T) {
 		t.Fatalf("the pass sent %d deletes to the bucket over %d roles; want the one it was making when the context ended", got, len(roles))
 	}
 
-	// And through the loop that runs it, which is where an operator reads a cut-short pass, and
-	// where its level is decided: one line, carrying what the pass had reached beside the error
-	// that ended it, at INFO, because the context that ended was the loop's own. The loop's tick
-	// is on the registry's fake clock, armed one interval past start, and the pass runs once the
-	// case moves the fake there.
 	loopCtx, endLoop := context.WithCancel(context.Background())
 	defer endLoop()
 	failRoleClaimDeletesAndEndTheContext(t, reg, endLoop)
@@ -628,8 +574,6 @@ func TestTheRoleClaimReaperEndsThePassWhenItsContextEnds(t *testing.T) {
 	}
 }
 
-// blockedDeleteRoleKeyValue parks each delete until release closes. It closes
-// sent when the first delete arrives.
 type blockedDeleteRoleKeyValue struct {
 	natsgo.KeyValue
 
@@ -650,16 +594,12 @@ func (kv *blockedDeleteRoleKeyValue) Delete(key string, opts ...natsgo.DeleteOpt
 	return errors.New("nats: no responders available for request")
 }
 
-// count is how many deletes reached the bucket, guarded for the reason the handle above's is.
 func (kv *blockedDeleteRoleKeyValue) count() int {
 	kv.mu.Lock()
 	defer kv.mu.Unlock()
 	return kv.deletes
 }
 
-// blockRoleClaimDeletes installs such a handle over reg's role bucket handle for the rest of the
-// test (swapRoleBucketHandle), so the pass still scans the bucket and only the deletes it owes
-// are parked.
 func blockRoleClaimDeletes(t *testing.T, reg *Registry, release <-chan struct{}) *blockedDeleteRoleKeyValue {
 	t.Helper()
 	return swapRoleBucketHandle(t, reg, func(legacy natsgo.KeyValue) *blockedDeleteRoleKeyValue {
@@ -687,8 +627,6 @@ func TestTheRoleClaimReaperAnswersAtItsContextsEndWhileItsDeleteOfAKeyItCannotRe
 		}
 	}
 
-	// Closed however the case ends, before the handle is put back, so the delete bus.BoundedOn
-	// abandoned is never left parked on a test that has finished.
 	release := make(chan struct{})
 	defer close(release)
 	deletes := blockRoleClaimDeletes(t, reg, release)
@@ -707,9 +645,6 @@ func TestTheRoleClaimReaperAnswersAtItsContextsEndWhileItsDeleteOfAKeyItCannotRe
 	testwait.Receive(t, "the pass to reach its delete of the first key it cannot read", deletes.sent)
 	endPass()
 
-	// A pass that answers at its context's end answers here at once. The delete it is parked on
-	// answers only when this case releases it, so a pass that waits for the bucket rather than
-	// its context waits here until the shared wait gives up, which names what it waited for.
 	answered := testwait.Receive(t, "the pass's answer at its context's end, with its delete of a key it cannot read still parked: what bus.Bounded around that delete is for", answers)
 	if !errors.Is(answered.err, context.Canceled) {
 		t.Fatalf("a pass whose context ended under its parked delete of an unreadable key = %+v, %v; want it to end with the context's error", answered.sweep, answered.err)
@@ -774,25 +709,9 @@ func TestTheRoleClaimReaperLogsAPassThatFailedUnderALiveLoopAtError(t *testing.T
 }
 
 const (
-	// outageRoleClaims is how many claims the bucket holds in the outage case below. It is the
-	// 200 the issue's probe measured one WARN per role over - 200 of 200 - which is enough to
-	// tell one line per pass from one line per role by two orders of magnitude, and it is kept
-	// well clear of the package's one 5,000-claim fixture, which that case neither shares nor
-	// duplicates.
 	outageRoleClaims = 200
 )
 
-// refusedGetRoleKeyValue is the role bucket's legacy handle with every Get failing as a bus with
-// no responder does, and every Delete reaching the bucket. Both are counted.
-//
-// It is the outage that strikes a pass after its scan has answered: the bucket's records are in
-// the pass's hand, and the bus behind any read it might still make is gone. The watch handle is
-// left alone by the installer below, because a scan that failed is the other outage and the
-// other case.
-//
-// The fake is here rather than a hook on the sweep cases' counting handle (sweepRoleKeyValue)
-// because this is its only user: no sweep reads a claim by key any more, so nothing else in the
-// package has a per-key read to fail.
 type refusedGetRoleKeyValue struct {
 	natsgo.KeyValue
 
@@ -815,18 +734,12 @@ func (kv *refusedGetRoleKeyValue) Delete(key string, opts ...natsgo.DeleteOpt) e
 	return kv.KeyValue.Delete(key, opts...)
 }
 
-// counts is how many reads the outage refused and how many deletes reached the bucket. They are
-// guarded because a pass can make its calls on bus.BoundedOn's goroutine while the test reads the
-// counts on its own, which -race would otherwise report.
 func (kv *refusedGetRoleKeyValue) counts() (gets, deletes int) {
 	kv.mu.Lock()
 	defer kv.mu.Unlock()
 	return kv.gets, kv.deletes
 }
 
-// failRoleClaimGets installs such a handle over reg's role bucket handle for the rest of the
-// test (swapRoleBucketHandle), so the pass's scan reads the whole bucket and the outage reaches
-// only the reads and deletes a pass makes per key.
 func failRoleClaimGets(t *testing.T, reg *Registry) *refusedGetRoleKeyValue {
 	t.Helper()
 	return swapRoleBucketHandle(t, reg, func(legacy natsgo.KeyValue) *refusedGetRoleKeyValue {
@@ -864,11 +777,7 @@ func TestABusOutageUnderAReaperPassCostsNoPerRoleLineAndReapsEveryClaim(t *testi
 	reg.log = logger
 	roles, holderOf := otherSessionsClaims("outage-role", outageRoleClaims)
 	putRoleClaimsInParallel(t, raw, roles, holderOf, reg.now)
-	// Every holder is gone, so every claim of the bucket is the pass's to reap and every role
-	// is one the outage could cost a line.
 	gone := func(string) bool { return false }
-	// Every line the pass writes per role, by name: a change that moved the cost from one of
-	// these to another would otherwise pass this case unchanged.
 	perRole := []string{
 		"role reaper skipped a claim it could not read",
 		"role reaper skipped a claim it could not release",
@@ -882,10 +791,6 @@ func TestABusOutageUnderAReaperPassCostsNoPerRoleLineAndReapsEveryClaim(t *testi
 	if err != nil {
 		t.Fatalf("a pass over %d claims whose bus refuses every read of a key = %+v, %v; want it to finish, since it makes no such read", outageRoleClaims, sweep, err)
 	}
-	// Each of these is a fact of its own about what the outage cost, so each is reported rather
-	// than the first of them ending the case: a pass that paid for the outage pays in the lines
-	// it wrote, the claims it did not reap and the reads it made, and a reader of the failure
-	// needs all three.
 	if want := (RoleClaimSweep{Reaped: outageRoleClaims}); sweep != want {
 		t.Errorf("the pass = %+v, want %+v: every holder is gone, and an outage on a read the pass does not make costs it no claim", sweep, want)
 	}

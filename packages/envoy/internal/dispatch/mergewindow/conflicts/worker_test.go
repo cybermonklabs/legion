@@ -103,7 +103,6 @@ func TestWorkerRefusesMalformedRequestsBeforeGit(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "at most 64 questions") {
 		t.Fatalf("65 questions: %v", err)
 	}
-	// The client sends pairs 64 at a time, so 65 pairs in one request come straight to the server.
 	tooManyPairs := conflicts.ForwardMergeRequest{Repo: "o/r", Base: sha, Pairs: make([]conflicts.ForwardMergePair, 65)}
 	for i := range tooManyPairs.Pairs {
 		tooManyPairs.Pairs[i] = conflicts.ForwardMergePair{From: sha, To: sha}
@@ -269,7 +268,6 @@ func TestWorkerCachesImmutableAnswersAndKeepsQuestionOrder(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	// With the origin gone and the clone deleted, only the cache can answer.
 	o.MoveAway(t)
 	if err := os.RemoveAll(filepath.Join(gitDir, "o", "r")); err != nil {
 		t.Fatal(err)
@@ -306,16 +304,11 @@ func TestWorkerMaintenanceKeepsWhatItFetched(t *testing.T) {
 	o := mergewindowtest.NewOrigin(t)
 	gitDir := t.TempDir()
 	objects := filepath.Join(gitDir, "o", "r", "objects")
-	// A plain conflict, a stale Protected (step 3) and a rename (step 3's second try).
 	req := conflicts.Request{Repo: "o/r", Base: o.SHA("main"), Questions: []conflicts.Question{
 		{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")},
 		{Head: o.SHA("m_moved"), Protected: o.SHA("p12")},
 		{Head: o.SHA("m_samename"), Protected: o.SHA("p17")},
 	}}
-	// ask asks req of a new handler, whose first request moves the base. With lastPass, it then
-	// lets every pass end, notes the loose objects in kept, and starts one more pass after all of
-	// req's comparisons: passes run beside the comparisons, and one that falls due while another
-	// runs starts none. A forward-merge answer counts as work and writes no object.
 	var kept []string
 	ask := func(lastPass bool) []conflicts.Answer {
 		t.Helper()
@@ -358,7 +351,6 @@ func TestWorkerMaintenanceKeepsWhatItFetched(t *testing.T) {
 	if n := count(t, objects, "[0-9a-f][0-9a-f]/*"); n == 0 {
 		t.Fatal("the comparisons wrote no loose object, so this test cannot see a base move take them")
 	}
-	// What a pass that stopped before deleting its trash leaves.
 	trashes := filepath.Join(gitDir, "o", "r", "maintenance-trash")
 	leftover := filepath.Join(trashes, "loose-objects-left", "ab")
 	if err := os.MkdirAll(leftover, 0o700); err != nil {
@@ -429,7 +421,6 @@ func TestAConflictWorkerHTTPErrorDoesNotExposeRepeatedCredentialsAtTheReadBounda
 		t.Run(fmt.Sprintf("%d echoes and %d boundary bytes", tc.echoes, tc.clippedBytes), func(t *testing.T) {
 			t.Parallel()
 			prefix := diagnostic + ": " + strings.Repeat(token+" ", tc.echoes)
-			// The last echo crosses the raw read bound, not just the 512-byte display bound.
 			lastStart := 512 + len(token) - tc.clippedBytes
 			body := prefix + strings.Repeat("x", lastStart-len(prefix)) + token
 			worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -604,7 +595,6 @@ func TestWorkerKeepsTheFetchTokenOutOfItsFiles(t *testing.T) {
 	server := httptest.NewServer(conflicts.NewHandler(gitDir, o.URL(), 1))
 	defer server.Close()
 	const token = "fetch-token-1f0c6a2b"
-	// The token as git would write it: the value of the Authorization header the worker hands git.
 	header := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
 	client := conflicts.NewClient(server.URL, server.Client())
 	question := []conflicts.Question{{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")}}
@@ -651,7 +641,6 @@ func TestWorkerFetchesOnlyWhatItLacks(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
 	work := o.Clone(t)
-	// A chain of 200 commits on main, one tree, each pushed under a fixture ref.
 	links, parent := make([]mergewindowtest.ImportedCommit, 200), o.SHA("main")
 	for i := range links {
 		links[i] = mergewindowtest.ImportedCommit{Parent: parent, Message: fmt.Sprintf("chain %d", i)}
@@ -697,7 +686,6 @@ func TestWorkerFetchesOnlyWhatItLacks(t *testing.T) {
 		t.Fatalf("the first fetch brought %d objects, want the chain's 200 commits and more: this test cannot see a fetch bring them again", held)
 	}
 	packs := count(t, clone, "objects/pack/*.pack")
-	// Three pairs whose three newer commits the clone lacks: one fetch.
 	forward(chain[last-3], conflicts.ForwardMergePair{From: chain[last-3], To: chain[last-2]}, conflicts.ForwardMergePair{From: chain[last-3], To: chain[last-1]}, conflicts.ForwardMergePair{From: chain[last-3], To: chain[last]})
 	if got := count(t, clone, "objects/pack/*.pack"); got != packs+1 {
 		t.Errorf("one request's three missing commits made %d packs, want 1", got-packs)
@@ -759,8 +747,6 @@ func TestAnswersStayWithinTheirBounds(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
 	work := o.Clone(t)
-	// conflicting commits the files names on a root of main, then on that root a base and a head
-	// that each change every one of them, and answers the base and the head.
 	conflicting := func(names []string) (base, head string) {
 		t.Helper()
 		files := func(text string) map[string]string {
@@ -802,7 +788,6 @@ func TestAnswersStayWithinTheirBounds(t *testing.T) {
 		}
 	}
 
-	// Ten paths of about 2 KiB each: nine directories of 200 bytes, then the file.
 	deep := strings.Repeat(strings.Repeat("d", 200)+"/", 9)
 	wide := make([]string, 10)
 	for i := range wide {
@@ -822,7 +807,6 @@ func TestAnswersStayWithinTheirBounds(t *testing.T) {
 		t.Fatalf("answer: %s with %d of %d files in %d bytes, want the first of them within 8 KiB", a.Verdict, len(a.Files), a.FileCount, size)
 	}
 
-	// 150 names of 8 bytes, far within 8 KiB: only the 100-file cap keeps 100 of them.
 	short := make([]string, 150)
 	for i := range short {
 		short[i] = fmt.Sprintf("s%03d.txt", i)
@@ -889,15 +873,10 @@ func TestForwardMergesKeepsTheAnswersOfEveryRequestThatCompleted(t *testing.T) {
 		return conflicts.ForwardMergeAnswer{Pair: p, ForwardMergeOnly: true, ConflictMerges: []string{}}
 	}
 	for _, row := range []struct {
-		name string
-		// cancelsSecond: the worker ends the call's context as it refuses the second request.
-		// holdsThird: the worker holds the third request until its context ends, which the test
-		// then ends by ending the call's.
+		name                      string
 		cancelsSecond, holdsThird bool
 		requests                  int
-		// third is what each error answer of the third request's pairs says, "" where the worker
-		// answers them.
-		third string
+		third                     string
 	}{
 		{name: "the worker answers the third", requests: 3},
 		{name: "the context ends while the worker holds the third", holdsThird: true, requests: 3, third: context.Canceled.Error()},
@@ -914,7 +893,6 @@ func TestForwardMergesKeepsTheAnswersOfEveryRequestThatCompleted(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var req conflicts.ForwardMergeRequest
 				err := json.NewDecoder(r.Body).Decode(&req)
-				// Read to the body's end, so the server sees the client close the connection.
 				_, _ = io.Copy(io.Discard, r.Body)
 				if err != nil {
 					http.Error(w, err.Error(), http.StatusBadRequest)
@@ -972,11 +950,8 @@ func TestForwardMergesKeepsTheAnswersOfEveryRequestThatCompleted(t *testing.T) {
 					}
 					continue
 				}
-				// whys holds what the answer's error may say, one of them at least.
 				whys := []string{row.third}
 				if i < 128 {
-					// The second request's error is its 503, or, where the context ends during
-					// it, either that or the context's end.
 					whys = []string{"503"}
 					if row.cancelsSecond {
 						whys = append(whys, context.Canceled.Error())
@@ -1004,14 +979,8 @@ func TestForwardMergesKeepsTheAnswersOfEveryRequestThatCompleted(t *testing.T) {
 	}
 }
 
-// workerArrival is the moment the worker's clock in a deadline test, a clocktest.Fake
-// (conflicts.NewHandlerOn), reads as the test's request with a deadline arrives.
 var workerArrival = time.Date(2030, time.January, 1, 0, 0, 0, 0, time.UTC)
 
-// deadlineAhead is how far past workerArrival the deadline of a deadline test's request is: past
-// conflicts.DeadlineMargin, so the worker still has a moment to answer by and runs the pair work
-// under a context that ends there. No time passes on the fake until the test moves it to that
-// moment, once what the test holds is held and the pairs it holds nothing of have answered.
 const deadlineAhead = time.Minute
 
 // TestADeadlineAnswersARemergeStillRunningWithAnError: a forward-merge request whose deadline comes
@@ -1026,8 +995,6 @@ const deadlineAhead = time.Minute
 //
 //nolint:paralleltest // it sets the package variable remergePause (conflicts.PauseRemerge).
 func TestADeadlineAnswersARemergeStillRunningWithAnError(t *testing.T) {
-	// The test logs where its time goes, the shared fixture's span and the rest's: the worker's own
-	// log lines mark no end of the fixture, and go test -json gives a parallel test other tests' lines.
 	start := time.Now()
 	o := mergewindowtest.NewOrigin(t)
 	fixture := time.Since(start)
@@ -1040,12 +1007,8 @@ func TestADeadlineAnswersARemergeStillRunningWithAnError(t *testing.T) {
 	server := httptest.NewServer(h)
 	t.Cleanup(server.Close)
 	client := conflicts.NewClient(server.URL, server.Client())
-	// The clone takes every pair's commits and keeps the first and third pairs' re-merges; the
-	// held pair's range here is empty, so nothing re-merges its merge yet.
 	forwardAnswered(t, client, base, []conflicts.ForwardMergePair{pairs[0], {From: pairs[1].To, To: pairs[1].To}, pairs[2]})
 	reached, release := conflicts.PauseRemerge(t, pairs[1].To)
-	// Before PauseRemerge restores the shared pause: let the held re-merge go, end the requests,
-	// then join the pair work, which WaitForwardMerges does once h answers no request.
 	t.Cleanup(func() {
 		release()
 		server.Close()
@@ -1108,12 +1071,10 @@ func TestADeadlineAnswersAPairBehindTheFetchLock(t *testing.T) {
 	base := o.SHA("main")
 	fake := clocktest.New(workerArrival)
 	h := conflicts.NewHandlerOn(t.TempDir(), o.URL(), 1, fake, nil)
-	// Its cleanup runs after the lock's, which lets the held work go, and the server's close.
 	t.Cleanup(func() { conflicts.WaitForwardMerges(h) })
 	server := httptest.NewServer(h)
 	t.Cleanup(server.Close)
 	client := conflicts.NewClient(server.URL, server.Client())
-	// The repository, whose fetch lock the test holds, and its clone.
 	forwardAnswered(t, client, base, []conflicts.ForwardMergePair{{From: base, To: base}})
 	fetches := func() int64 {
 		st, _ := conflicts.Stats(h, "o/r")
@@ -1121,7 +1082,6 @@ func TestADeadlineAnswersAPairBehindTheFetchLock(t *testing.T) {
 	}
 	fetched := fetches()
 	release := conflicts.HoldFetch(t, h, "o/r")
-	// The clone lacks m_far, so the pair's work waits for the lock to fetch it.
 	pair := conflicts.ForwardMergePair{From: base, To: o.SHA("m_far")}
 	deadline := workerArrival.Add(deadlineAhead)
 	called := forwardWithDeadline(t, client, base, []conflicts.ForwardMergePair{pair}, deadline)
@@ -1159,17 +1119,14 @@ func TestADeadlineAnswersAPairBehindTheFetchLock(t *testing.T) {
 //nolint:paralleltest // it sets the package variable gitWaitDelay, and it bounds on the wall clock the span from the move to git merge-tree's return, against that wait.
 func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 	start := time.Now()
-	// os/exec's wait for the output runs on the wall clock, so the test shortens the worker's 10 s.
 	const gitWaitDelay = 100 * time.Millisecond
 	conflicts.SetGitWaitDelay(t, gitWaitDelay)
 	o := mergewindowtest.NewOrigin(t)
 	fixture := time.Since(start)
 	work := o.Clone(t)
 	main := o.SHA("main")
-	// Two edits of s.txt far apart merge cleanly.
 	from := o.Commit(t, work, main, "edit s1", map[string]string{"s.txt": bodyLines("s", map[int]string{1: "s1 from"})})
 	base := o.Commit(t, work, main, "edit s9", map[string]string{"s.txt": bodyLines("s", map[int]string{9: "s9 base"})})
-	// to merges base into from, so re-merging its parents merges the contents of s.txt.
 	o.Git(t, work, "checkout", "--quiet", "--detach", from)
 	o.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", base)
 	to := o.Git(t, work, "rev-parse", "HEAD")
@@ -1181,18 +1138,12 @@ func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 	gitDir := t.TempDir()
 	h := conflicts.NewHandlerOn(gitDir, o.URL(), 1, fake, observePuts(puts))
 	server := httptest.NewServer(h)
-	// Every git of h reads gitWaitDelay, so this cleanup, which runs after the fifo's close lets the
-	// stub go and before SetGitWaitDelay's restore, ends each goroutine of h that can still run
-	// git: the requests, then the pair work that outlives its response, then the maintenance passes
-	// either starts.
 	t.Cleanup(func() {
 		server.Close()
 		conflicts.WaitForwardMerges(h)
 		conflicts.WaitMaintenance(h)
 	})
 	client := conflicts.NewClient(server.URL, server.Client())
-	// The clone takes the pair's commits and trees and no file contents: a range of no commits
-	// re-merges nothing.
 	forwardAnswered(t, client, base, []conflicts.ForwardMergePair{{From: to, To: to}})
 
 	dir := t.TempDir()
@@ -1200,8 +1151,6 @@ func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// The test holds the fifo open for writing, so the stub's open of it returns and its read
-	// waits until the test closes it.
 	hold, err := os.OpenFile(fifo, os.O_RDWR, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -1229,25 +1178,13 @@ func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 	})
 	respondBy := deadline.Add(-conflicts.DeadlineMargin)
 	fake.AwaitArmedAt(t, "the pair work's deadline, the request's less the margin", respondBy)
-	// The meter starts here, and OnTimeWithin counts only the stalls between moved and git
-	// merge-tree's return, none of the setup's. moved is read before the move ends the context,
-	// and os/exec arms its wait for the output only once it sees that end.
 	meter := testwait.StartStallMeter(t)
 	moved := time.Now()
 	fake.Set(respondBy)
-	// From the move on the test waits here first, so it reads the end where the pair's answer is
-	// put, the step after git merge-tree returned, with no poll.
 	if put := testwait.Receive(t, "the held pair's answer, once git merge-tree returned", puts); put.k != 0 || put.kept {
 		t.Fatalf("pair %d's answer, put once git merge-tree returned, counted: %t; want pair 0's, not counted, since the move had ended the pair work's context", put.k, put.kept)
 	}
-	// Between the move and that put, the context's end reaching os/exec, the kill, the wait's
-	// timer, the close of the pipes and the pair's return each wait for a goroutine to run: a few
-	// ms in all, each wait shorter than the meter's 5 ms tick, which it does not count. 20 ms of
-	// slack covers them, a fifth of the 100 ms that a wait of twice its bound adds.
 	took := testwait.OnTimeWithin(t, meter, "git merge-tree, once the move ended its context", moved, gitWaitDelay, 20*time.Millisecond)
-	// A git merge-tree whose output was held the whole wait returns no sooner than gitWaitDelay
-	// after moved, since its wait begins after moved: a sooner return waited less than its bound,
-	// or for no held output.
 	if took < gitWaitDelay {
 		t.Fatalf("git merge-tree returned %s after the move ended its context, before its %s wait for its output ran out: its wait is shorter than its bound, or nothing held that output", took, gitWaitDelay)
 	}
@@ -1301,7 +1238,6 @@ func TestAForwardMergeRequestWithNoDeadlineWaitsForEveryPair(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			reached, release := conflicts.PauseRemerge(t, pairs[1].To)
 			server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), len(pairs)))
-			// Release and finish the request before PauseRemerge restores the shared pause.
 			t.Cleanup(func() {
 				release()
 				server.Close()
@@ -1368,7 +1304,6 @@ func TestAnAnswerPutOnceThePairWorkEndedCountsAsNone(t *testing.T) {
 	put(0, timely[0])
 	put(1, timely[1])
 	end()
-	// What a pair's work that the context's end stopped answers (execute): the context's error.
 	put(2, conflicts.ForwardMergeAnswer{Pair: pairs[2], Error: work.Err().Error()})
 	deadline := time.Now().Add(time.Hour)
 	got := take(pairs, deadline)
@@ -1378,7 +1313,6 @@ func TestAnAnswerPutOnceThePairWorkEndedCountsAsNone(t *testing.T) {
 	if !answersEqual(got[:2], timely) {
 		t.Fatalf("the answers put while the pair work's context was live:\n  got:  %+v\n  want: %+v", got[:2], timely)
 	}
-	// The third pair's answer came once the context had ended, and the fourth has none.
 	for k := 2; k < len(pairs); k++ {
 		requireLateAnswer(t, got[k], pairs[k], deadline)
 	}
@@ -1419,8 +1353,6 @@ func TestMaintenanceKeepsTheRefsOfTheLatestFetches(t *testing.T) {
 		if r.Answers[0].Error != "" {
 			t.Fatalf("pair %s: %s", sha, r.Answers[0].Error)
 		}
-		// A pass that falls due while another runs starts none, so each fetch waits for the passes
-		// before it to end: the pass the last fetch starts then prunes after that fetch.
 		conflicts.WaitMaintenance(h)
 	}
 	got := strings.Fields(o.Git(t, filepath.Join(gitDir, "o", "r"), "for-each-ref", "--format=%(objectname)", "refs/fetched/"))
@@ -1450,7 +1382,6 @@ func TestAPassInItsRepackHoldsNoQuestionOff(t *testing.T) {
 	t.Cleanup(unchangedServer.Close)
 	changedClient := conflicts.NewClient(changedServer.URL, changedServer.Client())
 	unchangedClient := conflicts.NewClient(unchangedServer.URL, unchangedServer.Client())
-	// Its cleanup runs first and lets a stopped pass go, so the servers can close.
 	reached, release := conflicts.PauseRepack(t)
 	askBoth := func(qs ...conflicts.Question) {
 		t.Helper()
@@ -1470,7 +1401,6 @@ func TestAPassInItsRepackHoldsNoQuestionOff(t *testing.T) {
 		}
 	}
 
-	// Loose objects and kept landings, which the pass keeps.
 	askBoth(conflicts.Question{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")}, conflicts.Question{Head: o.SHA("m_moved"), Protected: o.SHA("p12")})
 	if err := conflicts.MaintainAfter(changed, "o/r", 1); err != nil {
 		t.Fatal(err)
@@ -1485,12 +1415,10 @@ func TestAPassInItsRepackHoldsNoQuestionOff(t *testing.T) {
 	testwait.Receive(t, "a maintenance pass to reach its repack", reached)
 	stopped := time.Now()
 
-	// A fetch and comparisons while the pass is stopped in its repack.
 	askBoth(conflicts.Question{Head: o.SHA("m_samename"), Protected: o.SHA("p17")}, conflicts.Question{Head: o.SHA("m_apart"), Protected: o.SHA("p12")})
 	if st, _ := conflicts.Stats(changed, "o/r"); len(st.Maintenance) != 0 {
 		t.Fatalf("Stats lists %+v before the stopped pass ends", st.Maintenance)
 	}
-	// Stop the pass for a second at least, far longer than it holds the store.
 	time.Sleep(time.Second - time.Since(stopped))
 	blocked := time.Since(stopped)
 	release()
@@ -1588,7 +1516,6 @@ func TestMaintainAfterPlacesOnePass(t *testing.T) {
 	if err := conflicts.MaintainAfter(h, "o/r", 1); err != nil {
 		t.Fatal(err)
 	}
-	// One request of several units: a fetch and two comparisons.
 	ask(conflicts.Question{Head: o.SHA("m_moved"), Protected: o.SHA("p12")}, conflicts.Question{Head: o.SHA("m_samename"), Protected: o.SHA("p17")})
 	if n := passes(); n != 1 {
 		t.Fatalf("%d passes after MaintainAfter(1) and one request, want 1", n)
@@ -1746,7 +1673,6 @@ func TestMaintenanceReplacesOldPacksAndKeepsConcurrentFetchPacks(t *testing.T) {
 	q4 := conflicts.Question{Head: o.SHA("m_apart"), Protected: o.SHA("p12")}
 	allQuestions := []conflicts.Question{q1, q2, q3, q4}
 
-	// Two separate fetches before maintenance so the clone holds several packs.
 	ask(changedClient, q1)
 	ask(changedClient, q2)
 	oldPacks := clonePacks(t, packDir)
@@ -1756,7 +1682,6 @@ func TestMaintenanceReplacesOldPacksAndKeepsConcurrentFetchPacks(t *testing.T) {
 		t.Fatalf("the %d packs the fetches before maintenance left roll %d, so this test cannot see a pass roll them", len(oldPacks), len(rolled))
 	}
 
-	// Start a pass and stop it just before stage b's roll-up (after stage a listed oldPacks).
 	if err := conflicts.MaintainAfter(changed, "o/r", 1); err != nil {
 		t.Fatal(err)
 	}
@@ -1773,7 +1698,6 @@ func TestMaintenanceReplacesOldPacksAndKeepsConcurrentFetchPacks(t *testing.T) {
 	}
 	testwait.Receive(t, "maintenance pass reaching its repack", reached)
 
-	// Fetch commits the clone lacks while the pass is paused before its roll-up.
 	ask(changedClient, q3, q4)
 	added := addedPacks(clonePacks(t, packDir), oldPacks)
 	if len(added) == 0 {
@@ -1819,8 +1743,6 @@ func TestMaintenanceReplacesOldPacksAndKeepsConcurrentFetchPacks(t *testing.T) {
 	}
 	checkRollUp(t, afterPacks[newPacks[0]], oldPacks, rolled)
 
-	// Record NewUnchangedHandler's answers while the origin is still reachable, then move the
-	// origin away and verify a fresh handler on the maintained clone alone answers identically.
 	want := ask(unchangedClient, allQuestions...)
 	o.MoveAway(t)
 	fresh := conflicts.NewHandler(gitDir, o.URL(), 2)
@@ -1844,8 +1766,6 @@ func TestWorkerKeepsNoErrorOfTheMergeStep(t *testing.T) {
 	defer server.Close()
 	client := conflicts.NewClient(server.URL, server.Client())
 	base, head, protected := o.SHA("main"), o.SHA("m_conflict"), o.SHA("p11")
-	// A forward-merge question fetches the commits, their history and their trees, and reads no
-	// file contents.
 	fetched, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: base, Pairs: []conflicts.ForwardMergePair{{From: head, To: head}, {From: protected, To: protected}}})
 	if err != nil {
 		t.Fatal(err)
@@ -1907,7 +1827,6 @@ func count(t *testing.T, dir, pattern string) int {
 	return len(matches)
 }
 
-// looseObjects answers the names of the loose objects in the object directory objects, sorted.
 func looseObjects(t *testing.T, objects string) []string {
 	t.Helper()
 	paths, err := fs.Glob(os.DirFS(objects), "[0-9a-f][0-9a-f]/*")
@@ -1922,17 +1841,12 @@ func looseObjects(t *testing.T, objects string) []string {
 	return names
 }
 
-// answersEqual compares the exact JSON of a and b, including empty slices versus null.
 func answersEqual[T any](a, b []T) bool {
 	x, _ := json.Marshal(a)
 	y, _ := json.Marshal(b)
 	return bytes.Equal(x, y)
 }
 
-// deadlinePairs answers three forward-merge pairs of o at main, each of whose ranges holds one
-// merge of main to re-merge: the first, from m_new's head to its merge, only merges main in; the
-// second and third add m_conflict's and m_far's heads, so they do not. A test holds the second's
-// re-merge, of m_conflict.
 func deadlinePairs(t *testing.T, o *mergewindowtest.Origin) []conflicts.ForwardMergePair {
 	t.Helper()
 	work := o.Clone(t)
@@ -1943,8 +1857,6 @@ func deadlinePairs(t *testing.T, o *mergewindowtest.Origin) []conflicts.ForwardM
 	}
 }
 
-// forwardWithNoDeadline answers pairs at base as a worker of its own, with nothing held, answers a
-// request with no deadline.
 func forwardWithNoDeadline(t *testing.T, o *mergewindowtest.Origin, base string, pairs []conflicts.ForwardMergePair) []conflicts.ForwardMergeAnswer {
 	t.Helper()
 	server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), len(pairs)))
@@ -1952,8 +1864,6 @@ func forwardWithNoDeadline(t *testing.T, o *mergewindowtest.Origin, base string,
 	return forwardAnswered(t, conflicts.NewClient(server.URL, server.Client()), base, pairs)
 }
 
-// forwardAnswered asks client about pairs of o/r at base with no deadline and answers the
-// answers, failing t on an error or an error answer.
 func forwardAnswered(t *testing.T, client *conflicts.Client, base string, pairs []conflicts.ForwardMergePair) []conflicts.ForwardMergeAnswer {
 	t.Helper()
 	r, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: base, Pairs: pairs})
@@ -1968,18 +1878,11 @@ func forwardAnswered(t *testing.T, client *conflicts.Client, base string, pairs 
 	return r.Answers
 }
 
-// forwardCall is what a call of Client.ForwardMerges answered.
 type forwardCall struct {
 	res conflicts.ForwardMergeResponse
 	err error
 }
 
-// forwardWithDeadline asks client, on a goroutine of its own, about pairs of o/r at base in a
-// request whose deadline is deadline, a moment of the worker's fake clock, and answers the channel
-// the call's result comes on. The call runs under t.Context(), which reports no deadline: on a
-// context that reports one, Client.ForwardMerges sends that deadline in place of the request's, and
-// a moment of the wall clock would reach the worker in place of the fake's. The call ends with t,
-// and the test's wait for its result is the wait the tests share (testwait.Receive).
 func forwardWithDeadline(t *testing.T, client *conflicts.Client, base string, pairs []conflicts.ForwardMergePair, deadline time.Time) <-chan forwardCall {
 	ctx := t.Context()
 	called := make(chan forwardCall, 1)
@@ -1990,15 +1893,11 @@ func forwardWithDeadline(t *testing.T, client *conflicts.Client, base string, pa
 	return called
 }
 
-// pairPut is one answer the collector of a request's answers was handed (conflicts.NewHandlerOn's
-// observe): the pair's index, and whether the answer counted.
 type pairPut struct {
 	k    int
 	kept bool
 }
 
-// observePuts is an observe for conflicts.NewHandlerOn that sends each put on puts, and drops one
-// puts has no room for, so it returns at once and never holds up the pair work that calls it.
 func observePuts(puts chan<- pairPut) func(k int, kept bool) {
 	return func(k int, kept bool) {
 		select {
@@ -2008,9 +1907,6 @@ func observePuts(puts chan<- pairPut) func(k int, kept bool) {
 	}
 }
 
-// requireLateAnswer fails t unless a is the answer of pair, which the worker had not finished by
-// the request's deadline: an error that names deadline, not forward-merge-only, and no list of
-// conflict merges, not even an empty one.
 func requireLateAnswer(t *testing.T, a conflicts.ForwardMergeAnswer, pair conflicts.ForwardMergePair, deadline time.Time) {
 	t.Helper()
 	if a.Pair != pair || !strings.Contains(a.Error, deadline.Format(time.RFC3339Nano)) || a.ForwardMergeOnly || a.ConflictMerges != nil {

@@ -45,7 +45,6 @@ func TestAWriteOverARepublishedRecordReplacesItAtItsTrueSequence(t *testing.T) {
 	}
 	own := Interest{MachineID: "edge-a", Dir: "/priv"}
 	for _, write := range rowWrites {
-		// Sequential: the writes and the deregistration share the parent's registry and its own row.
 		t.Run(write.name, func(t *testing.T) {
 			victim := "ses_republished_" + write.suffix
 			own.SessionID = victim
@@ -65,7 +64,6 @@ func TestAWriteOverARepublishedRecordReplacesItAtItsTrueSequence(t *testing.T) {
 			requireOwnRow(t, bucket, victim, "the bucket's row of "+victim)
 		})
 	}
-	// Sequential: it shares the parent's registry and its own row with the writes above.
 	t.Run("the deregistration", func(t *testing.T) {
 		victim := "ses_republished_deregistered"
 		own.SessionID = victim

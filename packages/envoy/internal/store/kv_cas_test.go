@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// podRegistries opens the interest registry twice on one pair of buckets, each over its own NATS
-// connection, as two listener pods of one machine do, and returns both once their caches are warm.
 func podRegistries(t *testing.T) (a, b *Registry) {
 	t.Helper()
 	open := func(name string) *Registry {
@@ -37,7 +35,6 @@ func podRegistries(t *testing.T) (a, b *Registry) {
 	return open("a"), open("b")
 }
 
-// storedJSON reads key from kv itself, as raw JSON keys.
 func storedJSON(t *testing.T, kv natsgo.KeyValue, key string) map[string]json.RawMessage {
 	t.Helper()
 	entry, err := kv.Get(key)
@@ -110,9 +107,6 @@ func TestATopicAddedOnOnePodSurvivesAWriteOnAPodWhoseCacheTrails(t *testing.T) {
 	})
 }
 
-// conflictingInterestKV is an interest bucket another writer races on every write: before each
-// Update, the call every interest write sends (putInterestAt), it writes the key itself, so the
-// expected revision is stale. Create is raced the same way, so either write call meets the race.
 type conflictingInterestKV struct {
 	natsgo.KeyValue
 	writes int
@@ -164,8 +158,6 @@ func TestInterestAndClaimWritesKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 	a, _ := podRegistries(t)
 	const sessionID = "ses_newer_build"
 	interests, roles := a.interests().Legacy(), a.roles().Legacy()
-	// The row names its key, a machine and an update time, as every row the registry writes does
-	// (boundInterest), so every reader takes it as the session's row.
 	if _, err := interests.Put(sessionID, []byte(`{"session_id":"ses_newer_build","machine_id":"box-a","topics":["notifications.agent.ses_newer_build","notifications.team.gone"],"updated_at":`+liveRowUpdatedAt+`,"future_field":[1,2]}`)); err != nil {
 		t.Fatalf("store a newer build's interest: %v", err)
 	}
@@ -200,8 +192,6 @@ func TestInterestAndClaimWritesKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 		t.Fatalf("claim holder after a role claim = %s, want %s", got, sessionID)
 	}
 
-	// The registration's renewal adopts the claim, which names no process, for the registering
-	// one: a write of the claim, which must carry the newer build's field over.
 	if _, err := renewRoleClaims(t, a, sessionID, roleClaimInstance); err != nil {
 		t.Fatalf("renew keeper: %v", err)
 	}
@@ -213,8 +203,6 @@ func TestInterestAndClaimWritesKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 		t.Fatalf("claim future_claim_field after a renewal = %q, want \"kept\"; stored %v", got, claim)
 	}
 
-	// A hand-back of the role's own topic that states no process may not free a claim naming one,
-	// and marks it handed back instead: another write of the claim.
 	if _, err := a.Remove(context.Background(), sessionID, []string{contracts.RoleTopicPrefix + "keeper"}, RoleReleaseAuthority{}, nil); err != nil {
 		t.Fatalf("hand keeper back: %v", err)
 	}
@@ -256,7 +244,6 @@ func TestTheReapersStopWriteKeepsFieldsThisBuildDoesNotKnow(t *testing.T) {
 	}
 }
 
-// beforeDeleteKeyValue runs before ahead of the first Delete, then deletes as asked.
 type beforeDeleteKeyValue struct {
 	natsgo.KeyValue
 	before func()

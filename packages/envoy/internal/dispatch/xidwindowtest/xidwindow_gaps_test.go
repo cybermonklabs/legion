@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The race build does not judge gaps. xidwindowtest_alone_test and xidwindowtest_host_test
-// run the gap judgment tests without the race detector.
-// go_name_lists.py checks that a plain target runs each test.
-
 // A Linux build does not promise a schedstat file: gVisor exposes neither /proc/self/schedstat
 // nor /proc/thread-self/schedstat. Nor does it promise that a thread, or the process's memory, can
 // be held out of NUMA balancing: a container's seccomp profile may refuse get_mempolicy,
@@ -73,9 +69,6 @@ func TestXidGapJudgmentNeedsReadableThreadClocks(t *testing.T) {
 
 			if test.measure || test.required != "" {
 				tracer := NewXidTracer()
-				// The required row's Measure stops at xidUnjudgedGapsProblem, before it reads its
-				// pool, so that row opens no database: its Measure is given a nil pool, and its
-				// operation, which would begin on that pool, never runs.
 				traced := &store.Store{}
 				if test.measure {
 					traced.Pool = storetest.Traced(t, openEmpty(t).Pool, tracer, nil)
@@ -99,7 +92,6 @@ func TestXidGapJudgmentNeedsReadableThreadClocks(t *testing.T) {
 						}
 					})
 				}()
-				// The channel closes with no report when the operation stopped Measure.
 				report := testwait.Receive(t, "Measure to return or stop", measured)
 				finished := report != nil
 				stopped := stopping.stop()
@@ -171,10 +163,6 @@ func TestARigProblemHidesNoViolation(t *testing.T) {
 	}
 }
 
-// openEmpty returns a store on a database of its own that carries no migration (storetest.Empty),
-// its pool closed after t ends: for a rig row whose statements read no table of the migrated schema
-// - select pg_current_xact_id(), select 1, tables of the row's own - so the row pays for no
-// migration of a schema it never reads.
 func openEmpty(t testing.TB) *store.Store {
 	t.Helper()
 	database, err := store.Open(context.Background(), storetest.Empty(t))

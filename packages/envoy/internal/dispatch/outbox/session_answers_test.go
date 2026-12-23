@@ -43,7 +43,6 @@ func TestSessionAnswersReadsWhatThePublisherRecorded(t *testing.T) {
 		ID: askID, IssueKey: new("T-1"), Question: "Which database backs the queue?", State: "answered", Answer: &answer,
 	}})
 
-	// replyOnAsk writes a reply on the ask as author, and its comment.created event.
 	replyOnAsk := func(author model.Actor, body string) (string, model.Event) {
 		t.Helper()
 		authorJSON, err := json.Marshal(author)
@@ -65,15 +64,11 @@ func TestSessionAnswersReadsWhatThePublisherRecorded(t *testing.T) {
 	agentReplyID, agentReply := replyOnAsk(helper, "Postgres, I would say.")
 	personReplyID, personReply := replyOnAsk(alice, "And the pool size is 4.")
 
-	// A person's comment on the issue, which is routed to a role: its topic is no session's.
 	commentID := seedComment(t, database, "T-1", alice, "Reviewers, please look.", nil)
 	roleComment := appendEvent(t, database, broker, model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: map[string]any{
 		"id": commentID, "body": "Reviewers, please look.",
 	}})
 
-	// One batch publishes every event of this owner (scanBatch, batchSize 100), sent through a
-	// window the publisher hold fences (holding, unfenced), and the issue's role route resolves to
-	// heldRoles' holder, which recordingPublisher's Request answers.
 	deps := withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{}})
 	if _, err := scanBatch(ctx, deps, unfenced{}, holding(t, deps).instance); err != nil {
 		t.Fatalf("scan batch: %v", err)

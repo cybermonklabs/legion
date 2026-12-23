@@ -79,10 +79,6 @@ func RecordReachedProjects(ctx context.Context, tx pgx.Tx, keys, people []string
 	return nil
 }
 
-// lostProjectSQL is the from and where of the sessions (tied, with its person's row tied_person)
-// of the people who lost the project projectAlias names: join brings that project in, who names
-// the people, and the person no longer sees it (PersonSeesProjectSQLIn, a person no people row
-// holds reading as a full member).
 func lostProjectSQL(join, who, projectAlias string) string {
 	return `from session_owners tied` + join + `
 		left join people tied_person on tied_person.email = tied.login

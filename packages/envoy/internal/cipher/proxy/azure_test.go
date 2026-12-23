@@ -80,9 +80,6 @@ func newAzureRuledRig(t *testing.T, rules proxyrules.Rules, o Options) (*rig, *p
 			azureName: {Type: "azure-login", Slots: map[string]string{requests.SlotAzureFederated: azureFederatedPlaceholder}},
 		},
 	}
-	// No expiry on the federated token itself: what these rows are about is the life of the
-	// access token the proxy exchanges it for, which is the endpoint's own expires_in. The
-	// application and tenant are the document's, which every exchange is held to.
 	r.grants.setValues(testGrantID, map[string]requests.AirlockSecret{
 		azureName: {
 			Type:  "azure-login",
@@ -90,10 +87,6 @@ func newAzureRuledRig(t *testing.T, rules proxyrules.Rules, o Options) (*rig, *p
 			Azure: secrets.AzureLoginValue{TenantID: azureTenantID, ClientID: azureClientID},
 		},
 	})
-	// One token for every exchange, as a real endpoint answers one identity's calls: a row
-	// about a second token says so itself. The endpoint takes the real federated token as its
-	// assertion and refuses any other, as Microsoft refuses an assertion that is not the
-	// application's.
 	stand := proxyrulestest.NewMicrosoftStand(proxyrulestest.MicrosoftOptions{
 		Tokens:    []string{azureRealAccess},
 		IDToken:   azureRealIDToken,
@@ -184,9 +177,6 @@ func TestAnAzureTokenRequestIsExchangedByTheBrokerAndItsTokenSwappedIn(t *testin
 		t.Errorf("the broker was asked for %d access placeholders; want one", mints)
 	}
 
-	// A later connection, which is what a command makes: the token endpoint and the API are
-	// different hosts in production, and the placeholder this mints reaches a connection opened
-	// after it, as the broker's own row does.
 	r.get(r.client(azureFederatedPlaceholder), "https://"+boundHost+"/v1/subscriptions", "Authorization", "Bearer "+placeholder)
 	seen := r.requests()
 	if len(seen) != 2 {
@@ -314,14 +304,11 @@ func TestAnExchangeTheEndpointRefusesKeepsItsStatus(t *testing.T) {
 func TestAnAccessTokenNearItsExpiryIsExchangedAgain(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	r, stand := newAzureRig(t, Options{Clock: fake})
-	// A token of its own for the second exchange, so what leaves says which exchange it came
-	// from.
 	stand.Answers(azureRealAccess, azureNextAccess)
 	_, body := tokenRequest(t, r, r.client(azureFederatedPlaceholder), azureFederatedPlaceholder)
 	placeholder := placeholderTokenOf(t, body)
 	client := r.client(azureFederatedPlaceholder)
 
-	// Well inside the token's life: the one this pod holds.
 	fake.Advance(time.Hour - 10*time.Minute)
 	r.get(client, "https://"+boundHost+"/v1/subscriptions", "Authorization", "Bearer "+placeholder)
 	seen := r.requests()
@@ -332,7 +319,6 @@ func TestAnAccessTokenNearItsExpiryIsExchangedAgain(t *testing.T) {
 		t.Fatalf("the endpoint was sent %d exchanges; want the one, since the token is not near its expiry", len(sent))
 	}
 
-	// Within five minutes of the expiry: exchanged again, and the new token is what leaves.
 	fake.Advance(6 * time.Minute)
 	r.get(client, "https://"+boundHost+"/v1/subscriptions", "Authorization", "Bearer "+placeholder)
 	seen = r.requests()

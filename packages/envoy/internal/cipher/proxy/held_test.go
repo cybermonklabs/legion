@@ -171,8 +171,6 @@ func newHeldRigWith(t *testing.T, registry *metrics.Registry, answers *metrics.C
 	bob.Names = map[string]requests.AirlockGrantName{workerName: {Slots: map[string]string{requests.SlotValue: bobPlaceholder}}}
 	h.grants.setConnection(bobPlaceholder, bob)
 	h.grants.setValues(bobGrantID, storedValues(workerName, bobValue))
-	// Every path the stand answers, filled in before it serves anything, so its maps are only
-	// read while the service runs.
 	for _, who := range []string{"ada", "bob"} {
 		h.stand.joins[joinPathOf(who)] = &frameStand{path: joinPathOf(who), done: make(chan struct{})}
 		h.stand.streams[streamPathOf(who)] = make(chan error, 1)
@@ -496,8 +494,6 @@ func TestHeldAirlockOpenConnectionIsRefused(t *testing.T) {
 
 			h.cutWithinTheWatch(t, ada, row.refusedTo)
 			h.refusedNewConnection(t, ada, row.status, row.code, row.words, row.refusedTo)
-			// The policy version moves first, so the values this pod holds for ada's grant are
-			// stale and any read of them would reach the store: the hold is asked before it.
 			h.grants.setPolicyVersion("policy-after-the-hold")
 			reads := h.grants.valueReads(testGrantID)
 			h.refusedOnOpen(t, ada, row.status, row.code, row.words, row.refusedTo)
@@ -519,18 +515,11 @@ func TestHeldAirlockOpenConnectionIsRefused(t *testing.T) {
 
 		h.account.refused.Store(true)
 		h.passThirtySeconds()
-		// Nobody is decided while Dispatch refuses the broker's own account, bob no more than
-		// ada: every new request is refused, and every call already carried is left alone.
 		for _, s := range []*side{ada, bob} {
 			words := "whether Dispatch holds " + s.who + "@example.com cannot be read: " + brokerRefused
 			h.refusedNewConnection(t, s, http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", words, "while Dispatch refuses the broker")
 			h.refusedOnOpen(t, s, http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", words, "while Dispatch refuses the broker")
 		}
-		// Three asks of the stand-in, every one refused, so what the carried calls show is what
-		// the watch did with an answer that decides nothing rather than a watch that has not run.
-		// The client answers a person's reads from a refused read for two seconds by its clock
-		// (projectaccess's failureTTL), so each wait moves that clock past them for the watch's
-		// next check to ask again.
 		before := h.dispatch.Calls()
 		deadline := time.Now().Add(10 * time.Second)
 		for h.dispatch.Calls() < before+3 {

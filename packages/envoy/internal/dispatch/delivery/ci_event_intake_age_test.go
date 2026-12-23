@@ -64,8 +64,6 @@ func TestAGapWatchRecordsNoGapForAMessageNotYetPastMaxAge(t *testing.T) {
 	}
 }
 
-// hubAtClocks answers the watch's hub reads: the stream at each of clocks in turn (the last one
-// again after them), consumer, and oldest as the oldest pending message's publish time.
 type hubAtClocks struct {
 	clocks   []time.Time
 	reads    int
@@ -174,7 +172,6 @@ func TestOtherSubjectsOfTheSharedStreamNeverReadAsAGapUnit(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	stored := ciPosition{stored: true, epoch: 1, fetchedSeq: 10, lastAppliedSeq: 10,
 		consumerCreated: 7, behindSince: now.Add(-time.Minute)}
-	// The stream's first sequence can move past unrelated, acknowledged subjects.
 	reading := ciStreamReading{epoch: 1, firstSeq: 100, lastSeq: 101, consumerCreated: 7,
 		now: now, maxAge: time.Hour, oldestFound: true, oldest: now.Add(-time.Second)}
 	got := findCIGaps(stored, reading, now)

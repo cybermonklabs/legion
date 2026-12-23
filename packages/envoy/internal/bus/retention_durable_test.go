@@ -39,8 +39,6 @@ func TestTheRetentionDurableFiltersAreAcceptedAndOverlappingFiltersAreRefused(t 
 	}
 }
 
-// addressedLanesOnly is a retention durable narrowed to the addressed lanes: the agent and team
-// inboxes and their exception lanes. A control: it does not cover a followed GitHub topic.
 func addressedLanesOnly() *nats.ConsumerConfig {
 	durable := RetentionDurableConfig()
 	durable.FilterSubjects = []string{
@@ -96,8 +94,6 @@ func TestTheRetentionDurableKeepsANonCIMessageWhenAConsumerIsDeleted(t *testing.
 			if err := js.DeleteConsumer(Stream, other.Durable); err != nil {
 				t.Fatal(err)
 			}
-			// docs/testing/a-request-after-a-delete-on-a-cluster.md: AddConsumer below reads the
-			// name just deleted before it creates it.
 			cluster.AwaitMetaApplied(t)
 			_, err = js.GetMsg(Stream, ack.Sequence)
 			if !row.kept {
@@ -172,7 +168,6 @@ func TestAClientWithoutTheRetentionDurableLeavesALowerInterestStreamAsItIs(t *te
 	if _, err := js.ConsumerInfo(Stream, RetentionDurable); err != nil {
 		t.Fatalf("the retention durable after the raise: %v", err)
 	}
-	// The hub sent every request it got before the flush's answer, so the channel holds them all.
 	if err := sniffer.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatal(err)
 	}
@@ -235,8 +230,6 @@ func TestTheRetentionDurableKeepsANonCIMessageUntilMaxAge(t *testing.T) {
 		t.Fatal(err)
 	}
 	published := time.Now()
-	// Near the age limit, three quarters of it, the message is still stored: nothing but MaxAge
-	// removes it. A removal any time before that fails here.
 	time.Sleep(time.Until(published.Add(cfg.MaxAge * 3 / 4)))
 	if _, err := js.GetMsg(Stream, ack.Sequence); err != nil {
 		t.Fatalf("non-CI message removed before MaxAge: %v", err)

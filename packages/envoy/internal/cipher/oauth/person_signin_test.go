@@ -124,8 +124,6 @@ func newSignInFixtureAtWith(t *testing.T, iss string, adjust func(*oauth.Config)
 		},
 	}, changes...)
 	f.exchangeFixture = newExchangeFixture(t, func(c *oauth.Config) {
-		// The credential a trade mints, written in the exchange's own transaction as
-		// cmd/cipherd writes it, so the access token's row may name it.
 		c.Exchange.MachineCredentials = recordCredential
 		c.Exchange.PersonSignIns = f.record
 		adjust(c)
@@ -783,7 +781,6 @@ func TestASignInWhoseRequestWasRefusedOrExpiredMintsPersonAlone(t *testing.T) {
 			} else {
 				status, body := f.approveTrade(t, box, false)
 				accessTokenOf(t, status, body)
-				// Seed a past deadline at insert. The database keeps a request's times fixed.
 				if _, err := f.pool.Exec(t.Context(), `insert into person_signin_approve_requests
 					(id, person, thumbprint, code, created_at, expires_at)
 					values (repeat('a', 64), $1, $2, 'ABCD-EFGH', now() - interval '2 hours', now() - interval '1 hour')`,
@@ -970,8 +967,7 @@ func TestAConfirmedSignInsTokenIsAdmittedByEveryVerifier(t *testing.T) {
 		Origins:   []string{"https://dispatch.example"},
 		Replay:    unusedProofs{},
 		Address:   func(r *http.Request) string { return r.RemoteAddr },
-		// The test reads what the broker answers, not its five-second bound.
-		WaitArm: testwait.BoundArm(t),
+		WaitArm:   testwait.BoundArm(t),
 	})
 	if err != nil {
 		t.Fatalf("ciphertoken.New: %v", err)

@@ -44,12 +44,9 @@ func TestAFinishedTakeoverRecordIsReadOnceUntilItsSubjectChanges(t *testing.T) {
 		t.Fatalf("flush the subscriptions: %v", err)
 	}
 
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	ctx := testwait.Context(t)
 	finished := TakeoverSubject("cache", "ses_finished", "attempt1")
 	unfinished := TakeoverSubject("cache", "ses_unfinished", "attempt2")
-	// Each write names the subject's newest message as a pass does (WriteTakeoverRecordAt); a
-	// subject's first write names none.
 	at := map[string]uint64{}
 	write := func(subject string, record TakeoverRecord) {
 		t.Helper()
@@ -62,8 +59,6 @@ func TestAFinishedTakeoverRecordIsReadOnceUntilItsSubjectChanges(t *testing.T) {
 	write(finished, TakeoverRecord{Role: "cache", Previous: "ses_finished", ClaimedAt: 1, Next: 7, Finished: true})
 	write(unfinished, TakeoverRecord{Role: "cache", Previous: "ses_unfinished", ClaimedAt: 1, Next: 9})
 
-	// read reads the records and returns them by subject, with how many reads of each subject's
-	// newest message the wire carried.
 	read := func() (map[string]TakeoverRecord, map[string]int) {
 		t.Helper()
 		records, err := client.TakeoverRecords(ctx, "")

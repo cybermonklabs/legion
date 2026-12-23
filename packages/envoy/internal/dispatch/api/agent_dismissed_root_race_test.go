@@ -67,8 +67,6 @@ func TestAPersonsOwnAgentReplyLocksTheBlockParentBeforeTheRoot(t *testing.T) {
 	replied := startOwnAgentReplyOn(t, f.handler, parent.ID, "b1")
 	storetest.WaitForStatementBehind(t, f.database, held.tx, parentLock)
 
-	// While the person waits at the parent, the session's lock order must still be
-	// able to reach the root. NOWAIT makes a reversed order fail without a deadlock.
 	var one int
 	if err := held.tx.QueryRow(t.Context(), `select 1 from messages where id = $1 for key share nowait`, root.ID).Scan(&one); err != nil {
 		t.Fatalf("the root must still accept a session's key-share lock while the person waits at the parent: %v", err)

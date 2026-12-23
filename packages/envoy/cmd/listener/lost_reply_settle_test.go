@@ -39,9 +39,6 @@ func TestARestartWhoseSettleLostItsConnectionReturnsForTheWaitHoldingNothing(t *
 	const sessionID = "ses_lost_settle"
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 
-	// The restart reads the session's row once before its call (storedFilter) and once more to
-	// settle the call it made (settleFilter, fenceFilterWrite); the hold is armed after the first
-	// read, so it holds the settle's.
 	var held atomic.Pointer[testnats.HeldReplies]
 	var armed atomic.Bool
 	rig.deps.consumers.afterStoredRowRead = func() {
@@ -86,13 +83,8 @@ func TestARestartWhoseSettleLostItsConnectionReturnsForTheWaitHoldingNothing(t *
 		rig.deps.consumers.locks.lock(sessionID)()
 	})
 
-	// Once the connection is back, the relay's next restart settles and pulls. The listener's own
-	// client and the session consumers' client reconnect each on its own wait, so the row restarts
-	// as the relay's loop does: again after each relayReconnected, once that request's connection is
-	// back.
 	rig.deps.consumers.afterStoredRowRead = nil
 	hold.Restore()
-	// The restarts below run under ctx too, which ends where the row's waits give up.
 	for {
 		if !bus.Reconnected(ctx, run.connLost) {
 			t.Fatalf("the connection the restart lost (%v) was not back by the test's deadline", run.connLost)

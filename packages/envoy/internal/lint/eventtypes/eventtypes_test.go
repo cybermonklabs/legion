@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
-// testWriters are writers of the tree at testdata the rule must find, through a parameter of a
-// method, through an interface call of a promoted method, and through another package's sink.
 var testWriters = []Writer{
 	{"planted.param", "internal/dispatch/api/shapes.go", "internal/dispatch/api/shapes.go"},
 	{"planted.promoted", "internal/dispatch/api/shapes.go", "internal/dispatch/api/shapes.go"},

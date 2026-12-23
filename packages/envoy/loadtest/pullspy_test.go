@@ -15,7 +15,7 @@ func TestThePullSpyCountsASessionsPullsInEitherNamingMode(t *testing.T) {
 		consumer string
 		session  bool
 	}{
-		{"s-ses_fixed", true}, // control: the fixed mode's name
+		{"s-ses_fixed", true},
 		{bus.SessionConsumerNamePrefix + "~K1VbBnCJxFh0NbXfZVkPzB", true},
 		{"envoy-listener-1~K1VbBnCJxFh0NbXfZVkPzC", false},
 		{"dispatch-delivery", false},

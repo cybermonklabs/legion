@@ -64,18 +64,12 @@ func (h Head) Touched(name string) (Gap, bool) {
 	return Gap{}, false
 }
 
-// holds reports whether the head holds a run named name, of suite suiteID (any suite for 0).
 func (h Head) holds(name string, suiteID int64) bool {
 	return slices.ContainsFunc(h.Runs, func(run cievidence.CheckRun) bool {
 		return run.Name == name && (suiteID == 0 || run.CheckSuiteID == suiteID)
 	})
 }
 
-// headRows reads every row of a head (plan D4) in two arms, each read through an index of its own:
-// the rows under repo's spelling, without case (ci_check_runs_head), and the rows under another
-// spelling whose repository id a row of repo's spelling names (ci_check_runs_repository_head), so
-// a renamed repository's rows stay one head. The id is read in the first index's order, so the
-// first row of the spelling that names one answers it.
 const headRows = `select ` + runColumns + ` from ci_check_runs where lower(repo) = lower($1) and head_sha = $2
 	union all
 	select ` + runColumns + ` from ci_check_runs where head_sha = $2 and lower(repo) <> lower($1) and repository_id = (
@@ -133,8 +127,6 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 	return head, nil
 }
 
-// goneGaps are the gaps of r, a gone run: one for each name of its suite the head holds, or one
-// touching every name where the record knows no name or suite of it.
 func (h Head) goneGaps(r runRow) []Gap {
 	if r.Status == "" || r.CheckSuiteID == 0 {
 		return []Gap{{Reason: GapGone}}

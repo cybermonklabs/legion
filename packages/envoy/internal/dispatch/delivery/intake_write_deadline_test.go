@@ -16,14 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The frozen-write row's ack wait (intakeTuning.ackWait): its holder's maxAckPending (4) times
-// frozenWriteMessageTimeout, plus frozenWriteAckLanding, 5 s. The third message comes back to the
-// holder only at the server's redelivery once that ack wait has passed, which is the row's claim,
-// and the row counts each message handled once, so the ack wait stays far above one handling and
-// its acknowledgement's trip: about 717 ms together at the largest docs/testing/a-test-asserts-no-count-of-work-a-broker-may-repeat.md records ("A test
-// asserts no count of work a broker may repeat"). Both are the server's span, which no clock of
-// this module reaches (INFRA-3149's item 8). The handlers' own deadline is on the holder's clock, a
-// fake the row never moves, so frozenWriteMessageTimeout cuts no handling short.
 const (
 	frozenWriteMessageTimeout = time.Second
 	frozenWriteAckLanding     = time.Second
@@ -62,9 +54,6 @@ const (
 // of a minute (DefaultFlusherTimeout), and the row fails by name at its first check, the deadline in
 // force.
 func TestAWriteFrozenPastTheIntakesWriteDeadlineReconnectsAndLosesNoMessage(t *testing.T) {
-	// Parallel: no verdict reads a clock. The freeze reads no proof that the write is stalled for
-	// good (FreezeWrite rather than HoldStalledWrite): on a loaded runner that proof took longer than
-	// the 5 s deadline, which then ended the write before the proof did, and no write parked again.
 	t.Parallel()
 	tuning := tuningFor(t)
 	tuning.messageTimeout, tuning.ackLanding = frozenWriteMessageTimeout, frozenWriteAckLanding
@@ -77,19 +66,10 @@ func TestAWriteFrozenPastTheIntakesWriteDeadlineReconnectsAndLosesNoMessage(t *t
 	holder := startIntakeProcessWith(t, pool, link.URL(), nil, func(intake *Intake) { intake.clock = fakeIntakeClock() },
 		bus.WithWriteDeadline(IntakeWriteDeadline))
 	conn := holder.client.Connection()
-	// The deadline in force, from the program's own record: the holder's connection's options, whose
-	// FlusherTimeout bus.WithWriteDeadline sets and nats.go sets as each write's socket deadline.
 	if got := conn.Opts.FlusherTimeout; got != IntakeWriteDeadline {
 		t.Fatalf("the holder's NATS connection writes with a deadline of %s (Opts.FlusherTimeout), want production's IntakeWriteDeadline (%s): the holder was not connected with bus.WithWriteDeadline(IntakeWriteDeadline)", got, IntakeWriteDeadline)
 	}
 	awaitBoundDurable(t, publisher)
-	// nats.go calls the connection's ReconnectedCB, the bus's, only once a reconnect has succeeded,
-	// its handshake and the restore of its subscriptions included (nats.go v1.55.0 doReconnect,
-	// nats.go:3621). Its Stats().Reconnects counts each redial whose TCP connect succeeds, before the
-	// handshake (:3578), and a redial whose handshake then fails, on a link still stalled or a server
-	// slow to answer, counts there and dials again: so that count can pass one for a single
-	// reconnect, and this one cannot. The row's wrap counts each reconnect nats.go reports done from
-	// here on, which is where the row's count begins, and then calls the bus's as before.
 	var reconnected atomic.Int64
 	onReconnect := conn.ReconnectHandler()
 	conn.SetReconnectHandler(func(nc *natsgo.Conn) {
@@ -105,9 +85,6 @@ func TestAWriteFrozenPastTheIntakesWriteDeadlineReconnectsAndLosesNoMessage(t *t
 	}
 	awaitEverythingAcknowledged(t, publisher)
 
-	// nats.go reports each disconnect's error to the connection's DisconnectedErrCB, the bus's,
-	// which logs only its class; the row's wrap hands the first one from here on, the frozen
-	// write's, to the row and then calls the bus's as before.
 	disconnected := make(chan error, 1)
 	var firstDisconnect sync.Once
 	reported := conn.DisconnectErrHandler()
@@ -122,8 +99,6 @@ func TestAWriteFrozenPastTheIntakesWriteDeadlineReconnectsAndLosesNoMessage(t *t
 		return
 	}
 	publishMergedPullRequest(t, publisher, numbers[2])
-	// The read waits for nats.go's lock, which the frozen write holds, so it runs on a goroutine of
-	// its own, through the shared wait's form for a helper, and the row waits for its answer.
 	writeEnded := make(chan error, 1)
 	go func() {
 		writeEnded <- testwait.InHelper("the frozen-write row", "the holder's connection to stop reading connected once its frozen write ended",

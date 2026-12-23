@@ -31,19 +31,8 @@ func (p Principal) Valid() bool {
 // binding, a principal and its run; each browser a verified sign-in signed in holds the run in its
 // principal cookie (IssuePrincipalSession), beside its session cookie.
 type PrincipalStore interface {
-	// SignInPrincipal records a verified sign-in through a Cognito sign-in pool and its verified
-	// name, as PeopleStore.SignIn does, and in the same transaction binds principal to email's
-	// browsers, answering the binding's run. The run is the one email's binding already holds when
-	// that binding names principal and no sign-in has written email's row since it was bound; it is
-	// a new one otherwise, so no principal cookie of an earlier binding binds again.
 	SignInPrincipal(ctx context.Context, email, refreshToken, name string, principal Principal) (run string, err error)
-	// SignInSubjectPrincipal records a verified sign-in for a Workspace domain and its verified
-	// name, as PeopleStore.SignInSubject does, and binds principal as SignInPrincipal binds it.
 	SignInSubjectPrincipal(ctx context.Context, email, subject, refreshToken, name string, principal Principal) (run string, err error)
-	// BoundPrincipal is the principal email's binding at run names while it stands: found is false
-	// for a run that is not the binding's, for an address whose row a sign-in has written since the
-	// binding (a sign-in of a build that binds no principal among them), and for an address with no
-	// binding.
 	BoundPrincipal(ctx context.Context, email, run string) (principal Principal, found bool, err error)
 }
 
@@ -52,13 +41,8 @@ const (
 	// durable principal (IssuePrincipalSession). It grants nothing alone: it names a run, and only
 	// beside the exact session cookie it was issued with.
 	PrincipalCookieName = "dprincipal"
-	// principalFormat leads every principal cookie value, so a later shape can be told from this
-	// one.
-	principalFormat = "p1"
-	// principalPurpose is the purpose the principal cookie is signed for (SigningKeys.SignFor): a
-	// key derived for it alone, so no other signed value of Dispatch's (a session cookie, a sign-in
-	// state, a link flow) verifies as one, and the reverse.
-	principalPurpose = "dispatch browser principal v1"
+	principalFormat     = "p1"
+	principalPurpose    = "dispatch browser principal v1"
 )
 
 // IssuePrincipalSession returns the Set-Cookie header values of a verified sign-in: the session
@@ -103,17 +87,11 @@ func PrincipalRunFromRequest(r *http.Request, keys SigningKeys) (string, bool) {
 	return parts[1], true
 }
 
-// principalPayload is what a principal cookie's MAC covers: its format, its run, and the SHA-256 of
-// the session cookie value it binds, so the cookie binds that value byte for byte without carrying
-// it.
 func principalPayload(run, session string) string {
 	digest := sha256.Sum256([]byte(session))
 	return strings.Join([]string{principalFormat, run, base64.RawURLEncoding.EncodeToString(digest[:])}, ".")
 }
 
-// cookieHeader is the Set-Cookie header value of name=value for the whole site, HttpOnly and
-// SameSite=Strict, for maxAge seconds (0 removes it at once), Secure when secure is true: the
-// attributes of every cookie a sign-in sets.
 func cookieHeader(name, value string, maxAge int, secure bool) string {
 	attrs := []string{
 		fmt.Sprintf("%s=%s", name, value),

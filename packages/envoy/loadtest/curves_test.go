@@ -14,12 +14,8 @@ import (
 	"time"
 )
 
-// curveWinStart is the window start of the curves fixtures.
 var curveWinStart = time.Date(2026, 10, 28, 14, 0, 0, 0, time.UTC)
 
-// curveFixture writes the step directory root/name as a cluster step leaves it: summary.json from
-// sum (its config.step set to name), meta.json with a window of the summary's duration, cgroup.json
-// from cg when not nil, and step-failed.json with reasons when there are any.
 func curveFixture(t *testing.T, root, name string, sum summary, cg *cgroupFile, reasons ...stepFailedReason) string {
 	t.Helper()
 	dir := filepath.Join(root, name)
@@ -52,9 +48,6 @@ func writeFixtureJSON(t *testing.T, path string, v any) {
 	}
 }
 
-// withCopyMeta rewrites the step directory's meta.json with the copy a cluster step records
-// (cluster.sh's write_copy_meta): the phase, the reads-only flag and the copy's Postgres tier.
-// It returns dir.
 func withCopyMeta(t *testing.T, dir, phase string, readsOnly bool, pgCPUs string) string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(dir, "meta.json"))
@@ -71,8 +64,6 @@ func withCopyMeta(t *testing.T, dir, phase string, readsOnly bool, pgCPUs string
 	return dir
 }
 
-// withCopyMetaNoPhase rewrites the step directory's meta.json with the copy a run recorded before
-// cluster.sh wrote the phase: the copy's Postgres tier and no phase. It returns dir.
 func withCopyMetaNoPhase(t *testing.T, dir, pgCPUs string) string {
 	t.Helper()
 	var m metaFile
@@ -84,19 +75,12 @@ func withCopyMetaNoPhase(t *testing.T, dir, pgCPUs string) string {
 	return dir
 }
 
-// goodSummary is a 10-minute step at factor f that passes every criterion: all events committed
-// and delivered within 180 ms at p99, every request 2xx at its target, no pool waiter.
 func goodSummary(f float64) summary {
 	const dur = 600.0
 	ev, req := 4*f, 60*f
 	sent := int(req * dur)
 	committed := int(ev * dur)
 	return summary{
-		// Every real step a series drives carries the factor its run was given: 28 of the 30
-		// step directories of INFRA-988's run hold config.loop_factor, and the two that do not
-		// are its baselines, which drove no load of the series at all. A fixture without one
-		// would stand for a file no run writes, so this one carries it (a fixture that means to
-		// be a baseline sets it back to 0).
 		Config: summaryConfig{LoopFactor: f, EventsPerS: ev, RequestsPerS: req, DurationS: dur},
 		Events: eventsSummary{
 			Offered: committed, OfferedPerS: ev, Committed: committed, CommittedPerS: ev,
@@ -120,7 +104,6 @@ func goodSummary(f float64) summary {
 	}
 }
 
-// collapsed is goodSummary(f) whose committed events fell to a tenth of the offered.
 func collapsed(f float64) summary {
 	s := goodSummary(f)
 	s.Events.CommittedPerS = s.Events.OfferedPerS / 10
@@ -128,7 +111,6 @@ func collapsed(f float64) summary {
 	return s
 }
 
-// fixtureCgroup is a cgroup.json at production's limits with Dispatch at dispatchCores.
 func fixtureCgroup(dispatchCores float64) *cgroupFile {
 	role := func(cores, limit float64) cgroupRole {
 		peak, ws, wsMax := cores*1.5, float64(3<<30), int64(4<<30)
@@ -140,7 +122,6 @@ func fixtureCgroup(dispatchCores float64) *cgroupFile {
 	}}
 }
 
-// curves runs loadgen curves on dirs and returns the output directory.
 func curves(t *testing.T, dirs ...string) string {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "curves")
@@ -159,7 +140,6 @@ func readText(t *testing.T, path string) string {
 	return string(b)
 }
 
-// curvesCSV reads curves.csv: the step names in row order, and each step's cells by column.
 func curvesCSV(t *testing.T, out string) ([]string, map[string]map[string]string) {
 	t.Helper()
 	f, err := os.Open(filepath.Join(out, "curves.csv"))
@@ -329,8 +309,6 @@ func TestCurvesWalkTheKneesPastAFailedRow(t *testing.T) {
 		steps = append(steps, inspectCurve(t, clusterSeries, dir))
 	}
 	checkOneKnee(t, steps, steps[2], steps[4])
-	// The bracket (3, 7) has no refinement step in the grid interval 3 to 7; its midpoint 5 is
-	// the failed step's factor, so the factor is 5.5. The old walk refined (3, 5) and asked for 4.
 	if got := readText(t, filepath.Join(out, "refine.txt")); got != "5.5\n" {
 		t.Errorf("refine.txt = %q, want %q", got, "5.5\n")
 	}
@@ -455,7 +433,6 @@ func TestCurvesJudgeTheReadsOnlyControlAndOrderTheRows(t *testing.T) {
 	}
 }
 
-// linearPoints are minutes trendFrom to trendTo of v(hours).
 func linearPoints(v func(h float64) float64) []trendPoint {
 	var pts []trendPoint
 	for m := trendFrom; m < trendTo; m++ {
@@ -539,10 +516,6 @@ func TestCurvesWriteTheHoursTrend(t *testing.T) {
 	}
 }
 
-// olderRunStep rewrites dir's summary.json and samples.json as a run did before the sampler read
-// the heap profile: resources.heap_inuse_mib (runtime.MemStats HeapInuse) and no heap_live_mib,
-// and samples whose heap_inuse (with heap_alloc and heap_sys) each sample read itself, with no
-// heap_at. ss gives each sample's time and its heap_inuse in MiB.
 func olderRunStep(t *testing.T, dir string, heap stat, ss map[time.Time]float64) {
 	t.Helper()
 	var sum map[string]any
@@ -582,7 +555,6 @@ func TestHeapOfAnOlderRunRendersUnderItsOwnLabel(t *testing.T) {
 			}
 		}
 	}
-	// The hour: an older run's samples.json, with heap_inuse in the samples themselves.
 	hour := goodSummary(10)
 	hour.Config.DurationS = 3600
 	hourDir := curveFixture(t, t.TempDir(), "10x-hour", hour, fixtureCgroup(2))
@@ -611,8 +583,6 @@ func TestCgroupMergeGivesEachMinute(t *testing.T) {
 			t.Errorf("minute %d: %+v, want 2 cores and 2 GiB", i, m)
 		}
 	}
-	// The samples are at :02, :07, ... of each minute; the hole drops 12:03:02 to 12:03:42, so the
-	// pair 12:02:57-12:03:47 is 50 s apart and reaches into minute 2.
 	hole := func(at time.Time) bool {
 		return at.After(curveCGStart.Add(180*time.Second)) && at.Before(curveCGStart.Add(225*time.Second))
 	}
@@ -625,8 +595,6 @@ func TestCgroupMergeGivesEachMinute(t *testing.T) {
 	}
 }
 
-// loopCurves runs loadgen curves on dirs under the spec loop's series rule and returns the output
-// directory.
 func loopCurves(t *testing.T, dirs ...string) string {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "curves")
@@ -636,9 +604,6 @@ func loopCurves(t *testing.T, dirs ...string) string {
 	return out
 }
 
-// withCloudSQLCPU writes the step directory's cloudsql-cpu.json as loadgen cloudsql-cpu leaves
-// it: the instance's CPU over the window, as a fraction of its vCPUs and as cores of them. It
-// returns dir.
 func withCloudSQLCPU(t *testing.T, dir string, coresMean, limitCores float64) string {
 	t.Helper()
 	writeFixtureJSON(t, filepath.Join(dir, "cloudsql-cpu.json"), cloudsqlCPUFile{
@@ -651,8 +616,6 @@ func withCloudSQLCPU(t *testing.T, dir string, coresMean, limitCores float64) st
 	return dir
 }
 
-// generatorCgroup is fixtureCgroup(2) with the generator VM's own series beside the containers:
-// the role loadgen vm-sample gives a machine, at share of its processors.
 func generatorCgroup(role string, share, processors float64) *cgroupFile {
 	cg := fixtureCgroup(2)
 	cores := share * processors
@@ -660,8 +623,6 @@ func generatorCgroup(role string, share, processors float64) *cgroupFile {
 	return cg
 }
 
-// generatorStep is a step at factor f whose run names role as its generator, with that generator
-// at share of its processors.
 func generatorStep(t *testing.T, root, name string, f, share float64, role string) string {
 	t.Helper()
 	sum := goodSummary(f)
@@ -669,15 +630,8 @@ func generatorStep(t *testing.T, root, name string, f, share float64, role strin
 	return curveFixture(t, root, name, sum, generatorCgroup(role, share, 8))
 }
 
-// loopGenerator is the generator role a loop-series fixture records. vm.sh gives every step of
-// the deployment one (-generator-role vm-<host>, vm/vm.sh:2545), and the void rule voids a step
-// of that series whose files show nothing of its generator (curves.go markVoid), so a fixture
-// meant to be judged carries the role and the sampler series behind it.
 const loopGenerator = "vm-gen"
 
-// loopFixture is curveFixture for a step of the loop series: sum names loopGenerator as its
-// generator and cg holds that role at a fifth of its 8 processors, well under generatorStarved,
-// so the step is judged on its own numbers rather than voided for want of a generator reading.
 func loopFixture(t *testing.T, root, name string, sum summary, cg *cgroupFile) string {
 	t.Helper()
 	sum.Config.GeneratorRole = loopGenerator
@@ -712,12 +666,6 @@ func TestCurvesTakeTheLoopFactorOfAStepThatCarriesOne(t *testing.T) {
 	if rows["6x-loop"]["factor"] != "6" || rows["6x-loop"]["kind"] != "grid" {
 		t.Errorf("the loop step reads at factor %q as a %q step, want 6 and grid", rows["6x-loop"]["factor"], rows["6x-loop"]["kind"])
 	}
-	// The two series read a step with no loop factor differently, and the difference is the
-	// defect this pair pins: the cluster series needs the requests-over-60 division, since that
-	// is how a cluster step's factor is known at all, while the loop series has to read such a
-	// step as no load of its own. Before this, a loop-series baseline
-	// offering exactly 60 requests a second read as "factor 1" in CURVES.md and curves.csv, in
-	// the same table as a 1x step that failed at that factor (INFRA-988).
 	noLoop := summaryConfig{RequestsPerS: 60, EventsPerS: 4}
 	if got := clusterSeries.stepFactor(noLoop); got != 1 {
 		t.Errorf("the cluster series reads a step with no loop factor at %v, want 1: its steps are scaled against a 1x baseline of 60 requests a second", got)
@@ -859,8 +807,6 @@ func TestCurvesVoidAStepWhoseGeneratorWasStarved(t *testing.T) {
 			t.Errorf("curves.csv %s: void %q passes %q; want %q and %q", c.step, rows[c.step]["void"], rows[c.step]["passes"], c.void, c.passes)
 		}
 	}
-	// Only the run knows which machine sent the load, so a role no series was sampled for is an
-	// error and not a step that can never be void.
 	lost := goodSummary(1)
 	lost.Config.GeneratorRole = "vm-gen9"
 	err := runCurves([]string{"-out", filepath.Join(t.TempDir(), "curves"), "-series", loopSeries.name,
@@ -1025,9 +971,6 @@ func TestCurvesFailACgroupJSONThatDidNotSampleDispatch(t *testing.T) {
 		}
 	}
 
-	// A file of no role at all is read under the cluster series, which has no void rule: under
-	// the loop's, a step with a generator role its cgroup.json holds no series for is an error
-	// and a step with no generator role is void, so neither reaches the two criteria.
 	empty := fixtureCgroup(2)
 	empty.Roles = map[string]cgroupRole{}
 	_, cluster := curvesCSV(t, curves(t, curveFixture(t, t.TempDir(), "1x", goodSummary(1), empty)))
@@ -1057,7 +1000,6 @@ func TestCurvesVoidAStepThatRecordedNoGenerator(t *testing.T) {
 	if got := rows["2x"]; got["passes"] != "true" || got["void"] != "" {
 		t.Errorf("the step whose generator kept up reads passes %q, void %q; want true and no reason", got["passes"], got["void"])
 	}
-	// The cluster series has no void rule, so its steps are judged as they always were.
 	_, cluster := curvesCSV(t, curves(t, curveFixture(t, t.TempDir(), "1x", goodSummary(1), fixtureCgroup(2))))
 	if got := cluster["1x"]["passes"]; got != "true" {
 		t.Errorf("the cluster series reads a step with no generator role as %q, want true", got)

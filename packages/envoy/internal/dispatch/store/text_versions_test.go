@@ -10,18 +10,12 @@ import (
 	"time"
 )
 
-// searchTextVersionsVersion creates the keyword table and its fill's cursor row's table.
 const searchTextVersionsVersion = 20261120021308
 
-// searchTextVersionsSpecVersion creates the issue versions' spec vector marks and keyword process
-// registration tables, and adds search_text_versions_fill.token.
 const searchTextVersionsSpecVersion = 20261202072449
 
-// textVersionsTestLayout is the layout a cut is written in, to the microsecond in UTC, spelled
-// here rather than read from the code under test.
 const textVersionsTestLayout = "2006-01-02T15:04:05.000000Z"
 
-// textVersionsLiteral is the literal a cut is written into the relation as.
 func textVersionsLiteral(cut time.Time) string {
 	return "'" + cut.UTC().Format(textVersionsTestLayout) + "'::timestamptz"
 }
@@ -102,7 +96,6 @@ func TestNoMigrationWritesAKeywordVersion(t *testing.T) {
 	).Scan(&issues, &comments, &messages, &asks, &events, &versions, &cursors); err != nil {
 		t.Fatalf("count the rows: %v", err)
 	}
-	// The seed is still there, so the migration ran over items it could have written versions of.
 	if issues != 1 || comments != 1 || messages != 1 || asks != 1 || events != 4 {
 		t.Fatalf("seeded rows after the migration: %d issues, %d comments, %d messages, %d asks, %d events; want 1, 1, 1, 1 and 4",
 			issues, comments, messages, asks, events)
@@ -111,7 +104,6 @@ func TestNoMigrationWritesAKeywordVersion(t *testing.T) {
 		t.Fatalf("after %d: search_text_versions holds %d rows and search_text_versions_fill %d, want none", searchTextVersionsVersion, versions, cursors)
 	}
 
-	// The issue's version, as the fill writes it: whole, from the event's title.
 	if _, err := store.Pool.Exec(ctx, `
 		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
 		select 'issue', 'CORE-1', 'CORE-1', 'CORE', e.id, e.seq, e.created_at, e.payload->>'title', 'event',
@@ -204,8 +196,6 @@ func TestTheKeywordRelationGivesOneVersionPerItemAtEachTime(t *testing.T) {
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
 	base := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
-	// Starts fall on odd microseconds, so a cut written to the second, or rounded, would read
-	// the microsecond before a start as the start itself.
 	start := func(minute int) time.Time {
 		return base.Add(time.Duration(minute)*time.Minute + 123457*time.Microsecond)
 	}
@@ -432,7 +422,6 @@ func TestTheKeywordRelationUsesItsIndexes(t *testing.T) {
 	if !strings.Contains(plan, "search_text_versions_item_start") && !strings.Contains(plan, "search_text_versions_pkey") {
 		t.Errorf("the test for a later version reads neither search_text_versions_item_start nor search_text_versions_pkey:\n%s", plan)
 	}
-	// Looked up by the item, rather than read whole and matched afterwards.
 	if !strings.Contains(plan, "(id = v.id)") {
 		t.Errorf("the test for a later version does not look its item up in the index:\n%s", plan)
 	}
@@ -444,7 +433,6 @@ func TestTextVersionsAtRefusesACutPastTheReach(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
-	// The refusal's words, at the times the contract spells them.
 	example := &TextVersionsNotReachedError{
 		Cut:     time.Date(2026, 11, 19, 21, 0, 0, 0, time.UTC),
 		Reach:   time.Date(2026, 11, 19, 20, 0, 0, 0, time.UTC),
@@ -458,7 +446,6 @@ func TestTextVersionsAtRefusesACutPastTheReach(t *testing.T) {
 	reach := databaseNow(t, store.Pool).UTC().Add(-time.Hour).Truncate(time.Microsecond)
 	past := reach.Add(time.Microsecond)
 
-	// No cursor row: the fill has reached no time.
 	var refusal *TextVersionsNotReachedError
 	if _, err := store.TextVersionsAt(ctx, reach); !errors.As(err, &refusal) || refusal.Reached {
 		t.Fatalf("TextVersionsAt with no cursor row = %v, want a refusal that has reached nothing", err)
@@ -470,11 +457,6 @@ func TestTextVersionsAtRefusesACutPastTheReach(t *testing.T) {
 		t.Fatalf("TextVersionsReach with no cursor row = reached %v, %v; want nothing reached", reached, err)
 	}
 
-	// A cursor row storing the reach, and above its cursor an event written one microsecond past
-	// the reach, which the fill has not written. A cut past the stored reach makes TextVersionsAt
-	// compute the reach again, and on a quiet database that would come to about now - 1 s, past
-	// every cut this test asks for; the unwritten event holds the computed reach before its own
-	// created_at, at the stored reach, so the refusal below is the fill's and not the clock's.
 	seedCoreWithADefaultAssignee(t, store)
 	if _, err := store.Pool.Exec(ctx, `
 		insert into events (project_key, seq, type, actor, payload, notify, created_at)
@@ -486,8 +468,6 @@ func TestTextVersionsAtRefusesACutPastTheReach(t *testing.T) {
 		t.Fatalf("store the fill's cursor and reach: %v", err)
 	}
 
-	// A cursor row that earlier rules wrote lacks the rows of the events those rules passed, so it
-	// has reached no time, even a cut at its stored reach, until the fill reads them again.
 	refusal = nil
 	if _, err := store.TextVersionsAt(ctx, reach); !errors.As(err, &refusal) || refusal.Reached {
 		t.Fatalf("TextVersionsAt at the reach of a row of rules %d = %v, want a refusal that has reached nothing", TextVersionsRules-1, err)
@@ -513,8 +493,6 @@ func TestTextVersionsAtRefusesACutPastTheReach(t *testing.T) {
 		t.Errorf("Error() = %q, want %q", got, want)
 	}
 
-	// A cut at the reach, given in another zone, is answered, and the relation is written at it in
-	// UTC; so is a cut inside the reach's microsecond, which the SQL writes as the reach.
 	for _, cut := range []time.Time{reach.In(time.FixedZone("UTC-8", -8*60*60)), reach.Add(999 * time.Nanosecond)} {
 		versions, err := store.TextVersionsAt(ctx, cut)
 		if err != nil {
@@ -525,8 +503,6 @@ func TestTextVersionsAtRefusesACutPastTheReach(t *testing.T) {
 		}
 	}
 
-	// Once the fill has written the event and moved its cursor past it, storing no later reach,
-	// the same cut past the stored reach is answered: the reach computed again passes it.
 	if _, err := store.Pool.Exec(ctx, `update search_text_versions_fill set event_id = (select max(id) from events)`); err != nil {
 		t.Fatalf("move the cursor past the event: %v", err)
 	}
@@ -555,8 +531,6 @@ func TestAVersionRowAnswersItsWholeVector(t *testing.T) {
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
 	seedCoreWithADefaultAssignee(t, store)
-	// Four issues, each with its spec, whose title shares words with the spec: a narrowed row
-	// keeps the title's positions of them alone.
 	if _, err := store.Pool.Exec(ctx, `
 		with issues as (
 		       insert into issues (key, project_key, number, title, created_by, rank)
@@ -603,8 +577,6 @@ func TestAVersionRowAnswersItsWholeVector(t *testing.T) {
 		t.Fatalf("mark the issue versions: %v", err)
 	}
 
-	// Each version's stored vector, its whole vector, and whether the whole vector recomposes from
-	// its spec version's vector, as the pass compares them.
 	type vectors struct {
 		stored, whole string
 		recomposes    bool

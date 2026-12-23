@@ -1,8 +1,3 @@
-// What the role publish route answers a caller's repeat under the same idempotency_key: the
-// stream keeps the first forward on the holder's agent subject and stores no second one, so the
-// 200 is that stored forward, with duplicate and without the forward mark on its dedupe key, and
-// never the new envelope the route built for the repeat.
-
 package main
 
 import (
@@ -147,8 +142,6 @@ func TestARolePublishRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testi
 		}
 	})
 
-	// keptRole publishes twice under one key to a role nobody claims, the second time with a body of
-	// its own, and returns both 202 answers and the copy the role's kept lane holds.
 	keptRole := func(t *testing.T) (first, repeat heldAnswer, kept contracts.Envelope) {
 		t.Helper()
 		role := "role-repeat-unclaimed-" + id.New()
@@ -159,8 +152,6 @@ func TestARolePublishRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testi
 			map[string]any{"idempotency_key": key["idempotency_key"], "message": "the repeat's own body"}))
 		return first, repeat, heldCopy(t, rig.harness.client, bus.KeptRoleSubject(role))
 	}
-	// requireKept fails unless answer is a 202 with kept: true whose envelope is kept, field for
-	// field, and whose duplicate is duplicate.
 	requireKept := func(t *testing.T, what string, answer heldAnswer, kept contracts.Envelope, duplicate bool) {
 		t.Helper()
 		answer.requireStatus(t, what, http.StatusAccepted)
@@ -172,8 +163,6 @@ func TestARolePublishRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testi
 		}
 	}
 
-	// The keep already answered a repeat with its kept copy before this change (roleSend.kept), so
-	// this row holds at main and with the change.
 	t.Run("control: a publish and its repeat to a role nobody claims answer 202 with the kept copy", func(t *testing.T) {
 		first, repeat, kept := keptRole(t)
 		requireKept(t, "the first publish to the unclaimed role", first, kept, false)
@@ -239,8 +228,6 @@ func TestARoleRepeatFromTheSenderThatTookTheRoleAnswersTheStoredForward(t *testi
 		heldForward(t, rig.harness.client, bob)
 	})
 
-	// The record is of the request, not the key alone: the same sender's forward of the same key to
-	// another role is another request, and the repeat to the first role answers that role's forward.
 	t.Run("case: the sender's repeat to a role it took answers that role's forward, not another role's under the same key", func(t *testing.T) {
 		roleA, roleB := "role-echo-cross-a-"+id.New(), "role-echo-cross-b-"+id.New()
 		bob, carol := "ses_role_echo_cross_bob_"+id.New(), "ses_role_echo_cross_carol_"+id.New()
@@ -258,10 +245,7 @@ func TestARoleRepeatFromTheSenderThatTookTheRoleAnswersTheStoredForward(t *testi
 	})
 
 	for _, row := range []struct {
-		name string
-		// other is whether the second request is another sender's to role A, rather than the
-		// first sender's to role B; forward is whether the route's record of the key is cleared
-		// first, so the second request is forwarded again rather than answered from the record.
+		name           string
 		other, forward bool
 	}{
 		{"case: another sender's repeat the record answered, repeated after it took the role, learns only that the key is taken", true, false},
@@ -284,9 +268,6 @@ func TestARoleRepeatFromTheSenderThatTookTheRoleAnswersTheStoredForward(t *testi
 			if row.other {
 				second, role, who = "ses_role_echo_recorded_mallory_"+id.New(), roleA, "Mallory's request to role A"
 			}
-			// answers fails unless answer is what second, whose client reads the key-taken
-			// answer, gets for the stored forward: the key taken for another sender, the whole
-			// forward with duplicate for its own.
 			answers := func(what string, answer heldAnswer) {
 				t.Helper()
 				if row.other {

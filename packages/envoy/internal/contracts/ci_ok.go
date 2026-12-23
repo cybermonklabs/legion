@@ -5,9 +5,6 @@ import (
 	"time"
 )
 
-// ciOKCheck is the name of the verdict job of cybermonklabs/legion's .github/workflows/ci.yaml,
-// which needs every other job of its run and judges them (mergebot.CIOKCheck, the check the merge
-// bot requires).
 const ciOKCheck = "ci-ok"
 
 // NamesCIOK reports whether name, a check run's name or a `ci_check` trimmed as the rules read it,

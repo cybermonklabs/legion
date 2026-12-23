@@ -12,10 +12,6 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
-// schemaCase is one row of testdata/schema-cases.json: the data of one document, whether the
-// schema takes it, and the JSON pointer of each place where it refuses it, "" for the node. The
-// TypeScript test of the schema (packages/dispatch/e2e/__tests__/spec-node-schema.test.ts) reads
-// the same table, so the two validators read the schema the same way.
 type schemaCase struct {
 	Name  string          `json:"name"`
 	Node  json.RawMessage `json:"node"`

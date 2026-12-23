@@ -35,8 +35,7 @@ func TestAProjectWriteTakesTheOwnerLockBeforeTheRow(t *testing.T) {
 		name    string
 		project string
 		run     func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error
-		// held is what the lock's holder writes once the write waits on the lock.
-		held func(ctx context.Context, tx pgx.Tx, ev *events.Broker, key string) error
+		held    func(ctx context.Context, tx pgx.Tx, ev *events.Broker, key string) error
 	}{
 		{"SetOwner", "PUB", func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error {
 			_, _, err := SetOwner(ctx, tx, ev, "PUB", carol, by)
@@ -50,8 +49,6 @@ func TestAProjectWriteTakesTheOwnerLockBeforeTheRow(t *testing.T) {
 			_, _, err := SetSlackChannels(ctx, tx, ev, "PUB", []string{"C012345678"}, by, nil)
 			return err
 		}, writeProjectRow},
-		// The holder lists carol itself, so the write, reading the list after the lock, finds
-		// her listed and writes no second row.
 		{"AddPrincipal", "PUB", func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error {
 			_, _, err := AddPrincipal(ctx, tx, ev, "PUB", PrincipalPerson, carol, by)
 			return err
@@ -59,8 +56,6 @@ func TestAProjectWriteTakesTheOwnerLockBeforeTheRow(t *testing.T) {
 			_, _, err := AddPrincipal(ctx, tx, ev, key, PrincipalPerson, carol, by)
 			return err
 		}},
-		// The holder takes carol off PRIV itself, so the write, reading the list after the lock,
-		// finds nothing to take off.
 		{"RemovePrincipal", "PRIV", func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error {
 			_, _, err := RemovePrincipal(ctx, tx, ev, "PRIV", PrincipalPerson, carol, by)
 			return err

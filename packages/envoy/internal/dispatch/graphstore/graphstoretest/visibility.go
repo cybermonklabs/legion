@@ -5,8 +5,6 @@ import (
 	"fmt"
 )
 
-// The visibilities a node is written under, copies of graphstore.VisibilityProject and
-// graphstore.VisibilityAuthor.
 const (
 	visibilityProject = "project"
 	visibilityAuthor  = "author"

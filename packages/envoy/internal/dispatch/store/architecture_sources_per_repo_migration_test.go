@@ -8,13 +8,8 @@ import (
 	"github.com/jackc/pgerrcode"
 )
 
-// architectureSourcesPerRepoVersion is the migration that lets a project hold one architecture
-// source per repository and records which source projects each component (INFRA-391).
 const architectureSourcesPerRepoVersion = 117
 
-// seedSingleSourceProject seeds, at the schema before the migration, project CORE as the earlier
-// release left it: one imported source, its snapshot, components api and store with api depending
-// on store, and CORE-1 attached to api.
 func seedSingleSourceProject(t *testing.T, store *Store) {
 	t.Helper()
 	if _, err := store.Pool.Exec(context.Background(), `
@@ -35,9 +30,6 @@ func seedSingleSourceProject(t *testing.T, store *Store) {
 	}
 }
 
-// architectureState reads every row the migration must leave as it found it, as text: the source
-// without its new id, each component without its new source_id, the dependency edges, the
-// snapshots, the attachments and the component arms of graph_edges.
 func architectureState(t *testing.T, store *Store) string {
 	t.Helper()
 	var state string

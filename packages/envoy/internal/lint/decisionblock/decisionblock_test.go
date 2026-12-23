@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
-// census is the rows' census: the testdata's ask route exempt, its handoff's /api/v2 route exempt
-// though it checks its body, a route the testdata does not serve exempt, and the comment, message
-// and broadcast writes seen.
 var census = Census{
 	Exempt: []Exemption{
 		{"POST /api/v1/asks", "asks are left alone"},
@@ -23,15 +20,10 @@ var census = Census{
 	Sees: []string{"POST /api/v1/comments", "POST /api/v2/messages", "POST /api/v2/broadcasts"},
 }
 
-// roots are the testdata's roots that hold api: a main package, a test package whose test imports
-// api, and api's own test variant, whose test file declares a route.
 var roots = []string{"github.com/sjawhar/envoy/cmd/server", "github.com/sjawhar/envoy/internal/dispatch/apitest", "github.com/sjawhar/envoy/internal/dispatch/api"}
 
-// rootNames are the roots as reported names their passes.
 var rootNames = []string{"cmd/server", "internal/dispatch/api [internal/dispatch/api.test]", "internal/dispatch/apitest [internal/dispatch/apitest.test]"}
 
-// unchecked is the report of a route that takes a body string and reaches no check, at the line
-// of its declaration in routes_table.go, as root reports it.
 func unchecked(root string, line int, route string) string {
 	return fmt.Sprintf("%s: internal/dispatch/api/routes_table.go:%d: decisionblock: %s takes a body string a person reads and never reaches api.blockBoundError(itemblocks.Check(...)), so it stores an ask block unrefused", root, line, route)
 }

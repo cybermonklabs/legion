@@ -1,11 +1,5 @@
 package main
 
-// private_projects_test.go holds the private rule (private_projects.go) on a shared listener: the
-// rig of a listener in no edge mode (newEdgeRigServing with no project), with real broker-token
-// admission, whose copy of the private projects reads the bucket Dispatch writes on the rig's own
-// bus. Each refusal row has controls beside it that the same request passes: the same project
-// public, a token that names it, and a caller that presents no broker token.
-
 import (
 	"context"
 	"encoding/json"
@@ -37,38 +31,22 @@ import (
 const (
 	privOwner    = "ses_priv_owner"
 	privIntruder = "ses_infra_intruder"
-	privRole     = "legion-priv-priv-7-architect" // contracts.RoleProject: PRIV
+	privRole     = "legion-priv-priv-7-architect"
 	privTopic    = "notifications.dispatch.issue.PRIV.>"
 	privShared   = "private-rule-shared-token"
 )
 
-// privateRig is a shared listener's rig whose copy of the private projects reads the rig's bus,
-// held by its routes and its relays alike, as main holds one copy for both. Its routes keep a
-// known-session store, so a stopped session is read and sent to as a deployed listener reads it,
-// and raise their wake reports through a reporter of their own (newRigWakeReporter), which wakes
-// reads.
 type privateRig struct {
 	*edgeRig
-	private *privateProjects
-	bucket  natsgo.KeyValue
-	// shared is the rig's routes behind the shared bearer beside broker tokens, as a listener
-	// configured with ENVOY_API_TOKEN serves them, and identity the routes behind a cluster's
-	// projected identity tokens (ENVOY_OIDC_ISSUER), which issuer mints.
+	private          *privateProjects
+	bucket           natsgo.KeyValue
 	shared, identity http.Handler
 	issuer           clusterIssuer
-	// brokers is the rig's broker-token credential, which every handler of its routes checks.
-	brokers *brokerTokens
-	// met holds envoy_private_frames_withheld_total, the relay's count of the frames it dropped.
-	met   *metrics.Registry
-	wakes *natsgo.Subscription
+	brokers          *brokerTokens
+	met              *metrics.Registry
+	wakes            *natsgo.Subscription
 }
 
-// privateRigOptions are what a row sets on the rig's copy and relays before its routes and relays
-// take them: now, the copy's clock where it is not the wall clock's; unread, a copy the rig reads
-// nothing into, so it holds no list until the row's own read; noBucket, a hub with no provisioned
-// private-projects bucket, which the row creates (createBucket), and which implies unread; and
-// nakDelay, the first wait of a frame the relay gives back, production's where
-// it is zero.
 type privateRigOptions struct {
 	now      func() time.Time
 	unread   bool
@@ -83,8 +61,6 @@ func newPrivateRig(t *testing.T) *privateRig {
 
 func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 	t.Helper()
-	// The relays take the copy before they start, as main gives it to them; the copy reads the
-	// rig's connection, which exists only once the rig does, and nothing reads it before p.read.
 	var conn func() *natsgo.Conn
 	private := newPrivateProjects(func() *natsgo.Conn { return conn() }, logging.New("test"))
 	if options.now != nil {
@@ -115,16 +91,11 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 	return p
 }
 
-// createBucket creates the private projects' bucket on the rig's hub as Dispatch's writer leaves
-// it after a pass: no project private, and the writer's completion marker
-// (bus.PrivateProjectsSyncedKey) present.
 func (p *privateRig) createBucket(t *testing.T) {
 	t.Helper()
 	p.bucket = createSyncedBucket(t, p.harness.client.JS())
 }
 
-// createSyncedBucket creates the private projects' bucket with js and puts the writer's completion
-// marker in it, as a writer's finished pass does.
 func createSyncedBucket(t *testing.T, js natsgo.JetStreamContext) natsgo.KeyValue {
 	t.Helper()
 	bucket, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.PrivateProjectsBucket, Storage: natsgo.MemoryStorage})
@@ -137,10 +108,6 @@ func createSyncedBucket(t *testing.T, js natsgo.JetStreamContext) natsgo.KeyValu
 	return bucket
 }
 
-// rebuildRoutes registers the rig's routes again over its deps and puts each credential's handler
-// in front of them, as main registers them once the copy and the known-session store exist: the
-// session list and the interest routes take both when they are built, so a row that changes either
-// rebuilds them.
 func (p *privateRig) rebuildRoutes() {
 	logger := p.harness.config.logger
 	p.mux = http.NewServeMux()
@@ -150,8 +117,6 @@ func (p *privateRig) rebuildRoutes() {
 	p.identity = apiAuth(listenerAPIAuth{verifier: p.issuer.verifier, brokers: p.brokers, logger: logger}, p.mux)
 }
 
-// withheld is envoy_private_frames_withheld_total{reason=...} as the listener's /metrics renders
-// it, -1 for no series.
 func (p *privateRig) withheld(t *testing.T, reason string) int64 {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -159,8 +124,6 @@ func (p *privateRig) withheld(t *testing.T, reason string) int64 {
 	return counterValue(t, recorder.Body.String(), `envoy_private_frames_withheld_total{reason="`+reason+`"}`)
 }
 
-// makePrivate writes project's key as Dispatch does while the project is private, and has the
-// copy read it.
 func (p *privateRig) makePrivate(t *testing.T, project string) {
 	t.Helper()
 	if _, err := p.bucket.Put(project, []byte("private")); err != nil {
@@ -172,8 +135,6 @@ func (p *privateRig) makePrivate(t *testing.T, project string) {
 	}
 }
 
-// makePublic deletes project's key as Dispatch does once the project is public, and has the copy
-// read it.
 func (p *privateRig) makePublic(t *testing.T, project string) {
 	t.Helper()
 	if err := p.bucket.Delete(project); err != nil {
@@ -185,7 +146,6 @@ func (p *privateRig) makePublic(t *testing.T, project string) {
 	}
 }
 
-// read runs one pass of the copy and requires a list it may act on.
 func (p *privateRig) read(t *testing.T) {
 	t.Helper()
 	p.private.refresh(t.Context())
@@ -194,9 +154,6 @@ func (p *privateRig) read(t *testing.T) {
 	}
 }
 
-// services are the credentials that present no broker token, each as a function sending one
-// request on it: the shared bearer, a cluster's projected identity token, and open loopback, a
-// request with no credential to a listener that requires none.
 func (p *privateRig) services(t *testing.T) map[string]func(method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	send := func(handler http.Handler, authorization string) func(method, path, body string) *httptest.ResponseRecorder {
@@ -222,7 +179,6 @@ func (p *privateRig) services(t *testing.T) map[string]func(method, path, body s
 	}
 }
 
-// callShared sends one request on the shared bearer, a service credential.
 func (p *privateRig) callShared(t *testing.T, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -234,20 +190,17 @@ func (p *privateRig) callShared(t *testing.T, method, path, body string) *httpte
 	return recorder
 }
 
-// claimAs claims role for session as a hard claim, last claim wins.
 func (p *privateRig) claimAs(t *testing.T, token, session, role string) *httptest.ResponseRecorder {
 	t.Helper()
 	return p.call(t, http.MethodPost, token, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, session, role))
 }
 
-// sendTo sends one direct message from the INFRA session to target, under token.
 func (p *privateRig) sendTo(t *testing.T, token, target string) *httptest.ResponseRecorder {
 	t.Helper()
 	return p.call(t, http.MethodPost, token, "/v1/messages/send",
 		fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"for PRIV's session"}`, target, privIntruder))
 }
 
-// listed is GET /v1/sessions as recorder answered it, by session id.
 func listed(t *testing.T, recorder *httptest.ResponseRecorder) map[string]listenerwire.SessionInfo {
 	t.Helper()
 	requireStatus(t, recorder, http.StatusOK, "GET /v1/sessions")
@@ -262,16 +215,12 @@ func listed(t *testing.T, recorder *httptest.ResponseRecorder) map[string]listen
 	return byID
 }
 
-// serviceSession registers a session on the shared bearer, which follows PRIV's issues and claims
-// PRIV's role: a service session, which the rule does not hold, but whose row shows PRIV's role and
-// topic to every reader.
 func (p *privateRig) serviceSession(t *testing.T, sessionID string) {
 	t.Helper()
 	requireStatus(t, p.callShared(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1", privTopic)), http.StatusOK, "the service session's registration")
 	requireStatus(t, p.callShared(t, http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, sessionID, privRole)), http.StatusOK, "the service session's claim")
 }
 
-// holder is the session the claim of role names.
 func (p *privateRig) holder(t *testing.T, role string) string {
 	t.Helper()
 	held, err := p.deps.registry.RoleClaim(t.Context(), role)
@@ -281,8 +230,6 @@ func (p *privateRig) holder(t *testing.T, role string) string {
 	return held.HolderSessionID
 }
 
-// ownedPrivRole registers PRIV's own session and has it hold privRole, and registers the INFRA
-// session; it returns the two tokens.
 func (p *privateRig) ownedPrivRole(t *testing.T) (owner, intruder string) {
 	t.Helper()
 	owner, intruder = p.namedToken(privOwner, "PRIV"), p.namedToken(privIntruder, "INFRA")
@@ -406,7 +353,6 @@ func TestAPublishToAPrivateProjectsRoleLaneIsRefusedToATokenThatDoesNotNameIt(t 
 	publish := func(rig *privateRig, token, topic string) *httptest.ResponseRecorder {
 		return rig.call(t, http.MethodPost, token, "/v1/messages/publish", body(topic))
 	}
-	// reaches requires answer to be a publish PRIV's holder, standIn, receives next.
 	reaches := func(t *testing.T, standIn *sessionStandIn, answer *httptest.ResponseRecorder, asked string) {
 		t.Helper()
 		requireStatus(t, answer, http.StatusOK, asked)
@@ -647,7 +593,6 @@ func TestAPrivateProjectsSessionsRolesAndTopicsAreHiddenFromATokenThatDoesNotNam
 func TestASendToAPrivateProjectsSessionIsRefusedToATokenThatDoesNotNameIt(t *testing.T) {
 	t.Parallel()
 	message := fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"for PRIV's session"}`, privOwner, privIntruder)
-	// reaches requires answer to be a send PRIV's session, standIn, receives next.
 	reaches := func(t *testing.T, standIn *sessionStandIn, answer *httptest.ResponseRecorder, asked string) {
 		t.Helper()
 		requireStatus(t, answer, http.StatusOK, asked)
@@ -716,8 +661,6 @@ func TestWhatTheCopyReadsFromEachBucketAHubCanHold(t *testing.T) {
 		testnats.StaticUser{NKey: staticPublic, Publish: static.Publish, Subscribe: static.Subscribe},
 		testnats.StaticUser{NKey: calloutPublic, Publish: callout.Publish, Subscribe: callout.Subscribe},
 	), []string{"-js"}, false)
-	// Each reader connects through the bus, as the listener's client does: the bus names a publish
-	// the server's grant refuses (bus.ErrPublishDenied) only on a connection a client owns.
 	connect := func(seed string) *natsgo.Conn {
 		client, err := bus.Connect([]string{uri}, bus.WithEnvironment(func(key string) (string, bool) {
 			if key == bus.NkeySeedEnvVar {
@@ -813,7 +756,6 @@ func TestAColdListenerActsAsBeforeUntilTheFirstSyncedListing(t *testing.T) {
 	requireStatus(t, rig.subscribe(t, token, claimant), http.StatusOK, "the claimant's registration")
 	requireStatus(t, rig.claimAs(t, token, claimant, "legion-pub-pub-1-architect"), http.StatusOK, "the INFRA token's claim of a PUB role over an absent bucket")
 	requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(service, "epoch-1")), http.StatusOK, "the service's registration")
-	// The provisioner has created the bucket, but the writer has not put its completion marker.
 	if _, err := rig.harness.client.JS().CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.PrivateProjectsBucket, Storage: natsgo.MemoryStorage}); err != nil {
 		t.Fatalf("create %s: %v", bus.PrivateProjectsBucket, err)
 	}
@@ -825,7 +767,6 @@ func TestAColdListenerActsAsBeforeUntilTheFirstSyncedListing(t *testing.T) {
 	requireStatus(t, rig.claimAs(t, token, claimant, "legion-pub-pub-2-architect"), http.StatusOK, "the INFRA token's claim of a PUB role over an unfinished bucket")
 	requireStatus(t, rig.claimAs(t, token, claimant, "legion-infra-infra-1-architect"), http.StatusOK, "control: the INFRA token's claim of INFRA's role")
 	requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, service, "legion-pub-pub-3-architect")), http.StatusOK, "control: the shared bearer's claim of a PUB role")
-	// A bucket removed before the first synced listing is still absent.
 	if err := rig.harness.client.JS().DeleteKeyValue(bus.PrivateProjectsBucket); err != nil {
 		t.Fatalf("delete %s: %v", bus.PrivateProjectsBucket, err)
 	}
@@ -1090,7 +1031,6 @@ func TestARoleHeldByAPrivateProjectsSessionReadsAsUnclaimed(t *testing.T) {
 	})
 }
 
-// interestRows is GET of path as answer answered it, by session id.
 func readInterestRows(t *testing.T, answer *httptest.ResponseRecorder, path string) map[string]listenerwire.InterestRow {
 	t.Helper()
 	requireStatus(t, answer, http.StatusOK, path)
@@ -1305,8 +1245,6 @@ func TestTheHandOffHoldOfAStoppedLegionAgent(t *testing.T) {
 	}
 	private, public, blind := listed("PRIV"), listed(), newPrivateProjects(nil, logging.New("test"))
 	privAgent := legionAgentEntry("ses_priv_agent", "PRIV-7", "architect")
-	// An entry whose issue names no project is judged by its role token, read as every Legion role
-	// is (contracts.RoleClaimOf): by its Legion project token, here priv.
 	byRole := legionagents.Entry{SessionID: "ses_priv_role_agent", RoleToken: privRole}
 	nameless := legionagents.Entry{SessionID: "ses_nameless_agent"}
 	for _, row := range []struct {

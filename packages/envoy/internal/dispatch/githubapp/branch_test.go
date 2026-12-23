@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// branchServer serves handler as the GitHub API and answers a client pointed at it.
 func branchServer(t *testing.T, handler http.HandlerFunc) *Client {
 	t.Helper()
 	base := githubtest.Server(t, githubtest.Spec{Handle: handler})

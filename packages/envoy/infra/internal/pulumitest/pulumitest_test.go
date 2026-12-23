@@ -54,8 +54,6 @@ func TestRunfilePluginReturnsTheTargetsBinary(t *testing.T) {
 	require.Equal(t, PluginName, filepath.Base(got), "Pulumi looks for the plugin by this name in its directory")
 }
 
-// fakeRunfiles points Bazel's runfiles environment at a temporary tree and returns where the
-// plugin's runfile sits in it.
 func fakeRunfiles(t *testing.T) string {
 	t.Helper()
 	srcdir := t.TempDir()

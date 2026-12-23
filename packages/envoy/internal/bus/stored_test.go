@@ -39,7 +39,6 @@ func TestNextStoredMessageReadsByFilterAfterASequence(t *testing.T) {
 	publish("notifications.dispatch.issue.KEY-1.ask.opened", `{"n":1}`)
 	publish("notifications.agent.ses_a", `{"n":2}`)
 	third := publish("notifications.dispatch.issue.KEY-1.ask.answered", `{"n":3}`)
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	ctx := testwait.Context(t)
 
 	stored, err := client.NextStoredMessage(ctx, "notifications.dispatch.issue.KEY-1.>", 2)
@@ -65,11 +64,8 @@ func TestNextStoredMessageReadsByFilterAfterASequence(t *testing.T) {
 	}
 }
 
-// probeHeader is the header the listener's connection probe carries (cmd/listener).
 var probeHeader = nats.Header{"Envoy-Probe": []string{"1"}}
 
-// requestCoreClient connects a bus client and a plain connection of its own to one test server,
-// for the core requests the client makes and the subscriptions that answer or ignore them.
 func requestCoreClient(t *testing.T) (*Client, *nats.Conn) {
 	t.Helper()
 	uri := testnats.URL(t)
@@ -108,7 +104,6 @@ func TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers(t *testing.T) {
 		t.Fatalf("flush the subscriptions: %v", err)
 	}
 
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	ctx := testwait.Context(t)
 	reply := SessionReplySubject(nats.NewInbox(), "ses_answers")
 	if _, err := client.RequestCore(ctx, DeliverSubject("ses_answers"), reply, probeHeader); err != nil {
@@ -127,8 +122,6 @@ func TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers(t *testing.T) {
 		t.Fatalf("request to a subject nobody subscribes = %v, want nats.ErrNoResponders", err)
 	}
 
-	// A window, not a wait: the silent subscriber must not answer, and 300 ms is how long the
-	// request waits for it before its context ends it.
 	silentCtx, silentCancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer silentCancel()
 	if _, err := client.RequestCore(silentCtx, DeliverSubject("ses_silent"), SessionReplySubject(nats.NewInbox(), "ses_silent"), probeHeader); !errors.Is(err, context.DeadlineExceeded) {
@@ -156,7 +149,6 @@ func TestARequestCoreAllocatesNoSubscriptionChannelOfTheDefaultSize(t *testing.T
 	const requests = 64
 	perRequest := func(request func(ctx context.Context) error) uint64 {
 		t.Helper()
-		// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 		ctx := testwait.Context(t)
 		if err := request(ctx); err != nil {
 			t.Fatalf("warm-up request: %v", err)
@@ -292,8 +284,6 @@ func TestReachesPrivateStreamSubjectBoundsInterests(t *testing.T) {
 	if err := json.Unmarshal(raw, &cases); err != nil {
 		t.Fatalf("read the shared cases: %v", err)
 	}
-	// The file held 37 cases when this was written: a read that answers a handful of them, or
-	// none, passes while covering nothing.
 	if len(cases) < 37 {
 		t.Fatalf("the shared cases hold %d rows, want at least 37", len(cases))
 	}

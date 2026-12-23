@@ -119,8 +119,6 @@ func TestANatsServiceIsAdmittedFromTheIssuersItsEntryNames(t *testing.T) {
 		})
 	}
 
-	// Each refusal is counted as the service counts a subject no entry lists, and none as a token
-	// it could not verify.
 	const (
 		notListed   = `kind="service",outcome="refused",reason="service_not_listed"`
 		notVerified = `kind="service",outcome="refused",reason="service_token_not_verified"`

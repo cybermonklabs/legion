@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// windowAppsRecord is the listener's CI record of acme/widgets#7 at sha as this release writes it,
-// in the bucket's JSON: ci-ok's newest run, 200, is App 5341240's and failed, and GitHub Actions'
-// run of ci-ok, 100, which passed, is kept beside it as the newest run of ci-ok by App 15368
-// (checks_by_app). edit, where given, changes the record's JSON first.
 func windowAppsRecord(t *testing.T, sha string, edit func(map[string]any)) cistore.State {
 	t.Helper()
 	wire := map[string]any{
@@ -39,7 +35,6 @@ func windowAppsRecord(t *testing.T, sha string, edit func(map[string]any)) cisto
 	return st
 }
 
-// windowAppsFacts is #7's facts at head as ReadWindow answers them.
 func windowAppsFacts(t *testing.T, ctx context.Context, pool *store.Pool, head string) *WindowFacts {
 	t.Helper()
 	read, err := ReadWindow(ctx, pool, "acme/widgets")
@@ -55,7 +50,6 @@ func windowAppsFacts(t *testing.T, ctx context.Context, pool *store.Pool, head s
 	return nil
 }
 
-// windowAppsCheckRuns is #7's check runs at head as ReadWindow answers its facts.
 func windowAppsCheckRuns(t *testing.T, ctx context.Context, pool *store.Pool, head string) []mergewindow.CheckRun {
 	t.Helper()
 	return windowAppsFacts(t, ctx, pool, head).CheckRuns
@@ -105,8 +99,6 @@ func TestTheWindowReadsTheNamedAppsRunBesideANewerRunOfAnotherApp(t *testing.T) 
 		}
 		judge(t, t.Context(), r.pool, "head-7")
 	})
-	// Each settlement is of a listener of the release before, whose record keeps one run per name:
-	// the first holds Actions' run alone, the second the other App's run alone.
 	actions := windowAppsRecord(t, "h1", func(wire map[string]any) {
 		delete(wire, "checks_by_app")
 		wire["generation"] = 1

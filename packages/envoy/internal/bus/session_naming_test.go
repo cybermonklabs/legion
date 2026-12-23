@@ -64,8 +64,6 @@ func TestTheSessionCreatorNamesAsTheFamilyTable(t *testing.T) {
 			t.Errorf("%s: CheckFamily for the session family = %v; want served %t", c.name, err, c.served)
 		}
 	}
-	// Its owner check is OwnsFamily's for the session family: one implementation, alike on its own
-	// consumer, its fixed one, another session's and an unmarked one.
 	consumer := func(name string, metadata map[string]string) *jetstream.ConsumerInfo {
 		return &jetstream.ConsumerInfo{Name: name, Config: jetstream.ConsumerConfig{Durable: name, Metadata: metadata}}
 	}

@@ -8,25 +8,13 @@ import (
 	"strings"
 )
 
-// censusOriginKind is how the context that reaches a give-up call is made, as the census reads the
-// source of the function the call stands in (contextOrigin). Only originCallerBound proves that a
-// write under that call ends with its caller.
 type censusOriginKind int
 
 const (
-	// originUnknown: the census cannot trace the context to how it is made: a call or a helper it
-	// does not resolve, a field or a value it does not read, or a context made only from itself.
 	originUnknown censusOriginKind = iota
-	// originCallerBound: a context.Context parameter of a function the call stands in, or a
-	// context made from one that still ends when it ends.
 	originCallerBound
-	// originRoot: made from context.Background() or context.TODO(), under any bound.
 	originRoot
-	// originDetachedUnbounded: context.WithoutCancel of a caller's context, with no timeout or
-	// deadline set after the detachment.
 	originDetachedUnbounded
-	// originDetachedBounded: context.WithoutCancel of a caller's context, bounded by a timeout or a
-	// deadline set after the detachment.
 	originDetachedBounded
 )
 
@@ -34,19 +22,13 @@ var censusOriginNames = [...]string{"originUnknown", "originCallerBound", "origi
 
 func (k censusOriginKind) String() string { return censusOriginNames[k] }
 
-// censusOriginRank orders the kinds for joining the ways one context may be made, apart from their
-// declared order: one way that starts at a root makes the context a root's, one the census cannot
-// trace makes it unknown, and only a context every way makes from its caller's is its caller's.
 var censusOriginRank = [...]int{originCallerBound: 0, originDetachedBounded: 1, originDetachedUnbounded: 2, originUnknown: 3, originRoot: 4}
 
-// censusContextOrigin is the kind of a context and the derivation that decided it, with its place.
 type censusContextOrigin struct {
 	kind   censusOriginKind
 	reason string
 }
 
-// censusOriginValue is what the census has read of one context so far: nothing (set false), as for
-// a definition read again while it is being read, or an origin.
 type censusOriginValue struct {
 	set    bool
 	origin censusContextOrigin
@@ -56,8 +38,6 @@ func censusOrigin(kind censusOriginKind, reason string) censusOriginValue {
 	return censusOriginValue{set: true, origin: censusContextOrigin{kind: kind, reason: reason}}
 }
 
-// join is v or w, whichever ranks higher (censusOriginRank); a value with nothing read is no way
-// at all.
 func (v censusOriginValue) join(w censusOriginValue) censusOriginValue {
 	switch {
 	case !v.set:
@@ -70,8 +50,6 @@ func (v censusOriginValue) join(w censusOriginValue) censusOriginValue {
 	return v
 }
 
-// detached is v with its cancellation taken off at where (context.WithoutCancel): a context made
-// from its caller's no longer ends with it, and a root or an unknown context stays what it was.
 func (v censusOriginValue) detached(where string) censusOriginValue {
 	if !v.set {
 		return v
@@ -83,8 +61,6 @@ func (v censusOriginValue) detached(where string) censusOriginValue {
 	return v
 }
 
-// bounded is v under a timeout or a deadline set at where: a detached context becomes a bounded
-// one, and every other kind stays what it was.
 func (v censusOriginValue) bounded(where string) censusOriginValue {
 	if v.set && v.origin.kind == originDetachedUnbounded {
 		return censusOrigin(originDetachedBounded, v.origin.reason+", bounded at "+where)
@@ -92,27 +68,16 @@ func (v censusOriginValue) bounded(where string) censusOriginValue {
 	return v
 }
 
-// censusContextDerivations are the functions of package context that make a context from the
-// context they are given first, by whether the context they make is bounded by a timeout or a
-// deadline of its own. Each ends when that context ends.
 var censusContextDerivations = map[string]bool{
 	"WithCancel": false, "WithCancelCause": false, "WithValue": false,
 	"WithTimeout": true, "WithTimeoutCause": true, "WithDeadline": true, "WithDeadlineCause": true,
 }
 
-// censusClockDerivations are the methods of the repository's clock interfaces (internal/clock's
-// Clock, Timeouts and Bounded) that make a context bounded on that clock from the context they are
-// given first. Clock's contract says each ends when that context ends.
 var (
 	censusClockDerivations = map[string]bool{"WithTimeout": true, "WithTimeoutCause": true, "WithDeadline": true}
 	censusClockInterfaces  = map[string]bool{"Clock": true, "Timeouts": true, "Bounded": true}
 )
 
-// censusFrame binds the parameters of a function the census reads as a helper, one whose returned
-// context reaches a give-up call (a function or a method of the module, or a function literal a
-// local is declared with): each parameter to what its argument at the call is. fn is that function,
-// and literal says it is a function literal, whose captured variables its parent frame binds. A
-// parameter no frame binds is one of the functions the give-up call stands in.
 type censusFrame struct {
 	fn      ast.Node
 	literal bool
@@ -137,10 +102,6 @@ func (f *censusFrame) id() string {
 	return f.key
 }
 
-// declaring is the frame among f and its parents that lit was declared in: the innermost literal
-// frame whose literal holds lit, or the first frame of a declared function. A literal that calls
-// itself is so read in the frame it was declared in, not in a frame of its own call, so its frames
-// do not nest without end.
 func (f *censusFrame) declaring(lit *ast.FuncLit) *censusFrame {
 	for ; f != nil; f = f.parent {
 		if !f.literal || f.fn != ast.Node(lit) && censusHolds(f.fn, lit.Pos()) {
@@ -150,9 +111,6 @@ func (f *censusFrame) declaring(lit *ast.FuncLit) *censusFrame {
 	return nil
 }
 
-// censusDef is one place a variable is given a value: a parameter, receiver or result (a field;
-// at, the variable's place among the field's names), an assignment or a declaration (at, its place
-// on the left-hand side), or another statement that declares it (a range clause).
 type censusDef struct {
 	node ast.Node
 	at   int
@@ -164,10 +122,6 @@ type censusOriginKey struct {
 	frame string
 }
 
-// censusOrigins reads how one context is made: each definition or helper result it reads is kept
-// (memo), read at most once a round (read holds the round it was last read in), and read again in
-// later rounds until no round changes one, so a definition that reaches itself around a loop or a
-// recursive helper settles at the ways it starts from. defs keeps each variable's definitions.
 type censusOrigins struct {
 	c       *censusModule
 	memo    map[censusOriginKey]censusOriginValue
@@ -179,30 +133,13 @@ type censusOrigins struct {
 	changed bool
 }
 
-// censusDefsKey is a variable in the declaration whose definitions of it defsOf found.
 type censusDefsKey struct {
 	root ast.Node
 	obj  *ast.Object
 }
 
-// censusOriginRounds bounds the rounds of contextOrigin: each round that changes anything raises
-// some kept value's rank, so a read of n values settles within 5n rounds; one that has not settled
-// by then is unknown.
 const censusOriginRounds = 100
 
-// contextOrigin is how expr, the context given to a give-up call at at, standing in scope in, is
-// made: from a context parameter of a function the call stands in (originCallerBound; for a
-// function literal, literalParam), and through a local, an assignment (= or :=, read where it
-// stands, so ctx, cancel := context.WithTimeout(ctx, d) reads the parameter), a function literal a
-// local is declared with, or a function or method of the module that returns it. A function of
-// package context or a clock method of internal/clock derives it from the context it is given
-// first; WithoutCancel detaches it, and only a timeout or a deadline set after that bounds it
-// again. Every way a variable may hold when the call is reached is joined (censusOriginRank):
-// each definition before it, each inside a function literal, which can run at any time, each
-// anywhere for a variable the literal holding the call captured, each later one inside a loop
-// holding both, and every one in a declaration with a goto; a variable whose address is taken is
-// unknown. A zero value (a declaration with no value, a named result) gives no context, so it adds
-// nothing, and a context made only from itself or a zero value is unknown.
 func (c *censusModule) contextOrigin(in censusScope, expr ast.Expr, at token.Pos) censusContextOrigin {
 	o := &censusOrigins{c: c, memo: map[censusOriginKey]censusOriginValue{}, active: map[censusOriginKey]bool{}, read: map[censusOriginKey]int{}, frames: map[string]*censusFrame{}, defs: map[censusDefsKey][]censusDef{}}
 	var v censusOriginValue
@@ -220,8 +157,6 @@ func (c *censusModule) contextOrigin(in censusScope, expr ast.Expr, at token.Pos
 	return censusContextOrigin{originUnknown, "the census's read of " + c.text(expr) + " at " + c.at(expr) + " did not settle"}
 }
 
-// expr is how x, standing at at in scope in and read in frame f, is made; index selects a result
-// of a call that returns more than one.
 func (o *censusOrigins) expr(in censusScope, x ast.Expr, index int, at token.Pos, f *censusFrame) censusOriginValue {
 	switch x := x.(type) {
 	case *ast.ParenExpr:
@@ -234,7 +169,6 @@ func (o *censusOrigins) expr(in censusScope, x ast.Expr, index int, at token.Pos
 	return censusOrigin(originUnknown, o.c.text(x)+" at "+o.c.at(x)+" is neither a parameter, a local nor a call the census reads")
 }
 
-// ident joins every definition of the variable x names that may reach at.
 func (o *censusOrigins) ident(in censusScope, x *ast.Ident, at token.Pos, f *censusFrame) censusOriginValue {
 	c := o.c
 	if x.Obj == nil || x.Obj.Kind != ast.Var {
@@ -254,8 +188,6 @@ func (o *censusOrigins) ident(in censusScope, x *ast.Ident, at token.Pos, f *cen
 	return v
 }
 
-// root is the declaration at stands in: in's function, or the declaration of in's file at the top
-// level of which at stands, as a function literal in a package variable's value does.
 func (o *censusOrigins) root(in censusScope, at token.Pos) ast.Node {
 	if in.fn != nil {
 		return in.fn
@@ -276,8 +208,6 @@ func (o *censusOrigins) root(in censusScope, at token.Pos) ast.Node {
 	return nil
 }
 
-// defsOf is each place in root that gives obj a value, an &obj that lets any later write give it
-// one included, read once for each variable.
 func (o *censusOrigins) defsOf(root ast.Node, obj *ast.Object) []censusDef {
 	key := censusDefsKey{root: root, obj: obj}
 	if defs, ok := o.defs[key]; ok {
@@ -332,11 +262,6 @@ func (o *censusOrigins) defsOf(root ast.Node, obj *ast.Object) []censusDef {
 	return defs
 }
 
-// reaches reports whether d, a definition in root of the variable declared at decl, may give the
-// variable the value it holds at at: a parameter's and an &obj's always; any other before at; one
-// inside a function literal that does not hold at, which can run at any time; any one when at
-// stands in a function literal that captured the variable; one after at inside a loop holding
-// both; and any one in a declaration with a goto, which can loop as a for does.
 func (o *censusOrigins) reaches(root ast.Node, d censusDef, decl ast.Node, at token.Pos) bool {
 	switch d.node.(type) {
 	case *ast.Field, *ast.UnaryExpr:
@@ -362,7 +287,6 @@ func (o *censusOrigins) reaches(root ast.Node, d censusDef, decl ast.Node, at to
 	return looped
 }
 
-// censusInnermostLit is the innermost function literal in root that holds at, nil when none does.
 func censusInnermostLit(root ast.Node, at token.Pos) *ast.FuncLit {
 	var lit *ast.FuncLit
 	ast.Inspect(root, func(n ast.Node) bool {
@@ -379,14 +303,10 @@ func censusInnermostLit(root ast.Node, at token.Pos) *ast.FuncLit {
 
 func censusHolds(n ast.Node, at token.Pos) bool { return n.Pos() <= at && at < n.End() }
 
-// def is how d gives obj its value, read in frame f, each definition read once a round.
 func (o *censusOrigins) def(in censusScope, d censusDef, obj *ast.Object, f *censusFrame) censusOriginValue {
 	return o.kept(censusOriginKey{node: d.node, index: d.at, frame: f.id()}, func() censusOriginValue { return o.defValue(in, d, obj, f) })
 }
 
-// kept reads value for key once a round, joining what it reads with what earlier rounds read of
-// it, and answers what is kept so far for a key read again in the same round or while it is
-// being read.
 func (o *censusOrigins) kept(key censusOriginKey, value func() censusOriginValue) censusOriginValue {
 	if o.active[key] || o.read[key] == o.round {
 		return o.memo[key]
@@ -414,7 +334,6 @@ func (o *censusOrigins) defValue(in censusScope, d censusDef, obj *ast.Object, f
 		lit, position, role := o.fieldOf(in, n, d.at)
 		switch {
 		case role == "result":
-			// A named result starts as the zero value, a nil context, which no write is sent under.
 			return censusOriginValue{}
 		case role != "param":
 			return censusOrigin(originUnknown, obj.Name+" at "+c.at(n)+" is a receiver")
@@ -442,16 +361,12 @@ func (o *censusOrigins) defValue(in censusScope, d censusDef, obj *ast.Object, f
 		case len(n.Values) == 1:
 			return o.expr(in, n.Values[0], d.at, n.Pos(), f)
 		case len(n.Values) == 0:
-			// The zero value, a nil context, as for a named result.
 			return censusOriginValue{}
 		}
 	}
 	return censusOrigin(originUnknown, obj.Name+" is given a value at "+c.at(d.node)+" that the census does not read")
 }
 
-// fieldOf says what field is in the declaration it stands in: "param", "result" or "receiver", and
-// for a parameter of a function literal that literal and the parameter's place among the literal's
-// parameters, at being the name's place in field.
 func (o *censusOrigins) fieldOf(in censusScope, field *ast.Field, at int) (*ast.FuncLit, int, string) {
 	root := o.root(in, field.Pos())
 	if root == nil {
@@ -490,13 +405,6 @@ func (o *censusOrigins) fieldOf(in censusScope, field *ast.Field, at int) (*ast.
 	return lit, position, role
 }
 
-// literalParam is what the function literal lit is given at its parameter position wherever its
-// declaration calls it: lit itself called (as go and defer call it), and each call of a local
-// assigned lit. A local copied to another local is unknown, since the census does not follow the
-// copy. Where lit, or such a local, is handed on in any other way (as a callback's argument, a
-// field's value or a result), the function it is handed to calls it with a context the census
-// does not read, which is read as the caller's: it is made above the function the give-up call
-// stands in.
 func (o *censusOrigins) literalParam(in censusScope, lit *ast.FuncLit, position int, obj *ast.Object, f *censusFrame) censusOriginValue {
 	c := o.c
 	root := o.root(in, lit.Pos())
@@ -509,8 +417,6 @@ func (o *censusOrigins) literalParam(in censusScope, lit *ast.FuncLit, position 
 	}
 	var v censusOriginValue
 	locals := map[*ast.Object]bool{}
-	// seen holds the uses of lit's locals read as more than a hand-on: calls, and the names a
-	// definition assigns.
 	seen := map[*ast.Ident]bool{}
 	assigned := func(lhs, rhs ast.Expr) {
 		name, local := lhs.(*ast.Ident)
@@ -526,7 +432,6 @@ func (o *censusOrigins) literalParam(in censusScope, lit *ast.FuncLit, position 
 			}
 		}
 	}
-	// Twice, so a copy written before the literal's own assignment is read too.
 	for range 2 {
 		ast.Inspect(root, func(n ast.Node) bool {
 			switch n := n.(type) {
@@ -578,9 +483,6 @@ func (o *censusOrigins) literalParam(in censusScope, lit *ast.FuncLit, position 
 	return v
 }
 
-// call is how the result index of call is made: a context function's or a clock method's
-// derivation, the context clock.WithShownDeadline shows (a view of the context it is given, with
-// no bound of its own), or what a helper returns.
 func (o *censusOrigins) call(in censusScope, call *ast.CallExpr, index int, at token.Pos, f *censusFrame) censusOriginValue {
 	c := o.c
 	where := c.at(call)
@@ -644,8 +546,6 @@ func (o *censusOrigins) call(in censusScope, call *ast.CallExpr, index int, at t
 	return censusOrigin(originUnknown, c.text(call)+" at "+where+" is a call the census does not resolve")
 }
 
-// helpers joins what each function named name declared in package dir returns at index, or each
-// method of that name of the type receiver declared there, called as call.
 func (o *censusOrigins) helpers(in censusScope, call *ast.CallExpr, dir, name, receiver string, index int, at token.Pos, f *censusFrame) censusOriginValue {
 	c := o.c
 	p := c.packages[dir]
@@ -692,8 +592,6 @@ func (o *censusOrigins) helpers(in censusScope, call *ast.CallExpr, dir, name, r
 	return v
 }
 
-// literalHelpers joins what each function literal the local fun is given returns at index; a
-// definition of fun that is not a function literal leaves the call unknown.
 func (o *censusOrigins) literalHelpers(in censusScope, call *ast.CallExpr, fun *ast.Ident, index int, at token.Pos, f *censusFrame) censusOriginValue {
 	c := o.c
 	root := o.root(in, at)
@@ -711,7 +609,6 @@ func (o *censusOrigins) literalHelpers(in censusScope, call *ast.CallExpr, fun *
 			}
 		case *ast.ValueSpec:
 			if len(n.Values) == 0 {
-				// A nil function, which a call never returns a context from.
 				continue
 			}
 			if len(n.Values) == len(n.Names) {
@@ -731,12 +628,6 @@ func (o *censusOrigins) literalHelpers(in censusScope, call *ast.CallExpr, fun *
 	return v
 }
 
-// returned is what the function fn of type typ and body body, read in scope, returns at index when
-// called as call, standing at at in scope in and read in frame f: its parameters of type
-// context.Context are bound to their arguments, its others to nothing the census reads, in a frame
-// whose parent is parent (the frame a function literal was declared in, nil for a declared
-// function). A bare return reads the named result at index where it stands; a body that returns
-// nothing is unknown.
 func (o *censusOrigins) returned(in, scope censusScope, call *ast.CallExpr, fn ast.Node, typ *ast.FuncType, body *ast.BlockStmt, parent *censusFrame, index int, at token.Pos, f *censusFrame) censusOriginValue {
 	c := o.c
 	params := map[*ast.Object]censusOriginValue{}
@@ -815,8 +706,6 @@ func (o *censusOrigins) returned(in, scope censusScope, call *ast.CallExpr, fn a
 	})
 }
 
-// namedType resolves a named type in its declaring file; pointer and generic wrappers do not
-// change the package and name. Anonymous types have no name.
 func (c *censusModule) namedType(in censusScope, typ ast.Expr) (string, string) {
 	if star, ok := typ.(*ast.StarExpr); ok {
 		return c.namedType(in, star.X)
@@ -832,8 +721,6 @@ func (c *censusModule) namedType(in censusScope, typ ast.Expr) (string, string) 
 	return "", ""
 }
 
-// expressionType follows the declarations that give x its type, without building the module.
-// Each expression is followed once, so recursive declarations cannot loop.
 func (c *censusModule) expressionType(in censusScope, x ast.Expr, seen map[ast.Node]bool) (string, string) {
 	if x == nil || seen[x] {
 		return "", ""
@@ -910,7 +797,6 @@ func (c *censusModule) expressionType(in censusScope, x ast.Expr, seen map[ast.N
 	return "", ""
 }
 
-// resultType is the named type of result at of call, resolved through its function declaration.
 func (c *censusModule) resultType(in censusScope, call *ast.CallExpr, at int, seen map[ast.Node]bool) (string, string) {
 	dir, name, receiver := in.dir, "", ""
 	switch fun := censusCallee(call.Fun).(type) {

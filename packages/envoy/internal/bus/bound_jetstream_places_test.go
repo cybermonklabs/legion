@@ -82,8 +82,6 @@ func TestAWatchedCallGetsNoSecondWatch(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) { count(t, row.want, row.call) })
 	}
-	// Exercise the marker on both sides of contextRequests and refusalReads, including the
-	// no-options calls the ensure makes, rather than relying on a marker only on ctx.
 	for i, row := range []struct {
 		name string
 		js   nats.JetStreamContext
@@ -205,8 +203,7 @@ func TestALegacyJetStreamWrapperRequestEndsAtTheDrop(t *testing.T) {
 func TestAFirstWatchedRequestWhoseWatchIsTakenAfterTheDropIsLostAtTheDrop(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// forgotten forgets the life the client's install followed the connection with (forgetLife).
+		name      string
 		forgotten bool
 	}{
 		{"the client's install follows the connection", false},
@@ -233,7 +230,6 @@ func TestAFirstWatchedRequestWhoseWatchIsTakenAfterTheDropIsLostAtTheDrop(t *tes
 			}
 			t.Cleanup(client.Close)
 			t.Cleanup(proxy.Restore)
-			// Runs first, so a row that fails while the goroutine is held lets it go before the close.
 			t.Cleanup(letGo)
 			arrived := jetStreamPlaceArrivals(t, subject)
 			conn := client.Connection()
@@ -304,8 +300,6 @@ func TestARoleLaneForwardEndsAtTheDrop(t *testing.T) {
 		go func() {
 			forward, err := client.StartRequestStoredTo(subject, contracts.Envelope{Topic: subject}, "held-forward-publish", jetStreamPlaceWait, Keep{})
 			if forward != nil {
-				// Every returned forward must be waited for, but its wait cannot stand in for
-				// the publish's answer in this row.
 				defer func() { _, _ = forward.Wait() }()
 			}
 			answered <- jetStreamPlaceAnswer{err: err, at: time.Now()}
@@ -314,8 +308,6 @@ func TestARoleLaneForwardEndsAtTheDrop(t *testing.T) {
 		requireJetStreamPlaceLoss(t, client, proxy, answered)
 	})
 	t.Run("wait", func(t *testing.T) {
-		// The hold withholds the actual stream acknowledgement but lets the publish's flush
-		// complete. The proxy cuts the connection only once that acknowledgement is withheld.
 		subject := contracts.LegacyAgentSubject("ses_forward_wait")
 		client, proxy, hold := forwardClient(t)
 		held := hold.Hold(subject)
@@ -339,16 +331,12 @@ type jetStreamPlaceAnswer struct {
 	at  time.Time
 }
 
-// jetStreamPlaceClient observes the request on a second connection directly to the server. That
-// receipt proves the frozen proxy allowed the send through; no sleep guesses when to cut it.
 func jetStreamPlaceClient(t *testing.T, subject string) (*Client, *testnats.Proxy, <-chan struct{}) {
 	t.Helper()
 	client, proxy := jetStreamPlaceProxied(t)
 	return client, proxy, jetStreamPlaceArrivals(t, subject)
 }
 
-// jetStreamPlaceProxied is a client owning the stream through a proxy of its own to the test's
-// server, the proxy restored as the test ends.
 func jetStreamPlaceProxied(t *testing.T) (*Client, *testnats.Proxy) {
 	t.Helper()
 	proxy := testnats.StartProxy(t, testnats.URL(t))
@@ -362,8 +350,6 @@ func jetStreamPlaceProxied(t *testing.T) (*Client, *testnats.Proxy) {
 	return client, proxy
 }
 
-// jetStreamPlaceArrivals reports each request on subject that reaches the test's server from the
-// moment it returns, as a second connection directly to the server receives it.
 func jetStreamPlaceArrivals(t *testing.T, subject string) <-chan struct{} {
 	t.Helper()
 	observer := testnats.Connect(t, testnats.URL(t))

@@ -14,26 +14,16 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// planForValues and genericPlan name the two plans topBuffers reads a statement under, in every
-// line that logs a reading and in the error a pair fails with.
 const (
 	planForValues = "the plan for its values"
 	genericPlan   = "the generic plan"
 )
 
-// buffersStatement is the name topBuffers prepares a statement under for its generic plan, and
-// cachedPlansStatement the name ReportCachedPlans prepares one under. One statement is prepared
-// under each at a time and deallocated before the next, so one name serves them all.
 const (
 	buffersStatement     = "benchtime_top_buffers"
 	cachedPlansStatement = "benchtime_cached_plans"
 )
 
-// cachedPlanExecutions is how many times ReportCachedPlans executes a prepared statement, and
-// cachedPlanLogged the first execution whose whole plan it logs. Postgres plans the first five
-// executions of a prepared statement for their values and may run its generic plan from the
-// sixth on, so the sixth and the seventh are the first that can show the plan a cached
-// statement keeps.
 const (
 	cachedPlanExecutions = 7
 	cachedPlanLogged     = 6
@@ -45,18 +35,10 @@ const (
 // node's are the whole statement's read: what "fewer buffer reads" is judged on, and what the top
 // line of a plan read on production shows. The top node's rows are the statement's answer rows.
 type PlanBuffers struct {
-	// Mode names the plan: the plan for its values or the generic plan.
-	Mode string
-	// Hit and Read are the top node's shared buffers found in the cache and read into it.
-	Hit, Read int64
-	// Rows is the rows the top node answered ("Actual Rows"), which a top node always answers in
-	// one loop.
-	Rows int64
-	// Execution is the plan's own "Execution Time", which leaves out the planning time.
-	Execution time.Duration
-	// Explained is EXPLAIN's whole answer, with the planning and execution times, as a log
-	// prints it. Plan is its one "Plan" node (explaintest.OnePlan), as explaintest's readers and
-	// a caller's own reading of the nodes take it.
+	Mode            string
+	Hit, Read       int64
+	Rows            int64
+	Execution       time.Duration
 	Explained, Plan json.RawMessage
 }
 
@@ -74,17 +56,6 @@ type Buffers struct {
 // Plans are the two readings, the plan for its values first.
 func (b Buffers) Plans() []PlanBuffers { return []PlanBuffers{b.ForValues, b.Generic} }
 
-// topBuffers runs statement once under EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) as the plan made
-// for its values and once as the generic plan, each on the measurement connection, after the
-// statement's Setup, in a transaction of its own that it rolls back, and answers the top-node
-// buffers of each plan with the plan. name says which statement it is, in a failure.
-//
-// The generic plan is read as explaintest.AnalyzedGenericPlan reads one: the statement is
-// prepared, plan_cache_mode is force_generic_plan for the transaction, and EXPLAIN runs its
-// EXECUTE. An EXECUTE under EXPLAIN takes no bound parameter, so each argument is written into it
-// as a literal (PreparedArguments) and the statement is prepared with the literals' types. A
-// prepared statement belongs to the session rather than to the transaction, so it is deallocated
-// after the rollback.
 func (r *Runner) topBuffers(t *testing.T, name string, statement Statement) Buffers {
 	t.Helper()
 	forValues := r.explainBuffers(t, name, planForValues, "", statement)
@@ -125,9 +96,6 @@ func PreparedArguments(t *testing.T, name string, arguments ...any) (parameters,
 	return parameters, literals
 }
 
-// preparedForm is statement as a PREPARE under the name prepared, with each argument's type, and
-// as the EXECUTE of it that writes each argument in as a literal (PreparedArguments). name says
-// which statement it is, in a failure.
 func preparedForm(t *testing.T, name, prepared string, statement Statement) (string, string) {
 	t.Helper()
 	types, literals := PreparedArguments(t, name, statement.Args...)
@@ -158,8 +126,6 @@ func (r *Runner) ReportCachedPlans(t *testing.T, name string, before, after Stat
 	r.cachedPlans(t, name, afterSide, cacheMode, after)
 }
 
-// cachedPlans is one side of ReportCachedPlans. The statement is prepared once, executed
-// cachedPlanExecutions times, and deallocated, a failed run's too.
 func (r *Runner) cachedPlans(t *testing.T, name, side, cacheMode string, statement Statement) {
 	t.Helper()
 	ctx := context.Background()
@@ -197,11 +163,6 @@ func (r *Runner) cachedPlans(t *testing.T, name, side, cacheMode string, stateme
 	}
 }
 
-// explainBuffers is one reading of topBuffers or of ReportCachedPlans: in a transaction it rolls
-// back, it runs statement's Setup and explains statement with its arguments. Where prepared names
-// a statement, it prepares statement under that name after the Setup (preparedForm) and explains
-// the EXECUTE of it instead, and deallocates that name after the rollback, a failed run's too, so
-// the next reading can prepare its own under the same name.
 func (r *Runner) explainBuffers(t *testing.T, name, mode, prepared string, statement Statement) PlanBuffers {
 	t.Helper()
 	ctx := context.Background()
@@ -245,10 +206,6 @@ func (r *Runner) explainBuffers(t *testing.T, name, mode, prepared string, state
 	return planBuffersOf(t, name, mode, raw)
 }
 
-// planBuffersOf is the reading of raw, one `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` answer, taken
-// as mode: the shared buffers and the rows of its top node and the execution time it reports. A
-// plan that carries no execution time is what EXPLAIN without ANALYZE answers, and a missing time
-// read as zero would pass for the fastest run there is, so it fails t (executionTime).
 func planBuffersOf(t testing.TB, name, mode string, raw []byte) PlanBuffers {
 	t.Helper()
 	plan := explaintest.OnePlan(t, raw)
@@ -264,9 +221,6 @@ func planBuffersOf(t testing.TB, name, mode string, raw []byte) PlanBuffers {
 	}
 }
 
-// executionTime is the "Execution Time" of raw, an `EXPLAIN (ANALYZE, FORMAT JSON)` answer, which
-// EXPLAIN writes in milliseconds beside the plan. An answer without one is an error rather than a
-// zero.
 func executionTime(raw []byte) (time.Duration, error) {
 	var plans []struct {
 		Execution *float64 `json:"Execution Time"`
@@ -280,17 +234,6 @@ func executionTime(raw []byte) (time.Duration, error) {
 	return time.Duration(*plans[0].Execution * float64(time.Millisecond)), nil
 }
 
-// sqlLiteral writes argument as the literal an EXECUTE takes in its place, with the type the
-// statement is prepared with for it: a string as text, a []string as text[], a bool as boolean, a
-// []int16 as smallint[], an int64 as bigint, and a time.Time as timestamptz, in UTC, or a
-// *time.Time as one, null where it is nil. A time is written to the microsecond Postgres keeps,
-// with the digits below it dropped as pgx drops them when it binds a time, rather than with
-// nanoseconds Postgres would round, so the literal is the value the plan for its values is bound
-// to. Those are the types the measured reads bind: the listing binds a string, a []string, a bool,
-// a []int16 and a *time.Time (api's projectListingArguments, as listIssues binds them), the answers
-// read binds a time.Time (sessionanswers' List), and the Legion facts' read of the observations
-// written since binds an id and a limit (metrics' readObservationsSince). Any other type is an
-// error rather than a literal of a guessed type.
 func sqlLiteral(argument any) (string, string, error) {
 	switch value := argument.(type) {
 	case string:
@@ -364,8 +307,6 @@ func (r *Runner) AfterBuffers(t *testing.T, name string, after Statement) {
 	logBuffers(t, name, afterSide, r.topBuffers(t, name+": "+afterSide, after))
 }
 
-// logBuffers is the one line each plan's buffers are reported in, with the plan, so that a count
-// can never reach a log without the side and the plan it was read from.
 func logBuffers(t *testing.T, name, side string, buffers Buffers) {
 	t.Helper()
 	for _, plan := range buffers.Plans() {

@@ -24,8 +24,6 @@ const (
 	keptETag     = `"pull-7"`
 )
 
-// proxyReadSequence scripts GitHub's repo read, independently of installation and token calls.
-// The private cache's clock measures age without sleeping or moving the client's token clock.
 func proxyReadSequence(t *testing.T, statuses ...int) (func() *httptest.ResponseRecorder, *time.Time) {
 	t.Helper()
 	client, fake := newProxyRig(t)
@@ -97,9 +95,9 @@ func TestAGitHub5xxIsServedFromTheKeptAnswerWithItsAge(t *testing.T) {
 	*now = now.Add(9 * time.Minute)
 	wantKeptPull(t, read(), "")
 	*now = now.Add(95*time.Second + 500*time.Millisecond)
-	wantKeptPull(t, read(), "95") // Since the 304, not since the original 200.
+	wantKeptPull(t, read(), "95")
 	*now = now.Add(20 * time.Second)
-	wantKeptPull(t, read(), "115") // The first 5xx neither removed nor revalidated the answer.
+	wantKeptPull(t, read(), "115")
 }
 
 func TestAWorkflowRunsAnswerStaledByChangedChecksIsNotServedOnGitHub5xx(t *testing.T) {
@@ -151,7 +149,7 @@ func TestAWorkflowRunsAnswerStaledByChangedChecksIsNotServedOnGitHub5xx(t *testi
 	now = now.Add(5 * time.Second)
 	readChecks()
 	wantProxyError(t, cacheRequest(client, cache, runs), http.StatusBadGateway, "GITHUB_UPSTREAM")
-	wantRuns() // The 503 does not remove the validator. GitHub can still confirm the runs with a 304.
+	wantRuns()
 }
 
 func TestARateLimitIsServedFromTheKeptAnswer(t *testing.T) {
@@ -164,7 +162,7 @@ func TestARateLimitIsServedFromTheKeptAnswer(t *testing.T) {
 		t.Errorf("Retry-After on a kept answer = %q, want none", retry)
 	}
 	*now = now.Add(time.Minute)
-	wantKeptPull(t, read(), "") // The rate limit did not remove the validator.
+	wantKeptPull(t, read(), "")
 }
 
 // A read that a hold another process recorded in github_rate_limits covers never reaches GitHub,
@@ -183,8 +181,6 @@ func TestAHoldRecordedInGitHubRateLimitsIsServedFromTheKeptAnswer(t *testing.T) 
 	}
 	wantKeptPull(t, cacheRequest(client, cache, upstreamPull), "")
 
-	// The hold's end is staged state for the database's clock, which judges it, not a wait: longer
-	// than any go test -timeout, so it still holds at each later read however slow the run is.
 	const heldFor = 24 * time.Hour
 	ctx := testwait.Context(t)
 	scope := githubapp.InstallationScope(11)
@@ -235,7 +231,7 @@ func TestAKeptAnswerOlderThanTenMinutesIsNotServed(t *testing.T) {
 	*now = now.Add(time.Nanosecond)
 	wantProxyError(t, read(), http.StatusBadGateway, "GITHUB_UPSTREAM")
 	wantProxyError(t, read(), http.StatusServiceUnavailable, "GITHUB_RATE_LIMITED")
-	wantKeptPull(t, read(), "") // Too old to serve on error, but not removed.
+	wantKeptPull(t, read(), "")
 }
 
 func TestAGitHub5xxWithNoKeptAnswerIsA502NamingGitHubsStatus(t *testing.T) {

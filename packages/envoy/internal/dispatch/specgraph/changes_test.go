@@ -124,8 +124,6 @@ func TestAddedAndRemoved(t *testing.T) {
 	}
 }
 
-// changesPair parses the base and the head of testdata/changes/<name>, and fails the test when
-// either is not a valid tree, so that spec-check changes can read the same pair.
 func changesPair(t *testing.T, name string) (base, head Tree) {
 	t.Helper()
 	base = parseDir(t, filepath.Join("testdata/changes", name, "base"))
@@ -138,7 +136,6 @@ func changesPair(t *testing.T, name string) (base, head Tree) {
 	return base, head
 }
 
-// with is node after edit, which changes a copy.
 func with[T any](node T, edit func(*T)) T {
 	edit(&node)
 	return node

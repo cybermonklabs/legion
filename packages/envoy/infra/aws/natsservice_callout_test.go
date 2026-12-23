@@ -11,9 +11,6 @@ import (
 	envoynats "github.com/sjawhar/envoy/infra/nats"
 )
 
-// The callout keys of these tests: the auth service's user, the account whose seed signs its
-// answers, and the curve key its requests are sealed to. Public keys only; their seeds were
-// discarded when they were made.
 const (
 	keyAuth       = "UDOLL5K64CAO7IWO3XJTHILQNTX2L4MQ7IWIAATEEPU42KK2I4QTPOT4"
 	calloutIssuer = "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G"
@@ -30,8 +27,6 @@ func authServiceUser() envoyaws.UserArgs {
 	}
 }
 
-// privateNatsService is the one aws:NatsService R12 lets hold a private project: the auth
-// service's user alone behind the callout, and no noAuthUser.
 func privateNatsService() *envoyaws.NatsServiceArgs {
 	args := exampleArgs()
 	args.Authorization = &envoyaws.AuthorizationArgs{
@@ -42,7 +37,6 @@ func privateNatsService() *envoyaws.NatsServiceArgs {
 	return args
 }
 
-// natsContainer is the NATS container the run registered.
 func natsContainer(t *testing.T, args *envoyaws.NatsServiceArgs) map[string]any {
 	t.Helper()
 	m, _, err := run(t, args, true)
@@ -58,8 +52,6 @@ func natsContainer(t *testing.T, args *envoyaws.NatsServiceArgs) map[string]any 
 	return nil
 }
 
-// natsCommand is the NATS container's command the run registered: the script its entry point,
-// /bin/sh -c, runs.
 func natsCommand(t *testing.T, args *envoyaws.NatsServiceArgs) []any {
 	t.Helper()
 	return natsContainer(t, args)["command"].([]any)
@@ -97,7 +89,6 @@ func TestPrivateProjectsNeedTheAuthService(t *testing.T) {
 			want: "privateProjects: a project can be private only while the server admits each client through the auth service, and the authorization has no callout",
 		},
 		{
-			// A client's user named as the auth service's: it keeps the client's grant and seed.
 			name: "with a client user as the auth service's user", who: `the user "example-listener" as the auth service's user`,
 			edit: func(a *envoyaws.AuthorizationArgs) {
 				a.Users = []envoyaws.UserArgs{exampleAuthorization().Users[0]}

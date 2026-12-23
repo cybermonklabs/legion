@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipherclient/environment.go
-
 package cipherclient
 
 import (
@@ -86,20 +84,11 @@ const (
 	IdentityPool          = "pool"
 	IdentityGitHubActions = "github-actions"
 
-	// identityDeviceLogin is a value IdentityVar takes that this client refuses by name: a
-	// machine's device login (`dispatch login --device`), which only the TypeScript client
-	// (packages/cipher-client/src/device-login.ts) trades. A laptop sets it for its sessions, so a
-	// Go tool started there is told why it will not trade it.
 	identityDeviceLogin = "device-login"
 )
 
-// callTimeout bounds one call a client of this package makes to the broker, including the dial,
-// and tradeTimeout one trade, the token endpoint being one request. They are variables only so
-// agent-secrets' test-only build can raise them (StretchTimeoutsForTest).
 var callTimeout, tradeTimeout = 30 * time.Second, 30 * time.Second
 
-// clientTransport is the transport HTTPClient's clients send over (SetTransport), nil for
-// http.DefaultTransport.
 var clientTransport atomic.Pointer[http.RoundTripper]
 
 // SetTransport makes every client HTTPClient answers from then on send over rt, nil for
@@ -230,10 +219,6 @@ func MachineIdentity(getenv func(string) string) (Source, error) {
 			TokenAudience: audience, HTTP: HTTPClient(),
 		}, nil
 	case IdentityGitHubActions:
-		// A job's run names its token by the runner's endpoint (ActionsIDTokenRequestURLVar); with no
-		// endpoint, a file that holds the run's token (MachineTokenFileVar) stands in for it. The
-		// refusal of neither names the endpoint's variable alone, as every refusal of a kind's first
-		// variable does (testdata/machine-identities.json).
 		requestURL := strings.TrimSpace(getenv(ActionsIDTokenRequestURLVar))
 		if requestURL == "" {
 			if path := strings.TrimSpace(getenv(MachineTokenFileVar)); path != "" {
@@ -325,7 +310,6 @@ func SignInFlow(getenv func(string) string) (*DeviceFlow, error) {
 	}, nil
 }
 
-// required is a variable a named identity cannot do without.
 func required(getenv func(string) string, name, kind string) (string, error) {
 	value := strings.TrimSpace(getenv(name))
 	if value == "" {

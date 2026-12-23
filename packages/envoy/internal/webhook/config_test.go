@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ghrename"
 )
 
-// clearEnvoyEnvironment unsets, for the rest of the test, every ENVOY_ variable the test process
-// holds, so a row's result depends on the variables the row sets and not on the shell that runs
-// the test. Every variable LoadWebhookConfig reads starts with ENVOY_, so this clears each of
-// them, and any the loader starts reading under that prefix. fixtureenv.Unset puts the shell's
-// values back when the test ends.
 func clearEnvoyEnvironment(t *testing.T) {
 	t.Helper()
 	for _, entry := range os.Environ() {
@@ -33,8 +28,7 @@ func TestLoadWebhookConfig(t *testing.T) {
 		wantSlack        bool
 		wantVerdictAppID string
 		wantErr          bool
-		// wantErrText, when set, is text the error must hold.
-		wantErrText string
+		wantErrText      string
 	}{
 		{name: "empty ENVOY_WEBHOOKS", env: map[string]string{"ENVOY_WEBHOOKS": ""}},
 		{name: "unset ENVOY_WEBHOOKS", env: map[string]string{}},

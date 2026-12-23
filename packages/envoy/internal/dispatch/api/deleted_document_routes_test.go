@@ -8,37 +8,17 @@ import (
 	"testing"
 )
 
-// deletedDocumentAnswer is what one route answers for a deleted document of an issue or a
-// project. Its zero value is no class, so an entry of deletedDocumentAnswers always names one of
-// the five.
 type deletedDocumentAnswer int
 
 const (
-	// answer410 is 410 ARTIFACT_DELETED, whose body says who deleted the document and when.
 	answer410 deletedDocumentAnswer = iota + 1
-	// answerLive is the answer the route gives for a live document: the document's events,
-	// comments, asks, reviews, check results and retained lenses, and a reference read whose node
-	// of the document carries the deleted mark.
 	answerLive
-	// answerListed is a list, a read that lists the documents of an issue, or a search, which
-	// leaves the deleted document out, and which lists it with its metadata and no text where a
-	// list is asked include_deleted=true.
 	answerListed
-	// answerDelete is the delete itself, which answers a document a database holds marked 204 and
-	// changes nothing (removeArtifact).
 	answerDelete
-	// answerRestore is the restore, which this Dispatch refuses 409 RESTORE_NOT_AVAILABLE.
 	answerRestore
 )
 
-// deletedDocumentAnswers is the answer of every route that reaches a document a delete can mark,
-// by "<method> <pattern>": each route of /api/v1 and /api/v2 whose pattern names a document by its
-// id or its slug (keyedByADocument), and each of documentReachingRoutes.
-// TestEveryRouteKeyedByADocumentHasItsDeletedAnswer holds it to the mounted table, so a route
-// added under /artifacts/{id} or /artifacts/{slug} fails that test until it is classed here,
-// and an entry whose route goes fails it until it is taken out.
 var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
-	// A document by its id, at /api/v1 and at /api/v2. The restore is one routeRow, served in both.
 	"DELETE /api/v1/artifacts/{id}":                          answerDelete,
 	"POST /api/v1/artifacts/{id}/restores":                   answerRestore,
 	"GET /api/v1/artifacts/{id}":                             answer410,
@@ -90,7 +70,6 @@ var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
 	"GET /api/v2/artifacts/{id}/subscribers":                 answer410,
 	"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}": answer410,
 
-	// A document by its slug or its filename, which /api/v1 alone serves.
 	"GET /api/v1/issues/{key}/artifacts/{slug}":                     answer410,
 	"GET /api/v1/issues/{key}/artifacts/{slug}/blocks":              answer410,
 	"GET /api/v1/issues/{key}/artifacts/{slug}/text":                answer410,
@@ -106,9 +85,6 @@ var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
 	"POST /api/v1/projects/{key}/artifacts/{slug}/edits":            answer410,
 	"POST /api/v1/projects/{key}/artifacts/{slug}/versions":         answer410,
 
-	// The lists of an issue's and a project's documents, and the reads of an issue that list
-	// them. An upload under the name or the slug of a deleted document is refused, since the
-	// name stays held.
 	"GET /api/v1/issues/{key}/artifacts":    answerListed,
 	"GET /api/v2/issues/{key}/artifacts":    answerListed,
 	"GET /api/v1/projects/{key}/artifacts":  answerListed,
@@ -121,11 +97,6 @@ var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
 	"POST /api/v2/issues/{key}/artifacts":   answer410,
 	"POST /api/v2/projects/{key}/artifacts": answer410,
 
-	// The routes keyed by something else that reach a document. A suggestion's accept or reject
-	// writes its document. A reader's mark of a document is the document's: PATCH /api/v2/me/marks
-	// answers 410 for an entry that names a deleted one. GET /api/v1/references/questions reads the
-	// text of the document's latest version, and a Define the text of the document it names or of
-	// the one its ask is held in, anchored to or owned by (defineSubject).
 	"POST /api/v1/comments/{id}/accept":                   answer410,
 	"POST /api/v1/comments/{id}/reject":                   answer410,
 	"PUT /api/v2/comments/{id}/state":                     answer410,
@@ -165,15 +136,7 @@ var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
 	"POST /api/v1/projects/{key}/related":                 answerListed,
 	"POST /api/v2/projects/{key}/related-searches":        answerListed,
 
-	// The writes that reach a document through what they name, which answer 410 where that
-	// document is deleted. An ask's transition (an answer, a change of answer, a decline, a
-	// resolution) writes the document that holds the ask's block (transitionAskTx), an ask's
-	// reword rewrites that block (rewordAsk), and its Rewrite would (startAskRewrite). A comment
-	// create or an ask create whose anchor names a document writes its mark into that document
-	// (resolveAnchor). A lens invoked on a document, and a finding or a risk under a lens that
-	// stands on one or on one of its blocks, is a node written under that document
 	// (refuseDeletedDocumentParents); the state, the settle and a pointer out of the document's own
-	// node, or of a node whose part_of walk ends at it, write on that document
 	// (refuseDeletedStandingDocument).
 	"POST /api/v1/asks/{id}/answer":                 answer410,
 	"POST /api/v1/asks/{id}/decline":                answer410,
@@ -196,19 +159,6 @@ var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
 	"POST /api/v1/issues/{key}/nodes/{id}/pointers": answer410,
 }
 
-// documentReachingRoutes is every route whose pattern names no document, by its id or its slug,
-// though its answer reaches one: the lists and the uploads of an issue's and a project's
-// documents, the issue reads that list them, a suggestion's settlement, the decision reads and a
-// decision's state, a reader's mark of a document, the reference reads and a Define, an issue's
-// comment, ask and check lists, the search and related reads, an ask's transitions, its reword
-// and its Rewrite, an issue's comment and ask creates, whose anchor can name a document, the
-// lens read, the writes of a lens, a finding and a risk, which can stand on one, and the writes of
-// a node's state, its settle and a pointer out of it, which can be the document's own node or stand on it.
-// The walk takes each of them as it takes a route keyedByADocument.
-//
-// GET /ws/doc/{room}, which server.go mounts beside the table rather than in it, is left out, and
-// so are the duplicate reads, which are the near-copy gate an issue create runs (duplicateGate)
-// and no route of their own.
 var documentReachingRoutes = []string{
 	"GET /api/v1/issues/{key}/artifacts",
 	"GET /api/v2/issues/{key}/artifacts",
@@ -280,22 +230,12 @@ var documentReachingRoutes = []string{
 	"POST /api/v1/issues/{key}/nodes/{id}/pointers",
 }
 
-// keyedByADocument reports whether a route, written "<method> <pattern>", names a document by its
-// id or its slug: its pattern holds /artifacts/{id} or /artifacts/{slug}, outside the routes of an
-// agent's conversation, whose artifacts are never documents, and outside the test hooks, which
-// the delete changes nothing of.
 func keyedByADocument(route string) bool {
 	_, pattern, _ := strings.Cut(route, " ")
 	return (strings.Contains(pattern, "/artifacts/{id}") || strings.Contains(pattern, "/artifacts/{slug}")) &&
 		!strings.Contains(pattern, "/agents/") && !strings.Contains(pattern, "/_test/")
 }
 
-// deletedAnswerFaults names, sorted, each way answers disagrees with mounted, the "<method>
-// <pattern>" of each route /api/v1 and /api/v2 mount: a route the walk takes (a mounted one
-// keyedByADocument, and each of documentReachingRoutes) that answers gives no class, a route of
-// documentReachingRoutes that nothing mounts, an entry of answers that no mounted route has, an
-// entry for a mounted route the walk does not take, and an entry whose class is none of the five.
-// Each fault begins with the route it names.
 func deletedAnswerFaults(mounted []string, answers map[string]deletedDocumentAnswer) []string {
 	served := map[string]bool{}
 	taken := map[string]bool{}
@@ -351,7 +291,6 @@ func TestEveryRouteKeyedByADocumentHasItsDeletedAnswer(t *testing.T) {
 	}
 
 	const widgets = "GET /api/v1/artifacts/{id}/widgets"
-	// added is the faults beside the walk's own, so each control holds whatever the table holds.
 	added := func(got []string) []string {
 		return slices.DeleteFunc(got, func(fault string) bool { return slices.Contains(faults, fault) })
 	}

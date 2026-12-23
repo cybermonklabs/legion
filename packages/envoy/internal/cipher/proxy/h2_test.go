@@ -123,7 +123,6 @@ func TestAClientOfferingBothProtocolsStaysOnHTTP11(t *testing.T) {
 // forwards both hop-by-hop headers and answers this call 502.
 func TestAHopByHopHeaderTheCommandNamesStopsAtTheProxy(t *testing.T) {
 	r := newRig(t, Options{})
-	// A client of HTTP/1.1, the only one that has a Connection header to send.
 	r.protocol = protocolHTTP1
 	answer, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/things",
 		"Authorization", "Bearer "+workerPlaceholder,
@@ -159,7 +158,6 @@ func TestAHopByHopHeaderTheCommandNamesStopsAtTheProxy(t *testing.T) {
 // whatever the Connection header names, which carries the three named ones to the service.
 func TestAForwardingHeaderTheCommandNamesInConnectionStopsAtTheProxy(t *testing.T) {
 	r := newRig(t, Options{})
-	// A client of HTTP/1.1, the only one that has a Connection header to send.
 	r.protocol = protocolHTTP1
 	answer, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/things",
 		"Authorization", "Bearer "+workerPlaceholder,
@@ -735,8 +733,6 @@ func TestACarriedCallEndsWhenTheBrokerNoLongerReleasesItsSlot(t *testing.T) {
 	if got := cuts[0].fields["status"]; got != int64(http.StatusForbidden) {
 		t.Errorf("the cut logged the status %v, want 403", got)
 	}
-	// A new call for the same slot is refused in those words: the open call and the new one are
-	// held to one rule.
 	refused, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/stream", "Authorization", "Bearer "+workerPlaceholder)
 	if refused.StatusCode != http.StatusForbidden || !strings.Contains(body, noAcmeValue) {
 		t.Fatalf("a new call for acme's slot was answered %d %q, want 403 naming %q", refused.StatusCode, body, noAcmeValue)
@@ -871,8 +867,6 @@ func (c *h2Conn) stream(fields []hpack.HeaderField) h2Answer {
 		case *http2.DataFrame:
 			if f.StreamID == id {
 				got.body += string(f.Data())
-				// The bytes back to the proxy's flow-control windows, the connection's and
-				// the stream's, so a long row never stalls on a window the bodies used up.
 				if n := uint32(len(f.Data())); n > 0 {
 					_ = c.framer.WriteWindowUpdate(0, n)
 					_ = c.framer.WriteWindowUpdate(id, n)
@@ -926,8 +920,6 @@ func TestEachStreamOfOneH2ConnectionIsDecidedOnItsOwn(t *testing.T) {
 	}, Options{})
 	c := h2Through(t, r)
 	authorization := hpack.HeaderField{Name: "authorization", Value: "Bearer " + workerPlaceholder}
-	// The grant as it reads once its operator has withheld the one name bound to the host,
-	// holding one other name so that the read answers a grant rather than refusing.
 	withheld := testConnection()
 	withheld.Names = map[string]requests.AirlockGrantName{"OTHER_TOKEN": {Slots: map[string]string{requests.SlotValue: placeholder.Prefix + "ZzYyXxWwVvUuTtSsRrQqPpOoNnMmLlKk"}}}
 	for _, row := range []struct {
@@ -1074,8 +1066,6 @@ func TestAGrantCutResetsAFlowControlledH2StreamAndLeavesItsSiblings(t *testing.T
 		workerName: {Slots: map[string]string{requests.SlotValue: workerValue}},
 		betaName:   {Slots: map[string]string{requests.SlotValue: betaValue}},
 	})
-	// The service streams a line every few milliseconds on each path until its call ends, and
-	// says on that path's channel how it ended.
 	ended := map[string]chan error{workerPath: make(chan error, 1), betaPath: make(chan error, 1)}
 	r.answerWith(func(w http.ResponseWriter, request *http.Request, seen proxyrulestest.Request) bool {
 		done, ok := ended[seen.Path]
@@ -1098,8 +1088,6 @@ func TestAGrantCutResetsAFlowControlledH2StreamAndLeavesItsSiblings(t *testing.T
 	})
 
 	c := h2Through(t, r)
-	// Every stream opens with no receive window: the command reads no byte of either answer
-	// until it says so.
 	if err := c.framer.WriteSettings(http2.Setting{ID: http2.SettingInitialWindowSize, Val: 0}); err != nil {
 		t.Fatalf("write SETTINGS: %v", err)
 	}
@@ -1122,12 +1110,9 @@ func TestAGrantCutResetsAFlowControlledH2StreamAndLeavesItsSiblings(t *testing.T
 		}
 	}
 
-	// The operator withholds the worker name and keeps beta.
 	withheld := testConnection()
 	withheld.Names = map[string]requests.AirlockGrantName{betaName: both.Names[betaName]}
 	r.grants.setConnection(workerPlaceholder, withheld)
-	// Both streams' watches are armed at the same moment of the proxy's clock, so one interval on
-	// reads the grant once for each.
 	fake := r.fake(t)
 	fake.AwaitArmed(t, "the watches of both streams", 2)
 	fake.Advance(watchInterval)
@@ -1143,8 +1128,6 @@ func TestAGrantCutResetsAFlowControlledH2StreamAndLeavesItsSiblings(t *testing.T
 		t.Errorf("the service's worker call ended with %v, want it cancelled", err)
 	}
 
-	// Both windows open: the worker stream, reset, carries nothing, and beta reads the service's
-	// answer, which the grant still carries.
 	for _, id := range []uint32{worker, beta} {
 		if err := c.framer.WriteWindowUpdate(id, 1<<16); err != nil {
 			t.Fatalf("open stream %d's window: %v", id, err)

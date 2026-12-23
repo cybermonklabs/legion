@@ -1,22 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/dev-postgres.runtime.test.sh
-#
-# Runs dev-postgres.sh against a real Docker and a real server of its pinned image: it creates a
-# server that loads both libraries and prepares a real transaction, reuses that server as it is,
-# and refuses a server of the same image that allows no prepared transaction.
-#
-# The target is a requires-docker test (BUILD.bazel, bazel/sh/defs.bzl). Its Docker cannot pull,
-# and holds the pinned image only under the tag //bazel/images:ci_pgvector_textsearch loads it as,
-# which the target passes in DEV_POSTGRES_RUNTIME_IMAGE_TAG. A loaded image answers to that tag and
-# not to dev-postgres.sh's digest reference, so a docker wrapper on PATH maps that one reference to
-# the tag and refuses every other image reference, a bare name such as postgres among them. It knows
-# where an image stands only in the docker commands dev-postgres.sh runs, so it also refuses any
-# other command and any run option it does not know. The tag carries the first eight hex of the
-# digest it was pulled at (bazel/images/tags.bzl), and this harness refuses a pin whose digest does
-# not start with them, so a pin that moves without its loader fails here rather than starting the
-# old image. The wrapper also renames the container and lets Docker choose its loopback port, so the
-# run never touches a developer's dispatch-pg or port 55432, and fails at once if a name it would
-# use is taken. No Docker, no loaded image or a refused reference fails the run: there is no skip.
 set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -31,7 +13,6 @@ real_docker="$(command -v docker)" || fail 'docker is required for the runtime t
 readonly real_docker
 loaded="${DEV_POSTGRES_RUNTIME_IMAGE_TAG:?the target passes the loaded image tag}"
 readonly loaded
-# The pin and the URL dev-postgres.sh prints, read without sourcing the script, which acts on load.
 pinned="$(sed -n 's/^image="\(.*\)"$/\1/p' "$script")"
 readonly pinned
 [ -n "$pinned" ] || fail "no pinned image found in $script"
@@ -142,7 +123,6 @@ chmod +x "${temporary_dir}/bin/docker"
 out="${temporary_dir}/out"
 err="${temporary_dir}/err"
 status=0
-# Runs dev-postgres.sh with the wrapper first on PATH, against container $1; sets $status.
 run_case() {
   status=0
   env PATH="${temporary_dir}/bin:${PATH}" DEV_POSTGRES_RUNTIME_DOCKER="$real_docker" \
@@ -177,7 +157,6 @@ container_state() {
   "$real_docker" container inspect -f '{{.Id}} {{.State.Running}} {{.State.StartedAt}}' "$1"
 }
 
-# Creation: the server must load both libraries, allow 10 prepared transactions and prepare one.
 owned+=("$container")
 run_case "$container"
 require_url 'creation'
@@ -201,7 +180,6 @@ psql_in "$container" "begin; select 1; prepare transaction '$gid';" >/dev/null
 psql_in "$container" "rollback prepared '$gid';" >/dev/null
 printf 'PASS: creation sets 1 GiB of shared memory, loads both libraries, reports max_prepared_transactions=%s, and prepares and rolls back a real transaction\n' "$max_prepared"
 
-# Reuse: a second run keeps the same running container, neither replaced nor restarted.
 created="$(container_state "$container")"
 run_case "$container"
 require_url 'reuse'
@@ -209,10 +187,6 @@ require_url 'reuse'
   fail 'reuse replaced, stopped or restarted the created container'
 printf 'PASS: reuse prints the URL and keeps the same running container, id and start time\n'
 
-# Refusal: the same image with both preloads and compression off, created without the prepared
-# setting, runs with PostgreSQL's default of no prepared transactions. This shell's PATH has no
-# wrapper, so docker here is the real one.
-# Give it 1 GiB of shared memory so the refusal tests prepared transactions, not /dev/shm.
 owned+=("$old_container")
 docker run -d --name "$old_container" --cpus 2 --memory 2g --shm-size 1g \
   -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1::5432 "$loaded" \

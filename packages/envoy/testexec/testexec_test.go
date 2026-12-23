@@ -11,8 +11,6 @@ import (
 	"testing"
 )
 
-// writeUnder writes body to path under root, at 0o644, making the directories it needs: the one
-// way the guard's tests write a fixture's files.
 func writeUnder(t *testing.T, root, path, body string) {
 	t.Helper()
 	path = filepath.Join(root, path)
@@ -467,9 +465,6 @@ func TestRunsBesideRunsOnlyWhereABusyRunIsRefused(t *testing.T) {
 	}
 }
 
-// recorder is a testing.TB that keeps what a helper of this package reports rather than failing
-// the test that runs it. Its Fatalf ends the goroutine it is called on, as testing.T's does. It
-// sets no other method of testing.TB, so a helper that calls one panics.
 type recorder struct {
 	testing.TB
 	errors, fatals []string
@@ -486,8 +481,6 @@ func (r *recorder) Fatalf(format string, args ...any) {
 	runtime.Goexit()
 }
 
-// record runs report with a recorder on a goroutine of its own, which the recorder's Fatalf ends,
-// and answers the recorder once report has returned or ended.
 func record(report func(testing.TB)) *recorder {
 	r := &recorder{}
 	done := make(chan struct{})

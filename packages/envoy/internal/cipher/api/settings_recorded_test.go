@@ -1,30 +1,5 @@
 package api_test
 
-// This file holds GET /v1/settings to what main answered for one broker on each store, before the
-// store packages moved: an AWS or a GCP deployment upgrades with no change to the fields its CLIs
-// read. testdata/settings-recorded-on-main-<store>.json was written at main 67bcd7c78393 by this
-// file as it was at 414d2709f4b4, in a worktree of that commit, from the root of the checkout that
-// holds this file:
-//
-//	git worktree add --detach <tmp>/main 67bcd7c78393
-//	git show 414d2709f4b4:packages/envoy/internal/cipher/api/settings_recorded_test.go > <tmp>/main/packages/envoy/internal/cipher/api/settings_recorded_test.go
-//	go test -C <tmp>/main/packages/envoy ./internal/cipher/api/ -run TestSettingsRecordedOnMain -args -record
-//	cp <tmp>/main/packages/envoy/internal/cipher/api/testdata/settings-recorded-on-main-*.json packages/envoy/internal/cipher/api/testdata/
-//	git worktree remove --force <tmp>/main
-//
-// The -record flag went with the store packages' move, so this file writes no record: a record
-// written by the code it checks compares that code with itself and proves nothing. A change to main
-// that adds, drops or changes a field of either body fails this test in its own pull request: that
-// change edits the record there, in the form -record wrote it (json.MarshalIndent with two-space
-// indents and a closing newline), which the test holds the file to, and names itself here with the
-// lines of the records that moved. The field is part of the settings every deployed CLI reads, so
-// that pull request's review decides whether it may move.
-//
-// The change that has GET /v1/settings list the kinds the profiles file declares added kinds to
-// both records, after judge_keys: the six kinds of policytest.Kinds, which judgedPolicy's file
-// declares, in that file's order, each with its variables. The member is lines 16 to 48 of the AWS
-// record and lines 15 to 47 of the GCP record, and each line after it moved 33 lines down.
-
 import (
 	"bytes"
 	"context"
@@ -68,8 +43,6 @@ func identityFields(t *testing.T) map[string]string {
 	if err != nil {
 		t.Fatalf("boot.Load: %v", err)
 	}
-	// No token is verified here, so the issuer's keys are never read: the registry asks for them
-	// once per issuer, and this answers an empty set rather than reaching Google.
 	built, err := boot.Open(t.Context(), settings, func(context.Context, string) (*oidc.Keys, error) { return &oidc.Keys{}, nil })
 	if err != nil {
 		t.Fatalf("boot.Open: %v", err)

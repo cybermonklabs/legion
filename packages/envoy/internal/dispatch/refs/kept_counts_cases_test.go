@@ -112,8 +112,6 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 			w.change(marks, func() {
 				w.replica(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'replica-message', 'ask', $1, 'mentions')`, w.ids.ask)
 			})
-			// Without ENABLE ALWAYS the write passes the triggers: in mode O, a read that does not
-			// ask the storage identity answers the count stored before it.
 			for _, event := range keptCountEvents {
 				w.exec(`alter table refs enable trigger backlink_mark_refs_` + event)
 			}
@@ -202,8 +200,6 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 				insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 					values ('artifact', 'KEPT/private', 'doc', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0)`, private, w.ids.ask)
 			w.settle()
-			// The link's source is read by its artifact's ref_key, so the artifact's row decides whose
-			// count it is.
 			w.change(pending, func() {
 				w.replica(`insert into artifacts (id, slug, name, kind, created_by, ref_key, project_key)
 					values ($1::uuid, 'private', 'Private', 'doc', '{}', 'KEPT/private', 'KEPT')`, private)
@@ -215,13 +211,9 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'unmarked', 'ask', $1, 'mentions')`, w.ids.ask)
 			w.requireAsLive("after a write the replaced function did not mark")
 			w.requireControlDiffers(storage, "after a write the replaced function did not mark")
-			// The workers count nothing under triggers that are not this build's, so a write the
-			// replaced function misses after their units still reads live.
 			w.settle()
 			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'unmarked-after', 'ask', $1, 'mentions')`, w.ids.ask)
 			w.requireAsLive("after the workers ran and another unmarked write")
-			// A worker that trusted whatever triggers stand would count under the replaced one, and
-			// the next write it misses leaves a stale count every read answers.
 			var manifest string
 			if err := w.pools[0].QueryRow(w.ctx, keptCountManifestSQL).Scan(&manifest); err != nil {
 				t.Fatal(err)
@@ -261,8 +253,6 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 				w.write(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 					values ('block', 'KEPT/doc#b5', 'paragraph', 'project', 'live', '{}', now(), '{}', 0)`)
 			})
-			// block_refs' foreign key to graph_nodes holds an ordinary write back, and a replica one
-			// passes it.
 			w.change(pending, func() { w.replica(`delete from graph_nodes where kind = 'block' and id = 'KEPT/doc#b5'`) })
 			w.change(pending, func() {
 				w.write(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
@@ -331,10 +321,6 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 	}
 }
 
-// pointer gives the world's ask a tuple whose kind is an attribute that points: block
-// KEPT/doc#b3, of supertag pointer-tag, points at the ask under the attribute owner, whose targets
-// are ask-tag; and a document block whose node is the ask's own id, of type ask-tag, so the target
-// test (block_ref_listed) reads it. The tuple counts while that block's type is one of the targets.
 func (w *keptWorld) pointer() {
 	w.t.Helper()
 	w.replica(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event) values
@@ -352,10 +338,6 @@ func (w *keptWorld) pointer() {
 	w.requireAsLive("after the pointer's rows")
 }
 
-// carried gives the world's document a block, KEPT/doc#<block> of type blockType, live and seen by
-// everyone, and the block_refs row that carries its tuple of kind to (toKind, toID): what a tuple
-// from the block needs to count (liveNode, blockRefCarries, and block_pointer_targets' read of the
-// block's type).
 func (w *keptWorld) carried(block, blockType, kind, toKind, toID string) {
 	w.t.Helper()
 	w.replica(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
@@ -368,9 +350,6 @@ func (w *keptWorld) carried(block, blockType, kind, toKind, toID string) {
 	w.settle()
 }
 
-// tupleWritten writes the tuple carried carries, from KEPT/doc#<block> of kind to (toKind, toID),
-// then moves it to away and back, to a kind the count leaves out and back, and deletes it: each
-// a change of the ask's count that the tuple's own mark of the ask catches.
 func (w *keptWorld) tupleWritten(block, kind, toKind, toID, away string) {
 	w.t.Helper()
 	marks := keptChecks{noMarkCheck: true}
@@ -696,7 +675,6 @@ func TestAFunctionReplacedAndRestoredAroundAUnitsCountLeavesItsCountUntrusted(t 
 	w.requireAsLive("after the function was replaced and restored around a unit's count")
 }
 
-// keptTextArray and keptBigintArray are SQL literals of an array.
 func keptTextArray(values []string) string {
 	quoted := make([]string, len(values))
 	for i, value := range values {
@@ -809,9 +787,6 @@ func TestTheKeptCountsPartsServeEachReaderKey(t *testing.T) {
 	w.requireControlDiffers(keptChecks{}, "with the first part stored alone")
 }
 
-// keptGoKeyed is the kept read of ids for who, on the first process, with the reader's keys built
-// in Go from the actor's own fields, its kind and id for the author key and its four credential
-// fields for the credential key, in place of graphstore's bound keys (keptReaderCount).
 func (w *keptWorld) keptGoKeyed(who model.Actor, ids []string) map[string]int {
 	w.t.Helper()
 	statement, args, err := keptAskCountStatementWith(w.ctx, who, ids, keptChecks{})
@@ -923,7 +898,6 @@ func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
 	defer func() { _ = tx.Rollback(ctx) }()
 	view := strings.NewReplacer("$1", "'x'::text", "$2", "'{}'::text[]", "$3", "null::jsonb", "$4", "'{}'::text[]").Replace(statement)
 	relations, called := keptViewReads(t, tx, "kept_count_reads", view)
-	// called grows as each body names the functions it calls, so a range over it would miss those.
 	for i := 0; i < len(called); i++ {
 		read, calls := keptViewReads(t, tx, "kept_count_reads_"+strconv.Itoa(i), keptFunctionBody(t, tx, called[i]))
 		relations = append(relations, read...)
@@ -962,8 +936,6 @@ func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
 	}
 }
 
-// keptViewReads is the relations, and the functions outside pg_catalog, that Postgres records a
-// temporary view named name of body as depending on.
 func keptViewReads(t *testing.T, tx pgx.Tx, name, body string) (relations, functions []string) {
 	t.Helper()
 	ctx := t.Context()
@@ -994,8 +966,6 @@ func keptViewReads(t *testing.T, tx pgx.Tx, name, body string) (relations, funct
 	return relations, functions
 }
 
-// keptFunctionBody is the body of the SQL function signature names as one statement a view can
-// hold, each of its parameters, by number or by name, bound to a null of its type.
 func keptFunctionBody(t *testing.T, tx pgx.Tx, signature string) string {
 	t.Helper()
 	var body, language string
@@ -1111,7 +1081,6 @@ func TestTheGraphTriggersMarkEachColumnAndKindTheCountReads(t *testing.T) {
 			} {
 				w.unchanged("the citing comment's "+set, func() { w.write(`update graph_nodes set `+set+` where kind = 'comment' and id = $1`, p) })
 			}
-			// A block's state from live to proposed leaves it present, which is all the count reads of it.
 			for _, set := range []string{`supertag = 'heading'`, `attributes = '{"level": 2}'`, `made_by = '{"kind":"user","id":"bob"}'`, `state = 'proposed'`} {
 				w.unchanged("the pointing block's "+set, func() { w.write(`update graph_nodes set ` + set + ` where kind = 'block' and id = 'KEPT/doc#b2'`) })
 			}
@@ -1250,8 +1219,6 @@ func TestAWriteMarksTheAskWhereverItChangesItsCount(t *testing.T) {
 			w.replica(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 				values ('block', 'KEPT/doc#b1', 'paragraph', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0)`)
 			w.settle()
-			// block_refs' foreign key to a block's node holds an ordinary write of the node's key
-			// back, and a replica one passes it.
 			type key struct{ kind, id string }
 			for _, move := range []struct{ from, to key }{
 				{key{"comment", p}, key{"comment", p + "-moved"}},

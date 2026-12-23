@@ -50,8 +50,6 @@ func TestStoredOrderSubcommandExitCodes(t *testing.T) {
 	`).Scan(&artifactID); err != nil {
 		t.Fatalf("seed the document: %v", err)
 	}
-	// The document's one stored update is its base, a paragraph; its first version predates it and
-	// is skipped.
 	tree, err := pmdoc.Parse("Before.\n")
 	if err != nil {
 		t.Fatalf("parse the document: %v", err)
@@ -99,8 +97,6 @@ func TestStoredOrderSubcommandExitCodes(t *testing.T) {
 		t.Fatalf("stored-order on a document that does not replay: exit %d, want 1 naming version 3 without its text:\n%s", code, out)
 	}
 
-	// A document a compaction left with its base above every version it holds: update 3 after the
-	// base is checked, no version is compared with the fold, and the run that names it fails.
 	var compactedID string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
@@ -114,7 +110,6 @@ func TestStoredOrderSubcommandExitCodes(t *testing.T) {
 	if written != nil {
 		t.Fatalf("write the compacted document: %v", written)
 	}
-	// Update 2 is the row a compaction folded the history into, the document's base.
 	foldedBase := crdt.EncodeStateAsUpdateV1(folded, nil)
 	after, err := pmdoc.Parse("Before, edited.\n")
 	if err != nil {

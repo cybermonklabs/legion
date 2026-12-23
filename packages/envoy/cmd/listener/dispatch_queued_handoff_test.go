@@ -59,8 +59,6 @@ func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp
 		t.Fatalf("state that the project answers: %v", err)
 	}
 
-	// Dispatch's queued copy of a person's steer to the session: the idempotency key is the
-	// message's id and its mode, the frame is the attempt's, and a direct message invites a reply.
 	const messageID, mode = "0193f2c1-7a7d-7c4e-9c1a-5b1d2e3f4a5b", "steer"
 	frame := json.RawMessage(`{"delivery":{"message_id":"` + messageID + `","attempt":1,"mode":"` + mode + `"},"body":"Did the migration land?"}`)
 	item := contracts.AgentSendEnvelope(target, messageID+":"+mode, dispatchenvoy.SendInput{
@@ -88,9 +86,6 @@ func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp
 	cfg.handoffGiveUpClock = heldToTheGiveUp(t)
 	wakes := subscribeWakes(t, harness.client.Conn)
 	acks := watchHarnessAcks(t)
-	// inFlight counts the deliveries the handler has taken and not yet returned from. The hand-off
-	// is published inside the handler, so once the stream holds it and nothing is in flight, the
-	// delivery that handed the copy off has returned.
 	var inFlight atomic.Int64
 	handler := jetStreamDeliveryHandler(cfg)
 	run := startEnvelopeDeliveryThrough(t, harness, func(msg *natsgo.Msg) {
@@ -131,18 +126,10 @@ func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp
 	if reports := recordsFor(deliveryRecords(t, logs, "listener agent wake reported"), target); len(reports) != 0 {
 		t.Fatalf("the queued copy's wake was reported as well as the copy handed off:\n%s", logs)
 	}
-	// The handler's answer to delivery 2, the one that handed the copy off, shows that the hand-off
-	// acknowledged it, and the durable's state then shows that the server holds the message
-	// acknowledged with nothing pending before the markers go out. The handler sends that
-	// acknowledgement before it returns (deliveryMessage.finalize), so neither says the handler has
-	// returned; the inFlight wait above says that, which the log and counter reads need.
 	if second := acks.answer(t, run.consumer, run.seq, 2); !second.acknowledged() {
 		t.Fatalf("the handler sent %s, want an acknowledgement: that delivery handed the queued copy off, and the delivery that hands the copy to the daemon must acknowledge it", second)
 	}
 	awaitDurableState(t, harness.client, run.consumer, 0, run.seq)
 	requireNoException(t, run)
-	// The delivery stores a wake report inline on harness.client (storeAgentWake), before the
-	// handler returns, so a reporter over that client, which holds nothing in flight, carries the
-	// marker, and a report the delivery that handed the copy off stored would come before it.
 	requireNoWake(t, newWakeReporter(t.Context(), harness.client), wakes, wakeKindAgent, target)
 }

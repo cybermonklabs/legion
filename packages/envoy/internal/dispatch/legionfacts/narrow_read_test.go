@@ -51,8 +51,6 @@ func TestAFilingOutsideTheScopeHoldsTheRootTheProjectComputedWhole(t *testing.T)
 	if !held {
 		t.Fatalf("the project computed whole holds no filing of %s, so this history states nothing", filed)
 	}
-	// The parent's phase work has to have placed the filing under it, or the history asks the
-	// placement walk nothing a pass could answer otherwise.
 	if want.Root != parent {
 		t.Fatalf("the project computed whole roots %s at %q, want %s, the parent whose phase work makes it a Legion issue",
 			filed, want.Root, parent)
@@ -78,7 +76,6 @@ func TestAFilingOutsideTheScopeHoldsTheRootTheProjectComputedWhole(t *testing.T)
 		filed, filer, parent, filer, showFiling(got), showFiling(want))
 }
 
-// eventLogStatement matches a statement that reads the event log.
 var eventLogStatement = regexp.MustCompile(`\bevents\b`)
 
 // TestANarrowPassReadsTheEventLogOnlyByIssueOrByItsPage: a pass after an event reads the event

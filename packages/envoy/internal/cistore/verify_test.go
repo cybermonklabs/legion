@@ -25,38 +25,25 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// verifyHead is the head every test below writes (record_runs_test.go's) as the verify calls name
-// it, and verifyRecordKey its record's key.
 var (
 	verifyHead      = contracts.CIHead{Owner: recordRunsOwner, Repo: recordRunsRepo, Number: recordRunsNumber, SHA: recordRunsSHA}
 	verifyRecordKey = Key(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
 )
 
-// verifyFake is the fake clock a verifying row's stores stamp on (stampsOn), standing until the
-// row moves it. Each pass of the row runs at a moment of it, so a claim's window (claimLive), a
-// request's timeout (verifyTimeout, at its production value) and a record's debounce are judged on
-// moments the row sets, never the wall clock's, and a row that needs one of them past moves the
-// fake past it rather than shortening it. stampsOn separates IO timeouts from that stamp clock
-// and keeps compare-and-swap backoffs on the real clock.
 func verifyFake() *clocktest.Fake {
 	return clocktest.New(time.Date(2026, 11, 22, 1, 0, 0, 0, time.UTC))
 }
 
-// openVerifyingStore is openStore with ENVOY_CI_VERIFY on, stamping on fake (stampsOn).
 func openVerifyingStore(t *testing.T, conn *natsgo.Conn, fake *clocktest.Fake) *Store {
 	t.Helper()
 	return openVerifyingStoreWithTTL(t, conn, fake, time.Hour)
 }
 
-// openVerifyingStoreWithTTL is openVerifyingStore with the bucket's expiry ttl.
 func openVerifyingStoreWithTTL(t *testing.T, conn *natsgo.Conn, fake *clocktest.Fake, ttl time.Duration) *Store {
 	t.Helper()
 	return openStore(t, conn, WithTTL(ttl), WithVerify(true), WithClock(stampsOn(t, fake)))
 }
 
-// newVerifyWatch is a process's watch of the verify requests (NewVerifyWatch) for a test, which the
-// test's end ends, within the shared wait's bound (testwait.Context): its context is made first, so
-// its cancel runs after the End.
 func newVerifyWatch(t *testing.T) *VerifyWatch {
 	t.Helper()
 	requests := NewVerifyWatch(logging.New("writer"))
@@ -65,8 +52,6 @@ func newVerifyWatch(t *testing.T) *VerifyWatch {
 	return requests
 }
 
-// writeVerifyRequest writes a verify request of the head sha through s, as the listener's summary
-// loop does (Store.requestVerify), and answers the state it names.
 func writeVerifyRequest(t *testing.T, s *Store, sha string) State {
 	t.Helper()
 	st := State{Owner: "verify", Repo: "requests", Number: "1", SHA: sha}
@@ -76,9 +61,6 @@ func writeVerifyRequest(t *testing.T, s *Store, sha string) State {
 	return st
 }
 
-// dispatchWriter binds the bucket without a record cache, with a watch owned by the test. Its
-// legacy requests use testnats.MaxWait and its IO timeouts use the test's wall-clock give-up.
-// An explicit WithWriterClock in opts replaces the default for tests that drive its backoffs.
 func dispatchWriter(t *testing.T, conn *natsgo.Conn, opts ...WriterOption) *Writer {
 	t.Helper()
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -92,8 +74,6 @@ func dispatchWriter(t *testing.T, conn *natsgo.Conn, opts ...WriterOption) *Writ
 	return writer
 }
 
-// readyHead records one finished check of recordRunsHead through s and waits until every store
-// given holds it in its cache, so a summary pass of any of them finds the head ready.
 func readyHead(t *testing.T, s *Store, caches ...*Store) {
 	t.Helper()
 	if err := s.Record(context.Background(), recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z")); err != nil {
@@ -104,13 +84,10 @@ func readyHead(t *testing.T, s *Store, caches ...*Store) {
 	}
 }
 
-// waiting is the verify wait z holds for recordRunsHead, and whether it holds one.
 func waiting(z *summarizer) (verifyWait, bool) {
 	return z.waitOf(verifyRecordKey)
 }
 
-// asked is the revision of the verify request z's wait for recordRunsHead carries, which must
-// have been written.
 func asked(t *testing.T, z *summarizer) uint64 {
 	t.Helper()
 	wait, ok := waiting(z)
@@ -120,8 +97,6 @@ func asked(t *testing.T, z *summarizer) uint64 {
 	return wait.requested
 }
 
-// storedRequest is the revision the bucket holds recordRunsHead's verify request at, as
-// heldRequest reads it; a bucket that holds no such request fails t.
 func storedRequest(t *testing.T, s *Store) uint64 {
 	t.Helper()
 	revision, held := heldRequest(t, s)
@@ -131,9 +106,6 @@ func storedRequest(t *testing.T, s *Store) uint64 {
 	return revision
 }
 
-// answer writes revision as the head's VerifiedRev through writer, as the reconcile does once it
-// has read the head, in the stream the bucket is held in now, and waits until each store's cache
-// holds the answer.
 func answer(t *testing.T, writer *Writer, revision uint64, caches ...*Store) {
 	t.Helper()
 	if _, err := writer.MarkVerified(context.Background(), verifyHead, revision, streamOf(t, writer)); err != nil {
@@ -142,9 +114,6 @@ func answer(t *testing.T, writer *Writer, revision uint64, caches ...*Store) {
 	waitHeadCached(t, func(st State) bool { return st.VerifiedRev >= revision }, caches...)
 }
 
-// streamOf is the identity of the stream the bucket writer writes is held in now, read under the
-// test's context (testnats.Context). The read is the product's own (bus.KeyValue.ReadStreamState),
-// which also ends at the bus's RequestTimeout, a bound of the product that no test sets.
 func streamOf(t *testing.T, writer *Writer) int64 {
 	t.Helper()
 	stream, err := streamIdentity(testnats.Context(t), writer.store.kv())
@@ -154,8 +123,6 @@ func streamOf(t *testing.T, writer *Writer) int64 {
 	return stream
 }
 
-// waitHeadCached waits until each store's cached record of recordRunsHead is one done holds of.
-// The give-up names the record the cache held last, or the zero State when it held none.
 func waitHeadCached(t *testing.T, done func(State) bool, caches ...*Store) {
 	t.Helper()
 	for _, cache := range caches {
@@ -226,17 +193,11 @@ func TestARetriedAnswerKeepsTheRevisionItReadFirst(t *testing.T) {
 
 	var once sync.Once
 	attempts := 0
-	// The hook runs inside MarkVerified on drive's goroutine, where a call of t that ends the test
-	// would leave drive waiting until the binary's deadline, so it records each failure here for
-	// the test to read once drive returns.
 	var dropped bool
 	var rewritten error
 	writer.store.casHook = func(string) {
 		attempts++
 		once.Do(func() {
-			// The listener refreshes its claim without rewriting its request, making the answer's
-			// first compare-and-swap lose. A different writer then rewrites the request before the
-			// answer retries, but the listener's wait still needs only its original revision.
 			fake.Advance(verifyTimeout)
 			z.pass(t.Context(), pub, logging.New("test"), fake.Now().UnixMilli())
 			wait, held := waiting(z)
@@ -273,7 +234,6 @@ func TestARetriedAnswerKeepsTheRevisionItReadFirst(t *testing.T) {
 		t.Fatalf("the retried answer wrote VerifiedRev %d, want the revision read, %d", st.VerifiedRev, read)
 	}
 
-	// The pass below runs at the request's timeout, where its claim was refreshed.
 	later := fake.Now().UnixMilli()
 	waitHeadCached(t, func(st State) bool { return st.VerifiedRev == read && st.Claim != nil }, s)
 	z.pass(t.Context(), pub, logging.New("test"), later)
@@ -293,8 +253,8 @@ func TestARetriedAnswerKeepsTheRevisionItReadFirst(t *testing.T) {
 func TestALateAnswerToTheClaimsFirstRequestSettlesAHeadWhoseNewestRunIsTheMergeWindow(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
-		mergeWindow string // merge-window's conclusion
-		inProgress  bool   // a run still in progress is recorded before the late answer lands
+		mergeWindow string
+		inProgress  bool
 		want        int
 		failed      []string
 	}{
@@ -330,8 +290,6 @@ func TestALateAnswerToTheClaimsFirstRequestSettlesAHeadWhoseNewestRunIsTheMergeW
 			for timeouts := 1; timeouts <= 3; timeouts++ {
 				fake.Advance(verifyTimeout)
 				z.pass(t.Context(), pub, logging.New("test"), fake.Now().UnixMilli())
-				// A request written again fails the row, which goes on to show what the late answer
-				// then publishes.
 				if again, stored := asked(t, z), storedRequest(t, s); again != first || stored != first {
 					t.Errorf("%v after the claim's request, the loop's request is at %d and the bucket's at %d, want the one request at %d",
 						time.Duration(timeouts)*verifyTimeout, again, stored, first)
@@ -354,13 +312,6 @@ func TestALateAnswerToTheClaimsFirstRequestSettlesAHeadWhoseNewestRunIsTheMergeW
 					tc.name, first, pub.count(), tc.want)
 			}
 			if tc.inProgress {
-				// The record holds a run in progress, so the loop claims nothing and asks Dispatch
-				// nothing. A loop that would settle it reclaims the old claim at the pass above, a
-				// write that moves the record's generation under its own claim of it, so the loop
-				// passes again once the store's cache holds the record as the bucket does now. A
-				// verify wait it then holds for the head is a claim it took: its request is answered
-				// as Dispatch would, and the loop passes again, so the failure also says whether that
-				// claim would publish.
 				_, revision := recordRunsStored(t, s)
 				testwait.Until(t, "the store's cache to hold the record of the head as the bucket does", func() (cachedRecord, bool) {
 					row, ok := s.cached(verifyRecordKey)
@@ -453,8 +404,6 @@ func TestAnAnswerForAReclaimedClaimPublishesNothing(t *testing.T) {
 	old := asked(t, za)
 	claimed, _ := recordRunsStored(t, a)
 
-	// B reclaims A's claim, as a replica does once it judges the claim stale, and claims the head
-	// anew at its next pass, under the snapshot A claimed.
 	if reclaimed, err := b.ReclaimSettlement(verifyRecordKey, claimed.Claim.Generation, now.Add(time.Hour).UnixMilli()); err != nil || !reclaimed {
 		t.Fatalf("reclaim the claim = %v, %v; want reclaimed", reclaimed, err)
 	}
@@ -475,8 +424,6 @@ func TestAnAnswerForAReclaimedClaimPublishesNothing(t *testing.T) {
 		t.Fatalf("the answer for the reclaimed claim's request %d published %d settlements from A and %d from B", old, pubA.count(), pubB.count())
 	}
 
-	// B's request goes unanswered for its timeout: B looks at its wait again, with the record still
-	// holding the old claim's answer, and writes no request again.
 	fake.Advance(verifyTimeout)
 	za.pass(t.Context(), pubA, logging.New("a"), fake.Now().UnixMilli())
 	zb.pass(t.Context(), pubB, logging.New("b"), fake.Now().UnixMilli())
@@ -513,8 +460,6 @@ func TestTwoListenersShareOneReadAndOnlyTheClaimHolderPublishes(t *testing.T) {
 	requestA := asked(t, za)
 	waitHeadCached(t, func(st State) bool { return st.Claim != nil }, b)
 
-	// Past A's claim window, read from the moment A's store stamped the claim, B takes the claim
-	// over, stamping it there.
 	claimedA, _ := recordRunsStored(t, a)
 	later := time.UnixMilli(claimedA.Claim.ClaimedAt).Add(verifyClaimWindow + time.Minute)
 	fake.Set(later)
@@ -556,9 +501,6 @@ func TestAGivenUpEpisodeIsNotAnnouncedAndANewObservationAsksAgainAtOnce(t *testi
 	requested := asked(t, z)
 	for i := 1; i <= 3; i++ {
 		if i == 3 {
-			// Dispatch gives its read of the head up, as for a failure no later read mends
-			// (cireconcile's permanentVerifyFailure), and deletes the request at the revision it
-			// read, with no answer.
 			if err := writer.DoneVerifying(context.Background(), verifyHead, requested); err != nil {
 				t.Fatalf("delete the request unanswered: %v", err)
 			}
@@ -590,7 +532,6 @@ func TestAGivenUpEpisodeIsNotAnnouncedAndANewObservationAsksAgainAtOnce(t *testi
 	if _, ok := waiting(z); ok {
 		t.Fatal("the summary loop still waits on an episode it gave up")
 	}
-	// The passes below run at the moment of the give-up, inside its backoff.
 	then := fake.Now().UnixMilli()
 	if st, _ := recordRunsStored(t, s); st.Claim != nil || st.VerifyStopped != st.Hash() || st.VerifyStops != 1 || st.VerifyRetryAt <= then {
 		t.Fatalf("the record after the give-up is %+v, want no claim and the episode marked stopped, once, with its backoff ahead", st)
@@ -608,9 +549,6 @@ func TestAGivenUpEpisodeIsNotAnnouncedAndANewObservationAsksAgainAtOnce(t *testi
 		t.Fatalf("the given-up episode was claimed again: %+v", st.Claim)
 	}
 
-	// A new observation of the head starts a new episode: a new claim, a new request, and its
-	// answer publishes. The store stamps the observation at the fake's moment, where its passes
-	// run.
 	if err := s.Record(context.Background(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
 		t.Fatalf("record: %v", err)
 	}
@@ -654,10 +592,6 @@ func TestAFailedAuthorizationReadKeepsTheWaitDueWithinASecond(t *testing.T) {
 	}
 }
 
-// answeredVerifyWait opens a verifying store on a connection of its own, stamping on fake
-// (openVerifyingStore), readies the head, claims it with a summary pass at fake's moment and answers
-// its verify request, and returns the store, its connection, the summarizer, its publisher, and the
-// store that wrote the answer, on a connection of its own.
 func answeredVerifyWait(t *testing.T, fake *clocktest.Fake) (*Store, *natsgo.Conn, *summarizer, *recPub, *Store) {
 	t.Helper()
 	url := testnats.URL(t)
@@ -692,8 +626,6 @@ func TestAStampReadInABucketSinceCreatedAgainAuthorizesNothing(t *testing.T) {
 	s := openVerifyingStore(t, conn, fake)
 	writer := dispatchWriter(t, conn)
 	for i := range 40 {
-		// Another head, its run still queued, so it never becomes ready and asks for nothing:
-		// its writes only move the old bucket's revisions on.
 		other := recordRunsCheck("lint", uint64(i+1), "queued", "", "2026-11-22T00:05:00Z")
 		other.SHA = "1111111111111111111111111111111111111111"
 		if err := s.Record(ctx, other); err != nil {
@@ -710,10 +642,6 @@ func TestAStampReadInABucketSinceCreatedAgainAuthorizesNothing(t *testing.T) {
 	}
 	stale := requests[0]
 
-	// The bucket is deleted through the jetstream package, whose call takes the test's deadline as
-	// its context. testnats.RecreateKeyValue takes nats.go's older context, whose CreateKeyValue
-	// takes none, so that context waits as long as testnats.MaxWait says rather than nats.go's
-	// five seconds.
 	if err := s.watcher.KV().Streams().DeleteKeyValue(testnats.Context(t), bus.CIStateBucket); err != nil {
 		t.Fatalf("delete the bucket: %v", err)
 	}
@@ -726,10 +654,7 @@ func TestAStampReadInABucketSinceCreatedAgainAuthorizesNothing(t *testing.T) {
 		t.Fatalf("rewatch: %v", err)
 	}
 	readyHead(t, s)
-	// The copy keeps the old bucket's record, claimed, until the new read delivers the new one,
-	// which carries no claim: the pass must see the new record and the read's reset together.
 	waitHeadCached(t, func(st State) bool { return st.Claim == nil }, s)
-	// The passes from here run at the moment the store stamped the new bucket's observation at.
 	now := fake.Now()
 	z.pass(t.Context(), pub, logger, now.UnixMilli())
 	fresh := asked(t, z)
@@ -768,8 +693,6 @@ func TestAStampReadInABucketSinceCreatedAgainAuthorizesNothing(t *testing.T) {
 			t.Fatalf("%s: the authorization point accepted request %d on stamp %d of stream %d: %v, %v", stamp.name, fresh, stamp.revision, stamp.stream, held, err)
 		}
 	}
-	// Unanswered for its timeout, on stamps the authorization point refuses, the request is looked
-	// at again and not written again.
 	fake.Advance(verifyTimeout)
 	z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
 	if pub.count() != 0 {
@@ -855,7 +778,6 @@ func TestAnExpiredClaimIsNotPublishedOnTheAnswerToItsOldRequest(t *testing.T) {
 	old := asked(t, z)
 	answer(t, writer, old, s)
 	claimed, _ := recordRunsStored(t, s)
-	// Past the claim's window from the moment its store stamped it.
 	resumed := time.UnixMilli(claimed.Claim.ClaimedAt).Add(verifyClaimWindow + time.Minute)
 
 	if _, held, err := s.ClaimStillHeld(verifyRecordKey, claimed.Generation, claimed.Hash(), claimed.Claim.ID, claimed.Claim.ClaimedAt, old, now.UnixMilli(), 0); err != nil || !held {
@@ -888,24 +810,12 @@ func TestAnExpiredClaimIsNotPublishedOnTheAnswerToItsOldRequest(t *testing.T) {
 	}
 }
 
-// verifyGaveUp is the summary loop's ERROR line when it gives an episode up (giveUp), and
-// verifyDeletedUnanswered the reason that line gives for an episode whose request Dispatch deleted
-// unanswered. verifyStillUnanswered is its ERROR line at each verifyTimeoutsPerError timeouts a
-// wait goes unanswered, which keeps the claim.
 const (
 	verifyGaveUp            = "checks verify gave up; the head is not announced until Dispatch answers a later episode"
 	verifyDeletedUnanswered = `"reason":"Dispatch deleted the verify request unanswered"`
 	verifyStillUnanswered   = "checks verify still unanswered; the listener keeps the head's claim until Dispatch answers"
 )
 
-// verifyRun drives a summary loop of a store on the fake the store stamps its claims and records
-// on (openVerifyingStore, stampsOn), which the run moves, so a test runs the loop at the
-// production timeouts and backoffs without waiting them out. It notes the fake's offset from start
-// at each pass that started an episode (a wait under a claim generation it had not seen) and at
-// each that gave one up (one more verifyGaveUp line). With dispatch set, Dispatch gives its read
-// of each of the run's first giveUps episodes up as the episode begins: it deletes the episode's
-// request unanswered (Writer.DoneVerifying), as it does for a failure no later read mends
-// (cireconcile's permanentVerifyFailure).
 type verifyRun struct {
 	t             *testing.T
 	z             *summarizer
@@ -920,16 +830,12 @@ type verifyRun struct {
 	giveUps       int
 }
 
-// newVerifyRun is a run of s's summary loop on fake, the fake s stamps on, from the moment fake
-// stands at.
 func newVerifyRun(t *testing.T, s *Store, fake *clocktest.Fake) *verifyRun {
 	run := &verifyRun{t: t, z: testSummarizer(s, 0), pub: &recPub{}, logs: &logtest.Buffer{}, fake: fake, start: fake.Now(), seen: map[uint64]bool{}}
 	run.logger = logging.NewWithWriter("test", run.logs)
 	return run
 }
 
-// until runs a pass every 30 seconds of the fake, up to offset past start, and fails the test at
-// any publication.
 func (run *verifyRun) until(offset time.Duration) {
 	run.t.Helper()
 	for ; run.fake.Now().Sub(run.start) <= offset; run.fake.Advance(30 * time.Second) {
@@ -964,7 +870,6 @@ func (run *verifyRun) until(offset time.Duration) {
 func TestAHeadWhoseReadDispatchGivesUpIsAskedAgainAfterADoublingBackoffAndPublished(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	// A bucket TTL past the run, so no give-up in it is for good (stopVerify).
 	fake := verifyFake()
 	s := openVerifyingStoreWithTTL(t, conn, fake, 24*time.Hour)
 	writer := dispatchWriter(t, conn)
@@ -1001,8 +906,6 @@ func TestAHeadGivenUpOnceItsRecordIsATTLOldWaitsForANewObservation(t *testing.T)
 	s := openVerifyingStore(t, conn, fake)
 	writer := dispatchWriter(t, conn)
 	readyHead(t, s)
-	// The bucket's TTL is an hour: the run begins an hour after the head's last observation, which
-	// the store stamped at the fake's moment.
 	fake.Advance(time.Hour)
 	run := newVerifyRun(t, s, fake)
 
@@ -1048,14 +951,10 @@ func TestAnAnswerAfterThirtyMinutesSettlesTheHeadOnTheClaimItWaitedWith(t *testi
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	const statusAt = "2026-11-22T00:05:30Z"
 	for _, tc := range []struct {
-		name string
-		// change changes the head's record during the wait, through the listener's store or
-		// Dispatch's writer of statuses; nil changes nothing.
+		name   string
 		change func(t *testing.T, s *Store, statuses *Writer)
-		// back says the change leaves the record's snapshot and LastEventAt as they were at the
-		// claim.
-		back bool
-		want int
+		back   bool
+		want   int
 	}{
 		{name: "no observation in between", want: 1},
 		{name: "an observation adds a check run", change: func(t *testing.T, s *Store, _ *Writer) {
@@ -1134,8 +1033,6 @@ func TestAnAnswerAfterThirtyMinutesSettlesTheHeadOnTheClaimItWaitedWith(t *testi
 				})
 			}
 			answer(t, writer, requested, s)
-			// The pass after the answer looks at the wait, and the next at anything the first let
-			// go of: a claim dropped there is claimed again here, with a request of its own.
 			z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
 			z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
 			if pub.count() != tc.want {

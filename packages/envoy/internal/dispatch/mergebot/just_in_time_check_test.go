@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// The bot's merge-bot check passes on a head only in the moment before the bot merges that head,
-// and no success stands after: the bot journals each success before it posts it, posts failure on
-// each head it posted success on and did not merge, and sweeps at each start.
-
-// holdNewStagings keeps every staging the rig starts after its first one from passing, so that a
-// test can step past a stop without the group's next staging landing it again.
 func holdNewStagings(r *stagingRig) {
 	r.g.mu.Lock()
 	defer r.g.mu.Unlock()
@@ -473,14 +467,11 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 			t.Fatalf("want %q before %q; calls=\n%s", post, merge, strings.Join(g.calls, "\n"))
 		}
 	}
-	// checkReads is each read of one head's check runs alone (MergeBotCheck) so far.
 	checkReads := func(g *landingGitHub) []string {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		return slices.Clone(g.checkReads)
 	}
-	// unpageAll leaves the list's page of each open pull request with no whole read of its check
-	// runs, so the sweep reads each head alone.
 	unpageAll := func(g *landingGitHub) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
@@ -618,7 +609,6 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 		g.checks["head-1"], g.checks["head-2"] = "success", "success"
 		g.requests["request-before-the-stop"] = &stackRequest{top: 2, status: mergebot.StackMergePending}
 		g.checks["head-4"] = "success"
-		// Each step reads the call twice, once in the sweep and once in the landing.
 		g.pending = 4
 		r.step(t)
 		r.step(t)

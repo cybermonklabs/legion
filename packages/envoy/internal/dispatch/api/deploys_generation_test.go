@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// generationDeploy is a deploy as both versions of the deploy routes answer it, with the members a
-// sender gives of a roll.
 type generationDeploy struct {
 	observedDeploy
 	Generation        *int64  `json:"generation"`
@@ -16,11 +14,8 @@ type generationDeploy struct {
 	ConfigFingerprint *string `json:"config_fingerprint"`
 }
 
-// deployVersions are the two versions of POST deploys, each a test runs its rows on.
 var deployVersions = []string{"v1", "v2"}
 
-// postGenerationDeploy posts body to POST /api/<version>/deploys and answers the deploy, failing
-// the test unless the route answers status. A refusal answers the zero deploy and the body.
 func postGenerationDeploy(t *testing.T, handler http.Handler, version string, body map[string]any, status int) (generationDeploy, string) {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/"+version+"/deploys", body, "alice")
@@ -38,7 +33,6 @@ func postGenerationDeploy(t *testing.T, handler http.Handler, version string, bo
 	return decodeBody[generationDeploy](t, response), ""
 }
 
-// currentGenerationDeploys reads GET /api/<version>/deploys of acme/widgets.
 func currentGenerationDeploys(t *testing.T, handler http.Handler, version string) []generationDeploy {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/"+version+"/deploys?repo=acme%2Fwidgets", nil, "alice")
@@ -64,7 +58,6 @@ func generationBody(program, commit string, generation int64, fingerprint string
 	return body
 }
 
-// deployRows counts the rows of deploys.
 func deployRows(t *testing.T, rig *afterMergeRig) int {
 	t.Helper()
 	var count int

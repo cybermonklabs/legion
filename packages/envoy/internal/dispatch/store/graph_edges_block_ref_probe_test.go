@@ -9,8 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// blockRefProbeKindTest is the test of the kind in lastRestatement's block_ref probe, which the
-// negative control takes out.
 const blockRefProbeKindTest = "projected.kind = edge.stated and "
 
 // The restatement of graph_edges whose tuple arm reads the block_ref probe by the tuple's source
@@ -106,7 +104,6 @@ func TestTheBlockRefProbeRollbackStatesTheViewBeforeIt(t *testing.T) {
 	}
 }
 
-// readMigrationText is the text of the embedded migration file name.
 func readMigrationText(t *testing.T, name string) string {
 	t.Helper()
 	text, err := migrationFiles.ReadFile("migrations/" + name)
@@ -116,7 +113,6 @@ func readMigrationText(t *testing.T, name string) string {
 	return string(text)
 }
 
-// graphEdgesDefinition is graph_edges' definition as the catalogue prints it.
 func graphEdgesDefinition(t *testing.T, tx pgx.Tx) string {
 	t.Helper()
 	var definition string

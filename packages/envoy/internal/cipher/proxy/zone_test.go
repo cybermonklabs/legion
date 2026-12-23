@@ -119,8 +119,6 @@ func TestAZonedLiteralOfABoundAddressIsThatBoundHost(t *testing.T) {
 			if err := leaf.CheckSignatureFrom(r.authority.Certificate()); err != nil {
 				t.Fatalf("CONNECT %s presented a certificate the proxy's authority did not sign: it was tunnelled, not read as the bound host %s", target, bound)
 			}
-			// The proxy's certificate names the bound host as a DNS name alone (ca.go), so the
-			// zoned literal's carries the address without its zone.
 			if len(leaf.DNSNames) != 1 || leaf.DNSNames[0] != bound || len(leaf.IPAddresses) != 0 {
 				t.Fatalf("the proxy's certificate names DNS %v and IPs %v; want the bound host %s alone", leaf.DNSNames, leaf.IPAddresses, bound)
 			}
@@ -140,8 +138,6 @@ func TestAPlainHTTPRequestToAZonedLiteralOfABoundAddressIsRefusedAsPlainHTTP(t *
 	for _, authority := range []string{"[" + bound + "]", "[" + bound + "%25eth0]"} {
 		t.Run(authority, func(t *testing.T) {
 			r := newRuledRig(t, rules, Options{})
-			// A plain service wired to the address in either spelling, so a proxy that forwarded
-			// the request answers 200 in its words.
 			var served atomic.Int64
 			plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				served.Add(1)

@@ -13,14 +13,6 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// tailnetJoined is the script the golden writes to /etc/envoy/tailnet-joined, run here by /bin/sh
-// with jq from this machine, and docker and sleep stubbed first on PATH: docker answers each
-// `docker exec tailscaled tailscale status --json` with the next of the states it is given, and
-// fails for the state "down", as it does while the container is not up yet. Two states are answers
-// no reader can take as one JSON value: "two-values", a Running value with a second value after
-// it, and "text-after", a Running value with text after it. Before it answers it writes what the
-// data disk holds at that moment to EFFECTS_LOG, the marker and the key file, so a test reads when
-// the script acted on them and not only where it left them.
 const dockerStub = `#!/bin/sh
 printf '%s\n' "$*" >>"$DOCKER_LOG"
 marker=absent
@@ -38,29 +30,18 @@ text-after) printf '{"BackendState":"Running","Self":{}} not-json\n' ;;
 esac
 `
 
-// joinedUntouched is one status call's reading of the data disk while the script has done
-// nothing to it: no marker, and the key file whole. The script writes its two effects only once
-// the loop has ended, so every call of a run, the one answered Running included, reads this.
 const joinedUntouched = "absent key=" + authKey
 
-// joinedRun is one run of the script: the docker calls, what the data disk held at each of them,
-// the sleeps, and the marker and key file.
 type joinedRun struct {
 	docker, effects, sleeps []string
 	marker, key             string
 }
 
-// joinedHarness is the golden's joined script with docker and sleep stubbed, a data disk directory
-// for the marker and a key file, which persist across the runs of one test, as across boots.
 type joinedHarness struct {
 	script, bin, logs string
 	marker, key       string
 }
 
-// newJoinedHarness fails the test at once without jq, or the wc or sed its docker stub runs, on
-// this machine (tool): the script reads each state with jq, and without one of them reads none.
-// Any jq will do: the script's wait reads the whole answer (jq -es), so it goes on under jq 1.6
-// as under 1.7 and later when docker prints nothing.
 func newJoinedHarness(t *testing.T) *joinedHarness {
 	t.Helper()
 	for _, name := range []string{"jq", "wc", "sed"} {
@@ -82,15 +63,11 @@ func newJoinedHarness(t *testing.T) *joinedHarness {
 	return h
 }
 
-// run runs the script once, as one boot's tailnet-joined.service does, with docker answering the
-// states given, and returns what it printed and its error.
 func (h *joinedHarness) run(t *testing.T, states ...string) (string, error) {
 	t.Helper()
 	return h.runOn(t, h.bin+string(os.PathListSeparator)+os.Getenv("PATH"), states...)
 }
 
-// runOn is run with the PATH given, so a test can run the script on a machine that has the
-// stubs and no jq: the stub directory alone.
 func (h *joinedHarness) runOn(t *testing.T, path string, states ...string) (string, error) {
 	t.Helper()
 	require.NoError(t, os.WriteFile(filepath.Join(h.logs, "docker"), nil, 0o600))

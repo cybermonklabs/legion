@@ -18,108 +18,26 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// INFRA-450's a14: what the Inbox's reads cost once a person has dismissed a very great many
-// threads. A dismissal keeps the row rather than deleting it, so the pile only grows, and the
-// question this measures is the one the person it is for asked - whether reading the Inbox, or
-// reading a page of what he has dismissed, gets slower as it does.
-//
-// The seed is his own shape, an order of magnitude past where he is: 100,000 dismissed Reply
-// threads, 10,000 dismissed Agent threads, 600 undismissed threads (300 of them unread) and 1,000
-// more unread threads for Mark all read to work over - 1,000 rather than a token number because he
-// had 804 unread replies the morning this was written.
-//
-// Six operations: the whole Inbox read (state=inbox), the Inbox count's read
-// (state=unread&limit=1), the first Dismissed page, a Dismissed page 50,000 rows deep, a dismissal
-// naming 120 threads, and one Mark all read. Each is held to the work of every statement its
-// request sends, by Postgres's own count, and timed over 20 runs for the reader.
-//
-// # Three shapes, and which bound each number is held to
-//
-// Every shape is seeded by the same code and differs only in the pile:
-//
-//   - no dismissed: no dismissed row at all. The ratio baseline for the four operations whose
-//     answer is identical in both shapes - state=inbox, the unread count, the 120-thread dismiss
-//     and the Mark all read - since those four read the same 1,600 undismissed rows either way.
-//   - one page dismissed: 200 dismissed threads, exactly one full Dismissed page. The ratio
-//     baseline for the two Dismissed reads, because with no dismissed row at all those two answer
-//     nothing: a ratio against an answer of 0 rows measures the empty case rather than the pile,
-//     and reporting it as a pass would say nothing. What the person's worry actually asks is not
-//     "is reading a page slow" but "does a pile make reading a page slower", which is one page at
-//     200 against one page at 110,000.
-//   - loaded: the whole pile, 100,000 + 10,000.
-//
-// Each operation's work at the pile is held against its baseline's - the no-dismissed shape for
-// four of them, the one-page shape for the two Dismissed reads. Its request is sent once on each
-// shape with every statement the server sends recorded as sent (dismissedScaleTrace): the reads
-// are run again under EXPLAIN (ANALYZE, BUFFERS) with the arguments they were sent, for the rows
-// every plan node produced or threw away and the shared buffers it accessed, under both plans a
-// connection runs a statement with; the rest - writes, row and advisory locks, the transaction's
-// own begin and commit - are counted in number and in the rows they changed or locked
-// (dismissedScaleWork). See dismissedScaleBounds for why the operations have different bounds.
-//
-// # What these numbers are, and what they are not
-//
-// The counts are Postgres's own, taken under EXPLAIN (ANALYZE, BUFFERS) on one connection: the rows
-// each plan node handled and the pages it read, cached or not, and neither is a time. A busy box
-// makes the same plan do the same work more slowly, and each shape's plans are made from the
-// statistics its own vacuum analyze wrote, so the counts do not move with the box's load. When
-// the operations were held to times instead - 250 ms on the p95 and twice the baseline's p50 -
-// the box decided the ratio: at main 6ef60ff0ce, at a load of 187, the first Dismissed page read
-// 7.25 times its baseline's p50, and on a cluster pod of its own 5.73 times (2026-11-22). There,
-// the plan of that page's Agent half at the pile printed 27.4 ms of JIT compilation in a 31.9 ms
-// run, where at one page its estimate stays under jit_above_cost and nothing is compiled; the
-// compilation is CPU work outside every count, which a busy box stretches. It is the test
-// database's alone: CI's image runs with jit on, and production runs without it, since Cloud SQL
-// does not support PostgreSQL's LLVM JIT (benchtime.Open turns it off for the same reason).
-//
-// The times are still printed, so a reader can see what the operations took on the box that ran
-// them; no verdict reads them. The time of record is the server's own: the clock runs around
-// handler.ServeHTTP alone, with the request body encoded before it starts, so no client, no socket
-// and no JSON encoding of the caller's is on it.
-//
-// One more thing the seed is: every row of user_threads belongs to one login, because the
-// measurement is one person's pile. That is the pessimistic case for the planner's choice between
-// a state's partial index and a scan of the table, since the login this read narrows by rules out
-// nothing here, where in production it rules out everyone else's rows. A plan that scans
-// user_threads at this seed may still read the index at the same pile size on a table many people
-// write in; a plan that reads the index here reads it there too.
-//
-// Each shape is a database of its own (storetest.Open), dropped when the test ends, so the
-// 110,000 rows are gone by the time the next test runs.
 const (
-	// The pile, as the measurement asks for it.
-	dismissedScaleReplyPile = 100_000
-	dismissedScaleAgentPile = 10_000
-	// One full Dismissed page, in the pile's own proportion of the two kinds: the second
-	// baseline's whole pile.
-	dismissedScalePageReplies = 180
-	dismissedScalePageAgents  = 20
-	// The Inbox every shape holds: 600 undismissed threads, 300 of them unread, of both kinds.
-	dismissedScaleInboxReplies = 540
-	dismissedScaleInboxAgents  = 60
-	dismissedScaleReadReplies  = 270
-	dismissedScaleReadAgents   = 30
-	// The unread threads Mark all read works over, beside those 300.
-	dismissedScaleMarkAll = 1_000
-	// The measurement itself.
-	dismissedScaleRuns        = 20
-	dismissedScaleDismissRows = 120
-	dismissedScaleCursorDepth = 50_000
-	// The bounds verification.md v17 holds each operation to, on the work its reads do rather
-	// than the time they take (dismissedScaleBounds): twice its baseline's rows and buffer
-	// accesses, with the two Dismissed reads' buffer accesses held to 2.5 times.
+	dismissedScaleReplyPile      = 100_000
+	dismissedScaleAgentPile      = 10_000
+	dismissedScalePageReplies    = 180
+	dismissedScalePageAgents     = 20
+	dismissedScaleInboxReplies   = 540
+	dismissedScaleInboxAgents    = 60
+	dismissedScaleReadReplies    = 270
+	dismissedScaleReadAgents     = 30
+	dismissedScaleMarkAll        = 1_000
+	dismissedScaleRuns           = 20
+	dismissedScaleDismissRows    = 120
+	dismissedScaleCursorDepth    = 50_000
 	dismissedScaleWorkRatio      = 2.0
 	dismissedScaleDismissedPages = 2.5
-	// The session every seeded Agent thread is answered by, and the login every row belongs to.
-	dismissedScaleSession = "01a1058e-f14f-7684-87eb-3dc885955552"
-	dismissedScaleLogin   = "alice"
-	// dismissedScaleEnv is what a14's own command sets to run this measurement.
-	dismissedScaleEnv = "LEGION_SCALE_TEST"
+	dismissedScaleSession        = "01a1058e-f14f-7684-87eb-3dc885955552"
+	dismissedScaleLogin          = "alice"
+	dismissedScaleEnv            = "LEGION_SCALE_TEST"
 )
 
-// The minute band each seed's threads are aged into, so the pile is older than the Inbox and no
-// two bands overlap: the pile's newest reply is 100,003 minutes old, the mark-all's 2,003 and the
-// Inbox's 3.
 const (
 	dismissedScalePileAge   = 100_000
 	dismissedScaleMarkAge   = 2_000
@@ -128,7 +46,6 @@ const (
 	dismissedScaleAgentStep = 10
 )
 
-// The bodies each seed writes, which is also how a later statement finds its own rows.
 const (
 	dismissedScalePileLabel       = "dismissed"
 	dismissedScaleInboxLabel      = "inbox"
@@ -137,10 +54,6 @@ const (
 	dismissedScaleAgentInboxLabel = "inbox agent"
 )
 
-// dismissedScaleShape is one seeded database and the server over it, with the rows the
-// measurement needs to name: the cursor a page 50,000 deep resumes from, the 120 rows one
-// dismissal names, and the unread rows a Mark all read marks, which the next run puts back. trace
-// records what the server sends on a marked request (dismissedScaleTrace).
 type dismissedScaleShape struct {
 	name             string
 	handler          http.Handler
@@ -155,8 +68,6 @@ type dismissedScaleShape struct {
 	unreadReplies    []string
 }
 
-// dismissedScaleRun is one operation's request on one shape, on ctx, answering the server's own
-// time for it (timeDismissedScaleRequest).
 type dismissedScaleRun func(context.Context, *testing.T, *dismissedScaleShape) time.Duration
 
 // TestDismissedScaleHoldsTheInboxsReads is a14 itself: it seeds the three shapes, asserts each
@@ -177,12 +88,6 @@ func TestDismissedScaleHoldsTheInboxsReads(t *testing.T) {
 	none := seedDismissedScale(t, "no dismissed", 0, 0)
 	onePage := seedDismissedScale(t, "one page dismissed", dismissedScalePageReplies, dismissedScalePageAgents)
 
-	// What each operation's request sends, recorded on one untimed request of each: every
-	// statement the server ran for it, whatever sent it (dismissedScaleTrace). The two write
-	// routes put back what they changed, as their timed runs do, and each shape is then vacuumed
-	// and analysed once, so the counts below read each shape on the statistics and pages that one
-	// vacuum left, which nothing changes until the timed runs; a count taken after those would read
-	// whatever autovacuum chose to clear by then.
 	operations := []struct {
 		operation string
 		run       dismissedScaleRun
@@ -213,9 +118,6 @@ func TestDismissedScaleHoldsTheInboxsReads(t *testing.T) {
 		}
 	}
 
-	// The work and the plans. The plans the test names are asserted on the loaded shape alone:
-	// with no dismissed row at all a scan of an empty table is the right plan and says nothing
-	// about scale, so the other two shapes' plans are printed and nothing is held to them.
 	work := map[string]dismissedScaleWork{}
 	for _, measured := range operations {
 		for _, shape := range measured.shapes {
@@ -225,11 +127,6 @@ func TestDismissedScaleHoldsTheInboxsReads(t *testing.T) {
 	}
 	checkDismissedScaleUnreadPlan(t, loaded, sent["unread count @ loaded"], true)
 
-	// The readings, each the p50 and p95 of 20 runs, for the reader: what the operations took on
-	// this box while it ran, which is a reading of the box as much as of the reads, so nothing is
-	// held to them. The two Dismissed reads are timed on the no-dismissed shape as well, where they
-	// answer nothing, so a reader can see what the empty case costs and why it is nobody's
-	// baseline.
 	readings := map[string]dismissedScaleReading{}
 	taken := []string{}
 	record := func(operation string, shape *dismissedScaleShape, run dismissedScaleRun) {
@@ -247,10 +144,6 @@ func TestDismissedScaleHoldsTheInboxsReads(t *testing.T) {
 	record("dismissed page 1", onePage, runDismissedScaleFirstPage)
 	record("dismissed page 50,000 deep", loaded, runDismissedScaleDeepPage)
 
-	// The table, in one block, which is what goes in the pull request's comment: each operation's
-	// work at the pile against its baseline's under both plans, the statements it sent and the
-	// rows those that are not reads changed or locked, the bound it is held to, and the two times
-	// beside them.
 	t.Log("operation	plan	at the pile	at the baseline	rows x	buffer accesses x	statements	rows changed or locked	bound	p50 ms	p95 ms	baseline p50 ms")
 	for _, held := range dismissedScaleBounds() {
 		pile, ok := work[held.operation+" @ loaded"]
@@ -273,10 +166,6 @@ func TestDismissedScaleHoldsTheInboxsReads(t *testing.T) {
 		t.Logf("%s\tp50 %.1f ms\tp95 %.1f ms\truns %v", name, msOf(reading.p50), msOf(reading.p95), reading.runs)
 	}
 
-	// The bounds, one subtest per operation so a read that is a finding names itself and the rest
-	// still report their numbers. Each holds the operation's work at the pile against its
-	// baseline's under both plans a connection runs its statements with, and the statements it
-	// sent and the rows those that are not reads changed or locked to the same multiple as its rows.
 	for _, held := range dismissedScaleBounds() {
 		t.Run(held.operation, func(t *testing.T) {
 			pile := work[held.operation+" @ loaded"]
@@ -304,7 +193,6 @@ func TestDismissedScaleHoldsTheInboxsReads(t *testing.T) {
 		})
 	}
 
-	// The per-root Agent count must put the first Dismissed page outside its bound.
 	control, ok := dismissedScaleBoundOf("dismissed page 1")
 	if !ok {
 		t.Fatalf("no bound is named %q, so the negative control has nothing to be held against", "dismissed page 1")
@@ -356,7 +244,6 @@ func checkDismissedScaleUnreadPlan(t *testing.T, shape *dismissedScaleShape, sen
 	t.Fatal("the traced unread request did not send the Reply count")
 }
 
-// dismissedScaleBoundOf is the bound of one operation, by its name.
 func dismissedScaleBoundOf(operation string) (dismissedScaleHeld, bool) {
 	for _, held := range dismissedScaleBounds() {
 		if held.operation == operation {
@@ -366,9 +253,6 @@ func dismissedScaleBoundOf(operation string) (dismissedScaleHeld, bool) {
 	return dismissedScaleHeld{}, false
 }
 
-// dismissedScaleHeld is one operation, the baseline its work is held against, and the most rows
-// and buffer accesses it may make at the pile, each as a multiple of the baseline's. A zero
-// multiple is one that is recorded rather than bounded.
 type dismissedScaleHeld struct {
 	operation         string
 	baselineOperation string
@@ -377,15 +261,11 @@ type dismissedScaleHeld struct {
 	buffers           float64
 }
 
-// dismissedScalePlanWork is one operation's work at the pile and at its baseline under one plan.
 type dismissedScalePlanWork struct {
 	name           string
 	pile, baseline dismissedScaleCount
 }
 
-// plans pairs an operation's work at the pile with its baseline's under each of the two plans,
-// each against the same plan: the plan made for the arguments against that plan, the generic
-// against the generic.
 func (held dismissedScaleHeld) plans(pile, baseline dismissedScaleWork) []dismissedScalePlanWork {
 	return []dismissedScalePlanWork{
 		{"the plan made for its arguments", pile.custom, baseline.custom},
@@ -403,32 +283,10 @@ func (held dismissedScaleHeld) bound() string {
 	return fmt.Sprintf("rows %s, buffer accesses %s", limit(held.rows), limit(held.buffers))
 }
 
-// dismissedScaleOver is whether a multiple of the baseline is over the bound it is held to; a zero
-// bound is recorded and holds nothing.
 func dismissedScaleOver(ratio, bound float64) bool {
 	return bound > 0 && ratio > bound
 }
 
-// dismissedScaleBounds names the six operations, the baseline each is held against and the bound
-// each is held to (verification.md v17, where the bound was twice the baseline's time). The two
-// Dismissed reads are taken against one full page at 200 dismissed threads rather than against a
-// shape with none, where they would answer no rows at all, and the other four against the
-// no-dismissed shape, which holds the same 1,600 undismissed rows they read at the pile. Each
-// bound's rows multiple also holds the statements the request sent and the rows its statements
-// that are not reads changed or locked (TestDismissedScaleHoldsTheInboxsReads).
-//
-// Buffer accesses are bounded as well as rows: two plans can visit the same rows, but a heap
-// lookup for each one can cost more page accesses than an index-only scan.
-// Dismissed reads have a larger buffer allowance because each of the Reply and Agent queries
-// can fetch a full page before they are merged. A page with more threads of one kind can use
-// more buffers without doing work proportional to the dismissal history.
-// Named dismissal records buffers without bounding their ratio: the small baseline can use a
-// bitmap scan or separate primary-key probes for the same set of IDs.
-//
-// The unread-count control drops only the covering index and checks that the Reply count loses
-// its index-only plan. The whole route's buffer bound is measured separately, with the index.
-// The Dismissed-page control counts Agent threads root by root, making each page read the
-// whole dismissal history.
 func dismissedScaleBounds() []dismissedScaleHeld {
 	return []dismissedScaleHeld{
 		{"state=inbox", "state=inbox", "no dismissed", dismissedScaleWorkRatio, dismissedScaleWorkRatio},
@@ -439,9 +297,6 @@ func dismissedScaleBounds() []dismissedScaleHeld {
 		{"mark all read", "mark all read", "no dismissed", dismissedScaleWorkRatio, dismissedScaleWorkRatio},
 	}
 }
-
-// The five requests. Each returns the server's own time for one run: the body is encoded before
-// the clock starts, and the clock covers handler.ServeHTTP alone.
 
 func runDismissedScaleInbox(ctx context.Context, t *testing.T, shape *dismissedScaleShape) time.Duration {
 	t.Helper()
@@ -489,15 +344,6 @@ func runDismissedScaleDeepPage(ctx context.Context, t *testing.T, shape *dismiss
 	return taken
 }
 
-// runDismissedScaleDismiss times one dismissal naming 120 Reply rows and puts them back
-// afterwards, off the clock, so every run of the 20 dismisses the same 120 threads out of the
-// same Inbox. The 120 are threads the seed already marked read, so dismissing them moves no read
-// mark and the unread count the other operations read is the same before and after.
-//
-// The versions it carries are read off the seed before the clock starts (dismissBody,
-// api/inbox_dismiss_test.go), as a page would have carried them: nobody writes in these threads
-// while the measurement runs, so each row still holds the version it was seeded with and every
-// run dismisses all 120.
 func runDismissedScaleDismiss(ctx context.Context, t *testing.T, shape *dismissedScaleShape) time.Duration {
 	t.Helper()
 	rows := make([]string, 0, len(shape.dismissRows))
@@ -516,9 +362,6 @@ func runDismissedScaleDismiss(ctx context.Context, t *testing.T, shape *dismisse
 	return taken
 }
 
-// runDismissedScaleMarkAll times one Mark all read over the unread threads the seed holds, with
-// read_through taken from a list read's own as_of, as the page sends it, and puts every mark back
-// afterwards, off the clock.
 func runDismissedScaleMarkAll(ctx context.Context, t *testing.T, shape *dismissedScaleShape) time.Duration {
 	t.Helper()
 	asOf := dismissedScaleAsOf(t, shape)
@@ -533,8 +376,6 @@ func runDismissedScaleMarkAll(ctx context.Context, t *testing.T, shape *dismisse
 	return taken
 }
 
-// dismissedScaleInboxRows and dismissedScaleUnreadRows are what every shape's Inbox holds: the
-// 600 undismissed threads plus the 1,000 the mark-all works over, and the unread among them.
 func dismissedScaleInboxRows() int {
 	return dismissedScaleInboxReplies + dismissedScaleInboxAgents + dismissedScaleMarkAll
 }
@@ -544,8 +385,6 @@ func dismissedScaleUnreadRows() int {
 		dismissedScaleInboxAgents - dismissedScaleReadAgents + dismissedScaleMarkAll
 }
 
-// timeDismissedScaleRequest runs one request and answers the server's own time for it. The body
-// is encoded first, so only handler.ServeHTTP is on the clock.
 func timeDismissedScaleRequest(
 	ctx context.Context, t *testing.T, shape *dismissedScaleShape, method, target string, body any,
 ) (time.Duration, *httptest.ResponseRecorder) {
@@ -582,8 +421,6 @@ func decodeDismissedScaleReplies(t *testing.T, response *httptest.ResponseRecord
 	return page
 }
 
-// dismissedScaleAsOf is the as_of of one list read, which is what the page sends a Mark all read
-// as its read_through. It is off the clock.
 func dismissedScaleAsOf(t *testing.T, shape *dismissedScaleShape) string {
 	t.Helper()
 	response := dispatchRequest(t, shape.handler, http.MethodGet,
@@ -594,7 +431,6 @@ func dismissedScaleAsOf(t *testing.T, shape *dismissedScaleShape) string {
 	return decodeDismissedScaleReplies(t, response).AsOf.UTC().Format(time.RFC3339Nano)
 }
 
-// dismissDismissedScaleRestore puts the dismissed rows back, off the clock.
 func dismissDismissedScaleRestore(t *testing.T, shape *dismissedScaleShape, rows []string) int {
 	t.Helper()
 	response := dispatchRequest(t, shape.handler, http.MethodPost, "/api/v1/me/inbox/dismiss",
@@ -605,10 +441,6 @@ func dismissDismissedScaleRestore(t *testing.T, shape *dismissedScaleShape, rows
 	return decodeBody[inboxDismissResponse](t, response).Dismissed
 }
 
-// unmarkDismissedScale puts every read mark one Mark all read moved back where it was, off the
-// clock: each Reply thread's mark to the minute before its newest reply, which is where the
-// trigger left it, and the Agent threads' replies unread by deleting the rows the mark-all wrote
-// by id. The dismissed pile's own read rows are named here one by one, so they stay.
 func unmarkDismissedScale(t *testing.T, shape *dismissedScaleShape) {
 	t.Helper()
 	ctx := context.Background()
@@ -633,18 +465,12 @@ func unmarkDismissedScale(t *testing.T, shape *dismissedScaleShape) {
 	}
 }
 
-// dismissedScaleReading is one operation's 20 runs: the two percentiles and every reading, so a
-// number in the table can be read against the spread it came from.
 type dismissedScaleReading struct {
 	p50  time.Duration
 	p95  time.Duration
 	runs []time.Duration
 }
 
-// measureDismissedScale runs one operation 20 times and answers its percentiles, with one warm-up
-// run that is not counted: the first run of a statement on a fresh connection pays for the pages
-// every run after it finds cached, and a measurement of the pile is not a measurement of a cold
-// cache.
 func measureDismissedScale(
 	t *testing.T, shape *dismissedScaleShape, operation string,
 	run dismissedScaleRun,
@@ -668,11 +494,6 @@ func measureDismissedScale(
 	return reading
 }
 
-// nearestRank is the nearest-rank percentile of sorted readings: the ceil(q*n)th, the smallest
-// reading that at least q of the readings are at or under, so p50 of 20 is the tenth and p95 the
-// nineteenth. No interpolation, so every number printed is a run that happened. The Inbox's
-// dismissed-scale readings, the priorities read's (priority_read_bound_test.go) and the priority
-// list's (priority_list_bound_test.go) all take it.
 func nearestRank(sorted []time.Duration, quantile float64) time.Duration {
 	rank := int(math.Ceil(quantile*float64(len(sorted)))) - 1
 	return sorted[max(rank, 0)]

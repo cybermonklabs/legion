@@ -36,7 +36,6 @@ func TestTheWebIdentityTokenFileIsNamedByItsVariable(t *testing.T) {
 		if read == nil {
 			t.Fatal("control: the token file was read, so the row is blind")
 		}
-		// The SDK's chain for a store call whose credential refresh failed to read the token.
 		failed := &smithy.OperationError{ServiceID: secretsmanager.ServiceID, OperationName: "ListSecrets",
 			Err: fmt.Errorf("failed to refresh cached credentials, %w", fmt.Errorf("failed to retrieve jwt from provide source, %w", read))}
 		wantNamedNotPrinted(t, "the store call's words", awsstore.StoreFailure("ListSecrets", failed).Error(),

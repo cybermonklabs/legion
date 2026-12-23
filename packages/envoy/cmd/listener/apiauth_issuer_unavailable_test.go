@@ -74,12 +74,6 @@ func TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal(t *testing.T) {
 				_, _ = w.Write(recorder.Body.Bytes())
 			}))
 			t.Cleanup(server.Close)
-			// The client counts its window, and waits out each Retry-After, on a clock that moves to
-			// the end of each wait as the client arms it, so the window holds the same tries however
-			// long the machine takes over one. On the machine's clock a first try that took 4 s on a
-			// loaded runner left the 5 s window no room for the 1 s wait, and the send ended after
-			// that one try (Client.do). No call gets a window of its own (a deadline with no end):
-			// that clock would move to its end and cut the call off. The send's context bounds it.
 			tries := clocktest.New(time.Now())
 			tries.MoveAtEachArm(t)
 			client := dispatchenvoy.New(server.URL,
@@ -116,10 +110,6 @@ func TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal(t *testing.T) {
 			if len(answers) < 2 || slices.ContainsFunc(answers, func(status int) bool { return status != http.StatusServiceUnavailable }) {
 				t.Fatalf("the listener answered the sends %v; want at least two, each a 503", answers)
 			}
-			// A copy reaches a session's stand-in only from the stream's agent subject of that
-			// session, the one subject register has its consumer follow, and a copy for the role's
-			// next holder only from the role's kept lane. The listener refused each try at
-			// apiAuth, before any route ran, and the send has returned: none of the three holds a copy.
 			for _, subject := range []string{contracts.LegacyAgentSubject(a.id), contracts.LegacyAgentSubject(b.id), bus.KeptRoleSubject(role)} {
 				if stored := rig.storedWith(t, subject, text); stored != 0 {
 					t.Fatalf("the stream holds %d copies of a send the listener could not check on %s, want none", stored, subject)

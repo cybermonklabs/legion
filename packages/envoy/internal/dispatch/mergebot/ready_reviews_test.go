@@ -10,25 +10,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// legionCodeOwners is cybermonklabs/legion's .github/CODEOWNERS as read on 2026-12-17.
 const legionCodeOwners = "**/AGENTS.md @sjawhar\n**/ARCHITECTURE.md @sjawhar\n**/CLAUDE.md @sjawhar\n**/SKILL.md @sjawhar\nskills/ @sjawhar\n"
 
-// reviewsRow is one case of the review rules through the real path from the window's admission
-// list to the bot: change edits #7, ready by every other fact, and the snapshot the window judges;
-// want is the record of #7 left out, its number and rank aside, the zero value #7 taken, and
-// notAdmitted #7 neither taken nor recorded, since the window, which may hold it, admits it not.
 type reviewsRow struct {
 	name   string
 	change func(*mergewindow.PullRequest, *mergewindow.Snapshot)
 	want   mergebot.LeftOut
 }
 
-// notAdmitted is a reviewsRow's want for a pull request whose readiness the window could not read:
-// it judges the pull request Not judged, which may hold others, and admits it to no group.
 var notAdmitted = mergebot.LeftOut{Reason: "not admitted"}
 
-// runReviewsRows builds, for each row, the window's evaluation of a snapshot holding #7 alone and
-// the bot's group from that evaluation's admission list, and requires the row's answer.
 func runReviewsRows(t *testing.T, rows []reviewsRow) {
 	t.Helper()
 	for _, row := range rows {
@@ -59,9 +50,6 @@ func runReviewsRows(t *testing.T, rows []reviewsRow) {
 	}
 }
 
-// ownedBy makes #7 a change to skills/x/SKILL.md under ruleset 12331919's review rule, one
-// approval and a code owner's, with the CODEOWNERS file codeOwners, GitHub's review decision
-// decision at its head ("" for none read), and approvals as its standing approvals.
 func ownedBy(codeOwners, decision string, approvals ...mergewindow.Approval) func(*mergewindow.PullRequest, *mergewindow.Snapshot) {
 	return func(p *mergewindow.PullRequest, _ *mergewindow.Snapshot) {
 		p.ReviewRules = mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
@@ -71,7 +59,6 @@ func ownedBy(codeOwners, decision string, approvals ...mergewindow.Approval) fun
 	}
 }
 
-// approvalBy is reviewer's standing approval of commit.
 func approvalBy(reviewer, commit string) mergewindow.Approval {
 	return mergewindow.Approval{Reviewer: reviewer, Commit: commit, At: botPassAt.Add(-30 * time.Minute)}
 }

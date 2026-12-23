@@ -24,7 +24,6 @@ func TestTermsOrderRowsByRankThenCreationThenKey(t *testing.T) {
 	database := storetest.Open(t)
 	read := func(keys Keys) []string {
 		t.Helper()
-		// The rows as the issues table holds them: rank in the C collation its column carries.
 		rows, err := database.Pool.Query(context.Background(), `select i.key from (
 			select rank collate "C" as rank, created_at, key from (values
 				('N', timestamptz '2026-01-01 00:00:01+00', 'AA-1'),

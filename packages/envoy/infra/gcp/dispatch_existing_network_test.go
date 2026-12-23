@@ -14,15 +14,10 @@ import (
 )
 
 const (
-	// exampleExistingNetwork is the name of a VPC network another program makes, and
-	// exampleExistingNetworkPath its relative path, which a self link ends with and getCluster
-	// reports a cluster's network as.
 	exampleExistingNetwork     = "example-shared-network"
 	exampleExistingNetworkPath = "projects/example-project/global/networks/" + exampleExistingNetwork
 )
 
-// existingNetworkArgs is dispatchArgs on a cluster and a Cloud SQL instance another program makes,
-// on network, existingNetwork's value.
 func existingNetworkArgs(network string) *gcp.DispatchArgs {
 	args := existingClusterArgs()
 	args.ExistingDatabaseInstance = pulumi.String(replicaConnectionName)
@@ -30,8 +25,6 @@ func existingNetworkArgs(network string) *gcp.DispatchArgs {
 	return args
 }
 
-// existingNetworkMocks is newMocks with getCluster answering the example existing cluster on
-// network, a relative path as getCluster reports it.
 func existingNetworkMocks(network string) *pulumitest.Mocks {
 	return existingClusterMocks(func(c resource.PropertyMap) error {
 		c["network"] = resource.NewProperty(network)
@@ -171,8 +164,6 @@ func TestDispatchResolverRefusesAnExistingNetworkItCannotUse(t *testing.T) {
 		"https://example.com/compute/v1/" + exampleExistingNetworkPath,
 		"http://www.googleapis.com/compute/v1/" + exampleExistingNetworkPath,
 		"/" + exampleExistingNetworkPath,
-		// The API's prefix stands before a whole path alone: before a bare name, or before a path
-		// cut short, it makes no self link.
 		"https://www.googleapis.com/compute/v1/" + exampleExistingNetwork,
 		"https://www.googleapis.com/compute/v1/networks/" + exampleExistingNetwork,
 	} {

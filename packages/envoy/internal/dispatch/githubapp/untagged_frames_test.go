@@ -28,7 +28,6 @@ func TestAnUntaggedReadNamesNoTransportFrame(t *testing.T) {
 	if _, status, _, err := client.Read(t.Context(), token, "/repos/acme/web/pulls/1"); err != nil || status != http.StatusOK {
 		t.Fatalf("read with no caller: status %d, %v", status, err)
 	}
-	// The fake's URL has a path of its own (githubtest.Serve), which the read's path starts with.
 	fake, err := url.Parse(client.base)
 	if err != nil {
 		t.Fatalf("parse the fake GitHub's URL: %v", err)

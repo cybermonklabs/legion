@@ -48,8 +48,6 @@ func TestTheMonitorLeavesTheKnownSessionBucketToAStoreThatCannotReadIt(t *testin
 	if !known.Unreadable() {
 		t.Fatal("the store does not report its bucket unreadable under a grant that does not carry it, so this test says nothing about that hub")
 	}
-	// The monitor's reads go on a connection of their own, so the server's log tells them from the
-	// store's own attempts by the connection's id.
 	monitorClient, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1), bus.WithName("monitor"))
 	if err != nil {
 		t.Fatalf("connect the monitor's user: %v", err)
@@ -97,14 +95,10 @@ func TestTheMonitorLeavesTheKnownSessionBucketToAStoreThatCannotReadIt(t *testin
 	}
 }
 
-// refusedKnownReads counts the reads of the known-session bucket's stream the server refused the
-// connection cid on grant's server: each is `Permissions Violation for Publish to
-// "$JS.API.STREAM.INFO.KV_envoy_known_sessions"` on that connection's line of the server's trace.
 func refusedKnownReads(server interface{ Log() string }, cid uint64) int {
 	return refusedBucketReads(server.Log(), cid, bus.KnownSessionBucket)
 }
 
-// A zero cid counts the bucket's refusals on every connection in the trace.
 func refusedBucketReads(trace string, cid uint64, bucket string) int {
 	connection := fmt.Sprintf(" cid:%d ", cid)
 	refusal := `->> [-ERR Permissions Violation for Publish to "$JS.API.STREAM.INFO.KV_` + bucket + `"]`
@@ -117,23 +111,15 @@ func refusedBucketReads(trace string, cid uint64, bucket string) int {
 	return count
 }
 
-// readOutcome is what a scripted read of one bucket's stream answers.
 type readOutcome int
 
 const (
 	readPresent readOutcome = iota
-	// readSlow is a read the hub answers present after slowRead, or one that ends with the read's
-	// own context first, as a real read does.
 	readSlow
 )
 
-// slowRead is how long a readSlow read takes: past a one-second bound on the known-session read,
-// well inside bucketCheckTimeout.
 const slowRead = 2 * time.Second
 
-// scriptedJetStream answers each read of a bucket's stream (StreamInfo, the one call readBuckets
-// makes) by the script's outcome for the bucket's nth read, n counted per bucket from 1. Every
-// other call panics: the start's wait makes none.
 type scriptedJetStream struct {
 	natsgo.JetStreamContext
 	script func(bucket string, n int) readOutcome
@@ -231,8 +217,6 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 	server := cluster.Servers[0]
 	start := time.Now()
 	fake := clocktest.New(start)
-	// The keeper ticks on a fake of its own, which no other timer shares, so the wait for its next
-	// tick's arm returns only once the pass the last move fired has ended.
 	keeps := clocktest.New(start)
 	logs := &cmdtest.LockedBuffer{}
 	logger := logging.NewWithWriter("test-machine", logs)
@@ -248,15 +232,6 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 	if err != nil {
 		t.Fatalf("read the listener connection's ID: %v", err)
 	}
-	// The sweep's start pass collects chunks once the bucket opens, and that reads the bucket's
-	// stream state outside the watcher (kvchunk.CollectionReady), so EndWatch below does not wait
-	// for it. A Ready that answers only when the store stops keeps that read from crossing the
-	// revoke. The store's open and serve waits run to the give-up: the bucket's open after the grant
-	// creates its watcher on a three-member cluster, which a loaded machine can take past the
-	// store's own 10 s serve wait, and the retry after a failed create waits on the fake clock this
-	// row moves no further. For the same reason the store's repair attempts after the grant are
-	// reported to the row (granted, attempts): one that fails logs nothing, and its retry waits on
-	// that clock too.
 	var granted atomic.Bool
 	attempts := make(chan error, 16)
 	known, err := session.OpenKnownSessions(t.Context(), client.Conn, session.WithKnownSessionReplicas(3),
@@ -291,7 +266,6 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 		}
 		return nil
 	})
-	// The replacement connection has a different ID. Count every refusal on this test's cluster.
 	refused := func() int {
 		count := 0
 		for _, member := range cluster.Servers {
@@ -385,8 +359,6 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 	advance(25*time.Minute+tick, 30*time.Minute)
 	retry := start.Add(30*time.Minute + time.Second)
 	testwait.Until(t, "store's retry after opening the bucket, armed for "+retry.String(), func() ([]time.Time, bool) {
-		// An attempt that failed arms its retry later on the fake clock, which this row moves no
-		// further, so the retry after an open can no longer come.
 		select {
 		case err := <-attempts:
 			if err != nil {
@@ -398,8 +370,6 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 		return armed, slices.ContainsFunc(armed, retry.Equal)
 	})
 	testwait.Next(t, "the store to open the bucket after the grant", lines, func(line string) bool {
-		// A failed watch create is retried on the fake clock, which this row moves no further, so
-		// the open can no longer come.
 		if strings.Contains(line, "known session store watch failed") {
 			t.Fatalf("the store's watch of the granted bucket failed, and its retry waits on a clock this row no longer moves: %s", line)
 		}
@@ -409,15 +379,10 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 		t.Fatal("the granted bucket did not open and clear the backoff")
 	}
 
-	// EndWatch waits for the watcher's reads in flight, the sweep's start pass is held above and
-	// the keeper's last pass ended before advance returned, so no background read of the stream is
-	// refused after the revoke.
 	known.EndWatch(t.Context())
 	if err := cluster.ReloadMember(t, 0, config(before)); err != nil {
 		t.Fatalf("revoke the known-session bucket: %v", err)
 	}
-	// Explicit reads bypass the schedule here to show a new refusal is logged, but a second
-	// refusal in the same episode is not. Both reads still get the server's permission error.
 	refuse := func() {
 		t.Helper()
 		_, err := client.JS().StreamInfo(stream)

@@ -8,9 +8,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 )
 
-// afterGetKeyValue reads the real bucket, then runs after once before it returns the answer it
-// read: the answer of a claim read made before a concurrent claim landed, which reaches its caller
-// after that claim did. update, when it is set, stands in for the bucket's own Update.
 type afterGetKeyValue struct {
 	natsgo.KeyValue
 	after  func()
@@ -111,8 +108,6 @@ func TestAContendedClaimsRollbackKeepsTheTopicOfASameSessionClaimThatLandedMeanw
 	conflicts := 0
 	wrapped.update = func(key string, value []byte, revision uint64) (uint64, error) {
 		wrapped.update = nil
-		// A real competing write moves the revision, so the claim's own update meets the
-		// server's conflict and not one this wrapper made.
 		if _, err := wrapped.KeyValue.Update(key, []byte(a), revision); err != nil {
 			t.Fatal(err)
 		}

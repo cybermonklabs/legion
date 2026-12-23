@@ -1,11 +1,5 @@
 package main
 
-// heartbeat_credential_test.go holds what a heartbeat on the unchanged path (registerUnchanged)
-// keeps of what the private rule reads: the credential of the session's entry, which that path's
-// one write records as its own token's, and the scope of the session's known-session record, which
-// that path does not write, so a record that does not carry the token's projects as its scope sends
-// the heartbeat to the full path, which writes it.
-
 import (
 	"encoding/json"
 	"slices"
@@ -17,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// credentialCause is a session registered with a broker token naming CREDS, kept by a full
-// registration and the unchanged heartbeat after it (causeCase.keep).
 func credentialCause(t *testing.T, name string) (*causeCase, *causeSession) {
 	t.Helper()
 	c := newCauseCase(t, causeRigConfig{})

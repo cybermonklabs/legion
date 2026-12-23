@@ -80,8 +80,6 @@ func TestTheReadNamesItself(t *testing.T) {
 // does not (GET /api/v1/access/projects/{key}).
 func TestAccessReadsTheK3Answer(t *testing.T) {
 	client := clientOf(standIn(t))
-	// The client reads AskedAt on its own clock (UseClock), so the moment it stamps is the one
-	// the row set.
 	clock := &fakeClock{now: time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)}
 	client.UseClock(clock.read)
 	got, err := client.Access(t.Context(), "PRIV", "carol@example.com")
@@ -95,8 +93,6 @@ func TestAccessReadsTheK3Answer(t *testing.T) {
 	want := projectaccess.Answer{
 		Project: "PRIV", Visibility: "private", Owner: "carol@example.com", Person: "carol@example.com",
 		MemberKind: projectaccess.MemberFull, Visible: true,
-		// The stand-in answers as a Dispatch with dispatch://INFRA-3862's #t-a-31 does: the key is
-		// always there, empty for a project naming no channel.
 		SlackChannels: []string{}, SlackChannelsPresent: true,
 	}
 	if !reflect.DeepEqual(got, want) || !got.Private() {
@@ -603,9 +599,6 @@ func TestStatesAsksAgainForAnAnswerThatAgedDuringTheCall(t *testing.T) {
 // later.
 func TestAnOlderAnswerDoesNotReplaceANewerOne(t *testing.T) {
 	clock := &fakeClock{now: time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)}
-	// The first question's handler signals once it is blocked, so the second question is sent
-	// only after the first has reached Dispatch; release is closed on every way out of the test,
-	// so the server's cleanup never waits on a handler still blocked.
 	entered, release := make(chan struct{}), make(chan struct{})
 	var releaseOnce sync.Once
 	free := func() { releaseOnce.Do(func() { close(release) }) }

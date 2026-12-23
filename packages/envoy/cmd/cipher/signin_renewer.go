@@ -475,7 +475,6 @@ func cmdRenewSignIn(stderr io.Writer) int {
 	release, held, err := tryRenewerLock(renewal.path(renewalLockFile), false)
 	switch {
 	case errors.Is(err, fs.ErrNotExist), held:
-		// No command ever kept this sign-in, or one renewer already renews it.
 		return 0
 	case err != nil:
 		fmt.Fprintf(stderr, "%s: lock %s: %v\n", prefix, renewalName, redact.File(err))
@@ -642,7 +641,6 @@ func (r *signInRenewer) stop(goOn func(next renewalState) bool) bool {
 	}
 	release, held, err := tryRenewerLock(r.renewal.path(renewalLockFile), false)
 	if err != nil || held {
-		// Gone with its directory, or a renewer a command started holds it now.
 		return false
 	}
 	r.release = release
@@ -678,11 +676,6 @@ const (
 func runSignInRenewer(ctx context.Context, r *signInRenewer) int {
 	defer func() { r.release() }()
 	defer r.noteRenewer()()
-	// lease is the lease the broker's last renewal granted, 0 before the first: the first renewal
-	// is never in doubt, since a command used the sign-in just now. renewed is when a renewal last
-	// got through, and sure when the renewer last knew whether the machine needs the enrollment;
-	// the start counts as both, since a command signed with the enrollment just now. cred is what
-	// it knows of the sign-in's credential, which it keeps live (keepCredential).
 	var lease time.Duration
 	var cred credentialKeep
 	renewed, sure := r.now(), r.now()
@@ -722,8 +715,6 @@ cycle:
 		}
 		signer := &fileSigner{key: key, enrollmentID: id}
 		if lease > 0 {
-			// Decided once a cycle: a renewal that fails is retried below without asking again,
-			// so no retry spends its time on these reads.
 			switch r.need(ctx, signer, decided, lease) {
 			case stillNeeded:
 				sure = r.now()
@@ -774,14 +765,10 @@ cycle:
 			}
 			backoff = leasetime.NextBackoff(backoff)
 			if r.state().enrollment() != id {
-				// A command registered the next enrollment meanwhile: renew that one.
 				continue cycle
 			}
 		}
-		// The trade comes after the renewal, so a slow one never holds the lease the renewal
-		// keeps: a command may start a renewer with little of its lease left.
 		if cred.box != decided.record.Thumbprint {
-			// A new sign-in is a new box key, and so a credential of its own.
 			cred = credentialKeep{box: decided.record.Thumbprint}
 		}
 		if !cred.off && !r.now().Before(cred.next) {
@@ -908,7 +895,6 @@ func (r *signInRenewer) need(ctx context.Context, signer *fileSigner, s renewalS
 		case err == nil, errors.As(err, &refused) && (refused.Status == 403 || refused.Status == 404):
 			_ = os.Remove(filepath.Join(r.renewal.path(renewalPendingDir), id))
 		case enrollmentNotLive(err):
-			// The renewal that follows says so.
 			return stillNeeded
 		default:
 			unreadable = true

@@ -44,8 +44,6 @@ func TestTheReleasedOperatorReadsAndBacksUp(t *testing.T) {
 	r.makeStreams(t, 20, 1024, 0)
 	_, err := js.AddConsumer(bus.Stream, &nats.ConsumerConfig{Name: "session-a", AckPolicy: nats.AckExplicitPolicy, InactiveThreshold: time.Hour})
 	require.NoError(t, err)
-	// A retired session's record, deleted: its DEL marker is a stored message with headers, which
-	// the copy must keep.
 	recordsBucket, err := js.KeyValue(sessionConsumers)
 	require.NoError(t, err)
 	writeWhenRouted(t, "the admin's put of s-ses_retired in "+sessionConsumers, func() error {
@@ -59,7 +57,6 @@ func TestTheReleasedOperatorReadsAndBacksUp(t *testing.T) {
 	operator := r.connectOperator(t, hourLong(operatorAccount))
 	requireOperatorDecision(t, r.decisions.after(t, operatorName, 0), natsgrant.OperatorPhaseReleased)
 
-	// The records copy first, so a grant without a read it needs fails the test inside it.
 	dir := filepath.Join(t.TempDir(), "consumer-names")
 	manifest, err := kvrecords.Write(t.Context(), operator.Conn, sessionConsumers, dir, r.signer.key)
 	require.NoError(t, err, "the released operator's records copy of %s; the server sent:\n%s", kvBucket(sessionConsumers), operator.errs)
@@ -89,8 +86,6 @@ func TestTheReleasedOperatorReadsAndBacksUp(t *testing.T) {
 	require.Contains(t, names.Consumers, "session-a")
 	succeeds(t, operator.Conn, "$JS.API.CONSUMER.INFO."+bus.Stream+".session-a", nil)
 
-	// The two writes released's grant once held, each aimed at a protected key of its own, so a
-	// failure names which one wrote.
 	snapshotVictim, measureVictim := putProtectedKey(t, js, "victim-snapshot"), putProtectedKey(t, js, "victim-measure")
 	snapshot := map[string]any{"deliver_subject": snapshotVictim.subject, "no_consumers": true, "chunk_size": snapshotChunk}
 	measure := map[string]any{"name": "ENVOY_MEASURE", "subjects": []string{"$JS.API.STREAM.INFO.ENVOY_MEASURE"}, "no_ack": true,

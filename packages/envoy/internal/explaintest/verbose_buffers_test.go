@@ -6,13 +6,6 @@ import (
 	"testing"
 )
 
-// verboseBuffersPlan is testdata/verbose_buffers.json, PostgreSQL 18.7's `EXPLAIN (ANALYZE,
-// BUFFERS, VERBOSE, FORMAT JSON)` of a statement that reads one CTE twice, the CTE a union of two
-// scans whose rows each begin with two text literals: the search statements' arms, a kind and a
-// list literal under one Append in a CTE read twice, in small. It was captured on the server
-// LEGION_TEST_PG_DSN names by:
-//
-//	psql "$LEGION_TEST_PG_DSN" -X -q -At -c "explain (analyze, buffers, verbose, format json) with k as (select 'a'::text as kind, 'x'::text as list, relname as name from pg_class union all select 'b', 'y', proname from pg_proc) select (select count(*) from k), (select count(*) from k where kind = 'a')"
 const verboseBuffersPlan = "testdata/verbose_buffers.json"
 
 // Nodes names each node's parent by its position in the walk, the subplan the node begins by

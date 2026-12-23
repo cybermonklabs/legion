@@ -28,34 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// testnatsTestParallelism is how many of this package's tests, and of a test's parallel subtests,
-// run at once when the command line names no -parallel.
-//
-// The tests wait on servers and clusters of their own, on child test binaries and on the waits
-// they test, not on a core. On #5604's tree (main at b38d7da9, before #5898 rebuilt the package's
-// waits), a serial run of the package alone on 4 CPUs used 3.6 s of CPU time over 148 s of wall
-// time (build-cluster Job legion-ci-testnatspar-lllr2, 2026-11-25). The go test default would be
-// GOMAXPROCS, 4 on CI's runner.
-//
-// On 4 CPUs the package took 39-53 s at -parallel 4, 28-33 s at 8, and 17-31 s at 12, 16, 24
-// and 32 (build-cluster Job infra-6300-testnats-tvxvz, 2026-11-28, two or three runs each), against
-// 132-135 s serially (Job infra-6300-testnats-nk8bm, 2026-11-28). At 12 and above, the longest
-// test in each run had a cluster of its own and took 14.8-28.2 s, accounting for most of the
-// package's time.
-//
-// Every top-level test of the untagged build calls t.Parallel unless it writes state every other
-// test can read (the shared server and its cleanup, shared and sharedCleanup, or its start,
-// startShared), takes internal/testwait's process-wide clock (testwait.SetUpDone) outside a child
-// test binary, sets the environment, or has a wall-clock bound close to what it waits for. Each
-// exception says why in a `//nolint:paralleltest` directive above the function.
-//
-// A child-only test calls t.Parallel. It takes testwait's clock only after the child's environment
-// check, in the child binary its parent starts, where it is the only test that runs. The tests
-// behind the natslive tag, which testnats_natslive_test (BUILD.bazel) runs on their own, do not
-// call t.Parallel. A test that needs a server has an account of its own on the shared one (URL) or
-// a server of its own.
-//
-// go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const testnatsTestParallelism = 16
 
 // TestMain sets the package's default -parallel and removes the NATS server the package's tests
@@ -67,9 +39,6 @@ func TestMain(m *testing.M) {
 	os.Exit(Main(m))
 }
 
-// shortDeadline is how far off TestTheWaitsOnAServersOwnFactEndHalfwayToAShortDeadline puts each
-// wait's deadline: less than the shared wait's 30 s margin, so its give-up has passed when the wait
-// begins, and less than a minute, so testDeadline is halfway to it.
 const shortDeadline = 4 * time.Second
 
 // The waits on a server's own fact keep main's end (testDeadline): with less than a minute of the
@@ -92,10 +61,6 @@ func TestTheWaitsOnAServersOwnFactEndHalfwayToAShortDeadline(t *testing.T) {
 	if giveUp, _ := testwait.GiveUpAt(short); giveUp.After(began) {
 		t.Fatalf("control: the shared wait gives up at %s, after the row began at %s: the row's deadline leaves it time, and the row proves nothing", giveUp, began)
 	}
-	// left reads the clock twice: to set its end halfway to the deadline (testDeadline), and to
-	// measure what is left to that end. The row calls it in a testing/synctest bubble
-	// (testwait.Bubble), on a deadline of the bubble's clock, which nothing between the two reads
-	// moves, so the span is exactly half of shortDeadline whatever the machine does.
 	testwait.Bubble(t, func(t testing.TB) {
 		bubbled := deadlineRecorder{fatalRecorder: &fatalRecorder{TB: t}, deadline: time.Now().Add(shortDeadline)}
 		if span := left(bubbled); span != shortDeadline/2 {
@@ -145,11 +110,6 @@ func TestTheWaitsOnAServersOwnFactEndHalfwayToAShortDeadline(t *testing.T) {
 		}
 	}
 
-	// A deadline that has already passed, as a stall before the wait begins leaves it: the wait's
-	// end is that deadline itself, never after it, so a check that a failure names no moment past
-	// the deadline the call was given holds whatever the stall was (testDeadline clamps what is
-	// left at zero). The wait gives up at once either way; the clamp decides only the moment the
-	// failure names, which TestAwaitReadyWaitsOnTheClustersStateUntilTheTestsDeadline reads.
 	passed := time.Now().Add(-time.Second)
 	stalled := deadlineRecorder{fatalRecorder: &fatalRecorder{TB: t}, deadline: passed}
 	if stalledEnd := boundOf(stalled); !stalledEnd.bounded || !stalledEnd.end.Equal(passed) {
@@ -158,7 +118,6 @@ func TestTheWaitsOnAServersOwnFactEndHalfwayToAShortDeadline(t *testing.T) {
 	}
 }
 
-// noDeadline is t as testwait sees a test binary run under -timeout 0: with no deadline.
 type noDeadline struct{ testing.TB }
 
 func (noDeadline) Deadline() (time.Time, bool) { return time.Time{}, false }
@@ -183,8 +142,6 @@ func TestAFlushOnContextIsMadeWhenTheBinaryHasNoDeadline(t *testing.T) {
 // account of its own.
 func TestEachTestGetsTheSharedServerEmpty(t *testing.T) {
 	t.Parallel()
-	// The subtests run in order: the second asks for the server once the first has left a stream
-	// and a message on it.
 	t.Run("leaves a stream and a message", func(t *testing.T) {
 		conn := Connect(t, URL(t))
 		defer conn.Close()
@@ -259,17 +216,12 @@ func TestABurstLeftInFlightDoesNotReachTheNextTest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Every byte of the burst has been routed once the server has let its connection go: the
-	// server routes what a client sends from that client's own read loop, and closes the
-	// connection after the last of it.
 	testwait.Eventually(t, fmt.Sprintf("the shared server to let the burst's connection (cid %d) go", publisher), func() bool {
 		return openConnections(t, publisher) == 0
 	})
 	if _, err := js.AddStream(config); err != nil {
 		t.Fatalf("add stream: %v", err)
 	}
-	// A message of this test's own, published once the burst was routed, is stored after
-	// anything the burst left for this stream: one stream appends what reaches it in order.
 	ack, err := js.Publish("burst.0", []byte("marker"))
 	if err != nil {
 		t.Fatalf("publish this test's own message: %v", err)
@@ -288,8 +240,6 @@ func TestABurstLeftInFlightDoesNotReachTheNextTest(t *testing.T) {
 	}
 }
 
-// openConnections is how many connections the shared server still holds open under cid, read from
-// the server object in this process.
 func openConnections(t *testing.T, cid uint64) int {
 	t.Helper()
 	srv := shared.srv.natsServer()
@@ -303,10 +253,6 @@ func openConnections(t *testing.T, cid uint64) int {
 	return len(connections.Conns)
 }
 
-// fatalRecorder is t with Fatal recorded and the goroutine ended, as t.Fatal does, and with its
-// test's deadline, which the shared wait and testDeadline read. failedAt is the moment Fatal or
-// Fatalf was called, on the goroutine that failed, so a row compares the failure itself with a
-// give-up and not the moment its own goroutine saw the failing one end.
 type fatalRecorder struct {
 	testing.TB
 	message  string
@@ -322,8 +268,6 @@ func (f *fatalRecorder) Fatalf(format string, args ...any) {
 	runtime.Goexit()
 }
 
-// recordsOwnFailure marks fatalRecorder as a selfRecorder: its Fatalf records the message, so
-// gaveUp need not copy it to stderr.
 func (f *fatalRecorder) recordsOwnFailure() {}
 
 func (f *fatalRecorder) Deadline() (time.Time, bool) {
@@ -333,8 +277,6 @@ func (f *fatalRecorder) Deadline() (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// deadlineRecorder is fatalRecorder with a test binary deadline of its own, given when the handle is
-// made, which testDeadline and the shared wait read in place of the test's.
 type deadlineRecorder struct {
 	*fatalRecorder
 	deadline time.Time
@@ -376,7 +318,6 @@ func TestATestGetsOneAccountAndEachSubtestItsOwn(t *testing.T) {
 	})
 }
 
-// namedTB is a test under another name, so one test can ask a server for accounts as many tests.
 type namedTB struct {
 	testing.TB
 	name string
@@ -394,8 +335,6 @@ func (n namedTB) Deadline() (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// ownAccountServer starts an account server of the test's own, which is shut down and removed when
-// the test ends.
 func ownAccountServer(t *testing.T) *accountServer {
 	t.Helper()
 	return startAccountServer(t)
@@ -450,7 +389,6 @@ func TestAHandOutLetsAClientPartWayThroughItsHandshakeFinishIt(t *testing.T) {
 	end := boundOf(t)
 	authTimeout := end.left()
 	if !end.bounded {
-		// Leave room below MaxInt64 for NATS's float-seconds-to-duration conversion.
 		authTimeout -= time.Second
 	}
 	server := startAccountServerWithConfig(t, fmt.Sprintf("authorization { timeout: %q }\n", authTimeout.String()))
@@ -480,14 +418,6 @@ func TestAHandOutLetsAClientPartWayThroughItsHandshakeFinishIt(t *testing.T) {
 	if info, err := reader.ReadString('\n'); err != nil || !strings.HasPrefix(info, "INFO ") {
 		t.Fatalf("the server's first line is %q (%v), want its INFO", info, err)
 	}
-	// nats-server sends a client its INFO before it lists the client among its own (createClientEx,
-	// server/server.go:3390 and :3422 in v2.15.1), and a reload checks only the clients it lists.
-	// It holds a client in the global account until its CONNECT, which Connz shows as no account,
-	// and every other client here has sent one, so the one such client listed is this one. The read
-	// lists every client rather than the global account's: Connz reads the id of each client of an
-	// account under the account's lock alone, and nats-server adds a client it is creating to the
-	// global account before it gives the client its id (Connz, monitor.go:293-300; createClientEx,
-	// server/server.go:3313 and :3354), which the race detector reports.
 	srv := server.srv.natsServer()
 	until(t, end, "the server to list the client in its handshake", func() (string, bool) {
 		connz, err := srv.Connz(&natsserver.ConnzOptions{Username: true})
@@ -516,8 +446,6 @@ func TestAHandOutLetsAClientPartWayThroughItsHandshakeFinishIt(t *testing.T) {
 	}
 }
 
-// accountsConfig declares accounts T1 to Tn, each with JetStream and one user, tn, whose password
-// is its name.
 func accountsConfig(n int) string {
 	var config strings.Builder
 	config.WriteString("accounts {\n")
@@ -528,8 +456,6 @@ func accountsConfig(n int) string {
 	return config.String()
 }
 
-// accountsServer starts a server of the test's own whose configuration declares accounts accounts
-// (accountsConfig), and returns it with the URL of each account's user, T1's first.
 func accountsServer(t *testing.T, accounts int) (*Server, []string) {
 	t.Helper()
 	server, uri := StartConfig(t, accountsConfig(accounts), []string{"-js"}, false)
@@ -542,9 +468,6 @@ func accountsServer(t *testing.T, accounts int) (*Server, []string) {
 	return server, users
 }
 
-// reloadMoreAccounts reloads server reloads times, each with a configuration that declares one
-// account more than the one before (accountsConfig), from accounts, and calls before right before
-// each reload.
 func reloadMoreAccounts(t *testing.T, server *Server, accounts, reloads int, before func()) {
 	t.Helper()
 	for n := accounts + 1; n <= accounts+reloads; n++ {
@@ -555,8 +478,6 @@ func reloadMoreAccounts(t *testing.T, server *Server, accounts, reloads int, bef
 	}
 }
 
-// reloadReaders is how many goroutines TestAReloadUnderAnotherAccountsDirectGetsIsNoDataRace reads
-// the holder's bucket on.
 const reloadReaders = 4
 
 // A reload that declares more accounts while an account on the server reads a bucket by direct get
@@ -591,8 +512,6 @@ func TestAReloadUnderAnotherAccountsDirectGetsIsNoDataRace(t *testing.T) {
 	stopReaders := sync.OnceFunc(func() { close(stop) })
 	var reads atomic.Int64
 	var readers sync.WaitGroup
-	// An early failure still stops the readers and joins them before the test returns: each one
-	// reports through t, which it must not do once the test has returned.
 	defer func() {
 		stopReaders()
 		readers.Wait()
@@ -624,9 +543,6 @@ func TestAReloadUnderAnotherAccountsDirectGetsIsNoDataRace(t *testing.T) {
 	t.Logf("%d direct gets answered across 3 reloads", reads.Load()-before)
 }
 
-// reloadCreateHolders is how many accounts
-// TestAReloadUnderAnotherAccountsStreamCreatesIsNoDataRace creates streams in, each on a connection
-// of its own, and reloadCreates how many stream creates each sends at once before each reload.
 const (
 	reloadCreateHolders = 4
 	reloadCreates       = 50
@@ -685,8 +601,6 @@ func TestAReloadUnderAnotherAccountsStreamCreatesIsNoDataRace(t *testing.T) {
 				}
 			}
 		}
-		// A flush returns once the server has read every create its connection carried, so each
-		// is queued for the JetStream API's pool before the reload holds the connection.
 		for h, conn := range holders {
 			if err := conn.FlushWithContext(Context(t)); err != nil {
 				t.Fatalf("holder %d: flush the stream creates: %v", h, err)
@@ -764,7 +678,6 @@ func TestTerminateEndsTheServerAndGivesUpItsPort(t *testing.T) {
 		t.Fatalf("parse %s: %v", uri, err)
 	}
 	if conn, err := net.Dial("tcp", u.Host); err == nil {
-		// The answered dial already fails this row, regardless of its close.
 		_ = conn.Close()
 		t.Fatalf("%s still answers after the server was terminated", u.Host)
 	}
@@ -840,26 +753,12 @@ func TestARefusedReloadAnswersWithTheServersReasonAndKeepsTheOldConfiguration(t 
 	}
 }
 
-// reloadRequesters is how many requesters TestAReloadUnderJetStreamRequestsAnswersEveryOne runs on
-// each of reloadConnections connections, each keeping one JetStream request in flight, and
-// reloadCount how many reloads it makes under them.
 const (
 	reloadConnections = 4
 	reloadRequesters  = 8
 	reloadCount       = 200
 )
 
-// reloadRequestStep bounds how long each request of TestAReloadUnderJetStreamRequestsAnswersEveryOne
-// waits for its answer: a minute, the step main gave it, twice main's connectTimeout of 30 s, which
-// there capped each of the two waits through which one Reload holds a connection's bytes
-// (relay.hold's wait for every connection to stop at a message boundary, and relay.barrier's wait
-// for the server's answers to the relay's PINGs). Here those waits end at testDeadline as the
-// Reload begins (relay.await), with no cap of their own, so the step is a hang guard, not a proof
-// that an answer was lost: the hold also lasts while the server reloads, and a request can wait
-// through more than one reload in a row. Requests the holds only delay are answered far sooner: in
-// INFRA-3904's build Jobs, 32,520 runs of a copy of this row with a 15 s wait per request, plain,
-// under -race and beside up to 16 busy loops, ran out of that wait only in the one run whose
-// answers nats-server had dropped (below).
 const reloadRequestStep = time.Minute
 
 // A reload under clients' JetStream requests answers every request and keeps every connection, and
@@ -920,9 +819,6 @@ func TestAReloadUnderJetStreamRequestsAnswersEveryOne(t *testing.T) {
 			return false
 		}
 	}
-	// An early failure (a Reload's t.Fatalf among them) still stops the requesters and joins them
-	// before the test returns, closing the connections first so a request need not spend its step;
-	// each requester reports through t, which it must not do once the test has returned.
 	defer func() {
 		stopRequesters()
 		for _, conn := range conns {
@@ -1100,8 +996,6 @@ func TestAReloadThatFailsAfterTakingTheFlagsLockLetsItGo(t *testing.T) {
 		}
 		return false, false
 	})
-	// Frozen while the Reload waits for flagsMu, the relay fails the Reload's next hold once it has
-	// the lock, before it reads the nil options.
 	thaw := server.Freeze(t)
 	defer thaw()
 	unlock()
@@ -1217,11 +1111,6 @@ func TestStartConfigRunsTheArgumentsItWasGivenAndNoOther(t *testing.T) {
 	}
 }
 
-// frozenRequest is how long a request to a frozen server waits before it counts as unanswered:
-// nats.go's own request timer is the span that proves the freeze held the bytes, since an answer
-// the server never sent leaves no state to read and nothing the test does later orders against
-// it. A request the server answers waits on Context, until the end of a wait on a server's own fact
-// (testDeadline), so no bound of the test's own decides a slow round trip.
 const frozenRequest = time.Second
 
 // A frozen server stops the bytes in either direction without dropping anything: the request times
@@ -1259,9 +1148,6 @@ func TestAFrozenServerTimesOutARequestWithoutDroppingTheConnection(t *testing.T)
 	}
 }
 
-// natsDefaultWait is how long nats.go waits for the answer to a JetStream request a test's context
-// makes without MaxWait or RequestTimeout: the legacy context's MaxWait default and the
-// JetStream client's DefaultTimeout, five seconds each (nats.go v1.55.0).
 const natsDefaultWait = 5 * time.Second
 
 // A JetStream request of a context a test makes with MaxWait or RequestTimeout waits past
@@ -1381,9 +1267,6 @@ func TestFrozenRepliesKeepAPublishAndHoldItsAcknowledgement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("publish while the relay holds the server's replies: %v", err)
 	}
-	// The acknowledgement can reach the client only through the relay, which holds it, so each
-	// read of the store, the one that finds the publish stored among them, finds it unanswered on a
-	// connection that is still CONNECTED.
 	ctx := Context(t)
 	testwait.Until(t, "the server to store the publish whose acknowledgement the relay holds", func() (uint64, bool) {
 		stored := server.StoredOn(t, ctx, "held", "held.kept")

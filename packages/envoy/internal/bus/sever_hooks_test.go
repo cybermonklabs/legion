@@ -30,7 +30,6 @@ func TestSeverCallsItsTestHookBetweenTheResetAndTheClose(t *testing.T) {
 	if current == nil || current.dialer == nil {
 		t.Fatal("the client's connection is not severable")
 	}
-	// The sockets the dialer holds, read before the sever takes them out of its list.
 	current.dialer.mu.Lock()
 	var sockets []net.Conn
 	for _, ref := range current.dialer.open {
@@ -49,7 +48,6 @@ func TestSeverCallsItsTestHookBetweenTheResetAndTheClose(t *testing.T) {
 		calls++
 		resetAtHook = true
 		for _, socket := range sockets {
-			// A zero deadline reads no clock: a socket the sever reset answers that it is closed.
 			if !errors.Is(socket.SetDeadline(time.Time{}), net.ErrClosed) {
 				resetAtHook = false
 			}

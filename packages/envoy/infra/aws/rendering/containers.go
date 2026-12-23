@@ -2,9 +2,6 @@ package rendering
 
 import "github.com/sjawhar/envoy/infra/core"
 
-// The parts of an ECS container definition both components' containers write, each as an object
-// in the reference's dict order.
-
 func portMapping(port int) core.Object {
 	return core.Object{{Key: "containerPort", Value: port}, {Key: "protocol", Value: "tcp"}}
 }

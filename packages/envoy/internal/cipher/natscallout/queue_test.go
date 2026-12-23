@@ -103,7 +103,6 @@ func TestTheBudgetCountsTheTimeARequestWaitsForASlot(t *testing.T) {
 		},
 	}
 	service := startTuned(t, url, keys, deps, Decide, replicaSlots(1))
-	// If an assertion fails, expire the requests before Close waits for their goroutines.
 	t.Cleanup(func() { fake.Advance(decideBudget) })
 
 	results := make(chan []error, 1)
@@ -138,7 +137,6 @@ func TestTheBudgetCountsTheTimeARequestWaitsForASlot(t *testing.T) {
 	require.Equal(t, 2, admitted, "the requests that fit their budget were not admitted: %v", errs)
 	require.Equal(t, 1, denied, "the request that spent its budget waiting was not refused: %v", errs)
 
-	// The answer goes out before the histogram update. Close waits for all three updates.
 	service.Close()
 	text := scrape(t, registry)
 	for line := range strings.Lines(text) {
@@ -242,8 +240,6 @@ func TestABudgetSpentWaitingForASlotNamesTheWait(t *testing.T) {
 	require.ErrorIs(t, testwait.Receive(t, "waiter's client result", waited), nats.ErrAuthorization)
 	testwait.Until(t, "the waiter's refusal counted for metrics and reporting", func() (int, bool) {
 		n := refusedFor(t, registry, labelBudget)
-		// The metric updates first. Wait for the tally too, so the holder's later budget
-		// refusal cannot take the first detail in the report.
 		counted := service.answer.refusals.count(labelBudget)
 		return n, n == 1 && (counted == 1 || strings.Contains(log.String(), "budget="))
 	})
@@ -290,17 +286,11 @@ func TestARequestPastTheWaitingBoundIsRefusedAtOnce(t *testing.T) {
 		n := service.waiting.Load()
 		return n, n == int64(len(waiters))
 	})
-	// Each request the replica queues for the slot arms its decision budget on the fake clock,
-	// which never moves here, and one it refuses at the waiting bound arms none.
 	budget := start.Add(decideBudget)
 	queued := 1 + len(waiters)
 	fake.AwaitArmedCountAt(t, "the holder's and the waiters' decision budgets", budget, queued)
 
 	refused := connectSessionInBackground(t, url, extra)
-	// The wait ends on any refusal the hub reads, on its give-up, on another decision budget, or on
-	// an extra client's result that is no refusal, so a request that waited for the slot, or that
-	// the replica admitted without queueing it, fails at once. A refusal can reach the client before
-	// the hub logs its read (hubReadRefusals), so on a refusal the wait goes on to the hub's read.
 	reason := waitingRefusal(2).Reason
 	var extraResult error
 	extraEnded := false
@@ -569,8 +559,6 @@ func TestAClosingReplicaAnswersTheRequestsItHolds(t *testing.T) {
 		results <- errs
 	}()
 	testwait.Receive(t, "first delivery held", hold.entered)
-	// Pending counts the request at the hold too: nats.go takes a message off the subscription's
-	// pending count only once its callback returns.
 	testwait.Until(t, "all three requests held by the subscription", func() (int, bool) {
 		pending, _, err := service.sub.Pending()
 		require.NoError(t, err)
@@ -670,7 +658,6 @@ func TestAReplicaThatReconnectsWhileItDrainsLeavesTheGroup(t *testing.T) {
 	closing := startTuned(t, url, keys, deps, watch.wrap(decide), replicaHoldDelivery(hold), replicaRedialWait(recorder.take))
 	t.Cleanup(hold.release)
 	t.Cleanup(release)
-	// The closing replica is the only one in the group yet, so it takes this request.
 	connectSessionInBackground(t, url, long)
 	testwait.Receive(t, "the closing replica entered the first decision", deciding)
 	staying := startTuned(t, url, keys, deps, Decide, replicaRedialWait(recorder.take))
@@ -693,7 +680,6 @@ func TestAReplicaThatReconnectsWhileItDrainsLeavesTheGroup(t *testing.T) {
 	require.NoError(t, staying.Ready(testwait.Context(t)))
 	awaitStatus(t, "the closing replica reconnected", nats.CONNECTED, closing.conn)
 	require.NoError(t, closing.conn.FlushWithContext(testnats.Context(t)))
-	// Read before the hold's release lets the drain end, after which Close closes this connection.
 	watch.connected(t, closing.conn)
 	hold.release()
 	testwait.Until(t, "the closing replica's drain to end", func() (bool, bool) {
@@ -901,9 +887,6 @@ func TestCloseWaitsForTheRequestItWasDeliveringWhenItUnsubscribed(t *testing.T) 
 	server, url := startQuickCalloutServer(t, keys)
 	held := newSession(t, "ses_held", 15*time.Minute)
 	var started, finished atomic.Int32
-	// No event shows Close waiting on its wait group. A Close that skips waiting for delivery
-	// can return before the test releases it; give the decision a second of its own latency so
-	// the decision still cannot finish first if Close returns just after release.
 	const closeWaitsMargin = time.Second
 	deps := Deps{Introspect: introspector(held)}
 	service := startTuned(t, url, keys, deps, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
@@ -994,7 +977,6 @@ func TestARequestTheHubHasGivenUpOnIsDroppedWhateverTheBrokersClockReads(t *test
 			hold.arm()
 			refused := connectSessionInBackground(t, url, late)
 			testwait.Receive(t, "the late request held in delivery", hold.entered)
-			// Advance beyond the hub's authorization timeout and its whole-second allowance.
 			fake.Advance(7 * time.Second)
 			hold.release()
 			testwait.Returns(t, "the replica's Close to return", service.Close)

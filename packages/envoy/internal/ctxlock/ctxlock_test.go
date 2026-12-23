@@ -17,9 +17,9 @@ import (
 func TestLockContextTakesAFreeLockAndWaitsForAHeldOneOnlyWhileItsContextLives(t *testing.T) {
 	cases := []struct {
 		name    string
-		held    bool // another holder has m locked when LockContext is called
-		ended   bool // LockContext's context has ended before the call
-		release bool // the holder unlocks m once LockContext waits
+		held    bool
+		ended   bool
+		release bool
 		want    error
 	}{
 		{name: "a free lock is taken on an ended context", ended: true},
@@ -54,8 +54,6 @@ func TestLockContextTakesAFreeLockAndWaitsForAHeldOneOnlyWhileItsContextLives(t 
 					t.Fatal("LockContext is still waiting")
 				}
 
-				// Whether the caller holds m: once a holder still holding m lets go, nobody else can,
-				// and a lock on an ended context succeeds only on a free m.
 				if c.held && !c.release {
 					m.Unlock()
 				}

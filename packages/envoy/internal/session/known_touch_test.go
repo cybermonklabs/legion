@@ -25,9 +25,6 @@ type knownTouchRig struct {
 	kv     nats.KeyValue
 }
 
-// heartbeatingAt lists ids as sessions whose entries carry clk's moment as their last heartbeat,
-// read at each listing, as the entries of live sessions do: a touch then writes that moment as
-// last_seen.
 func heartbeatingAt(clk *knownClock, ids ...string) func() []ListedSession {
 	return func() []ListedSession {
 		listed := make([]ListedSession, 0, len(ids))
@@ -43,7 +40,6 @@ func newKnownTouchRig(t *testing.T, ids ...string) knownTouchRig {
 	client := setupNATS(t)
 	clk := &knownClock{at: time.Now().Truncate(time.Millisecond)}
 	timers := clocktest.New(clk.Now())
-	// Ready never answers, so no start pass runs here; TestTheSweepTouchesOnceAfterAStartAndThenEachHour covers start passes.
 	touches := KnownSessionTouches{Sessions: heartbeatingAt(clk, ids...), Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}
 	known := openKnownOn(t, client.Conn, clk.Now, WithKnownSessionTimers(timers), WithKnownSessionTouches(touches))
 	timers.AwaitArmedAt(t, "the known store's hourly sweep", timers.Now().Add(time.Hour))
@@ -97,14 +93,6 @@ func (r knownTouchRig) requireTouched(t *testing.T, id string, revision uint64) 
 	return record
 }
 
-// passWithin runs one pass of the sweep (KnownSessions.pass) on the test's goroutine, under the
-// shared wait's context (testwait.Context), in place of the pass the hourly timer starts. That
-// pass runs under the store's own context, which holds no deadline, so its read from the stream's
-// leader takes the bus's RequestTimeout on the client's wall clock, which a loaded runner can
-// outlast with nothing wrong. Here, while the test binary has a deadline, that read is bounded only
-// by the shared wait's give-up and ends sooner on an answer or an error, and the row judges this one
-// pass. The rig's timer clock does not move and its Ready never answers, so no pass of the store's
-// own runs beside it.
 func (r knownTouchRig) passWithin(t *testing.T) {
 	t.Helper()
 	r.known.pass(testwait.Context(t))
@@ -236,7 +224,6 @@ func knownTouchStartWithSessionReadFirst(t *testing.T) {
 	known := newKnownSessions(client.Conn, opts)
 	t.Cleanup(known.StopWatch)
 	go known.sweepUntilStopped()
-	// No bucket has opened yet. That wait must hold neither the hourly pass nor a touch.
 	first := timers.Now().Add(time.Hour)
 	timers.AwaitArmedAt(t, "the sweep while its bucket has not opened", first)
 	clk.set(clk.Now().Add(time.Hour))
@@ -263,7 +250,6 @@ func TestATouchWritesWhatTheLeaderHoldsAndMovesOnlyLastSeen(t *testing.T) {
 	old := KnownSession{SessionID: "ses_leader_touch", Title: "copy", Topics: []string{"notifications.team.copy"}, LastSeen: r.clock.Now().Add(-26 * time.Hour).UnixMilli(), Principal: "copy@example.com", PrincipalRecorded: true}
 	r.put(t, old)
 	leader := old
-	// A record copied under another key keeps its stored fields, including its original id.
 	leader.SessionID = "ses_touch_source"
 	leader.Title, leader.Topics, leader.Capabilities, leader.Principal = "leader", []string{"notifications.team.leader"}, []string{"write"}, "leader@example.com"
 	leader.LastSeen = r.clock.Now().Add(-25 * time.Hour).UnixMilli()
@@ -293,7 +279,7 @@ func TestATouchWritesWhatTheLeaderHoldsAndMovesOnlyLastSeen(t *testing.T) {
 	got := r.requireTouched(t, old.SessionID, revision)
 	leader.LastSeen = r.clock.Now().UnixMilli()
 	readView := leader
-	readView.SessionID = old.SessionID // Read answers the requested key as the session id.
+	readView.SessionID = old.SessionID
 	if !reflect.DeepEqual(got, readView) {
 		t.Fatalf("touch = %+v; want the leader's record %+v", got, readView)
 	}
@@ -327,8 +313,6 @@ func (kv *touchWriteKV) Update(key string, value []byte, revision uint64) (uint6
 	return kv.update(key, func() (uint64, error) { return kv.KeyValue.Update(key, value, revision) })
 }
 
-// update counts a conditional write of key, through the legacy handle or the jetstream twin
-// (touchWriteJS), measures how many run at once, runs before ahead of it, and then makes it.
 func (kv *touchWriteKV) update(key string, write func() (uint64, error)) (uint64, error) {
 	kv.calls.Add(1)
 	active := kv.active.Add(1)
@@ -520,8 +504,6 @@ func TestATouchOfARecordInChunksKeepsEveryTopic(t *testing.T) {
 	r.clock.set(r.clock.Now().Add(25 * time.Hour))
 	r.passWithin(t)
 	r.requireTouched(t, "ses_touch_chunks", entry.Revision())
-	// Read answers a record in chunks from its manifest, which leaves out the topics it could not
-	// fit, so the topics are read from the record the leader stores: its head and each chunk.
 	kv := r.known.watch().KV()
 	head, err := kv.ReadFromLeader(testwait.Context(t), "ses_touch_chunks")
 	if err != nil || head.Kind != bus.LeaderPut {

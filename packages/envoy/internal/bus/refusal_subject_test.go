@@ -15,19 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// deniedRelayedClient starts a server whose one user may publish to anything but deny
-// (testnats.StartNkeyDenied), and returns a connection to it as its admin, who may do anything, and
-// a client connected as that user through a relay that counts and drops the sends of dropped
-// (testnats.UnansweredRelay). The client is a bus client, so the server's refusals are recorded
-// for it.
 func deniedRelayedClient(t *testing.T, dropped string, deny ...string) (*nats.Conn, *Client, *testnats.UnansweredRelay) {
 	t.Helper()
 	return deniedRelayedClientWith(t, nil, dropped, deny...)
 }
 
-// deniedRelayedClientWith is deniedRelayedClient whose client connects with options too, such as
-// the stream message reads an edge listener's client takes (WithStreamMessageReads). The client's
-// JetStream requests wait to the test's give-up (answered) unless options set a wait of their own.
 func deniedRelayedClientWith(t *testing.T, options []ConnectOption, dropped string, deny ...string) (*nats.Conn, *Client, *testnats.UnansweredRelay) {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -46,16 +38,6 @@ func deniedRelayedClientWith(t *testing.T, options []ConnectOption, dropped stri
 	return admin, client, relay
 }
 
-// besideRefusal makes call on a goroutine of its own (runCall) while the connection earns two
-// refusals of subject, a request call does not send at that moment, once call's own request is on
-// the wire (refusalOfAnotherSubject), and then runs release, when it is not nil, given whether call
-// has ended: what lets call's own request end once the refusals are in the record, a request the
-// relay holds let go (HoldNext) or the clock moved past the wait of one the relay dropped. The
-// waits for those refusals end when call returns, so a call that took a refusal it did not earn is
-// judged at once. It returns call's error, and requireLeft, which the row runs once it has judged
-// that error, named what: it fails the row unless the refusal was recorded before call ended,
-// since one recorded after the call had read the record could not have answered it and the row
-// would hold nothing, and unless the refusal is still in the record for the request that earned it.
 func besideRefusal(t *testing.T, relay *testnats.UnansweredRelay, client *Client, subject string, release func(ended func() bool), call func() error) (requireLeft func(what string), err error) {
 	t.Helper()
 	owner := clientOwning(client.Conn)
@@ -81,10 +63,6 @@ func besideRefusal(t *testing.T, relay *testnats.UnansweredRelay, client *Client
 	}, err
 }
 
-// requireUnansweredBeside runs call, named what, whose own request the relay drops, beside two
-// refusals of subject, a request call does not send then (besideRefusal), and then release, when
-// it is not nil, which lets call's own request end. It requires call to end with its own unanswered
-// request, and not with that refusal, and the refusal to be left in the record.
 func requireUnansweredBeside(t *testing.T, relay *testnats.UnansweredRelay, client *Client, what, subject string, release func(ended func() bool), call func() error) {
 	t.Helper()
 	requireLeft, err := besideRefusal(t, relay, client, subject, release, call)
@@ -98,17 +76,6 @@ func requireUnansweredBeside(t *testing.T, relay *testnats.UnansweredRelay, clie
 	requireLeft(what)
 }
 
-// requireUnansweredBesideInTime is requireUnansweredBeside, release nil, for a call whose own
-// request the relay drops and whose wait is refusedWait, which nats.go runs on the wall clock and
-// gives no context the row could end on a fake. The call reads the record only once that wait has
-// ended (refusedAfter), so the two refusals of subject the row earns beside it must be in the record
-// by then, or the call meets none and the attempt holds nothing: an attempt whose call ends
-// unanswered before they are in is not yet one the row can judge, and is made again, a fresh call
-// with the relay armed afresh, once the refusals it earned are in the record, so none of them
-// reaches the next attempt's count. Each attempt sends the call's own request once. A call that
-// takes a refusal, or ends other than unanswered, fails the row at once; an attempt whose refusals
-// came in time is judged as requireUnansweredBeside judges one; and a row whose refusals never come
-// in time fails at the give-up, naming the last attempt's error.
 func requireUnansweredBesideInTime(t *testing.T, relay *testnats.UnansweredRelay, client *Client, what, subject string, call func() error) {
 	t.Helper()
 	owner := clientOwning(client.Conn)
@@ -148,16 +115,10 @@ func requireUnansweredBesideInTime(t *testing.T, relay *testnats.UnansweredRelay
 	})
 }
 
-// lostWaitEnds is a release for besideRefusal that moves fake to the end of the wait of the request
-// the relay dropped, armed at end, once the refusals beside it are in the record.
 func lostWaitEnds(t *testing.T, fake *clocktest.Fake, end time.Time) func(ended func() bool) {
 	return func(ended func() bool) { moveToUnlessEnded(t, fake, end, "the lost request's wait", ended) }
 }
 
-// readModeBucket has admin create bucket, with AllowDirect, as CreateKeyValue makes every bucket,
-// when direct, and without it, as a stream made otherwise can be, writes key in it, and returns
-// client's handle on it, opened as a rebuild opens one (OpenKeyValue) through a JetStream context
-// whose wait is refusedWait (shortWaitKeyValue), and the key's revision.
 func readModeBucket(t *testing.T, admin *nats.Conn, client *Client, bucket, key string, direct bool) (KeyValue, uint64) {
 	t.Helper()
 	js, err := admin.JetStream(nats.MaxWait(untilGiveUp(t)))
@@ -246,8 +207,6 @@ func TestAReadTakesOnlyTheRefusalOfTheRequestItsHandleSends(t *testing.T) {
 			t.Parallel()
 			admin, client, relay := deniedRelayedClientWith(t, options, read.own, read.other)
 			kv, revision := readModeBucket(t, admin, client, bucket, key, read.direct)
-			// The grant covers the handle's own request, so a read the relay lets through is
-			// answered: made again while it ends on its short wait rather than on an answer.
 			testwait.Until(t, "the "+read.name+" the relay lets through to be answered", func() (any, bool) {
 				entry, err := read.call(kv, revision)
 				if unanswered(err) {

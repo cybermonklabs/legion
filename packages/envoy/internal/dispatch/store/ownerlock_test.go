@@ -51,7 +51,6 @@ func ownerRowTable(owner Owner) (table, column string) {
 	return "projects", "key"
 }
 
-// ownerRowHeld probes the owner row from a separate session without waiting.
 func ownerRowHeld(t *testing.T, s *Store, owner Owner) bool {
 	t.Helper()
 	table, column := ownerRowTable(owner)

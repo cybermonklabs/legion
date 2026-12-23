@@ -1,11 +1,4 @@
 # shellcheck shell=bash
-# packages/envoy/scripts/lib/daemon-release-gate-harness.sh
-#
-# The harness daemon-release-gate.test.sh sources before its scenarios: the temporary directory and
-# its fake `gh`, `docker` and `npm`, the constants every case shares, the fixture builders that
-# write a case's deployment files, images and developer box, the runners that call the gate, and
-# the assertion helpers. It needs `script` (the gate under test) set before it is sourced, and is
-# not run on its own.
 # shellcheck disable=SC2034 # each constant and builder here is read by the scenarios that source it
 : "${script:?set script, the gate under test, before sourcing this harness}"
 readonly worker_a="ghcr.io/cybermonklabs/legion-worker@sha256:aaaa"
@@ -16,8 +9,6 @@ temporary_dir="$(mktemp -d)"
 readonly temporary_dir
 trap 'rm -rf "$temporary_dir"' EXIT
 mkdir -p "${temporary_dir}/bin"
-# fake <path>: writes the fake command at <path> from the body on stdin, started by the bash that
-# runs this harness ($BASH) by its path: an `env bash` line would start env on every call.
 fake() {
   { printf '#!%s\n' "$BASH" && cat; } >"$1"
   chmod +x "$1"
@@ -25,7 +16,6 @@ fake() {
 
 readonly commit="52b3cf5c1b6c7f42f6b8d2a1e3c4d5e6f7a8b9c0"
 readonly deployment="example-org/deployment"
-# The deployment repository's default-branch commit, the one the --listeners leg reads its program at.
 readonly deployment_head="eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 readonly legion="https://github.com/cybermonklabs/legion"
 readonly other_source="https://github.com/example-org/deployment"
@@ -34,48 +24,16 @@ readonly ahead_rev="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 readonly identical_rev="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 readonly behind_rev="cccccccccccccccccccccccccccccccccccccccc"
 readonly other_rev="dddddddddddddddddddddddddddddddddddddddd"
-# The revision the Dispatch server's image names in every --listeners case that does not name its
-# own (listener_stacks), identical to the commit.
 readonly server_rev="1234567890abcdef1234567890abcdef12345678"
-# The project name each stack's Pulumi.yaml declares by default, which prefixes its config keys.
 readonly legion_project="deployment-legion"
 readonly envoy_project="deployment-envoy"
 readonly cluster_project="deployment-envoy-cluster"
 readonly dispatch_project="deployment-dispatch"
-# The listener pins the --listeners scenarios share: one per stack the gate reads, each of them a
-# pin of this repository's own envoy image.
 readonly envoy_pin="ghcr.io/cybermonklabs/legion/envoy@sha256:e001"
 readonly cluster_pin="ghcr.io/cybermonklabs/legion/envoy@sha256:e002"
 readonly server_pin="ghcr.io/cybermonklabs/legion/envoy@sha256:e003"
 readonly dispatch_listener_pin="ghcr.io/cybermonklabs/legion/envoy@sha256:e004"
 
-# The fake gh. It takes the endpoint (the argument that starts `repos/`) with any `?ref=` query
-# dropped, and answers:
-#   repos/<FAKE_DEPLOYMENT>/contents/<path>: for a file, run through the --jq query (`.content`, or
-#     `.encoding, .content`), GitHub's answer for it: encoding base64 and the base64 of
-#     FAKE_ROOT/files/<path>, or encoding none and no content for a path FAKE_ROOT/encoding-none lists,
-#     as GitHub serves a file over 1 MB; for a directory, GitHub's listing of it ({name, type,
-#     download_url} for each entry: file, dir or symlink, a file with a download URL, the entries of
-#     FAKE_ROOT/listing-extra.json (a JSON list) added, at most 1,000 of them, as GitHub lists) run
-#     through the --jq query, failing as a server error when FAKE_LIST_DOWN=1 (gh's line for it is
-#     FAKE_LIST_DOWN_TEXT, `gh: Server Error (HTTP 500)` unless a case names another);
-#   repos/<FAKE_DEPLOYMENT>/commits/HEAD: FAKE_HEAD;
-#   repos/<FAKE_DEPLOYMENT>/git/trees/<sha>: GitHub's recursive tree of FAKE_ROOT/files, each file and
-#     link a blob named by git's own hash of it, with the entries of FAKE_ROOT/tree-extra.json (a JSON
-#     list) added, `truncated` when FAKE_ROOT/tree-truncated exists;
-#   repos/<FAKE_DEPLOYMENT>/tarball/<sha>: a gzipped tar of FAKE_ROOT/files under one top directory,
-#     as GitHub's archive holds a repository, its links' targets as written (FAKE_ROOT/archive.tgz
-#     instead when it exists, and bytes that are no archive when FAKE_ROOT/corrupt-archive exists);
-#     the paths FAKE_ROOT/archive-omit lists, one a line, left out of it, and the files under
-#     FAKE_ROOT/archive-subst/ put in place of their namesakes, as export-ignore and export-subst do;
-#   repos/cybermonklabs/legion/compare/<base>...<head>: FAKE_ROOT/compare/<head>, failing as an
-#     unreachable API when FAKE_API_DOWN=1;
-#   repos/cybermonklabs/legion/commits/refs/tags/<tag>: FAKE_ROOT/tags/<tag>;
-#   repos/<owner>/<repo>/contents/.claude-plugin/marketplace.json, read raw:
-#     FAKE_ROOT/marketplaces/<owner>/<repo>.json; any other path of such a repository, read raw:
-#     FAKE_ROOT/marketplaces/<owner>/<repo>/<path>.
-# An endpoint with a file at FAKE_ROOT/refuse/<endpoint with / as _> fails with that file's text.
-# Any other call is refused as unexpected.
 fake "${temporary_dir}/bin/gh" <<'EOF'
 printf 'gh %s\n' "$*" >>"${FAKE_CALLS:?}"
 [ "$1" = api ] || { echo "fake gh: unexpected command: $*" >&2; exit 2; }
@@ -197,13 +155,6 @@ PY
   *) echo "fake gh: unexpected api call: $endpoint" >&2; exit 2 ;;
 esac
 EOF
-# The fake docker. A ref's answers are files under FAKE_ROOT/images/<ref with / : @ as _>:
-# mediatype, labels (a single image's) and platform-<os>_<arch> (an index's, one per platform),
-# and platforms, the index's platform list as the range format prints it; and, for `run`, fs/<path>
-# for `--entrypoint cat <path>` and legion-version for `--entrypoint /opt/legion/bin/legion version`.
-# A ref with no fs/ is one the registry does not hold, and docker answers `run` as it does then.
-# `run` takes the options the gate runs an image under (--rm, --quiet, --network, --read-only,
-# --cap-drop, --security-opt) and refuses any other.
 fake "${temporary_dir}/bin/docker" <<'EOF'
 printf 'docker %s\n' "$*" >>"${FAKE_CALLS:?}"
 if [ "$1" = run ]; then
@@ -286,32 +237,6 @@ case "$6" in
   *) echo "fake docker: unexpected format: $6" >&2; exit 2 ;;
 esac
 EOF
-# The fake npm. `npm pack <spec> --dry-run [--ignore-scripts] --json` answers as npm 10.9.7's does:
-# a list of the one package it packed, with the fields npm prints (id, name, version, size,
-# unpackedSize, shasum, integrity, filename, files, entryCount, bundled), for the version
-# FAKE_ROOT/npm/<spec with / @ < > = as _> names, which is the version npm's own pick takes for the
-# spec under the npm configuration the case sets; that file with `.raw` added is answered as it is,
-# as an npm that answers garbage would. With `--registry=<url>`, each is read from
-# FAKE_ROOT/npm-registries/<url with / and : as _>/ instead. It fails as npm does (E404) when no
-# file names a version, and as an unreachable registry when FAKE_NPM_DOWN=1. `npm pack` with
-# FAKE_NPM_REAL_PACK=1 runs the real npm the harness found when it started, so a case sees what
-# the real npm does with a spec. It records each call, the directory it runs in as an `npm-cwd
-# <dir>` line, and each npm_config_ variable it runs with as an `npm-config <name>=<value>` line,
-# so a case sees where the gate runs npm and the configuration it leaves npm; it refuses any other
-# command, and a pack without --dry-run, which would write the tarball.
-#
-# `npm exec --offline --yes=false -c <command>`, the gate's parse of the marketplace's spec, runs
-# <command> through a shell with npm_node_execpath and npm_execpath set to the node npm runs on
-# and npm's own npm-cli.js (@npmcli/config lib/set-envs.js), which is all that command reads of
-# npm: it runs that node on the npm-package-arg npm ships, resolved from npm_execpath's directory,
-# so the parse is npm's own either way. Starting npm's CLI again for two paths the harness already
-# found costs 0.34 u + 0.19 s of CPU a call against 0.05 u + 0.03 s for the command alone
-# (measured on a developer box, npm 10.9.7 on node 22.22.2), about a fifth of a --clients case, so
-# the fake runs the command itself. The real `npm exec` runs with these same flags once for the
-# paths (`daemon-release-gate.test.sh --real-npm`): once for the whole job in CI, which exports
-# them in DAEMON_RELEASE_GATE_TEST_REAL_NPM, else once in each group before its first --clients
-# run, so an npm that no longer takes them fails there. A call of any other shape is refused
-# rather than emulated.
 fake "${temporary_dir}/bin/npm" <<'EOF'
 printf 'npm %s\n' "$*" >>"${FAKE_CALLS:?}"
 printf 'npm-cwd %s\n' "$PWD" >>"$FAKE_CALLS"
@@ -352,9 +277,6 @@ jq -n --arg name "$name" --arg version "${version//$'\n'/}" '[{
   entryCount: 0, bundled: []
 }]'
 EOF
-# find_real_npm: write npm's node and npm-cli.js paths beside the fakes before the first --clients
-# run. CI exports both paths in DAEMON_RELEASE_GATE_TEST_REAL_NPM. With no export, the front end
-# finds the paths with the caller's PATH and HOME. Groups without --clients do not use npm.
 find_real_npm() {
   [ ! -s "${temporary_dir}/real-npm" ] || return 0
   local paths
@@ -376,12 +298,8 @@ out="${temporary_dir}/out"
 err="${temporary_dir}/err"
 calls="${temporary_dir}/calls"
 status=0
-# The gate each run calls: the one under test, or a control's copy of it (mutant).
 gate_under_test="$script"
 
-# new_case starts a scenario of its own: no stack file, no image, no comparison, no release tag and
-# an empty HOME yet, each stack's Pulumi.yaml declaring its default project name, and an envoy/
-# program that declares the VM hub, as every deployment did before the hub's removal.
 new_case() {
   case_root="${temporary_dir}/case-$1"
   mkdir -p "${case_root}/files/legion" "${case_root}/files/envoy" "${case_root}/files/envoy-cluster" \
@@ -393,23 +311,18 @@ new_case() {
   project dispatch "$dispatch_project"
   envoy_program declares
 }
-# project <stack> <name>: <stack>/Pulumi.yaml, declaring <name> as its project's name.
 project() {
   printf 'name: %s\nruntime: go\n' "$2" >"${case_root}/files/$1/Pulumi.yaml"
 }
-# compare <revision> <status> <behind_by>: what GitHub answers for <commit>...<revision>.
 compare() {
   printf '{"status":"%s","behind_by":%s}\n' "$2" "$3" >"${case_root}/compare/$1"
 }
-# refuse <endpoint> <answer>: GitHub answers <endpoint> (no query) with the error <answer>.
 refuse() {
   printf '%s\n' "$2" >"${case_root}/refuse/${1//\//_}"
 }
-# tag <tag> <commit>: the commit cybermonklabs/legion's release tag <tag> names.
 tag() {
   printf '%s\n' "$2" >"${case_root}/tags/$1"
 }
-# image_dir <ref> [<variable>]: print the fake docker's directory for <ref>, or assign it.
 image_dir() {
   if [ "$#" -eq 2 ]; then
     printf -v "$2" '%s/images/%s' "$case_root" "${1//[\/:@]/_}"
@@ -417,8 +330,6 @@ image_dir() {
     printf '%s/images/%s' "$case_root" "${1//[\/:@]/_}"
   fi
 }
-# single <ref> <source> <revision>: a single image labelled with source and revision; an empty
-# source or revision leaves that label out.
 single() {
   local dir
   image_dir "$1" dir
@@ -426,10 +337,6 @@ single() {
   printf '"application/vnd.oci.image.manifest.v1+json"' >"$dir/mediatype"
   labels "$2" "$3" >"$dir/labels"
 }
-# index <ref> <source> <revision> [<arm64 revision>]: an OCI image index of linux/amd64 and
-# linux/arm64 with an unknown/unknown attestation entry after each, as the release builds push; the
-# arm64 image names <arm64 revision> when one is given. With <source> "attestations-only", the index
-# holds the two attestation entries alone.
 index() {
   local dir
   image_dir "$1" dir
@@ -451,13 +358,6 @@ labels() {
   local IFS=,
   printf '{\n  %s\n}\n' "${fields[*]}"
 }
-# worker_image <ref> <build commit> [no-pi-envoy|no-claude-envoy|no-commit|no-plugins]: a worker
-# image's files as `docker run` reads them: the two clients the build puts at /opt/legion, each
-# manifest at the version a build outside a release leaves it (pi-envoy at the source's 16.12.1,
-# claude-envoy at the source's static 1.0.0), and a legion whose `version` names <build commit> on
-# its first line and, on its second, the plugin pair a release build links into it (pi-envoy
-# 17.42.0, linked_envoy). The option leaves that client out, makes `legion version` name no
-# commit, or leaves its second line out, as a build that links no pair prints.
 readonly linked_envoy="17.42.0"
 worker_image() {
   local dir
@@ -476,17 +376,12 @@ worker_image() {
     no-plugins) printf 'legion (devel) commit %s\n' "$2" >"$dir/legion-version" ;;
   esac
 }
-# plugins_line <ref> <line>: the second line <ref>'s `legion version` prints, in place of its own.
 plugins_line() {
   local dir first
   image_dir "$1" dir
   IFS= read -r first <"$dir/legion-version" || true
   printf '%s\n%s\n' "$first" "$2" >"$dir/legion-version"
 }
-# dotfiles <pi-envoy pin> [<claude-envoy enabled>]: the developer box's ~/.dotfiles, with
-# ~/.omp/plugins linked to its plugin tree, the pin installed there, and a settings.json whose
-# marketplace legion-plugins is example-org/plugins, serving @sjawhar/claude-envoy at >=1.0.0, for
-# which npm's pick takes 4.0.0.
 dotfiles() {
   local home="${case_root}/home" plugins="${case_root}/home/.dotfiles/omp/plugins"
   mkdir -p "$plugins/node_modules/@sjawhar/pi-envoy" "$home/.dotfiles/.claude" "$home/.omp" "${case_root}/marketplaces/example-org"
@@ -499,23 +394,17 @@ dotfiles() {
     >"${case_root}/marketplaces/example-org/plugins.json"
   printf '4.0.0\n' >"${case_root}/npm/_sjawhar_claude-envoy___1.0.0"
 }
-# legion_stack <yaml body> [<project>]: legion/Pulumi.prod.yaml, its projects list being the body,
-# its keys under <project>, by default the name legion/Pulumi.yaml declares.
 legion_stack() {
   local name=${2:-$legion_project}
   printf 'config:\n  %s:roleModels: {}\n  %s:projects:\n%s\n' "$name" "$name" "$1" >"${case_root}/files/legion/Pulumi.prod.yaml"
 }
-# legion_settings: legion/Pulumi.prod.yaml with no projects list, the shape a deployment that keeps
-# one file per project in legion/projects/ has.
 legion_settings() {
   printf 'config:\n  %s:roleModels: {}\n' "$legion_project" >"${case_root}/files/legion/Pulumi.prod.yaml"
 }
-# project_file <nn-KEY> <yaml body>: legion/projects/<nn-KEY>.yaml, one project's settings.
 project_file() {
   mkdir -p "${case_root}/files/legion/projects"
   printf '%s\n' "$2" >"${case_root}/files/legion/projects/$1.yaml"
 }
-# fleet_files: the fleet above as legion/projects/ holds it in production, one file a project.
 fleet_files() {
   project_file 10-SMOKE "key: SMOKE
 replicas: 0
@@ -532,19 +421,11 @@ daemonImage: ${worker_b}"
 daemon: false
 image: ${worker_smoke}"
 }
-# text_file <file>: writes its standard input, a here-document, to <file>: a here-document's text
-# ends in one newline, which $(<…) takes off and the printf puts back. It starts no program.
 text_file() {
   local text
   text=$(</dev/stdin)
   printf '%s\n' "$text" >"$1"
 }
-# envoy_program <declares|none>: the deployment's envoy/ program and the local module its go.mod
-# replaces, ../shared. Either way the name NewNatsHub stands in every place that is not a use: a
-# func's own name and a method's, a comment, a string and a raw string, a _test.go, and a comment
-# in testdata/ and in another program of the repository; and the hub's type token stands where the
-# generated SDK registers it, inside the body of its own NewNatsHub, and in the SDK's switch of the
-# types it rebuilds, neither of which declares a hub; with declares, main.go calls it.
 envoy_program() {
   local dir="${case_root}/files/envoy"
   mkdir -p "$dir/sdks/gcp" "$dir/testdata" "${case_root}/files/shared" "${case_root}/files/envoy-cluster"
@@ -593,11 +474,6 @@ GO
     printf 'package main\n\n\t// envoygcp.NewNatsHub(ctx, "hub", ...) went with the VM hub.\n' >"$dir/main.go"
   fi
 }
-# listener_stacks <envoy> <envoy-cluster> <dispatch envoyImage> [<dispatch listenerImage>]: the three
-# stack files; an empty <envoy> leaves envoy's listenerImage out, keeping its other keys. The
-# Dispatch server's image, <dispatch envoyImage>, which --listeners judges under its own key
-# dispatch-server, is written as an index built from this repository at server_rev, identical to
-# the commit; a case that indexes that pin itself afterwards replaces it.
 listener_stacks() {
   {
     printf 'config:\n'
@@ -613,10 +489,6 @@ listener_stacks() {
   compare "$server_rev" identical 0
 }
 
-# run_bare [--unset <variable>]... [env assignments...] -- [gate arguments...]: runs the gate in
-# the current case with exactly the arguments given, HOME the case's own and no CLAUDE_CONFIG_DIR
-# of the machine running this test unless an assignment gives one, each --unset variable taken out
-# of its environment last; sets $status.
 run_bare() {
   local unsets=() assignments=()
   while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
@@ -638,8 +510,6 @@ run_bare() {
     FAKE_ROOT="$case_root" FAKE_DEPLOYMENT="$deployment" FAKE_HEAD="$deployment_head" "${assignments[@]}" \
     env "${unsets[@]}" bash "$gate_under_test" "$@" >"$out" 2>"$err" || status=$?
 }
-# run_gate [--unset <variable>]... [env assignments...] -- [gate arguments...]: run_bare with
-# `--deployment <deployment>` before the gate arguments, as an operator runs it.
 run_gate() {
   local assignments=()
   while [ "$#" -gt 0 ] && [ "$1" != -- ]; do assignments+=("$1"); shift; done
@@ -647,12 +517,6 @@ run_gate() {
   run_bare "${assignments[@]}" -- --deployment "$deployment" "$@"
 }
 
-# mutant <function> <name>: writes a copy of the gate and the readers it sources from lib/
-# (daemon-release-gate-read-*.sh) under ${temporary_dir}/mutant-<name>/, in which the one file that
-# defines <function> as `<function>() {` ... `}` holds the definition read from stdin instead, and
-# sets mutant_gate to the copy's gate. When no file, or more than one, defines <function>, it fails
-# a row naming that and sets mutant_gate to a path that does not exist, so a control never runs
-# against a copy that is the gate unchanged, and its own row fails too.
 mutant_gate=""
 mutant() {
   local dir="${temporary_dir}/mutant-$2" body="${temporary_dir}/mutant-$2.body" file found=0

@@ -79,7 +79,6 @@ type GroupRecordedWait struct {
 	Behind int `json:"behind"`
 }
 
-// groupRecordedPayloadOf is g as its merge_bot.group_recorded carries it.
 func groupRecordedPayloadOf(g mergebot.Group) GroupRecordedPayload {
 	payload := GroupRecordedPayload{Repo: g.Repo, Group: g.ID, Judgement: g.Judgement, PassAt: g.PassAt.UTC(), Mode: g.Mode,
 		Members: make([]GroupRecordedMember, len(g.Members)), Waits: []GroupRecordedWait{}}
@@ -94,7 +93,6 @@ func groupRecordedPayloadOf(g mergebot.Group) GroupRecordedPayload {
 	return payload
 }
 
-// memberRow is one mergebot.Member as merge_bot_groups.members keeps it.
 type memberRow struct {
 	Number int     `json:"number"`
 	Head   string  `json:"head"`
@@ -118,8 +116,6 @@ func membersOf(rows []memberRow) []mergebot.Member {
 	return members
 }
 
-// rankRow retains the display facts older groups carry beside the own and effective ranks.
-// An older row has no ranked field; its missing facts stay zero rather than being invented.
 type rankRow struct {
 	Known     bool                `json:"known"`
 	Unread    string              `json:"unread,omitempty"`
@@ -145,7 +141,6 @@ func (r rankRow) rank() mergewindow.DeliveryRank {
 	}
 }
 
-// leftOutRow is one mergebot.LeftOut as merge_bot_groups.left_out keeps it.
 type leftOutRow struct {
 	Number       int     `json:"number"`
 	Head         string  `json:"head,omitempty"`
@@ -157,10 +152,6 @@ type leftOutRow struct {
 	OwnReadiness string  `json:"own_readiness,omitempty"`
 }
 
-// queueGroupRow is one mergebot.QueueGroup as merge_bot_queue_reads.groups keeps it, the shape the
-// merge window's queue read writes (delivery's windowQueueReadGroup): group_sha is absent for the
-// entries GitHub builds no merge group for, and an entry GitHub named no pull request for has no
-// number and no head.
 type queueGroupRow struct {
 	GroupSHA string          `json:"group_sha,omitempty"`
 	Entries  []queueEntryRow `json:"entries"`
@@ -172,8 +163,6 @@ type queueEntryRow struct {
 	Position int    `json:"position"`
 }
 
-// dayBounds is the UTC day of day, as its first instant and the next day's: the store's reads of a
-// day answer the records in [start, end).
 func dayBounds(day time.Time) (start, end time.Time) {
 	day = day.UTC()
 	start = time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.UTC)
@@ -377,7 +366,6 @@ func (s *Store) RecordOutcomes(ctx context.Context, outcomes []mergebot.Outcome)
 	return err
 }
 
-// outcomeSelect reads the columns collectOutcomes scans, each null column as its empty value.
 const outcomeSelect = `select repo, number, head, kind, ended_at, coalesce(group_sha, ''),
 	coalesce(group_id, '00000000-0000-0000-0000-000000000000'::uuid), coalesce(run, 0), coalesce(test, '')
 	from merge_bot_outcomes`

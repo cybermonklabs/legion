@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// payloadOf is v, one of Dispatch's own payload types, as the map the fixture's dispatch takes, so
-// the fixture publishes the fields Dispatch writes under the names it writes them.
 func payloadOf(t *testing.T, v any) map[string]any {
 	t.Helper()
 	data, err := json.Marshal(v)
@@ -25,18 +23,6 @@ func payloadOf(t *testing.T, v any) map[string]any {
 	return payload
 }
 
-// The acceptance and edges fixture, in project TL, published through Dispatch's outbox, every time
-// set by hand on 2026-12-15 so each answer below is a hand count:
-//
-//   - TL-30's checks: r1 passes c-a (before_merge, version 2) at 10:00; r2 fails it at 10:10 and is
-//     retracted at 10:20; r3, recorded on TL-31, passes c-b (after_merge) at 11:00. Dispatch appends
-//     each on the check's issue, TL-30.
-//   - TL-30's deploys: worker at 1111… deployed 12:00 (announced 12:01), api at 3333… deployed
-//     12:30 (12:31), worker at 2222… deployed 13:00 by the delivery timeline's run (13:02); and its
-//     pull request 7, shipped by production run 555, whose job completed at 14:00 (14:05).
-//   - TL-21, stacked on TL-20's work: blocked by TL-20 from its creation at 09:00, written by its
-//     architect's session, until the architect took TL-20 out at 11:30, after TL-20 was done at
-//     11:00; then blocked by TL-22 and by PV-5, an issue of a project not marked public, from 12:00.
 func acceptanceEdgesIssues(t *testing.T) *timelineFixture {
 	f := newTimelineFixture(t)
 	d := func(hm string) string { return "2026-12-15T" + hm + ":00Z" }
@@ -77,10 +63,8 @@ func acceptanceEdgesIssues(t *testing.T) *timelineFixture {
 	return f
 }
 
-// acceptanceEdgesMigration is the migration of the views these tests read.
 const acceptanceEdgesMigration = "20261222070702_acceptance_edges.up.sql"
 
-// acceptanceEdgesStore is a migrated store holding the fixture above.
 func acceptanceEdgesStore(t *testing.T) *telemetrytest.Store {
 	t.Helper()
 	store := migratedStore(t)
@@ -88,8 +72,6 @@ func acceptanceEdgesStore(t *testing.T) *telemetrytest.Store {
 	return store
 }
 
-// acceptanceRefill is what an agent runs once on a store whose events.issue_facts held rows before
-// the migration (REFERENCE.md, "Acceptance results, deploys and blocked-by edges").
 var acceptanceRefill = []string{
 	"INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at)\n" +
 		"SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at\n" +
@@ -101,7 +83,6 @@ var acceptanceRefill = []string{
 		"    AND event_id NOT IN (SELECT event_id FROM events.dispatch_events)",
 }
 
-// acceptanceColumns are the columns of events.issue_facts the migration adds.
 var acceptanceColumns = []string{"result_id", "result_issue", "result_check", "result_check_version", "result_when", "result_verdict",
 	"result_role", "result_commit", "result_retract_reason", "deploy_repo", "deploy_program", "deploy_commit", "deploy_at",
 	"deploy_source", "deploy_pull_request", "deploy_run_id"}
@@ -223,7 +204,6 @@ func TestAStackedPrerequisiteIsABlockedByEdge(t *testing.T) {
 func TestLegionReaderReadsTheResultsDeploysAndEdgesOfAPublicProjectAlone(t *testing.T) {
 	store := acceptanceEdgesStore(t)
 
-	// Each view's count of TL's rows, {suffix} standing for the view's suffix.
 	const counts = "SELECT (SELECT count() FROM events.issue_check_results{suffix} WHERE project = 'TL'), " +
 		"(SELECT count() FROM events.issue_deploys{suffix} WHERE project = 'TL'), " +
 		"(SELECT count() FROM events.issue_blocked_by_edges{suffix} WHERE project = 'TL')"

@@ -28,7 +28,6 @@ func TestAnOversizedCheckCopysMarkerKeepsTheRepositorysIDs(t *testing.T) {
 			t.Parallel()
 			rig := newCILaneRig(t, nil, WithCICopies(true))
 			setCICopyTTL(t, rig.js)
-			// stored posts the delivery and reads its marker before the receipt.
 			stored := func(t *testing.T, delivery string, withIDs bool, held int) map[string]any {
 				t.Helper()
 				raw := bodyVariant(t, githubFixtureBody(t, tc.fixture), func(body map[string]any) {

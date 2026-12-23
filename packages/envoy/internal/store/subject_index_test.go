@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/routing"
 )
 
-// indexMatches is the sorted keys of machineID that index matches subject with, each once.
 func indexMatches(x *subjectIndex, machineID, subject string) []string {
 	var keys []string
 	x.match(machineID, subject, func(key string) {
@@ -25,7 +24,6 @@ func indexMatches(x *subjectIndex, machineID, subject string) []string {
 	return keys
 }
 
-// routingMatches is the sorted keys of machineID with a pattern routing.Match matches subject with.
 func routingMatches(items map[string]Interest, machineID, subject string) []string {
 	var keys []string
 	for key, item := range items {
@@ -62,10 +60,8 @@ func TestSubjectIndexMatchesAsRoutingMatchDoes(t *testing.T) {
 		{"*", "notifications.github", false},
 		{"*.>", "notifications.github", true},
 		{"*.>", "notifications", false},
-		// ">" ends a pattern wherever it stands: what follows it is never compared.
 		{"notifications.>.pr", "notifications.github", true},
 		{"notifications.>.pr", "notifications.github.legion.issue", true},
-		// Tokens split on every ".", an empty one included, as routing.Match splits them.
 		{"notifications..pr", "notifications..pr", true},
 		{"notifications.*.pr", "notifications..pr", true},
 		{"notifications.>", "notifications.", true},
@@ -87,7 +83,6 @@ func TestSubjectIndexMatchesAsRoutingMatchDoes(t *testing.T) {
 	}
 }
 
-// randomTokens joins one to five tokens drawn from alphabet.
 func randomTokens(rng *rand.Rand, alphabet []string) string {
 	tokens := make([]string, 1+rng.IntN(5))
 	for i := range tokens {
@@ -240,8 +235,6 @@ func TestANamedOnlySubjectMatchesOnlyATopicThatNamesItsKind(t *testing.T) {
 	}
 }
 
-// requireOnlyNamingTopicsMatch holds subject, of a named-only kind, to the rows whose topic is one
-// of named, and every row of wildcards to the lane's pull request subject where it matches it.
 func requireOnlyNamingTopicsMatch(t *testing.T, kind, subject string, wildcards, named []string) {
 	t.Helper()
 	pr := contracts.GithubSubject("acme", "widgets", "pr.7")
@@ -289,10 +282,6 @@ func requireOnlyNamingTopicsMatch(t *testing.T, kind, subject string, wildcards,
 	}
 }
 
-// namedOnlyFollowFixture is packages/contracts/fixtures/github-named-only-follow.json, which the
-// client's follow filter runs too (packages/envoy-client/src/__tests__/consumer-delivery.test.ts):
-// one table, so the listener never hands a session a frame the client then drops, or drops one the
-// client would take.
 type namedOnlyFollowFixture struct {
 	Cases []struct {
 		Topic   string `json:"topic"`

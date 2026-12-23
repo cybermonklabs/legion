@@ -18,12 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// embeddingProjectKinds is every kind of embeddings row this release writes: the four window
-// kinds the block-index tick's window arm writes (refs.WriteItemWindows,
-// refs.WriteDocumentWindows) and the whole-text row the issue arm reads, which 0140's two
-// triggers write. Each is read by a meaning arm under `e.project_key = $2` when the search
-// names a project (searchQueryMeaningScoped), so a row of any of them left unlabelled is a row
-// no project-scoped meaning search can return.
 var embeddingProjectKinds = []string{"comment_block", "document_block", "message_block", "ask_part", "issue"}
 
 // A write of each kind, and then no row of any of them carries a null project_key. This is what
@@ -46,9 +40,6 @@ func TestEveryWrittenEmbeddingRowCarriesItsProject(t *testing.T) {
 	createIssueMessage(t, handler, issue.Key, map[string]any{"body": "A message to window."}, "alice")
 	createIssueAsk(t, handler, issue.Key, "A question to window?")
 	uploadSearchDocument(t, handler, issue.Key, "notes.md", "A document to window.\n")
-	// A project document and a comment on it: both stand on no issue, so their project is the
-	// document's own rather than an issue's, which is the other half of
-	// embeddings_owner_project_key's rule for each of those two kinds.
 	loose := createProjectDocument(t, handler, project, "Design notes", "# Design notes\n\nA passage to window.\n")
 	onDocument := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+loose.ID+"/comments", map[string]any{
 		"body":   "A remark on the document, standing on no issue.",
@@ -59,7 +50,6 @@ func TestEveryWrittenEmbeddingRowCarriesItsProject(t *testing.T) {
 		t.Fatalf("comment on the project document: status=%d body=%s", onDocument.Code, onDocument.Body.String())
 	}
 	documentComment := decodeBody[model.Comment](t, onDocument)
-	// The writes record each owner's blocks; the windows of those blocks are the tick's.
 	windowOwedOwners(t, deps)
 
 	ctx := context.Background()
@@ -78,8 +68,6 @@ func TestEveryWrittenEmbeddingRowCarriesItsProject(t *testing.T) {
 				labelled, rows, kind, project)
 		}
 	}
-	// Named on their own, so a rule that labelled only the owners reached through an issue
-	// would fail here rather than passing on the counts above.
 	for _, owner := range []struct{ kind, key string }{
 		{"document_block", loose.ID},
 		{"comment_block", "comment/" + documentComment.ID},
@@ -121,9 +109,6 @@ func TestTheFillLabelsEveryEmbeddingRowStoredBeforeTheColumn(t *testing.T) {
 	windowOwedOwners(t, deps)
 
 	ctx := context.Background()
-	// The kinds meaning search reads: a row of a retired whole-text kind, which the block index
-	// deletes as its owner gains a current window, belongs to no arm and the fill leaves it
-	// null (embeddings_owner_project_key).
 	stored := countRows(t, database, "select count(*) from embeddings where kind = any($1)", embeddingProjectKinds)
 	if stored == 0 {
 		t.Fatal("the fixture stored no embeddings row of a searched kind, so this test proves nothing")
@@ -165,13 +150,8 @@ func TestTheFillLabelsEveryEmbeddingRowStoredBeforeTheColumn(t *testing.T) {
 	}
 }
 
-// fillClockStart is where the fill's clock stands when a test starts the fill on it. Nothing reads
-// the moment itself: the fill only arms its wait between two tries on that clock.
 var fillClockStart = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 
-// anotherFillTry moves the fill's clock to its next try, once the try before it has armed its
-// wait: runLeasedFill waits the fill's retry, jittered, between two tries, and that wait is the
-// only timer armed on this clock, so moving to it is one more try and costs no wall clock.
 func anotherFillTry(t *testing.T, fake *clocktest.Fake) {
 	t.Helper()
 	armed := fake.AwaitArmed(t, "the fill's wait before its next try", 1)
@@ -213,23 +193,16 @@ func TestTheEmbeddingProjectKeyFillIsFinishedByTheProcessThatSkippedWhenTheHolde
 	}
 	fake := clocktest.New(fillClockStart)
 
-	// The process that is about to die, with a pool of its own on the same database: it takes
-	// the lease through the machinery the server takes it through and stands inside its pass.
 	dying := storetest.SecondProcess(t, database)
 	dyingCallers, err := dying.Pool.Leases()
 	if err != nil {
 		t.Fatalf("open the dying process's lease pool: %v", err)
 	}
-	// The lease pool is handed out as reservations, one per caller that can be inside a lease
-	// statement at the same moment (`store.LeaseCallers`), so this holder takes a name of its
-	// own as the server's fill does.
 	dyingLeases, err := dyingCallers.For("embeddings project key fill test hold")
 	if err != nil {
 		t.Fatalf("reserve a caller of the dying process's lease pool: %v", err)
 	}
 	taken, release := make(chan struct{}), make(chan struct{})
-	// The holder stands in its pass until this is called, and a failure above it calls it too:
-	// a test that left that goroutine standing would hold the package's whole binary open.
 	releaseHolder := sync.OnceFunc(func() { close(release) })
 	testcleanup.Add(t, releaseHolder)
 	held := make(chan bool, 1)
@@ -241,7 +214,6 @@ func TestTheEmbeddingProjectKeyFillIsFinishedByTheProcessThatSkippedWhenTheHolde
 	}()
 	testwait.Receive(t, "the other process's take of the embeddings-project-key-fill lease", taken)
 
-	// This process, as the boot starts it, on a clock the test moves try by try.
 	leases := sweepLeases(t, database)
 	fillCtx, stopFill := context.WithCancel(ctx)
 	defer stopFill()
@@ -251,15 +223,6 @@ func TestTheEmbeddingProjectKeyFillIsFinishedByTheProcessThatSkippedWhenTheHolde
 		runEmbeddingProjectKeyFillOn(fillCtx, fake, database, leases)
 	}()
 
-	// Twenty of its retries pass while the lease is held elsewhere, and it labels nothing in
-	// any of them. Each move is made once the try before it has armed its wait, so that try found
-	// the lease held. The last move starts a twenty-first try, and the absence below is read only
-	// once that try has armed its own wait in turn (afterTheLastSkip): every try the loop made by
-	// then found the lease held and is over, and the next one waits for the test to move the
-	// clock. That try has to find the lease held before the holder dies, too: released while that
-	// try was still on its way to the lease, the holder would hand the lease to it rather than to
-	// the next one, the fill would finish and return there, and no wait would ever be armed again
-	// for the move after the death to find.
 	for range 20 {
 		anotherFillTry(t, fake)
 	}
@@ -283,15 +246,12 @@ func TestTheEmbeddingProjectKeyFillIsFinishedByTheProcessThatSkippedWhenTheHolde
 	default:
 	}
 
-	// The holder dies: its pass ends without labelling anything and its pool closes, which is
-	// the session the lease belongs to going with the process (duty.Exclusive).
 	releaseHolder()
 	if !testwait.Receive(t, "the dying holder's pass to return once the test released it", held) {
 		t.Fatal("the other process never held the lease, so the tries above were free to label and this test proves nothing")
 	}
 	testwait.Returns(t, "every connection of the dying holder's pool to come back, so the pool closes", dying.Pool.Close)
 
-	// Its next try takes the lease the dead holder left.
 	fake.Set(afterTheLastSkip[0])
 	testwait.Receive(t, "the process that skipped to take the lease the dead holder left, label the rows and return", returned)
 	if left := countRows(t, database,
@@ -340,12 +300,6 @@ func TestTheEmbeddingProjectKeyFillStopsWhenItsProgressTableIsGone(t *testing.T)
 	fillStopsWhenItsProgressIsGone(t, "drop table embeddings_project_key_backfill")
 }
 
-// fillStopsWhenItsProgressIsGone runs the loop on a database the statement gone has taken the
-// fill's progress from, and holds it to the two properties above: it returns, and it writes one
-// error line however many retry intervals pass. Its wait between tries runs on a fake clock the
-// test never moves, so the loop either returns or arms that wait to try again, and the test
-// waits for whichever comes first: an armed wait is the fact that it went on. Once it has
-// returned it writes nothing more, so the lines it wrote by then are every line it writes.
 func fillStopsWhenItsProgressIsGone(t *testing.T, gone string) {
 	t.Helper()
 	ctx := context.Background()
@@ -358,8 +312,6 @@ func fillStopsWhenItsProgressIsGone(t *testing.T, gone string) {
 
 	leases := sweepLeases(t, database)
 	fake := clocktest.New(fillClockStart)
-	// Cancelled when the test ends, so a loop that did not stop stops with it rather than
-	// logging on against a closed pool for the rest of the package's run.
 	fillCtx, stopFill := context.WithCancel(ctx)
 	defer stopFill()
 	returned := make(chan struct{})
@@ -389,7 +341,6 @@ func fillStopsWhenItsProgressIsGone(t *testing.T, gone string) {
 			errorLines(), gone, fake.Armed())
 	}
 
-	// The loop has returned, so no later interval brings another line of it.
 	failures := errorLines()
 	if len(failures) != 1 {
 		t.Errorf("the fill logged %d errors after %q, want the one line that says so: %v", len(failures), gone, failures)

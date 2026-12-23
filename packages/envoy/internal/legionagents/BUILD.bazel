@@ -1,6 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The row whose bound is on time, which runs alone (exclusive-if-local) so nothing else loads its machine.
 # keep
 ALONE = ["TestAStalledListingFailsWithinTheReadTimeout"]
 

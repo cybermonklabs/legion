@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// gate holds one hook of a read until the test opens it. reached closes once the hook is held;
-// done closes once the hook has run on, after the gate opened.
 type gate struct {
 	reached, release, done chan struct{}
 	once                   sync.Once
@@ -33,7 +31,6 @@ func newGate(t *testing.T) *gate {
 
 func (g *gate) open() { g.once.Do(func() { close(g.release) }) }
 
-// pass holds the caller at the gate until it opens, then runs through, and says it ran.
 func (g *gate) pass(through func()) {
 	close(g.reached)
 	<-g.release
@@ -41,7 +38,6 @@ func (g *gate) pass(through func()) {
 	close(g.done)
 }
 
-// waitClosed waits for ch, which names what, failing the test after 10 s.
 func waitClosed(t *testing.T, ch <-chan struct{}, what string) {
 	t.Helper()
 	select {
@@ -51,9 +47,6 @@ func waitClosed(t *testing.T, ch <-chan struct{}, what string) {
 	}
 }
 
-// holdingCache is the registry's cache with a test's gates in front of its hooks: the next apply
-// of a key a test holds, and the next read's completion, wait for the test. A completion held is a
-// read that has delivered every record and has not yet swept, the moment a list during a read sees.
 type holdingCache struct {
 	kvwatch.Cache
 	mu         sync.Mutex
@@ -91,7 +84,6 @@ func (c *holdingCache) CompleteRead(read kvwatch.Read) {
 	})
 }
 
-// holdApply holds the next apply of key.
 func (c *holdingCache) holdApply(t *testing.T, key string) *gate {
 	g := newGate(t)
 	c.mu.Lock()
@@ -103,8 +95,6 @@ func (c *holdingCache) holdApply(t *testing.T, key string) *gate {
 	return g
 }
 
-// holdCompletion holds the next read's completion. afterSweep, when not nil, runs right after its
-// sweep, before the watcher applies any later record, so it sees the copy the sweep left.
 func (c *holdingCache) holdCompletion(t *testing.T, afterSweep func()) *gate {
 	g := newGate(t)
 	c.mu.Lock()
@@ -113,9 +103,6 @@ func (c *holdingCache) holdCompletion(t *testing.T, afterSweep func()) *gate {
 	return g
 }
 
-// holdingRegistry opens a registry on the test's own session bucket whose watcher feeds it
-// through a holdingCache and reads watcherNow, as its stale bound's clock, and waits for that
-// watcher's first read to complete.
 func holdingRegistry(t *testing.T, client *bus.Client, watcherNow func() time.Time, options ...SessionRegistryOption) (*SessionRegistry, *holdingCache) {
 	t.Helper()
 	r, err := OpenSessionRegistry(t.Context(), client.Conn, append([]SessionRegistryOption{WithSessionReplicas(1), WithSessionTTL(time.Minute)}, options...)...)
@@ -127,8 +114,6 @@ func holdingRegistry(t *testing.T, client *bus.Client, watcherNow func() time.Ti
 		following := r.watcher.Following()
 		return following, following
 	})
-	// The bucket is empty, so once the first read has completed nothing more reaches the cache
-	// through the watcher replaced here.
 	r.watcher.End(testwait.Context(t))
 	held := &holdingCache{Cache: sessionCache{r}}
 	r.watcher = kvwatch.New("session registry", r.watcher.KV(), held, kvwatch.WithNow(watcherNow))
@@ -140,7 +125,6 @@ func holdingRegistry(t *testing.T, client *bus.Client, watcherNow func() time.Ti
 	return r, held
 }
 
-// listed is the ids of the sessions List answers under the options include.
 func listed(t *testing.T, r *SessionRegistry, include ...ListOption) []string {
 	t.Helper()
 	entries, err := r.List(include...)
@@ -150,7 +134,6 @@ func listed(t *testing.T, r *SessionRegistry, include ...ListOption) []string {
 	return idsOf(entries)
 }
 
-// listedByIDs is the ids of the named sessions ListByIDs answers under the options include.
 func listedByIDs(t *testing.T, r *SessionRegistry, ids []string, include ...ListOption) []string {
 	t.Helper()
 	entries, err := r.ListByIDs(ids, include...)
@@ -160,8 +143,6 @@ func listedByIDs(t *testing.T, r *SessionRegistry, ids []string, include ...List
 	return idsOf(entries)
 }
 
-// sweptList is the ids of the sessions List answers, for a hook to read right after a sweep. List
-// never fails, and a hook runs outside the test's goroutine, where it may not fail the test.
 func sweptList(r *SessionRegistry) []string {
 	entries, _ := r.List()
 	return idsOf(entries)
@@ -205,7 +186,6 @@ func TestAHeartbeatNewerThanTheReadsValueWinsAndIsKept(t *testing.T) {
 	client := setupNATS(t)
 	r, held := holdingRegistry(t, client, time.Now)
 	putRaw(t, r.watcher.KV().Legacy(), "ses_beat", SessionEntry{Port: 1, MachineID: "m1", Title: "scanned", UpdatedAt: time.Now().UnixMilli()})
-	// The current watcher has applied it, so the held apply below is the new read's.
 	waitFor(t, 5*time.Second, func() bool {
 		entry, err := r.Get("ses_beat")
 		return err == nil && entry.Title == "scanned"
@@ -298,11 +278,6 @@ func TestASessionDeletedDuringTheReadStaysGone(t *testing.T) {
 	}
 }
 
-// delayingKV is a session bucket handle whose next write or Get of a key a test delays goes to the
-// bucket at once and answers only once the test opens its gate, so the answer arrives after
-// whatever the test does in between. A registration is written by compare-and-set, an Update at
-// the revision it read (SessionRegistry.writeEntryAt), and a Put is what a test outside the
-// registry makes. Create takes the write gate too, so every write call does.
 type delayingKV struct {
 	natsgo.KeyValue
 	mu         sync.Mutex
@@ -343,8 +318,6 @@ func (kv *delayingKV) Update(key string, value []byte, last uint64) (uint64, err
 	return kv.wrote(key, revision, err)
 }
 
-// wrote holds a write of key at its gate, when the test delayed one, and answers what the bucket
-// answered.
 func (kv *delayingKV) wrote(key string, revision uint64, err error) (uint64, error) {
 	if g := kv.take(kv.puts, key); g != nil {
 		g.pass(func() {})
@@ -397,7 +370,6 @@ func TestAResultFromABucketSinceRecreatedIsDropped(t *testing.T) {
 			t.Cleanup(r.StopWatch)
 			delayed := &delayingKV{KeyValue: r.watcher.KV().Legacy()}
 			useKV(t, r, delayed)
-			// The old bucket's revisions run well past the new bucket's.
 			for range 20 {
 				putRaw(t, delayed.KeyValue, "ses_filler", SessionEntry{Port: 9, MachineID: "m1"})
 			}
@@ -444,7 +416,6 @@ func TestAResultFromABucketSinceRecreatedIsDropped(t *testing.T) {
 	}
 }
 
-// refreshed is what one Refresh answered.
 type refreshed struct {
 	entry SessionEntry
 	err   error
@@ -468,8 +439,6 @@ func TestARefreshOvertakenByAWatchAnswersTheBucketsEntry(t *testing.T) {
 	base := r.watcher.KV()
 	delayed := &delayingKV{KeyValue: base.Legacy()}
 	held := &holdingCache{Cache: sessionCache{r}}
-	// No probe: the Rewatch below is the only thing that moves the epoch, so the new bucket's one
-	// read is the one whose apply of ses_a the test holds.
 	r.watcher = kvwatch.New("session registry", bus.NewKeyValue(delayed, delayed.watching(base.WatchHandle()), base.Streams()), held,
 		kvwatch.WithStreamProbeInterval(0))
 	t.Cleanup(r.StopWatch)
@@ -533,7 +502,6 @@ func TestARefreshTheFenceDropsAnswersTheBucketsEntry(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	r.watcher.End(ctx)
-	// No probe, so nothing finds the recreate below while the test runs.
 	r.watcher = kvwatch.New("session registry", r.watcher.KV(), sessionCache{r}, kvwatch.WithStreamProbeInterval(0))
 	r.watcher.Start()
 	waitFor(t, 5*time.Second, r.watcher.Following)
@@ -570,9 +538,6 @@ func TestARefreshTheFenceDropsAnswersTheBucketsEntry(t *testing.T) {
 	}
 }
 
-// clock is the registry's injected clock: the real time moved on by what the test advanced it, so
-// the creation times the server stamps on records and the registry's own time agree until the test
-// moves past a session's TTL without waiting it out.
 type clock struct {
 	mu     sync.Mutex
 	offset time.Duration
@@ -590,8 +555,6 @@ func (c *clock) advance(d time.Duration) {
 	c.offset += d
 }
 
-// heldRead is a registry whose read of the bucket holdAReadPastTheLiveWindow holds, with the
-// clocks it moves and the record ses_old registered.
 type heldRead struct {
 	r                       *SessionRegistry
 	completion              *gate
@@ -600,14 +563,6 @@ type heldRead struct {
 	rows                    [2]string
 }
 
-// holdAReadPastTheLiveWindow opens a registry with a 1 m live window and a 1 m TTL, holds its next
-// read of the bucket once that read has delivered every record, and moves the registry's clock
-// past the live window and both rows' bucket deadlines, with the watcher's clock still at the
-// read's start, inside the stale bound: the copy is still servable, so GET /v1/sessions answers
-// from it. ses_old registers once, before the read; ses_stalled registered 90 s before the read and
-// already reads unresponsive when it begins. The registry and watcher clocks start together and
-// stay held until the test moves them, so setup time ages neither the registry's row view nor the
-// watcher's stale episode.
 func holdAReadPastTheLiveWindow(t *testing.T) heldRead {
 	t.Helper()
 	client := setupNATS(t)
@@ -634,9 +589,6 @@ func holdAReadPastTheLiveWindow(t *testing.T) heldRead {
 		t.Fatalf("Rewatch: %v", err)
 	}
 	testwait.Receive(t, "the read to deliver every record", h.completion.reached)
-	// The stalled-row observation confirmed the original watch delivered both records, and the
-	// held read has delivered both too. Capture their KV deadlines together, then recover Created
-	// from each deadline minus the TTL so setup time cannot leave either deadline ahead.
 	var deadlines [len(h.rows)]time.Time
 	r.mu.RLock()
 	ttl := r.ttl
@@ -702,8 +654,6 @@ func TestAKeptRowReadsLiveThroughAReadAndByItsAgeAfterIt(t *testing.T) {
 		t.Fatalf("LiveCount during the read = %d, want 1", got)
 	}
 
-	// Past the stale bound on the watcher's clock alone, the copy is refused, and the listing,
-	// which never refuses, judges the rows at the registry's clock again: neither reads live.
 	h.watcherNow.Advance(31 * time.Second)
 	if err := r.Servable(); !errors.Is(err, kvwatch.ErrRefilling) {
 		t.Fatalf("Servable 31s into the held read = %v, want %v: the stale bound is half the 1m TTL", err, kvwatch.ErrRefilling)
@@ -721,8 +671,6 @@ func TestAKeptRowReadsLiveThroughAReadAndByItsAgeAfterIt(t *testing.T) {
 		following := r.watcher.Following()
 		return following, following
 	})
-	// The expiry timer may already have removed the lapsed row once the copy followed again, so
-	// each answer here holds whether the row is still there, unresponsive, or already removed.
 	if got := listed(t, r, atStart); len(got) != 0 {
 		t.Fatalf("listed after the read = %v, want no live session: ses_old registered more than its 1m window before the registry's clock", got)
 	}
@@ -766,8 +714,6 @@ func TestOneSessionReadsAndAPlainListingJudgeAtTheCurrentTimeDuringAStaleEpisode
 	if got := listedByIDs(t, r, rows, AtStaleEpisodeStart()); !slices.Equal(got, []string{"ses_old"}) {
 		t.Fatalf("listed by ids with AtStaleEpisodeStart during the read = %v, want ses_old, which read live when the read began", got)
 	}
-	// Each check below reports with t.Errorf and one shared phrase, so a run that judges every
-	// read at the episode's start reports all six.
 	if _, state := r.Lookup("ses_old"); state != Unresponsive {
 		t.Errorf("Lookup(ses_old) during the read = %s, want %s: judged at the stale episode's start, not at the current time", state, Unresponsive)
 	}
@@ -913,9 +859,6 @@ func TestAKeptRowIsJudgedByItsAgePastTheStaleBound(t *testing.T) {
 	}
 }
 
-// registryWatchingOn opens a registry on the test's own session bucket whose watcher reads
-// watcherNow, as its stale bound's clock, with no stream probe, and waits for that watcher's
-// first read to complete.
 func registryWatchingOn(t *testing.T, client *bus.Client, watcherNow func() time.Time, options ...SessionRegistryOption) *SessionRegistry {
 	t.Helper()
 	r, err := OpenSessionRegistry(t.Context(), client.Conn, append([]SessionRegistryOption{WithSessionReplicas(1)}, options...)...)

@@ -15,11 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// droppedUpdates sends no update of a stream at all and answers each with err, the error the row
-// chooses for an update that draws no answer: in nats.go v1.55.0 js.UpdateStream draws
-// context.DeadlineExceeded then, since it waits for the answer under a context (getJSContextOpts,
-// jsm.go:1836-1838), and nats.go's ErrTimeout is what a request made without a context draws.
-// Every other request is js's own.
 type droppedUpdates struct {
 	natsgo.JetStreamContext
 	err   error
@@ -31,17 +26,11 @@ func (d *droppedUpdates) UpdateStream(*natsgo.StreamConfig, ...natsgo.JSOpt) (*n
 	return nil, d.err
 }
 
-// givingUpAt is a deadlineRecorder of t whose shared waits give up at end: its deadline is end and
-// the margin the shared wait leaves before a deadline, read from testwait.GiveUpAt, so this file
-// keeps no copy of that margin.
 func givingUpAt(t testing.TB, end time.Time) deadlineRecorder {
 	lessMargin, _ := testwait.GiveUpAt(deadlineRecorder{deadline: end})
 	return deadlineRecorder{fatalRecorder: &fatalRecorder{TB: t}, deadline: end.Add(end.Sub(lessMargin))}
 }
 
-// againstGiveUp is where failedAt, the moment a recorder's Fatalf was called, falls against
-// giveUp, that recorder's give-up read back from it (testwait.GiveUpAt), as a failure names it:
-// "<span> before its give-up" or "<span> past its give-up".
 func againstGiveUp(failedAt, giveUp time.Time) string {
 	if failedAt.Before(giveUp) {
 		return giveUp.Sub(failedAt).Round(time.Millisecond).String() + " before its give-up"
@@ -49,12 +38,6 @@ func againstGiveUp(failedAt, giveUp time.Time) string {
 	return failedAt.Sub(giveUp).Round(time.Millisecond).String() + " past its give-up"
 }
 
-// heldUp is how long before its call TestAnUpdateThatNeverLandsFailsAtTheTestsDeadlineNamingTheStreamAndTheSetting
-// counts its recorder's wait from, as a machine that holds the test goroutine between making the
-// recorder and the call does. The row reads the give-up it checks from the recorder
-// (testwait.GiveUpAt), the moment UpdateStream's wait reads, so the hold moves nothing it checks; a
-// row that measured the wait from a clock read of its own at the call would find UpdateStream
-// giving up a second early.
 const heldUp = time.Second
 
 // An update that never lands fails the test once the shared wait gives up (the test's deadline
@@ -150,8 +133,6 @@ func TestAnUnansweredReadFailsAtGiveUpNamingTheStream(t *testing.T) {
 	}
 }
 
-// neverAnsweredStream leaves every read unanswered, except an optional initial read of the old
-// configuration. Its update never answers, so only a later read could show that it landed.
 type neverAnsweredStream struct {
 	natsgo.JetStreamContext
 	release     chan struct{}
@@ -242,12 +223,6 @@ func TestAReadAfterABurstOf503sWaitsNoLongerThanTheReadsBeforeIt(t *testing.T) {
 	})
 }
 
-// electingStream is a stream whose group elects a leader just after an update: it answers the
-// first read with stored, so UpdateStream sends the update and reads it back, and drops the
-// update's answer, as one applied while the group has no leader gets none. It answers the next
-// burst reads with the leader-unknown 503 at once, leaves the read after them unanswered until its
-// wait ends, recording how long it waited, and answers every later read with updated. Only
-// UpdateStream's goroutine reads, so the row reads the record only once it has joined UpdateStream.
 type electingStream struct {
 	natsgo.JetStreamContext
 	stored, updated natsgo.StreamConfig
@@ -275,8 +250,6 @@ func (e *electingStream) StreamInfo(_ string, opts ...natsgo.JSOpt) (*natsgo.Str
 	return &natsgo.StreamInfo{Config: e.updated}, nil
 }
 
-// readWaitEnds blocks until the context a read's options give ends, as a read nats-server leaves
-// unanswered does, and returns the context's error, as nats.go does then.
 func readWaitEnds(opts []natsgo.JSOpt) error {
 	for _, opt := range opts {
 		if opt, ok := opt.(natsgo.ContextOpt); ok {

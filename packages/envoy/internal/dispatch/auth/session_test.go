@@ -34,7 +34,6 @@ func signedCookie(email string, generation, expiry int64, key string) string {
 	return payload + "." + sign256(payload, key)
 }
 
-// testKeys is the one-key set most tests sign and verify with.
 var testKeys = SingleSigningKey("signing-key")
 
 func TestIssueAndVerifySessionCookie(t *testing.T) {
@@ -123,7 +122,6 @@ func TestVerifySessionRejectsExpiredCookie(t *testing.T) {
 	}
 }
 
-// parseKeys is ParseSigningKeys for a setting the test knows is valid.
 func parseKeys(t *testing.T, setting string) SigningKeys {
 	t.Helper()
 	keys, err := ParseSigningKeys(setting)

@@ -91,21 +91,12 @@ func FootnoteDefinitionLabels(doc *Node) []string {
 // of each block of that document (Written) folds only the calls the block writes and finds the key
 // a call folds to by the length and hash of its fold, at a cost the number of keys does not change.
 type FootnoteLabelKeys struct {
-	labels []string
-	// keys is each key once, with the labels under it, in the order of the first label under each.
-	keys []footnoteKey
-	// byHash is, for the byte length and hash of each key, the index in keys of the last key with
-	// them, from which sameHash reaches the others.
-	byHash map[footnoteKeyHash]int
-	// longest is the byte length of the longest key.
+	labels  []string
+	keys    []footnoteKey
+	byHash  map[footnoteKeyHash]int
 	longest int
 }
 
-// footnoteKey is a key of a document's labels with the index in those labels of each label under
-// it: first, that of the first of them, and later, in order, those of the others, which equal it
-// only up to case, since FootnoteDefinitionLabels keeps apart labels that are not equal byte for
-// byte. sameHash is the index in the document's keys of the key before it with its byte length and
-// hash, or -1 where none has them: two keys share both only by chance (footnoteHashBase).
 type footnoteKey struct {
 	key      string
 	first    int
@@ -113,31 +104,15 @@ type footnoteKey struct {
 	sameHash int
 }
 
-// footnoteKeyHash is the byte length of a folded string and its hash: the polynomial whose
-// coefficients are the string's bytes, the first byte the constant, taken at footnoteHashBase
-// modulo footnoteHashModulus. The hash of a string with a byte before it is the string's hash
-// times the base, plus the byte (footnoteHashStep), so a reading that walks a fold backwards has
-// the hash of each suffix it has read with one step for each byte. Two strings of one length n
-// that differ are two polynomials that differ, so they share a hash at n−1 of the bases at most.
 type footnoteKeyHash struct {
 	length int
 	hash   uint64
 }
 
-// footnoteHashModulus is the Mersenne prime 2^61 − 1, modulo which footnoteKeyHash takes hashes.
 const footnoteHashModulus = 1<<61 - 1
 
-// footnoteHashBase is the base of footnoteKeyHash, drawn once for the process at random from 2 to
-// footnoteHashModulus − 1, so that no document can be written whose calls fold to strings sharing
-// a key's hash and not its bytes but by chance: a string of n bytes shares the hash of a key of
-// its length at n−1 of the bases at most, a chance below n in 2^61.
 var footnoteHashBase = 2 + rand.Uint64N(footnoteHashModulus-2)
 
-// footnoteHashStep is the hash (footnoteKeyHash) of a string with b before it, where hash is the
-// string's: hash times footnoteHashBase, plus b, modulo footnoteHashModulus. The product of two
-// numbers under 2^61 is under 2^122, and 2^61 is 1 modulo the modulus, so the product's bits from
-// the 61st up, added to the 61 bits under them, are the product modulo the modulus but for at most
-// twice the modulus more.
 func footnoteHashStep(hash uint64, b byte) uint64 {
 	hi, lo := bits.Mul64(hash, footnoteHashBase)
 	hash = (hi<<3 | lo>>61) + lo&footnoteHashModulus + uint64(b)
@@ -147,8 +122,6 @@ func footnoteHashStep(hash uint64, b byte) uint64 {
 	return hash
 }
 
-// footnoteHash is the hash of key (footnoteKeyHash), read from its end, as a reading of a block's
-// calls reads their folds (footnoteCalls).
 func footnoteHash(key string) uint64 {
 	var hash uint64
 	for index := len(key) - 1; index >= 0; index-- {
@@ -231,8 +204,6 @@ func (keys FootnoteLabelKeys) Written(markdown string) []string {
 		return nil
 	}
 	bound := 4 * keys.longest
-	// No label within the bound runs longer than the buffer, nor than markdown after its first
-	// `[^`, and a label all ASCII folds to as many bytes as it holds.
 	calls := footnoteCalls{keys: &keys, folded: make([]byte, 0, min(bound, len(markdown)-first))}
 	var open []int
 	for index := first; index < len(markdown); index++ {
@@ -247,8 +218,6 @@ func (keys FootnoteLabelKeys) Written(markdown string) []string {
 			open = append(open, index+2)
 			index++
 		case markdown[index] == ']':
-			// The calls opened last have the shortest labels, so those within the bound are the
-			// last ones opened.
 			oldest := len(open)
 			for oldest > 0 && index-open[oldest-1] <= bound {
 				oldest--
@@ -262,7 +231,6 @@ func (keys FootnoteLabelKeys) Written(markdown string) []string {
 	if len(calls.called) == 0 {
 		return nil
 	}
-	// Each key is taken once, and each label is under one key, so no label repeats.
 	slices.Sort(calls.called)
 	labels := make([]string, len(calls.called))
 	for each, index := range calls.called {
@@ -279,16 +247,6 @@ type footnoteCalls struct {
 	called []int
 }
 
-// close takes the keys that the labels a `]` at end closes fold to, of the labels markdown opens
-// at starts, in order, each the end of the first one's. It folds the first label once into the
-// buffer, a piece from the start of each label to that of the next and the last to end, which
-// folds each label whole, since folding maps a label character by character and each piece but the
-// last ends with a caret, and keeps in starts where the fold of each label starts in the buffer. It
-// then walks the fold backwards from its end once, hashing each byte (footnoteHashStep), so that at
-// the start of each label the hash is that of the label's fold, and looks up the fold's byte length
-// and hash among the keys, up to the first label whose fold is longer than the longest key, which
-// folds to no key, as do the longer ones before it. A key found so is taken where it equals the
-// fold byte for byte, and not compared where the reading has taken it already.
 func (calls *footnoteCalls) close(markdown string, starts []int, end int) {
 	keys := calls.keys
 	calls.folded = calls.folded[:0]
@@ -324,11 +282,6 @@ func (calls *footnoteCalls) close(markdown string, starts []int, end int) {
 	}
 }
 
-// footnoteKeyer makes the keys of footnote labels (FootnoteLabelKey) with one caser lowering and
-// one uppercasing, which it makes on the first label it needs them for: a label all ASCII has its
-// ASCII upper case as its key, which is what lowering and then uppercasing it under language.Und
-// makes of it. A caser holds state while it maps, so a keyer is not safe for concurrent use, and
-// each reading makes its own.
 type footnoteKeyer struct {
 	lower, upper cases.Caser
 	made         bool
@@ -396,30 +349,14 @@ func WithStandInDefinitions(markdown string, labels []string) string {
 	return full.String()
 }
 
-// standInDefinitionText is the text of a stand-in definition (writeStandInDefinition).
 const standInDefinitionText = "x"
 
-// writeStandInDefinition writes to out the stand-in definition of label, `[^label]: x`, the label
-// written as the renderer writes one (escapeFootnoteLabel), so every reader reads it back as that
-// label: a footnote definition holding one paragraph, whose text is standInDefinitionText.
 func writeStandInDefinition(out *strings.Builder, label string) {
 	out.WriteString("[^")
 	out.WriteString(escapeFootnoteLabel(label))
 	out.WriteString("]: " + standInDefinitionText)
 }
 
-// footnoteReferenceParser reads a footnote reference, `[^label]`, or `![^label]` after an image's
-// bang, and resolves its label from maps of the parse's definitions built once
-// (footnoteDefinitionsOf): a label equal byte for byte to a definition's resolves to the first such
-// definition, as goldmark's footnote parser resolves it, and one that matches a definition's only
-// up to case (FootnoteLabelKey) to the first definition with that key, as the browser editor's
-// parser resolves it, where goldmark read `[^A]` as text beside `[^a]: `. Such a reference carries
-// its label as written (referenceLabelAttr), which the browser editor keeps on it. It is a parser
-// of its own, not goldmark's wrapped: goldmark's found the definition by walking every one of them
-// for each reference, so a body of n references and their n definitions cost it n²/2 comparisons,
-// and after a bang it read the third byte as the caret without asking whether the second opened
-// the label, so `!x^a]` beside `[^a]: ` lost its `x` to a reference and every `!x^` scanned the
-// rest of its line for a closer.
 type footnoteReferenceParser struct{}
 
 func (footnoteReferenceParser) Trigger() []byte { return []byte{'!', '['} }
@@ -451,7 +388,6 @@ func (footnoteReferenceParser) Parse(parent ast.Node, block gmtext.Reader, pc pa
 	}
 	label := line[start+1 : start+1+closure]
 	definitions := footnoteDefinitionsOf(pc)
-	// Goldmark compares the label as its reader gives the segment's value back.
 	written := block.Value(gmtext.NewSegment(segment.Start+start+1, segment.Start+start+1+closure))
 	definition, exact := definitions.byLabel[string(written)], true
 	if definition == nil {
@@ -476,19 +412,12 @@ func (footnoteReferenceParser) Parse(parent ast.Node, block gmtext.Reader, pc pa
 	return link
 }
 
-// footnoteDefinitions is each footnote definition in goldmark's list by its label as written
-// (byLabel) and by its label's key (byKey, FootnoteLabelKey), the first in the list where two share
-// one: goldmark's list holds them in the order they close, which is the order of their slots.
 type footnoteDefinitions struct {
 	byLabel, byKey map[string]*extensionast.Footnote
 }
 
-// footnoteKeysKey holds a parse's footnoteDefinitionsOf.
 var footnoteKeysKey = parser.NewContextKey()
 
-// footnoteDefinitionsOf is the parse's footnoteDefinitions. It is built once per parse, on its
-// first reference: inline text is parsed after every block has closed, so each definition has its
-// slot by then.
 func footnoteDefinitionsOf(pc parser.Context) footnoteDefinitions {
 	if definitions, ok := pc.Get(footnoteKeysKey).(footnoteDefinitions); ok {
 		return definitions
@@ -518,23 +447,12 @@ func footnoteDefinitionsOf(pc parser.Context) footnoteDefinitions {
 	return definitions
 }
 
-// footnotes is goldmark's footnote extension with its definition parser taking every space and
-// tab after a definition's `]:` as part of its prefix, as the browser editor's parser does, so the
-// definition's first block starts at the column its later lines are measured from: goldmark left
-// them to that block, which read a fence opening the definition as indented by one (and dropped a
-// space from each code line) and a list's marker one column in (which put its item's later blocks
-// outside it).
 type footnotes struct{}
 
 func (footnotes) Extend(m goldmark.Markdown) {
 	m.Parser().AddOptions(footnoteParserOptions()...)
 }
 
-// footnoteParserOptions registers footnotes: the definition parser (footnoteDefinitionParser) and
-// the reference parser (footnoteReferenceParser), which numbers the definitions it refers to.
-// Goldmark's footnote transformer is left out: it only orders the definitions, drops those nothing
-// refers to and appends backlinks, and the parser keeps every definition where it is written
-// (definitionsInPlace) and writes no backlink.
 func footnoteParserOptions() []parser.Option {
 	return []parser.Option{
 		parser.WithBlockParsers(util.Prioritized(frontmatterAttempt{endsContainers{footnoteDefinitionParser{nestingGuard{BlockParser: extension.NewFootnoteBlockParser()}}}}, 999)),
@@ -544,10 +462,6 @@ func footnoteParserOptions() []parser.Option {
 
 type footnoteDefinitionParser struct{ parser.BlockParser }
 
-// footnoteSlot stands where a footnote definition is written while the document parses:
-// goldmark's footnote extension moves each definition it closes into the list it gathers at the
-// document's end, and its transformer drops the ones nothing refers to. definitionsInPlace puts
-// each back in its slot, where the browser editor's parser keeps it.
 type footnoteSlot struct {
 	ast.BaseBlock
 	definition ast.Node

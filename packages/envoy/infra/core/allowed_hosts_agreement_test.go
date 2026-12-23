@@ -9,18 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/config"
 )
 
-// refusedAllowedHosts and acceptedAllowedHosts are the entries the listener's own table holds
-// (packages/envoy/internal/config/config_test.go): each refused one carries a port, a scheme, a
-// path or a stray bracket, or is no host name or address at all, and each accepted one is a form
-// an operator writes. They are this package's allowed-host entries too, so the refusal table of
-// TestListenerConfigCheck and the rendering of TestListenerConfigEnv are the same entries the
-// agreement below runs through both rules.
-//
-// coreOnlyRefusedAllowedHosts holds the entries only this package refuses: the listener trims an
-// entry and skips an empty one before it applies the same shape rule (parseAllowedHosts,
-// packages/envoy/internal/config/config.go), so it accepts a padded or an empty entry where core
-// refuses it. Only the agreement below reads them, since they are no input a component may
-// render.
 var (
 	refusedAllowedHosts = []string{
 		"hub.internal.example:9020", "http://hub.internal.example", "hub.internal.example/v1",

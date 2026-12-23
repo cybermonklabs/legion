@@ -186,8 +186,6 @@ func TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsThanForOneOf100(t 
 	}
 	t.Logf("shared blocks and time of each call:\n%s", table.String())
 
-	// requireNoMoreBlocks fails tb where statement's call under mode over the 10,000-row family
-	// read more shared blocks than its call over the 100-row families.
 	requireNoMoreBlocks := func(tb testing.TB, statement, mode string) {
 		tb.Helper()
 		small, large := calls[call{statement, mode, 100}], calls[call{statement, mode, 10000}]
@@ -245,7 +243,6 @@ func TestTheRefreshSweepDeletesExactlyTheRowsTheRuleDeletes(t *testing.T) {
 	defer func() { _ = tx.Rollback(ctx) }()
 	ctx = oauthstore.WithTx(ctx, tx)
 
-	// secs is an offset from now() in seconds; a row whose grace is nil was never rotated.
 	secs := func(n float64) *float64 { return &n }
 	const day = 86400
 	cases := []struct {
@@ -283,8 +280,6 @@ func TestTheRefreshSweepDeletesExactlyTheRowsTheRuleDeletes(t *testing.T) {
 		{"retried-lapsed-ended", "retried-lapsed", false, nil, day, false},
 		{"retried-lapsed-new", "retried-lapsed", true, nil, -1, false},
 	}
-	// The replayed family's rows are written through the store, so they hold a real request and
-	// name the credential a revoke of the family ends.
 	replayed := []string{"replayed-old", "replayed-new"}
 	signatures, kept := slices.Clone(replayed), slices.Clone(replayed)
 	for _, c := range cases {
@@ -321,7 +316,6 @@ func TestTheRefreshSweepDeletesExactlyTheRowsTheRuleDeletes(t *testing.T) {
 		slices.Sort(got)
 		return got
 	}
-	// missing is each of want's signatures that got does not hold.
 	missing := func(want, got []string) []string {
 		var out []string
 		for _, signature := range want {

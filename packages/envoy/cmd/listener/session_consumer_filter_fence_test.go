@@ -1,31 +1,5 @@
 package main
 
-// Every write of a session consumer's filter is built from a read of the interest bucket and
-// lands at the server after it. A registration on another listener that stores its row in between
-// takes no lock of this process, so the bucket is what orders the two: a write built from the row
-// that registration replaced would leave the session answered 200 for a topic its consumer does
-// not filter on, at the cost fenceFilterWrite's doc states. The five writes - a registration's
-// confirm, a delete's restore, an unsubscribe's refollow, a registration this listener did not
-// answer (registerSession's deferred settle, whose cases are
-// session_consumer_unanswered_registration_test.go's) and a relay restart - are fenced on the row
-// they were built from (fenceFilterWrite), and each case below holds one of them open over a
-// registration on another listener and then publishes on the topic that registration added.
-//
-// Two defences stand in that window, and a case pins one of them at a time. A row stored before
-// a write's read is kept by that read being of the bucket and never of this listener's cache,
-// which the watch stopped in such a case stands for one that has not delivered the row yet; the
-// fence finds nothing moved and corrects nothing. A row stored after that read is kept by the
-// fence alone: the read answered the row that registration replaced, so an older row's filter is
-// what lands, and only a pass planned from the newest row takes the consumer back. The refollow
-// and the relay restart have a case of each order, and a third whose fence can read the bucket
-// no further: a fence that reads it corrects a write built from the cache, so only a case
-// without one pins that write's own read to the bucket.
-//
-// The last two cases hold a confirm open over such a registration in every pass rather than in
-// one: the fence writes again from the newest row until the row stops moving, and a row that
-// never stops outruns its passes, which it reports at WARN and leaves to the session's next
-// heartbeat.
-
 import (
 	"context"
 	"encoding/json"
@@ -92,8 +66,6 @@ func TestAConfirmKeepsTheTopicARegistrationOnAnotherListenerAddedUnderItsRead(t 
 			}
 		})
 	}
-	// The heartbeat whose confirm carries the older row: it follows the topic the session
-	// followed before the registration above added one.
 	a.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept))
 	a.deps.consumers.beforeRepairPlan, a.deps.consumers.afterRepairPlan = nil, nil
 	b.deps.consumers.afterRegisterFilter = nil
@@ -124,8 +96,6 @@ func TestARestoreKeepsTheTopicARegistrationAddedUnderItsRead(t *testing.T) {
 	registering.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept))
 
 	ctx := testwait.Context(t)
-	// The registration whose record and row the restore reads, and the record delete every
-	// delete of a consumer follows.
 	registering.subscribe(t, consumerRegistration(sessionID, "epoch-2", kept))
 	registered, err := registering.harness.sessions.Refresh(ctx, sessionID)
 	if err != nil {
@@ -179,8 +149,6 @@ func TestARefollowKeepsTheTopicARegistrationOnAnotherListenerAddedUnderItsRead(t
 	defer unlock()
 	answered := postAsync(a, "/v1/interests/unsubscribe", `{"session_id":"`+sessionID+`","topics":["`+dropped+`"]}`)
 	awaitLockUsers(t, &a.deps.consumers.locks, sessionID, 2)
-	// From here this listener's watch delivers nothing: its cache holds the row its own
-	// unsubscribe wrote and no later one.
 	a.harness.registry.StopWatch()
 
 	answer := b.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept, added))
@@ -230,8 +198,6 @@ func TestARefollowKeepsTheTopicStoredBeforeItsReadWhereTheFenceReadsNoFurther(t 
 	defer unlock()
 	answered := postAsync(a, "/v1/interests/unsubscribe", `{"session_id":"`+sessionID+`","topics":["`+dropped+`"]}`)
 	awaitLockUsers(t, &a.deps.consumers.locks, sessionID, 2)
-	// From here this listener's watch delivers nothing: its cache holds the row its own
-	// unsubscribe wrote and no later one.
 	a.harness.registry.StopWatch()
 
 	b.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept, added))
@@ -243,10 +209,6 @@ func TestARefollowKeepsTheTopicStoredBeforeItsReadWhereTheFenceReadsNoFurther(t 
 
 	var once sync.Once
 	a.deps.consumers.afterStoredRowRead = func() {
-		// The connection this listener's registry reads the bucket through, closed between the
-		// refollow's read and the write built from it and no part of that write, which goes over
-		// the session-consumer connection: the fence's read is then the one that cannot be made
-		// (store.Registry.RefreshAt), so no pass of its own follows this one.
 		once.Do(a.harness.client.Close)
 	}
 	unlock()
@@ -320,8 +282,6 @@ func TestARelayRestartKeepsTheTopicStoredBeforeItsReadWhereTheFenceReadsNoFurthe
 
 	var once sync.Once
 	a.deps.consumers.afterStoredRowRead = func() {
-		// The registry's connection, closed between the restart's read of the row and the
-		// consumer call built from it, which goes over the session-consumer connection.
 		once.Do(a.harness.client.Close)
 	}
 	ctx := testwait.Context(t)
@@ -425,10 +385,6 @@ func TestARepairWhoseConsumerCallAnsweredNothingTriesAgainOverTheRowThatMoved(t 
 	})
 	t.Cleanup(func() { rig.deps.consumers.consumers.SetCreateFault(nil) })
 
-	// This case hands the drive no hook: what it is about is the faulted call of the first
-	// pass, which is what makes that pass count as landed with nothing read back. The row the
-	// drive stores under that write is what sends the fence round again, here as in every case
-	// (requireRestoreMakesACorrectivePass).
 	requireRestoreMakesACorrectivePass(t, rig, sessionID, added, nil)
 	rig.deps.consumers.consumers.SetCreateFault(nil)
 
@@ -450,8 +406,6 @@ func TestAFenceWhoseRowStopsMovingEndsOnTheNewestRow(t *testing.T) {
 	const sessionID = "ses_fence_converges"
 	const kept = "notifications.dispatch.issue.FENCEPASSKEPT.>"
 	a.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept))
-	// Each repair pass runs a registration on b. Keep both listeners' registration and
-	// consumer-call clocks still so the test's own work does not spend either budget.
 	freezeRegistrationBudgets(a.deps, b.deps)
 
 	topics, moves := []string{kept}, 0
@@ -463,7 +417,6 @@ func TestAFenceWhoseRowStopsMovingEndsOnTheNewestRow(t *testing.T) {
 		topics = append(topics, fmt.Sprintf("notifications.dispatch.issue.FENCEPASS%d.>", moves))
 		b.subscribe(t, consumerRegistration(sessionID, "epoch-1", topics...))
 	}
-	// The heartbeat whose confirm those registrations outrun, pass after pass.
 	a.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept))
 	a.deps.consumers.afterRepairPlan = nil
 
@@ -490,7 +443,6 @@ func TestAFenceOutOfPassesNamesBothRevisionsAndLeavesTheFilterToTheNextHeartbeat
 	const sessionID = "ses_fence_exhausted"
 	const kept = "notifications.dispatch.issue.FENCEOUTKEPT.>"
 	a.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept))
-	// As in TestAFenceWhoseRowStopsMovingEndsOnTheNewestRow, each pass runs a registration on b.
 	freezeRegistrationBudgets(a.deps, b.deps)
 
 	topics, passes := []string{kept}, 0
@@ -505,14 +457,12 @@ func TestAFenceOutOfPassesNamesBothRevisionsAndLeavesTheFilterToTheNextHeartbeat
 	if passes != filterFenceAttempts {
 		t.Fatalf("the repair made %d passes, want the %d the fence allows", passes, filterFenceAttempts)
 	}
-	// The row of the last pass's plan, which is the one before the row that outran its write.
 	requireFilters(t, a, sessionID, topics[:len(topics)-1]...)
 	wrote, newest := requireFenceExhaustionLogged(t, a, sessionID)
 	if newest <= wrote {
 		t.Errorf("the line names revision %d written and %d newest, want a newest above it", wrote, newest)
 	}
 
-	// The next heartbeat, which writes the session's row and the filter of it.
 	a.subscribe(t, consumerRegistration(sessionID, "epoch-1", topics...))
 	requireFilters(t, a, sessionID, topics...)
 	b.store(t, "notifications.dispatch.issue.FENCEOUT"+strconv.Itoa(passes)+".comment")
@@ -542,8 +492,6 @@ func TestACorrectivePassThatFindsTheConsumerAsTheRowAsksReportsNothingLeftBehind
 	freezeRegistrationBudgets(a.deps, b.deps)
 
 	requireRestoreMakesACorrectivePass(t, a, sessionID, added, func() {
-		// The registration on the other listener that sets the consumer's filter to the newest
-		// row, before the corrective pass plans from that same row.
 		b.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept, added))
 	})
 
@@ -580,8 +528,6 @@ func TestACorrectivePassThatFindsTheRecordDeletedPromisesNoHeartbeat(t *testing.
 	freezeRegistrationBudgets(rig.deps)
 
 	registered, _ := requireRestoreMakesACorrectivePass(t, rig, sessionID, added, func() {
-		// The record delete of a reaper pass or a clean stop, landing between the restore's
-		// write and the corrective pass over the row stored under it.
 		if err := rig.deps.sessions.Delete(context.Background(), sessionID); err != nil {
 			t.Errorf("delete the record of %s under its own repair: %v", sessionID, err)
 		}
@@ -594,11 +540,6 @@ func TestACorrectivePassThatFindsTheRecordDeletedPromisesNoHeartbeat(t *testing.
 		t.Errorf("the repair of a session whose record is deleted left the filter to the session's next heartbeat; that session has none, and its consumer is being deleted:\n%s", logs)
 	}
 
-	// What the pass reports instead, and the consumer it reports it of: the restore created it
-	// again before the record was deleted, and it stands filtered on the row that write was
-	// built from, for a session the bucket holds no record of. The line names that row's
-	// revision rather than the one the bucket answered under it, and names the delete this
-	// repair follows: the two say which write of this listener's left the filter standing.
 	reported := requireRepairRecordGoneLogged(t, rig, sessionID)
 	if reported.Wrote != registered {
 		t.Errorf("the line names revision %d as the one written from, want the %d the restore's own write was built from", reported.Wrote, registered)
@@ -632,9 +573,6 @@ func TestACorrectivePassThatPlansNothingNamesTheWindowTheWriteBeforeItLeft(t *te
 	freezeRegistrationBudgets(rig.deps)
 
 	registered, movedTo := requireRestoreMakesACorrectivePass(t, rig, sessionID, added, func() {
-		// The connection this listener reads the record and the row through, closed before the
-		// corrective pass plans and no part of the consumer calls, which go over the
-		// session-consumer connection (session.SessionRegistry.Refresh, store.Registry.RefreshAt).
 		rig.harness.client.Close()
 	})
 
@@ -642,8 +580,6 @@ func TestACorrectivePassThatPlansNothingNamesTheWindowTheWriteBeforeItLeft(t *te
 	if wrote != registered || newest != movedTo {
 		t.Errorf("the line names revision %d written and %d newest, want the %d the first pass read and the %d stored under its write", wrote, newest, registered, movedTo)
 	}
-	// The window itself: the consumer filters on the topics of the row the first pass read, and
-	// the row the bucket holds names one more.
 	requireFilters(t, rig, sessionID, kept)
 }
 
@@ -674,14 +610,10 @@ func TestACorrectivePassThatFindsNoConsumerReportsNothingLeftBehind(t *testing.T
 		passes++
 		switch passes {
 		case 1:
-			// The row of a write that sets no filter - a role claim's - stored under the
-			// refollow's own write, which is what sends the fence round again.
 			if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{added}); err != nil {
 				t.Errorf("store %s on the session's row: %v", added, err)
 			}
 		case 2:
-			// The delete of the consumer, landing between the corrective pass's plan and the
-			// call it makes from it.
 			ctx := testwait.Context(t)
 			if _, err := rig.consumers.Delete(ctx, sessionID, nil); err != nil {
 				t.Errorf("delete the consumer of %s under its own refollow: %v", sessionID, err)
@@ -728,9 +660,6 @@ func TestACorrectivePassThatFindsTheRecordAskingForNoConsumerReportsNothingLeftB
 	freezeRegistrationBudgets(rig.deps)
 
 	requireRestoreMakesACorrectivePass(t, rig, sessionID, added, func() {
-		// The record an earlier build writes for the same session, which records no consumer
-		// delivery, landing between the restore's write and the corrective pass over the row
-		// stored under it.
 		onTheCorePath := registered
 		onTheCorePath.Delivery, onTheCorePath.Epoch, onTheCorePath.ConsumerStart = "", "", 0
 		if err := rig.deps.sessions.Put(sessionID, onTheCorePath); err != nil {
@@ -749,8 +678,6 @@ func TestACorrectivePassThatFindsTheRecordAskingForNoConsumerReportsNothingLeftB
 	if strings.Contains(logs, fenceExhaustionLine) {
 		t.Errorf("a fence whose corrective pass found the record asking for no consumer must report nothing left behind: nothing delivers to that session, so no filter of this loop's is a window in it:\n%s", logs)
 	}
-	// The filter the first pass left, which stands and is no window: the record the bucket
-	// holds names no consumer for the relay to deliver through.
 	requireFilters(t, rig, sessionID, kept)
 }
 
@@ -781,8 +708,6 @@ func TestAFenceWhoseBucketAnswersNoRowLeavesTheFilterItWroteOnALiveConsumer(t *t
 	var once sync.Once
 	rig.deps.consumers.afterStoredRowRead = func() {
 		once.Do(func() {
-			// The delete DELETE /v1/interests/<session_id> makes of the whole row
-			// (store.RoleReleaseAuthority.Force), landing under the refollow's write.
 			if _, err := rig.harness.registry.Remove(context.Background(), sessionID, nil, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
 				t.Errorf("delete %s's interest row under the refollow's write: %v", sessionID, err)
 			}
@@ -825,17 +750,12 @@ func TestAWriteThatLandedWhoseReadOfTheBucketFailsNamesTheSessionTheRevisionAndT
 	a.deps.consumers.afterStoredRowRead = func() {
 		once.Do(func() {
 			b.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept, added))
-			// The connection this listener's registry reads the bucket through, and no part of
-			// the write below: a connection that went is one of the reads the fence cannot make
-			// after a write that landed (store.Registry.RefreshAt).
 			a.harness.client.Close()
 		})
 	}
 	a.post(t, "/v1/interests/unsubscribe", `{"session_id":"`+sessionID+`","topics":["`+dropped+`"]}`)
 	a.deps.consumers.afterStoredRowRead = nil
 
-	// What that write left: the filter of the row the registration above replaced, which is the
-	// window the line reports and the fence could not judge.
 	requireFilters(t, b, sessionID, kept)
 	wrote := requireFenceReadFailureLogged(t, a, sessionID)
 	row, newest, err := b.harness.registry.RefreshAt(context.Background(), sessionID)
@@ -847,13 +767,8 @@ func TestAWriteThatLandedWhoseReadOfTheBucketFailsNamesTheSessionTheRevisionAndT
 	}
 }
 
-// fenceExhaustionLine is what a fenced filter write logs when it ends on a filter older than the
-// row the bucket holds (fenceFilterWrite).
 const fenceExhaustionLine = "session consumer filter left on an older interest row than the bucket holds; the session's next heartbeat sets it"
 
-// requireFenceExhaustionLogged fails the test unless the listener logged that line for sessionID,
-// and answers the two revisions it names: the one the filter standing was built from, and the one
-// the bucket answered after it.
 func requireFenceExhaustionLogged(t *testing.T, rig *sessionConsumerRig, sessionID string) (uint64, uint64) {
 	t.Helper()
 	reported := requireFilterLineLogged(t, rig, sessionID, fenceExhaustionLine,
@@ -861,16 +776,8 @@ func requireFenceExhaustionLogged(t *testing.T, rig *sessionConsumerRig, session
 	return reported.Wrote, reported.Newest
 }
 
-// fenceReadFailureLine is what a fenced filter write logs when the read of the bucket after a
-// write that landed failed, so the fence cannot say whether the filter it left is an older row's
-// (fenceFilterWrite).
 const fenceReadFailureLine = "session consumer filter written and left unjudged: the interest row could not be read again; the session's next heartbeat sets it"
 
-// requireFenceReadFailureLogged fails the test unless the listener logged that line for
-// sessionID naming the failure of the read that judged nothing, and answers the other thing it
-// names: the revision the filter standing was built from. The failure is required here rather
-// than answered to each caller, since a line that names none is a fence that judged nothing for
-// another reason, whose corrective pass a case built on this line cannot see.
 func requireFenceReadFailureLogged(t *testing.T, rig *sessionConsumerRig, sessionID string) uint64 {
 	t.Helper()
 	reported := requireFilterLineLogged(t, rig, sessionID, fenceReadFailureLine,
@@ -881,25 +788,14 @@ func requireFenceReadFailureLogged(t *testing.T, rig *sessionConsumerRig, sessio
 	return reported.Wrote
 }
 
-// repairRecordGoneLine is what the fence of a repair of a session's consumer logs when a pass
-// of it finds the bucket holding no record of that session and a write of an earlier pass
-// stands on the consumer (fenceFilterWrite, filterWriteSessionGone).
 const repairRecordGoneLine = "listener left the filter of an older interest row on the consumer of a session the bucket holds no record for; the session is gone, so no heartbeat sets that filter and the consumer goes with the delete that took the record, or with the stream's inactive threshold"
 
-// requireRepairRecordGoneLogged fails the test unless the listener logged that line for
-// sessionID, and answers it: the revision it names is the row the filter standing was built
-// from, and what it names the repair as following is that repair's own caller.
 func requireRepairRecordGoneLogged(t *testing.T, rig *sessionConsumerRig, sessionID string) loggedFilterLine {
 	t.Helper()
 	return requireFilterLineLogged(t, rig, sessionID, repairRecordGoneLine,
 		"the repair of "+sessionID+" found the bucket holding no record of it")
 }
 
-// loggedFilterLine is what one of the lines above names: the session whose consumer it is
-// about, what the write the fence drove follows (repairAfterDelete), the revision the filter
-// standing on that consumer was built from, the revision the bucket answered after that write,
-// and the failure of a read that judged nothing. Each line names the fields of its own case and
-// leaves the rest zero, which is what its require reads.
 type loggedFilterLine struct {
 	SessionID string `json:"session_id"`
 	After     string `json:"after"`
@@ -908,9 +804,6 @@ type loggedFilterLine struct {
 	Error     string `json:"error"`
 }
 
-// requireFilterLineLogged answers the fields of the line msg the listener logged for sessionID,
-// and fails the test unless it logged one; did names what the listener did and logged nothing
-// of, which is that failure's own sentence.
 func requireFilterLineLogged(t *testing.T, rig *sessionConsumerRig, sessionID, msg, did string) loggedFilterLine {
 	t.Helper()
 	logs := rig.harness.logs.String()
@@ -930,12 +823,6 @@ func requireFilterLineLogged(t *testing.T, rig *sessionConsumerRig, sessionID, m
 	return loggedFilterLine{}
 }
 
-// requireKeptTheBucketsRow fails the test unless the write writer names was built from the
-// revision the bucket answered when it read, and the consumer it left filters on topics and
-// holds a message stored on message, pending or delivered (awaitHeld: a relay restart's pull may
-// still stand at the server and take it). The three cases whose fence reads the bucket no further
-// end this way: with no corrective pass behind it, what the consumer carries is that write's
-// own read, which is of the bucket and never of this listener's cache (storedTopics).
 func requireKeptTheBucketsRow(t *testing.T, rig *sessionConsumerRig, sessionID, writer string, wrote, newest uint64, message string, topics ...string) {
 	t.Helper()
 	if wrote != newest {
@@ -946,25 +833,6 @@ func requireKeptTheBucketsRow(t *testing.T, rig *sessionConsumerRig, sessionID, 
 	rig.awaitHeld(t, sessionID, 1)
 }
 
-// requireRestoreMakesACorrectivePass drives the restore of sessionID's consumer that each
-// corrective-pass case above is built on, and fails the test unless the fence made the two
-// passes those cases read: the write planned from the row the bucket holds, and the corrective
-// pass over the row stored under it. A restore that made one pass found nothing moved, and the
-// case's own assertions would then be of a window no pass of this loop opened.
-//
-// The order is built rather than waited for. The record is deleted first, as a reaper pass and a
-// clean stop both delete it before the consumer, so the delete's read of the bucket's leader
-// finds none and the consumer goes; the entry write of the registration that landed in that
-// window is made from the first pass's own hook, before it reads the bucket, and is what the
-// restore gives the consumer back for. added is stored on the session's row from inside
-// the first pass, as a write that sets no filter - a role claim's - lands under the restore's
-// own write, which is what sends the fence round again, in every case this drives.
-// underTheCorrectivePass runs before the second pass plans, and is where each case puts what it
-// is about; it is nil for a case whose own subject is in the first pass. Both hooks are off
-// before this answers, so nothing a case asserts afterwards drives another pass.
-//
-// It answers the revision the row held when the restore started, which the first pass's write
-// is built from, and the revision the row moved to under that write.
 func requireRestoreMakesACorrectivePass(t *testing.T, rig *sessionConsumerRig, sessionID, added string, underTheCorrectivePass func()) (uint64, uint64) {
 	t.Helper()
 	_, registered, err := rig.harness.registry.RefreshAt(context.Background(), sessionID)
@@ -975,8 +843,6 @@ func requireRestoreMakesACorrectivePass(t *testing.T, rig *sessionConsumerRig, s
 	var moved sync.Once
 	var movedTo uint64
 	rig.deps.consumers.afterRepairPlan = func() {
-		// The row of a write that sets no filter - a role claim's - stored under the restore's
-		// own write, which is what sends the fence round again.
 		moved.Do(func() {
 			if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{added}); err != nil {
 				t.Errorf("store %s on the session's row: %v", added, err)
@@ -987,9 +853,6 @@ func requireRestoreMakesACorrectivePass(t *testing.T, rig *sessionConsumerRig, s
 		})
 	}
 	ctx := testwait.Context(t)
-	// The record delete every delete of a consumer follows, with the record read first: the
-	// entry write of the registration that raced the delete puts it back from inside the
-	// restore's first pass (deleteConsumer, repairRegistered).
 	record, err := rig.harness.sessions.Refresh(ctx, sessionID)
 	if err != nil {
 		t.Fatalf("read the record of %s: %v", sessionID, err)
@@ -1012,8 +875,6 @@ func requireRestoreMakesACorrectivePass(t *testing.T, rig *sessionConsumerRig, s
 		underTheCorrectivePass()
 	}
 
-	// The delete a reaper pass makes, whose restore gives the consumer back
-	// to a session whose record the bucket holds again (deleteConsumer, repairRegistered).
 	if !rig.deps.consumers.deleteConsumer(ctx, rig.deps, sessionID, nil) {
 		t.Fatalf("the delete of %s's consumer reported it standing; want it gone, the bucket holding no record when the delete read it", sessionID)
 	}
@@ -1025,8 +886,6 @@ func requireRestoreMakesACorrectivePass(t *testing.T, rig *sessionConsumerRig, s
 	return registered, movedTo
 }
 
-// freezeRegistrationBudgets keeps each listener's route and consumer-call deadlines from
-// advancing while a test holds a lock or runs a hook.
 func freezeRegistrationBudgets(listeners ...*listenerDeps) {
 	fake := clocktest.New(time.Unix(1, 0))
 	for _, d := range listeners {

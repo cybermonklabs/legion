@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// waitForQueuedLock waits until some session is queued, not yet granted, for mode on relation: a
-// migration the test started, which the test then holds up or races. Its one bound is the test
-// binary's deadline less testwait's margin (testwait.Until).
 func waitForQueuedLock(t *testing.T, store *Store, relation, mode string) {
 	t.Helper()
 	ctx := context.Background()
@@ -143,8 +140,6 @@ func TestMigrate0064To0066RecordApprovalHandBacks(t *testing.T) {
 			t.Fatalf("handed_back_reply_id on %s: error = %v, want %s", refused.name, err, refused.constraint)
 		}
 	}
-	// Two comments one transaction inserts with no created_at: the default stamps each when it is
-	// inserted, where now() gave both the transaction's start.
 	tx, err := store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)
@@ -205,12 +200,6 @@ func TestMigrate0066GivesUpBeforeACommentWriteThatWritesAsksDeadlocks(t *testing
 	`, askID); err != nil {
 		t.Fatalf("insert the reply: %v", err)
 	}
-	// The runner is given the set up to 0066, the migration under test, and not the whole
-	// set: this database is seeded at 0065, older than `people`, so the backfill at the end
-	// of the set (20261111210103) would refuse CORE, whose default assignee nothing here can
-	// name. It is the runner's own path either way (Store.Migrate is migrate over every
-	// embedded file), so the lock timeout, the retry and the log line it is read for are the
-	// same.
 	through0066 := migrationsThrough(t, 66)
 	migrated := make(chan error, 1)
 	go func() { migrated <- store.migrate(ctx, through0066) }()

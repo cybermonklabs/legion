@@ -1,10 +1,5 @@
 //go:build twobuild
 
-// The read-only personal token half of the two-build suite: a token this tree mints read-only,
-// kept in agent_read_tokens (migration 20261120023712_agent_read_tokens), presented to the
-// previous build on the database both builds share (twobuild_harness_test.go holds the harness
-// both builds start with).
-
 package main
 
 import (
@@ -34,10 +29,6 @@ func TestAReadOnlyPersonalTokenWritesThroughNeitherBuild(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, nil)
 	current := builds.startCurrent(t, nil)
-	// The migration versions the database both builds share holds, logged before the first
-	// request: once main moves past this tree's base, the previous build can carry a migration
-	// this tree lacks, and a failure of the row is then read first against that, not as a
-	// failure of the branch it took. The harness logs none of its own.
 	var versions []string
 	if err := builds.database.Pool.QueryRow(context.Background(),
 		"select coalesce(array_agg(version::text order by version), '{}') from schema_migrations").Scan(&versions); err != nil {
@@ -57,8 +48,6 @@ func TestAReadOnlyPersonalTokenWritesThroughNeitherBuild(t *testing.T) {
 		t.Fatalf("decode the minted token: %v: %s", err, answer)
 	}
 	bearer := http.Header{"Authorization": {"Bearer " + minted.Token}}
-	// whoamiScopes is the one member of a whoami answer the row reads. Each build's answer is
-	// decoded into a value of its own, so one build's scopes never stand in for the other's.
 	type whoamiScopes struct {
 		Scopes []string `json:"scopes"`
 	}

@@ -20,11 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// staleOnceKV is the CI bucket as a direct get of a replicated bucket can answer it: once armed,
-// the next Get of key answers stale, the record as it stood before the writes since, as a copy of
-// the bucket that has not applied them yet answers; every other call, and every read after that
-// one, is the bucket's own. A read from the stream's leader (bus.KeyValue.GetFromLeader) does not
-// go through this handle, as it does not go through a copy.
 type staleOnceKV struct {
 	natsgo.KeyValue
 	key string
@@ -35,14 +30,12 @@ type staleOnceKV struct {
 	served int
 }
 
-// arm makes the next Get of kv.key answer stale.
 func (kv *staleOnceKV) arm(stale natsgo.KeyValueEntry) {
 	kv.mu.Lock()
 	defer kv.mu.Unlock()
 	kv.stale, kv.armed = stale, true
 }
 
-// staleReads is how many reads the stale copy answered.
 func (kv *staleOnceKV) staleReads() int {
 	kv.mu.Lock()
 	defer kv.mu.Unlock()
@@ -62,19 +55,12 @@ func (kv *staleOnceKV) Get(key string) (natsgo.KeyValueEntry, error) {
 	return kv.KeyValue.Get(key)
 }
 
-// legacyEntry is a record read through the bucket's jetstream handle, whose Get takes the test's
-// deadline as its context, as nats.go's older KeyValueEntry, the type a stale copy answers the
-// store's Get with (staleOnceKV): nats.go's older Get takes no context. The two entry types differ
-// only in their operation's type, whose values they number alike.
 type legacyEntry struct{ jetstream.KeyValueEntry }
 
 func (e legacyEntry) Operation() natsgo.KeyValueOp {
 	return natsgo.KeyValueOp(e.KeyValueEntry.Operation())
 }
 
-// passMinutes runs n passes of z a minute apart, the first at the moment fake stands at. It moves
-// fake, the store's clock, to each pass's moment first, so what the store stamps during a pass, a
-// claim among it, is stamped there, as a running loop's store would stamp it.
 func passMinutes(z *summarizer, pub Publisher, logger *logging.Logger, fake *clocktest.Fake, n int) {
 	start := fake.Now()
 	for i := range n {
@@ -103,8 +89,6 @@ func TestASettlementWhoseMarkReadsACopyBehindIsPublishedOnce(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
-			// stampsOn keeps fake stamps and test-give-up IO timeouts, with real backoffs for a
-			// write over the stale copy's revision that loses its compare-and-swap.
 			fake := standingFake()
 			store := openStore(t, conn, WithClock(stampsOn(t, fake)))
 			const (
@@ -180,8 +164,6 @@ func TestAMarkThatFindsNoClaimOnTheLeaderIsLogged(t *testing.T) {
 				if !tc.reclaimed {
 					return
 				}
-				// A stale-before past every claim: the reclaim another listener's pass makes of a
-				// claim it judged stale, which clears the claim and bumps the generation.
 				if reclaimed, err := store.ReclaimSettlement(h.key(), generation, math.MaxInt64); err != nil || !reclaimed {
 					t.Errorf("reclaim the published claim = %t, %v; want it reclaimed", reclaimed, err)
 				}
@@ -225,8 +207,6 @@ func TestASettlementAReArmReplacedAfterItsClaimIsNotPublishedWhileTheCopyIsBehin
 		t.Run(tc.name, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
-			// Both stores use one fake for stamps and the test give-up for IO timeouts. Their
-			// backoffs stay real: a reclaim over the copy behind loses its compare-and-swap.
 			fake := standingFake()
 			store := openStore(t, conn, WithClock(stampsOn(t, fake)))
 			rearming := openStore(t, conn, WithClock(stampsOn(t, fake)))
@@ -239,13 +219,10 @@ func TestASettlementAReArmReplacedAfterItsClaimIsNotPublishedWhileTheCopyIsBehin
 			claimedGeneration := getState(t, store, h.owner, h.repo, h.number, h.sha).Generation
 			key := h.key()
 			original := store.watcher.KV()
-			// The hook reads the claimed record through the bucket's jetstream handle, under the
-			// test's deadline.
 			bucket, ctx := original.WatchHandle(), testnats.Context(t)
 			kv := &staleOnceKV{key: key}
 			rearmed := false
 			kv.KeyValue = &interleavingKV{KeyValue: original.Legacy(), afterUpdate: func(got string, _ []byte, _ uint64) {
-				// The pass's first write of the record is its claim; ClaimStillHeld comes next.
 				if got != key || rearmed {
 					return
 				}

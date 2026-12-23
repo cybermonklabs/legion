@@ -22,11 +22,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// hiddenDocumentStatements is the statements a server sends on the context of a request the
-// document check marked with a document its caller does not read (hidesID), installed on every
-// connection of the server (testServerOptions.tracer): each statement sent on such a context, and
-// those of them whose text or any argument names the marked document, by its id in any spelling or
-// by its address (ref_key).
 type hiddenDocumentStatements struct {
 	mu      sync.Mutex
 	address string
@@ -34,14 +29,11 @@ type hiddenDocumentStatements struct {
 	naming  []string
 }
 
-// markedIDs is every id ctx carries the hidden mark of (markHidden), none where it carries none.
 func markedIDs(ctx context.Context) []string {
 	held, _ := ctx.Value(hiddenKey{}).(hiddenNames)
 	return held.ids
 }
 
-// heard records sql and its arguments where ctx carries the document check's mark: as naming a
-// marked document where its text or an argument names any id ctx marks.
 func (trace *hiddenDocumentStatements) heard(ctx context.Context, sql string, args []any) {
 	marked := markedIDs(ctx)
 	if len(marked) == 0 {
@@ -60,8 +52,6 @@ func (trace *hiddenDocumentStatements) heard(ctx context.Context, sql string, ar
 	}
 }
 
-// take answers the statements heard since the last take, and those of them that name the marked
-// document, and forgets them.
 func (trace *hiddenDocumentStatements) take() (sent, naming []string) {
 	trace.mu.Lock()
 	defer trace.mu.Unlock()
@@ -87,9 +77,6 @@ func (trace *hiddenDocumentStatements) TraceBatchQuery(ctx context.Context, _ *p
 
 func (*hiddenDocumentStatements) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// statementArgumentTexts is each of a statement's arguments as text: a value a driver encodes
-// (driver.Valuer) as the value it encodes, a 16-byte array as its hex, and anything else as fmt
-// prints the value it points to.
 func statementArgumentTexts(args []any) []string {
 	texts := make([]string, 0, len(args))
 	for _, arg := range args {
@@ -115,18 +102,6 @@ func statementArgumentTexts(args []any) []string {
 	return texts
 }
 
-// hiddenStatementFaults walks each route whose path names a document by its id (targetWildcard),
-// test hooks out, through the chain serve builds for it, the route's own handler inside it with
-// each request it is handed recorded. Each of callers sends the private project's document, its id
-// in each of documentIDSpellings, with the caller's own body (no body for most), the route's probe
-// body, a malformed one and the body it takes (validBodies), and sends the same request again for a
-// document that does not exist. It names each fault: a statement sent on the request's context that
-// names the document (hiddenDocumentStatements), or any statement at all on a route silent names; a
-// request that reached the handler without the mark of the document alone (markPathIDHidden); a request
-// that reached the handler where the same request for the missing document did not, or that did not
-// where that one did; and a route no request reached at all, whose walk hears nothing of its
-// handler. Each Idempotency-Key starts with walk, so two walks claim none of each other's keys. It
-// answers the routes walked, the requests sent and the statements heard on their marked contexts.
 func (rig *privateDocumentRig) hiddenStatementFaults(t *testing.T, trace *hiddenDocumentStatements, walk string, callers []documentCaller,
 	silent map[string]bool, serve func(apiRoute) http.Handler,
 ) (faults []string, routes, requests, heard int) {
@@ -195,9 +170,6 @@ func (rig *privateDocumentRig) hiddenStatementFaults(t *testing.T, trace *hidden
 			}
 		}
 		if ran == 0 && route.Sight != sightPath {
-			// A route the sight gate holds on the document's row answers the private document as
-			// it answers a missing one before any handler (holdToSight), which hiddenReached !=
-			// missingReached above holds; on every other route a request must reach it.
 			faults = append(faults, name+": no request of the private project's document reached its handler, so the walk heard nothing of it")
 		}
 	}
@@ -249,8 +221,6 @@ func TestAHiddenDocumentsHandlerReadsNothingOfIt(t *testing.T) {
 		refused, refusedRoutes, _, _ := rig.hiddenStatementFaults(t, trace, "refused", callers[:1], silent, func(apiRoute) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) })
 		})
-		// The fault is written for every route the sight gate does not hold on the document's row
-		// (hiddenStatementFaults); the gate answers the others before any handler.
 		unreached, gateless := 0, 0
 		for _, fault := range refused {
 			if strings.HasSuffix(fault, ": no request of the private project's document reached its handler, so the walk heard nothing of it") {
@@ -269,7 +239,6 @@ func TestAHiddenDocumentsHandlerReadsNothingOfIt(t *testing.T) {
 	})
 
 	t.Run("control: a read of the document past the read by id is heard", func(t *testing.T) {
-		// A route the sight gate admits every full member to, so the document check behind it
 		// hands the unlisted person's request to the handler marked (withinSeenDocument).
 		route := tableRoute(t, "GET /api/v1/me/documents/{id}/read")
 		route.Handler = func(w http.ResponseWriter, r *http.Request) {

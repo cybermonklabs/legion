@@ -8,14 +8,6 @@ import (
 	"testing"
 )
 
-// askBlockScannerCase is one row of testdata/ask-block-scanner.json, the one corpus of the two
-// hand-written block scanners: this package's QuestionBlocks and packages/contracts'
-// readAskBlocks (dispatch-block-reader.ts), whose test reads the same file. A row is a document
-// (Lines, joined by line feeds), the ids of the ask blocks that open in it (IDs), and the rule it
-// holds (Why). Pmdoc says whether Parse holds the row too: the rows it parses without refusing the
-// document (a block with a body and a closing fence) are held to the ask blocks it reads, and the
-// others, openers with no body that a scanner reads and the parser refuses in a write, to the
-// scanners alone.
 type askBlockScannerCase struct {
 	Name  string   `json:"name"`
 	Why   string   `json:"why"`

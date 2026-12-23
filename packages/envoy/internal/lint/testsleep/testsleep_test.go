@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
-// analyzer is the rule over the testdata's census: its list, testdata/sleeps.txt, in place of the
-// embedded one, and helperPackages in place of HelperPackages.
 func analyzer(t *testing.T, helperPackages map[string]string) *analysis.Analyzer {
 	t.Helper()
 	text, err := os.ReadFile(filepath.Join("testdata", "sleeps.txt"))

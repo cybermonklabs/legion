@@ -10,7 +10,6 @@ import (
 // AccessSyncSeconds is the access-sync script's pause between two rounds.
 const AccessSyncSeconds = 30
 
-// accessSync is ScriptsDir's AccessSyncFile.
 var accessSync = template.Must(template.New(AccessSyncFile).Parse(`#!/bin/sh
 # access-sync: the event store's administrator, user default over loopback, every {{.Seconds}} s.
 # It makes the database {{.Database}} while the server has none, before Dispatch's first migration,

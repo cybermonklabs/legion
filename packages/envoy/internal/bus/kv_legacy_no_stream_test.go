@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// legacyOpsNoStream drops exactly the selected method's first operation without
-// calling the real handle. Later operations go to that real bucket with every
-// argument and option unchanged. Its counters establish the fault and resend;
-// only reads of the real bucket below establish the operation's result.
 type legacyOpsNoStream struct {
 	nats.KeyValue
 	method string
@@ -136,7 +132,6 @@ func TestALegacyCreateNoStreamTookIsSentAgainAndStillRefusesALiveKey(t *testing.
 		t.Fatalf("L1 Create: a no-stream create must store its value at the returned revision: revision %d, write %v, sends %d, entry %v, read %v", revision, writeErr, fault.sends, entry, readErr)
 	}
 
-	// The same retry path must not turn Create into an unconditional overwrite.
 	conflicting, conflictFault := legacyNoStreamHandle(base, "Create")
 	_, conflict := conflicting.Create(key, []byte("must not replace the created value"))
 	kept, keptErr := base.Legacy().Get(key)
@@ -163,8 +158,6 @@ func TestALegacyUpdateNoStreamTookIsSentAgainWithItsLastRevision(t *testing.T) {
 		t.Fatalf("L1 Update: a no-stream update must store its value at the returned revision: revision %d, write %v, sends %d, entry %v, read %v", revision, writeErr, fault.sends, entry, readErr)
 	}
 
-	// A stale, nonzero last argument must survive both sends, not become zero or
-	// an unconditional put. The server, not a forwarding record, judges it.
 	conflicting, conflictFault := legacyNoStreamHandle(base, "Update")
 	_, conflict := conflicting.Update(key, []byte("must not replace the updated value"), older)
 	kept, keptErr := base.Legacy().Get(key)
@@ -223,11 +216,6 @@ func TestALegacyPurgeNoStreamTookIsSentAgainAndRemovesHistory(t *testing.T) {
 	legacyNoStreamSentinel(t, base)
 }
 
-// legacyNoStreamStaleDeleteOption sends method, Delete or Purge, at a stale LastRevision through a
-// handle whose first send draws "no response from stream". A valid fence alone cannot detect a
-// dropped option: an unfenced delete or purge would succeed too. Both real revisions of the key
-// stay intact only if the send after the fault still carries LastRevision, which the server
-// judges.
 func legacyNoStreamStaleDeleteOption(t *testing.T, base KeyValue, js nats.JetStreamContext, method string) {
 	t.Helper()
 	const key = "fenced.target"

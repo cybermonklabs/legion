@@ -21,12 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// testOrigins is the one dashboard origin the package's tests read their text at.
 var testOrigins = text.NewOrigins("https://dispatch.example")
 
-// The ids the resolver tests write their items under: one ask a prefix names alone, two an
-// ambiguous prefix names, one comment, and one ask of another issue, which a reference naming
-// this issue must not resolve to.
 const (
 	resolverAsk       = "1a2b3c4d-0000-4000-8000-000000000001"
 	resolverAmbiguous = "5e6f7a8b-0000-4000-8000-000000000001"
@@ -35,14 +31,10 @@ const (
 	resolverElsewhere = "7a7a7a7a-0000-4000-8000-000000000001"
 )
 
-// resolverSource is the id of the nth comment a test indexes text from.
 func resolverSource(n int) string {
 	return fmt.Sprintf("%08d-0000-4000-8000-000000000000", n)
 }
 
-// insertResolverIssue writes one issue of the ACME project under number, which
-// createReferenceIssue numbers 1 for every issue and so writes only one of (issues is unique on
-// (project_key, number)).
 func insertResolverIssue(t *testing.T, tx pgx.Tx, key string, number int) {
 	t.Helper()
 	if _, err := tx.Exec(context.Background(), `
@@ -53,7 +45,6 @@ func insertResolverIssue(t *testing.T, tx pgx.Tx, key string, number int) {
 	}
 }
 
-// storedRefs is every edge stored for one source, in kind then id order.
 func storedRefs(t *testing.T, q store.Queryer, fromKind, fromID string) []Target {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
@@ -347,16 +338,12 @@ func TestABareKeyLeavesALaterBlockMentionInItsOwnBlock(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the comment's block mentions: %v", err)
 	}
-	// A `#b-` fragment names the block id after it (text.EncodeBlockID), so `#b-two` is block
-	// two of the document.
 	want := []string{"b1 -> issue:ACME-1", "b2 -> block:ACME-1/notes#two"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the comment's block mentions are %v; want %v", got, want)
 	}
 }
 
-// rebuildFixture writes, in one committed transaction, the project, issue, spec, question block
-// and ask a rebuild's text cites, and the comment whose text an older grammar stored no edge of.
 func rebuildFixture(t *testing.T, database *store.Store, source, body string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -401,11 +388,8 @@ func TestRebuildAllReadsTheWholeGrammarOfStoredText(t *testing.T) {
 	}
 }
 
-// errResolverRead is the failure every read of a failingQueryer meets.
 var errResolverRead = errors.New("the database is unreachable")
 
-// failingQueryer is a database no read reaches, the failure the resolver answers as nothing
-// resolved.
 type failingQueryer struct{}
 
 func (failingQueryer) Query(context.Context, string, ...any) (pgx.Rows, error) {
@@ -418,7 +402,6 @@ type failingRow struct{}
 
 func (failingRow) Scan(...any) error { return errResolverRead }
 
-// countingHandler counts the records logged at or above error, with the source each names.
 type countingHandler struct {
 	records []string
 }
@@ -490,16 +473,12 @@ func TestAFailedResolverLeavesTheWriteStoringTheTextAsWritten(t *testing.T) {
 	}
 }
 
-// failingScanQueryer is a database whose every read answers one row no scan reads: the failure a
-// candidate reader meets after its query has run rather than at it.
 type failingScanQueryer struct{ failingQueryer }
 
 func (failingScanQueryer) Query(context.Context, string, ...any) (pgx.Rows, error) {
 	return &failingRows{}, nil
 }
 
-// failingRows is one row whose scan fails with errResolverRead. The methods no candidate reader
-// calls are those of the nil pgx.Rows it embeds.
 type failingRows struct {
 	pgx.Rows
 	read bool
@@ -533,9 +512,6 @@ func TestAFailedPrefixReadQuotesNothingAReferenceWrote(t *testing.T) {
 		{"failing its query", failingQueryer{}},
 		{"failing its scan", failingScanQueryer{}},
 	}
-	// Each body writes one short id: a reader whose read fails resolves no later short id of
-	// the body and asks for none, so each kind's reader is reached by a body of its own. The two
-	// bodies of a kind differ in the prefix, its length and its owner.
 	type reference struct {
 		body    string
 		written []string
@@ -613,8 +589,6 @@ func TestAFailedPrefixReadQuotesNothingAReferenceWrote(t *testing.T) {
 		}
 	}
 
-	// The id of a row a prefix's read matches starts with that prefix, so a candidate's error
-	// that quoted its id would quote what the reference wrote.
 	const id = "0c1d2e3f-0000-4000-8000-000000000001"
 	deletedAt := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
 	for _, kind := range []string{"comment", "message"} {
@@ -629,8 +603,6 @@ func TestAFailedPrefixReadQuotesNothingAReferenceWrote(t *testing.T) {
 	}
 }
 
-// loggedErrors is every error a resolver over q logs as it reads body, failing t on a logged
-// error attribute that holds no error.
 func loggedErrors(t *testing.T, q store.Queryer, body string) []error {
 	t.Helper()
 	recorder := &logtest.Recorder{}
@@ -654,8 +626,6 @@ func loggedErrors(t *testing.T, q store.Queryer, body string) []error {
 	return logged
 }
 
-// requireQuotesNone fails t where err does not wrap errResolverRead or its text quotes any of
-// written, the text a reference wrote.
 func requireQuotesNone(t *testing.T, err error, written []string) {
 	t.Helper()
 	if !errors.Is(err, errResolverRead) {
@@ -713,7 +683,6 @@ func TestAnAmbiguousShortIDReadsAsWrittenAndLogsNothing(t *testing.T) {
 	}
 }
 
-// countingQueryer counts every read one resolver makes.
 type countingQueryer struct {
 	store.Queryer
 	reads *int

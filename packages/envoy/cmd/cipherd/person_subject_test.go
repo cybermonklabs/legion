@@ -112,8 +112,6 @@ func TestTheBinaryRevokesAReplacedAccountBySubject(t *testing.T) {
 	machineToken := func() string {
 		return mintMachineToken(t, google, googleKey, pinnedFleetAccount, machineAudience, true, fleetCloudProject, fleetInstanceName)
 	}
-	// The replaced account's own identity token, minted before the move and valid for its hour:
-	// what a departing account still holds once the address is another's.
 	replacedToken := personTokenOf(t, google, googleKey, replacedSub, person)
 
 	replacedBox := newLiveBroker(broker.Addr, proofKey(t))
@@ -122,8 +120,6 @@ func TestTheBinaryRevokesAReplacedAccountBySubject(t *testing.T) {
 	replacedMachine := newLiveBroker(broker.Addr, machineKey)
 	replacedLogin := replacedMachine.approvedMachineLogin(t, machineKey, apiToken, google.URL(), replacedSub)
 
-	// The move, and the holder's first sign-in two seconds after it, before Dispatch's revoke
-	// reaches the broker.
 	time.Sleep(2 * time.Second)
 	holderBox := newLiveBroker(broker.Addr, proofKey(t))
 	holderSignIn := holderBox.exchanged(t, signInForm(personTokenOf(t, google, googleKey, holderSub, person), machineToken(), "ada-holder-box"))

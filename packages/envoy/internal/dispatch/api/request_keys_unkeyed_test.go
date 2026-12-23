@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
 
-// flakyIdentity fails its next `failures` lookups with a 503, as an identity read that met a
-// database restart does, then answers as inner does. The 503 is the identity layer's own
-// (SIGNIN_UNAVAILABLE), since a refusal names a code of apicode's list.
 type flakyIdentity struct {
 	inner    identity.Identity
 	failures atomic.Int32
@@ -30,8 +27,6 @@ func (f *flakyIdentity) Login(r *http.Request) (string, error) {
 	return f.inner.Login(r)
 }
 
-// writeRequest is a write of body to thing as login, under key when key is not empty, its length
-// declared or, with undeclared, left for the server to find as it reads.
 func writeRequest(t *testing.T, thing string, body []byte, login, key string, undeclared bool) *http.Request {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodPost, "/test/"+thing+"/writes", bytes.NewReader(body))
@@ -46,9 +41,6 @@ func writeRequest(t *testing.T, thing string, body []byte, login, key string, un
 	return request
 }
 
-// lookupRig is one write route behind the keyed layer whose handler resolves its caller and
-// stores only once it has one, as a route's handler does, served by an identity whose next
-// lookups fail while told to (flakyIdentity).
 type lookupRig struct {
 	*keyedRig
 	flaky  *flakyIdentity
@@ -96,8 +88,6 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 	t.Parallel()
 	t.Run("the caller lookup fails for a passing reason", func(t *testing.T) {
 		t.Run("control", func(t *testing.T) {
-			// The fallback the layer took before: its lookup fails, and the handler, run with no
-			// key, resolves the caller again and stores the write.
 			rig := newLookupRig(t)
 			body, err := json.Marshal(map[string]any{"n": 2})
 			if err != nil {
@@ -142,7 +132,6 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Run("control", func(t *testing.T) {
-				// The same write with no key runs its handler, as the layer used to run it.
 				rig := newKeyedRig(t, answerRun)
 				response := httptest.NewRecorder()
 				rig.handler.ServeHTTP(response, writeRequest(t, "a", body, "alice", "", undeclared))
@@ -160,33 +149,13 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 		})
 	}
 
-	// Every write row of the table the keyed layer keys (keyedMethod: every POST and PATCH, and
-	// the PUT and DELETE of a /api/v2 route the rules of /api/v2 bind, not of the INFRA-979 tree
-	// or a test hook), each through the chain register mounts it behind
-	// (routeHandler), with its handler replaced by a recorder that resolves no caller, as the
-	// read-only walk builds them (read_only_token_test.go): a keyed write whose caller lookup fails
-	// runs no handler, whichever layer of the row looks first, and its resend under the key, once
-	// the lookup works, runs it once. Each row's control is the fallback the layer took before: the
-	// write handed on with no key, which a row that names OAuth scopes holds back at its scope gate
-	// (gateRouteScopes), a row whose class reads the caller's viewer holds back at the sight gate,
-	// which refuses a caller whose lookup fails before it reads anything of the path
-	// (requestViewer; a row whose path names a document is among these), and every other row runs,
-	// a bearer-only row among them, whose gate leaves a browser to the route's own refusal of one.
-	// The walk's chain is one it builds, so each row is
-	// also sent through the server's own mux with a malformed key, which only the keyed layer
-	// answers (400 KEY_INVALID, before any handler runs): a row register mounted without that layer
-	// fails here. That every write the server mounts is a row of this table is the routes package's
-	// TestAKeyedWriteNeverRunsUnkeyed.
 	t.Run("the caller lookup fails on a write route of the server", func(t *testing.T) {
 		handler, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
-		// TEST-1, open, is the issue every probe path names, so the issue upload's check of its
 		// issue (refuseUploadToAClosedIssue) lets the probe through to the keyed layer.
 		createArtifactIssue(t, handler)
 		flaky := &flakyIdentity{inner: served.deps.Identity}
 		served.deps.Identity = flaky
 		t.Run("control", func(t *testing.T) {
-			// A write row mounted with its handler bare, as register would mount one it forgot to
-			// wrap, answers the malformed key with its handler's own answer, not the keyed layer's.
 			bare := http.NewServeMux()
 			bare.HandleFunc("POST /api/v1/issues/{key}/comments", func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusNoContent)
@@ -211,17 +180,12 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 				ran.Add(1)
 				w.WriteHeader(http.StatusNoContent)
 			}
-			// On a mux of its own, as register mounts it, so the path's values reach every layer.
 			alone := http.NewServeMux()
 			alone.HandleFunc(name, served.routeHandler(route))
-			// The row's probe path, a mark's {kind} the arm its probe body names: a union keyed by
-			// a mark's kind reads the kind from the path (unionProbe).
 			path := routeProbePath(route.Pattern)
 			if _, member, arm, union := unionProbe(route, nil); union && member == "kind" {
 				path = strings.ReplaceAll(path, "{kind}", arm)
 			}
-			// send sends the row's probe under key, none when key is empty, with every caller
-			// lookup failing while failing is set.
 			send := func(key string, failing bool) *httptest.ResponseRecorder {
 				request := httptest.NewRequest(route.Method, path, strings.NewReader(routeProbeBody(route)))
 				request.Header.Set("Content-Type", "application/json")
@@ -277,8 +241,6 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 				}
 			})
 		}
-		// The count is held to the keyed rows the registered server mounts (its own table), so a
-		// walk that skipped a row, or walked none, fails.
 		mounted := 0
 		for _, route := range served.routes() {
 			if keyedMethod(route) {

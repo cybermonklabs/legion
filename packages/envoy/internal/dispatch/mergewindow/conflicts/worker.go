@@ -26,29 +26,18 @@ import (
 // it, and the worker's cache is keyed by it.
 const MethodVersion = 1
 
-// maxQuestions is the most questions one Request, and the most pairs one ForwardMergeRequest,
-// may carry.
 const maxQuestions = 64
 
-// cacheSize is how many answers the worker keeps. An answer is a fact about four immutable
-// commits, so it never goes stale; a restart costs one cold evaluation.
 const cacheSize = 200_000
 
-// An answer names at most maxAnswerFiles files, of at most maxAnswerFileBytes together, and
-// carries at most maxAnswerErrorBytes of error text, so one pull request's thousand conflicting
-// files cannot make a response too large for its batch to be read.
 const (
 	maxAnswerFiles      = 100
 	maxAnswerFileBytes  = 8 << 10
 	maxAnswerErrorBytes = 4 << 10
 )
 
-// maxResponseBytes bounds a response's JSON: JSON escapes a byte into at most six, and 4 KiB per
-// answer covers the keys, the commits and the punctuation between files.
 const maxResponseBytes = maxQuestions*(6*(maxAnswerFileBytes+maxAnswerErrorBytes)+4<<10) + 1<<10
 
-// deadlineMargin is how long before a forward-merge request's deadline the worker writes its
-// response: the time the response has to reach a caller whose call ends at that deadline.
 const deadlineMargin = 5 * time.Second
 
 // Verdict is one question's answer.
@@ -140,7 +129,6 @@ type Proxy struct {
 	CA  string `json:"ca"`
 }
 
-// password is the proxy's password, "" for none or a URL that does not parse.
 func (p *Proxy) password() string {
 	if p == nil {
 		return ""
@@ -153,12 +141,8 @@ func (p *Proxy) password() string {
 	return password
 }
 
-// secrets is every credential of r: its token and its proxy's password.
 func (r remote) secrets() []string { return []string{r.token, r.proxy.password()} }
 
-// parseProxy answers p when it is nil or one git can push through: an absolute http(s) URL with a
-// host and a password, and at least one PEM certificate. A refusal names the field and never its
-// value.
 func parseProxy(p *Proxy) (*Proxy, error) {
 	if p == nil {
 		return nil, nil
@@ -250,23 +234,11 @@ type handler struct {
 	cacheMu        sync.Mutex
 	cache          map[cacheKey]*list.Element
 	lru            list.List
-	// forwarding counts the goroutines that run the pair work of forward-merge requests with a
-	// deadline, work that can outlive its request's response (forwardBy).
-	forwarding sync.WaitGroup
-	// clock is what forwardBy reads a forward-merge request's arrival on and arms its work's deadline
-	// on, both: nil in every handler NewHandler and NewUnchangedHandler make, for the time package's
-	// own clock, and a test's clocktest.Fake in a handler export_test.go's NewHandlerOn makes. It is
-	// set before the handler serves, and never after.
-	clock deadlineClock
-	// observePut is nil but in a handler NewHandlerOn makes, for a test: the put of a forward-merge
-	// request with a deadline (forwardAnswers.put) tells it each pair it was handed an answer for
-	// and whether it kept that answer.
-	observePut func(k int, kept bool)
+	forwarding     sync.WaitGroup
+	clock          deadlineClock
+	observePut     func(k int, kept bool)
 }
 
-// deadlineClock is the part of internal/clock's Clock, with the same signatures, that forwardBy
-// reads (handler.clock), so clock.Real and a clocktest.Fake fit it. The worker builds from the
-// standard library alone (docker/merge-window.Dockerfile), so it imports no clock package.
 type deadlineClock interface {
 	Now() time.Time
 	WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc)
@@ -320,17 +292,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.mux.ServeHTTP(w, r)
 }
 
-// An owner starts with a letter or digit and can include an underscore for a managed user.
-// Neither part starts with '.' or '-', so a clone cannot meet the worker's own directories
-// and neither part reads as a Git option.
 var repoRule = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$`)
 
-// A commit is its whole id in lowercase hex, 40 digits in a SHA-1 repository or 64 in a SHA-256
-// one: no ref name, no abbreviation, nothing an option. The same rule reads the object ids git
-// prints, since a clone takes its origin's object format (repository.objectFormat). It is
-// packages/contracts' COMMIT_ID_PATTERN, the rule envoy's commitid holds every Dispatch route to,
-// spelled here because this package depends on the standard library alone; a test holds the two
-// equal (TestTheWorkersCommitRuleIsTheSharedOne).
 var shaRule = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
 // CheckRepo checks GitHub's owner/name grammar and the conflict worker's clone path rules.
@@ -341,12 +304,6 @@ func CheckRepo(repo string) error {
 	return err
 }
 
-// parseRepo answers repo when it is exactly <owner>/<name>, and an error naming what it is not.
-// Every path and git argument the worker builds from a repository comes from its answer: the
-// value repoRule matched whole, as parseCommit's is the value shaRule matched, so CodeQL's
-// go/command-injection query reads it as checked where it reaches git's argv (the clone's
-// remote.origin.url, execute). A match on a part of repo would check another value than the one
-// that flows.
 func parseRepo(repo string) (string, error) {
 	if !repoRule.MatchString(repo) {
 		return "", errors.New("must be a GitHub owner/name (owner up to 39 characters, name up to 100), with neither part starting with '.' or '-'")
@@ -354,8 +311,6 @@ func parseRepo(repo string) (string, error) {
 	return repo, nil
 }
 
-// parseCommit answers sha when it is a whole commit id, and an error naming field when it is not.
-// Every git argument the worker builds from a commit comes from its answer.
 func parseCommit(field, sha string) (string, error) {
 	if !shaRule.MatchString(sha) {
 		return "", fmt.Errorf("%s is not a whole commit id (40 lowercase hex digits, or 64 for a SHA-256 repository)", field)
@@ -363,7 +318,6 @@ func parseCommit(field, sha string) (string, error) {
 	return sha, nil
 }
 
-// parseConflicts answers req with every field checked, or the first field's error.
 func parseConflicts(req Request) (Request, error) {
 	if len(req.Questions) > maxQuestions {
 		return Request{}, fmt.Errorf("a request carries at most %d questions, and this one carries %d", maxQuestions, len(req.Questions))
@@ -395,7 +349,6 @@ func parseConflicts(req Request) (Request, error) {
 	return checked, nil
 }
 
-// parseForwardMerges answers req with every field checked, or the first field's error.
 func parseForwardMerges(req ForwardMergeRequest) (ForwardMergeRequest, error) {
 	if len(req.Pairs) > maxQuestions {
 		return ForwardMergeRequest{}, fmt.Errorf("a request carries at most %d pairs, and this one carries %d", maxQuestions, len(req.Pairs))
@@ -445,7 +398,6 @@ func respond(w http.ResponseWriter, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 
-// clip cuts s to at most n bytes, at a character boundary.
 func clip(s string, n int) string {
 	if len(s) <= n {
 		return s
@@ -453,7 +405,6 @@ func clip(s string, n int) string {
 	return strings.ToValidUTF8(s[:n], "")
 }
 
-// capFiles answers the first of files, sorted, within an answer's bounds, and how many there are.
 func capFiles(files []string) ([]string, int) {
 	kept := make([]string, 0, min(len(files), maxAnswerFiles))
 	size := 0
@@ -503,16 +454,6 @@ func cacheKeyOf(req Request, q Question) cacheKey {
 	return cacheKey{MethodVersion, req.Repo, req.Base, q.Below, q.Head, q.Protected}
 }
 
-// answerAll fills cached answers before asking Git for the remaining questions. Once the clone
-// holds the request's commits, it readies the repository's base for the request (enterBase). It
-// then lands each distinct (below, head) of the prepared questions (landAll), each in a slot of
-// its own and as many at once as there are slots, because a sub-batch lands its questions' heads
-// one after another: left to the sub-batches, a request's heads would land serially, and a
-// sub-batch whose head another sub-batch is landing would hold its slot while it waits for that
-// landing. It then splits the questions into parallel sub-batches, each of which takes a slot as
-// one frees: with as many sub-batches as slots, every request in flight has sub-batches waiting,
-// so a slot whose sub-batch ends takes the next waiting one instead of idling while the request it
-// served waits on its slowest sub-batch.
 func (h *handler) answerAll(ctx context.Context, req Request, answers []Answer) {
 	pending := make([]int, 0, len(req.Questions))
 	groups := make([][]string, 0, len(req.Questions))
@@ -581,9 +522,6 @@ func (h *handler) answerAll(ctx context.Context, req Request, answers []Answer) 
 	wg.Wait()
 }
 
-// landAll keeps, in repo's kept landings, the landing of each prepared question that repo does
-// not keep yet, each landing within a comparison slot of its own. A landing that fails is not
-// kept, so the sub-batch that judges its question lands it again and answers its error.
 func (h *handler) landAll(ctx context.Context, repo *repository, req Request, prepared []int) {
 	keys := make([]landingKey, len(prepared))
 	for k, idx := range prepared {
@@ -604,8 +542,6 @@ func (h *handler) landAll(ctx context.Context, repo *repository, req Request, pr
 	wg.Wait()
 }
 
-// answerBatch judges one sub-batch of prepared questions within a held comparison slot, re-checking
-// the answer cache first in case another request populated it while waiting for the slot.
 func (h *handler) answerBatch(ctx context.Context, repo *repository, req Request, batch []int, answers []Answer) {
 	toRunIdx := make([]int, 0, len(batch))
 	toRunQ := make([]Question, 0, len(batch))
@@ -628,8 +564,6 @@ func (h *handler) answerBatch(ctx context.Context, repo *repository, req Request
 	}
 }
 
-// finalizeAnswer converts a judge result into an Answer and caches definitive outcomes
-// (including errStackNotUpToDate, which is a fact about the commits; transient errors are not cached).
 func (h *handler) finalizeAnswer(key cacheKey, q Question, res judgeResult) Answer {
 	if errors.Is(res.err, errStackNotUpToDate) {
 		a := errorAnswer(q, res.err)
@@ -645,13 +579,6 @@ func (h *handler) finalizeAnswer(key cacheKey, q Question, res judgeResult) Answ
 	return a
 }
 
-// eachPrepared fetches, together, the commits of groups that the clone of name lacks. Where enter
-// is not "" and the clone then holds some group's commits, it readies the repository's base for a
-// request at enter (enterBase): a comparison request names its base there, and a forward-merge
-// request names none, since its answers read no kept result. It then calls answer with each group
-// whose commits the clone holds, all at once, each within a comparison slot. It calls fail with
-// the error of each group it could not prepare or that found no slot. With no groups it makes no
-// clone.
 func (h *handler) eachPrepared(ctx context.Context, name string, via remote, enter string, groups [][]string, fail func(k int, err error), answer func(k int, repo *repository)) {
 	if len(groups) == 0 {
 		return
@@ -685,10 +612,6 @@ func (h *handler) eachPrepared(ctx context.Context, name string, via remote, ent
 	wg.Wait()
 }
 
-// answer judges q within the comparison slot eachPrepared holds, unless another request cached
-// its answer while this one waited for the slot, and caches the answer. A stack that is not up to
-// date is a fact about its commits, so its error is cached too; any other error is not, and the
-// next request asks git again.
 func (h *handler) answer(ctx context.Context, repo *repository, req Request, q Question) Answer {
 	key := cacheKeyOf(req, q)
 	if a, ok := h.cached(key); ok {
@@ -735,8 +658,6 @@ func (h *handler) remember(key cacheKey, answer Answer) {
 	}
 }
 
-// forwardMerges answers a forward-merge request's pairs (forwardBy), and logs each pair it has no
-// answer for and how long the answers took, up to the moment the response is written.
 func (h *handler) forwardMerges(w http.ResponseWriter, r *http.Request) {
 	var raw ForwardMergeRequest
 	if !decode(w, r, &raw) {
@@ -760,14 +681,6 @@ func (h *handler) forwardMerges(w http.ResponseWriter, r *http.Request) {
 	respond(w, response)
 }
 
-// forwardBy answers each pair of req, in the request's order (forwardAll), by req.Deadline as
-// ForwardMergeRequest says, reading the moment the request arrived, and making the context that
-// ends at the moment to answer by, on h.clock. Where it has a moment to answer by still ahead, the
-// pair work, prepareAll's fetch included, runs on a goroutine of its own (h.forwarding), under that
-// context: work that still waits for the fetch lock, the store, a comparison slot, another
-// request's re-merge of the same merge, or a git, is off the response's path, and stops at its
-// next point of cancellation. The answers are taken (forwardAnswers) once every pair has one or
-// that context has ended, whichever comes first.
 func (h *handler) forwardBy(ctx context.Context, req ForwardMergeRequest) []ForwardMergeAnswer {
 	now, withDeadline := time.Now, context.WithDeadline
 	if h.clock != nil {
@@ -798,26 +711,14 @@ func (h *handler) forwardBy(ctx context.Context, req ForwardMergeRequest) []Forw
 	return answers.take(req.Pairs, req.Deadline)
 }
 
-// forwardAnswers collects the answers of a forward-merge request's pairs from the pair work, which
-// runs under work and can go on after the response is written (forwardBy). An answer counts only
-// where put has it while work is live: once work has ended, a pair's answer comes too late, the
-// error of the work that end stopped among them, and the pair has the error answer that names the
-// deadline (take).
 type forwardAnswers struct {
-	// work is the pair work's context, nil where no work runs, and then nothing puts.
-	work context.Context
-	// observe is the handler's observePut, nil in production.
+	work     context.Context
 	observe  func(k int, kept bool)
 	mu       sync.Mutex
 	answers  []ForwardMergeAnswer
 	answered []bool
 }
 
-// put keeps a, pair k's answer, unless work has ended. It reads work's end under the lock take
-// holds, and a pair's work that work's end stopped answers that end only once work.Err() reports
-// it, so put drops such an answer whether it comes before take or after. Once it has let the lock
-// go, it tells observe, where set, whether it kept a: what observe does decides nothing put keeps,
-// and holds up neither take nor another pair's put.
 func (c *forwardAnswers) put(k int, a ForwardMergeAnswer) {
 	c.mu.Lock()
 	kept := c.work.Err() == nil
@@ -830,10 +731,6 @@ func (c *forwardAnswers) put(k int, a ForwardMergeAnswer) {
 	}
 }
 
-// take answers each pair's answer, in order, with an error answer for each of pairs that has none,
-// naming deadline, the request's, and the moment the worker answers by; it makes that error once,
-// at the first such pair. Its caller calls it once the pair work has returned or work has ended,
-// so put writes nothing after it, and that caller reads the answers with no lock.
 func (c *forwardAnswers) take(pairs []ForwardMergePair, deadline time.Time) []ForwardMergeAnswer {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -851,13 +748,6 @@ func (c *forwardAnswers) take(pairs []ForwardMergePair, deadline time.Time) []Fo
 	return c.answers
 }
 
-// forwardAll answers each pair of req at req.Base, handing put each pair's index and answer once,
-// from several goroutines at once. It fetches the commits of each pair and of the base, and
-// moves no recorded base (enterBase): a forward-merge answer reads req.Base alone, and its
-// re-merge verdicts are kept by merge SHA, so it needs no kept result of a base. The evaluator
-// asks a stacked layer's pairs at the head of the layer below it, which need not descend from the
-// recorded base: a move there would clear every comparison's kept results, and the next
-// comparison would move the base back.
 func (h *handler) forwardAll(ctx context.Context, req ForwardMergeRequest, put func(k int, a ForwardMergeAnswer)) {
 	groups := make([][]string, len(req.Pairs))
 	for k, pair := range req.Pairs {

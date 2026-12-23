@@ -6,15 +6,8 @@ import (
 	"testing"
 )
 
-// 20261108015800 takes the pending list off issues_search, the index the keyword search's issue
-// arm reads (api/search.go, searchKeywordLegs).
 const issuesSearchFastupdate = 20261108015800
 
-// issuesSearchPending is how many pages of pending entries issues_search is carrying, read by
-// emptying the list: gin_clean_pending_list answers the pages it moved into the index, so a call
-// over an index that batches nothing answers 0 whatever has just been written to it. It is the
-// one reading of a GIN pending list a test can take without pageinspect, which this database
-// does not install.
 func issuesSearchPending(t *testing.T, ctx context.Context, store *Store) int {
 	t.Helper()
 	var pages int
@@ -24,9 +17,6 @@ func issuesSearchPending(t *testing.T, ctx context.Context, store *Store) int {
 	return pages
 }
 
-// writeIssuesForTheIndex writes enough issues, each with a body of its own words, to put more
-// than one page of entries into a GIN index that batches them. A pending list fills by bytes, so
-// the text is what makes the pages, not the row count.
 func writeIssuesForTheIndex(t *testing.T, ctx context.Context, store *Store, from, count int) {
 	t.Helper()
 	for number := from; number < from+count; number++ {
@@ -35,16 +25,6 @@ func writeIssuesForTheIndex(t *testing.T, ctx context.Context, store *Store, fro
 	}
 }
 
-// holdAutovacuumOffIssues turns autovacuum off on issues in the test's own database, so the
-// test's own gin_clean_pending_list is the one thing that empties issues_search's pending list.
-// An autovacuum worker's ANALYZE of a table empties every GIN index's pending list on it
-// (PostgreSQL's ginvacuumcleanup, analyze_only in an autovacuum worker; an ANALYZE a client runs
-// does not), and 200 new issues are past autovacuum's analyze threshold, 50 rows plus a tenth of
-// the table. A worker that reached the test's database between its writes and its reading
-// emptied the list first, and the reading answered 0 for a list the writes had filled: both
-// tests below failed so on envoy-go-race (jobs 138920817554 and 139054538161).
-// autovacuum_enabled = false stops autovacuum's VACUUM and its ANALYZE of the table, all but an
-// anti-wraparound vacuum, which a clone seconds old never needs.
 func holdAutovacuumOffIssues(t *testing.T, ctx context.Context, store *Store) {
 	t.Helper()
 	if _, err := store.Pool.Exec(ctx, `alter table issues set (autovacuum_enabled = false)`); err != nil {
@@ -81,7 +61,6 @@ func TestIssuesSearchFastupdateMigrationStopsTheIndexBatchingItsWrites(t *testin
 		t.Errorf("issues_search held %d pages of pending entries after the migration, want none", pages)
 	}
 
-	// The control: the same index batching again, and the same writes.
 	if _, err := store.Pool.Exec(ctx, `alter index issues_search set (fastupdate = on)`); err != nil {
 		t.Fatalf("turn fastupdate back on: %v", err)
 	}
@@ -107,8 +86,6 @@ func TestIssuesSearchFastupdateMigrationEmptiesTheListItInherits(t *testing.T) {
 		`select gin_clean_pending_list('issues_search') > 0`).Scan(&pending); err != nil {
 		t.Fatalf("read the inherited pending list: %v", err)
 	}
-	// gin_clean_pending_list emptied the list to read it, so the rows are written again to leave
-	// the migration one to inherit.
 	writeIssuesForTheIndex(t, ctx, store, 1001, 200)
 	if !pending {
 		t.Fatalf("the schema before the migration batched nothing, so this test decides nothing")

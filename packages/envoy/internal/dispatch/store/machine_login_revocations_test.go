@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// recordedMachineLoginRevocation records, in a transaction of its own, that Dispatch owes the
-// broker the revocation of email's machine logins, as a removal does in its own. It is
-// storetest.RecordMachineLoginRevocation for this package's own tests, which cannot import
-// storetest (it imports this package).
 func recordedMachineLoginRevocation(t *testing.T, database *Store, email string) {
 	t.Helper()
 	ctx := context.Background()
@@ -32,11 +28,6 @@ func recordedMachineLoginRevocation(t *testing.T, database *Store, email string)
 	}
 }
 
-// claimEndingAfter stages email's claim so the window of the given length from it ends span past
-// the database's clock as the staging statement reads it (clock_timestamp()): it sets tried_at to
-// that clock, less window, plus span, and answers the window's end, tried_at and window, as the
-// database reads it. It is the stage of a window row on the database's clock for Claim's retry
-// window and Sendable's (judgedAroundTheCall), and stages afresh what a claim stamped since.
 func claimEndingAfter(t *testing.T, database *Store, email string, window, span time.Duration) time.Time {
 	t.Helper()
 	var end time.Time
@@ -91,7 +82,6 @@ func TestARemovalRecordedAgainIsNotSettledByAnEarlierClaim(t *testing.T) {
 	record()
 	claimedAt := databaseNow(t, database.Pool)
 	revocations.judgeAt = &claimedAt
-	// The first claim's window does not decide it: the row was never tried (tried_at is null).
 	claimed, err := revocations.Claim(ctx, time.Minute, 5)
 	if err != nil || len(claimed) != 1 || claimed[0].Email != email {
 		t.Fatalf("Claim after the removal = %+v, %v; want %s's one revocation", claimed, err, email)
@@ -118,8 +108,6 @@ func TestARemovalRecordedAgainIsNotSettledByAnEarlierClaim(t *testing.T) {
 		t.Fatalf("Owing(%s) = %t at generation %d, %v; want owed at %d", email, owed, generation, err, claimed[0].Generation+1)
 	}
 
-	// Past the window: tried_at aged two minutes back on the database's clock, so a minute's window
-	// has passed whatever time the machine takes, and more time only ages it further.
 	if _, err := database.Pool.Exec(ctx, `update machine_login_revocations set tried_at = now() - interval '2 minutes'`); err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +265,6 @@ func TestARecordOfAMachineLoginRevocationTakesThePersonsApprovalLock(t *testing.
 	if owed, err := HoldMachineLoginApprovals(ctx, inFlight, email); err != nil || owed {
 		t.Fatalf("an approval of erin's with nothing owed = owed %t, %v; want it to hold her approval lock", owed, err)
 	}
-	// The bound only ends a record that waits; one that does not answers at once.
 	bounded := testwait.Context(t)
 	if err := RecordMachineLoginRevocation(bounded, begin(), email); !errors.Is(err, ErrMachineLoginApprovalInFlight) {
 		t.Fatalf("a record while an approval of erin's holds her approval lock = %v, want ErrMachineLoginApprovalInFlight at once", err)

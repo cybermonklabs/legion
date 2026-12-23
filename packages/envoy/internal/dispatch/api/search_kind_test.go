@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// seedKindSearchCorpus seeds one issue of its own project whose five indexed kinds all match the
-// one word "astrolabe": the issue by its title, its primary document by its spec, and a comment,
-// an ask and a message by their text. A query for that word therefore matches one row of every
-// kind, so a kind named in the request is told apart from the four rows it leaves out.
 func seedKindSearchCorpus(t *testing.T, handler http.Handler, project, title string) searchCorpus {
 	t.Helper()
 	issue := createInteractionIssue(t, handler, project, title, "The astrolabe measures altitude.\n")
@@ -45,7 +41,6 @@ func seedKindSearchCorpus(t *testing.T, handler http.Handler, project, title str
 	}
 }
 
-// kindOf is each kind's one row of seedKindSearchCorpus, by kind.
 func kindOf(corpus searchCorpus) map[string]string {
 	return map[string]string{
 		"issue":    corpus.issueKey,
@@ -56,7 +51,6 @@ func kindOf(corpus searchCorpus) map[string]string {
 	}
 }
 
-// resultKinds is the kind of each hit, in the order the page lists them.
 func resultKinds(results []displaymodel.SearchResult) []string {
 	kinds := make([]string, 0, len(results))
 	for _, result := range results {
@@ -65,10 +59,6 @@ func resultKinds(results []displaymodel.SearchResult) []string {
 	return kinds
 }
 
-// kindsPresent is the kinds a page holds, sorted. A test about which kinds a search ranks says
-// nothing about the order they come back in: every match is ranked on one list, by the rank fusion
-// of its BM25 and meaning lists at the present (searchBM25FusedSQL) and by one weighted score at a
-// cut (searchFusedSQL), so what leads is the best match and not the first kind.
 func kindsPresent(results []displaymodel.SearchResult) []string {
 	return slices.Sorted(slices.Values(resultKinds(results)))
 }
@@ -290,8 +280,6 @@ func TestSearchKindFilterIsLiteralSQLThatBindsNothing(t *testing.T) {
 	kinds, _ := parseSearchKinds([]string{"ask"})
 	statements := kinds.statements()
 	every := searchKinds(0).statements()
-	// Binding nothing is read as binding what the unfiltered statement binds: the filter adds no
-	// parameter of its own, whatever numbers the statement already carries.
 	if got, want := highestParameter(statements.keyword), highestParameter(every.keyword); got != want {
 		t.Fatalf("the keyword statement over one kind binds up to $%d, every kind's up to $%d", got, want)
 	}
@@ -300,8 +288,6 @@ func TestSearchKindFilterIsLiteralSQLThatBindsNothing(t *testing.T) {
 			t.Fatalf("the bm25 read on path %d over one kind binds up to $%d, every kind's up to $%d", path, got, want)
 		}
 	}
-	// The three meaning statements are the three project scopes, each over this set's kinds, so
-	// each is compared with the unfiltered text of its own scope.
 	meanings := [...][2]string{
 		{statements.meaningEvery, every.meaningEvery},
 		{statements.meaningScoped, every.meaningScoped},
@@ -318,15 +304,11 @@ func TestSearchKindFilterIsLiteralSQLThatBindsNothing(t *testing.T) {
 	if !strings.Contains(statements.keyword, "kind in ('issue', 'document', 'comment', 'message')") {
 		t.Fatal("the keyword statement does not carry the kinds it leaves out as literal SQL")
 	}
-	// The bm25 read keeps the kinds the search asks for, so its depth is theirs alone.
 	for path := range searchBM25Paths {
 		if !strings.Contains(statements.bm25Read[path], "s.kind in ('ask')") {
 			t.Fatalf("the bm25 read on path %d does not carry the kind it asks for as literal SQL", path)
 		}
 	}
-	// The set that leaves nothing out runs the statements with no kind filter at all: statements()
-	// builds every set the same way, and an empty exclusion writes none, so a search naming no kind
-	// runs text that filters no kind, in each of the three scopes and its bm25 read.
 	fields := every.fields()
 	for _, text := range append(fields[:], searchStatementField{"bm25Read wide", every.bm25Read[searchBM25Wide]},
 		searchStatementField{"bm25Read narrow", every.bm25Read[searchBM25Narrow]}) {
@@ -336,8 +318,6 @@ func TestSearchKindFilterIsLiteralSQLThatBindsNothing(t *testing.T) {
 	}
 }
 
-// highestParameter is the largest $n a statement names, so two statements can be compared for
-// what they bind without pinning a number this package's own statements may renumber.
 func highestParameter(statement string) int {
 	highest := 0
 	for _, match := range regexp.MustCompile(`\$(\d+)`).FindAllStringSubmatch(statement, -1) {

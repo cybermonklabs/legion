@@ -19,22 +19,10 @@ import (
 
 var epoch = time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
 
-// childEnv tells the re-executed test binary to run the child its parent names
-// (TestAMoveWhoseFunctionNeverReturnsChild, TestAStartedMoveThatGivesUpChild), each of which skips
-// in an ordinary run.
 const childEnv = "CLOCKTEST_CHILD"
 
-// childTimeout is the -timeout TestAStartedMoveThatGivesUpFailsTheTestByName gives its child: the
-// child's join gives up 5 s into the run, 30 s (the shared wait's margin) before its deadline. The
-// join's failure names its last reading of the move, so the 5 s is room, on a loaded machine, for
-// the child to start and for its move to fire the timer and wait for the function before the join
-// gives up; a join that gave up as it began could read the move before it waits and fail with
-// another line.
 const childTimeout = "35s"
 
-// moveChildTimeout is the -timeout TestAMoveGivesUpNamingAFunctionThatNeverReturns gives its child:
-// the margin itself, so the child's move gives up as it begins, 30 s before the deadline where Go's
-// alarm would end it. The move's give-up names no reading, so the child needs no room before it.
 const moveChildTimeout = "30s"
 
 // A move waits for each AfterFunc's function through the wait the tests share: under a short
@@ -42,8 +30,6 @@ const moveChildTimeout = "30s"
 // alarm, with a panic whose text, written to stderr at once as well, names the timer's deadline
 // and the move's target (TestAMoveWhoseFunctionNeverReturnsChild).
 func TestAMoveGivesUpNamingAFunctionThatNeverReturns(t *testing.T) {
-	// The child is waited for through Returns, and runs on testwait.Context, which ends it where
-	// that wait gives up, so this row cannot outlast its own binary's deadline.
 	child := exec.CommandContext(testwait.Context(t), os.Args[0], "-test.run=^TestAMoveWhoseFunctionNeverReturnsChild$", "-test.timeout="+moveChildTimeout, "-test.v")
 	child.Env = append(os.Environ(), childEnv+"=1")
 	var stdout, stderr bytes.Buffer
@@ -73,8 +59,6 @@ func TestAMoveGivesUpNamingAFunctionThatNeverReturns(t *testing.T) {
 // move on the test goroutine does, panics at that wait's give-up and ends the child; a join whose
 // reading does not name the function the move waits for fails the line the row reads.
 func TestAStartedMoveThatGivesUpFailsTheTestByName(t *testing.T) {
-	// As in TestAMoveGivesUpNamingAFunctionThatNeverReturns, the child is waited for through
-	// Returns and runs on testwait.Context, so this row cannot outlast its own binary's deadline.
 	child := exec.CommandContext(testwait.Context(t), os.Args[0], "-test.run=^TestAStartedMoveThatGivesUpChild$", "-test.timeout="+childTimeout, "-test.v")
 	child.Env = append(os.Environ(), childEnv+"=1")
 	var stdout, stderr bytes.Buffer
@@ -97,7 +81,6 @@ func TestAStartedMoveThatGivesUpFailsTheTestByName(t *testing.T) {
 	}
 }
 
-// contextEnding is how a context ended: its Err and its Cause, printed by name.
 type contextEnding struct{ err, cause error }
 
 func (e contextEnding) String() string { return fmt.Sprintf("Err %v, Cause %v", e.err, e.cause) }

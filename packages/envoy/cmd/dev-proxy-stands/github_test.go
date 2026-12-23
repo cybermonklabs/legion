@@ -119,9 +119,6 @@ func TestAStandTokenIsRefusedPastItsLifetime(t *testing.T) {
 	}
 }
 
-// serveStands serves the stands o names in this process, as the command does once it has read its
-// flags, answers the report serve printed, and stops them when the row ends. It is for a row whose
-// stands run on a clock the row moves, which the compiled binary cannot be given.
 func serveStands(t *testing.T, o options) report {
 	t.Helper()
 	r, w, err := os.Pipe()
@@ -220,7 +217,6 @@ func TestTheGitHubStandsServeOneStandInOverPlainAndTLS(t *testing.T) {
 		}
 		return answer.Token
 	}
-	// statuses at write is past the stand's own map, so this mint is the flag's.
 	statusWriter := mint(`{"repositories":["proofs"],"permissions":{"statuses":"write"}}`)
 	reader := mint(`{"repositories":["proofs"],"permissions":{"metadata":"read"}}`)
 
@@ -414,8 +410,6 @@ func TestTheRepositoryAndPersonalTokenFlagsRefuseWhatTheyCannotRead(t *testing.T
 	}
 }
 
-// mintedToken mints, at the plain github stand, a token of every repository of one installation,
-// the call the broker's minter makes, and answers it.
 func mintedToken(t *testing.T, url string, installation int) string {
 	t.Helper()
 	status, body := mintAt(t, url, installation, `{}`)
@@ -428,8 +422,6 @@ func mintedToken(t *testing.T, url string, installation int) string {
 	return answer.Token
 }
 
-// githubCallsOf is every call the GitHub stand answered, in order, read at the report's
-// github_calls_url.
 func githubCallsOf(t *testing.T, url string) []proxyrulestest.GitHubCall {
 	t.Helper()
 	var calls []proxyrulestest.GitHubCall
@@ -437,8 +429,6 @@ func githubCallsOf(t *testing.T, url string) []proxyrulestest.GitHubCall {
 	return calls
 }
 
-// mintAt makes one access_tokens request of one installation, the call the broker's minter
-// makes, and answers its status and body.
 func mintAt(t *testing.T, url string, installation int, asked string) (int, string) {
 	t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost,
@@ -449,8 +439,6 @@ func mintAt(t *testing.T, url string, installation int, asked string) (int, stri
 	return send(t, http.DefaultClient, request)
 }
 
-// callGitHub makes one call of the GitHub stand with token as its bearer, none for "", and
-// answers its status and body.
 func callGitHub(t *testing.T, client *http.Client, url, method, path, token string) (int, string) {
 	t.Helper()
 	var body io.Reader
@@ -467,7 +455,6 @@ func callGitHub(t *testing.T, client *http.Client, url, method, path, token stri
 	return send(t, client, request)
 }
 
-// send makes one request and answers its status and its body, trimmed.
 func send(t *testing.T, client *http.Client, request *http.Request) (int, string) {
 	t.Helper()
 	answer, err := client.Do(request)
@@ -482,8 +469,6 @@ func send(t *testing.T, client *http.Client, request *http.Request) (int, string
 	return answer.StatusCode, strings.TrimSpace(string(read))
 }
 
-// trustingTheStands is a client that trusts the stands' authority alone, as a command behind the
-// proxy trusts the certificate the proxy presents for a bound host.
 func trustingTheStands(t *testing.T, caFile string) *http.Client {
 	t.Helper()
 	pem, err := os.ReadFile(caFile)

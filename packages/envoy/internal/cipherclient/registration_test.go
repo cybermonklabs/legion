@@ -1,13 +1,3 @@
-// packages/envoy/internal/cipherclient/registration_test.go
-//
-// A pod's trade can reach the broker before the registration that lets that pod write under its
-// session name does: its daemon registers at the claim, a session's watch at the pod's creation,
-// and either registrar can be down for minutes. The broker refuses that trade invalid_grant with
-// an error_description beginning pod_session_not_registered:, and that one refusal is never final:
-// the renewal loop trades again, 15 s doubling to 5 minutes, for as long as its caller runs, and
-// says so once, naming the session, and again every 30 minutes while it lasts. Every other
-// refusal stays as final as it was.
-
 package cipherclient
 
 import (
@@ -24,15 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// registeredSession is the session name a pod of these tests trades under, and landedToken the
-// access token the stub answers once the session is registered.
 const (
 	registeredSession = "implementer-g1"
 	landedToken       = "token-once-registered"
 )
 
-// unregisteredAnswer is the broker's refusal of a pod whose session no registration names yet,
-// in the broker's own words (internal/cipher/oauth, registeredPodSession).
 func unregisteredAnswer(session string) (int, map[string]any) {
 	return 400, map[string]any{
 		"error": "invalid_grant",
@@ -41,11 +27,6 @@ func unregisteredAnswer(session string) (int, map[string]any) {
 	}
 }
 
-// waitingClock is the client's clock and its waits in one: every wait the loop asks for passes at
-// once and moves the clock by its length, and is recorded, so a loop that waits for hours runs at
-// the test's speed. Once stop has ended a wait never passes, so the loop ends on its context
-// rather than trading again. Its methods hold mu, so a stand-in's handler reads the clock from a
-// goroutine of its own.
 type waitingClock struct {
 	mu    sync.Mutex
 	now   time.Time
@@ -87,10 +68,6 @@ func (c *waitingClock) Waits() []time.Duration {
 	return slices.Clone(c.waits)
 }
 
-// waitForRegistration runs a pod's renewal loop against a broker that refuses its session
-// refusals times as unregistered and then answers it, on a transport of t's own, and reports the
-// token the loop handed its caller, the error it ended with, every trade the broker saw, the waits
-// between them, and what the loop logged.
 func waitForRegistration(t *testing.T, refusals int) (*Token, error, []stubRequest, []time.Duration, []slog.Record) {
 	t.Helper()
 	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
@@ -119,7 +96,6 @@ func waitForRegistration(t *testing.T, refusals int) (*Token, error, []stubReque
 	return landed, err, broker.Requests(), clock.waits, logged.Records()
 }
 
-// unregisteredLines is the records that say the broker has no registration for the session yet.
 func unregisteredLines(records []slog.Record) []slog.Record {
 	var lines []slog.Record
 	for _, record := range records {
@@ -137,7 +113,6 @@ func unregisteredLines(records []slog.Record) []slog.Record {
 	return lines
 }
 
-// unregisteredLogLine is what the loop logs while the broker has no registration for its session.
 const unregisteredLogLine = "the secrets broker has no registration for this pod's session yet; trading again until it lands"
 
 // TestAPodTradesOnceItsSessionIsRegistered: the broker refuses the pod's session seven times as
@@ -203,8 +178,6 @@ func TestAnUnregisteredSessionIsLoggedAgainEveryHalfHour(t *testing.T) {
 	}
 }
 
-// waitedOf is a line's own `waited` attribute: how long the loop had been waiting for the
-// registration when it wrote that line, on the loop's clock rather than the record's wall time.
 func waitedOf(record slog.Record) time.Duration {
 	var waited time.Duration
 	record.Attrs(func(attr slog.Attr) bool {

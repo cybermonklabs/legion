@@ -133,8 +133,6 @@ func TestSearchTaskCommentOrigins(t *testing.T) {
 			if !bytes.Equal(got, ordinary) {
 				t.Fatalf("context-aware tree changed ordinary DisplaySnippetJSON bytes:\n%s\n%s", got, ordinary)
 			}
-			// Negative eligibility cases still need an exact HTML node to decide. Otherwise
-			// a cut that lost the comment would make a false-task/trailing-text row vacuous.
 			count := 1
 			switch record.Name {
 			case "sql-start-inside-comment", "ask-sql-start-inside-comment",
@@ -168,9 +166,6 @@ func TestSearchTaskCommentOriginsRejectsBrokenProvenance(t *testing.T) {
 	}
 	raw := string(input)
 	marked := strings.Replace(raw, "zqorigin", snippetStart+"zqorigin"+snippetStop, 1)
-	// The headline PostgreSQL writes for this source (main.json): the matched words alone, which
-	// the cut sets back into the whole source with its provenance. A headline holding the
-	// comment's bytes would be read alone, with none, and so test only the untraceable case below.
 	headline := snippetStart + "zqorigin" + snippetStop + " follows this task"
 	cut := SearchSnippet(headline, raw, snippetStart, snippetStop, DisplayLatest)
 	if cut.Markdown != marked || len(cut.sourcePieces()) == 0 {
@@ -195,7 +190,6 @@ func TestSearchTaskCommentOriginsRejectsBrokenProvenance(t *testing.T) {
 			t.Errorf("broken origin source %+v succeeded", source)
 		}
 	}
-	// A headline read alone, or a comment spanning a gap in provenance, is not guessed eligible.
 	for _, untraceable := range []SearchCut{
 		{Markdown: cut.Markdown},
 		{Markdown: cut.Markdown, pieces: []sourcePiece{{0, 10, 0}, {11, len(cut.Markdown), 11}}},

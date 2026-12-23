@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// sha256Commit and sha256Parent are commits of a SHA-256 repository, whose commits, trees and
-// parents GitHub names in 64 lowercase hex digits.
 var (
 	sha256Commit = strings.Repeat("c7", 32)
 	sha256Parent = strings.Repeat("d8", 32)

@@ -1,9 +1,5 @@
 package store
 
-// export_test.go lends the external test package store_test the parts of this package's tests
-// its rows read. store_test holds the tests that import packages which import this one, such as
-// api, and so cannot be tests of this package.
-
 // The helpers this package's own tests migrate a database with.
 var (
 	OpenEmptyTestStore = openEmptyTestStore

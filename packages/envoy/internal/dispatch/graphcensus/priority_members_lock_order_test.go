@@ -17,31 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Two transactions that write what priority_members follows, held open and committed at once
-// (store/migrations/20261206010101_priority_members_fields_trigger.up.sql, the lock commentary).
-// Each test fires the deferred triggers of each transaction, one constraint at a time with `set
-// constraints … immediate`, so that one of them holds priority_members_lock when a trigger of the
-// other asks for it, and then commits both at once behind one barrier. Both commits must succeed,
-// and the census of priority_members then reads no difference from the walk. What each test holds:
-//
-//   - TestAStatusPatchAndACommentOfOneSessionCommitAtOnce: a status patch and a comment of one
-//     session on two issues. The triggers of both take the lock shared, beside each other, and the
-//     comment's title trigger takes it before the session's title row, so the patch waits for that
-//     row while the comment waits for nothing the patch holds.
-//   - TestAChildMadeUnderAMemberAndACommentOfOneSessionCommitAtOnce: a child made under a member
-//     and a comment of one session on two issues. The child's recompute holds the lock exclusive,
-//     and the comment's title trigger waits for it before it locks the session's title row, so the
-//     comment holds nothing the child's transaction waits for.
-//   - TestATransactionThatTakesTheLockSharedAndThenExclusiveTakesItExclusiveFirst: transactions
-//     that queue a trigger that takes the lock shared and then one that takes it exclusive. The
-//     later trigger's twin marks the transaction, so the first trigger takes the lock exclusive and
-//     no commit asks to raise a shared hold.
-//
-// Each test's own comment names its negative control: the change of the schema under which its
-// order deadlocks.
-
-// lockOrderSession is the one session every event of these tests is written by. Each event stamps
-// a title, so its insert fires events_session_title, which upserts this session's row.
 const lockOrderSession = "ses_lock_order"
 
 var lockOrderActor = model.Actor{
@@ -49,8 +24,6 @@ var lockOrderActor = model.Actor{
 	Origin: &model.ActorOrigin{SessionTitle: "The lock-order session"},
 }
 
-// openLockOrderStore is a store of the test's own with project and one live priority, both named
-// for the test.
 func openLockOrderStore(t *testing.T, project, priority string) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
@@ -59,8 +32,6 @@ func openLockOrderStore(t *testing.T, project, priority string) *store.Store {
 	return database
 }
 
-// lockOrderMember is a new issue of project that states priority itself, so priority_members holds
-// its row before the test's transactions begin.
 func lockOrderMember(t *testing.T, database *store.Store, project string, number int, priority string) string {
 	t.Helper()
 	key := insertPriorityIssue(t, database, project, number, nil)
@@ -68,8 +39,6 @@ func lockOrderMember(t *testing.T, database *store.Store, project string, number
 	return key
 }
 
-// beginLockOrder opens one of the two transactions, rolled back when the test ends unless it
-// committed.
 func beginLockOrder(t *testing.T, ctx context.Context, database *store.Store) pgx.Tx {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
@@ -80,7 +49,6 @@ func beginLockOrder(t *testing.T, ctx context.Context, database *store.Store) pg
 	return tx
 }
 
-// lockOrderExec runs one statement of a transaction, failing the test on its error.
 func lockOrderExec(t *testing.T, ctx context.Context, tx pgx.Tx, what, sql string, args ...any) {
 	t.Helper()
 	if _, err := tx.Exec(ctx, sql, args...); err != nil {
@@ -88,8 +56,6 @@ func lockOrderExec(t *testing.T, ctx context.Context, tx pgx.Tx, what, sql strin
 	}
 }
 
-// appendTitled appends an event of lockOrderSession to issueKey through the broker, as every
-// server path appends one: the event's insert and then the update of its issue, in one statement.
 func appendTitled(t *testing.T, ctx context.Context, tx pgx.Tx, issueKey, eventType string) {
 	t.Helper()
 	key := issueKey
@@ -100,15 +66,11 @@ func appendTitled(t *testing.T, ctx context.Context, tx pgx.Tx, issueKey, eventT
 	}
 }
 
-// fireNow fires the pending events of one deferred constraint trigger of tx at once.
 func fireNow(t *testing.T, ctx context.Context, tx pgx.Tx, constraint string) {
 	t.Helper()
 	lockOrderExec(t, ctx, tx, "fire "+constraint, `set constraints `+constraint+` immediate`)
 }
 
-// fireBehind fires the pending events of one deferred constraint trigger of waiter on a goroutine
-// of its own, and returns once they have run or once waiter queues behind a lock holder holds. The
-// wait that waits for the firing's end is the caller's to run before it commits waiter.
 func fireBehind(t *testing.T, ctx context.Context, holder, waiter pgx.Tx, constraint string) func() error {
 	t.Helper()
 	fired := make(chan error, 1)
@@ -132,16 +94,12 @@ func fireBehind(t *testing.T, ctx context.Context, holder, waiter pgx.Tx, constr
 	}
 }
 
-// lockOrderCommit is one of the transactions commitAtOnce commits: before, where not nil, is what
-// it waits for before its commit.
 type lockOrderCommit struct {
 	name   string
 	tx     pgx.Tx
 	before func() error
 }
 
-// commitAtOnce commits every transaction at once, behind one barrier, and fails the test naming
-// each one whose wait or commit failed.
 func commitAtOnce(t *testing.T, ctx context.Context, commits ...lockOrderCommit) {
 	t.Helper()
 	start := make(chan struct{})
@@ -174,7 +132,6 @@ func commitAtOnce(t *testing.T, ctx context.Context, commits ...lockOrderCommit)
 	}
 }
 
-// requireSessionTitled stops the test unless session_titles holds the session's row.
 func requireSessionTitled(t *testing.T, database *store.Store) {
 	t.Helper()
 	var title string

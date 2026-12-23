@@ -251,9 +251,6 @@ func TestAListedAccountIsTakenOnlyFromTheIssuersItsEntryNames(t *testing.T) {
 					}
 				})
 				t.Run("the daemon on the service route with a token of the "+issuer.name+" issuer", func(t *testing.T) {
-					// A caller the route takes reaches the registration, which this server refuses
-					// 403 POD_ACCOUNT_NOT_LISTED, since no exchange entry lists the pod's account.
-					// A caller the route refuses is 403 ACCOUNT_NOT_LISTED.
 					wantCode := "ACCOUNT_NOT_LISTED"
 					if issuer.listed {
 						wantCode = "POD_ACCOUNT_NOT_LISTED"

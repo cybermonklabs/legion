@@ -284,7 +284,6 @@ func TestALiveGrantIsReusedOnlyForTheSameProfileAndTarget(t *testing.T) {
 		grants[ask.name] = *request.GrantID
 	}
 	for _, ask := range asks {
-		// The same repositories in another order are the same target.
 		locations := slices.Clone(ask.locations)
 		slices.Reverse(locations)
 		again, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, ask.profile, locations...), "")

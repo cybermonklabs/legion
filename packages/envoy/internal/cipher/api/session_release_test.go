@@ -172,9 +172,6 @@ func TestTheReleaseRouteReleasesOnlyTheCallersRegistrations(t *testing.T) {
 			t.Errorf("a release with %s is refused %q, want it to name %q", c.name, refusal.Error, c.names)
 		}
 	}
-	// encoding/json's error is the text of these two refusals. It names the body's type, and for
-	// the number its sessions field as well; a client reads it, so the test holds each refusal to
-	// its whole text.
 	for _, c := range []struct{ name, body, refusal string }{
 		{"an entry that is a number", `{"sessions":[1]}`,
 			"body must be one valid JSON object: json: cannot unmarshal number into podSessionReleaseBody.sessions.0 of type string"},
@@ -191,8 +188,6 @@ func TestTheReleaseRouteReleasesOnlyTheCallersRegistrations(t *testing.T) {
 		t.Fatalf("oauth_pod_sessions holds %v after the refused releases and one of a name no one holds, want %v: they release nothing", got, unreleased)
 	}
 
-	// Each check below reports and goes on, so a release that reached A's rows also shows whether
-	// A's pods can still trade.
 	ts.releases(t, "B's release of ["+s1+", "+s3+", "+s3+"], of which it holds "+s3+" alone", daemonB, []string{s1, s3, s3}, 2, 1)
 	afterB := slices.Clone(unreleased)
 	afterB[slices.Index(afterB, p3+" "+s3+" of "+otherDaemonAccount+" released false")] = p3 + " " + s3 + " of " + otherDaemonAccount + " released true"

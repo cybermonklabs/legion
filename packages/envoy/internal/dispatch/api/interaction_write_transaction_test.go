@@ -20,15 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// installInteractionWriteProbes installs, in the test's own database (storetest.Open cloned it for
-// this test), two triggers. interaction_write_logged records, after each row written to graph_nodes,
-// graph_tuples, going_requests and going_events, the run the row names, what it is, the id of its
-// transaction through txid_current() and the statement that wrote it. interaction_write_probe runs
-// before and after each row inserted into going_requests and going_events and does what
-// interaction_write_plan says for that table and moment: `fail` raises an error that names the run
-// and what the transaction holds of it at that moment - the node, its authored_by, the frame value
-// of the row's sequence and the row itself - and `hold` waits on the advisory lock
-// interactionWriteHold, which a test holds to keep the write's transaction open.
 func installInteractionWriteProbes(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, statement := range []string{
@@ -99,11 +90,8 @@ func installInteractionWriteProbes(t *testing.T, database *store.Store) {
 	}
 }
 
-// interactionWriteHold is the advisory lock a `hold` of interaction_write_probe waits on.
 const interactionWriteHold = "19500601"
 
-// planInteractionWrite sets what interaction_write_probe does at the moment of the table's insert:
-// `fail`, `hold`, or nothing for an empty act.
 func planInteractionWrite(t *testing.T, database *store.Store, table, moment, act string) {
 	t.Helper()
 	ctx := context.Background()
@@ -118,13 +106,9 @@ func planInteractionWrite(t *testing.T, database *store.Store, table, moment, ac
 	}
 }
 
-// probeFailure is what the probe's raised error names: the run, and whether the node, its
-// authored_by, the frame value and the projected row stood in the transaction as it was failed.
 var probeFailure = regexp.MustCompile(`the probe fails the write (before|after) its (going_requests|going_events) row of run ([0-9a-f-]{36}): ` +
 	`node=(t|f) authored_by=(t|f) frame=(t|f) row=(t|f)`)
 
-// runHeld is what a select on one connection finds of a run: its interaction node, its authored_by
-// tuples, its frame values, its going_requests row and its going_events rows.
 type runHeld struct {
 	node                                bool
 	authoredBy, frames, request, events int
@@ -134,7 +118,6 @@ func (held runHeld) empty() bool {
 	return !held.node && held.authoredBy == 0 && held.frames == 0 && held.request == 0 && held.events == 0
 }
 
-// readRunHeld reads, in one select on q, what the store and the two tables hold of run.
 func readRunHeld(t *testing.T, q store.Queryer, run string) runHeld {
 	t.Helper()
 	var held runHeld
@@ -151,17 +134,13 @@ func readRunHeld(t *testing.T, q store.Queryer, run string) runHeld {
 	return held
 }
 
-// loggedStatement is one row interaction_write_logged recorded.
 type loggedStatement struct {
 	table, what, statement string
 	xid                    int64
 }
 
-// named is the statement as requireOneTransaction names it: its table, then what it wrote.
 func (logged loggedStatement) named() string { return logged.table + " " + logged.what }
 
-// statementsOfRun is every row interaction_write_logged recorded of run after the log's seq after,
-// in the order they were written, and the log's last seq.
 func statementsOfRun(t *testing.T, database *store.Store, run string, after int64) ([]loggedStatement, int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -184,10 +163,6 @@ func statementsOfRun(t *testing.T, database *store.Store, run string, after int6
 	return statements, last
 }
 
-// requireOneTransaction fails on each statement of written whose transaction id is not the one of
-// the statement that wrote the run's node side, nodeWrite, and unless the statements hold each of
-// want. Each statement is named `<table> <what>` (loggedStatement.named), and nodeWrite and want
-// are prefixes of such a name.
 func requireOneTransaction(t *testing.T, what string, written []loggedStatement, nodeWrite string, want ...string) {
 	t.Helper()
 	xid := int64(-1)
@@ -213,8 +188,6 @@ func requireOneTransaction(t *testing.T, what string, written []loggedStatement,
 	}
 }
 
-// failedByProbe runs write with the probe planned to fail at the moment of the table's insert, and
-// answers the run its error names and what that error says the transaction held of it.
 func failedByProbe(t *testing.T, database *store.Store, table, moment string, write func() error) (string, map[string]bool) {
 	t.Helper()
 	planInteractionWrite(t, database, table, moment, "fail")
@@ -232,8 +205,6 @@ func failedByProbe(t *testing.T, database *store.Store, table, moment string, wr
 	return match[3], map[string]bool{"node": match[4] == "t", "authored_by": match[5] == "t", "frame": match[6] == "t", "row": match[7] == "t"}
 }
 
-// heldOpen runs write with the probe planned to hold its transaction open after the table's insert,
-// and, once it waits there, calls read; then it lets the write commit and answers its error.
 func heldOpen(t *testing.T, database *store.Store, table string, write func() error, read func()) error {
 	t.Helper()
 	ctx := context.Background()
@@ -257,16 +228,6 @@ func heldOpen(t *testing.T, database *store.Store, table string, write func() er
 	return testwait.Receive(t, "the write held open to commit", done)
 }
 
-// requireAProjectedRowIsWrittenInItsNodesTransaction proves the one transaction by failing it
-// rather than by reading the source. With the probes installed it fails the record of a run before
-// and after its going_requests row, and a frame before and after its going_events row, and finds
-// neither side of the write afterwards, though the failure found the node, its authored_by and the
-// frame value standing in the transaction before the row. It records a run and a frame and holds
-// every statement naming the run to the transaction of the node write. It fails, then holds open, a
-// frame of a run a pod of the release before recorded with no node, which writes the node first in
-// the frame's transaction: a second connection reads neither the node nor the frame value while
-// that transaction is open, and both in one select after it commits. It holds open a record too,
-// which a second connection reads no part of until it commits.
 func requireAProjectedRowIsWrittenInItsNodesTransaction(t *testing.T, server *server, database *store.Store) {
 	ctx := context.Background()
 	pool := database.Pool
@@ -274,7 +235,6 @@ func requireAProjectedRowIsWrittenInItsNodesTransaction(t *testing.T, server *se
 	asker := model.Actor{Kind: "user", ID: "alice"}
 	record := func(words string) (goingRequest, error) { return server.recordGoingRequest(ctx, asker, "TEST", words) }
 
-	// The record, failed before its row and after it.
 	for _, moment := range []string{"before", "after"} {
 		run, stood := failedByProbe(t, database, "going_requests", moment, func() error {
 			_, err := record("Which run did the probe fail " + moment + " its row?")
@@ -288,7 +248,6 @@ func requireAProjectedRowIsWrittenInItsNodesTransaction(t *testing.T, server *se
 		}
 	}
 
-	// A record and a frame, each one transaction.
 	_, mark := statementsOfRun(t, database, "", 0)
 	run, err := record("Which transaction wrote this run?")
 	if err != nil {
@@ -320,8 +279,6 @@ func requireAProjectedRowIsWrittenInItsNodesTransaction(t *testing.T, server *se
 		t.Errorf("the frame of run %s was written in transaction %d, the run's own: each frame is a transaction of its own", run.ID, frame[0].xid)
 	}
 
-	// A run a pod of the release before recorded has no node: its frame writes the node first, in
-	// the frame's one transaction.
 	older := func() string {
 		t.Helper()
 		var id string
@@ -376,7 +333,6 @@ func requireAProjectedRowIsWrittenInItsNodesTransaction(t *testing.T, server *se
 		"graph_tuples "+graphstore.KindInteraction+"/"+heldOlder+" "+graphstore.TupleAuthoredBy,
 		"graph_tuples "+graphstore.KindInteraction+"/"+heldOlder+" "+graphstore.AttributeFrame, "going_events going_events 1")
 
-	// A record held open: a second connection reads no run more than it read before.
 	count := func(q store.Queryer) [3]int {
 		t.Helper()
 		var counts [3]int
@@ -416,11 +372,6 @@ func requireAProjectedRowIsWrittenInItsNodesTransaction(t *testing.T, server *se
 	}
 }
 
-// requireTwoFrameWritersQueueAtTheRunsNode appends two frames of one run from two goroutines at
-// once: the first is held open after its row, and the second, started while it is, waits on the
-// run's interaction row, which every frame's transaction locks first (graphstore.NodeRowLockSQL).
-// Once the first commits the second takes the next sequence, so the two read 1 and 2, one after
-// the other, with no gap, each held as a frame value.
 func requireTwoFrameWritersQueueAtTheRunsNode(t *testing.T, server *server, database *store.Store) {
 	ctx := context.Background()
 	run, err := server.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: "alice"}, "TEST", "Which writer takes which frame?")

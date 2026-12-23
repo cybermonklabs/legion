@@ -78,18 +78,11 @@ func TestEachTypeReachesItsOwnMinter(t *testing.T) {
 		secrets.AzureLogin{},
 		&secrets.GoogleServiceAccount{
 			BaseURL: iam.URL, HTTP: iam.Client(),
-			Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: brokerOwn}),
-			// The minter mints only for the account the deployment binds to the secret the
-			// request names, so this stands in for BROKER_SERVICE_ACCOUNT_SECRETS; with no
-			// binding every mint of the type would be refused before the IAM endpoint below
-			// were asked anything, and this test would prove nothing about which minter the
-			// type reaches.
+			Source:   oauth2.StaticTokenSource(&oauth2.Token{AccessToken: brokerOwn}),
 			Accounts: map[string]string{"DEV_PERSON": "dev-aditya@example-identities.iam.gserviceaccount.com"},
 		},
 		&secrets.AnthropicFederation{},
 		&secrets.SlackLogin{},
-		// The userdata minter asks the same IAM stand-in for the bound account's token and trades
-		// it at the Google stand-in, which answers its access_token as the exchange does.
 		&secrets.UserData{
 			IAMBaseURL: iam.URL, STSURL: google.URL, HTTP: iam.Client(),
 			Source:   oauth2.StaticTokenSource(&oauth2.Token{AccessToken: brokerOwn}),
@@ -156,7 +149,6 @@ func TestRequestMachineBindsTheSlackKeyOnlyWhenSet(t *testing.T) {
 	if got, err := mint(t.Context(), req); !errors.Is(err, secrets.ErrMintNotBound) || got.Value != "" {
 		t.Fatalf("unbound mint did not refuse with ErrMintNotBound: %v", err)
 	}
-	// A stopped chain needs no KMS or Slack calls, but only a bound minter reaches its refusal.
 	_, err := st.Pool.Exec(t.Context(), `insert into slack_login_chains (source, seed_digest, refresh_digest, refused_code)
 		values ($1,encode(sha256('xoxe-1-fixture'::bytea),'hex'),encode(sha256('xoxe-1-fixture'::bytea),'hex'),'token_revoked')`, req.Source)
 	if err != nil {
@@ -324,8 +316,6 @@ func TestRequestMachineCountsEachMintAttemptOnItsRegistry(t *testing.T) {
 	service.AnswerWith(stand.Answer)
 	registry := metrics.New()
 	retry := secrets.NewRetry(registry)
-	// The second attempt's jittered wait is the retry's own, which this row does not test, so the
-	// row takes it from the test: the attempt starts at once.
 	retry.Sleep = func(context.Context, time.Duration) error { return nil }
 	machine := newRequestMachine(config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix), AirlockTestGitHubAPIBase: service.URL()}, nil, nil, nil, nil, nil, retry, nil, nil, nil)
 

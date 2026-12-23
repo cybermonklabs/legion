@@ -86,8 +86,6 @@ func TestWhatAPathToAnInterfaceStatementReads(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), program.Analyzer, "github.com/sjawhar/envoy/internal/queries")
 }
 
-// roots reports each root pass (program.IsRoot) and the packages its merged program holds, at
-// the package clause of its first _test.go file, or of its first file where it has none.
 var roots = &analysis.Analyzer{
 	Name:     "roots",
 	Doc:      "reports each root of the program rules and the packages its program holds",
@@ -97,8 +95,6 @@ var roots = &analysis.Analyzer{
 		if !result.Root {
 			return nil, nil
 		}
-		// The pass's first file, or its first _test.go file where it has one; a file outside
-		// the module directory (a test binary's generated main) is none.
 		at, atName := token.NoPos, ""
 		for _, file := range pass.Files {
 			name := pass.Fset.File(file.Pos()).Name()

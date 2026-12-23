@@ -65,7 +65,6 @@ func loadListing() (string, []listedPackage, error) {
 	const format = "{{.Module.Path}}\t{{.ImportPath}}\t{{join .Imports \" \"}}"
 	args := []string{"-f", format, "./..."}
 	cmd := exec.Command("go", append([]string{"list"}, args...)...)
-	// Under Bazel the package's runfiles directory holds no module: go list runs in the checkout's.
 	dir, err := testcheckout.Path(moduleRoot)
 	if err != nil {
 		return "", nil, err

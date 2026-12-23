@@ -20,10 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// cacheStart is the moment each cache test's fake clock starts at.
 var cacheStart = time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
 
-// keptToken is a personal token's answer as a test keeps it, under the hash of name.
 func keptToken(name string) ([sha256.Size]byte, KeptToken) {
 	return sha256.Sum256([]byte(name)), KeptToken{ID: "id-" + name, Name: name, Owner: "alice@d.example", Scopes: []string{"person"}}
 }
@@ -275,8 +273,6 @@ func TestANewerCookieGenerationReadsThroughAndAnOlderOneIsRefused(t *testing.T) 
 		t.Fatalf("a cookie of an older generation than the entry's: %d reads, %v, want none and ErrNoIdentity", reads, err)
 	}
 
-	// Another process signed the person out and in again: the database holds generation 2, and
-	// this process's entry still says 1.
 	sessions.generations[email] = 2
 	if reads, err := login(2); err != nil || reads != 1 {
 		t.Fatalf("a cookie of a newer generation than the entry's: %d reads, %v, want one read and the person", reads, err)
@@ -288,8 +284,6 @@ func TestANewerCookieGenerationReadsThroughAndAnOlderOneIsRefused(t *testing.T) 
 		t.Fatalf("the cookie of the replaced entry's generation: %d reads, %v, want none and ErrNoIdentity", reads, err)
 	}
 
-	// A cookie newer than the database's generation reads through, is refused, and leaves the
-	// entry as it was.
 	if reads, err := login(3); !errors.Is(err, ErrNoIdentity) || reads != 1 {
 		t.Fatalf("a cookie newer than the database's generation: %d reads, %v, want one read and ErrNoIdentity", reads, err)
 	}
@@ -302,10 +296,6 @@ func TestANewerCookieGenerationReadsThroughAndAnOlderOneIsRefused(t *testing.T) 
 	}
 }
 
-// heldSessionStore is testSessionStore with each read of a generation held in the store until the
-// test lets it go: a read signals entered as it comes, and answers once release is closed, or with
-// its context's error once that context ends first. ended is the error each read's context held as
-// the read returned.
 type heldSessionStore struct {
 	*testSessionStore
 	entered chan struct{}
@@ -336,22 +326,17 @@ func (s *heldSessionStore) CurrentSessionGeneration(ctx context.Context, login s
 	return s.testSessionStore.CurrentSessionGeneration(ctx, login)
 }
 
-// readsEnded is the error each read's context held as the read returned, in the order they
-// returned.
 func (s *heldSessionStore) readsEnded() []error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.ended)
 }
 
-// loginAnswer is what one Login answered.
 type loginAnswer struct {
 	login string
 	err   error
 }
 
-// loginOn starts person's Login of request on a goroutine of its own, and answers the channel its
-// answer comes on.
 func loginOn(person Identity, request *http.Request) <-chan loginAnswer {
 	answer := make(chan loginAnswer, 1)
 	go func() {
@@ -361,7 +346,6 @@ func loginOn(person Identity, request *http.Request) <-chan loginAnswer {
 	return answer
 }
 
-// heldCookies is a cookie identity over sessions, with a cache of its own on a clock that stands.
 func heldCookies(sessions *heldSessionStore) CookieIdentity {
 	return CookieIdentity{SigningKey: testSigningKey, Sessions: sessions, Cache: NewCache(clocktest.New(cacheStart))}
 }
@@ -494,10 +478,6 @@ func TestARequestAfterADropJoinsNoReadThatBeganBeforeIt(t *testing.T) {
 	})
 }
 
-// snapshotSessionStore is testSessionStore whose first len(releases) reads of a generation each
-// take it as they come, as a statement reads its snapshot, signal entered and answer it once their
-// release is closed, or their context's error once that context ends first; every later read
-// answers at once.
 type snapshotSessionStore struct {
 	*testSessionStore
 	entered  chan struct{}
@@ -648,18 +628,13 @@ func TestALateRefusalOfAJoinedTokenLookupIsHandedOn(t *testing.T) {
 	})
 }
 
-// readPanicLogged is the message of the record join writes when it recovers a panic in a read,
-// and readPastBoundLogged the one it writes for a read past identityReadTimeout.
 const (
 	readPanicLogged     = "identity: a joined identity read panicked"
 	readPastBoundLogged = "identity: a joined identity read ran past its bound"
 )
 
-// sessionPanic is what panickingSessionStore panics with.
 const sessionPanic = "the session store stand-in panicked"
 
-// panickingSessionStore is heldSessionStore with each read of a generation panicking with
-// sessionPanic once the test lets it go.
 type panickingSessionStore struct {
 	*heldSessionStore
 }
@@ -669,17 +644,12 @@ func (s panickingSessionStore) CurrentSessionGeneration(ctx context.Context, log
 	panic(sessionPanic)
 }
 
-// loggedCookies is a cookie identity over sessions, with a cache of its own on a clock that stands,
-// which writes its log to logs as JSON lines.
 func loggedCookies(sessions auth.SessionStore, logs *logtest.Buffer) CookieIdentity {
 	cache := NewCache(clocktest.New(cacheStart))
 	cache.log = slog.New(slog.NewJSONHandler(logs, nil))
 	return CookieIdentity{SigningKey: testSigningKey, Sessions: sessions, Cache: cache}
 }
 
-// joinRecord is the one record logs holds, which must be an ERROR record whose message is event
-// and which does not name login; anything else fails t. A joined read writes its record before it
-// answers, so a caller reads it once every request sharing the read has been answered.
 func joinRecord(t testing.TB, logs *logtest.Buffer, event, login string) map[string]any {
 	t.Helper()
 	logged := logs.String()

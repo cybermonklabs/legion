@@ -35,8 +35,6 @@ func TestTheHealthzIssuerFieldsNeverDecideTheAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The server answers, the durable is bound, and the self-health monitor's read found the
-	// deleted role bucket missing, so /healthz answers 200 "degraded".
 	client := setupTestNATS(t)
 	const consumer = "listener-healthz-issuers-with-a-bucket-missing"
 	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })

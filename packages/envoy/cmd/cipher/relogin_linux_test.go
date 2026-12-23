@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/relogin_linux_test.go
 //go:build linux
 
 // The weekly re-login runs while the helper still holds the credential the last login issued. A
@@ -53,7 +52,6 @@ func TestLoginStatusFollowsTheCredentialTheHelperHolds(t *testing.T) {
 	}
 	const prefix = "agent-secrets machine login-status: "
 
-	// --- an approved login: the helper holds its credential ---
 	if code, exit, stderr := machineLoginAround(t, rig, binary, h, "approve", nil); exit != 0 {
 		t.Fatalf("approved machine login (code %s): exit %d, stderr %q; want 0", code, exit, stderr)
 	}
@@ -64,8 +62,6 @@ func TestLoginStatusFollowsTheCredentialTheHelperHolds(t *testing.T) {
 	if err := rig.Store.Pool.QueryRow(testwait.Context(t), `select expires_at from launcher_credentials where expires_at > now()`).Scan(&minted); err != nil {
 		t.Fatalf("read the minted credential's expiry: %v", err)
 	}
-	// The broker minted it a week out; the command words the time left from its own clock
-	// (expiryLines), and from the expiry as RFC3339 holds it, in whole seconds.
 	expires := minted.UTC().Truncate(time.Second)
 	const left = "(in LEFT)"
 	loginStatusAt := func(want string) (stdout, stderr string, exit int, lines []string) {
@@ -79,7 +75,6 @@ func TestLoginStatusFollowsTheCredentialTheHelperHolds(t *testing.T) {
 		t.Fatalf("login-status after the approved login: exit %d, stdout %q, stderr %q; want 0, %q, one of %q", exit, stdout, stderr, "issued\n", lines)
 	}
 
-	// --- a box the helper enrolls: self lists its grant, and its agent-tier secret comes back ---
 	boxKey, err := proof.NewKey()
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +102,6 @@ func TestLoginStatusFollowsTheCredentialTheHelperHolds(t *testing.T) {
 		t.Fatalf("grant values of the agent-tier secret: %+v %v; want TEST_AUTO_SECRET released", values, err)
 	}
 
-	// --- a re-login the operator denies: the first credential is still held ---
 	denied, exit, stderr := machineLoginAround(t, rig, binary, h, "deny", nil)
 	if exit != 1 || stderr != "agent-secrets machine login: denied\n" {
 		t.Fatalf("denied machine login (code %s): exit %d, stderr %q; want 1 naming the denial", denied, exit, stderr)
@@ -120,14 +114,12 @@ func TestLoginStatusFollowsTheCredentialTheHelperHolds(t *testing.T) {
 		t.Fatalf("login-status after a denied re-login: exit %d, stdout %q, stderr %q; want 0, %q, one of %q", exit, stdout, stderr, "issued\n", lines)
 	}
 
-	// --- the broker refuses the held credential ---
 	refuseTheHeldCredential(t, rig, h.srv, h.sock)
 	want = prefix + "the broker refused the launcher credential (expired or revoked, or a proof it could not verify, such as clock skew or an AGENT_SECRETS_URL mismatch); run: agent-secrets machine login, and have a human approve it\n"
 	if stdout, stderr, exit := loginStatus(); exit != 1 || stdout != "expired\n" || stderr != want {
 		t.Fatalf("login-status after the broker refused the credential: exit %d, stdout %q, stderr %q; want 1, %q, %q", exit, stdout, stderr, "expired\n", want)
 	}
 
-	// --- a re-login denied while the helper holds no credential ---
 	if code, exit, stderr := machineLoginAround(t, rig, binary, h, "deny", nil); exit != 1 {
 		t.Fatalf("denied machine login (code %s): exit %d, stderr %q; want 1", code, exit, stderr)
 	}
@@ -176,14 +168,11 @@ func machineLoginAround(t *testing.T, rig *ciphertest.Rig, binary string, h *log
 	go func() { waitErr = cmd.Wait(); close(waited) }()
 	t.Cleanup(func() {
 		killed := cmd.Process.Kill() == nil
-		// A killed command exits at once, so this join needs no bound.
 		<-waited
 		if killed {
 			t.Logf("machine login still ran at the test's end and was killed; its stderr: %q", errOut.String())
 		}
 	})
-	// The first line of stdout, or that there was none, is stored before first closes; the rest
-	// is read on, so the command never blocks writing it.
 	var firstLine string
 	var printed bool
 	first := make(chan struct{})
@@ -205,10 +194,6 @@ func machineLoginAround(t *testing.T, rig *ciphertest.Rig, binary string, h *log
 	if !ok {
 		t.Fatalf("machine login's first line is %q, want the machine login code", firstLine)
 	}
-	// The command prints its code before it sends its first read. This wait makes before, the
-	// decision, the poll and the settle all come while that read is held at the proxy; without it
-	// they could all end before the read was sent. A command that exits before that read fails the
-	// row at once with its stderr.
 	testwait.Until(t, "machine login's first status read to reach the proxy", func() (string, bool) {
 		select {
 		case <-hold.held:
@@ -326,8 +311,6 @@ func holdLoginStatus(t *testing.T, upstream string) *statusHold {
 		open    []net.Conn
 		failed  []error
 	)
-	// keep records c for the cleanup to close, or closes it at once when the cleanup has begun, so
-	// no connection the proxy opens or accepts outlives the cleanup.
 	keep := func(c net.Conn) bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -338,8 +321,6 @@ func holdLoginStatus(t *testing.T, upstream string) *statusHold {
 		open = append(open, c)
 		return true
 	}
-	// fail keeps a forwarding error for the cleanup to report. An error that comes once the cleanup
-	// has begun is the cleanup's own close of a connection, so it is not kept.
 	fail := func(err error) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -409,8 +390,6 @@ func holdLoginStatus(t *testing.T, upstream string) *statusHold {
 		}
 		mu.Unlock()
 		close(stopping)
-		// After these closes nothing can block a goroutine of the proxy (each accept, read, write and
-		// relay is on a closed end, and a held read returns on stopping), so this join cannot hang.
 		running.Wait()
 		for _, err := range failed {
 			t.Errorf("the login-status proxy in front of the helper at %s: %v", upstream, err)

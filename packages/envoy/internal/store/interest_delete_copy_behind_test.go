@@ -7,10 +7,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 )
 
-// interestCopyBehindKV is the interest bucket as a direct get of a replicated bucket can answer it:
-// a Get of key answers older, a row the bucket has since replaced, or that the bucket holds no row
-// when older is nil, as a copy that has not applied the latest write answers; every other call is
-// the bucket's own, and a read from the stream's leader does not go through this handle.
 type interestCopyBehindKV struct {
 	natsgo.KeyValue
 	key   string

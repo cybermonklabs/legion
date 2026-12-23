@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 )
 
-// statusListeners is how many status listeners nc holds (Conn.StatusChanged). nats.go reports the
-// number nowhere, so it is read from the connection's own map (Conn.statListeners, nats.go
-// v1.55.0), and only after the goroutine that last wrote it has handed over through a channel.
 func statusListeners(t *testing.T, nc *nats.Conn) int {
 	t.Helper()
 	listeners := reflect.ValueOf(nc).Elem().FieldByName("statListeners")
@@ -32,7 +29,6 @@ func statusListeners(t *testing.T, nc *nats.Conn) int {
 	return count
 }
 
-// keepUntilEnded runs keeper.Keep on nc under ctx, and answers a channel closed when it returns.
 func keepUntilEnded(ctx context.Context, keeper natscred.Keeper, nc *nats.Conn) <-chan struct{} {
 	kept := make(chan struct{})
 	go func() {
@@ -42,7 +38,6 @@ func keepUntilEnded(ctx context.Context, keeper natscred.Keeper, nc *nats.Conn) 
 	return kept
 }
 
-// requireEnded fails unless kept closes within two seconds.
 func requireEnded(t *testing.T, kept <-chan struct{}, why string) {
 	t.Helper()
 	select {
@@ -86,9 +81,6 @@ func TestAKeeperEndsWhenItsConnectionCloses(t *testing.T) {
 		require.NoError(t, err)
 		presented := &cipherclient.Token{AccessToken: "presented-not-a-secret", Expiry: time.Now().Add(15 * time.Minute)}
 		inRenewal, release := make(chan struct{}), make(chan struct{})
-		// run is a renewal loop inside its trade when the connection closes: the trade answers
-		// the token the connection presented, and the loop then waits for its next renewal, as
-		// cipherclient.Client.Run does, until its context ends.
 		run := func(ctx context.Context, onToken func(context.Context, *cipherclient.Token) error) error {
 			close(inRenewal)
 			<-release
@@ -118,8 +110,7 @@ func TestAKeeperThatEndsOnItsOwnGivesBackItsStatusListener(t *testing.T) {
 	presented := &cipherclient.Token{AccessToken: "presented-not-a-secret", Expiry: time.Now().Add(15 * time.Minute)}
 	for _, row := range []struct {
 		name string
-		// end ends the keeper: cancel ends its context, release lets its renewal loop return.
-		end func(cancel context.CancelFunc, release chan struct{})
+		end  func(cancel context.CancelFunc, release chan struct{})
 	}{
 		{"its context ended", func(cancel context.CancelFunc, _ chan struct{}) { cancel() }},
 		{"its renewal loop ended", func(_ context.CancelFunc, release chan struct{}) { close(release) }},

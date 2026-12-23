@@ -163,7 +163,6 @@ func (l Layout) placesOf(match func(node Node) bool) []place {
 	return places
 }
 
-// line is the line of the file of p at which its document starts, each line as yaml.v3 counts it.
 func (l Layout) line(p place) int {
 	line := 1
 	for _, d := range l.Files[p.file][:p.index] {
@@ -231,9 +230,6 @@ func blockOf(documents []Document, at int) (int, int) {
 	return start, end
 }
 
-// nextInSeries is the first file of the series of home, home aside, that holds n more bytes within
-// limit: "<stem>.yaml", then "<stem>-2.yaml", "<stem>-3.yaml" and on. The stem of "<stem>-<n>.yaml",
-// for n of 2 or more, is <stem>.
 func (l Layout) nextInSeries(home string, n, limit int64) string {
 	stem := strings.TrimSuffix(home, FileSuffix)
 	if i := strings.LastIndex(stem, "-"); i > 0 {

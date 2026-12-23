@@ -52,8 +52,6 @@ func TestARemovedSessionConsumerAfterARestartHandsNothingAtOrBelowTheResumePoint
 			}); err != nil || !first.Created {
 				t.Fatalf("Ensure = %+v, %v; want the session's consumer created", first, err)
 			}
-			// The session takes and acknowledges the first three messages: its resume point is the
-			// third.
 			pull := pullSessionNamed(t, consumers, session, first.Name)
 			for _, want := range seqs[:3] {
 				msg := next(t, pull)
@@ -67,14 +65,10 @@ func TestARemovedSessionConsumerAfterARestartHandsNothingAtOrBelowTheResumePoint
 			pull.Stop()
 			waitForAckFloor(t, consumers, session, seqs[2])
 			resume := seqs[2]
-			// The listener is gone; the server removes the consumer with no call of the listener's,
-			// so no resume record is written, and two more messages are stored.
 			if err := owner.JS().DeleteConsumer(Stream, first.Name); err != nil {
 				t.Fatalf("the server's removal of %s: %v", first.Name, err)
 			}
 			seqs = append(seqs, publishStored(t, owner, agent, "six"), publishStored(t, owner, agent, "seven"))
-			// The restarted listener restarts the session's relay before the session registers: it
-			// finds no consumer and creates none, in either mode.
 			var start SessionConsumerStart
 			if err := madeAgainOnceBack(ctx, func() (err error) {
 				start, err = consumers.RestartAtFloor(ctx, session, filters)
@@ -82,7 +76,6 @@ func TestARemovedSessionConsumerAfterARestartHandsNothingAtOrBelowTheResumePoint
 			}); !errors.Is(err, ErrSessionConsumerNotFound) {
 				t.Fatalf("the relay restart = %+v, %v; want ErrSessionConsumerNotFound and no consumer created", start, err)
 			}
-			// The session registers with its resume point on the stream's identity.
 			var back SessionConsumerStart
 			if err := madeAgainOnceBack(ctx, func() (err error) {
 				back, err = consumers.Ensure(ctx, session, filters, resume+1)

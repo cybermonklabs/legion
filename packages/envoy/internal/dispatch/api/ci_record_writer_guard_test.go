@@ -1,7 +1,5 @@
 //go:build !race
 
-// The guard is static: it reads the repository's files, so the race detector adds nothing to it.
-
 package api
 
 import (

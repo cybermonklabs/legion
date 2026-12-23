@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 )
 
-// embeddingsPendingSinceVersion adds embeddings.pending_since and dead_model, and teaches
-// embeddings_enqueue to set them on a text change (INFRA-393); the next version drops the removed
-// backfill-embeddings subcommand's checkpoint table.
 const embeddingsPendingSinceVersion = 118
 
 // TestMigrationAddsPendingSince runs the shipped files: a row pending at the migration takes its
@@ -91,7 +88,6 @@ func TestMigrationAddsPendingSince(t *testing.T) {
 	}
 }
 
-// readPendingSince reads one embeddings row's pending_since and dead_model.
 func readPendingSince(t *testing.T, store *Store, kind, id string) (time.Time, *string) {
 	t.Helper()
 	var pendingSince time.Time

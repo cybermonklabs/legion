@@ -126,18 +126,9 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 			require.True(t, strings.HasSuffix(strings.SplitN(out, "\n", 2)[0], "[INF] Starting nats-server"),
 				"%s's log begins with the start line", s.name)
 		}
-		// A client another test left dialing 127.0.0.1 does not reach a server's client port,
-		// which listens at an address of the test's own (requireNoStrayReaches).
 		for _, s := range h.servers {
 			requireNoStrayReaches(t, s.name, s.host, s.client)
 		}
-		// A stray client can dial a route port, which listens on 127.0.0.1, the pods' IP here:
-		// reservePorts stops a second bind, not a dial. The check reads nothing of it, since it
-		// skips a route connection from a pod IP and counts a pod IP's refused route login only
-		// when the mesh is split (routes/log.go, routeConnections). Each server logs the stray's
-		// refused login, so the stray reached it, and the check stays clean. The wait ends on that
-		// line, and fails only at the row's deadline, less 30 s to report: a loaded runner logs
-		// late, and nothing else bounds when the line comes.
 		for _, s := range h.servers {
 			before := strings.Count(s.proc.Output.String(), `authentication error - User "route"`)
 			strayRouteLogin(t, s)
@@ -164,8 +155,6 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		require.Equal(t, routes.PasswordRead, report.Verdict(), "control: a restart since the record; findings: %v", report.Findings)
 		require.True(t, findingNames(report, routes.PasswordRead, h.release+"-2", "has run a new container since the record", "restartCount 1"),
 			"findings: %v", report.Findings)
-		// The new container started with authorization, so its log holds no reload that loaded it:
-		// no window, and no route connection judged (routes.authorizationWindow).
 		require.True(t, findingNames(report, routes.Unknown, h.release+"-2", `holds no "[INF] Reloaded: cluster"`), "findings: %v", report.Findings)
 		require.Len(t, report.Findings, 2, "the restart alone: its new container's record and its log with no window, and nothing else: %v", report.Findings)
 	})
@@ -210,10 +199,6 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		t.Parallel()
 		h := newStagedHub(t, renders, natsServer, password)
 		rec := record(t, h)
-		// The peer is named as a pod of the hub's that does not run (a fourth replica), not as one
-		// that does: a server refuses a peer named as itself for the duplicate name, and dials it
-		// again and again for as long as both run, so those dials, which no step of the test makes,
-		// cross the window and the kill at whatever moment they come.
 		peer := startPoolPeer(t, natsServer, h.release+"-3", "127.0.0.3", h.routePorts[:1])
 		id := peerID(t, peer.monitor)
 		within(t, "the peer in the hub's routes", func() error {
@@ -227,17 +212,6 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		if ok, err := routedTo(h, "127.0.0.3", id); err != nil || !ok {
 			t.Fatalf("the peer left the hub's routes at authorization (%v), so it did not stay to read the password", err)
 		}
-		// The check condemns the peer only by a route connection to it in the window, which opens at
-		// the hangup that began a server's reload onto authorization, and only by one whose close
-		// line names a server (routes/log.go, routeConnections). The routes the hub dialed to the
-		// peer before that hangup stay through the reload, outside the window (startPeer). The peer's
-		// reload onto another pool size closes its pooled routes, those among them, and the hub dials
-		// it again (startPoolPeer). The kill waits until one such route has formed: a server's log
-		// names its dial after authorization, and that server's /routez lists it by its rid, which
-		// nats-server does only once the peer's INFO named it, so the route's close line names the
-		// peer. After the kill the test waits for that close line in the log the check reads:
-		// nats-server writes it as it closes the route, but the test copies the server's output from
-		// a pipe, so the line can reach the log after /routez has dropped the route.
 		seen := make([]int, len(h.servers))
 		for i, s := range h.servers {
 			seen[i] = s.proc.Output.Len()
@@ -366,7 +340,6 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		}
 	})
 
-	// staged is a hub through env, recorded there, then reloaded onto routes and authorization.
 	staged := func(t *testing.T, password string) (*stagedHub, routes.Record) {
 		t.Helper()
 		h := newStagedHub(t, renders, natsServer, password)
@@ -398,10 +371,6 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		for _, s := range h.servers {
 			names[s.name] = true
 		}
-		// envoy-nats-1 dials the impostor, whose route port refuses each dial for the duplicate
-		// name, and dials again, so its /routez can list a route it is closing, with no ip
-		// (routes.go's closedRoute). Such a route has no address to judge here; Check judges its
-		// remote_id.
 		for _, s := range h.servers {
 			routez, err := routezOf(s.host, s.monitor)
 			require.NoError(t, err)
@@ -418,9 +387,6 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		report := routes.Check(ctx, h, rec)
 		require.Equal(t, routes.PasswordRead, report.Verdict(), "findings: %v", report.Findings)
 		require.True(t, findingNames(report, routes.PasswordRead, "", "ip 127.0.0.1", `remote_id "`+impostor+`"`), "findings: %v", report.Findings)
-		// A closing route of envoy-nats-1's to the impostor is judged by its remote_id, as every
-		// other route of the impostor's is: never as a route from an address outside the hub, and
-		// never left unjudged for want of an address.
 		for _, f := range report.Findings {
 			require.NotContains(t, f.Detail, "no pod of the hub", "only remote_id tells the impostor apart: %v", f)
 			require.NotContains(t, f.Detail, "a route with no address", "the check judges a closing route by its remote_id: %v", f)
@@ -574,18 +540,13 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		require.Equal(t, int32(1), last.restarts, "control: the server restarted between the check's read of the pods and of its log")
 	})
 
-	// pastStartWindow waits until every server of h started more than the start line's window ago,
-	// as a reader must have: the record is taken at env, and two applies follow it.
 	pastStartWindow := func(h *stagedHub) {
 		for _, s := range h.servers {
-			// A real span: the check compares the times the runtime read real servers' lines with
-			// their containers' starts (routes/log.go, startDelay), which no fake clock moves.
 			if wait := time.Until(s.startedAt.Add(11 * time.Second)); wait > 0 {
 				time.Sleep(wait)
 			}
 		}
 	}
-	// awaitLine waits until s's output holds line as a line of its own.
 	awaitLine := func(t *testing.T, s *stagedServer, line string) {
 		t.Helper()
 		within(t, s.name+" logging a forged line", func() error {
@@ -604,8 +565,6 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		now := time.Now().UTC()
 		otherPID := serverLine("4141", now, "INF", removedRouteLine("notThePassword"))
 		stale := serverLine(strconv.Itoa(s.proc.Cmd.Process.Pid), now.Add(-time.Hour), "INF", removedRouteLine("notThePassword"))
-		// From nats-server 2.15.3 the close line ends with ", Host: <host>" after the name, so the
-		// name ends with a line break for its last forged line to stand whole.
 		f := dialFakeRoute(t, "127.0.0.5", s.route, "", "", "x\n"+otherPID+"\n"+stale+"\n")
 		f.awaitPong(t)
 		f.close()
@@ -624,9 +583,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		h, rec := staged(t, password)
 		pastStartWindow(h)
 		forged := map[string]string{
-			// timed at the container's start, as a reader that asked the hub's VARZ can
 			h.servers[0].name: serverLine(strconv.Itoa(h.servers[0].proc.Cmd.Process.Pid), h.servers[0].startedAt.Add(400*time.Millisecond), "INF", "Starting nats-server"),
-			// timed now, so its logger time agrees with the runtime's
 			h.servers[1].name: serverLine(strconv.Itoa(h.servers[1].proc.Cmd.Process.Pid), time.Now().UTC(), "INF", "Starting nats-server"),
 		}
 		for _, s := range h.servers[:2] {

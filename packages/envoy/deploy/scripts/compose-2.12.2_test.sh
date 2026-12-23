@@ -1,9 +1,5 @@
 # shellcheck shell=bash
-# Both deploy harnesses use real, pinned Compose binaries to resolve configuration. Their Docker
-# stand-ins handle container and image commands. A Compose binary gets no Docker daemon.
 
-# make_test_compose BINARY VERSION WRAPPER [LOG] makes the docker CLI-shaped adapter for BINARY.
-# The old-release cases record the adapter's calls so they cannot pass on the current release.
 make_test_compose() {
   local binary=$1 version=$2 wrapper=$3 log=${4:-}
   if [[ "$binary" != /* || ! -x "$binary" || "$("$binary" version --short)" != "$version" ]]; then

@@ -72,8 +72,6 @@ func TestAJudgedGrantLivesByItsJudgeTagAndNotByAnOwner(t *testing.T) {
 			m, session, key := newJudgeFixture(t)
 			judged := judgedGrant(t, m, session, key, 600, "DEEL_API_KEY")
 
-			// Another session of the owner's holds a grant of the same secret that the owner
-			// approved themselves, which every assertion below answers for too.
 			own, ownKey := newEnrollment(t, m.Store, "session", "box-b-"+t.Name(), new(fixtureOperator), nil)
 			pending := pendingJudgeable(t, m, own, ownKey, "INFRA-1353 wants it on the other box", 600, "DEEL_API_KEY")
 			handOver(t, m, *pending.RecordID)
@@ -82,8 +80,6 @@ func TestAJudgedGrantLivesByItsJudgeTagAndNotByAnOwner(t *testing.T) {
 				t.Fatalf("ApplyDecision by the owner = %+v, %v; want a grant", byOwner, err)
 			}
 
-			// Each retag moves the policy version, so both releases re-check every name they
-			// were granted as well as re-verifying their chains.
 			before := m.Policy.Get().Version
 			c.retag(t, m)
 			if m.Policy.Get().Version == before {
@@ -160,8 +156,6 @@ func TestAnAdministratorsTagEndsAJudgedGrantAndLeavesAPersonsAlone(t *testing.T)
 		m, session, key := newJudgeFixture(t)
 		judged := judgedGrant(t, m, session, key, 600, "DEEL_API_KEY")
 
-		// Another session of the owner's holds a grant of the same secret that the owner
-		// approved themselves, which every assertion below answers for too.
 		own, ownKey := newEnrollment(t, m.Store, "session", "box-b-"+t.Name(), new(fixtureOperator), nil)
 		pending := pendingJudgeable(t, m, own, ownKey, "INFRA-1353 wants it on the other box", 600, "DEEL_API_KEY")
 		handOver(t, m, *pending.RecordID)
@@ -190,7 +184,6 @@ func TestAnAdministratorsTagEndsAJudgedGrantAndLeavesAPersonsAlone(t *testing.T)
 			t.Fatalf("Values(the owner's own grant) = %+v, %v; want DEEL_API_KEY released: a person approved it, which is all the tag asks", release, err)
 		}
 
-		// The admin tag taken off again does not bring the judged grant back.
 		retag(t, m, policytest.Judged(policytest.Secret("DEEL_API_KEY", fixtureOperator, policy.TierHuman, "deel-v1"), 900, ""))
 		if _, err := m.Values(t.Context(), judged, session, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
 			t.Fatalf("Values of the judged grant once the tag is gone = %v; want it still ended", err)

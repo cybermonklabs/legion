@@ -32,10 +32,8 @@ func TestValidateTellsAnUnknownElementFromABrokenShape(t *testing.T) {
 		return &Node{Type: "doc", Children: []*Node{{Type: "callout", Attrs: Attrs{Block: attrs}, Children: children}}}
 	}
 	for _, test := range []struct {
-		name string
-		tree *Node
-		// elements are the names the refusal carries, and empty for a refusal of a known
-		// element's shape, which is not ErrUnknownElement at all.
+		name     string
+		tree     *Node
 		elements []string
 	}{
 		{"an unknown node", &Node{Type: "doc", Children: []*Node{{Type: "future_block", Children: []*Node{paragraph()}}}}, []string{"future_block"}},

@@ -25,7 +25,6 @@ func TestTheDeliveryDurableHearsEveryGitHubKindButTheNamedOnlyKinds(t *testing.T
 	stop := runIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
 	deployed := deliveryConsumerInfo(t, natsClient).Config
-	// The intake handles nothing of what this stores: what the durable's filters take is the claim.
 	stop()
 
 	js, err := jetstream.New(natsClient.Conn, testnats.RequestTimeout(t))
@@ -82,9 +81,6 @@ func TestTheDeliveryDurableHearsEveryGitHubKindButTheNamedOnlyKinds(t *testing.T
 	}
 }
 
-// publishSubject stores a message of an empty envelope on subject, so a consumer's filter alone
-// decides whether it is handed over. The publish waits for the stream's answer as long as the test's
-// other waits do (testwait.Context).
 func publishSubject(t *testing.T, js jetstream.JetStream, subject string) {
 	t.Helper()
 	if _, err := js.Publish(testwait.Context(t), subject, []byte(`{}`)); err != nil {

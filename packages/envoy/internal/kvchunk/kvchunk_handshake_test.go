@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heldBound is the bound the row gives a write it makes while a handshake is held: a short
-// duration the row passes, below the client's connect timeout, which the row reads (connectTimeout).
 const heldBound = 300 * time.Millisecond
 
 // A chunked write begun while nats.go holds its connection lock through a reconnect's handshake
@@ -102,7 +100,6 @@ func TestAChunkedWriteBegunDuringAHeldHandshakeAnswersAtItsBoundAndWritesNothing
 	}
 	before := stores(t, "before", "before the hold", nil)
 
-	// The client's own connect timeout, before the hold gives it the test's own.
 	if connectTimeout := conn.Opts.Timeout; heldBound >= connectTimeout {
 		t.Fatalf("the row's bound, %s, is not below the client's connect timeout, %s: a write would wait out the attempt that holds it", heldBound, connectTimeout)
 	}

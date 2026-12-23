@@ -1,6 +1,3 @@
-// What a walk tells Dispatch when the role's live holder does not take the delivery mode of a copy
-// Dispatch's outbox kept.
-
 package main
 
 import "testing"
@@ -20,8 +17,6 @@ func TestAnOutboxCopyALiveHolderDoesNotTakeIsToldToDispatch(t *testing.T) {
 	unanswered, session, outbox, delivery := keptCopyOfEachKind(role)
 	before := rig.now()
 	held := dropForDeliveryMode(rig, role, unanswered, session, outbox, delivery)
-	// The walk ends the copies in lane order, each with its notice stored before its cursor moves
-	// on, so the delivery copy's notice line, the last copy's, comes after the outbox copy's notice.
 	rig.waitReported(role, expiryNoticeLine, 1)
 	droppedBy := rig.now()
 	noticesOf := func(eventID string) []storedNotice {

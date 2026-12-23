@@ -49,8 +49,6 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 	}
 	natsClient := intakeTestClient(t)
 	listener, records := openJournalCIStore(t, ctx)
-	// timelines is each pull request's merge-queue timeline as GitHub answers it, oldest first;
-	// GitHub resolves no other pull request.
 	timelines := map[float64][][2]string{
 		7: {{"AddedToMergeQueueEvent", "2026-01-01T00:05:00Z"}, {"RemovedFromMergeQueueEvent", "2026-01-01T00:06:00Z"}, {"AddedToMergeQueueEvent", "2026-01-01T00:07:30Z"}},
 		8: {{"AddedToMergeQueueEvent", "2026-01-01T00:07:45Z"}, {"RemovedFromMergeQueueEvent", "2026-01-01T00:08:30Z"}},
@@ -334,9 +332,6 @@ func TestMergeWindowEventsJournalFailureIsLoggedNotReturned(t *testing.T) {
 	}
 }
 
-// openJournalCIStore opens the listener's CI store (cistore.Open) on a fixture's connection of the
-// test's NATS account, which makes envoy_ci_state, and a reader of that bucket (cistore.OpenReader)
-// as the process gives its intake one.
 func openJournalCIStore(t *testing.T, ctx context.Context) (*cistore.Store, *cistore.Reader) {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
@@ -360,7 +355,6 @@ func openJournalCIStore(t *testing.T, ctx context.Context) (*cistore.Store, *cis
 	return listener, records
 }
 
-// journalLastID is the greatest id of merge_window_events, 0 where it holds no row.
 func journalLastID(t *testing.T, ctx context.Context, pool *store.Pool) int64 {
 	t.Helper()
 	var id int64
@@ -370,9 +364,6 @@ func journalLastID(t *testing.T, ctx context.Context, pool *store.Pool) int64 {
 	return id
 }
 
-// journalRowsSince is each row of merge_window_events after the id since, oldest first, one line
-// each: its repository, number, kind, head, source and source_id, and its event_at, "recorded"
-// where that is the time the row was written (recorded_at).
 func journalRowsSince(t *testing.T, ctx context.Context, pool *store.Pool, since int64) string {
 	t.Helper()
 	rows, err := pool.Query(ctx, `

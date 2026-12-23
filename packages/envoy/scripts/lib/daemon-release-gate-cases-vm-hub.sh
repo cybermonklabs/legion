@@ -1,16 +1,4 @@
 # shellcheck shell=bash
-# packages/envoy/scripts/lib/daemon-release-gate-cases-vm-hub.sh
-#
-# The --listeners scenarios for whether the deployment declares the VM hub and whether its pin
-# can be read. daemon-release-gate.test.sh sources this file through its group runner after
-# the harness. Do not run this file on its own.
-#
-# Envoy's listenerImage is read only by the VM hub's listener, gcp:NatsHub, and the hub's removal
-# deletes that key with it, so an absent key cannot tell a gone hub from a stack file that lost its
-# pin. The leg decides the hub from the deployment's program, positively: it fetches the deployment
-# repository at its default-branch commit as one archive and reads every Go file in it that is not a
-# test. A declared hub whose pin is gone is UNKNOWN, and only a program that declares none, every
-# file of it read, drops the VM pin.
 # shellcheck disable=SC2154 # every variable read here is set by the harness or the test that sources this file
 # shellcheck disable=SC2034 # gate_under_test is the harness's, which its runners read
 
@@ -47,8 +35,6 @@ check "refuses UNKNOWN naming the key the declared hub needs" \
 check "prints no NO VM HUB line" "$(lacks "NO VM HUB" "$out")"
 check "the verdict is UNKNOWN, never GATE OPEN" "$(last_line_is "UNKNOWN")"
 
-# Control: a gate whose VM leg reads an absent listenerImage as no VM hub, the reading this leg
-# exists to refuse, opens on the fixture above; so that fixture fails such a gate, by name.
 mutant vm_hub hub-from-pin <<'EOF'
 vm_hub() {
   hub_head=$(gh api "repos/${deployment}/commits/HEAD" --jq .sha)
@@ -165,12 +151,6 @@ check "refuses UNKNOWN, having nothing to decide by" \
   "$(has_line "UNKNOWN: envoy: cannot read the Go files of ${deployment} at ${deployment_head}: envoy/ holds no Go file to read the VM hub from")"
 check "never says the hub is gone" "$(lacks "NO VM HUB" "$out")"
 
-# Every form of a use declares the hub, wherever the repository's code holds it: a space or a
-# comment between the name and its call, a reference called later, a helper package of envoy/, the
-# module envoy/go.mod replaces with a local directory, a package under testdata/ or an _ directory,
-# which go build compiles once something imports it, and another program of the repository, which
-# can only lean the gate toward reading the VM pin. Each fixture's VM pin is behind, so a gate that
-# missed the use would print NO VM HUB and open.
 for shape in space comment reference helper replaced testdata underscore other-program; do
   echo "case: --listeners, the VM hub declared by a use of shape ${shape}"
   new_case "listeners-use-${shape}"

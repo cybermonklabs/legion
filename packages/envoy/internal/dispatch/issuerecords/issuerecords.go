@@ -27,13 +27,8 @@ var ErrUnknownProject = errors.New("no project holds the key")
 
 // Options choose the issues whose records Write reads.
 type Options struct {
-	// Projects are the keys of the projects whose issues are read. With none, the read takes every
-	// public project: a private project's issues are read only for a caller that names its key.
 	Projects []string
-	// Since, where it is not zero, keeps the issues updated at or after it, and those with a
-	// hand-off, or a write of a run of a Legion step, at or after it: a run's write appends no
-	// event, so it moves no issue's updated_at.
-	Since time.Time
+	Since    time.Time
 }
 
 type Counts struct {
@@ -135,8 +130,6 @@ func Write(ctx context.Context, database *store.Store, opts Options, out io.Writ
 	}
 	counts.Issues = len(issues)
 
-	// The marks are read before the events, since the transaction's one connection reads no other
-	// statement while the events' rows stream.
 	posts, err := eventPosts(ctx, tx, issues)
 	if err != nil {
 		return counts, err
@@ -263,9 +256,6 @@ func readIssues(ctx context.Context, q store.Queryer, projects []string, since *
 	return issues, nil
 }
 
-// eventPosts are the posts the issues' events name, by the kind of post, as refs.EventPostOf reads
-// a post from a payload: its `id`, a non-empty string, of an event of a kind of
-// refs.EventPostKinds.
 func eventPosts(ctx context.Context, q store.Queryer, issues []string) (map[refs.ItemKind][]string, error) {
 	rows, err := q.Query(ctx, `
 		select distinct type, payload->>'id' from events

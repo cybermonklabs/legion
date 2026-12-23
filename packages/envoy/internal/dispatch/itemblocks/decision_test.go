@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// decisionRefusal is the refusal a body is answered with for the ask block its block at
-// position, of type blockType, holds: the message spelled out here, so the wording DecisionBlock
-// writes is read back against a text this test holds and not against the same format string.
 func decisionRefusal(field string, position int, blockType string) string {
 	return fmt.Sprintf("%s block %d (%s) holds an ask block, which nobody can answer where it stands: "+
 		"ask the question in the issue's own document, as an ask block there, or open an ask with "+
@@ -20,10 +17,8 @@ func decisionRefusal(field string, position int, blockType string) string {
 		field, position, blockType)
 }
 
-// theQuestion is the words an ask block holds: a question and two options.
 const theQuestion = "Which transport should we expose?\n\n- REST: the platform's own\n- gRPC: streaming"
 
-// theAsk is an ask block as a writer writes one: theQuestion inside an `ask` directive.
 const theAsk = ":::ask{urgency=\"med\"}\n" + theQuestion + "\n:::"
 
 // An ask block is refused wherever it stands in the body, since the reader draws a card for an
@@ -88,9 +83,6 @@ func TestCheckRefusesADecisionBlockWhereverItStands(t *testing.T) {
 				t.Fatalf("Check = %+v, want field %q, position %d, type %q",
 					decision, "body", test.position, test.blockType)
 			}
-			// The position the refusal names is the parse tree's top-level index. Where the
-			// blocks are the parser's too, as they are in every body here, it is the block's
-			// place in the body as well.
 			if blocks, doc := split(test.body); doc == nil || len(blocks) != len(doc.Children) {
 				t.Fatalf("the body splits into %d blocks and parses into %d top-level nodes, want the two to agree",
 					len(blocks), len(doc.Children))
@@ -150,11 +142,6 @@ func TestCheckRefusesABodyOverABoundForTheBound(t *testing.T) {
 		t.Fatal("the body over the block bound did not parse, so its refusal shows no order")
 	}
 
-	// The parser weighs a block at three of the 65,536 elements it reads, so no body of more
-	// blocks than a body may hold parses at all: its blocks are the blank-line fallback's, where
-	// the one-line ask is one block. The ask block it holds is one the reader draws a card
-	// for, and the count is still what the body is refused for, since both bounds are answered
-	// before the card is looked for at all.
 	overTheCount := ":::ask{urgency=\"med\"}\nWhich transport should we expose?\n:::\n\n" +
 		paragraphBody(contracts.DispatchItemBlocks, 1)
 	err = requireRefusal(t, "an ask block beside one block too many", overTheCount,
@@ -165,8 +152,6 @@ func TestCheckRefusesABodyOverABoundForTheBound(t *testing.T) {
 	}
 }
 
-// benchmarkBody is a body of the shape a writer sends: lead text, a quote, a list and a callout,
-// the callout holding what inner holds.
 func benchmarkBody(inner string) string {
 	return "Lead text for the body.\n\n" +
 		"> A quote of what was said before.\n\n" +

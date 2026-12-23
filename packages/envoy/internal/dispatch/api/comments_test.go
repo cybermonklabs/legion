@@ -37,8 +37,6 @@ func TestMentionedCommentDeliversAndProjectsResolvedMention(t *testing.T) {
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			// last_seen is read on the server's clock, which is held, where writeSessionRecord's
-			// default reads the wall clock; the two agree until the test moves that clock.
 			writeSessionRecord(t, w, fmt.Sprintf(`[{%s,"last_seen":%d}]`, planner, clock.Now().UnixMilli()), "s1")
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
 			_, _ = w.Write([]byte(sessions))
@@ -163,8 +161,6 @@ func TestTheIssueCommentListKeepsMentionsAndAttemptsInOrder(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "SIDE", "Comment mentions and attempts", "A spec")
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Check this."}, "alice")
 
-	// The stored rows include one mention with no attempts, one with two attempts,
-	// and an attempt with no mention. Insert them out of the order the list answers.
 	if _, err := database.Pool.Exec(t.Context(), `
 		with mentions as (
 			insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
@@ -441,7 +437,6 @@ func TestReplyToAskClarificationContinuesAskThread(t *testing.T) {
 	}
 }
 
-// resolveAskAs closes an open ask through the resolve route as an agent does, with the kind given.
 func resolveAskAs(kind string) func(t *testing.T, handler http.Handler, issueKey, askID string) {
 	return func(t *testing.T, handler http.Handler, _, askID string) {
 		t.Helper()
@@ -462,12 +457,10 @@ func resolveAskAs(kind string) func(t *testing.T, handler http.Handler, issueKey
 func TestAReplyUnderAClosedAskJoinsItsThreadAndRecordsNoTurn(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// close takes the open ask askID on issueKey to the state and resolution kind below.
+		name  string
 		close func(t *testing.T, handler http.Handler, issueKey, askID string)
 		state string
-		// kind is the resolution's kind, "" for an ask that closed with no resolution.
-		kind string
+		kind  string
 	}{
 		{
 			name: "answered",
@@ -706,9 +699,6 @@ func TestCreateCommentRejectsReplySuggestions(t *testing.T) {
 	}
 }
 
-// requireNotAuthor fails t unless response is 403 NOT_AUTHOR whose message names both writers the
-// author check compared: the author Dispatch records of the post, and the writer the request
-// writes as, each as the refusal names a writer (`person <login>`, `session <id>`).
 func requireNotAuthor(t *testing.T, what string, response *httptest.ResponseRecorder, post, verb, author, writer string) {
 	t.Helper()
 	want := "only the " + post + " author may " + verb + " it: Dispatch records " + author +
@@ -746,8 +736,6 @@ func TestEditCommentIsAuthorOnly(t *testing.T) {
 
 	other := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+comment.ID, map[string]string{"body": "bob edit"}, "bob")
 	requireNotAuthor(t, "edit by another user", other, "comment", "edit", "person alice", "person bob")
-	// The route names no person scope since INFRA-1523, so a session reaches it: one that is
-	// not the author is refused for that, and not for what its credential is.
 	bearer := sessionRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+comment.ID, map[string]any{
 		"body": "agent edit", "actor": sessionActor(),
 	})
@@ -758,8 +746,6 @@ func TestEditCommentIsAuthorOnly(t *testing.T) {
 		t.Fatalf("comment after rejected edits = %q, want %q", stored.Body, "after edit")
 	}
 
-	// The session arms: the authoring session edits its own comment, and a second session of
-	// the one shared credential is refused it.
 	agents := createThreadComment(t, handler, issue.Key, map[string]any{
 		"body": "the session's first body", "actor": sessionActor(),
 	}, "")
@@ -812,8 +798,6 @@ func TestResolveRecordsWhoAndWhen(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Resolution metadata", "before")
-	// resolved_at is the resolving transaction's now() (ledger.Now), so it is bracketed by two
-	// readings of the database's clock: one before the first resolve, one after each.
 	started := databaseNow(t, database.Pool)
 
 	assertResolution := func(name string, comment model.Comment, actor model.Actor) {
@@ -878,7 +862,6 @@ func TestAPIWritesStoredTimestampsInUTC(t *testing.T) {
 	if !strings.Contains(read.Body.String(), `"created_at":"`+written+`"`) {
 		t.Fatalf("the comment reads back as %s, want created_at %q", read.Body.String(), written)
 	}
-	// The zone the value carries, which is what decides the text above on a host in any zone.
 	if got := decodeBody[model.Comment](t, read).CreatedAt.Location(); got != time.UTC {
 		t.Fatalf("created_at carries %s, want %s", got, time.UTC)
 	}

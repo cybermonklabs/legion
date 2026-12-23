@@ -25,24 +25,18 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// revisionsMaxBytes is R2's byte limit at the fixture's readings: ⌈3,600 × 10 × r × s ÷ 0.7⌉,
-// rounded up to 48,424 MiB.
 const revisionsMaxBytes = 50_776_244_224
 
-// inputsOfNone is the value of envoy.topology.inputs for an apply that takes no inputs: "sha256:"
-// and the lowercase hex SHA-256 of the bytes `{}`.
 func inputsOfNone() string {
 	sum := sha256.Sum256([]byte("{}"))
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-// revisionsRow is the table's row of ENVOY_CI_REVISIONS.
 func revisionsRow(t *testing.T) topology.Store {
 	t.Helper()
 	return rowNamed(t, topology.CIRevisionsStream)
 }
 
-// rowNamed is the table's row whose stream is name.
 func rowNamed(t *testing.T, name string) topology.Store {
 	t.Helper()
 	for _, store := range topology.Declared() {
@@ -54,22 +48,13 @@ func rowNamed(t *testing.T, name string) topology.Store {
 	return topology.Store{}
 }
 
-// hub is a test's own three-member cluster, each member taking testnats.LargeFileStoreLimit,
-// with the connection the topology's calls take and the test's own admin connection.
 type hub struct {
 	cluster *testnats.Cluster
-	// js is the topology's connection's JetStream context. Its connection is to member 0, where
-	// the write watch listens (watchWrites).
-	js nats.JetStreamContext
-	// api is the same connection as js, through which the topology sends its JetStream API
-	// requests.
-	api reconcile.Requester
-	// admin is the test's own JetStream context, through which it makes the state it starts from
-	// and reads what the topology made.
-	admin nats.JetStreamContext
+	js      nats.JetStreamContext
+	api     reconcile.Requester
+	admin   nats.JetStreamContext
 }
 
-// startHub starts a test's hub.
 func startHub(t *testing.T) *hub {
 	t.Helper()
 	cluster := testnats.LargeFileStoreLimit.StartCluster(t, 3)
@@ -82,7 +67,6 @@ func startHub(t *testing.T) *hub {
 	return &hub{cluster: cluster, js: js, api: conn, admin: jetStreamOn(t, cluster.URL())}
 }
 
-// jetStreamOn is a JetStream context of a connection of its own to url, closed when t ends.
 func jetStreamOn(t *testing.T, url string) nats.JetStreamContext {
 	t.Helper()
 	conn := testnats.Connect(t, url)
@@ -94,20 +78,16 @@ func jetStreamOn(t *testing.T, url string) nats.JetStreamContext {
 	return js
 }
 
-// apply applies stores to the hub in the fixed consumer-name mode.
 func (h *hub) apply(t *testing.T, stores []topology.Store) ([]reconcile.Change, error) {
 	t.Helper()
 	return h.applyIn(t, stores, reconcile.FixedNames)
 }
 
-// applyIn applies stores to the hub in the consumer-name mode names.
 func (h *hub) applyIn(t *testing.T, stores []topology.Store, names reconcile.ConsumerNames) ([]reconcile.Change, error) {
 	t.Helper()
 	return reconcile.Apply(testwait.Context(t), h.api, stores, names)
 }
 
-// applied applies stores to the hub, fails t on an error, and waits until every member answers
-// for what the apply made (settle).
 func (h *hub) applied(t *testing.T, stores []topology.Store) []reconcile.Change {
 	t.Helper()
 	changes, err := h.apply(t, stores)
@@ -118,8 +98,6 @@ func (h *hub) applied(t *testing.T, stores []topology.Store) []reconcile.Change 
 	return changes
 }
 
-// check checks the hub against stores in the fixed consumer-name mode, and fails t on an error or
-// on a consumer Check owes another creator, which the fixed mode never does.
 func (h *hub) check(t *testing.T, stores []topology.Store) []reconcile.Difference {
 	t.Helper()
 	differences, owed := h.checkIn(t, stores, reconcile.FixedNames)
@@ -129,7 +107,6 @@ func (h *hub) check(t *testing.T, stores []topology.Store) []reconcile.Differenc
 	return differences
 }
 
-// checkIn checks the hub against stores in the consumer-name mode names, and fails t on an error.
 func (h *hub) checkIn(t *testing.T, stores []topology.Store, names reconcile.ConsumerNames) ([]reconcile.Difference, []reconcile.Owed) {
 	t.Helper()
 	differences, owed, err := reconcile.Check(testwait.Context(t), h.api, stores, names)
@@ -139,9 +116,6 @@ func (h *hub) checkIn(t *testing.T, stores []topology.Store, names reconcile.Con
 	return differences, owed
 }
 
-// settle waits until every member answers for each of stores' streams and routes a publish to it
-// (testnats.Cluster.AwaitStream), and each declared consumer holds its settled copies: a create's
-// answer proves neither, and a read the topology or the test sends next relies on both.
 func (h *hub) settle(t *testing.T, stores []topology.Store) {
 	t.Helper()
 	for _, store := range stores {
@@ -153,8 +127,6 @@ func (h *hub) settle(t *testing.T, stores []topology.Store) {
 	}
 }
 
-// consumerCopies is how many copies a declared consumer of store holds once settled: its own
-// replica count, or its stream's where it declares none.
 func consumerCopies(store topology.Store, consumer topology.Consumer) int {
 	if consumer.Config.Replicas == 0 {
 		return store.Config().Replicas
@@ -162,7 +134,6 @@ func consumerCopies(store topology.Store, consumer topology.Consumer) int {
 	return consumer.Config.Replicas
 }
 
-// stream is the admin's read of stream's configuration.
 func (h *hub) stream(t *testing.T, stream string) nats.StreamConfig {
 	t.Helper()
 	info, err := h.admin.StreamInfo(stream)
@@ -172,7 +143,6 @@ func (h *hub) stream(t *testing.T, stream string) nats.StreamConfig {
 	return info.Config
 }
 
-// updateStream has the admin update stream in place with change.
 func (h *hub) updateStream(t *testing.T, stream string, change func(*nats.StreamConfig)) {
 	t.Helper()
 	config := h.stream(t, stream)
@@ -180,8 +150,6 @@ func (h *hub) updateStream(t *testing.T, stream string, change func(*nats.Stream
 	testnats.UpdateStream(t, h.admin, config)
 }
 
-// remakeStream has the admin delete stream and make it again with change, for a change the server
-// makes on no update, and waits until every member answers for it.
 func (h *hub) remakeStream(t *testing.T, stream string, change func(*nats.StreamConfig)) {
 	t.Helper()
 	config := h.stream(t, stream)
@@ -198,7 +166,6 @@ func (h *hub) remakeStream(t *testing.T, stream string, change func(*nats.Stream
 	h.cluster.AwaitStream(t, stream, strings.TrimSuffix(config.Subjects[0], ">")+"settled")
 }
 
-// consumer is the admin's read of consumer's configuration on stream.
 func (h *hub) consumer(t *testing.T, stream, consumer string) nats.ConsumerConfig {
 	t.Helper()
 	var info *nats.ConsumerInfo
@@ -213,7 +180,6 @@ func (h *hub) consumer(t *testing.T, stream, consumer string) nats.ConsumerConfi
 	return info.Config
 }
 
-// updateConsumer has the admin update consumer on stream in place with change.
 func (h *hub) updateConsumer(t *testing.T, stream, consumer string, change func(*nats.ConsumerConfig)) {
 	t.Helper()
 	config := h.consumer(t, stream, consumer)
@@ -223,21 +189,6 @@ func (h *hub) updateConsumer(t *testing.T, stream, consumer string, change func(
 	}
 }
 
-// remakeConsumer has the admin delete consumer on stream and make it again with change, for a
-// change the server makes on no update. Each of its requests waits testnats' readWait at most, and
-// is sent again while it draws no answer (testnats.AwaitReply): its read of the consumer, the
-// delete and AddConsumer, whose read of the consumer before its create (nats.go v1.55.0
-// jsm.go:447-471) can draw no answer from any member. The consumer's leader answers the delete
-// once it has applied the removal, and the meta leader can apply it later; until then the meta
-// leader holds the assignment, and it leaves the read unanswered while its copy still names the
-// deleted leader, and answers the 503 of error code 10008, which AwaitReply sends again too, once
-// that copy knows no leader and its JetStream has run 10 s; the other members hold no assignment
-// to answer for (nats-server v2.15.1 jsConsumerInfoRequest, isGroupLeaderless).
-//
-// A retry's not-found answer can mean only an in-flight tombstone, before the removal is
-// committed or applied (jsClusteredConsumerDeleteRequest). On that path, read until the applied
-// consumer is absent before AwaitMetaApplied snapshots the commit index and waits for every
-// member, so AddConsumer cannot mistake the old configuration for a conflicting consumer.
 func (h *hub) remakeConsumer(t *testing.T, stream, consumer string, change func(*nats.ConsumerConfig)) {
 	t.Helper()
 	config := h.consumer(t, stream, consumer)
@@ -247,8 +198,6 @@ func (h *hub) remakeConsumer(t *testing.T, stream, consumer string, change func(
 		return h.admin.DeleteConsumer(stream, consumer, nats.MaxWait(wait))
 	})
 	if sends > 1 && errors.Is(err, nats.ErrConsumerNotFound) {
-		// Unlike a successful delete acknowledgement, this answer does not prove the removal
-		// committed. ConsumerInfo prefers the applied assignment over the in-flight tombstone.
 		testwait.Until(t, fmt.Sprintf("consumer %s on %s to be removed after an unanswered delete", consumer, stream), func() (string, bool) {
 			err := testnats.AwaitReply(t, fmt.Sprintf("confirm removal of consumer %s on %s", consumer, stream), func(wait time.Duration) error {
 				_, err := h.admin.ConsumerInfo(stream, consumer, nats.MaxWait(wait))
@@ -274,31 +223,19 @@ func (h *hub) remakeConsumer(t *testing.T, stream, consumer string, change func(
 	if err != nil {
 		t.Fatalf("make consumer %s on %s again: %v", consumer, stream, err)
 	}
-	// The new consumer's first leader answers the create, and a member can still lag behind the
-	// meta log then, holding the deleted consumer's assignment; once its copy of the deleted group
-	// knows no leader and its JetStream has run 10 s, it answers every read of the consumer at once
-	// with the 503 of error code 10008 (nats-server v2.15.1 jsConsumerInfoRequest,
-	// isGroupLeaderless). The row reads the consumer next, through check or reconcile, so the
-	// remake ends once every member has applied the meta group's log (AwaitMetaApplied), as
-	// docs/testing/a-request-after-a-delete-on-a-cluster.md has a request after a delete wait.
 	h.cluster.AwaitMetaApplied(t)
 }
 
-// writeSubjects are the JetStream API's subjects of every create, update and delete of a stream or
-// a consumer.
 var writeSubjects = []string{
 	"$JS.API.STREAM.CREATE.>", "$JS.API.STREAM.UPDATE.>", "$JS.API.STREAM.DELETE.>",
 	"$JS.API.CONSUMER.CREATE.>", "$JS.API.CONSUMER.DURABLE.CREATE.>", "$JS.API.CONSUMER.DELETE.>",
 }
 
-// writeWatch is a subscriber of writeSubjects on member 0, the member the topology's connection
-// sends through.
 type writeWatch struct {
 	conn   *nats.Conn
 	writes chan *nats.Msg
 }
 
-// watchWrites starts the write watch, once the server holds its subscriptions.
 func (h *hub) watchWrites(t *testing.T) *writeWatch {
 	t.Helper()
 	conn := testnats.Connect(t, h.cluster.Servers[0].URL())
@@ -315,15 +252,6 @@ func (h *hub) watchWrites(t *testing.T) *writeWatch {
 	return &writeWatch{conn: conn, writes: writes}
 }
 
-// requireNone fails t naming each write request of the topology's connection that the watch
-// received during call: each request whose reply is under natsgrant.TopologyInbox, the inbox
-// prefix of that connection. nats-server's own requests carry other replies, and a stream's leader
-// itself sends the consumer create that sets up a source on the JetStream API's subjects
-// (nats-server's stream.go, trySetupSourceConsumer), which is no write of the topology's. Member
-// 0 sends the watch a copy of each request the topology's connection sends as it takes the
-// request, before JetStream answers it, and the call returned only after every answer it waited
-// for. So a flush of the watch's connection, which member 0 answers after every copy it queued for
-// it, leaves each copy in the channel.
 func (w *writeWatch) requireNone(t *testing.T, call string) {
 	t.Helper()
 	if err := w.conn.FlushWithContext(testnats.Context(t)); err != nil {
@@ -404,10 +332,6 @@ func TestApplyMakesTheRevisionsStreamAndDispatchsDurable(t *testing.T) {
 	}
 }
 
-// The configurations of ENVOY_MEASURE and KV_legion_tasks that the declared set of the package
-// internal/streamset gives, as each row's Source names it: KV_legion_tasks is the stream of the
-// bucket legion_tasks, history 1 on file storage at 3 replicas. internal/streamset is not on main,
-// so the test below compares with these copies of the values of its declared set.
 var (
 	measureAsDeclared = nats.StreamConfig{
 		Name: "ENVOY_MEASURE", Subjects: []string{"envoy-measure.>"}, Retention: nats.LimitsPolicy,
@@ -421,13 +345,6 @@ var (
 	}
 )
 
-// declaredDrift is each setting in which got, a deployed stream, differs from want as the drift
-// check of the declared set of internal/streamset reads them: the copies below want's; a source, a
-// mirror, a republish or a subject transform; a sealed stream or a per-message TTL; the storage and
-// retention; and, for a bucket's stream, its subjects, age, per-subject, byte, size and message
-// limits, roll-ups, deletes, purges, direct gets and discard, and for another stream its subjects
-// and byte limit. A message schedule, which that check also reads, is a setting nats.go v1.55.0
-// does not decode.
 func declaredDrift(want, got nats.StreamConfig, bucket bool) []string {
 	var drift []string
 	add := func(setting string, wantValue, gotValue any) {
@@ -561,9 +478,6 @@ func TestEveryConfigKeyHasARule(t *testing.T) {
 	}
 }
 
-// configJSONKeys are the JSON keys encoding/json gives the fields of typ, a struct: each exported
-// field's tag name, or its Go name where the tag names none, and none for a field tagged "-". It
-// fails t on an embedded field, whose keys it does not read.
 func configJSONKeys(t *testing.T, typ reflect.Type) []string {
 	t.Helper()
 	var keys []string
@@ -583,8 +497,6 @@ func configJSONKeys(t *testing.T, typ reflect.Type) []string {
 	return keys
 }
 
-// rawConfig is the config object of the info answer on subject, as nats-server returns it, read
-// through the topology's connection.
 func (h *hub) rawConfig(t *testing.T, subject string) map[string]json.RawMessage {
 	t.Helper()
 	msg, err := h.api.RequestWithContext(testwait.Context(t), subject, nil)
@@ -601,10 +513,6 @@ func (h *hub) rawConfig(t *testing.T, subject string) map[string]json.RawMessage
 	return answer.Config
 }
 
-// streamAsCreated is config, a row's stream configuration, with each field the row leaves at Go's
-// zero value at the value nats-server v2.15.1 fills in on a create (checkStreamCfgLocked,
-// server/stream.go:1915): one replica, -1 for an unset message, per-subject, byte or message-size
-// limit, and a duplicate window of 2 minutes, or the age where that is shorter.
 func streamAsCreated(config nats.StreamConfig) nats.StreamConfig {
 	if config.Replicas == 0 {
 		config.Replicas = 1
@@ -626,12 +534,6 @@ func streamAsCreated(config nats.StreamConfig) nats.StreamConfig {
 	return config
 }
 
-// consumerAsCreated is config, a row's consumer configuration, with each field the row leaves at
-// Go's zero value at the value nats-server v2.15.1 fills in on a create (setConsumerConfigDefaults,
-// server/consumer.go:611): the durable's name as its name, -1 for an unset redelivery limit, and an
-// ack wait of 30 seconds and a limit of 1,000 deliveries not yet acknowledged for explicit
-// acknowledgement. A replica count of 0 stays 0: the server keeps it and gives the consumer its
-// stream's copies (ConsumerConfig.replicas, server/consumer.go:426).
 func consumerAsCreated(config nats.ConsumerConfig) nats.ConsumerConfig {
 	if config.Name == "" {
 		config.Name = config.Durable
@@ -650,12 +552,6 @@ func consumerAsCreated(config nats.ConsumerConfig) nats.ConsumerConfig {
 	return config
 }
 
-// requireRules requires each key of held, the raw configuration of what on the hub, to have a rule
-// of rules, and each key of held and of rules to hold the value its rule gives, absent counting as
-// a value: for a declared key, the value declared, the row's configuration as created, holds, both
-// read as nats.go's legacy type C; for a key of a server default, the default; and of the
-// metadata, each key that declaredMetadata holds at its value, and every other key one that starts
-// "_nats.", which the server sets itself. It names each key with its rule.
 func requireRules[C any](t *testing.T, what string, held map[string]json.RawMessage, rules map[string]reconcile.Rule, declared C, declaredMetadata map[string]string) {
 	t.Helper()
 	heldLegacy := legacyObject[C](t, what, held)
@@ -711,8 +607,6 @@ func requireRules[C any](t *testing.T, what string, held map[string]json.RawMess
 	}
 }
 
-// legacyObject is value, a raw configuration or a legacy one, read as nats.go's legacy type C and
-// marshaled again: each key C holds with the JSON C gives it.
 func legacyObject[C any](t *testing.T, what string, value any) map[string]json.RawMessage {
 	t.Helper()
 	data, err := json.Marshal(value)
@@ -733,8 +627,6 @@ func legacyObject[C any](t *testing.T, what string, value any) map[string]json.R
 	return object
 }
 
-// sameJSONValue reports whether a and b, two JSON values or nil for an absent one, decode to the
-// same value.
 func sameJSONValue(a, b json.RawMessage) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
@@ -743,7 +635,6 @@ func sameJSONValue(a, b json.RawMessage) bool {
 	return json.Unmarshal(a, &va) == nil && json.Unmarshal(b, &vb) == nil && reflect.DeepEqual(va, vb)
 }
 
-// showJSON is value as a failure shows it, "absent" for nil.
 func showJSON(value json.RawMessage) string {
 	if value == nil {
 		return "absent"
@@ -751,10 +642,6 @@ func showJSON(value json.RawMessage) string {
 	return string(value)
 }
 
-// checkRow is one row of TestCheckNamesEachDifferenceAndSendsNoWrite: a change the admin makes
-// after an apply, and the one difference Check must name, by its stream, its consumer ("" for the
-// stream itself) and its field ("" for a missing store); want false for a change after which Check
-// names nothing.
 type checkRow struct {
 	name                    string
 	change                  func(t *testing.T, h *hub)
@@ -762,33 +649,26 @@ type checkRow struct {
 	want                    bool
 }
 
-// updated is a checkRow change that updates stream in place.
 func updated(stream string, change func(*nats.StreamConfig)) func(*testing.T, *hub) {
 	return func(t *testing.T, h *hub) { h.updateStream(t, stream, change) }
 }
 
-// remade is a checkRow change that deletes stream and makes it again with change.
 func remade(stream string, change func(*nats.StreamConfig)) func(*testing.T, *hub) {
 	return func(t *testing.T, h *hub) { h.remakeStream(t, stream, change) }
 }
 
-// durableUpdated is a checkRow change that updates Dispatch's durable in place.
 func durableUpdated(change func(*nats.ConsumerConfig)) func(*testing.T, *hub) {
 	return func(t *testing.T, h *hub) {
 		h.updateConsumer(t, topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, change)
 	}
 }
 
-// durableRemade is a checkRow change that deletes Dispatch's durable and makes it again with change.
 func durableRemade(change func(*nats.ConsumerConfig)) func(*testing.T, *hub) {
 	return func(t *testing.T, h *hub) {
 		h.remakeConsumer(t, topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, change)
 	}
 }
 
-// forgedMetadataKey is the name of a metadata key no row declares that holds a newline, which a
-// line that printed the name raw would split into a second, forged line; forgedMetadataField is
-// the field as a line shows it, the name escaped.
 const (
 	forgedMetadataKey   = "envoy.test\nforged"
 	forgedMetadataField = `metadata."envoy.test\nforged"`
@@ -847,9 +727,6 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 			if err := h.admin.DeleteStream(tasks); err != nil {
 				t.Fatalf("delete stream %s: %v", tasks, err)
 			}
-			// The stream's leader answered the delete once it applied the removal. Check's read of
-			// the stream is its own, which the test cannot send again, and only the meta leader
-			// answers it as not found, once it has applied the removal too.
 			h.cluster.AwaitMetaApplied(t)
 		}, tasks, "", "", true},
 		{"a store just made", func(*testing.T, *hub) {}, "", "", "", false},
@@ -944,9 +821,6 @@ func TestCheckNamesADriftThroughWhichARevisionLeavesUnacknowledged(t *testing.T)
 	}
 }
 
-// runCheckRow applies stores to a hub of its own, makes row's change, requires Check of stores to
-// name row's difference alone and send no write, and returns that difference, the zero Difference
-// where row wants none.
 func runCheckRow(t *testing.T, row checkRow, stores []topology.Store) reconcile.Difference {
 	t.Helper()
 	h := startHub(t)
@@ -971,7 +845,6 @@ func runCheckRow(t *testing.T, row checkRow, stores []topology.Store) reconcile.
 	return got
 }
 
-// describe names a stream, or a consumer on it, as a failure names it.
 func describe(stream, consumer string) string {
 	if consumer == "" {
 		return "stream " + stream
@@ -979,17 +852,10 @@ func describe(stream, consumer string) string {
 	return "consumer " + consumer + " on stream " + stream
 }
 
-// measureOrigin is the stream a row makes ENVOY_MEASURE a mirror of: its subjects do not overlap
-// envoy-measure.>, so nats-server takes the update that promotes the mirror (the clustered update
-// refuses a promotion whose subjects overlap the origin's, jetstream_cluster.go:11285), and it
-// allows no direct gets, so the mirror takes none (stream.go:2221).
 var measureOrigin = nats.StreamConfig{
 	Name: "MEASURE_ORIGIN", Subjects: []string{"measure-origin.>"}, Storage: nats.FileStorage, Replicas: 3,
 }
 
-// measureMirror makes ENVOY_MEASURE, in the place of the one the apply made, a mirror of
-// measureOrigin, which holds messages messages, with every other setting of ENVOY_MEASURE's row,
-// and waits until the mirror holds them all.
 func (h *hub) measureMirror(t *testing.T, messages int) {
 	t.Helper()
 	if _, err := h.admin.StreamInfo(topology.MeasureStream); err == nil {
@@ -1054,7 +920,6 @@ func TestCheckNamesASourceAMirrorARepublishOrATransform(t *testing.T) {
 	}
 }
 
-// withStream is a copy of row whose stream configuration change has changed.
 func withStream(row topology.Store, change func(*nats.StreamConfig)) topology.Store {
 	config := *row.Stream
 	change(&config)
@@ -1062,7 +927,6 @@ func withStream(row topology.Store, change func(*nats.StreamConfig)) topology.St
 	return row
 }
 
-// withBucket is a copy of row whose bucket configuration change has changed.
 func withBucket(row topology.Store, change func(*nats.KeyValueConfig)) topology.Store {
 	config := *row.Bucket
 	change(&config)
@@ -1070,12 +934,8 @@ func withBucket(row topology.Store, change func(*nats.KeyValueConfig)) topology.
 	return row
 }
 
-// durableMetadataKey is the metadata key withDurableMetadata declares on Dispatch's durable, at
-// "declared".
 const durableMetadataKey = "envoy.test.declared"
 
-// withDurableMetadata is a copy of row, the revisions row, whose durable, Dispatch's, declares the
-// metadata key durableMetadataKey, which no row of the table does.
 func withDurableMetadata(row topology.Store) topology.Store {
 	row.Consumers = slices.Clone(row.Consumers)
 	row.Consumers[0].Config.Metadata = map[string]string{durableMetadataKey: "declared"}
@@ -1092,17 +952,13 @@ func TestApplyNeverLowersALimitOrAReplicaCount(t *testing.T) {
 	listener := func(t *testing.T) topology.Store { return rowNamed(t, "KV_envoy_listener") }
 	tasks := func(t *testing.T) topology.Store { return rowNamed(t, "KV_legion_tasks") }
 	for _, row := range []struct {
-		name string
-		// row is the row Apply takes, and made the stream the admin makes in its place.
-		row  func(t *testing.T) topology.Store
-		made func(*nats.StreamConfig)
-		// field, deployed and declared are the field and the two values; refused is whether Apply
-		// refuses the change.
+		name               string
+		row                func(t *testing.T) topology.Store
+		made               func(*nats.StreamConfig)
 		field              string
 		deployed, declared string
 		refused            bool
-		// held reads the field from the stream after the apply.
-		held func(nats.StreamConfig) string
+		held               func(nats.StreamConfig) string
 	}{
 		{"byte limit", measure, func(c *nats.StreamConfig) { c.MaxBytes = 2 << 20 }, "max_bytes", "2097152", "1048576", true,
 			func(c nats.StreamConfig) string { return fmt.Sprint(c.MaxBytes) }},
@@ -1143,7 +999,6 @@ func TestApplyNeverLowersALimitOrAReplicaCount(t *testing.T) {
 			h.cluster.AwaitStream(t, deployed.Name, strings.TrimSuffix(deployed.Subjects[0], ">")+"a")
 			stored := uint64(0)
 			if store.Bucket != nil && deployed.MaxMsgsPerSubject > 1 {
-				// Two values of one key, which a lower per-subject limit would cut to one.
 				for _, value := range []string{"first", "second"} {
 					if _, err := h.admin.Publish("$KV."+store.Bucket.Bucket+".key", []byte(value)); err != nil {
 						t.Fatalf("put %s: %v", value, err)
@@ -1194,11 +1049,8 @@ func TestApplyNeverLowersALimitOrAReplicaCount(t *testing.T) {
 	}
 }
 
-// changeKey is what a test compares of a change or a difference: the stream, the consumer and the
-// field it names.
 type changeKey struct{ stream, consumer, field string }
 
-// changeKeys are the keys of changes, in their order.
 func changeKeys(changes []reconcile.Change) []changeKey {
 	keys := make([]changeKey, len(changes))
 	for i, change := range changes {
@@ -1207,7 +1059,6 @@ func changeKeys(changes []reconcile.Change) []changeKey {
 	return keys
 }
 
-// differenceKeys are the keys of differences, in their order.
 func differenceKeys(differences []reconcile.Difference) []changeKey {
 	keys := make([]changeKey, len(differences))
 	for i, difference := range differences {
@@ -1228,10 +1079,8 @@ func TestApplyUpdatesTowardTheDeclaredValues(t *testing.T) {
 		name  string
 		store func(t *testing.T) topology.Store
 		names reconcile.ConsumerNames
-		// make makes the state the apply starts from; it returns how many messages the stream
-		// holds, which the apply must keep.
-		make func(t *testing.T, h *hub) uint64
-		want []changeKey
+		make  func(t *testing.T, h *hub) uint64
+		want  []changeKey
 	}{
 		{"a stream whose durable is missing", revisionsRow, reconcile.FixedNames, func(t *testing.T, h *hub) uint64 {
 			h.cluster.CreateStream(t, revisionsRow(t).Config())
@@ -1315,9 +1164,6 @@ func TestApplyUpdatesTowardTheDeclaredValues(t *testing.T) {
 	}
 }
 
-// modernAdmin is the admin's jetstream client, on a connection of its own to the cluster: nats.go's
-// legacy configuration types have no field for a consumer's priority policy or a stream's atomic
-// and batched publish, which this client sets.
 func (h *hub) modernAdmin(t *testing.T) jetstream.JetStream {
 	t.Helper()
 	conn := testnats.Connect(t, h.cluster.URL())
@@ -1329,13 +1175,8 @@ func (h *hub) modernAdmin(t *testing.T) jetstream.JetStream {
 	return js
 }
 
-// modernStreamSendWait bounds one send of modernStreamMade's create, as testnats bounds one send
-// of a stream's create through a legacy JetStream context.
 const modernStreamSendWait = 10 * time.Second
 
-// modernStreamMade has admin make config, sending the create until the cluster answers it
-// (testnats.SendCreate), as testnats.Cluster.CreateStream does for a legacy configuration, and
-// waits until every member answers for the stream.
 func (h *hub) modernStreamMade(t *testing.T, admin jetstream.JetStream, config jetstream.StreamConfig) {
 	t.Helper()
 	parent := testwait.Context(t)
@@ -1351,8 +1192,6 @@ func (h *hub) modernStreamMade(t *testing.T, admin jetstream.JetStream, config j
 	h.cluster.AwaitStream(t, config.Name, strings.TrimSuffix(config.Subjects[0], ">")+"settled")
 }
 
-// modernConfig is legacy, the legacy configuration of the stream or consumer name, as the jetstream
-// client's type M holds it: both types speak the server's wire names.
 func modernConfig[M any](t *testing.T, name string, legacy any) M {
 	t.Helper()
 	var modern M
@@ -1366,7 +1205,6 @@ func modernConfig[M any](t *testing.T, name string, legacy any) M {
 	return modern
 }
 
-// appliedThen is a state that applies stores and then makes change.
 func appliedThen(change func(*testing.T, *hub)) func(*testing.T, *hub, []topology.Store) {
 	return func(t *testing.T, h *hub, stores []topology.Store) {
 		h.applied(t, stores)
@@ -1393,16 +1231,12 @@ func TestApplyMovesAnUndeclaredKeyBackToItsDefault(t *testing.T) {
 	)
 	measureRow := func(t *testing.T) topology.Store { return rowNamed(t, measure) }
 	for _, row := range []struct {
-		name string
-		// store is the row Apply and Check take, and make makes the state they start from.
-		store func(t *testing.T) topology.Store
-		make  func(t *testing.T, h *hub, stores []topology.Store)
-		// consumer is the consumer whose keys differ, "" for the stream's, and keys are the keys
-		// in Check's order.
+		name     string
+		store    func(t *testing.T) topology.Store
+		make     func(t *testing.T, h *hub, stores []topology.Store)
 		consumer string
 		keys     []string
-		// refusal is nats-server's refusal of the change in place, "" where Apply makes it.
-		refusal string
+		refusal  string
 	}{
 		{"atomic and batched publish", measureRow, func(t *testing.T, h *hub, _ []topology.Store) {
 			made := modernConfig[jetstream.StreamConfig](t, measure, rowNamed(t, measure).Config())
@@ -1505,9 +1339,6 @@ func TestApplyRefusesThePushDurablesDeliverSubject(t *testing.T) {
 	}
 }
 
-// withoutFreshlyNamed is stores with no declared consumer their creators name afresh in the fresh
-// consumer-name mode, for a wait (settle) on what an apply in that mode made, which holds none of
-// them.
 func withoutFreshlyNamed(stores []topology.Store) []topology.Store {
 	bare := slices.Clone(stores)
 	for i := range bare {
@@ -1516,9 +1347,6 @@ func withoutFreshlyNamed(stores []topology.Store) []topology.Store {
 	return bare
 }
 
-// consumersOn is the admin's list of the consumers on stream. It waits for the stream info's count
-// to agree: a clustered delete can answer before the stream leader removes its consumer, and a
-// list the server never answered must not read as an empty one while the stream still holds one.
 func (h *hub) consumersOn(t *testing.T, stream string) []string {
 	t.Helper()
 	var names []string
@@ -1594,9 +1422,6 @@ func TestApplyMakesNoFreshlyNamedDurableInTheFreshMode(t *testing.T) {
 	}
 }
 
-// durableMade has the admin make the revisions stream as its row declares it and, under its fixed
-// name, Dispatch's durable with the row's settings as change leaves them, and waits until every
-// member answers for both.
 func (h *hub) durableMade(t *testing.T, change func(*nats.ConsumerConfig)) {
 	t.Helper()
 	row := revisionsRow(t)
@@ -1695,9 +1520,6 @@ func TestTheFreshModeChecksAnExistingFixedNameDurable(t *testing.T) {
 	})
 }
 
-// deleteBeforeUpdate removes the durable after Apply's read and before forwarding its update, the
-// consumer request whose action is "update". The admin's acknowledged delete fixes the order
-// without a sleep or a scheduling race.
 type deleteBeforeUpdate struct {
 	reconcile.Requester
 	admin  nats.JetStreamContext
@@ -1719,8 +1541,6 @@ func (u *deleteBeforeUpdate) RequestWithContext(ctx context.Context, subject str
 	return u.Requester.RequestWithContext(ctx, subject, data)
 }
 
-// consumerDoesNotExist is nats-server v2.15.1's error code JSConsumerDoesNotExist, its answer to
-// an update of a consumer the hub lacks (server/errors.json).
 const consumerDoesNotExist = 10149
 
 // A fresh-mode consumer update never recreates a durable that vanishes at the read/update
@@ -1748,9 +1568,6 @@ func TestFreshConsumerUpdateDoesNotRecreateALostDurable(t *testing.T) {
 			if len(changes) > 0 {
 				t.Errorf("Apply returned changes %v for a vanished durable, want none", changes)
 			}
-			// The meta leader answered Apply's update from the removal it holds in flight
-			// (jsClusteredConsumerRequest), and may not have applied it yet: the consumer list below
-			// is its applied assignments, and Check's read of the durable is Check's own.
 			h.cluster.AwaitMetaApplied(t)
 			if consumers := h.consumersOn(t, topology.CIRevisionsStream); len(consumers) > 0 {
 				t.Errorf("after Apply the stream holds consumers %v, want none", consumers)
@@ -1764,13 +1581,10 @@ func TestFreshConsumerUpdateDoesNotRecreateALostDurable(t *testing.T) {
 	}
 }
 
-// revisionSubject is the subject of the revision of pull request number n of a test repository.
 func revisionSubject(n int) string {
 	return fmt.Sprintf("%sexample.widgets.%d", topology.CIRevisionsSubjectPrefix, n)
 }
 
-// publishRevisions publishes revisions first to last through the topology's connection, once every
-// member routes the stream's subjects, and fails t on a refusal.
 func (h *hub) publishRevisions(t *testing.T, first, last int) {
 	t.Helper()
 	h.cluster.AwaitStream(t, topology.CIRevisionsStream, revisionSubject(first))
@@ -1781,7 +1595,6 @@ func (h *hub) publishRevisions(t *testing.T, first, last int) {
 	}
 }
 
-// dispatchReader is a reader's own connection to Dispatch's durable, made once it is needed.
 func (h *hub) dispatchReader(t *testing.T) jetstream.Consumer {
 	t.Helper()
 	conn := testnats.Connect(t, h.cluster.URL())
@@ -1797,7 +1610,6 @@ func (h *hub) dispatchReader(t *testing.T) jetstream.Consumer {
 	return consumer
 }
 
-// pull pulls n revisions from consumer with one waiting pull, until the test's own deadline.
 func pull(t *testing.T, consumer jetstream.Consumer, n int) []jetstream.Msg {
 	t.Helper()
 	batch, err := consumer.Fetch(n, jetstream.FetchContext(testwait.Context(t)))
@@ -1814,7 +1626,6 @@ func pull(t *testing.T, consumer jetstream.Consumer, n int) []jetstream.Msg {
 	return msgs
 }
 
-// awaitStored waits until the revisions stream holds n messages, and returns its state then.
 func (h *hub) awaitStored(t *testing.T, n uint64) nats.StreamState {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("%s to hold %d messages", topology.CIRevisionsStream, n), func() (storedRead, bool) {
@@ -1826,7 +1637,6 @@ func (h *hub) awaitStored(t *testing.T, n uint64) nats.StreamState {
 	}).state
 }
 
-// storedRead is one read of awaitStored's wait, as its failure prints it.
 type storedRead struct {
 	state nats.StreamState
 	err   error
@@ -1876,9 +1686,6 @@ func TestAnAcknowledgedRevisionLeavesTheStream(t *testing.T) {
 	h.awaitStored(t, 0)
 }
 
-// revisionBytes is the size of each revision TestAFullRevisionsStreamRefusesARevisionAndKeepsTheStoredOnes
-// publishes, and fullAfter how many such revisions its stream's byte limit holds: a stored
-// message takes its data, its subject and a few dozen bytes of the file store's own.
 const (
 	revisionBytes = 1000
 	fullAfter     = 3

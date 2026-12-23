@@ -29,9 +29,6 @@ func TestSessionEntryFromSubscribe_CarriesHost(t *testing.T) {
 
 func TestSessionEntryFromSubscribe_DefaultsHostEmpty(t *testing.T) {
 	t.Parallel()
-	// An older plugin's registration has no "host" key; sessionEntryFromSubscribe must not
-	// invent one: an empty Host is what sends the session list's display to MachineID
-	// (HostOrMachine).
 	got := sessionEntryFromSubscribe(listenerwire.SubscribeRequest{SessionID: "ses_old"}, "example-listener", sessionDeliveryOutcome{}, nil, false, session.SessionEntry{})
 
 	if got.Host != "" {
@@ -163,10 +160,6 @@ func TestSessionEntryFromSubscribe_TrimsTheClientInstanceID(t *testing.T) {
 
 func TestSessionEntryFromSubscribe_DefaultsTheClientInstanceIDEmpty(t *testing.T) {
 	t.Parallel()
-	// A client predating the field sends no key; the entry invents none, and the empty id is
-	// what keeps the old soft-claim rule for it (session.InstanceMatches). The same empty id is
-	// written over any id a previous registration stored, since the entry is built fresh from
-	// the body.
 	got := sessionEntryFromSubscribe(listenerwire.SubscribeRequest{SessionID: "ses_old"}, "example-listener", sessionDeliveryOutcome{}, nil, false, session.SessionEntry{})
 
 	if got.ClientInstanceID != "" {
@@ -176,19 +169,16 @@ func TestSessionEntryFromSubscribe_DefaultsTheClientInstanceIDEmpty(t *testing.T
 
 func TestSessionEntryFromSubscribe_CarriesSelfSubscribedFlag(t *testing.T) {
 	t.Parallel()
-	// Given
 	var body listenerwire.SubscribeRequest
 	if err := json.Unmarshal([]byte(`{"session_id":"ses_omp","self_subscribed":true}`), &body); err != nil {
 		t.Fatalf("decode subscribe body: %v", err)
 	}
 
-	// When
 	entry, err := json.Marshal(sessionEntryFromSubscribe(body, "devbox-sami", sessionDeliveryOutcome{}, nil, false, session.SessionEntry{}))
 	if err != nil {
 		t.Fatalf("encode session entry: %v", err)
 	}
 
-	// Then
 	var payload map[string]any
 	if err := json.Unmarshal(entry, &payload); err != nil {
 		t.Fatalf("decode session entry: %v", err)

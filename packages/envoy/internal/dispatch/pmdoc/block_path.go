@@ -106,13 +106,6 @@ func cellOpenings(row *Node) []string {
 	return cells
 }
 
-// tableLayout is a table laid out whole, as a render of its document writes it (tableGrid): on the
-// span budget the tables before it in document order left (spans), so the table is the one GET
-// /text draws, a table past the budget with its spans adding nothing. grid is each row as written,
-// cell by cell, and covering is, for each column the header row writes before it is widened to the
-// widest row, the index among the header row's children of the header cell covering it. The header
-// row is the first, so no rowspan reaches it: each header cell stands at its own first column,
-// followed by the columns its colspan adds.
 type tableLayout struct {
 	grid     [][]*Node
 	covering []int
@@ -132,10 +125,6 @@ func layoutTable(spans *renderer, table *Node) tableLayout {
 	return layout
 }
 
-// cellHeaders is, for each cell of the table's row at rowIndex in child order, the index among the
-// header row's cells of the header cell drawn above it, or -1 where none is: the one covering the
-// column the renderer writes the cell in. Every cell stands in its row's grid in child order, so
-// one pass over the row places them all.
 func (layout tableLayout) cellHeaders(table *Node, rowIndex int) []int {
 	row := table.Children[rowIndex].Children
 	heads := make([]int, len(row))
@@ -301,7 +290,6 @@ func (w *blockPathWalker) table(table *Node, id string, hasID bool) {
 	for index, cell := range table.Children[0].Children {
 		headers[index] = oneLineText(cell)
 	}
-	// ordinals[i] is i, so every Row and Column points into one slice rather than an int each.
 	widest := len(table.Children)
 	for _, row := range table.Children {
 		widest = max(widest, len(row.Children))
@@ -336,8 +324,6 @@ func (w *blockPathWalker) table(table *Node, id string, hasID bool) {
 	}
 }
 
-// oneLineText is node's text on one line, as the renderer writes a table cell (hard breaks as
-// spaces).
 func oneLineText(node *Node) string {
 	return strings.Join(strings.Fields(TextContent(node)), " ")
 }

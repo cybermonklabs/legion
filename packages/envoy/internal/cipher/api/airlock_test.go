@@ -121,7 +121,6 @@ func TestTheValuesAnswerCarriesTheAirlock(t *testing.T) {
 	if strings.Contains(string(body), "worker-v1") {
 		t.Errorf("the answer carries WORKER_TOKEN's real value: %s", body)
 	}
-	// The field order and the whole set of keys, which is the contract a client reads.
 	var keys map[string]json.RawMessage
 	if err := json.Unmarshal(body, &keys); err != nil {
 		t.Fatal(err)
@@ -218,7 +217,6 @@ func TestAStoredSecretUnderADPoPBlockIsRefusedItsRelease(t *testing.T) {
 		t.Fatalf("POST /v1/requests = %s, want an automatic grant", body)
 	}
 
-	// The pod a profiles change rolls in, whose file holds a dpop block of WORKER_TOKEN's name.
 	ts.machine.Policy = policytest.Roll(t, ts.machine.Policy, ts.Secrets, ts.Store, policytest.KindsFile(
 		`{"name": "WORKER_TOKEN", "proxy": {"hosts": ["dispatch.example.com"], "headers": ["Authorization"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}]}}`))
 	if binding := ts.machine.AirlockRules().Lookup("WORKER_TOKEN"); binding == nil || binding.Inline == nil || binding.Way != proxyrules.WayDPoP {

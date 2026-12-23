@@ -81,12 +81,7 @@ func TestABucketReadWhoseWatchIsReadOnceItsConnectionDroppedIsLostAtTheDrop(t *t
 	readDone := sync.OnceFunc(func() { close(read) })
 	t.Cleanup(report)
 	t.Cleanup(readDone)
-	// armed hands the next watch read, the row's own, to the gate: it waits for the drain to take
-	// the drop's report, reads, and only then lets the drain end the life at that report.
 	var armed atomic.Bool
-	// The keeper's passes run on the test's clock, which nothing moves, and the deployed stream's
-	// subjects are read again only after an hour, so no background call of the client's takes the
-	// row's gate.
 	fake := clocktest.New(time.Now())
 	client, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1), WithReconnectWait(10*time.Millisecond),
 		WithClock(fake), WithKeepClock(fake), WithStreamSubjectsRefresh(time.Hour), clientOption(func(o *connectOpts) {
@@ -140,14 +135,11 @@ func TestABucketReadWhoseWatchIsReadOnceItsConnectionDroppedIsLostAtTheDrop(t *t
 func TestTheFirstWatchedCallOnAConnectionWhoseWatchIsReadOnceItDroppedIsLostAtTheDrop(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name   string
-		bucket string
-		// forgotten forgets the life the client's install followed the connection with (forgetLife).
+		name      string
+		bucket    string
 		forgotten bool
-		// follows is how many calls the row requires to have followed the connection before its
-		// read (followsOf), and why says why.
-		follows uint64
-		why     string
+		follows   uint64
+		why       string
 	}{
 		{"the client's install follows the connection", "envoy_first_watched_call_followed", false,
 			1, "the client's own install of it (followStatus), so that the read is the first call to take the life that install made"},
@@ -160,14 +152,8 @@ func TestTheFirstWatchedCallOnAConnectionWhoseWatchIsReadOnceItDroppedIsLostAtTh
 			t.Cleanup(hold.Restore)
 			ended := make(chan struct{})
 			t.Cleanup(func() { close(ended) })
-			// armed hands the next watch read, the row's own, to the gate: it reads once nats.go
-			// has reported the connection reconnecting, through a status listener of nats.go's
-			// own, which follows nothing for the bus.
 			var armed atomic.Bool
 			var reconnecting chan nats.Status
-			// The keeper's passes run on the test's clock, which nothing moves, and the deployed
-			// stream's subjects are read again only after an hour, so no background call of the
-			// client's follows the connection or takes the row's gate.
 			fake := clocktest.New(time.Now())
 			client, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1), WithReconnectWait(10*time.Millisecond),
 				WithClock(fake), WithKeepClock(fake), WithStreamSubjectsRefresh(time.Hour), clientOption(func(o *connectOpts) {
@@ -222,8 +208,6 @@ func TestTheFirstWatchedCallOnAConnectionWhoseWatchIsReadOnceItDroppedIsLostAtTh
 	}
 }
 
-// followsOf is how many calls have followed conn through the life that follows it now
-// (connLife.follows), and 0 when nothing follows it.
 func followsOf(conn *nats.Conn) uint64 {
 	connLives.mu.Lock()
 	defer connLives.mu.Unlock()
@@ -233,12 +217,6 @@ func followsOf(conn *nats.Conn) uint64 {
 	return 0
 }
 
-// forgetLife forgets the life that follows conn, so nothing follows conn for the bus until a call
-// follows it again (lifeOf), as before a client's install has registered the life of a connection
-// a background dial or a replacement gave it (followStatus). The forgotten life keeps its
-// listeners and its goroutines until conn closes, and its end at the close finds no entry of its
-// own and removes nothing (connLife.end), so the bus reads only the life that follows conn
-// afterwards.
 func forgetLife(conn *nats.Conn) {
 	connLives.mu.Lock()
 	defer connLives.mu.Unlock()
@@ -269,8 +247,6 @@ func TestACallMadeWhileItsConnectionIsDownAnswersItsRefusalOrTheLossWhicheverCom
 			hold := testnats.StartReplyHold(t, testnats.URL(t))
 			t.Cleanup(hold.Restore)
 			fake := clocktest.New(time.Now())
-			// armed hands the next watch read, the call's own, to the gate, which closes watched
-			// once the watch has been read.
 			var armed atomic.Bool
 			watched := make(chan struct{})
 			watchRead := sync.OnceFunc(func() { close(watched) })

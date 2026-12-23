@@ -56,8 +56,6 @@ func TestBothHubsRenderAClickHouseUserWithTheReadersGrant(t *testing.T) {
 	}
 }
 
-// renderedRulesOf returns the publish and subscribe rules of the user of key nkey in a rendered
-// authorization.
 func renderedRulesOf(t *testing.T, conf, nkey string) (publish, subscribe core.Rules) {
 	t.Helper()
 	for _, line := range strings.Split(conf, "\n") {

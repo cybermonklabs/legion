@@ -43,9 +43,6 @@ func TestTheTemplateDropsEndByTheirDeadlineWhenTheServerNeverAnswers(t *testing.
 	}
 }
 
-// silentServer is the address of a loopback listener (testport.ListenLoopback) that accepts every
-// connection and never writes to it, holding each open until the test ends: a Postgres server that
-// takes a connection and never answers its login.
 func silentServer(t *testing.T) string {
 	t.Helper()
 	listener, err := testport.ListenLoopback()

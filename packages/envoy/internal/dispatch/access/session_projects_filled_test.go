@@ -29,13 +29,6 @@ import (
 func TestAnOpenViewerReadsNoOtherSessionWhileTheFillIsUnfinished(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
-	// ses_pub acted in PUB and its pair is recorded; ses_unrecorded acted in PRIV before the fill
-	// reached its event, so no row places it anywhere yet, and the listener lists it with a
-	// credential that names PUB ("projects":["PUB"]: a record with no projects key names no list,
-	// and passes no open viewer while a project is private, filled or not). The record names a
-	// project because PartyClause holds a session party to the content rule too
-	// (SessionContentClause), which passes a listed session only when its list names a project or
-	// it wrote in one; [] would pass SessionClause and fail the conversation for that reason alone.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into session_projects (session_id, project_key) values ('ses_pub', 'PUB');
 		insert into route_roster (answered, sessions, sent_at, expires_at)
@@ -244,9 +237,6 @@ func TestTheFillMarkerIsReadOncePerStatement(t *testing.T) {
 	}
 }
 
-// planLoops explains sql, run with args, and answers how many of its plan's nodes scan relation and
-// how many loops they ran in all, reading the plan through explaintest. A plan that scans relation
-// nowhere fails the test, since a count over it would measure nothing.
 func planLoops(t *testing.T, q store.Queryer, relation, sql string, args ...any) (scans, total int) {
 	t.Helper()
 	var raw []byte
@@ -349,26 +339,8 @@ func TestTheListenerRecordUsesItsPrimaryKey(t *testing.T) {
 	}
 }
 
-// planModes are the plan_cache_mode values each caller of functionCalls runs its read under.
-// PostgreSQL 18 plans a function's statement with its argument values substituted (a custom plan)
-// and can move it to a plan made without them (a generic plan): a custom plan folds what the
-// arguments decide, so a call's plan can read no table at all, and a generic plan keeps every arm
-// of the body. A count of calls must hold under both, so each caller asserts it under each.
 var planModes = []string{"force_custom_plan", "force_generic_plan"}
 
-// functionCalls runs sql with args on a connection of its own, with sequential scans off and
-// plan_cache_mode set to mode, on which auto_explain sends the client, as a notice, the analyzed
-// plan of every statement the connection runs, those a function runs included, and answers the
-// plan of each statement other than sql: each call of the rule function the read's clause asks,
-// session_clause_visible for SessionClause and session_content_visible for SessionContentClause.
-// Nothing else in these reads runs a statement of its own: besides the rule function, which
-// Postgres never inlines, since its body holds subqueries, the clauses' SQL and both functions'
-// bodies call only built-in functions and operators. So a call is known by being a statement of
-// its own, and not by its text or by what its plan reads: a stored (SQL-standard) body gives
-// auto_explain no query text, since the executor hands it the function's prosrc, which is empty
-// for such a body, and under a custom plan the arguments can fold session_clause_visible's CASE to
-// a Result that reads no table. A connection that sent no plan of sql itself fails the test, since
-// its silence about the calls would then say nothing.
 func functionCalls(t *testing.T, database *store.Store, mode, sql string, args ...any) []json.RawMessage {
 	t.Helper()
 	ctx := context.Background()

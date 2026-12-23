@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// storedPrincipal is the principal the bucket itself holds on sessionID's record, read past the
-// store's copy, so a row holds what was written and not only what the copy kept.
 func storedPrincipal(t *testing.T, known *KnownSessions, sessionID string) string {
 	t.Helper()
 	entry, err := known.watch().KV().Get(sessionID)
@@ -34,11 +32,6 @@ func storedPrincipal(t *testing.T, known *KnownSessions, sessionID string) strin
 	return record.Principal
 }
 
-// register records record as a registration of its session as the registration route records it:
-// admitted first (AdmitRegistration), then written at the admission's revision
-// (RecordRegistrationWithin). An admission that fails ends the test; the answer is the write's.
-// Both run under the test's own deadline (testwait.Context), not a context with none, whose
-// requests take a fixed wait on the wall clock that a loaded machine can outlast.
 func register(t *testing.T, known *KnownSessions, record KnownSession) error {
 	t.Helper()
 	admission, err := known.AdmitRegistration(testwait.Context(t), record.SessionID, record.Principal, nil, nil)
@@ -48,14 +41,6 @@ func register(t *testing.T, known *KnownSessions, record KnownSession) error {
 	return known.RecordRegistrationWithin(testwait.Context(t), admission, record, nil)
 }
 
-// openKnownHeld is openKnown on a held bus client (bustest.HeldClient), with the store's open and
-// serve waits (WithKnownSessionOpenWait, WithKnownSessionServeWait) the time left to the test's
-// give-up. Each bound the bus arms itself for a bucket call on the client's connection, a leader
-// read's bus.RequestTimeout among them, runs on a clock nothing moves before the give-up, and each
-// request on the bucket's jetstream handle whose context names no deadline, a write's
-// acknowledgement among them, waits to the give-up (bus.WithJetStreamDefaultTimeout), not nats.go's
-// five seconds. So a row on it calls the store under a context with no deadline and is not ended
-// by a fixed wait a loaded machine can outlast.
 func openKnownHeld(t *testing.T, now func() time.Time) *KnownSessions {
 	t.Helper()
 	conn := bustest.Fixture(bustest.HeldClient(t, testnats.URL(t)).Connection())
@@ -75,13 +60,8 @@ func TestKnownSessionsKeepThePrincipalAWriteDoesNotCarry(t *testing.T) {
 		person    = "ada@example.com"
 		service   = "example-fleet"
 	)
-	// The store's sweeper reads the clock on its own goroutine, in its marker pass every
-	// kvchunk.MarkerGrace until the store stops (sweepUntilStopped). The watcher reads it only for
-	// a chunk key (knownCache.Apply), and this test's records are stored whole. So the subtests
-	// below move the clock through knownClock's lock.
 	clock := &knownClock{at: time.Now()}
 	known := openKnownHeld(t, clock.Now)
-	// No deadline: the held client's waits end at the test's give-up (openKnownHeld).
 	ctx := context.Background()
 	requirePrincipal := func(t *testing.T, after, want string) {
 		t.Helper()
@@ -151,8 +131,6 @@ func TestKnownSessionsKeepThePrincipalAWriteDoesNotCarry(t *testing.T) {
 
 	t.Run("a registration on a credential that proves no principal records none", func(t *testing.T) {
 		before, _ := known.Get(sessionID)
-		// As the registration route does: the admission clears the principal of the record naming
-		// another, and the registration's write at the admission's revision records its own.
 		if err := register(t, known, KnownSession{SessionID: sessionID, Topics: before.Topics}); err != nil {
 			t.Fatalf("record the registration: %v", err)
 		}
@@ -175,7 +153,6 @@ func TestKnownSessionsReadThePrincipalTheBucketHolds(t *testing.T) {
 	)
 	clock := time.Now()
 	known := openKnownHeld(t, func() time.Time { return clock })
-	// No deadline: the held client's waits end at the test's give-up (openKnownHeld).
 	ctx := context.Background()
 	read := func(t *testing.T, sessionID string) (KnownSession, bool) {
 		t.Helper()
@@ -185,8 +162,6 @@ func TestKnownSessionsReadThePrincipalTheBucketHolds(t *testing.T) {
 		}
 		return record, found
 	}
-	// putRaw writes record to the bucket past the store, as another listener - or one of an
-	// earlier build - writes it, and answers the revision it stored at.
 	putRaw := func(t *testing.T, sessionID string, record any) uint64 {
 		t.Helper()
 		value, err := json.Marshal(record)
@@ -234,8 +209,6 @@ func TestKnownSessionsReadThePrincipalTheBucketHolds(t *testing.T) {
 		if err := register(t, known, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.stale"}, Principal: person}); err != nil {
 			t.Fatalf("record the first registration: %v", err)
 		}
-		// Another listener registers the session as a service; this listener's copy has not
-		// applied it, and keeps the person's record behind a fence above that write's revision.
 		revision := putRaw(t, sessionID, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.stale"}, LastSeen: clock.UnixMilli(), Principal: service, PrincipalRecorded: true})
 		watcher := known.watch()
 		_, epoch := watcher.Handle()
@@ -272,23 +245,16 @@ func TestKnownSessionsReadThePrincipalTheBucketHolds(t *testing.T) {
 	})
 }
 
-// errLeaderSilent is what leaderSilent's reads from the stream's leader fail with.
 var errLeaderSilent = errors.New("the stream's leader did not answer")
 
-// errWriteRefused is what writesRefused's writes fail with.
 var errWriteRefused = errors.New("the bucket took no write")
 
-// leaderSilent is a bucket handle whose reads from the stream's leader do not answer
-// (bus.LeaderReads), as a leader being elected or cut off does; every other call is the embedded
-// handle's.
 type leaderSilent struct{ nats.KeyValue }
 
 func (leaderSilent) NewestFromLeader(context.Context, string) (nats.KeyValueEntry, error) {
 	return nil, errLeaderSilent
 }
 
-// writesRefused is a bucket handle that refuses every write - a put, a create and an update at a
-// revision - as a bucket that takes no write does; its reads are the embedded handle's.
 type writesRefused struct{ nats.KeyValue }
 
 func (writesRefused) Put(string, []byte) (uint64, error) {
@@ -303,11 +269,6 @@ func (writesRefused) Update(string, []byte, uint64) (uint64, error) {
 	return 0, errWriteRefused
 }
 
-// behindCopy writes sessionID's record naming bucketPrincipal, recorded, to known's bucket past
-// the store, as another listener's registration of this build writes it (its projects, none,
-// recorded under that principal), and holds known's copy of the record at copyPrincipal behind a
-// fence above that write, as a copy whose watcher has not applied it holds it. It answers the
-// revision the bucket stored the record at.
 func behindCopy(t *testing.T, known *KnownSessions, sessionID string, topics []string, lastSeen int64, bucketPrincipal, copyPrincipal string) uint64 {
 	t.Helper()
 	value, err := json.Marshal(KnownSession{SessionID: sessionID, Topics: topics, LastSeen: lastSeen, Principal: bucketPrincipal, PrincipalRecorded: true,
@@ -400,8 +361,6 @@ func TestKnownSessionsWriteNoPrincipalTheLeaderDidNotConfirm(t *testing.T) {
 		if err != nil || !admission.holds {
 			t.Fatalf("the admission answered %+v, %v; the case needs it admitted on the record naming %q", admission, err, person)
 		}
-		// Another listener admits and records the session as the service after this admission;
-		// this listener's copy still holds the person's record, unchanged.
 		revision := behindCopy(t, known, sessionID, topics, clock.UnixMilli(), service, person)
 		err = known.RecordRegistrationWithin(testwait.Context(t), admission, KnownSession{SessionID: sessionID, Topics: topics, Principal: person}, nil)
 		if !errors.Is(err, ErrPrincipalUnrecorded) {
@@ -454,14 +413,9 @@ func TestKnownSessionsWriteNoPrincipalTheLeaderDidNotConfirm(t *testing.T) {
 	})
 
 	for _, row := range []struct {
-		name, sessionID string
-		// admits is the principal the second registration is admitted and written as; between is
-		// one a registration through another listener records after that admission, none for "".
-		admits, between string
-		handle          func(nats.KeyValue) nats.KeyValue
-		// unrecorded, stands and readFailed are what the error must say: ErrPrincipalUnrecorded,
-		// ErrRecordStands, and a leader read that failed, whose failure it wraps in place of the
-		// write's.
+		name, sessionID                string
+		admits, between                string
+		handle                         func(nats.KeyValue) nats.KeyValue
 		unrecorded, stands, readFailed bool
 	}{
 		{"case: a registration's write fails while the leader names another principal, recorded since the admission", "ses_confirm_unrecorded_leader",
@@ -550,8 +504,6 @@ func TestKnownSessionsARegistrationThroughAStoreNotOpenRecordsNoPrincipal(t *tes
 		t.Fatalf("connect as the user whose grant does not carry the bucket: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	// No grant ever arrives, and the retry's first wait is past the test's end, so no attempt the
-	// store makes on its own runs while the rows do.
 	notOpen, err := OpenKnownSessions(testwait.Context(t), conn, WithKnownSessionReplicas(1), withKnownSessionRetry(time.Hour, time.Hour))
 	if err != nil {
 		t.Fatalf("open the store over a bucket its user may not open: %v", err)
@@ -651,8 +603,6 @@ func TestKnownSessionsAdmitARegistrationOnlyOnceNoRecordNamesAnotherPrincipal(t 
 		stored  any
 		silent  bool
 		refused bool
-		// cleared says the admission writes the record again with no principal recorded; every
-		// other row leaves the record as it was.
 		cleared bool
 	}{
 		{name: "case: a record naming another principal has that principal cleared before the admission", cleared: true,
@@ -742,9 +692,6 @@ func TestKnownSessionsAnAdmissionKeepsAStoppedSessionsRecord(t *testing.T) {
 			t.Parallel()
 			conn := kvchunktest.SmallPayloadNATS(t)
 			stoppedAt := time.Now()
-			// The store's watcher reads the clock on its own goroutine for each chunk it applies
-			// (knownCache.Apply), the chunk delete below among them, so the row moves the clock
-			// through knownClock's lock.
 			clock := &knownClock{at: stoppedAt}
 			known := openKnownOn(t, conn, clock.Now)
 			kv := rawKnown(t, conn)
@@ -773,8 +720,6 @@ func TestKnownSessionsAnAdmissionKeepsAStoppedSessionsRecord(t *testing.T) {
 					t.Fatalf("delete a chunk: %v", err)
 				}
 			}
-			// The session stopped: nothing writes its record for an hour, and then a registration
-			// of it as another principal is admitted, and refused after its admission.
 			clock.set(clock.Now().Add(time.Hour))
 			admission, err := known.AdmitRegistration(testwait.Context(t), row.sessionID, person, nil, nil)
 			if err != nil {
@@ -834,10 +779,7 @@ func TestKnownSessionsARegistrationWritesNothingOverARecordWrittenSinceItsAdmiss
 		service   = "example-fleet"
 	)
 	for _, row := range []struct {
-		name string
-		// between is what lands between the service's admission and its write: nothing, a
-		// person's registration "admitted", a person's registration "registered", admitted and
-		// written, or the service's registration "again", admitted and written.
+		name    string
 		between string
 		refused bool
 	}{
@@ -876,8 +818,6 @@ func TestKnownSessionsARegistrationWritesNothingOverARecordWrittenSinceItsAdmiss
 			if err != nil {
 				t.Fatalf("read the record before the delayed write: %v", err)
 			}
-			// The title differs from every record written before it, so the write is no skip of an
-			// unchanged record.
 			err = known.RecordRegistrationWithin(testwait.Context(t), delayed, KnownSession{SessionID: sessionID, Title: "the service's delayed registration", Principal: service}, nil)
 			if !row.refused {
 				if err != nil {
@@ -910,14 +850,8 @@ func TestKnownSessionsARegistrationWritesNothingOverARecordWrittenSinceItsAdmiss
 	}
 }
 
-// errWriteUnanswered is what writesLandUnanswered's updates answer once they have landed.
 var errWriteUnanswered = errors.New("the write landed and its answer was lost")
 
-// writesLandUnanswered is a bucket handle whose update at a revision is made and then answered
-// with errWriteUnanswered, as a write whose answer a reconnect lost is: the record moved, and the
-// writer was not told. Every other call is the embedded handle's. A registration's write goes
-// through the bucket's jetstream handle (bus.KeyValue.UpdateWithin), so the fault is its twin's
-// as well (landsUnansweredJS, jetstream_twins_test.go).
 type writesLandUnanswered struct{ nats.KeyValue }
 
 func (h writesLandUnanswered) Update(key string, value []byte, last uint64) (uint64, error) {
@@ -931,8 +865,6 @@ func (h writesLandUnanswered) watching(inner jetstream.KeyValue) jetstream.KeyVa
 	return landsUnansweredJS{KeyValue: inner}
 }
 
-// landsUnansweredJS is writesLandUnanswered's jetstream twin: an update at a revision is made and
-// then answered with errWriteUnanswered.
 type landsUnansweredJS struct{ jetstream.KeyValue }
 
 func (j landsUnansweredJS) Update(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {

@@ -13,8 +13,6 @@ import (
 	"sync"
 )
 
-// revisionKind is the kind every revision's text names, so a value of another kind, a JetStream
-// API answer among them, is never read as one.
 const revisionKind = "ci-revision"
 
 // DecodedRevisionBytes is the most bytes a revision's text decompresses to: 16 MiB, about thirteen
@@ -23,15 +21,10 @@ const revisionKind = "ci-revision"
 // and DecodeRevision refuses one.
 const DecodedRevisionBytes = 16 << 20
 
-// revisionCompression is the compress/flate level of a revision's text.
 const revisionCompression = 6
 
-// revisionWriters holds compress/flate writers of revision texts for reuse: each holds about a
-// megabyte of compression state, and Envoy publishes up to 1,000 revisions a second.
 var revisionWriters sync.Pool
 
-// bufferSink forwards writes to buf so a pooled flate.Writer can release its output buffer before
-// returning to revisionWriters without resetting the compressor a second time.
 type bufferSink struct {
 	buf *bytes.Buffer
 }
@@ -53,18 +46,14 @@ type revisionWriter struct {
 // newer one of (RevisionNewer). Its text is its JSON, deflate-compressed (compress/flate), and
 // decompresses to at most DecodedRevisionBytes, 16 MiB (EncodeRevision, DecodeRevision).
 type Revision struct {
-	Seq       uint64 `json:"seq"`
-	LowestSeq uint64 `json:"lowest_seq"`
-	// Settled says every check of the record has finished and its settlement is ready.
-	Settled bool `json:"settled"`
-	// Complete says a whole read of GitHub made the record, and no run is held.
-	Complete bool `json:"complete"`
-	// AnswersRead says a version it carries was written by the answer to a read request.
+	Seq         uint64 `json:"seq"`
+	LowestSeq   uint64 `json:"lowest_seq"`
+	Settled     bool   `json:"settled"`
+	Complete    bool   `json:"complete"`
 	AnswersRead bool   `json:"answers_read"`
 	Record      Record `json:"record"`
 }
 
-// revisionText is a revision's text: its kind, then the revision.
 type revisionText struct {
 	Kind string `json:"kind"`
 	Revision
@@ -81,7 +70,6 @@ func (r Revision) Covers(head Head, seq uint64) bool {
 	return r.Head() == head && r.LowestSeq <= seq && seq <= r.Seq
 }
 
-// problem names what keeps r from being a revision, "" for none.
 func (r Revision) problem() string {
 	switch {
 	case r.Seq == 0:
@@ -164,9 +152,6 @@ func DecodeRevision(subject string, data []byte) (Revision, error) {
 	if reason != "" {
 		return refuse("%s", reason)
 	}
-	// The JSON EncodeRevision writes, as a reader most often takes it: decoded once, it passes
-	// every rule, and written again it is plain byte for byte, so the full reading below would
-	// take it too. Any other JSON, and every JSON refused, takes the full reading, which names why.
 	text, textErr := decodeRevisionText(plain)
 	var (
 		problem      string
@@ -224,11 +209,6 @@ func DecodeRevision(subject string, data []byte) (Revision, error) {
 	return text.Revision, nil
 }
 
-// inflateRevision is the JSON data, a revision's text, compresses, or why data is no such text:
-// it does not decompress, it decompresses to more than DecodedRevisionBytes, or a byte follows the
-// end of its compressed stream. It reads through a reader bounded at DecodedRevisionBytes plus one
-// byte, so no text makes it hold more. It reads data through a bytes.Reader, an io.ByteReader, so
-// compress/flate reads no byte past the end of its stream, and what follows is left to see.
 func inflateRevision(data []byte) ([]byte, string) {
 	compressed := bytes.NewReader(data)
 	plain, err := io.ReadAll(io.LimitReader(flate.NewReader(compressed), DecodedRevisionBytes+1))
@@ -243,19 +223,14 @@ func inflateRevision(data []byte) ([]byte, string) {
 	return plain, ""
 }
 
-// maxRevisionJSONDepth matches encoding/json's nesting bound so a deeply nested text cannot
-// exhaust the call stack while decoding.
 const maxRevisionJSONDepth = 10000
 
-// revisionJSONPath keeps one segment on the traversal stack, not a copy of its full prefix.
-// A negative index names an object member; otherwise it names an array element.
 type revisionJSONPath struct {
 	parent *revisionJSONPath
 	name   string
 	index  int
 }
 
-// writeTo builds a diagnostic path only when an object repeats a member.
 func (path *revisionJSONPath) writeTo(dst *strings.Builder) {
 	if path == nil {
 		return
@@ -272,9 +247,6 @@ func (path *revisionJSONPath) writeTo(dst *strings.Builder) {
 	}
 }
 
-// decodeUniqueJSON decodes data, one JSON value, as json.Unmarshal into any does, while refusing
-// any JSON object at any depth that repeats a decoded member name. Where an object repeats a
-// member, repeated names its path and err is nil.
 func decodeUniqueJSON(data []byte) (value any, repeated string, err error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	value, repeated, err = decodeUniqueJSONValue(decoder, nil, 0)
@@ -290,8 +262,6 @@ func decodeUniqueJSON(data []byte) (value any, repeated string, err error) {
 	return value, "", nil
 }
 
-// decodeUniqueJSONValue reads the next JSON value from decoder at path, returning the path of the
-// first repeated decoded member name in any object at or below path.
 func decodeUniqueJSONValue(decoder *json.Decoder, path *revisionJSONPath, depth int) (any, string, error) {
 	token, err := decoder.Token()
 	if err != nil {
@@ -359,8 +329,6 @@ func decodeUniqueJSONValue(decoder *json.Decoder, path *revisionJSONPath, depth 
 	}
 }
 
-// decodeRevisionText decodes data's first JSON value strictly: a member the contract does not
-// know is an error.
 func decodeRevisionText(data []byte) (revisionText, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
@@ -369,9 +337,6 @@ func decodeRevisionText(data []byte) (revisionText, error) {
 	return text, err
 }
 
-// firstDifference is the path of the first member at or below path where given, a decoded JSON
-// value, is not want, "" where they are one value. A member given lacks is a difference even where
-// want's is null.
 func firstDifference(path string, given, want any) string {
 	switch want := want.(type) {
 	case map[string]any:

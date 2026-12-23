@@ -10,9 +10,6 @@ import (
 	"testing"
 )
 
-// issueCountStatement is whether statement is the count of an issue's own backlinks
-// (refs.QueueBacklinkCounts of kind issue): a count statement whose refs arm reads the edges into
-// an issue. An open ask's count is the same statement over asks, which names 'ask' there instead.
 func issueCountStatement(statement string) bool {
 	return strings.HasPrefix(statement, "select to_id, count(*)::int from (") &&
 		strings.Contains(statement, "where r.to_kind = 'issue' and r.to_id")

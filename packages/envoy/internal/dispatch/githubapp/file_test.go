@@ -12,11 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 )
 
-// fileCommit is the commit the files below are read at.
 const fileCommit = "0123456789abcdef0123456789abcdef01234567"
 
-// fileAnswer is the contents read's answer for one file under the object media type, of content,
-// with size its listed size.
 func fileAnswer(t *testing.T, content string, size int) string {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{

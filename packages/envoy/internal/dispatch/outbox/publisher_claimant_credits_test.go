@@ -53,8 +53,6 @@ func TestAPersonsCommentOnASessionClaimedIssueObligesTheClaimantAlone(t *testing
 			},
 		},
 		{
-			// The case the marking can get wrong: the same session is a member of the thread and
-			// a credit of its document, and the member wins.
 			name: "a person's reply reaches the session that wrote in the thread, its document's credit notwithstanding",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
 				plan := seedDocument(t, database, new("T-1"), "plan", second, []model.Actor{second})
@@ -112,10 +110,6 @@ func TestARoleMentionPastItsLeaseLeavesTheCreditsOfAClaimedIssuesDocumentOut(t *
 	claimIssue(t, database, "T-1", claimant)
 	notes := seedDocument(t, database, new("T-1"), "notes", second, []model.Actor{second})
 	head := seedThreadComment(t, database, "T-1", notes, sami, nil)
-	// The attempt of that role's mention as the outbox reads it once its sender's claim has
-	// lapsed: past the lease, and naming no session, since only a sender's own resolution learns
-	// which session holds a role. No session registry answers this batch, so the read can name no
-	// holder for the role either (resolveUnpinnedRoleMentions).
 	seedDelivery(t, database, head, unheld, "", "resumed")
 	created := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "comment.created", Actor: sami,

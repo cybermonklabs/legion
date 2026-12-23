@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// messageRoutesMux serves both message routes behind the listener's real API authentication.
 func messageRoutesMux(t *testing.T, d *listenerDeps, issuer clusterIssuer, tokens *brokerTokens) http.Handler {
 	t.Helper()
 	logger := listenerRigLogger(t, "role keep")
@@ -33,7 +32,6 @@ func messageRoutesMux(t *testing.T, d *listenerDeps, issuer clusterIssuer, token
 	}, routes)
 }
 
-// postMessage posts a message as the caller whose bearer it presents.
 func postMessage(handler http.Handler, path, token string, body []byte) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodPost, "/v1/messages/"+path, bytes.NewReader(body))
 	request.Host = "127.0.0.1:9020"
@@ -44,7 +42,6 @@ func postMessage(handler http.Handler, path, token string, body []byte) *httptes
 	return answer
 }
 
-// requireFieldRefusal checks the status and named field of a refused message request.
 func requireFieldRefusal(t *testing.T, answer *httptest.ResponseRecorder, status int, field string) listenerwire.APIError {
 	t.Helper()
 	var refusal listenerwire.APIError
@@ -154,7 +151,6 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 						}
 						return
 					}
-					// A repeat's own duration cannot cut the first copy's keep short or extend it.
 					fields["keep_for"] = "30m"
 					repeated := postMessage(mux, tc.path, token, mustJSON(t, fields))
 					var repeat hourAnswer
@@ -164,7 +160,6 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 					rig.settle(role)
 					expiredAt := copy.Time.Add(3*time.Hour + time.Minute)
 					if tc.path == "send" {
-						// Even a copy over one hour past its deadline still owes Dispatch a notice.
 						expiredAt = expiredAt.Add(time.Hour)
 					}
 					rig.holdClock(expiredAt)
@@ -339,7 +334,6 @@ func TestAKeepForFromNeitherDispatchNorALegionDaemonIsRefused(t *testing.T) {
 			} else {
 				delete(request, "role")
 			}
-			// The caller is checked before the route.
 			body = mustJSON(t, request)
 			requireFieldRefusal(t, postMessage(mux, path, otherToken, body), http.StatusForbidden, "keep_for")
 			requireFieldRefusal(t, postMessage(mux, path, dispatchToken, body), http.StatusBadRequest, "keep_for")

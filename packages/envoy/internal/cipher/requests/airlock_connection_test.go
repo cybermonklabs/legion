@@ -411,7 +411,6 @@ func endedLongAgo(t *testing.T, m *Machine, grantID string) {
 // did before, and every row but the control fails.
 func TestAirlockConnectionNamesTheEndOfAGrantThatIsNotLive(t *testing.T) {
 	t.Parallel()
-	// at runs query, which writes one end and returns when it came.
 	at := func(t *testing.T, m *Machine, query string, args ...any) time.Time {
 		t.Helper()
 		var when time.Time
@@ -512,8 +511,6 @@ func TestAirlockConnectionAnswersTheEnrollmentsSessionAndRuntime(t *testing.T) {
 	t.Parallel()
 	m, enr, _, release := twoNameGrant(t, "reach the service")
 	placeholder := release.Airlock.Names["LOGIN_KEY"].Slots[SlotValue]
-	// The fixture enrolls with no session, so the row names one: a read that answered the empty
-	// string for the session, or read another table's session column, would otherwise pass.
 	session := "session-" + t.Name()
 	nameSession(t, m, enr, session)
 	var runtimeID string
@@ -535,9 +532,6 @@ func TestAirlockConnectionAnswersTheEnrollmentsSessionAndRuntime(t *testing.T) {
 		t.Errorf("connection session = %q, want the enrollment's %q", conn.SessionID, session)
 	}
 
-	// An enrollment with no session at all: the column is null, which the read answers as the
-	// empty string rather than failing the scan, so a session that names none still opens a
-	// connection and the proxy's lines about it name no session.
 	if _, err := m.Store.Pool.Exec(t.Context(), `update enrollments set session_id=null where id=$1`, enr); err != nil {
 		t.Fatalf("clear the enrollment's session: %v", err)
 	}

@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
 )
 
-// answered is the error x/oauth2 returns for a token endpoint's answer of status naming code.
 func answered(status int, code string) error {
 	return &oauth2.RetrieveError{Response: &http.Response{StatusCode: status}, ErrorCode: code}
 }

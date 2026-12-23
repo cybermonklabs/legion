@@ -8,10 +8,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 )
 
-// absentCopyKV is a session bucket whose direct get of key answers that the bucket holds no entry,
-// as a copy of a replicated bucket that has not applied the session's registration answers; every
-// other call is the bucket's own, and a read from the stream's leader does not go through this
-// handle.
 type absentCopyKV struct {
 	natsgo.KeyValue
 	key string
@@ -66,10 +62,6 @@ func TestAStopRightAfterARegistrationDeletesTheEntryACopyBehindAnswersAbsent(t *
 	}
 }
 
-// olderCopyKV is a session bucket whose direct get of key answers older, an entry the bucket's
-// stream leader has since replaced, as a copy of a replicated bucket one write behind answers it;
-// every other call is the bucket's own, and a read from the stream's leader does not go through
-// this handle.
 type olderCopyKV struct {
 	natsgo.KeyValue
 	key   string
@@ -185,7 +177,6 @@ func TestAConditionalStopDeletesItsOwnEntryWhereACopyBehindHoldsAnotherInstances
 	}
 }
 
-// conditionalStop is DeleteIf naming instance, failing unless it answers EntryDeleted.
 func conditionalStop(instance string) func(*SessionRegistry, string) error {
 	return func(reg *SessionRegistry, sessionID string) error {
 		outcome, err := reg.DeleteIf(context.Background(), sessionID, DeleteConditions{ClientInstanceID: instance})
@@ -199,7 +190,6 @@ func conditionalStop(instance string) func(*SessionRegistry, string) error {
 	}
 }
 
-// unconditionalStop is Delete.
 func unconditionalStop(reg *SessionRegistry, sessionID string) error {
 	return reg.Delete(context.Background(), sessionID)
 }

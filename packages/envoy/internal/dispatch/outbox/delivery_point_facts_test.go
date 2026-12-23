@@ -56,8 +56,6 @@ func TestDeliveredToIsAPointFactTheFenceDoesNotDrop(t *testing.T) {
 		t.Fatalf("the earlier event is %d and the later %d; the test needs them in that order", earlier.ID, later.ID)
 	}
 
-	// The claim store names the session recordingPublisher takes a role forward to, so a
-	// forward is acknowledged unless the publisher fails it.
 	claim := liveClaim(roleHolder)
 	publisher := &recordingPublisher{failSummary: payloadSummary(earlier, "")}
 	outbox := holding(t, Deps{Store: database, Publisher: publisher, Broker: broker,
@@ -70,7 +68,6 @@ func TestDeliveredToIsAPointFactTheFenceDoesNotDrop(t *testing.T) {
 		t.Fatalf("after the first scan the role's deliveries read %+v, want the later event's alone: the earlier event's sends failed", deliveries)
 	}
 
-	// The back-off is over, and the publisher sends again.
 	publisher.mu.Lock()
 	publisher.failSummary = ""
 	publisher.mu.Unlock()
@@ -85,8 +82,6 @@ func TestDeliveredToIsAPointFactTheFenceDoesNotDrop(t *testing.T) {
 			deliveries, both, earlier.ID, later.ID)
 	}
 
-	// The same batch again: the earlier event as it was before its send, so the publisher
-	// sends it and records what it reached once more.
 	if _, err := database.Pool.Exec(ctx, `
 		update events set published_at = null, published_destinations = '{}', next_attempt_at = now()
 		where id = $1
@@ -105,15 +100,11 @@ func TestDeliveredToIsAPointFactTheFenceDoesNotDrop(t *testing.T) {
 	}
 }
 
-// roleDelivery is one delivered_to tuple into a role: the comment delivered and the event that
-// delivered it.
 type roleDelivery struct {
 	comment string
 	event   int64
 }
 
-// roleDeliveries is every delivered_to tuple into one role, in the order the log holds them. It
-// fails on a tuple that does not assert, since a delivery is never retracted.
 func roleDeliveries(t *testing.T, database *store.Store, role string) []roleDelivery {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -145,7 +136,6 @@ func roleDeliveries(t *testing.T, database *store.Store, role string) []roleDeli
 	return deliveries
 }
 
-// requirePublished fails unless the event's published state is want.
 func requirePublished(t *testing.T, database *store.Store, event model.Event, want bool) {
 	t.Helper()
 	var published bool

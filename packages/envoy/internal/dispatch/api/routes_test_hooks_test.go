@@ -5,8 +5,6 @@ import (
 	"strings"
 )
 
-// testHookNames is every route the table mounts only with Deps.TestHooksEnabled, by its name at
-// its /api/v1 path.
 var testHookNames = []string{
 	"POST /api/v1/live/_test/disconnect",
 	"POST /api/v1/live/_test/rotate",
@@ -37,8 +35,6 @@ var testHookNames = []string{
 	"DELETE /api/v1/issues/_test/task-progress-worker/pause",
 }
 
-// testHookNamesAt is each hook of testHookNames by its name where version mounts it: at its
-// /api/v1 path, or at its /api/v2/_test path (testHookV2Pattern).
 func testHookNamesAt(version apiVersion) []string {
 	names := slices.Clone(testHookNames)
 	if version == apiV1 {

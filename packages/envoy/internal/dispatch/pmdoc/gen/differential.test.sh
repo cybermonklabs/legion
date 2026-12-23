@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/internal/dispatch/pmdoc/gen/differential.test.sh
-#
-# differential.sh's refusals of the no-base fact, run as a run outside CI runs
-# the script: before it reads the corpus or builds a revision it refuses CI_COMPARISON_KIND of
-# another value and the fact beside --base, given even empty, each by name and with exit 2, and a
-# run with neither still needs --base. A failing Git stand-in shows a valid invocation reaches Git
-# and the refused invocations do not.
-#
-# Run from anywhere: bash packages/envoy/internal/dispatch/pmdoc/gen/differential.test.sh
 set -euo pipefail
 
 script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/differential.sh"
@@ -19,9 +10,6 @@ mkdir -p "$work/bin"
 printf '#!/usr/bin/env bash\nexit 97\n' > "$work/bin/git"
 chmod +x "$work/bin/git"
 
-# refuses <fact> <refusal> [<argument>...]: runs the script with CI_COMPARISON_KIND=<fact>, or with
-# no CI_COMPARISON_KIND where <fact> is -, an --out of its own and the arguments; wants exit 2, no
-# stdout, and the one line <refusal> on stderr.
 refuses() {
   local fact=$1 refusal=$2 status=0 environment
   shift 2

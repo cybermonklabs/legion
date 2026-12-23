@@ -13,7 +13,6 @@ import (
 func TestAMissRereadPropagatesPolicyStale(t *testing.T) {
 	t.Parallel()
 	machine, enrollment, key, _ := newFixture(t)
-	// Another pod activates a higher file generation; this pod's immutable file cannot catch up.
 	policytest.Roll(t, machine.Policy, fixtureStore(machine), machine.Store, policytest.ProfilesFile(), fixtureService)
 	capture := &logtest.Buffer{}
 	machine.Log = slog.New(slog.NewTextHandler(capture, nil))

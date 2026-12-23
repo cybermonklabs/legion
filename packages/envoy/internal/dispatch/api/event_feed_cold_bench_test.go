@@ -15,32 +15,15 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// coldFeedComments is how many comment.created events the cold benchmarks read: the page the 2x
-// bound was stated over, which is also the page BenchmarkTheActivityFeedsWarmRead measures warm.
 const coldFeedComments = 200
 
-// coldFeedDisplayCache empties the display trees a restart empties, by filling it: one value the
-// cache charges exactly its bound evicts everything else and is itself evicted by the first tree
-// the read puts, so the read measured after this one starts from nothing and nothing of this call
-// is left to measure. The filler's bytes are the caller's one allocation, handed back here under
-// a key of their own each round, since a key the cache already holds is only marked used again.
-//
-// What no helper here empties is the connection pool's prepared statements, which a restart
-// empties too: a real first read also parses each statement it runs, this one does not, and a
-// cold read measured here is the work of the server alone.
 func coldFeedDisplayCache(filler json.RawMessage, round int) {
 	pmdoc.PutStoredDisplayTree(pmdoc.TextSum("a cold feed benchmark's display cache filler "+strconv.Itoa(round)),
 		pmdoc.DisplayLatest, filler)
 }
 
-// coldFeedAnswers empties the answers the two lists keep, which a restart empties and which any
-// write to the issue invalidates: a feed read after either is an answer encoded and compressed
-// again.
 func coldFeedAnswers(s *server) { s.listAnswers = newListAnswerCache(listAnswerCacheBytes) }
 
-// coldFeedUnstoredTrees empties the table of stored trees, which is the state of a deployment
-// between the migration and the end of the fill pass (texttreefill): the read finds no tree,
-// reads every text for display itself, and stores what it read when the answer is written.
 func coldFeedUnstoredTrees(b *testing.B, database *store.Store) {
 	b.Helper()
 	if _, err := database.Pool.Exec(b.Context(), `delete from text_trees`); err != nil {
@@ -48,7 +31,6 @@ func coldFeedUnstoredTrees(b *testing.B, database *store.Store) {
 	}
 }
 
-// A value charged exactly the cache's bound evicts every other tree.
 func coldFeedFiller() json.RawMessage {
 	return make(json.RawMessage, pmdoc.DisplayTreeLongestKept())
 }
@@ -77,8 +59,6 @@ func BenchmarkTheActivityFeedsColdRead(b *testing.B) {
 	handler, database, _, server := newRegisteredTestServer(b, testServerOptions{})
 	benchmarkFeedProject(b, database, "FEED")
 	target := benchmarkCommentFeed(b, handler, coldFeedComments)
-	// The writes hand the stores of their trees to the server's detached work (storeTreesDetached),
-	// which has run before the table is read.
 	server.detached.Wait()
 	filler := coldFeedFiller()
 	for _, read := range []struct {
@@ -139,8 +119,6 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 	if len(events) != coldFeedComments {
 		b.Fatalf("the feed of %s holds %d events, want %d", key, len(events), coldFeedComments)
 	}
-	// Every text of the page is a comment's body, which is read and stored in the body mode, so
-	// each step below reads that mode; a text of another mode would be one the steps leave out.
 	entries := eventDisplayTexts(nil, events...)
 	keys := make([]texttrees.Key, 0, len(entries))
 	seen := make(map[texttrees.Key]struct{}, len(entries))
@@ -264,8 +242,6 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 		b.ReportAllocs()
 		round := 0
 		for b.Loop() {
-			// The cache is emptied between rounds: DisplayTreeToStore answers a tree the cache
-			// holds, and what this arm measures is the reading of a text no cache holds.
 			b.StopTimer()
 			round++
 			coldFeedDisplayCache(filler, round)
@@ -279,9 +255,6 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 	})
 }
 
-// benchmarkColdFeedIssue opens the issue the stage benchmarks read: one issue carrying the page
-// of comments the bound was stated over, checked through the feed route exactly as
-// benchmarkCommentFeed's is.
 func benchmarkColdFeedIssue(b *testing.B, handler http.Handler) string {
 	b.Helper()
 	key := benchmarkFeedIssue(b, handler, "A cold feed of comments")

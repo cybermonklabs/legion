@@ -39,9 +39,6 @@ const (
 	bob   = "bob@example.com"
 )
 
-// seeded is a reader's Inbox: two open asks waiting on alice and one waiting on bob, three of
-// alice's threads (unread, read and dismissed) and one agent conversation of hers holding an
-// unread reply.
 type seeded struct {
 	db                 *store.Store
 	handler            http.Handler
@@ -113,8 +110,6 @@ func aliceCredential(t *testing.T, projects ...string) []byte {
 	})
 }
 
-// Alice is listed on SECRET but does not own it. Her browser can see it; a token that lists only
-// CORE cannot.
 func makeSecretPrivate(t *testing.T, db *store.Store) {
 	t.Helper()
 	exec(t, db, `update projects set visibility = 'private', owner = $1 where key = 'SECRET'`, bob)
@@ -168,9 +163,6 @@ func TestReadKeepsTheViewersProjects(t *testing.T) {
 			}
 		}
 	}
-	// An ask of SECRET that waits on the reader is in no count of a viewer that does not see
-	// SECRET, and in both shapes' counts of one that does: the counts alone and the list's counts
-	// are one number for each viewer (R23).
 	for _, test := range []struct {
 		name        string
 		credential  []byte
@@ -209,8 +201,6 @@ func TestTheCountsAreTheListsCounts(t *testing.T) {
 		credential []byte
 		want       inbox.Counts
 	}{
-		// Two asks of CORE wait on alice; her unread CORE thread and her agent conversation are
-		// unread. SECRET adds one ask and one thread for a viewer that sees it.
 		{"a token that lists only CORE", aliceCredential(t, "CORE"),
 			inbox.Counts{AsksWaiting: 2, ThreadsUnread: 2, NeedsYou: 4, ByType: map[string]int{"question": 2, "thread": 2}}},
 		{"Alice's browser", credentialFor(t, model.BrowserActor(alice)),
@@ -252,7 +242,6 @@ func read(t *testing.T, pool *store.Pool, r inbox.Request) inbox.Page {
 	return page
 }
 
-// statements records the text of each statement a pool sends (a pgx.QueryTracer).
 type statements struct {
 	mu   sync.Mutex
 	sent []string
@@ -305,8 +294,6 @@ func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 		config.ConnConfig.Tracer = recorded
 		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 	}).Pool
-	// Each pool opens its connections on a read before the counted ones, so no connection's setup
-	// is counted as the read's.
 	for _, warm := range []struct {
 		ctx  context.Context
 		pool *store.Pool
@@ -381,7 +368,6 @@ func TestReadOnOneConnectionAnswersTheSharedPoolsPage(t *testing.T) {
 	}
 }
 
-// entryKeys names each of page's entries by its kind and the id of its row, in the page's order.
 func entryKeys(page inbox.Page) []string {
 	keys := make([]string, 0, len(page.Entries))
 	for _, entry := range page.Entries {
@@ -644,8 +630,6 @@ func TestReadAtACut(t *testing.T) {
 	if err := s.db.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&at); err != nil {
 		t.Fatal(err)
 	}
-	// The answer and the new ask must come after the cut: wait for the database's clock, which
-	// stamps them, to read past it.
 	testwait.Until(t, "the database clock to read past the cut", func() (time.Time, bool) {
 		var now time.Time
 		if err := s.db.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&now); err != nil {
@@ -692,8 +676,6 @@ func TestReadAtACut(t *testing.T) {
 	if len(counted.Asks) != 0 || counted.Counts.AsksWaiting != 2 {
 		t.Fatalf("count at the cut: %d ask rows, %d waiting; want 0 rows and 2 waiting", len(counted.Asks), counted.Counts.AsksWaiting)
 	}
-	// Reuse the same credential and cut. Old ask rows are still there, but the project is
-	// private now and the token does not list it.
 	exec(t, s.db, `update projects set visibility = 'private', owner = $1 where key = 'CORE'`, alice)
 	for _, countsOnly := range []bool{false, true} {
 		r.CountsOnly = countsOnly
@@ -724,7 +706,6 @@ func holdsThread(page inbox.Page, id string) bool {
 	return false
 }
 
-// keyedBy says whether one of records holds want in its field at.
 func keyedBy(t *testing.T, records []inbox.Record, at int, want string) bool {
 	t.Helper()
 	for _, record := range records {
@@ -739,8 +720,6 @@ func keyedBy(t *testing.T, records []inbox.Record, at int, want string) bool {
 	return false
 }
 
-// serveDispatch is Dispatch's API on db, as a deployment registers it, for alice, bob and the
-// shared agent token.
 func serveDispatch(t *testing.T, db *store.Store) http.Handler {
 	t.Helper()
 	people := peoplestore.NewPgPeopleStore(db.Pool, auth.SingleSigningKey("inbox-tests"), nil)
@@ -774,7 +753,6 @@ func serveDispatch(t *testing.T, db *store.Store) http.Handler {
 
 var sessionActor = map[string]any{"kind": "session", "id": "session-0123456789abcdef"}
 
-// send serves one JSON request: as login, or from the shared agent token where login is empty.
 func send(t *testing.T, handler http.Handler, method, target string, body any, login string) *httptest.ResponseRecorder {
 	t.Helper()
 	data, err := json.Marshal(body)

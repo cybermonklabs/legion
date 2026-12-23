@@ -196,8 +196,6 @@ func TestWithNoSourceTheRefusalNamesEverySource(t *testing.T) {
 	gcptest.UseFake(t, &opts, fake)
 	dir := gcptest.UseGcloudConfigurations(t, &opts, "", nil)
 	t.Setenv("PATH", t.TempDir())
-	// A port the test holds and nothing listens on, so no other process can take it and answer
-	// as a metadata server (testport.Refused).
 	t.Setenv("GCE_METADATA_HOST", testport.Refused(t))
 	meter := testwait.StartStallMeter(t)
 	started := time.Now()
@@ -344,8 +342,6 @@ func TestAPresentButBrokenSourceStopsTheSignIn(t *testing.T) {
 func TestTheMetadataServerIsPresentWhenItYieldsAToken(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudConfigurations' and gcptest.StartPartialMetadataServer's t.Setenv, and its own).
 	const (
-		// probeWait and tokenWait are the bounds of the email read and of the token read, written
-		// here and never read from the code under test, so a changed bound fails the row.
 		probeWait = 1500 * time.Millisecond
 		tokenWait = 10 * time.Second
 	)
@@ -384,8 +380,6 @@ func TestTheMetadataServerIsPresentWhenItYieldsAToken(t *testing.T) {
 				w, err = openWriter(t, opts)
 				close(done)
 			}()
-			// A row that ends before the sign-in returned lets every held read go, so the sign-in
-			// returns before the server and the settings it reads are taken back.
 			t.Cleanup(func() {
 				release()
 				testwait.Receive(t, "the sign-in to return once the metadata server let its reads go", done)
@@ -394,7 +388,6 @@ func TestTheMetadataServerIsPresentWhenItYieldsAToken(t *testing.T) {
 				if path := testwait.Receive(t, "the metadata server to hold a read of the sign-in", holding); path != row.held {
 					t.Fatalf("the metadata server holds a read of %s, want %s", path, row.held)
 				}
-				// The code arms a read's bound before it sends the read, so the bound is armed now.
 				if armed, want := clk.Armed(), start.Add(row.endsAfter); len(armed) != 1 || !armed[0].Equal(want) {
 					t.Fatalf("while the server holds %s the metadata client has armed %v on its clock, want only %s (%s after %s)", row.held, armed, want, row.endsAfter, start)
 				}

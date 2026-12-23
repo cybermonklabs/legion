@@ -15,13 +15,6 @@ import (
 
 const grantedTopic = "notifications.lxspec.granted"
 
-// compiledTopicKinds is each kind of topic with the transport it takes for a client that has not
-// read the deployed stream's subjects, which decides by the subjects this build compiles: the role
-// lanes and their exception lanes, and every notification topic the stream does not capture, over
-// core NATS; every topic the stream captures, its exception lane included, and every subject
-// outside notifications., through JetStream. An exception lane follows the same rule as any other
-// topic: the stream captures the lane of an agent subject and of a team topic and no other lane, so
-// the lane of any other captured topic takes core NATS.
 var compiledTopicKinds = []struct {
 	topic string
 	core  bool
@@ -32,8 +25,6 @@ var compiledTopicKinds = []struct {
 	{"notifications.team.deploy-squad.all", false},
 	{ExceptionTopicPrefix + "notifications.team.deploy-squad", false},
 	{"notifications.lxspec.probe.all", true},
-	// A `*` or `>` in a published topic is a character of it, not a wildcard: the stream's
-	// literal-prefix subjects capture none of these, so they take core NATS.
 	{"notifications.>", true},
 	{"notifications.*.deploy", true},
 	{ExceptionTopicPrefix + ">", true},
@@ -49,11 +40,6 @@ var compiledTopicKinds = []struct {
 	{"$KV.envoy_roles.reviewer", false},
 }
 
-// narrowedAsTheQuiesce is subjects as a hub move's quiesce narrows them, so that the stream
-// stores nothing a client publishes: the first wildcard token of each subject becomes
-// __envoy_move_frozen, a `>` becoming __envoy_move_frozen.>. A subject with no wildcard is left as
-// it is. The tests outside this package take bustest.NarrowedAsTheQuiesce, which this package
-// cannot import.
 func narrowedAsTheQuiesce(subjects []string) []string {
 	narrowed := make([]string, len(subjects))
 	for i, subject := range subjects {
@@ -104,9 +90,6 @@ func TestThePublishPathOfEachTopicKind(t *testing.T) {
 			if got, want := client.UsesCoreTransport(tc.topic), tc.path == overCoreNATS; got != want {
 				t.Errorf("UsesCoreTransport(%q) = %t, want %t", tc.topic, got, want)
 			}
-			// A topic reaches no session exactly when it takes core NATS and is no role lane: an
-			// ad-hoc topic, or the exception lane of a role lane. A refused topic is one this build
-			// stores, which reaches its sessions once the stream captures it again.
 			wantNoSession := tc.path == overCoreNATS && !strings.HasPrefix(tc.topic, contracts.RoleTopicPrefix)
 			if got := client.ReachesNoSession(tc.topic); got != wantNoSession {
 				t.Errorf("ReachesNoSession(%q) = %t, want %t", tc.topic, got, wantNoSession)
@@ -230,7 +213,6 @@ func TestAnAdHocTopicIsPublishedOverCoreNATSAndReachesItsSubscriber(t *testing.T
 		t.Fatalf("the stream's last message on %s: %v, want none", topic, err)
 	}
 
-	// The control: a topic the stream captures still goes to JetStream and is retained.
 	captured := envelope
 	captured.EventID = "evt-captured"
 	captured.Topic = "notifications.github.acme.widgets.pr.1"

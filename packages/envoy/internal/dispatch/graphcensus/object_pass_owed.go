@@ -45,14 +45,6 @@ func EventsOweObjectPass(ctx context.Context, q store.Queryer, after, through in
 	return owed, nil
 }
 
-// eventsOweObjectPass is EventsOweObjectPass's read: the ids each kind's events in ($1, $2] name,
-// as one row of arrays, so each kind's rows are read by `= any` on their key, and of those the
-// rows the marker does not mark, a document past the store's bound left out as the backfill leaves
-// it (objectKinds), the removed documents' nodes that stand orphaned, and the stale lenses on the
-// node at each address a removal or a create names: the removed artifact's own, and the created
-// one's, as its event's payload carries it and as the row the event names holds it, each read
-// into the node through graph_tuples_as_of_in (refs.StaleLensesOnSQL). Read per event instead, the
-// planner hashes each kind's rows and nodes whole.
 var eventsOweObjectPass = `
 	with named as (
 		select coalesce(array_agg(e.issue_key) filter (where e.type = 'issue.created'), '{}') as issues,

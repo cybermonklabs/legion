@@ -24,7 +24,6 @@ import (
 func TestADefineStoresItsSelectionsAndTheModelsDefinitionsWithLineFeeds(t *testing.T) {
 	t.Parallel()
 	const (
-		// modelSelection is the selection the stand-in defines with lone carriage returns.
 		modelSelection = "lone-carriage-return"
 		selected       = "the node.\rThe store"
 		words          = "the\rstore"
@@ -149,7 +148,6 @@ func TestADefineUseWithNoReplyNamesTheDeploymentWithLineFeeds(t *testing.T) {
 	if _, err := share.Reserve(t.Context(), 0, 2*reviewer.DefaultOutputTokens); err != nil {
 		t.Fatalf("spend the share's minute of tokens: %v", err)
 	}
-	// The call's bound outlasts the pacer's wait, so the pacer sleeps rather than refusing the call.
 	rig := newRewriteRigWith(t, []string{"steer"}, rewriteRigOptions{deployment: deployment, pace: share, timeout: 10 * time.Minute})
 	defined := rig.define("alice", map[string]any{"ask_id": rig.ask(rewriteQuestion), "words": []string{"store"}})
 	if defined.Failure == "" {

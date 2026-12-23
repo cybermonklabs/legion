@@ -18,28 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The first two tests below hold the role routes' hand-off to a stopped Legion agent's daemon to
-// the record of the role's holder as the session bucket stream's leader holds it, whatever this
-// listener's session cache holds (leaderHolderSessions). The leader holds a registration the
-// holder made a moment ago, live. The cache follows the bucket through a watcher and so trails
-// it: it still holds the holder's registration before that one, one millisecond inside its live
-// window. A resolution that answers from the cache while the cached record reads live looks that
-// record up live and judges it a moment later past its window (roles.ResolveHolder reads the
-// holder's state again), so the holder reads lapsed, and the hand-off, which nothing takes back,
-// gives the daemon the message while the live holder never receives it. The row's clock puts the
-// look and the judgement on either side of that window's end (crossingClock). Each test's control
-// is the same message while the cached record reads live when judged too. The third test holds a
-// publish whose first resolution was read from the leaders to that one resolution.
-
-// crossingClock is the session registry's clock of a row in which this listener's cached record of
-// a role's holder reads live when a resolution looks it up and lapsed when the resolution judges
-// it. Until running, it answers registered, the moment the cached registration is stamped with.
-// Once running, it answers judged, except that the first read after each read of the role's claim
-// (armed, claimReadArms) answers looked: a resolution reads the claim, then looks its holder up in
-// the cache, then judges the record that look answered, with no other read of this clock between
-// (holderRecord, roles.ResolveHolder). A resolution that reads the holder from the leader instead
-// spends looked on applying what it read (session.SessionRegistry.RefreshFromLeader) and judges
-// the leader's record at judged.
 type crossingClock struct {
 	registered, looked, judged time.Time
 	running, armed             atomic.Bool
@@ -55,10 +33,6 @@ func (c *crossingClock) now() time.Time {
 	return c.judged
 }
 
-// claimReadArms is the role bucket with each read of role's claim, a direct get (Get) or a read
-// from the bucket stream's leader (NewestFromLeader, bus.LeaderReads), arming clock once it has
-// answered: a direct get answered by the bucket, and a leader read by leader, the handle this one
-// stands in for. Every other call is the bucket's own.
 type claimReadArms struct {
 	natsgo.KeyValue
 	leader bus.KeyValue
@@ -84,13 +58,6 @@ func (kv claimReadArms) arm(key string) {
 	}
 }
 
-// crossedHolderRole is a Legion role of the project infra whose registry entry names a stopped
-// agent, the newest of its role, which has no session record, and whose claim names a holder the
-// row hears on its agent subject (heardHolder). The session bucket's leader holds the holder's
-// registration made at the clock's looked, live; deps' session cache, which stopped following the
-// bucket, holds the holder's registration before it (crossingClock's registered). Where the row
-// crosses, the clock judges one millisecond past that registration's live window; otherwise it
-// judges at looked, where the cached registration still reads live.
 type crossedHolderRole struct {
 	deps        *listenerDeps
 	role        string
@@ -98,9 +65,6 @@ type crossedHolderRole struct {
 	heardHolder <-chan contracts.Envelope
 }
 
-// crossCachedHolder builds a crossedHolderRole, and fails the row as UNKNOWN unless the cache
-// holds the holder's earlier registration, which reads live when looked up and, where crossing is
-// set, lapsed when judged.
 func crossCachedHolder(t *testing.T, stopped, holder string, crossing bool) crossedHolderRole {
 	t.Helper()
 	start := time.Now().Truncate(time.Millisecond)
@@ -108,9 +72,6 @@ func crossCachedHolder(t *testing.T, stopped, holder string, crossing bool) cros
 	if crossing {
 		clock.judged = start.Add(2 * time.Millisecond)
 	}
-	// The session registry's clock answers its reads in turn (crossingClock), so the interest
-	// registry keeps the harness's own clock rather than consume them; the row's claim is written
-	// by the interest registry itself (claimRoleFor), and so stamped and judged on that one clock.
 	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t), session.WithSessionClock(clock.now))
 	d := harness.publishDeps(t)
 	entry := legionAgentEntry(stopped, "INFRA-206", "reviewer")
@@ -135,7 +96,6 @@ func crossCachedHolder(t *testing.T, stopped, holder string, crossing bool) cros
 	return crossedHolderRole{deps: d, role: entry.RoleToken, clock: clock, heardHolder: heard}
 }
 
-// requireNoHandoff fails the test when the stream holds a hand-off to stopped's daemon.
 func (crossed crossedHolderRole) requireNoHandoff(t *testing.T, stopped, holder string) {
 	t.Helper()
 	if count, _ := handoffs(t, crossed.deps.client, stopped); count != 0 {
@@ -143,9 +103,6 @@ func (crossed crossedHolderRole) requireNoHandoff(t *testing.T, stopped, holder 
 	}
 }
 
-// requireReachedHolder fails the test unless holder receives eventID, the one role message the
-// test sends, and then fails it as UNKNOWN unless the session bucket stream's leader holds a
-// registration of holder that reads live when judged.
 func (crossed crossedHolderRole) requireReachedHolder(t *testing.T, holder, eventID string) {
 	t.Helper()
 	if heard := testwait.Receive(t, "the live holder "+holder+" to receive the role message "+eventID, crossed.heardHolder); heard.EventID != eventID {

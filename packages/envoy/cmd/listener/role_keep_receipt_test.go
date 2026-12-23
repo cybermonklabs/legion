@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// keepAsking writes item to role's kept lane as the publish route keeps a Legion daemon's role
-// message sent under its own session (daemonSendsAsItself): under bus.KeptMsgID, with the header
-// that asks for receipts (receiptsWire). It returns the copy the stream holds for it.
 func (r *hourRig) keepAsking(role string, item contracts.Envelope) laneCopy {
 	r.t.Helper()
 	data, err := json.Marshal(item)
@@ -29,8 +26,6 @@ func (r *hourRig) keepAsking(role string, item contracts.Envelope) laneCopy {
 	return r.copyOf(role, item.EventID)
 }
 
-// frameHeaders is the headers of each frame the stream holds on sessionID's agent subject, by the
-// event id of the message it carries, as the stream stores them.
 func (r *hourRig) frameHeaders(sessionID string) map[string]natsgo.Header {
 	r.t.Helper()
 	frames := map[string]natsgo.Header{}

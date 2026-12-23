@@ -13,7 +13,6 @@ import (
 
 const exampleSchemaPasswordArn = "arn:aws:secretsmanager:example-region-1:000000000000:secret:example/event-store/schema-password-AbCdEf"
 
-// exampleDispatchEventStore is an event store as aws:EventStore's outputs give it.
 func exampleDispatchEventStore() *envoyaws.DispatchEventStoreArgs {
 	return &envoyaws.DispatchEventStoreArgs{
 		Url:                     pulumi.String("http://10.0.0.10:8123"),
@@ -22,7 +21,6 @@ func exampleDispatchEventStore() *envoyaws.DispatchEventStoreArgs {
 	}
 }
 
-// eventStoreOf is a's eventStore, the example's when a has none, for a seed row to set one field of.
 func eventStoreOf(a *envoyaws.DispatchArgs) *envoyaws.DispatchEventStoreArgs {
 	if a.EventStore == nil {
 		a.EventStore = exampleDispatchEventStore()
@@ -30,8 +28,6 @@ func eventStoreOf(a *envoyaws.DispatchArgs) *envoyaws.DispatchEventStoreArgs {
 	return a.EventStore
 }
 
-// dispatchContainer is Dispatch's own container of its task: its environment and its secrets, each
-// by name.
 func dispatchContainer(t *testing.T, args *envoyaws.DispatchArgs) (env, secrets map[string]string) {
 	t.Helper()
 	children, err := runDefaultDispatch(t, args)
@@ -110,7 +106,6 @@ func TestDispatchEventStoreRefusesWhatDispatchsBootRefuses(t *testing.T) {
 	}{
 		{"a url with no scheme", "eventStore.url", func(e *envoyaws.DispatchEventStoreArgs) { e.Url = pulumi.String("10.0.0.10:8123") }},
 		{"a url of another scheme", "eventStore.url", func(e *envoyaws.DispatchEventStoreArgs) { e.Url = pulumi.String("tcp://10.0.0.10:9000") }},
-		// A password in the URL would sit in the task definition's plain environment.
 		{"a url with a password", "eventStore.url", func(e *envoyaws.DispatchEventStoreArgs) {
 			withPassword := url.URL{Scheme: "http", User: url.UserPassword("legion_schema", "example"), Host: "10.0.0.10:8123"}
 			e.Url = pulumi.String(withPassword.String())

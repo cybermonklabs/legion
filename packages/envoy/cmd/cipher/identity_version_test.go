@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/identity_version_test.go
 //go:build linux
 
 package main

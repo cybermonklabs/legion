@@ -9,44 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/eventidtest"
 )
 
-// eventIDCatalogOffences reads the schema the migrations build, in no spelling at all, for the
-// conditions events/horizon.go's coverage statement lists for this guard: only events.id's own
-// default depends on events_id_seq, events has no child table and no partition, events is a plain
-// table, events_id_seq has CACHE 1, INCREMENT 1 and NO CYCLE, so every backend draws from one
-// shared counter in time order and no id comes round again, and every function named currval,
-// nextval, setval, lastval or pg_get_serial_sequence, or calling the C function of one, is
-// Postgres's own. A name resolves by the search path and by argument type, so a currval(text) of
-// public is called before pg_catalog.currval(regclass) for a text argument, and one of those
-// names in a schema placed before pg_catalog is called before pg_catalog's; either can draw from
-// the sequence in its body, which names nothing a reading of the text could see. A superuser can
-// also add one to pg_catalog (pg_catalog.currval(text)), replace Postgres's own in place, give one
-// of Postgres's own another's name (nextval renamed currval: Postgres calls a function of its own
-// by its oid, so the name currval then draws), or make a function of another name in the internal
-// language that calls nextval's C function (as 'nextval_oid'). So a function counts as Postgres's
-// own only as the oid initdb gives its name (pg_proc.dat: nextval 1574, currval 1575, setval 1576
-// and 1765, lastval 2559, pg_get_serial_sequence 1665), in pg_catalog and still in the fixed
-// pg_language.dat oid 12 (internal); every other function of one of those names or oids, or in
-// language oid 12 (internal) or 13 (c) with one of their C functions as its source, is named. A
-// function whose SET clause gives one of eventidtest.TextReadingSettings ($1) a value is named
-// too: PL/pgSQL reads its body under that value when it runs, so the migration guard, which reads
-// with libpg_query's fixed ones, cannot have read what runs. So is a function of the name of
-// set_config, pg_reload_conf or lo_export, or with one of their C functions as its source, that is
-// not Postgres's own (pg_proc.dat: set_config 2078, pg_reload_conf 2621, lo_export 765): each
-// changes a setting by a name, or a file, that no text shows. So is a function of format's name, or
-// with one of its C functions as its source, that is not Postgres's own (pg_proc.dat: format 3539
-// and 3540): the migration guard reads a bare format() call an EXECUTE runs as Postgres's, and a
-// format(text, integer) of any schema would run in its place for an integer argument. So are
-// pg_catalog's int2, int4 and int8 where they are not Postgres's own base types (pg_type.dat: int2
-// 21, int4 23, int8 20, typtype b): the grammar maps smallint, integer, int and bigint to them, and
-// the migration guard reads a variable declared with one of those keywords as an integer, so a
-// superuser's domain moved into pg_catalog under one of the names, or the type moved out, changes
-// what the keyword declares. And so is a function in a language other than sql and plpgsql
-// (internal, c, plpython3u, plperlu) that neither initdb made (an oid below 16384,
-// FirstNormalObjectId) nor an extension owns, in pg_catalog too: the migration guard reads no such
-// body, which can run SQL it computes. It answers one row per offence, and a row also when
-// events.id has no nextval('events_id_seq') default, since the read would then see nothing. It
-// names events and events_id_seq in public and runs under readEventIDCatalogOffences's fixed
-// search path, where pg_get_expr prints the sequence's name with its schema.
 const eventIDCatalogOffences = `
 	with own as (
 		select ad.oid from pg_attrdef ad join pg_attribute a on a.attrelid = ad.adrelid and a.attnum = ad.adnum
@@ -123,11 +85,6 @@ const eventIDCatalogOffences = `
 	select 'events.id has no nextval(''events_id_seq'') default: this check reads nothing'
 	where not exists (select 1 from own)`
 
-// readEventIDCatalogOffences runs eventIDCatalogOffences in a transaction of its own under the
-// search path pg_catalog, pg_temp. A migration can give a role a lasting search path that puts a
-// schema of its own before pg_catalog (ALTER ROLE ... SET search_path), and a function there of
-// the name of one the query calls, such as pg_get_expr, would then answer in place of
-// PostgreSQL's own; under this path every function and operator the query names is pg_catalog's.
 func readEventIDCatalogOffences(ctx context.Context, t *testing.T, db *Pool) []string {
 	t.Helper()
 	tx, err := db.Begin(ctx)
@@ -191,7 +148,6 @@ func TestOnlyTheEventsIDDefaultDrawsFromItsSequence(t *testing.T) {
 	}
 }
 
-// insertLatestTestEvent appends one event through the insert's id default and returns its id.
 const insertLatestTestEvent = `insert into events (seq, type, actor, payload, notify)
 	values (0, 'latest.test', '{"kind":"system","id":"test"}', '{}', false) returning id`
 

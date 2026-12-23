@@ -265,8 +265,6 @@ func TestAPassWhoseClockMovesWritesTheRowsOfAPassAtOneMoment(t *testing.T) {
 	if heldBack {
 		t.Errorf("the pass that began at %s, after every input it read, says it held an input back", start.UTC())
 	}
-	// The pass reads its clock once, and each page reads it twice, for checked and for its moment;
-	// the observations alone, one a page, take a page each and a page after the last full one.
 	if least := 1 + 2*(len(run.fixture.Open)+1); readings < least {
 		t.Errorf("the pass of one-row pages read its clock %d times, want at least %d: one for the pass and two for each of the %d pages its %d observations take, so the check above read fewer pages than it needs",
 			readings, least, len(run.fixture.Open)+1, len(run.fixture.Open))
@@ -328,8 +326,6 @@ func TestEveryObservationThatArrivesDuringAPassOfManyPagesIsReadByThatPass(t *te
 	began := run.at
 	run.sched.page = 1
 
-	// An arrival is an observation the clock committed: its id, its issue and its stamp, and the
-	// reading of the clock it committed at, by count and by the moment that reading answered.
 	type arrival struct {
 		id       int64
 		issue    string
@@ -370,16 +366,10 @@ func TestEveryObservationThatArrivesDuringAPassOfManyPagesIsReadByThatPass(t *te
 
 	changed, heldBack := passHolding(t, run)
 	end := run.at
-	// The pass reads its clock once, for its own moment, and each page twice, first for checked
-	// and then for the page's moment (schedule): a pass of more than one page reads it at least
-	// 1 + 2*2 times.
 	if least := 1 + 2*2; readings < least {
 		t.Fatalf("the pass of one-row pages that began at %s read its clock %d times, want at least %d: once for the pass and twice for each of two pages (schedule), so fewer than two of its pages read a moment and no observation can have arrived between two of them",
 			began.UTC(), readings, least)
 	}
-	// The first page's moment is the pass's third reading of the clock: one for the pass, then the
-	// page's checked, then its moment. An arrival at a later reading committed after the first page
-	// read its moment, and only a later page of the pass can read it.
 	afterFirst := 0
 	for _, one := range arrivals {
 		if one.at.After(firstPage) {
@@ -472,8 +462,6 @@ func TestAPassWhoseLaterPageReadsTheRowAnEarlierPageHeldEndsHoldingNothing(t *te
 	stamp := began.Add(150 * time.Second)
 	var id int64
 	readings := 0
-	// sawHeld is whether a page of the pass committed with a row held, heldID that row's id, and
-	// heldBy the moment the page that held it read the observations at (its aheadAt).
 	sawHeld := false
 	var heldID int64
 	var heldBy time.Time

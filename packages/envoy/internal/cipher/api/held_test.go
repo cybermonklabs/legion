@@ -102,8 +102,6 @@ func newHoldBroker(t *testing.T) *holdBroker {
 		gate = hold.New(hold.Config{Access: access, Now: clock.now})
 		d.Hold = gate
 		withProvider(t, func(c *oauth.Config) { c.Exchange.Projects, c.Exchange.Hold = access, gate })(d)
-		// One provider, as cmd/cipherd builds one: the machine login's approval records the device
-		// code that this provider's token endpoint redeems.
 		d.MachineLogin.OAuth = d.OAuth
 	})
 	client := ciphertest.NewClient(t, ts.URL, strings.TrimPrefix(ts.URL, "http://"))

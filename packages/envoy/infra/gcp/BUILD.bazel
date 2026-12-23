@@ -176,20 +176,13 @@ go_test(
         "tailnet_joined_test.go",
         "tailnet_service_test.go",
     ],
-    # After its tests pass, the component-input proof over this run's test.xml (check).
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
-    # Its plain build renders the components under Pulumi's mocks and runs their scripts under the
-    # runner's tools (LEGION_RUNNER_TOOLS) against stand-ins in its temporary directories, and
-    # reads only the files declared here, so it runs in the sandbox and Bazel can reuse its result.
-    # The natslive files, which build the listener, are gcp_natslive_test's.
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/dispatch:files_settings_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
     ],
     deadline = 1800,  # keep
     embed = [":gcp"],
-    # resources:memory: its processes held 1,113 MB at once (run 50601219288's test-arm64 (10),
-    # its leg's `ci-leg: machine` line at 08:38:25Z), with a tenth more (INFRA-6469).
     tags = ["resources:memory:1300"],  # keep
     deps = [
         "//packages/envoy/infra/core",
@@ -248,12 +241,6 @@ go_test(
     ],
 )
 
-# The tests of gcp_test's //go:build natslive files, in its build with that tag. They build the
-# listener with the host go from its sources (listener_go_srcs), and the config reloader from its
-# pinned module (pinned_nats_server_config_reloader); they fetch the exporter with
-# .github/scripts/fetch-ci-tool.sh (fetch_ci_tool), which reads .github/ci-tools.yaml with the
-# declared PyYAML. helm, also a declared tool (bazel/tools/defs.bzl), is first on PATH, and the
-# tests run it where it answers their pinned version.
 # keep
 go_tagged_test(
     name = "gcp_natslive_test",
@@ -277,7 +264,6 @@ go_tagged_test(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -289,7 +275,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [

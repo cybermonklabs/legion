@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// restoreForwarder holds the first client bytes read after arm, without discarding them or
-// closing either connection. release forwards that chunk and every later byte unchanged.
-// Unlike stallingForwarder, it can resume an explicitly unbounded restore.
 type restoreForwarder struct {
 	addr     *net.TCPAddr
 	released chan struct{}
@@ -149,9 +146,6 @@ func startRestoreForwarder(t *testing.T, dsn string) (*restoreForwarder, func())
 	return f, stop
 }
 
-// holdAtStatementRestore traces only this connection's calling goroutine. PinSession's role
-// reset cannot arm the forwarder: the migration statement must have finished first, successfully
-// or otherwise. The captured context lets the test read cancellation without a scheduling sleep.
 type holdAtStatementRestore struct {
 	forwarder   *restoreForwarder
 	statement   string
@@ -175,11 +169,6 @@ func (s *holdAtStatementRestore) TraceQueryEnd(_ context.Context, _ *pgx.Conn, _
 	}
 }
 
-// heldStatementRestore starts one real migration on a clean database and returns only once
-// bytes of its role restore are trapped. With sent, it runs the migration as a build that outlives
-// ctx (ExecNonTransactionalOutlivingCancel), calling sent just before the statement is sent.
-// Cleanup stops the transport and joins the caller before closing pgx, including when a behavioral
-// assertion fails with the restore still in flight.
 func heldStatementRestore(t *testing.T, ctx context.Context, locking Locking, success bool, sent func()) (*restoreForwarder, context.Context, <-chan error) {
 	t.Helper()
 	dsn := testpg.URL(t)
@@ -189,7 +178,6 @@ func heldStatementRestore(t *testing.T, ctx context.Context, locking Locking, su
 		t.Fatal(err)
 	}
 	config.Host, config.Port = forwarder.addr.IP.String(), uint16(forwarder.addr.Port)
-	// Neither TLS nor a fallback can hide or bypass this test's loopback transport.
 	config.TLSConfig, config.Fallbacks = nil, nil
 	migration := indexMigration()
 	restore := make(chan context.Context, 1)
@@ -266,7 +254,6 @@ func TestExecNonTransactionalBoundsTheRestoreAfterAFailedStatement(t *testing.T)
 	_, restore, done := heldStatementRestore(t, ctx, Locking{Clock: fake}, false, nil)
 	cancelCaller()
 	requireRestorePending(t, restore, done)
-	// Independent of diagnosisCleanupTimeout: changing the production duration must fail here.
 	const bound = time.Second
 	if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(fake.Now().Add(bound)) {
 		t.Fatalf("failed restore armed %v at %v, want only its detached +1s deadline", armed, fake.Now())
@@ -388,7 +375,6 @@ func TestExecNonTransactionalOutlivingCancelBoundsItsRestore(t *testing.T) {
 		t.Fatal("ctx did not end at the statement's send: the test proves nothing")
 	}
 	requireRestorePending(t, restore, done)
-	// Independent of diagnosisCleanupTimeout: changing the production duration must fail here.
 	const bound = time.Second
 	if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(fake.Now().Add(bound)) {
 		t.Fatalf("the outlived build's restore armed %v at %v, want only its detached +1s deadline", armed, fake.Now())

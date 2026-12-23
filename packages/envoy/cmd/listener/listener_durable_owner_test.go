@@ -315,9 +315,6 @@ func TestAPrecreatedDurableCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *t
 	}
 }
 
-// createRawConsumer creates config on the stream with setting's fields added to its JSON, for a
-// setting nats.go's nats package does not type (pause_until), as a principal holding the create
-// can.
 func createRawConsumer(t *testing.T, conn *natsgo.Conn, config natsgo.ConsumerConfig, setting map[string]any) {
 	t.Helper()
 	data, err := json.Marshal(config)

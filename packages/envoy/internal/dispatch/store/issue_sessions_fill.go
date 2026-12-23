@@ -22,20 +22,8 @@ const (
 	issueSessionsFillWaitLogLine     = "dispatch: the issue_sessions fill waits for the table lock"
 )
 
-// fillIssueSessionsCursorQuery reads the keyset cursor the next batch starts from, and no row once
-// the fill has finished (20261204124952). It is a plain select with no `for update`: the batch
-// already holds EXCLUSIVE on issue_sessions, which serializes concurrent fill processes and
-// triggers on its own, and running it as a statement of its own lets Postgres plan the batch
-// statement below with the cursor bound as parameters.
 const fillIssueSessionsCursorQuery = `select issue_key, seq from issue_sessions_fill`
 
-// fillIssueSessionsFirstBatchQuery runs the first batch of the fill, when both cursor columns are
-// null: it reads the first $1 rows of events with a non-null issue_key in (issue_key, seq) order
-// through events_issue_key_seq_key, upserts each session pair's earliest created_at under the
-// insert trigger's own guard (`where excluded.first_at < issue_sessions.first_at`), and answers
-// the rows written and the last (issue_key, seq) read from the batch (never from the upsert's
-// returning, so a batch whose rows are all non-session events or skipped by the guard still
-// advances the cursor).
 const fillIssueSessionsFirstBatchQuery = `
 	with batch as materialized (
 		select issue_key, seq, actor, created_at
@@ -45,10 +33,6 @@ const fillIssueSessionsFirstBatchQuery = `
 		 limit $1
 	), ` + fillIssueSessionsBatchTail
 
-// fillIssueSessionsNextBatchQuery runs every batch after the first: it reads the next $3 rows of
-// events above ($1, $2) by keyset through events_issue_key_seq_key, upserts each session pair's
-// earliest created_at under the insert trigger's own guard, and answers the rows written and the
-// last (issue_key, seq) read from the batch.
 const fillIssueSessionsNextBatchQuery = `
 	with batch as materialized (
 		select issue_key, seq, actor, created_at
@@ -58,10 +42,6 @@ const fillIssueSessionsNextBatchQuery = `
 		 limit $3
 	), ` + fillIssueSessionsBatchTail
 
-// fillIssueSessionsBatchTail is what the two batch statements share after their batch CTE: it
-// groups the batch's session events into pairs, upserts each pair's earliest created_at under the
-// insert trigger's own guard, and answers the rows written and the last (issue_key, seq) read from
-// the batch.
 const fillIssueSessionsBatchTail = `pairs as (
 		select issue_key, actor->>'id' as session_id, min(created_at) as first_at
 		  from batch
@@ -176,8 +156,6 @@ func (s *Store) fillIssueSessionsBatch(ctx context.Context, batchSize int) (int6
 }
 
 func (s *Store) tryFillIssueSessionsBatch(ctx context.Context, batchSize int) (rows int64, finished, locked bool, err error) {
-	// A batch is a transaction like any other, so it is marked like any other: nothing it runs
-	// may take a second pooled connection while it is open.
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {

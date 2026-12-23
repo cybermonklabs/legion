@@ -30,12 +30,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// writeDeadline is the receiver's server's write deadline (R4), armed when net/http has read a
-// request's headers, before the handler runs.
 const writeDeadline = 8 * time.Second
 
-// openReceiverServer opens a receiver.Server on clock c and answers its public address; each
-// configure runs on the server before it opens.
 func openReceiverServer(t *testing.T, c clock.Clock, configure ...func(*receiver.Server)) (*receiver.Server, string) {
 	t.Helper()
 	var server *receiver.Server
@@ -55,9 +51,6 @@ func openReceiverServer(t *testing.T, c clock.Clock, configure ...func(*receiver
 	return server, address
 }
 
-// serveOnReceiverServer serves rig on a receiver.Server of its own on clock c, its receiver
-// recording net/http's header refusals, and answers the public address. The server stops when the
-// test ends.
 func serveOnReceiverServer(t *testing.T, rig *routeRig, c clock.Clock) string {
 	t.Helper()
 	server, address := openReceiverServer(t, c)
@@ -96,8 +89,6 @@ func TestNoTwoHundredLeavesAfterTheWriteDeadline(t *testing.T) {
 	defer conn.Close()
 	require.NoError(t, intaketest.GitHubRequest(t, "http://"+address+"/webhook/github", "push", "after-the-write-deadline", []byte(`{}`), nil).Write(conn))
 	testwait.Receive(t, "the handler to return", returned)
-	// The handler has written its 2xx and returned: the server has either sent it or closed the
-	// connection, so this read waits only on bytes already sent or on the close.
 	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
 	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
 	if err == nil {
@@ -112,7 +103,6 @@ func TestNoTwoHundredLeavesAfterTheWriteDeadline(t *testing.T) {
 }
 
 func TestAReceiverRefusalReachesAnUnfinishedTCPUpload(t *testing.T) {
-	// Exercise Server's connection wrapper, not httptest's direct handler path.
 	server, address := openReceiverServer(t, clock.Real())
 	served := newRouteRig(t, func(c *receiver.Config) { c.BodyBudget = 1 })
 	server.Ready(served.handler, served.receiver.RefusedByServer, func() bool { return true }, nil)
@@ -138,8 +128,6 @@ func TestAReceiverRefusalReachesAnUnfinishedTCPUpload(t *testing.T) {
 			deadline, ok := ctx.Deadline()
 			require.True(t, ok)
 			require.NoError(t, conn.SetDeadline(deadline))
-			// More than net/http's 256 KiB early-close drain remains unread, but
-			// far less than Content-Length arrives. The client never finishes.
 			upload := fmt.Sprintf("POST /webhook/github HTTP/1.1\r\nHost: test\r\nContent-Length: %d\r\n\r\n%s",
 				row.size, strings.Repeat("x", 512<<10))
 			_, err = io.WriteString(conn, upload)
@@ -152,8 +140,6 @@ func TestAReceiverRefusalReachesAnUnfinishedTCPUpload(t *testing.T) {
 			require.Equal(t, row.retry, response.Header.Get("Retry-After"))
 			_, err = io.ReadAll(response.Body)
 			require.NoError(t, err, "the refusal was truncated")
-			// A TCP half-close delivers FIN after the full response. Closing both
-			// directions with unread bytes instead delivers a reset to this peer.
 			_, err = reader.ReadByte()
 			require.ErrorIs(t, err, io.EOF, "the receiver reset the unfinished upload instead of half-closing its response")
 		})
@@ -161,8 +147,6 @@ func TestAReceiverRefusalReachesAnUnfinishedTCPUpload(t *testing.T) {
 	require.Empty(t, served.store.Calls(), "a refused upload reached storage")
 }
 
-// rawGitHubRequest is a signed GitHub request from sender with the fewest head bytes beside its
-// hook id: each other header the receiver reads, one byte long.
 func rawGitHubRequest(sender, hook string, body []byte) []byte {
 	head := "POST /webhook/github HTTP/1.1\r\nHost: a\r\nContent-Length: " + strconv.Itoa(len(body)) +
 		"\r\nX-Hub-Signature-256: " + intaketest.GitHubSignature(intaketest.GitHubSecret, body) +
@@ -171,9 +155,6 @@ func rawGitHubRequest(sender, hook string, body []byte) []byte {
 	return append([]byte(head), body...)
 }
 
-// exchange writes each request on one new connection to address, each after the answer to the one
-// before, and answers each status: 0 where the connection gave none, as when net/http closes it on
-// a sender still writing.
 func exchange(t *testing.T, address string, requests ...[]byte) []int {
 	t.Helper()
 	conn, err := net.Dial("tcp", address)
@@ -214,7 +195,6 @@ func TestTheLargestHeadsTheServerReadsAreStoredAndOneByteMoreGets431(t *testing.
 	small, large := []byte(`{}`), bytes.Repeat([]byte("b"), delivery.InlineLimit+1)
 	hookOf := func(n int) string { return strings.Repeat("5", n) }
 	headOf := func(n int, body []byte) int { return len(rawGitHubRequest("x", hookOf(n), body)) - len(body) }
-	// Each probe's sender's id is one byte, as few head bytes as an id can take.
 	const ids = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	probes := 0
 	next := func() string {
@@ -222,10 +202,8 @@ func TestTheLargestHeadsTheServerReadsAreStoredAndOneByteMoreGets431(t *testing.
 		probes++
 		return ids[probes-1 : probes]
 	}
-	// net/http can answer a sender still writing its headers by closing the connection, so a
-	// sender with no answer is refused too.
 	refused := func(code int) bool { return code == http.StatusRequestHeaderFieldsTooLarge || code == 0 }
-	refusals := map[string]int{} // by the route each 431 counts under
+	refusals := map[string]int{}
 	count := func(codes []int) []int {
 		for i, code := range codes {
 			if refused(code) {
@@ -244,8 +222,6 @@ func TestTheLargestHeadsTheServerReadsAreStoredAndOneByteMoreGets431(t *testing.
 		statuses[n] = count(exchange(t, address, rawGitHubRequest(senders[n], hookOf(n), small)))[0]
 		return statuses[n]
 	}
-	// The search runs to twice net/http's default bound, so it ends whether or not the server
-	// sets one of its own.
 	read, cut := 1, 2<<20
 	require.False(t, refused(fresh(read)))
 	require.True(t, refused(fresh(cut)))
@@ -260,9 +236,6 @@ func TestTheLargestHeadsTheServerReadsAreStoredAndOneByteMoreGets431(t *testing.
 	freshSender := senders[read]
 	require.Equal(t, http.StatusRequestHeaderFieldsTooLarge, fresh(read+1), "a head of %d bytes on a new connection", headOf(read+1, small))
 
-	// Protocol detection peeks at the first 14 bytes before net/http starts
-	// counting a new connection's HTTP/1 headers. There is no such peek on
-	// a reused connection, so its limit cannot be derived from fresh().
 	const keptMax = (48 + 8) << 10
 	kept := keptMax - headOf(1, large) + 1
 	require.Equal(t, keptMax, headOf(kept, large))

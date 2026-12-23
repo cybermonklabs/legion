@@ -55,7 +55,7 @@ var proxiedOnMain = map[string]string{
 	"LEGION_SLACK_BOT_TOKEN":    "slack",
 	"GITHUB_ADMIN_PAT":          "github",
 	"GITHUB_PERSONAL_ADMIN_PAT": "github",
-	"TAILSCALE_API_KEY":         `tailscale`, // a raw string: a quoted word after a key name reads as a credential to the push check
+	"TAILSCALE_API_KEY":         `tailscale`,
 	"GCLOUD_OWNER":              "gcp",
 	"AZURE_ADMIN":               "azure",
 	"GWS_EXAMPLE_ADMIN_OAUTH":   "gws",
@@ -452,10 +452,6 @@ func TestProfilesCheckListsWhatWidensAgainstTheOldFile(t *testing.T) {
 			}
 		})
 	}
-	// Reading what the change does to an allow needs no store: the same widening with no
-	// --secrets-json is listed for a name whose kind is its proxy string under both files. The
-	// runs exit 3 all the same, since the other profiles' kinds are their sources' tags. The moved
-	// file's allow restored after the narrowed copy is a change at a greater generation still.
 	widened := kindsCopy(t, func(file jsonObject) {
 		read := entryOf(t, file, "profiles", "GITHUB_READ")
 		read["allow"] = rows("", "GET", "/repos/")
@@ -542,7 +538,6 @@ func TestProfilesCheckRefusesAProfileRowItsKindDoesNotCover(t *testing.T) {
 		t.Errorf("the refusal is %d lines, want one for each Anthropic profile: %q", n, stderr)
 	}
 
-	// Without the store's tags the run cannot know the profiles' kind, and says so.
 	code, stdout, stderr = runCheck(t, getOnly)
 	if code != exitUnknown || !strings.Contains(stderr, "UNKNOWN: not read (no --secrets-json)") {
 		t.Fatalf("the copy with no --secrets-json = exit %d, stderr %q; want exit %d: it cannot see the kind", code, stderr, exitUnknown)
@@ -553,7 +548,6 @@ func TestProfilesCheckRefusesAProfileRowItsKindDoesNotCover(t *testing.T) {
 		}
 	}
 
-	// A profile's own proxy string is in the file, so its rows are held with no store read.
 	stringKind := kindsCopy(t, func(file jsonObject) {
 		entryOf(t, file, "kinds", "anthropic")["allow"] = rows("", "GET", "/v1/organizations/")
 		entryOf(t, file, "profiles", "ANTHROPIC_ADMIN_PBC")["proxy"] = "anthropic"

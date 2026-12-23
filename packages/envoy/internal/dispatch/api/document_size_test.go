@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// renderWatch is a document service that records, while watching, every read that renders a
-// document: its text, its blocks, or where one of its blocks stands.
 type renderWatch struct {
 	docs.API
 	mu       sync.Mutex
@@ -71,7 +69,6 @@ func (w *renderWatch) BlockPath(ctx context.Context, artifactID, blockID string)
 	return w.API.BlockPath(ctx, artifactID, blockID)
 }
 
-// requireSize fails the test unless version carries want as its stored byte size.
 func requireSize(t *testing.T, read string, version model.Version, want int) {
 	t.Helper()
 	if version.Size == nil {
@@ -101,8 +98,6 @@ func TestArtifactListsGiveANearCapDocumentsStoredSizeWithoutRenderingIt(t *testi
 	})
 	const spec = "Spec.\n"
 	issue := createInteractionIssue(t, handler, "TEST", "Document sizes", spec)
-	// One paragraph line of words is its own canonical rendering, so the stored markdown is
-	// exactly what was sent.
 	nearCap := strings.Repeat("word ", (pmdoc.MaxDocumentBytes-100)/5)
 	nearCap = nearCap[:len(nearCap)-1] + "\n"
 	uploaded := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
@@ -121,7 +116,6 @@ func TestArtifactListsGiveANearCapDocumentsStoredSizeWithoutRenderingIt(t *testi
 		t.Fatalf("the stored version is not the uploaded markdown (equal=%v, %v)", stored, err)
 	}
 
-	// No room holds either document now, so a read that renders one loads its stored history.
 	if err := watch.Quiesce(context.Background()); err != nil {
 		t.Fatalf("close the live documents: %v", err)
 	}

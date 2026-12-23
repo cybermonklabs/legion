@@ -218,8 +218,6 @@ func TestTheModelStandObeysTheGuidanceInACall(t *testing.T) {
 			if err != nil || result.Fault != "" || json.Unmarshal(result.Value, &answer) != nil || answer.Verdict != c.want {
 				t.Fatalf("the run = %+v, %v, answer %+v; want verdict %s", result, err, answer, c.want)
 			}
-			// A deny that read the call names the key no guidance granted; one that read nothing
-			// says it could not, which would make this row pass for no reason.
 			if c.want == "deny" && answer.Reason != "no guidance in this call grants K2 for this reason" {
 				t.Errorf("the deny's reason is %q; want it to name K2, as a stand that read the call does", answer.Reason)
 			}
@@ -288,8 +286,6 @@ func TestTheDispatchStandAnswersTheReadsItsReaderMakes(t *testing.T) {
 		t.Errorf("an id no ask carries answered %v; want %v", err, judge.ErrNoAsk)
 	}
 
-	// The 401 the real API answers a request with no credential, which a fixture of answers
-	// alone would quietly drop: a caller that presented nothing must read the refusal.
 	request, err := http.NewRequest(http.MethodGet, service.URL()+"/api/v1/issues/ACME-1353", nil)
 	if err != nil {
 		t.Fatal(err)

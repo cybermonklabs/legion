@@ -45,10 +45,8 @@ import (
 func TestRecordBatchTakesAPrefixOfTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	const (
-		key  = "T-1"
-		role = "lock-order-role"
-		// The session the claim store names is the one recordingPublisher takes a role
-		// forward to, so the forward is acknowledged and the event is published.
+		key    = "T-1"
+		role   = "lock-order-role"
 		holder = roleHolder
 	)
 	database := storetest.Open(t)
@@ -136,22 +134,17 @@ func TestRecordBatchTakesAPrefixOfTheStoreLockOrder(t *testing.T) {
 		t.Fatalf("event %d is not published after the scan, so the record the test followed is not one that committed", event.ID)
 	}
 	requireTuple(t, database, graphstore.KindRole, role, graphstore.TupleHeldBy, graphstore.KindSession, holder, true)
-	// The owner hold is let go only here, after the batch committed: the record took a subset of
-	// the order's steps, in the order, with no owner row among them, and passed.
 	t.Logf("the batch was recorded while %s were still held: recordBatch took %q, a subset of the store's lock order with no owner row, in the order", owner.name, names)
 	owner.release()
 	storetest.RequireNoMarkedCause(t, database, "recordBatch")
 }
 
-// recordHold is one transaction the lock-order test holds rows in, named as a failure names it.
 type recordHold struct {
 	name     string
 	tx       pgx.Tx
 	released bool
 }
 
-// beginRecordHold opens a transaction to hold rows in. Its release is registered as a cleanup
-// too, so a failed assertion never leaves the scan queued on a lock nothing will drop.
 func beginRecordHold(t *testing.T, ctx context.Context, database *store.Store, name string) *recordHold {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
@@ -171,18 +164,8 @@ func (h *recordHold) release() {
 	_ = h.tx.Rollback(context.Background())
 }
 
-// recordStatement is a phrase of recordBatch's own statement, which the record's backend is found
-// by, since the record runs on whatever connection the pool hands it. It comes from the head of
-// the statement: pg_stat_activity keeps only the first track_activity_query_size bytes of it, and
-// the arms graphstore.WriteArms splices in come after that. The fallback record
-// (recordFallbackCopies) opens with the same hold, and updates another table.
 const recordStatement = "%with hold as%recorded as (%update events e set%"
 
-// followTheRecord lets go of each hold the record's backend queues behind, one at a time, until
-// the scan returns, and answers the holds in the order the record queued behind them and how the
-// scan ended. A statement waits on one lock at a time, so a record queued behind two holds at
-// once is a failure of the test's own reading, and a record that queues behind none and does not
-// return is waiting on something the test does not hold.
 func followTheRecord(t *testing.T, ctx context.Context, database *store.Store, holds []*recordHold, scanned <-chan scanEnd) ([]*recordHold, scanEnd) {
 	t.Helper()
 	var queued []*recordHold
@@ -207,8 +190,6 @@ func followTheRecord(t *testing.T, ctx context.Context, database *store.Store, h
 	return queued, end
 }
 
-// holdsTheRecordWaitsOn is every hold still held that the record's backend is queued behind. It
-// reads pg_stat_activity through the pool, a fresh view on each read.
 func holdsTheRecordWaitsOn(t *testing.T, ctx context.Context, database *store.Store, holds []*recordHold) []*recordHold {
 	t.Helper()
 	rows, err := database.Pool.Query(ctx, `

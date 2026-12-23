@@ -9,8 +9,6 @@ import (
 	"testing"
 )
 
-// replyBlockMembers are the request members that name the block of a post a reply answers:
-// reply_to_block on the comment routes, in_reply_to_block on the message routes.
 var replyBlockMembers = []string{"reply_to_block", "in_reply_to_block"}
 
 // A reply to a block takes the words it quotes beside the block it names, quote and occurrence,
@@ -65,10 +63,6 @@ func TestEveryRouteThatNamesABlockToReplyToTakesItsQuote(t *testing.T) {
 	}
 }
 
-// replyQuoteProblems walks ty and every struct it holds, through pointers, slices, arrays and
-// maps, and answers, for each struct holding a member of replyBlockMembers, every one of quote
-// (*string) and occurrence (*int) the same struct lacks or takes in another type. It sets
-// *names when it meets such a struct.
 func replyQuoteProblems(ty reflect.Type, names *bool, seen map[reflect.Type]bool) []string {
 	for ty.Kind() == reflect.Pointer || ty.Kind() == reflect.Slice || ty.Kind() == reflect.Array || ty.Kind() == reflect.Map {
 		ty = ty.Elem()

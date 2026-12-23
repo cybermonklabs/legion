@@ -39,8 +39,6 @@ func TestSearchTaskCommentsSurviveBothSourceCuts(t *testing.T) {
 	if len(observed) != len(baseline.Records) {
 		t.Fatalf("read %d named sources, baseline holds %d", len(observed), len(baseline.Records))
 	}
-	// The capture wrote a tree the response left out (unknown ask wording) as null, and the
-	// harness requires the observed member absent; both read as no tree.
 	compact := func(raw json.RawMessage) []byte {
 		t.Helper()
 		if len(raw) == 0 || string(raw) == "null" {
@@ -92,7 +90,6 @@ func TestSearchTaskCommentWireIsOptionalAndAdditive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// This reader predates the optional field and deliberately has no place to keep it.
 	var older struct {
 		Kind    string          `json:"kind"`
 		ID      string          `json:"id"`
@@ -140,10 +137,6 @@ func TestSearchTaskCommentWireIsOptionalAndAdditive(t *testing.T) {
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestSearchTaskCommentOriginFailureDrawsAsMainAndWarns(t *testing.T) {
 	database := storetest.Open(t)
-	// The window and the headline PostgreSQL wrote for this source on pinned main. ts_headline
-	// writes the comment as a space, so the scanner sets the headline back into the window and
-	// traces the comment to the origin columns. A headline holding the comment's own bytes is
-	// read alone, with no provenance, and never reaches the origin this test corrupts.
 	record := searchTaskOriginBaselineRecord(t, "short-unchecked-heading")
 	if record.StartSel != markStart || record.StopSel != markEnd || !record.PairFree || record.WindowStart != 1 ||
 		record.RawSource != record.NormalizedWindow {
@@ -167,7 +160,6 @@ func TestSearchTaskCommentOriginFailureDrawsAsMainAndWarns(t *testing.T) {
 	if broken == searchRowShape {
 		t.Fatal("the scanner fixture has no origin column to corrupt")
 	}
-	// Keep an intact hit beside the broken one so a miss cannot clear the whole page's ordinals.
 	broken = strings.Replace(broken, "'0f3b7c1e-8f0a-4a2b-9c6d-2b1f5a7e4c10'::text", "'broken-origin'::text", 1)
 	logged := captureLog(t)
 	answer, err := scan(broken + " union all " + searchRowShape)
@@ -211,7 +203,6 @@ func TestSearchTaskCommentOriginFailureDrawsAsMainAndWarns(t *testing.T) {
 	}
 }
 
-// searchTaskOriginBaselineRecord is the pinned-main record of the named source (main.json).
 func searchTaskOriginBaselineRecord(t *testing.T, name string) searchTaskOriginRecord {
 	t.Helper()
 	var baseline struct {

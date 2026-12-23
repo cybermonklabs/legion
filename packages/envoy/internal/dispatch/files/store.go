@@ -47,15 +47,8 @@ type Object struct {
 
 // Store keeps uploaded files by the hex SHA-256 of their bytes.
 type Store interface {
-	// Put stores body under sha, the hex SHA-256 of body, with mime as its content type. A
-	// store that already holds sha writes nothing and answers nil.
 	Put(ctx context.Context, sha, mime string, body []byte) error
-	// Get opens the object stored under sha, or answers an error errors.Is matches to
-	// ErrNotFound. Any other error is a store failure: the object exists as far as the caller
-	// knows, and could not be opened. The body's reads can fail too, and fail before the body
-	// is done when the bytes read do not hash to sha.
 	Get(ctx context.Context, sha string) (*Object, error)
-	// Healthy answers nil when the store can be reached with the credentials it holds.
 	Healthy(ctx context.Context) error
 }
 
@@ -83,28 +76,21 @@ type VerifyingReader struct {
 	read   int64
 	hash   hash.Hash
 	buffer []byte
-	// held is what has been read and hashed but not yet handed out; eof says the body ended and
-	// held is its verified tail.
-	held []byte
-	eof  bool
-	err  error
+	held   []byte
+	eof    bool
+	err    error
 }
 
 func NewVerifyingReader(body io.ReadCloser, sha string, size int64) *VerifyingReader {
 	return &VerifyingReader{body: body, sha: sha, size: size, hash: sha256.New(), buffer: make([]byte, 32<<10)}
 }
 
-// maxConsecutiveEmptyReads is how many (0, nil) reads of the body in a row the reader takes
-// before it fails with io.ErrNoProgress, bufio's bound: a body that answers nothing and never
-// ends would otherwise keep this loop, and the response, spinning.
 const maxConsecutiveEmptyReads = 100
 
 func (r *VerifyingReader) Read(p []byte) (int, error) {
 	if r.err != nil {
 		return 0, r.err
 	}
-	// Read until more is held than the caller takes, so at least a byte stays back, or the
-	// body's end is known and the whole of it checked.
 	empties := 0
 	for !r.eof && len(r.held) <= len(p) {
 		n, err := r.body.Read(r.buffer)

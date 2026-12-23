@@ -80,7 +80,6 @@ func TestASessionAwayPastItsResumeRecordIsHandedWhatTheStreamKeptOnItsKeptTopics
 	if start := rig.startSeq(t, fresh); start != kept+1 {
 		t.Fatalf("the first-time consumer starts at %d; want %d, after the message stored before it subscribed", start, kept+1)
 	}
-	// The first delivery must be the message stored after registration, not the older one.
 	marker := rig.store(t, "notifications.github.acme.widgets.pr.3370.comment")
 	requireNext(fresh, marker)
 }

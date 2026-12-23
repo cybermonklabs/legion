@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/nocredential_linux_test.go
 //go:build linux
 
 // A machine session on a helper that holds no launcher credential has no broker identity: a helper
@@ -126,8 +125,6 @@ func TestIdentityWhileAHelperWithACredentialEnrolls(t *testing.T) {
 	testwait.Until(t, "the helper to install the issued launcher credential (its login state)", func() (string, bool) {
 		return fmt.Sprintf("%+v", h.srv.Broker.LoginStatus()), h.srv.Broker.HasCredential()
 	})
-	// The session's AGENT_SECRETS_URL is a port this test holds that refuses each dial, not the
-	// helper's broker: identity asks the helper alone.
 	code, stdout, stderr := runInSession(t, binary, h.sock, "http://"+testport.Refused(t), "identity")
 	if code != 0 || stdout != "" || stderr != "" {
 		t.Fatalf("identity in a registered, enrolling session on a logged-in helper: exit %d, stdout %q, stderr %q; want 0 and nothing", code, stdout, stderr)
@@ -209,7 +206,6 @@ func TestAHelperInIdentityModeIsQuotedAndNamesNoMachineLogin(t *testing.T) {
 		"register": {OK: true, State: "enrolling", Code: helper.CodeNoCredential, Error: helperSays},
 	})
 	env := []string{"AGENT_SECRETS_HELPER_SOCK=" + sock, "AGENT_SECRETS_KEY_DIR=", "HOME=" + t.TempDir(), "XDG_RUNTIME_DIR=" + t.TempDir()}
-	// refused is a port this test holds that refuses each dial.
 	refused := "http://" + testport.Refused(t)
 	for _, tc := range []struct {
 		args []string

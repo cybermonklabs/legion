@@ -27,7 +27,6 @@ func TestMeaningVectorIndexBuildLetsOtherConcurrentBuildsFinish(t *testing.T) {
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// Random vectors, so each graph insert searches a graph with no structure to shortcut it.
 	exec(`insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
 		select 'LABL', 'issue', 'LABL-' || g, 'LABL-' || g, 'user', 'test',
 		       (select array_agg((random() - 0.5)::real) from generate_series(1, 1536) where g > 0)::public.halfvec(1536)
@@ -35,8 +34,6 @@ func TestMeaningVectorIndexBuildLetsOtherConcurrentBuildsFinish(t *testing.T) {
 	exec(`update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
 	exec(`create table index_neighbour (k int); insert into index_neighbour select generate_series(1, 100)`)
 
-	// graphBuild waits until a build on LABL's partition is in its build phase, and answers its
-	// backend.
 	graphBuild := func() int {
 		t.Helper()
 		var pid int
@@ -61,8 +58,6 @@ func TestMeaningVectorIndexBuildLetsOtherConcurrentBuildsFinish(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// neighbour starts a concurrent build on index_neighbour on a connection of its own, and
-	// answers that connection's backend and the channel its error comes on.
 	neighbour := func(index string) (int, <-chan error) {
 		t.Helper()
 		conn, err := db.Pool.Acquire(ctx)
@@ -103,7 +98,6 @@ func TestMeaningVectorIndexBuildLetsOtherConcurrentBuildsFinish(t *testing.T) {
 		t.Fatalf("the graph build ran to its end; it was to be cancelled")
 	}
 
-	// Control: the former definition, an index on an expression, holds the neighbour up.
 	controlDone := make(chan error, 1)
 	go func() {
 		_, err := db.Pool.Exec(context.Background(), `create index concurrently meaning_vectors_p_labl_expression on public.meaning_vectors_p_labl

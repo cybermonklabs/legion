@@ -28,8 +28,6 @@ import (
 
 const uncertainCreateSuffix = ", unless another client created it at the same moment\n"
 
-// noProof is a writer proof that fails t if any part of it runs: the Runner every kubectl, ssh and
-// sh call goes through, and an HTTP client every --connz read goes through.
 func noProof(t *testing.T) (Runner, *http.Client) {
 	t.Helper()
 	run := func(_ context.Context, name string, args ...string) ([]byte, error) {
@@ -47,7 +45,6 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
 
-// runCreate runs the command with a writer proof that fails t if it runs (noProof).
 func runCreate(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 	run, client := noProof(t)
@@ -56,7 +53,6 @@ func runCreate(t *testing.T, args ...string) (int, string, string) {
 	return code, stdout.String(), stderr.String()
 }
 
-// streamOf reads bucket's stream, failing t when it cannot.
 func streamOf(t *testing.T, js natsgo.JetStreamContext, bucket string) *natsgo.StreamInfo {
 	t.Helper()
 	info, err := js.StreamInfo("KV_" + bucket)
@@ -66,8 +62,6 @@ func streamOf(t *testing.T, js natsgo.JetStreamContext, bucket string) *natsgo.S
 	return info
 }
 
-// assertUnchanged fails t unless bucket's stream is the one before: the same stream, configuration
-// and messages.
 func assertUnchanged(t *testing.T, js natsgo.JetStreamContext, bucket string, before *natsgo.StreamInfo) {
 	t.Helper()
 	after := streamOf(t, js, bucket)
@@ -136,8 +130,6 @@ func TestACreateMetByAnIdenticalCreateSaysWhatTheServerAnswered(t *testing.T) {
 				_, uri = testnats.Start(t)
 			}
 			_, js := jetStream(t, uri)
-			// The account-info request follows the create's lookup and precedes its
-			// STREAM.CREATE. The relay passes it through but holds every following request.
 			relay := startHoldingRelay(t, uri, "$JS.API.INFO")
 			r := race(t, uri, relay, "KV_"+bucket, func(js natsgo.JetStreamContext) error {
 				config, _ := bus.CopiedBucketConfig(bucket, row.copies)
@@ -194,8 +186,6 @@ func TestACreateWhoseOwnAnswerWasLostNamesNoOtherClient(t *testing.T) {
 	t.Cleanup(func() { <-done })
 	select {
 	case <-held.Withheld():
-		// Both initial looks for the absent bucket have returned. Only a read after the
-		// duplicate create can hit this drop.
 		reads.Arm(1)
 		relay.Drop()
 	case code := <-done:
@@ -303,7 +293,6 @@ func TestACreateOfABucketThereWithAnotherConfigurationNamesIt(t *testing.T) {
 		update func(*natsgo.StreamConfig)
 		code   int
 		says   []string
-		// stream, when set, makes the bucket's stream in place of nats.go's create of the bucket.
 		stream func(*natsgo.Conn, natsgo.JetStreamContext, string) error
 	}{
 		{"another history and max age", bus.KnownSessionBucket, func(config *natsgo.KeyValueConfig) { config.History, config.TTL = 2, time.Hour }, nil,
@@ -464,8 +453,6 @@ func TestBucketDifferencesNamesEveryFieldButTheTwoLeftOut(t *testing.T) {
 	}
 }
 
-// servedStream is the stream a create of bucket at one copy makes, as the server answers it
-// (asServed).
 func servedStream(t *testing.T, bucket string) jetstream.StreamConfig {
 	t.Helper()
 	stream, ok := bus.CopiedBucketStreamConfig(bucket, 1, "2.15.1")
@@ -479,9 +466,6 @@ func servedStream(t *testing.T, bucket string) jetstream.StreamConfig {
 	return served
 }
 
-// otherValue is a value of v's type other than v: a number one more, the other bool, a longer text,
-// list or map, a pointer set where v is nil and nil where it is set, and a struct with its first
-// field changed.
 func otherValue(t *testing.T, v reflect.Value) reflect.Value {
 	t.Helper()
 	other := reflect.New(v.Type()).Elem()
@@ -522,10 +506,8 @@ func otherValue(t *testing.T, v reflect.Value) reflect.Value {
 	return other
 }
 
-// syncBuffer is a writer a run writes to on its own goroutine while the test reads it.
 type syncBuffer = logtest.Buffer
 
-// awaitText waits until b holds text, failing t after 30 s.
 func awaitText(t *testing.T, b *syncBuffer, text string) {
 	t.Helper()
 	for deadline := time.Now().Add(30 * time.Second); !strings.Contains(b.String(), text); time.Sleep(20 * time.Millisecond) {
@@ -535,11 +517,6 @@ func awaitText(t *testing.T, b *syncBuffer, text string) {
 	}
 }
 
-// gkeUsers is the authorization of a hub whose gke user holds the in-cluster gke listener's grant
-// (core.ListenerHostPermissions) with every publish subject holding one of without taken out, and
-// whose watcher, which a client presenting no credential becomes, may do anything. It fails t when
-// without names a text no subject of the grant holds, so a grant the test means to narrow is
-// narrowed.
 func gkeUsers(t *testing.T, public, watcher string, without ...string) string {
 	t.Helper()
 	grant := core.ListenerHostPermissions("gke")
@@ -561,7 +538,6 @@ func gkeUsers(t *testing.T, public, watcher string, without ...string) string {
 	return config
 }
 
-// shortenRefusalWait sets refusalWait and refusalRetry until t ends.
 func shortenRefusalWait(t *testing.T, wait, retry time.Duration) {
 	savedWait, savedRetry := refusalWait, refusalRetry
 	refusalWait, refusalRetry = wait, retry
@@ -841,13 +817,6 @@ func TestACreateInterruptedInItsRefusalWaitCreatesNothing(t *testing.T) {
 	}
 }
 
-// heldJetStream is the JetStream context a create is given, which holds the first request of one
-// kind the create sends through it until the test lets it go (let), and then sends it on: holds
-// names the account's JetStream info ("INFO", AccountInfo, the first request of a bucket's create,
-// which bus.CreateMissingCopiedBucket sends before its STREAM.CREATE) or the stream's create
-// ("STREAM.CREATE", AddStream). reached is closed when the held request arrives; every other
-// request goes to the server at once. creates counts the STREAM.CREATEs sent through it, held or
-// not.
 type heldJetStream struct {
 	natsgo.JetStreamContext
 	holds            string
@@ -860,7 +829,6 @@ func holdFirst(js natsgo.JetStreamContext, holds string) *heldJetStream {
 	return &heldJetStream{JetStreamContext: js, holds: holds, reached: make(chan struct{}), release: make(chan struct{})}
 }
 
-// hold waits for the release when kind is the first request of the kind h holds.
 func (h *heldJetStream) hold(kind string) {
 	first := false
 	if kind == h.holds {
@@ -872,7 +840,6 @@ func (h *heldJetStream) hold(kind string) {
 	}
 }
 
-// let lets the held request go, once however often it is called.
 func (h *heldJetStream) let() { h.released.Do(func() { close(h.release) }) }
 
 func (h *heldJetStream) AccountInfo(opts ...natsgo.JSOpt) (*natsgo.AccountInfo, error) {
@@ -886,10 +853,6 @@ func (h *heldJetStream) AddStream(cfg *natsgo.StreamConfig, opts ...natsgo.JSOpt
 	return h.JetStreamContext.AddStream(cfg, opts...)
 }
 
-// heldCreate is a create run (createBuckets) of the known-session bucket on a server of the test's
-// own, through a connection made as the run makes its own and a JetStream context that holds the
-// first request of one kind (heldJetStream): uri is the server's, js the test's own context on it,
-// interrupt ends the run's context with a cause, and done answers the run's exit code.
 type heldCreate struct {
 	uri            string
 	js             natsgo.JetStreamContext
@@ -899,8 +862,6 @@ type heldCreate struct {
 	done           chan int
 }
 
-// startHeldCreate starts a heldCreate whose context holds the first request of the kind holds, and
-// returns once that request has arrived. The hold is let go when the test ends, whatever it did.
 func startHeldCreate(t *testing.T, holds string) *heldCreate {
 	t.Helper()
 	t.Setenv(bus.ReplicasEnvVar, "")
@@ -927,16 +888,10 @@ func startHeldCreate(t *testing.T, holds string) *heldCreate {
 	return run
 }
 
-// createInBus is the function a bucket's create runs in, as a goroutine's trace names it: bus's
-// addBucketStream, on the goroutine bus.Bounded starts, which runs on to its own end once the run
-// stops waiting for it.
 const createInBus = "github.com/sjawhar/envoy/internal/bus.addBucketStream("
 
-// createGoroutines is the id of each goroutine running a bucket's create (createInBus).
 func createGoroutines() []uint64 { return goroutinetest.Running(createInBus) }
 
-// awaitCreatesEnded waits until each goroutine of ids has returned (goroutinetest.Live), so what
-// a create the run stopped waiting for sends has been sent, failing t after 30 s.
 func awaitCreatesEnded(t *testing.T, ids []uint64) {
 	t.Helper()
 	for deadline := time.Now().Add(30 * time.Second); slices.ContainsFunc(ids, goroutinetest.Live); time.Sleep(10 * time.Millisecond) {
@@ -1031,8 +986,6 @@ func TestACreateWhoseAccountInfoIsHeldAndLetGoGoesOn(t *testing.T) {
 	}
 }
 
-// wantNoServerVersionRefusal is the line create writes when its connection reports no server
-// version (noServerVersion), with undone, what the run left undone.
 func wantNoServerVersionRefusal(undone string) string {
 	return "envoy-infra buckets create: refused: the connection reports no server version, as one that is not connected does, and each bucket is judged against the stream its create makes on the hub's version; " + undone + ": run create again\n"
 }
@@ -1088,9 +1041,6 @@ func TestACreateOnAConnectionReportingNoServerVersionIsRefusedForThat(t *testing
 	}
 }
 
-// heldDial is a connection's dialer whose dials fail while it is held, so a reconnect that has
-// failed one dial waits its ReconnectWait before the next, until a ForceReconnect wakes it. A dial
-// that blocked instead would hold the connection's lock, which ConnectedServerVersion takes too.
 type heldDial struct{ held atomic.Bool }
 
 func (d *heldDial) Dial(network, address string) (net.Conn, error) {
@@ -1100,13 +1050,6 @@ func (d *heldDial) Dial(network, address string) (net.Conn, error) {
 	return net.Dial(network, address)
 }
 
-// reconnectingJetStream is the JetStream context a create is given on conn, a connection dialled
-// through dial. Once the request at names is answered - the create's lookup of the bucket
-// ("lookup", KeyValue) or the account's JetStream info ("account info", AccountInfo) - it holds
-// dial and drops the connection (ForceReconnect), so the connection is reconnecting, and reports no
-// server version, until the create's STREAM.CREATE, which lets dial go and wakes the reconnect
-// first. With no dial (the control) nothing is dropped. version is what the connection reported
-// when that request returned, and creates counts the STREAM.CREATEs sent through it.
 type reconnectingJetStream struct {
 	natsgo.JetStreamContext
 	conn    *natsgo.Conn
@@ -1116,8 +1059,6 @@ type reconnectingJetStream struct {
 	creates atomic.Int32
 }
 
-// answered drops the connection when request is the one r drops it after, and notes the version
-// the connection then reports.
 func (r *reconnectingJetStream) answered(request string) error {
 	if request != r.at {
 		return nil
@@ -1152,9 +1093,6 @@ func (r *reconnectingJetStream) AccountInfo(opts ...natsgo.JSOpt) (*natsgo.Accou
 func (r *reconnectingJetStream) AddStream(cfg *natsgo.StreamConfig, opts ...natsgo.JSOpt) (*natsgo.StreamInfo, error) {
 	r.creates.Add(1)
 	if r.at == "stream create" {
-		// The create lands and its answer is lost: the stream is made, the connection is dropped
-		// and held, and the send answers as one the server left unanswered, which the bus sends
-		// again (sentAgain). The send after it meets a connection that is reconnecting.
 		info, err := r.JetStreamContext.AddStream(cfg, opts...)
 		if err != nil {
 			return info, err
@@ -1171,11 +1109,6 @@ func (r *reconnectingJetStream) AddStream(cfg *natsgo.StreamConfig, opts ...nats
 	return r.JetStreamContext.AddStream(cfg, opts...)
 }
 
-// reconnectingRun runs a create (createBuckets) of the known-session bucket at replicas copies on a
-// server of the test's own, through a connection that drops once the request at is answered and
-// reconnects only at the create's STREAM.CREATE, or never drops when drops is false
-// (reconnectingJetStream). It returns the run's exit code and output, the context, and the test's
-// own JetStream context on the server.
 func reconnectingRun(t *testing.T, at string, drops bool, replicas int) (code int, stdout, stderr string, reconnecting *reconnectingJetStream, js natsgo.JetStreamContext) {
 	t.Helper()
 	uri, js := server(t)

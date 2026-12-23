@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// searchItemsQueuedQuery reads whether the queue holds a row. It takes no lock but the access share
-// every read of the table takes, so it waits on no batch (lockSearchItemsQuery) and no writer.
 const searchItemsQueuedQuery = `select exists (select from search_items_queue)`
 
 // SearchItemsQueued answers whether search_items_queue holds a committed row, in one statement that
@@ -38,22 +36,16 @@ func (s *Store) SearchItemsQueued(ctx context.Context) (bool, error) {
 // vector, which for a document is its whole markdown.
 const SearchItemsQueueBatch = 500
 
-// drainSearchItemsQueueQuery takes the oldest $1 queue rows and answers the item each names.
-// The shared lock is already held, so no other worker batch takes the same rows.
 const drainSearchItemsQueueQuery = `
 	delete from search_items_queue
 	 where id in (select id from search_items_queue order by id limit $1)
 	returning kind, item_id`
 
-// deleteSearchItemsQuery deletes the rows of the items a batch claimed and no source read:
-// items deleted, and items no longer searched (a document turned image, a message whose issue
-// went).
 const deleteSearchItemsQuery = `
 	delete from search_items s
 	 using unnest($1::text[], $2::text[]) as gone (kind, id)
 	 where s.kind = gone.kind and s.id = gone.id`
 
-// searchItemKey is an item as search_items keys it.
 type searchItemKey struct{ kind, id string }
 
 // DrainSearchItemsQueue runs one batch of the worker in a transaction of its own: it takes the
@@ -120,7 +112,6 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context, form versions.Form) (
 	for _, item := range items {
 		delete(seen, searchItemKey{item.kind, item.id})
 	}
-	// What is left of seen is the claimed items no source read.
 	var goneKinds, goneIDs []string
 	for key := range seen {
 		goneKinds = append(goneKinds, key.kind)

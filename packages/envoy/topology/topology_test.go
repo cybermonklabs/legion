@@ -19,24 +19,18 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// revisionsMaxBytes is R2's byte limit at the fixture's readings: ⌈3,600 × 10 × r × s ÷ 0.7⌉,
-// rounded up to 48,424 MiB.
 const revisionsMaxBytes = 50_776_244_224
 
-// inputsOfNone is the value of envoy.topology.inputs for an apply that takes no inputs: "sha256:"
-// and the lowercase hex SHA-256 of the bytes `{}`.
 func inputsOfNone() string {
 	sum := sha256.Sum256([]byte("{}"))
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-// revisionsRow is the table's row of ENVOY_CI_REVISIONS.
 func revisionsRow(t *testing.T) topology.Store {
 	t.Helper()
 	return rowNamed(t, topology.CIRevisionsStream)
 }
 
-// rowNamed is the table's row whose stream is name.
 func rowNamed(t *testing.T, name string) topology.Store {
 	t.Helper()
 	for _, store := range topology.Declared() {
@@ -169,7 +163,6 @@ func TestTheTableDeclaresExactlyTheEightStoresAndFourDurables(t *testing.T) {
 	}
 }
 
-// measuredReading is one reading of a file of topology/testdata.
 type measuredReading struct {
 	Name            string `json:"name"`
 	TakenByLimit    bool   `json:"takenByLimit"`
@@ -180,13 +173,11 @@ type measuredReading struct {
 	Value           string `json:"value"`
 }
 
-// measuredReadings are the readings of topology/testdata/revisions-measured.json by name.
 func measuredReadings(t *testing.T) map[string]measuredReading {
 	t.Helper()
 	return readingsOf(t, "testdata/revisions-measured.json", "revision.size", "revision.rate", "revision.meanRate", "revision.meanSize")
 }
 
-// readingsOf are the readings of the fixture at path by name, which must hold each of names.
 func readingsOf(t *testing.T, path string, names ...string) map[string]measuredReading {
 	t.Helper()
 	raw, err := os.ReadFile(path)
@@ -211,7 +202,6 @@ func readingsOf(t *testing.T, path string, names ...string) map[string]measuredR
 	return readings
 }
 
-// exact is value, a decimal as Prometheus writes it, as an exact rational number.
 func exact(t *testing.T, value string) *big.Rat {
 	t.Helper()
 	rat, ok := new(big.Rat).SetString(value)
@@ -221,18 +211,13 @@ func exact(t *testing.T, value string) *big.Rat {
 	return rat
 }
 
-// load is one kind's rate and size, each a fixture's reading with every digit.
 type load struct{ rate, size *big.Rat }
 
-// loadOf is the load of kind the fixture's readings state: <kind>.rate and <kind>.size.
 func loadOf(t *testing.T, readings map[string]measuredReading, kind string) load {
 	t.Helper()
 	return load{rate: exact(t, readings[kind+".rate"].Value), size: exact(t, readings[kind+".size"].Value)}
 }
 
-// limitOf is the byte limit that budget seconds at multiplier times the rate of each of loads,
-// each message of its load's size, fill 70% of: ⌈budget × multiplier × Σ(rate × size) ÷ 0.7⌉
-// bytes, rounded up to a whole MiB, computed exactly.
 func limitOf(budget, multiplier int64, loads ...load) int64 {
 	mib := new(big.Rat)
 	for _, l := range loads {
@@ -263,8 +248,6 @@ func TestTheRevisionsLimitHoldsTenTimesTheMeasuredRate(t *testing.T) {
 	}
 }
 
-// evaluatedAt is the time the fixture's reading was evaluated at, or fails t where its two
-// spellings of that time disagree.
 func evaluatedAt(t *testing.T, reading measuredReading) time.Time {
 	t.Helper()
 	evaluated, err := time.Parse(time.RFC3339, reading.EvaluatedAt)
@@ -274,9 +257,6 @@ func evaluatedAt(t *testing.T, reading measuredReading) time.Time {
 	return evaluated
 }
 
-// statesTheFixture fails t unless limit's loads are exactly kinds, in that order, and each load's
-// size and rate are the fixture's readings <kind>.size and <kind>.rate, each with its source, its
-// query and its evaluation time, and the fixture marks each as a reading the limit takes.
 func statesTheFixture(t *testing.T, readings map[string]measuredReading, limit *topology.ByteLimit, kinds ...string) {
 	t.Helper()
 	var stated []string
@@ -327,11 +307,8 @@ func TestTheRevisionsRowNamesEachInputWithItsSource(t *testing.T) {
 	}
 }
 
-// ciEventsMaxBytes is ENVOY_CI_EVENTS's byte limit at the fixture's readings: ⌈259,200 × 1 ×
-// (r₁ × s₁ + r₂ × s₂) ÷ 0.7⌉ of workflow_job and workflow_run, rounded up to 128,590 MiB.
 const ciEventsMaxBytes = 134_836_387_840
 
-// ciEventsReadings are the readings of topology/testdata/ci-events-readings.json by name.
 func ciEventsReadings(t *testing.T) map[string]measuredReading {
 	t.Helper()
 	return readingsOf(t, "testdata/ci-events-readings.json",

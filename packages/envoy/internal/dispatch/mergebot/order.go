@@ -33,8 +33,6 @@ func Order(admissions []mergewindow.Admission, prs []mergewindow.PullRequest) []
 		}
 		return ra.Known && mergewindow.CompareRank(ra, rb) == mergewindow.Above
 	}
-	// Count each admission's predecessors once. Removing one updates only its successors,
-	// avoiding a rescan of every pair at each selection or an allocated adjacency matrix.
 	predecessors := make([]int, len(admissions))
 	for i := range admissions {
 		for j := range admissions {
@@ -51,7 +49,6 @@ func Order(admissions []mergewindow.Admission, prs []mergewindow.PullRequest) []
 				next = i
 			}
 		}
-		// A strict partial order always has a remaining admission without predecessors.
 		ordered[at] = admissions[next]
 		predecessors[next] = -1
 		for i := range admissions {
@@ -63,7 +60,6 @@ func Order(admissions []mergewindow.Admission, prs []mergewindow.PullRequest) []
 	return ordered
 }
 
-// compareBool orders a true before a false.
 func compareBool(a, b bool) int {
 	switch {
 	case a == b:

@@ -28,7 +28,6 @@ import (
 )
 
 func TestTheBuiltReceiverStoresBeforeItAnswersAndRefusesUnderBackpressure(t *testing.T) {
-	// Serial: this builds the real command once and exercises wall-clock store bounds.
 	for _, row := range []string{
 		"last chunk", "metadata", "large delivery", "small github", "small slack",
 		"bad signature", "full store", "body budget", "slow store",
@@ -63,9 +62,6 @@ func TestTheBuiltReceiverStoresBeforeItAnswersAndRefusesUnderBackpressure(t *tes
 				body   string
 				err    error
 			}
-			// exchange is one request in flight: responded closes at the first byte of the
-			// answer, before its status line and body are read, so a row that holds an
-			// acknowledgement sees an answer begun before it; answered receives the whole answer.
 			type exchange struct {
 				responded <-chan struct{}
 				answered  <-chan answer
@@ -140,7 +136,7 @@ func TestTheBuiltReceiverStoresBeforeItAnswersAndRefusesUnderBackpressure(t *tes
 			}
 			switch row {
 			case "last chunk", "metadata", "large delivery", "slack last chunk", "slack metadata", "slack delivery":
-				const chunkSize = 128 << 10 // nats.go's default for PutBytes.
+				const chunkSize = 128 << 10
 				body := bytes.Repeat([]byte("x"), 2<<20)
 				route, senderID := delivery.GitHub, "ack-boundaries"
 				request := github(senderID, body)
@@ -159,8 +155,6 @@ func TestTheBuiltReceiverStoresBeforeItAnswersAndRefusesUnderBackpressure(t *tes
 				} else if deliveryAck {
 					stream, sequence = bus.IntakeDeliveriesStream, 1
 				}
-				// Exactly one acknowledgement is gated in each row. The other body
-				// acknowledgements cross, so none can hide a missing wait for this one.
 				held := proxy.WithholdPublishAck(stream, sequence)
 				defer held.Release()
 				sent := send(request)
@@ -293,8 +287,6 @@ func TestTheBuiltReceiverStoresBeforeItAnswersAndRefusesUnderBackpressure(t *tes
 				began := time.Now()
 				require.NoError(t, request.Write(conn))
 				testwait.Receive(t, "slow delivery acknowledgement held", held.Held())
-				// The headers were read before the acknowledgement was held.
-				// Keep the acknowledgement gated until their write deadline has passed.
 				writeDeadline := time.NewTimer(8*time.Second + 100*time.Millisecond)
 				defer writeDeadline.Stop()
 				reader := bufio.NewReader(conn)

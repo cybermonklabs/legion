@@ -9,9 +9,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// nonfiniteNumberDoc is a live document of one ordered list, or one table, whose order or body
-// cell colspan a Yjs peer wrote as value. Both lib0 and ygo write NaN as float64 (tag 123) and
-// infinities as float32 (tag 124). The browser editor writes each as null in JSON.
 func nonfiniteNumberDoc(t *testing.T, attribute string, value float64) (*crdt.Doc, *crdt.YXmlFragment) {
 	t.Helper()
 	paragraph := func(text string) *crdt.YXmlElement {

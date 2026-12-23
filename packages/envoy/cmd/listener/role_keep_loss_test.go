@@ -43,11 +43,6 @@ func TestAKeptCopyItsDrainNeverForwardedStillReachesTheRolesHolder(t *testing.T)
 	ctx := testwait.Context(t)
 	claimRoleWith(t, harness, holder, role, entry)
 
-	// The drain that ends between its claim and its forward. Its claim has already advanced the
-	// role's cursor past this copy when the forward it never completes is attempted. Its life
-	// ends inside the pause its failed walk earns: a handover whose holder is live walks the lane
-	// again after a pause of its own, waited here on the handover's clock, and this one is gone,
-	// once that pause is armed, before it can.
 	clk := clocktest.New(time.Now())
 	lostCtx, cancelLost := context.WithCancel(ctx)
 	defer cancelLost()
@@ -63,8 +58,6 @@ func TestAKeptCopyItsDrainNeverForwardedStillReachesTheRolesHolder(t *testing.T)
 		t.Fatalf("the drain whose forward never completed reported no error, so this test no longer reaches the moment it is about")
 	}
 
-	// The listener that replaces it, draining the same role for the same holder. It has guards of
-	// its own, which is what a second process has.
 	var handed []string
 	replacement := harness.config
 	replacement.roleKeepDrains = newRoleKeepGuards()

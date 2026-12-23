@@ -53,18 +53,13 @@ func TestACopyAnUnnamedRoleMentionMayBePinnedToCarriesThatMentionsKey(t *testing
 		Payload: model.CommentEventPayload{
 			Comment: model.Comment{ID: commentID, IssueKey: new("T-1"), Body: body,
 				Mentions: []model.Mention{{Target: target, Delivery: "steer"}}},
-			// No suppression: the route is another role than the mention's target.
 		},
 	})
-	// The attempt as the creating transaction leaves it: claimed, live, and naming no session.
 	seedDelivery(t, rig.database, commentID, target, "", "pending")
 
 	holding(t, rig.deps()).scan(ctx, unfenced{})
 
 	want := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
-	// The copy is the one send this pass makes to that session, and the pass returned once the
-	// stream acknowledged it, so every copy it sent is read here (receivedNow): a pass that made
-	// none reads none, for what it is.
 	forwards := recv.receivedNow(t, rig.client)
 	if len(forwards) != 1 || forwards[0].DedupeKey != want {
 		t.Fatalf("%s was sent %+v in the pass that read the comment, want one copy under %q, the key the mention of %s carries wherever its sender pins it: a copy under the event's own key %s waits for the attempt or shows that host the comment twice",
@@ -76,9 +71,6 @@ func TestACopyAnUnnamedRoleMentionMayBePinnedToCarriesThatMentionsKey(t *testing
 			attempts, publishFailure(failure), reached)
 	}
 
-	// The sender's own resolution lands on this very session, as it may: it pins the session on
-	// the row and the send lands under that same key, which the host drops
-	// (coalesce(session_id, $6) in internal/dispatch/api/comment_delivery.go).
 	if _, err := rig.database.Pool.Exec(ctx, `
 		update comment_deliveries set state = 'sent', session_id = coalesce(session_id, $2) where comment_id = $1 and target = $3
 	`, commentID, holder, target); err != nil {
@@ -154,8 +146,6 @@ func TestTwoUnpinnedRoleMentionsHoldTheirCopiesAsBefore(t *testing.T) {
 		t.Fatalf("next_attempt_at = %v, want mentionPendingDelay = %v from the scan, the wait a blocked event takes", due, mentionPendingDelay)
 	}
 
-	// Both senders resolve, find no session, and fail their attempts, as they do within a round
-	// trip. Nothing is pinned, so the copies are the outbox's and go under the event's own key.
 	if _, err := rig.database.Pool.Exec(ctx, `
 		update comment_deliveries set state = 'failed', error = $2 where comment_id = $1
 	`, commentID, contracts.NoLiveSession); err != nil {
@@ -210,8 +200,6 @@ func TestAForwardWaitsForALiveUnnamedMentionBesideALapsedOne(t *testing.T) {
 				{Target: lapsedTarget, Delivery: "steer"}, {Target: liveTarget, Delivery: "steer"}}},
 		},
 	})
-	// The first attempt's sender died with the send in flight, so the delivery sweep owes it a
-	// resend; the second is a send that stays live through the test.
 	seedDelivery(t, rig.database, commentID, lapsedTarget, "", "resumed")
 	seedDelivery(t, rig.database, commentID, liveTarget, "", "pending")
 
@@ -229,8 +217,6 @@ func TestAForwardWaitsForALiveUnnamedMentionBesideALapsedOne(t *testing.T) {
 		t.Fatalf("attempt_count = %d while the forward waits on an unpinned mention, want 0: a wait is no failure", attempts)
 	}
 
-	// Both senders resolve, find no session and fail their attempts: nothing is pinned, so the
-	// copy is the outbox's and goes under the event's own key.
 	if _, err := rig.database.Pool.Exec(ctx, `
 		update comment_deliveries set state = 'failed', error = $2 where comment_id = $1
 	`, commentID, contracts.NoLiveSession); err != nil {

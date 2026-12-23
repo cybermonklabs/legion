@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The spec a decisions document's conversion starts from: an answered ask, the person's
-// answer given before the approval so that the answer's own carry cannot absorb the change; two
-// requirement nodes the ask shaped; and a `## Decisions` part holding its pointer line to the
-// issue's decisions document.
 const (
 	conversionAskWords = "Which store holds the corpus?"
 	conversionAsk      = ":::ask{#a1 urgency=\"med\" multiple=\"false\"}\n" + conversionAskWords + "\n\n- Postgres: The one we run\n- Files: A directory\n:::\n"
@@ -25,16 +21,11 @@ const (
 		":::requirement{#r2}\nA reader names the database a reading came from.\n:::\n\n" + conversionAsk
 )
 
-// conversionFixture is one issue of project TEST whose spec, conversionSpec with its Decisions
-// part, a person approved once its ask held her answer.
 type conversionFixture struct {
 	issueKey, specID, askID string
 	approval                model.ArtifactReview
 }
 
-// approvedConversionSpec has the agent's session create an issue holding conversionSpec and give
-// it a `## Decisions` part whose pointer line names the issue's decisions document, has alice
-// answer the ask and approve the spec's latest version.
 func approvedConversionSpec(t *testing.T, handler http.Handler, title string) conversionFixture {
 	t.Helper()
 	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -48,17 +39,11 @@ func approvedConversionSpec(t *testing.T, handler http.Handler, title string) co
 		"markdown": "## Decisions\n\nThe decisions this spec rests on are in dispatch://" + issue.Key + "/artifact/decisions-md.",
 	})
 	answerDecisionBlock(t, handler, asks["a1"], "alice", []string{"Postgres"}, "Postgres, the database we back up.", nil)
-	// The answer writes one version, version 3, the block's kept state alone (R3), and the person
-	// approves the spec as that version leaves it.
 	waitForArtifactVersion(t, handler, issue.PrimaryArtifactID, 3)
 	approval := reviewDocument(t, handler, issue.PrimaryArtifactID, "alice", "approved", "")
 	return conversionFixture{issueKey: issue.Key, specID: issue.PrimaryArtifactID, askID: asks["a1"], approval: approval}
 }
 
-// seedDecisionsDocument writes the issue's decisions.md below the routes, through the document
-// service, as the release before stored one (the routes of this release refuse a new one): the
-// document, role decisions, holding markdown as its version 1 written by the agent's session and
-// indexed as an upload of a new document is.
 func seedDecisionsDocument(t *testing.T, database *store.Store, service *docs.Service, issueKey, markdown string) string {
 	t.Helper()
 	ctx := context.Background()

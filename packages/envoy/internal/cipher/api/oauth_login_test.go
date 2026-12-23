@@ -249,9 +249,6 @@ func TestADeviceLoginIsApprovedThroughDispatchsRoutesAndIssuesACredential(t *tes
 	if approved.CredentialID == nil {
 		t.Fatalf("approve = %s, want a credential id", body)
 	}
-	// The stored expiry moved a minute off the one the approval stamped, so a token answering an
-	// expiry its redemption computed anew, rather than the stored one, fails below even when the
-	// redemption comes within the approval's second.
 	moved, err := rig.Store.Pool.Exec(testwait.Context(t), `update launcher_credentials set expires_at = expires_at - interval '1 minute' where id = $1`, *approved.CredentialID)
 	if err != nil {
 		t.Fatal(err)
@@ -361,20 +358,13 @@ func TestARefreshMovesTheCredentialsExpiry(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	ctx := context.Background()
-	// The login's credential made an hour before its approval, so its issuance and its refresh
-	// stand an hour apart rather than within one second: launcher_credentials_approver_unchanged
-	// refuses an update of created_at once the row is in, so the row takes it from the column's
-	// default, here on this test's own database.
 	if _, err := rig.Store.Pool.Exec(ctx, `alter table launcher_credentials alter column created_at set default now() - interval '1 hour'`); err != nil {
 		t.Fatal(err)
 	}
 	m, tok, credentialID := approvedLogin(t, rig)
-	// An earlier expiry than a fresh refresh would give, so the move is visible.
 	if _, err := rig.Store.Pool.Exec(ctx, `update launcher_credentials set expires_at = now() + interval '1 day' where id=$1`, credentialID); err != nil {
 		t.Fatal(err)
 	}
-	// Judged on the clock that moves it: Refreshed sets expires_at to its transaction's now() plus
-	// the lifetime, a moment between the database's readings before and after the refresh.
 	var before time.Time
 	if err := rig.Store.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&before); err != nil {
 		t.Fatal(err)
@@ -528,12 +518,10 @@ func TestTheTokenEndpointChecksDPoPAgainstThePublicURL(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	m, tok, _ := approvedLogin(t, rig)
-	// A proxy that rewrites Host, over plain http: the proof names the public URL.
 	if status, code := m.refreshAt(t, tok, rig.URL+"/v1/oauth/token", "broker.internal:8080", nil); status != http.StatusOK {
 		t.Fatalf("refresh with a proof of the public URL behind a Host-rewriting hop = %d %s, want 200", status, code)
 	}
 	m2, tok2, _ := approvedLogin(t, rig)
-	// A proof naming another host, with the headers that host's request would carry.
 	status, code := m2.refreshAt(t, tok2, "https://attacker.example/v1/oauth/token", "attacker.example",
 		map[string]string{"X-Forwarded-Proto": "https", "X-Forwarded-Host": "attacker.example"})
 	if status != http.StatusBadRequest || code != "invalid_dpop_proof" {
@@ -641,8 +629,6 @@ func TestDeviceLoginsNeedOnlyTheirTransactionsConnection(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithPoolMaxConns(2))
 	ctx := context.Background()
-	// The lock holder and the watcher each get a connection of their own, outside the pool the
-	// logins draw on.
 	connect := func() *pgx.Conn {
 		t.Helper()
 		conn, err := pgx.ConnectConfig(ctx, rig.Store.Pool.Config().ConnConfig)
@@ -661,8 +647,6 @@ func TestDeviceLoginsNeedOnlyTheirTransactionsConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Each call is bounded by the shared wait's bound alone (testwait.Context), which ends a call
-	// the pool never serves.
 	bounded := testwait.Context(t)
 	client := func(m *deviceMachine) context.Context {
 		return context.WithValue(bounded, oauth2.HTTPClient, &http.Client{Transport: cipherclient.NewDPoPTransport(m.key, http.DefaultTransport)})
@@ -860,7 +844,6 @@ func TestARetiredMachineLoginKeepsItsSessions(t *testing.T) {
 		}
 		return rig.Req(t, http.MethodPost, "/v1/operator/machines/"+target+"/retire", map[string]string{"Proof": p}, nil)
 	}
-	// Another live login of the same person cannot retire this one.
 	other, _, otherID := approvedLogin(t, rig)
 	if status, body := retire(other.key, otherID, credentialID); status != http.StatusForbidden || decode[wireError](t, body).Code != "NOT_CALLING_CREDENTIAL" {
 		t.Fatalf("retire of another credential = %d %s, want 403 NOT_CALLING_CREDENTIAL", status, body)

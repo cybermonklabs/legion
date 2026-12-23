@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 )
 
-// stateReaderDaemon serves the observed golden to a request presenting token as its bearer, and the
-// daemon's 403 to every other, as a daemon's stateReader does (daemon API contract entry
-// 20261130025255). It counts the requests it was sent.
 func stateReaderDaemon(t *testing.T, token string) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
 	body, err := os.ReadFile(daemonAPIFixture("observed-state.json"))
@@ -41,7 +38,6 @@ func stateReaderDaemon(t *testing.T, token string) (*httptest.Server, *atomic.In
 	return server, calls
 }
 
-// goldenProject is the project the observed golden's daemon serves.
 func goldenProject(t *testing.T) string {
 	t.Helper()
 	body, err := os.ReadFile(daemonAPIFixture("observed-state.json"))
@@ -102,8 +98,6 @@ func TestAWholeReadPresentsTheProjectsStateToken(t *testing.T) {
 	}
 }
 
-// headerRecorder is a host that is not the project's daemon: it answers every request 404 and
-// keeps the Authorization header of each, "" for none.
 func headerRecorder(t *testing.T) (*httptest.Server, func() []string) {
 	t.Helper()
 	var mu sync.Mutex
@@ -213,7 +207,6 @@ func TestAWholeReadRefusesAStateTokenItCannotRead(t *testing.T) {
 	}
 	dirs := map[string]string{"a directory in the file's place": unreadable, "a blank file": blank}
 	if os.Geteuid() == 0 {
-		// Root reads a file of mode 000, so that row cannot be made here; the CI job runs it.
 		if os.Getenv("GITHUB_ACTIONS") == "true" {
 			t.Fatal("the CI job runs every row, and root cannot make a file it may not read")
 		}

@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// tickDue is the fixed moment for this package's fake clocks and fixed dues. It is a whole hour,
-// so every period of a minute, five minutes or an hour starts there.
 var tickDue = time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
 
 // TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
@@ -30,7 +28,6 @@ func TestMain(m *testing.M) {
 	os.Exit(storetest.Main(m))
 }
 
-// leasesOf is the pool Exclusive takes its lease connections from, the one the server gives it.
 func leasesOf(t *testing.T, database *store.Store) *store.LeasePool {
 	t.Helper()
 	return storetest.Leases(t, database.Pool)
@@ -63,7 +60,6 @@ func TestTheLinesAboutATickNameItsDueAndItsPeriod(t *testing.T) {
 		t.Errorf("the line a tick that ran wrote does not read %q:\n%s", ran, logs.String())
 	}
 
-	// A later tick of the same period, which reads that period served and skips.
 	logs.Reset()
 	if duty.Exclusive(ctx, logger, leases, name, due.Add(20*time.Minute), period, func(context.Context) {
 		t.Error("a tick whose period another pass served ran a pass of its own")
@@ -76,9 +72,6 @@ func TestTheLinesAboutATickNameItsDueAndItsPeriod(t *testing.T) {
 		t.Errorf("the line a tick that found its period served wrote does not read %q:\n%s", skipped, logs.String())
 	}
 
-	// A pass with no period is called with the zero time for due, as every periodless caller
-	// calls it (duty.WokenLoop.attempt, delivery's consumer bind), and names neither attribute:
-	// a line reading due=0001-01-01T00:00:00Z would say the tick was due at the zero instant.
 	logs.Reset()
 	if !duty.Exclusive(ctx, logger, leases, "delivery-consumer-delivery-jobs", time.Time{}, 0, func(context.Context) {}) {
 		t.Fatalf("the periodless tick did not run its pass:\n%s", logs.String())
@@ -166,7 +159,6 @@ func TestLeaseExitLetsThePoolCloseWhileTheCallbackStillHoldsItsLock(t *testing.T
 	testwait.Receive(t, "the leased callback to start", entered)
 
 	stop()
-	// The deadline is already due. Only the test, not elapsed time, can release the callback.
 	database.Pool.ArmLeaseExit(time.Now())
 	testwait.Returns(t, "the pool to close while the callback is still held", database.Pool.Close)
 	observer := testwait.Context(t)
@@ -224,8 +216,6 @@ func TestExclusiveTakesALeaseWhoseHolderDiedWithoutUnlocking(t *testing.T) {
 		holder.Release()
 		t.Fatalf("hold the lease: %v (%t)", err, locked)
 	}
-	// Hijack takes the connection out of the pool, so closing it ends that session for good
-	// rather than handing it back; nothing unlocks the lease first.
 	dead := holder.Hijack()
 	if err := dead.Close(ctx); err != nil {
 		t.Fatalf("close the holder's connection: %v", err)
@@ -238,10 +228,6 @@ func TestExclusiveTakesALeaseWhoseHolderDiedWithoutUnlocking(t *testing.T) {
 	}
 }
 
-// waitForRelease waits for a dead session's lease to be gone. Closing a connection sends Terminate
-// and returns without waiting for the server, and Postgres releases a session's advisory locks when
-// its backend exits, so the next statement can arrive first. Waiting on the lease itself - a
-// blocking pg_advisory_lock, unlocked again at once - is exactly that wait, and needs no polling.
 func waitForRelease(t *testing.T, database *store.Store, name string) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -286,8 +272,6 @@ func TestExclusiveSkipsASecondProcessInsideThePeriod(t *testing.T) {
 		t.Error("the second process ran the whole pass again inside the period the first one served")
 	}
 
-	// The recorded pass moved back is the period having run out, which no test waits an hour
-	// for: the repository's other claim rows age their row the same way rather than sleeping.
 	movePassBack(t, database, name, 2*period)
 	if !duty.Exclusive(ctx, nil, otherLeases, name, tickDue, period, func(context.Context) { otherRan = true }) || !otherRan {
 		t.Error("no pass ran once the recorded one was older than the period")
@@ -310,7 +294,6 @@ func TestExclusiveLeavesThePeriodUnservedWhenShutdownCutsThePassShort(t *testing
 	cut := false
 	if duty.Exclusive(stopping, nil, leases, name, tickDue, period, func(context.Context) {
 		cut = true
-		// The shutdown lands while the pass is still working, as a SIGTERM does.
 		stop()
 	}) {
 		t.Error("a pass its shutdown cut short was reported as a pass that ran")
@@ -365,7 +348,6 @@ func TestExclusiveFreesTheLeaseWhenShutdownInterruptsThePeriodRead(t *testing.T)
 	stop()
 	testwait.Quiet(t, "the gate's answer while its period read waits on duty_passes", answered, 500*time.Millisecond,
 		"pgx sets the socket deadline on its own cancellation goroutine, so no state shows that the read is about to end; real Postgres I/O cannot run in synctest, and no later action is ordered after that cancellation")
-	// Inspect this backend once: another queued backend must not stand in for this one's read.
 	if waiting, err := storetest.QueuedBehind(ctx, holder, gatePID); err != nil || !waiting {
 		t.Fatalf("the gate's period read stopped waiting on duty_passes at the cancel (backend %d waiting %t, read error %v)", gatePID, waiting, err)
 	}
@@ -386,14 +368,11 @@ func TestExclusiveFreesTheLeaseWhenShutdownInterruptsThePeriodRead(t *testing.T)
 		t.Fatalf("lease pool after the stopped gate: total %d, idle %d; want its connection returned",
 			stat.TotalConns(), stat.IdleConns())
 	}
-	// Try from another pool because the lease connection's own session can retake a lock it still holds.
 	if !tryLeaseAfterBound(t, ctx, database, name) {
 		t.Fatal("another session could not take the lease the stopped gate gave back")
 	}
 }
 
-// pidLeases reports the backend PID of each connection it hands out so a test can identify
-// the gate's own read in the lock queue.
 type pidLeases struct {
 	duty.Leases
 	pids chan uint32
@@ -492,7 +471,6 @@ func TestExclusiveRunsEachPeriodOfOneLeaseOncePerItsOwnPeriod(t *testing.T) {
 	const short, long = time.Minute, 5 * time.Minute
 	const tick, span = 30 * time.Second, 10 * time.Minute
 
-	// Runs counted by the index of the period they fell in, on the simulated clock.
 	shortRuns, longRuns := map[int]int{}, map[int]int{}
 	for elapsed := time.Duration(0); elapsed <= span; elapsed += tick {
 		if elapsed > 0 && elapsed%short == 0 {
@@ -580,10 +558,6 @@ func TestExclusiveNeitherWaitsOnNorOverwritesThePreviousBuildsPassAtAnotherPerio
 	}
 }
 
-// The previous build's two statements, as it sends them: the read of whether a pass served the
-// boundary of the period its tick was due in, and the record of a pass, both on the row keyed by
-// the lease's name. They are written out here because they are the contract with a build that is
-// already deployed.
 const (
 	previousBuildReadPeriod = `select exists (
 			select 1 from duty_passes
@@ -593,7 +567,6 @@ const (
 			period_ns = excluded.period_ns`
 )
 
-// recordAsThePreviousBuild records a pass of name at period as the previous build records one.
 func recordAsThePreviousBuild(t *testing.T, database *store.Store, name string, due time.Time, period time.Duration) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), previousBuildRecordPass,
@@ -602,7 +575,6 @@ func recordAsThePreviousBuild(t *testing.T, database *store.Store, name string, 
 	}
 }
 
-// servedForThePreviousBuild is whether the previous build finds name's period served at period.
 func servedForThePreviousBuild(t *testing.T, database *store.Store, name string, due time.Time, period time.Duration) bool {
 	t.Helper()
 	var served bool
@@ -613,7 +585,6 @@ func servedForThePreviousBuild(t *testing.T, database *store.Store, name string,
 	return served
 }
 
-// previousBuildsRow reads the row the previous build keeps for name: its boundary and its period.
 func previousBuildsRow(t *testing.T, database *store.Store, name string) (boundary time.Time, periodNS int64) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(),
@@ -623,8 +594,6 @@ func previousBuildsRow(t *testing.T, database *store.Store, name string) (bounda
 	return boundary, periodNS
 }
 
-// ofLease selects every duty_passes row of the lease $1: the row of each period it ran at, and the
-// row the previous build keys by the name alone.
 const ofLease = `(lease = $1 or starts_with(lease, $1 || '/'))`
 
 // Two ticks due one period apart must both run when the first is read after its period ends.
@@ -652,14 +621,11 @@ func TestExclusiveCountsALateTickInThePeriodItWasDueIn(t *testing.T) {
 	}
 }
 
-// databasePeriodBoundary returns the start of the database's current period.
 func databasePeriodBoundary(t *testing.T, database *store.Store, period time.Duration) time.Time {
 	t.Helper()
 	return duty.PeriodBoundary(databaseNow(t, database), period)
 }
 
-// movePassBack moves every boundary recorded for name back by age, which is how a period that has
-// run out is reached without waiting one out.
 func movePassBack(t *testing.T, database *store.Store, name string, age time.Duration) {
 	t.Helper()
 	moved, err := database.Pool.Exec(context.Background(),
@@ -673,8 +639,6 @@ func movePassBack(t *testing.T, database *store.Store, name string, age time.Dur
 	}
 }
 
-// crossBoundary is the clock passing one of period's boundaries: every pass of name recorded at
-// period moves back one period, so the period it served is the one before the current one.
 func crossBoundary(t *testing.T, database *store.Store, name string, period time.Duration) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(),
@@ -685,7 +649,6 @@ func crossBoundary(t *testing.T, database *store.Store, name string, period time
 	}
 }
 
-// recordedPasses is how many passes duty_passes holds for name.
 func recordedPasses(t *testing.T, database *store.Store, name string) int {
 	t.Helper()
 	var recorded int

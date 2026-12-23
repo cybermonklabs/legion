@@ -203,10 +203,6 @@ func TestAKeptDurableWhoseUpdateTheGrantRefusesIsCreatedAgainWithGenerationTwosC
 	grants.requireRefusalNamed(t, warns[0])
 }
 
-// dispatchGrantServer is a NATS server whose Dispatch user (seed, public) holds the older grant of
-// Dispatch: this build's (head, natsgrant.Dispatch) without plainCreate, the subject a consumer of
-// several filter subjects is created and updated on, which a grant from before generation 3 lacks.
-// admin is a client of the server's admin, which provisioned the stream.
 type dispatchGrantServer struct {
 	server       *testnats.Granted
 	admin        *bus.Client
@@ -239,7 +235,6 @@ func startDispatchGrantServer(t *testing.T) *dispatchGrantServer {
 	return g
 }
 
-// user is the server's Dispatch user holding grant.
 func (g *dispatchGrantServer) user(grant natsgrant.Permissions) testnats.GrantedUser {
 	return testnats.GrantedUser{Public: g.public, Grant: testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
@@ -247,8 +242,6 @@ func (g *dispatchGrantServer) user(grant natsgrant.Permissions) testnats.Granted
 	}}
 }
 
-// startIntake runs a delivery intake on its own connection as the server's Dispatch user, with
-// holdClock as its hold's clock, until the test ends.
 func (g *dispatchGrantServer) startIntake(t *testing.T, ctx context.Context, pool *store.Pool, holdClock *clocktest.Fake) {
 	t.Helper()
 	natsClient, err := bus.Connect([]string{g.server.URL()}, bus.WithName(intakeConnectionName), bus.WithEnvironment(testnats.SeedOnly(g.seed)))
@@ -261,8 +254,6 @@ func (g *dispatchGrantServer) startIntake(t *testing.T, ctx context.Context, poo
 	startIntake(t, intake)
 }
 
-// requireRefusalNamed fails the test unless refusal, a grantRefusesConfig line, is a WARN whose
-// error names the server's refusal of plainCreate.
 func (g *dispatchGrantServer) requireRefusalNamed(t *testing.T, refusal map[string]any) {
 	t.Helper()
 	if refusal["level"] != "WARN" || !strings.Contains(fmt.Sprint(refusal["error"]), `Permissions Violation for Publish to "`+g.plainCreate+`"`) {
@@ -270,7 +261,6 @@ func (g *dispatchGrantServer) requireRefusalNamed(t *testing.T, refusal map[stri
 	}
 }
 
-// durableLines are the records of records the delivery durable's intake logged with msg.
 func durableLines(records []map[string]any, msg string) []map[string]any {
 	var lines []map[string]any
 	for _, record := range records {

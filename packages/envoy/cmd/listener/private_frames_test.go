@@ -1,10 +1,5 @@
 package main
 
-// private_frames_test.go holds the relay's half of the private rule (private_frames.go): on a
-// shared listener's rig (newPrivateRig), a session that stored a wildcard reaching PRIV's issue
-// events while PRIV was public receives none of them from the moment PRIV is private, and the
-// controls beside it receive the same event.
-
 import (
 	"encoding/json"
 	"fmt"
@@ -268,7 +263,6 @@ func TestARoleClaimedWhileItsProjectWasPublicHandsNothingOnceItIsPrivate(t *test
 	}
 }
 
-// consumerInfo is the server's state of sessionID's session consumer.
 func consumerInfo(t *testing.T, rig *privateRig, sessionID string) *natsgo.ConsumerInfo {
 	t.Helper()
 	name, ok := bus.SessionConsumerName(sessionID)

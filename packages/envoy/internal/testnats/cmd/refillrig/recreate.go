@@ -11,12 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 )
 
-// runRecreate deletes the bucket's stream and adds it again with the config it had, so the
-// listener's watcher finds a stream with a new creation time (its stream probe, or kvwatch Check),
-// then fills it. With -fill-log it writes a fillLog: when the stream was deleted, created and
-// filled, both streams' last sequences, and when each record of the fill was acknowledged. It acts
-// only on a server a fixture provisioned (bustest.RequireFixtureServer): it recreates a bucket a
-// listener copies, which nothing but the operator's `envoy-infra buckets` may do anywhere else.
 func runRecreate(args []string) error {
 	flags := flag.NewFlagSet("recreate", flag.ContinueOnError)
 	url := flags.String("nats", "", "NATS URL")
@@ -60,9 +54,6 @@ func runRecreate(args []string) error {
 	if err != nil {
 		return fmt.Errorf("add %s again: %w", stream, err)
 	}
-	// nats-server removes a deleted stream's files in the background, and a create that comes
-	// before that recovers the deleted stream's messages (internal/testnats says how), so a
-	// recreate that is not empty is refused rather than filled.
 	if created.State.Msgs != 0 {
 		return fmt.Errorf("the recreated %s already holds %d messages of the deleted one", stream, created.State.Msgs)
 	}
@@ -95,9 +86,6 @@ func runRecreate(args []string) error {
 	return nil
 }
 
-// fillLog is what recreate writes with -fill-log, every time a Unix time in nanoseconds: a read
-// that begins while the rig still fills the new bucket delivers the records stored by then, and the
-// rest arrive as live updates, so a judge must know when each record was there to be read.
 type fillLog struct {
 	Deleted    int64      `json:"deleted"`
 	Created    int64      `json:"created"`
@@ -107,15 +95,12 @@ type fillLog struct {
 	Steps      []fillStep `json:"steps"`
 }
 
-// fillStep says the records of Set below index Upto were all acknowledged, so stored, by Acked.
 type fillStep struct {
 	Set   string `json:"set"`
 	Upto  int    `json:"upto"`
 	Acked int64  `json:"acked"`
 }
 
-// acked is when the record was acknowledged at the latest, or math.MaxInt64 for one the fill never
-// wrote. Steps are in time order, so the first that covers the record is the earliest.
 func (f fillLog) acked(set string, index int) int64 {
 	for _, step := range f.Steps {
 		if step.Set == set && index < step.Upto {

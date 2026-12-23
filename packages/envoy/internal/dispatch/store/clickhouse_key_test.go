@@ -60,7 +60,6 @@ func TestWithClickHouseMigrationKeyRunsOnlyWhileItHoldsItsOwnKey(t *testing.T) {
 	}
 }
 
-// keyFree reports whether conn's session can take key at once, and gives it back if it did.
 func keyFree(t *testing.T, conn *pgx.Conn, key int64) bool {
 	t.Helper()
 	var granted bool

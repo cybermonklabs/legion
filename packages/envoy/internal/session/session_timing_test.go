@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// millisText renders d as whole milliseconds, grouped in threes: 300000 reads as "300,000 ms".
 func millisText(d time.Duration) string {
 	digits := strconv.FormatInt(int64(d/time.Millisecond), 10)
 	var grouped strings.Builder
@@ -44,9 +43,6 @@ func TestSESSIONTESTTheRegistryResolvesTheDeclaredWindows(t *testing.T) {
 			millisText(live), millisText(contracts.SessionLiveWindow))
 	}
 
-	// The live window this run read, logged only where the check above held, so no line here can
-	// read as the declared value under an error saying it is not that value. It appears under
-	// `go test -v` alone.
 	if t.Failed() {
 		return
 	}

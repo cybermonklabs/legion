@@ -54,12 +54,10 @@ func (f PriorityMemberFields) String() string {
 		fieldText(f.LastSeq), fieldText(f.LastEventAt), fieldText(f.LastEventAtSeq), fieldText(f.Rank), fieldText(f.CreatedAt))
 }
 
-// scanTargets are f's targets in the order priorityMemberFieldsDifferingQuery answers them.
 func (f *PriorityMemberFields) scanTargets() []any {
 	return []any{&f.Project, &f.Status, &f.ClosedAt, &f.Claimed, &f.LastSeq, &f.LastEventAt, &f.LastEventAtSeq, &f.Rank, &f.CreatedAt}
 }
 
-// fieldText is the value p points to as the census prints it, and null for none.
 func fieldText[T any](p *T) string {
 	if p == nil {
 		return "null"
@@ -117,12 +115,6 @@ func (r *PriorityMembersReport) Write(w io.Writer) {
 	r.writeVerdict(w, r.Differences())
 }
 
-// priorityMembersCensus is the census of priority_members against the authoritative `advances`
-// membership, which its walk computes from priority_tuples and issues.parent_key with the
-// priorities read's own downward walk (prioritystore.AdvancesMemberWalk, which
-// api/priority_queries.go's priorityMemberTerms splice), over live and gone priorities alike and
-// restricted to existing issues, bounded by refs.IssueDepthCap (32). No field of a pair is null,
-// and each side's digest reads the rows in (priority_id, issue_key) order under collate "C".
 var priorityMembersCensus = tableWalkCensus{
 	table: "priority_members",
 	terms: `member_children as materialized (
@@ -149,10 +141,6 @@ members_seed as (
 	sample: `priority_id, issue_key, own, inherited`,
 }
 
-// priorityMemberFieldsDifferingQuery reads the rows of priority_members whose stored fields are not
-// their issue's (PriorityMemberFields), each with both: the census counts them and takes its
-// samples from them, so the count and the samples read one predicate. A row whose issue is gone has
-// no issue to differ from, and the pairs' census names it (only_in_table).
 const priorityMemberFieldsDifferingQuery = `
 	select m.priority_id, m.issue_key,
 	       m.project_key, m.status, m.closed_at, m.claimed, m.last_seq::bigint, m.last_event_at, m.last_event_at_seq, m.rank, m.created_at,
@@ -191,8 +179,6 @@ func CensusPriorityMembers(ctx context.Context, database *store.Store) (*Priorit
 	return report, nil
 }
 
-// readPriorityMemberFieldsDiffs reads the first reportedDifferences rows of
-// priorityMemberFieldsDifferingQuery in the order the report prints them.
 func readPriorityMemberFieldsDiffs(ctx context.Context, tx pgx.Tx) ([]PriorityMemberFieldsDifference, error) {
 	rows, err := tx.Query(ctx, priorityMemberFieldsDifferingQuery+`
 		order by m.priority_id collate "C", m.issue_key collate "C"

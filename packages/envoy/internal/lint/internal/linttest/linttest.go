@@ -33,8 +33,6 @@ func (r *Recorder) Errorf(format string, args ...any) {
 	r.Complaints = append(r.Complaints, fmt.Sprintf(format, args...))
 }
 
-// missing is analysistest's complaint for a // want row no diagnostic matched: the row's file,
-// from the tree's src, and its line.
 var missing = regexp.MustCompile(`^(\S+):(\d+): no diagnostic was reported matching `)
 
 // RunTestPass runs a over the package path of the tree at dir, and holds that its rule is judged

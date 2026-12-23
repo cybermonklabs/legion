@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The rating of a retro: the agent that does the retro rates the plan the issue ran, 1 to 5 with
-// its reason, and the daemon writes both onto the retro's record.
-
-// retroOf is the identity every write of the retro of LEG-1's first run carries: task default,
-// step 0, kind retro, the role that did it and generation 1.
 func retroOf(id string) StepWrite {
 	return StepWrite{
 		ID:         id,
@@ -28,7 +23,6 @@ func retroOf(id string) StepWrite {
 	}
 }
 
-// rated is write with a rating and its reason.
 func rated(write StepWrite, rating int, reason string) StepWrite {
 	write.Rating = &StepRating{Rating: rating, Reason: reason}
 	return write

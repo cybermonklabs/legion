@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ownerChanges counts project key's project.access_changed events and the server's records of them
-// (project_access_changes), and reads the project's owner.
 func ownerChanges(t *testing.T, database *store.Store, key string) (appended, records int, owner string) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -25,7 +23,6 @@ func ownerChanges(t *testing.T, database *store.Store, key string) (appended, re
 	return appended, records, owner
 }
 
-// committed runs write in one transaction of database and fails the test unless it commits.
 func committed(t *testing.T, database *store.Store, write func(tx pgx.Tx) error) {
 	t.Helper()
 	if err := inTx(t, database, write); err != nil {
@@ -55,7 +52,6 @@ func TestSetOwnerToTheCurrentOwnerWritesNothing(t *testing.T) {
 		t.Fatalf("after SetOwner to the current owner: %d event(s), %d record(s), owner %s; want %d, %d and %s as before",
 			appended, records, owner, beforeEvents, beforeRecords, olga)
 	}
-	// Control: a change to another owner appends one event and one record.
 	committed(t, database, func(tx pgx.Tx) error {
 		_, _, err := SetOwner(context.Background(), tx, broker, "PUB", carol, model.Actor{Kind: "user", ID: olga})
 		return err
@@ -98,7 +94,6 @@ func TestTheBootsGrantIsRecordedAsTheCommandsIs(t *testing.T) {
 		t.Errorf("the grant's event = change %q by %q, record principal %q owner %q; want owner by %s, no principal, carol",
 			change, actor, principal, recordOwner, boot.ID)
 	}
-	// A project that has an owner by the time its lock is held is left as it is.
 	committed(t, database, func(tx pgx.Tx) error { return GiveOwnerless(ctx, tx, broker, "STRAY", dave, boot) })
 	if appended, records, owner := ownerChanges(t, database, "STRAY"); appended != 1 || records != 1 || owner != carol {
 		t.Fatalf("after a second grant: %d event(s), %d record(s), owner %q; want one, one and carol as before", appended, records, owner)

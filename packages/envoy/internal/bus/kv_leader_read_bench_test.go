@@ -39,10 +39,6 @@ func BenchmarkAnAnsweredEdgeKeyRead(b *testing.B) {
 	}
 }
 
-// benchBucketWithKey is bucket, holding one key, "key", on the connection of a bus client with
-// options. The server is the package's shared NATS server, in the same process, under an account of
-// the benchmark's own (testnats.URL), so a read's time is that of its own work and one local round
-// trip.
 func benchBucketWithKey(b *testing.B, bucket string, options ...ConnectOption) KeyValue {
 	b.Helper()
 	client, err := Connect([]string{testnats.URL(b)}, append([]ConnectOption{WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil)))}, options...)...)

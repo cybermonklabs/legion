@@ -21,8 +21,6 @@ func TestARepeatedDeliveryAddsNoEventAndReopensOnlyAFailedOrHandedOffOne(t *test
 	pool, ctx := openPool(t)
 	notified := listen(t, pool)
 	d := delivery("guid-1")
-	// A marker of another repository, never due in this test, whose notification follows each
-	// step that should notify nothing, so a notification a step made in error comes first.
 	marker := func(guid string) {
 		t.Helper()
 		m := delivery(guid)
@@ -184,7 +182,6 @@ func TestTheDueEventsAndTheNextDueTime(t *testing.T) {
 	if got := guids(due(t, pool, at(99))); !slices.Equal(got, []string{"guid-a"}) {
 		t.Fatalf("due at 99 s: %v, want guid-b due at 100 s", got)
 	}
-	// A pass decides with its own token after its claim expired, while no pass has taken it.
 	if err := cancel.Decide(ctx, pool, a.ID, a.Owner, at(61), cancel.OutcomeKept); err != nil {
 		t.Fatal(err)
 	}
@@ -224,8 +221,6 @@ func TestPurgeKeepsACallARetainedEventNames(t *testing.T) {
 	pool, ctx := openPool(t)
 	now := t0.Add(100 * time.Hour)
 	ago := func(d time.Duration) time.Time { return now.Add(-d) }
-	// step records guid at receivedAt, has a pass claim it at claimAt and attempt run, answer it
-	// status (none for 0), and decide outcome (none for "").
 	step := func(guid string, receivedAt, claimAt time.Time, run int64, status int, outcome cancel.Outcome) {
 		t.Helper()
 		record(t, pool, delivery(guid), receivedAt)

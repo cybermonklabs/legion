@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// nulPlaces is one document for each place a caller's markdown can carry a U+0000: text, a code
-// span, a heading, a fence's info string and its body, a link's href, a typed block's title
-// attribute, the character alone, indented code and a table cell. Each holds exactly one.
 var nulPlaces = map[string]string{
 	"text":                  "a\x00b\n",
 	"a code span":           "`a\x00b`\n",
@@ -120,9 +117,6 @@ func TestParseInlineReadsNulAsReplacement(t *testing.T) {
 	}
 }
 
-// assertNulRead reports whether doc, read from markdown holding one U+0000, holds the U+FFFD it is
-// read as and no U+0000 of its own, in its text or in an attribute, and whether its rendering
-// carries the replacement too, so that the tree and the markdown it is stored as agree.
 func assertNulRead(t *testing.T, doc *Node, markdown string) {
 	t.Helper()
 	data, err := doc.JSON()

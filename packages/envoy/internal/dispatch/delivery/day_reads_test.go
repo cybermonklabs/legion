@@ -126,8 +126,6 @@ func TestEachDaysReadAnswersWhatItsWindowsReadAnswers(t *testing.T) {
 				}
 				applies := ProductionApplies(part.Runs, part.Jobs, production).Applies
 				wantApplies := ProductionApplies(whole.Runs, whole.Jobs, production).Applies
-				// The days' read bounds its runs past the last day (applyRunsCreated), so a day's
-				// part holds every apply the full read holds of the runs created by the day's end.
 				var wantByEnd []Apply
 				for _, apply := range wantApplies {
 					if !apply.CreatedAt.After(day.AddDate(0, 0, 1)) {
@@ -211,7 +209,6 @@ func TestEachDaysReadAnswersWhatItsWindowsReadAnswers(t *testing.T) {
 				t.Errorf("checks = %+v, want ReadCIRows' checks %+v", got, want.Checks)
 			}
 		}},
-		// Run the overfull row last so only it reads the extra pull requests.
 		{"ListPullRequestsOnDays past the bound", func(t *testing.T) {
 			const overfull = 1
 			day := days[overfull]

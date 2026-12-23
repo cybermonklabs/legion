@@ -8,7 +8,6 @@ import (
 	"testing"
 )
 
-// derivedPairs are the provisional mix's eight pairs without a usable recorded example.
 var derivedPairs = []pairKey{
 	{"github", "workflow_run", "in_progress"},
 	{"github", "pull_request", "edited"},

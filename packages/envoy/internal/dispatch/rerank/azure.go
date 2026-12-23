@@ -17,39 +17,23 @@ import (
 	"github.com/sjawhar/envoy/internal/redirects"
 )
 
-// azureRerankRoute is Cohere's rerank route on an Azure AI Foundry resource, appended to the
-// resource's base URL. It takes no api-version query: the route answers without one.
 const azureRerankRoute = "/models/v1/rerank"
 
-// azureResponseBodyLimit bounds the JSON the client decodes, as embed's limit does: a decode that
-// reaches it is refused. Fifty results of an index and a score take a few kilobytes, so an order
-// this long is a fault of the endpoint. What follows a decoded order is read only by the drain.
 const azureResponseBodyLimit = 1 << 20
 
-// azureDrainLimit is how much of an answer the client reads past its JSON before it closes the
-// body, so the connection goes back to the pool for the next search.
 const azureDrainLimit = 64 << 10
 
 // AzureConfig configures an AzureClient.
 type AzureConfig struct {
-	// Endpoint is the resource's absolute base URL, such as
-	// https://<resource>.services.ai.azure.com, which the route is appended to.
-	Endpoint string
-	// Deployment is the Azure deployment's name, sent as the request's model.
+	Endpoint   string
 	Deployment string
-	// Tokens hands each call its bearer. It is the only credential: an API key, such as the
-	// embedder's, never authenticates reranking.
-	Tokens embed.TokenSource
-	// HTTPClient replaces http.DefaultClient; a test injects one. It is never mutated: the client
-	// this one calls on is a copy of it that refuses redirects (redirects.Refused).
+	Tokens     embed.TokenSource
 	HTTPClient *http.Client
 }
 
 // AzureClient calls Cohere Rerank deployed on Azure AI Foundry, over plain net/http: one POST per
 // search does not need the Azure SDK.
 type AzureClient struct {
-	// endpoint is the configured endpoint, and url the route the client posts to; a transport
-	// failure is printed through redact.CauseAt over both.
 	endpoint   string
 	url        string
 	identity   string
@@ -104,7 +88,6 @@ type azureRerankRequest struct {
 
 type azureRerankResponse struct {
 	Results []struct {
-		// Index is a pointer so a result that leaves it out is told apart from index 0.
 		Index *int `json:"index"`
 	} `json:"results"`
 }
@@ -138,13 +121,9 @@ func (c *AzureClient) Rerank(ctx context.Context, query string, inputs []Input) 
 	request.Header.Set("Authorization", "Bearer "+token)
 	response, err := c.http.Do(request)
 	if err != nil {
-		// net/http's error quotes the request URL with only a password masked. CauseAt prints the
-		// failure without that quote, and its class alone where the URL is not this client's own
-		// clean one.
 		return nil, fmt.Errorf("rerank: azure rerank: %w", redact.CauseAt(err, c.endpoint, c.url))
 	}
 	defer func() {
-		// Read what is left of the answer, up to a bound, so the connection is reused.
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, azureDrainLimit))
 		response.Body.Close()
 	}()
@@ -163,10 +142,6 @@ func (c *AzureClient) Rerank(ctx context.Context, query string, inputs []Input) 
 	return azureOrder(decoded, len(inputs))
 }
 
-// azureOrder makes the deployment's results, best first, a permutation of the n inputs: the
-// results' indexes in their order, then every index they left out, in input order. An answer with
-// no results field, a result with no index, and an index outside the inputs or given twice are
-// errors; an empty results list keeps the input order.
 func azureOrder(decoded azureRerankResponse, n int) ([]int, error) {
 	if decoded.Results == nil {
 		return nil, errors.New("rerank: azure answered no results")

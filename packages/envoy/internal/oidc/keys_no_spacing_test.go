@@ -1,10 +1,5 @@
 package oidc
 
-// keys_no_spacing_test.go holds a Keys with no FailureSpacing, as an IssuerSet made with no spacing
-// has, to a read of the key set at every Key: of a key set that cannot be read, and for a key id
-// the set does not hold while its key set fails. It also holds spacedCalls, the count of Key calls
-// the first of these tests and issuers_test.go's spacing rows make.
-
 import (
 	"context"
 	"errors"
@@ -14,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// spacedCalls is how many Key calls a spacing test makes, the fifty tokens the broker's spacing is
-// measured against.
 const spacedCalls = 50
 
 // A key set that cannot be read, read by a Keys whose FailureSpacing is zero, is read at every

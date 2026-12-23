@@ -109,7 +109,6 @@ func RunBehindAClosingProxy(m *testing.M) int {
 	return testwait.Run(m)
 }
 
-// closeEach closes each connection listener takes, at once, until the listener is closed.
 func closeEach(listener net.Listener) {
 	for {
 		conn, err := listener.Accept()

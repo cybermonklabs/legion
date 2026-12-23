@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher-helper/helperversion_test.go
 //go:build linux
 
 package main

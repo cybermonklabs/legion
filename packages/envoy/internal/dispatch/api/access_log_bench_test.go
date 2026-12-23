@@ -82,7 +82,6 @@ func BenchmarkTheAccessLogLineAlone(b *testing.B) {
 	}
 }
 
-// benchmarkIssue creates one issue through the server under benchmark and answers its key.
 func benchmarkIssue(b *testing.B, handler http.Handler, database *store.Store) string {
 	b.Helper()
 	if _, err := database.Pool.Exec(b.Context(), `insert into projects (key, name, default_assignee) values ('BENCH', 'Bench', 'alice')`); err != nil {

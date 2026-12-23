@@ -44,30 +44,17 @@ const (
 	serviceType            = "kubernetes:core/v1:Service"
 	deploymentType         = "kubernetes:apps/v1:Deployment"
 
-	clusteredHubURN = "urn:pulumi:s::p::" + clusteredHubType + "::example-clustered-hub"
-	// clusteredProviderRef starts the reference to the provider the hub builds, which every
-	// Kubernetes child names.
+	clusteredHubURN      = "urn:pulumi:s::p::" + clusteredHubType + "::example-clustered-hub"
 	clusteredProviderRef = "urn:pulumi:s::p::" + clusteredHubType + "$" + kubernetesProviderType + "::envoy-nats-kubernetes::"
 )
 
 var (
-	// clusteredHubBaseTypes are what a hub registers without tailnet or a priority class: itself,
-	// its Kubernetes provider, the chart, the hub pods' NetworkPolicy and their PodMonitoring.
-	clusteredHubBaseTypes = []string{clusteredHubType, kubernetesProviderType, chartType, networkPolicyType, podMonitoringType}
-	// clusteredHubTailnetTypes are what tailnet adds: the tailnet hosts' auth key Secret, serve
-	// ConfigMap, ServiceAccount, Deployment and budget.
-	clusteredHubTailnetTypes = []string{kubeSecretType, configMapType, serviceAccountType, deploymentType, podDisruptionBudgetType}
-	// clusteredHubListenerTypes are what the session listener's own workload adds: its
-	// ServiceAccount, Deployment, the Service the tailnet hosts forward to, its NetworkPolicy and
-	// its budget.
+	clusteredHubBaseTypes     = []string{clusteredHubType, kubernetesProviderType, chartType, networkPolicyType, podMonitoringType}
+	clusteredHubTailnetTypes  = []string{kubeSecretType, configMapType, serviceAccountType, deploymentType, podDisruptionBudgetType}
 	clusteredHubListenerTypes = []string{serviceAccountType, deploymentType, serviceType, networkPolicyType, podDisruptionBudgetType}
-	// clusteredHubTypes are what clusteredArgs' hub registers: with tailnet, without a priority
-	// class. Mocks.Types() holds one entry per registration, so these lists are multisets.
-	clusteredHubTypes = slices.Concat(clusteredHubBaseTypes, clusteredHubTailnetTypes, clusteredHubListenerTypes)
+	clusteredHubTypes         = slices.Concat(clusteredHubBaseTypes, clusteredHubTailnetTypes, clusteredHubListenerTypes)
 )
 
-// runClusteredHub constructs a clustered hub named example-clustered-hub from args under the
-// mocks, failing the test on an error.
 func runClusteredHub(t *testing.T, args *gcp.ClusteredNatsHubArgs) *pulumitest.Mocks {
 	t.Helper()
 	m, err := runClustered(t, "example-clustered-hub", args, nil)
@@ -75,14 +62,11 @@ func runClusteredHub(t *testing.T, args *gcp.ClusteredNatsHubArgs) *pulumitest.M
 	return m
 }
 
-// chartValues is the values the hub gives the chart, as the mocks recorded them.
 func chartValues(t *testing.T, m *pulumitest.Mocks) map[string]any {
 	t.Helper()
 	return normalizedProperty(m.One(t, chartType).Inputs["values"]).(map[string]any)
 }
 
-// requireClusteredKubernetesChild asserts that r is a child of the hub on the provider the hub
-// built, and on no other.
 func requireClusteredKubernetesChild(t *testing.T, r pulumitest.Registration) {
 	t.Helper()
 	require.Equal(t, clusteredHubURN, r.RPC.GetParent(), "%s %s is the hub's child", r.Type, r.Name)
@@ -112,7 +96,6 @@ func TestClusteredNatsHubBuildsItsOwnKubernetesProvider(t *testing.T) {
 		switch r.Type {
 		case clusteredHubType, kubernetesProviderType:
 		case chartType:
-			// The chart's children take the kubernetes entry of its providers.
 			requireClusteredKubernetesChild(t, r)
 			require.Len(t, r.RPC.GetProviders(), 1)
 			require.Contains(t, r.RPC.GetProviders()["kubernetes"], clusteredProviderRef)
@@ -126,14 +109,6 @@ func TestClusteredNatsHubBuildsItsOwnKubernetesProvider(t *testing.T) {
 	require.ElementsMatch(t, slices.Concat(clusteredHubTypes, []string{priorityClassType}), m.Types())
 }
 
-// wantChartValues is the chart's values for clusteredArgs, given no storage class, no priority
-// class and its session user: three clustered servers that advertise no pod address, JetStream
-// on a 10Gi claim holding at most 9Gi, no memory store, monitoring on 8222, auth.conf included
-// and held in the chart's ConfigMap, the three images by digest, the sizes, nats-server's
-// GOMEMLIMIT at 80% of its 2Gi (⌊1638.4⌋ MiB), the client Service with the nats port alone, one
-// server per zone, the session user's key on the pods, the budget, no nats-box, and the
-// StatefulSet applied after the ConfigMap envoy-nats-config in namespace envoy, so a pod a
-// session-user change rolls mounts the auth.conf naming the new session user.
 func wantChartValues(authConf string) map[string]any {
 	ports := map[string]any{}
 	for _, port := range []string{"nats", "leafnodes", "websocket", "mqtt", "cluster", "gateway", "monitor", "profiling"} {
@@ -300,8 +275,6 @@ func TestClusteredNatsHubWebsocketRollsOnEndpointChanges(t *testing.T) {
 	require.NotEqual(t, first, annotation(render("other.internal.example", "nats-websocket-tls")))
 	require.NotEqual(t, first, annotation(render("nats.internal.example", "other-websocket-tls")))
 
-	// The annotation is the digest of the whole rendered block, so a change to one of its
-	// constants, such as the handshake timeout, rolls the pods too.
 	ws := values["config"].(map[string]any)["websocket"].(map[string]any)
 	require.Equal(t, digest(ws), first)
 	changed := maps.Clone(ws)
@@ -439,7 +412,6 @@ func TestClusteredNatsHubReadsAndAppliesThePriorityClass(t *testing.T) {
 	require.Equal(t, want, chartValues(t, m))
 }
 
-// withoutKeys is values with each of paths removed, a path being the keys from the top.
 func withoutKeys(values map[string]any, paths ...[]string) map[string]any {
 	for _, path := range paths {
 		parent := values
@@ -458,7 +430,6 @@ var (
 	storeMaxSizePath = []string{"config", "jetstream", "fileStore", "maxSize"}
 )
 
-// podAnnotations is the hub pods' annotations in the chart's values.
 func podAnnotations(values map[string]any) map[string]any {
 	return values["podTemplate"].(map[string]any)["merge"].(map[string]any)["metadata"].(map[string]any)["annotations"].(map[string]any)
 }
@@ -504,8 +475,6 @@ func TestClusteredNatsHubRollsThePodsOnlyForASessionUserOrStoreChange(t *testing
 	noSession := chartValues(t, runClusteredHub(t, args))
 	require.Equal(t, map[string]any{"metadata": map[string]any{"annotations": map[string]any{"envoy-infra.sjawhar.dev/max-file-store": "9Gi"}}},
 		noSession["podTemplate"].(map[string]any)["merge"], "no session user: the store's annotation alone, and no priority class")
-	// The store's roll needs the StatefulSet after the ConfigMap as the session user's does, so the
-	// order holds without a session user too.
 	require.Equal(t, before["statefulSet"], noSession["statefulSet"], "the StatefulSet is applied after the ConfigMap without a session user")
 }
 
@@ -537,8 +506,6 @@ func TestClusteredNatsHubProtectsTheStatefulSetAlone(t *testing.T) {
 	}
 }
 
-// clusteredPolicyRules is the hub's NetworkPolicy's ingress rules, failing unless the policy is
-// an Ingress policy on the hub pods alone.
 func clusteredPolicyRules(t *testing.T, m *pulumitest.Mocks) []any {
 	t.Helper()
 	r := m.Named(t, networkPolicyType, "envoy-nats")
@@ -551,7 +518,6 @@ func clusteredPolicyRules(t *testing.T, m *pulumitest.Mocks) []any {
 	return spec["ingress"].([]any)
 }
 
-// namespaceRule is an ingress rule admitting each of namespaces to port.
 func namespaceRule(port float64, namespaces ...string) map[string]any {
 	from := make([]any, len(namespaces))
 	for i, namespace := range namespaces {
@@ -560,7 +526,6 @@ func namespaceRule(port float64, namespaces ...string) map[string]any {
 	return map[string]any{"from": from, "ports": []any{map[string]any{"port": port}}}
 }
 
-// podRule is an ingress rule admitting the pods of the policy's namespace wearing labels to port.
 func podRule(port float64, labels map[string]any) map[string]any {
 	return map[string]any{
 		"from":  []any{map[string]any{"podSelector": map[string]any{"matchLabels": labels}}},

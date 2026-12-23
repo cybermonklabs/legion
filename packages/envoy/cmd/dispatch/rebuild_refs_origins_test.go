@@ -24,7 +24,6 @@ import (
 func TestRebuildRefsReadsTheServedAndFormerOrigins(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
-	// The issues each link names, by the address it is written at, and whether it is a reference.
 	links := []struct {
 		address, origin, issue string
 		reference              bool
@@ -39,8 +38,6 @@ func TestRebuildRefsReadsTheServedAndFormerOrigins(t *testing.T) {
 		pages = append(pages, link.origin+"/issues/"+link.issue)
 	}
 	text := "The plan is at " + strings.Join(pages, " and ") + " today.\n"
-	// What an earlier build wrote and indexed no reference of: four issues the links name, a fifth
-	// holding a document whose version holds the links, and a comment holding them.
 	const artifactID = "4f1d5c3e-8c55-4f43-9a7e-2b57b2f2b0a1"
 	const author = `{"kind":"user","id":"alice"}`
 	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice')`); err != nil {
@@ -99,8 +96,6 @@ func TestRebuildRefsReadsTheServedAndFormerOrigins(t *testing.T) {
 		{"DISPATCH_SERVED_ORIGINS", "b.example.test"},
 		{"DISPATCH_FORMER_ORIGINS", "https://old.example.test/issues"},
 	} {
-		// The index holds nothing before a run that must write nothing, so whatever it holds after
-		// is that run's.
 		if _, err := database.Pool.Exec(ctx, `delete from refs`); err != nil {
 			t.Fatalf("empty the index: %v", err)
 		}
@@ -118,7 +113,6 @@ func TestRebuildRefsReadsTheServedAndFormerOrigins(t *testing.T) {
 	}
 }
 
-// citedIssues is the keys of the issues the refs index holds an edge to from the source kind id.
 func citedIssues(t *testing.T, database *store.Store, kind, id string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `

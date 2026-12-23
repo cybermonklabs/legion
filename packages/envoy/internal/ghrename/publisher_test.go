@@ -18,15 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// recordingBus is a Bus that records every envelope it was handed, in the order it was handed
-// them, and fails the nth publish when failOn is n: the order of the two publishes and which of
-// them failed are what every test here reads.
 type recordingBus struct {
 	published []contracts.Envelope
 	calls     int
-	// failOn is the 1-based call that fails with failWith; 0 fails none.
-	failOn   int
-	failWith error
+	failOn    int
+	failWith  error
 }
 
 func (b *recordingBus) publish(item contracts.Envelope) error {
@@ -60,7 +56,6 @@ func (b *recordingBus) PublishStoredEachWithin(ctx context.Context, item contrac
 	return uint64(b.calls), nil
 }
 
-// topics are the topics the bus was handed, in order, which is what a fan-out case states.
 func (b *recordingBus) topics() []string {
 	var topics []string
 	for _, item := range b.published {
@@ -69,9 +64,6 @@ func (b *recordingBus) topics() []string {
 	return topics
 }
 
-// publishMethods are the two one-method interfaces a *Publisher satisfies, so every case runs
-// through both: the webhook handlers hold PublishEachWithin and the CI summary loop holds Publish,
-// and the two must fan out alike.
 var publishMethods = []struct {
 	name    string
 	publish func(*Publisher, contracts.Envelope) error
@@ -82,8 +74,6 @@ var publishMethods = []struct {
 	}},
 }
 
-// testEnvelope is a GitHub envelope on topic with every field of contracts.Envelope set, so a test
-// comparing an envelope against its copy compares fields that carry something.
 func testEnvelope(topic string) contracts.Envelope {
 	expires, kept := int64(1700000600000), int64(1700000500000)
 	return contracts.Envelope{
@@ -114,7 +104,6 @@ func testEnvelope(topic string) contracts.Envelope {
 	}
 }
 
-// mustParse is renames from value, or a failed test: a case's value is a constant of the test.
 func mustParse(t *testing.T, value string) Renames {
 	t.Helper()
 	renames, err := Parse(value)
@@ -124,9 +113,6 @@ func mustParse(t *testing.T, value string) Renames {
 	return renames
 }
 
-// duplicateBus answers every publish to the topics in held as a duplicate, as a stream that holds
-// their message id already does, and every publish to the topics in resent as the answer to the
-// bus's resend after a closed connection.
 type duplicateBus struct {
 	recordingBus
 	held, resent []string
@@ -382,8 +368,7 @@ func TestPublisherDeclinedRewriteIsLoggedOnce(t *testing.T) {
 	const former = "notifications.github.acme.a-much-longer-former-name"
 
 	cases := []struct {
-		name string
-		// length is the length of the rewritten subject the trailing segment is built for.
+		name     string
 		length   int
 		declined bool
 	}{
@@ -491,7 +476,6 @@ func TestPublisherRewritesTheDefaultBranchWorkflowCopy(t *testing.T) {
 	if len(items) != 2 || items[0].Topic != current+copyTail || items[1].Topic != current+workflowTail {
 		t.Fatalf("the run's envelopes are on %d topics, want its copy on %s and then %s", len(items), current+copyTail, current+workflowTail)
 	}
-	// A former repository whose subject prefix leaves the copy's rewrite one byte past the bound.
 	long := strings.Repeat("r", contracts.SubjectMaxBytes+1-len(copyTail)-len("notifications.github.acme."))
 	for _, tc := range []struct {
 		name, renames, former string

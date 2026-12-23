@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
-// gitHubReadAttemptTimeout bounds each statement of GitHubReadAttempts: one row written, or the
-// four rows read, which a healthy database answers in milliseconds.
 const gitHubReadAttemptTimeout = 5 * time.Second
 
 // GitHubReadAttempts is the record of each GitHub read's newest attempt (migration

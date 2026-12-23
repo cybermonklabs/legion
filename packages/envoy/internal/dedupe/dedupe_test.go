@@ -7,7 +7,6 @@ import (
 	"time"
 )
 
-// testClock provides a thread-safe injectable clock for tests.
 type testClock struct {
 	mu  sync.Mutex
 	now time.Time
@@ -78,13 +77,11 @@ func TestCache_NotSeenAtExactTTLBoundary(t *testing.T) {
 
 	c.Record("key-1", "ses-A")
 
-	// At exactly TTL: Sub(t) == ttl, which satisfies <= ttl
 	clock.Advance(ttl)
 	if !c.Seen("key-1", "ses-A") {
 		t.Fatal("at exact TTL boundary, entry should still be seen (<=)")
 	}
 
-	// One nanosecond past: now expired
 	clock.Advance(1)
 	if c.Seen("key-1", "ses-A") {
 		t.Fatal("past TTL boundary, entry should not be seen")
@@ -92,12 +89,10 @@ func TestCache_NotSeenAtExactTTLBoundary(t *testing.T) {
 }
 
 func TestCache_RecordOnlyAfterSuccess(t *testing.T) {
-	// Verify that Seen alone never records — only Record does.
 	clock := newTestClock()
 	c := NewWithClock(10*time.Minute, clock.Now)
 	defer c.Stop()
 
-	// Multiple Seen calls without Record
 	c.Seen("key-1", "ses-A")
 	c.Seen("key-1", "ses-A")
 
@@ -138,7 +133,6 @@ func TestCache_BackgroundCleanup(t *testing.T) {
 		defer c.Stop()
 		c.Record("old", "ses-A")
 
-		// The test clock advances to the first tick without waiting in real time.
 		time.Sleep(ttl)
 		synctest.Wait()
 		if got := c.Len(); got != 1 {
@@ -186,30 +180,24 @@ func TestCache_PreDeliveryAttemptDedupe(t *testing.T) {
 	dedupeKey := "publish.abc123"
 	sessionID := "ses-target"
 
-	// First delivery attempt: not yet seen
 	if attempts.Seen(dedupeKey, sessionID) {
 		t.Fatal("first attempt should not be seen")
 	}
 
-	// Record the attempt BEFORE the delivery it names is made
 	attempts.Record(dedupeKey, sessionID)
 
-	// Simulate JetStream redelivery (same dedupe_key) — should be skipped
 	if !attempts.Seen(dedupeKey, sessionID) {
 		t.Fatal("redelivery should be seen after attempt was recorded")
 	}
 
-	// Different dedupe_key to same session is still allowed
 	if attempts.Seen("publish.different", sessionID) {
 		t.Fatal("different dedupe_key should not be blocked")
 	}
 
-	// Same dedupe_key to different session is still allowed
 	if attempts.Seen(dedupeKey, "ses-other") {
 		t.Fatal("same dedupe_key to different session should not be blocked")
 	}
 
-	// After 5-min TTL, redelivery is allowed again
 	clock.Advance(5*time.Minute + 1)
 	if attempts.Seen(dedupeKey, sessionID) {
 		t.Fatal("attempt should expire after TTL")

@@ -17,8 +17,6 @@ func units(t *testing.T, text string) int {
 	return len(utf16.Encode([]rune(text)))
 }
 
-// textRun is a run of a text as packages/contracts/fixtures/dispatch-event-body.json writes one:
-// repeat, written times over. A text is its runs, one after another.
 type textRun struct {
 	Repeat string `json:"repeat"`
 	Times  int    `json:"times"`
@@ -32,8 +30,6 @@ func joinRuns(runs []textRun) string {
 	return text.String()
 }
 
-// headRuns is the runs of the first n bytes of the text runs write. The cut falls on a character
-// boundary, as every cut EventBody makes does.
 func headRuns(runs []textRun, n int) []textRun {
 	head := []textRun{}
 	for _, run := range runs {
@@ -54,9 +50,6 @@ func headRuns(runs []textRun, n int) []textRun {
 	return head
 }
 
-// eventBodyCases is every body the tests of this file cut, by the name the fixture gives it, in
-// the fixture's order: the fixture holds each with EventBody's answer for it, so the contracts'
-// copy of the cut (dispatchEventBody in packages/contracts/src/agent-stream.ts) is held to it.
 var eventBodyCases = []struct {
 	name string
 	body []textRun
@@ -85,7 +78,6 @@ var eventBodyCases = []struct {
 	{"a blank line at the very start", []textRun{{"\n\n", 1}, {"z", contracts.DispatchEventBodyMax + 10}}},
 }
 
-// eventBodyInput is the body of eventBodyCases named name.
 func eventBodyInput(t *testing.T, name string) string {
 	t.Helper()
 	for _, c := range eventBodyCases {
@@ -205,11 +197,8 @@ func TestEventBodyNeverCutsToNothing(t *testing.T) {
 	}
 }
 
-// eventBodyFixturePath is the file the contracts' Bun test reads, from this package's directory.
 var eventBodyFixturePath = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-event-body.json")
 
-// eventBodyFixture is the fixture's whole shape: each body of eventBodyCases, and EventBody's
-// answer for it, the carried body as the runs of the body's head it is and whether it was cut.
 type eventBodyFixture struct {
 	About string                 `json:"about"`
 	Cases []eventBodyFixtureCase `json:"cases"`

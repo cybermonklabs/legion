@@ -11,11 +11,6 @@ import (
 	"testing"
 )
 
-// refusalBase is a tree holding the three packages checkRefusalWrites reads, each declaring its
-// registered writers and, for api and proxy, the forwarding writes the rule leaves out, whose own
-// bodies write their status parameters, carried's a status no constant names. It writes no
-// refusal outside them: the 201 and the 502 that served and unreachable pass as a status
-// parameter are no 4xx, and Register's pointer to a ServeMux builds none.
 var refusalBase = map[string]string{
 	apiDir + "/server.go": `package api
 
@@ -80,28 +75,14 @@ func unreachable(w http.ResponseWriter) { fail(w, http.StatusBadGateway) }
 `,
 }
 
-// refusedForm is one way net/http writes a 4xx: the files added to refusalBase that write an
-// answer that way outside every registered writer, and each problem the rule names in them.
 type refusedForm struct {
 	form     string
 	files    map[string]string
 	problems []problemAt
 }
 
-// problemAt is one problem the rule names: the file and the text of the line it names, and what it
-// says from there. For a status on another line than its write, write is the text of the write's
-// line, whose position fills the %s of says.
 type problemAt struct{ file, line, says, write string }
 
-// refusedForms is the table of the check
-// dispatch://INFRA-2771/artifact/verification-md#b-ca-refusal-gate: one row for each form by which
-// net/http writes a 4xx that the rule refuses, the first eight named as that check names them. A
-// row's files name each name of net/http that writes the row's way (http.NotFound's row
-// http.NotFoundHandler too), and some of them as a value rather than a call. WriteHeader's row also
-// calls it as a method expression, with its receiver first; http.Error's row writes through
-// net/http imported by an alias, and imports it as . and as _, which name none of its writes; and
-// http.ServeMux's row is handed a mux on the airlock's proxy port, where no recorder records a
-// mux's own answers.
 var refusedForms = []refusedForm{
 	{"WriteHeader", map[string]string{
 		apiDir + "/conflict.go": `package api
@@ -319,9 +300,6 @@ func handedGuard(c *http.CrossOriginProtection, h http.Handler) http.Handler { r
 	}},
 }
 
-// gateForms is each row of refusedForms by its form, in order: the eight
-// dispatch://INFRA-2771/artifact/verification-md#b-ca-refusal-gate names, then a mux's and a
-// CrossOriginProtection's own answers.
 var gateForms = []string{
 	"WriteHeader", "http.Error", "http.Redirect", "http.NotFound", "http.ServeContent", "http.ServeFile", "http.FileServer", "http.StripPrefix",
 	"http.ServeMux", "http.CrossOriginProtection",
@@ -399,8 +377,6 @@ func TestARefusalIsWrittenOnlyThroughARegisteredWriter(t *testing.T) {
 	})
 }
 
-// writeTree writes files, each named by its path from the repository root, under a new
-// directory, and returns that directory.
 func writeTree(t *testing.T, files map[string]string) string {
 	t.Helper()
 	root := t.TempDir()
@@ -416,8 +392,6 @@ func writeTree(t *testing.T, files map[string]string) string {
 	return root
 }
 
-// lineOf is the file name of tree and the line of its first line holding text, as a problem
-// starts.
 func lineOf(t *testing.T, tree map[string]string, name, text string) string {
 	t.Helper()
 	for i, line := range strings.Split(tree[name], "\n") {

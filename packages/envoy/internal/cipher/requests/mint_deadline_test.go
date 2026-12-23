@@ -59,8 +59,6 @@ func TestAMintUnderTheReleasesBoundStartsNoRetryItCannotFinish(t *testing.T) {
 	retag(t, machine, requestTypeSecret("BOUNDED_LOGIN", policy.TypeGoogleLogin, policy.TierAgent, ""))
 	fake := clocktest.New(time.Now())
 	start := fake.Now()
-	// began is when each attempt reached Google, and waited when each wait began and how long it
-	// was, each from the release's start on the fake clock.
 	var mu sync.Mutex
 	var began []time.Duration
 	var waited [][2]time.Duration

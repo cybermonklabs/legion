@@ -13,19 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heldWhileWaiting is one reading of pg_locks: the backend queued for a lock, and whether it held,
-// at that same reading, the ACCESS EXCLUSIVE lock of another table.
 type heldWhileWaiting struct {
 	PID   uint32
 	Holds bool
 }
 
-// runnerHoldsWhileItWaits waits until a backend of store's database is queued, not yet granted, for
-// mode on waited, and answers whether that backend held ACCESS EXCLUSIVE on read, the one lock a
-// plain read of read waits behind, at that same reading. The query reads pg_locks once (a
-// materialized with query), and pg_locks reads the whole lock table at once, so the answer is what
-// the backend held while it waited. Its one bound is the test binary's deadline less testwait's
-// margin (testwait.Until).
 func runnerHoldsWhileItWaits(t *testing.T, store *Store, waited, mode, read string) heldWhileWaiting {
 	t.Helper()
 	ctx := context.Background()
@@ -49,13 +41,6 @@ func runnerHoldsWhileItWaits(t *testing.T, store *Store, waited, mode, read stri
 	})
 }
 
-// readWhileTheRunnerWaits reads read and the newest version schema_migrations records, as a
-// request would while the runner waits on another table, and answers the version. The reads run
-// under a lock_timeout of 1 ms, so a read that must wait for a lock - one the runner holds on
-// either table while it waits - fails at once, naming the table, however long the machine takes,
-// and a read that waits for no lock never meets that bound. No other session takes a lock a plain
-// read of either table waits behind: the test's holder holds messages alone, and autovacuum's lock
-// does not conflict with a read.
 func readWhileTheRunnerWaits(t *testing.T, store *Store, read string) int {
 	t.Helper()
 	ctx := context.Background()
@@ -116,7 +101,6 @@ func TestSearchMigrationsLockOneTableAtATime(t *testing.T) {
 	migrated := make(chan error, 1)
 	go func() { migrated <- store.Migrate(ctx) }()
 
-	// Wait until the runner is queued on messages, and read, in that reading, what it holds on issues.
 	if waiting := runnerHoldsWhileItWaits(t, store, "messages", "AccessExclusiveLock", "issues"); waiting.Holds {
 		t.Fatalf("while the runner (pid %d) waited for messages, it held issues' ACCESS EXCLUSIVE lock, which a read of issues waits behind", waiting.PID)
 	}

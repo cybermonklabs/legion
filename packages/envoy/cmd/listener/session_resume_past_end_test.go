@@ -12,21 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// The lines a session consumer's create writes of a start it moved (bus.SessionConsumers.create):
-// the WARN of a start past the stream's end it created at the stream's first sequence, and the
-// INFO of a caller's start it lowered to the session's resume record. A production check reads the
-// WARN by its text and keys, so the tests name both lines whole.
 const (
 	clampedStartLine = "session consumer start past the stream's end, created at the stream's first sequence"
 	loweredStartLine = "session consumer created at its resume record's floor, below the start the caller asked"
 )
 
-// pastTheEnd is how far past the stream's last sequence a registration puts its resume point: 2^20,
-// far past any sequence these tests' streams reach, as the fixture of a session that came back
-// from a restored or recreated stream with the point it held there.
 const pastTheEnd = 1 << 20
 
-// streamSeqs is the first and the last sequence the stream holds, as the server reports them.
 func (rig *sessionConsumerRig) streamSeqs(t *testing.T) (first, last uint64) {
 	t.Helper()
 	info, err := rig.harness.client.JS().StreamInfo(bus.Stream)
@@ -36,10 +28,6 @@ func (rig *sessionConsumerRig) streamSeqs(t *testing.T) (first, last uint64) {
 	return info.State.FirstSeq, info.State.LastSeq
 }
 
-// logLines is every line of the listener's log whose msg is message and whose session_id is
-// sessionID, decoded with its numbers as json.Number, so a sequence reads as the digits
-// slog.Uint64 wrote. Every line is the JSON of the listener's own logger, so one that does not
-// decode fails the test.
 func (rig *sessionConsumerRig) logLines(t *testing.T, message, sessionID string) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
@@ -57,12 +45,6 @@ func (rig *sessionConsumerRig) logLines(t *testing.T, message, sessionID string)
 	return lines
 }
 
-// requireOneLogLine requires the listener's log to hold exactly one line of message for sessionID,
-// at level, carrying a machine_id and want's values: a uint64 as the number slog.Uint64 logged, a
-// string as it is. The machine_id is what says the line came through the listener's own JSON
-// logger (logging.Logger.Slog, which connectSessionDelivery hands the bus) rather than the
-// process's default. It fails the test without stopping it, so the case goes on to show what the
-// consumer delivers.
 func (rig *sessionConsumerRig) requireOneLogLine(t *testing.T, level, message, sessionID string, want map[string]any) {
 	t.Helper()
 	lines := rig.logLines(t, message, sessionID)
@@ -102,8 +84,6 @@ func TestARegistrationWhoseResumePointIsPastTheStreamsEndIsCreatedAtTheFirstSequ
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	const sessionID, inside = "ses_resume_past_end", "ses_resume_inside_the_stream"
-	// Another session's messages, so the stream's last sequence is past its first and a resume
-	// point inside the stream names a message of it.
 	for range 5 {
 		rig.store(t, contracts.LegacyAgentSubject("ses_resume_past_end_bystander"))
 	}
@@ -129,7 +109,6 @@ func TestARegistrationWhoseResumePointIsPastTheStreamsEndIsCreatedAtTheFirstSequ
 		"consumer_start":  first,
 	})
 
-	// A session with no resume record, whose resume point names a message the stream holds.
 	resume := lastSeq - 2
 	answer = rig.subscribe(t, consumerResumeRegistration(inside, "e", streamID, resume))
 
@@ -164,7 +143,6 @@ func TestASessionClampedOnceComesBackFromItsResumeRecordAndLosesNothing(t *testi
 	rig := newRelayRigPatient(t)
 	const sessionID = "ses_resume_clamped_once"
 	agent := contracts.LegacyAgentSubject(sessionID)
-	// Another session's messages, so the stream's last sequence is past its first.
 	for range 3 {
 		rig.store(t, contracts.LegacyAgentSubject("ses_resume_clamped_once_bystander"))
 	}
@@ -240,7 +218,6 @@ func TestAStandingConsumerRegisteredAgainPastTheStreamsEndKeepsItsPlaceAndIsAnsw
 	rig := newRelayRig(t)
 	const sessionID = "ses_resume_past_end_standing"
 	agent := contracts.LegacyAgentSubject(sessionID)
-	// Another session's messages, so the consumer starts above the stream's first sequence.
 	for range 3 {
 		rig.store(t, contracts.LegacyAgentSubject("ses_resume_past_end_standing_bystander"))
 	}
@@ -259,7 +236,6 @@ func TestAStandingConsumerRegisteredAgainPastTheStreamsEndKeepsItsPlaceAndIsAnsw
 	requireFrames(t, standIn.receive(t, 1), taken)
 	awaitAcked(t, rig.consumers, sessionID, takenSeq)
 
-	// Each registration finds the consumer and keeps it where it stands.
 	requireKept := func(answer subscribeAnswer, what string) {
 		t.Helper()
 		if answer.Delivery == nil || answer.Delivery.ConsumerStart != start {
@@ -288,8 +264,6 @@ func TestAStandingConsumerRegisteredAgainPastTheStreamsEndKeepsItsPlaceAndIsAnsw
 		requireKept(answer, tc.name)
 	}
 
-	// The consumer kept its place: the next frame is the next message stored, and the session
-	// holds its sequence, the stream's new last, as its resume point.
 	next, nextSeq := rig.storeEvent(t, agent)
 	requireFrames(t, standIn.receive(t, 1), next)
 	awaitAcked(t, rig.consumers, sessionID, nextSeq)

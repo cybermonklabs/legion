@@ -13,8 +13,6 @@ func TestRule8OffersMergedHeadsStoredUnderRule6(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issue := seedHeadIssue(t, ctx, pool, 93)
-	// One reading: the heads' stamps. The list offers a merged row by its rule and its null stamp,
-	// never by a time.
 	checked := time.Now()
 	const (
 		prior   = 601
@@ -27,7 +25,6 @@ func TestRule8OffersMergedHeadsStoredUnderRule6(t *testing.T) {
 			t.Fatalf("store merged head #%d: %v", number, err)
 		}
 	}
-	// The upsert stamped both heads with AttributionRuleVersion. Restore the older stamp on one.
 	if _, err := pool.Exec(ctx, `
 		update pull_request_heads set attribution_rule = 6 where repo = 'acme/widgets' and number = $1
 	`, prior); err != nil {
@@ -99,8 +96,6 @@ func TestARaisedRuleOffersOpenRowsBeforeTheMergedBacklog(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issue := seedHeadIssue(t, ctx, pool, 95)
-	// One reading, and the two stamps made from it: the open row's read a minute back, the merged
-	// rows' thirty days back.
 	now := time.Now()
 	longAgo, recently := now.Add(-30*24*time.Hour), now.Add(-time.Minute)
 	const firstMerged, open = 700, 800

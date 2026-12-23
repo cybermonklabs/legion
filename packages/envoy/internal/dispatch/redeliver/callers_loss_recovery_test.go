@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heldState is the sweep's state bucket of a harness opened again on a client of its own that
-// connects through a hold (testnats.ReplyHold), so a row can lose the reply of one of a sweep's
-// bucket calls with its connection, while the harness's own handle reads the bucket past the hold.
 type heldState struct {
 	h     *harness
 	hold  *testnats.ReplyHold
@@ -48,18 +45,12 @@ func newHeldState(t *testing.T, h *harness) *heldState {
 	return &heldState{h: h, hold: hold, conn: conn, state: state}
 }
 
-// sweep is a sweep of h's sweeper on the bucket through the hold.
 func (s *heldState) sweep() (redeliver.Report, error) {
 	sweeper := s.h.sweeper()
 	sweeper.Open = func(context.Context) (bus.KeyValue, error) { return s.state, nil }
 	return sweeper.Sweep(context.Background(), redeliver.Options{})
 }
 
-// losing holds the replies to the requests whose subject starts with prefix, runs a sweep, waits
-// until the hold has withheld a reply, cuts the connection, and returns the sweep's answer, which
-// must come while the hold still refuses every reconnect: a sweep that waited for the reconnect
-// never answers, and the row gives up. It then restores the hold and waits for the client to
-// reconnect, for the sweep after it.
 func (s *heldState) losing(t *testing.T, prefix string) (redeliver.Report, error) {
 	t.Helper()
 	held := s.hold.Hold(prefix)
@@ -91,10 +82,8 @@ func (s *heldState) losing(t *testing.T, prefix string) (redeliver.Report, error
 	return got.report, got.err
 }
 
-// stateWrite is the subject a write of key in the state bucket is published to.
 func stateWrite(key string) string { return "$KV." + bus.WebhookRedeliveryBucket + "." + key }
 
-// stateRead is the subject a direct get of key in the state bucket is sent to.
 func stateRead(key string) string {
 	return "$JS.API.DIRECT.GET.KV_" + bus.WebhookRedeliveryBucket + ".$KV." + bus.WebhookRedeliveryBucket + "." + key
 }
@@ -179,8 +168,6 @@ func TestEverySweepBucketCallLostWithItsConnectionIsCarriedOnByTheNextSweep(t *t
 				if err != nil || report.Complete || len(s.h.requests()) != 0 {
 					t.Fatalf("the sweep whose claim %s the drop lost answered %+v (%v) and asked GitHub for %v, want an incomplete sweep that asked nothing", write, report, err, s.h.requests())
 				}
-				// The lost write landed: its claim stands until it ends, and only then is the
-				// delivery decided again.
 				report, err = s.sweep()
 				if got := outcome(report, "guid-claim"); err != nil || got != redeliver.ClaimedElsewhere {
 					t.Fatalf("the sweep after the lost claim %s, inside the claim it landed: outcome %q (%v), want %q", write, got, err, redeliver.ClaimedElsewhere)

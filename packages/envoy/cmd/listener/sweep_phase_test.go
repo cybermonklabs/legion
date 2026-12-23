@@ -30,11 +30,6 @@ func TestTwoListenersStartedTogetherSweepOutOfPhase(t *testing.T) {
 	if apart < interval/4 {
 		t.Fatalf("the two pods' phases are %s and %s, %s apart in %s: the row needs two names whose phases lie at least a quarter of the interval apart", phases[0], phases[1], apart, interval)
 	}
-	// passTimes starts two sweeps at one instant of a fake clock (startSweep's clk) and returns the
-	// moment of each one's first pass. The fake stands at a moment on no whole interval, so where
-	// the passes fall is read from the phases and not from the start, and moves only to the
-	// deadline of a wait a sweep armed, after the pass before it was taken, so each pass reads the
-	// moment its own wait was due.
 	passTimes := func(phases [2]time.Duration) [2]time.Time {
 		t.Helper()
 		start := time.Date(2026, 11, 28, 9, 30, 1, 250_000_000, time.UTC)
@@ -55,8 +50,6 @@ func TestTwoListenersStartedTogetherSweepOutOfPhase(t *testing.T) {
 				}
 			}))
 		}
-		// The two first waits, earliest first; two waits due together are fired by one move. Each
-		// falls inside the sweep's first interval.
 		for _, at := range fake.AwaitArmed(t, "each sweep to arm the wait for its first pass", 2) {
 			if wait := at.Sub(start); wait <= 0 || wait > interval {
 				t.Fatalf("a sweep armed its first pass %s after its start, want within its first interval of %s", wait, interval)
@@ -114,7 +107,6 @@ func TestASweepsPassesFallAtItsPhaseOfTheClock(t *testing.T) {
 	}
 }
 
-// circularDistance is how far apart a and b lie on a circle of length interval.
 func circularDistance(a, b, interval time.Duration) time.Duration {
 	d := (a - b) % interval
 	if d < 0 {

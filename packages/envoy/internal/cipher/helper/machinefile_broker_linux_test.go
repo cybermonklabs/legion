@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/machinefile_broker_linux_test.go
 //go:build linux
 
 package helper

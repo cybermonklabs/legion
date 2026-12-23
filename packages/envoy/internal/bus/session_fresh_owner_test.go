@@ -54,8 +54,6 @@ func TestARecordNamingAnotherSessionsConsumerNeverHandsItToItsKey(t *testing.T) 
 	}
 	victimFilters := filters()
 
-	// The forgery: a record of the forger's key naming the victim's consumer, written whole as a
-	// principal with a chosen-bytes write of the bucket writes it.
 	if _, err := store.Write(ctx, forger, consumernames.Record{Current: start.Name, Start: 1}, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -85,8 +83,6 @@ func TestARecordNamingAnotherSessionsConsumerNeverHandsItToItsKey(t *testing.T) 
 		t.Fatalf("the victim's consumer %s filters %v after the forger's calls, want its own %v", start.Name, got, victimFilters)
 	}
 
-	// Control: a reader that takes the current on its name alone hands the victim's consumer to
-	// the forger, as the protocol did before it read the consumer's metadata.
 	record, _, err := store.Read(ctx, forger)
 	if err != nil {
 		t.Fatal(err)

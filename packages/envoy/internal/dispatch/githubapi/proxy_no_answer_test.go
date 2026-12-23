@@ -46,8 +46,6 @@ func TestAReadThatFailsWithNoAnswerIsServedFromTheKeptAnswer(t *testing.T) {
 			var status atomic.Int32
 			status.Store(http.StatusOK)
 			fake.read = func(w http.ResponseWriter, r *http.Request) {
-				// While failing, every request fails, so the transport's own retry of a dropped
-				// connection fails too.
 				if failing.Load() {
 					tc.fail(w, r)
 					return
@@ -87,7 +85,6 @@ func TestAReadThatFailsWithNoAnswerIsServedFromTheKeptAnswer(t *testing.T) {
 				t.Errorf("WARN lines %q, want one kept-answer line with age_seconds=30 that names the read's error", warnings)
 			}
 
-			// The failed read neither removed nor revalidated the kept answer.
 			failing.Store(false)
 			status.Store(http.StatusInternalServerError)
 			now = now.Add(10 * time.Second)

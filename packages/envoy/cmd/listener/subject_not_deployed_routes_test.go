@@ -23,25 +23,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// notDeployedRig is a listener's /v1 routes over a stream a hub move's quiesce can narrow, with
-// a sender limit of one message a minute and a burst of one (senderLimitRig), and a core
-// subscriber of every notification topic on a connection of its own: it is handed a core publish
-// of any notification topic, and the request of a JetStream publish of one too, so what it is
-// handed tells a send that went nowhere from one that went out over core NATS. The listener's
-// client reads the deployed subjects every 100 ms (newNotDeployedRig), or every refresh a row gives
-// (newNotDeployedRigReading), beside the reads a judgement makes, on a ticker of its own and within
-// a wait of nats.go's, neither of which a clock of the module reaches, and the rig waits for each
-// such read it needs through the shared wait (awaitDeployedCapture). The client's JetStream
-// requests and each read of the subjects wait to the shared give-up (answeredRequests); its own
-// timers, its start's hang guard (startGuardAtGiveUp) among them, its bound on an acknowledgement
-// and the rig's routes are held to the give-up (heldToTheGiveUp), and a row that keeps a role's
-// message holds the delivery configuration's clock there too, so the keep's window
-// (roleKeepPublishWindow) and its read of the role's holder end when the bus answers them. So no
-// answer a row reads ends at a bound on the machine's clock but one: each 503 a row reads is the
-// bus's refusal before it sends, or a keep whose publish went out and no JetStream answered
-// (keepUnanswered), and the 504 the send's window's end (publishDeliveryWindow), on the wall clock.
-// The window is armed on the routes' clock, which the 504's row sets back to the real clock, where
-// it measures the window.
 type notDeployedRig struct {
 	*senderLimitRig
 	js       natsgo.JetStreamContext
@@ -54,8 +35,6 @@ func newNotDeployedRig(t *testing.T) *notDeployedRig {
 	return newNotDeployedRigReading(t, 100*time.Millisecond)
 }
 
-// newNotDeployedRigReading is newNotDeployedRig whose listener's client reads the deployed subjects
-// every refresh on its own, beside the reads a judgement makes.
 func newNotDeployedRigReading(t *testing.T, refresh time.Duration) *notDeployedRig {
 	t.Helper()
 	url := testnats.URL(t)
@@ -76,8 +55,6 @@ func newNotDeployedRigReading(t *testing.T, refresh time.Duration) *notDeployedR
 	return rig
 }
 
-// narrow narrows the stream as the quiesce does and waits until the listener's client has read
-// it, judged on topic; it returns what the restore puts back.
 func (rig *notDeployedRig) narrow(t *testing.T, topic string) natsgo.StreamConfig {
 	t.Helper()
 	original := bustest.NarrowStream(t, rig.js, nil)
@@ -85,18 +62,12 @@ func (rig *notDeployedRig) narrow(t *testing.T, topic string) natsgo.StreamConfi
 	return original
 }
 
-// restore puts original's subjects back and waits until the listener's client has read them.
 func (rig *notDeployedRig) restore(t *testing.T, original natsgo.StreamConfig, topic string) {
 	t.Helper()
 	bustest.RestoreStream(t, rig.js, original)
 	awaitDeployedCapture(t, rig.harness.client, topic, true)
 }
 
-// awaitDeployedCapture waits until client's last read of the deployed stream's subjects answers
-// captures for topic (bus.Client.DeployedStreamCaptures). It is the control that what a test does
-// next is judged on the list it just deployed: a client that still holds the list before a
-// narrowing publishes through JetStream, and a test of the refusal after a narrowing proves nothing
-// until the client has read it. The client reads the subjects every 100 ms (newNotDeployedRig).
 func awaitDeployedCapture(t *testing.T, client *bus.Client, topic string, captures bool) {
 	t.Helper()
 	testwait.Eventually(t, fmt.Sprintf("the listener's client to read a deployed list where %s is captured=%t", topic, captures), func() bool {
@@ -104,11 +75,6 @@ func awaitDeployedCapture(t *testing.T, client *bus.Client, topic string, captur
 	})
 }
 
-// narrowKeptLane narrows the stream as the quiesce does, but only the subjects that capture role's
-// kept lane (bus.KeptRoleSubject, under notifications.envoy.kept.>), and waits until the listener's
-// client has read it; it returns the kept lane's subject and what the restore puts back. Every
-// other subject stays captured, the wake topic among them, so a wake a refused send raised would be
-// stored and handed to the rig's core subscriber, which requireNothingSent reads.
 func (rig *notDeployedRig) narrowKeptLane(t *testing.T, role string) (string, natsgo.StreamConfig) {
 	t.Helper()
 	kept := bus.KeptRoleSubject(role)
@@ -120,13 +86,6 @@ func (rig *notDeployedRig) narrowKeptLane(t *testing.T, role string) (string, na
 	return kept, original
 }
 
-// narrowKeptLaneUnread narrows the stream as narrowKeptLane does, the subjects that capture role's
-// kept lane alone, but waits for no read of it and returns the kept lane's subject. On a rig whose
-// client reads the deployed subjects on its own only every hour (newNotDeployedRigReading), the
-// subjects the client holds still capture the lane, so neither the question before the wake
-// (keptLaneRefusal) nor the keep's publish (bus.Client.PublishStoredAck) asks for a read, and the
-// publish goes through JetStream to a stream that does not take it. The narrowed stream still
-// captures the wake topic, so the wake the send raises is stored.
 func (rig *notDeployedRig) narrowKeptLaneUnread(t *testing.T, role string) string {
 	t.Helper()
 	kept := bus.KeptRoleSubject(role)
@@ -144,8 +103,6 @@ func (rig *notDeployedRig) narrowKeptLaneUnread(t *testing.T, role string) strin
 	return kept
 }
 
-// requireKeptOnce fails unless a is the 202 of a send kept for role's next holder, which cost
-// sender one, the role's kept lane holds exactly one copy, and the role's wake was reported.
 func (rig *notDeployedRig) requireKeptOnce(t *testing.T, what string, a limitedAnswer, sender, role string) {
 	t.Helper()
 	a.requireStatus(t, what, http.StatusAccepted)
@@ -157,8 +114,6 @@ func (rig *notDeployedRig) requireKeptOnce(t *testing.T, what string, a limitedA
 	awaitWake(t, rig.wakes, wakeKindRole, role)
 }
 
-// subscribe starts the core subscriber of every notification topic and returns the stream's last
-// sequence after it, the baseline nothing may move.
 func (rig *notDeployedRig) subscribe(t *testing.T) uint64 {
 	t.Helper()
 	received, err := rig.conn.SubscribeSync(bus.NotificationTopicPrefix + ">")
@@ -182,16 +137,6 @@ func (rig *notDeployedRig) lastSeq(t *testing.T) uint64 {
 	return info.State.LastSeq
 }
 
-// requireNothingSent fails unless the core subscriber is handed nothing before a marker on each
-// connection the rig sends on, and the stream's last sequence is still baseline. Each marker is a
-// core publish of a notification topic no stream captures, made once the rig's wake reporter holds
-// no report in flight (awaitNoWakeInFlight): one over the listener's own connection, which every
-// send the routes make goes out on, and one over the wake reporter's connection
-// (newRigWakeReporter), which every report it publishes off the route's path goes out on. The
-// server hands the subscriber one connection's messages in the order that connection sent them, so
-// a refused message, or a wake it raised, that went out reaches the subscriber before its
-// connection's marker. The markers store nothing, so a last sequence past baseline is the refused
-// message's or its wake's.
 func (rig *notDeployedRig) requireNothingSent(t *testing.T, baseline uint64) {
 	t.Helper()
 	awaitNoWakeInFlight(t, rig.deps.wakes)
@@ -227,7 +172,6 @@ func (rig *notDeployedRig) requireNothingSent(t *testing.T, baseline uint64) {
 	}
 }
 
-// requireStoredOnce fails unless the stream holds exactly one message on topic.
 func (rig *notDeployedRig) requireStoredOnce(t *testing.T, topic string) {
 	t.Helper()
 	info, err := rig.js.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: topic})
@@ -239,11 +183,6 @@ func (rig *notDeployedRig) requireStoredOnce(t *testing.T, topic string) {
 	}
 }
 
-// requireNotDeployedAnswer fails unless a is the 503 of a refusal the bus made before it sent
-// anything, because the deployed stream does not capture topic: Retry-After: 1, a body opening
-// with contracts.MessageNotSentPrefix, never busUnansweredPrefix, since the bus was never asked,
-// that holds the text of bus.ErrSubjectNotDeployed and names topic, no maybe_stored code, since
-// nothing was stored, and one line recording subject_not_deployed with status 503.
 func requireNotDeployedAnswer(t *testing.T, what string, a limitedAnswer, topic string) {
 	t.Helper()
 	a.requireStatus(t, what, http.StatusServiceUnavailable)
@@ -281,14 +220,10 @@ func TestASendWhileTheDeployedStreamLacksTheAgentSubjectAnswers503AndStoresNothi
 	original := rig.narrow(t, agent)
 	baseline := rig.subscribe(t)
 
-	// Step 1: the refusal's answer and its one line.
 	requireNotDeployedAnswer(t, "a send while the stream lacks the agent subject", rig.sendFrom(t, sender, target, nil), agent)
 
-	// Step 2: nothing went out.
 	rig.requireNothingSent(t, baseline)
 
-	// Step 3: the same send, once the stream captures the subject again, is stored once, and the
-	// refused one cost the sender nothing.
 	rig.restore(t, original, agent)
 	rig.sendFrom(t, sender, target, nil).requireStatus(t, "the same send after the restore", http.StatusOK)
 	rig.requireStoredOnce(t, agent)
@@ -327,7 +262,6 @@ func TestASendToAStoppedSessionWhileTheDeployedStreamLacksItsSubjectCostsNothing
 	rig.restore(t, original, agent)
 	rig.sendFrom(t, sender, target, nil).requireStatus(t, "the same send after the restore", http.StatusOK)
 	rig.requireStoredOnce(t, agent)
-	// The control: the wake the send after the restore raises reaches the wake subscriber.
 	awaitWake(t, rig.wakes, wakeKindAgent, target)
 }
 
@@ -363,11 +297,6 @@ func TestASendToAStoppedLegionAgentWhileTheDeployedStreamLacksTheHandoffSubjectA
 	handoff := listenerwire.LegionHandoffSubject("infra", agent)
 	rig := newNotDeployedRig(t)
 	withLegionAgent(t, rig.deps, legionAgentEntry(agent, "INFRA-204", "implementer"), handoffRegistryOptions(t)...)
-	// The hand-off's read contexts (its leader read of the session, its registry reads) are held to
-	// the give-up (heldToTheGiveUp), and the registry store opens with handoffRegistryOptions: its
-	// listings' scan idle bound on such a clock too, and the time left to the shared give-up as
-	// the JetStream MaxWait of each get and put it makes. withLegionAgent puts one hand-off on the
-	// routes and the delivery both, so this sets the clock of that one.
 	rig.deps.handoff.clock = heldToTheGiveUp(t)
 	original := bustest.NarrowStream(t, rig.js, func(subject string) bool { return !bus.SubjectContains(subject, handoff) })
 	awaitDeployedCapture(t, rig.harness.client, handoff, false)
@@ -376,7 +305,6 @@ func TestASendToAStoppedLegionAgentWhileTheDeployedStreamLacksTheHandoffSubjectA
 	}
 	baseline := rig.subscribe(t)
 
-	// Step 1: the refusal's answer and its one line, which names no sender, and nothing sent.
 	refused := rig.sendFrom(t, sender, agent, nil)
 	requireNotDeployedAnswer(t, what, refused, handoff)
 	refused.requireUnnamed(t, what)
@@ -385,9 +313,6 @@ func TestASendToAStoppedLegionAgentWhileTheDeployedStreamLacksTheHandoffSubjectA
 		t.Fatalf("%s: the stream holds %d hand-offs for %s, want none; the last: %s", what, count, agent, data)
 	}
 
-	// Step 2, the control: the same send, once the stream captures the hand-off subject again and
-	// the listener has read that, is handed off once, and costs the sender the one message the
-	// refused send left it.
 	rig.restore(t, original, handoff)
 	const again = "the same send after the restore"
 	handed := rig.sendFrom(t, sender, agent, nil)
@@ -433,34 +358,21 @@ func TestARoleSendKeptWhileTheDeployedStreamLacksTheKeptLaneAnswers503AndStoresN
 		what   = "a role send kept while the stream lacks the role's kept lane"
 	)
 	rig := newNotDeployedRig(t)
-	// The delivery configuration's clock is held to the give-up too (heldToTheGiveUp), so the
-	// keep's window (roleKeepPublishWindow) and its read of the role's holder
-	// (roleHolderReadTimeout) end when the bus answers them.
 	rig.deps.delivery.clock = heldToTheGiveUp(t)
 	kept, original := rig.narrowKeptLane(t, role)
 	baseline := rig.subscribe(t)
 
-	// Step 1: the refusal's answer and its one line, which names no sender, and nothing sent.
 	refused := rig.publishFrom(t, sender, contracts.RoleTopicPrefix+role, nil)
 	requireNotDeployedAnswer(t, what, refused, kept)
 	refused.requireUnnamed(t, what)
 	rig.requireNothingSent(t, baseline)
 
-	// Step 2, the control: the same send, once the stream captures the kept lane again and the
-	// listener has read that, is kept once, and costs the sender the one message the refused send
-	// left it.
 	rig.restore(t, original, kept)
 	rig.requireKeptOnce(t, "the same send after the restore", rig.publishFrom(t, sender, contracts.RoleTopicPrefix+role, nil), sender, role)
 }
 
-// notDeployedDispatchPrincipal is the principal these tests name as Dispatch's
-// (useDispatchPrincipal), the one whose sends may carry a role mark.
 const notDeployedDispatchPrincipal = "system:serviceaccount:dispatch:dispatch"
 
-// markedSendFrom is a send from sender to target marked with role, through rig's routes, under
-// notDeployedDispatchPrincipal's verified identity. It names sender as its source session and no
-// source, so the sender limit counts it as it counts an agent's message (senderLimit.take); a
-// send Dispatch makes under source dispatch is counted by no limit.
 func markedSendFrom(t *testing.T, rig *senderLimitRig, sender, target, role string) limitedAnswer {
 	t.Helper()
 	request := postJSON("/v1/messages/send", messageJSON(t, map[string]any{
@@ -490,22 +402,17 @@ func TestARoleMarkedSendKeptWhileTheDeployedStreamLacksTheKeptLaneAnswers503AndS
 		what   = "a role-marked send kept while the stream lacks the role's kept lane"
 	)
 	rig := newNotDeployedRig(t)
-	// The delivery configuration's clock is held to the give-up too (heldToTheGiveUp), so the keep's
-	// window (roleKeepPublishWindow) and its read of the role's holder (roleHolderReadTimeout) end
-	// when the bus answers them.
 	rig.deps.delivery.clock = heldToTheGiveUp(t)
 	useDispatchPrincipal(rig.deps, notDeployedDispatchPrincipal)
 	rig.live(t, target, nil)
 	kept, original := rig.narrowKeptLane(t, role)
 	baseline := rig.subscribe(t)
 
-	// Step 1: the refusal's answer and its one line, which names no sender, and nothing sent.
 	refused := markedSendFrom(t, rig.senderLimitRig, sender, target, role)
 	requireNotDeployedAnswer(t, what, refused, kept)
 	refused.requireUnnamed(t, what)
 	rig.requireNothingSent(t, baseline)
 
-	// Step 2, the control: the same send after the restore is kept once and costs the sender one.
 	rig.restore(t, original, kept)
 	rig.requireKeptOnce(t, "the same send after the restore", markedSendFrom(t, rig.senderLimitRig, sender, target, role), sender, role)
 }
@@ -543,11 +450,6 @@ func TestAKeepTheBusRefusesAfterTheWakeAnswers503AndCostsNothing(t *testing.T) {
 				role   = "not-deployed-late"
 			)
 			kept := bus.KeptRoleSubject(role)
-			// The listener client's own timers, its bound on an acknowledgement, the routes and the
-			// delivery configuration are held to the give-up (heldToTheGiveUp), so no answer the row
-			// reads ends at a bound on the machine's clock: the keep's read of the role's holder
-			// (roleHolderReadTimeout) among them. The configuration's clock is set before the row
-			// copies it.
 			rig := newSenderLimitRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 			rig.deps.clock = heldToTheGiveUp(t)
 			rig.deps.delivery.clock = heldToTheGiveUp(t)
@@ -556,7 +458,6 @@ func TestAKeepTheBusRefusesAfterTheWakeAnswers503AndCostsNothing(t *testing.T) {
 			publishes := 0
 			delivery.keepPublish = func(context.Context, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error) {
 				publishes++
-				// As internal/bus's subjectNotDeployed names it: the sentinel, the stream and the topic.
 				return bus.StoredAck{}, fmt.Errorf("%w (stream %s, topic %s)", bus.ErrSubjectNotDeployed, bus.Stream, kept)
 			}
 			rig.deps.delivery = &delivery
@@ -615,9 +516,6 @@ func TestAKeepNoJetStreamAnswersDuringANarrowingNoFreshReadConfirmsAnswers503And
 			)
 			what := path.name + " that no JetStream answered"
 			rig := newNotDeployedRigReading(t, time.Hour)
-			// The delivery configuration's clock is held to the give-up too (heldToTheGiveUp), so the
-			// keep's window (roleKeepPublishWindow) and its read of the role's holder
-			// (roleHolderReadTimeout) end when the bus answers them.
 			rig.deps.delivery.clock = heldToTheGiveUp(t)
 			kept := rig.narrowKeptLaneUnread(t, role)
 			exceptions := exceptionProbe(t, rig.harness.client)
@@ -663,11 +561,9 @@ func TestAPublishWhileTheDeployedStreamLacksATeamTopicAnswers503AndStoresNothing
 	original := rig.narrow(t, topic)
 	baseline := rig.subscribe(t)
 
-	// Step 1: the refusal's answer, its one line, and nothing sent.
 	requireNotDeployedAnswer(t, "a publish while the stream lacks the team topic", rig.publishFrom(t, sender, topic, nil), topic)
 	rig.requireNothingSent(t, baseline)
 
-	// Step 2, the control: a topic no stream captures and this build does not store keeps its 400.
 	adhocAnswer := rig.publishFrom(t, sender, adhoc, nil)
 	adhocAnswer.requireStatus(t, "a publish to a topic no stream captures", http.StatusBadRequest)
 	if !strings.HasPrefix(adhocAnswer.Error, "no stream subject captures "+adhoc) {
@@ -677,8 +573,6 @@ func TestAPublishWhileTheDeployedStreamLacksATeamTopicAnswers503AndStoresNothing
 		t.Fatalf("a publish to a topic no stream captures: Retry-After %q, want none", adhocAnswer.retryAfter)
 	}
 
-	// Step 3: the same publish, once the stream captures the topic again, is stored once, and the
-	// refused one cost the sender nothing.
 	rig.restore(t, original, topic)
 	rig.publishFrom(t, sender, topic, nil).requireStatus(t, "the same publish after the restore", http.StatusOK)
 	rig.requireStoredOnce(t, topic)
@@ -707,8 +601,6 @@ func TestARoleSendWhileTheDeployedStreamLacksItsHoldersAgentSubjectAnswers504And
 	)
 	agent := contracts.LegacyAgentSubject(holder)
 	rig := newNotDeployedRig(t)
-	// The routes run on the real clock in this row, since the row measures the send's window
-	// (publishDeliveryWindow, armed on the routes' clock) there: its verdict reads the wall clock.
 	rig.deps.clock = clock.Real()
 	claimRoleFor(t, rig.deps.registry, rig.deps.sessions, holder, role, nil)
 	forwards := rig.interceptForwards(func(_ int, forward func() (func() (bus.StoredAck, error), error)) (func() (bus.StoredAck, error), error) {
@@ -717,8 +609,6 @@ func TestARoleSendWhileTheDeployedStreamLacksItsHoldersAgentSubjectAnswers504And
 	original := rig.narrow(t, agent)
 	baseline := rig.lastSeq(t)
 
-	// Step 1: the 504 once the window has ended, after at least one forward, and its one line,
-	// which names the sender because the send cost it one.
 	started := time.Now()
 	answer := rig.publishFrom(t, sender, contracts.RoleTopicPrefix+role, nil)
 	elapsed := time.Since(started)
@@ -738,7 +628,6 @@ func TestARoleSendWhileTheDeployedStreamLacksItsHoldersAgentSubjectAnswers504And
 	}
 	answer.requireNamed(t, what, sender)
 
-	// Step 2: the stream stored nothing, on the holder's agent subject or elsewhere.
 	if got := rig.storedOn(t, agent); got != 0 {
 		t.Fatalf("%s: the stream holds %d messages on %s, want none", what, got, agent)
 	}
@@ -746,8 +635,6 @@ func TestARoleSendWhileTheDeployedStreamLacksItsHoldersAgentSubjectAnswers504And
 		t.Fatalf("%s: the stream's last sequence moved from %d to %d, want no message stored", what, baseline, after)
 	}
 
-	// Step 3: once the stream captures the subject again it still holds no late copy of the
-	// forward, and the sender's next message is refused for its rate: the 504 cost it its one.
 	rig.restore(t, original, agent)
 	if got := rig.storedOn(t, agent); got != 0 {
 		t.Fatalf("after the restore the stream holds %d messages on %s, want none", got, agent)

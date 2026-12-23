@@ -6,11 +6,8 @@ import (
 	"time"
 )
 
-// removedInBatchSpec holds one bullet list between two paragraphs.
 const removedInBatchSpec = "Intro.\n\n- old one\n- old two\n\nAfter.\n"
 
-// postEdits posts ops to an artifact's edits as the session, and answers the status, the code
-// and the error the route served.
 func postEdits(t *testing.T, handler http.Handler, artifactID string, ops []map[string]any) (int, string, string) {
 	t.Helper()
 	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{

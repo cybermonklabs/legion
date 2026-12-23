@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
-// claimTakesWindow is botWindow (newBotWindow) whose evaluator keeps WouldTake's answers
-// (mergebot.TakeCache) and loads the snapshot the merge bot judges, by explicit claims; asked
-// answers how many times the bot has read #1's issue results.
 func claimTakesWindow(t *testing.T) (*botWindow, func() int) {
 	t.Helper()
 	w := newBotWindow(t, mergebot.ModePrint)

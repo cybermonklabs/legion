@@ -35,8 +35,6 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			_, url := testnats.Start(t)
 			bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 			hold := testnats.StartHandshakeHold(t, url)
-			// Keep the publish's normal timer from winning. The write and the exit deadline
-			// are real. Bypassing publishQueuedMessage's cutoff keeps the call waiting.
 			publisher, err := bus.Connect([]string{hold.URL()}, bus.WithConnectInBackground(),
 				bus.WithSilentCutDetection(), bus.WithPublishAcknowledgementClock(clocktest.Held()))
 			if err != nil {
@@ -73,7 +71,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 				publishing <- goroutinetest.ID()
 				outcome, cutoff := queue("msg-1:send")
 				published <- result{outcome: outcome, cutoff: cutoff, at: time.Now()}
-				<-settling // The detached join must still wait for work after the publish.
+				<-settling
 			}
 			if row.detached {
 				served.detached.Go(run)
@@ -136,7 +134,6 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 				default:
 				}
 			} else {
-				// A later HTTP call or recipient must not take another publish wait after cutoff.
 				var late sendOutcome
 				var cutoff error
 				testnats.AnswersWithin(t, time.Second, "a publish started after the exit deadline", func() error {

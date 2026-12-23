@@ -109,7 +109,6 @@ func TestIssueCreationRequiresPersonOrIssueCreateWhenEnabled(t *testing.T) {
 	}
 }
 
-// issueCreateRowCounts reads the tables an issue creation can change in one database statement.
 func issueCreateRowCounts(t *testing.T, database *store.Store) map[string]int64 {
 	t.Helper()
 	var issues, issueLinks, graphNodes, graphTuples int64
@@ -138,9 +137,6 @@ func issueCreateRowCounts(t *testing.T, database *store.Store) map[string]int64 
 	}
 }
 
-// requireIssueCreateRefused requires response to be 403 ISSUE_CREATE_SCOPE_REQUIRED, its message
-// and its WWW-Authenticate challenge naming issue-create, and every table issueCreateRowCounts
-// reads in database to hold the rows it held in before.
 func requireIssueCreateRefused(t *testing.T, database *store.Store, response *httptest.ResponseRecorder, before map[string]int64) {
 	t.Helper()
 	requireRefused(t, response, http.StatusForbidden, apicode.IssueCreateScopeRequired.V1Name())
@@ -159,10 +155,6 @@ func requireIssueCreateRefused(t *testing.T, database *store.Store, response *ht
 	}
 }
 
-// requireCreateRefused serves the create request builds and requires requireIssueCreateRefused of
-// its answer. It reads the row counts once the server's background writes have landed and builds
-// the request after that, so a DPoP proof the request signs is fresh when it is served, and reads
-// them again once the writes the create started have landed.
 func (r *brokerTokenRig) requireCreateRefused(t *testing.T, request func() *http.Request) {
 	t.Helper()
 	awaitBackgroundWrites(t, r.served)
@@ -479,8 +471,6 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 		}
 	}
 
-	// access.CredentialCovers lets a token that names one project write in every public project,
-	// so these refusals come from the issue-create check's exact project comparison alone.
 	for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
 		for _, external := range []bool{false, true} {
 			t.Run(fmt.Sprintf("controller A refused in public project B %s external=%t", path, external), func(t *testing.T) {
@@ -552,7 +542,6 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 		}
 	})
 
-	// A personal token names no project, so no project binds its issue-create.
 	personalCreator := personalTokenHolding(t, rig.database, model.ScopeIssueCreate)
 	for _, target := range []string{projectA, projectB} {
 		for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {

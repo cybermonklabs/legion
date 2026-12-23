@@ -1,16 +1,4 @@
 # shellcheck shell=bash
-# packages/envoy/scripts/lib/daemon-release-gate-cases-listeners.sh
-#
-# The scenarios of the gate's --listeners leg: the listener pins of the envoy, envoy-cluster and
-# dispatch stacks, and the verdict each read gives. The VM hub's own scenarios are in
-# lib/daemon-release-gate-cases-vm-hub.sh and lib/daemon-release-gate-cases-vm-hub-archive.sh.
-# daemon-release-gate.test.sh runs this file in a process of its own through
-# lib/daemon-release-gate-group.sh, which sources the harness and the client fixtures first.
-# Do not run this file on its own.
-#
-# Negative control, run when this was written: make the gate read an index with
-# `{{json .Image.Config.Labels}}`, as a single image is read; every row below that expects a
-# comparison prints `UNKNOWN` instead, which is the blindness an index-shaped pin causes.
 # shellcheck disable=SC2154 # every variable read here is set by the harness or the group runner
 
 echo "case: --listeners, every listener index at or after the commit"
@@ -31,11 +19,6 @@ check "dispatch's server is read from envoyImage, under its own key" "$(has_line
 check "each real platform is read, and no attestation entry" \
   "$(grep -qF '(index .Image "linux/arm64")' "$calls" && grep -qF '(index .Image "linux/amd64")' "$calls" && lacks '(index .Image "unknown/unknown")' "$calls")"
 
-# The deployment requires dispatch's listenerImage (its dispatch/main.go loadSettings; its
-# pinListenerImage reads that key and no other), so a stack that sets none runs no listener this
-# gate can read. Reading the server's envoyImage in its place would open the gate on an image the
-# listener does not run, and for a configuration the deployment itself refuses; the server's image
-# is judged under dispatch-server alone.
 echo "case: --listeners, a dispatch stack with no listenerImage is UNKNOWN, never the server's image"
 new_case listeners-no-listener-pin
 listener_stacks "$envoy_pin" "$cluster_pin" "$server_pin"
@@ -97,15 +80,6 @@ run_gate -- --listeners "$commit"
 check "exits 3" "$(is "$status" 3)"
 check "refuses UNKNOWN naming the pin" "$(has_line "UNKNOWN: envoy: ${envoy_pin} is an index with no platform but unknown/unknown")"
 
-# sjawhar/legion is this repository under its name before the transfer, and the deployment records
-# the two names as one repository in the repositoryRenames of its Legion projects, the value the
-# daemon's ghrepo.Renames reads (packages/daemon/internal/ghrepo/renames.go). A build made under
-# the old name is a build of this repository: it is compared like any other, and refused only for
-# what the comparison says. A source no recorded pair makes one with this repository is still
-# refused by name, and an unreadable record is UNKNOWN rather than a guess either way.
-#
-# Negative control, run when this was written: drop the alias check from judge; the rows below
-# that record the pair print `GATE SHUT: envoy runs an image built from …` and make no compare.
 readonly renamed_fleet="    - key: INFRA
       replicas: 0
       repositoryRenames:
@@ -190,8 +164,6 @@ check "refuses UNKNOWN naming the file it could not read, never a guessed record
 check "makes no compare call for its revision" "$(lacks "...${other_rev}" "$calls")"
 check "still reads and compares envoy-cluster" "$(has_line "PASS: envoy-cluster runs ${ahead_rev} (ahead of ${commit})")"
 
-# daemon mode and --listeners read the same projects: where the deployment declares none, the rename
-# record is no record, and a pin built under the old name is UNKNOWN, never shut as built elsewhere.
 echo "case: --listeners, a pin built under the old name when the deployment declares no project"
 new_case listeners-renames-no-projects
 legion_stack "$renamed_fleet" example-other-legion
@@ -207,8 +179,6 @@ check "refuses UNKNOWN saying no project is declared, never GATE SHUT" \
   "$(has_line "UNKNOWN: envoy: built from ${old_name}, and the repository renames of ${deployment}'s Legion projects could not be read: ${deployment} declares no project: legion/projects/ does not exist, and legion/Pulumi.prod.yaml holds no ${legion_project}:projects list")"
 check "makes no compare call for its revision" "$(lacks "...${other_rev}" "$calls")"
 
-# An empty list is no declaration either: a deployment whose legion/Pulumi.prod.yaml lists no
-# project declares none, so its rename record is no record, in both modes.
 echo "case: an empty projects list declares no project"
 new_case empty-list
 legion_stack "    []"
@@ -274,9 +244,6 @@ check "exits 0" "$(is "$status" 0)"
 check "compares it and names the recorded rename" "$(has_line "PASS: LINUX runs ${ahead_rev} (ahead of ${commit})${renamed_note}")"
 check "the verdict is GATE OPEN" "$(last_line_is "GATE OPEN")"
 
-# In production the pair sits in a project's own file of legion/projects/, not in a list in
-# legion/Pulumi.prod.yaml: a rename record read from the list alone reads empty there, and shuts as
-# "built from" a build of this very repository.
 echo "case: a daemon built under the old name, the rename recorded in a project's file (production)"
 new_case daemons-renamed-files
 legion_settings

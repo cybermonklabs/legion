@@ -24,13 +24,10 @@ import (
 // failure of GitHub's own are.
 func TestHasCommitProvesAbsenceFromGitHubsNoCommitMessageAlone(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		status int
-		header map[string]string
-		body   string
-		// held is the answer HasCommit must give; errorText, unreadable and limited say which
-		// error must come with it, and an empty errorText with neither flag wants no error.
-		// errorEnd, when set, is the text that failed read's error must end with.
+		name       string
+		status     int
+		header     map[string]string
+		body       string
 		held       bool
 		unreadable bool
 		limited    bool
@@ -86,7 +83,6 @@ func TestHasCommitProvesAbsenceFromGitHubsNoCommitMessageAlone(t *testing.T) {
 			errorText: "status 500",
 		},
 		{
-			// StatusError's text ends at the status when GitHub answers no body (StatusText).
 			name:      "GitHub failed with no body",
 			status:    http.StatusInternalServerError,
 			errorText: "status 500",
@@ -140,8 +136,6 @@ func TestHasCommitProvesAbsenceFromGitHubsNoCommitMessageAlone(t *testing.T) {
 		})
 	}
 
-	// A deployment holding no App key has no client, and the read says so rather than that the
-	// repository does not hold the commit.
 	var none *Client
 	if held, err := none.HasCommit(context.Background(), "ghs_installation", "legion", "arch", mainCommit); held || !errors.Is(err, ErrNoAppKey) {
 		t.Fatalf("HasCommit without a client = %v, %v; want false and ErrNoAppKey", held, err)
@@ -154,7 +148,6 @@ func TestHasCommitProvesAbsenceFromGitHubsNoCommitMessageAlone(t *testing.T) {
 // 1 MiB limit.
 func TestCommitOnBranchReadsAComparisonWhoseFirstPagePassesTheLimit(t *testing.T) {
 	const baseCommit = "1111111111111111111111111111111111111111"
-	// Three hundred files whose patches are 4 KiB each put page 1 over the client's 1 MiB limit.
 	file := `{"patch":"` + strings.Repeat("x", 4096) + `"},`
 	files := strings.TrimSuffix(strings.Repeat(file, 300), ",")
 	if len(files) <= responseLimit {
@@ -216,9 +209,6 @@ func TestCommitOnBranchReadsAComparisonWhoseFirstPagePassesTheLimit(t *testing.T
 // validation failure, an endpoint GitHub has throttled) is GitHub's 422 alone; a 403 that is no
 // rate limit is ErrRepositoryUnreadable alone; and a rate limit is none of them.
 func TestCommitOnBranchTellsTheComparesNotFoundFromARefusal(t *testing.T) {
-	// The fixture holds GitHub's body alone, as it sent it for google/material-design-icons's
-	// compare 3.0.2...4.0.0 (page 2 of one commit), as every compare-*.json holds its body alone;
-	// the 422 GitHub sent it with is no part of the file, so the row sends it.
 	notAvailable := githubtest.ReadFixture(t, "compare-not-available.json")
 	for _, tc := range []struct {
 		name                 string
@@ -226,8 +216,7 @@ func TestCommitOnBranchTellsTheComparesNotFoundFromARefusal(t *testing.T) {
 		header               http.Header
 		body                 string
 		notFound, unreadable bool
-		// answered is a row CommitOnBranch answers "does not hold": false with no error.
-		answered bool
+		answered             bool
 	}{
 		{name: "NotFound", status: http.StatusNotFound, body: `{"message":"Not Found"}`, notFound: true, unreadable: true},
 		{name: "Forbidden", status: http.StatusForbidden, body: `{"message":"Resource not accessible by integration"}`, unreadable: true},

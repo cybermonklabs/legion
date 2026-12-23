@@ -32,14 +32,8 @@ import (
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
-// webhookTestSecret signs every delivery these tests send, on every route.
 const webhookTestSecret = "webhook-test-secret"
 
-// serveWebhookRoutes serves every webhook route the listener takes (webhook.Providers) on the
-// listener's HTTP server, behind an open webhook gate (openWebhooks), and returns its address,
-// publisher and refusal counters. It hands webhookRoutes the parsed configuration itself, so the
-// tests need not set the process environment and run beside each other; a provider the table
-// adds and this helper does not configure fails the helper, so no route goes unserved here.
 func serveWebhookRoutes(t *testing.T, bodyBudget int64, opts ...webhook.HandlerOption) (string, *slowBodyPublisher, *metrics.Registry) {
 	t.Helper()
 	for _, provider := range webhook.Providers() {
@@ -73,14 +67,12 @@ func serveWebhookRoutes(t *testing.T, bodyBudget int64, opts ...webhook.HandlerO
 	return ln.Addr().String(), publisher, refusals
 }
 
-// webhookAnswer is what a route answered one delivery.
 type webhookAnswer struct {
 	status     int
 	retryAfter string
 	body       string
 }
 
-// postWebhook sends body to path with headers and returns the answer.
 func postWebhook(t *testing.T, ctx context.Context, addr, path string, headers map[string]string, body []byte) webhookAnswer {
 	t.Helper()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+path, bytes.NewReader(body))
@@ -111,7 +103,6 @@ func hmacHex(secret string, parts ...string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// slackHeaders are the headers Slack sends with body, signed with secret at timestamp.
 func slackHeaders(secret string, timestamp time.Time, body []byte) map[string]string {
 	ts := strconv.FormatInt(timestamp.Unix(), 10)
 	return map[string]string{
@@ -121,7 +112,6 @@ func slackHeaders(secret string, timestamp time.Time, body []byte) map[string]st
 	}
 }
 
-// githubHeaders are the headers GitHub sends with a push delivery whose body secret signed.
 func githubHeaders(secret, delivery string, body []byte) map[string]string {
 	return map[string]string{
 		"X-GitHub-Delivery":   delivery,
@@ -217,9 +207,6 @@ func TestSlackURLVerificationIsAnsweredOnlyOnceItsSignatureChecks(t *testing.T) 
 	}
 }
 
-// holdGitHubBody opens a GitHub delivery to addr that declares a body of 1 MiB, sends sent bytes
-// of it and then sends nothing more, as a sender that stalls does, and returns its connection. The
-// test closes the connection to end the delivery.
 func holdGitHubBody(t *testing.T, addr string, sent int) net.Conn {
 	t.Helper()
 	conn, _ := startWebhookPOST(t, addr, "/webhook/github", map[string]string{
@@ -246,8 +233,6 @@ func TestEveryWebhookRouteReadsAgainstTheListenersOneBodyBudget(t *testing.T) {
 		webhook.WithSlackRoomWait(roomWait), webhook.WithSlackClock(slackClock))
 	holder := holdGitHubBody(t, addr, 4*budget)
 
-	// The sender's bytes reach the budget a moment after they are written, so a signed Slack
-	// request that publishes nothing (an app_rate_limited notice) is sent until one is refused.
 	notice := []byte(`{"type":"app_rate_limited","team_id":"T01234567","minute_rate_limited":1518467820}`)
 	ctx := testwait.Context(t)
 	probe := testwait.Until(t, "a Slack probe to be refused while a GitHub delivery holds the shared body budget", func() (webhookAnswer, bool) {
@@ -284,7 +269,6 @@ func TestEveryWebhookRouteReadsAgainstTheListenersOneBodyBudget(t *testing.T) {
 	}
 }
 
-// This response identifies bodybudget.ErrNoRoom, not a failed publish or an interrupted body read.
 func wantWebhookBodyRefusal(t *testing.T, delivery string, answer webhookAnswer) {
 	t.Helper()
 	if answer.status != http.StatusServiceUnavailable || answer.retryAfter == "" || answer.body != "webhook body budget full\n" {

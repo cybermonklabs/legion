@@ -39,9 +39,6 @@ func TestAClaimIsRenewedThroughThePacesWaitAtItsSlowest(t *testing.T) {
 	}
 }
 
-// latestWait is the latest a wait can start after the claim's last renewal: a claim
-// claimWindow-callBound-callSlack (45 s) old or older is renewed as the call is made. It is
-// computed from those constants, so it follows callBound's value rather than repeating it.
 const latestWait = claimWindow - callBound - callSlack - 100*time.Millisecond
 
 // A call the pace holds, from a claim old enough that the wait ends just before the wait's own
@@ -89,8 +86,6 @@ func TestAWrappedEmbedderIsStillPaced(t *testing.T) {
 	t.Run("a canary that meets an outage backs the pace off", func(t *testing.T) {
 		database := storetest.Open(t)
 		seedIssue(t, database, "WRAP", "WRAP-1", "Title of WRAP-1")
-		// The pace's wait before the canary runs on the queue's clock (Deps.Clock), which the row
-		// moves through it (runOnQueueClock).
 		queueClock := newQueueClock(t, database)
 		deps, wrapper := paced(Deps{Store: database, Clock: queueClock}, &fakeEmbedder{err: simulatedOutage{}})
 		pace := deps.pace.Interval()
@@ -107,11 +102,6 @@ func TestAWrappedEmbedderIsStillPaced(t *testing.T) {
 	})
 }
 
-// requireRenewedThroughThePacesWait backs deps' pace off to interval, then sends a call whose claim
-// was last renewed late before it. It requires each renewal through the pace's wait to come no
-// later than renewClaimInterval after the renewal before it, and the call to go out no later than
-// claimWindow less callBound less callSlack after the last, so a call run to callBound ends with
-// its claim no older than claimWindow less callSlack.
 func requireRenewedThroughThePacesWait(t *testing.T, deps Deps, interval, late time.Duration) {
 	t.Helper()
 	ctx := context.Background()
@@ -142,9 +132,6 @@ func requireRenewedThroughThePacesWait(t *testing.T, deps Deps, interval, late t
 	}
 }
 
-// backOffPace makes deps' pace hold its next call interval, as failing canaries back it off: a
-// first call, which deps' embedder must answer at once, takes the pace's one token, and the pace
-// is backed off to interval.
 func backOffPace(t *testing.T, deps Deps, interval time.Duration) {
 	t.Helper()
 	if _, err := deps.embedDocuments(context.Background(), []string{"first"}, nil); err != nil {
@@ -197,8 +184,6 @@ func TestAWaitWhoseRenewalsAreSlowStillEnds(t *testing.T) {
 	}
 }
 
-// passThrough wraps an embedder as a metrics or tracing wrapper would, counting the calls that
-// reach it.
 type passThrough struct {
 	embed.Embedder
 	calls int
@@ -209,13 +194,11 @@ func (p *passThrough) Embed(ctx context.Context, texts []string, inputType embed
 	return p.Embedder.Embed(ctx, texts, inputType)
 }
 
-// simulatedOutage is an embedder's error marked as an outage (embed.IsOutage), as Azure's 500 is.
 type simulatedOutage struct{}
 
 func (simulatedOutage) Error() string { return "simulated: the model service failed" }
 func (simulatedOutage) Outage() bool  { return true }
 
-// offsets is each of times as its distance from start.
 func offsets(times []time.Time, start time.Time) []time.Duration {
 	distances := make([]time.Duration, len(times))
 	for i, at := range times {

@@ -106,8 +106,6 @@ var (
 	lagMsField  = regexp.MustCompile(`\blag_ms=(-?\d+)`)
 )
 
-// newestLag returns the lag_ids and lag_ms of the newest LagMeasurement line in logged, and fails
-// the test when there is none.
 func newestLag(t *testing.T, logged *storetest.LockedLog) (ids, ms int64) {
 	t.Helper()
 	var last string

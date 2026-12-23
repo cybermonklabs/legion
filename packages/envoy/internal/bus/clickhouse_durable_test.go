@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// startClickHouseOwner starts a server and connects the stream's owner to it, logging to logs.
 func startClickHouseOwner(t *testing.T, logs *capturedLogs) *Client {
 	t.Helper()
 	_, uri := testnats.Start(t)
@@ -25,8 +24,6 @@ func startClickHouseOwner(t *testing.T, logs *capturedLogs) *Client {
 	return client
 }
 
-// durableFilters is every filter subject the deployed ClickHouse durable reads, sorted, and its
-// configuration.
 func durableFilters(t *testing.T, client *Client) ([]string, nats.ConsumerConfig) {
 	t.Helper()
 	info, err := client.JS().ConsumerInfo(Stream, ClickHouseDurable)
@@ -176,7 +173,6 @@ func TestTheCreateOfClickHousesDurableNeverUpdatesOneThatExists(t *testing.T) {
 	}
 }
 
-// toStrings is a decoded JSON array of strings, or nil.
 func toStrings(value any) []string {
 	items, _ := value.([]any)
 	var strings []string

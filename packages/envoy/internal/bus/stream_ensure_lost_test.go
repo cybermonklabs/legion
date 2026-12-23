@@ -34,9 +34,6 @@ func TestAStreamEnsureWhoseReadTheDropLostFinishesOnceTheConnectionIsBack(t *tes
 	t.Parallel()
 	uri := testnats.URL(t)
 	relay := testnats.StartUnansweredRelayOn(t, uri, streamInfoSubject)
-	// The keeper also puts the stream's age back, and the deployed subjects' refresh reads the
-	// stream on the subject the relay drops; a period past the row keeps the one to the ensure and
-	// the other out of the relay's count.
 	client, err := ConnectOwningStream([]string{relay.URL()},
 		answered(t, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour), WithRequestWait(untilGiveUp(t)))...)
 	if err != nil {
@@ -82,9 +79,6 @@ func TestAStreamEnsureWhoseReadTheDropLostFinishesOnceTheConnectionIsBack(t *tes
 			return reconnects, reconnects > before
 		})
 	}
-	// The first cut's reconnect runs the hooks, and the relay drops every read of the stream that
-	// run sends: however late the second cut comes, no resend of the first run (readAgain) is
-	// answered, so the first run cannot put the stream's age back.
 	relay.Arm(1 << 30)
 	reconnects := conn.Stats().Reconnects
 	relay.Drop()
@@ -97,11 +91,6 @@ func TestAStreamEnsureWhoseReadTheDropLostFinishesOnceTheConnectionIsBack(t *tes
 		t.Fatalf("the stream's age is back at %s before the second cut, so the row cannot tell the second run's ensure from the first's", age)
 	}
 
-	// The second cut drops the connection the first run's reads went out on, and only then does
-	// the relay pass every read: the links that carried them are closed before it does, and the
-	// first run's context ends once nats.go reports the drop (whileConnected). The hook is looked
-	// for from just before the cut, not from the moment the poll of the reconnect took, which can
-	// come after the ensure and the hook behind it.
 	cut := time.Now()
 	reconnects = conn.Stats().Reconnects
 	relay.Drop()

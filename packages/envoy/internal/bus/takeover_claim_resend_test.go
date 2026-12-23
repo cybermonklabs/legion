@@ -45,9 +45,6 @@ func TestATakeoverRecordResendThatMeetsAnotherClaimOnItsSubjectIsNoWrite(t *test
 	if _, err := other.WriteTakeoverRecordAt(ctx, bus.StoredTakeoverRecord{Subject: subject}, theirs); err != nil {
 		t.Fatalf("store the other claim's takeover record: %v", err)
 	}
-	// A plain subscriber on the subject receives every send the server takes there, stored or
-	// refused, so the row knows the claimant's first send reached the server before it cuts the
-	// claimant's connection.
 	sent := make(chan *nats.Msg, 4)
 	if _, err := other.Connection().ChanSubscribe(subject, sent); err != nil {
 		t.Fatalf("watch %s: %v", subject, err)

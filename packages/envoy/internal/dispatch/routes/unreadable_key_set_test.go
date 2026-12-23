@@ -17,19 +17,14 @@ import (
 func TestSignInCallbackAnswersAnUnreadableKeySet503(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		name string
-		// spoil changes the issuer after the sign-in has started and before its callback.
+		name   string
 		spoil  func(t *testing.T, issuer *oidctest.Issuer)
 		status int
 	}{
 		{"unreadable", func(_ *testing.T, issuer *oidctest.Issuer) {
-			// The start discovered the issuer and read no key set: the code flow reads its keys
-			// for the first ID token it checks, the callback's.
 			issuer.FailKeys(http.StatusServiceUnavailable)
 		}, http.StatusServiceUnavailable},
 		{"refused", func(t *testing.T, issuer *oidctest.Issuer) {
-			// Under the published key's own id, so the key set resolves and only the signature
-			// fails.
 			issuer.EnableCodeFlow(oidctest.NewKey(t, "signing-key"), rigClientID, "dispatch-secret", "http://dispatch.test/auth/callback")
 		}, http.StatusBadGateway},
 	} {

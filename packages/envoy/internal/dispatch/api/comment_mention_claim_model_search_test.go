@@ -19,18 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The sender claim model's search (TestTheMentionSenderClaimModel; comment_mention_claim_model_test.go
-// and the run, steps and checks files beside it hold the model itself): the key a run's state is
-// known by, the walks that take every step of every state a variant reaches, each walk a run in a
-// bubble of its own, the breadth-first reading of the graph they drew, and the test that runs the
-// sender as built and its control.
-
-// key is the run's state as the search keys on it: every claim in play named by its order among
-// them and its age up to a lease and a slot, then the model's rows, the sender's goroutines in the
-// order they started - with what each holds in its own variables, the lane it serves, the send it
-// carries and an answer it has not acted on yet - their tries, the refresh, the sweep's hand-offs
-// and the park timer, and the sender's maps. It is written into the run's own buffer, which the
-// next key overwrites.
 func (r *cmRun) key() []byte {
 	r.lock.Mutex.Lock()
 	defer r.lock.Mutex.Unlock()
@@ -56,12 +44,6 @@ func (r *cmRun) key() []byte {
 		k.claim(row.created)
 		k.claim(row.claim)
 	}
-	// A goroutine as it can still act: the refresh by the slot it started in, which holds time
-	// back; a lane goroutine by its lane and its park's pending timer, and, away from next, by
-	// whether the try of the send it carries answered and by that send. At next a lane goroutine
-	// holds nothing else (serve's item is next's to hand it), so the key carries nothing else of
-	// it there: whatever it last carried is history no later step reads, and two runs that differ
-	// only in it are one state.
 	k.int(len(r.gs))
 	for _, g := range r.gs {
 		at := "statement"
@@ -131,9 +113,6 @@ func (r *cmRun) key() []byte {
 	if r.timer != nil {
 		k.bool(r.timer.began < r.slot)
 	}
-	// Each attempt's lost count is keyed as how many re-reads in flight named it under another
-	// count, which is all claimKnown and rereadUnsure compare. The sender holds only the two
-	// comments' attempts, so each is keyed in the comments' order.
 	reads := r.readsInFlight()
 	k.int(len(r.sender.held))
 	written := 0
@@ -158,8 +137,6 @@ func (r *cmRun) key() []byte {
 	if written != len(r.sender.held) {
 		r.failModel("the sender holds an attempt of neither comment: %v", r.sender.held)
 	}
-	// The sender's lanes and waits in the order of their keys, so two runs that hold the same ones
-	// write them the same.
 	k.lanes = k.lanes[:0]
 	for lane := range r.sender.lanes {
 		k.lanes = append(k.lanes, lane)
@@ -192,14 +169,8 @@ func (r *cmRun) key() []byte {
 	return k.done(r)
 }
 
-// cmKey is the buffer a run's key is written into: each field as bytes of its own, every list
-// and string after its length, so no two states write one key, and each claim as two bytes that
-// done fills in once every claim is written - its order among the claims the key writes and its
-// age - so the key names the claims it writes, and only those, as the code compares them.
 type cmKey struct {
-	b []byte
-	// at is where each claim written is in b, and claims each claim; order is done's scratch,
-	// and lanes key's.
+	b             []byte
 	at            []int
 	claims, order []time.Time
 	lanes         []laneKey
@@ -222,7 +193,6 @@ func (k *cmKey) str(s string) {
 	k.b = append(k.b, s...)
 }
 
-// claim writes claim's two bytes: none, or the place done fills in.
 func (k *cmKey) claim(claim time.Time) {
 	if claim.IsZero() {
 		k.b = append(k.b, 0xff, 0xff)
@@ -233,7 +203,6 @@ func (k *cmKey) claim(claim time.Time) {
 	k.b = append(k.b, 0, 0)
 }
 
-// named writes claims, each by its comment, in the comments' order.
 func (k *cmKey) named(claims []mentionClaim) {
 	k.int(len(claims))
 	for c, comment := range cmComments {
@@ -246,7 +215,6 @@ func (k *cmKey) named(claims []mentionClaim) {
 	}
 }
 
-// read writes a re-read: the claims it names, whether it ran, and what it found.
 func (k *cmKey) read(read *cmRead) {
 	k.bool(read != nil)
 	if read != nil {
@@ -256,8 +224,6 @@ func (k *cmKey) read(read *cmRead) {
 	}
 }
 
-// send writes a send as the sender reads it: its comment and claim, what it last waited behind,
-// and whether it was stamped as waiting and warned of, which a late WARN reads (reportLate).
 func (k *cmKey) send(s mentionSend) {
 	k.str(s.comment.ID)
 	k.claim(s.claimed)
@@ -274,7 +240,6 @@ func (k *cmKey) lane(lane laneKey) {
 	k.bool(lane.held)
 }
 
-// done fills in each claim's two bytes and answers the key.
 func (k *cmKey) done(r *cmRun) []byte {
 	k.order = append(k.order[:0], k.claims...)
 	slices.SortFunc(k.order, time.Time.Compare)
@@ -305,8 +270,6 @@ func cmLaneOrder(a, b laneKey) int {
 	return 1
 }
 
-// cmResult is what one search found: the states it reached, the longest run, and, by check, how
-// many states broke it first and the trace of the first of them, a shortest one.
 type cmResult struct {
 	variant  cmVariant
 	periods  int
@@ -323,9 +286,6 @@ func (r cmResult) String() string {
 		r.found["lapsed"], r.duration.Round(time.Millisecond))
 }
 
-// cmVisit is what one run came to: the SHA-256 of its state's key, the checks its last step broke,
-// the steps it may take next and their digest (cmStepsDigest), the model's own fault, if any, and,
-// from a run with its trace on, the run's trace.
 type cmVisit struct {
 	key          [sha256.Size]byte
 	fault        string
@@ -334,18 +294,12 @@ type cmVisit struct {
 	digest       uint64
 }
 
-// visit reads the run's key before its fault, since the key can fail the model.
 func (r *cmRun) visit() cmVisit {
 	key := sha256.Sum256(r.key())
 	enabled := r.enabled()
 	return cmVisit{key: key, fault: r.fault, fresh: r.fresh, enabled: enabled, digest: cmStepsDigest(enabled), trace: r.trace}
 }
 
-// cmStepsDigest is a 64-bit FNV-1a digest of steps, each step's kind, comment and goroutine in
-// turn. A state's node keeps it, so that every run at the state is held to the steps the first run
-// there had, not only to as many: the search keeps a state's edges by their place in its list of
-// steps, and two lists of one length with other steps in them would have one step taken twice
-// and another never, with every edge filled and nothing failing.
 func cmStepsDigest(steps []cmStep) uint64 {
 	digest := uint64(14695981039346656037)
 	for _, step := range steps {
@@ -359,7 +313,6 @@ func cmStepsDigest(steps []cmStep) uint64 {
 	return digest
 }
 
-// cmVisitOf replays steps in a bubble of its own, writing the run's trace when tracing.
 func cmVisitOf(t *testing.T, v cmVariant, periods int, steps []cmStep, tracing bool) (visit cmVisit) {
 	synctest.Test(t, func(*testing.T) {
 		r := newCmRun(v, periods, tracing)
@@ -372,13 +325,8 @@ func cmVisitOf(t *testing.T, v cmVariant, periods int, steps []cmStep, tracing b
 	return visit
 }
 
-// cmKinds is every check a step may break, each one bit of cmEdge.fresh: cmChecks, and the order
-// after a lapsed claim that the table counts apart (deliver). cmExplore refuses more kinds than
-// the bits hold.
 var cmKinds = append(slices.Clip(cmChecks), "lapsed")
 
-// cmKindBits is kinds as their bits in cmKinds. A kind cmKinds does not name panics, naming it,
-// rather than count nothing.
 func cmKindBits(kinds []string) uint8 {
 	var bits uint8
 	for _, kind := range kinds {
@@ -391,11 +339,6 @@ func cmKindBits(kinds []string) uint8 {
 	return bits
 }
 
-// cmNode is one state the search reached: the state and its step that the shortest road a run has
-// taken to it so far ends with, which every replay of this state retraces, and that road's length
-// when it was taken, always more than its parent's, so the road ends at the start; where its steps'
-// edges begin in cmSearch.edges, how many it has, how many of them runs have taken, and their
-// digest (cmStepsDigest).
 type cmNode struct {
 	parent       int32
 	step         cmStep
@@ -403,11 +346,9 @@ type cmNode struct {
 	road         int32
 	digest       uint64
 	steps, taken uint8
-	pending      int32 // index in the heap, or -1 once all steps are reserved
+	pending      int32
 }
 
-// cmPending orders states with unreserved steps by replay length, then by discovery order.
-// The model has to replay a road to resume a state, so give the cheaper roads a worker first.
 type cmPending struct {
 	ids   []int32
 	nodes *[]cmNode
@@ -440,16 +381,11 @@ func (p *cmPending) Pop() any {
 	return id
 }
 
-// cmEdge is one step a state may take: the state it reaches, -1 until a run takes it, and the
-// checks the step broke that its run had not broken before, by their bits in cmKinds.
 type cmEdge struct {
 	to    int32
 	fresh uint8
 }
 
-// cmSearch is one variant's search under way: every state reached, by its key's SHA-256, with its
-// steps; the states with a step no run has taken yet, shortest replay first; how many walks are
-// under way and how many workers wait for a state to walk from; and what stopped the search early.
 type cmSearch struct {
 	t       *testing.T
 	v       cmVariant
@@ -465,9 +401,7 @@ type cmSearch struct {
 	stopped bool
 
 	walks, replayed int64
-	// failure is the model's own fault, which fault says, or a run that reached another state than
-	// the one it retraced; key is the faulting run's.
-	failure struct {
+	failure         struct {
 		message string
 		fault   bool
 		steps   []cmStep
@@ -475,7 +409,6 @@ type cmSearch struct {
 	}
 }
 
-// stop ends the search at its first failure.
 func (s *cmSearch) stop(message string, fault bool, steps []cmStep, key [sha256.Size]byte) {
 	if !s.stopped {
 		s.stopped = true
@@ -484,7 +417,6 @@ func (s *cmSearch) stop(message string, fault bool, steps []cmStep, key [sha256.
 	s.more.Broadcast()
 }
 
-// path is the steps from the start to state id that every replay of it takes.
 func (s *cmSearch) path(id int32) []cmStep {
 	var steps []cmStep
 	for ; id != 0; id = s.nodes[id].parent {
@@ -494,13 +426,6 @@ func (s *cmSearch) path(id int32) []cmStep {
 	return steps
 }
 
-// reach is the state of visit, which a run reached from parent by step, by the steps of road: a
-// state reached before must have the same steps (its digest, cmStepsDigest), and takes this road
-// when it is shorter than the one it had; a new one joins the queue. Every replay of a state takes
-// its road, and every road to a state reaches it, since the key is all that a run's future depends
-// on (walk), so a shorter road is a shorter replay: a state a walk reached first is often far
-// deeper on that walk's road than on another. A run that breaks either rule stops the search, with
-// road for its traced replay, and reach records nothing of it.
 func (s *cmSearch) reach(parent int32, step cmStep, visit cmVisit, road []cmStep) int32 {
 	var length int32
 	if parent >= 0 {
@@ -540,7 +465,6 @@ func (s *cmSearch) reach(parent int32, step cmStep, visit cmVisit, road []cmStep
 	return id
 }
 
-// take is a step of state id no run has taken yet, which the caller's run now takes.
 func (s *cmSearch) take(id int32) (int, bool) {
 	node := &s.nodes[id]
 	if node.taken == node.steps {
@@ -553,8 +477,6 @@ func (s *cmSearch) take(id int32) (int, bool) {
 	return int(node.taken) - 1, true
 }
 
-// next is the state with the shortest road and a step no run has taken, and that step. It waits
-// while a walk under way may still reach one, and answers false when none can or the search stops.
 func (s *cmSearch) next() (int32, int, bool) {
 	for !s.stopped {
 		if s.pending.Len() > 0 {
@@ -578,9 +500,6 @@ func (s *cmSearch) next() (int32, int, bool) {
 	return 0, 0, false
 }
 
-// work walks from the cheapest state with a step no run has taken until no state has one. It holds
-// the search's lock except while it walks, and takes no deferred unlock: a walk that panics, as a
-// bubble that deadlocks does, would have it unlock a mutex it does not hold and hide the panic.
 func (s *cmSearch) work() {
 	s.mu.Lock()
 	var walks, replayed int64
@@ -606,18 +525,10 @@ func (s *cmSearch) work() {
 	}
 }
 
-// walk replays steps, state from's road, in a bubble of its own, which must reach that state again,
-// and takes its step j; then, from each state it reaches, a step no run has taken yet, until it
-// reaches a state whose steps runs have all taken. A run that reached a state by another road than
-// the one a replay takes is as good a run there, since the key is all that a run's future depends
-// on - which the search's merging of the two states already rests on, and which each replay
-// checks.
 func (s *cmSearch) walk(from int32, steps []cmStep, j int) {
 	synctest.Test(s.t, func(*testing.T) {
 		r := newCmRun(s.v, s.periods, false)
 		defer r.shutdown()
-		// road is every step this run took, which a failure replays with its trace on; steps is
-		// this walk's own (path).
 		road := steps
 		for _, step := range steps {
 			r.apply(step)
@@ -664,8 +575,6 @@ func (s *cmSearch) walk(from int32, steps []cmStep, j int) {
 	})
 }
 
-// cmTracedPicks replays, with its trace on, the run that takes the picks-th step of each state in
-// turn, and answers its visit.
 func cmTracedPicks(t *testing.T, v cmVariant, periods int, picks []int) (visit cmVisit) {
 	synctest.Test(t, func(*testing.T) {
 		r := newCmRun(v, periods, true)
@@ -683,20 +592,6 @@ func cmTracedPicks(t *testing.T, v cmVariant, periods int, picks []int) (visit c
 	return visit
 }
 
-// cmExplore searches every state of v within periods. No run can be copied - the sender's
-// goroutines are in it - so a state's every step needs a run at that state, and a run at a state
-// is a replay of steps from the start: a search that replays a run for each step of each state,
-// breadth first, takes about as many steps as the edges times their depth. Instead each run walks
-// on from the state its step reaches as long as that state has a step no run took yet, and only a
-// walk that reaches a state whose steps are all taken ends, so a replay is made for each such end
-// rather than for each step, and it takes the shortest road the walks have found to its state
-// (reach). At most 16 walk at once. The walks find every state and every step in an order of
-// their own, so the graph they draw is then read breadth first, each state's steps in the order
-// the model gives them, as one breadth-first search would have found them: the first trace of
-// each check is a shortest one and the same on every run, and the states that broke a check first
-// are counted where that search would count them. The search keeps a state's SHA-256 rather than
-// its key, and replays with its trace on only the run that first breaks a check, or that fails
-// the model; the replay must reach the same state.
 func cmExplore(t *testing.T, v cmVariant, periods int) cmResult {
 	began := time.Now()
 	if len(cmKinds) > 8 {
@@ -728,8 +623,6 @@ func cmExplore(t *testing.T, v cmVariant, periods int) cmResult {
 		}
 		t.Fatalf("%s, after:\n\t%s", f.message, strings.Join(visit.trace, "\n\t"))
 	}
-	// The breadth-first reading: depth is each state's distance from the start, and via the state
-	// and the step breadth-first order first reached it by.
 	depth := make([]int32, len(s.nodes))
 	via := make([][2]int32, len(s.nodes))
 	for i := range depth {
@@ -818,17 +711,13 @@ func TestTheMentionSenderClaimModel(t *testing.T) {
 	type modelRun struct {
 		v       cmVariant
 		periods int
-		// breaks is what a control must break; nil for the sender as built, which must break none.
-		breaks []string
+		breaks  []string
 	}
 	runs := []modelRun{
 		{v: cmAsBuilt, periods: 3},
 		{v: cmBlindRepair, periods: 3, breaks: []string{"stale"}},
 	}
 	if os.Getenv("ENVOY_MENTION_ORDER_MODEL") == "full" {
-		// A claim lapses only after a lease with no committed refresh, and the sweep then takes
-		// its attempt: four periods reach that, the control's refresh writing the lapsed claim
-		// again, and a hand-off landing after a send's retry check.
 		runs = append(runs,
 			modelRun{v: cmOutage, periods: 4},
 			modelRun{v: cmLapseBlindStatements, periods: 4, breaks: []string{"stale", "dropped", "order"}},

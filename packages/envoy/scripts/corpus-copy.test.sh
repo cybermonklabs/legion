@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Exercise source selection, migration input and COPY filtering without starting PostgreSQL
-# or contacting the network. The seeded round trip exercises the catalog SQL on PostgreSQL.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -91,8 +89,6 @@ for tool in curl gunzip psql initdb pg_ctl createdb pg_config dispatch-migrate; 
   ln -s tool "$work/bin/$tool"
 done
 
-# The real fixture has all its versions. The fake migrations know a middle version that
-# this test night lacks, so applying through the highest would apply one version too many.
 make_versions() {
   local directory=$1
   shift
@@ -102,8 +98,6 @@ make_versions() {
 for version in 1 2 3; do touch "$work/migrations/$version.up.sql"; done
 whole="$work/nights/2026-01-01"
 partial="$work/nights/2026-01-02"
-# A remote executor hands the fixture in read-only (#11353), and every night below is a copy of
-# this one whose files the test then writes, so the copy is made writable first.
 cp -R -- "$fixture/pgdump" "$whole" && chmod -R u+w -- "$whole" || exit 1
 make_versions "$whole" 1 3
 cp -R -- "$whole" "$partial"
@@ -297,7 +291,6 @@ COPY_TEST_EMAIL=other@example.invalid run_copy --source gs://example-bucket/dump
 pass
 
 case_name='a bucket lists every page and downloads only the selected tables by generation'
-# This case restores the unmodified pg_dump version list, without using the real catalog.
 while IFS=$'\t' read -r version _; do
   [[ $version =~ ^[0-9]+$ ]] || continue
   touch "$work/migrations/$version.up.sql"

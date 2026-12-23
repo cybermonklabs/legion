@@ -17,9 +17,7 @@ func TestALineQuotesAndEscapesTheHubsNamesAndValues(t *testing.T) {
 	const stream = "ENVOY_MEASURE"
 	set := json.RawMessage(`"set"`)
 	for _, row := range []struct {
-		name string
-		// field is the difference's field and value the hub's JSON value of it; shownField and
-		// shownValue are how a line shows them.
+		name              string
 		field, shownField string
 		value             json.RawMessage
 		shownValue        string

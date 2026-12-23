@@ -25,8 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// rawInterests is the interest bucket on conn as a raw handle, which reads what is stored with
-// no reassembly of its own.
 func rawInterests(t *testing.T, conn *natsgo.Conn) natsgo.KeyValue {
 	t.Helper()
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -40,7 +38,6 @@ func rawInterests(t *testing.T, conn *natsgo.Conn) natsgo.KeyValue {
 	return kv
 }
 
-// requireTopics fails the test unless item holds exactly want, in the sorted order a write stores.
 func requireTopics(t *testing.T, what string, item Interest, want []string) {
 	t.Helper()
 	if !slices.Equal(item.Topics, want) {
@@ -250,8 +247,6 @@ func TestAReaderDuringRewritesGetsOneWholeRecord(t *testing.T) {
 		wg.Go(func() {
 			for ctx.Err() == nil {
 				item, ok, err := read()
-				// The read is weighed before the lock, which guards the counts alone, so a reader
-				// comparing hundreds of topics never holds up the others' counts or the wait's look.
 				var failure string
 				isSmall, isLarge := false, false
 				switch {
@@ -277,15 +272,10 @@ func TestAReaderDuringRewritesGetsOneWholeRecord(t *testing.T) {
 					got.large++
 				}
 				mu.Unlock()
-				// The cache's reader reads from memory and never waits, so it hands the processor on
-				// after each read: the writes, the watcher and the server it reads run in this
-				// process, and a reader that kept a processor to itself would slow the very steps
-				// the waits below are for.
 				runtime.Gosched()
 			}
 		})
 	}
-	// The readers stop before the registries they read do, should the test end early.
 	t.Cleanup(func() {
 		stop()
 		wg.Wait()
@@ -299,14 +289,6 @@ func TestAReaderDuringRewritesGetsOneWholeRecord(t *testing.T) {
 		}
 		return counted
 	}
-	// readAgain waits until every reader has read what, the record the write just before it stored:
-	// each reader's count of that record (count) has risen past before, read ahead of that write.
-	// A reader reads one read at a time, and no read of it answers a record older than its last one
-	// did (a bucket read answers what the bucket holds as it reads, and a cache moves only forward).
-	// So once every reader has read the record a write replaced, which the readAgain before that
-	// write waited for, a count that rose since is a read of the record the write stored; and the
-	// first grow's large record is the first any reader can count. A reader that met a failure
-	// fails the test at once.
 	readAgain := func(what string, before map[string]int, count func(*reading) int) {
 		t.Helper()
 		testwait.Until(t, "every reader to read "+what, func() (string, bool) {
@@ -407,19 +389,11 @@ func TestAWriteStoppedAtAnyStepLeavesTheOldRecordServedAndItsChunksCollected(t *
 	if len(orphans) == 0 {
 		t.Fatalf("the stopped writes left no chunk behind, want the chunks they wrote: %v", left)
 	}
-	// The chunks no record names are the five the write stopped between its chunks and its manifest
-	// left: the write stopped between two chunks deleted the one chunk it wrote, and the write past
-	// its bound deleted all of its own (kvchunk.Write). The copy took each of the five while the
-	// clock still stood at its start, before the last stopped write moved it, and a chunk keeps the
-	// moment the copy first took it through every later read of the bucket (kvchunk.Chunks), so each
-	// was taken at registryClockStart.
 
-	// A write bound past the clock's start, inside the grace for every chunk the copy holds.
 	clock.Set(registryClockStart.Add(kvchunk.WriteBound))
 	if collected, err := reg.collectInterestChunks(t.Context()); err != nil || collected != 0 {
 		t.Fatalf("a collection inside the grace collected %d chunks (%v), want none", collected, err)
 	}
-	// A minute past the grace of every chunk no record names, each taken at the clock's start.
 	clock.Set(registryClockStart.Add(kvchunk.Grace + time.Minute))
 	reg.watcher.Disconnected()
 	if collected, err := reg.collectInterestChunks(t.Context()); err != nil || collected != 0 {
@@ -474,7 +448,6 @@ func TestAnInterestChunkCollectionBehindTheBucketSkipsAndWarns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Use the chunk writer but publish its manifest only once the copy can join it.
 	var manifest []byte
 	written, err := kvchunk.Write(ctx, kv, id, record, nil, kvchunk.Layout{}, func(_ context.Context, _ bus.KeyValue, head []byte) (uint64, error) {
 		manifest = head
@@ -603,9 +576,6 @@ func TestAnInterestWriteForASessionIDInTheChunkKeysIsRefused(t *testing.T) {
 	}
 }
 
-// racingHeadKeyValue is the interest bucket with race run once, just before the first
-// compare-and-swap of key's record is sent: another writer storing the record between a write's
-// read and its manifest, so the bucket refuses that manifest.
 type racingHeadKeyValue struct {
 	natsgo.KeyValue
 	key   string
@@ -682,8 +652,6 @@ func TestAFencedDeleteOfAChunkedRecordLeavesNoChunk(t *testing.T) {
 	}
 	requireNoKey("an unsubscribe of every topic")
 
-	// Seed an earlier row with only private topics. Its wildcard lets the chunk manifest
-	// carry a compact view, but a current registration would refuse the topics.
 	const gone = "ses_reaped"
 	staleTopics := kvchunktest.Topics("reaped", 400)
 	for i := range staleTopics {
@@ -709,10 +677,6 @@ func TestAFencedDeleteOfAChunkedRecordLeavesNoChunk(t *testing.T) {
 	requireNoKey("the reaper's delete")
 }
 
-// laggingCopyKeyValue is the interest bucket as a copy of its stream that is behind the leader
-// answers a direct get: it has not applied the chunks a write stored a moment ago, so a direct get
-// of one answers that it is not there (bus.KeyValue.Get says why a direct get can be answered by
-// such a copy).
 type laggingCopyKeyValue struct{ natsgo.KeyValue }
 
 func (kv laggingCopyKeyValue) Get(key string) (natsgo.KeyValueEntry, error) {
@@ -741,8 +705,6 @@ func TestAChunkedRecordReadsWholeWhereADirectGetOfItsChunksWouldMissThem(t *test
 	requireTopics(t, "the record read past a lagging copy", row, sortedTopics(topics))
 }
 
-// deleteFailingKeyValue is the interest bucket whose deletes of key fail as a bus that stopped
-// answering does.
 type deleteFailingKeyValue struct {
 	natsgo.KeyValue
 	key string
@@ -779,9 +741,6 @@ func TestAReaperPassCollectsChunksWhenItsReapFailed(t *testing.T) {
 	if len(kvchunktest.LiveChunkKeys(t, kv)) == 0 {
 		t.Fatal("the write whose manifest failed left no chunk, so there is nothing to collect")
 	}
-	// useKV waits for its watcher's read of the bucket, so from here the cache's copy follows the
-	// bucket and holds every chunk the failed write left, each from the fake's start, which is all
-	// a pass judges them by (collectInterestChunks).
 	useKV(t, reg, deleteFailingKeyValue{KeyValue: legacy, key: "ses_dead"})
 	fake.Advance(InterestReapAllowance(InterestReapGrace) + kvchunk.Grace)
 	if _, err := reg.Reap(t.Context(), func(string) (bool, error) { return false, nil }, interestLastWrite(reg), InterestReapGrace); err == nil {
@@ -806,9 +765,6 @@ func TestAReaperPassCollectsChunksWhenItsReapFailed(t *testing.T) {
 	}
 }
 
-// headRefusingKeyValue is the interest bucket whose writes of key's record the server refuses, as a
-// stream past its storage bound refuses a message (JetStream's insufficient resources), so a write
-// of that record stops at its head with an answer the server gave.
 type headRefusingKeyValue struct {
 	natsgo.KeyValue
 	key string
@@ -893,11 +849,6 @@ func TestTheChunkCopysFenceStaysBoundedAcrossRewrites(t *testing.T) {
 	if live == 0 {
 		t.Fatal("the bucket holds no chunk, so the case rewrote no chunked record")
 	}
-	// The fence fills only from what the watcher delivers, and the watcher delivers the bucket's
-	// messages in their order. So once it has delivered a row stored after the last rewrite, it has
-	// delivered every chunk and every delete the rewrites stored, and the fence holds what they
-	// leave it. The row is stored straight to the bucket, not through the registry, so only the
-	// watcher brings it to the copy (awaitInterestApplied).
 	revision := putInterest(t, kv, Interest{SessionID: "ses_after_the_rewrites", MachineID: "m1", Topics: []string{"notifications.team.after"}}, reg.now)
 	awaitInterestApplied(t, reg, "ses_after_the_rewrites", revision)
 	reg.mu.RLock()

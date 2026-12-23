@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipherclient/tokentransport_test.go
-
 package cipherclient
 
 import (
@@ -99,15 +97,12 @@ func TestATokenTransportPresentsTheLiveTokenWhileARenewalHangs(t *testing.T) {
 	var hang sync.Once
 	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
 		if n == 0 {
-			// Two minutes: live through every request below, whatever the hung renewal does.
 			return 200, map[string]any{"access_token": "token-0", "token_type": "DPoP", "expires_in": 120}
 		}
 		hang.Do(func() { close(hanging) })
 		<-release
 		return 503, map[string]any{"error": "unavailable"}
 	})
-	// The stub's server waits for its handlers when it closes, so the hung trade is released first:
-	// this cleanup, registered after the stub's own, runs before it.
 	t.Cleanup(func() { close(release) })
 	var mu sync.Mutex
 	var presented []string
@@ -124,8 +119,6 @@ func TestATokenTransportPresentsTheLiveTokenWhileARenewalHangs(t *testing.T) {
 	if _, err := client.Token(t.Context()); err != nil {
 		t.Fatalf("Token: %v", err)
 	}
-	// The renewal loop trades at once, as it does on its first pass whatever the token in hand,
-	// and hangs there.
 	go func() { _ = client.Run(t.Context(), func(context.Context, *Token) error { return nil }) }()
 	testwait.Receive(t, "the renewal loop's trade to reach the broker", hanging)
 
@@ -184,8 +177,6 @@ func TestATokenTransportWithNoBaseSendsOnTheDefaultTransport(t *testing.T) {
 		mu.Unlock()
 		_, _ = io.WriteString(w, `{"kind":"agent"}`)
 	})
-	// NewTokenTransport reads http.DefaultTransport as it is built, so the count goes in before it,
-	// and after the servers, so that the restore runs before they close (t.Cleanup runs last first).
 	saved := http.DefaultTransport
 	var carried atomic.Int64
 	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -193,8 +184,6 @@ func TestATokenTransportWithNoBaseSendsOnTheDefaultTransport(t *testing.T) {
 		return saved.RoundTrip(r)
 	})
 	t.Cleanup(func() { http.DefaultTransport = saved })
-	// Only the presented request takes the nil base: the client trades on a transport of the
-	// test's own.
 	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), HTTP: &http.Client{Transport: ownTransport(t)}})
 	if err != nil {
 		t.Fatal(err)
@@ -223,7 +212,6 @@ func TestATokenTransportWithNoBaseSendsOnTheDefaultTransport(t *testing.T) {
 	}
 }
 
-// presentTo sends GET target through caller, answering the status and the body.
 func presentTo(t *testing.T, caller *http.Client, target string) (int, string) {
 	t.Helper()
 	response, err := caller.Get(target)

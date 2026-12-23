@@ -12,9 +12,6 @@ import (
 // error. Its text begins with "panic: ".
 var ErrPanic = errors.New("panic")
 
-// recoverPanic, deferred around an entry point that reads or writes markdown, turns a panic in it
-// into an ErrPanic, so the bug fails that one call rather than the process, and logs the panic with
-// its stack.
 func recoverPanic[T any](result *T, err *error, reading string) {
 	if recovered := recover(); recovered != nil {
 		var zero T

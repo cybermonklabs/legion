@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// serverJetStream is a connection to uri and a JetStream context on it, opened with the MaxWait the
-// listener and Dispatch open theirs with.
 func serverJetStream(t *testing.T, uri string) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
@@ -120,14 +118,11 @@ func TestCreateMissingCopiedBucketRefusesABucketItsCreateFindsInUse(t *testing.T
 	_, uri := testnats.Start(t)
 	conn, js := serverJetStream(t, uri)
 	config, _ := CopiedBucketConfig(SessionBucket, 1)
-	// Another configuration: two values a key, where the session bucket keeps one. The server
-	// answers a create equal to the stream it holds as made, and this one "already in use".
 	config.History = 2
 	if _, err := js.CreateKeyValue(&config); err != nil {
 		t.Fatalf("create the bucket another client made: %v", err)
 	}
 
-	// The lookup.
 	member := &behindMember{JetStreamContext: js}
 	member.misses.Store(1)
 	start := time.Now()
@@ -146,7 +141,6 @@ func TestCreateMissingCopiedBucketRefusesABucketItsCreateFindsInUse(t *testing.T
 		t.Fatalf("the member was behind for %d reads the create-only open never made, so this row holds nothing", left)
 	}
 
-	// The lookup, the create's read of the stream and the lookup after the create.
 	control := &behindMember{JetStreamContext: js}
 	control.misses.Store(3)
 	kv, err = CreateCopiedBucket(t.Context(), conn, control, SessionBucket, 1)
@@ -158,9 +152,6 @@ func TestCreateMissingCopiedBucketRefusesABucketItsCreateFindsInUse(t *testing.T
 	}
 }
 
-// serverBefore211 answers each read of a stream (StreamInfo) as a nats-server before 2.11 does,
-// with the stream's configuration and no metadata of the server's own (_nats.ver, _nats.level,
-// _nats.req.level), and passes every other request to its member.
 type serverBefore211 struct{ *behindMember }
 
 func (s serverBefore211) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
@@ -204,7 +195,6 @@ func TestCreateMissingCopiedBucketUpdatesNoStreamItsCreateFindsInUse(t *testing.
 	}
 	writes := testnats.WatchStreamWrites(t, uri)
 
-	// The lookup.
 	member := &behindMember{JetStreamContext: js}
 	member.misses.Store(1)
 	kv, err := CreateMissingCopiedBucket(t.Context(), conn, serverBefore211{member}, SessionBucket, 1)
@@ -222,7 +212,6 @@ func TestCreateMissingCopiedBucketUpdatesNoStreamItsCreateFindsInUse(t *testing.
 		t.Fatalf("the member was behind for %d reads the create-only open never made, so this row holds nothing", left)
 	}
 
-	// The control: the normal path's step on the same answers updates the stream.
 	control := serverBefore211{&behindMember{JetStreamContext: js}}
 	if _, err := createBucketStream(t.Context(), conn, control, &config); err != nil {
 		t.Fatalf("control: the normal path's create on a server answering no metadata = %v, want the stream updated", err)
@@ -281,7 +270,6 @@ func TestAnUnansweredCreateOfAMissingCopiedBucketIsSentAgain(t *testing.T) {
 //nolint:paralleltest // it reads every goroutine of the process (goroutinetest.Running), and every other create of a bucket runs addBucketStream too.
 func TestACreateMissingCopiedBucketCancelledWithItsAccountInfoInFlightSendsNoCreate(t *testing.T) {
 	stream := "KV_" + SessionBucket
-	// A server of the test's own, so no other test's account info rides the relay's subject.
 	_, uri := testnats.Start(t)
 	relay := testnats.StartUnansweredRelayOn(t, uri, accountInfoSubject())
 	conn, js := relayedJetStream(t, relay, clocktest.New(time.Now()))
@@ -295,8 +283,6 @@ func TestACreateMissingCopiedBucketCancelledWithItsAccountInfoInFlightSendsNoCre
 	if err != nil {
 		t.Fatalf("watch the account infos the server receives: %v", err)
 	}
-	// open starts the create-only open with the account info held, and returns once the relay
-	// holds it.
 	open := func(ctx context.Context, release <-chan struct{}) <-chan error {
 		relay.HoldNext(release)
 		answer := make(chan error, 1)
@@ -316,8 +302,6 @@ func TestACreateMissingCopiedBucketCancelledWithItsAccountInfoInFlightSendsNoCre
 	ctx, cancel := context.WithCancel(t.Context())
 	release := make(chan struct{})
 	answer := open(ctx, release)
-	// The create the open leaves running once its context ends: each goroutine running the create
-	// step now that did not before the open. Goroutine ids are never reused.
 	var ours []uint64
 	for _, id := range goroutinetest.Running(createInBus) {
 		if !slices.Contains(before, id) {
@@ -365,7 +349,6 @@ func TestACreateMissingCopiedBucketCancelledWithItsAccountInfoInFlightSendsNoCre
 	}
 }
 
-// createInBus is a bucket's create step, addBucketStream, as a goroutine's trace names it.
 const createInBus = "github.com/sjawhar/envoy/internal/bus.addBucketStream("
 
 // A create-only open answers with a handle only once the member answering has applied its create
@@ -388,9 +371,6 @@ func TestCreateMissingCopiedBucketWaitsForTheMemberToApplyItsCreate(t *testing.T
 	if err != nil {
 		t.Fatalf("a create-only open whose member first answered its lookup after the create \"stream not found\" = %v, want the bucket opened once the member has it", err)
 	}
-	// Four reads ride the bucket's STREAM.INFO up to here: the lookup, the lookup after the create
-	// answered "stream not found", that lookup again, which found the bucket, and the handle open.
-	// The stream read below is a fifth.
 	if sends := relay.Sent(); sends != 4 {
 		t.Fatalf("reads of the bucket's stream sent = %d, want 4: the lookup, the lookup after the create answered as a member behind, that lookup again, and the handle open", sends)
 	}

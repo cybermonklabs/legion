@@ -26,7 +26,6 @@ import (
 const name = "envoy-intake-receiver"
 
 func main() {
-	// Register before settings, listeners or a NATS connection can hold boot.
 	ctx, stop := serviceboot.SignalContext(context.Background())
 	code := run(ctx, os.Args[1:], os.Environ(), os.Stdout, os.Stderr)
 	stop()
@@ -35,7 +34,6 @@ func main() {
 
 func run(parent context.Context, args, environ []string, stdout, stderr io.Writer) int {
 	logger := slog.New(slog.NewJSONHandler(stderr, nil))
-	// Dependencies that still use the standard log package must emit JSON too.
 	slog.SetDefault(logger)
 	var flagOutput bytes.Buffer
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
@@ -104,9 +102,6 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 }
 
 func open(parent context.Context, values receiver.Values, server *receiver.Server, registry *metrics.Registry, logger *slog.Logger) error {
-	// This service stores only to the NATS_URLS its operator supplied. Its closed
-	// table deliberately has no listener opt-in setting: the explicit typed reach
-	// decision is never taken from a webhook request or an unrestricted lookup.
 	conn, err := bus.Dial(name, values.NATSURLs, values.Lookup, bus.WithInboxPrefix(bus.IntakeReceiverInbox), bus.WithRemoteNATSAuthorization(true), bus.WithConnectInBackground())
 	if err != nil {
 		return err
@@ -128,8 +123,6 @@ func open(parent context.Context, values receiver.Values, server *receiver.Serve
 	}
 	ctx, cancel := context.WithTimeout(parent, 7*time.Second)
 	defer cancel()
-	// ObjectStore has no context option for the binding lookup. Closing a
-	// failed startup connection also interrupts that lookup.
 	stopClose := context.AfterFunc(ctx, conn.Close)
 	defer stopClose()
 	js, err := conn.JetStream(nats.MaxWait(7 * time.Second))

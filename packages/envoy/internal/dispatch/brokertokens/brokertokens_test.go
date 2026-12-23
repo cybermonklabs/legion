@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// everyProfile is each profile the package names, in the order the tests ask for them.
 var everyProfile = brokertokens.Profiles
 
 func newClient(t *testing.T, rig *accountsessiontest.Rig) *brokertokens.Client {
@@ -303,8 +302,6 @@ func TestBrokerTokensPushThroughTheProxy(t *testing.T) {
 	worker := httptest.NewServer(conflicts.NewHandler(t.TempDir(), "https://github.test", 2))
 	t.Cleanup(worker.Close)
 	stage := conflicts.NewClient(worker.URL, worker.Client())
-	// request is the staging of the origin's one member on its base, pushed to the nth ref where
-	// expect, the staging commit, is set.
 	request := func(n int, proxy *conflicts.Proxy, expect string) conflicts.StageRequest {
 		return conflicts.StageRequest{
 			Repo: "o/r", Token: grant.Placeholder, Base: origin.head, Members: []conflicts.StageMember{{Number: 1, Head: origin.member}},
@@ -340,9 +337,6 @@ func TestBrokerTokensPushThroughTheProxy(t *testing.T) {
 	require.Empty(t, origin.ref("automation/merge-bot/0190d1a4-9c2b-7def-8abc-0123456789ab/3"))
 }
 
-// httpOrigin is a bare repository o/r served by git http-backend at github.test behind the rig's
-// proxy, which admits a call carrying a token the broker issued for the staging profile alone. Its
-// main is at head, and its branch feature holds one member commit, member, on head.
 type httpOrigin struct {
 	bare, head, member string
 
@@ -356,7 +350,6 @@ func (o *httpOrigin) passwords() []string {
 	return slices.Clone(o.seen)
 }
 
-// ref is the commit the origin's branch ref names, "" for none.
 func (o *httpOrigin) ref(ref string) string {
 	out, err := gitCommand(o.bare, "rev-parse", "--verify", "--quiet", "refs/heads/"+ref).Output()
 	if err != nil {
@@ -402,11 +395,6 @@ func newHTTPOrigin(t *testing.T, rig *accountsessiontest.Rig) *httpOrigin {
 	return o
 }
 
-// gitCommand is git in dir with no configuration but its own: dir, a directory of the test's, is
-// its HOME too. It and mustGit are their own runner, not testbaseline.Git, because they run git in
-// an isolated environment (its own HOME, no system or global configuration, a fixed author and
-// committer), and mustGit answers the combined output untrimmed and fails the test through
-// require. testbaseline.Git does none of these.
 func gitCommand(dir string, args ...string) *exec.Cmd {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
@@ -422,7 +410,6 @@ func mustGit(t *testing.T, dir string, args ...string) string {
 	return string(out)
 }
 
-// otherAuthority is the PEM certificate of an authority the proxy's certificates do not chain to.
 func otherAuthority(t *testing.T) string {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

@@ -181,8 +181,6 @@ func TestAnOutsiderSeesNoPrivateRequest(t *testing.T) {
 	reasoned := r.request(t, plainSession, plainKey, "PRIV-12: rotate the shared key", nil, "", "SHARED_SECRET")
 	staleSession, staleKey := r.benSession(t, "ben-stale-box")
 	stale := pending{recordID: r.requestSignedElsewhere(t, staleSession, staleKey, "PRIV-12: rotate the shared key", "SHARED_SECRET")}
-	// A session of its own: a second request of one session for the same secret and approver
-	// joins the pending one rather than opening a card of its own.
 	wikiSession, wikiKey := r.benSession(t, "ben-wiki-box")
 	visible := r.request(t, wikiSession, wikiKey, "rotate the wiki key", nil, "", "SHARED_SECRET")
 
@@ -383,16 +381,12 @@ func TestADispatchOutageLeavesATaggedRequestUnavailableAndDecidesTheRest(t *test
 	logged := len(capture.Records())
 
 	res := b.FromPage(t, "/approve", all)
-	// Errorf, not Fatalf: a POST that answers otherwise is still checked for its error line below,
-	// and the page it lands on is read only when it answered the redirect.
 	if res.Status != http.StatusSeeOther {
 		t.Errorf("approve all while Dispatch is down = %d, want 303:\n%s", res.Status, pageText(t, res.Body))
 	}
 	if state := r.state(t, plain.recordID); state != "approved" {
 		t.Errorf("the untagged request = %s, want approved: Dispatch is asked nothing for it", state)
 	}
-	// Read from its rows: the rig's requirePending reads the record through ReadRecord, which asks
-	// the down Dispatch for PRIV_SHARED's project.
 	if pending, grants := r.count(t, `select count(*) from requests where record_id = $1 and state = 'pending'`, tagged.recordID), r.grants(t, tagged.recordID); pending != 1 || grants != 0 {
 		t.Errorf("the PRIV_SHARED request has %d pending request rows and %d grants; want it still pending with none", pending, grants)
 	}
@@ -513,11 +507,6 @@ func TestTheApprovalPageReadsTheMemberKindWithinItsBound(t *testing.T) {
 	b.Page(t, req.recordID)
 	stalled.stall.Store(true)
 
-	// The page is opened off the test goroutine, which moves the page's clock once the read's
-	// bound is armed on it. It goes over the rig's own client with the browser's session cookie,
-	// so the whole route (the mux, the answer recorder, the session) is in the row, and under
-	// t.Context(), so a wait below that fails ends the request, and with it the stalled read,
-	// before t's cleanups close the server and the database.
 	get, err := http.NewRequestWithContext(t.Context(), http.MethodGet, r.url+"/approve/"+req.recordID, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -539,8 +528,6 @@ func TestTheApprovalPageReadsTheMemberKindWithinItsBound(t *testing.T) {
 		answered <- opened{ciphertest.Response{Status: res.StatusCode, Header: res.Header, Body: string(body)}, err}
 	}()
 	testwait.Receive(t, "ben's member-kind read to reach the Dispatch that does not answer", stalled.asked)
-	// A read with no bound of its own arms nothing on the page's clock, and one with another bound
-	// arms another moment: either fails this wait, naming what was armed.
 	reads.AwaitArmedAt(t, "the page's member-kind read's bound, projectaccess.RelayedReadBound on the page's clock", start.Add(projectaccess.RelayedReadBound))
 	reads.Advance(projectaccess.RelayedReadBound)
 	got := testwait.Receive(t, "ben's page, once the page's clock reached his member-kind read's bound", answered)

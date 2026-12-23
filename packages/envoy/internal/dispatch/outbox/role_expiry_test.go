@@ -21,9 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// keptLane is every message the stream holds on role's kept lane, in stream order, each with the
-// message id it was stored under, which is what names the attempt a copy was kept for
-// (bus.KeptAttemptMsgID).
 func keptLane(t *testing.T, client *bus.Client, role string) []bus.StoredMessage {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -41,7 +38,6 @@ func keptLane(t *testing.T, client *bus.Client, role string) []bus.StoredMessage
 	}
 }
 
-// envelopeOf decodes the envelope a kept copy holds.
 func envelopeOf(t *testing.T, stored bus.StoredMessage) contracts.Envelope {
 	t.Helper()
 	var item contracts.Envelope
@@ -51,9 +47,6 @@ func envelopeOf(t *testing.T, stored bus.StoredMessage) contracts.Envelope {
 	return item
 }
 
-// expiryNoticeOf is the notice a listener's walk stores when it drops the copy stored on role's
-// kept lane at the end of its hour (cmd/listener/role_keep.go, endKeptCopyWithExpiryNotice): the
-// copy's event, its attempt as its message id names it, its key and its stream sequence.
 func expiryNoticeOf(t *testing.T, role string, stored bus.StoredMessage) bus.KeptCopyExpiry {
 	t.Helper()
 	item := envelopeOf(t, stored)
@@ -65,8 +58,6 @@ func expiryNoticeOf(t *testing.T, role string, stored bus.StoredMessage) bus.Kep
 	}
 }
 
-// expire stores the expiry notice of the copy stored on role's kept lane, as the listener's walk
-// stores it, and returns it.
 func expire(t *testing.T, client *bus.Client, role string, stored bus.StoredMessage) bus.KeptCopyExpiry {
 	t.Helper()
 	notice := expiryNoticeOf(t, role, stored)
@@ -77,9 +68,6 @@ func expire(t *testing.T, client *bus.Client, role string, stored bus.StoredMess
 	return notice
 }
 
-// expiryRow is one outbox_role_copy_expiries row as a test reads it: its keep attempt, the copy's
-// stream sequence, its outcome, whether it is settled, its failed sends (attempt_count) and when it
-// is due again.
 type expiryRow struct {
 	attempt  int
 	sequence uint64
@@ -89,7 +77,6 @@ type expiryRow struct {
 	due      *time.Time
 }
 
-// expiryRows is every row the outbox recorded for eventID's copies on role, by attempt.
 func expiryRows(t *testing.T, database *store.Store, eventID int64, role string) []expiryRow {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -114,7 +101,6 @@ func expiryRows(t *testing.T, database *store.Store, eventID int64, role string)
 	return found
 }
 
-// undeliveredRecords is every role.undelivered event on issue key, oldest first.
 func undeliveredRecords(t *testing.T, database *store.Store, key string) []model.Event {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -202,7 +188,6 @@ func TestAnExpiredOutboxCopyIsKeptAgainAndReachesAHolderThatClaimsTheRoleInTime(
 	}
 }
 
-// msgIDOf is the message id of the first stored message, for a failure that names it.
 func msgIDOf(lane []bus.StoredMessage) string {
 	if len(lane) == 0 {
 		return ""
@@ -248,8 +233,6 @@ func TestARoleNeverHeldEndsRecordedUndeliveredOnTheIssueAfterTheBound(t *testing
 		t.Fatalf("the record's actor is %+v and notify %v, want a system actor that notifies nobody", actor, records[0].Notify)
 	}
 
-	// The record itself is published to the issue's topic and to no role: the scan after it keeps
-	// nothing more on the role's lane, and a further read of the notices reopens nothing.
 	outbox.scan(ctx, unfenced{})
 	outbox.passKeptExpiries(ctx, unfenced{})
 	if at := publishedAt(t, rig.database, records[0].ID); at == nil {
@@ -364,8 +347,6 @@ func TestAnExpiryOfAnotherCopyUnderARecordedAttemptCountsAsTheNextAttempt(t *tes
 		t.Fatalf("role %s's kept lane holds %d copies after the first copy's hour ended, want the copy kept again", role, len(lane))
 	}
 
-	// The copy kept again is forwarded, taken over, and copied to the lane under a minted key; that
-	// copy's hour ends and its notice reads attempt 1, as the takeover's message id names none.
 	taken := envelopeOf(t, lane[1])
 	taken.DedupeKey = "agent.takeover.0123456789abcdef0123456789abcdef"
 	if err := rig.client.PublishStoredAs(ctx, bus.KeptRoleSubject(role), taken, "takeover-copy"); err != nil {
@@ -386,7 +367,6 @@ func TestAnExpiryOfAnotherCopyUnderARecordedAttemptCountsAsTheNextAttempt(t *tes
 	}
 }
 
-// lastMsgID is the message id of the last stored message, for a failure that names it.
 func lastMsgID(lane []bus.StoredMessage) string {
 	if len(lane) == 0 {
 		return ""
@@ -394,7 +374,6 @@ func lastMsgID(lane []bus.StoredMessage) string {
 	return lane[len(lane)-1].MsgID
 }
 
-// expiryCursor is the stream sequence of the last expiry notice the outbox recorded, 0 for none.
 func expiryCursor(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var cursor int64
@@ -405,7 +384,6 @@ func expiryCursor(t *testing.T, database *store.Store) int64 {
 	return cursor
 }
 
-// newestCopyOf is the copy of eventID that role's kept lane stored last.
 func newestCopyOf(t *testing.T, rig *roleRig, role string, eventID int64) bus.StoredMessage {
 	t.Helper()
 	var newest *bus.StoredMessage
@@ -420,10 +398,6 @@ func newestCopyOf(t *testing.T, rig *roleRig, role string, eventID int64) bus.St
 	return *newest
 }
 
-// expireUpTo runs eventID's copies on role's kept lane through keeps 1 to last: for each, it stores
-// the expiry notice of the event's newest copy, as a listener's walk does at the end of its hour,
-// and runs outbox's expiry pass under hold. At maxRoleKeeps the outbox records the event
-// undelivered; below it, the outbox has kept the event's copy last+1 times.
 func expireUpTo(t *testing.T, rig *roleRig, outbox *Outbox, hold fence, role string, eventID int64, last int) bus.KeptCopyExpiry {
 	t.Helper()
 	var notice bus.KeptCopyExpiry
@@ -436,8 +410,6 @@ func expireUpTo(t *testing.T, rig *roleRig, outbox *Outbox, hold fence, role str
 	return notice
 }
 
-// failingKeeps is a publisher whose window answers every keep on role's kept lane with err, and
-// passes every other send on.
 type failingKeeps struct {
 	*bus.Client
 	role string
@@ -460,8 +432,6 @@ func (w failingKeepsWindow) PublishStoredAsync(subject string, item contracts.En
 	return w.Sender.PublishStoredAsync(subject, item, msgID)
 }
 
-// expiredOnce routes an event to role, keeps its copy through outbox's scan and ends that copy's
-// hour, and answers the event: what a test of the expiry pass's first keep starts from.
 func expiredOnce(t *testing.T, rig *roleRig, outbox *Outbox, role string) model.Event {
 	t.Helper()
 	rig.silent(t, contracts.RoleTopicPrefix+role)

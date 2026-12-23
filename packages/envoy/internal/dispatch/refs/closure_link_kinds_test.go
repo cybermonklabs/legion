@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// newProjectDocument creates one document that a project holds and no issue does, in a project
-// of its own. No issue holds its decisions to one, so a decision of it may tie to the blocks and
-// the asks of any issue (foreignTies).
 func newProjectDocument(t *testing.T, database *store.Store, name, slug string) parentDocument {
 	t.Helper()
 	ctx := context.Background()
@@ -37,11 +34,6 @@ func newProjectDocument(t *testing.T, database *store.Store, name, slug string) 
 	return parentDocument{database: database, artifact: id, refKey: refKey}
 }
 
-// indexWhole records version number of the document, rendered as version and written whole by
-// writer, and indexes it as a version write does: the typed-node pass's facts read against the
-// version's own row (versionFacts), with every block writer's (writerSources), and one block index
-// pass (IndexBlocks) that writes every block's rows and the typed ties among them, a decision's
-// decided_by included, committed under the version's event.
 func (d parentDocument) indexWhole(t *testing.T, number int, version typedVersion, writer model.Actor) {
 	t.Helper()
 	ctx := context.Background()
@@ -59,8 +51,6 @@ func (d parentDocument) indexWhole(t *testing.T, number int, version typedVersio
 	}, record.event)
 }
 
-// blockRefLines is every block_refs row of the document as "<block> <kind> -> <to_kind> <to_id>",
-// sorted.
 func blockRefLines(t *testing.T, d parentDocument) []string {
 	t.Helper()
 	rows, err := d.database.Pool.Query(context.Background(), `
@@ -77,8 +67,6 @@ func blockRefLines(t *testing.T, d parentDocument) []string {
 	return lines
 }
 
-// referenceLines is each row of one list of the references read as "<node kind> <node id>
-// [<kinds>] via <via kind> <via id>", sorted.
 func referenceLines(rows []model.ReferenceLink) []string {
 	lines := make([]string, 0, len(rows))
 	for _, row := range rows {
@@ -133,8 +121,6 @@ func TestTheReferencesReadListsOnlyMentionsAndDeclaredPointers(t *testing.T) {
 	notes.indexWhole(t, 1, renderTypedVersion(t, ":::decision{#p1 shaped=\""+requirement+"\" from_ask=\"dispatch://"+
 		target.issue+"/ask/"+ask+"\" "+cites+"}\nWe chose REST too.\n:::\n"), alice)
 
-	// The rows the read must leave out stand beside the ones it lists: each decision's decided_by
-	// to alice, and the project document's from_ask beside its shaped and its mention.
 	requirementRef, _ := text.ParseRef(requirement, text.Origins{})
 	requirementTarget, _ := TargetOf(requirementRef)
 	for _, document := range []struct {
@@ -198,8 +184,6 @@ func TestTheReferencesReadListsOnlyMentionsAndDeclaredPointers(t *testing.T) {
 		}
 	}
 
-	// The graph read still lists the decided_by the references read leaves out: blockRefListed
-	// is graph_edges' rule, which answers a decision's decided_by (the census reads it there).
 	edges, err := Edges(ctx, database.Pool, who, Query{Direction: "out", Kind: "artifact", ID: decisions.artifact})
 	if err != nil {
 		t.Fatalf("read the graph out of %s: %v", decisions.refKey, err)

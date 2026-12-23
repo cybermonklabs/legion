@@ -380,7 +380,6 @@ func TestReuseLiveGrantLookupMatchesMainsAnswer(t *testing.T) {
 		if len(diffs) > 0 {
 			t.Fatalf("reuseLiveGrant lookup disagrees with main's statement:\n  %s", strings.Join(diffs, "\n  "))
 		}
-		// Spot-check that the moved session carries its live grants onto movedTo and leaves none on movedFrom.
 		if got := runReuseLookup(t, ctx, m.Store.Pool, statement, movedFrom, namedAsk(900), "", ""); len(got) != 0 {
 			t.Fatalf("movedFrom still answers %d rows after moveSession, want 0", len(got))
 		}
@@ -420,8 +419,6 @@ func TestReuseLiveGrantLookupMatchesMainsAnswer(t *testing.T) {
 	})
 
 	t.Run("oracle_control_fails_on_added_dropped_and_reordered_candidates", func(t *testing.T) {
-		// An automatic grant also has the read-time reserve filter. Give the expiry control
-		// an approved grant so removing just the indexed expiry predicate can expose it.
 		pending, err := m.Create(ctx, holder, signRequestFor(t, m, key, 900, "DEEL_API_KEY"), "")
 		if err != nil {
 			t.Fatalf("create the request for the expired approval control: %v", err)
@@ -530,10 +527,6 @@ func TestReuseLiveGrantLookupReadsOnlyLiveGrantsThroughItsIndex(t *testing.T) {
 		liveSecretNames  = liveTotal * namesPerRequest
 	)
 
-	// Another enrollment holding live grants, split before and after caller's rows so grants is not
-	// physically sorted by enrollment_id when random UUID caller sorts before other (correlation = 1
-	// lets Postgres's generic-plan cost model prefer an Index Scan on the single-column
-	// grants_enrollment_live with sequential heap I/O over grants_enrollment_live_expiry).
 	otherBatch := reuseSeedGroup{
 		copies:     500,
 		states:     []string{"granted"},
@@ -577,7 +570,6 @@ func TestReuseLiveGrantLookupReadsOnlyLiveGrantsThroughItsIndex(t *testing.T) {
 		nameSets:   []string{"OTHER_A,OTHER_B"},
 		grantKinds: []string{""},
 	})
-	// Second half of the other enrollment's live grants, after caller's rows.
 	seedReuseGroup(t, ctx, st.Pool, other, origin, otherBatch)
 
 	if _, err := st.Pool.Exec(ctx, `analyze grants, requests, request_secrets`); err != nil {
@@ -594,8 +586,6 @@ func TestReuseLiveGrantLookupReadsOnlyLiveGrantsThroughItsIndex(t *testing.T) {
 	}
 	defer conn.Release()
 
-	// The ask names no lifetime, so its plan reads the grants that cover 900 seconds as well as
-	// those that equal it: the wider of the two lookups.
 	params := []string{"uuid", "int", "boolean", "text", "text"}
 	literals := []string{"'" + caller + "'", "900", "false", "''", "''"}
 
@@ -619,7 +609,6 @@ func TestReuseLiveGrantLookupReadsOnlyLiveGrantsThroughItsIndex(t *testing.T) {
 		requireReuseRowBounds(t, p.name, p.plan, reads, bounds)
 	}
 
-	// Control: main's frozen statement over the same fixture must fail the row bound on every plan.
 	for _, p := range analyzedPlans(t, ctx, st.Pool, conn, "main control", "reuse_lookup_main_generic", mainReuseLookupQuery, params[:3], literals[:3], args[:3]) {
 		reads := explaintest.ScanReads(t, p.plan)
 		t.Logf("%s reads: %v", p.name, reads)

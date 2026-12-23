@@ -50,8 +50,6 @@ func TestEachStoredRowNamesTheRepositoryItOwns(t *testing.T) {
 			shown = *resolved
 		}
 		got := stored[key].Repo
-		// The issue that names a repository of its own stores it, and the issue page resolves
-		// it; every other row owns none, stores ':default' and resolves the project's default.
 		wantStored, wantShown := DefaultRepo, "acme/widgets"
 		if key == own {
 			wantStored, wantShown = "acme/gadgets", "acme/gadgets"
@@ -93,9 +91,6 @@ func TestADefaultRepositoryChangeRewritesNoStoredRepository(t *testing.T) {
 	if closed == 0 {
 		t.Fatal("the history holds no closed issue's row, so this test checks no row only a re-resolve would reach")
 	}
-	// The route's write: the project's row, then its project.updated event, in one transaction.
-	// The project's record of its whole read goes too, so the pass after the write computes
-	// every row again.
 	c.exec(t, "give the project a default repository", `
 		with written as (update projects set default_repo = 'acme/widgets' where key = $1 returning key)
 		insert into events (project_key, seq, type, actor, payload, notify)

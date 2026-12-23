@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// blockPointerTestSchema is the shipped schema (its callout and its requirement included) with
-// one test type: a claim whose serves attribute is a block[] attribute pointing only at
-// requirements, or attributes when given. No shipped type is named claim, so it shadows none.
-// Call it before useTestBlockSchema swaps the schema.
 func blockPointerTestSchema(attributes BlockAttributes) BlockSchema {
 	if attributes == nil {
 		attributes = oneAttribute("serves", BlockAttributeSchema{Kind: BlockAttributeBlockList, Targets: []string{"requirement"}})
@@ -33,14 +29,10 @@ func blockPointerTestSchema(attributes BlockAttributes) BlockSchema {
 	}
 }
 
-// oneAttribute is a type's attributes when it declares exactly one, which most of these cases do.
 func oneAttribute(name string, attr BlockAttributeSchema) BlockAttributes {
 	return BlockAttributes{{Name: name, BlockAttributeSchema: attr}}
 }
 
-// useTestBlockSchema makes value the block schema for the rest of t, restoring the one before by
-// a t.Cleanup (pmdoctest.UseBlockSchema, which this package's tests cannot import). The schema is
-// the whole process's, so a test that calls this runs alone (runsAlone).
 func useTestBlockSchema(t testing.TB, value BlockSchema) {
 	t.Helper()
 	runsAlone(t)
@@ -125,7 +117,6 @@ func TestABlockPointerAttributeDecidesTheSharedCorpus(t *testing.T) {
 				t.Errorf("ParseBlockPointerValue(%q) (%s) = %v, want accepted %t", row.Value, row.Why, err, row.OK)
 			}
 			if err != nil {
-				// The refusal names what is wrong: the whole value, or the reference in it that is.
 				named := strings.Contains(err.Error(), strconv.Quote(row.Value))
 				for _, part := range strings.Split(row.Value, " ") {
 					named = named || part != "" && strings.Contains(err.Error(), strconv.Quote(part))
@@ -143,8 +134,6 @@ func TestABlockPointerAttributeDecidesTheSharedCorpus(t *testing.T) {
 		} else if err != nil {
 			t.Errorf("ParseBlockPointerValue(%q) (%s) = %v; a row of %s's own rule holds a well-formed value", row.Value, row.Why, err, name)
 		}
-		// Each row of an attribute's own rule is refused with its problem by every path; the other
-		// rows' problems are ParseBlockPointerValue's words, held above.
 		problem := ""
 		if row.Attribute != "" {
 			problem = row.Problem
@@ -153,7 +142,6 @@ func TestABlockPointerAttributeDecidesTheSharedCorpus(t *testing.T) {
 		if (err == nil) != row.OK || err != nil && !strings.Contains(err.Error(), problem) {
 			t.Errorf("parseTypedAttributeValue(%s, %q) (%s) = %v, want accepted %t, a refusal saying %q", name, row.Value, row.Why, err, row.OK, problem)
 		}
-		// A tree holds the value as the array Yjs gives back.
 		items := []any{}
 		if row.Value != "" {
 			for _, item := range strings.Split(row.Value, " ") {
@@ -167,8 +155,6 @@ func TestABlockPointerAttributeDecidesTheSharedCorpus(t *testing.T) {
 	}
 }
 
-// sharedPointerRow is one row of testdata/block-pointer-values.json (DISPATCH_BLOCK_POINTER_VALUES
-// in @legion/contracts).
 type sharedPointerRow struct {
 	Attribute string `json:"attribute"`
 	Value     string `json:"value"`
@@ -177,7 +163,6 @@ type sharedPointerRow struct {
 	Problem   string `json:"problem"`
 }
 
-// sharedPointerRows is every row of the shared block[] table, failing t where it reads none.
 func sharedPointerRows(t *testing.T) []sharedPointerRow {
 	t.Helper()
 	raw, err := os.ReadFile("testdata/block-pointer-values.json")
@@ -301,8 +286,6 @@ func TestABlockPointerAttributeRoundTripsThroughMarkdownAndYjs(t *testing.T) {
 // write already held is never refused, whatever its target has become.
 func TestCheckBlockPointersRefusesATargetItMayNotName(t *testing.T) {
 	value := blockPointerTestSchema(nil)
-	// A draft holds the same attribute name as text, which a retype into a claim makes a pointer;
-	// a loose block holds it as a pointer to any block, which a retype into a claim narrows.
 	value.Types = append(value.Types,
 		BlockTypeSchema{Name: "draft", Content: BlockContentParagraphs, Render: "host",
 			Attributes: oneAttribute("serves", BlockAttributeSchema{Kind: BlockAttributeString})},
@@ -311,8 +294,6 @@ func TestCheckBlockPointersRefusesATargetItMayNotName(t *testing.T) {
 	)
 	anyBlock := blockPointerTestSchema(oneAttribute("serves", BlockAttributeSchema{Kind: BlockAttributeBlockList}))
 	useTestBlockSchema(t, value)
-	// The write lands in checks.md of CORE-1, whose parent is CORE-7; CORE-8 is a sibling tree,
-	// and the handbook is a document CORE, the project, holds and no issue does.
 	const (
 		requirement = "dispatch://CORE-1/spec#b-r1"
 		paragraph   = "dispatch://CORE-1/spec#b-p1"
@@ -335,8 +316,6 @@ func TestCheckBlockPointersRefusesATargetItMayNotName(t *testing.T) {
 		"CORE-1/checks-md#t1": {Types: []string{"plan_task"}, Document: "CORE-1/checks-md", Issue: "CORE-1"},
 		"CORE-1/spec#t9":      {Types: []string{"plan_task"}, Document: "CORE-1/spec", Issue: "CORE-1"},
 	}
-	// resolve answers where the write lands and the blocks it is asked for, by node id, and
-	// counts its calls: a check looks its targets up at most once.
 	var calls int
 	resolve := func(pointers []BlockPointer) (BlockWriting, map[string]BlockTarget, error) {
 		calls++
@@ -364,10 +343,9 @@ func TestCheckBlockPointersRefusesATargetItMayNotName(t *testing.T) {
 		return parse(":::plan_task{#t2 needs=\"" + ref + "\"}\nDo it.\n:::\n")
 	}
 	for _, test := range []struct {
-		name  string
-		tree  *Node
-		prior *Node
-		// refusal is what the refusal must name; none: the write is accepted.
+		name    string
+		tree    *Node
+		prior   *Node
 		refusal []string
 	}{
 		{name: "a requirement", tree: claim(requirement)},
@@ -410,7 +388,6 @@ func TestCheckBlockPointersRefusesATargetItMayNotName(t *testing.T) {
 		})
 	}
 
-	// A document a project holds, and no issue does, points only inside itself.
 	project := func(pointers []BlockPointer) (BlockWriting, map[string]BlockTarget, error) {
 		found := make(map[string]BlockTarget)
 		for _, pointer := range pointers {
@@ -434,8 +411,6 @@ func TestCheckBlockPointersRefusesATargetItMayNotName(t *testing.T) {
 		}
 	}
 
-	// Two blocks share a node id only across a store's rows; any of their types outside the
-	// targets refuses.
 	shared := func(pointers []BlockPointer) (BlockWriting, map[string]BlockTarget, error) {
 		return writing, map[string]BlockTarget{
 			text.TargetID(pointers[0].Target): {Types: []string{"requirement", "callout"}, Document: "CORE-1/spec", Issue: "CORE-1"},
@@ -444,7 +419,6 @@ func TestCheckBlockPointersRefusesATargetItMayNotName(t *testing.T) {
 	if err := CheckBlockPointers(claim(requirement), nil, shared); !errors.Is(err, ErrBlockPointer) {
 		t.Fatalf("a target holding a requirement and a callout = %v, want refused", err)
 	}
-	// A pointer with no targets points at any block, so nothing is looked up for it.
 	useTestBlockSchema(t, anyBlock)
 	if err := CheckBlockPointers(claim(callout), nil, func([]BlockPointer) (BlockWriting, map[string]BlockTarget, error) {
 		return BlockWriting{}, nil, errors.New("looked up a pointer with no targets")
@@ -473,8 +447,6 @@ func withoutIssueTreeNeeds(t *testing.T, schema BlockSchema) BlockSchema {
 
 //nolint:paralleltest // each case installs a process-wide block schema.
 func TestQualifiedNeedsFollowTheWriterSchema(t *testing.T) {
-	// The writer is the version that creates needs into the issue tree, and the reader the one
-	// before it, which reads every element the shipped manifest declares.
 	needs, declared := embedded.types["plan_task"].Attributes.Lookup("needs")
 	if !declared || needs.IssueTreeCreatableSince <= BuiltSchemaVersion() {
 		t.Fatalf("plan_task.needs = %+v (declared %v), want its issue-tree creation staged above this build's version %d", needs, declared, BuiltSchemaVersion())

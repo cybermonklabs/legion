@@ -20,14 +20,6 @@ import (
 
 var anchorAttribute = regexp.MustCompile(`([a-zA-Z0-9_-]+)="([^"]*)"`)
 
-// markdownReader is a goldmark configuration Dispatch reads markdown with. Its only way in is
-// parse. Front matter is read apart from it (parseFrontmatterBlock), so an unclosed opener is
-// ordinary markdown. Its list parser opens no empty item that would interrupt a paragraph
-// (emptyItemGuard). display marks the one reader whose parse is for display alone
-// (displayReader), which refuses nothing a reader must still be shown. stored marks the reader of
-// a stored version's own bytes (storedVersionReader, parseStoredDirectiveOpen). written marks the
-// reader of markdown a caller writes (writtenReader), whose typed blocks' attributes are read as a
-// write takes them (typedDirective.written).
 type markdownReader struct {
 	md      goldmark.Markdown
 	display bool
@@ -53,13 +45,6 @@ var blockReader = markdownReader{md: goldmark.New(
 	),
 )}
 
-// writtenReader is blockReader marked as the reader of markdown a caller writes
-// (markdownReader.written): every write of markdown parses with it (parseForWriteHolding,
-// ParseWrittenAsReplacement), and every read of a stored document with blockReader. The two differ
-// in `minutes` values alone: where this build creates the attribute a write takes the plain count,
-// and refuses digits followed by one `m` (parseStoredTypedAttributeValue), which a stored
-// document's parse reads; where it does not create it yet, a write takes the grammar of the
-// version-16 build that stored that form (parseUncreatedMinutesAttribute) (typedDirectiveRefusal).
 var writtenReader = markdownReader{md: blockReader.md, written: true}
 
 func blockParsers() []util.PrioritizedValue {
@@ -115,8 +100,6 @@ func ParseRendering(markdown string) (*Node, error) {
 	return parseRenderingWithBlockIDs(markdown, mintBlockID)
 }
 
-// parseRenderingWithBlockIDs keeps the read-back budget while the caller supplies the block IDs,
-// under the same mint contract as ParseWithBlockIDs.
 func parseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, error) {
 	return parseStampedAt(markdown, fromStart, dropLeadingMark, readBackBudget(), mint)
 }
@@ -168,9 +151,7 @@ func ParseWithSourceStarts(markdown string) (*Node, []int, error) {
 // the byte order mark the parse drops ahead of the first line and the U+0000 it reads as U+FFFD
 // included (markdownOffsets).
 type Outline struct {
-	// Headings is each ATX heading, in document order.
-	Headings []OutlineHeading
-	// TypedBlocks is each typed block, in document order, a block ahead of the blocks it holds.
+	Headings    []OutlineHeading
 	TypedBlocks []OutlineTypedBlock
 }
 
@@ -216,16 +197,10 @@ func RenderingOutline(markdown string) (Outline, error) {
 	return outline, nil
 }
 
-// parseStamped is Parse, spending budget, of markdown that leading says is a whole text or a
-// piece of one (leadingMark): Parse reads a whole text, and a find's quote is a piece of the text
-// it is found in (renderedMarkdownQuote).
 func parseStamped(markdown string, leading leadingMark, budget *WriteBudget) (*Node, error) {
 	return parseStampedAt(markdown, fromStart, leading, budget, mintBlockID)
 }
 
-// parseStampedAt is parseStamped of markdown that stands at at in what the caller wrote, so a
-// refusal names the caller's line and charges nothing for what the server wrote ahead of it, with
-// mint minting the id of every block left without one (ensureBlockIDs).
 func parseStampedAt(markdown string, at origin, leading leadingMark, budget *WriteBudget, mint func() string) (*Node, error) {
 	doc, err := parseMarkdown(blockReader, markdown, at, leading, true, "", budget, nil)
 	if err != nil {
@@ -286,9 +261,6 @@ func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) 
 	return withWrittenReadBack(doc)
 }
 
-// withWrittenReadBack is doc, the tree a write parsed, with the read-back of the markdown it is
-// stored as (WrittenReadBack), or the refusal of a document that reads back otherwise
-// (RefuseMisreadDocument), which ParseWritten and ParseWrittenAsReplacement share.
 func withWrittenReadBack(doc *Node) (*Node, WrittenReadBack, error) {
 	read, misread, refused, err := documentMisread(doc)
 	if err := refuseMisread(misread, refused, err); err != nil {
@@ -335,26 +307,10 @@ func ParseFragmentInto(markdown, parent string, budget *WriteBudget, live *Node)
 	return parseForWriteHolding(markdown, nil, live, false, parent, keepLeadingMark, budget)
 }
 
-// parseForWrite is the parse of a whole text a caller writes (ParseWritten), which drops the byte
-// order mark the text may start with (dropLeadingMark); the fragments' parses (ParseFragment)
-// share parseForWriteHolding with it. The markdown's tree is judged for repeated ids
-// (RepeatedBlockID) with only the ids it names, then takes the ids of the blocks of live it leaves
-// unchanged (carryBlockIDs), and only then is an id minted for each block still without one
-// (EnsureBlockIDs), so the refusal and the carry see only the ids the markdown named. The tree is
-// held to the content rule of each block a live document keeps in any order (writtenContentError),
-// since a caller wrote it in one piece.
 func parseForWrite(markdown string, live *Node, budget *WriteBudget) (*Node, error) {
 	return parseForWriteHolding(markdown, live, live, true, "", dropLeadingMark, budget)
 }
 
-// parseForWriteHolding is parseForWrite whose markdown may keep an element held holds that this
-// build cannot create (refuseUncreatable), live being the tree whose block ids it carries:
-// ParseFragment, ParseFragmentHolding and ParseFragmentInto carry none, and the last two hold the
-// live document they write into. Markdown that carries held's ids replaces held whole; markdown
-// written into held without them is a fragment of it (refuseUncreatableFragment). With no held
-// document the two judge alike. leading says whether the markdown is a whole text or a piece of
-// one (leadingMark). within is the type of the block whose children the markdown's blocks are, ""
-// for a document's (validateWithin).
 func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget) (*Node, error) {
 	doc, err := parseMarkdown(writtenReader, LineFeeds(markdown), fromStart, leading, readFrontmatter, within, budget, nil)
 	if err != nil {
@@ -366,7 +322,6 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 	if err := RepeatedBlockID(live, doc, doc); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrSchema, err)
 	}
-	// A write may keep an element held holds that this build cannot create, never add one.
 	refuse := refuseUncreatable
 	if live != held {
 		refuse = refuseUncreatableFragment
@@ -395,12 +350,6 @@ func LineFeeds(text string) string {
 
 var lineEndings = strings.NewReplacer("\r\n", "\n", "\r", "\n")
 
-// loneCRsAsLineFeeds writes each carriage return of source that no line feed follows, a lone one,
-// as a line feed, in place, and reports whether it wrote one. Both are one byte, so every offset
-// into source stands where it stood, and a CR LF stays the two bytes it is. It is where every
-// reader of stored text reads a lone carriage return as the line ending CommonMark, the browser
-// editor and the display read take it for: the document's parse (parseMarkdown), the first
-// decision card (findDecisionCard) and the writer's reading of a line's blocks (blockKinds).
 func loneCRsAsLineFeeds(source []byte) bool {
 	wrote := false
 	for from := 0; ; {
@@ -448,23 +397,10 @@ func LineFeedAttrs(attrs map[string]any) map[string]any {
 	return out
 }
 
-// parseUnstamped is Parse before EnsureBlockIDs of markdown, a whole text read from its start:
-// blocks keep the ids their markdown names, and a block that names none has none yet. A closed
-// front-matter block opening it is front matter, a refusal's line number counts from its first
-// line, and the byte order mark it may start with is dropped (dropLeadingMark).
 func parseUnstamped(markdown string, budget *WriteBudget) (*Node, error) {
 	return parseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", budget, nil)
 }
 
-// leadingMark is what a parse makes of a U+FEFF its markdown starts with. A whole text read from
-// its start (dropLeadingMark) drops that one character, a byte order mark, before it reads the
-// first line, as the browser's parser does (micromark's preprocess) and as cmark skips one at the
-// start of its input; a second U+FEFF after it, and one a character reference writes, is text. A
-// piece of a text read alone (keepLeadingMark) - a fragment a caller writes into a document, a
-// find's quote, the inline body of an exchange, the rows a table insert writes - does not stand at
-// that text's start, so a U+FEFF it starts with is its first character. The block index of a
-// comment or a message reads its whole body so too (ParseWithSourceStarts), so that it cuts the
-// body as every build serving the database cuts it.
 type leadingMark int
 
 const (
@@ -493,49 +429,6 @@ func PieceMarkdown(piece string) string {
 	return piece
 }
 
-// parseMarkdown is parseUnstamped whose top-level children are those of a block of type within
-// where within names one (validateWithin), of markdown leading says is a whole text or a piece of
-// one (leadingMark), and that, given read, also hands it what the parse read once the tree is
-// converted and valid: the tree, the goldmark tree root it was converted from, the source root's
-// offsets count, rest, how many bytes of front matter the parse read ahead of that source, 0
-// where it read none (a closed front-matter block is never empty), and offsets, which maps an
-// offset into the text the parse read, front matter included, to the byte of markdown it stands
-// at (markdownOffsets). ParseWithSourceStarts reads its starts there (sourceStarts),
-// RenderingOutline its outline (outlineOf) and VersionSource its listing (sourceBlocks). reader is
-// the goldmark configuration the parse reads with: blockReader, but for VersionSource's
-// storedVersionReader and a write's writtenReader.
-//
-// The byte order mark of a whole text is dropped before anything else is read, front matter and
-// U+0000 included, so the text reads exactly as it would without it: front matter behind it is
-// front matter, and its first line opens the block it would open at the text's start. The mark
-// belongs to no block and holds no line feed, so it moves no refusal's line number, and every
-// offset taken after it is three bytes short of markdown's until offsets adds them back. A piece
-// has no mark to drop, and the block index of a comment or a message keeps the one its body starts
-// with, so keepLeadingMark leaves markdown as it is.
-//
-// Every U+0000 in markdown is read as U+FFFD (nulAsReplacement) before any parser sees a byte of
-// it, as CommonMark requires of a reader (§2.3 Insecure characters) and the browser editor's parser
-// does. Goldmark keeps the character as it is, while the rendering writes it as U+FFFD
-// (withNulsWritten), so a write holding one was accepted and left the live tree holding a character
-// the markdown it is stored as does not: the tree a read serves and the bytes a version carries
-// then disagreed. The replacement is three bytes where the character was one, so every offset taken
-// after it is an offset into source and never into markdown: a refusal's line number counts
-// source's line feeds, which the replacement neither adds nor removes, at.server measures a
-// prefix the server itself wrote ahead of the caller's text (parseTableRows), which holds no
-// U+0000 and so keeps its length, and the offsets read hands on are offsets into source until
-// offsets maps each of them back to the byte of markdown it stands at.
-//
-// Every carriage return that no line feed follows, a lone one, is read as a line feed
-// (loneCRsAsLineFeeds) before any parser sees the source, as CommonMark, the browser editor's
-// parser and the display read end a line there, where goldmark reads it as a character of the
-// line. Each is one byte where the line feed is one, so no offset moves, and a CR LF stays the two
-// bytes it is, so an offset past one counts markdown's bytes. Where that reading refuses
-// markdown, it is read once more with its lone carriage returns as goldmark reads them, on the
-// budget as it stood before the first reading, so markdown read before lone carriage returns
-// ended lines - such as `a`, a lone carriage return and `::x`, a leaf directive's line once the
-// return ends `a`'s - is read as it was then rather than refused. A text holding no lone carriage
-// return is read once, as it always was, and markdown both readings refuse answers the line-feed
-// reading's refusal, with what that reading spent of budget.
 func parseMarkdown(
 	reader markdownReader, markdown string, at origin, leading leadingMark, readFrontmatter bool, within string, budget *WriteBudget,
 	read func(doc *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets),
@@ -547,8 +440,6 @@ func parseMarkdown(
 	replaced := nulAsReplacement(unmarked)
 	offsets := markdownOffsets{mark: mark}
 	if read != nil && len(replaced) != len(unmarked) {
-		// Each U+0000 was read as three bytes, so replaced is longer than unmarked exactly where
-		// unmarked holds one.
 		offsets.nuls = replacementsIn(unmarked)
 	}
 	source := []byte(replaced)
@@ -569,10 +460,6 @@ func parseMarkdown(
 	return nil, err
 }
 
-// parseMarkdownSource is parseMarkdown's one reading of source, markdown past the byte order mark
-// parseMarkdown dropped, with each U+0000 read as U+FFFD and each lone carriage return as
-// parseMarkdown reads it this time. offsets maps an offset into source, front matter included,
-// back to markdown's (markdownOffsets), and is handed to read as it stands.
 func parseMarkdownSource(
 	reader markdownReader, source []byte, at origin, readFrontmatter bool, within string, budget *WriteBudget,
 	offsets markdownOffsets, read func(doc *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets),
@@ -618,12 +505,6 @@ func parseMarkdownSource(
 	return doc, nil
 }
 
-// sourceStarts is where each of doc's top-level children starts in the text parseMarkdown read:
-// front matter at 0, and every other child where the block of root it was converted from starts
-// (sourceStart), past the front matter's offset bytes. offset is not 0 exactly when the parse read
-// front matter, which then opens doc (parseMarkdown). Each of root's blocks converts to one child
-// (parseBlocks); a child past root's last block, the empty paragraph of a document with no blocks,
-// answers -1.
 func sourceStarts(doc *Node, root ast.Node, offset int) []int {
 	starts := make([]int, len(doc.Children))
 	index := 0
@@ -680,7 +561,6 @@ func outlineOf(root ast.Node, source []byte, rest int, offsets markdownOffsets) 
 				case block.Closed:
 					closer, end = block.closer, rest+block.end
 				case within >= 0:
-					// The closing line of the typed block holding it closes both.
 					end = outline.TypedBlocks[within].End
 				}
 				outline.TypedBlocks = append(outline.TypedBlocks, OutlineTypedBlock{Start: rest + lineStart(source, start), End: end, Within: within})
@@ -716,10 +596,6 @@ func outlineOf(root ast.Node, source []byte, rest int, offsets markdownOffsets) 
 	return outline
 }
 
-// opensATXHeading reports whether text, a heading's text from where it starts, opens as an ATX
-// heading's line does, as goldmark's ATX heading parser reads it: one to six `#`, then a space
-// character or nothing. A setext heading's first line never does, since that parser reads such a
-// line before a paragraph can open on it.
 func opensATXHeading(text []byte) bool {
 	marker := 0
 	for marker < len(text) && text[marker] == '#' {
@@ -728,14 +604,6 @@ func opensATXHeading(text []byte) bool {
 	return marker >= 1 && marker <= 6 && (marker == len(text) || util.IsSpace(text[marker]))
 }
 
-// startsInMarkdown is starts, offsets into the text the parse read (sourceStarts), as offsets into
-// markdown itself, the bytes the caller wrote (markdownOffsets). ParseWithSourceStarts promises
-// the caller's own offsets, and itemblocks.Split cuts the caller's body at them, so a start left
-// unmapped would cut a body holding a U+0000 inside a block instead of between two.
-//
-// ParseWithSourceStarts drops no byte order mark, so the starts of markdown whose parse read no
-// U+0000 are answered as they are, which is every document a route carries today (decodeJSON
-// refuses U+0000), and the mapping costs nothing there.
 func startsInMarkdown(starts []int, offsets markdownOffsets) []int {
 	if offsets.moves() {
 		for index := range starts {
@@ -745,27 +613,15 @@ func startsInMarkdown(starts []int, offsets markdownOffsets) []int {
 	return starts
 }
 
-// markdownOffsets maps an offset into the text parseMarkdown read, front matter included, to the
-// byte of the markdown it was handed that stands there (inMarkdown). mark is how many bytes the
-// parse dropped ahead of that text, the byte order mark of a whole text
-// (text.WithoutLeadingMark), and nuls is where it read each U+0000 after them as the three bytes
-// of U+FFFD (nulAsReplacement), nil where it read none: three bytes where the caller wrote one, so
-// an offset past one of them stands two bytes further on in the text read than in markdown, two
-// bytes past two, and so on.
 type markdownOffsets struct {
 	mark int
 	nuls nulReplacements
 }
 
-// moves reports whether the map moves any offset: whether the parse dropped a mark or read a
-// U+0000.
 func (offsets markdownOffsets) moves() bool {
 	return offsets.mark > 0 || len(offsets.nuls) > 0
 }
 
-// inMarkdown moves offset, an offset into the text the parse read, to the byte of markdown it
-// stands at: back over each U+FFFD read in place of a U+0000 before it, then on past the mark,
-// which stands before every byte of that text. -1, which names no place, stays -1.
 func (offsets markdownOffsets) inMarkdown(offset *int) {
 	if *offset >= 0 {
 		offsets.nuls.inMarkdown(offset)
@@ -799,9 +655,6 @@ func sourceStart(block ast.Node) int {
 	return startOf(block)
 }
 
-// inlineParserOptions is how inline markdown is read: a paragraph is the only block, so a leading
-// list marker, heading marker, fence, or directive is text, and the inline syntax is Parse's, its
-// delimiter runs read by rules, `~` runs among them (tildeParser).
 func inlineParserOptions(rules delimiterRules) []parser.Option {
 	return []parser.Option{
 		parser.WithBlockParsers(
@@ -816,9 +669,6 @@ func inlineParserOptions(rules delimiterRules) []parser.Option {
 	}
 }
 
-// inlineReader reads one textblock's inline markdown (inlineParserOptions): run alone, and with
-// footnote definitions after it so that the references in it read as references
-// (parseInlineWithDefinitions).
 type inlineReader struct {
 	run, withDefinitions parser.Parser
 }
@@ -830,18 +680,8 @@ func newInlineReader(rules delimiterRules) inlineReader {
 	}
 }
 
-// inlineMarkdown reads inline markdown as Parse does (editorRules). storedMarkdown and
-// flankingMarkdown read it with its delimiter runs read as Parse read them before (storedRules and
-// flankingRules), the rules most stored markdown was written under, which the renderer keeps
-// writing a run's bytes to read back under where it can (inlineWithEscapes, altReadsBack).
 var inlineMarkdown, storedMarkdown, flankingMarkdown = newInlineReader(editorRules), newInlineReader(storedRules), newInlineReader(flankingRules)
 
-// parseInlineWithDefinitions reads one textblock's inline markdown with reader as ParseInline
-// does, after a definition for each of labels, the footnote labels it refers to. It is the
-// renderer's read-back of a run it wrote, where a reference is only a reference beside its
-// definition. diverged is whether the parse, under editorRules or storedRules, read a `*` or `_`
-// run that could open or close otherwise under flankingRules (flankingDivergenceKey); where it did
-// not, flankingMarkdown reads the same source as storedMarkdown does, to the same nodes and error.
 func parseInlineWithDefinitions(markdown string, labels []string, reader inlineReader) (nodes []*Node, diverged bool, err error) {
 	context := parser.NewContext()
 	if len(labels) == 0 {
@@ -893,15 +733,6 @@ func ParseInline(markdown string, budget *WriteBudget) (nodes []*Node, err error
 	return nodes, nil
 }
 
-// readInline is ParseInline read with inline, one of an inlineReader's parsers, in context, a new
-// parse context its caller may read after the parse (parseInlineWithDefinitions), counting the
-// elements it makes on budget, a caller write's, or none when budget is nil (a read-back). Its
-// source is the caller's markdown with its line endings and its U+0000 characters read as the
-// parser of a document's markdown reads them (LineFeeds, nulAsReplacement, parseUnstamped); a
-// read-back's markdown, which the renderer wrote, holds neither, so both leave it as it is. The
-// lines the parse recorded as opening a block of HTML for the browser editor's parser are dropped
-// before the tree is converted (dropHTMLFlowLines), since this markdown opens no block where it
-// lands.
 func readInline(markdown string, inline parser.Parser, context parser.Context, budget *WriteBudget) (nodes []*Node, err error) {
 	defer recoverPanic(&nodes, &err, "reading inline markdown")
 	source := []byte(nulAsReplacement(LineFeeds(markdown)))
@@ -949,10 +780,6 @@ func readInline(markdown string, inline parser.Parser, context parser.Context, b
 type BlockReadBack struct {
 	Read  error
 	Shape error
-	// Block is what a block holding a list or a table (holdsDerived) reads back as on its own,
-	// which SettleDerived reads, nil where Read is not nil, where the markdown reads back as other
-	// blocks than the one block, and for every other block, so a cache of read-backs keeps no tree
-	// nothing reads.
 	Block *Node
 }
 
@@ -978,10 +805,6 @@ func ReadBackBlock(block *Node) BlockReadBack {
 	return read
 }
 
-// readBlockAlone is block's markdown read back on its own: the document it is read in (readAlone),
-// written spanless, and what that markdown reads back as (ParseRendering). err is the renderer's
-// refusal, or the parser's, a refusal of blocks nested past the bound told by how many blocks
-// block nests (renderedNesting).
 func readBlockAlone(block *Node) (alone, back *Node, err error) {
 	alone = readAlone(block)
 	markdown, err := renderSpanless(alone)
@@ -994,9 +817,6 @@ func readBlockAlone(block *Node) (alone, back *Node, err error) {
 	return alone, back, nil
 }
 
-// blockReadAlone is block as back, what alone (readAlone of block) reads back as, holds it: the
-// block read back in block's place, nil where back holds another number of blocks than alone or
-// another kind of block there.
 func blockReadAlone(block, alone, back *Node) *Node {
 	if len(back.Children) != len(alone.Children) {
 		return nil
@@ -1020,10 +840,6 @@ func endOf(nodeType string) string {
 	return "the " + strings.ReplaceAll(nodeType, "_", " ") + "'s end"
 }
 
-// readAlone is the document a block is read in on its own. It follows a paragraph, as a block
-// holding a match does, since at a document's start a `---` line opens front matter; front matter
-// is read first, where it is written, and a footnote definition after a reference to it, since
-// the parser reads a definition only when something refers to it.
 func readAlone(block *Node) *Node {
 	switch block.Type {
 	case "frontmatter":
@@ -1037,10 +853,6 @@ func readAlone(block *Node) *Node {
 	}
 }
 
-// textOutside is the first line of text after the paragraph's last line. The inline parser knows
-// only paragraphs and stops at the first line it cannot open one on - an indented code block
-// after a blank line - so everything from there on is skipped rather than refused, and a caller
-// who is told nothing loses it. A second paragraph is refused before this is asked.
 func textOutside(paragraph ast.Node, source []byte) string {
 	lines := paragraph.Lines()
 	rest := strings.TrimSpace(string(source[lines.At(lines.Len()-1).Stop:]))
@@ -1050,19 +862,10 @@ func textOutside(paragraph ast.Node, source []byte) string {
 	return rest
 }
 
-// parseTableRows reads markdown as body rows of a table width cells wide, under a header it writes
-// itself, and reports false when it is not table rows alone. Whether a row is too wide is decided
-// by the parse, as for a whole document (markWideRows), so one row gets one answer on every write
-// path; here that refusal is ErrTableWidth.
 func parseTableRows(markdown string, width int, budget *WriteBudget) ([]*Node, bool, error) {
 	if width == 0 {
 		return nil, false, nil
 	}
-	// Blank lines at either end are no rows, and nothing else is trimmed. goldmark's table
-	// transformer trims a row with the Segment trims, whose set is IsSpace's (tab, line feed,
-	// carriage return and space) and not the byte-slice util.TrimLeftSpace's, so a vertical tab, a
-	// form feed or a space outside ASCII is a cell's text; and the first row's indentation decides
-	// whether it is a row at all (markBlockRows), as on every other line.
 	lines := strings.Split(markdown, "\n")
 	blank := func(line string) bool { return strings.Trim(line, rowSpace) == "" }
 	start, end := 0, len(markdown)
@@ -1084,15 +887,9 @@ func parseTableRows(markdown string, width int, budget *WriteBudget) ([]*Node, b
 		}
 	}
 
-	// The parse reads the caller's rows under two header lines the caller never wrote, after the
-	// blank lines skipped above, so it numbers its lines from the caller's: a refusal names the line
-	// in the insert's own markdown. Those two lines are the server's, so they charge the write's
-	// element budget nothing, and no refusal of its elements names one.
 	header := syntheticTableHeader(width)
 	firstLine := 1 + strings.Count(markdown[:start], "\n") - strings.Count(header, "\n")
 	parsed, err := parseStampedAt(header+markdown[start:end]+"\n", origin{line: firstLine, server: len(header)}, keepLeadingMark, budget, mintBlockID)
-	// The parse opens with the header written above, so the table under it is the one document-level
-	// table with nothing before it; any other is the fragment's own and keeps its own refusal.
 	if wide := (wideRow{}); errors.As(err, &wide) && wide.firstBlock {
 		return nil, true, fmt.Errorf("%w: got %d cells, table has %d", ErrTableWidth, wide.cells, wide.width)
 	}
@@ -1119,9 +916,6 @@ func syntheticTableHeader(width int) string {
 	return "| " + strings.Join(headers, " | ") + " |\n| " + strings.Join(delimiters, " | ") + " |\n"
 }
 
-// rowSpace is what goldmark's table transformer trims from a row and its cells (util.IsSpace: tab,
-// line feed, carriage return, space). A vertical tab, a form feed or a space outside ASCII is a
-// cell's text to it, so the bare-row line check trims no more.
 const rowSpace = " \t\n\r"
 
 func tableRowCells(line string) ([]string, bool) {
@@ -1188,9 +982,6 @@ func footnoteLabels(root ast.Node) map[int]string {
 	return labels
 }
 
-// convert is the one way into the tree's conversion: every block refusal first, in document order
-// (refuseBlocks, which numbers source's lines from firstLine), and then the conversion, which reads
-// what they leave on the tree (typedDirective.values).
 func convert(node ast.Node, source []byte, firstLine int, footnotes map[int]string) (*Node, error) {
 	if err := refuseBlocks(node, source, firstLine); err != nil {
 		return nil, err
@@ -1271,18 +1062,10 @@ func parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth in
 	case *displayHTML:
 		return &Node{Type: "paragraph", Children: []*Node{{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(current.value)}}}}}, nil
 	default:
-		// refuseBlocks refuses every block outside convertedBlocks before conversion starts.
 		panic(fmt.Sprintf("conversion reached a %s block, which refuseBlocks passed and parseBlock does not convert (convertedBlocks)", node.Kind()))
 	}
 }
 
-// blockType names the Proof node the conversion makes of one of goldmark's blocks: the name
-// parseBlock writes into the node it builds, read from one place so that a second reader of these
-// names cannot drift from the conversion (decision_card.go, which names the block a refused body's
-// decision card stands in). A typed block is its own type, declared by the schema or not, since
-// that is the block its author wrote. A block the conversion refuses rather than converts is named
-// by its goldmark kind, which is what a reader outside the conversion is left with; parseBlock
-// never reads that name, since refuseBlocks refuses such a block before the conversion starts.
 func blockType(block ast.Node) string {
 	switch current := block.(type) {
 	case *ast.Document:
@@ -1332,11 +1115,6 @@ func parseTypedDirective(directive *typedDirective, source []byte, footnotes map
 	if err != nil {
 		return nil, err
 	}
-	// A typed block whose schema content opens with a paragraph is read holding one ahead of what
-	// the markdown wrote (opensWithAParagraph), and the display read marks the blocks it keeps
-	// whose content rule wants one for the same reason (displayFillAttr, displayContentFit). So is
-	// one whose markdown opens with a block it admits after its content (a decision holding its
-	// readings alone): ProseMirror fills the content its rule wants ahead of them with a paragraph.
 	_, fill := directive.Attribute(displayFillAttr)
 	opensAdmitted := len(children) > 0 && AdmitsAfterContent(directive.Name, children[0].Type)
 	return &Node{
@@ -1346,12 +1124,6 @@ func parseTypedDirective(directive *typedDirective, source []byte, footnotes map
 	}, nil
 }
 
-// opensWithAParagraph reports whether this typed block's schema content begins with a paragraph,
-// which the browser editor's own schema fills in when the markdown opens the block with another
-// block: an `ask` written with a list first is read holding an empty paragraph ahead of it, since
-// ProseMirror fills a node's content expression from its left (`paragraph+ bullet_list?`). A
-// block whose content is `block+` takes what it is given, and so does one this build's manifest
-// does not declare, whose content rule it does not know (typedBlock).
 func opensWithAParagraph(name string) bool {
 	typ, ok := typedBlock(name)
 	if !ok {
@@ -1370,7 +1142,6 @@ func parseList(list *ast.List, source []byte, footnotes map[int]string, depth in
 	for child := list.FirstChild(); child != nil; child = child.NextSibling() {
 		item, ok := child.(*ast.ListItem)
 		if !ok {
-			// refuseBlocks refuses every block outside convertedBlocks, and goldmark builds a list of items.
 			panic(fmt.Sprintf("conversion reached a list holding a %s block, which parseList does not convert", child.Kind()))
 		}
 		parsed, err := parseListItem(item, source, footnotes, depth+1)
@@ -1409,9 +1180,6 @@ func parseListItem(item *ast.ListItem, source []byte, footnotes map[int]string, 
 	return &Node{Type: blockType(item), Attrs: Attrs{Core: attrs}, Children: emptyParagraphFirst(children, true)}, nil
 }
 
-// emptyParagraphFirst is a container's blocks as the browser editor's parser reads them: a
-// container that holds nothing holds one empty paragraph, as does a list item that opens with
-// another block (firstParagraph), ahead of it (`- # h`). The Proof schema needs both.
 func emptyParagraphFirst(children []*Node, firstParagraph bool) []*Node {
 	if len(children) == 0 || firstParagraph && children[0].Type != "paragraph" {
 		return append([]*Node{{Type: "paragraph"}}, children...)
@@ -1436,11 +1204,9 @@ func parseTable(table *extensionast.Table, source []byte, footnotes map[int]stri
 			}
 			children = append(children, parsed)
 		default:
-			// refuseBlocks refuses every block outside convertedBlocks, and goldmark builds a table of rows.
 			panic(fmt.Sprintf("conversion reached a table holding a %s block, which parseTable does not convert", child.Kind()))
 		}
 	}
-	// A table with no body row holds one empty row, as the browser editor's parser reads it.
 	if len(children) == 1 {
 		children = append(children, &Node{Type: "table_row"})
 	}
@@ -1460,18 +1226,12 @@ func parseTableRow(row ast.Node, header bool, source []byte, footnotes map[int]s
 	for child := row.FirstChild(); child != nil; child, index = child.NextSibling(), index+1 {
 		cell, ok := child.(*extensionast.TableCell)
 		if !ok {
-			// refuseBlocks refuses every block outside convertedBlocks, and goldmark builds a row of cells.
 			panic(fmt.Sprintf("conversion reached a table row holding a %s block, which parseTableRow does not convert", child.Kind()))
 		}
 		content, err := parseInline(cell, source, nil, footnotes)
 		if err != nil {
 			return nil, err
 		}
-		// A cell takes its column's alignment. goldmark gives each written cell its column's, but
-		// the cells it pads a short row with none, and the renderer writes a padded cell as a cell
-		// of its column, which reads back with the column's alignment. A column its delimiter row
-		// aligns nowhere (`---`) has no alignment, as the browser editor reads it; goldmark names
-		// that "none".
 		alignment := Null[string]()
 		if column := columns[index]; column != extensionast.AlignNone {
 			alignment = Some(column.String())
@@ -1488,20 +1248,6 @@ func parseTableRow(row ast.Node, header bool, source []byte, footnotes map[int]s
 	return &Node{Type: nodeType, Children: children}, nil
 }
 
-// parseImage converts image. Its alt text is its label's plain text as the browser editor's parser
-// takes it (mdast-util-to-string): every text in the label, marked or not, the alt text of an
-// image in it, and the value of a literal node, which that function writes before it looks at an
-// alt or at children — its `one` returns `value.value` for any node carrying a `value` field. Raw
-// HTML is such a literal node: mdast reads `<b>`, `</b>`, a comment, a declaration, a processing
-// instruction and CDATA each into one `html` node, and mdast's `html` is a literal, so the one
-// `html` arm here covers every kind of raw HTML a label can hold, writing its characters as
-// written from the node's `value` attribute. A `<span data-proof=…>` and its `</span>` are that
-// arm's too: parseInlineMarks reads them as the anchor mark on the text between them everywhere
-// but in an image's label, where they are the raw HTML they are (insideImage), since a label is
-// alt text and holds no mark, so an anchored label's characters reach this builder as the
-// browser editor's reader holds them in its alt.
-// inlineNesting holds images within maxInlineNesting of one another, so each alt text is copied
-// into at most that many others.
 func parseImage(image *ast.Image, source []byte, footnotes map[int]string) (*Node, error) {
 	alt, err := parseInline(image, source, nil, footnotes)
 	if err != nil {
@@ -1530,12 +1276,6 @@ func parseInline(parent ast.Node, source []byte, initial []Mark, footnotes map[i
 	return children, err
 }
 
-// parseInlineMarks reads parent's inline children under initial as the browser editor's parser
-// reads marks, which a text holds as a set: a mark opened where the same mark is already open adds
-// nothing, and its close ends that mark for the rest of the text around it, up to the node that
-// opened it, whose own close would have ended it. So `*x *y* z*` is `x y` in emphasis and ` z`
-// without, and `****a****` is strong once. ended is the marks of initial such a close inside parent
-// ended, which the text after parent does not carry either.
 func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes map[int]string) (children []*Node, ended []Mark, err error) {
 	trimLineSuffixes(parent, source)
 	active := append([]Mark(nil), initial...)
@@ -1567,18 +1307,12 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 	for child := parent.FirstChild(); child != nil; child = child.NextSibling() {
 		switch current := child.(type) {
 		case *ast.Text:
-			// Goldmark's text stops before its line's ending, so only what the break trims is taken
-			// off, and off the text as written: a reference to a line feed or a space before the
-			// break is text to both parsers.
 			raw := current.Value(source)
 			hard, soft := current.HardLineBreak(), current.SoftLineBreak()
 			if hard || soft {
 				if _, run, backslash := lineSuffix(current, source); backslash {
 					raw = bytes.TrimSuffix(raw, []byte("  "))
 				} else {
-					// The browser editor's parser reads the spaces and tabs a line ends with, which
-					// trimLineSuffixes took off, as a hard break only where they are two spaces
-					// or more and no tab; goldmark breaks hard at any two spaces ending the line.
 					hard = len(run) >= 2 && !strings.Contains(run, "\t")
 					soft = !hard
 				}
@@ -1588,9 +1322,6 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 				children = append(children, &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}})
 			}
 			if soft {
-				// A soft break is a space, as CommonMark renders it; the browser editor's
-				// white-space: break-spaces would show a literal newline as a line break. An
-				// image's alt text keeps its line feed, which that parser reads as written.
 				if insideImage(current) {
 					children = appendTextPiece(children, "\n", active)
 				} else {
@@ -1623,8 +1354,6 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 			}
 			children = append(children, content...)
 		case *ast.Link:
-			// A destination's escapes and character references are decoded, as the browser editor's
-			// parser decodes them (escapeLinkDestination writes it back).
 			href := decodeMarkdownText(current.Destination)
 			content, err := within(current, Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(href), Title: titleOrNil(current.Title)}}})
 			if err != nil {
@@ -1632,15 +1361,6 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 			}
 			children = append(children, content...)
 		case *ast.AutoLink:
-			// The autolink's own link takes the place of a link the label around it opened, on the
-			// autolink's text alone: a text carries one link, as ProseMirror's Mark.addToSet holds
-			// it, where a mark excludes another of its own type, so the label's link leaves the set
-			// the autolink's enters. The label's link is not ended by it, so the text after the
-			// autolink carries it again, as the text before it does. Stacking the two would write a
-			// text under two links, a tree ProseMirror cannot hold and a rendering that does not
-			// read back as itself, so ParseForWrite would refuse a document a person can write in a
-			// comment. withoutMark filters in place, so it is given a copy and active is left as it
-			// is.
 			label, href := autolinkText(current, source)
 			link := Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(href), Title: Null[string]()}}}
 			children = appendTextPiece(children, label, append(withoutMark(slices.Clone(active), "link"), link))
@@ -1653,9 +1373,6 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 		case *extensionast.TaskCheckBox:
 			continue
 		case *ast.Image:
-			// An image is read without the marks around it, a link among them: the browser
-			// editor's store (y-prosemirror) keeps a mark on text alone, so the editor stores a
-			// linked image without its link as well (LEGION-365).
 			image, err := parseImage(current, source, footnotes)
 			if err != nil {
 				return nil, nil, err
@@ -1670,10 +1387,6 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 			if written, set := current.AttributeString(string(referenceLabelAttr)); set {
 				label = written.(string)
 			}
-			// The browser editor's parser decodes a label's escapes and character references, and
-			// matches a reference to its definition by the label as written. Both labels are
-			// stored decoded and written from that, so one matching only as written, before
-			// decoding (`[^&AUML;]` beside `[^&auml;]: `), would not match once written.
 			decoded := decodeMarkdownText([]byte(label))
 			if definition := decodeMarkdownText([]byte(definitionLabel)); FootnoteLabelKey(decoded) != FootnoteLabelKey(definition) {
 				return nil, nil, fmt.Errorf("%w: footnote reference %q matches its definition %q only as written, before their character references are decoded, which the document's markdown cannot keep", ErrSchema, decoded, definition)
@@ -1681,14 +1394,6 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 			children = append(children, &Node{Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some(decoded)}}})
 		case *ast.RawHTML:
 			value := segmentsText(current.Segments, source)
-			// An anchor mark reaches nothing inside an image's label: the label is the alt text,
-			// an attribute, which carries no mark, so reading a `<span data-proof=…>` as a mark
-			// there would leave the document without the mark and the alt without the span's
-			// characters. The browser editor's reader keeps them, since
-			// mdast-util-from-markdown builds the alt with resume() as the label closes, before
-			// remarkProofMarks turns such a span into a mark, so the alt it writes holds the
-			// span's bytes. Here the span is the raw HTML it is, which parseImage writes into the
-			// alt; everywhere else it is the anchor mark on the text up to its `</span>`.
 			if !insideImage(current) {
 				if strings.EqualFold(strings.TrimSpace(value), "</span>") {
 					var removed bool
@@ -1710,21 +1415,12 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 	return joinTexts(children), ended, nil
 }
 
-// parseTextValue is the text value of node, under marks, as the browser editor reads it:
-// code as written, and other text decoded (decodeMarkdownText) with each line feed it holds a
-// space, as that editor's import reads every line feed in text (remarkSoftBreakAsSpace in
-// packages/proof-editor/src/dispatch-soft-breaks.ts), a decoded `&#10;` included. An image's alt
-// text keeps its line feeds: that import reads the alt as an attribute, as written.
 func parseTextValue(node ast.Node, value []byte, marks []Mark) string {
 	for _, mark := range marks {
 		if mark.Type == "inlineCode" {
 			return string(value)
 		}
 	}
-	// A raw text outside code is an autolink put back as the text it showed, inside a
-	// `dispatch://` address (keepAddressesWhole). Only the tokenizer's comes back raw, its source
-	// as written, as it showed linked and as the engine shows it; the transform's comes back
-	// decoded, as its label was.
 	if text, ok := node.(*ast.Text); ok && text.IsRaw() {
 		return string(value)
 	}
@@ -1776,9 +1472,6 @@ func textNode(value string, marks []Mark) *Node {
 	return &Node{Type: "text", Text: value, Marks: marks}
 }
 
-// joinTexts is nodes with each run of text nodes under the same marks written as one, as
-// appendText joins them. A paragraph's lines are its pieces, so they are joined once, where adding
-// each to the text before it copied that text again for every line.
 func joinTexts(nodes []*Node) []*Node {
 	out := nodes[:0]
 	for index := 0; index < len(nodes); {

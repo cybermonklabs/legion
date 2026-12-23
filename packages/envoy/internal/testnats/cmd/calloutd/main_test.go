@@ -25,8 +25,6 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
-// The accounts the test's token files name, and their tokens: jsreadAccount is listed in
-// -services as a jsread entry, and unlistedAccount in no entry.
 const (
 	jsreadAccount   = "system:serviceaccount:envoy:jsread"
 	jsreadToken     = "token-of-the-jsread-account"
@@ -34,18 +32,12 @@ const (
 	unlistedToken   = "token-of-the-unlisted-account"
 )
 
-// exampleStream is the stream an admin makes on the hub, which the jsread service reads.
 const exampleStream = "EXAMPLE"
 
-// hub is a server with the auth callout and the directory of the three seeds calloutd reads from
-// -keys.
 type hub struct {
 	url, keys string
 }
 
-// startHub starts a server with the auth callout (testnats.StartWithCallout) on keys the test
-// makes, with static as its static users, and writes the seeds of those keys to a directory of
-// their own, each readable by its owner alone, as natsd -callout-keys writes them.
 func startHub(t *testing.T, static ...testnats.StaticUser) hub {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
@@ -54,8 +46,6 @@ func startHub(t *testing.T, static ...testnats.StaticUser) hub {
 	return hub{url: testnats.StartWithCallout(t, keys, static...), keys: dir}
 }
 
-// startCalloutd starts binary on h's keys and server with args after -keys and -nats, and returns
-// it once it has printed its ready line, with the moment the test read that line.
 func (h hub) startCalloutd(t *testing.T, binary string, args ...string) (*cmdtest.Process, time.Time) {
 	t.Helper()
 	process := cmdtest.Start(t, "calloutd", exec.Command(binary, append([]string{"-keys", h.keys, "-nats", h.url}, args...)...))
@@ -63,9 +53,6 @@ func (h hub) startCalloutd(t *testing.T, binary string, args ...string) (*cmdtes
 	return process, time.Now()
 }
 
-// writeTokens writes each account's token to a file named by the account, in a directory of its
-// own, which it returns. Each file ends with a newline, which calloutd reads as no part of the
-// token.
 func writeTokens(t *testing.T, tokens map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -75,7 +62,6 @@ func writeTokens(t *testing.T, tokens map[string]string) string {
 	return dir
 }
 
-// serverErrors keeps every asynchronous error the server sends a connection.
 type serverErrors struct {
 	mu    sync.Mutex
 	lines []string
@@ -94,17 +80,11 @@ func (e *serverErrors) String() string {
 	return strings.Join(e.lines, "\n")
 }
 
-// connectService connects to url as a service asks for entry: the CONNECT user entry.User() and
-// token as its password, its inboxes under inbox, and every asynchronous error the server sends it
-// kept in errs. It returns the server's answer, which for a refused connection is the error.
 func connectService(url string, entry config.NATSService, token, inbox string, errs *serverErrors) (*nats.Conn, error) {
 	return nats.Connect(url, nats.UserInfo(entry.User(), token), nats.CustomInboxPrefix(inbox),
 		nats.ErrorHandler(errs.handle), nats.Timeout(10*time.Second), nats.NoReconnect())
 }
 
-// stopped stops calloutd with SIGTERM, as a deploy stops it, and returns its whole output, which
-// ends with the auth service's last report of the refusals it counted: the service writes it as it
-// closes, each kind of refusal with its first one's reason and cause.
 func stopped(t *testing.T, calloutd *cmdtest.Process) string {
 	t.Helper()
 	calloutd.Terminate(t)
@@ -173,8 +153,6 @@ func TestCalloutdAdmitsAListedServiceByItsTokenFile(t *testing.T) {
 		}
 
 		t.Run("a session is refused", func(t *testing.T) {
-			// The service asks its introspection of a session's token before it reads the proof, so
-			// any token beside any proof reaches that step.
 			proof := func([]byte) ([]byte, error) { return []byte("a session's proof"), nil }
 			conn, err := nats.Connect(h.url, nats.UserJWT(func() (string, error) { return "-", nil }, proof),
 				nats.Token("token-of-a-session"), nats.Timeout(10*time.Second), nats.NoReconnect())
@@ -201,8 +179,6 @@ func TestCalloutdAdmitsAListedServiceByItsTokenFile(t *testing.T) {
 		h := startHub(t)
 		calloutd, ready := h.startCalloutd(t, binary, "-services", services, "-service-tokens", tokens, "-refuse-services-for", refusal.String())
 
-		// A window counted from the ready line would have ended by now; one counted from the first
-		// service request has not begun.
 		testwait.Span(t, time.Until(ready.Add(refusal)), "a window counted from calloutd's ready line would end on its own clock once -refuse-services-for has passed, "+
 			"and no state of calloutd's that the test can read shows that moment before it comes")
 		conn, err := connectService(h.url, jsread, jsreadToken, natsgrant.JSReadInbox, &serverErrors{})
@@ -211,8 +187,6 @@ func TestCalloutdAdmitsAListedServiceByItsTokenFile(t *testing.T) {
 			t.Fatalf("the listed account's token was admitted on its first request, within -refuse-services-for %s", refusal)
 		}
 		require.ErrorIs(t, err, nats.ErrAuthorization)
-		// calloutd took that request, the first, before this connect returned, so its window has
-		// ended by refusal after now.
 		answered := time.Now()
 
 		testwait.Span(t, time.Until(answered.Add(refusal)), "calloutd's refusal ends on its own clock once -refuse-services-for has passed since its first service request, "+

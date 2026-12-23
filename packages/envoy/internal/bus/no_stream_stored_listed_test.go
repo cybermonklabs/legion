@@ -12,12 +12,6 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// storedListedJS is the JetStream context under a countedPublisher that answers only the first
-// STREAM.INFO read of the notification stream after one completed publish with "stream not
-// found", as a member that lags behind the meta leader's assignment answers. Publishes and
-// StreamNameBySubject still reach the test's own server through offSubjectClient's
-// countedPublisher, and one server answers every other read, so no member really lags. It
-// records each event and each STREAM.NAMES answer in the order they happen.
 type storedListedJS struct {
 	nats.JetStreamContext
 	counted *countedPublisher
@@ -54,8 +48,6 @@ func (p *storedListedJS) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.St
 }
 
 func (p *storedListedJS) StreamNameBySubject(subject string, opts ...nats.JSOpt) (string, error) {
-	// The listing is the server's own: nats.go sends the subject-filtered STREAM.NAMES request,
-	// and this returns the embedded server's answer unchanged.
 	name, err := p.JetStreamContext.StreamNameBySubject(subject, opts...)
 	p.mu.Lock()
 	p.names = append(p.names, storedListedName{subject: subject, name: name, err: err})
@@ -106,7 +98,6 @@ func TestAStoredPublishRecoversWhenNotFoundInfoStillListsItsStream(t *testing.T)
 		}
 	}
 
-	// No message ID: a duplicate store cannot be hidden by deduplication.
 	ack, publishErr := client.PublishStoredAck(ctx, item.Topic, item, "")
 	sent := counted.messages()
 	observed.mu.Lock()

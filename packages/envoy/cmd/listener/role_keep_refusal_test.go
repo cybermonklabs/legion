@@ -1,6 +1,3 @@
-// A kept role's handover that the listener's grant refuses ends at the refusal (handOverKeptRole),
-// beside the handover rows of role_keep_handover_test.go, whose fixtures it reuses.
-
 package main
 
 import (
@@ -93,8 +90,6 @@ func TestAHandoverEndsAtAWalkTheGrantRefusesWhileItsHolderReadFailed(t *testing.
 		t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
 	}
 	claimRoleBeyondTheSessionCache(t, harness, holder, role)
-	// The holder's session read fails once, as a read the bus missed does, and every read is
-	// counted, a direct get and a read from the stream's leader alike (faultSessionReads).
 	var reads atomic.Int32
 	faultSessionReads(t, nil, harness.sessions, func(string) error {
 		if reads.Add(1) == 1 {

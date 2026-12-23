@@ -19,17 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// artifactPath is the download ArtifactZip asks GitHub for, of artifact 7 of acme/web.
 const artifactPath = "/repos/acme/web/actions/artifacts/7/zip"
 
-// artifactSignature stands for the query of a storage location, which grants its read and so
-// appears in no error.
 const artifactSignature = "sig=storage-signature"
 
-// tokenlessStorage stands in for GitHub's artifact storage: it refuses any request that carries an
-// Authorization header, as a host that must never be handed the installation token, and answers
-// every other request with answer. It returns the location GitHub's stand-in redirects to and the
-// number of requests that carried the header.
 func tokenlessStorage(t *testing.T, answer http.HandlerFunc) (location string, carried func() int) {
 	t.Helper()
 	var mu sync.Mutex
@@ -51,7 +44,6 @@ func tokenlessStorage(t *testing.T, answer http.HandlerFunc) (location string, c
 	}
 }
 
-// artifactAPI serves handler as the GitHub API and answers its base and a client pointed at it.
 func artifactAPI(t *testing.T, handler http.HandlerFunc) (string, *Client) {
 	t.Helper()
 	base := githubtest.Server(t, githubtest.Spec{Handle: handler})
@@ -63,8 +55,6 @@ func artifactAPI(t *testing.T, handler http.HandlerFunc) (string, *Client) {
 	return base, client
 }
 
-// redirectTo answers GitHub's download of artifact 7 with its redirect to location, failing the
-// test for any other request and for one that does not carry the installation token.
 func redirectTo(t *testing.T, location string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != artifactPath || r.Header.Get("Authorization") != "Bearer ghs_installation" {
@@ -147,7 +137,6 @@ func TestAClientsConnectionOutlivesAnotherServersClose(t *testing.T) {
 	}
 
 	download()
-	// Another test's server, as that test ends.
 	httptest.NewServer(http.NotFoundHandler()).Close()
 	download()
 
@@ -245,9 +234,6 @@ func TestArtifactZipRefusesAnotherAnswerAndNamesNoLocation(t *testing.T) {
 	redirecting, _ := tokenlessStorage(t, func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/elsewhere?"+artifactSignature, http.StatusFound)
 	})
-	// silent closes each connection before it answers. It listens until the test ends: a server
-	// closed here would free its port for the GitHub stand-ins below to take, and a read of storage
-	// would then reach one of them.
 	silent := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, _ *http.Request) {
 		conn, _, err := http.NewResponseController(w).Hijack()
 		if err != nil {

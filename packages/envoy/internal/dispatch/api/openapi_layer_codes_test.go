@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// layerRefusal is one request a layer the mount wraps a /api/v2 route in refuses before the
-// route's handler runs (routeHandler): the layer, the route, the code it answers, and the request.
 type layerRefusal struct {
 	layer   string
 	method  string
@@ -138,9 +136,6 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 			},
 		},
 		{
-			// A token scoped to one project may write another, public project's objects (#4682), so the
-			// project check refuses only a private project's object, as a target that resolves to no
-			// project.
 			layer: "the project check, another project's object", method: http.MethodPatch, pattern: "/issues/{key}", code: "PROJECT_SCOPE",
 			request: func(t *testing.T) *http.Request {
 				issue := tour.issue(t)
@@ -180,9 +175,6 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 					bytes.Repeat([]byte(" "), 3<<20)))
 			},
 		},
-		// The upload layers are reached through an issue's upload: a conversation's upload holds
-		// its path's session to the caller first (projectPathSession), and the tour holds a
-		// private project, so alice sees no session she has not acted in.
 		{
 			layer: "the upload layer, a multipart body it cannot read", method: http.MethodPost, pattern: "/issues/{key}/artifacts",
 			code: "INVALID_BODY",

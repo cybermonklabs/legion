@@ -1,12 +1,5 @@
 package session
 
-// scope_test.go holds what the session stores record of the credential a session registered on:
-// the entry's broker-token mark and projects (SessionEntry.CredentialAt, CredentialRecorded), which
-// a role claim's refresh with a broker token writes as its own token's, and the known-session
-// record's projects (KnownSession.Scope, ScopeRecorded), which a registration's write stands on
-// only where the bucket's leader holds them, and which the store's rows hold behind one shared
-// pointer (knownRow).
-
 import (
 	"context"
 	"encoding/json"
@@ -291,10 +284,6 @@ func TestAnEntrysCredentialIsRecordedOnlyByTheWriteThatStampedIt(t *testing.T) {
 	}
 }
 
-// scopedCopy writes bucket as sessionID's record to known's bucket past the store, as another
-// listener's write does, and holds known's copy of the record at held behind a fence above that
-// write, as a copy whose watcher has not applied it holds it. It answers the revision the bucket
-// stored the record at.
 func scopedCopy(t *testing.T, known *KnownSessions, sessionID string, bucket, held KnownSession) uint64 {
 	t.Helper()
 	bucket.SessionID, held.SessionID = sessionID, sessionID
@@ -314,20 +303,14 @@ func scopedCopy(t *testing.T, known *KnownSessions, sessionID string, bucket, he
 	return revision
 }
 
-// scopedRecord is a known-session record as a registration of this build as principal writes it,
-// its token's projects recorded under that principal.
 func scopedRecord(principal string, projects []string, lastSeen int64) KnownSession {
 	return KnownSession{Principal: principal, PrincipalRecorded: true, Scope: NewKnownScope(principal, projects), LastSeen: lastSeen}
 }
 
-// scoped is a registration's record of sessionID as principal, its token listing projects, as the
-// registration route passes it to RecordRegistrationWithin.
 func scoped(sessionID, principal string, projects []string) KnownSession {
 	return KnownSession{SessionID: sessionID, Principal: principal, Scope: NewKnownScope(principal, projects)}
 }
 
-// storedProjects is the projects the bucket itself holds on sessionID's record, read past the
-// store's copy.
 func storedProjects(t *testing.T, known *KnownSessions, sessionID string) []string {
 	t.Helper()
 	entry, err := known.watch().KV().Get(sessionID)
@@ -511,8 +494,6 @@ func TestAKnownRecordsScopeStandsOnlyUnderThePrincipalItWasRecordedUnder(t *test
 // recorded, never as PRIV's. Control: the registration's own record reads recorded.
 func TestAKnownScopeIsRecordedOnlyByTheWriteThatStampedIt(t *testing.T) {
 	t.Parallel()
-	// The store's sweep reads the clock from its own goroutine, so the test moves a fake that
-	// guards its time, never a variable the sweep reads unguarded.
 	clock := clocktest.New(time.Now())
 	known := openKnown(t, clock.Now)
 	const person, sessionID = "person:ada@example.com", "ses_scope_stamp"
@@ -603,8 +584,6 @@ func TestAClaimsScopeIsWrittenToTheLeadersRecordOfItsRegistration(t *testing.T) 
 	live := func(entry SessionEntry, found bool) func(context.Context) (SessionEntry, bool, error) {
 		return func(context.Context) (SessionEntry, bool, error) { return entry, found, nil }
 	}
-	// newer writes registration B's record, scoped to INFRA, past the store, as B's registration
-	// on another listener does.
 	newer := func(t *testing.T, known *KnownSessions) {
 		t.Helper()
 		value, err := json.Marshal(scopedRecord(principal, []string{"INFRA"}, clock.Add(time.Second).UnixMilli()))
@@ -615,10 +594,6 @@ func TestAClaimsScopeIsWrittenToTheLeadersRecordOfItsRegistration(t *testing.T) 
 			t.Errorf("write registration B's record: %v", err)
 		}
 	}
-	// stopped records sessionID's registration as scoped to PUB, and then the stop's copy of a
-	// live entry whose admission token is admission and whose credential is PUB onto the record,
-	// as the stop route makes it before it deletes that entry (RecordStopScopeWithin); an empty
-	// admission is a stop that copied nothing.
 	stopped := func(t *testing.T, known *KnownSessions, admission string) {
 		t.Helper()
 		if err := register(t, known, scoped(sessionID, principal, []string{"PUB"})); err != nil {
@@ -657,7 +632,6 @@ func TestAClaimsScopeIsWrittenToTheLeadersRecordOfItsRegistration(t *testing.T) 
 			var reads atomic.Int32
 			return func(context.Context) (SessionEntry, bool, error) {
 				if reads.Add(1) == 1 {
-					// The read answers the claim's registration; B's entry and record land as it returns.
 					newer(t, known)
 					return entryOf(claim.AdmissionToken), true, nil
 				}
@@ -811,9 +785,6 @@ func TestAStopWhoseCopyFailsDeletesNothing(t *testing.T) {
 	}
 }
 
-// standing is the revision a stop is about to delete, entry, decoding as the registration where
-// record is set, which the session bucket's leader still holds: a stop's copy under test made with
-// no live bucket behind it.
 func standing(entry SessionEntry, record bool) Stopping {
 	return Stopping{Entry: entry, Record: record, stands: func(context.Context) (bool, error) { return true, nil }}
 }

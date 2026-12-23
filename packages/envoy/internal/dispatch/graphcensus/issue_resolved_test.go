@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// resolvedRow is one issue's row of issue_resolved, a null read as the empty string.
 type resolvedRow struct {
 	repo, priority, source, owner string
 	tooDeep, present              bool
@@ -41,7 +40,6 @@ func readResolvedRow(t *testing.T, database *store.Store, key string) resolvedRo
 	return row
 }
 
-// requireResolved fails the test unless key's row holds want, stage naming the write before it.
 func requireResolved(t *testing.T, database *store.Store, stage, key string, want resolvedRow) {
 	t.Helper()
 	want.present = true
@@ -87,18 +85,15 @@ func TestIssueResolvedEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 	requireIssueResolvedEqual(t, database, "after the first inserts")
 	requireResolved(t, database, "after the first inserts", grandchild, resolvedRow{})
 
-	// 1. A repository and a priority on the root, which the chain inherits.
 	execResolved(t, database, "set the root's repository and priority", `update issues set repo = 'acme/res-root', priority = 1 where key = $1`, root)
 	requireIssueResolvedEqual(t, database, "after the root's repository and priority")
 	requireResolved(t, database, "after the root's repository and priority", grandchild, resolvedRow{repo: "acme/res-root", priority: "1", source: root})
 	requireResolved(t, database, "after the root's repository and priority", root, resolvedRow{repo: "acme/res-root", priority: "1"})
 
-	// 2. An issue created under the chain.
 	leaf := insertPriorityIssue(t, database, "RES", 5, &grandchild)
 	requireIssueResolvedEqual(t, database, "after an issue created under the chain")
 	requireResolved(t, database, "after an issue created under the chain", leaf, resolvedRow{repo: "acme/res-root", priority: "1", source: root})
 
-	// 3. A repository, then a priority, set on an ancestor nearer the leaf, then cleared.
 	execResolved(t, database, "set the child's repository", `update issues set repo = 'acme/res-child' where key = $1`, child)
 	requireIssueResolvedEqual(t, database, "after the child's repository")
 	requireResolved(t, database, "after the child's repository", leaf, resolvedRow{repo: "acme/res-child", priority: "1", source: root})
@@ -109,8 +104,6 @@ func TestIssueResolvedEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 	requireIssueResolvedEqual(t, database, "after clearing the child's repository and priority")
 	requireResolved(t, database, "after clearing the child's repository and priority", leaf, resolvedRow{repo: "acme/res-root", priority: "1", source: root})
 
-	// 4. Component attachments: on the root, then nearer on the child, the child's moved to another
-	// mode (which moves no owner), and the child's removed.
 	execResolved(t, database, "attach the root to no component", `insert into issue_components (issue_key, mode, reason) values ($1, 'none', 'Not architectural')`, root)
 	requireIssueResolvedEqual(t, database, "after the root's attachment")
 	requireResolved(t, database, "after the root's attachment", leaf, resolvedRow{repo: "acme/res-root", priority: "1", source: root, owner: root})
@@ -124,8 +117,6 @@ func TestIssueResolvedEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 	requireIssueResolvedEqual(t, database, "after the child's attachment removed")
 	requireResolved(t, database, "after the child's attachment removed", leaf, resolvedRow{repo: "acme/res-root", priority: "1", source: root, owner: root})
 
-	// 5. A parent move into a deeper chain, out of one, and across projects: the repository and the
-	// attachment stop at a parent of another project, and the priority does not.
 	reparentIssue(t, database, other, &leaf)
 	requireIssueResolvedEqual(t, database, "after a move into the chain")
 	requireResolved(t, database, "after a move into the chain", other, resolvedRow{repo: "acme/res-root", priority: "1", source: root, owner: root})
@@ -140,15 +131,12 @@ func TestIssueResolvedEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 	reparentIssue(t, database, child, &root)
 	requireIssueResolvedEqual(t, database, "after the move back")
 
-	// 6. An issue's project changed: the chain below it now climbs into a parent of another project.
 	execResolved(t, database, "move the child to project RESX", `update issues set project_key = 'RESX', number = 2 where key = $1`, child)
 	requireIssueResolvedEqual(t, database, "after the child's project changed")
 	requireResolved(t, database, "after the child's project changed", child, resolvedRow{priority: "1", source: root})
 	execResolved(t, database, "move the child back to project RES", `update issues set project_key = 'RES', number = 2 where key = $1`, child)
 	requireIssueResolvedEqual(t, database, "after the child's project changed back")
 
-	// 7. A chain deeper than refs.IssueDepthCap: depth 0..32 take the root's values, 33 and below
-	// take none and read their repository walks too deep; then shortened.
 	chain := make([]string, refs.IssueDepthCap+3)
 	for i := range chain {
 		var parent *string
@@ -166,7 +154,6 @@ func TestIssueResolvedEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 	requireIssueResolvedEqual(t, database, "after shortening the deep chain")
 	requireResolved(t, database, "after shortening the deep chain", chain[refs.IssueDepthCap+1], resolvedRow{repo: "acme/deep", priority: "2", source: chain[0], owner: chain[0]})
 
-	// 8. A two-issue cycle and a self-loop, then broken: the walks stop at the cap.
 	cycA := insertPriorityIssue(t, database, "RES", 10, nil)
 	cycB := insertPriorityIssue(t, database, "RES", 11, &cycA)
 	cycLeaf := insertPriorityIssue(t, database, "RES", 12, &cycB)
@@ -183,12 +170,6 @@ func TestIssueResolvedEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 	requireIssueResolvedEqual(t, database, "after breaking the cycles")
 	requireResolved(t, database, "after breaking the cycles", cycLeaf, resolvedRow{priority: "0", source: cycA})
 
-	// 9. An event append's update of issues names none of the four columns issue_resolved's update
-	// trigger follows, so it queues none of its triggers: under REPEATABLE READ, setting that trigger
-	// immediate, which would fire a queued one at once and be refused, raises nothing. The update
-	// moves last_seq, so it fires issues_priority_members_pair (20261206010101), and its commit
-	// there is refused naming that trigger. A priority write there is refused at its commit, naming
-	// READ COMMITTED.
 	eventTx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		t.Fatalf("begin a repeatable-read event update: %v", err)
@@ -219,14 +200,11 @@ func TestIssueResolvedEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 	}
 	requireIssueResolvedEqual(t, database, "after the refused REPEATABLE READ priority write")
 
-	// 10. An attachment's row moved to another issue: the root's row moved to the child makes the
-	// child the owner of its subtree and leaves the root with none.
 	execResolved(t, database, "move the root's attachment to the child", `update issue_components set issue_key = $1 where issue_key = $2`, child, root)
 	requireIssueResolvedEqual(t, database, "after the root's attachment moved to the child")
 	requireResolved(t, database, "after the root's attachment moved to the child", leaf, resolvedRow{repo: "acme/res-root", priority: "1", source: root, owner: child})
 	requireResolved(t, database, "after the root's attachment moved to the child", root, resolvedRow{repo: "acme/res-root", priority: "1"})
 
-	// 11. An issue's delete takes its row and leaves the rows of the issues above it.
 	execResolved(t, database, "delete the leaf", `delete from issues where key = $1`, leaf)
 	requireIssueResolvedEqual(t, database, "after the leaf's delete")
 	if row := readResolvedRow(t, database, leaf); row.present {
@@ -328,13 +306,8 @@ func TestConcurrentWritesLeaveIssueResolvedEqualToTheWalk(t *testing.T) {
 		})
 }
 
-// firstIssueResolvedMigration is the first of issue_resolved's three migrations, 20261205103100
-// to 20261205103102.
 const firstIssueResolvedMigration = 20261205103100
 
-// issueResolvedFillWaitingLine is the line FillIssueResolved logs once, when it begins to wait for
-// the transactions older than the migration: the text of the store package's constant of the same
-// name.
 const issueResolvedFillWaitingLine = "dispatch: the issue_resolved fill is waiting for transactions older than the migration"
 
 // TestIssueResolvedFillBackfillsPreMigrationRowsWhileWritesContinue seeds a database before

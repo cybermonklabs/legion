@@ -10,13 +10,8 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// The components that make an alarm topic when alarmTopicArn is unset.
 var alarmTopicComponents = []string{"listener", "dispatch", "broker"}
 
-// topicInputs are the inputs a row sets on each component's minimal inputs: alarmTopicEncryption,
-// alarmTopicArn, Dispatch's secretDeployers and secretAdministrators, or the listener's or broker's
-// administrators (admins); on Dispatch and the broker, deletionProtection false (unprotected) and
-// disposable; and on the broker, metadataReaders and kmsMetadataReadsSid.
 type topicInputs struct {
 	encryption              string
 	topicArn                pulumi.StringInput
@@ -26,8 +21,6 @@ type topicInputs struct {
 	readersSid              string
 }
 
-// alarmTopicRun is one run of a component with its alarm topic: its children, the topic's and the
-// key's logical names, the key's ARN, and the account and region the mocks answer for it.
 type alarmTopicRun struct {
 	children        map[string]pulumitest.Registration
 	topic, key      string
@@ -35,7 +28,6 @@ type alarmTopicRun struct {
 	account, region string
 }
 
-// runAlarmTopic runs component's minimal inputs with in set, returning what it refused.
 func runAlarmTopic(t *testing.T, component string, in topicInputs) (alarmTopicRun, error) {
 	t.Helper()
 	off := false
@@ -74,7 +66,6 @@ func runAlarmTopic(t *testing.T, component string, in topicInputs) (alarmTopicRu
 	}
 }
 
-// madeTopic is runAlarmTopic that fails the test on a refusal.
 func madeTopic(t *testing.T, component string, in topicInputs) alarmTopicRun {
 	t.Helper()
 	run, err := runAlarmTopic(t, component, in)
@@ -82,7 +73,6 @@ func madeTopic(t *testing.T, component string, in topicInputs) alarmTopicRun {
 	return run
 }
 
-// keyStatements are the statements of the policy of the key run made, by Sid.
 func keyStatements(t *testing.T, run alarmTopicRun) map[string]map[string]any {
 	t.Helper()
 	var policy struct{ Statement []map[string]any }
@@ -94,7 +84,6 @@ func keyStatements(t *testing.T, run alarmTopicRun) map[string]map[string]any {
 	return statements
 }
 
-// principalArns is the aws:PrincipalArn list under op in statement's condition.
 func principalArns(statement map[string]any, op string) any {
 	return statement["Condition"].(map[string]any)[op].(map[string]any)["aws:PrincipalArn"]
 }
@@ -254,7 +243,6 @@ func TestBrokerRefusesSeedsInNewStringInputs(t *testing.T) {
 	}
 }
 
-// callerPatterns are the administrator patterns of the identity applying as role in account.
 func callerPatterns(account, role string) []string {
 	return []string{
 		"arn:aws:iam::" + account + ":role/" + role, "arn:aws:iam::" + account + ":role/*/" + role,

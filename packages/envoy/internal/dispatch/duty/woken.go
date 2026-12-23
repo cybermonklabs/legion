@@ -13,64 +13,19 @@ import (
 // WokenLoop is one change-driven background loop: the work a timer loop would redo every period
 // whether or not anything changed, run instead when something says it changed. RunWoken runs it.
 type WokenLoop struct {
-	// Lease, when set, names the lease each pass runs under (Exclusive, with no period), so two
-	// processes woken by one change do not both do its work at once. Empty runs every pass
-	// without one.
-	Lease string
-	// Leases is the pool a leased pass takes its lease connection from (Exclusive); unused when
-	// Lease is empty.
+	Lease  string
 	Leases Leases
-	// Logger is where each leased pass's Exclusive writes its lines - a skip, a pass that ran or
-	// was cut short, a failure to take or give back the lease - and nil is the default logger as
-	// it is when the line is written (logTo). Unused when Lease is empty.
 	Logger *slog.Logger
-	// Wake is signalled when the work may have changed: a pglisten.Hub wake, whose buffer of one
-	// and non-blocking send coalesce any number of changes into one signal. A signal that
-	// arrives while a pass runs stays in that buffer and earns one pass after it, so a change the
-	// running pass read too early is still served, and any number of changes during a pass earn
-	// that one pass. So does a signal already in the buffer when the loop starts, as a Hub's
-	// usually is once its LISTEN is up: the boot pass takes no wake, and the wake earns one pass
-	// after it. Nil is a loop that runs only at start and when its passes ask to.
-	Wake <-chan struct{}
-	// MinGap is the least time from the start of one pass to the start of the next, whatever woke
-	// it: wakes that arrive sooner collapse into the one pass at the end of the gap, so a loop under
-	// load runs no more often than once per MinGap - the period of the timer it replaces - and an
-	// idle one not at all. Zero holds no pass back: at most one pass runs and at most one is owed,
-	// and the owed pass starts as soon as the running one ends.
+	Wake   <-chan struct{}
 	MinGap time.Duration
-	// Retry is how long a leased loop waits, plus up to a tenth again, before trying once more
-	// after an attempt whose pass did not run: the lease was held by another process, or could not
-	// be taken. It must be positive when Lease is set, and a loop with no lease never reads it. The
-	// retry is what keeps a wake from being lost to the other process's pass, which may have read
-	// before the change that woke this one; the loop keeps trying until a pass of its own runs.
-	Retry time.Duration
-	// Clock is the time the loop's one timer and its gaps run on (MinGap, a pass's due time, a
-	// held attempt's Retry wait): clock.Real when nil, and production runs on the real clock. A
-	// test sets a clocktest.Fake, which moves the loop past a gap or a due time only when the test
-	// moves it.
-	Clock interface {
+	Retry  time.Duration
+	Clock  interface {
 		Now() time.Time
 		NewTimer(time.Duration) clock.Timer
 	}
-	// Waiting, when set, is told each time the loop is about to wait: at is the moment its one
-	// timer is armed for, with ok true; or the zero time with ok false when nothing is owed or
-	// due, so the loop holds no timer and waits for a wake alone - its rest, which it reports
-	// after Idle. Before it reports a rest it takes a wake already waiting, as its wait would at
-	// once, so a rest it reports is one that only a wake sent after the report ends. It runs on
-	// the loop's goroutine, which waits for it. Production leaves it nil: a test reads through it
-	// where the loop's timer stands and when the loop rests, where it would otherwise time how
-	// long the loop's work stops.
 	Waiting func(at time.Time, ok bool)
-	// Pass does the work, on the loop's goroutine, and returns when the loop next needs to run
-	// with no wake - an attempt's retry time, a claim's expiry - or the zero time for never.
-	// Each pass's answer replaces the last one's, and a due time is held to MinGap like a wake.
-	Pass func(context.Context) (next time.Time)
-	// Idle, when set, is called on the loop's own goroutine each time it is about to wait with
-	// nothing owed and nothing due: it holds no timer and will make no statement until a wake
-	// arrives or ctx ends. That is the state this loop shape exists for, and a test that must
-	// know the loop has reached it waits on this rather than on a window of its own. Production
-	// leaves it nil.
-	Idle func()
+	Pass    func(context.Context) (next time.Time)
+	Idle    func()
 }
 
 // RunWoken runs loop until ctx is cancelled: one pass at once, then a pass on each wake and at each
@@ -170,26 +125,17 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 		c = clock.Real()
 	}
 	var (
-		// owed is whether a pass is owed regardless of any due time: the boot pass, a wake, or an
-		// attempt whose pass did not run.
-		owed = true
-		// due is when the last pass asked to run again; zero for never.
-		due time.Time
-		// notBefore is the earliest the next attempt may start: MinGap after the start of the
-		// last pass, pushed later by a held attempt's retry wait.
+		owed      = true
+		due       time.Time
 		notBefore time.Time
-		// The one timer the loop owns, re-armed rather than replaced, and the time it is armed
-		// for (zero when it is not armed).
-		timer clock.Timer
-		armed time.Time
+		timer     clock.Timer
+		armed     time.Time
 	)
 	defer func() {
 		if timer != nil {
 			timer.Stop()
 		}
 	}()
-	// wake is nil until the boot attempt has fired, so the boot pass never takes a wake that
-	// was waiting when the loop started, and that wake earns a pass after it.
 	var wake <-chan struct{}
 	for {
 		var fire <-chan time.Time
@@ -250,8 +196,6 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 	}
 }
 
-// attempt runs one pass, under the lease when the loop has one, and reports whether it ran and
-// the due time it returned.
 func (l WokenLoop) attempt(ctx context.Context, exclusive ExclusiveFunc) (next time.Time, ran bool) {
 	if l.Lease == "" {
 		return l.Pass(ctx), true
@@ -262,9 +206,6 @@ func (l WokenLoop) attempt(ctx context.Context, exclusive ExclusiveFunc) (next t
 	return next, ran
 }
 
-// nextAttempt is when the loop's next attempt falls, and false when nothing is owed or due: an
-// owed pass at the earliest the gap allows, a due one at its time or the gap's end if that is
-// later.
 func nextAttempt(owed bool, due, notBefore time.Time) (time.Time, bool) {
 	switch {
 	case owed:

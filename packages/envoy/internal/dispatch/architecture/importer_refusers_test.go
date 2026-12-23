@@ -14,14 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// beforeTheDeadline is how long this file's waits may take: what is left of the test binary's
-// deadline, less a second (testwait.Bounded of a day). So how long a loaded host takes to end a
-// flight decides no verdict here, and a wait whose event never comes still fails, naming it.
 func beforeTheDeadline(t *testing.T) time.Duration {
 	return testwait.Bounded(t, 24*time.Hour, time.Second)
 }
 
-// receiveBeforeTheDeadline is the next value of ch, or of its close, within beforeTheDeadline.
 func receiveBeforeTheDeadline[T any](t *testing.T, what string, ch <-chan T) T {
 	t.Helper()
 	var got T
@@ -36,27 +32,19 @@ func receiveBeforeTheDeadline[T any](t *testing.T, what string, ch <-chan T) T {
 	return got
 }
 
-// refusersRig is one importer on archRepo's moving branch, which counts GitHub's head lookups
-// and, through the importer's two test hooks, the flights its callers take and the flights they
-// refuse. The caller of the refusal numbered heldRefusal waits there until releaseLate. The next
-// installation lookup can be held too (holdNextInstallation).
 type refusersRig struct {
-	branch   *movingBranch
-	database *store.Store
-	process  *Importer
-	lookups  atomic.Int32
-	taken    *atomic.Int32 // countFlightsTaken
-	refusals atomic.Int32
-	// heldRefusal is the refusal, counted from 1, whose caller waits on late; 0 holds none.
-	heldRefusal int32
-	late        chan struct{}
-	releaseLate func()
-	// installation is the hold the next installation lookup stops at, or nil.
+	branch       *movingBranch
+	database     *store.Store
+	process      *Importer
+	lookups      atomic.Int32
+	taken        *atomic.Int32
+	refusals     atomic.Int32
+	heldRefusal  int32
+	late         chan struct{}
+	releaseLate  func()
 	installation atomic.Pointer[releasableHold]
 }
 
-// holdNextInstallation holds the next installation lookup, a flight's first GitHub call, which
-// comes before its head lookup, until the returned hold's releaseHeld.
 func (rig *refusersRig) holdNextInstallation(t *testing.T) *releasableHold {
 	hold := &releasableHold{}
 	hold.channels(t)
@@ -64,8 +52,6 @@ func (rig *refusersRig) holdNextInstallation(t *testing.T) *releasableHold {
 	return hold
 }
 
-// newRefusersRig seeds CORE's source from archRepo, at commitOne with commitTwo to push, and
-// starts an importer on it whose caller of the refusal numbered held waits until releaseLate.
 func newRefusersRig(t *testing.T, held int32) *refusersRig {
 	t.Helper()
 	rig := &refusersRig{
@@ -98,8 +84,6 @@ func newRefusersRig(t *testing.T, held int32) *refusersRig {
 	rig.process = NewImporter(rig.database, client, events.NewBroker())
 	t.Cleanup(rig.process.Close)
 	rig.releaseLate = sync.OnceFunc(func() { close(rig.late) })
-	// Cleanups run last registered first: a test that fails while a refuser is held lets it go
-	// before Close waits for the flights.
 	t.Cleanup(rig.releaseLate)
 	rig.taken = countFlightsTaken(rig.process)
 	rig.process.afterSyncRefusal = func() {
@@ -110,7 +94,6 @@ func newRefusersRig(t *testing.T, held int32) *refusersRig {
 	return rig
 }
 
-// syncOf starts the importer's sync of CORE's source from repo and answers it on the channel.
 func (rig *refusersRig) syncOf(repo string, answers chan<- syncAnswer) {
 	go func() {
 		source, err := rig.process.Sync(context.Background(), "CORE", repo)
@@ -118,8 +101,6 @@ func (rig *refusersRig) syncOf(repo string, answers chan<- syncAnswer) {
 	}()
 }
 
-// holdTheFirstFlight starts a sync of archRepo whose flight the branch holds in its blob reads,
-// after its head lookup, and returns that caller's answer once the read reaches the hold.
 func (rig *refusersRig) holdTheFirstFlight(t *testing.T) <-chan syncAnswer {
 	t.Helper()
 	rig.branch.holdBlobs(commitOne)
@@ -130,8 +111,6 @@ func (rig *refusersRig) holdTheFirstFlight(t *testing.T) <-chan syncAnswer {
 	return first
 }
 
-// joinTheFirstFlight starts n more syncs of archRepo and waits until each holds the first
-// flight, which the branch still holds, so each refuses it once it ends.
 func (rig *refusersRig) joinTheFirstFlight(t *testing.T, n int32) chan syncAnswer {
 	t.Helper()
 	refusers := make(chan syncAnswer, n)
@@ -145,7 +124,6 @@ func (rig *refusersRig) joinTheFirstFlight(t *testing.T, n int32) chan syncAnswe
 	return refusers
 }
 
-// commitOf is the commit the answer's row records, or <nil>.
 func commitOf(answer syncAnswer) string {
 	if answer.source.LastCommit == nil {
 		return "<nil>"
@@ -172,7 +150,6 @@ func TestCallersThatRefusedOneFlightShareTheNextOneHoweverLateTheyLook(t *testin
 	if answer := receiveBeforeTheDeadline(t, "the first caller's answer", first); answer.err != nil || commitOf(answer) != commitOne {
 		t.Fatalf("the first caller answered commit %s (err %v); want %s, the first flight's", commitOf(answer), answer.err, commitOne)
 	}
-	// The held refuser cannot answer before releaseLate, so the first answer is the other's.
 	if answer := receiveBeforeTheDeadline(t, "the answer of the refuser the hold let through", refusers); answer.err != nil || commitOf(answer) != commitTwo {
 		t.Fatalf("the refuser the hold let through answered commit %s (err %v); want %s, the next flight's", commitOf(answer), answer.err, commitTwo)
 	}
@@ -201,8 +178,6 @@ func TestARefuserThatLooksAgainLateSharesTheNextFlightsFailure(t *testing.T) {
 	rig := newRefusersRig(t, 2)
 	first := rig.holdTheFirstFlight(t)
 	refusers := rig.joinTheFirstFlight(t, 2)
-	// The first flight has looked the head up, so the next lookup is the next flight's. Its hold
-	// is the one releaseHeld opens below, so it answers at once.
 	rig.branch.holdNextHeadLookupAnswering(http.StatusBadGateway)
 	rig.branch.releaseHeld()
 

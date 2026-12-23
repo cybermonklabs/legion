@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// startTriesOf counts the connections server took from the client named name, open and closed, as
-// its settled record of them lists them (testnats.Server.Connections): one for each try of that
-// client's start. A start ends right after it closes its last try's connection, and one read of the
-// server's listing at that moment can find that connection on neither its list of open connections
-// nor its list of closed ones, and so count a try too few.
 func startTriesOf(t *testing.T, server *testnats.Server, name string) int {
 	t.Helper()
 	tries := 0

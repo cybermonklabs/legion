@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// loweredStartLine is the INFO line of a caller's start that create lowered to the session's resume
-// record. Its count is how often the record rule lowers a start, so the tests name it whole.
 const loweredStartLine = "session consumer created at its resume record's floor, below the start the caller asked"
 
 // A start a restart left pending reads no resume record (create): it is the floor of the consumer
@@ -138,8 +136,6 @@ func TestTheRecordRuleLogsEachStartItLoweredAndNoOther(t *testing.T) {
 	for i := range 3 {
 		away = append(away, publishStored(t, owner, agent, fmt.Sprintf("away %d", i)))
 	}
-	// A resume point at the second message stored while the session was away: the caller's start
-	// is the third, inside the stream and above the record's floor plus one.
 	asked := away[2]
 	start, err := consumers.Ensure(ctx, session, filters, asked)
 	if err != nil || start.StartSeq != floor+1 {

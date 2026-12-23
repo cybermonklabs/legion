@@ -16,17 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// The block types the typed-node pass reads: a decision and a reading, whose blocks are nodes of
-// their own type's supertag, and an ask, a type that waits on a person (pmdoc.TypeWaitsOnPerson),
-// whose block's shaped hangs on the ask's node and whose answer is the decision a reading in it
-// reads.
 const (
 	decisionType = "decision"
 	readingType  = "reading"
 )
 
-// askRefKind is the kind of a `dispatch://KEY/ask/<id>` reference (text.Ref.Kind), which names an
-// ask and is no block type.
 const askRefKind = "ask"
 
 // DecisionSupertag and ReadingSupertag are the supertags of a decision's and a reading's block
@@ -59,11 +53,8 @@ const (
 	ValueKeptTextSum = "kept_text_sum"
 )
 
-// typedKinds are the kinds of tie the typed-node pass states, whose block_refs rows it reconciles
-// on its own above the deferral bound (PlanDecisionNodes).
 var typedKinds = []string{graphstore.TupleDecidedBy, TupleFromAsk, TupleShaped}
 
-// decisionValues are the values a decision's node holds, in the order decisionFact holds them.
 var decisionValues = [...]string{ValueUncertainty, ValueUncertaintyReason, ValueReplaced}
 
 // TypedFacts is what the typed-node pass reads of one version of a document (DecisionFacts): its
@@ -75,77 +66,33 @@ var decisionValues = [...]string{ValueUncertainty, ValueUncertaintyReason, Value
 // read one version once and agree on what they write. The zero value is a version that holds no
 // such block or whose tree did not read back, of which neither pass states a typed fact.
 type TypedFacts struct {
-	// read is whether the version holds a decision, a reading or an ask block and its tree was
-	// read: the zero facts write every decision and reading as its type's node and no tie.
-	read bool
-	// bare is a version whose tree was read and holds none of those, and unread its blocks, which
-	// facts that read nothing else keep for the typed-node pass above the deferral bound: each
-	// decision and reading node the store places in the document is one the version no longer
-	// holds as one (PlanDecisionNodes). document is what the version's row says of the pass,
-	// which bare facts carry too.
-	bare     bool
-	unread   []model.ArtifactBlock
-	document IndexedVersion
-	// nodes and fits are the version's blocks as PlanBlocks reads them (uniqueBlocks) and
-	// whether each one's address fits the store's key, which the pass places and pairs above the
-	// deferral bound.
-	nodes []model.ArtifactBlock
-	fits  []bool
-	// supertags is each block of the version that is a node of its own type's supertag, by id:
-	// every decision, and every reading but one standing in an ask a person has not answered,
-	// which settlement flags (docs' flagReadingsWithoutAnswers) and which is a node of the
-	// supertag block until the ask holds an answer. typed is the same blocks in document order.
-	supertags map[string]string
-	typed     []string
-	decisions []decisionFact
-	readings  []string
-	// askParents is each reading standing in an answered ask whose row names its node, with that
-	// ask's id: the reading's part_of is the ask's node (planBlockParents). The ask is the one
-	// its ask block shows (TypedSources.Shown): the block's own row's, or for a copy of another
-	// document's ask, the source's.
-	askParents map[string]string
-	// askBlocks is every ask block of the version, by id, with the id of the ask whose row names
-	// its node, "" for a block no such row holds yet: the shaped of a block with none waits for
-	// the row settlement opens.
-	askBlocks map[string]string
-	// shaped and ties are the decisions' and the ask blocks' shaped values and the decisions'
-	// ties their writer states (a from_ask), as the pointers the block index pairs
-	// (pointerPairs); foreign is each of them naming another issue than the document's, of which
-	// no pass states a tie.
-	shaped  []Pointer
-	ties    []Pointer
-	foreign map[tieKey]struct{}
-	// serverDecided is whether the schema marks a decision's decided_by `server`, the server's to
-	// derive. decidedBy is then each decision's author: the far end of the newest decided_by tuple
-	// its node holds, or for a node holding none, the person or session who introduced the block
-	// (TypedSources.Authors). authored is each decision and reading whose author this pass states,
-	// with that author: a decision's decided_by and a reading's authored_by.
+	read          bool
+	bare          bool
+	unread        []model.ArtifactBlock
+	document      IndexedVersion
+	nodes         []model.ArtifactBlock
+	fits          []bool
+	supertags     map[string]string
+	typed         []string
+	decisions     []decisionFact
+	readings      []string
+	askParents    map[string]string
+	askBlocks     map[string]string
+	shaped        []Pointer
+	ties          []Pointer
+	foreign       map[tieKey]struct{}
 	serverDecided bool
 	decidedBy     map[string]Target
 	authored      map[string]model.Actor
-	// held is what the store holds now of each typed node, by address and then tuple kind: the
-	// newest tuple of each of its values, its decided_by and its authored_by. nodes is the
-	// supertag and state of each typed node the store holds, by address, which tells the pass
-	// which node it has to write (indexedFacts, PlanDecisionNodes).
-	held      map[string]map[string]heldTie
-	heldNodes map[string]heldNode
+	held          map[string]map[string]heldTie
+	heldNodes     map[string]heldNode
 }
 
 // TypedSources is what the typed-node pass reads of a version from the document service, which
 // holds what no row of the store does: who introduced each block, and which ask an ask block shows.
 type TypedSources struct {
-	// Authors is, of the blocks ids names, each one's author: the actor of the write that
-	// introduced the block - a joined write's own for the blocks it added, the one browser an
-	// update came from for one a browser introduced - as the document service records it for a
-	// settlement to read (docs' askBlockSources.author). A block no write is recorded as
-	// introducing, or one several browsers' update did, is absent, and its node takes no author:
-	// a decision's author is never guessed from who else wrote the version.
 	Authors func(ids []string) (map[string]model.Actor, error)
-	// Shown is, of the ask blocks ids names, each holding a reading, the ask each one shows: its
-	// own row's, or for a copy of an ask of another document of its owner, that source's (docs'
-	// readingAnswers). A block that shows none - a new block no row holds yet, an unreadable one -
-	// is absent, and a reading in it is a block like any other.
-	Shown func(ids []string) (map[string]ShownAsk, error)
+	Shown   func(ids []string) (map[string]ShownAsk, error)
 }
 
 // ShownAsk is the ask an ask block shows: its id, whether its row names its node, and whether
@@ -155,26 +102,20 @@ type ShownAsk struct {
 	Named, Answered bool
 }
 
-// heldNode is what the store holds of one node: its supertag and its state.
 type heldNode struct {
 	supertag, state string
 }
 
-// decisionFact is one decision block of the version: its id, and the values its attributes hold
-// in decisionValues' order, nil where the attribute is absent - replaced is held only while it is
-// true.
 type decisionFact struct {
 	id     string
 	values [len(decisionValues)]*string
 }
 
-// tieKey is one tie a typed block holds: the block's id, the tie's kind and its target.
 type tieKey struct {
 	block, kind string
 	target      Target
 }
 
-// heldTie is the newest tuple of one kind a node holds: its far end, and whether it asserts.
 type heldTie struct {
 	toKind, toID string
 	asserted     bool
@@ -227,8 +168,6 @@ func DecisionFacts(ctx context.Context, q store.Queryer, artifactID string, reco
 	}
 	decisionAttributes, _ := pmdoc.BlockTypeAttributes(decisionType)
 	facts.serverDecided = decisionAttributes.Get(graphstore.TupleDecidedBy).Server
-	// The readings of each holder, in document order, before the asks say which of them stand in
-	// an answered ask.
 	type heldReading struct{ id, holder, holderType string }
 	var readings []heldReading
 	var readingAsks []string
@@ -341,7 +280,6 @@ func TypedBlockID(node *pmdoc.Node) string {
 	return storedBlockID(node.ID())
 }
 
-// decisionOf is decision block node as decisionFact holds it.
 func decisionOf(id string, node *pmdoc.Node) decisionFact {
 	fact := decisionFact{id: id}
 	for index, name := range decisionValues {
@@ -360,12 +298,6 @@ func decisionOf(id string, node *pmdoc.Node) decisionFact {
 	return fact
 }
 
-// writtenTies is the ties a decision block node's writer states, read off its attributes: the
-// value of each relation attribute its type declares and does not mark `server`, as a pointer of
-// the attribute's kind - an `ask` attribute's ask (a from_ask), and an `actor` attribute's
-// person. A `server` attribute's value is the server's to derive and is never read off the tree
-// (decidedBy). A tree inside the schema holds only an ask of an issue written whole (pmdoc's
-// validateAskReference).
 func writtenTies(id string, node *pmdoc.Node, attributes pmdoc.BlockAttributes) []Pointer {
 	var ties []Pointer
 	for _, attribute := range attributes {
@@ -386,11 +318,6 @@ func writtenTies(id string, node *pmdoc.Node, attributes pmdoc.BlockAttributes) 
 	return ties
 }
 
-// foreignTies is each of ties naming another issue than issue, the document's, by the issue its
-// reference spells (pmdoc.ReferencedIssue), none for a document no issue holds: a write that
-// takes markdown refuses such a tie (pmdoc.CheckIssueTies), and a browser's, which settlement
-// never refuses, is stored with no tie stated, so the store holds no relation the editor and the
-// server both forbid.
 func foreignTies(issue string, ties ...[]Pointer) map[tieKey]struct{} {
 	if issue == "" {
 		return nil
@@ -415,9 +342,6 @@ func foreignTies(issue string, ties ...[]Pointer) map[tieKey]struct{} {
 	return foreign
 }
 
-// namedAskRows is, of blocks, ask blocks of document artifactID, each whose row names the ask's
-// node, with that ask's id, read in one statement: the node an ask block's shaped hangs on
-// (TypedFacts.pairs). A block no row holds, or whose row names no node yet, is absent.
 func namedAskRows(ctx context.Context, q store.Queryer, artifactID string, blocks map[string]string) (map[string]string, error) {
 	if len(blocks) == 0 {
 		return nil, nil
@@ -452,12 +376,9 @@ func namedAskRows(ctx context.Context, q store.Queryer, artifactID string, block
 type DecisionIndexing struct {
 	artifactID string
 	version    int
-	// blocks is the pass's own share of a block index: the parents of its typed blocks and the
-	// scoped reconcile of their ties (planBlockParents, planBlockRefs), which Queue queues as the
-	// block index queues its own. A pass that reconciles nothing holds no scope.
-	blocks BlockIndexing
-	held   BlockIndex
-	stated graphstore.Uncaused
+	blocks     BlockIndexing
+	held       BlockIndex
+	stated     graphstore.Uncaused
 }
 
 // PlanDecisionNodes plans the typed-node pass over version `version` of document artifactID,
@@ -501,8 +422,6 @@ func PlanDecisionNodes(ctx context.Context, q store.Queryer, index BlockIndex, a
 			if held, holds := facts.heldNodes[address]; holds && held.supertag == facts.supertags[id] && held.state != graphstore.StateGone {
 				continue
 			}
-			// The block index marks the blocks whose words the version moved changed (blockNode's
-			// changed); this pass moves a node's type or brings it back, never its words.
 			nodes = append(nodes, blockNode(address, document, versionAt, graphstore.StateLive, facts.supertags[id], false))
 		}
 		unheld, err := unheldTypedNodes(ctx, q, artifactID, document, versionAt, facts.nodes, facts.supertags)
@@ -529,14 +448,6 @@ func PlanDecisionNodes(ctx context.Context, q store.Queryer, index BlockIndex, a
 	return plan, nil
 }
 
-// planTies plans the pass's own share of a block index (DecisionIndexing.blocks): the parents of
-// the version's decisions and readings and the reconcile of the rows of their ties and of the
-// rows of those kinds index holds of blocks the version no longer holds as one of its own
-// (pairScope.holding), against index, with what each states appended to the pass's facts. Bare
-// facts whose index holds no such row plan nothing. That share takes the head schema's form
-// (versions.HeadForm), which any read of a stored version it makes goes through, as docs'
-// planBlockIndex does: its one caller, PlanDecisionNodes, is planned only by the server (docs'
-// indexDeferredVersion), which serves a migrated database.
 func (d *DecisionIndexing) planTies(ctx context.Context, q store.Queryer, index BlockIndex, facts TypedFacts, versionAt time.Time) error {
 	scope := facts.typedScope().holding(index)
 	if !facts.read && len(scope.blocks) == 0 {
@@ -561,7 +472,6 @@ func (d *DecisionIndexing) planTies(ctx context.Context, q store.Queryer, index 
 		return err
 	}
 	d.stated.Tuples = append(d.stated.Tuples, links...)
-	// The parents' projection names the node of each row it places, which the index then holds.
 	blocks := index.blocks
 	if len(d.blocks.placedIDs) > 0 {
 		blocks = maps.Clone(index.blocks)
@@ -608,22 +518,6 @@ func (d DecisionIndexing) Queue(batch *store.WriteBatch) error {
 	return nil
 }
 
-// unheldTypedNodes is the node of each decision and reading the store holds present in document
-// artifactID, at any state but gone (the spec's R12: a proposed, settled or overtaken
-// node is as present as a live one), that the version's blocks no longer hold as one, written at
-// versionAt: stated gone, with the supertag it holds, where the version holds no block of its id,
-// and restated with the supertag block where it holds the block under another type, as
-// PlanBlocks writes the node of a retyped block, which keeps the state it holds (blockNode).
-// supertags is each block the version holds as a decision or a reading (TypedFacts.supertags),
-// whose node the typed-node pass writes itself.
-//
-// It reads only what the store places in the document, each by its own key: the decisions and
-// readings its document_blocks rows hold, the block nodes whose current part_of is the document's
-// own node (graph_tuples_as_of_in) and those its block_refs rows name, which is where the typed-node
-// pass above the deferral bound places them; and the readings whose current part_of is one of
-// those decisions or an ask whose block the document holds. A node outside the document - the
-// reading of a copy of one of its asks on another document - is no node of it. The read is the
-// plan's, in its write's read phase.
 func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, document IndexedVersion, versionAt time.Time, blocks []model.ArtifactBlock, supertags map[string]string) ([]graphstore.Node, error) {
 	refKey := document.RefKey
 	rows, err := q.Query(ctx, `
@@ -690,9 +584,6 @@ func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, d
 			present[blockNodeAddress(refKey, block.ID)] = block.ID
 		}
 	}
-	// The block index marks the blocks a version dropped or whose words it moved changed
-	// (blockNode's changed); this pass states only what the store placed here and the version no
-	// longer holds as a decision or a reading, so it marks none.
 	var nodes []graphstore.Node
 	for _, address := range slices.Sorted(maps.Keys(held)) {
 		id, holds := present[address]
@@ -710,8 +601,6 @@ func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, d
 // index of their version states (PlanOpenedAskTies): planned in the settlement's read phase and
 // written by Queue in its write phase.
 type OpenedAskTies struct {
-	// blocks is the reconcile of those blocks' shaped rows (planBlockRefs), which Queue queues as
-	// the block index queues its own. A plan that reconciles nothing holds no scope.
 	blocks BlockIndexing
 	held   BlockIndex
 	moved  map[string][]Target
@@ -812,8 +701,6 @@ func (o OpenedAskTies) Queue(batch *store.WriteBatch) error {
 	return nil
 }
 
-// valueTuple is one value of a decision's node: asserted where the decision holds it, and a
-// retraction of the value the node held where the decision holds none.
 func valueTuple(address, kind, value string, at time.Time, writer model.Actor, asserted bool) graphstore.Tuple {
 	return graphstore.Tuple{
 		FromKind: BlockNodeKind, FromID: address, Kind: kind,

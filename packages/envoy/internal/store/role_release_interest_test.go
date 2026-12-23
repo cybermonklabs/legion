@@ -1,8 +1,3 @@
-// What a release leaves in the session's interest record. One record serves every process
-// running under one session id, so the topic a release may not take is the lane topic of a claim
-// it did not free: that topic is the interest half of a claim the release left standing.
-// The claim half of the same releases is read in role_claim_release_test.go.
-
 package store
 
 import (
@@ -14,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// assertRemovedTopics fails unless removed, which Registry.Remove answers, holds exactly want:
-// the topics it took out of the record, which POST /v1/interests/unsubscribe reports as its
-// removed list.
 func assertRemovedTopics(t *testing.T, removed []string, want ...string) {
 	t.Helper()
 	got := slices.Sorted(slices.Values(removed))
@@ -58,16 +50,12 @@ func TestAReleaseKeepsTheLaneTopicOfAClaimItDidNotFree(t *testing.T) {
 
 			if tc.frees {
 				assertRoleHolder(t, reg, role, "")
-				// Both topics the request named are gone, which leaves no record at all,
-				// and both are what the release answers it removed.
 				assertInterestMissing(t, reg, holder)
 				assertRemovedTopics(t, removed, roleTopic, releaseKeptTopic)
 				return
 			}
 			assertRoleHolder(t, reg, role, holder)
 			assertInterestTopicsForSession(t, reg, holder, roleTopic)
-			// The answer is the topics that left the record, so the kept lane topic is not in
-			// it even though the request named it.
 			assertRemovedTopics(t, removed, releaseKeptTopic)
 		})
 	}
@@ -92,7 +80,6 @@ func TestAReleaseThatKeepsEveryTopicItNamedLeavesTheRecordWhole(t *testing.T) {
 
 	assertRoleHolder(t, reg, role, holder)
 	assertInterestTopicsForSession(t, reg, holder, releaseKeptTopic, roleTopic)
-	// Nothing left the record, so the release answers no topic at all.
 	assertRemovedTopics(t, removed)
 }
 
@@ -122,7 +109,6 @@ func TestASecondProcessThatTookALapsedClaimKeepsItThroughTheFirstsRelease(t *tes
 	}
 	claimed := storedRoleClaim(t, reg, role).ClaimedAt
 
-	// 1. The first process holds the role, and its registration renews the claim.
 	since := beat
 	advance(since)
 	if _, err := renewRoleClaims(t, reg, session, roleClaimInstance); err != nil {
@@ -132,23 +118,18 @@ func TestASecondProcessThatTookALapsedClaimKeepsItThroughTheFirstsRelease(t *tes
 		t.Fatalf("the claim was renewed at %d, want the registration's own moment %d", renewed.RenewedAt, claimed+since.Milliseconds())
 	}
 
-	// 2. The first process stops answering, and a live window passes with no renewal of its own.
 	since += liveWindow + beat
 	advance(since)
 	if lapsed := storedRoleClaim(t, reg, role); reg.ClaimRenewedWithin(lapsed, liveWindow) {
 		t.Fatalf("the claim %+v still reads as renewed inside %s, so nothing has lapsed and the case that follows proves nothing", lapsed, liveWindow)
 	}
 
-	// 3. A second process under the same session id takes the role.
 	claimRoleAs(t, reg, session, "example-host", role, roleClaimSecondInstance)
 
-	// 4. The first process's release arrives, naming itself.
 	removed, err := reg.Remove(ctx, session, []string{roleTopic}, RoleReleaseAuthority{ClientInstanceID: roleClaimInstance}, nil)
 	if err != nil {
 		t.Fatalf("the first process's release of %s: %v", role, err)
 	}
-	// The second process holds the claim, so the lane topic stays and the release answers that
-	// it removed nothing.
 	assertRemovedTopics(t, removed)
 	taken := storedRoleClaim(t, reg, role)
 	if taken.HolderSessionID != session || taken.ClientInstanceID != roleClaimSecondInstance || taken.HandedBack {
@@ -157,7 +138,6 @@ func TestASecondProcessThatTookALapsedClaimKeepsItThroughTheFirstsRelease(t *tes
 	assertRoleHolder(t, reg, role, session)
 	assertInterestTopicsForSession(t, reg, session, releaseKeptTopic, roleTopic)
 
-	// 5. The second process goes on renewing the claim it holds, window after window.
 	for window := range 3 {
 		since += liveWindow
 		advance(since)

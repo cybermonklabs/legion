@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
-// probe reports, in the pass of package api, at each declaration the reader read, the declaration
-// (its String), the base name of its file and each route the server mounts from it, with " keyed"
-// where register keys it and " v2bound" where the rules of /api/v2 bind it; and each form the
-// reader does not know, as "unknown <field>: <why>" ("declaration" for a whole one), at its
-// position in that pass.
 var probe = &analysis.Analyzer{
 	Name:     "probe",
 	Doc:      "reports what the route reader reads of each declaration and each form it does not know",

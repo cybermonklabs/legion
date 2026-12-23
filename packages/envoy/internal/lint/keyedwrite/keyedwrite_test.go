@@ -66,7 +66,6 @@ func TestEachBareWriteAKeyedHandlerReachesIsReported(t *testing.T) {
 	linttest.Expect(t, slices.DeleteFunc(got, censusLine), want...)
 }
 
-// censusLine is whether line reports a census entry the rule no longer sees as it says.
 func censusLine(line string) bool {
 	return strings.Contains(line, "a census of keyedwrite names") || strings.Contains(line, "(keyedwrite.")
 }

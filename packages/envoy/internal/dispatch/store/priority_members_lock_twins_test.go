@@ -11,10 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The functions whose mode of priority_members_lock the catalog test reads by their names rather
-// than by what they call: priority_members_lock takes the lock exclusive; priority_members_lock_shared
-// takes it shared, and exclusive only in a transaction a twin marked; priority_members_trigger_lock
-// takes it in the mode its second argument names.
 const (
 	priorityMembersLockFunction        = "priority_members_lock"
 	priorityMembersLockSharedFunction  = "priority_members_lock_shared"
@@ -22,19 +18,10 @@ const (
 	priorityMembersMarkFunction        = "priority_members_mark_exclusive"
 )
 
-// exclusiveTriggerLockCall is a call of priority_members_trigger_lock that asks for the lock
-// exclusive: its second argument true.
 var exclusiveTriggerLockCall = regexp.MustCompile(`(?is)\b` + priorityMembersTriggerLockFunction + `\s*\([^;]*?,\s*true\s*\)`)
 
-// triggerWhen is the deparsed WHEN condition of a trigger's definition (pg_get_triggerdef).
 var triggerWhen = regexp.MustCompile(`(?s) WHEN (\(.*\)) EXECUTE (?:FUNCTION|PROCEDURE) `)
 
-// exclusiveLockFunctions names every function of source, a function's name to its text, that takes
-// priority_members_lock exclusive, itself or through a function it calls: priority_members_lock,
-// each function that calls priority_members_trigger_lock with true, and each function that calls one
-// of those, to every depth. priority_members_lock_shared and priority_members_trigger_lock call
-// priority_members_lock only in the mode their caller decides, so a call of them takes it exclusive
-// only as the rule above reads it.
 func exclusiveLockFunctions(source map[string]string) map[string]bool {
 	exclusive := map[string]bool{priorityMembersLockFunction: true}
 	byMode := map[string]bool{priorityMembersLockSharedFunction: true, priorityMembersTriggerLockFunction: true}
@@ -59,15 +46,12 @@ func exclusiveLockFunctions(source map[string]string) map[string]bool {
 	return exclusive
 }
 
-// catalogTrigger is one trigger of the schema as the catalog test reads it.
 type catalogTrigger struct {
 	name, table, function, columns, when string
 	timing                               int16
 	deferred                             bool
 }
 
-// writes is what a twin must share with the trigger it twins: the table, the timing and events
-// (tgtype), the columns of an update (tgattr) and the WHEN condition.
 func (c catalogTrigger) writes() string {
 	return fmt.Sprintf("%s tgtype=%d columns=[%s] when=%s", c.table, c.timing, c.columns, c.when)
 }
@@ -193,7 +177,6 @@ func TestEveryTriggerThatTakesThePriorityMembersLockExclusiveHasAFlagTwin(t *tes
 	}
 }
 
-// describeTriggers names each trigger with the writes it fires on.
 func describeTriggers(triggers []catalogTrigger) string {
 	var described []string
 	for _, trigger := range triggers {
@@ -243,8 +226,6 @@ func TestThePriorityMembersExclusiveFlagLastsItsTransactionAlone(t *testing.T) {
 		}
 		return value
 	}
-	// lockMode takes the lock through priority_members_lock_shared in tx and answers the mode
-	// pg_locks shows the transaction holding it in.
 	lockMode := func(tx pgx.Tx) string {
 		t.Helper()
 		if _, err := tx.Exec(ctx, `select public.priority_members_lock_shared()`); err != nil {

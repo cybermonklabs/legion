@@ -32,8 +32,6 @@ func TestTheHeadsAReaderDrawsCutNoReferenceInHalf(t *testing.T) {
 		}
 	})
 	t.Run("an edit that moves no head an edge shows", func(t *testing.T) {
-		// 232 runes, so the key after them crosses the cut at 240 in both texts: the head an edge
-		// shows is the lead in both, though the first 240 runes of the two differ.
 		lead := strings.Repeat("x", 231) + " "
 		if got := EditedTargets(lead+"CORE-1234 a", lead+"CORE-1294 b", text.Origins{}, []text.Ref{core}); got != nil {
 			t.Fatalf("EditedTargets = %#v, want none: the head an edge shows did not move", got)
@@ -57,7 +55,6 @@ func TestTheHeadsAReaderDrawsCutNoReferenceInHalf(t *testing.T) {
 func TestAFirstLineIsAPieceUnlessItStartsItsText(t *testing.T) {
 	t.Parallel()
 	line := "\ufeffdispatch://CORE-1/artifact/" + strings.Repeat("a", 200)
-	// whole is line cut by length to firstLineRunes, its ellipsis included.
 	whole := string([]rune(line)[:firstLineRunes-1]) + "…"
 	block := blockCandidate("p1", line, documentParent{}, text.Origins{})
 	if block.FirstLine != "\ufeff…" || !block.FirstLinePiece {

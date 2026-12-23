@@ -45,8 +45,6 @@ import (
 func TestASessionThatDeregisteredBeforeAWholeLossComesBackAtTheStreamsFirstSequence(t *testing.T) {
 	t.Parallel()
 	srv, url := testnats.Start(t)
-	// Each connection uses the bus client's prompt redial option. The test waits for what
-	// the reconnected clients can read, regardless of how long redial takes.
 	reconnect := bus.WithPromptReconnect()
 	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), reconnect)
 	if err != nil {
@@ -59,7 +57,6 @@ func TestASessionThatDeregisteredBeforeAWholeLossComesBackAtTheStreamsFirstSeque
 	const sessionID = "ses_went_back_registered"
 	agent := contracts.LegacyAgentSubject(sessionID)
 
-	// Another session's messages, so the session's own are above the stream's first sequence.
 	for range 5 {
 		rig.store(t, contracts.LegacyAgentSubject("ses_went_back_registered_bystander"))
 	}
@@ -84,19 +81,12 @@ func TestASessionThatDeregisteredBeforeAWholeLossComesBackAtTheStreamsFirstSeque
 		}
 	}
 	pull.Stop()
-	// The resume point the session's plugin holds: the last sequence it took.
 	resume := taken[len(taken)-1]
 	awaitAcked(t, rig.consumers, sessionID, resume)
 
 	awaitSessionConsumerStored(t, client.Conn, sessionID)
 	rig.deregisterWithoutWaiting(t, sessionID, "")
 	rig.awaitNoConsumer(t, sessionID)
-	// The deregistration deletes the consumer off its own goroutine (deleteAfterAnswer), which
-	// holds the session's lock until the delete's reply comes. The server can drop the consumer
-	// before that reply has reached the listener, and the cut below stops the server: a reply lost
-	// to it keeps the lock until the test's give-up, since the rig holds the delete's bound
-	// (sessionConsumerCallTimeout), and the second registration waits on that lock as long. So the
-	// cut waits for the listener's own delete to end, not only for the server to drop the consumer.
 	rig.deps.consumers.deletes.Wait()
 	if floor, err := resumeRecordFloor(client, sessionID); err != nil || floor != resume {
 		t.Fatalf("the session's resume record after its deregistration holds floor %d, %v; want %d, the last message it acked", floor, err, resume)
@@ -105,19 +95,6 @@ func TestASessionThatDeregisteredBeforeAWholeLossComesBackAtTheStreamsFirstSeque
 	opened := openConnectionNames(t, srv)
 	srv.CutStream(t, bus.Stream, func(int64) int64 { return 0 })
 
-	// Each of the rig's connections reconnects on its own: the listener's bus, which the interest
-	// registry reads through too, its session-consumer connection and the test's view of the
-	// session consumers. A CONNECTED status is not that reconnect: a connection the stop cut still
-	// reports it until nats.go reads the relay's EOF, a request sent on it meanwhile is never
-	// answered, and each read below waits for its answer until the test's deadline. So the wait
-	// sends none of them until the restarted server holds an open connection for each one the
-	// server held before the cut, matched by name, as many of each name as there were
-	// (openConnectionNames): the restarted server is a new process, so every connection it lists
-	// was made after the restart. The interest bucket is a stream of its own, which the restarted
-	// server can answer after the notification stream, and the registration below reads the
-	// session's row from it first: a read made before it answers is refused 503, "the message bus
-	// did not answer". So the wait ends only once that read answers too, with the row or with
-	// none, since the deregistration removed it.
 	testwait.Eventually(t, "the listener's connections to reconnect and read the stream and the interest bucket", func() bool {
 		reopened := openConnectionNames(t, srv)
 		for name, count := range opened {
@@ -180,9 +157,6 @@ func TestASessionThatDeregisteredBeforeAWholeLossComesBackAtTheStreamsFirstSeque
 	}
 }
 
-// resumeRecordFloor is the floor of the resume record the stream holds for sessionID
-// (bus.SessionResumeSubject), read through client, or the read's error: natsgo.ErrMsgNotFound
-// where the stream holds none.
 func resumeRecordFloor(client *bus.Client, sessionID string) (uint64, error) {
 	stored, err := client.JS().GetLastMsg(bus.Stream, bus.SessionResumeSubject(sessionID))
 	if err != nil {
@@ -195,8 +169,6 @@ func resumeRecordFloor(client *bus.Client, sessionID string) (uint64, error) {
 	return record.Floor, nil
 }
 
-// openConnectionNames is how many client connections srv holds open under each connection name,
-// read from its settled record of them (testnats.Server.Connections).
 func openConnectionNames(t *testing.T, srv *testnats.Server) map[string]int {
 	t.Helper()
 	open := map[string]int{}

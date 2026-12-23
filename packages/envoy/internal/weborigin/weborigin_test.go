@@ -24,11 +24,9 @@ func TestParseTakesAnOriginWrittenAsABrowserWritesIt(t *testing.T) {
 		"https://1outside.example.com":                        "https://1outside.example.com",
 		"https://" + strings.Repeat("a", 63) + ".example.com": "https://" + strings.Repeat("a", 63) + ".example.com",
 		"https://single":                                      "https://single",
-		// An xn-- label the IDNA lookup profile decodes and encodes back to itself passes the
-		// reserved-form rule (ReservedLabel), an emoji label among them.
-		"https://xn--bcher-kva.example.com": "https://xn--bcher-kva.example.com",
-		"https://xn--p1ai.example.com":      "https://xn--p1ai.example.com",
-		"https://xn--ls8h.example.com":      "https://xn--ls8h.example.com",
+		"https://xn--bcher-kva.example.com":                   "https://xn--bcher-kva.example.com",
+		"https://xn--p1ai.example.com":                        "https://xn--p1ai.example.com",
+		"https://xn--ls8h.example.com":                        "https://xn--ls8h.example.com",
 	} {
 		t.Run(raw, func(t *testing.T) {
 			u, err := weborigin.Parse(raw)
@@ -77,8 +75,6 @@ func TestParseRefusesWhatIsNoBrowsersOrigin(t *testing.T) {
 		{"https://dispatch-outside..example.com", notLabel("")},
 		{"https://dispatch-outside.example.com.", notLabel("")},
 		{"https://" + strings.Repeat("a", 64) + ".example.com", notLabel(strings.Repeat("a", 64))},
-		// An IPv6 literal is no host Parse takes: Hostname drops its brackets, and ":" is in no
-		// DNS label.
 		{"https://[::1]", notLabel("::1")},
 		{"https://-outside.example.com", notLabel("-outside")},
 		{"https://outside-.example.com", notLabel("outside-")},
@@ -86,9 +82,7 @@ func TestParseRefusesWhatIsNoBrowsersOrigin(t *testing.T) {
 		{"https://outside.ab--cd.com", reserved("ab--cd")},
 		{"https://xn--a.example.com", fakeALabel("xn--a")},
 		{"https://xn--1ug.example.com", fakeALabel("xn--1ug")},
-		// "xn--" ends in a hyphen, so the DNS label rule refuses it before the reserved-label one.
 		{"https://xn--.example.com", notLabel("xn--")},
-		// The review's table: each of these resolved and rendered as written at 5cbf7456a0.
 		{"https://dispatch-outside.example.com:443", notCanonical("https://dispatch-outside.example.com")},
 		{"https://outside.test:443", notCanonical("https://outside.test")},
 		{"http://dispatch-outside.example.com:80", notCanonical("http://dispatch-outside.example.com")},
@@ -209,7 +203,6 @@ func TestSameHostComparesNameAndPortAndSameHostNameTheNameAlone(t *testing.T) {
 			require.Equal(t, row.sameName, weborigin.SameHostName(b, a), "SameHostName, the other way round")
 		})
 	}
-	// A request's Host names an origin's host when SameHost holds under the origin's own scheme.
 	origin := &url.URL{Scheme: "https", Host: "b.example.test"}
 	for host, names := range map[string]bool{"b.example.test": true, "B.EXAMPLE.TEST.": true, "b.example.test:443": true, "b.example.test:8443": false} {
 		require.Equal(t, names, weborigin.SameHost(origin, &url.URL{Scheme: origin.Scheme, Host: host}), "Host %s", host)

@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bodybudget"
 )
 
-// recordingObserver keeps each delivery the route tells it of, and fails with err.
 type recordingObserver struct {
 	events []string
 	refs   []string
@@ -57,8 +56,6 @@ func TestGitHubHandlerTellsTheMergeStateRequesterOfEachPublishedDelivery(t *test
 		if code := post(t, observer, pub, "push", "d-merge-2", push); code != 503 {
 			t.Fatalf("status = %d, want 503", code)
 		}
-		// The failure line names the delivery and its event after the error, as every failure
-		// line of the route does (failureLine).
 		want := `github merge state record failed: kv down delivery="d-merge-2" event="push"`
 		if got := linesStarting(logged.String(), "github merge state record "); len(got) != 1 || got[0] != want {
 			t.Fatalf("failure lines = %q, want %q", got, want)

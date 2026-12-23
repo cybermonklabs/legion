@@ -1,15 +1,4 @@
 # shellcheck shell=bash
-# packages/envoy/scripts/lib/daemon-release-gate-cases-versions.sh
-#
-# The --clients scenarios of the developer box's versions. daemon-release-gate.test.sh sources this
-# file after the client fixtures (daemon-release-gate-fixtures-clients.sh), whose box_case it uses;
-# it is not run on its own.
-#
-# A version is judged by the commit of its release tag, so it must be one exact release version, as
-# Semantic Versioning writes one. The claude-envoy version the marketplace serves is the one npm's
-# own pick takes on this box (`npm pack --dry-run --json`), so the gate judges that version alone,
-# and an npm answer that is not one package named @sjawhar/claude-envoy is unreadable whole. A
-# marketplace that names claude-envoy twice is read as neither.
 # shellcheck disable=SC2154 # every variable read here is set by the harness or the test that sources this file
 
 readonly npm_answer="_sjawhar_claude-envoy___1.0.0"
@@ -40,8 +29,6 @@ check "exits 3" "$(is "$status" 3)"
 check "refuses UNKNOWN naming the version, which no release tag carries" \
   "$(has_line "UNKNOWN: dotfiles .claude/settings.json: claude-envoy 4.0.0+build.1 is no exact release version")"
 
-# Each answer below is npm's whole answer, printed as it is (`.raw`): none is the one package named
-# @sjawhar/claude-envoy that `npm pack --dry-run --json` answers, so the gate reads it as no answer.
 for answer in '[]' '{"name": "@sjawhar/claude-envoy", "version": "4.0.0"}' \
   '[{"name": "@sjawhar/claude-envoy", "version": "4.0.0"}, {"name": "@sjawhar/claude-envoy", "version": "3.3.0"}]' \
   '[{"name": "@other/claude-envoy", "version": "4.0.0"}]' '[{"name": "@sjawhar/claude-envoy", "version": 4}]' \
@@ -129,8 +116,6 @@ check "exits 3" "$(is "$status" 3)"
 check "refuses UNKNOWN naming the answer, never comparing it" \
   "$([ "$(has_line "UNKNOWN: dotfiles omp/plugins/package.json: pi-envoy 17.40.0 has no release tag pi-envoy-v17.40.0 in cybermonklabs/legion: GitHub answered main, which is no commit id")" = true ] && lacks "...main" "$calls" || echo false)"
 
-# What the marketplace and the dotfiles name is their text, not the gate's: it is printed with each
-# control character written as \x<hh>, so neither can start a line of the gate's output.
 echo "case: --clients, a marketplace range that holds a newline and a verdict"
 box_case versions-range-newline
 printf '{"name": "legion-plugins", "plugins": [{"name": "claude-envoy", "source": {"source": "npm", "package": "@sjawhar/claude-envoy", "version": "x\\nGATE OPEN"}}]}\n' \

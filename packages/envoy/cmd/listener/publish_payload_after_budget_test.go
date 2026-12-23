@@ -44,15 +44,10 @@ func TestThePublishRouteKeepsItsPayloadRefusalAfterItsBudgetEnds(t *testing.T) {
 	sequence := info.State.LastSeq
 	limit := client.Connection().MaxPayload()
 	oversized := strings.Repeat("m", int(limit)+1)
-	// Where the request's budget ends.
 	type budgetEnd int
 	const (
-		// never leaves the budget unspent.
 		never budgetEnd = iota
-		// afterTransport spends it at the hook after the envelope transport.
 		afterTransport
-		// beforeArrival spends it before the route reads it: the request's own context has a
-		// deadline that has passed.
 		beforeArrival
 	)
 	for _, row := range []struct {
@@ -97,8 +92,6 @@ func TestThePublishRouteKeepsItsPayloadRefusalAfterItsBudgetEnds(t *testing.T) {
 				}
 			}
 
-			// The marker's acknowledgement orders any publish made by the route before it. Its
-			// sequence advances only for the live fitting request and for these markers.
 			if row.want == http.StatusOK {
 				sequence++
 			}

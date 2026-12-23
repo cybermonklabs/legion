@@ -80,8 +80,6 @@ func TestProxyGrantsOfEnrollmentAnswersEveryLiveGrantOfTheEnrollment(t *testing.
 		t.Fatalf("the enrollment's live grants after %s was revoked = %v; want %s alone", second, got, first)
 	}
 
-	// Written directly, as TestAirlockConnectionDropsAWithheldName writes it: what is read is
-	// withheld_secrets, and the grant is one the session got without asking.
 	if _, err := m.Store.Pool.Exec(t.Context(), `insert into withheld_secrets (enrollment_id, name) values ($1,$2)`, enr, "AUTO_TOKEN"); err != nil {
 		t.Fatal(err)
 	}
@@ -104,13 +102,7 @@ func TestProxyGrantsOfEnrollmentAnswersEveryLiveGrantOfTheEnrollment(t *testing.
 		t.Fatalf("an enrollment with no grant answered %v, %v; want none", grantIDs(none), err)
 	}
 
-	// An enrollment with no operator — a pod's own session — reads the same empty Operator from
-	// both functions. main populated AirlockConnection's Operator and not ProxyGrantsOfEnrollment's,
-	// so the two disagreed on a field until the fix; the empty case is the one mintedConnection has
-	// no operator to set, and the one the direct-read tests cover but this parity check did not.
 	pod, podKey := newEnrollment(t, m.Store, "session", "box-pod-"+t.Name(), nil, nil)
-	// A pod session's own request is not granted at once - a person approves it - but the grant
-	// is still the pod enrollment's, which names no operator.
 	podReq, err := m.Create(t.Context(), pod, signRequest(t, m, podKey, "a pod session asks for AUTO_TOKEN", "AUTO_TOKEN"), "")
 	if err != nil || podReq.RecordID == nil {
 		t.Fatalf("Create on a no-operator enrollment = %+v, %v; want a pending record", podReq, err)
@@ -161,8 +153,6 @@ func TestProxyGrantsOfEnrollmentReadsAGrantsPlaceholdersInNameAndSlotOrder(t *te
 	names := []string{"GAMMA_TOKEN", "ALPHA_TOKEN", "BETA_KEY"}
 	_, grantID := grantOf(t, m, enr, key, "read all three", names...)
 
-	// A release writes a grant's rows in name order (mintPlaceholders), but a slot added later
-	// (AirlockAccessPlaceholder) lands after them, so the table's order is not the statement's.
 	written := []struct{ name, slot string }{
 		{"GAMMA_TOKEN", SlotValue},
 		{"BETA_KEY", SlotAWSSessionToken},
@@ -285,8 +275,6 @@ func TestARestrictedMembersEnrollmentGrantsAreEndedNotAnswered(t *testing.T) {
 	}
 	both := []string{"AUTO_TOKEN", "SECOND_TOKEN"}
 	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{fixtureOperator: projectaccess.MemberFull})
-	// A client of its own for each read, as a broker reads Dispatch again once its cached answer
-	// has aged past projectaccess.CacheTTL.
 	asking := func() { m.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil) }
 
 	asking()

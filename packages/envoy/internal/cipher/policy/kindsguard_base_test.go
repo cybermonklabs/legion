@@ -1,27 +1,5 @@
 package policy_test
 
-// This file is the merge-base half of the kinds' rollback guard check: secrets that carry a proxy
-// tag, and a proxy-narrowed one, as `agent-secrets secret` writes them, with the kinds guard entry
-// in their requesters tag, a bare twin of each that carries the same tags without it, and what the
-// broker before the kinds answers for each. That broker is the merge base of the kinds, commit
-// 233828e4aeb: it reads neither proxy tag, so it serves the bare twin, a secret meant for Cipher's
-// proxy alone, as its value. testdata/kinds-guard-merge-base.json was written once, at the merge
-// base. This file reads the memory store, which the merge base does not hold: its store is the fake
-// AWS one, secrets.Local holding secrets.LocalSecret, built by secrets.NewLocal, which its
-// policytest.Secret answers and its policytest.Loader takes. So the recipe puts this file there
-// with the memory store's import and names spelled as that store's, from the root of a checkout:
-//
-//	git archive 233828e4aeb packages/envoy | tar -x -C <tmp>
-//	sed -e 's#envoy/internal/cipher/secretstore/memory#envoy/internal/cipher/secrets#' -e 's/memory\.Secret/secrets.LocalSecret/g; s/memory\.New/secrets.NewLocal/g; s/\*memory\.Store/*secrets.Local/g' packages/envoy/internal/cipher/policy/kindsguard_base_test.go > <tmp>/packages/envoy/internal/cipher/policy/kindsguard_base_test.go
-//	go test -C <tmp>/packages/envoy ./internal/cipher/policy -run TestTheKindsGuardBaseAnswersAreRecorded -count=1 -v -args -write-kinds-guard-golden
-//	cp <tmp>/packages/envoy/internal/cipher/policy/testdata/kinds-guard-merge-base.json packages/envoy/internal/cipher/policy/testdata/
-//
-// Never regenerate it at a later commit: a later broker reads the guard as no requester, so a
-// golden written there records what this broker answers and not what a rollback would. The head
-// half, which reads the golden and checks this broker against it, is kinds_guard_test.go. The
-// answer type and the two people are the project tags' check's (rollbackguard_base_test.go),
-// which the merge base holds too.
-
 import (
 	"context"
 	"encoding/json"

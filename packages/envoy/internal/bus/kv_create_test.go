@@ -87,9 +87,6 @@ func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 			_, natsSecond := js.CreateKeyValue(row.config(bucket))
 
 			if natsFirst == nil {
-				// The stream is there, so both later creates are answered "stream name already in
-				// use", and each reads the stream and, when it holds the configuration asked for,
-				// updates it to that configuration: both update it or neither does.
 				if !sameErrorText(ours, natsSecond) {
 					t.Fatalf("createBucketStream over the stream nats.go created = %v, want nats.go's own second create's answer, %v", ours, natsSecond)
 				}
@@ -109,10 +106,6 @@ func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 	}
 
 	t.Run("a connection that has not connected is refused ErrNoServerVersion before any send", func(t *testing.T) {
-		// nats.go's CreateKeyValue answers such a connection a server too old for a bucket; the bus
-		// classifies no version as ErrNoServerVersion instead (addBucketStream's first read), so
-		// `envoy-infra buckets create` tells it from a server before 2.6.2 and from a create that
-		// failed after a send, without reading the connection again.
 		client, err := Connect([]string{"nats://127.0.0.1:1"}, WithEnvironment(testnats.SeedOnly("")), WithConnectInBackground())
 		if err != nil {
 			t.Fatalf("connect in the background: %v", err)
@@ -153,7 +146,6 @@ func TestABucketStreamDiscardsNewOnlyFromServersThatTakeIt(t *testing.T) {
 	}
 }
 
-// sameErrorText reports whether a and b are both nil or carry the same text.
 func sameErrorText(a, b error) bool {
 	if a == nil || b == nil {
 		return a == b
@@ -161,8 +153,6 @@ func sameErrorText(a, b error) bool {
 	return a.Error() == b.Error()
 }
 
-// requireSameRequests reads every request requests receives until none arrives for a second, and
-// fails the row unless their number is one of counts and their payloads are equal.
 func requireSameRequests(t *testing.T, kind string, requests *nats.Subscription, counts ...int) {
 	t.Helper()
 	var sent [][]byte

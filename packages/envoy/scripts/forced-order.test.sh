@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.test.sh: six cases. Four are of how forced-order.sh judges a
-# run: the refusal of a package whose forced-order tests all skip, alone and behind another
-# package's unterminated output, its passing twin, and a failing test's verdict behind another
-# package's open line. Two are of -prepare: its refusal of a missing directory, and the one
-# GOWORK line it prints, in which nats-server resolves to the hooked copy. Each refusal case
-# requires a non-zero exit and its own message, with nothing printed past the refusal, and a
-# stand-in that fails earlier must fail it. The local, partial-chunk and interleaved-failure cases
-# use a temporary Go module. Needs internal/testnats/hooktest/skiponly/.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 envoy="$(dirname "$here")"
@@ -14,7 +6,6 @@ out="$(mktemp -d)"
 trap 'rm -rf -- "$out"' EXIT
 failed=0
 
-# The stand-in: a line forced-order.sh prints when go mod download fails, and its exit status.
 early="$out/early-failure.sh"
 cat >"$early" <<'EOF'
 #!/usr/bin/env bash
@@ -23,9 +14,6 @@ exit 1
 EOF
 chmod +x "$early"
 
-# judge <script> <log> <message> <absent> <args...>: whether <script> <args...>, run in packages/envoy,
-# exits non-zero, prints <message> (fixed text) and prints no line matching <absent> (grep -E). It
-# prints why.
 judge() {
   local script=$1 log=$2 message=$3 absent=$4 code=0
   shift 4
@@ -45,7 +33,6 @@ judge() {
   echo "exit $code: $(grep -F -- "$message" "$log" | head -n 1)"
 }
 
-# refused <name> <message> <absent> <args...>
 refused() {
   local name=$1 message=$2 absent=$3 why
   shift 3
@@ -63,7 +50,6 @@ refused() {
   fi
 }
 
-# A package whose forced-order tests all skip runs no forced-order test.
 refused skip-only 'forced-order.sh: no TestForcedOrder test ran in: github.com/sjawhar/envoy/internal/testnats/hooktest/skiponly' \
   '^ok[[:space:]]' ./internal/testnats/hooktest/skiponly/
 
@@ -87,8 +73,6 @@ else
   failed=$((failed + 1))
 fi
 
-# The fixture module: package mixed passes, fails and skips one forced-order test, and package pass
-# passes one.
 fixture="$out/summary-module"
 mkdir -p "$fixture/mixed" "$fixture/pass" "$out/local"
 printf 'module example.com/summary\n\ngo 1.21\n\nrequire github.com/nats-io/nats-server/v2 v2.15.4\n' >"$fixture/go.mod"
@@ -109,8 +93,6 @@ func TestForcedOrderSkips(t *testing.T) { t.Skip("a fixture skip") }
 EOF
 printf 'package pass\n\nimport "testing"\n\nfunc TestForcedOrderPasses(t *testing.T) {}\n' >"$fixture/pass/summary_test.go"
 
-# Both packages' PASS lines can arrive before either package's ok line. A single count
-# reset at the first ok would wrongly report the second package as having skipped all tests.
 mkdir "$out/interleaved-bin"
 cat >"$out/interleaved-bin/go" <<'EOF'
 #!/usr/bin/env bash
@@ -179,8 +161,6 @@ else
   failed=$((failed + 1))
 fi
 
-# test2json can split long output lines across events. Another package's unterminated
-# chunk must not hide the skip-only package's ok event or its replacement FAIL line.
 status=0
 env -u RUNNER_TEMP GOWORK=off REAL_GO="$(type -P go)" PATH="$out/interleaved-bin:$PATH" FORCED_ORDER_PARTIAL_CHUNK=1 \
   "$here/forced-order.sh" -C "$fixture" ./pass ./mixed \
@@ -196,7 +176,6 @@ else
   failed=$((failed + 1))
 fi
 
-# An open line from the passing package must not swallow the failing test's verdict.
 status=0
 env -u RUNNER_TEMP GOWORK=off REAL_GO="$(type -P go)" PATH="$out/interleaved-bin:$PATH" FORCED_ORDER_INTERLEAVED_FAILURE=1 \
   "$here/forced-order.sh" -C "$fixture" ./pass ./mixed \

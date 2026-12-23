@@ -1,15 +1,3 @@
-// packages/envoy/internal/cipherclient/externalaccount_repeated_test.go
-//
-// A credentials file or a certificate configuration that repeats a key is refused before anything
-// reads it: two keys of one object that Go's JSON decoder puts in one place of the types Google's
-// library decodes the file into. In an object the library decodes into a struct the decoder matches
-// a key with a field's name without case and keeps the last of the keys that match, and what
-// "keeps" means differs by the type a reader decodes into: a null leaves a struct as it was but sets
-// a pointer to nil, and a map keeps each spelling. So two readers of one such file, this client's
-// check and Google's library, can read two different credentials. In an object the library decodes
-// into a map, keys that differ in case are two keys. Each row runs the real reader against local
-// stand-ins.
-
 package cipherclient
 
 import (
@@ -53,7 +41,6 @@ func TestACredentialThatRepeatsAKeyIsRefused(t *testing.T) {
 	const configRepeats = "the certificate configuration its credential_source names repeats a key"
 	for _, row := range []struct {
 		name string
-		// edit changes the credential's bytes, or the certificate configuration's at path.
 		edit func(t *testing.T, credential string, f x509Files) string
 		want string
 	}{
@@ -66,7 +53,6 @@ func TestACredentialThatRepeatsAKeyIsRefused(t *testing.T) {
 		{"a top-level key repeated in another case", func(_ *testing.T, credential string, _ x509Files) string {
 			return strings.Replace(credential, `{`, `{"TYPE":"external_account",`, 1)
 		}, credentialRepeats},
-		// encoding/json folds ſ (U+017F) to S, as strings.EqualFold does.
 		{"a top-level key repeated in a Unicode case fold", func(_ *testing.T, credential string, _ x509Files) string {
 			return strings.Replace(credential, `{`, `{"credential_ſource":null,`, 1)
 		}, credentialRepeats},
@@ -142,13 +128,9 @@ func TestACredentialSourceThatNamesBothConfigurationsIsRefused(t *testing.T) {
 func TestACredentialsFileThatRepeatsAKeyRunsNoSigner(t *testing.T) {
 	// Not parallel: t.Setenv of certificateConfigVar
 	for _, row := range []struct {
-		name string
-		// sources is the credential_source keys and values, in order, given the proxy's
-		// configuration and a workload one.
-		sources func(ecp, workload string) string
-		// stripped is whether the control gives the library the copy without the impersonation URL.
-		stripped bool
-		// defaultIsProxy points GOOGLE_API_CERTIFICATE_CONFIG at the proxy's configuration.
+		name           string
+		sources        func(ecp, workload string) string
+		stripped       bool
 		defaultIsProxy bool
 	}{
 		{"credential_source, then CREDENTIAL_SOURCE", func(ecp, workload string) string {
@@ -255,8 +237,6 @@ func TestARepeatedKeyIsFoundWhereTheLibraryDecodesOnePlace(t *testing.T) {
 		{"control: headers whose names differ in case", file, `{"credential_source":{"headers":{"X-Example":"e","x-example":"e"}}}`, false},
 		{"control: a key that names no field, in another case", file, `{"extension":1,"EXTENSION":2}`, false},
 		{"control: keys repeated under a key that names no field", file, `{"extension":{"type":1,"type":2}}`, false},
-		// enterprise-certificate-proxy's util.LoadSignerBinaryPath decodes libs.ecp, but only for a
-		// configuration with no workload, which certificateFailure refuses before the library reads it.
 		{"control: keys repeated under libs, of which this client reads nothing", config, `{"libs":{"ecp":"a","ecp":"b"}}`, false},
 		{"control: one field at two depths", file, `{"type":"a","credential_source":{"format":{"type":"b"}}}`, false},
 		{"control: an object where the library decodes a string, which it refuses", file, `{"type":{"a":1,"a":2}}`, false},
@@ -275,8 +255,6 @@ func TestARepeatedKeyIsFoundWhereTheLibraryDecodesOnePlace(t *testing.T) {
 			t.Errorf("repeatsKey(%q) answered no error; want one, as for data that is not one JSON value", data)
 		}
 	}
-	// Data after the value is repeatsKey's own error, and a repeat found before a defect answers
-	// true with no error.
 	if _, err := repeatsKey([]byte(`{} {}`), file); err == nil || err.Error() != "more than one JSON value" {
 		t.Errorf("repeatsKey of two values: %v; want the error more than one JSON value", err)
 	}
@@ -450,18 +428,8 @@ func TestTheMirroredTypesAreGooglesLibrarys(t *testing.T) {
 	}
 }
 
-// googleAuthSourcesVar names, in a Bazel run, the sources of the packages of Google's auth library
-// that TestTheMirroredTypesAreGooglesLibrarys reads, as the library of this package builds with
-// them (BUILD.bazel, google_auth_srcs): their rlocation paths, each the library's repository and
-// the file's path in the module.
 const googleAuthSourcesVar = "LEGION_GOOGLE_AUTH_SOURCES"
 
-// googleAuthSource answers the path of a file of Google's auth library in the module this package
-// builds with, from the file's path in the module. Under Bazel it is the runfile the target
-// declares (googleAuthSourcesVar), and a file the target does not declare fails the test without
-// looking in the host's module cache. Native go test reads the module's directory as go list -m
-// names it, which is empty while the module cache holds only the module's go.mod (a fresh cache
-// that go list has filled): that fails here, and no relative path is read.
 func googleAuthSource(t *testing.T) func(file string) string {
 	t.Helper()
 	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" || os.Getenv("TEST_TARGET") != "" {
@@ -493,12 +461,8 @@ func googleAuthSource(t *testing.T) func(file string) string {
 	return func(file string) string { return filepath.Join(dir, file) }
 }
 
-// unknownType is how astShape writes a type it cannot name.
 var unknownType = regexp.MustCompile(`unknown\(([^)]*)\)`)
 
-// mirrorFailure is why library, the shape of a type of Google's library, is not mirror, the shape
-// of its mirror, and "" where the two are one: a type of the library's that astShape cannot name,
-// or another shape.
 func mirrorFailure(library, mirror string) string {
 	if unknown := unknownType.FindAllStringSubmatch(library, -1); unknown != nil {
 		var names []string
@@ -513,7 +477,6 @@ func mirrorFailure(library, mirror string) string {
 	return ""
 }
 
-// structTypes is every struct type the Go file at path declares, by name.
 func structTypes(t *testing.T, path string) map[string]ast.Expr {
 	t.Helper()
 	parsed, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
@@ -532,7 +495,6 @@ func structTypes(t *testing.T, path string) map[string]ast.Expr {
 	return types
 }
 
-// fieldTagged is the field of the struct expr whose JSON name is name.
 func fieldTagged(t *testing.T, expr ast.Expr, name string) *ast.Field {
 	t.Helper()
 	for _, field := range expr.(*ast.StructType).Fields.List {
@@ -544,7 +506,6 @@ func fieldTagged(t *testing.T, expr ast.Expr, name string) *ast.Field {
 	return nil
 }
 
-// jsonName is the JSON name a struct field's tag gives it, or its Go name.
 func jsonName(field *ast.Field) string {
 	if field.Tag != nil {
 		tag, err := strconv.Unquote(field.Tag.Value)
@@ -557,8 +518,6 @@ func jsonName(field *ast.Field) string {
 	return field.Names[0].Name
 }
 
-// leafKinds names, as reflect.Kind names it, the kind of each of Go's predeclared types a field can
-// have: byte and rune are uint8 and int32, and any an interface.
 var leafKinds = map[string]string{
 	"bool": "bool", "string": "string", "int": "int", "int8": "int8", "int16": "int16", "int32": "int32",
 	"int64": "int64", "uint": "uint", "uint8": "uint8", "uint16": "uint16", "uint32": "uint32",
@@ -566,11 +525,6 @@ var leafKinds = map[string]string{
 	"complex64": "complex64", "complex128": "complex128", "byte": "uint8", "rune": "int32", "any": "interface",
 }
 
-// astShape is the shape of a type expression of a file whose struct types are types: a leaf's
-// kind (leafKinds, and "interface" for an interface with no methods), "*" and the shape pointed
-// at, "map[" key "]" value, "[]" element, or "{" each field's JSON name and shape "}", in name
-// order. Any other type, such as a named type that is no struct of the file or a type of another
-// package, is "unknown(" its name or Go type ")".
 func astShape(expr ast.Expr, types map[string]ast.Expr) string {
 	switch e := expr.(type) {
 	case *ast.Ident:
@@ -602,7 +556,6 @@ func astShape(expr ast.Expr, types map[string]ast.Expr) string {
 	return fmt.Sprintf("unknown(%T)", expr)
 }
 
-// reflectShape is the shape of a type, as astShape writes it, a leaf as its kind.
 func reflectShape(t reflect.Type) string {
 	switch t.Kind() {
 	case reflect.Pointer:
@@ -627,8 +580,6 @@ func reflectShape(t reflect.Type) string {
 	return t.Kind().String()
 }
 
-// routedClient is a client that sends a request for each host routes names to the stand-in at its
-// base URL, and any other request as it stands.
 func routedClient(t *testing.T, routes map[string]string) *http.Client {
 	t.Helper()
 	to := map[string]*url.URL{}
@@ -720,8 +671,6 @@ func TestNoCredentialThatRepeatsAKeyStartsASigner(t *testing.T) {
 	t.Logf("%d inputs; Google's library alone started the signer for %d of them", len(inputs), reached)
 }
 
-// stripped is data without its service_account_impersonation_url, as withoutImpersonation writes
-// it, or data itself where that fails.
 func stripped(data []byte) []byte {
 	out, err := withoutImpersonation(data)
 	if err != nil {
@@ -730,9 +679,6 @@ func stripped(data []byte) []byte {
 	return out
 }
 
-// proxyConfiguration writes in dir an enterprise certificate proxy's certificate configuration,
-// whose signer only creates the file ran, and answers the configuration's path and ran's. The
-// signer, a file Google's library runs, is written under the fork lock (testexec.WriteFile).
 func proxyConfiguration(t *testing.T, dir string) (config, ran string) {
 	t.Helper()
 	ran = filepath.Join(dir, "ran")
@@ -745,7 +691,6 @@ func proxyConfiguration(t *testing.T, dir string) (config, ran string) {
 	return config, ran
 }
 
-// rewrite puts content in the file at path.
 func rewrite(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {

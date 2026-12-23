@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// newServedRig is a router at tableCanonical that also serves tableServed and served tableFormer
-// before, signing the people of rigDomain in with Google through a fake issuer whose client lists
-// both served callbacks, the canonical address's and tableServed's, as the Google client of such a
-// server must.
 func newServedRig(t *testing.T) *signInRig {
 	t.Helper()
 	rig := newSignInRigFor(t, tableCanonical, identity.DomainRule{Domain: rigDomain}, rigDomain)
@@ -133,9 +129,6 @@ func TestAFormerHostIsNotServed(t *testing.T) {
 		if status, body := read(host); status != http.StatusOK || status != canonicalStatus || body != canonicalBody {
 			t.Errorf("GET /auth/whoami with a session cookie at Host %s: %d %s, want the canonical Host's 200 %s", host, status, strings.TrimSpace(body), strings.TrimSpace(canonicalBody))
 		}
-		// A document socket can write on the cookie, so at a former host it is refused as every
-		// cookie write is, whatever Authorization header rides beside the cookie; at the served host
-		// it passes the fence to the socket's own upgrade.
 		socket := func(at, origin, authorization string) (int, string) {
 			request := httptest.NewRequest(http.MethodGet, "https://"+at+"/ws/doc/an-artifact", nil)
 			request.Header.Set("Origin", origin)
@@ -206,9 +199,6 @@ func TestServedHostAtAnotherPortIsAnsweredAsTheCanonicalOne(t *testing.T) {
 	}
 }
 
-// whoamiRouter is newTestRouterWith over a database of its own, whose GET /auth/whoami and GET
-// /api/v1/whoami answer the person the X-Dispatch-User header names, with configure applied to its
-// options, which set the ServerURL and the lists that name the server's origins.
 func whoamiRouter(t *testing.T, configure func(*AppContextOptions)) http.Handler {
 	t.Helper()
 	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
@@ -218,7 +208,6 @@ func whoamiRouter(t *testing.T, configure func(*AppContextOptions)) http.Handler
 	return handler
 }
 
-// rawWhoamiAt answers GET /auth/whoami's raw body for login, sent to host.
 func rawWhoamiAt(t *testing.T, handler http.Handler, host, login string) (int, string) {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, "http://"+host+"/auth/whoami", nil)

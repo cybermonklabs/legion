@@ -19,9 +19,6 @@ import (
 // alone, the command exits 0.
 func TestTheBrokersStoreKeepsTheReplacesRule(t *testing.T) {
 	// Not parallel: run finds the repository from the process's working directory, which t.Chdir
-	// sets, and the test takes every GIT_ variable out of the process's environment and names no
-	// configuration file (fixtureenv.Unset, t.Setenv), so that neither its own git nor run's reads
-	// the repository or the settings of the machine it runs on.
 	var gitVariables []string
 	for _, variable := range os.Environ() {
 		if name, _, _ := strings.Cut(variable, "="); strings.HasPrefix(name, "GIT_") {

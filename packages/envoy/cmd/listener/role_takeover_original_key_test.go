@@ -77,9 +77,6 @@ func TestATakeoverCopyIsClassifiedByItsOwnKeyAfterEveryMove(t *testing.T) {
 //nolint:paralleltest // it writes and asserts on entries of the package variable takeoverUnrecordedWarnings (warn-old, warn-recent, warn-now).
 func TestTheTakeoverWarningForgetsRolesItHasNotWarnedOfLately(t *testing.T) {
 	w := &takeoverUnrecordedWarnings
-	// The refusal's moment is the one the row hands warnTakeoverUnrecorded as its route's clock's
-	// now, and each line's age is set back from that same moment, so the two ages are the ones it
-	// weighs.
 	now := time.Now()
 	w.mu.Lock()
 	w.last["warn-old"], w.held["warn-old"] = now.Add(-takeoverWarningForget-time.Second), 3

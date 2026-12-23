@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// fakeClock is a clock the test moves by hand, so a connection ages without the test sleeping.
 type fakeClock struct {
 	mu  sync.Mutex
 	now time.Time
@@ -35,8 +34,6 @@ func (c *fakeClock) advance(d time.Duration) {
 	c.now = c.now.Add(d)
 }
 
-// startConnAgeServer serves a 200 handler on the server main runs (newHTTPServer),
-// under clock's time.
 func startConnAgeServer(t *testing.T, clock *fakeClock) *httptest.Server {
 	t.Helper()
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -49,9 +46,6 @@ func startConnAgeServer(t *testing.T, clock *fakeClock) *httptest.Server {
 	return server
 }
 
-// getOnConn sends a GET carrying header and reads its response to the end, so the connection is
-// back in the client's pool before it returns. reused says whether the request went out on a
-// connection an earlier request had used.
 func getOnConn(t *testing.T, client *http.Client, url string, header http.Header) (resp *http.Response, reused bool) {
 	t.Helper()
 	trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { reused = info.Reused }}
@@ -289,17 +283,8 @@ func TestServerClosesConnectionsAfterShutdownBegins(t *testing.T) {
 	}
 }
 
-// loadBalancerBackendKeepalive is how long Google's internal Application Load Balancer keeps an
-// idle connection to a backend open, a value Google fixes, and asks of the backend's own idle
-// timeout that it be longer ("Backend HTTP keepalive timeout",
-// https://docs.cloud.google.com/load-balancing/docs/l7-internal).
 const loadBalancerBackendKeepalive = 600 * time.Second
 
-// idleTimeoutOutlastsTheBalancer is nil when server keeps an idle keep-alive connection open longer
-// than loadBalancerBackendKeepalive, as net/http reads its idle timeout: IdleTimeout, or ReadTimeout
-// where IdleTimeout is zero, and no limit at all where that is zero or negative. Otherwise it says
-// what the balancer meets: a server that closes an idle connection first lets the balancer send a
-// request on a connection the server has closed, and that request fails with a 502.
 func idleTimeoutOutlastsTheBalancer(server *http.Server) error {
 	idle := server.IdleTimeout
 	if idle == 0 {

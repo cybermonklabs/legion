@@ -7,7 +7,6 @@ import (
 	"strings"
 )
 
-// nulEscape is the only way JSON carries U+0000: a decoder refuses the raw control character.
 var nulEscape = []byte(`\u0000`)
 
 // NulEscaped is a name a caller wrote, a JSON member's, a query parameter's or a multipart field's,

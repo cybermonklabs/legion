@@ -47,30 +47,12 @@ var SystemActor = model.Actor{Kind: "system", ID: "architecture-importer"}
 const SourceColumns = `project_key, id, repo, branch, enabled, installation_id, created_by, created_at, last_sync_at, last_commit, last_error, last_tree_sha,
 	(select count(*) from components where components.project_key = architecture_sources.project_key and components.source_id = architecture_sources.id)`
 
-// syncTimeout bounds one whole sync — every GitHub call plus the projection —
-// so a slow upstream ends one source's shared flight (and so every caller
-// waiting on it) instead of hanging on indefinitely. It is a constant: a test
-// that needs a flight to meet this deadline moves the importer's clock
-// (Importer.Clock) past it rather than shortening it.
 const syncTimeout = 2 * time.Minute
 
-// errSourceMoved is a sync that found the source's repo or branch changed
-// while its fetch was in flight: nothing was written, and the next trigger
-// imports the new configuration.
 var errSourceMoved = errors.New("the architecture source changed during the sync; nothing was recorded")
 
-// errSuperseded is a write that found the source row's version (xmin) no longer the one its sync
-// loaded before fetching: another sync (any process's), a settings save or any other write
-// committed since, so what this sync read from GitHub is older than what the row holds. Nothing
-// was written, and Sync retries from the load.
 var errSuperseded = errors.New("another sync of the architecture source recorded first; nothing was recorded")
 
-// loadedSource is the source row as a sync loaded it before its fetch, with the row's version
-// then: PostgreSQL's xmin, the transaction that wrote the row's current version, read as text.
-// Every write of the row by any build changes it -- an importer write, a settings save that
-// writes the same repository and branch again (and sets last_sync_at back to null, so
-// last_sync_at cannot be the version), a toggle -- while the importer's own `for update` lock
-// does not, and no migration is needed. A sync's writes compare it under the row lock.
 type loadedSource struct {
 	model.ArchitectureSource
 	version string
@@ -96,87 +78,28 @@ type Importer struct {
 	github *githubapp.Client
 	events *events.Broker
 
-	// GitHubReads records each pass of the running import (the pass syncAllLeased runs under its
-	// lease) as the newest attempt of githubreads.ArchitectureImport, which GET /healthz answers:
-	// whether a GitHub read of the pass failed, and the first failure. A sync the Settings Refresh
-	// route, `dispatch architecture-sync` or the import a push starts (Importer.Pushed's worker)
-	// runs records nothing. Nil records nothing.
 	GitHubReads githubreads.Recorder
 
-	// ScheduledLog writes the scheduled pass measurements. Nil uses slog.Default.
 	ScheduledLog *slog.Logger
 
-	// Clock is the clock each flight's deadline (syncTimeout) runs on. Nil, which every
-	// deployment leaves it, is clock.Real(); a test hands a clocktest.Fake and moves it past the
-	// deadline once the flight has armed it, rather than waiting the deadline out on the wall
-	// clock.
 	Clock clock.Clock
 
-	// PushIntakeHold names the hold (duty_holds) under which the one process that delivers from the
-	// delivery intake's durable hands each push of a branch to its importer
-	// (delivery.PushIntakeHold), which cmd/dispatch sets before the import loop starts. Empty, as
-	// a test may leave it, it names no hold, and every pass reads every enabled source.
 	PushIntakeHold string
 
-	// owner outlives every caller: the process stopping (Close) is the only
-	// thing that cancels a flight, since a flight runs on behalf of callers
-	// that have since left.
 	owner   context.Context
 	abandon context.CancelFunc
-	// running counts every flight and every push worker, so Close waits for both. Close stops
-	// it, so a flight whose goroutine starts after Close took its decision does nothing rather
-	// than write into a closing pool, and a push recorded then starts no worker.
 	running duty.Work
-	// syncs is keyed on the source, project and repository both, not on the
-	// project: Sync answers that source's row, and SyncProject needs one
-	// result per repository. Two sources of one project cannot corrupt each
-	// other without a mutex here, because every projection takes
-	// lockProjectSources (`order by id for update`) and judges heldElsewhere
-	// inside that lock.
-	syncs singleflight.Group
-	// pushes holds, for each source whose push worker runs and under its
-	// syncKey, the pushes no import has covered yet (push.go). pushMu guards
-	// it, and a push's record and a worker's decision to return are both taken
-	// under it, so no push falls between a worker's last look and its exit.
-	pushMu sync.Mutex
-	pushes map[string]*pushedSource
-	// ended is, for each source a call of Sync is running for, its newest
-	// flight to have ended, on syncs' keys: what a caller that refused an
-	// older flight takes when it began after the caller's call. Sync enters
-	// its key on the way in and leaves it on the way out, so no entry
-	// outlives the calls of its key.
-	ended endedFlights
+	syncs   singleflight.Group
+	pushMu  sync.Mutex
+	pushes  map[string]*pushedSource
+	ended   endedFlights
 
-	// afterFlightTaken runs in Sync once a caller holds the flight it waits
-	// on, joined or started; afterSyncRefusal once it has refused a flight
-	// whose head lookup came before its call, before it looks again; and
-	// afterCalledAt once it has stamped its call, before it looks for a
-	// flight. Nothing in production sets any of them; the package's tests of
-	// late refusers wait on the first rather than sleeping for their callers
-	// to join, and hold a caller on the other two.
 	afterFlightTaken func()
 	afterSyncRefusal func()
 	afterCalledAt    func()
 
-	// afterFailureSuperseded runs in recordFailure each time it finds the source row superseded
-	// (another write committed since this sync's load) and so drops the import failure it was
-	// handed, whatever failed (a GitHub read, the model or the projection), answering
-	// errSuperseded in its place. The flight then retries, and a retry that succeeds leaves that
-	// failure on no row, in no event and in no caller's answer: this is the one place it is seen.
-	// Nil, which every deployment leaves it, observes nothing. The package's test of two
-	// processes syncing one source counts it, because a projection that failed under the other
-	// process's sync, which the source row's lock is there to prevent, would otherwise pass as a
-	// retry.
 	afterFailureSuperseded func()
 
-	// afterSourcesLocked runs in project each time lockProjectSources has returned without an
-	// error, before the projection reads or writes anything else, and is handed the projection's
-	// transaction, which then holds the row lock of every source of the project. Nil, which every
-	// deployment leaves it, observes nothing. The package's test of two processes syncing one
-	// source holds the first process here, with that lock held, and reads through the transaction
-	// whether the second process queues behind it (storetest.LockWaiters), so the two projections
-	// meet at the lock every time rather than by chance. The transaction is the hook's to read
-	// only until it returns: the projection goes on with it then.
 	afterSourcesLocked func(tx pgx.Tx)
 }
 
@@ -220,19 +143,6 @@ type scheduledSource struct {
 	due bool
 }
 
-// scheduledSources lists every enabled source in project and source order. Keep covered sources
-// in that same query so the pass can record a zero without a second snapshot of the source list.
-// While PushIntakeHold is live, the pass reads only sources whose latest sync did not succeed
-// in the last syncCover. A successful sync writes succeeded_at in the statement that writes
-// last_sync_at, so the two are equal while that sync is the latest; a failed import and a settings
-// save write last_sync_at alone, and a push the importer dropped clears succeeded_at
-// (readAtNextPass), so the pass reads such a source at its next pass. The hold is read in the same
-// statement, by the database's clock, and whichever process the pass's lease is on: where no
-// process holds it live -- no NATS, so no intake runs, or a holder that stopped and released it or
-// died and let it lapse -- no push can reach an importer, and every enabled source is due.
-// A holder takes the hold before its NATS client connects and keeps it while the database answers
-// (delivery.PushIntakeHold), so while its NATS is out of reach a covered source waits for
-// syncCover, which bounds the lag.
 func (i *Importer) scheduledSources(ctx context.Context) ([]scheduledSource, error) {
 	rows, err := i.store.Pool.Query(ctx, `
 		select project_key, repo, not coalesce(
@@ -342,27 +252,7 @@ func (i *Importer) Sync(ctx context.Context, project, repo string) (model.Archit
 	return source, err
 }
 
-// syncAfter is Sync for a caller that asked at after, a moment no later than
-// the call, and for Sync itself, which names the zero time: such a call is
-// stamped as it is made, once its key is entered. It takes an answer only from
-// a flight that issued its head lookup no earlier than that moment, and
-// answers that flight's servedAt beside the row and the error. That moment is
-// how fresh the answer is, and a push worker reads it to know which pushes the
-// import covered: every push recorded no later than it (push.go). A push
-// worker names the moment of the newest push it holds, which came before its
-// key is entered. A flight fresh for that push that ended before the worker
-// entered is recorded if a call of the key held the entry as it ended
-// (endedFlights.record), and fresh hands it, or a newer one, to the worker if
-// calls held the entry on until the worker entered. When no other call of the
-// key ran across that window, such a flight may be recorded nowhere, and then
-// the worker starts a flight of its own: one set of GitHub calls more, and
-// never a push left uncovered. A zero time is answered only when ctx is done
-// or the importer's process is stopping as syncAfter is called, or when ctx
-// ends before the flight answers. A flight that Close cut short answers like
-// any other flight: its own servedAt, beside the error that stopped it.
 func (i *Importer) syncAfter(ctx context.Context, project, repo string, after time.Time) (model.ArchitectureSource, time.Time, error) {
-	// A caller that has already hung up, and an importer whose process is
-	// stopping, start no flight: the work would outlive both of them.
 	if err := ctx.Err(); err != nil {
 		return model.ArchitectureSource{}, time.Time{}, err
 	}
@@ -370,16 +260,8 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 		return model.ArchitectureSource{}, time.Time{}, err
 	}
 	key := syncKey(project, repo)
-	// The key is entered before Sync's call is stamped here, so a flight
-	// that looks the head up after that stamp, and so is fresh for it, finds
-	// the entry held open when it ends, whoever started it and whether its
-	// starter is still there. A push worker's moment, after, came before
-	// the entry, at its newest push (syncAfter).
 	i.ended.enter(key)
 	defer i.ended.leave(key)
-	// calledAt is stamped once, before any join: what a flight has to be
-	// newer than is the moment this caller asked, not the moment it last
-	// looked.
 	calledAt := after
 	if calledAt.IsZero() {
 		calledAt = time.Now()
@@ -405,35 +287,10 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 			return model.ArchitectureSource{}, time.Time{}, ctx.Err()
 		case result := <-answered:
 			flight := result.Val.(*syncFlight)
-			// Not Before rather than After: two readings of the clock that
-			// land on the same instant must end the loop, not spin it.
 			if served := flight.servedAt(); !served.Before(calledAt) {
 				events.ObserveCommittedID(ctx, flight.eventID)
 				return flight.source, served, result.Err
 			}
-			// That flight looked the head up before this caller asked, so
-			// its row may predate a push the caller already knows about: take
-			// the next one. singleflight deletes the key before it sends a
-			// result, and the flight records itself as its source's newest
-			// ended one before that, so the flight joined or started now began
-			// after calledAt.
-			//
-			// That flight may still answer with one older than this call.
-			// When an older caller that refused a flight started it, it
-			// hands back the newest ended flight that is fresh for that older
-			// call, and this caller, which joined it, refuses that answer too
-			// and goes round again. That round makes no GitHub call: the
-			// flight it joined answered from the record. The loop still ends.
-			// A flight this caller starts answers only with a flight fresh
-			// for this call, or makes its own head lookup after it. Only a
-			// caller older than this one can hand it an answer it refuses:
-			// a call of Sync made before this call's moment, or a push
-			// worker's round whose newest push was recorded before that
-			// moment, which may enter the key after this call did. Those
-			// callers are finitely many: such calls and such pushes are, and
-			// each round covers its newest push or ends its worker
-			// (coverPushes). Each of them ends by the same argument, the
-			// oldest first.
 			if i.afterSyncRefusal != nil {
 				i.afterSyncRefusal()
 			}
@@ -441,10 +298,6 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 	}
 }
 
-// touch is the unchanged-model short-circuit's only write: last_sync_at and
-// succeeded_at (and the moved head's commit), guarded by the repo/branch/state
-// and the row version the sync began from, so neither a concurrent PUT nor
-// another sync that recorded since is overstamped. No event either way.
 func (i *Importer) touch(ctx context.Context, source loadedSource, commit string) (model.ArchitectureSource, error) {
 	var updated model.ArchitectureSource
 	err := i.inTransaction(ctx, func(tx pgx.Tx) error {
@@ -499,17 +352,7 @@ func scanOneSource(row pgx.Row, name string, extra ...any) (model.ArchitectureSo
 	return source, nil
 }
 
-// resolve splits the stored repository and resolves the installation token
-// (the stored id is a cache: PR A's contract). A re-resolved installation is
-// recorded only on the row as the sync loaded it, and the sync then carries
-// that write's version as its own; a row written by anything else since the
-// load is left alone, and the sync's own write finds it superseded and starts
-// again from the load, which resolves again.
 func (i *Importer) resolve(ctx context.Context, source *loadedSource) (owner, name, token string, err error) {
-	// The stored `owner/name` is held to the names GitHub allows before its halves go into any
-	// GitHub path (refs.SplitGitHubRepo), and refused with an error naming it otherwise. The
-	// route that saves a source holds it to that rule already (api's parseSourceRepo); this keeps
-	// a row stored before that, or by direct SQL, from ever reaching GitHub.
 	owner, name, err = refs.SplitGitHubRepo(source.Repo)
 	if err != nil {
 		return "", "", "", err
@@ -542,10 +385,6 @@ func (i *Importer) resolve(ctx context.Context, source *loadedSource) (owner, na
 	return owner, name, token, nil
 }
 
-// inTransaction runs write in a transaction of its own and commits it. Every write the importer
-// makes is one, never a bare pool statement, so a Refresh a person keyed under an Idempotency-Key
-// marks its key committed with the write itself (the commit step the pool's transactions take,
-// store.WithBeforeCommit).
 func (i *Importer) inTransaction(ctx context.Context, write func(pgx.Tx) error) error {
 	tx, err := i.store.Pool.Begin(ctx)
 	if err != nil {
@@ -558,12 +397,6 @@ func (i *Importer) inTransaction(ctx context.Context, write func(pgx.Tx) error) 
 	return tx.Commit(ctx)
 }
 
-// lockSourceRow opens a writing transaction the cross-process way: it takes
-// the source's own row lock (`for update`), so two server processes recording
-// on one source serialize on the row, and re-reads repo/branch and the row
-// version under the lock. moved reports that the source changed since this
-// sync's fetch began — the caller must abort without writing, because its
-// data describes the old configuration.
 func lockSourceRow(ctx context.Context, tx pgx.Tx, source loadedSource) (locked lockedSource, moved bool, err error) {
 	var repo, branch string
 	if err := tx.QueryRow(ctx, `
@@ -578,14 +411,6 @@ func lockSourceRow(ctx context.Context, tx pgx.Tx, source loadedSource) (locked 
 	return locked, repo != source.Repo || branch != source.Branch, nil
 }
 
-// lockProjectSources takes the row lock of every source of the source's
-// project, in id order, so two server processes projecting any two sources of
-// one project serialize instead of deadlocking inside delete+reinsert or both
-// claiming one component id: the second sees the first's components once it
-// holds the locks. It answers what lockSourceRow answers for the source
-// itself, plus every source's repository by id, which names who holds a
-// colliding id. recordFailure takes only its own row's lock, and a lock taken
-// here is never waited for while holding another order, so no cycle forms.
 func lockProjectSources(ctx context.Context, tx pgx.Tx, source loadedSource) (locked lockedSource, repos map[int64]string, moved bool, err error) {
 	rows, err := tx.Query(ctx, `
 		select id, repo, branch, last_commit, last_error, xmin::text <> $2
@@ -617,15 +442,6 @@ func lockProjectSources(ctx context.Context, tx pgx.Tx, source loadedSource) (lo
 	return locked, repos, moved || !found, nil
 }
 
-// lockedSource is the sync state read under the row lock. The state-change
-// decision (emit an event or not) is made from it, never from the row loaded
-// before the fetch: another process may have recorded this very commit or
-// this very failure in between, and the second writer must then stay silent.
-// superseded is the row's version (xmin) no longer being the one the sync
-// loaded: every write of the row, by any build, changes it, while this `for
-// update` lock does not, so any write committed since the load changed it, and
-// the caller aborts with errSuperseded rather than record what it read before
-// that write.
 type lockedSource struct {
 	lastCommit *string
 	lastError  *string
@@ -641,10 +457,6 @@ func (i *Importer) abortMoved(ctx context.Context, tx pgx.Tx, source model.Archi
 	return updated, errSourceMoved
 }
 
-// heldElsewhere names each id of parsed that another source of the project
-// currently projects, with that source's repository: component ids are
-// project-wide, so such an import fails for the importing source alone and the
-// source holding the id keeps it.
 func heldElsewhere(ctx context.Context, tx pgx.Tx, source model.ArchitectureSource, repos map[int64]string, parsed notes.Model) error {
 	ids := make([]string, 0, len(parsed.Components))
 	for _, component := range parsed.Components {
@@ -674,13 +486,6 @@ func heldElsewhere(ctx context.Context, tx pgx.Tx, source model.ArchitectureSour
 	return errors.Join(problems...)
 }
 
-// project writes the snapshot, replaces the source's own components and their
-// dependency edges, records when each was made and last changed, and updates
-// the source row — one transaction, so a reader never sees a half-projected
-// model. Every other source's components stay. The snapshot keeps each file
-// as committed; the components' rows, their digests and their display trees
-// all take the prose with its lone carriage returns read as line feeds
-// (proseLineFeeds).
 func (i *Importer) project(
 	ctx context.Context,
 	source loadedSource,
@@ -711,16 +516,12 @@ func (i *Importer) project(
 		return i.abortMoved(ctx, tx, source.ArchitectureSource)
 	}
 	if locked.superseded {
-		// Another write committed since this sync's load, from a later read of the branch.
 		return model.ArchitectureSource{}, errSuperseded
 	}
 	if err := heldElsewhere(ctx, tx, source.ArchitectureSource, repos, parsed); err != nil {
 		return model.ArchitectureSource{}, err
 	}
 
-	// The snapshot is immutable per commit: a re-import of the same commit
-	// (the duplicate key) keeps the stored files and reuses the row, so the
-	// only visible effect is a refreshed last_sync_at.
 	var snapshotID int64
 	err = tx.QueryRow(ctx, `
 		insert into architecture_snapshots (project_key, commit, files)
@@ -740,8 +541,6 @@ func (i *Importer) project(
 	if _, err := tx.Exec(ctx, `delete from components where project_key = $1 and source_id = $2`, source.Project, source.ID); err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("retire previous components: %w", err)
 	}
-	// Both projections travel as one batch per table: the per-row INSERTs are unchanged, so
-	// a failure still names the component or edge that caused it.
 	components := &pgx.Batch{}
 	for _, component := range parsed.Components {
 		var parent *string
@@ -792,10 +591,6 @@ func (i *Importer) project(
 		return model.ArchitectureSource{}, fmt.Errorf("record architecture sync: %w", err)
 	}
 
-	// State change of this source only: a new commit, or the source recovering
-	// from a recorded failure, judged from its row as it was under the lock. A
-	// same-commit re-import of a healthy source is silent — including the
-	// second of two processes that both fetched the same head.
 	changed := locked.lastCommit == nil || *locked.lastCommit != commit || locked.lastError != nil
 	var event model.Event
 	if changed {
@@ -822,18 +617,6 @@ func (i *Importer) project(
 	return updated, nil
 }
 
-// storeComponentTrees stores the display tree of every component's prose, now that the import's
-// own transaction has committed: a component's prose is a stored text a reader is shown
-// (api's component reads), so its tree is stored where it is written, as a comment's body is.
-// It runs after the commit rather than inside the import's transaction, because a tree that
-// cannot be stored must not fail an import, and because the import holds the project's source
-// rows locked until it commits: a connection taken for this while it held them would be a second
-// one of the pool taken under a lock (poolguard.ErrNestedAcquire).
-//
-// A failure is logged with the project it was for and changes nothing: a read of a component
-// whose tree is missing reads its prose, as it did before there was a table. The store is
-// texttrees.StoreFor, the one policy every path that writes a stored text keeps, so an importer
-// whose caller still holds a pooled connection stores nothing rather than being refused one.
 func (i *Importer) storeComponentTrees(ctx context.Context, project string, parsed notes.Model) {
 	if i.store == nil || len(parsed.Components) == 0 {
 		return
@@ -847,9 +630,6 @@ func (i *Importer) storeComponentTrees(ctx context.Context, project string, pars
 	}
 }
 
-// proseLineFeeds is components with each prose's lone carriage returns written as line feeds
-// (pmdoc.LoneCRLineFeeds): components itself where no prose holds one, and otherwise a copy made
-// once, as only prose changes, so the caller's model stays as notes.Parse read it.
 func proseLineFeeds(components []notes.Component) []notes.Component {
 	out, copied := components, false
 	for index := range components {
@@ -865,13 +645,6 @@ func proseLineFeeds(components []notes.Component) []notes.Component {
 	return out
 }
 
-// recordComponentFacts records, in the import's transaction, when each component of parsed was
-// made and last changed (component_facts), judged by its digest (componentDigest). A component with
-// no row is made now. A row with a null digest is a component stored before its times were
-// recorded: it gains the digest and keeps its unrecorded times. A row whose digest differs is
-// changed now. A row with the same digest stays as it is. Then every row of the project whose
-// component no source projects any more is deleted (DeleteOrphanComponentFacts), so a component
-// retired and imported again later is made again.
 func recordComponentFacts(ctx context.Context, tx pgx.Tx, project string, parsed notes.Model) error {
 	facts := &pgx.Batch{}
 	for _, component := range parsed.Components {
@@ -903,9 +676,6 @@ func DeleteOrphanComponentFacts(ctx context.Context, tx pgx.Tx, project string) 
 	return nil
 }
 
-// componentDigest is the hex SHA-256 of a canonical JSON of the component's own fields: title,
-// prose, parent, external, paths in the model's order, and depends_on sorted. An absent list and
-// an empty one digest alike.
 func componentDigest(component notes.Component) string {
 	paths := component.Paths
 	if paths == nil {
@@ -913,7 +683,6 @@ func componentDigest(component notes.Component) string {
 	}
 	dependsOn := append([]string{}, component.DependsOn...)
 	slices.Sort(dependsOn)
-	// Marshal cannot fail on strings, a bool and string slices.
 	encoded, _ := json.Marshal(struct {
 		Title     string   `json:"title"`
 		Prose     string   `json:"prose"`
@@ -940,11 +709,6 @@ func execBatch(ctx context.Context, tx pgx.Tx, batch *pgx.Batch, label func(inde
 	return results.Close()
 }
 
-// recordFailure keeps the previous projection and records why this import did
-// not replace it, capped so a pathological model cannot store tens of
-// kilobytes per event. The event fires only when the error text first appears
-// or changes, so a source that has been broken for a day emits one event, not
-// one every five minutes.
 func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failure error, flight *syncFlight) (model.ArchitectureSource, error) {
 	message := capFailureMessage(failure)
 	tx, err := i.store.Pool.Begin(ctx)
@@ -957,11 +721,9 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 		return model.ArchitectureSource{}, err
 	}
 	if moved {
-		// The failure describes a configuration that no longer exists.
 		return i.abortMoved(ctx, tx, source.ArchitectureSource)
 	}
 	if locked.superseded {
-		// Another write committed since this sync's load: a failure met before it is stale.
 		if i.afterFailureSuperseded != nil {
 			i.afterFailureSuperseded()
 		}
@@ -999,10 +761,6 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 	return updated, nil
 }
 
-// maxFailureMessage bounds what one failure writes: last_error, the
-// sync_failed payload (and its event frame), and thus the Settings row all
-// carry the same text, so a model with thousands of problems records the
-// first ones and a count of the rest.
 const maxFailureMessage = 4 << 10
 
 func capFailureMessage(failure error) string {
@@ -1011,7 +769,6 @@ func capFailureMessage(failure error) string {
 		return message
 	}
 	lines := strings.Split(message, "\n")
-	// Room for the "… and K more problems" suffix.
 	budget := maxFailureMessage - 64
 	kept, used := 0, 0
 	for _, line := range lines {
@@ -1022,8 +779,6 @@ func capFailureMessage(failure error) string {
 		kept++
 	}
 	if kept == 0 {
-		// One enormous problem: cut it at the budget, on a rune boundary so
-		// the text column stays valid UTF-8.
 		cut := lines[0][:budget]
 		for len(cut) > 0 && !utf8.ValidString(cut) {
 			cut = cut[:len(cut)-1]

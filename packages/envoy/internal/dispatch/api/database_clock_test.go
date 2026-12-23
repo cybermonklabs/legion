@@ -15,21 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Two envoy-dispatch processes run on hosts whose clocks need not agree, so every time a write
-// records, or a check judges against, is the database's: a claim's claimed_at, an answer's `at`,
-// and the "in the future" a snooze must be. Each is the writing transaction's now(), which every
-// other column that transaction stamps (updated_at, an event's created_at) shares to the
-// microsecond, and which no host clock ever equals.
-
-// timedEvent is one event of an issue's log as GET /api/v1/issues/{key}/events serves it: its
-// type, when its transaction stamped it, and its payload.
 type timedEvent struct {
 	Type      string          `json:"type"`
 	CreatedAt time.Time       `json:"created_at"`
 	Payload   json.RawMessage `json:"payload"`
 }
 
-// issueEventsOfType is the issue's events of eventType, oldest first.
 func issueEventsOfType(t *testing.T, handler http.Handler, key, eventType string) []timedEvent {
 	t.Helper()
 	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/events?limit=200", nil, "alice")
@@ -45,8 +36,6 @@ func issueEventsOfType(t *testing.T, handler http.Handler, key, eventType string
 	return matched
 }
 
-// askAnsweredAt is the created_at of the one ask.answered event for askID whose answer was given
-// at `at`, failing t when no such event is in the issue's log.
 func askAnsweredAt(t *testing.T, handler http.Handler, key, askID string, at time.Time) time.Time {
 	t.Helper()
 	for _, event := range issueEventsOfType(t, handler, key, "ask.answered") {
@@ -65,11 +54,6 @@ func askAnsweredAt(t *testing.T, handler http.Handler, key, askID string, at tim
 	return time.Time{}
 }
 
-// databaseClockAhead is a store on database whose connections read now() by ahead of the
-// database's own clock: the clock of a database host that runs ahead of the Dispatch host's. A
-// function public.now() shadows pg_catalog.now() for a connection whose search_path names public
-// first, which only this store's connections do; every other connection, and every column
-// default, still reads pg_catalog's.
 func databaseClockAhead(t *testing.T, database *store.Store, ahead time.Duration) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -81,8 +65,6 @@ func databaseClockAhead(t *testing.T, database *store.Store, ahead time.Duration
 	shadowed := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["search_path"] = "public, pg_catalog"
 	})
-	// Without this check a search_path the server ignored would leave the test judging against
-	// the true clock and passing for the wrong reason.
 	var skew int64
 	if err := shadowed.Pool.QueryRow(ctx, `select extract(epoch from now() - pg_catalog.now())::bigint`).Scan(&skew); err != nil {
 		t.Fatalf("read the shadowed clock: %v", err)
@@ -190,8 +172,6 @@ func TestASnoozeIsInTheFutureByTheDatabasesClock(t *testing.T) {
 	snoozes := http.NewServeMux()
 	snoozes.HandleFunc("PUT /api/v1/me/asks/{id}/snooze", directServer(ahead).putAskSnooze)
 
-	// This host's moment off the database's true clock, which Postgres and pgx carry in whole
-	// microseconds, so the stored snooze reads back equal.
 	hostNow := databaseNow(t, database.Pool).UTC()
 	for _, probe := range []struct {
 		name   string

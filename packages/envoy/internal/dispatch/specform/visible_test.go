@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// judgedRow is one stored document: each finding of its texts as "<kind> <node> <rule>", in
-// order, and, when node is set, the body of the text of that node and kind, or of the definition
-// of the term of that name (kind definition).
 type judgedRow struct {
 	name, markdown string
 	want           []string
@@ -20,8 +17,6 @@ type judgedRow struct {
 	body           string
 }
 
-// requireJudged stores each row's markdown as Dispatch stores a version, reads it and judges it,
-// with the person ada.lovelace@example.com signed in.
 func requireJudged(t *testing.T, rows []judgedRow) {
 	t.Helper()
 	for _, row := range rows {
@@ -53,9 +48,6 @@ func requireJudged(t *testing.T, rows []judgedRow) {
 	}
 }
 
-// heldWords is body and the words of each footnote that notes holds, directly or in turn, once
-// and in the order of the first reference, each on a line: the words of a text that a person
-// reads.
 func heldWords(body string, notes []*Footnote) string {
 	var lines []string
 	if body != "" {
@@ -77,7 +69,6 @@ func heldWords(body string, notes []*Footnote) string {
 	return strings.Join(lines, "\n")
 }
 
-// requirement is a requirement block of id that holds body.
 func requirement(id, body string) string {
 	return ":::requirement{#" + id + "}\n" + body + "\n:::\n"
 }
@@ -139,8 +130,6 @@ func TestTheRulesJudgeTheWordsAndTheReferenceRulesTheAddresses(t *testing.T) {
 		{"a footnote that two paragraphs refer to is read once",
 			requirement("twice", "Dispatch stores each record.[^n]\n\nDispatch shows it.[^n]") + "\n[^n]: The note says so.\n",
 			[]string{"statement twice sentences"}, "twice", KindStatement, "Dispatch stores each record.\nDispatch shows it.\nThe note says so."},
-		// A footnote of a term is part of its definition, so its sentence counts: R50's definition
-		// has one sentence, and a definition with a footnote of one more breaks definition-sentences.
 		{"a footnote of a term is part of its definition, and no line of Terms",
 			"## Terms\n\n- **lease**: One record of a claim.[^1]\n\n[^1]: The design note names it.\n",
 			[]string{"definition lease definition-sentences"}, "lease", KindDefinition, "One record of a claim.\nThe design note names it."},
@@ -426,7 +415,6 @@ func TestAnAddressIsReadAgainstThePageOfItsDocumentToo(t *testing.T) {
 func TestAFootnoteIsJudgedOnceAndGivesEachFindingOnce(t *testing.T) {
 	shared := requirement("first", "Dispatch stores each record.[^n]") + "\n" + requirement("second", "Dispatch shows each record.[^n]") +
 		"\n[^n]: Ada Lovelace wrote it.\n"
-	// claims is count claims that refer to the footnote [^n], and then note, its words.
 	claims := func(count int, note string) string {
 		var markdown strings.Builder
 		for index := 1; index <= count; index++ {
@@ -566,7 +554,6 @@ func TestAReferenceReadsEachFootnoteWhoseLabelMatchesItUpToCase(t *testing.T) {
 		if len(statement.Notes) != 1 || statement.Notes[0].Label != test.linked {
 			t.Errorf("%s: the reference reads %d footnotes, want the one that the parser links, [^%s]", test.name, len(statement.Notes), test.linked)
 		}
-		// held is each footnote that the statement holds, in the order of a walk from it, once.
 		var held []string
 		seen := map[*Footnote]bool{}
 		for walk := slices.Clone(statement.Notes); len(walk) > 0; walk = walk[1:] {
@@ -614,12 +601,10 @@ func TestAPartOfTermsEndsWithItsContainer(t *testing.T) {
 	})
 }
 
-// quoted writes prefix before each line of text.
 func quoted(prefix, text string) string {
 	return prefix + strings.ReplaceAll(text, "\n", "\n"+prefix)
 }
 
-// indented is text with each line after the first indented by indent, as a list item's content.
 func indented(indent, text string) string {
 	return strings.ReplaceAll(text, "\n", "\n"+indent)
 }
@@ -628,7 +613,6 @@ func callout(text string) string {
 	return "::::callout{kind=\"note\"}\n" + text + "\n::::"
 }
 
-// sectionContainers is each container that the parser lets hold a heading, alone and nested.
 var sectionContainers = []struct {
 	name string
 	wrap func(string) string
@@ -780,7 +764,6 @@ func TestTheReferenceRulesJudgeTheWordsThatThePageShows(t *testing.T) {
 			[]string{"statement whole person"}, "whole", KindStatement, "Dispatch asks `Ada Lovelace`."},
 		{"the address of a record wholly in code font", requirement("whole-record", "Dispatch keeps `dispatch://ACME-12`."),
 			[]string{"statement whole-record dispatch-link"}, "whole-record", KindStatement, "Dispatch keeps `dispatch://ACME-12`."},
-		// R50 reads the name of a term as the page shows it, so code font makes no second name.
 		{"a name in a term line split by code font", "## Terms\n\n- **`Ada` Lovelace**: One owner of a `request` of `Ada` Lovelace.\n",
 			[]string{"term Ada Lovelace person", "definition Ada Lovelace person"}, "Ada Lovelace", KindDefinition, "One owner of a `request` of `Ada` Lovelace."},
 		{"the control: the rules of a sentence keep code font", requirement("config", "Dispatch reads the file `Web.Config` at boot."),

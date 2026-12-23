@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// createOnlyRow is a one-copy stream row with one declared pull durable, as a server of its own
-// holds them.
 func createOnlyRow() topology.Store {
 	return topology.Store{
 		Stream: &nats.StreamConfig{
@@ -148,9 +146,6 @@ func TestAConsumersLimitOfUnacknowledgedDeliveriesIsComparedWithItsRow(t *testin
 	})
 }
 
-// laggingMember answers the first info request of each subject in missing with the "not found"
-// error of its kind, as a member that has not applied the store's create does, and passes every
-// other request to the hub.
 type laggingMember struct {
 	reconcile.Requester
 	missing map[string]string
@@ -208,8 +203,6 @@ func TestCreateOnlyReadsAgainAStoreACreateFindsHeld(t *testing.T) {
 	}
 }
 
-// answeredCreate answers the create of the row's consumer with answer, and passes every other
-// request to the hub.
 type answeredCreate struct {
 	reconcile.Requester
 	answer func(subject string) (*nats.Msg, error)
@@ -240,10 +233,8 @@ func TestCreateOnlyNamesACreateThatDrewNoAnswer(t *testing.T) {
 		name       string
 		answer     func(string) (*nats.Msg, error)
 		unanswered bool
-		// holds is an error CreateOnly's error must hold (errors.Is), and errCode the code of the
-		// error answer it must hold (errors.As *reconcile.APIError); nil and 0 check nothing.
-		holds   error
-		errCode uint16
+		holds      error
+		errCode    uint16
 	}{
 		{name: "no answer", answer: func(string) (*nats.Msg, error) { return nil, lost }, unanswered: true, holds: lost},
 		{name: "an answer that is no JSON", answer: func(subject string) (*nats.Msg, error) {

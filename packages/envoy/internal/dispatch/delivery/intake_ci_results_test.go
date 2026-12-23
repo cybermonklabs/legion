@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// ciResultsEnvelope is the payload of the listener's workflow envelope of run 7001 of repo, a run of
-// path with action whose run_attempt is attempt, as contracts.GithubEnvelopes writes one: every
-// member a string.
 func ciResultsEnvelope(t *testing.T, repo, path, action, attempt string) string {
 	t.Helper()
 	encoded, err := json.Marshal(map[string]string{
@@ -35,15 +32,11 @@ func ciResultsEnvelope(t *testing.T, repo, path, action, attempt string) string 
 	return string(encoded)
 }
 
-// ciResultsSubject is the topic the listener publishes a run of path of acme/widgets on with
-// action: its workflow topic, which names the file's base name.
 func ciResultsSubject(path, action string) string {
 	file := strings.ReplaceAll(path[strings.LastIndex(path, "/")+1:], ".", "_")
 	return contracts.GithubWorkflowSubject("acme", "widgets", file, action)
 }
 
-// ciResultsIntakePool is a database of the test's own holding project CIRS with acme/widgets as
-// its default repository, and no delivery_settings row.
 func ciResultsIntakePool(t *testing.T) *store.Pool {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
@@ -51,7 +44,6 @@ func ciResultsIntakePool(t *testing.T) *store.Pool {
 	return pool
 }
 
-// storedReadOf is the read recorded of attempt 1 of run 7001 of repo, and whether there is one.
 func storedReadOf(t *testing.T, pool *store.Pool, repo string) (specresults.StoredRead, bool) {
 	t.Helper()
 	stored, found, err := specresults.ReadOf(t.Context(), pool, specresults.RunKey{Repository: repo, RunID: ciResultsRunID, Attempt: 1})
@@ -165,17 +157,6 @@ func TestIntakeLogsAPendingOrFailedCIResultsReadAndAcknowledgesTheEnvelope(t *te
 	}
 }
 
-// acknowledgePastPageWaits waits for the intake to have acknowledged every message the test's
-// stream holds, as awaitAcknowledged does, and meanwhile moves waits, the intake's own clock, past
-// each wait its reader of CI-results runs arms before it asks a GitHub page again. It moves the
-// fake only to the deadline of the read's next wait, githubPageRetryWait times the attempt the
-// wait follows, counted from where the fake stands: the intake arms other deadlines on that clock
-// too, the handling's message deadline (Intake.deliver) among them, and a move past one of those
-// would end the handling. It returns the span of each wait it moved past, in order. A read retries
-// at most githubPageAttempts-1 times, so past that many waits it only waits for the
-// acknowledgement. An intake that neither acknowledges nor arms the next wait fails the row at
-// testwait's give-up, naming the stream's last sequence, the consumer's state and its error, and
-// what the fake holds armed.
 func acknowledgePastPageWaits(t *testing.T, natsClient *bus.Client, waits *clocktest.Fake) []time.Duration {
 	t.Helper()
 	last := streamLastSeq(t, natsClient)

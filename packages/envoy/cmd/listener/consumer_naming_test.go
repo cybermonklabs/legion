@@ -22,7 +22,6 @@ import (
 // that allows the read refuses the start.
 func TestAFixedModeStartRefusedTheBucketsReadStartsAndAGrantedReadOfAConversionStops(t *testing.T) {
 	// Not parallel: it sets an environment variable of the whole process (t.Setenv of
-	// NATS_NKEY_SEED).
 	seed, public := testnats.User(t)
 	stream := "KV_" + consumernames.SessionBucket
 	uri := testnats.StartNkeyDenied(t, public, "$JS.API.STREAM.MSG.GET."+stream, "$JS.API.DIRECT.GET."+stream+".>")
@@ -49,7 +48,6 @@ func TestAFixedModeStartRefusedTheBucketsReadStartsAndAGrantedReadOfAConversionS
 		t.Fatal(err)
 	}
 	t.Cleanup(refused.Close)
-	// Control: the refused read is an error, so a start that ended on every failed read would stop.
 	if err := refused.ReadMarker(ctx); err == nil || !consumerGrantRefused(err) {
 		t.Fatalf("the refused read = %v, want the grant's refusal", err)
 	}
@@ -58,7 +56,6 @@ func TestAFixedModeStartRefusedTheBucketsReadStartsAndAGrantedReadOfAConversionS
 	}
 }
 
-// sessionGated is the session consumers as the connection guardFixedNaming gates.
 func sessionGated(consumers *bus.SessionConsumers) gatedConnection {
 	return gatedConnection{name: "session consumers", connection: consumers}
 }
@@ -74,7 +71,6 @@ func TestAFixedModeStartThatCannotReadTheMarkerWaits(t *testing.T) {
 	}
 	t.Cleanup(consumers.Close)
 	logger := logging.NewWithWriter("test", io.Discard)
-	// Control: with the server answering and no bucket on it, the start goes on.
 	if err := awaitFixedNaming(context.Background(), sessionGated(consumers), logger, 100*time.Millisecond); err != nil {
 		t.Fatalf("a fixed-mode start with no bucket = %v, want the start to go on", err)
 	}

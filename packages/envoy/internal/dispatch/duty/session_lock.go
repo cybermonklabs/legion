@@ -17,8 +17,6 @@ import (
 // which can come a moment after the close, once pgx's own cleanup of the connection reaches it.
 var ErrSessionClosed = errors.New("the connection was closed before the unlock; its locks go with its session")
 
-// errLockNotHeld is pg_advisory_unlock answering false: the session did not hold the lock it was
-// about to give back, so what that connection holds is unknown.
 var errLockNotHeld = errors.New("the unlock reports this session did not hold the lock")
 
 // FreeSessionLock gives back a session-level advisory lock taken on conn, and then conn itself.
@@ -73,8 +71,6 @@ func FreeSessionLockThenReset(conn *pgxpool.Conn, reset func(context.Context, *p
 	return freeSessionLock(clock.Real(), conn, reset, unlock, args...)
 }
 
-// freeSessionLock is FreeSessionLockThenReset with the bound of the unlock, the reset and the
-// close on c.
 func freeSessionLock(c clock.Clock, conn *pgxpool.Conn, reset func(context.Context, *pgx.Conn) error, unlock string, args ...any) error {
 	if conn.Conn().IsClosed() {
 		conn.Release()

@@ -65,7 +65,6 @@ func TestTwoValuesOfOneBaseAttributeUnderOneEventAreBothHeld(t *testing.T) {
 	dropping := document.writeVersion(t, 2, without.markdown, writer)
 	restoring := document.writeVersion(t, 3, whole.markdown, writer)
 
-	// One transaction, one event, two passes: the block is stated gone and then live again.
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the two passes: %v", err)
@@ -113,7 +112,6 @@ func TestTwoValuesOfOneBaseAttributeUnderOneEventAreBothHeld(t *testing.T) {
 			history[1].SourceEvent, history[2].SourceEvent, dropping.event)
 	}
 
-	// The row is the projection of those tuples: what the last pass stated is what it reads.
 	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, BlockNodeKind, address)
 	if err != nil || !held {
 		t.Fatalf("read the block's node: held=%t err=%v", held, err)

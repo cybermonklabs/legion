@@ -13,16 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// withLifeEndGate has the client run gate right before each end of a connection's life
-// (endLifeNow), so a row can hold that end.
 func withLifeEndGate(gate func()) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.lifeEndGate = gate })
 }
 
-// bindRequest is a request made now under ctx on c's connection, as each helper makes one: the
-// connection's watch (watchConnection), the context the request waits under, which ends at the
-// watch's loss (connWatch.bound), and the func that releases that wait and names the request's
-// answer as the helper names it (connWatch.lossOf).
 func (c *Client) bindRequest(ctx context.Context) (context.Context, func(error) error) {
 	watch := c.watchConnection()
 	bound, stop := watch.bound(ctx)
@@ -33,8 +27,6 @@ func (c *Client) bindRequest(ctx context.Context) (context.Context, func(error) 
 	}
 }
 
-// lifeEndHold holds every end of a gated client's connection life until release, and reports when
-// the first end was held.
 type lifeEndHold struct {
 	held, released chan struct{}
 	once           sync.Once
@@ -52,7 +44,6 @@ func (h *lifeEndHold) gate() {
 
 func (h *lifeEndHold) release() { h.releaseOnce.Do(func() { close(h.released) }) }
 
-// gatedClient is heldClient with every end of its connection's life held by hold until release.
 func gatedClient(t *testing.T, hold *lifeEndHold) (*Client, *testnats.ReplyHold) {
 	t.Helper()
 	relay := testnats.StartReplyHold(t, testnats.URL(t))
@@ -65,11 +56,6 @@ func gatedClient(t *testing.T, hold *lifeEndHold) (*Client, *testnats.ReplyHold)
 	return client, relay
 }
 
-// connectionCloses is nats.go's answer for a request whose connection closed, is closing or was
-// forced to reconnect under it, one row each, and one of them wrapped as a caller wraps it: the
-// classes bindRequest names a lost request on a running client (closedUnder). nats.ErrDisconnected
-// is nats.go v1.55.0's answer for a request a forced reconnect cut off (newRequest, nats.go
-// :4962-4966).
 var connectionCloses = []error{
 	nats.ErrConnectionClosed,
 	nats.ErrConnectionDraining,

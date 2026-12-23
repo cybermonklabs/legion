@@ -1,13 +1,5 @@
 package api
 
-// parent_status_repair.go is the repair of R24 (parent_status_rule.go): before a release serves
-// and once a step-on process is ready (RunParentStatusRepairAtBoot), while the rule holds in some
-// project, each closed issue of such a project with an open issue below
-// it is reopened to in_progress, through the PATCH's write core (writeIssue) as Dispatch's system
-// actor, so through the same reopen as a person's: its write moves each closed issue of such a
-// project above it too (reopenAbove). It changes no link and moves no issue that is open, so a held
-// issue stays held. Run again over its own result, it finds nothing.
-
 import (
 	"cmp"
 	"context"
@@ -19,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// parentStatusRepairRoute names the repair's writes where a request would name its route: the
-// repair has no route, and the advice of a system actor reads nothing.
 const parentStatusRepairRoute = "parent-status-repair"
 
 // RunParentStatusRepairAtBoot runs the repair of R24 once, with deps' rule
@@ -51,16 +41,11 @@ func RunParentStatusRepairAtBoot(ctx context.Context, deps Deps) error {
 	return s.repairParentStatuses(ctx)
 }
 
-// parentStatusRepair is one closed issue that the repair reopens: its key, the nearest open issue
-// below it, which its comment names, and how many links up from that issue it stands.
 type parentStatusRepair struct {
 	key, open string
 	distance  int
 }
 
-// readParentStatusRepairs reads each closed issue of a project rule holds in that has an open issue
-// below it, at any depth and in any project, the nearest first: it walks up from each open issue
-// with a parent, bounded by refs.IssueDepthCap.
 func readParentStatusRepairs(ctx context.Context, q queryer, rule ParentStatusRule) ([]parentStatusRepair, error) {
 	rows, err := q.Query(ctx, `
 		with recursive up as (
@@ -124,19 +109,12 @@ func (s *server) repairParentStatuses(ctx context.Context) error {
 	return nil
 }
 
-// call is the reopen of the repair's issue through the PATCH's write core, as Dispatch's system
-// actor, with the comment that says why. Under the issue's owner lock it leaves the issue as it
-// stands when the issue is open already - an earlier reopen of this pass or of another process's,
-// or another writer, reopened it - and when no issue below it is open any more: while this pass
-// runs, every other process serves, so the close or the unlink of the last open issue below it can
-// commit between the pass's read and this write.
 func (repair parentStatusRepair) call(ctx context.Context) issueWriteCall {
 	inProgress := "in_progress"
 	open := repair.open
 	call := issueWriteCall{
-		writer: parentStatusRuleWriter(),
-		key:    repair.key,
-		// The repair closes no issue, so neither a settlement nor an ask sweep runs on it.
+		writer:      parentStatusRuleWriter(),
+		key:         repair.key,
 		outliving:   ctx,
 		adviceRoute: parentStatusRepairRoute,
 		comment: &issueComment{author: parentStatusRuleActor, words: func(before model.Issue) string {

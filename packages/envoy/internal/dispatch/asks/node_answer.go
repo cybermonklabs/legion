@@ -9,16 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The answer as an ask's node holds it, which Settle writes and every reader of an answer reads
-// through this package (R3), as a statement or as a value. A statement selects NodeAnswerColumn,
-// which holds each fact of the answer that stands, or picks asks by one fact of it (NodeValueOf,
-// NodeStateOf and the rest of the Node...Of fragments); a reader that wants the facts of several
-// asks takes them through NodeAnswerTuples. The value is NodeAnswer: ReadNodeAnswer decodes the
-// column into it, NodeAnswer.Read decodes one fact, and NodeAnswer.ApplyTo lays it over the ask's
-// row. A reader that reads the facts through another statement of its own reads them through
-// those decoders, so a value that does not parse is refused alike by every read of an answer
-// (ErrNodeAnswerUnreadable).
-
 // ErrNodeAnswerUnreadable is the error of a node whose answer holds a value that does not parse
 // (NodeAnswer.Read): an answer state outside open, answered and resolved, a selection that is no
 // list of labels, a time that is none, or a resolution that is no JSON of its shape. Settle writes

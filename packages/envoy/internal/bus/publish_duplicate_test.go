@@ -54,8 +54,6 @@ func TestPublishReportingDuplicateReportsTheStreamsVerdict(t *testing.T) {
 		t.Fatalf("a repeat of a dedupe key the stream already holds must report a duplicate")
 	}
 
-	// The control that keeps the first assertion honest: a different key is not a duplicate,
-	// so "duplicate" is not simply what the second publish always answers.
 	other := envelope("third")
 	other.DedupeKey = "agent.ses_dup.message-1:btw"
 	duplicate, err = client.PublishReportingDuplicate(other)
@@ -66,9 +64,6 @@ func TestPublishReportingDuplicateReportsTheStreamsVerdict(t *testing.T) {
 		t.Fatalf("a different dedupe key must not report a duplicate")
 	}
 
-	// A caller-chosen key can name distinct events, so their own event ids name the stored
-	// envelopes (StoredMsgID). Different event ids under one key are not duplicates; a second
-	// send of the same envelope is.
 	agent := envelope("fourth")
 	agent.Source = "agent"
 	agent.Topic = "notifications.agent.ses_dup"
@@ -106,7 +101,6 @@ func TestPublishRetainedKeepsOneCopyPerMsgID(t *testing.T) {
 	ctx := testwait.Context(t)
 	const subject = "notifications.legion.infra.agents.ses_handoff"
 
-	// The duplicate's acknowledgement names the copy the stream already holds, by its sequence.
 	var first uint64
 	for i, want := range []bool{false, true} {
 		ack, err := client.PublishRetained(ctx, subject, []byte(`{"copy":`+strconv.Itoa(i)+`}`), "handoff.key-1")
@@ -143,8 +137,6 @@ func TestPublishRetainedKeepsOneCopyPerMsgID(t *testing.T) {
 		t.Fatalf("stored %s, want the first copy", stored.Data)
 	}
 
-	// A role topic is live delivery the listener's role lane owns, and no stream subject captures
-	// it (streamSubjects).
 	if _, err := client.PublishRetained(ctx, "notifications.role.legion-infra-infra-204-tester", []byte(`{}`), ""); err == nil ||
 		!strings.Contains(err.Error(), "does not capture") {
 		t.Fatalf("a subject the stream does not capture = %v, want refused", err)

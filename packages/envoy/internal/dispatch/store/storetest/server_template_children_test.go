@@ -20,52 +20,22 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The rows of this file start copies of this test binary (os.Args[0], -test.run=^…$, docs/testing/a-go-test-that-starts-a-copy-of-its-own-test-binary.md
-// "A Go test that starts a copy of its own test binary") with STORETEST_OPEN_SET naming a scheme
-// and a fake migration set of the row's own (rowOpenSet), so each copy's TestMain finds or makes,
-// and each copy's Open clones, a template of the row's and never a real one. A row reads what a
-// copy wrote (resolveOpen's line, clone's, Run's listing) and the server's catalogs; the order of
-// its events comes from those, never from how long anything took.
-
-// rowChildTimeout is each copy's -timeout, a hang guard only, which no verdict reads. The copy's
-// TestMain, which makes or finds the row's template and in
-// TestTwoProcessesThatStartTogetherMakeOneTemplate waits on its gate or on the build lock, gives up
-// 90 s into the copy's run (testwait.MainGiveUpAt, testwait's margin before it), and its tests'
-// waits at the same distance from its deadline. In the pod each row of this file took at most
-// 2.8 s, its copies included, under -race too.
 const rowChildTimeout = 2 * time.Minute
 
-// openTemplateLine is a copy's line for Open's template (resolveOpen): its name, the server's host
-// and port, and whether the copy made or found it.
 var openTemplateLine = regexp.MustCompile(`storetest: Open's template (\S+) on (\S+) (made|found) in \S+`)
 
-// cloneLine is a copy's line for each clone (clone, under -test.v): the clone and its template.
 var cloneLine = regexp.MustCompile(`storetest: (dispatch_test_[0-9a-f]+) cloned from (\S+) in \S+`)
 
-// sharedTemplatesLine is a copy's listing after its tests (listSharedTemplates): the server's host
-// and port, and the databases under the copy's scheme's prefix.
 var sharedTemplatesLine = regexp.MustCompile(`storetest: shared templates on (\S+) after this binary's tests: (.*)`)
 
-// rowChild is a copy of this test binary a row started (startRowChild).
 type rowChild struct {
-	name string
-	cmd  *exec.Cmd
-	// output is what the copy writes to stdout and to stderr, in the order it wrote it: one writer
-	// for both, so exec hands the copy one pipe for them, and TestMain's line on stderr and
-	// testing's === RUN on stdout keep the copy's order. A row reads it while the copy runs, so it
-	// is locked (LockedLog).
+	name   string
+	cmd    *exec.Cmd
 	output LockedLog
-	// exited is closed once the copy has exited, with err its exit's error.
 	exited chan struct{}
 	err    error
 }
 
-// startRowChild starts a copy of this test binary, which the row calls name, with args and
-// -test.timeout rowChildTimeout, and with set as STORETEST_OPEN_SET and env added to the
-// environment it inherits. It refuses to start one from a copy, which a row never runs in. The copy
-// runs on t's waits' context (testwait.Context), so one still running where they give up is
-// killed. When t ends a copy still running is killed and waited for, then each clone and each
-// template of the copy's own that its clone lines name is dropped on admin, where the copy left it.
 func startRowChild(t *testing.T, admin *pgx.Conn, name string, set rowOpenSet, args []string, env ...string) *rowChild {
 	t.Helper()
 	if os.Getenv(openSetEnv) != "" {
@@ -107,15 +77,12 @@ func startRowChild(t *testing.T, admin *pgx.Conn, name string, set rowOpenSet, a
 	return child
 }
 
-// wait waits for the copy to exit and answers its exit's error.
 func (c *rowChild) wait(t *testing.T) error {
 	t.Helper()
 	testwait.Receive(t, "the copy "+c.name+" to exit", c.exited)
 	return c.err
 }
 
-// mustRun fails t where the copy has exited, with what it wrote: for a wait on a fact the copy's
-// run makes, before, which a copy that exited never will.
 func (c *rowChild) mustRun(t *testing.T, before string) {
 	t.Helper()
 	select {
@@ -125,7 +92,6 @@ func (c *rowChild) mustRun(t *testing.T, before string) {
 	}
 }
 
-// report is the copy's exit and what it wrote, for a failure.
 func (c *rowChild) report() string {
 	select {
 	case <-c.exited:
@@ -135,8 +101,6 @@ func (c *rowChild) report() string {
 	}
 }
 
-// templateBackend answers the pid of the copy's template connection, read on conn by its
-// application_name (templateApplicationName of the copy's pid), and false while the copy has none.
 func (c *rowChild) templateBackend(t *testing.T, conn *pgx.Conn) (int, bool) {
 	t.Helper()
 	pids, err := templateBackendsOf(conn, c.cmd.Process.Pid)
@@ -149,8 +113,6 @@ func (c *rowChild) templateBackend(t *testing.T, conn *pgx.Conn) (int, bool) {
 	return pids[0], true
 }
 
-// templateBackendsOf lists the backends whose application_name is the template connection's of the
-// process pid (templateApplicationName).
 func templateBackendsOf(conn *pgx.Conn, pid int) ([]int, error) {
 	rows, err := conn.Query(context.Background(), "select pid from pg_stat_activity where application_name = $1", templateApplicationName(pid))
 	if err != nil {
@@ -159,10 +121,8 @@ func templateBackendsOf(conn *pgx.Conn, pid int) ([]int, error) {
 	return pgx.CollectRows(rows, pgx.RowTo[int])
 }
 
-// openLine is a copy's line for Open's template.
 type openLine struct{ template, host, how string }
 
-// openLines reads each line output holds for Open's template, in order.
 func openLines(output string) []openLine {
 	var lines []openLine
 	for _, match := range openTemplateLine.FindAllStringSubmatch(output, -1) {
@@ -171,10 +131,8 @@ func openLines(output string) []openLine {
 	return lines
 }
 
-// clonedFrom is a copy's line for one clone.
 type clonedFrom struct{ database, template string }
 
-// cloneLines reads each clone line output holds, in order.
 func cloneLines(output string) []clonedFrom {
 	var lines []clonedFrom
 	for _, match := range cloneLine.FindAllStringSubmatch(output, -1) {
@@ -183,13 +141,10 @@ func cloneLines(output string) []clonedFrom {
 	return lines
 }
 
-// rowSet is the STORETEST_OPEN_SET of a row's copies: s, the set of digest, and the gate file the
-// copies' fake migrate waits for, or "".
 func rowSet(s scheme, digest, gate string) rowOpenSet {
 	return rowOpenSet{Prefix: s.prefix, BuildClass: s.buildClass, HoldClass: s.holdClass, Digest: digest, Gate: gate}
 }
 
-// openOnceChildEnv selects TestACopyOpensOneStoreChild in a copy of this test binary.
 const openOnceChildEnv = "STORETEST_OPEN_ONCE_CHILD"
 
 // TestACopyOpensOneStoreChild is the copies' test of
@@ -275,8 +230,6 @@ func TestTwoProcessesThatStartTogetherMakeOneTemplate(t *testing.T) {
 	t.Logf("copy A made %s while copy B waited on the build lock, and B found it; both cloned it", template)
 }
 
-// runLeavesChildEnv selects TestRunLeavesOpensTemplateAndDropsTheBinarysOwnChild in a copy of this
-// test binary.
 const runLeavesChildEnv = "STORETEST_RUN_LEAVES_CHILD"
 
 // TestRunLeavesOpensTemplateAndDropsTheBinarysOwnChild is the copy's test of
@@ -292,9 +245,6 @@ func TestRunLeavesOpensTemplateAndDropsTheBinarysOwnChild(t *testing.T) {
 	openRowFilled(t, "run leaves open's template: Filled")
 }
 
-// openRowFilled opens a store with OpenFilled, of a Filled of key whose Fill writes one row into
-// the table the set's fake migrate made, storetest_row_set, and fails t unless the clone holds
-// that row: the Filled's template is a copy of the set's.
 func openRowFilled(t *testing.T, key string) {
 	t.Helper()
 	filled := OpenFilled(t, Filled{Key: key, Fill: func(ctx context.Context, database *store.Store) error {
@@ -456,12 +406,8 @@ func TestMainMakesOpensTemplateBeforeTheFirstTest(t *testing.T) {
 	t.Logf("the copy made %s before its first test, which cloned it; under -test.list it made nothing", template)
 }
 
-// holdLostChildEnv selects TestACloneAfterItsHoldIsLostRemakesASweptTemplateChild in a copy of this
-// test binary, and names the gate file its second test waits for.
 const holdLostChildEnv = "STORETEST_HOLD_LOST_CHILD"
 
-// holdLostStepEnv names what the second test of
-// TestACloneAfterItsHoldIsLostRemakesASweptTemplateChild opens: Open or OpenFilled.
 const holdLostStepEnv = "STORETEST_HOLD_LOST_STEP"
 
 // TestACloneAfterItsHoldIsLostRemakesASweptTemplateChild is the copy's test of
@@ -515,8 +461,6 @@ func TestACloneAfterItsHoldIsLostRemakesASweptTemplate(t *testing.T) {
 	}
 }
 
-// cloneAfterTheHoldIsLost is a subtest of TestACloneAfterItsHoldIsLostRemakesASweptTemplate, whose
-// copy's second test opens a store of the kind step names (holdLostStepEnv).
 func cloneAfterTheHoldIsLost(t *testing.T, step string) {
 	s := rowScheme(t)
 	admin := rowAdmin(t, s)

@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// changedByRunOf is every changed_by_run tuple out of the node to the run's interaction, oldest
-// first.
 func changedByRunOf(t *testing.T, database *store.Store, kind, id, run string) []Tuple {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `

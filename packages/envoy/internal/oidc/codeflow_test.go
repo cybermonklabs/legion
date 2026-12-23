@@ -32,16 +32,11 @@ const (
 	flowDomain       = "example.com"
 )
 
-// newCodeFlowFor starts a code-flow issuer for flowClientID and a code flow for it in group mode,
-// the Cognito sign-in pool's.
 func newCodeFlowFor(t *testing.T) (*oidctest.Issuer, *CodeFlow) {
 	t.Helper()
 	return newCodeFlowForDomain(t, "")
 }
 
-// newCodeFlowForDomain starts a code-flow issuer for flowClientID and a code flow for it for the
-// hosted domain, empty for group mode. The flow discovers the issuer on its first call.
-// Its issuer IO ends at the test give-up, not at the production timeouts.
 func newCodeFlowForDomain(t *testing.T, domain string) (*oidctest.Issuer, *CodeFlow) {
 	t.Helper()
 	issuer := oidctest.New(t)
@@ -49,7 +44,6 @@ func newCodeFlowForDomain(t *testing.T, domain string) (*oidctest.Issuer, *CodeF
 	return issuer, NewCodeFlow(issuer.URL(), flowClientID, flowClientSecret, domain, WithWaitArm(testwait.BoundArm(t)))
 }
 
-// authURL is flow's authorization URL for flowRedirect, failing the test when there is none.
 func authURL(t *testing.T, flow *CodeFlow, state, nonce string) string {
 	t.Helper()
 	location, err := flow.AuthURL(context.Background(), flowRedirect, state, nonce)
@@ -59,8 +53,6 @@ func authURL(t *testing.T, flow *CodeFlow, state, nonce string) string {
 	return location
 }
 
-// googleClaims is a Google ID token's claims for an account of the Workspace domain flowDomain,
-// with emailVerified as its email_verified claim.
 func googleClaims(emailVerified any) map[string]any {
 	return map[string]any{
 		"sub":            "110169484474386276334",
@@ -70,7 +62,6 @@ func googleClaims(emailVerified any) map[string]any {
 	}
 }
 
-// exchange runs one sign-in through flow as the person claims names, and returns its session.
 func exchange(t *testing.T, issuer *oidctest.Issuer, flow *CodeFlow, claims map[string]any) Session {
 	t.Helper()
 	issuer.SignInAs(claims)
@@ -199,8 +190,6 @@ func TestCodeFlowAuthURLAsksGoogleForOfflineAccessInTheDomain(t *testing.T) {
 	}
 }
 
-// personClaims is a Cognito ID token's claims for a person signed in through the Google provider:
-// its email claim is one the person could have written, unlike its username.
 func personClaims(groups ...string) map[string]any {
 	return map[string]any{
 		"sub":              "f3c2a7e0-person",
@@ -298,7 +287,6 @@ func TestCodeFlowRefreshReadsThePersonsCurrentClaims(t *testing.T) {
 	if refreshed.Claims.Username != flowUsername || !reflect.DeepEqual(refreshed.Claims.Groups, []string{"dispatch-members"}) {
 		t.Errorf("refreshed claims = %#v, want the same person in dispatch-members", refreshed.Claims)
 	}
-	// Cognito answers a refresh without a new refresh token; the one that worked stays the one to use.
 	if refreshed.RefreshToken != session.RefreshToken {
 		t.Errorf("refreshed refresh token = %q, want the original %q", refreshed.RefreshToken, session.RefreshToken)
 	}
@@ -331,7 +319,6 @@ func TestCodeFlowRefreshClassifiesItsFailure(t *testing.T) {
 		{"a revoked refresh token", func(issuer *oidctest.Issuer) { issuer.RevokeGrants() }, true},
 		{"400 invalid_grant", func(issuer *oidctest.Issuer) { issuer.FailToken(http.StatusBadRequest, "invalid_grant") }, true},
 		{"401 invalid_grant", func(issuer *oidctest.Issuer) { issuer.FailToken(http.StatusUnauthorized, "invalid_grant") }, true},
-		// A 403 naming invalid_grant is a refusal, but not one that ends a grant (oauthrefusal.EndsGrant).
 		{"403 invalid_grant", func(issuer *oidctest.Issuer) { issuer.FailToken(http.StatusForbidden, "invalid_grant") }, false},
 		{"408 invalid_grant", func(issuer *oidctest.Issuer) { issuer.FailToken(http.StatusRequestTimeout, "invalid_grant") }, false},
 		{"500", func(issuer *oidctest.Issuer) { issuer.FailToken(http.StatusInternalServerError, "") }, false},
@@ -340,7 +327,6 @@ func TestCodeFlowRefreshClassifiesItsFailure(t *testing.T) {
 		{"401 invalid_client", func(issuer *oidctest.Issuer) { issuer.FailToken(http.StatusUnauthorized, "invalid_client") }, false},
 		{"400 invalid_request", func(issuer *oidctest.Issuer) { issuer.FailToken(http.StatusBadRequest, "invalid_request") }, false},
 		{"no answer", func(issuer *oidctest.Issuer) { issuer.DropToken() }, false},
-		// The refreshed ID token names another issuer, so it does not verify.
 		{"an ID token that does not verify", func(issuer *oidctest.Issuer) { issuer.AdvertiseIssuer("https://another-issuer.example") }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -364,11 +350,9 @@ func TestCodeFlowRefreshClassifiesItsFailure(t *testing.T) {
 func TestCodeFlowRefreshGivesEachAuthenticationAttemptItsOwnTimeout(t *testing.T) {
 	issuer, flow := newCodeFlowFor(t)
 	session := exchange(t, issuer, flow, personClaims("dispatch-members"))
-	// A fresh flow has not cached an authentication style. The issuer advertises none.
 	issuer.AdvertiseTokenAuthMethods()
 	fake := clocktest.New(time.Now())
 	restarted := NewCodeFlowOn(issuer.URL(), flowClientID, flowClientSecret, "", fake)
-	// Each answer takes less than TokenTimeout. Together the answers take longer.
 	const delay = 3 * TokenTimeout / 4
 	issuer.DelayTokenOn(fake, delay)
 	issuer.FailToken(http.StatusUnauthorized, "invalid_client")
@@ -385,7 +369,6 @@ func TestCodeFlowRefreshGivesEachAuthenticationAttemptItsOwnTimeout(t *testing.T
 
 	retryAnswer := start.Add(2 * delay)
 	armed := fake.AwaitArmedAt(t, "issuer's wait before answering the form retry", retryAnswer)
-	// The issuer has received the retry, so its timeout must already be armed.
 	want := []time.Time{retryAnswer, start.Add(delay + TokenTimeout)}
 	if !slices.EqualFunc(armed, want, time.Time.Equal) {
 		t.Fatalf("deadlines while the issuer holds the form retry = %v, want %v", armed, want)
@@ -415,13 +398,11 @@ func TestCodeFlowRefreshKeepsTimeoutWhileReadingBody(t *testing.T) {
 			t.Parallel()
 			issuer, flow := newCodeFlowFor(t)
 			session := exchange(t, issuer, flow, personClaims("dispatch-members"))
-			issuer.AdvertiseTokenAuthMethods("client_secret_basic") // No authentication retry.
+			issuer.AdvertiseTokenAuthMethods("client_secret_basic")
 			fake := clocktest.New(time.Now())
 			restarted := NewCodeFlowOn(issuer.URL(), flowClientID, flowClientSecret, "", fake)
 			issuer.SlowTokenBodyOn(fake, tc.delay)
 
-			// Let the issuer flush the headers, but keep RoundTrip from returning them
-			// until both timers are armed. Then observe its return before moving the clock.
 			releaseHeaders, headersReturned := make(chan struct{}), make(chan struct{})
 			gate := testwait.Context(t)
 			base := restarted.refreshClient.Transport
@@ -448,8 +429,6 @@ func TestCodeFlowRefreshKeepsTimeoutWhileReadingBody(t *testing.T) {
 			fake.AwaitArmedAt(t, "issuer holding the rest of the token response body", start.Add(tc.delay))
 			close(releaseHeaders)
 			testwait.Receive(t, "RoundTrip to return the response headers", headersReturned)
-			// If RoundTrip already cancelled the request, leave the body incomplete
-			// so the client reports the cancellation rather than racing the final bytes.
 			if slices.ContainsFunc(fake.Armed(), deadline.Equal) {
 				fake.Advance(min(tc.delay, TokenTimeout))
 			}
@@ -459,7 +438,6 @@ func TestCodeFlowRefreshKeepsTimeoutWhileReadingBody(t *testing.T) {
 					t.Fatalf("Refresh: %v", err)
 				}
 			} else if !errors.Is(err, ErrIssuerUnavailable) || !strings.HasSuffix(err.Error(), context.DeadlineExceeded.Error()) {
-				// oauth2 formats a body read error with %v, so only its text survives.
 				t.Fatalf("Refresh: err = %v, want ErrIssuerUnavailable from the token request deadline", err)
 			}
 		})
@@ -485,13 +463,9 @@ func TestCodeFlowAuthenticatesAtTheTokenEndpointAsTheDiscoveryDocumentLists(t *t
 	basic, form := []string{"client_secret_basic"}, []string{"client_secret_post"}
 	guessed := []string{"client_secret_basic", "client_secret_post"}
 	for _, tc := range []struct {
-		name    string
-		methods []string
-		// first is the token requests of a refused grant that is its code flow's first: a code
-		// exchange on a new flow, and a refresh on another flow made after the sign-in.
-		first []string
-		// signedIn is the token requests of the sign-in's code exchange, and of a refused refresh
-		// on the flow that signed the person in.
+		name     string
+		methods  []string
+		first    []string
 		signedIn []string
 	}{
 		{"client_secret_basic alone", []string{"client_secret_basic"}, basic, basic},
@@ -561,8 +535,6 @@ func TestCodeFlowGrantsUseTheDiscoveredConfigWithoutARace(t *testing.T) {
 	wg.Wait()
 }
 
-// formRecorder is a transport that keeps the form of every request it carries, then sends the
-// request on unchanged.
 type formRecorder struct {
 	base  http.RoundTripper
 	mu    sync.Mutex
@@ -773,8 +745,8 @@ func TestCodeFlowDiscoveryRefusesAMemberItCannotRead(t *testing.T) {
 	const methods, revocation = "token_endpoint_auth_methods_supported", "revocation_endpoint"
 	for _, c := range []struct {
 		name     string
-		member   string // the member's name, which a refusal names
-		value    string // the member's JSON, or empty for a document with no such member
+		member   string
+		value    string
 		readable bool
 	}{
 		{"auth methods: a string", methods, `"client_secret_basic"`, false},
@@ -825,14 +797,10 @@ func TestCodeFlowDiscoveryRefusesAMemberItCannotRead(t *testing.T) {
 	}
 }
 
-// onlineSignIn is an online-mode sign-in hinting the account of googleClaims, with a fresh PKCE
-// verifier and nonce as its ID token's nonce.
 func onlineSignIn(nonce string) OnlineSignIn {
 	return OnlineSignIn{State: "state-1", Nonce: nonce, Verifier: oauth2.GenerateVerifier(), LoginHint: "a.person@example.com"}
 }
 
-// onlineAuthURL is flow's online-mode authorization URL for signIn, failing the test when there
-// is none.
 func onlineAuthURL(t *testing.T, flow *CodeFlow, signIn OnlineSignIn) string {
 	t.Helper()
 	location, err := flow.OnlineAuthURL(context.Background(), flowRedirect, signIn)
@@ -842,7 +810,6 @@ func onlineAuthURL(t *testing.T, flow *CodeFlow, signIn OnlineSignIn) string {
 	return location
 }
 
-// onlineAuthURLQuery is the query of flow's online-mode authorization URL for signIn.
 func onlineAuthURLQuery(t *testing.T, flow *CodeFlow, signIn OnlineSignIn) url.Values {
 	t.Helper()
 	location, err := url.Parse(onlineAuthURL(t, flow, signIn))
@@ -962,7 +929,6 @@ func TestCodeFlowOnlineExchangeRefusesAWrongOrMissingVerifier(t *testing.T) {
 	if _, err := flow.OnlineExchange(context.Background(), flowRedirect, code, missing); err == nil || !strings.Contains(err.Error(), "verifier") {
 		t.Errorf("OnlineExchange with no verifier: err = %v, want a refusal naming the verifier", err)
 	}
-	// The refusal spent nothing at the issuer: the right verifier still signs the person in.
 	if _, err := flow.OnlineExchange(context.Background(), flowRedirect, code, signIn); err != nil {
 		t.Errorf("OnlineExchange with the sign-in's own verifier: %v", err)
 	}
@@ -1009,8 +975,6 @@ func TestCodeFlowOnlineExchangeRefusesAnIDTokenNotForThisSignIn(t *testing.T) {
 	t.Run("a signature by a key the issuer does not hold", func(t *testing.T) {
 		issuer := oidctest.New(t)
 		published := issuer.PublishKey(t, "signing-key")
-		// A foreign key under the published key's id: the key set resolves, and only the
-		// signature fails.
 		issuer.EnableCodeFlow(oidctest.NewKey(t, published.KeyID()), flowClientID, flowClientSecret, flowRedirect)
 		flow := NewCodeFlow(issuer.URL(), flowClientID, flowClientSecret, flowDomain, WithWaitArm(testwait.BoundArm(t)))
 		issuer.SignInAs(googleClaims(true))

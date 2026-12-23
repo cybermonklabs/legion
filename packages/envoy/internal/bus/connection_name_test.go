@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// serverConnectionNames is every connection name the server's own census of its connections
-// (/connz) lists.
 func serverConnectionNames(t *testing.T, srv *testnats.Server) []string {
 	t.Helper()
 	response, err := http.Get(srv.MonitorURL() + "/connz?limit=1024")

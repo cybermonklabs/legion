@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// accessRecorder is the bot's StagingTokens, keeping whether each access asked for workflows.
 type accessRecorder struct {
 	mu    sync.Mutex
 	asked []bool
@@ -24,7 +23,6 @@ func (a *accessRecorder) StagingAccess(_ context.Context, _ string, workflows bo
 	return StagingAccess{Token: "placeholder", Proxy: &conflicts.Proxy{URL: "http://agent-secrets:password@proxy.test:3128", CA: "authority"}}, nil
 }
 
-// memberChanges answers each member's changed files from changes, or err, counting the reads.
 type memberChanges struct {
 	StagingReads
 	changes map[int]MemberChange
@@ -112,7 +110,6 @@ func TestMergeBotWorkflowsDecisionIsReadForEachWrite(t *testing.T) {
 	}
 }
 
-// endedStagings is the staging store as finishStagings reads it: ended stagings whose refs remain.
 type endedStagings struct {
 	StagingStore
 	ended []Staging
@@ -123,7 +120,6 @@ func (s endedStagings) StagingRefsToDelete(context.Context, string, time.Duratio
 }
 func (endedStagings) RecordStagingRefsDeleted(context.Context, string, uuid.UUID) error { return nil }
 
-// refDeletes is the conflict worker as a ref delete reaches it, keeping each request.
 type refDeletes struct {
 	StagingBuilder
 	requests []conflicts.DeleteRefsRequest

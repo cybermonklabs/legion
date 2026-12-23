@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
-// conversationFrameOriginsReachTheRouter hands DISPATCH_CONVERSATION_FRAME_ORIGINS, through the
-// settings read alone, to the router: an issue's conversation page names the two sites, in the
-// order given, and no X-Frame-Options, while another issue page still refuses every frame; unset,
-// the conversation page carries no frame protection; an http entry is refused by its position.
 func conversationFrameOriginsReachTheRouter(t *testing.T) {
 	t.Helper()
 	webDist := t.TempDir()

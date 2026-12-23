@@ -41,14 +41,10 @@ func TestTheBrokerTrustsEachNamedIssuer(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
 	a, b, c := oidctest.New(t), oidctest.New(t), oidctest.New(t)
-	// One key id across the three, so the token that names A and carries B's signature names a key
-	// A publishes, and only the key itself is wrong.
 	aKey, bKey, cKey := a.PublishKey(t, "cluster-key"), b.PublishKey(t, "cluster-key"), c.PublishKey(t, "cluster-key")
 	broker := startBroker(t, brokerOptions{Env: namedIssuersEnv(t, databaseURL, bothIssuers(a, b),
 		"BROKER_SERVICE_LOGINS="+namedService+"="+namedDaemonA+"=a,b "+namedService+"="+namedDaemonB+"=a,b",
 		"BROKER_API_ACCOUNTS=dispatch="+namedCaller+"=a,b",
-		// The registration route writes for an account the exchange lists with no fixed session,
-		// from a registrar BROKER_POD_REGISTRARS pairs with that account.
 		"BROKER_EXCHANGE_K8S_AUDIENCE="+exchangeAudience,
 		"BROKER_EXCHANGE_K8S_ISSUER=a",
 		"BROKER_EXCHANGE_ACCOUNTS="+namedWorker+"=ACME=ada@example.com",
@@ -56,7 +52,6 @@ func TestTheBrokerTrustsEachNamedIssuer(t *testing.T) {
 	)})
 	client := namedClient{t: t, base: "http://" + broker.Addr}
 
-	// A's login and pod, which the refusals below present their tokens to.
 	var loginOfA launcher
 	var podOfA pod
 	for _, cluster := range []struct {
@@ -254,8 +249,6 @@ func TestTheBrokerBootsWithAnIssuerItCannotRead(t *testing.T) {
 			t.Fatalf("B's token login was not answered 200 within a minute of B answering; it last answered %s", last)
 		}
 		t.Logf("B's token login answered 200 %s after B answered", time.Since(answered).Round(time.Millisecond))
-		// The background read of B writes this line of package oidc's once it has read B, just
-		// before it notes B read; the token login above has noted B read already.
 		read := map[string]any{"issuer": b.URL()}
 		if !testwait.Holds(time.Until(answered.Add(time.Minute)), 250*time.Millisecond, func() bool {
 			return len(recordsWith(broker.Log(), "oidc: discovered the issuer", read)) != 0
@@ -384,7 +377,6 @@ func TestARegistrationTokenIsCheckedByTheIssuerItNames(t *testing.T) {
 		"BROKER_SERVICE_LOGINS="+namedService+"="+namedDaemonA+"=a",
 		"BROKER_POD_REGISTRARS="+namedDaemonA+"="+namedWorker,
 		"BROKER_POD_REGISTRATION_AUDIENCE="+namedRegistrationAudience,
-		// The registration route writes for an account the exchange lists with no fixed session.
 		"BROKER_EXCHANGE_K8S_AUDIENCE="+exchangeAudience,
 		"BROKER_EXCHANGE_K8S_ISSUER=a,b",
 		"BROKER_EXCHANGE_ACCOUNTS="+namedWorker+"=ACME=ada@example.com==a,b",
@@ -453,13 +445,6 @@ func TestARegistrationTokenIsCheckedByTheIssuerItNames(t *testing.T) {
 func TestTheExchangeTakesTheIssuersItNames(t *testing.T) {
 	t.Parallel()
 	const (
-		// namingA's entry names A alone, and namingNone's names no issuer; namedWorker's names A
-		// and B. Each fixes a session of its own, so its pods exchange with no registration.
-		// reading is the account of a read entry that names no issuer, and readingB the account
-		// of one that names B alone; each fixes its session, as every read entry does, and its
-		// token names its service. readEntry is the setting listing reading alone, readEntries
-		// the setting listing both, and readHeadOfB readingB's entry up to its session, which
-		// the refusals below end with an issuer field of their own.
 		namingA           = "system:serviceaccount:legion:legion-worker-a"
 		namingNone        = "system:serviceaccount:legion:legion-worker-none"
 		reading           = "system:serviceaccount:legion:legion-reader"
@@ -491,7 +476,6 @@ func TestTheExchangeTakesTheIssuersItNames(t *testing.T) {
 		says []string
 	}{
 		{"BROKER_EXCHANGE_K8S_ISSUER is missing", []string{audience}, []string{exchangeIssuer}},
-		// The broker's log is JSON, so a quoted name in a refusal reads \"name\" in it.
 		{"BROKER_EXCHANGE_K8S_ISSUER names an issuer the list does not hold", []string{audience, exchangeIssuer + "=a,d"}, []string{exchangeIssuer, `\"d\"`}},
 		{"BROKER_EXCHANGE_K8S_ISSUER is set without the exchange audience", []string{exchangeIssuer + "=a,b"}, []string{exchangeIssuer, "BROKER_EXCHANGE_K8S_AUDIENCE"}},
 		{"an entry of BROKER_EXCHANGE_ACCOUNTS names an issuer the setting does not name",
@@ -525,9 +509,6 @@ func TestTheExchangeTakesTheIssuersItNames(t *testing.T) {
 		})
 	}
 
-	// trade trades the token of account's pod, minted by issuer with key for the exchange's
-	// audience, under the session account's entry fixes, and answers the status, the body and
-	// the answer's Retry-After.
 	trade := func(t *testing.T, addr string, issuer *oidctest.Issuer, key *oidctest.Key, account, session string) (int, map[string]any, string) {
 		t.Helper()
 		token := mintPodToken(t, issuer, key, account, exchangeAudience, "pod-"+uuid.NewString())
@@ -556,8 +537,6 @@ func TestTheExchangeTakesTheIssuersItNames(t *testing.T) {
 		broker := startBroker(t, brokerOptions{Binary: binary, Env: namedIssuersEnv(t, storetest.URL(t), threeIssuers,
 			audience, exchangeIssuer+"=a,b", accounts, readEntries, "BROKER_API_ACCOUNTS=dispatch="+namedCaller)})
 		broker.Await(t, "token exchange")
-		// The listed caller, whose entry names no issuer and so takes A, reads each read entry's
-		// minted token back.
 		callerToken := accountToken(t, a, aKey, namedCaller)
 		for _, row := range []struct {
 			name    string
@@ -656,8 +635,6 @@ func TestAnAccountIsAcceptedFromTheIssuersItsEntryNames(t *testing.T) {
 	binary := buildBroker(t)
 	a, b := oidctest.New(t), oidctest.New(t)
 	aKey, bKey := a.PublishKey(t, "a-key"), b.PublishKey(t, "b-key")
-	// env is the broker's environment with the second login's entry naming its issuers as names
-	// says.
 	env := func(names string) []string {
 		return namedIssuersEnv(t, databaseURL, bothIssuers(a, b),
 			"BROKER_API_ACCOUNTS=dispatch="+callerNamingNone+" dispatch="+callerNamingBoth+"=a,b",
@@ -689,8 +666,6 @@ func TestAnAccountIsAcceptedFromTheIssuersItsEntryNames(t *testing.T) {
 		})
 	}
 
-	// The credentials the logins below issue that the restart is read against: B's, made by the
-	// entry naming both, and A's, made by the entry naming none.
 	var fromB, fromA launcher
 	for _, c := range []struct {
 		name, account, issuer string
@@ -777,15 +752,11 @@ func TestAPairedAccountsPodTakesNoNameWithATokenOfAnIssuerItsEntryDoesNotName(t 
 	client := namedClient{t: t, base: "http://" + broker.Addr}
 	oldPrincipal, movedPrincipal := kubernetes.Principal(oldAccount), kubernetes.Principal(movedAccount)
 	registrar := clusterToken(t, a, aKey, namedDaemonA, "")
-	// trade has the daemon register the pod uid of account, by a token issuer signs with key, for
-	// namedSession, and then trades that pod's token of the same issuer under the name.
 	trade := func(issuer *oidctest.Issuer, key *oidctest.Key, account, uid string) (int, map[string]any) {
 		t.Helper()
 		live.registered(t, clusterToken(t, issuer, key, account, uid), namedSession, registrar)
 		return live.exchange(t, exchangeForm(mintPodToken(t, issuer, key, account, exchangeAudience, uid), namedSession))
 	}
-	// holds fails t unless principal holds namedSession, as an ordinary claim, and the broker has
-	// logged exchangeTakes takes of a name by an exchange and enrollmentTakes by an enrollment.
 	holds := func(principal string, exchangeTakes, enrollmentTakes int) {
 		t.Helper()
 		if holder, fixed := sessionHolder(t, db, namedSession); holder != principal || fixed {
@@ -871,8 +842,6 @@ func TestAPersonsPodLogsInThroughTheIssuersItsLoginNames(t *testing.T) {
 	broker := startBroker(t, brokerOptions{Env: namedIssuersEnv(t, storetest.URL(t), bothIssuers(a, b)+",c="+c.URL(),
 		"BROKER_SERVICE_LOGINS="+service+"="+account+"=a",
 		"BROKER_POD_OPERATORS="+person+"="+account,
-		// namedIssuersEnv names a memory store that holds no secret. The broker reads the last
-		// value a setting is given, so it reads this store's file, which holds ada's own secret.
 		"BROKER_MEMORY_SECRETS_FILE="+store.path,
 	)})
 	if want := (map[string]any{"name": "c", "url": c.URL(), "read": false}); len(recordsWith(broker.Boot, issuerBootMessage, want)) != 1 {

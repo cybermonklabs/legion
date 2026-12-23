@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// listByIDsSessions is how many sessions the registry of
-// TestListByIDsOfTwentyThousandSessionsAnswersOnlyTheTenAsked holds, and listByIDsAsked how many of
-// them its query names.
 const (
 	listByIDsSessions = 20_000
 	listByIDsAsked    = 10
@@ -76,11 +73,6 @@ func TestListByIDsOfTwentyThousandSessionsAnswersOnlyTheTenAsked(t *testing.T) {
 	}
 }
 
-// fillSessionBucket writes a live registration of each of ids, stamped at, to the session bucket
-// conn reaches, as the value the registry writes under the session's key. The writes are
-// asynchronous publishes to the keys' subjects, as internal/store's startRoleScanServer writes its
-// role claim bucket, so tens of thousands are written in seconds; it returns once the server has
-// acknowledged every one.
 func fillSessionBucket(t *testing.T, conn *natsgo.Conn, ids []string, at time.Time) {
 	t.Helper()
 	failed := make(chan error, 1)

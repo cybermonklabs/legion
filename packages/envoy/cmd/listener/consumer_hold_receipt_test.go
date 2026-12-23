@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The wire names of the headers a forward carries its sender's ask for receipts and the receipt it
-// owes in (bus.KeptReceiptsHeader, bus.KeptReceiptIDHeader, bus.KeptReceiptKeyHeader,
-// bus.KeptReceiptRoleHeader), which TestAKeepCarriesItsReceiptsInItsHeaders in internal/bus pins.
-// The rows here store and read the headers by these names, as the listener that forwarded a frame
-// and the one that relays it, of the same or another release, do.
 const (
 	receiptsWire    = "Envoy-Keep-Receipts"
 	receiptIDWire   = "Envoy-Receipt-Id"
@@ -24,20 +19,13 @@ const (
 	receiptRoleWire = "Envoy-Receipt-Role"
 )
 
-// receiptDaemon is the sender of the rows' role messages that ask for receipts: a Legion daemon's
-// own session, the one sender the publish route keeps the ask of (daemonSendsAsItself).
 const receiptDaemon = "legion-daemon:EXAMPLE"
 
-// The lines a receipt's send writes (settleOwedReceipt), by their wire text.
 const (
 	receiptStoredLog  = "listener sent the receipt of a role message its holder's session took"
 	receiptRefusedLog = "listener refused the receipt of a role message to its sender"
 )
 
-// owedFrame is a role message of role from sender as the publish route or a kept lane's walk
-// forwards it to holder, and the headers of that forward: the keep the sender asked for receipts
-// under, and the receipt the frame owes, keyed on key. A frame of a sender that asked for none
-// carries none.
 func owedFrame(role, sender, holder, key string, asks bool) (contracts.Envelope, natsgo.Header, string) {
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+key)
 	item.SourceSession = sender
@@ -55,7 +43,6 @@ func owedFrame(role, sender, holder, key string, asks bool) (contracts.Envelope,
 	return item, header, id
 }
 
-// sentTo is every envelope the stream holds on sessionID's agent subject, in stream order.
 func sentTo(t *testing.T, client *bus.Client, sessionID string) []contracts.Envelope {
 	t.Helper()
 	stored, err := readStored(testwait.Context(t), client, contracts.LegacyAgentSubject(sessionID))
@@ -73,9 +60,6 @@ func sentTo(t *testing.T, client *bus.Client, sessionID string) []contracts.Enve
 	return found
 }
 
-// countingPublish is a publish seam over Envoy's reports to a sender
-// (listenerDeliveryHandlerConfig.publishDeadLetter) that counts each publish, and fails the first
-// fail of them with bus.ErrStreamFull, a failure that can pass, before it reaches the stream.
 func countingPublish(calls *atomic.Int32, fail int32) func(next func(context.Context, string, contracts.Envelope, string) error) func(context.Context, string, contracts.Envelope, string) error {
 	return func(next func(context.Context, string, contracts.Envelope, string) error) func(context.Context, string, contracts.Envelope, string) error {
 		return func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {

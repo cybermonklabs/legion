@@ -50,7 +50,6 @@ func TestAnUnclosedTypedBlocksTabBlankLinesFollowTheBrowserAtEveryQuoteDepth(t *
 	}
 }
 
-// innerTypedListOf is the first list inside the first typed block of tree.
 func innerTypedListOf(tree *Node) *Node {
 	var found *Node
 	var walk func(node *Node, inTyped bool)

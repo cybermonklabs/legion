@@ -59,8 +59,6 @@ func TestAFallbackRowWaitsWhileItsUnnamedMentionIsOwedAResend(t *testing.T) {
 	t.Logf("after lease: row settled=%v published=%v attempts=%d; event published=%v; claimant got %d",
 		row.settled, row.published, row.attempts, publishedAt(t, rig.database, comment.ID) != nil, len(claimant.received()))
 
-	// The fallback pass, with the attempt still unpinned and owed a resend, and the role still
-	// unnamed by the outbox.
 	bareOutbox(rig.deps(), holdingProcess(t, rig.database)).publishFallbackCopies(ctx, unfenced{})
 	row = readHeldCopy(t, rig.database, commentID, contracts.LegacyAgentSubject(holder))
 	got := claimant.receivedNow(t, rig.client)

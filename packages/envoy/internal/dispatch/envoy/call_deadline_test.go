@@ -64,8 +64,6 @@ func TestACallDeadlineEndsAHeldSendAtItsOwnMoment(t *testing.T) {
 		}
 	})
 
-	// A send whose window is not reached ends with its own context: the window it armed is all
-	// the row reads, so each case is its options and the windows they arm on the client's clock.
 	for _, row := range []struct {
 		name    string
 		options []Option
@@ -80,8 +78,6 @@ func TestACallDeadlineEndsAHeldSendAtItsOwnMoment(t *testing.T) {
 			defer cancel()
 			answered := send(ctx, New(listener.URL, append([]Option{WithClock(fake), identity}, row.options...)...))
 			testwait.Receive(t, "the held send to reach the listener", reached)
-			// The window is armed before the request leaves (roundTrip), so a send at the listener
-			// has armed whatever window it has.
 			if armed := fake.Armed(); !slices.EqualFunc(armed, row.armed, time.Time.Equal) {
 				t.Fatalf("a send armed %v on its clock, want %v", armed, row.armed)
 			}

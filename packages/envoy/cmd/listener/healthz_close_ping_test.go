@@ -19,11 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// checkedBucket is a cache whose Ping is its watcher's check of its bucket (kvwatch.Watcher.Check),
-// the read of the bucket's stream every cache's Ping makes first, and whose watcher, never
-// started, has no end of its own to report (WatchErr): so /healthz's answer for it is the ping's
-// answer alone, whatever the close the row makes does to the watchers of the other caches. /healthz
-// calls no other method of a cache.
 type checkedBucket struct {
 	kvCache
 	watcher *kvwatch.Watcher
@@ -53,7 +48,6 @@ func TestAKVPingARunningClientsCloseCutOffIsUnhealthy(t *testing.T) {
 		t.Fatalf("connect the listener's bus through the hold: %v", err)
 	}
 	t.Cleanup(client.Close)
-	// The stores below create the buckets they find missing, on a fixture's connection.
 	bustest.Fixture(client.Conn)
 	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
 	ctx := testwait.Context(t)

@@ -42,10 +42,6 @@ func TestAThreadAuthorsCopyWaitsForAnUnnamedMentionPastItsLease(t *testing.T) {
 
 	rig := newRoleRig(t)
 	rig.database, _ = frozenDatabaseClock(t, rig.database)
-	// No claim stands for the role when the outbox reads it, so this read can name no holder for
-	// the role the comment mentions; the listener names one to the mention's sender, and the
-	// sweep's resend pins it on the attempt row - this very author among the sessions it may
-	// name.
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	wrote := rig.receiver(t, author)
 
@@ -61,8 +57,6 @@ func TestAThreadAuthorsCopyWaitsForAnUnnamedMentionPastItsLease(t *testing.T) {
 				Mentions: []model.Mention{{Target: target, Delivery: "steer"}}},
 		},
 	})
-	// The sender died with the send in flight, so the delivery sweep owes this attempt a resend
-	// and the outbox waits it out no longer (model.MentionResumedSQL).
 	seedDelivery(t, rig.database, commentID, target, "", "resumed")
 
 	holding(t, rig.deps()).scan(ctx, unfenced{})
@@ -88,8 +82,6 @@ func TestAThreadAuthorsCopyWaitsForAnUnnamedMentionPastItsLease(t *testing.T) {
 			row.settled, row.published)
 	}
 
-	// The pass that reads that row waits on it: the resend is still owed, and whichever session
-	// it pins is a session this read cannot name (mentionHolds.state).
 	bareOutbox(rig.deps(), holdingProcess(t, rig.database)).publishFallbackCopies(ctx, unfenced{})
 	if got := wrote.receivedNow(t, rig.client); len(got) != 0 {
 		t.Fatalf("the fallback pass sent %s %v while the resend of the mention of %s is still owed: the resend can pin this very author, and that send lands under %q, which this copy does not claim",
@@ -101,9 +93,6 @@ func TestAThreadAuthorsCopyWaitsForAnUnnamedMentionPastItsLease(t *testing.T) {
 			row.settled, row.published, row.attempts)
 	}
 
-	// The resend is made, resolves to no session and fails, as a sweep's pass makes it: nothing
-	// is pinned, so the copy is the outbox's and the pass that reads the row next publishes it.
-	// The wait is a wait and not a drop.
 	if _, err := rig.database.Pool.Exec(ctx, `
 		update comment_deliveries set state = 'failed', error = $3 where comment_id = $1 and target = $2
 	`, commentID, target, contracts.NoLiveSession); err != nil {

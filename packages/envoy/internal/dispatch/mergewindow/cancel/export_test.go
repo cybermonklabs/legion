@@ -19,7 +19,6 @@ func (w *Worker) SetClaimTiming(span, renewEvery time.Duration) {
 // PassGap is passGap, for the rows whose pass starts up to it, and past it, after its due time.
 const PassGap = passGap
 
-// eventColumns is eventColumnNames as a select list.
 var eventColumns = strings.Join(eventColumnNames, ", ")
 
 // DueEvents answers every open event due at now (next_due_at at or before it), held by a pass or

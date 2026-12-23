@@ -9,11 +9,6 @@ import (
 	"time"
 )
 
-// stalledResponse is a scrape's response whose writes stop at the first one that carries at, as a
-// scrape client that stops reading stops the metrics server's writes once the socket's buffers are
-// full: the server's write then waits on the client, until the server's write timeout where it
-// sets one. entered is closed when a write has stopped, and closing released lets every write
-// through.
 type stalledResponse struct {
 	at       []byte
 	header   http.Header

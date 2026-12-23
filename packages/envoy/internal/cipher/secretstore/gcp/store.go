@@ -148,7 +148,6 @@ func (h *heldCache) verdict(source string, look func() error) error {
 	if !e.at.IsZero() && h.now().Sub(e.at) < gcpHeldFor {
 		return e.err
 	}
-	// The verdict dates from before the lookup, so a slow one does not stretch gcpHeldFor.
 	start := h.now()
 	err := look()
 	if err == nil || errors.Is(err, secretstore.ErrNotFound) {
@@ -167,12 +166,6 @@ func NewClient(ctx context.Context, opts ...option.ClientOption) (*secretmanager
 	if err != nil {
 		return nil, fmt.Errorf("open Secret Manager: %w", err)
 	}
-	// The library retries only AccessSecretVersion; the metadata calls a reload and a reread make
-	// get a retry of UNAVAILABLE, at most gcpMetadataAttempts calls in all, so one transient failure
-	// neither fails a reload (and so writes no failed-load line) nor a value release, and a lasting
-	// outage fails each call within seconds with its own code, as the AWS SDK's three attempts do.
-	// RESOURCE_EXHAUSTED is not retried: the read quota is shared by the whole project, and
-	// retrying into it only spends more of it.
 	retry := gax.WithRetry(func() gax.Retryer {
 		return &boundedRetryer{inner: gax.OnCodes([]codes.Code{codes.Unavailable}, gax.Backoff{Initial: 200 * time.Millisecond, Max: 2 * time.Second, Multiplier: 2}), left: gcpMetadataAttempts - 1}
 	})
@@ -298,14 +291,9 @@ func (g Store) listing(ctx context.Context, secret *secretmanagerpb.Secret, opts
 			versionName := version.GetName()
 			ls.Version = versionName[strings.LastIndex(versionName, "/")+1:]
 		}
-		// The version's own key is what encrypts the value; a version made before the secret's
-		// replication policy was changed stays on the key it was made with.
 		ls.KeyReference = version.GetReplicationStatus().GetAutomatic().GetCustomerManagedEncryption().GetKmsKeyVersionName()
 		onKey = g.onKey(ls.KeyReference)
 	case codes.NotFound:
-		// A secret with no version: the policy refuses it for its missing value, unless its
-		// replication policy names another key, which a value alone would not fix, or it is a
-		// create still waiting for its value (Unfilled).
 		ls.KeyReference = secret.GetReplication().GetAutomatic().GetCustomerManagedEncryption().GetKmsKeyName()
 		onKey = ls.KeyReference == g.KeyName
 		_, ls.Unfilled = secret.GetLabels()[secretstore.CreateLabel]
@@ -391,13 +379,6 @@ func (g Store) Read(ctx context.Context, source string, opts secretstore.ReadOpt
 	case codes.NotFound:
 		return "", words.Missing(err)
 	case codes.FailedPrecondition:
-		// A disabled or destroyed latest version answers FAILED_PRECONDITION, and that is the
-		// secret having no value. Google does not document it as the code's only meaning (an
-		// unusable CMEK key may answer it too), so the version's own state decides: anything but
-		// DISABLED or DESTROYED stays an error the broker logs.
-		// That check is a metadata read too, so its "no value" verdict is cached under the same
-		// 30 s as Read's other check, keyed on the version: it is consulted only after a fresh
-		// FAILED_PRECONDITION, so a re-enabled or new version is served at once.
 		accessErr := err
 		if err := g.held.verdict(latest, func() error {
 			version, err := g.Client.GetSecretVersion(ctx, &secretmanagerpb.GetSecretVersionRequest{Name: latest})

@@ -28,16 +28,12 @@ const (
 	eventStoreBackupURL  = "https://storage.googleapis.com/" + eventStoreBucketName + "/events/"
 )
 
-// eventStoreKeeperHosts are the Keeper members of the store eventStoreArgs names, at their stable
-// names.
 var eventStoreKeeperHosts = []string{
 	"event-store-keeper-0.event-store-keeper.event-store.svc.cluster.local",
 	"event-store-keeper-1.event-store-keeper.event-store.svc.cluster.local",
 	"event-store-keeper-2.event-store-keeper.event-store.svc.cluster.local",
 }
 
-// newEventStoreMocks is newMocks with what the gcp provider computes for the backup's objects: an
-// account's project and fully qualified name, and the name the provider gives a bucket of no name.
 func newEventStoreMocks() *pulumitest.Mocks {
 	m := newMocks()
 	computed := m.Computed
@@ -55,8 +51,6 @@ func newEventStoreMocks() *pulumitest.Mocks {
 	return m
 }
 
-// backedUpReplicatedArgs are eventStoreArgs with two replicas and a backup at 03:25 UTC into a
-// bucket the component makes.
 func backedUpReplicatedArgs() *gcp.EventStoreArgs {
 	args := eventStoreArgs()
 	args.Replicas = pulumi.IntRef(2)
@@ -64,8 +58,6 @@ func backedUpReplicatedArgs() *gcp.EventStoreArgs {
 	return args
 }
 
-// runBackedUpEventStore constructs a store named example-store from args under the mocks, with the
-// gcp and random providers a consumer's program gives it.
 func runBackedUpEventStore(t *testing.T, args *gcp.EventStoreArgs) *pulumitest.Mocks {
 	t.Helper()
 	m := newEventStoreMocks()
@@ -84,7 +76,6 @@ func runBackedUpEventStore(t *testing.T, args *gcp.EventStoreArgs) *pulumitest.M
 	return m
 }
 
-// replicaFiles are the files whose digests a replica's pod annotations hold.
 func replicaFiles() []templateFile {
 	return []templateFile{
 		{"envoy-infra.sjawhar.dev/config", "eventstore.EnsembleConfigXML(keeper hosts)", eventstore.EnsembleConfigXML(eventStoreKeeperHosts)},
@@ -245,7 +236,6 @@ func TestEventStoreBackupObjectsHoldWhatEventstoreRenders(t *testing.T) {
 		value, _ := pulumitest.Plain(data.ObjectValue()[resource.PropertyKey(key)])
 		return value.StringValue()
 	}
-	// The mocks give each RandomPassword the result <name>-result.
 	generated := "event-store-backup-" + "password-result"
 	require.Equal(t, eventstore.BackupEndpointXML(eventStoreBackupURL, "<http_client>gcp_oauth</http_client>"), data(configMapType, "event-store-config", "data")["backup.xml"])
 	require.Equal(t, eventstore.BackupUsersXML(generated, eventStoreBackupURL), secretValue("event-store-users", "backup.xml"))
@@ -282,7 +272,6 @@ func TestEventStoreBackupObjectsHoldWhatEventstoreRenders(t *testing.T) {
 	}
 }
 
-// containsSuffix says whether any of urns ends in suffix.
 func containsSuffix(urns []string, suffix string) bool {
 	for _, urn := range urns {
 		if strings.HasSuffix(urn, suffix) {
@@ -341,8 +330,6 @@ func TestEventStoreWithBackupRequiresTheGCPProviderBeforeRegistering(t *testing.
 	require.NotContains(t, runDefaultEventStore(t).Types(), accountType)
 }
 
-// constructBackedUpEventStore serves the plugin in process and constructs a store named
-// example-store from inputs, with the random and gcp providers a consumer's program gives it.
 func constructBackedUpEventStore(t *testing.T, inputs map[string]property.Value, dryRun bool) (*pulumitest.Mocks, p.ConstructResponse, error) {
 	t.Helper()
 	m := newEventStoreMocks()
@@ -351,7 +338,6 @@ func constructBackedUpEventStore(t *testing.T, inputs map[string]property.Value,
 	return m, resp, err
 }
 
-// backupInput is backup as a consumer sends it.
 func backupInput() property.Value {
 	return property.New(property.NewMap(map[string]property.Value{
 		"schedule": property.New("25 3 * * *"),
@@ -411,7 +397,6 @@ func TestConstructRefusesEventStoreReplicasOrABackupPlainFieldFromAnotherResourc
 	}
 }
 
-// existingBucketInput is backup naming bucket, an output of another resource.
 func existingBucketInput(bucket property.Value) property.Value {
 	return property.New(property.NewMap(map[string]property.Value{
 		"schedule": property.New("25 3 * * *"),

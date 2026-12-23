@@ -23,9 +23,6 @@ const (
 // BlockKinds is every kind, in the order a call is told them.
 var BlockKinds = []string{BlockChart, BlockProgress, BlockTable, BlockIssueList, BlockAgentStatus, BlockMetric, BlockTimeline}
 
-// blockLexicon is the words that name each kind, matched as whole words in the
-// typed words lowercased. "bar" and "line" name a chart only beside chart, graph or plot, since
-// alone they are words of every other kind of question ("the command bar", "in line with").
 var blockLexicon = []struct {
 	kind  string
 	words *regexp.Regexp
@@ -51,8 +48,6 @@ func KindsNamed(words string) []string {
 	return named
 }
 
-// lexiconOf is the words that name a kind of block among kinds (blockLexicon) as one pattern,
-// matched in any case.
 func lexiconOf(kinds []string) *regexp.Regexp {
 	var words []string
 	for _, entry := range blockLexicon {
@@ -63,6 +58,4 @@ func lexiconOf(kinds []string) *regexp.Regexp {
 	return regexp.MustCompile(`(?i)` + strings.Join(words, "|"))
 }
 
-// blockNoneGuide is what the structured call is told of the block field beside the question: it
-// writes none.
 const blockNoneGuide = "\n\nWrite block kind none: these words ask for no block.\n"

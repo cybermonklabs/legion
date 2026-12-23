@@ -14,20 +14,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// listedSession is the conversation the authorization rows list, holding one file written
-// straight to its table, and listedFile that file's name.
 const (
 	listedSession = "s-listed-files"
 	listedFile    = "photo.png"
 )
 
-// listedFilesPath is GET /api/v1/agents/{session_id}/artifacts for one session.
 func listedFilesPath(session string) string {
 	return "/api/v1/agents/" + session + "/artifacts"
 }
 
-// seedListedFile writes listedSession's one file, with no version: the authorization rows
-// compare who is answered, not what a version holds.
 func seedListedFile(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `

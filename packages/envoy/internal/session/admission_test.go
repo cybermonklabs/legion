@@ -54,10 +54,6 @@ func TestEveryRecordWriterStampsWrittenAtAndOnlyARegistrationChangesTheToken(t *
 	if entry, _ := stored(); entry.WrittenAt == 0 || entry.WrittenAt != entry.UpdatedAt || entry.AdmissionToken != admitted {
 		t.Fatalf("the registration's write stored %+v", entry)
 	}
-	// The writers below each meet a record an older build wrote last: it kept the written_at a
-	// stamping build left and moved updated_at alone. A writer that sets updated_at stamps
-	// written_at beside it; one that keeps updated_at keeps written_at, so it never hides the
-	// older build's write.
 	olderBuild := func(t *testing.T) {
 		t.Helper()
 		if _, err := kv.Put(key, []byte(`{"session_id":"admission-preserved","machine_id":"listener","projects":[],"updated_at":9,"written_at":5,"admission_token":"`+admitted+`","newer_field":{"keep":true}}`)); err != nil {

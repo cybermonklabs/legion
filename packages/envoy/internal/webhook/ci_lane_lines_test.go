@@ -30,8 +30,6 @@ func (l answeringLane) PublishCI(context.Context, contracts.Envelope) (bus.Store
 	return l.ack, l.err
 }
 
-// countedAsARefusedPublish reports whether line is one the listener's webhook-publish-refused-filter
-// counts: the publish-failure filter's fields with `result=refused*`.
 func countedAsARefusedPublish(line string) bool {
 	words := strings.Fields(line)
 	if len(words) < 5 || !filterDate.MatchString(words[0]) || !filterTime.MatchString(words[1]) {
@@ -40,7 +38,6 @@ func countedAsARefusedPublish(line string) bool {
 	return (words[2] == "github" || words[2] == "slack") && words[3] == "publish" && strings.HasPrefix(words[4], "refused")
 }
 
-// captureDatedLog is captureLog with the date and time the alarm filters anchor a line on.
 func captureDatedLog(t *testing.T) *capturedLog {
 	t.Helper()
 	var logged capturedLog
@@ -51,7 +48,6 @@ func captureDatedLog(t *testing.T) *capturedLog {
 	return &logged
 }
 
-// postToLane posts body as a signed GitHub delivery of event under delivery to handler.
 func postToLane(t *testing.T, handler http.Handler, event, delivery string, body []byte) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(body))
@@ -63,7 +59,6 @@ func postToLane(t *testing.T, handler http.Handler, event, delivery string, body
 	return rec
 }
 
-// loggedLines are the lines logged since logged was last reset; the tests that read them run alone.
 func loggedLines(logged *capturedLog) []string {
 	return strings.Split(strings.TrimSpace(logged.String()), "\n")
 }

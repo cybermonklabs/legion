@@ -1,10 +1,5 @@
 package api_test
 
-// request_owner_test.go drives who may read and cancel a request over the routes a session calls:
-// any enrollment of the principal that made it — the same person, the same Legion claim within
-// the launcher's service, or the same machine — may read and cancel it. With no recorded owner,
-// only the enrollment that made the request may do either. These tests also drive adoption.
-
 import (
 	"context"
 	"crypto/ecdsa"

@@ -9,8 +9,6 @@ import (
 	"testing/fstest"
 )
 
-// loadSet is the set Load gives of files, each name a file of the migrations directory and each
-// value its text.
 func loadSet(t *testing.T, files map[string]string) []Migration {
 	t.Helper()
 	set := fstest.MapFS{}
@@ -24,9 +22,6 @@ func loadSet(t *testing.T, files map[string]string) []Migration {
 	return migrations
 }
 
-// checkEdits runs CheckEdits under rule on base and head and requires the refusal count, the
-// unchanged and the accepted count, and that the report says each of refused. It answers the
-// report.
 func checkEdits(t *testing.T, rule EditRule, base, head map[string]string, unchanged, declared int, refused ...string) string {
 	t.Helper()
 	check := CheckEdits("dispatch", rule, loadSet(t, base), loadSet(t, head))
@@ -249,8 +244,6 @@ func TestCheckEditsHoldsEveryReplacesLineOfTheBase(t *testing.T) {
 	}
 }
 
-// requireNoReplacesLine requires report, a check's report under the statement rule, to offer no
-// replaces line: no replaces line mends a change of a statement or a directive line.
 func requireNoReplacesLine(t *testing.T, report string) {
 	t.Helper()
 	if strings.Contains(report, "-- replaces:") {

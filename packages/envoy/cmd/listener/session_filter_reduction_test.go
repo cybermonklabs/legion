@@ -73,14 +73,10 @@ func TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut(t *testi
 		}
 	})
 	const (
-		session = "ses_reduction"
-		// The chain: chainA and chainB merge into the GitHub exception lanes, which reach no
-		// session's private subjects, and that merge with chainC into every exception lane.
-		chainA = "notifications.envoy.exceptions.notifications.github.*.pr"
-		chainB = "notifications.envoy.exceptions.notifications.github.repo.*"
-		chainC = "notifications.envoy.exceptions.*.github.foo"
-		// The forms: issueOld is an issue's exception lane in the old form, whose new form
-		// names the key's project; formMate overlaps that new form and not the old one.
+		session  = "ses_reduction"
+		chainA   = "notifications.envoy.exceptions.notifications.github.*.pr"
+		chainB   = "notifications.envoy.exceptions.notifications.github.repo.*"
+		chainC   = "notifications.envoy.exceptions.*.github.foo"
 		issueOld = "notifications.envoy.exceptions.notifications.dispatch.issue.KEY-1.>"
 		issueNew = "notifications.envoy.exceptions.notifications.dispatch.issue.KEY.KEY-1.>"
 		formMate = "notifications.envoy.exceptions.*.dispatch.issue.KEY.KEY-1.foo"
@@ -88,13 +84,10 @@ func TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut(t *testi
 		every    = "notifications.envoy.exceptions.>"
 	)
 	for _, tc := range []struct {
-		name   string
-		topics []string
-		kept   []string
-		left   []string
-		// premise checks what makes the row the case it names, so a change to the reduction or
-		// to the forms that unmakes the case fails here rather than passing on a row that no
-		// longer shows it.
+		name    string
+		topics  []string
+		kept    []string
+		left    []string
 		premise func(t *testing.T)
 	}{
 		{
@@ -179,8 +172,6 @@ func TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut(t *testi
 				}
 			}
 			filter := sessionConsumerFilter(session, tc.topics)
-			// A literal topic of the row stays, and so do its own forms (contracts.TopicForms): they
-			// name the subjects that topic names, and no reduction of the filter's wildcards.
 			var literalForms []string
 			for _, topic := range filter {
 				if !hasWildcardToken(topic) {

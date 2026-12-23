@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// testClock is a clock a test moves by hand, for the spacing between failed discovery attempts.
 type testClock struct {
 	mu  sync.Mutex
 	now time.Time
@@ -220,7 +219,7 @@ func TestTheDiscoveryLoopStartsNoReadOnceItsContextHasEnded(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var mu sync.Mutex
-	var reads []bool // for each read, whether the loop's context had ended when it began
+	var reads []bool
 	d := newDiscovery("https://issuer.example", func(context.Context) (struct{}, error) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -235,8 +234,6 @@ func TestTheDiscoveryLoopStartsNoReadOnceItsContextHasEnded(t *testing.T) {
 		}
 		return clock.Now()
 	}
-	// Each wait the loop arms, in order. A select evaluates its timer before it looks at ctx, so the
-	// loop may arm one more as it returns: the buffer keeps the timer from holding the loop.
 	waits := make(chan chan time.Time, 8)
 	d.after = func(time.Duration) <-chan time.Time {
 		fire := make(chan time.Time, 1)
@@ -265,8 +262,6 @@ func TestTheDiscoveryLoopStartsNoReadOnceItsContextHasEnded(t *testing.T) {
 	endAtWake.Store(true)
 	fire <- clock.Now()
 	testwait.Receive(t, "the loop to return once its context ended", returned)
-	// An attempt the loop started in its last round may still run: a flight of the same key joins
-	// it and returns once it has.
 	testwait.Receive(t, "an attempt the loop started in its last round to end", d.flight.DoChan("discover", func() (any, error) { return nil, nil }))
 	if got := readsSoFar(); !slices.Equal(got, []bool{false, false}) {
 		t.Fatalf("the loop's reads, each marked true where it began after the loop's context ended: %v, want [false false]", got)
@@ -325,7 +320,7 @@ func TestARequestThatJoinedTheLoopsReadIsNotAnsweredTheLoopsEnd(t *testing.T) {
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	var reads atomic.Int32
-	secondRead := make(chan error, 1) // the second read's context's error as it began
+	secondRead := make(chan error, 1)
 	loopRead := make(chan struct{})
 	d := newDiscovery("https://issuer.example", func(readCtx context.Context) (string, error) {
 		if reads.Add(1) > 1 {
@@ -372,8 +367,6 @@ func TestARequestThatJoinedTheLoopsReadIsNotAnsweredTheLoopsEnd(t *testing.T) {
 	testwait.Receive(t, "the loop to return once its context ended", returned)
 }
 
-// waitingOnAFlight reports whether the goroutine id is blocked in join's select, waiting on a
-// discovery attempt it started or joined.
 func waitingOnAFlight(id uint64) bool {
 	header := fmt.Sprintf("goroutine %d [select", id)
 	return slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {

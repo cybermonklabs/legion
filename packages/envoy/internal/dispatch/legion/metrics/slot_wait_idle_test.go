@@ -13,8 +13,6 @@ import (
 // for a while: one with no slot through the first part of it and parked for an hour of that part,
 // before its first worker event; one holding a slot the whole time; and one Dispatch never observed.
 func TestSlotWaitCountsTheObservedAdmittedHoursWithNoSlotOverTheWholeLife(t *testing.T) {
-	// Created at hour -4, admitted from hour -3 with no slot until it takes one at hour 1, parked
-	// from hour -2 to hour -1, its architect's first event at hour 0, planning from hour 5.
 	waited := newIssue("INFRA-10").openedAt(hour(-4)).worked("architect", hour(0)).closedAt(hour(10)).
 		statusAt(hour(-3), "todo").
 		statusAt(hour(-2), "backlog").
@@ -25,13 +23,11 @@ func TestSlotWaitCountsTheObservedAdmittedHoursWithNoSlotOverTheWholeLife(t *tes
 		observeString(legion.FieldPhase, hour(5), "planning").
 		observe(legion.FieldSlot, hour(10), "null").
 		observeString(legion.FieldPhase, hour(10), "done")
-	// Admitted from hour 0 holding a slot from that same moment: design, never a wait.
 	held := newIssue("INFRA-11").openedAt(hour(-1)).worked("architect", hour(0)).closedAt(hour(10)).
 		observeString(legion.FieldPhase, hour(0), "admitted").
 		observe(legion.FieldSlot, hour(0), "1").
 		observeString(legion.FieldPhase, hour(5), "planning").
 		observeString(legion.FieldPhase, hour(10), "done")
-	// No observation at all: its timeline is the event log's, which holds no observed phase.
 	unseen := newIssue("INFRA-12").openedAt(hour(-1)).worked("implementer", hour(0)).closedAt(hour(6)).
 		statusAt(hour(-1), "todo").
 		statusAt(hour(0), "in_progress")
@@ -43,8 +39,6 @@ func TestSlotWaitCountsTheObservedAdmittedHoursWithNoSlotOverTheWholeLife(t *tes
 		queued   float64
 		why      string
 	}{
-		// Four hours admitted with no slot (-3 to 1), one of them parked: three. The work time's
-		// queue is the one hour of those four after the first worker event.
 		{"INFRA-10", 3, 1, "admitted with no slot from -3 to 1, parked from -2 to -1"},
 		{"INFRA-11", 0, 0, "admitted holding its own slot throughout"},
 		{"INFRA-12", 0, 0, "never observed, so no observed phase"},
@@ -104,19 +98,12 @@ func TestIdleByRoleCountsTheHoursAnIssueHeldItsOwnSlotInARolesBarWithThatRoleOut
 		why  string
 	}{
 		{"INFRA-1", map[string]float64{
-			// Design is the daemon's `admitted` while the root holds its own slot: hours 0 to 2,
-			// the second of them with the architect out of its turn.
-			"architect": 1,
-			// Nobody plans this root.
-			"planner": 0,
-			// Implementing from 2 to 6, working for the first hour, `idle` then `suspended`.
+			"architect":   1,
+			"planner":     0,
 			"implementer": 3,
-			// `idle` from hour 0, but never in testing: the phase is outside the tester's bar.
-			"tester": 0,
-			// No claim at all from 6 to 10, less the parked hour from 8 to 9.
-			"reviewer": 3,
-			// Merging from 10 to 12, working throughout.
-			"merger": 0,
+			"tester":      0,
+			"reviewer":    3,
+			"merger":      0,
 		}, "holds its own slot"},
 		{"INFRA-2", map[string]float64{
 			"architect": 0, "planner": 0, "implementer": 0, "tester": 0, "reviewer": 0, "merger": 0,
@@ -128,10 +115,6 @@ func TestIdleByRoleCountsTheHoursAnIssueHeldItsOwnSlotInARolesBarWithThatRoleOut
 		}
 		t.Logf("%s (%s): idle hours by role %v", want.key, want.why, got)
 	}
-	// The idle hours by role are another rule than phase time's idle segment. The reviewer's bar
-	// of the root is all idle segment, as nobody was in a turn and no child worked. The
-	// implementer's bar holds an hour in a turn and two hours the root waited while its child
-	// worked, so its idle segment is one hour where the implementer's idle time is three.
 	bars := facts["INFRA-1"].Bars
 	if got := bars["reviewer"]; got.Hours != 3 || got.Segments.Idle != 3 {
 		t.Errorf("the root's reviewer bar is %+v, want 3 hours, all of them the idle segment", got)

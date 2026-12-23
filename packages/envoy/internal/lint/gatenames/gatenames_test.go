@@ -16,26 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
-// matchedElsewhere is each complaint analysistest makes of a diagnostic judged in another pass
-// than the one whose files hold its line: one cmd/dispatch's pass reports at a line of api's file
-// is "unexpected" there, and a row of api's file is unmatched in each pass of api that does not
-// judge it.
 var matchedElsewhere = regexp.MustCompile(`: unexpected diagnostic: |: no diagnostic was reported matching `)
 
-// row is one diagnostic a // want comment of a testdata file asks for.
 type row struct {
 	file    string
 	line    int
 	pattern *regexp.Regexp
 }
 
-// runRows runs analyzer over the packages of the tree at dir and holds that the diagnostics of
-// all its passes together are the tree's // want rows: each row matched by exactly one diagnostic
-// of one pass, and each diagnostic by a row. analysistest matches a pass's diagnostics only to
-// the rows of that pass's own files, and reads no row of a file the build leaves out, so a
-// citation of api's non-test file, which cmd/dispatch's pass judges, and an absence that only
-// api's test pass judges, are matched here instead; analysistest's own complaints are held to
-// those two shapes, and its checks of the facts' rows stand.
 func runRows(t *testing.T, analyzer *analysis.Analyzer, dir string, patterns ...string) {
 	t.Helper()
 	var complaints linttest.Recorder
@@ -81,8 +69,6 @@ func runRows(t *testing.T, analyzer *analysis.Analyzer, dir string, patterns ...
 	}
 }
 
-// rows is each diagnostic row of the .go files of the tree at dir: each quoted pattern after a
-// "// want" of a line, but one named as a fact's (package:"...").
 func rows(t *testing.T, dir string) []row {
 	t.Helper()
 	var wants []row

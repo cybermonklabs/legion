@@ -1,19 +1,11 @@
 package pmdoc
 
-// gen/compare-writers.ts writes every pmdoc fixture with Render at two checkouts and compares the
-// two writings. It runs this test in each checkout's pmdoc, so that each rendering is that
-// checkout's own, and copies this file into a checkout that does not have it: the file therefore
-// uses only what every checkout it compares has, FromJSON and Render. The test skips unless the
-// script names its input and output files.
-
 import (
 	"encoding/json"
 	"os"
 	"testing"
 )
 
-// renderedBlock is one document's rendering: Render's markdown, or the refusal of FromJSON or
-// Render.
 type renderedBlock struct {
 	Markdown string `json:"markdown"`
 	Error    string `json:"error,omitempty"`

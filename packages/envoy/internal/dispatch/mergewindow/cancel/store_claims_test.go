@@ -182,8 +182,6 @@ func TestAReleaseNotifiesTheChannelWithTheEventsRepository(t *testing.T) {
 	t.Parallel()
 	pool, ctx := openPool(t)
 	notified := listen(t, pool)
-	// A marker of another repository, never due in this test, whose notification follows each
-	// step, so a notification a step made in error, or a second one it made, comes before it.
 	marker := func(guid string) {
 		t.Helper()
 		m := delivery(guid)
@@ -315,8 +313,6 @@ func TestAStoppingWorkerReleasesTheEventsItLeftWaiting(t *testing.T) {
 	t.Parallel()
 	pool, ctx := openPool(t)
 	notified := listen(t, pool)
-	// A marker of another repository, never due in this test, whose notification follows a step
-	// that should notify nothing, so a notification that step made in error comes before it.
 	marker := func(guid string) {
 		t.Helper()
 		m := delivery(guid)

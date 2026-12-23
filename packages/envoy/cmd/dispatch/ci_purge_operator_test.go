@@ -23,10 +23,6 @@ import (
 	"github.com/sjawhar/envoy/testnatscallout"
 )
 
-// The accounts and platform tokens of the hub these tests run: the operator and Dispatch as a
-// deployment's BROKER_NATS_SERVICES lists them, and an account no entry lists. The auth service
-// names a connection it admits by its entry (config.NATSService.Name), and the server keeps that
-// name as the connection's user, which every JetStream API audit names.
 const (
 	purgeOperatorAccount = "system:serviceaccount:envoy-operator:envoy-operator"
 	purgeOperatorUser    = "operator/" + purgeOperatorAccount
@@ -41,8 +37,6 @@ const (
 	purgeConnectionName  = "envoy-dispatch-ci-purge"
 )
 
-// verifyPurgeToken is the broker's verifier in the test's place: each token of the three accounts
-// names its account, issued now and living 50 minutes, and every other token is refused.
 func verifyPurgeToken(_ context.Context, raw string) (string, bool, time.Time, time.Time, error) {
 	account, known := map[string]string{
 		purgeOperatorToken: purgeOperatorAccount,
@@ -56,11 +50,6 @@ func verifyPurgeToken(_ context.Context, raw string) (string, bool, time.Time, t
 	return account, false, now, now.Add(50 * time.Minute), nil
 }
 
-// purgeHub is a hub whose real auth service (testnatscallout) lists the operator and Dispatch,
-// holding ENVOY_NOTIFICATIONS, dispatch-ci over the check runs, and three check-run copies
-// dispatch-ci has not acknowledged, at sequences 1 to 3; options set the writer hold
-// (testnatscallout.Held). audits receives every JetStream API audit the server publishes after the
-// fixture is made.
 type purgeHub struct {
 	hub    *testnatscallout.Hub
 	admin  *nats.Conn
@@ -99,9 +88,6 @@ func startPurgeHub(t *testing.T, options ...testnatscallout.Option) purgeHub {
 	return purgeHub{hub: hub, admin: admin, js: js, audits: audits}
 }
 
-// apiAudit is the part of nats-server's JetStream API audit (server.JSAPIAudit) these tests read:
-// the connection that sent the request, by the user the server knows it as and the name it gave,
-// the request's subject, and the server's answer.
 type apiAudit struct {
 	Client struct {
 		User string `json:"user"`
@@ -125,11 +111,6 @@ func (h purgeHub) nextAudit(t *testing.T) apiAudit {
 	return audit
 }
 
-// commandAudits reads the audits of the command's requests, those of the connection it names
-// (purgeConnectionName), until each of want has been audited, and returns them all. nats-server
-// v2.15.4 audits every JetStream API answer but a stored-message get that found its message
-// (jetstream_api.go, jsMsgGetRequest, "Don't send response through API layer"), so want names no
-// such get.
 func (h purgeHub) commandAudits(t *testing.T, want ...string) []apiAudit {
 	t.Helper()
 	var audits []apiAudit
@@ -143,15 +124,8 @@ func (h purgeHub) commandAudits(t *testing.T, want ...string) []apiAudit {
 	return audits
 }
 
-// purgeSentinel is the request body of the admin's stream info that ends commandAuditsBefore's
-// read, which no other request sends.
 const purgeSentinel = `{"subjects_filter":"ci-purge-test.sentinel"}`
 
-// commandAuditsBefore reads the audits of the command's requests up to a stream info the admin
-// sends now with purgeSentinel, and returns them. The server queues every audit on one queue, in
-// order, so the sentinel's audit arrives after every audit queued before its request; an audit that
-// request overtook is not read, so a test reads the stream's state rather than trust an absent
-// audit.
 func (h purgeHub) commandAuditsBefore(t *testing.T) []apiAudit {
 	t.Helper()
 	if _, err := h.admin.RequestWithContext(testnats.Context(t), "$JS.API.STREAM.INFO."+bus.Stream, []byte(purgeSentinel)); err != nil {
@@ -194,15 +168,15 @@ func (h purgeHub) commandAuditsBefore(t *testing.T) []apiAudit {
 func TestCIPurgeRunsAsTheOperatorThroughTheAuthService(t *testing.T) {
 	type outcome struct {
 		code       int
-		stderr     string // a part of stderr naming the failure's cause; "" for success
+		stderr     string
 		messages   uint64
 		firstSeq   uint64
-		refusedFor string // the auth service's refusal label the connect must be counted under
+		refusedFor string
 	}
 	for _, row := range []struct {
 		name        string
 		token       string
-		released    bool // the hub sets no writer hold; every other row's hub sets it
+		released    bool
 		refuseGaps  bool
 		wantSuccess bool
 		want        outcome
@@ -233,7 +207,6 @@ func TestCIPurgeRunsAsTheOperatorThroughTheAuthService(t *testing.T) {
 			}
 			epoch := info.Created.UnixMicro()
 			if row.refuseGaps {
-				// A deferred constraint trigger raises at the commit, after the insert succeeded.
 				_, err := db.Pool.Exec(context.Background(), `create function reject_ci_purge_commit() returns trigger language plpgsql as $$ begin raise exception 'gap commit rejected'; end $$;
 					create constraint trigger reject_ci_purge_commit after insert on ci_event_gaps deferrable initially deferred for each row execute function reject_ci_purge_commit()`)
 				if err != nil {
@@ -367,9 +340,6 @@ func TestTheOperatorOutsideAWriterHoldIsRefusedTheStreamPurge(t *testing.T) {
 	h.requireWhole(t)
 }
 
-// connectService connects to h as the service whose platform token is token, through the auth
-// service, with options after its own, and returns the connection with the permissions violations
-// the server reports on it.
 func connectService(t *testing.T, h purgeHub, who, token string, options ...nats.Option) (*nats.Conn, <-chan error) {
 	t.Helper()
 	violations := make(chan error, 8)
@@ -388,7 +358,6 @@ func connectService(t *testing.T, h purgeHub, who, token string, options ...nats
 	return conn, violations
 }
 
-// answersStreamInfo requires the notification stream's info answered on conn, who's connection.
 func answersStreamInfo(t *testing.T, conn *nats.Conn, who string) {
 	t.Helper()
 	info, err := conn.RequestWithContext(testnats.Context(t), "$JS.API.STREAM.INFO."+bus.Stream, nil)
@@ -405,7 +374,6 @@ func answersStreamInfo(t *testing.T, conn *nats.Conn, who string) {
 	}
 }
 
-// requireWhole requires the stream to hold its three copies from sequence 1.
 func (h purgeHub) requireWhole(t *testing.T) {
 	t.Helper()
 	after, err := h.js.StreamInfo(bus.Stream)
@@ -417,10 +385,6 @@ func (h purgeHub) requireWhole(t *testing.T) {
 	}
 }
 
-// refusedRequest sends subject an empty request on conn and returns the permissions violation the
-// server reports for it, failing t when the server answers the request instead. A request the
-// grant refuses draws the violation and no answer, so the request is cut short once the violation
-// arrives.
 func refusedRequest(t *testing.T, conn *nats.Conn, violations <-chan error, subject string) error {
 	t.Helper()
 	ctx, cancel := context.WithCancel(testnats.Context(t))

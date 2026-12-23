@@ -22,8 +22,6 @@ const (
 	uncapturedTopic    = "notifications.role.uncaptured"
 )
 
-// numberedEnvelope is the index'th of a run of dispatch envelopes on topic, carrying index as its
-// source event id.
 func numberedEnvelope(topic string, index int) contracts.Envelope {
 	return contracts.Envelope{
 		EventID:       fmt.Sprintf("dispatch-%d", index),
@@ -128,11 +126,6 @@ func TestAWindowAnswersATopicTheStreamDoesNotCaptureAsNotCaptured(t *testing.T) 
 	default:
 		t.Fatalf("a publish to %s returned with no answer, as if it had sent something", uncapturedTopic)
 	}
-	// Nothing was sent, which two flushes prove with no span. The server takes a connection's
-	// messages in order, so once the client's flush is answered it has routed anything the client
-	// sent, into the reader's connection ahead of anything later; once the reader's own flush is
-	// answered, that message is in the subscription's queue. A window of 300 ms (before) could pass
-	// with a wrongly sent message still on its way on a loaded machine.
 	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the client: %v", err)
 	}
@@ -274,8 +267,6 @@ func windowWithAnotherStream(t *testing.T, subject string) (*bus.Client, natsgo.
 		t.Fatalf("open the admin's JetStream context: %v", err)
 	}
 	bustest.RemoveStream(t, js)
-	// Deleting the account's last stream leaves a goroutine removing its empty directories.
-	// The next create must not race that removal.
 	testnats.AwaitStreamDeleteCleanups(t)
 	testnats.CreateStreamOn(t, admin, natsgo.StreamConfig{Name: alternateWindowStream, Subjects: []string{subject}})
 	return client, js

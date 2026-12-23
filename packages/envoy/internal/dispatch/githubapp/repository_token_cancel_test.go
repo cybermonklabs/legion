@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// heldLookupTransport answers the client's GitHub calls in memory from a limitGitHub, holding
-// each repository installation lookup until release closes or the lookup's own context ends, as
-// a real transport gives up on a request whose caller went away. Every lookup it holds is
-// announced on held.
 type heldLookupTransport struct {
 	fake    *limitGitHub
 	held    chan struct{}
@@ -57,11 +53,9 @@ func TestOneCallersCancellationDoesNotFailAnotherCallersRepositoryToken(t *testi
 		var callers sync.WaitGroup
 		var secondErr error
 		var secondToken string
-		// The first caller's own answer is not the contract here: once cancelled, it may fail.
 		callers.Go(func() { _, _ = client.RepositoryToken(firstCtx, "acme", "web") })
 		<-transport.held
 		callers.Go(func() { secondToken, secondErr = client.RepositoryToken(context.Background(), "acme", "web") })
-		// Both callers are now waiting on GitHub's answer to the lookup.
 		synctest.Wait()
 
 		cancelFirst()

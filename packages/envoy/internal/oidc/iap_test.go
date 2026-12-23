@@ -10,12 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// iapTestAudience is the audience IAP signs for a load balancer's backend service, in the form
-// Google documents.
 const iapTestAudience = "/projects/123456789012/global/backendServices/9876543210"
 
-// iapRig is a key set served on this machine in IAP's place, which no discovery document names,
-// and the verifier of assertions to iapTestAudience over it, through keys.
 type iapRig struct {
 	server   *oidctest.Issuer
 	signing  *oidctest.Key
@@ -32,9 +28,6 @@ func newIAPRig(t *testing.T) iapRig {
 	return iapRig{server: server, signing: signing, keys: keys, verifier: NewIAPVerifier(iapTestAudience, keys)}
 }
 
-// iapClaims is an assertion's claim set as IAP writes it for a Google account of the Workspace
-// example.com: its issuer, the audience as a string, sub with its namespace, email without one, and
-// hd, issued a minute ago for ten minutes.
 func iapClaims() map[string]any {
 	now := time.Now()
 	return map[string]any{
@@ -89,12 +82,10 @@ func TestIAPVerifierReadsTheAccountOfAnAssertionIAPSigned(t *testing.T) {
 // and each refusal has a control beside it that differs in that one respect and verifies.
 func TestIAPVerifierRefusesWhatIAPDidNotSignForThisAudience(t *testing.T) {
 	rig := newIAPRig(t)
-	// A forger's key under IAP's own key id: the key set resolves and only the signature fails.
 	forged := oidctest.NewES256Key(t, rig.signing.KeyID())
 	if _, err := rig.verify(t, forged, nil); !errors.Is(err, ErrSignature) {
 		t.Errorf("an assertion signed by another key under IAP's key id: err = %v, want %v", err, ErrSignature)
 	}
-	// An RS256 key the set even publishes: IAP signs with ES256 alone.
 	rsaKey := oidctest.NewKey(t, "rsa-key")
 	rig.server.Publish(rsaKey)
 	if _, err := rig.verify(t, rsaKey, nil); !errors.Is(err, ErrSignature) {
@@ -114,7 +105,6 @@ func TestIAPVerifierRefusesWhatIAPDidNotSignForThisAudience(t *testing.T) {
 			t.Errorf("%s: err = %v, want %v", tc.name, err, tc.want)
 		}
 	}
-	// The controls: the skew Google documents is allowed on either side.
 	for _, tc := range []struct {
 		name   string
 		change func(map[string]any)
@@ -132,8 +122,6 @@ func TestIAPVerifierRefusesWhatIAPDidNotSignForThisAudience(t *testing.T) {
 // being unavailable, never as a forgery.
 func TestIAPVerifierReportsAnUnreadableKeySetAsUnavailable(t *testing.T) {
 	rig := newIAPRig(t)
-	// The read once the key set answers again is due at once: this is the verdict after a
-	// recovery, not the spacing between failed reads (TestAKeySetThatFailsAtOnceIsReadOncePerSpacing).
 	rig.keys.FailureSpacing = 0
 	rig.server.FailKeys(503)
 	if _, err := rig.verify(t, rig.signing, nil); !errors.Is(err, ErrIssuerUnavailable) {

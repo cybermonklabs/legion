@@ -13,11 +13,8 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// heredocEscape is a URL that, written raw into the watchdog's env-file heredoc, would end the
-// heredoc and run a command of its own in the create script, which runs as root on the host.
 const heredocEscape = "nats://hub.internal.example:4222\nENVEOF\ntouch /root/injected\ncat > /dev/null << 'ENVEOF'"
 
-// requireInputError requires err to be a core.InputError refusing input, whose message holds msg.
 func requireInputError(t *testing.T, err error, input, msg string) {
 	t.Helper()
 	require.ErrorContains(t, err, msg)
@@ -34,7 +31,7 @@ func TestListenerConfigCheck(t *testing.T) {
 	type checkCase struct {
 		name  string
 		in    core.ListenerConfig
-		input string // the input a refusal names
+		input string
 		err   string
 	}
 	cases := []checkCase{
@@ -48,7 +45,6 @@ func TestListenerConfigCheck(t *testing.T) {
 		{name: "a port above 65535", in: core.ListenerConfig{MachineID: "m", Port: 65536}, input: "port", err: "port 65536 is outside 1-65535"},
 		{name: "a listen host", in: core.ListenerConfig{MachineID: "m", Port: 9020, ListenHost: "0.0.0.0"}},
 		{name: "a listen host with a control character", in: core.ListenerConfig{MachineID: "m", Port: 9020, ListenHost: "0.0.0.0\n"}, input: "listenHost", err: `listenHost contains a control character: "0.0.0.0\n"`},
-		// A seed is refused before the control-character refusal that would quote it.
 		{name: "a listen host holding a seed", in: core.ListenerConfig{MachineID: "m", Port: 9020, ListenHost: readmeSeed + "\n"}, input: "listenHost", err: "listenHost holds an nkey seed (not echoed)"},
 		{
 			name:  "a listen host holding a seed, lowercase and split across DNS labels",
@@ -70,11 +66,8 @@ func TestListenerConfigCheck(t *testing.T) {
 			err:   `notificationsRetention "workqueue" must be "limits" or "interest" (ENVOY_NOTIFICATIONS_RETENTION); leave it unset for limits`,
 		},
 		{name: "a retention in another case", in: core.ListenerConfig{MachineID: "m", Port: 9020, NotificationsRetention: "Interest"}, input: "notificationsRetention", err: `notificationsRetention "Interest" must be "limits" or "interest"`},
-		// A seed is refused before the refusal that would quote it.
 		{name: "a retention holding a seed", in: core.ListenerConfig{MachineID: "m", Port: 9020, NotificationsRetention: "interest-" + readmeSeed}, input: "notificationsRetention", err: "notificationsRetention holds an nkey seed (not echoed)"},
 	}
-	// The listener refuses each of these at boot, so a config carrying one deploys a listener
-	// that never serves; the entry is refused by its index, beside an entry that is fine.
 	for _, entry := range refusedAllowedHosts {
 		cases = append(cases, checkCase{
 			name:  "an allowed host " + entry,
@@ -91,7 +84,6 @@ func TestListenerConfigCheck(t *testing.T) {
 			if c.err != "" {
 				requireInputError(t, err, c.input, c.err)
 				require.NotContains(t, strings.ToUpper(err.Error()), readmeSeed[:12], "the refusal quotes no part of the seed")
-				// Env runs Check itself, so a caller that skips Check still gets its refusal.
 				require.Nil(t, env)
 				requireInputError(t, envErr, c.input, c.err)
 				return
@@ -110,7 +102,7 @@ func TestListenerConfigEnv(t *testing.T) {
 		in   core.ListenerConfig
 		urls []string
 		want []string
-		err  string // a refusal of natsUrls
+		err  string
 	}{
 		{
 			name: "remote NATS, the default port",
@@ -241,7 +233,7 @@ func TestListenerConfigCheckRefusesASenderMessageLimitTheListenerRefuses(t *test
 	for _, c := range []struct {
 		name        string
 		rate, burst int
-		input, err  string // the input a refusal names, and its message
+		input, err  string
 	}{
 		{name: "no limit"},
 		{name: "the smallest rate alone", rate: 1},
@@ -365,7 +357,7 @@ func TestCheckSenderLimitRefusesEachSenderMessageInputByItsPath(t *testing.T) {
 				name                string
 				rate, burst         *int
 				wantRate, wantBurst int
-				input, err          string // %[1]s is the prefix
+				input, err          string
 			}{
 				{name: "unset"},
 				{name: "a rate alone", rate: n(4), wantRate: 4},

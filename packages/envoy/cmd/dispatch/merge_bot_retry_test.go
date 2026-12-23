@@ -90,7 +90,6 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 		case "/repos/" + repo + "/installation", "/app/installations/1":
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": 1, "permissions": permissions})
 		case "/app":
-			// The staging read keeps only the push runs the bot's App started, so it asks who that is.
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": 42, "slug": "retry-policy"})
 		case "/app/installations/1/access_tokens":
 			w.WriteHeader(http.StatusCreated)
@@ -154,7 +153,6 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// First prove the boot's enabled policy admits this actual HTTP record.
 	enabledBoot, err := resolveBootConfig(bootEnvironment(map[string]string{"DISPATCH_MERGE_BOT_RETRY_RECORD": "on"}))
 	if err != nil {
 		t.Fatal(err)

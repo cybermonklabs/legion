@@ -20,7 +20,6 @@ var (
 	observedAt = time.Date(2026, 12, 7, 11, 21, 0, 0, time.UTC)
 )
 
-// everyFieldRun is a check run with every field set, as a webhook or a read gives one.
 func everyFieldRun(id int64) cievidence.CheckRun {
 	return cievidence.CheckRun{
 		ID: id, AppID: 15368, AppSlug: "github-actions", Name: "envoy-go (leg 5)",
@@ -33,7 +32,6 @@ func everyFieldRun(id int64) cievidence.CheckRun {
 	}
 }
 
-// everyFieldStatus is a commit status with every field set, in state.
 func everyFieldStatus(context string, id int64, state cievidence.StatusState) cievidence.Status {
 	return cievidence.Status{
 		ID: id, Context: context, State: state, CreatedAt: observedAt.Add(time.Duration(id) * time.Second),
@@ -90,7 +88,6 @@ func TestTheEvidenceCheckCarriesEveryFieldResultsCIReads(t *testing.T) {
 	}
 }
 
-// fieldAt is the field of value at path, its names joined by '.', and whether it has one.
 func fieldAt(value reflect.Value, path string) (reflect.Value, bool) {
 	for _, name := range strings.Split(path, ".") {
 		value = value.FieldByName(name)
@@ -233,8 +230,6 @@ func TestAReadAnswerCarriesItsBoundaryAndReadTime(t *testing.T) {
 			t.Errorf("runs %d and %d share one read point, want one of its own each", runs[i-1].ID, run.ID)
 		}
 	}
-	// The boundary orders the answer against what the record holds: a differing completion the
-	// record took at the boundary is settled by it, one taken after it is not.
 	differing := completed
 	differing.Conclusion = cievidence.ConclusionFailure
 	differing.Seq = answer.Read.Boundary

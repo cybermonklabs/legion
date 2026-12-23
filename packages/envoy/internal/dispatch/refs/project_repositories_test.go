@@ -158,8 +158,6 @@ func TestProjectRepositoriesRefuseAProjectWithAChainTheWalkCannotFinish(t *testi
 	}
 }
 
-// newProjectRepositoriesGround is a database holding the projects WID, whose default repository
-// is acme/widgets, and OTH, with none, and what each of statements writes besides.
 func newProjectRepositoriesGround(t *testing.T, statements ...string) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)

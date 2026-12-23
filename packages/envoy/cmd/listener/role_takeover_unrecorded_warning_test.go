@@ -20,7 +20,6 @@ func TestARefusedTakeoverClaimIsLoggedOnceAMinuteForEachRole(t *testing.T) {
 	var logs logtest.Buffer
 	logger := logging.NewWithWriter("test", &logs)
 	refused := takeoverUnrecordedError{previous: "ses_previous", err: errors.New("nats: maximum bytes exceeded")}
-	// The entries this row writes go at its end, so a second run (-count) starts as the first did.
 	t.Cleanup(func() {
 		w := &takeoverUnrecordedWarnings
 		w.mu.Lock()
@@ -30,7 +29,6 @@ func TestARefusedTakeoverClaimIsLoggedOnceAMinuteForEachRole(t *testing.T) {
 			delete(w.held, role)
 		}
 	})
-	// The three refusals come at one moment of the route's clock, inside one minute.
 	now := time.Now()
 	warnTakeoverUnrecorded(logger, now, "role-warned", "ses_claimant", refused)
 	warnTakeoverUnrecorded(logger, now, "role-warned", "ses_claimant", refused)

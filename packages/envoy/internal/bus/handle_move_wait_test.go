@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// handleMoveClient is a client owning the stream on the test's server, and a bucket handle opened
-// on its first connection as the listener opens its stores' (EnsureKeyValue), which no reconnect
-// hook moves.
 func handleMoveClient(t *testing.T) (*Client, KeyValue) {
 	t.Helper()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithReplicas(1))
@@ -35,8 +32,6 @@ func handleMoveClient(t *testing.T) (*Client, KeyValue) {
 	return client, kv
 }
 
-// requireUnsentLoss fails the row unless err is the loss of a read on a handle of a connection the
-// client has replaced: ErrRequestLostWithConnection, unsent (watchedOn).
 func requireUnsentLoss(t *testing.T, err error) {
 	t.Helper()
 	if !errors.Is(err, ErrRequestLostWithConnection) || !RequestUnsent(err) {
@@ -137,8 +132,6 @@ func TestAFailedRunOfTheHooksEndsTheWaitForAHandlesMove(t *testing.T) {
 	}
 }
 
-// waitsForHandleMove reports whether the goroutine id waits in awaitHandleMoved for a run of the
-// reconnect hooks to end, with its trace.
 func waitsForHandleMove(id uint64) (string, bool) {
 	header := fmt.Sprintf("goroutine %d [", id)
 	for _, trace := range goroutinetest.Traces() {

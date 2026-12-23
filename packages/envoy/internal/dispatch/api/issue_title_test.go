@@ -48,8 +48,6 @@ func TestIssueTitlesAreCappedOnCreateAndRetitle(t *testing.T) {
 		return len(decodeBody[[]issue](t, response))
 	}
 
-	// 1,000 two-byte characters, padded with spaces the trim removes: at the limit in UTF-16
-	// units, twice it in bytes.
 	atLimit := strings.Repeat("é", contracts.IssueTitleMax)
 	created := create("  " + atLimit + "  ")
 	if created.Title != atLimit {

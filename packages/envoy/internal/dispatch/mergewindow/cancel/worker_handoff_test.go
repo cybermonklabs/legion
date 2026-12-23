@@ -36,8 +36,6 @@ func TestDestroyedEventAcrossWorkersHasSingleWorkerRequestBudget(t *testing.T) {
 		t.Fatalf("first snapshot returned %v, want a later due time", next)
 	}
 	r.requirePosts()
-	// At the deferred due time the cold second worker passes first, and must claim and send
-	// nothing; the owner then works its own event at that same time.
 	r.clock.Set(next)
 	waiting := due(t, r.db.Pool, next)
 	two.Pass(t.Context())

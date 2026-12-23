@@ -7,15 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
-// session_title.go holds the one reading of a Legion session's title. Both halves of the rule
-// that places an issue in a tree ask it — the read of the issues that carry phase work
-// (phase_work.go: the metrics' whole read of a project reads it over the whole log,
-// PhaseWorkKeys, and their narrow read and the Legion board for the issues each can place,
-// PhaseWorkOf) and the metrics' own window reads — so it lives here, beside the walk, rather than
-// in either reader.
-
-// The two shapes a Legion session titles itself (packages/pi-legion/src/session-title.ts): a
-// phase worker or a root architect names its role and its issue, a controller names its project.
 const (
 	legionTitlePrefix     = "Legion "
 	legionTitleSeparator  = " · "
@@ -25,12 +16,9 @@ const (
 // SessionTitle is what a session's title says the session is: a role working one issue, one of
 // Legion's six or a role the deployment defines, or a project's controller.
 type SessionTitle struct {
-	Role string
-	// Issue is the issue the role works; a root architect's is its tree's root.
-	Issue string
-	// Project is a controller's project; empty for a phase worker.
-	Project string
-	// Controller is whether this is the project's controller session.
+	Role       string
+	Issue      string
+	Project    string
 	Controller bool
 }
 

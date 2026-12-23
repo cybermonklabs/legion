@@ -34,7 +34,6 @@ func TestTheDocumentSubcommandsInstallTheStoresSchema(t *testing.T) {
 		t.Fatalf("add the claim type to the store: %v", err)
 	}
 
-	// Each run starts from the file's schema, which the hook also puts back once the test is over.
 	pmdoctest.UseBlockSchema(t, file)
 	var out bytes.Buffer
 	opened, ok := openMigrated(ctx, "backfill-block-ids", databaseURL, &out)
@@ -66,7 +65,6 @@ func TestBackfillFilesRunsOnAStoreWhoseSchemaThisBuildCannotInstall(t *testing.T
 			now(), '{"kind": "system", "id": "subcommand-schema-test"}'::jsonb, 0)`, pmdoc.BuiltSchemaVersion()); err != nil {
 		t.Fatalf("add a claim type no build renders to the store: %v", err)
 	}
-	// A refused install installs nothing; the hook puts the file's schema back should one install.
 	pmdoctest.UseBlockSchema(t, decodeSchema(t, pmdoc.SchemaJSON()))
 
 	var refusal bytes.Buffer

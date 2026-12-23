@@ -15,18 +15,14 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 )
 
-// memoryStore keeps the clock and state as the bucket would, refusing a state write whose clock
-// revision is not the current one. No write deletes a record.
 type memoryStore struct {
-	clock    clockEntry
-	marks    map[string]storedMark
-	writes   map[string]int
-	age      time.Duration
-	refuse   bool
-	putError error
-	afterPut func()
-	// clockFails answers the next clock write with an error; clockLands says that write still
-	// landed, its answer lost.
+	clock                  clockEntry
+	marks                  map[string]storedMark
+	writes                 map[string]int
+	age                    time.Duration
+	refuse                 bool
+	putError               error
+	afterPut               func()
 	clockFails, clockLands bool
 }
 
@@ -115,9 +111,6 @@ func scrape(met *metrics.Registry) string {
 	return recorder.Body.String()
 }
 
-// steps steps p n times, each after the bubble's clock moves by every. synctest.Sleep moves the
-// bubble's clock and then waits until every other goroutine of the bubble is blocked; that wait
-// panics outside a bubble, so a call outside synctest.Test fails.
 func steps(p *Producer, n int, every time.Duration) {
 	for range n {
 		synctest.Sleep(every)
@@ -374,8 +367,6 @@ func TestStateIsRefreshedBeforeHalfTheBucketAge(t *testing.T) {
 		p.step(t.Context())
 		key := sessionKey("active")
 		every := stepEvery(Tick)
-		// The session is first absent at the first step past the live window, and its absence is
-		// written again once half the bucket's age has passed since that write.
 		absentAt := int(5*time.Minute/every) + 1
 		steps(p, absentAt+int(time.Hour/every)-1, every)
 		if store.writes[key] != 2 {

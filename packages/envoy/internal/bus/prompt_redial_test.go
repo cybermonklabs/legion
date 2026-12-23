@@ -99,9 +99,6 @@ func TestPromptReconnectSetsTheConnectionsRedialWaits(t *testing.T) {
 	}
 }
 
-// appliedRedialSettings is a connection's options with settings applied over the bus's own, and
-// fails the test unless they hold a redial callback exactly when prompt is set, and otherwise
-// keep the second every other connection waits.
 func appliedRedialSettings(t *testing.T, settings connectOpts, prompt bool) nats.Options {
 	t.Helper()
 	const name = "prompt-redial-test"
@@ -120,8 +117,6 @@ func appliedRedialSettings(t *testing.T, settings connectOpts, prompt bool) nats
 	return opts
 }
 
-// requireDrawnRedialWait fails the test unless wait lies inside the range promptRedialWait draws
-// pass's wait from.
 func requireDrawnRedialWait(t *testing.T, pass int, wait time.Duration) {
 	t.Helper()
 	low := promptRedialWait(pass, func(int64) int64 { return 0 })

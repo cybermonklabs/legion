@@ -26,8 +26,6 @@ import (
 func TestASessionThatStopsAndResumesTakesItsMessageExactlyOnce(t *testing.T) {
 	t.Parallel()
 	rig := newRelayRigPatient(t)
-	// The store's own goroutines read its clock too (knownSessionRig's clock says which), so the
-	// test moves it under listenerClock's lock.
 	clock := &listenerClock{now: time.Now()}
 	known := openKnownSessionsOn(t, rig.harness.client.Conn, clock.Now)
 	rig.deps.known = known
@@ -45,20 +43,14 @@ func TestASessionThatStopsAndResumesTakesItsMessageExactlyOnce(t *testing.T) {
 	if probed := first.probed.Load(); probed != 1 {
 		t.Fatalf("the plugin was probed %d times, want once", probed)
 	}
-	// The message sent while it was there is relayed and answered now, so the one received
-	// after the resume below can only be the message stored while it was stopped.
 	frames := first.receive(t, 1)
 	if frames[0].item.EventID != connected.EventID {
 		t.Fatalf("the connected session took %s, want the message just sent, %s",
 			frames[0].item.EventID, connected.EventID)
 	}
-	// The stop below deletes the consumer, which the registration after it creates again, so the
-	// ack the session's done makes is in the consumer's state file first.
 	awaitAcked(t, rig.consumers, sessionID, frames[0].seq)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 
-	// The session shuts down cleanly: its plugin deregisters and its process, and with it the
-	// connection holding its relay subject, goes away.
 	clock.Advance(time.Minute)
 	rig.deregister(t, sessionID, "")
 	first.close()
@@ -81,9 +73,6 @@ func TestASessionThatStopsAndResumesTakesItsMessageExactlyOnce(t *testing.T) {
 			stopped.LastSeen, record.LastSeen, stopped.raw)
 	}
 
-	// It runs again under the same id, on a new NATS connection, which is a new epoch: the
-	// registration makes its consumer again from the point the stop recorded, and the relay hands
-	// it what it never acknowledged.
 	second := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	rig.register(t, sessionID, map[string]any{"delivery": map[string]any{"consumer": true, "epoch": "epoch-2"}})
 	resumed := second.receive(t, 1)
@@ -93,8 +82,6 @@ func TestASessionThatStopsAndResumesTakesItsMessageExactlyOnce(t *testing.T) {
 	}
 
 	rig.noneThroughMarker(t, second, sessionID)
-	// A copy the server would send again after its ack wait is one it still holds pending; this one
-	// is acknowledged.
 	awaitAcked(t, rig.consumers, sessionID, resumed[0].seq)
 	t.Logf("the stop-and-resume test took %s", time.Since(started).Round(time.Second))
 }

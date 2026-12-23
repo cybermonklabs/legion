@@ -7,12 +7,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// pgTextsearchVersion creates the extension pg_textsearch and holds no other statement.
-// A search of the present ranks its keyword half by BM25 through its bm25 index access method.
 const pgTextsearchVersion = 20261208053027
 
-// pgTextsearchExtversion answers the version pg_extension records for pg_textsearch in store's
-// database, and "" where the database has no pg_textsearch.
 func pgTextsearchExtversion(t *testing.T, store *Store) string {
 	t.Helper()
 	var version string

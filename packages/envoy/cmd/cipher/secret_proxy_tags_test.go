@@ -42,7 +42,6 @@ func TestCreateAndRetagWriteTheProxyTags(t *testing.T) {
 			t.Fatalf("NARROWED_KEY's tags = %v, want exactly %v", got, want)
 		}
 
-		// API_KEY holds a tag of nearly every kind a retag can write, and a set the broker loads.
 		held := policytest.TypeSecret("API_KEY", "ada@example.com", policy.TierHuman, policy.TypeGitHubApp, "").Tags
 		held[policy.TagRollbackGuard] = policy.RollbackGuardValue
 		held[policy.TagRequesters] = "ada@example.com"
@@ -52,8 +51,6 @@ func TestCreateAndRetagWriteTheProxyTags(t *testing.T) {
 		held[policy.TagJudge] = "600"
 		held[policy.TagGuidance] = "grant for the release job"
 		store.put(t, "API_KEY", held, policytest.TypeValue(policy.TypeGitHubApp))
-		// with is the tags held, with tags written over them and the kinds' guard after the
-		// requesters list, as a secret behind the proxy holds it.
 		with := func(tags map[string]string) map[string]string {
 			out := maps.Clone(held)
 			maps.Copy(out, tags)

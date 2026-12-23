@@ -42,8 +42,6 @@ func TestTheProjectCensusCountsADocumentPastTheBoundAsAClassOfItsOwn(t *testing.
 	if err != nil {
 		t.Fatalf("take the project census: %v", err)
 	}
-	// The issue was seeded with no node, so it reads missing; only the two kinds past the bound are
-	// held here.
 	for _, kind := range census {
 		if kind.Kind != graphstore.KindArtifact && kind.Kind != graphstore.KindComment {
 			if kind.PastBound != 0 {

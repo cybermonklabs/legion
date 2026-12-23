@@ -10,11 +10,8 @@ import (
 )
 
 type Options struct {
-	// Retired is each id the approved spec removed, which no node may hold again (R1). nil checks
-	// no id: the files hold no history, so only the approved spec can say which ids were removed.
 	Retired []string
 
-	// ModelCode looks up well-formed models selectors in the caller's manifest. nil skips the lookup.
 	ModelCode CodeTests
 }
 
@@ -100,28 +97,19 @@ func Judge(files map[string][]byte, o Options) (Tree, []Problem) {
 	return tree, problems
 }
 
-// validator is the state of one Validate: the kind and the first position of each id, the
-// relations the loop finder walks, each id that a check serves, that a statement names as its
-// parent and that another statement serves, read once so that a statement's rules read no list of
-// the tree, and the problems found so far.
 type validator struct {
 	tree      Tree
-	kinds     map[string]string // id -> kindOf its first node
+	kinds     map[string]string
 	first     map[string]Position
 	retired   map[string]bool
 	edges     map[string][]edge
-	checked   map[string]bool // each id that a check serves
-	parents   map[string]bool // each id that a statement names as its parent
-	servedBy  map[string]bool // each id that a statement other than itself serves
+	checked   map[string]bool
+	parents   map[string]bool
+	servedBy  map[string]bool
 	problems  []Problem
 	modelCode CodeTests
 }
 
-// relationRule is one relation that a node of one kind sets: its member, and the kinds of node that
-// it may name. Each is a named value below, the one rule of its relation, which Validate reads in
-// the files and the approved reader in the approved spec (relationFault); a rule is read by its
-// name, so a misspelt one does not compile, where a misspelt key of a map would read no kind and
-// refuse every such relation.
 type relationRule struct {
 	member string
 	kinds  []string
@@ -138,9 +126,6 @@ var (
 
 type ruleKind int
 
-// The kinds of problem that Validate gives. numRuleKinds counts them, so each new kind is a place
-// of ruleKinds, which ProblemKinds lists, and the table test of the lines that print a problem
-// (cmd/spec-check) fails until it has a row.
 const (
 	ruleDoubledID ruleKind = iota
 	ruleBadID
@@ -202,9 +187,6 @@ func (v *validator) problem(pos Position, node string, kind ruleKind, args ...an
 	v.problems = append(v.problems, idProblem(pos, node, fmt.Sprintf(ruleKinds[kind], args...)))
 }
 
-// ids judges the id of every node, and records the kind and the first position of each, in file
-// and line order, so a doubled id names the first place that holds it. An id that is not of the
-// schema's shape (an empty one among them) is the schema's problem, and passes here.
 func (v *validator) ids() {
 	type held struct {
 		id, kind string
@@ -237,9 +219,6 @@ func (v *validator) ids() {
 	}
 }
 
-// target judges one relation of node to the node id names, which must be of one of the kinds
-// wanted: missing-target when the files hold no such node. A reference that is not an id is the
-// schema's problem, and passes here.
 func (v *validator) target(pos Position, node, attribute, id string, wanted ...string) bool {
 	if !isIDShape(id) {
 		return false
@@ -310,7 +289,6 @@ func (v *validator) check(c Check) {
 		case missing(c.Test.Runner) || missing(c.Test.Selector):
 			v.problem(c.Pos, c.ID, ruleNoTest)
 		case c.Test.Selector == "":
-			// An absent selector is the schema's problem.
 		case c.Test.Runner == "go":
 			if _, _, err := ParseSelector(c.Test.Selector); err != nil {
 				v.problem(c.Pos, c.ID, ruleBadSelector, "go", "<import path> <TopLevelTestName>")
@@ -337,30 +315,18 @@ func (v *validator) check(c Check) {
 	v.code(c.Pos, c.ID, "failing example", c.FailingExample)
 }
 
-// sentenceSpace is each character that Python's \s matches, the white space at which ste-lint, the
-// ASD-STE100 program of R49, splits a line into its sentences: the ASCII white space, the
-// separators of Unicode (U+00A0 and U+202F among them), U+001C to U+001F and U+0085. Go's \s is
-// ASCII alone and leaves out \v.
 const sentenceSpace = `\s\v\x{1c}-\x{1f}\x{85}\p{Z}`
 
-// sentenceEnd is the end of a sentence that more text follows: ".", "!" or "?", then white space,
-// where ste-lint splits a line into its sentences. A dot inside a word, such as the one of 1.2 or
-// Node.js, ends no sentence.
 var sentenceEnd = regexp.MustCompile(`[.!?][` + sentenceSpace + `]+[^` + sentenceSpace + `]`)
 
 func hasWord(s string) bool {
 	return strings.IndexFunc(s, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) >= 0
 }
 
-// missing reports whether s is a text that is present and holds no letter or digit. An absent text
-// ("") is the schema's problem.
 func missing(s string) bool {
 	return s != "" && !hasWord(s)
 }
 
-// isIDShape reports whether id has the schema's shape of an id (slug, the pattern of the schema's
-// id). Validate reads a relation, and judges an id, only when it has; the schema refuses each
-// other one.
 func isIDShape(id string) bool {
 	return slug.MatchString(id)
 }

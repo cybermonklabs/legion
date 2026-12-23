@@ -14,25 +14,13 @@ import (
 func (startup *startupState) startOutbox() {
 	ctx, natsClient, database := startup.ctx, startup.natsClient, startup.database
 	broker, met := startup.broker, startup.met
-	// The outbox runs only with NATS, so a process with NATS disabled never publishes
-	// (outboxPublisher stays nil, and /healthz reports outbox_publisher false). outboxStopped is
-	// closed once its Run has returned - its last batch recorded and its hold released - which
-	// shutdown waits for before it closes the pool; it stays nil with no outbox.
 	var outboxPublisher *outbox.Outbox
 	var outboxStopped chan struct{}
-	// The API server's writer of an issue message, which the outbox posts the message about the
-	// events a role did not take with (outbox.Deps.PostIssueMessage). The outbox starts before the
-	// API server is registered (routes.New, in prepareServer), so it reads the writer from here
-	// once that has happened, and a post before it fails and is tried again on the post's own
-	// back-off.
 	postSystemMessage := &startup.postSystemMessage
 	outboxPublishFailures := met.NewCounter(
 		"envoy_dispatch_outbox_publish_failures_total",
 		"Destinations of an outbox publish attempt that were not reached, by reason: denied (the server refused the send under the connection's own publish permissions), refused (NATS refuses it however often it is retried), unanswered (NATS took the forward and the stream did not acknowledge the copy it stored, which is the whole of a forward's answer) or failed (every other failure)",
 	)
-	// The holds beside the failures: a role-routed event whose holder is not answering is waiting
-	// for that session, with nothing sent and nothing failed, so it is counted here rather than
-	// under the publish failures an operator alerts on (outbox.Deps.RoleForwardsHeld).
 	outboxRoleForwardsHeld := met.NewCounter(
 		"envoy_dispatch_outbox_role_forwards_held_total",
 		"Role forwards an event's holder resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)",
@@ -60,7 +48,6 @@ func (startup *startupState) startOutbox() {
 		deps.Metrics = met
 		outboxPublisher = outbox.New(deps)
 		outboxStopped = make(chan struct{})
-		// Held duty.
 		go func() {
 			defer close(outboxStopped)
 			outboxPublisher.Run(ctx)
@@ -70,8 +57,6 @@ func (startup *startupState) startOutbox() {
 	startup.outboxStopped = outboxStopped
 }
 
-// roleHolderDeps uses the supplied store and, with NATS, the listeners' holder windows.
-// The publisher and write-recipient resolver use separate database pools.
 func (startup *startupState) roleHolderDeps(database *store.Store) outbox.Deps {
 	deps := outbox.Deps{Store: database}
 	if startup.natsClient != nil {

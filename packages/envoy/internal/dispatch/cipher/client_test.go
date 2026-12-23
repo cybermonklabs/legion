@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// capturedRequest snapshots what the client actually put on the wire, so a subtest can assert
-// on method, path (including querystring), the bearer header carrying Dispatch's ServiceAccount
-// token, and the body byte-for-byte.
 type capturedRequest struct {
 	Method  string
 	Path    string
@@ -30,8 +27,6 @@ type capturedRequest struct {
 	Browser []string
 }
 
-// serveCapturing starts a broker double that records the inbound request and answers with the
-// given status and body.
 func serveCapturing(t *testing.T, status int, response string) (*httptest.Server, *capturedRequest) {
 	t.Helper()
 	return serveCapturingAnswer(t, func(w http.ResponseWriter) {
@@ -41,9 +36,6 @@ func serveCapturing(t *testing.T, status int, response string) (*httptest.Server
 	})
 }
 
-// serveCapturingAnswer is serveCapturing answering with what write writes: its status, its
-// headers and its body, such as the broker's own answer a test replays
-// (unreadablekeysettest.Answer.Write).
 func serveCapturingAnswer(t *testing.T, write func(http.ResponseWriter)) (*httptest.Server, *capturedRequest) {
 	t.Helper()
 	captured := &capturedRequest{}
@@ -62,8 +54,6 @@ func serveCapturingAnswer(t *testing.T, write func(http.ResponseWriter)) (*httpt
 	return server, captured
 }
 
-// tokenFile writes token to a file of the test's own directory and answers its path: the
-// projected ServiceAccount token file a client reads its bearer from.
 func tokenFile(t *testing.T, token string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "token")
@@ -475,8 +465,6 @@ func TestCapabilitiesReadTheMetadataOnceAndKeepWhatItRead(t *testing.T) {
 			t.Fatalf("the broker was read %d times for two asks, want 1", reads)
 		}
 
-		// The window run out, as it does seconds later in a live process, and the broker
-		// redeployed with BROKER_DISPATCH_SIGNIN unset.
 		body = withDevice
 		client.metadata.until = time.Now().Add(-time.Second)
 		if got := client.Capabilities(context.Background()); got != (Capabilities{DeviceGrant: true}) {

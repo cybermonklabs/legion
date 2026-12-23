@@ -2,25 +2,6 @@
 
 package main
 
-// relay_socket_live_test.go holds rows 1-10 of the relay socket (relay_socket.go), and row 5b, an
-// owner's Reset, against what a deployment runs:
-//
-//   - nats-server at testnats.HubImage whose only users are the two edge replicas', each holding
-//     natsgrant.Edge for its machine id, and Dispatch's, holding natsgrant.Dispatch, which creates
-//     the stream and publishes each row's messages; there is no session user and no no_auth_user.
-//     These are the lists core.EdgePermissions and core.DispatchPermissions wrap
-//     (infra/core's TestEdgePermissionsAreTheEdgeGrant holds the first pair equal);
-//   - two envoy-listener processes in edge mode, serving the one project PRIV: replica A holds the
-//     session's registration, so its consumer and its relay, and replica B serves its relay socket;
-//   - broker tokens from the real broker (internal/cipher/ciphertest, BROKER_TEST_DATABASE_URL)
-//     whose access tokens live 30 s, traded from a device login a person approved, with the
-//     broker's project check answered by projectaccesstest. Rows 7, 9 and 10 alone need an answer
-//     the test changes, and take it from ciphertokentest's stand-in.
-//
-// The binary is built with its sockets' check every second (relaySocketCheckBuild), so a row waits
-// for one tick and the broker's live answer, which is reused for at most
-// ciphertoken.AffirmativeCacheTTL.
-
 import (
 	"crypto/ecdsa"
 	"encoding/json"
@@ -55,48 +36,29 @@ import (
 )
 
 const (
-	// relayLiveProject is the project both replicas serve, and the one every token lists.
-	relayLiveProject = "PRIV"
-	// relayLiveA and relayLiveB are the two replicas' machine ids, and relayLiveDispatch
-	// Dispatch's.
-	relayLiveA        = "edge-a"
-	relayLiveB        = "edge-b"
-	relayLiveDispatch = "edge-dispatch"
-	// relayLivePerson and relayLiveOtherPerson are the two people whose device logins the rows
-	// trade with: restricted members, each named on PRIV's access list.
+	relayLiveProject     = "PRIV"
+	relayLiveA           = "edge-a"
+	relayLiveB           = "edge-b"
+	relayLiveDispatch    = "edge-dispatch"
 	relayLivePerson      = "ada@example.com"
 	relayLiveOtherPerson = "bob@example.com"
-	// relayLiveTokenLife is BROKER_ACCESS_TOKEN_SECONDS for every row.
-	relayLiveTokenLife = 30 * time.Second
-	// relayLiveCheck is the sockets' check interval the binary is built with.
-	relayLiveCheck = time.Second
-	// relayLiveCloseBound is how long after the broker's answer changes an open socket may take to
-	// close: one check, the broker's live answer reused for at most AffirmativeCacheTTL, and a
-	// second for the close to reach the client.
-	relayLiveCloseBound = relayLiveCheck + ciphertoken.AffirmativeCacheTTL + time.Second
+	relayLiveTokenLife   = 30 * time.Second
+	relayLiveCheck       = time.Second
+	relayLiveCloseBound  = relayLiveCheck + ciphertoken.AffirmativeCacheTTL + time.Second
 )
 
-// relayLiveRig is one row's deployment: the server and Dispatch's client on it (edgeLiveHub), the
-// broker, and the two edge replicas.
 type relayLiveRig struct {
 	edgeLiveHub
 	binary string
-	// broker is the real broker, nil on a rig whose replicas ask stub. access is its project
-	// check's Dispatch stand-in, and proxy the address the replicas call the broker at, which a
-	// row closes to stop the broker for them.
 	broker *ciphertest.Rig
 	access *projectaccesstest.Server
 	proxy  *httptest.Server
 	stub   *ciphertokentest.StubBroker
-	// a and b are the two replicas: a holds the sessions' registrations, b serves their sockets.
-	a, b *listenerProcess
+	a, b   *listenerProcess
 }
 
-// relayLiveOptions changes what newRelayLiveRig starts.
 type relayLiveOptions struct {
-	// stub asks ciphertokentest's stand-in about every token in place of the real broker.
-	stub bool
-	// edgeProjects is ENVOY_EDGE_PROJECTS, relayLiveProject by default, comma-separated.
+	stub         bool
 	edgeProjects string
 }
 
@@ -154,8 +116,6 @@ func newRelayLiveRig(t *testing.T, options relayLiveOptions) *relayLiveRig {
 	return rig
 }
 
-// requireNoViolation fails the row naming every permissions violation the server logged, as kind
-// and subject.
 func (r *relayLiveRig) requireNoViolation(t *testing.T) {
 	t.Helper()
 	if found := r.violations(t); len(found) > 0 {
@@ -163,31 +123,22 @@ func (r *relayLiveRig) requireNoViolation(t *testing.T) {
 	}
 }
 
-// relayLiveSession is one session of a person's machine: the key its device login and every
-// token traded from it are bound to, and the client that signs a proof of that key for each
-// request.
 type relayLiveSession struct {
-	id     string
-	key    *ecdsa.PrivateKey
-	signer *http.Client
-	// login is the broker client the device login ran through, credential the launcher
-	// credential its approval minted, machine its token pair, and renewed when that pair was last
-	// issued; nil on a stub rig's session.
+	id         string
+	key        *ecdsa.PrivateKey
+	signer     *http.Client
 	login      *ciphertest.Client
 	credential string
 	machine    *oauth2.Token
 	renewed    time.Time
 }
 
-// newSession is a session whose requests are signed with a key of its own, and no device login.
 func newRelayLiveSession(t *testing.T, id string) *relayLiveSession {
 	t.Helper()
 	key := ciphertest.NewSigningKey(t)
 	return &relayLiveSession{id: id, key: key, signer: &http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport), Timeout: 30 * time.Second}}
 }
 
-// stubAnswer is ciphertokentest's stand-in's live answer for a token of s acting for person: it
-// lists projects, is bound to s's key, names no hold and lives an hour.
 func stubAnswer(t *testing.T, s *relayLiveSession, person string, projects ...string) ciphertoken.Introspection {
 	t.Helper()
 	jkt, err := proof.Thumbprint(&s.key.PublicKey)
@@ -200,7 +151,6 @@ func stubAnswer(t *testing.T, s *relayLiveSession, person string, projects ...st
 	}
 }
 
-// login is session id of person's machine, whose device login person approved.
 func (r *relayLiveRig) login(t *testing.T, id, person string) *relayLiveSession {
 	t.Helper()
 	session := newRelayLiveSession(t, id)
@@ -221,7 +171,6 @@ func (r *relayLiveRig) login(t *testing.T, id, person string) *relayLiveSession 
 	return session
 }
 
-// tradeAnswer is what the broker answered a trade: the token and its expiry, or the refusal.
 type tradeAnswer struct {
 	status      int
 	token       string
@@ -229,8 +178,6 @@ type tradeAnswer struct {
 	description string
 }
 
-// trade trades the session's device login for a token of the session listing relayLiveProject,
-// renewing the login's own token first when it is near its 30 s end.
 func (r *relayLiveRig) trade(t *testing.T, s *relayLiveSession) tradeAnswer {
 	t.Helper()
 	if time.Since(s.renewed) > relayLiveTokenLife/2 {
@@ -271,7 +218,6 @@ func (r *relayLiveRig) trade(t *testing.T, s *relayLiveSession) tradeAnswer {
 		expires: asked.Add(time.Duration(answer.ExpiresIn) * time.Second), description: answer.Description}
 }
 
-// mustTrade is trade, failing the row unless the broker minted the token.
 func (r *relayLiveRig) mustTrade(t *testing.T, s *relayLiveSession) tradeAnswer {
 	t.Helper()
 	answer := r.trade(t, s)
@@ -281,7 +227,6 @@ func (r *relayLiveRig) mustTrade(t *testing.T, s *relayLiveSession) tradeAnswer 
 	return answer
 }
 
-// revoke ends token at the broker, as Dispatch relays a person's revoke.
 func (r *relayLiveRig) revoke(t *testing.T, token string) {
 	t.Helper()
 	form := url.Values{"token": {token}, "client_id": {oauthwire.ExchangeClientID}}
@@ -302,9 +247,6 @@ func (r *relayLiveRig) revoke(t *testing.T, token string) {
 	}
 }
 
-// revokeLogin ends s's device login at the broker, as Dispatch relays an owner's Reset or a
-// removal from the project's list: the person's revoke of the machine login they approved, which
-// ends every token traded from it.
 func (r *relayLiveRig) revokeLogin(t *testing.T, s *relayLiveSession, person string) {
 	t.Helper()
 	if status, body := r.broker.UI(t, http.MethodPost, "/v1/launcher-credentials/"+s.credential+"/revoke-by-approver", map[string]any{"approver": person}); status != http.StatusOK {
@@ -312,8 +254,6 @@ func (r *relayLiveRig) revokeLogin(t *testing.T, s *relayLiveSession, person str
 	}
 }
 
-// call sends one request to replica edge as session s presenting token, signed as its real client
-// signs one, and answers the status and the body.
 func (r *relayLiveRig) call(t *testing.T, s *relayLiveSession, edge *listenerProcess, token, method, path, body string) (int, string) {
 	t.Helper()
 	request, err := http.NewRequest(method, "http://127.0.0.1:"+strconv.Itoa(edge.port)+path, strings.NewReader(body))
@@ -333,10 +273,6 @@ func (r *relayLiveRig) call(t *testing.T, s *relayLiveSession, edge *listenerPro
 	return response.StatusCode, string(answer)
 }
 
-// register registers s on replica A with token at epoch, so A holds its consumer and relays it. It
-// advertises the delivery modes of a session whose conversation takes messages (deliveryModes), as
-// a plugin does once something writes into its conversation: a probed session that advertises none
-// answers a plain send no_receiver (sendHandler), and these rows want connected.
 func (r *relayLiveRig) register(t *testing.T, s *relayLiveSession, token, epoch string) {
 	t.Helper()
 	body, err := json.Marshal(deliveryModes(map[string]any{
@@ -353,7 +289,6 @@ func (r *relayLiveRig) register(t *testing.T, s *relayLiveSession, token, epoch 
 	}
 }
 
-// upgradeCapture keeps the request the DPoP transport signed, instead of sending it.
 type upgradeCapture struct{ last *http.Request }
 
 func (c *upgradeCapture) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -361,8 +296,6 @@ func (c *upgradeCapture) RoundTrip(r *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
 }
 
-// dial opens s's relay socket on replica edge with token, answering the socket, nil when the
-// upgrade was refused, and the upgrade's response.
 func (r *relayLiveRig) dial(t *testing.T, s *relayLiveSession, edge *listenerProcess, token string) (*relaySocketClient, *http.Response, error) {
 	t.Helper()
 	origin := "127.0.0.1:" + strconv.Itoa(edge.port)
@@ -384,8 +317,6 @@ func (r *relayLiveRig) dial(t *testing.T, s *relayLiveSession, edge *listenerPro
 	return startRelaySocketClient(t, conn), response, nil
 }
 
-// open opens s's socket on replica B with token and subscribes its relay subject, as the client
-// does, returning once a ping sent after the sub has its pong: once the subscription is held.
 func (r *relayLiveRig) open(t *testing.T, s *relayLiveSession, token string) *relaySocketClient {
 	t.Helper()
 	client, response, err := r.dial(t, s, r.b, token)
@@ -404,7 +335,6 @@ func (r *relayLiveRig) open(t *testing.T, s *relayLiveSession, token string) *re
 	return client
 }
 
-// publish stores a message to s's agent subject as Dispatch's user, and answers it.
 func (r *relayLiveRig) publish(t *testing.T, session string) contracts.Envelope {
 	t.Helper()
 	subject := contracts.LegacyAgentSubject(session)
@@ -415,7 +345,6 @@ func (r *relayLiveRig) publish(t *testing.T, session string) contracts.Envelope 
 	return item
 }
 
-// envelopeOf is the envelope a msg frame carries.
 func envelopeOf(t *testing.T, frame relayFrameRead) contracts.Envelope {
 	t.Helper()
 	if frame.Op != "msg" {
@@ -428,15 +357,11 @@ func envelopeOf(t *testing.T, frame relayFrameRead) contracts.Envelope {
 	return item
 }
 
-// answer answers a msg frame received and then done, as a session that wrote it does.
 func answer(client *relaySocketClient, frame relayFrameRead) {
 	client.pub(frame.Reply, relayReplyReceived)
 	client.pub(frame.Reply, relayReplyDone)
 }
 
-// requireClosed waits up to within for the server to close client with code and reason, passing
-// over the frames it sends meanwhile, and answers when the close arrived; what names the change
-// the close follows, which a failure repeats.
 func requireClosed(t *testing.T, client *relaySocketClient, within time.Duration, code int, reason, what string) time.Time {
 	t.Helper()
 	deadline := time.After(within)
@@ -493,7 +418,6 @@ func TestARelaySocketCarriesFramesAndReceiptsUnderTheEdgeGrant(t *testing.T) {
 		case again := <-client.frames:
 			t.Fatalf("the message %s was sent again %s after it was answered done: %s", sent.EventID, time.Since(answered).Round(time.Millisecond), again.raw)
 		case err := <-client.closed:
-			// The token's 30 s ended; the client reopens with a fresh one, as it does.
 			var closed *websocket.CloseError
 			if !errors.As(err, &closed) || closed.Code != relaySocketCloseExpired {
 				t.Fatalf("the socket closed %v while the row watched for the frame again, want only its token's expiry", err)
@@ -528,8 +452,6 @@ func TestARelaySocketRefusesAnotherSessionsSubjects(t *testing.T) {
 			t.Errorf("a sub to %s was answered nothing in time, want err %s", subject, relayErrSubjectNotGranted)
 		}
 	}
-	// The frame names an event of the token's project, which the edge's rule passes to this
-	// socket (edgeFrameVerdict), so only the socket's subscriptions keep it away.
 	stray := &natsgo.Msg{Subject: bus.DeliverSubject(other), Reply: bus.RelayReplyPrefix + "stray.1", Data: []byte(`{"stray":true}`),
 		Header: natsgo.Header{bus.RelayHeaderSubject: {"notifications.dispatch.issue." + relayLiveProject + "." + relayLiveProject + "-1.comment.created"}}}
 	if err := rig.dispatch.Connection().PublishMsg(stray); err != nil {

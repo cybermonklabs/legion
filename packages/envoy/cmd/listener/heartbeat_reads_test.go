@@ -1,8 +1,5 @@
 package main
 
-// The JetStream API requests and key-value publishes an unchanged heartbeat sends, read off the
-// wire by subject.
-
 import (
 	"encoding/json"
 	"fmt"
@@ -62,21 +59,6 @@ func TestAnUnchangedHeartbeatReadsNoConsumerAndNoStream(t *testing.T) {
 	}
 }
 
-// newQuietCauseCase is newCauseCase on a listener that, once built, sends no request of its own
-// within backgroundReadsHeld, as newQuietKnownSessionRig holds its listener: each cache watcher
-// on its connection reads its bucket's stream no sooner than that after each read, the role claim
-// watcher makes no scheduled read of its bucket, and the bus client's keeper and its read of the
-// deployed subjects wait as long, so a heartbeat's window on the wire holds what the heartbeat
-// sent. The listener takes its machine's durable binding once its watchers are replaced, and the
-// case's wire follows every JetStream API request and every key-value publish of the account.
-//
-// Each registration's wire marks (causeWire.syncRig) fence the listener's main connection, which
-// its session, interest, role claim and known-session stores share; its session-consumer
-// connection, which makes its consumer calls and its relay's pulls; and the test's view of the
-// session consumers, which awaitPulled reads through. So each window a registration opens and
-// closes (registerOnWire) holds every request those connections sent between its two marks: none
-// sent before the first is counted as the registration's, and none the registration sent arrives
-// after the second.
 func newQuietCauseCase(t *testing.T, cfg causeRigConfig) *causeCase {
 	t.Helper()
 	url := testnats.URL(t)
@@ -96,10 +78,6 @@ func newQuietCauseCase(t *testing.T, cfg causeRigConfig) *causeCase {
 	return &causeCase{url: url, a: rig, wire: wire}
 }
 
-// heartbeatRequests is what wire carried from from to the end of its log, by kind: each
-// key-value publish by its subject, each leader read of a bucket's stream (STREAM.MSG.GET) and each
-// direct get by the key subject it names, and every other request by its own subject. A pull
-// request of consumer is the session relay's and is counted apart, in pulls.
 func heartbeatRequests(t *testing.T, wire *causeWire, from int, consumer string) (requests map[string]int, pulls int) {
 	t.Helper()
 	named := func(data []byte) string {
@@ -122,8 +100,6 @@ func heartbeatRequests(t *testing.T, wire *causeWire, from int, consumer string)
 		case strings.HasPrefix(subject, "$JS.API.STREAM.MSG.GET."):
 			requests["leader read "+named(data)]++
 		case strings.HasPrefix(subject, "$JS.API.DIRECT.GET."):
-			// A direct get of a subject's last message names it after the stream
-			// ($JS.API.DIRECT.GET.<stream>.<subject>), and any other in its body.
 			if _, last, found := strings.Cut(strings.TrimPrefix(subject, "$JS.API.DIRECT.GET."), "."); found {
 				requests["direct get "+last]++
 			} else {
@@ -136,10 +112,6 @@ func heartbeatRequests(t *testing.T, wire *causeWire, from int, consumer string)
 	return requests, pulls
 }
 
-// unchangedHeartbeatRequests is what one unchanged heartbeat of sessionID sends: the update of its
-// entry, the two leader reads of its known-session record, a direct get and a conditional write of
-// the claim of each of renewed (store.Registry.RenewRoleClaims), and a leader read of the claim of
-// each of lanes, the controller roles of the notice lanes it follows (store.Registry.ReadLaneHolders).
 func unchangedHeartbeatRequests(sessionID string, renewed, lanes []string) map[string]int {
 	want := map[string]int{
 		"write " + testnats.KVSubject(bus.SessionBucket, sessionID):            1,
@@ -156,9 +128,6 @@ func unchangedHeartbeatRequests(sessionID string, renewed, lanes []string) map[s
 	return want
 }
 
-// requireHeartbeatRequests sends s's heartbeat, which must take the unchanged path, and requires
-// its window on the wire to hold no CONSUMER.INFO, no STREAM.INFO, and exactly want; it answers
-// the heartbeat's answer and what the window held.
 func requireHeartbeatRequests(t *testing.T, c *causeCase, s *causeSession, what string, want map[string]int) (subscribeAnswer, map[string]int) {
 	t.Helper()
 	answer := c.register(t, s, what, wantUnchangedPath)
@@ -186,8 +155,6 @@ func requireHeartbeatRequests(t *testing.T, c *causeCase, s *causeSession, what 
 	return answer, got
 }
 
-// readsRowRole is the row of a session holding one role: its claim is taken, the next
-// registration stores the role's lane on the row, and each heartbeat after renews the claim.
 func readsRowRole(t *testing.T) {
 	const role = "heartbeat-reads-role"
 	c := newQuietCauseCase(t, causeRigConfig{})
@@ -203,9 +170,6 @@ func readsRowRole(t *testing.T) {
 	}
 }
 
-// readsRowRepository is the row of a session following a GitHub repository no event of which the
-// stream holds: the first registration's lookup (unwiredRepositoryWarning) is kept by the
-// listener's cache (repositoryWarningCache), whose answer each heartbeat after it is warned from.
 func readsRowRepository(t *testing.T) {
 	const topic = "notifications.github.acme.reads.pr.>"
 	const warning = "no GitHub event for acme/reads"
@@ -229,10 +193,6 @@ func readsRowRepository(t *testing.T) {
 	}
 }
 
-// readsRowUncaptured is the row of a session following a topic no subject the listener holds
-// captures (rollTopic, which this build compiles no subject for): the full path reads the deployed
-// subjects again before it warns of it, and each unchanged heartbeat warns of it from the held
-// subjects with no read.
 func readsRowUncaptured(t *testing.T) {
 	if bus.StreamCaptures(rollTopic) {
 		t.Fatalf("this build compiles a subject capturing %s; the row needs a topic no subject the listener holds captures", rollTopic)
@@ -249,10 +209,6 @@ func readsRowUncaptured(t *testing.T) {
 	}
 }
 
-// readsRowControllerLanes is the row of a session that holds the controller roles of two projects
-// and follows both their notice lanes, which its request names and, once it holds both claims, its
-// stored row too. Each heartbeat renews both claims and reads each lane's claim from the role
-// bucket's leader once, for the request and the row together.
 func readsRowControllerLanes(t *testing.T) {
 	roles := []string{contracts.ControllerRoleToken("hbreadsa"), contracts.ControllerRoleToken("hbreadsb")}
 	lanes := make([]string, 0, len(roles))

@@ -36,24 +36,18 @@ func TestSweeperTickExpiresPendingRequestsAndMachineLogins(t *testing.T) {
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
 
-	// An overdue pending request: PendingTTL negative backdates pending_expires_at into the past
-	// at creation time, so it is immediately eligible for the sweep.
 	m.PendingTTL = -time.Hour
 	overdue, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
 	if err != nil || overdue.State != "pending" {
 		t.Fatalf("Create(overdue) = %+v, %v, want state pending", overdue, err)
 	}
 
-	// A second enrollment's own overdue pending request, to pin that Wake fires once PER request
-	// leaving pending, not once per tick.
 	enr2, key2 := newEnrollment(t, m.Store, "session", "box-b-"+t.Name(), new(fixtureOperator), nil)
 	overdue2, err := m.Create(ctx, enr2, signRequest(t, m, key2, "need it too", "DEEL_API_KEY"), "")
 	if err != nil || overdue2.State != "pending" {
 		t.Fatalf("Create(overdue2) = %+v, %v, want state pending", overdue2, err)
 	}
 
-	// A request still inside its deadline: must be left alone and never woken. A third,
-	// distinct enrollment avoids coalescing onto overdue's own pending row for the same secret.
 	enr3, key3 := newEnrollment(t, m.Store, "session", "box-c-"+t.Name(), new(fixtureOperator), nil)
 	m.PendingTTL = time.Hour
 	fresh, err := m.Create(ctx, enr3, signRequest(t, m, key3, "not yet", "DEEL_API_KEY"), "")
@@ -61,8 +55,6 @@ func TestSweeperTickExpiresPendingRequestsAndMachineLogins(t *testing.T) {
 		t.Fatalf("Create(fresh) = %+v, %v, want state pending", fresh, err)
 	}
 
-	// An overdue pending machine login, inserted directly (machine.Service's own login flow is
-	// exercised by the machine package's own tests; this only needs a row ExpirePending sweeps).
 	loginRecordID := "login-" + t.Name()
 	if _, err := m.Store.Pool.Exec(ctx, `insert into credential_requests (id, body, kind, approver, expires_at) values ($1,'body','launcher_credential',$2,$3)`,
 		loginRecordID, fixtureOperator, time.Now().Add(-time.Hour)); err != nil {
@@ -372,7 +364,6 @@ func TestCreateWritesNothingOnAnEnrollmentTheSweepEnded(t *testing.T) {
 			ctx := context.Background()
 			sweeper := &Sweeper{Enrollments: enrollments(t, m.Store), Machine: m, MachineLogins: machineLogins(t, m), OAuth: oauthstore.New(m.Store.Pool)}
 			replay := m.Replay
-			// Create calls Replay after it reads the enrollment and before it writes.
 			m.Replay = func(ctx context.Context, jti string, expires time.Time) (bool, error) {
 				if _, err := m.Store.Pool.Exec(ctx, `update enrollments set lease_expires_at = now() - interval '1 second' where id=$1`, enr); err != nil {
 					return false, err
@@ -404,8 +395,6 @@ func TestCreateWaitsOutTheSweepItRaces(t *testing.T) {
 	if err != nil || granted.GrantID == nil {
 		t.Fatalf("Create(AUTO_TOKEN) = %+v, %v, want a grant", granted, err)
 	}
-	// The lock holders and the watcher each get a connection of their own, outside the pool Create
-	// and the sweep draw on.
 	connect := func() *pgx.Conn {
 		t.Helper()
 		conn, err := pgx.ConnectConfig(ctx, m.Store.Pool.Config().ConnConfig)
@@ -417,7 +406,6 @@ func TestCreateWaitsOutTheSweepItRaces(t *testing.T) {
 	}
 	watch := connect()
 
-	// Create's write transaction begins and waits on the advisory lock it takes first.
 	advisory := connect()
 	holdAdvisory, err := advisory.Begin(ctx)
 	if err != nil {
@@ -436,10 +424,6 @@ func TestCreateWaitsOutTheSweepItRaces(t *testing.T) {
 	}()
 	createPID := storetest.AwaitLockWaiters(t, watch, holdAdvisory, 1)[0]
 
-	// The lease lapses between the two transactions' now(), the clock enrollment_lease_live reads:
-	// after the start of Create's, which still reads it live and so waits for the sweep below
-	// rather than refusing at once, and before the start of the sweep's, which begins after this
-	// update and reads it lapsed. pg_stat_activity names when Create's transaction began.
 	if tag, err := watch.Exec(ctx, `update enrollments set lease_expires_at = started + (clock_timestamp() - started) / 2
 		from (select xact_start as started from pg_stat_activity where pid = $2) create_tx where id = $1`, enr, int32(createPID)); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("lapse the lease between Create's transaction and the sweep's = %v, %v; want one enrollment updated", tag, err)
@@ -462,7 +446,6 @@ func TestCreateWaitsOutTheSweepItRaces(t *testing.T) {
 	}()
 	sweepPID := storetest.AwaitLockWaiters(t, watch, holdGrant, 1)[0]
 
-	// Create's write goes on and reaches the enrollment the sweep holds; then the sweep commits.
 	if err := holdAdvisory.Rollback(ctx); err != nil {
 		t.Fatalf("release the advisory lock: %v", err)
 	}

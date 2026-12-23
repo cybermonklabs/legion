@@ -30,23 +30,14 @@ func TestMain(m *testing.M) {
 	os.Exit(storetest.Main(m))
 }
 
-// testChannels are the channels the listener under test listens on: the delivery hub's three, the
-// one deployment where three channels share a connection (api/delivery_live_hub.go).
 var testChannels = []string{"delivery_changes", "delivery_freshness", "dispatch_events"}
 
-// fakeStart is where the fake clock of a listener or hub under test stands until the row moves it.
 var fakeStart = time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
 
-// testBackoff is the fixed wait before each redial of a listener or hub under test, in place of
-// RedialBackoff, whose jitter puts the redial at a moment no row knows.
 const testBackoff = time.Second
 
-// listenerNote is one notification a listener under test reported.
 type listenerNote struct{ channel, payload string }
 
-// listenerProbe records what a Listener under test does: each dial, each connection a dial
-// returned, each OnConnected and each notification. clock is the fake its listener runs on
-// (listener), standing at fakeStart until the row moves it.
 type listenerProbe struct {
 	dials     atomic.Int32
 	connected chan struct{}
@@ -64,15 +55,6 @@ func newListenerProbe() *listenerProbe {
 	}
 }
 
-// listener is a Listener that dials with dial and reports to the probe, on the probe's fake clock
-// at production's DialTimeout, ListenIdle and PingTimeout, with a fixed backoff of testBackoff.
-// Every wait the listener makes - its dial's deadline, its LISTEN's deadline, the idle period, the
-// ping's deadline, the close's and the backoff - is then a timer on the fake, which ends only when
-// the row moves the fake past it: a row that leaves the fake where it stands sees no ping and no
-// redial however slow the machine, and a row about the ping or the redial sees its timer armed at
-// a moment it knows and moves the fake there, so no row waits out an idle period or a backoff on
-// the wall clock. What the backoff is for every caller that sets none is RedialBackoff's own test,
-// and the test of a listener returning while it backs off sets a wait of its own.
 func (p *listenerProbe) listener(dial func(context.Context) (*pgx.Conn, error)) *Listener {
 	return &Listener{
 		Dial:     p.dialing(dial),
@@ -89,7 +71,6 @@ func (p *listenerProbe) listener(dial func(context.Context) (*pgx.Conn, error)) 
 	}
 }
 
-// dialing is dial, counted and recorded by the probe.
 func (p *listenerProbe) dialing(dial func(context.Context) (*pgx.Conn, error)) func(context.Context) (*pgx.Conn, error) {
 	return func(ctx context.Context) (*pgx.Conn, error) {
 		p.dials.Add(1)
@@ -110,7 +91,6 @@ func (p *listenerProbe) notify(channel, payload string) {
 	}
 }
 
-// lastConn is the connection the listener's latest successful dial returned.
 func (p *listenerProbe) lastConn(t *testing.T) *pgx.Conn {
 	t.Helper()
 	p.mu.Lock()
@@ -121,8 +101,6 @@ func (p *listenerProbe) lastConn(t *testing.T) *pgx.Conn {
 	return p.conns[len(p.conns)-1]
 }
 
-// waitConnected waits for OnConnected, bounded by the test binary's deadline; a wait that gives up
-// prints how many dials the listener had made.
 func (p *listenerProbe) waitConnected(t *testing.T, when string) {
 	t.Helper()
 	testwait.Until(t, "OnConnected "+when, func() (string, bool) {
@@ -140,8 +118,6 @@ func (p *listenerProbe) waitNote(t *testing.T, when string) listenerNote {
 	return testwait.Receive(t, "OnNotify: "+when, p.notes)
 }
 
-// runListener runs listener until the returned cancel is called or the test ends; done closes
-// once Run has returned. The test's cleanup waits for Run to return once its context has ended.
 func runListener(t *testing.T, probe *listenerProbe, listener *Listener) (context.CancelFunc, <-chan struct{}) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -158,18 +134,12 @@ func runListener(t *testing.T, probe *listenerProbe, listener *Listener) (contex
 	return cancel, done
 }
 
-// emptyStore is a store on an empty database of the test's own (storetest.Empty), opened with
-// store.Open and never migrated: LISTEN, NOTIFY and pg_stat_activity read no table, so a test that
-// uses nothing else neither makes nor clones the package's migrated template. The store is closed
-// before the database is dropped.
 func emptyStore(t *testing.T) *store.Store {
 	t.Helper()
 	database, err := store.Open(context.Background(), storetest.Empty(t))
 	if err != nil {
 		t.Fatalf("open the empty database: %v", err)
 	}
-	// Registered after storetest.Empty's drop, so it runs before it: the drop finds no connection
-	// of the store's pool left.
 	t.Cleanup(database.Pool.Close)
 	return database
 }
@@ -189,8 +159,6 @@ func terminateBackend(t *testing.T, database *store.Store, pid uint32) {
 	}
 }
 
-// waitBackendGone waits until Postgres no longer lists the backend pid in the test's database, so
-// a backend of another test's database that took the pid since is not counted.
 func waitBackendGone(t *testing.T, database *store.Store, pid uint32) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("backend %d to leave pg_stat_activity after the listener returned", pid), func() (int, bool) {
@@ -203,7 +171,6 @@ func waitBackendGone(t *testing.T, database *store.Store, pid uint32) {
 	})
 }
 
-// databaseNow is the database's own clock, the one pg_stat_activity dates a statement's start on.
 func databaseNow(t *testing.T, database *store.Store) time.Time {
 	t.Helper()
 	var now time.Time
@@ -213,12 +180,6 @@ func databaseNow(t *testing.T, database *store.Store) time.Time {
 	return now
 }
 
-// waitForPings waits for the backend pid to run n pings that began after since, on the database's
-// own clock. Each ping is a statement of its own and moves the backend's query_start, so the
-// distinct starts pg_stat_activity shows beside "-- ping" are pings the backend ran; a loaded
-// machine can only make a read miss some, and the wait then longer. A connection the listener
-// replaced is closed, its backend gone from the test's database, so the read fails rather than
-// count the replacement's pings.
 func waitForPings(t *testing.T, database *store.Store, pid uint32, since time.Time, n int) {
 	t.Helper()
 	pings := map[int64]bool{}
@@ -236,15 +197,6 @@ func waitForPings(t *testing.T, database *store.Store, pid uint32, since time.Ti
 	})
 }
 
-// pingThroughIdlePeriods moves the probe's fake through n idle periods of a listener whose
-// connection's backend is pid, the first ending at idleDue, and returns the deadline of the idle
-// wait armed after the last. Each time, it waits until the listener has armed its idle wait for
-// that deadline, reads the database's clock, moves the fake there, and waits for a ping the backend
-// began after that reading (waitForPings), so after the ping before it: each of the n is a statement
-// the backend ran. The ping proves the connection at the deadline the fake stands at, so the next
-// idle wait ends one DefaultListenIdle on. The fake never reaches a ping's deadline, PingTimeout past
-// the idle deadline: the next move waits until the next idle wait is armed, which the ping's answer
-// comes before.
 func pingThroughIdlePeriods(t *testing.T, database *store.Store, probe *listenerProbe, pid uint32, idleDue time.Time, n int) time.Time {
 	t.Helper()
 	for ping := 1; ping <= n; ping++ {
@@ -257,10 +209,6 @@ func pingThroughIdlePeriods(t *testing.T, database *store.Store, probe *listener
 	return idleDue
 }
 
-// blindingProxy forwards each TCP connection it accepts to target until blind is called. From then
-// on the connections it already holds forward nothing, and neither side of them is closed, so each
-// looks open to both ends and stays silent: a half-open connection. A connection it accepts after
-// blind forwards as usual.
 type blindingProxy struct {
 	listener net.Listener
 	target   string
@@ -312,7 +260,6 @@ func (p *blindingProxy) serve() {
 	}
 }
 
-// blind stops every connection the proxy holds from forwarding, closing neither side.
 func (p *blindingProxy) blind() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -333,7 +280,6 @@ func (p *blindingProxy) close() {
 	}
 }
 
-// gatedWriter forwards writes until its gate is set, then holds every write until the proxy closes.
 type gatedWriter struct {
 	to     io.Writer
 	gate   *atomic.Bool
@@ -348,7 +294,6 @@ func (w gatedWriter) Write(b []byte) (int, error) {
 	return w.to.Write(b)
 }
 
-// proxiedDial dials the test database through proxy.
 func proxiedDial(database *store.Store, proxy *blindingProxy) func(context.Context) (*pgx.Conn, error) {
 	config := database.Pool.Config().ConnConfig
 	config.DialFunc = func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -382,8 +327,6 @@ func TestTheListenerKeepsAHealthyIdleConnection(t *testing.T) {
 	probe.waitConnected(t, "first connection")
 	pid := probe.lastConn(t).PgConn().PID()
 
-	// The LISTEN proved the connection where the fake stands, so the first idle wait ends one
-	// ListenIdle on.
 	idleDue := pingThroughIdlePeriods(t, database, probe, pid, probe.clock.Now().Add(DefaultListenIdle), 3)
 	probe.clock.AwaitArmedAt(t, "the idle wait after the third ping, on the first connection", idleDue)
 	if dials := probe.dials.Load(); dials != 1 {
@@ -426,8 +369,6 @@ func TestTheListenerReplacesAHalfOpenConnection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the empty database: %v", err)
 	}
-	// Registered after storetest.Empty's drop, so it runs before it: the drop finds no connection
-	// of the store's pool left.
 	t.Cleanup(database.Pool.Close)
 	proxy := newBlindingProxy(t, databaseAddress(database))
 	probe := newListenerProbe()
@@ -443,9 +384,6 @@ func TestTheListenerReplacesAHalfOpenConnection(t *testing.T) {
 		t.Fatalf("notification through the proxy = %+v, want delivery_changes with an empty payload", note)
 	}
 
-	// The LISTEN and the notification proved the connection at start, where the fake stands, so
-	// the idle wait ends one ListenIdle on. Seen armed, it is the read that the listener still
-	// waits on its first connection, the only one it has dialed.
 	idleDue := start.Add(DefaultListenIdle)
 	fake.AwaitArmedAt(t, "the idle wait on the first connection", idleDue)
 	if dials := probe.dials.Load(); dials != 1 {
@@ -457,8 +395,6 @@ func TestTheListenerReplacesAHalfOpenConnection(t *testing.T) {
 	fake.AwaitArmedAt(t, "the deadline of the ping on the half-open connection", pingDue)
 	fake.Set(pingDue)
 
-	// The backoff, seen armed, is the read that the listener gave the half-open connection up: it
-	// closed that connection before it backed off, and it dials again only once the backoff ends.
 	redialDue := pingDue.Add(listener.backoffFor(1))
 	fake.AwaitArmedAt(t, "the backoff before the redial", redialDue)
 	if !first.IsClosed() {
@@ -497,7 +433,7 @@ func TestTheListenerGivesUpADialThatOutlastsItsBound(t *testing.T) {
 	database := emptyStore(t)
 	probe := newListenerProbe()
 	hung := make(chan struct{})
-	first := true // Only the listener's goroutine dials.
+	first := true
 	listener := probe.listener(func(ctx context.Context) (*pgx.Conn, error) {
 		if first {
 			first = false
@@ -540,9 +476,6 @@ func TestTheListenerPassesEachPayloadUnchanged(t *testing.T) {
 		{channel: "delivery_freshness", payload: freshness},
 		{channel: "dispatch_events", payload: ""},
 	}
-	// A marker sent after them, on a channel the listener names: Postgres delivers notifications
-	// in the order their transactions committed, so anything else that reached OnNotify comes
-	// before the marker, however slowly a loaded machine delivers it.
 	marker := listenerNote{channel: "dispatch_events", payload: "marker"}
 	notifyChannel(t, database, "delivery_unheard", "never reported")
 	for _, note := range append(sent, marker) {
@@ -575,10 +508,6 @@ func TestAListenerOnOneChannelWithoutAnOnConnectedHearsThatChannelAlone(t *testi
 	}
 	runListener(t, probe, listener)
 
-	// The LISTEN has to stand before a notification can reach it, and this listener reports no
-	// connection, so the row reads it from Postgres: the listener's backend idle with the LISTEN as
-	// its last statement, which the backend reports only once that statement has committed. The
-	// one notification sent after that is the first the listener hears.
 	testwait.Until(t, "the listener's backend idle after its LISTEN", func() (string, bool) {
 		probe.mu.Lock()
 		dialed := len(probe.conns)
@@ -603,9 +532,6 @@ func TestAListenerOnOneChannelWithoutAnOnConnectedHearsThatChannelAlone(t *testi
 	}
 
 	notifyChannel(t, database, "delivery_changes", "")
-	// A marker on the one channel, sent after it: Postgres delivers notifications in the order
-	// their transactions committed, so a note of the other channel, had the listener heard it,
-	// comes before the marker, however slowly a loaded machine delivers it.
 	notifyChannel(t, database, "dispatch_doc_changed", "marker")
 	if note := probe.waitNote(t, "the marker on the one channel"); note != (listenerNote{channel: "dispatch_doc_changed", payload: "marker"}) {
 		t.Fatalf("OnNotify heard %+v before the marker: delivery_changes, which the listener does not name, or a notification heard twice", note)

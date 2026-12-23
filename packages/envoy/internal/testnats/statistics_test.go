@@ -65,25 +65,14 @@ func TestTheClustersStatisticsAreHeldOnceEveryMemberHoldsEveryMembersStatistics(
 	}
 }
 
-// recordPair names one running member's record of one running member: the observer's record of
-// the member, the observer's record of itself among them.
 type recordPair struct{ observer, member string }
 
-// statisticsMask is a test's reader of each member's records for metaReady. Each read is the
-// member's own records, read afresh (peerRecords), except that it withholds statistics from the one
-// record withhold last selected, whatever STATSZ the observer has had. It names the observer by its
-// server name, not by its *natsserver.Server, since AwaitReady can restart a mute member as a
-// server of its own. Before withhold it withholds nothing.
 type statisticsMask struct {
 	withheld atomic.Pointer[recordPair]
 }
 
-// withhold withholds the statistics of pair's record from every later read, in place of the record
-// it selected before.
 func (m *statisticsMask) withhold(pair recordPair) { m.withheld.Store(&pair) }
 
-// read is srv's records (peerRecords), with statistics withheld from the selected record when srv
-// is its observer and has a record of its member.
 func (m *statisticsMask) read(srv *natsserver.Server) (map[string]peerRecord, error) {
 	records, err := peerRecords(srv)
 	if err != nil {
@@ -105,8 +94,6 @@ func (m *statisticsMask) read(srv *natsserver.Server) (map[string]peerRecord, er
 // fields, is recordsIn's error. Each row reads a map of its own that holds its one stand-in record.
 func TestARecordHoldsStatisticsOnlyWithItsConfigurationAndItsStatistics(t *testing.T) {
 	t.Parallel()
-	// nodeInfo stands in for nats-server's nodeInfo (server/server.go:391-412, v2.15.1) with the
-	// fields recordsIn reads, of the same names and types.
 	type nodeInfo struct {
 		name    string
 		offline bool

@@ -90,9 +90,6 @@ func TestASessionsReplyGrantAdmitsItsOwnReplySubjectsAlone(t *testing.T) {
 		inbox + ".1",
 		inbox + ".ses_one",
 	}
-	// A second reply subject of the session's own, published after the others: one connection's
-	// publishes reach a subscriber in the order they were sent, so the watcher hearing it next is
-	// the proof that none of the others reached it before it.
 	marker := bus.SessionReplySubject(inbox, "ses_one")
 	for _, subject := range append(append([]string{own}, others...), marker) {
 		if err := session.Publish(subject, []byte("done")); err != nil {
@@ -102,7 +99,6 @@ func TestASessionsReplyGrantAdmitsItsOwnReplySubjectsAlone(t *testing.T) {
 	if err := session.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the session: %v", err)
 	}
-	// No span of its own: the delivery can come late on a loaded machine with nothing wrong.
 	for _, want := range []string{own, marker} {
 		msg, err := heard.NextMsgWithContext(testwait.Context(t))
 		if err != nil || msg.Subject != want {

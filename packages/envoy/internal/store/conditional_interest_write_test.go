@@ -1,9 +1,3 @@
-// An interest row is read, merged, and stored under the revision that read answered
-// (putInterestAt). The window between the read and the write is what this file holds open:
-// another writer's row lands inside it, where the revision a planned write checks before the
-// write has already passed, so the conditional write itself is the only thing between that row
-// and the write built over it.
-
 package store
 
 import (
@@ -19,12 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-// racingInterestWrite runs a hook before the first write of an interest row reaches the bucket,
-// so the row that write is conditional on can be moved under it. The hook hangs on every call
-// that stores a value and not on the conditional one alone: a build whose write is unconditional
-// races the same way and is judged by what the bucket then holds. The hook's own write goes
-// through the bucket handle and is not hooked again, and the write itself is the real one: what
-// it suffers is the server's answer, not one this wrapper invented.
 type racingInterestWrite struct {
 	natsgo.KeyValue
 
@@ -65,10 +53,6 @@ func TestAnInterestWriteIsRefusedByARowStoredUnderTheRevisionItRead(t *testing.T
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
-	// coldRegistry's registry without its role bucket: no topic this write plans or stores names
-	// a controller notice lane, so neither the plan nor the write reads a role claim
-	// (ReadLaneHolders). The plan reads the seeded row through the watcher built here, which
-	// nothing starts, and the write goes through the racing one below.
 	_, kv := rawInterestBucket(t, conn)
 	still := clocktest.New(registryClockStart)
 	reg := &Registry{now: still.Now, timers: still, index: newSubjectIndex()}
@@ -130,10 +114,6 @@ func TestAMergingInterestWriteIsBuiltAgainOverARowStoredUnderTheRevisionItRead(t
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
-	// coldRegistry's registry without its role bucket or a watcher of its own: no topic this
-	// write merges names a controller notice lane, so it reads no role claim (ReadLaneHolders),
-	// and the one watcher it reads and writes through is the racing one below, which nothing
-	// starts.
 	_, kv := rawInterestBucket(t, conn)
 	still := clocktest.New(registryClockStart)
 	reg := &Registry{now: still.Now, timers: still, index: newSubjectIndex()}

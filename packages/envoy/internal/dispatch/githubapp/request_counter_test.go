@@ -29,7 +29,6 @@ func TestRequestCounterGroupsChangingRateHeaders(t *testing.T) {
 		left := remaining
 		remaining--
 		mu.Unlock()
-		// The third answer comes after a reset, and the fourth names no budget at all.
 		reset := "1765000000"
 		if left <= 4997 {
 			reset = "1765003600"
@@ -57,7 +56,6 @@ func TestRequestCounterGroupsChangingRateHeaders(t *testing.T) {
 	}
 	var counter RequestCounter
 	ctx := counter.Observe(t.Context(), "acme/web")
-	// Every answer the counter was handed, read beside it.
 	count, _ := ctx.Value(requestObserverKey{}).(func(RequestAnswer))
 	var answers []RequestAnswer
 	ctx = WithRequestObserver(ctx, func(answer RequestAnswer) {

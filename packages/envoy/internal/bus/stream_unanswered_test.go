@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// unansweredJetStream is a JetStream context that leaves a start's first stream reads and first
-// stream creates unanswered, as a server whose meta leader is changing leaves them: the request
-// never reaches the server and the caller is given the deadline its wait ran out with. Once the
-// unanswered sends are spent every later request reaches the real context, and the counts say how
-// many sends each request took. With refuseCreate set it answers every create with that error
-// instead, which is how a row tells a refusal from a lost request without asking a particular
-// server version to refuse anything.
 type unansweredJetStream struct {
 	nats.JetStreamContext
 	mu               sync.Mutex
@@ -31,8 +24,6 @@ type unansweredJetStream struct {
 	creates          int
 }
 
-// send records one send of a request and reports whether it reaches the server: it does not while
-// unanswered sends are left, and each such send spends one.
 func (js *unansweredJetStream) send(unanswered, sent *int) bool {
 	js.mu.Lock()
 	defer js.mu.Unlock()
@@ -61,15 +52,12 @@ func (js *unansweredJetStream) AddStream(cfg *nats.StreamConfig, opts ...nats.JS
 	return js.JetStreamContext.AddStream(cfg, opts...)
 }
 
-// refusal is the answer the context gives every create in place of the server's, or nil when the
-// server answers them.
 func (js *unansweredJetStream) refusal() error {
 	js.mu.Lock()
 	defer js.mu.Unlock()
 	return js.refuseCreate
 }
 
-// sent is how many stream reads and how many creates the start has sent through the context.
 func (js *unansweredJetStream) sent() (reads, creates int) {
 	js.mu.Lock()
 	defer js.mu.Unlock()
@@ -156,8 +144,6 @@ func TestAStreamReadTheServerNeverAnswersIsGivenUpOn(t *testing.T) {
 	js := streamTestJetStream(t)
 	lost := &unansweredJetStream{JetStreamContext: js, unansweredReads: 1 << 30}
 	cfg := parseConnectOptions([]ConnectOption(nil)).streamConfig()
-	// A window, not a wait: the server never answers the read, and the start must give up when this
-	// second ends, with context.DeadlineExceeded.
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 

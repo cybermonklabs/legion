@@ -8,55 +8,39 @@ import (
 
 // IssueSummary is the lightweight issue listing representation.
 type IssueSummary struct {
-	Key      string `json:"key"`
-	Title    string `json:"title"`
-	Status   string `json:"status"`
-	Priority *int   `json:"priority"`
-	// ResolvedPriority and PriorityFrom are Issue's.
-	ResolvedPriority *int     `json:"resolved_priority"`
-	PriorityFrom     *string  `json:"priority_from"`
-	Rank             string   `json:"rank"`
-	Labels           []string `json:"labels"`
-	Parent           *string  `json:"parent"`
-	BlockedBy        []string `json:"blocked_by"`
-	Needs            []string `json:"needs"`
-	// Advances and AdvancesRevision are Issue's: every listing row answers the same entries and
-	// the same revision the issue's own read answers.
-	Advances         []model.IssueAdvance `json:"advances"`
-	AdvancesRevision int64                `json:"advances_revision"`
-	// MovedAt and MovedBy are PriorityIssue's two cells of the move into `backlog` or `icebox`,
-	// by the same reading, and the listing answers them only under `?moved=true`: a listing
-	// without the key carries neither on any row and pays for no read of them. With it, a row
-	// standing in neither status, or whose events do not reach back to the move, carries neither
-	// as well, since a field the marshaller leaves out when empty is never null.
-	MovedAt    *time.Time            `json:"moved_at,omitempty"`
-	MovedBy    *model.Actor          `json:"moved_by,omitempty"`
-	Assignee   *string               `json:"assignee"`
-	Claim      *model.IssueClaim     `json:"claim"`
-	Components model.IssueComponents `json:"components"`
-	Route      *string               `json:"route"`
-	// Repo and ResolvedRepo are Issue's.
-	Repo         *string `json:"repo"`
-	ResolvedRepo *string `json:"resolved_repo"`
-	// DueDate is Issue's.
-	DueDate *string `json:"due_date"`
+	Key              string                `json:"key"`
+	Title            string                `json:"title"`
+	Status           string                `json:"status"`
+	Priority         *int                  `json:"priority"`
+	ResolvedPriority *int                  `json:"resolved_priority"`
+	PriorityFrom     *string               `json:"priority_from"`
+	Rank             string                `json:"rank"`
+	Labels           []string              `json:"labels"`
+	Parent           *string               `json:"parent"`
+	BlockedBy        []string              `json:"blocked_by"`
+	Needs            []string              `json:"needs"`
+	Advances         []model.IssueAdvance  `json:"advances"`
+	AdvancesRevision int64                 `json:"advances_revision"`
+	MovedAt          *time.Time            `json:"moved_at,omitempty"`
+	MovedBy          *model.Actor          `json:"moved_by,omitempty"`
+	Assignee         *string               `json:"assignee"`
+	Claim            *model.IssueClaim     `json:"claim"`
+	Components       model.IssueComponents `json:"components"`
+	Route            *string               `json:"route"`
+	Repo             *string               `json:"repo"`
+	ResolvedRepo     *string               `json:"resolved_repo"`
+	DueDate          *string               `json:"due_date"`
 	model.IssueRouteReach
-	CreatedBy         *model.Actor        `json:"created_by"`
-	CreatedAt         time.Time           `json:"created_at"`
-	UpdatedAt         time.Time           `json:"updated_at"`
-	ClosedAt          *time.Time          `json:"closed_at"`
-	LastSeq           int                 `json:"last_seq"`
-	RankRevision      *int64              `json:"rank_revision,omitempty"`
-	PrimaryArtifactID string              `json:"primary_artifact_id"`
-	OpenAsks          int                 `json:"open_asks"`
-	Progress          model.IssueProgress `json:"progress"`
-	// ComponentsReasonTree is the tree of the reason this issue's attachment gives for touching
-	// no component (Components.Reason, of mode `none`), present only for a caller that sent
-	// `Dispatch-Trees: 1`. It stands beside the row rather than inside its components because the
-	// components are the shape an event payload carries (model.Issue.Components) and no payload
-	// gains a field, and it stands last, so an answer to a caller that asked for no trees keeps
-	// its bytes. The issue's own read answers it under the same name (api's issueDetail).
-	ComponentsReasonTree DisplayTree `json:"components_reason_tree,omitempty"`
+	CreatedBy            *model.Actor        `json:"created_by"`
+	CreatedAt            time.Time           `json:"created_at"`
+	UpdatedAt            time.Time           `json:"updated_at"`
+	ClosedAt             *time.Time          `json:"closed_at"`
+	LastSeq              int                 `json:"last_seq"`
+	RankRevision         *int64              `json:"rank_revision,omitempty"`
+	PrimaryArtifactID    string              `json:"primary_artifact_id"`
+	OpenAsks             int                 `json:"open_asks"`
+	Progress             model.IssueProgress `json:"progress"`
+	ComponentsReasonTree DisplayTree         `json:"components_reason_tree,omitempty"`
 }
 
 // IssueSummaryPage is one page of GET /api/v1/issues?limit=&offset=: the issues at [offset,

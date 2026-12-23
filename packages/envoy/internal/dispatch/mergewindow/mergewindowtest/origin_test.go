@@ -73,8 +73,6 @@ func TestEachOriginIsItsTestsOwnCopy(t *testing.T) {
 	b.Clone(t)
 }
 
-// git runs git in dir, a directory of the test's, under o's whole environment, and answers its
-// trimmed output and its error: a refusal is an answer here, where Origin.Git fails the test.
 func git(o *mergewindowtest.Origin, dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir

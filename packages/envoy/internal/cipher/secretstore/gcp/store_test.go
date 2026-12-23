@@ -194,8 +194,6 @@ func TestGCPDescribeAndRead(t *testing.T) {
 	if _, err := store.Read(ctx, fakePrefix+"disabled", secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) {
 		t.Fatalf("Read(disabled) = %v, want ErrNotFound (FAILED_PRECONDITION)", err)
 	}
-	// Secret Manager would still answer its value; the store refuses it as Secrets Manager refuses
-	// a secret in its recovery window, so a grant made before the delete reads nothing after it.
 	if _, err := store.Read(ctx, fakePrefix+"expiring", secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) {
 		t.Fatalf("Read(expiring) = %v, want ErrNotFound: a secret scheduled for deletion is not readable", err)
 	}
@@ -450,21 +448,11 @@ func TestGCPBoundsItsRetriesAndKeepsAKeyFailureAnError(t *testing.T) {
 // raised by one; NewClient leaves the retry out of one of the three calls. Each fails this row.
 func TestNewClientRetriesEachMetadataCallWithinItsAttemptsAndBackoffCeilings(t *testing.T) {
 	const (
-		// standardAttempts is the AWS SDK standard retryer's attempts, which gcpMetadataAttempts
-		// copies so that a lasting outage fails a call within seconds on either store.
-		standardAttempts = 3
-		// firstCeiling and lastCeiling are NewClient's backoff: the first retry's pause is drawn
-		// up to firstCeiling, and each retry after it up to twice the ceiling before it, to at
-		// most lastCeiling.
+		standardAttempts          = 3
 		firstCeiling, lastCeiling = 200 * time.Millisecond, 2 * time.Second
-		// failWithin is the bound within which a call through a lasting UNAVAILABLE fails, which
-		// its pauses together may not pass.
-		failWithin = 10 * time.Second
-		// askBound is how many times the row asks one retryer before it gives up on its stopping:
-		// a retryer that answers past it retries without end.
-		askBound = 20
-		// retryersPerCall is how many fresh retryers the row asks of each call.
-		retryersPerCall = 10
+		failWithin                = 10 * time.Second
+		askBound                  = 20
+		retryersPerCall           = 10
 	)
 	if gcp.MetadataAttemptsForTest != standardAttempts {
 		t.Fatalf("a metadata call is made %d times through a lasting UNAVAILABLE, want the AWS SDK standard retryer's %d", gcp.MetadataAttemptsForTest, standardAttempts)
@@ -478,8 +466,6 @@ func TestNewClientRetriesEachMetadataCallWithinItsAttemptsAndBackoffCeilings(t *
 		}
 		ceilingsSum += ceilings[retry]
 	}
-	// The ceilings bound every draw, so their sum, a fact of the constants, is the most a call's
-	// pauses can come to: checked once here, it is the bound no draw below its ceiling can pass.
 	if ceilingsSum > failWithin {
 		t.Fatalf("the ceilings of a call's %d retries come to %v, past the %v within which it must fail", len(ceilings), ceilingsSum, failWithin)
 	}

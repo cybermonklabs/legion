@@ -45,14 +45,6 @@ func ParseCodeOwners(content string) CodeOwners {
 	return c
 }
 
-// codeOwnersPattern is the regular expression of a CODEOWNERS pattern, by gitignore's rules as
-// GitHub applies them (the rules github.com/hmarr/codeowners implements): a pattern with no slash
-// but a trailing one matches at any depth, as a leading `**/` does, and any other is anchored at
-// the root, a leading slash dropped; a trailing slash matches everything under a directory of
-// that name; `**` alone as a segment matches any run of segments; a last segment `*` matches one
-// path segment and nothing under it, while any other last segment matches a file of that name and
-// everything under a directory of that name; within a segment `*` matches any run of characters
-// but `/` and `?` one character but `/`; and `\` takes the next character as it is.
 func codeOwnersPattern(pattern string) string {
 	segments := strings.Split(pattern, "/")
 	if segments[0] == "" {

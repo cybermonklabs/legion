@@ -23,103 +23,26 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// This file is the split of search's buffer reads:
-// for a rare, a medium and a common word, in the every-project and the one-project form, on
-// main's side (the statements frozen in search_oracle_test.go) and on the head's, how many shared
-// buffers the keyword statement and the meaning statement read in each part of the plan - the
-// keyword arms' ranking, the keyword arms' reads of their matches, each meaning arm, and the page.
-//
-// The head's side is the weighted statements built from searchQueryBody and
-// searchQueryMeaningBody over search's own keyword legs (searchKeywordLegsSQL), each arm ranked by
-// ts_rank_cd: the bodies a search at a cut (searchAsOfQuery, searchAsOfMeaningQuery) and the
-// related-item check (relatedKeywordQuery, relatedMeaningQuery) run. A search of the present does
-// not run them: it ranks its keyword half by BM25 in a read of its own before its statement
-// (readBM25), which has no ranking in its keyword arms for this split to measure.
-//
-// One pipeline serves the seeded database and production alike, since the production read login
-// is reached through a command and not by a URL (packages/envoy/scripts/README.md, "The split of
-// search's buffer reads"):
-//
-//  1. TestSearchReadSplitScript, gated on DISPATCH_SEARCH_SPLIT_OUT, writes subjects.sql there:
-//     benchtime.Subjects' rules for the project, its issue's vector and model and the three
-//     words, as one psql script, and whether the embeddings project_key fill is done. Beside it,
-//     it writes subjects-read.sql, the production form of the same read (below, and
-//     search_split_production_test.go).
-//  2. psql runs subjects.sql, or the production form subjects-read.sql, against the database
-//     measured and writes subjects.json.
-//  3. TestSearchReadSplitScript, run again, reads subjects.json, prepares each statement once on
-//     a migrated database of its own to learn its parameter types, and writes split.sql (one psql
-//     script that explains every run), split.json (what each plan file it names is) and the
-//     production form split-read/ (one file for each explain, and list.tsv).
-//  4. psql runs split.sql against the database measured, which writes one JSON plan per run
-//     under plans/. Or, on production, each file of split-read/ is one run of the read login's
-//     command, which writes the plan file list.tsv names for it.
-//  5. TestSearchReadSplitReport, gated on DISPATCH_SEARCH_SPLIT_IN, reads that directory, prints
-//     every part's medians, spreads and match counts, and applies D8's rule. It also prints the
-//     joined meaning statement's plans (searchSplitJoinedFile), which no rule judges.
-//
-// The production form, and the report of the joined statement's plans beside the split, are
-// search_split_production_test.go's.
-//
-// The parser (searchSplitPlanOf, searchSplitOf) is written from the plans captured on a seeded
-// database under testdata/search_split, and TestTheSearchSplitFindsEveryArmOfACapturedPlan and
-// TestTheRankingIsTheKeywordArmsLessTheRankFreeArms read those fixtures in CI. The plans showed
-// two shapes D8 did not name: in the meaning statements the keyword arms are a union nested in the
-// arms' Append, and in the keyword statement Postgres pushes the visibility test over kinds into
-// each arm. So an arm is its own select's subtree, below any such wrapper, and the visibility test
-// stays in the page, where D8 puts it (searchSplitPlan.parts).
-
 const (
-	// searchSplitOutEnv names the directory TestSearchReadSplitScript writes subjects.sql,
-	// split.sql and split.json to, and reads subjects.json from. CI leaves it unset.
-	searchSplitOutEnv = "DISPATCH_SEARCH_SPLIT_OUT"
-	// searchSplitInEnv names the directory TestSearchReadSplitReport reads: the one the script
-	// was written to, after psql wrote the plans under it. CI leaves it unset.
-	searchSplitInEnv = "DISPATCH_SEARCH_SPLIT_IN"
-	// searchSplitRunsEnv is how many runs of each statement a side takes: 5 on the seeded database
-	// when unset, and 3 on production, which the production run sets.
-	searchSplitRunsEnv = "DISPATCH_SEARCH_SPLIT_RUNS"
-	// searchSplitDefaultRuns is the seeded database's number of runs a side.
+	searchSplitOutEnv      = "DISPATCH_SEARCH_SPLIT_OUT"
+	searchSplitInEnv       = "DISPATCH_SEARCH_SPLIT_IN"
+	searchSplitRunsEnv     = "DISPATCH_SEARCH_SPLIT_RUNS"
 	searchSplitDefaultRuns = 5
-	// searchSplitPassOverEnv is the words subjects-read.sql passes over, a comma list written into
-	// it as a text array: the production form's pass_over (searchSplitSubjectsQuery). Unset or
-	// empty passes over none.
 	searchSplitPassOverEnv = "DISPATCH_SEARCH_SPLIT_PASS_OVER"
-	// searchSplitReadDir is the production form's directory under the split's: one file for each
-	// explain, and list.tsv (writeSearchSplitRead).
-	searchSplitReadDir = "split-read"
+	searchSplitReadDir     = "split-read"
 )
 
-// searchSplitSubjects are subjects.json: what subjects.sql reads of the database measured.
 type searchSplitSubjects struct {
-	// Project is the project holding the most issues, which the one-project form binds as $2.
-	Project string `json:"project"`
-	// Issue is that project's most heavily linked issue, whose stored vector and model are
-	// QueryVector and Model, the meaning statement's $9 and $11 for every word.
+	Project     string `json:"project"`
 	Issue       string `json:"issue"`
 	Model       string `json:"model"`
 	QueryVector string `json:"query_vector"`
-	// Rare, Medium and Common are the three words, from Project's search_term_stats.
-	Rare   string `json:"rare"`
-	Medium string `json:"medium"`
-	Common string `json:"common"`
-	// Filled is embeddings_project_key_backfill's done, which decides the one-project form's
-	// meaning statement (meaningStatementFor).
-	Filled bool `json:"filled"`
+	Rare        string `json:"rare"`
+	Medium      string `json:"medium"`
+	Common      string `json:"common"`
+	Filled      bool   `json:"filled"`
 }
 
-// searchSplitSubjectsQuery is the one statement subjects.sql and subjects-read.sql read,
-// benchtime.Subjects' rules (benchtime/subjects.go) for the subjects the split reads, printing one
-// JSON object: the project holding the most issues; its issue with the most children and blockers
-// together; that issue's stored vector and model; the rarest word of the project in at least 100
-// of its items, the rarest in at least 1,000 and the commonest; and whether the embeddings
-// project_key fill is done. Every tie is broken as benchtime breaks it. Each name of the database
-// is written with its schema, as the production read login's rules ask.
-//
-// A word the rules choose that a public repository may not name (the plan's D8, "Production
-// words in a public repository") is passed over for the next word by the same rule: passOver is
-// a text array of such words, empty when none. subjects.sql reads it from psql's variable
-// (searchSplitSubjectsSQL), and subjects-read.sql writes the words in (searchSplitSubjectsRead).
 func searchSplitSubjectsQuery(passOver string) string {
 	return `with project as (
   select i.project_key as key from public.issues i group by i.project_key order by count(*) desc, i.project_key limit 1
@@ -148,8 +71,6 @@ select json_build_object(
 `
 }
 
-// searchSplitSubjectsSQL is subjects.sql, the seeded form: searchSplitSubjectsQuery as one psql
-// script whose pass_over variable is psql's, empty when unset.
 var searchSplitSubjectsSQL = `-- The subjects of search's split (TestSearchReadSplitScript, search_split_test.go), by the
 -- rules of benchtime.Subjects. Run as:
 --   psql "$URL" -X -q -At -v ON_ERROR_STOP=1 [-v pass_over='{word,...}'] -f subjects.sql -o subjects.json
@@ -159,32 +80,22 @@ var searchSplitSubjectsSQL = `-- The subjects of search's split (TestSearchReadS
 \endif
 ` + searchSplitSubjectsQuery(`:'pass_over'::text[]`)
 
-// words is the three words in the order the script measures them, each by the name the report
-// gives it.
 func (s searchSplitSubjects) words() []searchSplitWord {
 	return []searchSplitWord{{"rare", s.Rare}, {"medium", s.Medium}, {"common", s.Common}}
 }
 
-// searchSplitWord is one of the three words: its class and the lexeme the rules chose.
 type searchSplitWord struct{ class, lexeme string }
 
-// forms is the two forms of a request: every project ($2 empty) and the subject's project, each
-// with the slug its plan files carry.
 func (s searchSplitSubjects) forms() []searchSplitForm {
 	return []searchSplitForm{{"every project", "every", ""}, s.oneProject()}
 }
 
-// oneProject is the subject's project as a form, the one the joined statement runs in.
 func (s searchSplitSubjects) oneProject() searchSplitForm {
 	return searchSplitForm{"one project", "project", s.Project}
 }
 
-// searchSplitForm is one form: its name, its slug in a plan file's name, and the project it binds.
 type searchSplitForm struct{ name, slug, project string }
 
-// searchSplitManifest is split.json: the subjects, the runs a side took, the settings every run
-// was explained under, each plan file psql writes, and the joined meaning statement's plans that
-// the report prints beside the split.
 type searchSplitManifest struct {
 	Subjects searchSplitSubjects     `json:"subjects"`
 	Runs     int                     `json:"runs"`
@@ -193,9 +104,6 @@ type searchSplitManifest struct {
 	Joined   []searchSplitJoinedFile `json:"joined"`
 }
 
-// searchSplitPlanFile is one plan file of the manifest: the word, form, statement and side it is a run
-// of, the shape of that statement (keyword, meaning-every, meaning-scoped or meaning-joined,
-// search's own names, meaningStatementFor), whether it is the rank-free run, and which run it is.
 type searchSplitPlanFile struct {
 	File      string `json:"file"`
 	Word      string `json:"word"`
@@ -208,24 +116,10 @@ type searchSplitPlanFile struct {
 	Run       int    `json:"run"`
 }
 
-// searchSplitPlanKind is one kind of explain of the split's directory: name is what split.json
-// calls a plan of the joined statement of that kind (searchSplitJoinedFile's Plan), part is what
-// list.tsv calls the file that explains it, and options are the explain's own.
 type searchSplitPlanKind struct{ name, part, options string }
 
-// searchSplitAnalyzed is the explain of every run that measures, the split's and a custom plan of
-// the joined statement.
 const searchSplitAnalyzed = "analyze, buffers, verbose, format json"
 
-// The kinds of explain, in one table. A run of the split, which D8's rule judges, is a custom plan
-// run with ANALYZE under force_custom_plan, which split.json's joined calls custom where the split
-// runs the joined statement. The joined statement's plans beside the split, which no rule judges
-// (searchSplitJoinedFile): a custom plan, run with the values written in; the same plan explained
-// without ANALYZE, which reads no buffer and runs nothing, so it is the custom plan's shape even
-// where the login's 30 s bound cut every run of it; and the generic plan, the text explained with
-// its parameters. A run of the split that the login's 30 s bound cuts twice stops the production
-// run (packages/envoy/scripts/README.md); a joined run cut twice is recorded as cut beside its
-// plan file, and the run goes on.
 var (
 	searchSplitPlanSplit   = searchSplitPlanKind{"custom", "split", searchSplitAnalyzed}
 	searchSplitPlanCustom  = searchSplitPlanKind{"custom", "joined-custom", searchSplitAnalyzed}
@@ -233,52 +127,32 @@ var (
 	searchSplitPlanGeneric = searchSplitPlanKind{"generic", "joined-generic", "generic_plan, verbose, format json"}
 )
 
-// searchSplitExplain is one run of the split's directory: an explain of the split, or of a plan of
-// the joined statement beside it. TestSearchReadSplitScript lists every one in order, and renders
-// split.sql (the runs of the split), split.json (their plan files, and the joined statement's) and
-// split-read/ (every run) from that one list.
 type searchSplitExplain struct {
-	kind searchSplitPlanKind
-	// file is the plan file it writes, relative to the split's directory.
-	file string
-	// word is the word it binds, none for a generic plan; side is main's or the head's; and run is
-	// which run of its side it is, 0 for a plain or a generic plan.
-	word searchSplitWord
-	side string
-	run  int
-	// form, statement, shape and rankFree are a run of the split's (searchSplitPlanFile), empty
-	// for a plan beside the split.
-	form, statement, shape string
-	rankFree               bool
-	// name is the statement as split.sql prepares it, or the joined statement by the name it would
-	// be prepared under, and sql is its text.
-	name, sql string
-	// settings are what it runs under. literals are its values as split.sql writes them into an
-	// EXECUTE and values as the production form writes them in (searchSplitValues), none for a
-	// generic plan.
+	kind                       searchSplitPlanKind
+	file                       string
+	word                       searchSplitWord
+	side                       string
+	run                        int
+	form, statement, shape     string
+	rankFree                   bool
+	name, sql                  string
 	settings, literals, values []string
 }
 
-// planFile is split.json's entry of a run of the split.
 func (e searchSplitExplain) planFile() searchSplitPlanFile {
 	return searchSplitPlanFile{File: e.file, Word: e.word.class, Lexeme: e.word.lexeme, Form: e.form,
 		Statement: e.statement, Shape: e.shape, Side: e.side, RankFree: e.rankFree, Run: e.run}
 }
 
-// inJoined reports whether split.json's joined lists it: every plan of the joined statement beside
-// the split, and the split's own run of the joined statement, rank-free run apart.
 func (e searchSplitExplain) inJoined() bool {
 	return e.kind != searchSplitPlanSplit || e.shape == searchShapeMeaningJoined && !e.rankFree
 }
 
-// joinedFile is split.json's entry of a plan of the joined statement: the split's own run of it, or
-// a plan beside the split (Extra).
 func (e searchSplitExplain) joinedFile() searchSplitJoinedFile {
 	return searchSplitJoinedFile{File: e.file, Plan: e.kind.name, Side: e.side, Word: e.word.class,
 		Lexeme: e.word.lexeme, Run: e.run, Extra: e.kind != searchSplitPlanSplit}
 }
 
-// The two sides of the split, in the order each run explains them, and the two statements.
 const (
 	searchSplitMain    = "main"
 	searchSplitHead    = "head"
@@ -286,37 +160,19 @@ const (
 	searchSplitMeaning = "meaning"
 )
 
-// searchSplitSides are the two sides in that order.
 var searchSplitSides = []string{searchSplitMain, searchSplitHead}
 
-// searchKeywordLegsSQL is search's own keyword legs, each arm ranked by ts_rank_cd with length
-// normalisation (searchKeywordRank): the legs of the weighted statements this split and the
-// package's other tests build, which no search of the present runs.
 var searchKeywordLegsSQL = searchKeywordLegs(searchKeywordRank)
 
-// searchSplitSQL is one statement as the split runs it: its text, and the same statement built
-// with keyword legs that rank nothing, whose keyword arms read the same matches and no vector for
-// a rank (D8, "The ranking").
 type searchSplitSQL struct{ ranked, rankFree string }
 
-// searchSplitRankFreeLegs is search's keyword legs with the constant rank `0::real` in place of
-// ts_rank_cd (searchKeywordLegs takes the rank expression).
 var searchSplitRankFreeLegs = searchKeywordLegs(func(string) string { return "0::real" })
 
-// The document arm's where clause as main wrote it and as the head writes it: the head's arm
-// leaves out a document its delete marked (an anti-join on artifact_deletions).
 const (
 	searchSplitMainDocumentWhere = "where a.kind = 'doc' and v.search @@ q.tsq"
 	searchSplitHeadDocumentWhere = "where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null) and v.search @@ q.tsq"
 )
 
-// searchSplitHeadClauses are the clauses by which the head's keyword legs differ from main's
-// frozen legs, each as main wrote it and as the head writes it, with the number of arms that
-// carry it: the document arm's where clause, and each arm's project scope (searchProjectScope.of),
-// beside which the head tests whether the caller may read the row's project - ofReadable in the
-// two issue arms, the document arm and the message arm, and ofOwnedReadable in the comment and
-// ask arms, whose rows can belong to no project. Those tests read q.viewer, which main's
-// statements do not bind.
 var searchSplitHeadClauses = []struct {
 	main, head string
 	arms       int
@@ -328,9 +184,6 @@ var searchSplitHeadClauses = []struct {
 		searchOneProject.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id"), 2},
 }
 
-// searchSplitHeadLegsOfMain is legs, main's, with each of the head's clauses
-// (searchSplitHeadClauses) in place of main's, which holds legs to carrying each of main's
-// clauses in exactly as many arms as the table names.
 func searchSplitHeadLegsOfMain(t *testing.T, legs string) string {
 	t.Helper()
 	for _, clause := range searchSplitHeadClauses {
@@ -339,9 +192,6 @@ func searchSplitHeadLegsOfMain(t *testing.T, legs string) string {
 	return legs
 }
 
-// searchSplitMainLegsOfHead is legs, the head's, with each of main's clauses
-// (searchSplitHeadClauses) back in place of the head's: searchSplitHeadLegsOfMain undone, which
-// holds legs to carrying each of the head's clauses in exactly as many arms as the table names.
 func searchSplitMainLegsOfHead(t *testing.T, legs string) string {
 	t.Helper()
 	for _, clause := range searchSplitHeadClauses {
@@ -350,8 +200,6 @@ func searchSplitMainLegsOfHead(t *testing.T, legs string) string {
 	return legs
 }
 
-// searchSplitSwapClause is legs with by in place of every clause, which holds legs to carrying
-// clause exactly arms times; whose names legs in the failure.
 func searchSplitSwapClause(t *testing.T, whose, legs, clause, by string, arms int) string {
 	t.Helper()
 	if count := strings.Count(legs, clause); count != arms {
@@ -360,16 +208,6 @@ func searchSplitSwapClause(t *testing.T, whose, legs, clause, by string, arms in
 	return strings.ReplaceAll(legs, clause, by)
 }
 
-// searchSplitStatements is every statement the split can run, by side and then by shape. The
-// head's are the weighted statements built from searchQueryBody and searchQueryMeaningBody (the top
-// of this file says what runs them), and its rank-free statements are built from the same builders
-// over the rank-free legs. Main's are main's frozen texts with their keyword legs replaced by those
-// same rank-free legs with main's clauses back in place of the head's (searchSplitMainLegsOfHead),
-// which are main's own legs built rank-free, binding no q.viewer, once the head's ranked legs are
-// main's but for those clauses: that is held first, against main's frozen legs
-// (mainAt4975SearchKeywordLegs, search_oracle_test.go) with the head's clauses in place of main's
-// (searchSplitHeadLegsOfMain), byte for byte, so any other change of the head's legs fails here
-// instead of measuring main with the head's text.
 func searchSplitStatements(t *testing.T) map[string]map[string]searchSplitSQL {
 	t.Helper()
 	if headOfMain := searchSplitHeadLegsOfMain(t, mainAt4975SearchKeywordLegs); searchKeywordLegsSQL != headOfMain {
@@ -424,7 +262,6 @@ func TestTheSplitHoldsTheHeadsKeywordLegsToMains(t *testing.T) {
 	searchSplitStatements(t)
 }
 
-// searchSplitPrepared is the name a statement is prepared under in split.sql.
 func searchSplitPrepared(side, shape string, rankFree bool) string {
 	name := side + "_" + strings.ReplaceAll(shape, "-", "_")
 	if rankFree {
@@ -433,11 +270,6 @@ func searchSplitPrepared(side, shape string, rankFree bool) string {
 	return name
 }
 
-// searchSplitBound is what a statement of a word and form binds on side: its literals as split.sql
-// writes them into an EXECUTE, and its values as the production form writes them in
-// (searchSplitValues). The meaning statement binds the query vector, the floor and the model beside
-// the keyword statement's arguments. Main's side binds main's own (mainAt4975Arguments), the
-// broadened run's two empty values among them.
 func searchSplitBound(t *testing.T, subjects searchSplitSubjects, word searchSplitWord, form searchSplitForm,
 	statement, side string) (literals, values []string) {
 	t.Helper()
@@ -455,11 +287,6 @@ func searchSplitBound(t *testing.T, subjects searchSplitSubjects, word searchSpl
 	return literals, searchSplitValues(literals, subjects.QueryVector)
 }
 
-// searchSplitRuns lists the split's runs in the order split.sql explains them: for each word, form
-// and statement (the weighted keyword statement, and the meaning statement meaningStatementFor
-// picks for that form with subjects.json's filled), runs runs a side, alternating main's side and
-// the head's, each side's run followed by its rank-free run, each side bound to its own arguments
-// (searchSplitBound).
 func searchSplitRuns(t *testing.T, subjects searchSplitSubjects, runs int, settings []string,
 	statements map[string]map[string]searchSplitSQL) []searchSplitExplain {
 	t.Helper()
@@ -498,10 +325,6 @@ func searchSplitRuns(t *testing.T, subjects searchSplitSubjects, runs int, setti
 	return list
 }
 
-// searchSplitScript is split.sql: it prepares each statement of list's runs of the split once, with
-// the parameter types types names for it, and explains each of those runs in order, in a read-only
-// transaction that is rolled back, under the run's settings, and writes the plan to the run's file
-// under out. A plan beside the split (searchSplitJoinedFile) is no run of it.
 func searchSplitScript(out string, runs int, subjects searchSplitSubjects, list []searchSplitExplain,
 	types map[string][]string) string {
 	var script strings.Builder
@@ -676,9 +499,6 @@ func TestSearchReadSplitScript(t *testing.T) {
 		filepath.Join(out, searchSplitReadDir, "list.tsv"))
 }
 
-// requireBenchtimeSubjects fails the script when subjects.json names other subjects than
-// benchtime.Subjects reads from the same seeded database: subjects.sql is that test's rules as a
-// psql script, so the two differing is the script reading other rows than the rules choose.
 func requireBenchtimeSubjects(t *testing.T, runner *benchtime.Runner, subjects searchSplitSubjects) {
 	t.Helper()
 	bound := runner.Subjects()
@@ -705,10 +525,6 @@ func requireBenchtimeSubjects(t *testing.T, runner *benchtime.Runner, subjects s
 	}
 }
 
-// searchSplitLiteral is value as split.sql writes it into an EXECUTE, the literal Postgres reads
-// into the prepared statement's parameter of that place: each kind of value search binds
-// (searchQueryArguments, searchMeaningQueryArguments). The query vector is psql's query_vector
-// variable, set once at the top of the script, rather than its 1,536 numbers in every run.
 func searchSplitLiteral(t *testing.T, value any, vector string) string {
 	t.Helper()
 	switch v := value.(type) {
@@ -722,14 +538,10 @@ func searchSplitLiteral(t *testing.T, value any, vector string) string {
 		}
 		return store.QuoteLiteral(v)
 	case []byte:
-		// Project visibility is JSON bytes. EXECUTE infers jsonb from the statement's
-		// parameter, so quote the JSON as text rather than as PostgreSQL bytea.
 		return store.QuoteLiteral(string(v))
 	case int:
 		return strconv.Itoa(v)
 	case int64:
-		// The capped count's answer, which a statement of the present binds after the bm25 read's
-		// (searchBM25StatementArguments).
 		return strconv.FormatInt(v, 10)
 	case float64:
 		return strconv.FormatFloat(v, 'g', -1, 64)
@@ -755,10 +567,8 @@ func searchSplitLiteral(t *testing.T, value any, vector string) string {
 	return ""
 }
 
-// searchSplitVectorVariable is the query vector as split.sql writes it, psql's variable.
 const searchSplitVectorVariable = ":'query_vector'"
 
-// writeSearchSplitFile writes one file of the split's directory.
 func writeSearchSplitFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
@@ -766,15 +576,10 @@ func writeSearchSplitFile(t *testing.T, path, content string) {
 	}
 }
 
-// searchSplitKinds are the five kinds search ranks, in the order its arms union them.
 var searchSplitKinds = []string{"issue", "document", "comment", "ask", "message"}
 
-// searchSplitBlocks is a count of shared buffers: those hit in the cache and those read into it.
-// A part's buffer reads are the two summed (reads), since how they split depends on what the
-// cache held, and both are printed.
 type searchSplitBlocks struct{ hit, read float64 }
 
-// searchSplitBlocksOf is node's shared buffers, its whole subtree's.
 func searchSplitBlocksOf(node explaintest.Node) searchSplitBlocks {
 	return searchSplitBlocks{node.SharedHitBlocks, node.SharedReadBlocks}
 }
@@ -793,19 +598,10 @@ func (b searchSplitBlocks) String() string {
 	return fmt.Sprintf("%.0f (hit %.0f, read %.0f)", b.reads(), b.hit, b.read)
 }
 
-// searchSplitPassedThrough are the nodes a path from the arms' Append down to an arm passes
-// through: an arm's own select shows its two literals at the top of its subtree, below the
-// Subquery Scan that runs it as a subquery, the Unique and Sort of a `select distinct on` arm,
-// and the Result that projects a union nested in the union.
 var searchSplitPassedThrough = []string{"Subquery Scan", "Unique", "Sort", "Result"}
 
-// searchSplitTextLiteral is one text literal as a VERBOSE plan prints it in an Output list,
-// `'issue'::text`. A node projecting the column a literal fills prints it in parentheses,
-// `('issue'::text)`, which is no arm of its own and is not matched.
 var searchSplitTextLiteral = regexp.MustCompile(`^'((?:[^']|'')*)'::text$`)
 
-// searchSplitLiterals is the kind and the list an arm's Output begins with, ok when it begins with
-// two text literals.
 func searchSplitLiterals(output []string) (kind, list string, ok bool) {
 	if len(output) < 2 {
 		return "", "", false
@@ -817,16 +613,11 @@ func searchSplitLiterals(output []string) (kind, list string, ok bool) {
 	return strings.ReplaceAll(first[1], "''", "'"), strings.ReplaceAll(second[1], "''", "'"), true
 }
 
-// searchSplitArm is one arm of a statement: the kind and the list its select writes as its first
-// two columns, and the node that select's subtree begins at.
 type searchSplitArm struct {
 	kind, list string
 	node       int
 }
 
-// searchSplitPlan is one plan as the split reads it: every node (explaintest.Nodes) with each
-// node's children, the arms' Append and its arms, the nodes between them, and the node CTE q's
-// plan begins at.
 type searchSplitPlan struct {
 	nodes    []explaintest.Node
 	children [][]int
@@ -836,20 +627,6 @@ type searchSplitPlan struct {
 	q        int
 }
 
-// searchSplitPlanOf reads raw, one `explain (analyze, buffers, verbose, format json)` answer of a
-// search statement, and finds its arms by the rule the captured plans show (testdata/search_split).
-//
-// The arms' Append is found by its children and never by where it sits: it is the one Append each
-// of whose children reaches an arm, down through Subquery Scan, Unique, Sort and Result nodes
-// (each by its one child that begins no subplan) and into the children of an Append nested in it.
-// An arm is the first node on that path whose Output begins with two text literals, a kind and a
-// list. In the keyword statement the Append is under the plan named `CTE legs`, and each child is
-// a Subquery Scan whose own child is the arm: Postgres pushes searchKindsCTE's visibility test into
-// each arm, as that Subquery Scan's filter. In the meaning statements it is under `CTE kinds`,
-// below the Subquery Scan that tests visibility over kinds; the keyword legs are a union nested in
-// it, a Result over an Append of the six keyword arms; the meaning issue arm prints its literals
-// at its Subquery Scan, the meaning document arm at its Unique, and the other three meaning arms
-// one node below a Subquery Scan.
 func searchSplitPlanOf(t testing.TB, raw []byte) (searchSplitPlan, error) {
 	t.Helper()
 	nodes := explaintest.Nodes(t, explaintest.OnePlan(t, raw))
@@ -884,8 +661,6 @@ func searchSplitPlanOf(t testing.TB, raw []byte) (searchSplitPlan, error) {
 	return plan, nil
 }
 
-// armsOf is the arms reached from union's children and the nodes passed on the way, ok false when
-// some child reaches no arm.
 func (p searchSplitPlan) armsOf(union int) (arms []searchSplitArm, wrappers []int, ok bool) {
 	children := p.ownChildren(union)
 	if len(children) == 0 {
@@ -917,8 +692,6 @@ func (p searchSplitPlan) armsOf(union int) (arms []searchSplitArm, wrappers []in
 	return arms, wrappers, true
 }
 
-// ownChildren is node's children that begin no subplan: the rows it reads, rather than an init
-// plan or a subplan its expressions run.
 func (p searchSplitPlan) ownChildren(node int) []int {
 	var own []int
 	for _, child := range p.children[node] {
@@ -929,7 +702,6 @@ func (p searchSplitPlan) ownChildren(node int) []int {
 	return own
 }
 
-// under reports whether node is somewhere below ancestor.
 func (p searchSplitPlan) under(node, ancestor int) bool {
 	for parent := p.nodes[node].Parent; parent >= 0; parent = p.nodes[parent].Parent {
 		if parent == ancestor {
@@ -939,9 +711,6 @@ func (p searchSplitPlan) under(node, ancestor int) bool {
 	return false
 }
 
-// requireArms fails a plan whose arms are not the statement's: the five kinds' keyword arms with
-// the issue kind twice (its matches, then the issues the query names by key), and in a meaning
-// statement the five kinds' meaning arms besides.
 func (p searchSplitPlan) requireArms(meaning bool) error {
 	want := map[string]int{"keyword issue": 1}
 	for _, kind := range searchSplitKinds {
@@ -960,29 +729,11 @@ func (p searchSplitPlan) requireArms(meaning bool) error {
 	return nil
 }
 
-// searchSplitPlanParts is one plan's split: the statement's total, the keyword arms' blocks, each
-// meaning arm's and their sum, the page, and CTE q's.
 type searchSplitPlanParts struct {
 	total, keyword, meaningSum, page, q searchSplitBlocks
 	meaning                             map[string]searchSplitBlocks
 }
 
-// parts splits the plan's blocks (the root's, every block the statement read once). Each arm is
-// its select's subtree. CTE q is printed alone: where its plan read anything, the CTE Scan that ran
-// it holds the same blocks again (explaintest's Node), and they are taken out of the arm that scan
-// is in. The page is what is left, the total less the arms and CTE q: the ranking window, the
-// fusion, the visibility test over kinds and the page's own reads.
-//
-// The page being what is left, the parts sum to the total by construction, so what holds them to
-// it is that no block is in two parts or in none: the page holds no negative count, and what the
-// arms' Append holds beyond its arms is exactly what the subplans hanging from the nodes between
-// it and its arms read. Those are the visibility test the planner pushed into each keyword arm of
-// the keyword statement (searchSplitPlanOf), which belongs to the page: a SubPlan over
-// graph_nodes, and below it the InitPlan over artifacts its index condition reads, which runs
-// when that SubPlan's scan is restarted, outside the scan's own count, so its blocks are added
-// beside the SubPlan's (keyword.json). Every node beginning a subplan in those subtrees is
-// therefore counted; a plan whose subplans nest otherwise fails here and is a new shape, to be
-// captured as a fixture of its own.
 func (p searchSplitPlan) parts(meaning bool) (searchSplitPlanParts, error) {
 	if err := p.requireArms(meaning); err != nil {
 		return searchSplitPlanParts{}, err
@@ -1039,8 +790,6 @@ func (p searchSplitPlan) parts(meaning bool) (searchSplitPlanParts, error) {
 	return parts, nil
 }
 
-// keywordTypes is the node types of each keyword arm's subtree, one string an arm, in the order
-// the plan unions them.
 func (p searchSplitPlan) keywordTypes() []string {
 	var types []string
 	for _, arm := range p.arms {
@@ -1056,15 +805,11 @@ func (p searchSplitPlan) keywordTypes() []string {
 	return types
 }
 
-// searchSplitMatch is one keyword arm's matches: the rows its select answered, its top node's
-// actual rows times loops, before the visibility test.
 type searchSplitMatch struct {
 	arm, kind string
 	rows      float64
 }
 
-// keywordMatches is each keyword arm's matches, in the order the plan unions them. The second
-// issue arm is the issues the query names by key (searchKeywordLegs).
 func (p searchSplitPlan) keywordMatches() []searchSplitMatch {
 	var matches []searchSplitMatch
 	issues := 0
@@ -1084,7 +829,6 @@ func (p searchSplitPlan) keywordMatches() []searchSplitMatch {
 	return matches
 }
 
-// armReads reports whether the subtree of the plan's arm of list and kind reads relation.
 func (p searchSplitPlan) armReads(list, kind, relation string) bool {
 	for _, arm := range p.arms {
 		if arm.list != list || arm.kind != kind {
@@ -1099,18 +843,11 @@ func (p searchSplitPlan) armReads(list, kind, relation string) bool {
 	return false
 }
 
-// searchSplitParts is one run's split (D8, "The parts" and "The ranking"): the ranked run's parts,
-// with its keyword arms split into the ranking, their blocks less the rank-free run's, and the
-// reads of their matches, the rank-free run's keyword arms.
 type searchSplitParts struct {
 	searchSplitPlanParts
 	ranking, matchReads searchSplitBlocks
 }
 
-// searchSplitOf splits one run of a statement, from its plan and the plan of the same run of the
-// statement built with rank-free keyword legs. The two runs' keyword arms must have the same node
-// types in the same order: otherwise the rank-free run read its matches another way, and the
-// difference is not the ranking's.
 func searchSplitOf(ranked, rankFree searchSplitPlan, meaning bool) (searchSplitParts, error) {
 	rankedParts, err := ranked.parts(meaning)
 	if err != nil {
@@ -1131,8 +868,6 @@ func searchSplitOf(ranked, rankFree searchSplitPlan, meaning bool) (searchSplitP
 	}, nil
 }
 
-// searchSplitRule is what D8's rule holds a part's head median to: nothing (a part printed
-// alone), within main's spread of main's median, or below main's median.
 type searchSplitRule int
 
 const (
@@ -1141,16 +876,12 @@ const (
 	searchSplitBelow
 )
 
-// searchSplitPart is one part of a run's split, by the name the report gives it, and its rule.
 type searchSplitPart struct {
 	name string
 	of   func(searchSplitParts) searchSplitBlocks
 	rule searchSplitRule
 }
 
-// searchSplitPartsOf is a statement's parts, which sum to its total: the keyword arms' ranking and
-// match reads, each meaning arm, the page and CTE q. The meaning document arm passes below main's
-// median; every other part but CTE q passes within main's spread of it (D8, "The rule").
 func searchSplitPartsOf(meaning bool) []searchSplitPart {
 	parts := []searchSplitPart{
 		{"keyword ranking", func(s searchSplitParts) searchSplitBlocks { return s.ranking }, searchSplitWithin},
@@ -1171,22 +902,17 @@ func searchSplitPartsOf(meaning bool) []searchSplitPart {
 		searchSplitPart{"CTE q", func(s searchSplitParts) searchSplitBlocks { return s.q }, searchSplitPrinted})
 }
 
-// searchSplitMiddle is the median and the spread (the largest less the smallest) of values, an odd
-// number of runs.
 func searchSplitMiddle(values []float64) (median, spread float64) {
 	sorted := slices.Sorted(slices.Values(values))
 	return sorted[len(sorted)/2], sorted[len(sorted)-1] - sorted[0]
 }
 
-// searchSplitSide is one side's runs of one statement for one word and form: the shape it ran,
-// each run's split, and its first run's keyword matches.
 type searchSplitSide struct {
 	shape   string
 	runs    []searchSplitParts
 	matches []searchSplitMatch
 }
 
-// searchSplitKey names one plan file of a split's directory.
 type searchSplitKey struct {
 	word, form, statement, side string
 	rankFree                    bool
@@ -1267,8 +993,6 @@ func TestSearchReadSplitReport(t *testing.T) {
 	reportSearchSplitJoined(t, in, manifest)
 }
 
-// reportSearchSplit prints and judges one word, form and statement (TestSearchReadSplitReport),
-// and answers the head's side, ok false when a plan of it could not be split.
 func reportSearchSplit(t *testing.T, in string, runs int, files map[searchSplitKey]searchSplitPlanFile,
 	word searchSplitWord, form searchSplitForm, statement string) (searchSplitSide, bool) {
 	t.Helper()
@@ -1375,10 +1099,6 @@ func reportSearchSplit(t *testing.T, in string, runs int, files map[searchSplitK
 	return sides[searchSplitHead], true
 }
 
-// searchSplitFixtures are the captured plans (testdata/search_split, its README.md says how each
-// was captured): the medium word's plan of each of the head's statements, the keyword statement
-// built with rank-free legs, and main's three meaning statements, whose document arm reads
-// artifact_versions.
 var searchSplitFixtures = []struct {
 	file          string
 	meaning, main bool
@@ -1393,7 +1113,6 @@ var searchSplitFixtures = []struct {
 	{"main_meaning_joined.json", true, true},
 }
 
-// readSearchSplitFixture reads one captured plan and finds its arms.
 func readSearchSplitFixture(t *testing.T, name string) searchSplitPlan {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", "search_split", name))

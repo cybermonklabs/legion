@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// withClickHouseUser is the placeholder authorization with the event store's reader as its last
-// user, keyed by a new user key.
 func withClickHouseUser(t *testing.T, change func(*core.User)) core.Authorization {
 	t.Helper()
 	pair, err := nkeys.CreateUser()

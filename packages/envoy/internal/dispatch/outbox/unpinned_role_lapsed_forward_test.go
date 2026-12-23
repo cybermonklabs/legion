@@ -69,8 +69,6 @@ func TestAForwardWaitsForTwoUnnamedMentionsPastTheirLease(t *testing.T) {
 				{Target: firstTarget, Delivery: "steer"}, {Target: secondTarget, Delivery: "steer"}}},
 		},
 	})
-	// Both senders died with their sends in flight, so the delivery sweep owes each attempt a
-	// resend and the outbox waits neither out any longer (model.MentionResumedSQL).
 	seedDelivery(t, rig.database, commentID, firstTarget, "", "resumed")
 	seedDelivery(t, rig.database, commentID, secondTarget, "", "resumed")
 
@@ -99,8 +97,6 @@ func TestAForwardWaitsForTwoUnnamedMentionsPastTheirLease(t *testing.T) {
 			reached, route, contracts.LegacyAgentSubject(holder))
 	}
 
-	// Both resends are made, resolve to no session and fail, as a sweep's pass makes them:
-	// nothing is pinned, so the copy is the outbox's and goes under the event's own key.
 	if _, err := rig.database.Pool.Exec(ctx, `
 		update comment_deliveries set state = 'failed', error = $2 where comment_id = $1
 	`, commentID, contracts.NoLiveSession); err != nil {
@@ -154,11 +150,8 @@ func TestAForwardCarriesTheKeyOfAnUnnamedMentionPastItsLease(t *testing.T) {
 		Payload: model.CommentEventPayload{
 			Comment: model.Comment{ID: commentID, IssueKey: new("T-1"), Body: body,
 				Mentions: []model.Mention{{Target: target, Delivery: "steer"}}},
-			// No suppression: the route is another role than the mention's target.
 		},
 	})
-	// The sender died with the send in flight, so the sweep owes this attempt a resend and the
-	// outbox waits it out no longer (model.MentionResumedSQL).
 	seedDelivery(t, rig.database, commentID, target, "", "resumed")
 
 	holding(t, rig.deps()).scan(ctx, unfenced{})
@@ -175,8 +168,6 @@ func TestAForwardCarriesTheKeyOfAnUnnamedMentionPastItsLease(t *testing.T) {
 			attempts, publishFailure(failure), reached)
 	}
 
-	// The resend lands on this very session, as it may: the sweep pins the session on the row
-	// and the send goes under that same key, which the host drops.
 	if _, err := rig.database.Pool.Exec(ctx, `
 		update comment_deliveries set state = 'sent', session_id = coalesce(session_id, $2) where comment_id = $1 and target = $3
 	`, commentID, holder, target); err != nil {

@@ -1,10 +1,5 @@
 package main
 
-// private_faults_test.go holds the private rule (private_projects.go, private_frames.go) where a
-// path other than a read's success answers: a role claim refused or landed, a holder a takeover
-// fault or a hand-off names, a successor read that fails, a frame of a listener's own lane or of
-// a Dispatch announcement, and a registration refused for its topics.
-
 import (
 	"encoding/json"
 	"errors"
@@ -27,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// leaderEntry is sessionID's entry as the session bucket's stream leader holds it.
 func leaderEntry(t *testing.T, rig *privateRig, sessionID string) session.SessionEntry {
 	t.Helper()
 	entry, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), sessionID)

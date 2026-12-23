@@ -344,8 +344,6 @@ func TestMigrateVersionsRunsABaselineOnlyWhereTheListHoldsAllItRecords(t *testin
 			if got := versionsOfRows(rows); !slices.Equal(got, want) {
 				t.Errorf("schema_migrations records %v, want exactly the list %v", got, want)
 			}
-			// The set's file 20 is edited (baselineRunnerSet), so the row a run of the file writes
-			// records its own applied text, and the row a baseline writes the pinned one.
 			i := slices.IndexFunc(rows, func(r versionRow) bool { return r.Version == 20 })
 			if i < 0 {
 				return
@@ -586,14 +584,6 @@ func TestABaselineProofKeepsTheSourceRunnersAppliedTexts(t *testing.T) {
 	}
 }
 
-// stampedFile creates a table whose column at a baseline computes again: the baseline loads a
-// fixed value and its UPDATE sets now(), as the shipped baseline loads the cut's frozen literal and
-// computes graph_tuples.at again. The column is indexed, so each row the UPDATE sets is a new
-// version, not a HOT one, and leaves a dead item that only an index vacuum frees. The UPDATE sets
-// the first 100 of 20,000 rows, which lie on the first of the table's hundred or so pages, so a
-// plain VACUUM (INDEX_CLEANUP AUTO) finds dead items on fewer than 2% of its pages and skips index
-// vacuuming, as it does for graph_tuples in a grown database. The table has autovacuum off, so no
-// autovacuum frees them before the test counts them.
 const stampedFile = "create table stamped_t (id integer primary key, at timestamptz not null) with (autovacuum_enabled = false);\n" +
 	"create index stamped_t_at on stamped_t (at);\n" +
 	"insert into stamped_t (id, at) select g, '2000-01-01 00:00:00+00' from generate_series(1, 20000) g;\n"
@@ -658,8 +648,6 @@ func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
 
 var deadItems = regexp.MustCompile(`(\d+) dead item identifiers`)
 
-// deadItemsOf runs VACUUM (VERBOSE) of table and answers the dead item identifiers its report of
-// the table's heap names, read from the connection's notices.
 func deadItemsOf(t *testing.T, store *Store, table string) int {
 	t.Helper()
 	ctx := context.Background()

@@ -43,16 +43,13 @@ func TestCheckMachineID(t *testing.T) {
 		{name: "an interior non-breaking space", id: "example\u00a0host", want: "users[0].machineId contains whitespace other than a space" + carry},
 		{name: "the longest id the durable name allows", id: strings.Repeat("a", 246)},
 		{name: "an id one byte too long", id: strings.Repeat("a", 247), want: "users[0].machineId makes the durable name listener-<id> 256 bytes long, over NATS's 255-byte limit for a consumer name"},
-		// Each dot is three bytes of the durable, %2E, so these ids of 164 and 165 bytes are at the limit and one byte over it.
 		{name: "the longest dotted id the durable name allows", id: strings.Repeat("a.", 41) + strings.Repeat("a", 82)},
 		{name: "a dotted id whose escapes make the durable too long", id: strings.Repeat("a.", 41) + strings.Repeat("a", 83), want: "users[0].machineId makes the durable name listener-<id> 256 bytes long, over NATS's 255-byte limit for a consumer name"},
 		{name: "the longest id the durable name allows in the fixed mode", mode: "fixed", id: strings.Repeat("a", 246)},
 		{name: "an id one byte too long in the fixed mode", mode: "fixed", id: strings.Repeat("a", 247), want: "users[0].machineId makes the durable name listener-<id> 256 bytes long, over NATS's 255-byte limit for a consumer name"},
-		// The fresh durable is listener-<id>~ and 22 characters, 23 bytes longer, so a plain id fits up to 223 bytes.
 		{name: "the longest id the fresh durable name allows", mode: "fresh", id: strings.Repeat("a", 223)},
 		{name: "an id one byte too long for the fresh durable name", mode: "fresh", id: strings.Repeat("a", 224), want: "users[0].machineId makes the fresh durable name listener-<id>~<22 characters> 256 bytes long in the fresh naming mode (ENVOY_CONSUMER_NAMES=fresh), over NATS's 255-byte limit for a consumer name"},
 		{name: "an id too long for both durable names in the fresh mode", mode: "fresh", id: strings.Repeat("a", 247), want: "users[0].machineId makes the fresh durable name listener-<id>~<22 characters> 279 bytes long in the fresh naming mode (ENVOY_CONSUMER_NAMES=fresh), over NATS's 255-byte limit for a consumer name"},
-		// Each dot is three bytes of the durable, %2E, so these ids of 141 and 142 bytes are at the fresh limit and one byte over it.
 		{name: "the longest dotted id the fresh durable name allows", mode: "fresh", id: strings.Repeat("a.", 41) + strings.Repeat("a", 59)},
 		{name: "a dotted id whose escapes make the fresh durable too long", mode: "fresh", id: strings.Repeat("a.", 41) + strings.Repeat("a", 60), want: "users[0].machineId makes the fresh durable name listener-<id>~<22 characters> 256 bytes long in the fresh naming mode (ENVOY_CONSUMER_NAMES=fresh), over NATS's 255-byte limit for a consumer name"},
 		{name: "the escape character in the fresh mode", mode: "fresh", id: "host%2Eexample%2Einternal", want: "users[0].machineId" + escape},

@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
-// evaluationSeen is one call of Evaluator.OnEvaluation as the hook below records it, with how many
-// check runs the fake GitHub had taken when it was called.
 type evaluationSeen struct {
 	repo         string
 	snapshot     mergewindow.Snapshot

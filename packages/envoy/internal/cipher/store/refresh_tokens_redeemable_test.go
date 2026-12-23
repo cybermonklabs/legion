@@ -55,7 +55,6 @@ func migrate0063Over(t testing.TB, st *store.Store, schema, earlier string, earl
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A connection of its own, so its search_path never reaches the pool.
 	conn, err := pgx.ConnectConfig(ctx, st.Pool.Config().ConnConfig.Copy())
 	if err != nil {
 		t.Fatal(err)
@@ -75,7 +74,6 @@ func migrate0063Over(t testing.TB, st *store.Store, schema, earlier string, earl
 			migration := migrations[0]
 			var err error
 			if migration.NonTransactional {
-				// A concurrent build cannot run in a transaction block; the runner runs it alone.
 				_, err = conn.Exec(ctx, migration.SQL)
 			} else {
 				err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {

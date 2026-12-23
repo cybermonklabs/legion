@@ -67,7 +67,6 @@ func TestRunnerConsumerAppliesAStreamCreatedAgainFromItsStart(t *testing.T) {
 	if err := c.Bind(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	// Messages outside the durable's filters raise the stream's sequence, so run-a's event is the 21st.
 	for i := range 20 {
 		if _, err := r.js.Publish("notifications.legion.infra.filler", []byte(strconv.Itoa(i))); err != nil {
 			t.Fatal(err)

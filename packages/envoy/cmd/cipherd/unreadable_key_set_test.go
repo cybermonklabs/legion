@@ -49,8 +49,6 @@ func TestTheBinaryAnswersAnUnreadableKeySet503WithItsRetryAfter(t *testing.T) {
 	broker.AwaitRecord(t, "token exchange", map[string]any{"state": "on"})
 	live := newLiveBroker(broker.Addr, key)
 
-	// The live token the introspection reads back: a workflow run's trade, which checks its token
-	// against GitHub's key set alone, so the cluster's outage does not reach it.
 	status, body := live.exchange(t, runForm(mintRunToken(t, github, githubKey, releaseWorkflow, "refs/heads/main", "7"), "ci-release"))
 	runToken, _ := body["access_token"].(string)
 	if status != http.StatusOK || runToken == "" {
@@ -141,7 +139,6 @@ func TestTheBinaryAnswersAnUnreadableKeySet503WithItsRetryAfter(t *testing.T) {
 		},
 	}
 
-	// The moment the last outage answer arrived, and the longest wait an answer named.
 	var answered time.Time
 	var wait time.Duration
 	for _, row := range rows {
@@ -164,14 +161,8 @@ func TestTheBinaryAnswersAnUnreadableKeySet503WithItsRetryAfter(t *testing.T) {
 		return
 	}
 
-	// The set answers again, and the requests are sent once the wait the outage answers named has
-	// passed since the last of them, as a client that waits out Retry-After sends its next one.
-	// Every failed read of the set ended before that answer was sent, so the broker reads the set
-	// again for the first request below.
 	cluster.FailKeys(0)
 	time.Sleep(time.Until(answered.Add(wait)))
-	// The deployment's daemon registers the pod for its session, as it does before the pod's first
-	// trade, a step the outage would have answered 503 too.
 	live.registered(t, mintPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, firstPodUID), heldSession, registrarToken)
 	for _, row := range rows {
 		t.Run("once the set answers again and Retry-After has passed, "+row.name+" is answered as today", func(t *testing.T) {

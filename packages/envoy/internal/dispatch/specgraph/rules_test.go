@@ -37,9 +37,6 @@ func TestAProgramCheckWithItsTestPartIsValid(t *testing.T) {
 	}
 }
 
-// plantedFaults is each fixture tree of the controls of v-tree, v-components and v-check-shape,
-// and of R1, R3 and R6, with the one problem that the reader (the schema) or Validate must find in
-// it. spec-check's built-binary test reads the same trees.
 var plantedFaults = []struct {
 	dir     string
 	retired []string
@@ -132,7 +129,6 @@ func TestTheOtherRules(t *testing.T) {
 		}
 		return c
 	}
-	// program makes the check a program check of a go test, with procedure as its procedure.
 	program := func(procedure string) func(*Check) {
 		return func(c *Check) {
 			c.Procedure, c.ProcedureText = ProcedureProgram, procedure
@@ -146,7 +142,6 @@ func TestTheOtherRules(t *testing.T) {
 		}
 		return c
 	}
-	// says makes the leaf's text text.
 	says := func(text string) func(*Statement) { return func(s *Statement) { s.Text = text } }
 	for _, row := range []struct {
 		name string
@@ -419,8 +414,6 @@ func TestAServedStatementWithACheckOfItsOwnIsValid(t *testing.T) {
 	}
 }
 
-// servedTree is a statement with one child and a statement that serves it, each leaf with a check,
-// and a check of the served statement's own when checked is true.
 func servedTree(checked bool) Tree {
 	pos := func(line int) Position { return Position{File: "x.yaml", Line: line} }
 	check := func(id, serves string, line int) Check {
@@ -527,7 +520,6 @@ func TestAClaimOfOneSentenceIsValid(t *testing.T) {
 	}
 }
 
-// parseDir parses every spec file directly in dir and fails the test on a parse problem.
 func parseDir(t *testing.T, dir string) Tree {
 	t.Helper()
 	tree, problems := Parse(readFiles(t, dir))

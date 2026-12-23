@@ -1,14 +1,3 @@
-// packages/envoy/internal/cipherclient/retryafter_test.go
-//
-// The broker answers a trade 503 with Retry-After when it could not check the identity's token
-// because the key set of that token's issuer could not be read, and the token may well be sound
-// once that wait has passed. So the client sends no trade before the wait has passed, a call waits
-// for it inside its own context, and the renewal loop waits the larger of its own step and the
-// wait, read as at most a minute. Each stand-in here replays the broker's own answer, captured from
-// its real server (internal/cipher/api/unreadablekeysettest), with the row's own Retry-After where
-// the row is about another wait, and every wait runs on the client's injected clock
-// (waitingClock), so no row sleeps.
-
 package cipherclient
 
 import (
@@ -26,12 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// outageStart is when the clock of each of these rows starts.
 var outageStart = time.Date(2026, 11, 28, 4, 0, 0, 0, time.UTC)
 
-// outageBroker is the broker's token endpoint through a key set that cannot be read: it answers
-// the nth trade, counting from zero, with the answer outage(n) gives, and with ok(n) as a 200 where
-// that gives none; and it records the client's clock as each trade reaches it.
 type outageBroker struct {
 	url      string
 	mu       sync.Mutex
@@ -67,7 +52,6 @@ func (b *outageBroker) Arrivals() []time.Time {
 	return append([]time.Time(nil), b.arrivals...)
 }
 
-// sinceStart is each of arrivals as the time since outageStart, for a failure's text.
 func sinceStart(arrivals []time.Time) []time.Duration {
 	offsets := make([]time.Duration, len(arrivals))
 	for i, at := range arrivals {
@@ -76,10 +60,6 @@ func sinceStart(arrivals []time.Time) []time.Duration {
 	return offsets
 }
 
-// keySetOutage is the token endpoint's answer through a key set that cannot be read as the broker's
-// real server wrote it: 503, OAuth's error object with the code ISSUER_UNAVAILABLE, and Retry-After
-// 5, the default spacing of a failing key set's reads, which the rows about that wait take as it
-// is and the rows about another wait replace (Answer.Asking).
 func keySetOutage(t *testing.T) unreadablekeysettest.Answer {
 	t.Helper()
 	answer := unreadablekeysettest.Read(t).TokenEndpoint
@@ -89,7 +69,6 @@ func keySetOutage(t *testing.T) unreadablekeysettest.Answer {
 	return answer
 }
 
-// firstOnly answers the first trade with answer and every later one with none.
 func firstOnly(answer *unreadablekeysettest.Answer) func(int) *unreadablekeysettest.Answer {
 	return func(n int) *unreadablekeysettest.Answer {
 		if n == 0 {
@@ -99,13 +78,10 @@ func firstOnly(answer *unreadablekeysettest.Answer) func(int) *unreadablekeysett
 	}
 }
 
-// always answers every trade with answer.
 func always(answer *unreadablekeysettest.Answer) func(int) *unreadablekeysettest.Answer {
 	return func(int) *unreadablekeysettest.Answer { return answer }
 }
 
-// outageClient is a client of broker trading a pod's projected token on clock, its waits made by
-// after (clock.After where nil), on a transport of t's own, which no other test's server closes.
 func outageClient(t *testing.T, broker *outageBroker, clock *waitingClock, after func(time.Duration) <-chan time.Time) *Client {
 	t.Helper()
 	if after == nil {
@@ -118,10 +94,6 @@ func outageClient(t *testing.T, broker *outageBroker, clock *waitingClock, after
 	return client
 }
 
-// noRefusal fails t unless err is the broker's outage through a key set that cannot be read, as a
-// call answers it once it stops trying: an UnavailableError of the 503 and the 5 s it asked for,
-// neither a RefusedError nor a refusal that ends the identity (IsFinalRefusal), whose words name the
-// outage, the status and how long the call tried.
 func noRefusal(t *testing.T, what string, err error) {
 	t.Helper()
 	var refused *RefusedError
@@ -185,8 +157,6 @@ func TestARunWaitsOutA503sRetryAfter(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		clock := &waitingClock{now: outageStart, stop: ctx}
-		// The first trade lands; every renewal after it meets the outage, and the third of those
-		// ends the loop's context.
 		broker := newOutageBroker(t, clock, func(n int) *unreadablekeysettest.Answer {
 			switch n {
 			case 0:
@@ -302,8 +272,6 @@ func TestATokenCallWaitsOutA503sRetryAfterInsideItsContext(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the first trade: %v", err)
 		}
-		// The token in hand is due for renewal and still live: the renewal meets the outage, and the
-		// token is answered at once, then again within the wait, with no trade.
 		clock.Advance(client.RenewalAt(first).Sub(clock.Now()))
 		for _, step := range []time.Duration{0, 4 * time.Second} {
 			clock.Advance(step)
@@ -326,12 +294,8 @@ func TestATokenCallWaitsOutA503sRetryAfterInsideItsContext(t *testing.T) {
 	t.Run("second caller", func(t *testing.T) {
 		clock := &waitingClock{now: outageStart, stop: context.Background()}
 		broker := newOutageBroker(t, clock, firstOnly(&outage), mintedToken)
-		// The first caller's wait holds until the test releases it, so the second caller comes
-		// while it is waiting.
 		waiting := make(chan time.Duration, 1)
 		release := make(chan struct{})
-		// A row that fails before it releases the wait releases it at its cleanup, which runs
-		// before the stand-in's, so the first caller's trade finds the stand-in serving.
 		releaseOnce := sync.OnceFunc(func() { close(release) })
 		t.Cleanup(releaseOnce)
 		client := outageClient(t, broker, clock, func(d time.Duration) <-chan time.Time {

@@ -206,8 +206,6 @@ func TestARetryDuringItsFramesWithdrawalIsAnsweredBeforeTheMarkLands(t *testing.
 	}
 }
 
-// firstFrameOf is the first frame of message the stream holds on a's own subject: the forward of
-// the row's first publish, which is the first send stored there.
 func firstFrameOf(t *testing.T, rig *crashRig, a, message string) storedEnvelope {
 	t.Helper()
 	for _, held := range rig.stored(contracts.LegacyAgentSubject(a)) {

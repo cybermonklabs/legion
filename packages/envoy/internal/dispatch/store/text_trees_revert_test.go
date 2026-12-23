@@ -1,11 +1,5 @@
 package store
 
-// A revert of INFRA-9244 and this build's boot after one: the revert's one forward migration, whose
-// text is the three partitioning migrations' down files in a rollback's order, beside the three up
-// files a revert keeps; the boot's refusal over a plain text_trees whose partitioning versions are
-// recorded; the command that refusal prints; and a later redeploy of the revert.
-// text_trees_partitioned_migration_test.go holds the helpers both files use.
-
 import (
 	"context"
 	"io/fs"
@@ -21,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 )
 
-// revertVersion is the version these tests give a revert's one forward migration: one above the
-// newest migration of this build's set, as a real revert's must be, since a migration that sorts at
-// or below the newest one on main is refused before it lands.
 func revertVersion(t *testing.T) int {
 	t.Helper()
 	entries, err := fs.ReadDir(migrationFiles, "migrations")
@@ -42,23 +33,16 @@ func revertVersion(t *testing.T) int {
 	return newest + 1
 }
 
-// revertFile is the path, in a migration set, of a revert's one forward migration.
 func revertFile(t *testing.T) string {
 	t.Helper()
 	return "migrations/" + strconv.Itoa(revertVersion(t)) + "_text_trees_unpartitioned.up.sql"
 }
 
-// revertMigration is the text of a revert's one forward migration: the three partitioning
-// migrations' down files in a rollback's order, M3's, M2's and M1's, with nothing between them.
 func revertMigration(t *testing.T) string {
 	t.Helper()
 	return strings.Join(textTreesRollback(t), "")
 }
 
-// revertSet is the migration set of a build that reverts INFRA-9244: every migration of this
-// build, the three partitioning migrations' up files among them, since pgmigrate's edit check
-// refuses a head that lacks a version its base holds, and the revert's one forward migration
-// (revertMigration) at revertFile, above every one of them.
 func revertSet(t *testing.T) fstest.MapFS {
 	t.Helper()
 	revert := migrationsThrough(t, math.MaxInt)
@@ -66,7 +50,6 @@ func revertSet(t *testing.T) fstest.MapFS {
 	return revert
 }
 
-// revertRecorded reports whether schema_migrations records the revert's forward migration.
 func revertRecorded(t *testing.T, store *Store) bool {
 	t.Helper()
 	var recorded bool
@@ -214,7 +197,6 @@ func TestABootOfThisBuildAfterARevertRefusesAndLeavesTheRevertServing(t *testing
 	if err == nil || !strings.Contains(err.Error(), TextTreesRecoveryCommand) {
 		t.Errorf("the boot's check after a revert answered %v, want a refusal naming the state and printing %q", err, TextTreesRecoveryCommand)
 	} else {
-		// The state the refusal names, outside the command, which names the versions too.
 		stated := strings.Replace(err.Error(), TextTreesRecoveryCommand, "", 1)
 		for _, version := range []int{textTreesLegacyCheckVersion, textTreesLegacyValidateVersion, textTreesPartitionedVersion} {
 			if !strings.Contains(stated, strconv.Itoa(version)) {

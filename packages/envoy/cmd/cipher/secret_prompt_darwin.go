@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/secret_prompt_darwin.go
 //go:build darwin && (amd64 || arm64)
 
 package main
@@ -56,7 +55,7 @@ func sessionLeaderGone() (bool, error) {
 	}
 	leader, err := unix.SysctlKinfoProc("kern.proc.pid", sid)
 	if errors.Is(err, unix.EIO) {
-		return true, nil // reaped
+		return true, nil
 	}
 	if err != nil {
 		return false, err

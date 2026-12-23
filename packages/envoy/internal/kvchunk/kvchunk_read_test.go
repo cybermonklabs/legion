@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// sendCount counts the sends a counting handle makes.
 type sendCount struct{ count atomic.Int64 }
 
 func (c *sendCount) Inc(...[2]string) { c.count.Add(1) }
@@ -87,9 +86,6 @@ func TestAChunkCallGivenNoSeriesCountsOnTheHandlesOwn(t *testing.T) {
 	}
 }
 
-// stillClock is a clock that reads the instant it was made at every call: a test's write reads no
-// time of its own, so kvchunk.WriteBound, read off the clock it is handed, cannot end a write a
-// loaded machine paused between its chunks and its head.
 func stillClock() func() time.Time {
 	at := time.Now()
 	return func() time.Time { return at }

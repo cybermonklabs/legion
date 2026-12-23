@@ -98,7 +98,6 @@ func TestStaticHandlerAnswers500WhenACompressedCopyCannotBeRead(t *testing.T) {
 	}
 	copied := filepath.Join(webDist, "assets", "index-abc.js.br")
 	for file, mode := range map[string]os.FileMode{filepath.Join(webDist, "assets", "index-abc.js"): 0o600, copied: 0} {
-		// Masked so no mode here holds an execute bit (testexec.Unguarded): neither file runs.
 		if err := os.WriteFile(file, bytes.Repeat([]byte("/"), 2048), mode&0o666); err != nil {
 			t.Fatal(err)
 		}

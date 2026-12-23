@@ -97,7 +97,6 @@ func TestAnEventThatIsNotDueIsReadOnlyAsABlockerOfItsOwner(t *testing.T) {
 	}
 	waiting := message("T-1", "waiting")
 	otherWaiting := message("T-2", "other waiting")
-	// The first event reached both issue subjects and still owes the reviewer's.
 	if _, err := database.Pool.Exec(ctx, `
 		update events set next_attempt_at = now() + interval '1 hour', attempt_count = 1,
 		       published_destinations = array['notifications.dispatch.issue.T-1.message.created', 'notifications.dispatch.issue.TT.T-1.message.created']
@@ -191,9 +190,6 @@ func pendingIDs(pending []pendingEvent) []int64 {
 	return ids
 }
 
-// seedUnpublishedEvents appends count unpublished message events on T-1, lowest id first. Each
-// has only its issue subjects as destinations: the issue carries no route, and a message with no
-// reply reaches no author.
 func seedUnpublishedEvents(t *testing.T, database *store.Store, broker *events.Broker, count int) []int64 {
 	t.Helper()
 	ids := make([]int64, 0, count)

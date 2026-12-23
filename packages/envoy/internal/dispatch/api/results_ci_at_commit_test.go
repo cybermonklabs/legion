@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// ciAtCommitNoHead is a commit that heads no pull request of the issue.
 const ciAtCommitNoHead = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
 
 // TestAReadAtACommitAnswersACheckCIProvesAtThatCommitAlone: H1 heads #70 and carries a run of

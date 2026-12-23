@@ -1,10 +1,5 @@
 //go:build twobuild
 
-// The decision Keep half of the two-build suite: a person's Keep of an agent's decision whose
-// words hold U+FEFF, made on one build at the text sum that build served, and what the other
-// build reads of it, on the database both share (twobuild_harness_test.go holds the harness both
-// builds start with).
-
 package main
 
 import (
@@ -18,20 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// keepsSession is the session the shared agent bearer writes this file's documents as: the author
-// of every decision the row keeps, so each decision waits for a person's review.
 const keepsSession = "ses_two_builds_decision_keeps"
 
-// leadingMarkReferenceRenderer is the first renderer version that writes a U+FEFF at a rendering's
-// first byte as the reference `&#xFEFF;` (pmdoc's RendererVersion history); a version before it,
-// or a version no renderer stamped, writes the character itself.
 const leadingMarkReferenceRenderer = 10
 
-// keepsDocument is the document the row writes through each build, its decision ids opening with
-// prefix. It opens with a paragraph whose first character is U+FEFF, written as the reference so
-// that no build's upload drops it as a byte order mark, which a renderer writes at the rendering's
-// first byte (the row's control). Then three decisions: m, whose words' content opens with U+FEFF;
-// n, whose heading, paragraph and list item each open with it; and x, which holds none.
 func keepsDocument(prefix string) string {
 	return "&#xFEFF;An opening paragraph.\n\n" +
 		":::decision{#" + prefix + "m}\n\ufeffWe use HTTP.\n:::\n\n" +
@@ -39,7 +24,6 @@ func keepsDocument(prefix string) string {
 		":::decision{#" + prefix + "x}\nWe use gRPC.\n:::\n"
 }
 
-// keepsEntry is what the row reads of one entry of GET /api/v1/issues/{key}/decisions.
 type keepsEntry struct {
 	Text          string  `json:"text"`
 	TextSHA256    string  `json:"text_sha256"`
@@ -51,8 +35,6 @@ type keepsEntry struct {
 	} `json:"document"`
 }
 
-// keepsEntries is the Decisions read of issue through p, each entry of a document's block by that
-// block's id.
 func keepsEntries(t *testing.T, p *dispatchProcess, issue string) map[string]keepsEntry {
 	t.Helper()
 	var read struct {
@@ -70,8 +52,6 @@ func keepsEntries(t *testing.T, p *dispatchProcess, issue string) map[string]kee
 	return byBlock
 }
 
-// keepsUpload uploads content as the issue's document name through p, as the agent's session, and
-// answers the document's id.
 func keepsUpload(t *testing.T, p *dispatchProcess, issue, name, content string) string {
 	t.Helper()
 	body := map[string]any{"name": name, "content": content, "actor": map[string]string{"kind": "session", "id": keepsSession}}
@@ -87,7 +67,6 @@ func keepsUpload(t *testing.T, p *dispatchProcess, issue, name, content string) 
 	return created.Artifact.ID
 }
 
-// keepAt posts the test login's Keep of block of document at sum through p.
 func keepAt(t *testing.T, p *dispatchProcess, document, block, sum string) httpAnswer {
 	t.Helper()
 	return p.send(t, http.MethodPost, "/api/v1/artifacts/"+document+"/blocks/"+block+"/keep",
@@ -155,7 +134,6 @@ func TestADecisionWhoseWordsHoldAByteOrderMarkKeptOnOneBuildReadsAsKeptOnTheOthe
 	waitForNoSettlementOwed(t, ctx, builds, previousDocument)
 	waitForNoSettlementOwed(t, ctx, builds, currentDocument)
 
-	// The control: each build writes the opening U+FEFF in its own renderer's spelling.
 	newest := func(document string) (string, *int) {
 		t.Helper()
 		var markdown string
@@ -187,8 +165,6 @@ func TestADecisionWhoseWordsHoldAByteOrderMarkKeptOnOneBuildReadsAsKeptOnTheOthe
 		t.Logf("the %s (renderer %d) writes the opening U+FEFF as this tree does: this pair holds no renderer difference, and the row reads the Keep across two processes alone",
 			builds.previousName(), *previousRenderer)
 	}
-	// Each stored version holds the decisions with their U+FEFF, so the row reads decisions whose
-	// words hold the mark and not ones a write stripped of it.
 	for _, stored := range []struct{ name, text string }{{"previous.md", previousText}, {"current.md", currentText}} {
 		if !strings.Contains(stored.text, "\n\ufeffWe use HTTP.\n") || !strings.Contains(stored.text, "\n## \ufeffStore\n") {
 			t.Fatalf("%s's newest version holds no decision whose words open with U+FEFF, so this row reads none:\n%q", stored.name, stored.text)
@@ -223,7 +199,6 @@ func TestADecisionWhoseWordsHoldAByteOrderMarkKeptOnOneBuildReadsAsKeptOnTheOthe
 		t.Logf("the two builds read the decisions apart; the row goes on to the Keeps, to show what a Keep across them answers")
 	}
 
-	// The control: a Keep at a sum the decision does not hold is refused, on each build.
 	for _, side := range []*dispatchProcess{previous, current} {
 		if answer := keepAt(t, side, previousDocument, "pm", onCurrent["px"].TextSHA256); answer.status != http.StatusConflict {
 			t.Errorf("a Keep of pm at px's sum through the %s answered %s, want 409 DECISION_CHANGED", builds.buildName(side), answer)
@@ -265,13 +240,11 @@ func TestADecisionWhoseWordsHoldAByteOrderMarkKeptOnOneBuildReadsAsKeptOnTheOthe
 	}
 }
 
-// versionOpening is the first runes of markdown, for a failure that quotes how a version opens.
 func versionOpening(markdown string) string {
 	runes := []rune(markdown)
 	return string(runes[:min(len(runes), 24)])
 }
 
-// orNone is *value as text, or "none" for nil.
 func orNone[T any](value *T) string {
 	if value == nil {
 		return "none"

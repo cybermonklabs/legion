@@ -8,8 +8,6 @@ import (
 	"time"
 )
 
-// deliveryDeployedEventVersion is the migration that adds the once-per-pull-request marker of the
-// issue.deployed event and stamps the pull requests already shipped when it arrives (LEGION-781).
 const deliveryDeployedEventVersion = 114
 
 // TestMigrationStampsThePullRequestsAlreadyShipped: a merged pull request whose shipping run the
@@ -22,8 +20,6 @@ func TestMigrationStampsThePullRequestsAlreadyShipped(t *testing.T) {
 	ctx := context.Background()
 	store := openMigratedTestStore(t, deliveryDeployedEventVersion-1)
 	merged := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
-	// One statement per Exec: pgx's extended protocol refuses several statements in one
-	// parameterised Exec (SQLSTATE 42601), and each statement here binds the merge instant.
 	for _, seed := range []string{
 		`insert into delivery_settings (deploy_repo, deploy_workflow_path, production_job_names, production_apply_step_name, pr_checks_workflow_path, updated_by)
 		values ('acme/widgets', '.github/workflows/deploy.yml', array['production / production-apply'], 'Run ./.github/actions/apply', '.github/workflows/pr-checks.yml', '{"kind":"system","id":"test"}')`,

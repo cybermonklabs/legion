@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// deliveryRunCreatedAtVersion is the migration that adds delivery_runs.created_at and the index
-// over a run's creation time (LEGION-730).
 const deliveryRunCreatedAtVersion = 108
 
 // TestMigrationAddsRunCreatedAt runs the shipped migration files, never a constant copy of them:

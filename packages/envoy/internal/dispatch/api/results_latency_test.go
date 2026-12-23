@@ -32,8 +32,6 @@ func TestColdCommitDiscoveryHTTPFinishesInsideTheDaemonDeadline(t *testing.T) {
 	issue := issueInRepository(t, handler, "LCP", parityRepo, "Historical commits")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", siblingChecks)
 	commits, ids := latencyResults(t, handler, issue.Key, "k1", 12)
-	// The current head is a stored basis. Every old result is off it and must be discovered,
-	// including when another check repeats the same commits.
 	writeHead(t, database, parityRepo, 97, newHeadCommit, "open", issue.Key)
 	newest := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k1", "pass", newHeadCommit, nil))).Result.ID
 	for _, sha := range commits {
@@ -108,7 +106,6 @@ func TestColdDefaultBranchHTTPFinishesInsideTheDaemonDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	served.branches = delivery.Branches{}
-	// All dependency state is cold again for the timed real HTTP read.
 	slow = true
 	read := deadlineResults(t, handler, issue.Key, "default-branch comparison")
 	if !reflect.DeepEqual(read, expected) {
@@ -136,8 +133,6 @@ func TestColdDefaultBranchHTTPFinishesInsideTheDaemonDeadline(t *testing.T) {
 	}
 }
 
-// deadlineResults uses the complete real HTTP route and the daemon's actual client bound,
-// including reading the response body. It logs a failure's elapsed time before stopping.
 func deadlineResults(t *testing.T, handler http.Handler, issue, path string) issueResults {
 	t.Helper()
 	upstream := httptest.NewServer(handler)
@@ -339,8 +334,6 @@ func TestConcurrentResultsReadsShareTheProcessBound(t *testing.T) {
 	for _, issue := range issues[9:] {
 		start(issue, t.Context(), responses)
 	}
-	// A channel shows its holders, not its waiters; network I/O excludes synctest. As in
-	// delivery's job-slot test, allow an incorrectly admitted ninth read to reach the stand-in.
 	testwait.Span(t, 500*time.Millisecond, "the fake sees only requests that reached GitHub, not reads queued on the process slot channel; an incorrectly admitted read needs a network trip to reveal itself, and network I/O cannot run in a synctest bubble")
 	if got := calls.maximum(); got != 8 {
 		t.Errorf("simultaneous results fetches = %d, want exactly 8", got)

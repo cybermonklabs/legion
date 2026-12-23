@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed/embedtest"
 )
 
-// testBedrockClient builds a BedrockClient against server from a test's fake AWS configuration
-// (embedtest.BedrockConfig), so a test server only needs to receive a well-formed InvokeModel call
-// and answer Bedrock's documented response shape.
 func testBedrockClient(server *httptest.Server, opts ...BedrockOption) *BedrockClient {
 	return NewBedrockWithConfig(embedtest.BedrockConfig(), append([]BedrockOption{WithBaseEndpoint(server.URL)}, opts...)...)
 }
@@ -26,7 +23,6 @@ func TestBedrockEmbedSendsInvokeModelRequestShapeAndParsesTheResponse(t *testing
 	var gotPath, gotContentType string
 	var gotBody bedrockEmbedRequest
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Bedrock's InvokeModel carries the model id in the request path, not the JSON body.
 		gotPath = r.URL.Path
 		gotContentType = r.Header.Get("Content-Type")
 		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
@@ -183,8 +179,6 @@ func TestBedrockEmbedTruncatesAnOverlongTextByRunesNotBytes(t *testing.T) {
 		_, _ = w.Write([]byte(`{"response_type":"embeddings_by_type","embeddings":{"float":[[0.1]]}}`))
 	}))
 	defer server.Close()
-	// A multi-byte rune ("é", 2 bytes in UTF-8) repeated past the char cap: truncating by byte
-	// count would split a rune and produce invalid UTF-8; this must not panic or corrupt it.
 	overlong := strings.Repeat("é", MaxInputRunes+100)
 	client := testBedrockClient(server)
 	if _, err := client.Embed(context.Background(), []string{overlong}, InputDocument); err != nil {
@@ -249,8 +243,6 @@ func TestBedrockLimitsAreBedrocksOwn(t *testing.T) {
 	}
 }
 
-// codedError carries an AWS-style error code and nothing else - no throttle marker - so the
-// classifier tests below exercise bedrockThrottled's code set alone.
 type codedError struct{ code string }
 
 func (e codedError) Error() string     { return "simulated: " + e.code }

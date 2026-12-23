@@ -97,8 +97,6 @@ func TestTheAnswerNamesTheConfiguredAccount(t *testing.T) {
 		"daemon-token":   {account: daemonAccount, issued: now, expiry: now.Add(time.Hour)},
 		"operator-token": {account: operatorAccount, issued: now, expiry: now.Add(time.Hour)},
 	}
-	// The clients each row connects, each by the credential it presents: a session's token and
-	// proof, a service's platform token, and the operator's.
 	clients := map[string]func(t *testing.T, url string, s *session) (*nats.Conn, error){
 		"session": func(t *testing.T, url string, s *session) (*nats.Conn, error) { return connectSession(t, url, s, nil) },
 		"service": func(t *testing.T, url string, _ *session) (*nats.Conn, error) {
@@ -266,7 +264,6 @@ func TestAPrivateRenderAdmitsIntoEnvoy(t *testing.T) {
 				require.Equal(t, value, entry.Value(), "the service placed in %s read back another value", row.setting)
 			})
 			t.Run("operator", func(t *testing.T) {
-				// The operator's one subscribe is its own inbox prefix, so its requests' replies are there.
 				nc, err := nats.Connect(url, nats.UserInfo(natscred.ServiceUser, "operator-token"),
 					nats.CustomInboxPrefix(natsgrant.OperatorInbox), nats.Timeout(10*time.Second), nats.NoReconnect())
 				require.NoError(t, err, "the auth service did not admit the operator")

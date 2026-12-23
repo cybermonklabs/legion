@@ -258,14 +258,11 @@ func TestAStepDownServiceMovesTheNotificationLeadersOnACluster(t *testing.T) {
 		_, err := js.Publish(stepdownStored, []byte("stored"))
 		return err
 	})
-	// A consumer's create, as a stream's, can land while its answer is lost, and the same create
-	// sent again is answered with the consumer it made.
 	create := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + stepdownDurable
 	require.NoError(t, testnats.SendCreate(t, admin, "create consumer "+stepdownDurable, answerWait, []string{create}, func() error {
 		_, err := js.AddConsumer(bus.Stream, &nats.ConsumerConfig{Durable: stepdownDurable, AckPolicy: nats.AckExplicitPolicy})
 		return err
 	}))
-	// Every copy current, so the leader of each group has a current peer to hand it to.
 	testnats.AwaitSettledStream(t, js, bus.Stream)
 	testnats.AwaitConsumerCopies(t, js, bus.Stream, stepdownDurable, 3)
 
@@ -277,7 +274,6 @@ func TestAStepDownServiceMovesTheNotificationLeadersOnACluster(t *testing.T) {
 	require.GreaterOrEqual(t, member, 0, "the step-down client is connected to %q, which names no member", client.ConnectedServerName())
 	require.Equal(t, "stepdown/"+stepdownAccount, authorizedUser(t, cluster.Servers[member], cid))
 
-	// Before any step-down is sent, so the refused one moves no leader the rows below wait on.
 	t.Run("the user service of the same account holds the jsread grant, which refuses a leader step-down", func(t *testing.T) {
 		reader := connectService(t, cluster.URL(), hourLong(stepdownAccount), natsgrant.JSReadInbox)
 		cid, err := reader.GetClientID()
@@ -326,9 +322,6 @@ func TestAStepDownServiceMovesTheNotificationLeadersOnACluster(t *testing.T) {
 		require.NoError(t, err)
 		registry := metrics.New()
 		second := startReplica(t, cluster, keys, jsreadAlone, Deps{ServiceToken: readUnsignedToken, Metrics: NewMetrics(registry)}, Decide)
-		// Each client connects to the member the second replica is connected to, so its
-		// authorization request reaches that replica with no route between them, past any interest
-		// in the closed replica's subscription another member has yet to drop.
 		at := cluster.Member(second.conn.ConnectedServerName())
 		require.GreaterOrEqual(t, at, 0, "the second replica is connected to %q, which names no member", second.conn.ConnectedServerName())
 		option, _ := natscred.StepDown(hourLong(stepdownAccount))
@@ -340,8 +333,6 @@ func TestAStepDownServiceMovesTheNotificationLeadersOnACluster(t *testing.T) {
 		testwait.Eventually(t, "the step-down client's refusal counted "+labelServiceNotListed, func() bool {
 			return refusedFor(t, registry, labelServiceNotListed) == 1
 		})
-		// The refusal is the stepdown entry's alone: the account's user service is still admitted
-		// from its jsread entry.
 		reader := connectService(t, cluster.Servers[at].URL(), hourLong(stepdownAccount), natsgrant.JSReadInbox)
 		cid, err := reader.GetClientID()
 		require.NoError(t, err)

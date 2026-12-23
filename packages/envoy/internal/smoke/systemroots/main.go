@@ -49,8 +49,6 @@ func main() {
 	fmt.Printf("system=%d bundle=%d total=%d\n", holds(system, certs), holds(bundle, certs), len(certs))
 }
 
-// holds counts the certificates pool already holds: adding one it holds leaves the pool equal to
-// itself, since a pool keeps one copy of each certificate.
 func holds(pool *x509.CertPool, certs []*x509.Certificate) int {
 	n := 0
 	for _, cert := range certs {

@@ -13,35 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A node row is the projection of its own tuples (R1 of this change, and this
-// package's own doc): every fact is appended, an attribute that changes is a second tuple
-// carrying the new value, and a tuple holds the write that caused it. The two base attributes
-// every node carries, `visibility` and `state`, are attribute tuples under that rule (R8), so
-// the log and the row have to answer the same thing about them.
-//
-// The half below reads the store the way a reader does - through CurrentValue and History,
-// which answer the tuples alone - and compares that with the row, which is what the visibility
-// predicate and the census read. A build where the two disagree has a row no appended fact
-// explains, and the log cannot be corrected afterwards, because nothing may update a tuple.
-//
-// The other half, that every base attribute tuple carries the write that caused it, is
-// TestEveryBaseAttributeTupleCarriesTheWriteThatCausedIt in internal/dispatch/api: the cause a
-// base attribute carries is decided by the order a request writes its node, its projection row
-// and its event in, so that half drives the real comment create path and reads the event out of
-// `events`.
-
-// authorOnlyTestKind is a node kind this package's tests admit as one that takes a node reserved
-// for its author, through the hand-off the read registry's init calls (AdmitAuthorOnly). The
-// store takes such a node of no kind the registry does not flag, and this package's tests load no
-// registry, so a test that proves how the writer moves a node's visibility writes a node of this
-// kind rather than of a kind the store refuses `author` on.
 const authorOnlyTestKind = "graphstore_author_only_test"
 
 func init() { AdmitAuthorOnly(authorOnlyTestKind) }
 
-// authorOnlyTestAttributes is what a test of this package reads a node of authorOnlyTestKind as,
-// or a node of a kind NoAttributes declares (requireBaseLog reads both): neither carries an
-// attribute.
 type authorOnlyTestAttributes struct{}
 
 func (authorOnlyTestAttributes) HasSupertag(name string) bool {

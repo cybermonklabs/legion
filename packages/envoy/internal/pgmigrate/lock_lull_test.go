@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// asksNodeFile is Dispatch's migration 20261125163550_asks_node, relative to this package's
-// directory, the directory go test runs the package's tests in.
 const asksNodeFile = "../dispatch/store/migrations/20261125163550_asks_node.up.sql"
 
 // A migration whose lock waits time out applies once its table's readers leave a lull, and no read
@@ -49,12 +47,11 @@ const asksNodeFile = "../dispatch/store/migrations/20261125163550_asks_node.up.s
 //nolint:paralleltest // the probe's bound is read on the wall clock, and the package's parallel tests, which start only once the sequential ones have ended, would load the server and this process beside it.
 func TestAMigrationAppliesInALullOfOverlappingReads(t *testing.T) {
 	const (
-		readers = 4
-		spacing = 600 * time.Millisecond
-		hold    = 2 * time.Second
-		readFor = 20 * time.Second
-		every   = 100 * time.Millisecond
-		// migrationWait is the lock_timeout the migration's file sets for its own statements.
+		readers       = 4
+		spacing       = 600 * time.Millisecond
+		hold          = 2 * time.Second
+		readFor       = 20 * time.Second
+		every         = 100 * time.Millisecond
 		migrationWait = 500 * time.Millisecond
 		allowance     = 300 * time.Millisecond
 	)
@@ -70,8 +67,6 @@ func TestAMigrationAppliesInALullOfOverlappingReads(t *testing.T) {
 	ctx := testwait.Context(t)
 	url := testpg.URL(t)
 	admin := connect(t, ctx, url)
-	// Stand-ins for the tables the migration alters and references, holding what it needs: its
-	// foreign keys reference graph_nodes (kind, id).
 	if _, err := admin.Exec(ctx, `create table graph_nodes (kind text, id text, primary key (kind, id));
 create table asks (id text primary key);
 create table ask_followers (ask_id text not null, session_id text not null, primary key (ask_id, session_id));
@@ -80,8 +75,6 @@ insert into ask_followers values ('ask-1', 'session-1')`); err != nil {
 		t.Fatalf("create the stand-in tables: %v", err)
 	}
 
-	// reads is what one reader saw: the transactions it ran, the longest wait of its read of
-	// asks, its errors, and when its last transaction ended, after the readers began.
 	type reads struct {
 		transactions int
 		longest      time.Duration
@@ -123,7 +116,6 @@ insert into ask_followers values ('ask-1', 'session-1')`); err != nil {
 			}
 		})
 	}
-	// The probe reads until the runner has returned, each read on its own, holding nothing between.
 	probeStop := make(chan struct{})
 	type probes struct {
 		waits []time.Duration
@@ -158,8 +150,6 @@ insert into ask_followers values ('ask-1', 'session-1')`); err != nil {
 		return holding, holding > 0
 	})
 
-	// attempt is one of the runner's attempts: when it began and ended, after the readers began,
-	// and what it returned.
 	type attempt struct {
 		began, ended time.Duration
 		err          error
@@ -245,9 +235,6 @@ insert into ask_followers values ('ask-1', 'session-1')`); err != nil {
 	}
 }
 
-// readAndHold reads asks in a transaction of its own on conn, then holds the transaction, and so
-// its ACCESS SHARE lock on asks, for hold (select pg_sleep), and commits. It returns how long the
-// read of asks waited.
 func readAndHold(ctx context.Context, conn *pgx.Conn, hold time.Duration) (time.Duration, error) {
 	tx, err := conn.Begin(ctx)
 	if err != nil {

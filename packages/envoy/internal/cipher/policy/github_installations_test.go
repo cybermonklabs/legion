@@ -146,7 +146,7 @@ func TestAProfileTakesAStoredSecretsNameOnlyWhereThatSecretIsSupersededByItsSour
 		{"superseded-by another name, of a key with no current value", new("OTHER_TOKENS"), new(""), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			key := appSource() // LEGION_IMPLEMENT_APP, a github-app key
+			key := appSource()
 			if row.annotation != nil {
 				key.Tags[policy.TagSupersededBy] = *row.annotation
 			}

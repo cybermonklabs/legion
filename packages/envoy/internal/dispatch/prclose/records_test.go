@@ -75,8 +75,6 @@ func TestCloseAttemptAnswers(t *testing.T) {
 			case locked:
 				r.github.amendPull(1, func(p *rulesPull) { p.locked = true })
 			case commitsOff:
-				// The title alone credits the pull request to its issue, so the fresh read reads the
-				// commits, and a 404 there is GitHub's lasting answer.
 				r.github.amendPull(1, func(p *rulesPull) { p.commitStatus = http.StatusNotFound })
 			}
 			r.github.mu.Lock()

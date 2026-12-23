@@ -26,8 +26,6 @@ func TestVersionsAppliesExactlyTheListedVersions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read expected migration versions: %v", err)
 	}
-	// Version 25 only creates the asks_session_author_created_at_id_idx index.
-	// No later migration uses the index.
 	const omitted, highest = 25, 26
 	var listed, remaining, all []int
 	for _, migration := range migrations {
@@ -45,7 +43,6 @@ func TestVersionsAppliesExactlyTheListedVersions(t *testing.T) {
 
 	checkMigrationRun(t, database, []string{"--database-url", dsn, "--versions-file", writeVersionsFile(t, "\n \t\n")}, nil, nil)
 
-	// The file is out of order and includes a blank line and a repeated version.
 	var file strings.Builder
 	fmt.Fprintf(&file, "%d\n\n", highest)
 	for _, version := range listed {
@@ -99,7 +96,6 @@ func TestMigrationsDirAppliesTheDirectorysVersions(t *testing.T) {
 	if err := os.CopyFS(dir, os.DirFS(source)); err != nil {
 		t.Fatalf("copy migration files: %v", err)
 	}
-	// Remove the last three versions and any companion files, as in an older checkout.
 	keep := len(migrations) - 3
 	for _, migration := range migrations[keep:] {
 		stem := strings.TrimSuffix(migration.Name, ".up.sql")
@@ -114,7 +110,6 @@ func TestMigrationsDirAppliesTheDirectorysVersions(t *testing.T) {
 	database := openTestStore(t, dsn)
 	args := []string{"--database-url", dsn, "--migrations-dir", dir}
 
-	// Mixing a valid version with a version only the embedded set has must apply neither.
 	absent := migrations[keep].Version
 	file := writeVersionsFile(t, fmt.Sprintf("%d\n%d\n", migrations[0].Version, absent))
 	var stdout, stderr bytes.Buffer
@@ -124,8 +119,6 @@ func TestMigrationsDirAppliesTheDirectorysVersions(t *testing.T) {
 	}
 	requireNoVersionTable(t, database)
 
-	// Migration 25 adds an index no later migration uses. Skip it to prove this is a
-	// selection within the directory, not an application of the whole directory.
 	var fileContents strings.Builder
 	var all, listed, remaining []int
 	for _, migration := range migrations[:keep] {

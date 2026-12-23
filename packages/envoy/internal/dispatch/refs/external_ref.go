@@ -7,14 +7,8 @@ import (
 )
 
 var (
-	// externalRepoPattern is a repository of GitHub, `owner/name`: each half free of `/` and of
-	// the whitespace RE2's `\s` matches (a space, a tab, a newline, a carriage return and a form
-	// feed), and the name free of `#`.
 	externalRepoPattern = regexp.MustCompile(`^([^/\s]+)/([^/\s#]+)$`)
-	// externalRefPattern is a reference to an issue of such a repository, `<repository>#number`:
-	// the repository free of that whitespace, which ParseExternalRepo reads, and the number after
-	// the last `#`, since the repository's name holds none.
-	externalRefPattern = regexp.MustCompile(`^(\S*)#([1-9][0-9]*)$`)
+	externalRefPattern  = regexp.MustCompile(`^(\S*)#([1-9][0-9]*)$`)
 )
 
 // ParseExternalRepo reads raw, an `owner/name` with none of the whitespace RE2's `\s` matches in

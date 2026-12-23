@@ -67,7 +67,6 @@ func validateWorkerFrames(frames []Frame) error {
 	return nil
 }
 
-// appendFrames assigns sequences under the caller's run row lock and announces the commit.
 func appendFrames(ctx context.Context, tx pgx.Tx, id string, frames []Frame) (int64, error) {
 	var sequence int64
 	if len(frames) == 0 {

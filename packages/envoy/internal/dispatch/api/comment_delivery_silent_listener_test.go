@@ -50,7 +50,6 @@ func TestASilentListenerStillLeavesTheSessionOneCopyOfTheComment(t *testing.T) {
 			var calls listenerCalls
 			calls.on(clock)
 			listener, state := countedMentionListener(t, &calls)
-			// Never released: every lookup of s1 waits until its caller gives up.
 			_ = state.holdLookups("/v1/registry/s1")
 			handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clock})
 			issue := createInteractionIssue(t, handler, "TEST", "A silent listener", "before")
@@ -68,10 +67,6 @@ func TestASilentListenerStillLeavesTheSessionOneCopyOfTheComment(t *testing.T) {
 				})
 				input["reply_to"] = decodeMentionedComment(t, root).ID
 			}
-			// The comment looks s1 up before its transaction, bounded by mentionLookupTimeout on the
-			// server's clock, which is armed before the lookup's request leaves. The clock moves to
-			// that bound once the stand-in holds the lookup: moved sooner, it would end a lookup the
-			// listener never saw, which is no silent listener's doing.
 			bound := clock.Now().Add(mentionLookupTimeout)
 			posted := postMentionedCommentInBackground(t, handler, issue.Key, input)
 			testwait.Until(t, "the stand-in to hold the comment's lookup of s1 (the calls it holds)", func() (int, bool) {
@@ -97,10 +92,6 @@ func TestASilentListenerStillLeavesTheSessionOneCopyOfTheComment(t *testing.T) {
 	}
 }
 
-// countedMentionListener is newMentionListener with every call it serves counted on calls, for a
-// test whose server runs on the fake clock calls is on (stepListenerWaits). A lookup of a path
-// holdLookups holds counts as one the stand-in holds (listenerCalls.holding): nothing releases it
-// in such a test, so only a bound on that clock ends it.
 func countedMentionListener(t *testing.T, calls *listenerCalls) (*httptest.Server, *mentionListener) {
 	t.Helper()
 	inner, state := newMentionListener(t)
@@ -120,9 +111,6 @@ func countedMentionListener(t *testing.T, calls *listenerCalls) (*httptest.Serve
 	return listener, state
 }
 
-// startOutbox runs the outbox beside the test, publishing through acceptingPublisher with its
-// timers on timers (outbox.Deps.Clock; nil is the real clock), and answers stop, which ends it and
-// waits for it to return (testwait.Receive).
 func startOutbox(t *testing.T, deps Deps, timers clock.Clock) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -140,10 +128,6 @@ func startOutbox(t *testing.T, deps Deps, timers clock.Clock) (stop func()) {
 	}
 }
 
-// publishedToSession runs the outbox until every event of issueKey is published, a wait whose one
-// bound is the test binary's deadline (testwait.Until), then reports whether any event about
-// commentID (its comment.created, a comment.delivery, any other) was published to the session's own
-// topic.
 func publishedToSession(t *testing.T, deps Deps, issueKey, commentID, sessionID string) bool {
 	t.Helper()
 	stop := startOutbox(t, deps, nil)
@@ -192,7 +176,6 @@ func TestAnAbandonedMentionIsDeliveredOnceByTheOutboxOrTheSweepNotBoth(t *testin
 		t.Fatalf("set the route: status=%d body=%s", patched.Code, patched.Body.String())
 	}
 
-	// The process is stopping: the comment commits and its send never starts.
 	stop()
 	stranded := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Accepted while stopping.", "mentions": []map[string]any{{"target": "session:s1"}},
@@ -202,10 +185,8 @@ func TestAnAbandonedMentionIsDeliveredOnceByTheOutboxOrTheSweepNotBoth(t *testin
 	}
 	ageAttempts(t, database, stranded.ID)
 
-	// The outbox reaches the comment first.
 	routeCopy := publishedToSession(t, deps, issue.Key, stranded.ID, "s1")
 
-	// Then the next process's delivery sweep runs.
 	if err := served.resumeOwedDeliveries(context.Background()); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
@@ -254,8 +235,6 @@ func TestAMentionInFlightAtAKillReachesItsSessionOnceAfterTheClaimLapses(t *test
 	inFlight := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": body, "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
-	// The killed process claimed the attempt and its send reached the listener; it died before it
-	// recorded the outcome, and its claim has lapsed.
 	if _, err := database.Pool.Exec(context.Background(), `
 		update comment_deliveries set claimed_at = now() - `+model.DeliveryClaimLapseInterval+` - interval '1 second'
 		where comment_id = $1
@@ -283,8 +262,6 @@ func TestAMentionInFlightAtAKillReachesItsSessionOnceAfterTheClaimLapses(t *test
 		return true
 	})
 
-	// The listener stores one message per (session, text): a resend of what already landed is a
-	// repeat it drops, so distinct texts count copies.
 	mentionCopies := map[string]struct{}{}
 	for _, send := range state.sent() {
 		if send.session == "s1" {
@@ -347,51 +324,14 @@ func TestAMentionClaimedByAKilledProcessStillReachesItsSessionWhenTheResendFails
 		t.Fatalf("lapse the killed process's claim: %v", err)
 	}
 	ageAttempts(t, database, claimed.ID)
-	// From now on the listener answers nothing.
 	_ = state.holdLookups("/v1/registry/s1")
 
-	// The outbox runs from here on, its timers on outboxClock; it gets the comment before the next
-	// process's first pass. before is the database's clock before the outbox could hold any copy.
 	outboxClock := clocktest.New(time.Now())
 	before := databaseNow(t, database.Pool)
 	stopOutbox := startOutbox(t, deps, outboxClock)
 	defer stopOutbox()
 	awaitPublishedCommentCreated(t, database, claimed.ID)
 
-	// The check a retry timer that ignored held copies fails. Each poll reads the waits armed on the
-	// outbox's clock first and the copy's row after, so each wait the condition takes was armed
-	// before the row's now() was read. A hold writes the copy's due time as its own now() plus
-	// mentionPendingDelay, and every hold comes after before, so a held copy is due no sooner than
-	// before plus heldCopyDelay. With no back-off due before the copy's, the outbox's retry timer
-	// (nextRetry) is armed for the copy's due time less the database's now() at its read. That read
-	// comes after the hold and before the row's now(), so the timer's wait is no shorter than the
-	// due time less the row's now(), and shorter than heldCopyDelay. A copy a pass has claimed is
-	// due fallbackClaim (a minute) out, so no wait meets both bounds.
-	//
-	// A pass that failed, or a failed read of the next retry, arms the retry timer for exactly
-	// retry.BaseDelay instead, and the outbox arms the copy's wait only after its next pass. So a
-	// poll whose earliest armed wait is exactly retry.BaseDelay moves the fake to that deadline, and
-	// the condition takes no wait of that length. When that deadline is a failed pass's retry and no
-	// pass is running, the move starts the outbox's next pass. A notification (the outbox's wake) can
-	// start that pass first, while the failed pass's retry is still armed. The first poll to move
-	// the fake in that window fires the retry, but the running pass drops the timer before it arms
-	// the next one, so that move starts no pass. The pass the notification started then arms the
-	// next retry itself: for the copy's wait, or for retry.BaseDelay on either failure above. A wait
-	// nextRetry reads for the copy, to the microsecond from two database times, is all but never
-	// exactly retry.BaseDelay, and if it is, the move brings the outbox back to the copy, which arms
-	// its wait again.
-	//
-	// The expiry pass's probe runs on this clock too, due probeTimeout after its pass began or its
-	// last probe was sent, both read on this clock. Nothing moves the fake before this wait, and a
-	// poll here moves it only by retry.BaseDelay, so each of its moments here is a whole number of
-	// retry.BaseDelay after its start. probeTimeout is twice retry.BaseDelay, so each wait the probe
-	// has pending here is a whole number of retry.BaseDelay: probeTimeout, or retry.BaseDelay once a
-	// poll has moved the fake past the moment the probe's timer counts from. heldCopyDelay
-	// (mentionPendingDelay) is at most twice retry.BaseDelay, so the only such wait shorter than
-	// heldCopyDelay is retry.BaseDelay itself, which the condition leaves out. A wait of probeTimeout
-	// is left out because it is not shorter than heldCopyDelay. A poll whose earliest wait is the
-	// probe's retry.BaseDelay fires the probe early, which is harmless: the test's publisher answers
-	// every probe at once (acceptingPublisher.Probe).
 	destination := contracts.LegacyAgentSubject("s1")
 	testwait.Until(t, "the outbox to hold s1's copy back with its retry timer armed for the copy's due time (the copy, and the waits armed on the outbox's clock as the last poll began)",
 		func() (heldCopyReading, bool) {
@@ -422,19 +362,6 @@ func TestAMentionClaimedByAKilledProcessStillReachesItsSessionWhenTheResendFails
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 
-	// The resend has failed, so s1's copy is the route's to send. A copy the settle's own wake found
-	// due is already settled; otherwise each poll of this wait writes a copy still held for its
-	// mentionPendingDelay due now, with no notification, and moves the outbox's clock to the
-	// earliest deadline armed on it when that deadline is less than heldCopyDelay away. That
-	// deadline is the copy's retry timer or a failed pass's retry. In some orders of events it is the
-	// expiry pass's probe instead, and the move fires that probe early, which is harmless: the
-	// test's publisher answers every probe at once (acceptingPublisher.Probe). A move to the
-	// outbox's retry when no pass is running starts a pass, which finds the copy due. A notification
-	// can start a pass while that retry is still armed, and a move then fires the retry but starts
-	// no pass: the running pass drops the timer before it arms the next one. That running pass
-	// brings the outbox back to the copy instead, in its fallback pass or through the retry it arms.
-	// A row a pass has claimed is due fallbackClaim (a minute) out and is that pass's to record, so
-	// the write leaves alone any row due more than heldCopyDelay out.
 	copies := 0
 	testwait.Until(t, fmt.Sprintf("the outbox to publish every event of %s and settle every held copy", issue.Key), func() (string, bool) {
 		if _, err := database.Pool.Exec(context.Background(), `
@@ -477,29 +404,14 @@ func TestAMentionClaimedByAKilledProcessStillReachesItsSessionWhenTheResendFails
 	}
 }
 
-// heldCopyDelay is how long the outbox holds a fallback copy back while its mention is owed before
-// it reads the copy again: outbox/publisher.go's mentionPendingDelay, copied rather than read so
-// that a change to the outbox's wait fails TestAMentionClaimedByAKilledProcessStillReachesItsSessionWhenTheResendFails.
 const heldCopyDelay = 2 * time.Second
 
-// heldCopyReading is what readHeldCopy read of one fallback copy, on the database's clock, and the
-// waits armed on the outbox's clock as the poll that read it began, with the one that poll fired.
 type heldCopyReading struct {
-	// found and settled say whether the copy's row exists and whether the outbox has settled it.
 	found, settled bool
-	// due is the copy's next_attempt_at, zero when it has none; read is the database's now().
-	due, read time.Time
-	// sooner counts the back-offs the outbox's retry timer could be armed for before the copy's:
-	// the unpublished events that nextRetry reads (pending subscription commands aside) and the
-	// other unsettled fallback copies whose next_attempt_at is before the copy's.
-	sooner int
-	// armed is each wait pending on the outbox's clock as the poll began, measured from the clock's
-	// moment then, before any move the poll made: after a move the list still holds the wait the
-	// move fired.
-	armed []time.Duration
-	// fired is the wait in armed that the poll moved the outbox's clock to, firing every timer
-	// armed for it, and zero when the poll moved nothing.
-	fired time.Duration
+	due, read      time.Time
+	sooner         int
+	armed          []time.Duration
+	fired          time.Duration
 }
 
 // String says the reading in the words a failed wait prints it in.
@@ -516,8 +428,6 @@ func (r heldCopyReading) String() string {
 		r.found, r.settled, due, r.sooner, r.armed, fired)
 }
 
-// readHeldCopy reads the fallback copy of commentID for destination, with the database's now() and
-// the back-offs due before it that the outbox's retry timer reads (sooner), in one statement.
 func readHeldCopy(t *testing.T, database *store.Store, commentID, destination string) heldCopyReading {
 	t.Helper()
 	var reading heldCopyReading

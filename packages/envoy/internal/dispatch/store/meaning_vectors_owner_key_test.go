@@ -32,8 +32,6 @@ func TestMeaningVectorDocumentRewriteHoldsOneKey(t *testing.T) {
 	if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where kind = 'document_block' and owner_id = $1`, document).Scan(&copies); err != nil || copies != windows {
 		t.Fatalf("the document has %d copies (%v), want %d", copies, err, windows)
 	}
-	// Rewrite the old windows, then embed the new ones in the same transaction;
-	// answer how many advisory locks that transaction holds.
 	rewrite := func() int {
 		t.Helper()
 		tx, err := db.Pool.Begin(ctx)
@@ -68,7 +66,6 @@ func TestMeaningVectorDocumentRewriteHoldsOneKey(t *testing.T) {
 		t.Fatalf("rewriting a document of %d windows held %d advisory locks, want one, its owner's", windows, locks)
 	}
 
-	// Control: the sync keyed by the window holds one lock for each window deleted or written.
 	var definition string
 	if err := db.Pool.QueryRow(ctx, `select pg_get_functiondef('public.meaning_vectors_sync(text, text, text)'::regprocedure)`).Scan(&definition); err != nil {
 		t.Fatal(err)
@@ -77,7 +74,6 @@ func TestMeaningVectorDocumentRewriteHoldsOneKey(t *testing.T) {
 		t.Fatalf("meaning_vectors_sync does not take the key as syncKeyLock says:\n%s", definition)
 	}
 	exec(strings.Replace(definition, syncKeyLock, `perform pg_advisory_xact_lock_shared(hashtextextended('meaning_vectors:' || p_kind || '/' || p_id, 0));`, 1))
-	// Also replace the statement-level delete trigger with a per-row trigger that uses per-window keys.
 	exec(`create or replace function public.meaning_vectors_embedding_delete_per_window() returns trigger
 		language plpgsql as $f$ begin perform public.meaning_vectors_sync(old.kind, old.id, old.project_key); return old; end; $f$`)
 	exec(`drop trigger meaning_vectors_delete on public.embeddings`)

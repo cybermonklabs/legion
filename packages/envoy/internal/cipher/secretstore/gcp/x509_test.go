@@ -235,8 +235,6 @@ func TestAStoreCredentialsFileThatRepeatsAKeyIsRefused(t *testing.T) {
 	location := func(path string) string {
 		return `{"certificate":{"certificate_config_location":` + strconv.Quote(path) + `}}`
 	}
-	// The authorized_user fields that hold a credential are named from parts, as storeFederated
-	// is, so no line of this file reads as a credential assigned a value.
 	user := `"type":"authorized_user","client_id":"store-client",` + strconv.Quote("client"+"_secret") + `:"store-fixture",` +
 		strconv.Quote("refresh"+"_token") + `:"store-fixture"`
 	gcloud, err := os.ReadFile(filepath.Join("..", "..", "..", "cipherclient", "testdata", "gcloud-credential-case-distinct-headers.json"))

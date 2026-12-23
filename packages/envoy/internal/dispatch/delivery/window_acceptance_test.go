@@ -27,8 +27,6 @@ func TestABotReviewerIsOneRowWhicheverPathWroteIt(t *testing.T) {
 	if err := r.Pass(t.Context()); err != nil {
 		t.Fatalf("Pass: %v", err)
 	}
-	// The same bot then asks for changes at the same head, and GitHub's webhook names it as it
-	// always does.
 	if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"},
 		`{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","head_sha":"head-7","author":"legion-reviewer[bot]","review_id":"101","state":"changes_requested","commit_id":"head-7","submitted_at":"2026-01-01T00:05:00Z"}`); err != nil {
 		t.Fatal(err)
@@ -139,7 +137,7 @@ func TestALatePushDoesNotMoveTheBaseBack(t *testing.T) {
 	}
 	for _, push := range []string{
 		`{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","before":"b1","after":"b2"}`,
-		`{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","before":"b0","after":"b1"}`, // the push of b1, delivered late
+		`{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","before":"b0","after":"b1"}`,
 	} {
 		if _, err := RecordWindowEnvelope(ctx, pool, []string{"acme/widgets"}, push); err != nil {
 			t.Fatal(err)

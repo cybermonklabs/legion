@@ -31,12 +31,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// whoamiTarget is the route the rows below send each credential to: it resolves its caller once
-// and answers 200 for every credential that resolves, and 401 for a request that presents none.
 const whoamiTarget = "/api/v1/whoami"
 
-// authCounts is how many observations the series holds under each credential label, read from
-// registry's /metrics body as a scrape reads it (scrape). A label with none is absent.
 func authCounts(t *testing.T, registry *metrics.Registry) map[authCredential]int64 {
 	t.Helper()
 	counts := map[authCredential]int64{}
@@ -59,8 +55,6 @@ func authCounts(t *testing.T, registry *metrics.Registry) map[authCredential]int
 	return counts
 }
 
-// requireAuthMoved fails unless the series' counts moved from before to after by want under each
-// label, and by nothing under any other: what names the requests that moved them.
 func requireAuthMoved(t *testing.T, what string, before, after, want map[authCredential]int64) {
 	t.Helper()
 	moved := map[authCredential]int64{}
@@ -74,8 +68,6 @@ func requireAuthMoved(t *testing.T, what string, before, after, want map[authCre
 	}
 }
 
-// authRow is one request whose time on authentication a row reads: what it is, the credential it
-// presents, the status it is answered with, and the call that sends it.
 type authRow struct {
 	name   string
 	want   authCredential
@@ -83,9 +75,6 @@ type authRow struct {
 	send   func() *httptest.ResponseRecorder
 }
 
-// requireTimedOnce sends the row's request to a server whose metrics registry is registry, and
-// fails unless it was answered the row's status and the series moved by one observation, under the
-// row's credential, and by nothing else.
 func (row authRow) requireTimedOnce(t *testing.T, registry *metrics.Registry) {
 	t.Helper()
 	before := authCounts(t, registry)
@@ -95,10 +84,6 @@ func (row authRow) requireTimedOnce(t *testing.T, registry *metrics.Registry) {
 	requireAuthMoved(t, row.name, before, authCounts(t, registry), map[authCredential]int64{row.want: 1})
 }
 
-// declaredCredentialKinds is every credentialKind constant server.go declares, by name, with its
-// value. The block declares them with iota, so each one's value is its place in the block; a
-// block written any other way fails the test, which reads no other shape, rather than read a
-// value wrong.
 func declaredCredentialKinds(t *testing.T) map[string]credentialKind {
 	t.Helper()
 	file, err := parser.ParseFile(token.NewFileSet(), "server.go", nil, parser.SkipObjectResolution)
@@ -111,8 +96,6 @@ func declaredCredentialKinds(t *testing.T) map[string]credentialKind {
 		if !ok || block.Tok != token.CONST {
 			continue
 		}
-		// typed and counted are what a spec with neither type nor value repeats of the spec
-		// before it: whether it is a credentialKind, and whether its value is iota.
 		var typed, counted bool
 		for place, spec := range block.Specs {
 			value := spec.(*ast.ValueSpec)
@@ -142,8 +125,6 @@ func declaredCredentialKinds(t *testing.T) map[string]credentialKind {
 	return kinds
 }
 
-// identityImplementations is the name of every type package identity gives a Login method, which
-// is every Identity a deployment's sign-in can be (cmd/dispatch's requestIdentityFor).
 func identityImplementations(t *testing.T) []string {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join("..", "identity", "*.go"))
@@ -204,7 +185,6 @@ func TestEveryCredentialKindHasAnAuthLabel(t *testing.T) {
 		}
 	}
 
-	// carrying carries every browser credential a sign-in reads, and bare carries none.
 	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie("alice@d.example", 1, testSigningKey, false))
 	if err != nil {
 		t.Fatalf("parse the session cookie: %v", err)
@@ -234,7 +214,6 @@ func TestEveryCredentialKindHasAnAuthLabel(t *testing.T) {
 	}
 }
 
-// authCredentials is every label the authentication-time series takes.
 var authCredentials = [...]authCredential{
 	authCookie, authIAP, authHeader, authPersonalToken, authBrokerToken, authSharedToken, authServiceToken, authNone,
 }
@@ -280,8 +259,6 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 		registry := metrics.New()
 		database := storetest.Open(t)
 		sessions := peoplestore.NewPgSessionStore(database.Pool)
-		// The cookie identity, counting its lookups, so a row can show how many times its request
-		// resolved its caller.
 		logins := &countedLogins{Identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}}
 		handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, metrics: registry, identity: logins})
 		const person = "alice@d.example"
@@ -312,8 +289,6 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 		if created := signedIn(http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "Test"}); created.Code != http.StatusCreated {
 			t.Fatalf("create the project: status=%d body=%s", created.Code, created.Body.String())
 		}
-		// The sight gate decides the caller once for every layer behind it and the handler
-		// (resolvedCallerKey), so a route of the table resolves its caller once.
 		looked := logins.looked.Load()
 		authRow{"an issue create", authCookie, http.StatusCreated, func() *httptest.ResponseRecorder {
 			return signedIn(http.MethodPost, "/api/v1/issues", map[string]string{"project": "TEST", "title": "Timed once"})
@@ -321,9 +296,6 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 		if resolved := logins.looked.Load() - looked; resolved != 1 {
 			t.Errorf("the issue create resolved its caller %d times, want once: the sight gate decides it for the request", resolved)
 		}
-		// A request that resolves its caller twice, through timeAuth as a row of the table mounts
-		// it, with nothing deciding the caller between the two: the row shows one observation of
-		// several resolutions.
 		twice := served.timeAuth(func(w http.ResponseWriter, r *http.Request) {
 			for range 2 {
 				if _, _, err := served.optionalActor(r); err != nil {
@@ -368,12 +340,7 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 	})
 }
 
-// newAuthSocketRig is a documentSocketTokenRig (newDocumentSocketTokenRig) whose server registers
-// its metrics on registry, and whose document socket's upgrade is timed where the API reads its
 // sign-in (refuseDocumentSocketCredential). The API's Identity is the cookie identity counting its
-// lookups (rig.logins), which is every socket check's once the setup's requests have answered;
-// the checks run on fake, the server's clock, every check. It has no broker: no row here presents
-// a broker-issued token.
 func newAuthSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fake, registry *metrics.Registry) *documentSocketTokenRig {
 	t.Helper()
 	database := storetest.Open(t)
@@ -421,9 +388,7 @@ func TestASocketUpgradeIsTimedOnceAndItsChecksAreNot(t *testing.T) {
 	t.Parallel()
 	const check = 250 * time.Millisecond
 	for _, socket := range []struct {
-		name string
-		// prepare is what the socket needs before it opens, sent through the API before the row
-		// reads the series.
+		name    string
 		prepare func(*testing.T, *documentSocketTokenRig)
 		open    func(*testing.T, *documentSocketTokenRig)
 	}{
@@ -485,8 +450,6 @@ func TestTheAuthHistogramCarriesItsBuckets(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
 	timed := &authTime{seconds: registerAuthSeconds(registry)}
-	// No span: an observation of nothing spent, so it falls in every bucket whatever the machine's
-	// load.
 	timed.name(credentialSharedToken, nil, nil)
 	timed.observe()
 	scraped := scrape(t, registry)

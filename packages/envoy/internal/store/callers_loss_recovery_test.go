@@ -41,7 +41,7 @@ func newStoreLossRig(t *testing.T) *storeLossRig {
 	}
 	t.Cleanup(reg.StopWatch)
 	testwait.Until(t, "the interest cache to finish its first read", func() (bool, bool) { return reg.watcher.Following(), reg.watcher.Following() })
-	reg.StopWatch() // No periodic probe may consume a reply intended for this caller.
+	reg.StopWatch()
 	return &storeLossRig{client: client, hold: hold, registry: reg, ctx: testwait.Context(t), logs: logs}
 }
 
@@ -61,7 +61,6 @@ func (r *storeLossRig) lose(t *testing.T, subject string, readBack bool, call fu
 		return false, false
 	})
 	if readBack {
-		// SetRoleWithPrevious reads its landed claim back on the new connection.
 		r.hold.Drop()
 	} else {
 		r.hold.Cut()

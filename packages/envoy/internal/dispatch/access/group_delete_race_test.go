@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// awaitGroupLockWaiter waits for a backend of database to wait on a group's name lock
-// (LockGroupName's statement), and fails the test if the call under test answers on answered
-// first: that call never waited for the lock the test holds. A call that neither waits nor
-// answers fails the test by name where every shared wait gives up (testwait.Until).
 func awaitGroupLockWaiter(t *testing.T, database *store.Store, what string, answered <-chan error) {
 	t.Helper()
 	testwait.Until(t, what+" to wait on its group's name lock (the waiters last read)", func() (int, bool) {
@@ -33,14 +29,8 @@ func awaitGroupLockWaiter(t *testing.T, database *store.Store, what string, answ
 	})
 }
 
-// listWrite is one write of a project's list as the routes run it: LockForAccessWrite, then the
-// write, in the one transaction tx.
 type listWrite func(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, principal string, by model.Actor) (model.ProjectAccess, model.Event, error)
 
-// raceAgainstDelete opens a write of project's list naming group crew, takes its locks, starts a
-// delete of crew in another transaction, and only then writes and commits, so the delete reaches
-// every lock it can before the write does. Both must commit (no deadlock), and no row may name
-// crew once they have.
 func raceAgainstDelete(t *testing.T, project string, write listWrite) {
 	t.Helper()
 	ctx := context.Background()

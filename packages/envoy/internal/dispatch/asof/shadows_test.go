@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// shadowedTables are the tables the plan's decision 2 gives a shadow, events among them, and
-// graph_tuples and artifact_version_counts, whose shadows hold no row at any cut
-// (emptyAtEveryCut), and the delivery-rank revisions of issues, which a read of an issue at a cut
-// answers.
 var shadowedTables = []string{
 	"events", "issues", "delivery_rank_issue_revisions", "asks", "comments", "messages", "artifacts", "artifact_retirements", "artifact_deletions",
 	"artifact_version_counts", "artifact_versions", "artifact_reviews", "check_results", "check_result_retractions",
@@ -27,15 +23,8 @@ var shadowedTables = []string{
 	"ask_followers", "comment_deliveries", "message_deliveries", "graph_tuples",
 }
 
-// emptyAtEveryCut are the shadowed tables whose shadow holds no row at any cut (noRowAtAnyCut):
-// graph_tuples, since no read at a cut takes a fact off a tuple, and artifact_version_counts,
-// since a read at a cut counts an artifact's versions at the cut itself (each table's entry in
-// shadows).
 var emptyAtEveryCut = map[string]bool{"graph_tuples": true, "artifact_version_counts": true}
 
-// column is one column by its name, its type, as pg_type names it (int4, _text, timestamptz),
-// and its collation, as information_schema names it: empty for a type that has none and for the
-// database's default collation.
 type column struct{ name, kind, collation string }
 
 // A route at a cut runs its present statements, which name each column of a table, select * from
@@ -86,7 +75,6 @@ func TestEveryShadowAnswersEveryColumnOfItsTable(t *testing.T) {
 			if stored == 0 {
 				t.Fatalf("the seed wrote no row of %s", table)
 			}
-			// Every column of every row is read, so each expression of the shadow runs.
 			rows, err := w.database.Pool.Query(atNow, "select * from "+table)
 			if err != nil {
 				t.Fatalf("select * from %s at a cut of now: %v", table, err)
@@ -111,14 +99,10 @@ func TestEveryShadowAnswersEveryColumnOfItsTable(t *testing.T) {
 	}
 }
 
-// catalogQuerier is what catalogColumns reads the catalog through: the pool, or the transaction
-// that holds a temporary view.
 type catalogQuerier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
-// catalogColumns are the columns of the relation schema.relation, as information_schema names
-// them, in their order.
 func catalogColumns(t *testing.T, catalog catalogQuerier, schema, relation string) []column {
 	t.Helper()
 	rows, err := catalog.Query(context.Background(), `
@@ -132,11 +116,6 @@ func catalogColumns(t *testing.T, catalog catalogQuerier, schema, relation strin
 	return columns
 }
 
-// shadowColumns are the columns the shadow of table answers: the columns of a temporary view of a
-// statement that reads it through the WITH list Shadows writes for it. PostgreSQL gives a view's
-// column the type and the collation of its expression, which the catalog names as it names a
-// table's, so the shadow's columns are read as the table's are. The view lives in a transaction
-// that the read rolls back.
 func shadowColumns(t *testing.T, w world, cut asof.Cut, table string) []column {
 	t.Helper()
 	ctx := context.Background()
@@ -156,8 +135,6 @@ func shadowColumns(t *testing.T, w world, cut asof.Cut, table string) []column {
 	return catalogColumns(t, tx, schema, view)
 }
 
-// compareColumns names each way got is not want: a column it lacks, one of another type or
-// another collation, one the table does not have, and any other order.
 func compareColumns(want, got []column) []string {
 	var problems []string
 	answered := map[string]column{}
@@ -188,7 +165,6 @@ func compareColumns(want, got []column) []string {
 	return problems
 }
 
-// difference is what want holds that got lacks, and what got holds that want lacks.
 func difference(want, got []string) (missing, extra []string) {
 	for _, name := range want {
 		if !slices.Contains(got, name) {
@@ -203,8 +179,6 @@ func difference(want, got []string) (missing, extra []string) {
 	return missing, extra
 }
 
-// seedEveryShadowedTable writes a row of every shadowed table, each with the events its writer
-// appends beside it, so a shadow at a cut of now answers each row the table holds.
 func seedEveryShadowedTable(t *testing.T, w world) {
 	t.Helper()
 	ctx := context.Background()
@@ -249,8 +223,6 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 		values ('ASOF-1', 'ASOF', 'spec', 'spec.md', 'doc', true, $1, $2) returning id::text`, w.encode(alice), made).Scan(&spec); err != nil {
 		t.Fatalf("insert the spec: %v", err)
 	}
-	// The version's insert trigger stores the spec's row of artifact_version_counts
-	// (artifact_versions_version_count).
 	w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, 1, 'The spec of every table.', $2)`, spec, made)
 	w.event(issueOwned("ASOF-1"), "artifact.created", alice, map[string]any{"artifact": map[string]any{"id": spec}}, made)
 	var retiredDoc string
@@ -260,8 +232,6 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 		t.Fatalf("insert a retired document: %v", err)
 	}
 	w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at) values ($1, $2, $2)`, retiredDoc, made)
-	// A document deleted as the delete writes it: its row of artifact_deletions marked and counted,
-	// and artifact.removed with the time and the actor of the mark.
 	var deletedDoc string
 	if err := w.database.Pool.QueryRow(ctx, `
 		insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
@@ -286,8 +256,6 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	w.exec(`insert into check_result_retractions (result_id, reason, actor, created_at) values ($1, 'wrong commit', $2, $3)`,
 		result, w.encode(alice), made)
 
-	// An ask a session opened, and a reply another session wrote in its thread: each follows it
-	// (asks.FollowAuthor, called by the ask's and the reply's writes).
 	askID := "00000000-0000-4000-8000-0000000000a1"
 	key := "ASOF-1"
 	ask := model.Ask{ID: askID, IssueKey: &key, Author: sessionActor("s-1"), Kind: "question", Question: "Ship it?",
@@ -296,8 +264,6 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 		askID, w.encode(ask.Author), w.encode(ask.Options), made)
 	w.event(issueOwned(key), "ask.opened", ask.Author, model.NewAskEventPayload(ask, model.ReferenceChanges{}, ""), made)
 	w.exec(`insert into ask_followers (ask_id, session_id, since) values ($1, 's-1', $2)`, askID, made)
-	// The ask's node holds its answer state, a tuple, which the graph_tuples shadow gives at no
-	// cut.
 	w.exec(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 		values ('ask', $1, 'answer_state', 'value', 'open', $2, $3, 0)`, askID, made, w.encode(ask.Author))
 
@@ -342,13 +308,13 @@ func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {
 	ctx := context.Background()
 	var (
 		made     = when(t, "2026-11-10T08:00:00Z")
-		legacy   = when(t, "2026-11-10T09:00:00Z") // an edit before the history began
-		began    = when(t, "2026-11-10T10:00:00Z") // the history began
+		legacy   = when(t, "2026-11-10T09:00:00Z")
+		began    = when(t, "2026-11-10T10:00:00Z")
 		edited   = when(t, "2026-11-10T11:00:00Z")
 		deleted  = when(t, "2026-11-10T13:00:00Z")
-		long     = strings.Repeat("A body past the event bound. ", 1200) // 34,800 UTF-16 units
+		long     = strings.Repeat("A body past the event bound. ", 1200)
 		key      = "ASOF-1"
-		postedAt = made.Add(time.Millisecond) // comments.created_at is clock_timestamp(), later than the event
+		postedAt = made.Add(time.Millisecond)
 	)
 	if _, truncated := model.EventBody(long); !truncated {
 		t.Fatalf("a body of %d bytes rides whole in an event; the test needs one the event cuts", len(long))
@@ -359,9 +325,6 @@ func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {
 	w.insertIssue(issue)
 	w.issueEvent("issue.created", issue, issue.CreatedAt)
 
-	// comment writes a comment as it stands now and its events: created at made with body, then
-	// each edit, which keeps the body it replaced (only from the history's start: an edit before
-	// it kept none), then a delete when deletedAt is set.
 	type edit struct {
 		at   time.Time
 		body string
@@ -388,7 +351,6 @@ func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {
 			w.event(issueOwned(key), "comment.deleted", alice, commentPayload(current), *deletedAt)
 		}
 	}
-	// message is comment for an issue message (api/messages.go, api/message_corrections.go).
 	message := func(id, body string, edits []edit, deletedAt *time.Time) {
 		current := model.Message{ID: id, IssueKey: &key, Author: alice, Body: body, CreatedAt: made, Deliveries: []model.MessageDelivery{}}
 		w.exec(`insert into messages (id, issue_key, author, body, created_at) values ($1, $2, $3, $4, $5)`,
@@ -482,8 +444,6 @@ func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {
 		check(t, messages, messageEdited, "a message edited before and after the cut", post{body: "second", editedAt: &edited})
 		check(t, messages, messageDeleted, "a message deleted after the cut", post{body: "", deletedAt: &deleted, deletedBy: true})
 
-		// The search vector is the body's at the cut, so a search of the present body finds
-		// nothing there.
 		var second, third int
 		if err := w.database.Pool.QueryRow(atCut(t, cut), `
 			select count(*) filter (where search @@ plainto_tsquery('english', 'second')),
@@ -502,8 +462,6 @@ func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {
 		check(t, comments, twiceEdited, "a comment edited twice after the cut", post{body: "first"})
 		check(t, comments, deletedLater, "a comment deleted after the cut", post{body: "", deletedAt: &deleted, deletedBy: true})
 		check(t, comments, longEditedLater, "a long comment edited after the history began", post{body: long})
-		// No row keeps what that edit replaced, and the newest event at the cut carries only
-		// the first part of the body: the body is '', which the answer names absent (reason T).
 		check(t, comments, longEditedEarly, "a long comment edited before the history began", post{body: ""})
 		messages := read(t, cut, "messages")
 		check(t, messages, messageEdited, "a message edited twice after the cut", post{body: "first"})
@@ -527,9 +485,9 @@ func TestABodyAtACutBetweenTwoOverlappingEditsIsTheFirstEditsBody(t *testing.T) 
 	w := newWorld(t)
 	var (
 		made   = when(t, "2026-11-10T08:00:00Z")
-		began  = when(t, "2026-11-10T09:00:00Z") // the history began
-		first  = when(t, "2026-11-10T11:00:00Z") // the first edit's transaction begins
-		second = when(t, "2026-11-10T11:00:01Z") // the second begins while the first holds the lock
+		began  = when(t, "2026-11-10T09:00:00Z")
+		first  = when(t, "2026-11-10T11:00:00Z")
+		second = when(t, "2026-11-10T11:00:01Z")
 		key    = "ASOF-1"
 	)
 	w.exec(`update schema_migrations set applied_at = $1 where version = 20261110224508`, began)
@@ -551,8 +509,6 @@ func TestABodyAtACutBetweenTwoOverlappingEditsIsTheFirstEditsBody(t *testing.T) 
 		messageID, key, w.encode(alice), made, second)
 	w.event(issueOwned(key), "message.created", alice, messagePayload(message), made)
 
-	// Each edit appends its event and keeps the body it replaced under the post's lock: the first
-	// edit at a moment after the second began, the second once the first committed.
 	for _, edit := range []struct {
 		at, kept time.Time
 		replaced string
@@ -626,7 +582,6 @@ func TestATupleAssertedOrRetractedAfterTheCutIsNotSeenAtTheCut(t *testing.T) {
 		{"ship", false, bob, "2026-11-10T12:00:00Z"},
 		{"polish", true, alice, "2026-11-10T12:00:00Z"},
 	} {
-		// Each relation is written in its own transaction, as api's writeIssueAdvances writes it.
 		tx, err := w.database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin: %v", err)
@@ -772,9 +727,6 @@ func TestTheShadowClosedAtIsTheNewestPayloadsWhateverTheRowHolds(t *testing.T) {
 	history("ASOF-2", 2, true, true)
 	history("ASOF-3", 3, true, false)
 
-	// ASOF-4 is closed and later moved in rank, which a closed issue takes; ASOF-5 is moved and
-	// then reopened. Each rank move's payload is read back from the row, so it carries the
-	// row's second stamp.
 	laterIssues := map[string]model.Issue{}
 	for number, key := range []string{"ASOF-4", "ASOF-5"} {
 		issue := newIssue(key, "ASOF", number+4, key, made)
@@ -938,7 +890,6 @@ func TestTheProjectDefaultRepositoryAtACut(t *testing.T) {
 		w.event(projectOwned("MAPPED"), "settings.repo_project.updated", alice,
 			map[string]any{"mapping": map[string]any{"repo": mapping.repo, "project": "MAPPED", "default": true}}, when(t, mapping.at))
 	}
-	// The second mapping took the default, so its switch demoted the first, as the writer does.
 	w.event(projectOwned("MAPPED"), "settings.repo_project.updated", alice,
 		map[string]any{"mapping": map[string]any{"repo": "acme/first", "project": "MAPPED", "default": false}}, when(t, "2026-11-12T00:00:00Z"))
 	w.exec(`update projects set default_repo = 'acme/second' where key = 'MAPPED'`)
@@ -1101,7 +1052,6 @@ func TestTheVersionCountAtACutCountsTheVersionsThen(t *testing.T) {
 	insertVersion(sparse, 1, when(t, "2026-11-10T09:00:00Z"))
 	insertVersion(sparse, 3, when(t, "2026-11-10T11:00:00Z"))
 
-	// keptCount is model.KeptVersionCount for each artifact of the issue.
 	const keptCount = `select artifacts.id::text, ` + model.KeptVersionCount + ` from artifacts where artifacts.issue_key = $1`
 	var stored int
 	if err := w.database.Pool.QueryRow(ctx, `
@@ -1231,8 +1181,6 @@ func TestADecisionsDocumentUsesItsLatestRetirementAtTheCut(t *testing.T) {
 	made := when(t, "2026-11-10T09:00:00Z")
 	first, second, latest := made.Add(time.Hour), made.Add(3*time.Hour), made.Add(5*time.Hour)
 	id, payload := w.seedDecisionsDocument(key, 2, made)
-	// The latest retirement follows the rollback version below, so its version mark is that version;
-	// each retirement's event records the mark it held.
 	w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at, versions_through) values ($1, $2, $3, 1)`, id, first, latest)
 	for _, retirement := range []struct {
 		at   time.Time
@@ -1322,9 +1270,7 @@ func TestACutBetweenTwoRetirementsReadsTheFirstRetirementsVersionMark(t *testing
 	cut := retired.Add(time.Hour)
 	edited, second := cut.Add(time.Hour), cut.Add(2*time.Hour)
 	for _, c := range []struct {
-		name string
-		// versions are the dates of the document's versions at the cut, numbered from 1; the
-		// first retirement's mark is 1.
+		name     string
 		versions []time.Time
 		owed     bool
 	}{

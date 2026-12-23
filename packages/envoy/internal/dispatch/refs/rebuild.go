@@ -24,19 +24,14 @@ type Pool interface {
 
 // Rebuild counts what RebuildAll reconciled.
 type Rebuild struct {
-	Documents int
-	Asks      int
-	Comments  int
-	Messages  int
-	// Orphans is the number of edges deleted because no live source writes them.
-	Orphans int
-	// Edges is the number of mention edges after the rebuild.
-	Edges int
-	// BlocksOwed is the number of documents marked owed a block index (document_block_versions).
+	Documents  int
+	Asks       int
+	Comments   int
+	Messages   int
+	Orphans    int
+	Edges      int
 	BlocksOwed int
-	// ItemsOwed is the number of comments, messages and asks marked owed a block index of their
-	// own blocks (comment_block_state, message_block_state and ask_block_state owed_at).
-	ItemsOwed int
+	ItemsOwed  int
 }
 
 // RebuildAll reparses every reference source with this build's whole grammar, the bare issue
@@ -140,9 +135,6 @@ func RebuildAll(ctx context.Context, pool Pool, origins text.Origins) (Rebuild, 
 		return report, fmt.Errorf("mark every document owed a block index: %w", err)
 	}
 	report.BlocksOwed = int(owed.RowsAffected())
-	// Both markers: rebuild-refs re-derives every item from its stored text, its windows
-	// included, so the windows an item holds now stand for nothing until that re-index writes
-	// them again (ItemsOwedWindows). The one statement that writes them clears both.
 	for _, mark := range []struct{ kind, query string }{
 		{"comment", `
 			insert into comment_block_state (comment_id, owed_at, windows_owed_at) select id, now(), now() from comments
@@ -190,9 +182,6 @@ func loadSourceIDs(ctx context.Context, pool Pool, query string) ([]string, erro
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// goneSourceOwed is the condition of the orphan sweep's delete from each forms queue (sweepOrphans),
-// written after the delete's own `delete from <queue> o`: the row's source, by its kind and id, is
-// no artifact, ask, comment or issue message that stands.
 const goneSourceOwed = `
 		where not exists (
 			select 1 from artifacts a where o.kind = 'artifact' and a.id = o.id
@@ -205,19 +194,6 @@ const goneSourceOwed = `
 		)
 	`
 
-// sweepOrphans deletes the edges of every source that is gone and, after that delete and in its
-// transaction, what refs_forms_owed holds for every source that is gone, which that delete has just
-// owed it (migration 20261117025906), and what refs_store_forms_owed, refs_result_forms_owed,
-// refs_decisions_forms_owed and refs_decisions_forms_seed_owed hold for them: a gone source owes no
-// text, and one transaction leaves no such row behind for a drain to list between the two. The
-// delete from refs_forms_owed relays only the rows of a source that still exists, so the deletes
-// from the relayed queues are for the rows an older build relayed before its source went, and the
-// bootstrap queue's for the sources removed since the seed read them. In the same transaction it
-// deletes the excerpt freshness (reference_excerpt_freshness) and the owed row
-// (reference_excerpt_owed) of every document that is gone, which the removal of a build that knows
-// no such table leaves behind with its edges; each table holds one row per document a writer of a
-// build that knows it wrote, so the delete reads each whole and each document through artifacts'
-// primary key. It reports how many edges it deleted.
 func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -239,9 +215,6 @@ func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("delete orphan references: %w", err)
 	}
-	// Each queue's delete names its table, before the condition they share (goneSourceOwed):
-	// the census of item-row writers and the projection scan read the table a statement writes
-	// from its text, and a name built at runtime is one they cannot read.
 	if _, err := tx.Exec(ctx, `
 		delete from refs_forms_owed o`+goneSourceOwed); err != nil {
 		return 0, fmt.Errorf("settle the index owed by the sources the orphan sweep found gone: %w", err)
@@ -279,38 +252,6 @@ func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 	return int(orphans.RowsAffected()), tx.Commit(ctx)
 }
 
-// replaceInTx reconciles one source's refs with its text in a transaction of its own, and
-// reports false for a source gone since it was listed, whose edges the orphan sweep deletes, and
-// for a retired document, whose edges it leaves as they are.
-//
-// It reads the text under the lock every writer of that text takes, the source's owner lock
-// (readSourceUnderOwner), so this index of the text and a concurrent edit of it are ordered
-// rather than racing: without it a rebuild reads a source, an editor writes new text and its own
-// edges, and this transaction then replaces those edges with the ones it built from the text it
-// read, losing the edit's own index until something re-indexes that source (INFRA-3285). The
-// lock is taken before the read and the read is a statement after it, so a write committed while
-// the rebuild waited is the text it indexes; it is an advisory lock, so it assigns no transaction
-// id, and the edges are planned under it and written last as one batch (replaceRefs). The
-// re-index paths beside this one take the same lock through the same read, for the same reason
-// (ReindexOwed and ReindexScopeSource below). The lock is one owner at a time, held for the
-// length of that source's own transaction, so a rebuild still never holds every owner: making the
-// rebuild one transaction instead would order it against every writer at once and hold every
-// owner for the length of the pass, which is minutes on a large database.
-//
-// It reads the source's own references alone, and its blocks wait for the block index RebuildAll
-// marks owed, so it settles the whole grammar's queue and leaves the forms queue owed
-// (replaceRefs).
-//
-// A retired document (artifact_retirements, docs' RetireDocument) keeps its references as they
-// stood when it was retired, so a document's text is read with the retirement probe in the same
-// statement (unretiredDocumentRead), the statement readSourceUnderOwner runs after the owner
-// lock, whose snapshot is taken once the lock is held. docs' RetireDocument takes the same lock
-// (lockArtifactOwner), and the lock is a transaction advisory lock held to this transaction's
-// end, so a retirement that committed before that read is read, and none commits until this
-// transaction ends. That read is the one that decides: RebuildAll's listing leaves retired
-// documents out, but it is read before this lock, so a document retired since passes it. The
-// read answers no row of a retired document, so it is answered false and nothing is written, as
-// for a source gone.
 func replaceInTx(ctx context.Context, pool Pool, fromKind, fromID string, origins text.Origins) (bool, error) {
 	read, err := sourceRead(fromKind, fromID)
 	if err != nil {
@@ -341,35 +282,19 @@ func replaceInTx(ctx context.Context, pool Pool, fromKind, fromID string, origin
 	return true, tx.Commit(ctx)
 }
 
-// rebuildArtifactSources lists documents that hold document text (versions.IsDocument) and are
-// not retired (DocumentRetired). replaceInTx checks retirement again under the owner lock.
 var rebuildArtifactSources = `
 			select a.id::text from artifacts a
 			where exists (select 1 from artifact_versions v where v.artifact_id = a.id and ` + versions.IsDocument("v") + `)
 			  and not ` + DocumentRetired(`a.id`) + `
 			order by a.id`
 
-// artifactSourceRead reads a document's latest version that holds document text
-// (versions.IsDocument), its text (versions.TextOf), its first author and its created_at.
 var artifactSourceRead = `select ` + versions.TextOf("v") + `, v.authors->0, v.created_at from artifact_versions v
 			where v.artifact_id = $1::uuid and ` + versions.IsDocument("v") + ` order by v.number desc limit 1`
 
-// unretiredDocumentRead reads the same fields as artifactSourceRead, but answers no row for a
-// retired document (DocumentRetired). replaceInTx runs it after the document's owner lock.
 var unretiredDocumentRead = `select ` + versions.TextOf("v") + `, v.authors->0, v.created_at from artifact_versions v
 			where v.artifact_id = $1::uuid and ` + versions.IsDocument("v") + ` and not ` + DocumentRetired(`$1::uuid`) + `
 			order by v.number desc limit 1`
 
-// sourceRead is the statement that reads the text one reference source writes, with the author it
-// records and the time that text was written: a document's latest version's markdown (id its
-// uuid), the first of that version's authors, which is null where it records none; an ask's
-// question, a comment's body, or an issue message's body, with the row's author. The time is the
-// row's coalesce(edited_at, created_at) in each of the three tables that records an edit - asks,
-// comments and issue messages, whose edit is PATCH /api/v1/messages/{id} - and the version's
-// created_at for a document, since a stored version is rewritten by nothing. The author is whom
-// the text's short ids resolve for (NewReader). It locks nothing: a caller that orders itself
-// against the edits of that text holds the source's owner lock and runs this statement after it
-// (replaceInTx, ReindexOwed).
 func sourceRead(kind, id string) (string, error) {
 	switch kind {
 	case "artifact":
@@ -384,9 +309,6 @@ func sourceRead(kind, id string) (string, error) {
 	return "", fmt.Errorf("read the text of %s %s: not a reference source", kind, id)
 }
 
-// sourceText reads one reference source's text, and the time it was written, with sourceRead's
-// statement, whose author it skips. found is false when no such source exists: a deleted row, a
-// document with no markdown version, a direct message, which nothing indexes.
 func sourceText(ctx context.Context, q store.Queryer, kind, id string) (string, time.Time, bool, error) {
 	read, err := sourceRead(kind, id)
 	if err != nil {
@@ -403,23 +325,11 @@ func sourceText(ctx context.Context, q store.Queryer, kind, id string) (string, 
 	return body, writtenAt, true, nil
 }
 
-// readSourceUnderOwner takes the owner lock of reference source kind id (sourceOwner) and runs
-// read, the statement that lock guards, in the statement after it, scanning its one row into dest.
-// It is how a background pass reads a source it is about to re-index (replaceInTx, ReindexOwed,
-// IndexOwedItemBlocks): the lock excludes every writer of that source, and the read sees what the
-// lock's previous holder committed. A source whose owner is nil - a direct message, whose
-// conversation is no owner - is read with no lock, since nothing rewrites a direct message's
-// body: only an issue message is edited or deleted.
-// found is false when the source is gone, before the lock or while the pass waited for it: no row
-// is a source that does not exist rather than a failure.
 func readSourceUnderOwner(ctx context.Context, tx pgx.Tx, kind, id, read string, dest ...any) (bool, error) {
 	owner, found, err := sourceOwner(ctx, tx, kind, id)
 	if err != nil || !found {
 		return false, err
 	}
-	// The owner's lock, then the read in a statement of its own (store.LockOwnerAndRead): that
-	// statement's snapshot is taken once the lock is granted, so it holds everything the lock's
-	// previous holder committed, an edit of this source among it.
 	if owner != nil {
 		err = store.LockOwnerAndRead(ctx, tx, *owner, read, []any{id}, dest...)
 	} else {
@@ -434,14 +344,6 @@ func readSourceUnderOwner(ctx context.Context, tx pgx.Tx, kind, id, read string,
 	return true, nil
 }
 
-// sourceOwner is the owner whose lock every writer of reference source kind id takes, and which a
-// re-index of its text takes before it reads it (readSourceUnderOwner): the issue of an issue's
-// document, comment, ask or issue message (api.ownerForArtifact, api.ownerOf,
-// api.createStoredMessage), and the artifact of a document no issue owns and of the comments and
-// asks on it (the owner api.lockedComment locks). The issue-else-document rule is store.OwnerOf's,
-// which holds it for every caller. A direct message has none: its conversation is no owner, and no
-// site rewrites a message's body. The read takes no lock, since no source moves between owners.
-// found is false when the source is gone.
 func sourceOwner(ctx context.Context, q store.Queryer, kind, id string) (*store.Owner, bool, error) {
 	var query string
 	switch kind {
@@ -472,7 +374,6 @@ func sourceOwner(ctx context.Context, q store.Queryer, kind, id string) (*store.
 // and re-indexes (ReindexOwed). Dispatch holds the seven below, and the table each names is the
 // whole of the difference between them: one drain, one order, for all seven.
 type OwedQueue struct {
-	// table is the queue's table, which every statement of the drain names.
 	table string
 }
 
@@ -567,23 +468,10 @@ var RefsDecisionsFormsOwed = OwedQueue{table: "refs_decisions_forms_owed"}
 // kept for one release: decisions-ref-repair
 var RefsDecisionsFormsSeedOwed = OwedQueue{table: "refs_decisions_forms_seed_owed"}
 
-// settleRelayedFormsStatement is the delete that clears one source's row of each queue a delete
-// from RefsFormsOwed relays into, RefsResultFormsOwed, RefsStoreFormsOwed and the live half of the
-// Decisions page's queue, and the row of that queue's bootstrap half
-// (settleDecisionsFormsExpressions), with the source's kind as $1 and its id as $2. A write that
-// indexed the source's whole text queues it as a statement of its own after every delete from
-// RefsFormsOwed it queued, and never inside one: each relay fires after the statement that deletes
-// the row it relays. The store and Decisions page's deletes ride in it as common table expressions,
-// so the write clears every such queue in the one statement.
 const settleRelayedFormsStatement = settleDecisionsFormsExpressions + `,
 	store as (delete from refs_store_forms_owed where kind = $1 and id = $2::uuid) -- kept for one release: store-forms-ref-repair
 	delete from refs_result_forms_owed where kind = $1 and id = $2::uuid` // kept for one release: result-forms-ref-repair
 
-// settleDecisionsFormsExpressions is the part of settleRelayedFormsStatement that clears one
-// source's row of both halves of the Decisions page's queue, the live one (RefsDecisionsFormsOwed)
-// and the bootstrap one (RefsDecisionsFormsSeedOwed), as common table expressions of the result
-// forms queue's delete. The bootstrap delete rides beside the live one, since no trigger writes
-// that table.
 // kept for one release: decisions-ref-repair
 const settleDecisionsFormsExpressions = `
 	with seed as (delete from refs_decisions_forms_seed_owed where kind = $1 and id = $2::uuid),
@@ -606,8 +494,6 @@ type Owed struct {
 	EnqueuedAt time.Time
 }
 
-// reindexable reports whether the row names a text ReindexOwed can read and index: a comment,
-// an ask or an issue message, the three kinds sourceText reads as one source's own text.
 func (owed Owed) reindexable() bool {
 	switch ItemKind(owed.Kind) {
 	case ItemComment, ItemAsk, ItemMessage:
@@ -616,18 +502,6 @@ func (owed Owed) reindexable() bool {
 	return false
 }
 
-// listQuery is the statement a drain of this queue lists its oldest rows with, and listAfterQuery
-// the one it lists the rows past a row it listed with (ListOwedAfter): the row comparison is on
-// the three columns of the order, so it is a bound of the same index scan and the read starts at
-// the cursor rather than reading every row before it.
-//
-// The order columns are written qualified: unqualified, `id` would name the selected `id::text`
-// rather than the table's uuid, so every tick would sort the whole tie group the seed enqueues
-// under one enqueued_at by a text it casts per row, and on the whole grammar's queue the index
-// that carries all three order columns (refs_grammar_owed_enqueued) could not serve the order
-// at all. The two orders are the same - a uuid's canonical text is its bytes in lowercase hex,
-// hyphens at fixed positions - so the rows come back as they always did
-// (TestTheDrainSortsEachQueueByItsTablesID).
 func (queue OwedQueue) listQuery() string {
 	return `
 		select o.kind, o.id::text, o.enqueued_at from ` + queue.table + ` o
@@ -657,9 +531,6 @@ func (queue OwedQueue) Count(ctx context.Context, q store.Queryer) (int, error) 
 	return owed, nil
 }
 
-// settleOwedStatement is the delete that settles one row of this queue, guarded by the
-// enqueued_at the row was listed with: both writers of a settlement run it, the drain's own at
-// once (SettleOwed) and the one a write phase queues (QueueSettleOwed).
 func (queue OwedQueue) settleOwedStatement() string {
 	return `delete from ` + queue.table + ` where kind = $1 and id = $2::uuid and enqueued_at = $3`
 }
@@ -830,32 +701,13 @@ func ReindexOwed(ctx context.Context, pool Pool, source Owed, origins text.Origi
 	return true, tx.Commit(ctx)
 }
 
-// reindexPlan is one source's text as a re-index of it is planned: the index of its own blocks -
-// a comment's and a message's, an ask's parts - and the reconciliation of the references its
-// text cites. Both are planned with no transaction id held and written by queue, which puts
-// their statements on a write phase's batch. A source that is gone holds neither, and its edges
-// are deleted instead.
 type reindexPlan struct {
-	kind, id string
-	// found is what the read of the source answered, and indexed whether the plan holds an index
-	// of the source's own blocks: a comment's and a message's, read from the body, and an ask's
-	// parts, read from its row, where an ask gone since has none.
+	kind, id       string
 	found, indexed bool
 	indexing       ItemIndexing
 	replacement    Replacement
 }
 
-// planReindex plans the re-index of kind id's text, body read with the whole grammar through a
-// reader of the source's own (NewReader), for author, the author the source's row records as
-// sourceRead reads it, in tx, which holds the source's owner lock and read the text in the
-// statement after it (readSourceUnderOwner). found is what that read answered: a source that is
-// gone is planned as the delete of its edges. A comment or a message has its blocks planned too
-// (PlanItemIndex, whose first queued statement takes the item's block state row), and an ask its
-// parts (PlanAskParts, read from the row the owner lock guards and through the same reader), so
-// the mentions its blocks hold are read with the same grammar as its own.
-// The reconciliation of its own references is queued after the blocks, so where the plan holds
-// the source's blocks it settles the forms queue too (Replacement.SettlingForms), after both
-// deletes, and the source's row is settled only for its whole text.
 func planReindex(ctx context.Context, tx pgx.Tx, kind, id, body string, origins text.Origins, author []byte, writtenAt time.Time, found bool) (reindexPlan, error) {
 	plan := reindexPlan{kind: kind, id: id, found: found}
 	if !found {
@@ -878,10 +730,6 @@ func planReindex(ctx context.Context, tx pgx.Tx, kind, id, body string, origins 
 		}
 		plan.indexed = true
 	case ItemAsk:
-		// An ask's parts are its question, its options and its answer, where sourceRead reads
-		// the question alone, which is what the ask's own refs are written from. They are read
-		// from the row the owner lock guards, in the read phase, and planned as every other
-		// item's blocks are.
 		ask, _, held, err := askForParts(ctx, tx, id)
 		if err != nil {
 			return reindexPlan{}, err
@@ -908,15 +756,6 @@ func planReindex(ctx context.Context, tx pgx.Tx, kind, id, body string, origins 
 	return plan, nil
 }
 
-// queue queues the plan's writes on a write phase's batch: the source's blocks and the mentions
-// each holds, then the reconciliation of its own references, whose settle of the queues follows
-// both deletes; for a source that is gone, the delete of its edges and then the settle of what
-// it owes the queues, since that delete owes refs_forms_owed the source whose edges it deletes
-// (migration 20261117025906), and a gone source owes no text. That settle is a statement of its
-// own after the delete: the delete's trigger owes the row at the end of its statement, which a
-// delete of the row in the same statement would not see. The same holds a second time for
-// refs_result_forms_owed, refs_store_forms_owed and refs_decisions_forms_owed, whose rows the delete
-// from refs_forms_owed relays, so their delete is a statement after that one (queueSettleSourceOwed).
 func (p reindexPlan) queue(b *store.WriteBatch) {
 	if !p.found {
 		b.Queue(fmt.Sprintf("delete the references of %s %s, which is gone", p.kind, p.id),
@@ -1003,14 +842,10 @@ func SourceText(ctx context.Context, q store.Queryer, kind, id string) (body str
 // when a document's question blocks move, and no second reading of the grammar can drift from it.
 func HoldsQuestionCandidate(body string, origins text.Origins) bool {
 	probe := &questionProbe{}
-	// A probe that resolves nothing fails nothing: mentions.Mentions returns an error only from the
-	// resolver, and this one answers every call.
 	_, _ = mentions.Mentions(body, origins, probe)
 	return probe.asked
 }
 
-// questionProbe is the mentions.Resolver HoldsQuestionCandidate reads a body with: it resolves no
-// key, no `#id` and no short id, and records that the grammar asked for the question map.
 type questionProbe struct {
 	asked bool
 }

@@ -24,8 +24,6 @@ func TestOneProcessServesEachPeriod(t *testing.T) {
 	other := h.replica()
 	leases := storetest.Leases(t, h.pool)
 
-	// Two ticks one Interval apart, the second process first in the second period, so neither
-	// test passes by being the one that always runs.
 	due := harnessStart
 	for i, period := range []struct {
 		name   string
@@ -65,9 +63,6 @@ func TestARecordedLimitStopsEveryProcess(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
 	other := h.replica()
-	// Both processes mint their installation token first, on an unread head each, so neither has
-	// to mint one while the limit stands: a mint is budgeted under the App, not under the
-	// installation the limit is on, and this test is about the reads that limit stops.
 	for i, reconciler := range []*Reconciler{h.reconciler, other} {
 		pull := head(int64(41 + i))
 		h.github.setCheckRuns(gitHubRepository, pull.sha, atHead(gitHubRepository, pull.sha, checkRun(int64(200+i), "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")))
@@ -97,8 +92,6 @@ func TestARecordedLimitStopsEveryProcess(t *testing.T) {
 		t.Fatalf("the head the limit stopped the read of is stamped read at %s, want it unread for a later pass", read)
 	}
 
-	// The stand-in answers as it did before; nothing may reach it from either process while the
-	// limit it recorded stands.
 	h.github.forgetRequests()
 
 	h.pass()
@@ -144,14 +137,9 @@ func TestTheStopIsInThePassLine(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the pass line's rate_limit_until is not RFC3339: %v", err)
 	}
-	// The ledger holds the stand-in's own wait, ninety seconds, from the database's now() at the
-	// write: until and updated_at are stamped by that one statement, so their difference is
-	// exactly the wait the client read against the stand-in's clock.
 	if held := ratelimittest.RecordedWait(t, &store.Store{Pool: h.pool}, scope); held != 90*time.Second {
 		t.Fatalf("the ledger holds a limit of %s under %s, want the stand-in's 90 s", held, scope)
 	}
-	// The pass reads its time from ciClock, which nothing moves in this test, so the line's end is
-	// that moment plus the stand-in's ninety seconds, to the second the line carries.
 	at := h.ciClock.Now()
 	if want := at.Add(90 * time.Second); !until.Equal(want) {
 		t.Fatalf("the pass line says the limit ends at %s, %s after the pass's clock, want %s, the stand-in's 90 s after it",

@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipher/helper/dpop_resource_test.go
-
 package helper
 
 import (
@@ -112,7 +110,6 @@ func TestTheDPoPTransportSignsAResourceRequestWithTheAccessTokenHash(t *testing.
 	strategy := rfc9449.NewDefaultStrategy(resourceConfig{}, newResourceStore())
 	ctx := t.Context()
 
-	// send carries one request through the transport and returns the request it signed.
 	send := func(method, u, authorization string) *http.Request {
 		t.Helper()
 		req, err := http.NewRequestWithContext(ctx, method, u, nil)
@@ -145,8 +142,6 @@ func TestTheDPoPTransportSignsAResourceRequestWithTheAccessTokenHash(t *testing.
 	})
 
 	t.Run("the resource server refuses a proof whose ath names another token", func(t *testing.T) {
-		// Signed against otherToken, then presented with the token the resource server knows, so
-		// nothing but the 'ath' claim differs from the request accepted above.
 		signed := send(http.MethodGet, resourceURL, "DPoP "+otherToken)
 		signed.Header.Set("Authorization", "DPoP "+accessToken)
 		_, err := strategy.ValidateResourceAccess(ctx, signed, accessToken, jkt, false)

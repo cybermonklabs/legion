@@ -93,11 +93,6 @@ func TestADigestAReindexChangedBeforeACutReadsAsItReadThenAfterALaterVersion(t *
 	respellVerification(t, database, document, number)
 	before := checkOf(t, readResults(t, handler, issue.Key), "k1").SHA256
 
-	// A tick re-indexes a stored version in place only where its document owes no settlement:
-	// while one is owed, a stored text other than the live one reads as live ahead, and the tick
-	// leaves the document owed (indexOwedDocument's liveAhead). The upload owes one until the
-	// document settles, so the test triggers and waits for that settlement before it owes the
-	// index, then runs one tick and requires that it indexed the document.
 	settlePendingDocuments(t, database, served)
 	if _, err := database.Pool.Exec(t.Context(), `update document_block_versions set version = null where artifact_id = $1`, document); err != nil {
 		t.Fatalf("owe the document its block index: %v", err)
@@ -143,8 +138,6 @@ func TestADigestAReindexChangedBeforeACutReadsAsItReadThenAfterALaterVersion(t *
 	}
 }
 
-// namesAbsent reports whether header, a Dispatch-As-Of-Absent value, names place, a JSON Pointer:
-// a pointer of the header names it where each of its segments is place's or "*".
 func namesAbsent(header, place string) bool {
 	segments := strings.Split(place, "/")
 	for _, pointer := range strings.Split(header, ",") {

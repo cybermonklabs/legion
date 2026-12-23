@@ -1,11 +1,5 @@
 package routes_test
 
-// routes record's refusals, and the cluster record and check name, through the fake kubectl: tests
-// from the independent test of the route check. TestKubectlRecordRefusesARollThatHasNotFinished and
-// TestCheckRefusesARecordOfAnotherContext each failed at 5fcd79511e, and
-// TestRecordAndCheckRunWithoutAKubeconfig and TestKubectlRecordWaitsForTheControllerToObserveTheSpec
-// at 94f77f274d; TestKubectlRecordNeedsBothHalvesOfAFinishedRoll is a lock, which passed there.
-
 import (
 	"bytes"
 	"context"
@@ -21,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/infra/routes"
 )
 
-// inClusterConfigView is how kubectl 1.36.4 answers `config view --minify --output json` with no
-// kubeconfig, as in a pod that reaches the API server through its service account (measured: the
-// same kubectl's `get` then goes to https://$KUBERNETES_SERVICE_HOST:$KUBERNETES_SERVICE_PORT).
 const inClusterConfigView = `*" config view --minify --output json") echo "error: current-context must exist in order to minify" >&2; exit 1 ;;`
 
 // `routes check` runs where the operator runs it under its Role: in a pod of its own, as its

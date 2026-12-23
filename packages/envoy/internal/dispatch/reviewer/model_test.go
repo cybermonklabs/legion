@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// standInTokens is what the stand-in reports a text costs in tokens (modeltest's own count).
 func standInTokens(text string) int { return max(utf8.RuneCountInString(text)/4, 1) }
 
 // A reply that is not the object its schema names is asked again, and the call holds every try:
@@ -57,7 +56,6 @@ func TestAMalformedReplyIsAskedAgainAndEachTryIsRecorded(t *testing.T) {
 	}
 	got := rewritten.Calls[0]
 	cost := got.Usage.CostUSD
-	// The first try's reply is no JSON, so it gave no piece; the try that answered did.
 	if got.FirstPiece.IsZero() {
 		t.Error("the call holds no moment for the first piece of a reply")
 	}
@@ -86,7 +84,6 @@ func TestAMalformedReplyIsAskedAgainTwiceAtMost(t *testing.T) {
 		t.Errorf("calls = %+v, want one call of 3 tries that ended malformed", rewritten.Calls)
 	}
 
-	// A reply that fits the schema and that the caller still cannot use is malformed too.
 	stand = modeltest.New(t,
 		modeltest.Rule{Contains: defineMarker, Once: true, Reply: modeltest.Reply{Text: `{"definitions":[]}`}},
 		modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"store","meaning":"The database.","links":[]}]}`}},
@@ -126,7 +123,6 @@ func TestACallKeepsTheFirstPieceOfItsFirstTry(t *testing.T) {
 		modeltest.Rule{Contains: rewriteMarker, Once: true, Reply: modeltest.Reply{Text: full[:len(full)/2], CutBeforeStop: true}},
 		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: full}},
 	)
-	// The draft callback gets the zero Text as each try starts, on the call's own goroutine.
 	var starts []time.Time
 	rewritten, err := Rewrite(t.Context(), anthropicModel(stand.URL, "rewriter"), []RuleSet{RuleNoslop}, askRecord(), Answer{}, func(text Text) {
 		if reflect.ValueOf(text).IsZero() {
@@ -201,14 +197,10 @@ func TestATryAgainEndsAtTheCallsBound(t *testing.T) {
 // A try again that the pacer cannot serve inside the call's bound is not made: the call ends on
 // the malformed reply before it, and only the try made is recorded.
 func TestATryAgainThatCannotStartInsideTheBoundIsNotMade(t *testing.T) {
-	// The malformed reply holds the whole reply bound, by the stand-in's count, so the first
-	// try's settlement gives back next to nothing of its charge.
 	notJSON := strings.Repeat("No object here. ", DefaultOutputTokens*4/len("No object here. "))
 	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: notJSON}})
 	m := chatModel(stand.URL, "rewriter")
 	m.Timeout = 5 * time.Second
-	// A quota of one and a half tries a minute serves the first try at once, and the second only
-	// about 20 s later, well past the call's bound; nothing moves the pacer's clock.
 	tokens := rewriteCharge(t)
 	m = pacedOn(m, clocktest.New(time.Now()), tokens+tokens/2)
 	rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{}, nil)
@@ -224,8 +216,6 @@ func TestATryAgainThatCannotStartInsideTheBoundIsNotMade(t *testing.T) {
 	}
 }
 
-// rewriteCharge is what the pacer charges each try of a rewrite of askRecord: its prompt's
-// estimated tokens and its whole reply bound.
 func rewriteCharge(t *testing.T) int {
 	t.Helper()
 	p, err := prepare(PurposeRewrite, []RuleSet{RuleNoslop}, askRecord(), extra{})
@@ -235,9 +225,6 @@ func rewriteCharge(t *testing.T) int {
 	return modelpace.Charge(utf8.RuneCountInString(p.system)+utf8.RuneCountInString(p.input), DefaultOutputTokens)
 }
 
-// pacedOn is m paced on a deployment whose quota is quota tokens a minute, with fake as the clock of
-// the pacer and of m's bound, which stands still until the test moves it, so nothing the calls take
-// refills.
 func pacedOn(m Model, fake *clocktest.Fake, quota int) Model {
 	m.Pace = modelpace.New(modelpace.Config{Quotas: map[string]int{"rewriter": quota}, Now: fake.Now, Sleep: fake.Sleep}).Join(modelpace.Share{
 		Deployment: modelpace.Deployment{Kind: "azure", Host: "stand-in", Name: "rewriter"},
@@ -246,9 +233,6 @@ func pacedOn(m Model, fake *clocktest.Fake, quota int) Model {
 	return m
 }
 
-// holds says whether pace serves tokens at once. A reservation that would wait is refused rather
-// than waited on, since its context's deadline is the pacer's present, and a refused one takes
-// nothing; a served one takes the tokens.
 func holds(t *testing.T, pace *modelpace.Caller, fake *clocktest.Fake, tokens int) bool {
 	t.Helper()
 	ctx, cancel := context.WithDeadline(t.Context(), fake.Now())
@@ -260,9 +244,6 @@ func holds(t *testing.T, pace *modelpace.Caller, fake *clocktest.Fake, tokens in
 	return err == nil
 }
 
-// chatHandler is a Chat Completions deployment that streams reply in one chunk, then its finish,
-// then a chunk that carries usage where usage is not nil, then the stream's end. Where cut, it
-// breaks the stream after the reply's chunk, as a connection lost mid-reply does.
 func chatHandler(reply string, usage map[string]int, cut bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -286,7 +267,6 @@ func chatHandler(reply string, usage map[string]int, cut bool) http.HandlerFunc 
 	}
 }
 
-// serve is handler's URL on a test server of its own.
 func serve(t *testing.T, handler http.Handler) string {
 	t.Helper()
 	server := httptest.NewServer(handler)
@@ -312,8 +292,6 @@ func TestATryRecordsItsQueueAndModelTimes(t *testing.T) {
 	if _, err := m.Pace.Reserve(t.Context(), 0, 2*charge); err != nil {
 		t.Fatalf("spend the minute's quota: %v", err)
 	}
-	// The test moves the fake through the pacer's wait alone: the call's own deadline is armed on
-	// the fake too, and a move to it would end the call.
 	done := rewriteAside(t, m)
 	fake.AwaitArmedAt(t, "the try's wait for the pacer", fake.Now().Add(30*time.Second))
 	fake.Advance(30 * time.Second)
@@ -387,8 +365,6 @@ func TestAMeteredTrySettlesToItsUsage(t *testing.T) {
 	}
 }
 
-// anthropicStream is an Anthropic Messages service that streams reply in one text block, with
-// start as message_start's usage and delta as message_delta's.
 func anthropicStream(t *testing.T, reply string, start, delta map[string]int) string {
 	t.Helper()
 	return serve(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -450,8 +426,6 @@ func TestATrySettlesOnlyToReportedUsage(t *testing.T) {
 		reply string
 		usage map[string]int
 		cut   bool
-		// keeps says the try keeps its whole charge, so the deployment serves no token after it;
-		// else it gives back the whole charge.
 		keeps bool
 	}{
 		{name: "AMeteredZeroUsageTrySettlesToZero", reply: good, usage: map[string]int{"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}},
@@ -501,14 +475,11 @@ func TestATryThatIsNeverSentGivesBackItsCharge(t *testing.T) {
 	}
 }
 
-// rewriteResult is what one Rewrite answered.
 type rewriteResult struct {
 	rewritten Rewritten
 	err       error
 }
 
-// rewriteAside runs a Rewrite of askRecord with m on a goroutine of its own, and answers on the
-// channel it returns.
 func rewriteAside(t *testing.T, m Model) <-chan rewriteResult {
 	done := make(chan rewriteResult, 1)
 	go func() {
@@ -518,8 +489,6 @@ func rewriteAside(t *testing.T, m Model) <-chan rewriteResult {
 	return done
 }
 
-// heldStandIn is a stand-in that holds every reply open until the test ends, so a call to it ends
-// only on its own bound.
 func heldStandIn(t *testing.T) *modeltest.Model {
 	hold := make(chan struct{})
 	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: rewriteReply(t, keptRewrite()), Hold: hold}})
@@ -527,8 +496,6 @@ func heldStandIn(t *testing.T) *modeltest.Model {
 	return stand
 }
 
-// endedOnItsBound fails t unless err is a call that ended on its time bound: a *ModelError whose
-// run ended because the call's context reached its deadline, as a call past its bound ends.
 func endedOnItsBound(t *testing.T, err error) {
 	t.Helper()
 	var failure *ModelError
@@ -578,7 +545,6 @@ func TestAReservationPastTheCallsDeadlineIsRefusedUnderAFakeClock(t *testing.T) 
 	if _, err := m.Pace.Reserve(t.Context(), 0, charge); err != nil {
 		t.Fatalf("spend the minute's quota: %v", err)
 	}
-	// The try needs the whole minute's quota again, a minute's refill, and the call has 30 s.
 	got := testwait.Receive(t, "the rewrite's end", rewriteAside(t, m))
 	if !errors.Is(got.err, modelpace.ErrPastDeadline) || len(got.rewritten.Calls) != 1 || got.rewritten.Calls[0].Attempts != 0 {
 		t.Fatalf("Rewrite = %+v, %v, want one call of no try, refused by the pacer with ErrPastDeadline", got.rewritten.Calls, got.err)
@@ -601,7 +567,6 @@ func TestATriesTimeLeftIsTheCallsDeadlineUnderAFakeClock(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	m := chatModel(stand.URL, "rewriter")
 	m.Timeout = timeout
-	// A quota of six tries a minute, all spent: the try's charge refills in 10 s.
 	m = pacedOn(m, fake, 6*charge)
 	if _, err := m.Pace.Reserve(t.Context(), 0, 6*charge); err != nil {
 		t.Fatalf("spend the minute's quota: %v", err)
@@ -614,7 +579,6 @@ func TestATriesTimeLeftIsTheCallsDeadlineUnderAFakeClock(t *testing.T) {
 		n := len(stand.Requests())
 		return n, n == 1
 	})
-	// The call's deadline is armed before the try; the run's own bound is the second deadline.
 	armed := fake.AwaitArmedWhere(t, "the run's own bound beside the call's deadline", func(armed []time.Time) bool { return len(armed) >= 2 })
 	if last := armed[len(armed)-1]; !last.Equal(deadline) {
 		t.Errorf("the run's own bound ends %s after the call's deadline, want it to end there: the run got %s, the %s the call had left after the pacer's wait",

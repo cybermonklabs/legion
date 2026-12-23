@@ -10,7 +10,6 @@ import (
 	"testing"
 )
 
-// scrape returns the registry's exposition text.
 func scrape(t *testing.T, r *Registry) string {
 	t.Helper()
 	recorder := httptest.NewRecorder()

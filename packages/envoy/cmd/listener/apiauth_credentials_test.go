@@ -24,28 +24,20 @@ import (
 )
 
 const (
-	// The audience the alert sink asks its metadata server for a Google identity token for, and
-	// the accounts this file's listener lists and does not list.
 	listenerGoogleAudience   = "https://listener.example"
 	listenerGoogleAccount    = "example-sink@example-project.iam.gserviceaccount.com"
 	listenerGoogleOtherEmail = "example-other@example-project.iam.gserviceaccount.com"
 
-	// The projected-token subjects this file's listener lists and does not list.
 	listenerListedSubject   = "system:serviceaccount:dispatch:envoy-broker"
 	listenerUnlistedSubject = "system:serviceaccount:legion:legion-worker"
 )
 
-// googleStandIn is a local issuer in Google's place and the Google identities a listener takes
-// from it: what ENVOY_OIDC_GOOGLE_AUDIENCE and ENVOY_OIDC_GOOGLE_ACCOUNTS build, over an issuer a
-// test can mint for.
 type googleStandIn struct {
 	issuer     *oidctest.Issuer
 	key        *oidctest.Key
 	identities *googleIdentities
 }
 
-// newGoogleStandIn is a Google stand-in and the identities a listener builds for it, whose verifier
-// reads the stand-in's discovery document on its first token, as the listener's reads Google's.
 func newGoogleStandIn(t *testing.T, accounts ...string) googleStandIn {
 	t.Helper()
 	issuer := oidctest.New(t)
@@ -54,8 +46,6 @@ func newGoogleStandIn(t *testing.T, accounts ...string) googleStandIn {
 	return googleStandIn{issuer: issuer, key: key, identities: &googleIdentities{audience: listenerGoogleAudience, verifier: verifier, accounts: accounts}}
 }
 
-// token mints a Google identity token as a metadata server mints one with format=full: Google's
-// numeric subject, the audience asked for, and the account's address with email_verified.
 func (g googleStandIn) token(t *testing.T, account string, verified any, audience string) string {
 	t.Helper()
 	claims := g.issuer.Claims("118000000000000000001", audience)
@@ -66,9 +56,6 @@ func (g googleStandIn) token(t *testing.T, account string, verified any, audienc
 	return g.issuer.Mint(t, g.key, claims)
 }
 
-// clusterIssuer is the cluster's issuer of projected service-account tokens and the verifier a
-// listener builds for it from ENVOY_OIDC_ISSUER and ENVOY_OIDC_AUDIENCE, which reads the issuer's
-// discovery document on its first token.
 type clusterIssuer struct {
 	issuer   *oidctest.Issuer
 	key      *oidctest.Key
@@ -87,8 +74,6 @@ func (c clusterIssuer) token(t *testing.T, subject string) string {
 	return c.issuer.Mint(t, c.key, c.issuer.Claims(subject, listenerTestAudience))
 }
 
-// bearerRequest is a GET of path as a client on this machine sends it, presenting authorize as its
-// Authorization header when it is not empty.
 func bearerRequest(path, authorize string) *http.Request {
 	request := httptest.NewRequest(http.MethodGet, path, nil)
 	request.Host = "127.0.0.1:9020"
@@ -100,7 +85,6 @@ func bearerRequest(path, authorize string) *http.Request {
 
 var served = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 
-// googleRejectedMessage is the one line a refused Google identity token logs (listenerAPIAuth.admitsGoogle).
 const googleRejectedMessage = "listener: Google identity token rejected"
 
 // ENVOY_OIDC_ACCOUNTS holds the projected-token branch to the subjects it lists: any pod of the
@@ -114,11 +98,10 @@ func TestOIDCAccountsLimitTheProjectedTokenBranch(t *testing.T) {
 	unlistedToken := cluster.token(t, listenerUnlistedSubject)
 
 	cases := []struct {
-		name       string
-		accounts   []string
-		token      string
-		wantStatus int
-		// wantReason is the class the refusal logs, and wantAccount the subject it names.
+		name                    string
+		accounts                []string
+		token                   string
+		wantStatus              int
 		wantReason, wantAccount string
 	}{
 		{name: "a listed subject is admitted", accounts: []string{listenerListedSubject}, token: listedToken, wantStatus: http.StatusNoContent},
@@ -250,8 +233,6 @@ func TestAnUnlistedGoogleIdentityIsRefused(t *testing.T) {
 	}{
 		{name: "an account the list does not name", token: google.token(t, listenerGoogleOtherEmail, true, listenerGoogleAudience), wantReason: "not_listed", wantAccount: listenerGoogleOtherEmail},
 		{name: "a listed account whose address Google has not verified", token: google.token(t, listenerGoogleAccount, false, listenerGoogleAudience), wantReason: "email_not_verified", wantAccount: listenerGoogleAccount},
-		// Addresses are compared in ASCII lower case only: Unicode's lower case of the Kelvin sign
-		// U+212A is k, so a Unicode fold would read this address as the listed one.
 		{name: "an address that only Unicode case folding makes the listed one", token: google.token(t, strings.Replace(listenerGoogleAccount, "k", "\u212a", 1), true, listenerGoogleAudience), wantReason: "not_listed", wantAccount: strings.Replace(listenerGoogleAccount, "k", "\u212a", 1)},
 		{name: "a token minted without format=full, which names no account", token: google.token(t, "", nil, listenerGoogleAudience), wantReason: "no_email"},
 		{name: "a listed account's token for another audience", token: google.token(t, listenerGoogleAccount, true, "https://other.example"), wantReason: "audience"},
@@ -275,8 +256,6 @@ func TestAnUnlistedGoogleIdentityIsRefused(t *testing.T) {
 	}
 }
 
-// requestSeries reads envoy_listener_requests_total from the registry's own exposition, as a
-// scrape of /metrics reads it, keyed by its credential and path labels.
 func requestSeries(t *testing.T, met *metrics.Registry) map[[2]string]int64 {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -284,8 +263,6 @@ func requestSeries(t *testing.T, met *metrics.Registry) map[[2]string]int64 {
 	return parseRequestSeries(t, recorder.Body.String())
 }
 
-// parseRequestSeries reads envoy_listener_requests_total from a /metrics exposition, keyed by its
-// credential and path labels.
 func parseRequestSeries(t *testing.T, exposition string) map[[2]string]int64 {
 	t.Helper()
 	series := map[[2]string]int64{}
@@ -346,8 +323,6 @@ func TestEveryAdmittedRequestCountsItsCredential(t *testing.T) {
 		route:    gate.route,
 	}, gate)
 	open := apiAuth(listenerAPIAuth{logger: logger, requests: requests, route: gate.route}, gate)
-	// An open listener that takes broker tokens verifies one and counts it broker, never
-	// none_broker_token: that label is the open /v1 of a listener with no broker settings alone.
 	openWithBrokers := apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, broker), logger: logger, requests: requests, route: gate.route}, gate)
 
 	rows := []struct {
@@ -356,8 +331,6 @@ func TestEveryAdmittedRequestCountsItsCredential(t *testing.T) {
 		handler    http.Handler
 		request    func() *http.Request
 	}{
-		// The labels are written out rather than taken from the constants apiAuth counts with, so a
-		// renamed label, which every query on the series would stop matching, fails here.
 		{"shared_token", "/v1/sessions", closed, func() *http.Request { return bearerRequest("/v1/sessions", "Bearer "+shared) }},
 		{"oidc", "/v1/registry/", closed, func() *http.Request {
 			return bearerRequest("/v1/registry/ses_oidc", "Bearer "+cluster.token(t, listenerUnlistedSubject))
@@ -369,9 +342,6 @@ func TestEveryAdmittedRequestCountsItsCredential(t *testing.T) {
 			return brokerTokenRequest(t, caller, http.MethodPost, "/v1/messages/publish", "access-token-counted", `{}`)
 		}},
 		{"none", "/v1/registry/", open, func() *http.Request { return bearerRequest("/v1/registry/ses_anyone", "") }},
-		// An open listener takes no broker token, so it serves a DPoP presentation as it serves a
-		// request with no credential, unverified; the label keeps it apart from a bare request, so
-		// the gate on the open /v1 can see the callers that already hold a broker token.
 		{"none_broker_token", "/v1/messages/publish", open, func() *http.Request {
 			return brokerTokenRequest(t, caller, http.MethodPost, "/v1/messages/publish", "access-token-counted", `{}`)
 		}},
@@ -400,8 +370,6 @@ func TestEveryAdmittedRequestCountsItsCredential(t *testing.T) {
 		}
 	}
 
-	// Nothing apiAuth refuses, and nothing it lets past without judging (the exempt paths), is
-	// counted.
 	misdirected := bearerRequest("/v1/sessions", "")
 	misdirected.Host = "rebind.attacker.example"
 	for _, refused := range []struct {
@@ -491,7 +459,6 @@ func TestTheSharedTokenAndTheOpenPathWarnOnceAMinute(t *testing.T) {
 		t.Fatalf("an admission on a projected token logged a warning: %s", logged.String())
 	}
 
-	// Inside the minute nothing more is logged, however close to its end.
 	fake.Advance(time.Minute - time.Second)
 	serve(closed, bearerRequest("/v1/sessions", "Bearer "+shared))
 	serve(open, bearerRequest("/v1/sessions", ""))
@@ -520,25 +487,20 @@ func TestResolveListenerOIDCAccounts(t *testing.T) {
 	t.Parallel()
 	const issuer = "https://oidc.eks.example/id/CLUSTER"
 	cases := []struct {
-		name   string
-		value  string
-		issuer string
-		want   []string
-		// wantError is text the refusal must carry, empty when the value is accepted.
+		name      string
+		value     string
+		issuer    string
+		want      []string
 		wantError string
 	}{
 		{name: "unset admits every subject the verifier verifies", issuer: issuer},
 		{name: "unset with no verifier", issuer: ""},
-		// A value of only blanks or commas is a list emptied by mistake, which must not admit
-		// every pod of the cluster.
 		{name: "a value of only spaces", value: "   ", issuer: issuer, wantError: "ENVOY_OIDC_ACCOUNTS is set but names no account"},
 		{name: "a value of only white space", value: " \n\t ", issuer: issuer, wantError: "ENVOY_OIDC_ACCOUNTS is set but names no account"},
 		{name: "a value of only commas", value: ", ,,", issuer: issuer, wantError: "ENVOY_OIDC_ACCOUNTS is set but names no account"},
 		{name: "a value of only a no-break space", value: "\u00a0", issuer: issuer, wantError: "ENVOY_OIDC_ACCOUNTS is set but names no account"},
 		{name: "a value of only spaces with no verifier", value: "  ", wantError: "ENVOY_OIDC_ACCOUNTS is set but names no account"},
 		{name: "whitespace-separated subjects", value: " " + listenerListedSubject + "\n\t" + listenerUnlistedSubject + " ", issuer: issuer, want: []string{listenerListedSubject, listenerUnlistedSubject}},
-		// Commas separate entries as white space does, as in ENVOY_ALLOWED_HOSTS beside it, and an
-		// entry a comma leaves empty is refused, naming where it is.
 		{name: "comma-separated subjects", value: listenerListedSubject + "," + listenerUnlistedSubject, issuer: issuer, want: []string{listenerListedSubject, listenerUnlistedSubject}},
 		{name: "subjects separated by a comma and a space", value: listenerListedSubject + ", " + listenerUnlistedSubject, issuer: issuer, want: []string{listenerListedSubject, listenerUnlistedSubject}},
 		{name: "a trailing comma leaves an empty entry", value: listenerListedSubject + ",", issuer: issuer, wantError: "ENVOY_OIDC_ACCOUNTS holds an empty entry"},

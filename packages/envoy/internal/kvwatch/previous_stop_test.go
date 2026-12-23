@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heldStopKV hands out watchers whose Stop is held until release closes, standing in for the
-// delete of the consumer nats.go created for a watcher, a request that takes no context and goes
-// unanswered on a connection that dropped. It serves one watch: entered closes when that watcher's
-// Stop is called, returned once its Stop has returned.
 type heldStopKV struct {
 	jetstream.KeyValue
 	entered, release, returned chan struct{}
@@ -75,7 +71,6 @@ func TestAWatchsRunDoesNotWaitOutThePreviousWatchersDelete(t *testing.T) {
 			into := newSeen()
 			w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), held, kv.Streams()), into, answeredRewatch(t), kvwatch.WithStreamProbeInterval(0))
 			t.Cleanup(w.Stop)
-			// Cleanups run last-in first-out: the held Stop is released before the watcher stops.
 			t.Cleanup(release)
 			w.Start()
 			eventually(t, "the first read's completion", w.Following)
@@ -91,7 +86,6 @@ func TestAWatchsRunDoesNotWaitOutThePreviousWatchersDelete(t *testing.T) {
 			}()
 			id := testwait.Receive(t, "the Rewatch goroutine id", watching)
 			testwait.Receive(t, "the Rewatch to stop the watcher it replaced", held.entered)
-			// The live run must wait in watch's select until the stop returns or the run ends.
 			type watchResult struct {
 				returned bool
 				err      error
@@ -110,8 +104,6 @@ func TestAWatchsRunDoesNotWaitOutThePreviousWatchersDelete(t *testing.T) {
 
 			if tc.ends {
 				end()
-				// Were the Rewatch to wait out the replaced watcher's Stop, which is held until the
-				// test releases it, this wait would give up and name it.
 				if err := testwait.Receive(t, "the Rewatch to return once its run ended", rewatched); err != nil {
 					t.Fatalf("rewatch: %v", err)
 				}

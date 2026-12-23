@@ -42,8 +42,6 @@ func TestEveryPatchMemberButTheStatusOnesIsRefusedBesideAV2StatusChange(t *testi
 		"actor":             true,
 	}
 
-	// Sample JSON values that decode cleanly into each field's Go type before statusChangeInput
-	// inspects them.
 	samples := map[string]any{
 		"title":                        "Retitled",
 		"rank":                         map[string]any{"after": other.Key},
@@ -64,8 +62,6 @@ func TestEveryPatchMemberButTheStatusOnesIsRefusedBesideAV2StatusChange(t *testi
 		"refuse_open_foreign_children": true,
 	}
 
-	// sampleForType synthesizes a non-zero JSON value for a field not listed in samples, so a
-	// newly added struct field is still exercised on the moment it is declared.
 	sampleForType := func(ft reflect.Type) any {
 		if ft == reflect.TypeOf(json.RawMessage{}) {
 			return "2026-12-03"

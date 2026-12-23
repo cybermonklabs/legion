@@ -1,14 +1,5 @@
 package main
 
-// A late forward the publish route withdrew (withdrawLateForward) is never answered 200 for itself:
-// the send goes on past it to the role's holder, and a retry of the publish under the same key -
-// the sender's send again after it lost that answer - reaches the role's current holder: after the
-// role came back to the withdrawn forward's holder, after a listener restart, on another listener,
-// and more than an hour after the withdrawal, for as long as the stream keeps the withdrawal mark's
-// id. The rows run on a listener whose NATS user holds natsgrant.Listener's grant exactly, as a
-// hub renders it (lateForwardHub), so what the route reads to find a withdrawal needs no grant
-// beyond it.
-
 import (
 	"context"
 	"encoding/json"
@@ -29,15 +20,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// lateRetryOn says which listener a row's retry goes to.
 type lateRetryOn int
 
 const (
-	// retryOnTheSameListener: the listener that withdrew the forward.
 	retryOnTheSameListener lateRetryOn = iota
-	// retryOnTheListenerStartedAgain: that listener started again, which remembers nothing.
 	retryOnTheListenerStartedAgain
-	// retryOnAnotherListener: another listener of the deployment.
 	retryOnAnotherListener
 )
 
@@ -79,15 +66,11 @@ const (
 func TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// noHolder withdraws the forward while no session holds the role, where every other row's
-		// role is with B.
+		name     string
 		noHolder bool
-		// back has A come back and take the role before the retry (comeBack).
-		back    bool
-		retryOn lateRetryOn
-		// later moves the route's clock this far past the withdrawal before the retry.
-		later time.Duration
+		back     bool
+		retryOn  lateRetryOn
+		later    time.Duration
 	}{
 		{name: "(1) the role moved from A to B"},
 		{name: "(2) the role moved from A to B and back to A", back: true},
@@ -362,8 +345,7 @@ func TestWhatADuplicateReadsOfTheKeptLane(t *testing.T) {
 	rig.idle(rig.cfg(), role)
 
 	for _, phase := range []struct {
-		what string
-		// later moves the listener's clock this far before the retry.
+		what      string
 		later     time.Duration
 		laneReads int64
 	}{
@@ -425,9 +407,7 @@ func TestWhatADuplicateReadsOfTheKeptLane(t *testing.T) {
 func TestALateSendDoesNotWithdrawAFrameAnotherRequestStoredInTime(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// planted stores the frame itself, as the forward of a request the row makes up, where
-		// every other row's retry stores it through another listener.
+		name    string
 		planted bool
 	}{
 		{name: "the retry on another listener stores the frame"},
@@ -442,8 +422,6 @@ func TestALateSendDoesNotWithdrawAFrameAnotherRequestStoredInTime(t *testing.T) 
 				t.Fatalf("%s claims %s: status %d %s; want 200", a, role, recorder.Code, recorder.Body.String())
 			}
 			body := keyedRoleMessage(t, role, crashSender, message)
-			// The retry's listener is opened first, so the first publish waits for as little as
-			// the row needs, inside its own window.
 			another := rig.routesOf(listenerURL, "another-machine")
 			held, release := rig.holdForward(message)
 			answered := make(chan *httptest.ResponseRecorder, 1)
@@ -477,10 +455,6 @@ func TestALateSendDoesNotWithdrawAFrameAnotherRequestStoredInTime(t *testing.T) 
 	}
 }
 
-// plantForwardOnRowClock stores on a's own subject the forward a request of body's message and
-// key would store, issued now on the row's clock, under the forward id of that key, and has the
-// rig read the stream's time of it on the row's clock too (crashRig.storedAt), as the rig does for
-// a forward of its own listener. It returns the forward's event id.
 func plantForwardOnRowClock(t *testing.T, rig *crashRig, a, role, body string) string {
 	t.Helper()
 	var fields struct {
@@ -610,8 +584,6 @@ func TestASecondLateSendOfOneFrameForwardsPastItsWithdrawal(t *testing.T) {
 	rig.claim(rig.away, a, role)
 	body := keyedRoleMessage(t, role, crashSender, message)
 
-	// The first two forwards of the message each wait at a gate of their own, in the order they
-	// arrive; every later one passes.
 	arrived := make(chan int, 2)
 	gates := [2]chan struct{}{make(chan struct{}), make(chan struct{})}
 	var opened [2]sync.Once
@@ -800,7 +772,6 @@ func TestARetryAfterTheHourLeavesACopyAnotherSessionReceivedStanding(t *testing.
 	t.Parallel()
 	for _, row := range []struct {
 		name string
-		// late stores F past its fence, while H still holds the role.
 		late bool
 	}{
 		{name: "a frame stored in time"},

@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// fakeEntra answers Entra's token endpoint with "token-<n>" for its n-th exchange and records
-// every form it received. expiresIn is sent verbatim as expires_in's JSON value. Once a row calls
-// holdExchanges, each exchange, counted and recorded as it arrives, is answered only once the row
-// releases it.
 type fakeEntra struct {
 	expiresIn string
 	release   <-chan struct{}
@@ -45,10 +41,6 @@ func (f *fakeEntra) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = fmt.Fprintf(w, `{"token_type":"Bearer","expires_in":%s,"access_token":"token-%d"}`, f.expiresIn, n)
 }
 
-// holdExchanges makes each exchange f receives from now on wait, once counted, until the returned
-// release is called. A cleanup calls it too, so a row that fails while an exchange is held still
-// lets that exchange end. Call it after testEntra: cleanups run last first, and the test server's
-// Close, testEntra's cleanup, waits for every exchange it holds.
 func (f *fakeEntra) holdExchanges(t *testing.T) (release func()) {
 	t.Helper()
 	gate := make(chan struct{})
@@ -64,8 +56,6 @@ func (f *fakeEntra) form(i int) map[string][]string {
 	return f.forms[i]
 }
 
-// testEntra starts fake behind a test server and returns a token source pointed at it, reading
-// assertion from a token file the test may rewrite, on a clock the test moves.
 func testEntra(t *testing.T, fake http.Handler, assertion string) (*EntraTokenSource, string, *time.Time) {
 	t.Helper()
 	server := httptest.NewServer(fake)
@@ -202,9 +192,6 @@ func TestEntraTokenSourceRereadsTheTokenFileOnEveryExchange(t *testing.T) {
 	}
 }
 
-// arrivedContext is a context whose Done adds one to arrived the first time a caller reads it.
-// Token reads it as it enters its wait for the exchange slot, so arrived counts the callers waiting
-// on the exchange slot or holding it.
 type arrivedContext struct {
 	context.Context
 	arrived *atomic.Int32
@@ -232,8 +219,6 @@ func TestEntraTokenSourceRunsOneExchangeForConcurrentCallers(t *testing.T) {
 			tokens[i], errs[i] = source.Token(&arrivedContext{Context: context.Background(), arrived: &arrived})
 		})
 	}
-	// Entra holds the exchange that reached it, so its caller keeps the exchange slot; every other
-	// caller that has entered Token's wait for that slot waits for this exchange.
 	testwait.Until(t, "every caller to arrive while the one exchange is held open", func() (string, bool) {
 		n, hits := arrived.Load(), fake.hits.Load()
 		return fmt.Sprintf("%d of %d callers arrived, %d exchanges reached Entra", n, callers, hits), n == callers && hits > 0

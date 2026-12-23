@@ -10,15 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
-// xidTakingStatement is a statement that writes, or locks a row, and so may give its transaction a
-// transaction id: the first one a transaction runs opens its write phase. It is wider than
-// keyed_write_guard_test.go's writeStatement, which counts a row lock as no write.
 var xidTakingStatement = regexp.MustCompile(`(?is)\b(insert\s+into|update\s+\S+\s+set|delete\s+from)\b|\bfor\s+(no\s+key\s+)?update\b`)
 
-// requireOneWriteBatch finds, among the committed transactions the request ran (XidTracer.Record),
-// the one whose statements append an event, and requires that everything it ran from its first
-// write on is one pipelined batch carrying every statement of writes, then COMMIT: the server ran
-// the write phase back to back, and the client waited on it once.
 func requireOneWriteBatch(t *testing.T, transactions []xidwindowtest.XidTransaction, writes ...string) {
 	t.Helper()
 	var appending []xidwindowtest.XidTransaction

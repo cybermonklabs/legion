@@ -1,12 +1,5 @@
 //go:build twobuild
 
-// The delivery-rank cutover across a roll and a rollback, on the database both builds share
-// (twobuild_harness_test.go holds the harness both builds start with). The cutover is made by
-// a process of this tree when the startup announcer finds every live server process serving its own
-// stamped commit (api.DeliveryRankCutover, startup.Deps.Agreed), so the row runs this tree as a
-// stamped build of its own: the harness's unstamped build, which every other row runs, never agrees
-// with anything and never makes it.
-
 package main
 
 import (
@@ -24,12 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// rankCutoverStamp is the commit this tree's build of the row is stamped with: one the previous
-// build is not, so the registry shows two commits while both serve.
 const rankCutoverStamp = "6648664866486648664866486648664866486648"
 
-// rankCutoverDownMigration is the rollback script of the migration that admits the cutover's value,
-// as an operator runs it by hand.
 var rankCutoverDownMigration = filepath.Join("..", "..", "internal", "dispatch", "store", "migrations",
 	"20261207062052_project_rank_orders_one_board_order.down.sql")
 
@@ -137,9 +126,6 @@ func TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackRanksByBoardRankAlone(
 	t.Logf("after the cutover the %s's rank route answered %s", builds.previousName(), decision.answer)
 
 	stop(t, current)
-	// The previous build, serving alone, announces its build first, so the script runs with the
-	// fleet's latest agreement on it: a build of this tree's release serving as the previous build
-	// (CI's same-build job) holds the rollback then, rather than ending it at its next pass.
 	awaitAnnounced(t, builds, builds.build.commit)
 	down, err := os.ReadFile(rankCutoverDownMigration)
 	if err != nil {
@@ -169,8 +155,6 @@ func TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackRanksByBoardRankAlone(
 	}
 }
 
-// rankProjectListed is the members p's GET /api/v1/projects lists project with, failing t unless
-// it answers 200 and lists it.
 func rankProjectListed(t *testing.T, builds *twoBuilds, p *dispatchProcess, project string) map[string]json.RawMessage {
 	t.Helper()
 	answer := p.send(t, http.MethodGet, "/api/v1/projects", "", asUser(dispatchTestLogin))
@@ -190,16 +174,12 @@ func rankProjectListed(t *testing.T, builds *twoBuilds, p *dispatchProcess, proj
 	return nil
 }
 
-// rankAnswer is an answer of the per-project rank route: its status, the rank_order a decision
-// names (nil for an answer that names none) and the whole answer for a failure to print.
 type rankAnswer struct {
 	status  int
 	setting *string
 	answer  httpAnswer
 }
 
-// rankDecision asks p's POST /api/v2/projects/{key}/delivery-rank for the line of the two issues
-// starting. A 404 that names no route fails t: the previous build predates the route.
 func rankDecision(t *testing.T, builds *twoBuilds, p *dispatchProcess, project, lower, higher string) rankAnswer {
 	t.Helper()
 	answer := p.send(t, http.MethodPost, "/api/v2/projects/"+project+"/delivery-rank",
@@ -218,8 +198,6 @@ func rankDecision(t *testing.T, builds *twoBuilds, p *dispatchProcess, project, 
 	return rankAnswer{status: answer.status, setting: decision.Setting, answer: answer}
 }
 
-// rankCutoverDefault is the default of project_rank_orders.rank_order as the catalog prints it, ""
-// for none.
 func rankCutoverDefault(t *testing.T, builds *twoBuilds) string {
 	t.Helper()
 	var value string
@@ -232,8 +210,6 @@ func rankCutoverDefault(t *testing.T, builds *twoBuilds) string {
 	return value
 }
 
-// awaitAnnounced waits until the latest announcement of the fleet's build names commit: the
-// previous build, serving alone, has announced its agreement.
 func awaitAnnounced(t *testing.T, builds *twoBuilds, commit string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the announcement of %s, serving alone", commit), func() (string, bool) {
@@ -246,10 +222,6 @@ func awaitAnnounced(t *testing.T, builds *twoBuilds, commit string) {
 	})
 }
 
-// awaitRankCutover waits until the cutover is made: one_board_order is the default of
-// project_rank_orders.rank_order and every project's row holds it, and project, which has a Legion
-// setting, has at least events project.updated events of the cutover's actor. It answers how many
-// it has then.
 func awaitRankCutover(t *testing.T, builds *twoBuilds, project string, events int) int {
 	t.Helper()
 	type reading struct {

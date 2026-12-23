@@ -23,9 +23,6 @@ func TestMigrationIndexesTheDefinitionsCascadingColumns(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	// A table this small reads fastest whole, so the plan is asked with the scan of the whole
-	// table priced out: what remains is the index the cascade can read, or that scan where there
-	// is none.
 	if _, err := tx.Exec(ctx, `set local enable_seqscan = off`); err != nil {
 		t.Fatal(err)
 	}

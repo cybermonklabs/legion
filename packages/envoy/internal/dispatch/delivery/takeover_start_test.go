@@ -30,9 +30,6 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 		want     startPlan
 	}{
 		{
-			// The generation-1 events durable at DeliverAll, created once the stream's first 49
-			// messages had aged out, which no process bound: the server reports the sequence
-			// before its start as delivered and acked, and its own counts are 0.
 			name: "a durable with no start of its own whose own counts are 0, created after the stream's first messages aged out, starts after the stream's last",
 			deployed: &natsgo.ConsumerInfo{
 				AckFloor: natsgo.SequenceInfo{Stream: 49}, Delivered: natsgo.SequenceInfo{Stream: 49},
@@ -46,9 +43,6 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 			want:     startPlan{start: 1},
 		},
 		{
-			// The jobs durable as main and the build before holds create it when it is absent: at
-			// DeliverNew, with no start of its own, created when the stream's last message was 41,
-			// and never delivered a message. The job events stored since its create are its own.
 			name: "a DeliverNew durable with no start of its own that was never delivered a message starts after its floor",
 			deployed: &natsgo.ConsumerInfo{
 				Config:   natsgo.ConsumerConfig{DeliverPolicy: natsgo.DeliverNewPolicy},
@@ -58,8 +52,6 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 			want: startPlan{start: 42},
 		},
 		{
-			// nats-server v2.15.1's fresh durable: delivered and acked up to the sequence before
-			// its start, its own counts 0.
 			name: "a durable created at start 42 that was never delivered a message starts at 42",
 			deployed: &natsgo.ConsumerInfo{
 				Config:   natsgo.ConsumerConfig{OptStartSeq: 42},
@@ -69,8 +61,6 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 			want: startPlan{start: 42},
 		},
 		{
-			// nats-server v2.10.29's fresh durable: both ack floors 0, delivered the sequence
-			// before its start.
 			name: "a durable that reports no ack floor and was delivered up to the sequence before its start 42 starts at 42",
 			deployed: &natsgo.ConsumerInfo{
 				Config:    natsgo.ConsumerConfig{OptStartSeq: 42},
@@ -80,8 +70,6 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 			want: startPlan{start: 42},
 		},
 		{
-			// A durable this build created on a stream that was empty at the first bind: what the
-			// stream stored since is its own.
 			name:     "a durable created at start 1 that was never delivered a message starts at 1",
 			deployed: &natsgo.ConsumerInfo{Config: natsgo.ConsumerConfig{OptStartSeq: 1}},
 			ends:     streamEnds{first: 1, last: 12},
@@ -106,8 +94,6 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 			want: startPlan{start: 31},
 		},
 		{
-			// A one-copy stream that lost data: the server reports the floor at the stream's last
-			// sequence, below the durable's start, and the messages it stores next are the durable's.
 			name: "a durable whose stream lost data starts right after the floor it reports, below its start",
 			deployed: &natsgo.ConsumerInfo{
 				Config:   natsgo.ConsumerConfig{OptStartSeq: 42},
@@ -117,9 +103,6 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 			want: startPlan{start: 21},
 		},
 		{
-			// A one-copy stream that lost every message, with a durable that had delivered nothing:
-			// nats-server v2.15.1 leaves it at the floor it had before the loss, past the stream's
-			// end, where the stream stores its next messages at 1 and 2.
 			name: "a durable whose floor lies past the stream's end starts at the first message the stream holds",
 			deployed: &natsgo.ConsumerInfo{
 				Config:   natsgo.ConsumerConfig{OptStartSeq: 21},
@@ -129,8 +112,6 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 			want: startPlan{start: 1, pastEnd: 21},
 		},
 		{
-			// A durable lost while its intake read its floor at 500 (check), on a stream created
-			// again since, which now holds 20 messages.
 			name:     "a recorded start past the stream's end moves back to the first message the stream holds",
 			recorded: 501,
 			ends:     streamEnds{first: 1, last: 20},

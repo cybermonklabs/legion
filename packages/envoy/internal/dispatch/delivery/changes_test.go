@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// latestChange is the change log's newest seq, which a test reads after its setup so its
-// assertions see only what it did.
 func latestChange(t *testing.T, ctx context.Context, pool *store.Pool) int64 {
 	t.Helper()
 	head, err := ChangesHead(ctx, pool)
@@ -57,12 +55,6 @@ func changeTestRun(id int64, kind DeliveryRunKind, headAt, startedAt time.Time) 
 
 func sameTime(a *time.Time, b time.Time) bool { return a != nil && a.Equal(b) }
 
-// laggingDatabaseClock opens a pool on pool's database whose now() runs lag behind this process's
-// clock, as a database server's clock may run behind a server process's: a schema of the test's
-// own, dropped after it, holds a now() answering pg_catalog.now() - lag, and the pool's search_path
-// names that schema ahead of pg_catalog, so every unqualified now() a statement on the pool runs
-// reads the lagging clock. The pool is storetest's reopened one, closed as the test ends, before the
-// schema is dropped.
 func laggingDatabaseClock(t *testing.T, ctx context.Context, pool *store.Pool, lag time.Duration) *store.Pool {
 	t.Helper()
 	schema := fmt.Sprintf("lagging_clock_%d", testSerials.Add(1))
@@ -82,8 +74,6 @@ func laggingDatabaseClock(t *testing.T, ctx context.Context, pool *store.Pool, l
 	}).Pool
 }
 
-// databaseAge is how long before the database's now() the timestamp query reads was, as the
-// database measures it; nil when the timestamp is null.
 func databaseAge(t *testing.T, ctx context.Context, pool *store.Pool, query string, args ...any) *time.Duration {
 	t.Helper()
 	var age *time.Duration
@@ -93,11 +83,8 @@ func databaseAge(t *testing.T, ctx context.Context, pool *store.Pool, query stri
 	return age
 }
 
-// justNow reports whether age is a moment the database's clock reached within the last minute.
 func justNow(age *time.Duration) bool { return age != nil && *age >= 0 && *age < time.Minute }
 
-// listenConn opens a connection of its own to pool's database, outside the pool, listening on
-// channel.
 func listenConn(t *testing.T, ctx context.Context, pool *store.Pool, channel string) *pgx.Conn {
 	t.Helper()
 	conn, err := pgx.ConnectConfig(ctx, pool.Config().ConnConfig)
@@ -111,8 +98,6 @@ func listenConn(t *testing.T, ctx context.Context, pool *store.Pool, channel str
 	return conn
 }
 
-// nextNotification waits through the shared wait for the next notification conn receives, what
-// naming it in the failure.
 func nextNotification(t *testing.T, conn *pgx.Conn, what string) *pgconn.Notification {
 	t.Helper()
 	notification, err := conn.WaitForNotification(testwait.Context(t))
@@ -122,8 +107,6 @@ func nextNotification(t *testing.T, conn *pgx.Conn, what string) *pgconn.Notific
 	return notification
 }
 
-// notifyMarker notifies channel from pool with a marker of the test's own, in a transaction that
-// commits after every write the test has made, and returns the marker.
 func notifyMarker(t *testing.T, ctx context.Context, pool *store.Pool, channel string) string {
 	t.Helper()
 	marker := "marker " + testID(t)
@@ -133,11 +116,6 @@ func notifyMarker(t *testing.T, ctx context.Context, pool *store.Pool, channel s
 	return marker
 }
 
-// notifiedBeforeMarker notifies channel with a marker from pool (notifyMarker), and returns what
-// conn receives before the marker, or nil. Postgres hands a listener the notifications of
-// different transactions in the order they committed, so a notification any earlier write made is
-// received before the marker: this is the later action whose effect proves that nothing more was
-// notified.
 func notifiedBeforeMarker(t *testing.T, ctx context.Context, pool *store.Pool, conn *pgx.Conn, channel string) *pgconn.Notification {
 	t.Helper()
 	marker := notifyMarker(t, ctx, pool, channel)
@@ -148,10 +126,6 @@ func notifiedBeforeMarker(t *testing.T, ctx context.Context, pool *store.Pool, c
 	return notification
 }
 
-// notificationsBeforeMarker is every notification conn receives before a marker notified on
-// channel from pool, in the order received: notifiedBeforeMarker's proof for a row that counts
-// what its writes notified. Each of those writes committed before the marker's transaction, so
-// Postgres hands conn each of their notifications before the marker.
 func notificationsBeforeMarker(t *testing.T, ctx context.Context, pool *store.Pool, conn *pgx.Conn, channel string) []*pgconn.Notification {
 	t.Helper()
 	marker := notifyMarker(t, ctx, pool, channel)
@@ -165,9 +139,6 @@ func notificationsBeforeMarker(t *testing.T, ctx context.Context, pool *store.Po
 	}
 }
 
-// requireNotifiedBeforeMarker is notifiedBeforeMarker's verdict on name, the write the test made
-// last: it fails the test when conn receives a notification before the marker and heard is false,
-// or none and heard is true.
 func requireNotifiedBeforeMarker(t *testing.T, ctx context.Context, pool *store.Pool, conn *pgx.Conn, channel, name string, heard bool) {
 	t.Helper()
 	switch notified := notifiedBeforeMarker(t, ctx, pool, conn, channel); {
@@ -242,7 +213,6 @@ func TestAReconcileReupsertOfTheSameFactsLogsNothing(t *testing.T) {
 	}
 	after := latestChange(t, ctx, pool)
 
-	// reconcile.go:335 writes what the search returned, Partial true, for both rows.
 	for _, pr := range []DeliveryPullRequest{complete, partial} {
 		searched := changeTestPR(pr.Number, merged, pr.Title)
 		searched.Partial = true
@@ -299,7 +269,6 @@ func TestARunChangeLogsItsKindAndItsLaterTime(t *testing.T) {
 	}
 }
 
-// freshnessPayload is what a delivery_freshness notification carries.
 type freshnessPayload struct {
 	LastEventAt     *time.Time `json:"last_event_at"`
 	LastReconcileAt *time.Time `json:"last_reconcile_at"`
@@ -316,7 +285,6 @@ func TestFreshnessOnlySettingsWritesLogNoChangeButNotify(t *testing.T) {
 	conn := listenConn(t, ctx, pool, "delivery_freshness")
 	before := latestChange(t, ctx, pool)
 	reconciledAt := time.Date(2026, 9, 3, 12, 1, 0, 0, time.UTC)
-	// eventAt is the database's time RecordEventAt stamps, read from its notification.
 	var eventAt time.Time
 
 	writes := []struct {
@@ -523,8 +491,6 @@ func TestADirectChangeWaitsForTheWriterBeforeItSoNoCursorSkipsIt(t *testing.T) {
 	if err, early := storetest.WaitForQueuedBehind(t, a, bPID, bErr); early {
 		t.Fatalf("B answered (%v) before it waited on the change log's advisory lock A holds", err)
 	}
-	// An advisory lock's pg_locks row is the whole server's, so the count is of the test's own
-	// database; it reads through A's own connection, as the wait did.
 	var waiting, waitingB int
 	if err := a.QueryRow(ctx, `
 		select count(*), count(*) filter (where pid = $1) from pg_locks

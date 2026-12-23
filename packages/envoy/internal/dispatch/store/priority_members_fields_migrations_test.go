@@ -14,49 +14,28 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// The first and the last of the migrations of the fields priority_members stores: the columns
-// and the recompute that writes them, then the triggers on issues with the title's lock, then the
-// fill's progress row. priorityMembersTwinVersion is the first of the two migrations before them
-// that twin the triggers on priority_tuples and on issue_components, so every twin exists by the
-// commit that makes a trigger take the lock shared.
 const (
 	priorityMembersTwinVersion       = 20261206010000
 	priorityMembersFieldsVersion     = 20261206010100
 	priorityMembersFieldsFillVersion = 20261206010102
 )
 
-// priorityMembersFieldsMigrationFiles are the three migrations of the stored fields, in the order
-// a runner applies them: the columns' migration takes ACCESS EXCLUSIVE on priority_members for its
-// catalog write, the trigger's SHARE ROW EXCLUSIVE on issues, and the fill's progress row locks no
-// existing table.
 var priorityMembersFieldsMigrationFiles = []migrationLockSpec{
 	{"20261206010100_priority_members_fields.up.sql", map[string][]string{"priority_members": {"AccessExclusiveLock"}}, []string{"priority_members"}},
 	{"20261206010101_priority_members_fields_trigger.up.sql", map[string][]string{"issues": {"ShareRowExclusiveLock"}}, []string{"issues"}},
 	{"20261206010102_priority_members_fields_fill.up.sql", map[string][]string{}, []string{"priority_members_fields_fill"}},
 }
 
-// priorityMembersLockedMigrationFiles are the migrations of the twins on priority_tuples and on
-// issue_components, which take SHARE ROW EXCLUSIVE on their one table each, and after them the
-// three migrations of the stored fields, in the order a runner applies them.
 var priorityMembersLockedMigrationFiles = append([]migrationLockSpec{
 	{"20261206010000_priority_tuples_priority_members_exclusive.up.sql", map[string][]string{"priority_tuples": {"ShareRowExclusiveLock"}}, []string{"priority_tuples"}},
 	{"20261206010001_issue_components_priority_members_exclusive.up.sql", map[string][]string{"issue_components": {"ShareRowExclusiveLock"}}, []string{"issue_components"}},
 }, priorityMembersFieldsMigrationFiles...)
 
-// The first and the last of the transactional migrations of the order priority_members stores
-// (the rank and the creation time a page of one priority's issues is read in): the columns, the
-// recompute that writes them and the rank trigger's function, then the rank trigger on issues, then
-// the fill's progress row. The index after them (priorityMembersOrderIndexVersion) is built
-// concurrently, outside any transaction, and is held by its own test.
 const (
 	priorityMembersOrderVersion     = 20261206095642
 	priorityMembersOrderFillVersion = 20261206095644
 )
 
-// priorityMembersOrderMigrationFiles are the three transactional migrations of the stored order, in
-// the order a runner applies them: the columns' migration takes ACCESS EXCLUSIVE on
-// priority_members for its catalog write, the rank trigger's SHARE ROW EXCLUSIVE on issues, and the
-// fill's progress row locks no existing table.
 var priorityMembersOrderMigrationFiles = []migrationLockSpec{
 	{"20261206095642_priority_members_order.up.sql", map[string][]string{"priority_members": {"AccessExclusiveLock"}}, []string{"priority_members"}},
 	{"20261206095643_priority_members_rank_trigger.up.sql", map[string][]string{"issues": {"ShareRowExclusiveLock"}}, []string{"issues"}},
@@ -254,8 +233,6 @@ func TestThePriorityMembersOrderMigrationsApplyBesideIssueWrites(t *testing.T) {
 	}
 }
 
-// priorityMembersMigrationWrite is an open write whose commit runs beside the fields or order
-// migrations: its connection identifies its backend, and committed reads the effects it must keep.
 type priorityMembersMigrationWrite struct {
 	name      string
 	conn      *pgx.Conn
@@ -263,10 +240,6 @@ type priorityMembersMigrationWrite struct {
 	committed string
 }
 
-// requirePriorityMembersMigrationsBesideWrites applies the shipped migrations from first through
-// last beside writes, checking the one-table rule, wait cycles, retries, version records and each
-// write's committed effects. Only an armed retry pause moves the store's fake clock, and only
-// after every write has ended.
 func requirePriorityMembersMigrationsBesideWrites(t *testing.T, ctx context.Context, db *Store, first, last, wantMigrations int, writes []priorityMembersMigrationWrite) {
 	t.Helper()
 	migrations := shippedMigrations(t)
@@ -399,7 +372,6 @@ func requirePriorityMembersMigrationsBesideWrites(t *testing.T, ctx context.Cont
 		steps = append(steps, step{write.name + "'s commit", err})
 	}
 
-	// Both commits have returned. Only a retry pause the runner has armed may move the fake.
 	var results []applied
 	testwait.Until(t, "the migrations to end, moving only armed retry pauses after both writes end", func() (string, bool) {
 		readTheCycles()
@@ -466,13 +438,8 @@ func requirePriorityMembersMigrationsBesideWrites(t *testing.T, ctx context.Cont
 	}
 }
 
-// inFlightIndexVersion is 20261206010103_issues_in_flight, the concurrent build of a partial index
-// on issues.
 const inFlightIndexVersion = 20261206010103
 
-// aboveShareUpdateExclusive are the table lock modes stronger than SHARE UPDATE EXCLUSIVE, the mode
-// a concurrent index build takes on its table: each of them conflicts with the ROW EXCLUSIVE every
-// write of the table takes, so a session that holds or asks one holds the table's writers off.
 var aboveShareUpdateExclusive = map[string]bool{
 	"ShareLock": true, "ShareRowExclusiveLock": true, "ExclusiveLock": true, "AccessExclusiveLock": true,
 }
@@ -518,9 +485,6 @@ func TestTheInFlightIndexBuildHoldsOffNoWriteOfIssues(t *testing.T) {
 	})
 }
 
-// priorityMembersOrderIndexVersion is 20261206095645_priority_members_order_index, the concurrent
-// build of the index of each priority's members in the listing's order, which a page of one
-// priority's issues reads.
 const priorityMembersOrderIndexVersion = 20261206095645
 
 // TestThePriorityPageIndexBuildHoldsOffNoWriteOfPriorityMembers applies
@@ -567,10 +531,6 @@ func TestThePriorityPageIndexBuildHoldsOffNoWriteOfPriorityMembers(t *testing.T)
 	})
 }
 
-// concurrentBuild is one marked migration that builds index on table concurrently
-// (requireTheConcurrentBuildHoldsOffNoWrite): the statements that seed the table's rows before it,
-// the statements of the older write, which leave its transaction holding a lock on the table, and
-// the write beside the build, outside any transaction, which writes the table.
 type concurrentBuild struct {
 	version      int
 	index, table string
@@ -578,21 +538,6 @@ type concurrentBuild struct {
 	beside       string
 }
 
-// requireTheConcurrentBuildHoldsOffNoWrite applies build's migration as the runner applies a marked
-// migration, in one attempt on a connection of its own and outside any transaction
-// (applyMigrationOnce, applyNonTransactionalMigration), while a second session holds build's older
-// write uncommitted, as a request's transaction does. A concurrent build waits for every
-// transaction that holds a lock on its table when it begins, so the build waits for that one.
-//
-// Once pg_blocking_pids says a backend of the test's database waits behind the second session,
-// which is the build's, it reads that backend's locks on the table in pg_locks, granted or not. It
-// fails on each mode above SHARE UPDATE EXCLUSIVE (aboveShareUpdateExclusive), and unless the
-// backend holds SHARE UPDATE EXCLUSIVE on the table, which a concurrent build holds while it waits.
-// Then a third session runs build's write beside it, outside any transaction, and it holds that the
-// write commits rather than queue behind the build (lockwaittest.Waiting), and that the build still
-// waits behind the second session once it has. Last, it commits the second session's write and
-// holds that the build's attempt ends without an error, that the runner recorded the migration, and
-// that the index is valid and ready.
 func requireTheConcurrentBuildHoldsOffNoWrite(t *testing.T, build concurrentBuild) {
 	t.Helper()
 	ctx := context.Background()

@@ -35,7 +35,6 @@ func TestAClaimedMachineLoginRevocationIsSendableWithinItsWindow(t *testing.T) {
 	const email = "erin@other.example"
 	before := databaseNow(t, database.Pool)
 	record(email)
-	// The claim's window does not decide it: the row was never tried (tried_at is null).
 	claimed, err := revocations.Claim(ctx, time.Minute, 1)
 	if err != nil || len(claimed) != 1 {
 		t.Fatalf("Claim = %+v, %v; want erin's one revocation", claimed, err)
@@ -49,7 +48,6 @@ func TestAClaimedMachineLoginRevocationIsSendableWithinItsWindow(t *testing.T) {
 	}
 	const other = "frank@other.example"
 	record(other)
-	// Never tried, so Claim takes it first, whatever window it gives erin's claim.
 	others, err := revocations.Claim(ctx, time.Minute, 1)
 	if err != nil || len(others) != 1 || others[0].Email != other {
 		t.Fatalf("Claim = %+v, %v; want frank's one revocation", others, err)

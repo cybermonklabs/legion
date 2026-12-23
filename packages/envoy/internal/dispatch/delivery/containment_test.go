@@ -20,11 +20,8 @@ func TestProductionApplies(t *testing.T) {
 		{Repo: "acme/widgets", RunID: 3, HeadCommitAt: base.Add(2 * time.Hour)},
 	}
 	jobsByRun := map[int64][]DeliveryRunJob{
-		// run 1 has no matching job at all -- skipped
 		1: {{Name: "other-job", Conclusion: new(DeliveryJobConclusionSuccess), CompletedAt: new(base)}},
-		// run 2's matching job failed -- skipped
 		2: {{Name: jobName, Conclusion: new(DeliveryJobConclusionFailure), CompletedAt: new(base.Add(time.Hour))}},
-		// run 3's matching job succeeded -- included
 		3: {{Name: jobName, Conclusion: new(DeliveryJobConclusionSuccess), CompletedAt: new(base.Add(2 * time.Hour))}},
 	}
 
@@ -74,16 +71,10 @@ func TestProductionAppliesSetsApartOnlyARunWithNoProductionJob(t *testing.T) {
 		return judged.Applies, ids
 	}
 	jobsByRun := map[int64][]DeliveryRunJob{
-		// The dev-only run: its production job skipped under the caller's name. No deploy, and,
-		// beside run 4, no warning.
 		1: devOnly,
-		// A renamed job: neither spelling of the configured one.
 		2: {{Name: "prod-apply / prod-apply", Conclusion: new(DeliveryJobConclusionSuccess), CompletedAt: new(base)}},
-		// The caller's name, but a job that ran: the configured name is not the job this run ran.
 		3: {{Name: "production-apply", Conclusion: new(DeliveryJobConclusionSuccess), CompletedAt: new(base)}},
-		// The configured job, succeeded: a deploy, which shows the configured name is real.
 		4: {{Name: jobName, Conclusion: new(DeliveryJobConclusionSuccess), CompletedAt: new(base.Add(4 * time.Hour))}},
-		// A skipped job whose name starts the configured one without ending at a " / ".
 		5: {{Name: "production", Conclusion: new(DeliveryJobConclusionSkipped)}},
 	}
 	applies, ids := setApart(runs, jobsByRun, jobName)
@@ -97,25 +88,17 @@ func TestProductionAppliesSetsApartOnlyARunWithNoProductionJob(t *testing.T) {
 		t.Errorf("run 2's job names = %v, want every job it holds", unmatched[0].JobNames)
 	}
 
-	// A typo whose first part names a job the run skipped: `staging-apply` is skipped in the
-	// dev-only run, and no run of the listing holds a `staging-apply / production-apply`, so
-	// nothing shows the name is real and the run is set apart, beside the deploy 4 as alone.
 	for _, listing := range [][]DeliveryRun{{runs[0]}, {runs[0], runs[3]}} {
 		if _, ids := setApart(listing, jobsByRun, "staging-apply / production-apply"); !slices.Equal(ids, []int64{1, 4}[:len(listing)]) {
 			t.Fatalf("a typo'd name over runs %d..: runs set apart = %v, want every run of the listing", listing[0].RunID, ids)
 		}
 	}
 
-	// A listing in which every run skipped production: nothing shows the configured name is real,
-	// so each run is set apart, the price of not mistaking a typo for a skipped call.
 	everySkipped := map[int64][]DeliveryRunJob{1: devOnly, 2: RunJobs("acme/widgets", 2, fetched, Production{})}
 	if _, ids := setApart(runs[:2], everySkipped, jobName); !slices.Equal(ids, []int64{1, 2}) {
 		t.Fatalf("a listing with no production job: runs set apart = %v, want [1 2]", ids)
 	}
 
-	// A nested reusable call GitHub skipped is listed by the names down to the skipped call, as a
-	// dispatch-only deploy run lists `dispatch-apply / staging-e2e`; a run that ran the call shows
-	// the configured name is real.
 	const nestedName = "dispatch-apply / staging-e2e / staging-e2e"
 	nested := map[int64][]DeliveryRunJob{
 		1: {
@@ -177,12 +160,10 @@ func TestProductionAppliesDoesNotSetApartASkippedCallerOfEverySuccessfulListedNa
 		{Repo: "acme/widgets", RunID: 2, HeadCommitAt: base.Add(time.Hour), Conclusion: &success},
 	}
 	jobsByRun := map[int64][]DeliveryRunJob{
-		// Production.Job selects selectedName, but otherName still succeeded in this run.
 		1: {
 			{Name: selectedName, Conclusion: new(DeliveryJobConclusionSuccess), CompletedAt: new(base)},
 			{Name: otherName, Conclusion: new(DeliveryJobConclusionSuccess), CompletedAt: new(base.Add(time.Hour))},
 		},
-		// GitHub lists the skipped call to otherName under its bare caller name.
 		2: {{Name: "production-apply", Conclusion: new(DeliveryJobConclusionSkipped)}},
 	}
 

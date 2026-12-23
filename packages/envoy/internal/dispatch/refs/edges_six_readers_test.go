@@ -12,21 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// blockRefProbeRestatement is the migration that restates graph_edges with the block_ref probe
-// read by the tuple's source alone, and blockRefProbeKindTest the probe's test of the kind, which
-// the kind control takes out.
 const (
 	blockRefProbeRestatement = "20261218043224_graph_edges_block_ref_probe_by_source"
 	blockRefProbeKindTest    = "projected.kind = edge.stated and "
 )
 
-// edgeReaders is the reader matrix the inbound edge read is held over, six readers: no
-// credential, which proves no author, as the deployment's shared bearer; alice, who owns the
-// private project HIDE; bob, a full member HIDE does not list; carol, a full member HIDE's access
-// list names; frank, a restricted (limited) member, whom no project lists; and a session the
-// broker proved. The read holds a node to its author alone, so the persons differ in what they
-// read by the reserved nodes only; their membership is written so that a read that holds rows to
-// projects is held over the same matrix.
 var edgeReaders = []model.Actor{
 	{},
 	{Kind: "user", ID: "alice"},
@@ -36,11 +26,8 @@ var edgeReaders = []model.Actor{
 	{Kind: "session", ID: "session-edges", Proven: true},
 }
 
-// edgePlantAuthor wrote the nodes the six-reader fixture reserves (seedEdgeReaders), and is no
-// reader of edgeReaders: the reserved plants' control.
 var edgePlantAuthor = model.Actor{Kind: "user", ID: "other-author"}
 
-// edgeReaderName names who in a failure.
 func edgeReaderName(who model.Actor) string {
 	if who.Kind == "" {
 		return "no reader"
@@ -48,22 +35,15 @@ func edgeReaderName(who model.Actor) string {
 	return who.Kind + " " + who.ID
 }
 
-// edgeTarget is a node the six-reader test reads the inbound edges of.
 type edgeTarget struct {
 	name  string
 	query Query
 }
 
-// edgeSource is a source of links into every target of the fixture, by a text every edge from it
-// carries (its document's ref_key, or its comment's id), and what it is, for a failure.
 type edgeSource struct {
 	mark, what string
 }
 
-// The fixture's sources of links (seedEdgeReaders), each linking into every target: the public
-// block, which every reader reads; the reserved block and the reserved comment, which no reader of
-// edgeReaders reads; the private project's block and comment; and a block whose mention's
-// block_refs row holds another kind, which neither view answers.
 var (
 	edgePublicSource   = edgeSource{"EDGE-2/citing-public#b1", "a public document's block"}
 	edgeReservedSource = []edgeSource{
@@ -77,18 +57,6 @@ var (
 	edgeUnheldSource = edgeSource{"EDGE-2/citing-public#b2", "a block whose mention's block_refs row holds another kind"}
 )
 
-// seedEdgeReaders writes the six-reader fixture and answers its targets, with the comment ids of
-// the reserved and hidden sources filled into edgeReservedSource and edgeHiddenSource's marks:
-//   - projects EDGE, public, and HIDE, private, owned by alice, whose access list names carol;
-//     alice, bob and carol full members and frank a restricted one;
-//   - the targets: issue EDGE-1, its document target and a comment of it;
-//   - documents of EDGE-2 (citing-public, citing-reserved) and of HIDE-1 (citing-hidden), each
-//     with a block b1 that mentions every target, a tuple of the store carried by its block_refs
-//     row, which names the block's node; citing-reserved's b1 is reserved for other-author;
-//   - block b2 of citing-public, whose tuple mentions every target and whose block_refs row of the
-//     same targets holds the kind depends_on;
-//   - a comment of EDGE-2 reserved for other-author and a comment of HIDE-1, each mentioning every
-//     target by its refs row.
 func seedEdgeReaders(t *testing.T, ctx context.Context, pool *store.Pool) []edgeTarget {
 	t.Helper()
 	seedInOneTransaction(t, ctx, pool, "six-reader fixture", []struct{ what, statement string }{
@@ -176,8 +144,6 @@ func seedEdgeReaders(t *testing.T, ctx context.Context, pool *store.Pool) []edge
 	}
 }
 
-// edgesAnswer is the inbound edges of target as who reads them through q, as JSON, one edge a
-// line.
 func edgesAnswer(t *testing.T, ctx context.Context, q store.Queryer, who model.Actor, target edgeTarget) []string {
 	t.Helper()
 	edges, err := Edges(ctx, q, who, target.query)
@@ -195,7 +161,6 @@ func edgesAnswer(t *testing.T, ctx context.Context, q store.Queryer, who model.A
 	return lines
 }
 
-// carries says which of sources any edge of answer carries.
 func carries(answer []string, sources []edgeSource) []edgeSource {
 	var carried []edgeSource
 	for _, source := range sources {
@@ -209,7 +174,6 @@ func carries(answer []string, sources []edgeSource) []edgeSource {
 	return carried
 }
 
-// migrationText is the embedded text of migration name's up file.
 func migrationText(t *testing.T, name string) string {
 	t.Helper()
 	text, err := fs.ReadFile(store.Migrations(), "migrations/"+name+".up.sql")

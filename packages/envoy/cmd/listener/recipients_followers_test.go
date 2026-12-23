@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// followersRemembered is how many sessions TestARecipientCountVisitsOnlyTheTopicsFollowers
-// remembers, the topic's followers among them, and followersMachines how many machines their
-// interest rows lie on.
 const (
 	followersRemembered = 20_000
 	followersMachines   = 3
@@ -58,8 +55,6 @@ func TestARecipientCountVisitsOnlyTheTopicsFollowers(t *testing.T) {
 			{knownSessionRecords, "known-session records"},
 			{interestRows, "interest rows"},
 		} {
-			// followers is sorted, so a sorted list equal to it holds each follower exactly once
-			// and no other session: broadFollowers calls, of broadFollowers distinct followers.
 			ids := slices.Sorted(slices.Values(emitted[matcher.from]))
 			if len(ids) != broadFollowers || !slices.Equal(ids, followers) {
 				distinct := slices.Compact(slices.Clone(ids))
@@ -71,11 +66,6 @@ func TestARecipientCountVisitsOnlyTheTopicsFollowers(t *testing.T) {
 	}
 }
 
-// countOverEveryRecord is the two counts of a publish on topic from sender made over every record
-// of records, with no index: each session, other than sender, one of whose known-session records
-// within the retention or interest rows the count's judgment keeps (judgmentOf, with no lane's
-// holders, so topic is no controller notice lane), and how many of those the session registry of
-// deps holds live.
 func countOverEveryRecord(deps *listenerDeps, records storedRecords, topic, sender string) (recipients, connected int) {
 	judged := judgmentOf(topic, nil)
 	counted := map[string]bool{}

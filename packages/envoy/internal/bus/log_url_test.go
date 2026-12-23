@@ -55,7 +55,6 @@ func TestLoggedNATSURLsCarryNoUserinfo(t *testing.T) {
 	lines := newCallbackLines(logs.logger, "log-url-test")
 	options(lines, "log-url-test", urls, connectCallbacks{}, nil).ReconnectErrCB(nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED})
 
-	// Only records that name the client count, so the WARN must carry its client's name.
 	mine := recordsHandedBefore(t, lines, logs, "log-url-test")
 	if len(mine) != 1 {
 		t.Fatalf("%d records logged, want 1: %s", len(mine), logs)

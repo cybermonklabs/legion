@@ -1,8 +1,5 @@
 package main
 
-// What a session sees of itself and of its role claims while its heartbeats take the unchanged
-// path: its live, unresponsive and gone states, and the role claim route's answers.
-
 import (
 	"encoding/json"
 	"fmt"
@@ -20,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// registryState is what GET /v1/registry/<session_id> answers of a session, whichever body it
-// answers with: its status, the state it names and the last registration it names.
 type registryState struct {
 	status   int
 	State    string `json:"state"`
@@ -38,8 +33,6 @@ func readRegistryState(t *testing.T, rig *causeRig, sessionID, query string) reg
 	return state
 }
 
-// requireRegistryState fails the row unless GET /v1/registry/<session_id> with query answers
-// status, state and lastSeen of s on rig, and the listener's copy reads s in state.
 func requireRegistryState(t *testing.T, rig *causeRig, s *causeSession, query string, status int, state session.State, lastSeen int64, what string) {
 	t.Helper()
 	got := readRegistryState(t, rig, s.id, query)
@@ -91,7 +84,6 @@ func TestASessionOnTheUnchangedPathIsLiveThenUnresponsiveThenGoneAsBefore(t *tes
 	requireRegistryState(t, c.a, s, "?include=unresponsive", http.StatusNotFound, session.Gone, last.UnixMilli(), "past the gone horizon")
 }
 
-// roleExchange is one call of the role claim routes a row made and what it was answered.
 type roleExchange struct {
 	call   string
 	status int
@@ -99,22 +91,8 @@ type roleExchange struct {
 	body   map[string]any
 }
 
-// roleExchangeStep is how far a run of roleClaimExchanges moves its fake clock before each
-// registration and each role claim call, so each moment an answer names is a moment of its own.
 const roleExchangeStep = time.Second
 
-// roleClaimExchanges registers a session holding a role on a listener of a server account of its
-// own, sends it heartbeats - which take the unchanged path where the listener holds its machine's
-// durable binding (owns), and the full path where it does not - and makes the role claim routes'
-// calls between them: the claim of the role, its read, the holder's claim of it again, another
-// session's soft claim of it, and its read once more. It answers each call and its answer.
-//
-// The listener's interest and role registry, its session registry, its known-session store and its
-// routes all read one fake clock that stands at start and moves roleExchangeStep before each
-// registration and each call. So two runs given the same start name the same moments, and a moment
-// an answer reads from any other clock differs between them. The routes' bounds hold on a clock of
-// their own, which reads the wall clock (holdRouteBounds): start lies ahead of the wall clock, so
-// no bound armed from the fake's moment is in the past of the clock holding it.
 func roleClaimExchanges(t *testing.T, owns bool, start time.Time) []roleExchange {
 	t.Helper()
 	const role = "role-answers-role"

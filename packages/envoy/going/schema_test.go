@@ -8,10 +8,6 @@ import (
 	"testing"
 )
 
-// strictKeywords are the only keywords the Final schema may use: the subset of JSON Schema that
-// every service serving structured outputs takes, OpenAI's strict mode the narrowest of them.
-// A keyword outside it (a union, a format, a pattern, a default, a bound) is one some service
-// refuses with a 400, which costs every answer its block.
 var strictKeywords = []string{"type", "properties", "required", "additionalProperties", "enum", "items", "description"}
 
 // The Final schema keeps to the strict subset written out here, so a service that serves
@@ -73,7 +69,6 @@ func TestTheFinalSchemaNamesTheAnswerFirst(t *testing.T) {
 	}
 }
 
-// checkStrict walks one schema node and every node beneath it.
 func checkStrict(t *testing.T, at string, node map[string]any) {
 	t.Helper()
 	for keyword := range node {

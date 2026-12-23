@@ -112,7 +112,6 @@ type CheckRunPost struct {
 	Status                                                string
 }
 
-// checkRunOutput is a check run's output as GitHub takes it.
 type checkRunOutput struct {
 	Title   string `json:"title"`
 	Summary string `json:"summary"`

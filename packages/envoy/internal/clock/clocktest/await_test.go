@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// awaitChildGuard is the -timeout TestAWaitForATimerNoOneArmsGivesUpByName gives its child, a hang
-// guard only (testwait.RunChild). Each wait of the child runs in a synctest bubble, whose give-up
-// is the margin (30 s) short of what the child's deadline left as the bubble began, and whose clock
-// moves to that give-up once nothing else in the bubble can run, so the child gives up in no wall
-// time to speak of: the parent row took 0.01 s to 0.1 s, child included, on a 2-CPU pod, and 0.02 s
-// to 0.05 s under -race. A minute is the margin and 30 s more for the child to start and reach its
-// last bubble; a bubble begun later would give up as it began, which fails the row by name.
 const awaitChildGuard = time.Minute
 
 // A wait on what is armed whose timer no one arms waits on the fake's signal until the end of the
@@ -76,8 +69,7 @@ func TestAWaitForATimerNoOneArmsGivesUpByName(t *testing.T) {
 func TestAWaitOnWhatIsArmedReturnsAtTheArm(t *testing.T) {
 	at := epoch.Add(2 * time.Minute)
 	for _, row := range []struct {
-		name string
-		// pending is what is armed before the wait begins; arm is the arm the wait waits for.
+		name         string
 		pending, arm time.Duration
 		wait         func(t testing.TB, c *clocktest.Fake) []time.Time
 		want         []time.Time
@@ -164,9 +156,6 @@ func TestAnArmThatRacesTheWaitsReadingWakesIt(t *testing.T) {
 	})
 }
 
-// closedOnceBlocked parks its goroutine until every other goroutine of its bubble has blocked, which
-// comes before the bubble's clock can move, and reports whether returned was closed by then: the
-// reading, after an arm, of whether the wait on it had already returned.
 func closedOnceBlocked(returned <-chan struct{}) bool {
 	synctest.Wait()
 	select {
@@ -190,9 +179,8 @@ func TestAWaitForATimerNoOneArmsChild(t *testing.T) {
 	at := epoch.Add(2 * time.Minute)
 	for _, row := range []struct {
 		name, wait string
-		// pending is what is armed before the wait begins, or nothing.
-		pending time.Duration
-		await   func(t testing.TB, c *clocktest.Fake)
+		pending    time.Duration
+		await      func(t testing.TB, c *clocktest.Fake)
 	}{
 		{"await armed", "AwaitArmed", 0, func(t testing.TB, c *clocktest.Fake) { c.AwaitArmed(t, "a timer no one arms", 1) }},
 		{"await armed at", "AwaitArmedAt", time.Minute, func(t testing.TB, c *clocktest.Fake) { c.AwaitArmedAt(t, "a timer no one arms", at) }},

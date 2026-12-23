@@ -7,9 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// bulkRemovalSyncCalls writes 2,000 embedded windows of one document, runs control (if any) and
-// then removal, checks that no copy remains, and answers how many times the per-row sync ran.
-// Instrumentation uses a counter table, not pg_stat_user_functions (which needs track_functions).
 func bulkRemovalSyncCalls(t *testing.T, removal, control string) int {
 	t.Helper()
 	db := openLabelTestStore(t)

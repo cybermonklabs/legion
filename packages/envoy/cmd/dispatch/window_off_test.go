@@ -36,11 +36,8 @@ const (
 )
 
 func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
-	// The skip stays here, before the subtests, although storetest.Open skips too: a skip of the
-	// subtests alone would still print this test's PASS line with no database, and that line is
-	// what the issue's check c-off reads.
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		if os.Getenv("GITHUB_ACTIONS") == "true" { // CI's target starts the server: a skip there tests nothing
+		if os.Getenv("GITHUB_ACTIONS") == "true" {
 			t.Fatal(storetest.DatabaseURLEnv + " must be set to run this process test")
 		}
 		t.Skip(storetest.DatabaseURLEnv + " must be set to run this process test")
@@ -64,8 +61,6 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 	t.Run("no_repository_named", func(t *testing.T) {
 		t.Parallel()
 		process, github := startWindowOffRun(t, false)
-		// Startup starts the merge window's evaluator and its reconcile before the process serves,
-		// and only when a repository is named, so their goroutines are the state to read.
 		if evaluator, reconcile, stacks := windowLoops(t, process); evaluator || reconcile {
 			t.Fatalf("with no repository named, the merge window's evaluator runs %t and its reconcile %t; want neither:\n%s", evaluator, reconcile, stacks)
 		}
@@ -78,9 +73,6 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 	})
 }
 
-// windowLoops reads the goroutine stacks from the process's profiler and reports whether the merge
-// window's evaluator (mergewindow.Run) and its reconcile (delivery.WindowReconcile.Run) each hold
-// a goroutine, with the stacks it read.
 func windowLoops(t *testing.T, process *dispatchProcess) (evaluator, reconcile bool, stacks string) {
 	t.Helper()
 	listening := pprofListening.FindStringSubmatch(process.Output.String())
@@ -107,8 +99,6 @@ func windowLoops(t *testing.T, process *dispatchProcess) (evaluator, reconcile b
 func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOffGitHub) {
 	t.Helper()
 	database := storetest.Open(t)
-	// The pull request's body trailer names this real issue and outranks commit trailers, so the
-	// intake attributes the head with no GitHub read; a title mention alone would read commits first.
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into projects (key, name, default_assignee, default_repo)
 		values ('ACME', 'Acme', 'alice', 'acme/window');
@@ -136,11 +126,8 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 		"DISPATCH_APP_PEM_B64":                      pemText,
 		"DISPATCH_GITHUB_API_BASE":                  base,
 		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": windowOffDeliveryReconcileInterval.String(),
-		// The CI bucket lets the window read CI state, but the separate CI reconcile's
-		// first tick is well outside the test, so it cannot account for any of these calls.
-		"DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h",
-		// The profiler serves the goroutine stacks windowLoops reads.
-		"DISPATCH_PPROF_PORT": "0",
+		"DISPATCH_TEST_CI_RECONCILE_INTERVAL":       "1h",
+		"DISPATCH_PPROF_PORT":                       "0",
 	}
 	if enabled {
 		env["DISPATCH_MERGE_WINDOW_REPOS"] = windowOffRepo
@@ -178,7 +165,6 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 
 func publishWindowOffPullRequest(t *testing.T, publisher *bus.Client) uint64 {
 	t.Helper()
-	// Use the listener's normalizer and publish its single PR envelope to the real stream.
 	repo := map[string]any{"full_name": windowOffRepo, "name": windowOffName, "owner": map[string]any{"login": windowOffOwner}}
 	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
 		Event: "pull_request", Delivery: "window-off-pr", EventID: "window-off-event", TraceID: "window-off-trace",
@@ -233,11 +219,8 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	window, status, answer := true, http.StatusOK, ""
 	switch label {
 	case "GET /app/installations", "GET /app/hook/deliveries":
-		// The rate reader gets an empty installation list, so it reads no counters or
-		// installation tokens. The redelivery sweep also gets an empty delivery list.
 		window, answer = false, `[]`
 	case "GET /app":
-		// The rate reader reads the same App identity as the window's publisher.
 		window, answer = false, `{"id":1,"slug":"window-off"}`
 	case "GET " + windowOffRepoPath + "/installation", "GET /app/installations/1":
 		answer = installation
@@ -304,7 +287,6 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if label == windowOffQueueRead {
-		// Do not let startup reconcile repair the PR head before the intake writes it.
 		select {
 		case <-g.handled:
 		case <-r.Context().Done():
@@ -317,7 +299,6 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 
 func (g *windowOffGitHub) graphQL(query string, variables map[string]any) (kind, data string) {
 	const page = `"pageInfo":{"hasNextPage":false}`
-	// alice's approval of windowOffHead is her latest opinion.
 	const approval = `"databaseId":701,"state":"APPROVED","submittedAt":"2026-01-01T00:00:00Z","author":{"login":"alice"},"commit":{"oid":"` + windowOffHead + `"}`
 	const pull = `{"number":7,"state":"OPEN","headRefOid":"` + windowOffHead + `","headRefName":"feature","baseRefName":"main","isCrossRepository":false,"isDraft":false,"isInMergeQueue":false,"labels":{"nodes":[]},"latestOpinionatedReviews":{` + page + `,"nodes":[{` + approval + `}]}}`
 	const repo = `"repository":{"nameWithOwner":"` + windowOffRepo + `"`

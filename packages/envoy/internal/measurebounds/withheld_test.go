@@ -27,13 +27,6 @@ import (
 // of a watch whose context has none.
 func TestEachUnboundRequestEndsAtItsOwnBoundWhenItsReplyIsWithheld(t *testing.T) {
 	const margin = 3 * time.Second
-	// ended times call, which makes the request whose reply held withholds, and requires three
-	// things of its answer: the hold withheld that reply before the answer came, so the request
-	// waited on it and not on something else; the answer is not one the row names a wrong answer
-	// (errWrongAnswer: the request got through, which a withheld reply forbids); and it came at
-	// the bound, within margin. The margin is the row's tolerance for a loaded box, so a bound
-	// lengthened by less than it passes: the row shows each request ends near its bound, not the
-	// bound to the millisecond.
 	ended := func(t *testing.T, what string, bound time.Duration, held *testnats.HeldReplies, call func() error) {
 		t.Helper()
 		done := make(chan error, 1)
@@ -54,8 +47,6 @@ func TestEachUnboundRequestEndsAtItsOwnBoundWhenItsReplyIsWithheld(t *testing.T)
 			if took < bound-time.Second || took > bound+margin {
 				t.Errorf("%s answered after %s, want it at its bound %s", what, took, bound)
 			}
-		// This span is the row's subject, not a wait for a fact: the bound under test plus the
-		// row's margin, past which a request that still waits has not ended at its bound.
 		case <-time.After(bound + margin):
 			t.Fatalf("%s was still waiting %s after it began, past its bound %s", what, bound+margin, bound)
 		}
@@ -95,8 +86,6 @@ func TestEachUnboundRequestEndsAtItsOwnBoundWhenItsReplyIsWithheld(t *testing.T)
 			t.Fatalf("ensure the bucket: %v", err)
 		}
 		held := hold.Hold("$JS.API.CONSUMER.CREATE")
-		// The watch is made under a context whose deadline is 1 s away, as a scan's watch is made
-		// under its caller's, so its create ends at that bound, well before nats.go's 5 s.
 		ended(t, "a KV watch's create under its caller's deadline", time.Second, held, func() error {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
@@ -166,8 +155,6 @@ func TestEachUnboundRequestEndsAtItsOwnBoundWhenItsReplyIsWithheld(t *testing.T)
 		}
 		t.Cleanup(relay.Close)
 		held := hold.Hold(contracts.AgentStreamControlSubject(sessionID))
-		// Replay ends with the context its caller gives it, here 2 s; the relay's own bound,
-		// agentStreamReplayTimeout, is the internal/dispatch/api row's.
 		ended(t, "Dispatch's agent-stream replay", 2*time.Second, held, func() error {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
@@ -180,5 +167,4 @@ func TestEachUnboundRequestEndsAtItsOwnBoundWhenItsReplyIsWithheld(t *testing.T)
 	})
 }
 
-// errWrongAnswer marks a row's answer that the withheld reply forbids: the request got through.
 var errWrongAnswer = errors.New("a withheld request was answered")

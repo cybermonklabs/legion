@@ -25,7 +25,6 @@ go_test(
         "//packages/envoy/scripts:fixtures/github/workflow-run-default-branch-schedule.json",  # keep
     ],
     embed = [":ghrename"],
-    # publisher_band_test.go starts the package's shared in-process NATS server (testnats.Main).
     tags = [
         "no-sandbox",
         "requires-network",

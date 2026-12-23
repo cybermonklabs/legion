@@ -12,9 +12,6 @@ import (
 
 const where = "spec.md version 12"
 
-// planted is the context of the planted texts: project ACME exists, the server's address is
-// dispatch.example.com, it serves dispatch.example.net too, and it served dispatch-old.example.com
-// before.
 func planted(people ...string) Context {
 	return Context{
 		IsProjectKey: func(key string) bool { return key == "ACME" },
@@ -31,7 +28,6 @@ func finding(text Text, rule Rule, detail string) Finding {
 	return Finding{Node: text.Node, Kind: text.Kind, Where: text.Where, Rule: rule, Detail: detail, Excerpt: text.Body}
 }
 
-// brokenFinding is the finding of Check for found, a break of text.
 func brokenFinding(text Text, found broken) Finding {
 	return finding(text, found.rule, found.detail)
 }
@@ -128,7 +124,6 @@ func TestCheckLetsTheWordIncidentStand(t *testing.T) {
 	}
 }
 
-// pullRequestNamed and incidentNamed are the details of the two rules for the text they matched.
 func pullRequestNamed(match string) string {
 	return fmt.Sprintf("it names a pull request: %q. Dispatch reads these forms as the name of a pull request: #<n>, number <n>, <owner>/<repo>#<n> and its address", match)
 }

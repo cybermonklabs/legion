@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 )
 
-// timelineJobsRun is one deploy run the timeline-jobs test adds to the deliverytest history: how
-// many hours after the test's base moment, three days before the history's end, GitHub created it,
-// its conclusion and its jobs (their times in minutes after that base), and the failed jobs and
-// the root failing job the timeline must list it with.
 type timelineJobsRun struct {
 	id         int64
 	hours      int
@@ -49,28 +45,23 @@ func TestTheTimelineAnswersWhatEveryJobOfItsRunsAnswers(t *testing.T) {
 	at := func(minutes int) *time.Time { v := base.Add(time.Duration(minutes) * time.Minute); return &v }
 	success, failure, skipped := delivery.DeliveryJobConclusionSuccess, delivery.DeliveryJobConclusionFailure, delivery.DeliveryJobConclusionSkipped
 	added := []timelineJobsRun{
-		// Two failed jobs, the guard finishing first, so the root is the other; the production
-		// job's caller is skipped.
 		{id: 8_000_000_001, hours: 0, conclusion: delivery.DeliveryRunConclusionFailure, jobs: []delivery.DeliveryRunJob{
 			{Name: "build / image", StartedAt: at(1), CompletedAt: at(7), Conclusion: &failure},
 			{Name: "build / deploy-verdict", StartedAt: at(1), CompletedAt: at(3), Conclusion: &failure},
 			{Name: "lint", StartedAt: at(1), CompletedAt: at(2), Conclusion: &success},
 			{Name: "production-release", Conclusion: &skipped},
 		}, failed: []string{"build / deploy-verdict", "build / image"}, root: "build / image"},
-		// The production job failed beside another job: a job both named and failed.
 		{id: 8_000_000_002, hours: 2, conclusion: delivery.DeliveryRunConclusionFailure, jobs: []delivery.DeliveryRunJob{
 			{Name: "build / image", StartedAt: at(121), CompletedAt: at(126), Conclusion: &success},
 			{Name: "staging-e2e / run", StartedAt: at(127), CompletedAt: at(140), Conclusion: &failure},
 			{Name: productionJob, StartedAt: at(127), CompletedAt: at(133), Conclusion: &failure},
 		}, failed: []string{productionJob, "staging-e2e / run"}, root: productionJob},
-		// A deploy whose only failed jobs are guards, so the root is the first of them to finish.
 		{id: 8_000_000_003, hours: 4, conclusion: delivery.DeliveryRunConclusionFailure, jobs: []delivery.DeliveryRunJob{
 			{Name: "build / image", StartedAt: at(241), CompletedAt: at(246), Conclusion: &success},
 			{Name: productionJob, StartedAt: at(247), CompletedAt: at(253), Conclusion: &success},
 			{Name: "page-oncall", StartedAt: at(254), CompletedAt: at(258), Conclusion: &failure},
 			{Name: "release-verdict", StartedAt: at(254), CompletedAt: at(256), Conclusion: &failure},
 		}, failed: []string{"page-oncall", "release-verdict"}, root: "release-verdict"},
-		// A run that succeeded though a job of it failed.
 		{id: 8_000_000_004, hours: 6, conclusion: delivery.DeliveryRunConclusionSuccess, jobs: []delivery.DeliveryRunJob{
 			{Name: "lint", StartedAt: at(361), CompletedAt: at(362), Conclusion: &failure},
 			{Name: "build / image", StartedAt: at(361), CompletedAt: at(366), Conclusion: &success},
@@ -157,8 +148,6 @@ func TestTheTimelineAnswersWhatEveryJobOfItsRunsAnswers(t *testing.T) {
 		window := url.Values{"from": {from.Format(time.RFC3339)}, "to": {to.Format(time.RFC3339)}}.Encode()
 		assertSameTree(t, strconv.Itoa(days)+" days", asJSONTree(t, getRaw(t, handler, "/api/v1/delivery/timeline?"+window)), asJSONTree(t, gotBody))
 
-		// Every added run is in the window and listed as its jobs say, so the comparison above
-		// held each shape of failure.
 		for _, run := range added {
 			index := slices.IndexFunc(want.Runs, func(view delivery.DeliveryRunView) bool { return view.ID == run.id })
 			if index < 0 {
@@ -176,7 +165,6 @@ func TestTheTimelineAnswersWhatEveryJobOfItsRunsAnswers(t *testing.T) {
 	}
 }
 
-// runJSON is the JSON of runs[i], or "(none)" past the list's end.
 func runJSON(t *testing.T, runs []delivery.DeliveryRunView, i int) []byte {
 	t.Helper()
 	if i >= len(runs) {

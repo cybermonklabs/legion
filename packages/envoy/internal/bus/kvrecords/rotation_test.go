@@ -15,13 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 )
 
-// copiesRead is infra/README.md's read of the records-only copies a key signed ("Rotating the hold
-// signing key", step 3), with <old> the key's id and <copies> the directory the operator keeps the
-// copies under: it counts the copies first and, when the directory holds none, says so on stderr,
-// naming the directory, and exits 2; otherwise it lists each copy whose manifest.sig opens with the
-// key's id and a dot, or holds no dot (written before signatures named their key), and exits 0
-// when it lists one and 1 when it lists none. It runs in a subshell, so its exit does not close an
-// interactive shell it is pasted into.
 const copiesRead = `( count=$(find <copies> -name manifest.sig | wc -l)
 if [ "$count" -eq 0 ]; then echo "no manifest.sig under <copies>: not the records-only copies' directory" >&2; exit 2; fi
 grep -rlE --include=manifest.sig '^(<old>\.|[^.]+$)' <copies> )`

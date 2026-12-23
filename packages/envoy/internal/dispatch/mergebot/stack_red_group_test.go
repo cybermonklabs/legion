@@ -8,15 +8,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// xTest is a failed test whose inputs only #2's change reaches among the staging rig's members
-// (stagingReads.Changes: #2 changes pkg/x.go, every other member other/<n>.go).
 var xTest = map[string][]string{"//pkg:x_test": {"pkg/BUILD.bazel", "pkg/x.go"}}
 
-// zTest is a failed test whose inputs no member of the staging rig reaches.
 var zTest = map[string][]string{"//z:z_test": {"z/BUILD.bazel", "z/z.go"}}
 
-// redGroupRig is the staging rig with group members, its run red, and failed-target files
-// complete or not that name targets.
 func redGroupRig(t *testing.T, members []mergebot.Member, complete bool, targets map[string][]string) *stagingRig {
 	t.Helper()
 	r := newStagingRig(t)
@@ -27,7 +22,6 @@ func redGroupRig(t *testing.T, members []mergebot.Member, complete bool, targets
 	return r
 }
 
-// stack is a stack's unit of the given numbers, bottom first, as a staging holds it.
 func stack(numbers ...int) []mergebot.Member {
 	members := make([]mergebot.Member, len(numbers))
 	for i, n := range numbers {
@@ -39,16 +33,12 @@ func stack(numbers ...int) []mergebot.Member {
 	return members
 }
 
-// stagingDeparture is one departure of a staging as a case expects it: its number, reason and
-// test, and whether later groups leave its head out.
 type stagingDeparture struct {
 	number       int
 	reason, test string
 	excluded     bool
 }
 
-// requireDepartures fails t unless the rig's first staging ended with verdict and its departures,
-// in number order, are want.
 func requireDepartures(t *testing.T, r *stagingRig, verdict mergebot.StagingVerdict, want ...stagingDeparture) {
 	t.Helper()
 	s := r.first(t)
@@ -65,9 +55,6 @@ func requireDepartures(t *testing.T, r *stagingRig, verdict mergebot.StagingVerd
 	}
 }
 
-// requireLeft fails t unless the rig's first staging ended with verdict and its departures are
-// numbers, in number order, each with reason and test, and each departed head is excluded from
-// later groups.
 func requireLeft(t *testing.T, r *stagingRig, verdict mergebot.StagingVerdict, reason, test string, numbers ...int) {
 	t.Helper()
 	var want []stagingDeparture
@@ -152,7 +139,6 @@ func TestMergeBotStackALayerAboveAConflictLeavesWithIt(t *testing.T) {
 		stagingDeparture{2, mergebot.LeftConflict, "pkg/x.go", true}, stagingDeparture{3, mergebot.LeftLayerBelow, "#2", false})
 }
 
-// stagedNumbers is the numbers of s's members, in order.
 func stagedNumbers(s mergebot.Staging) []int {
 	var out []int
 	for _, m := range s.Members {

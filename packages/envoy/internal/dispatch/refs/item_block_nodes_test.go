@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// insertIndexedItem inserts a comment or an issue message of issueKey with body and indexes it
-// as a write of this build does (indexItemAsAWriteDoes), returning its id.
 func insertIndexedItem(t *testing.T, tx pgx.Tx, kind ItemKind, issueKey, body string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -36,7 +34,6 @@ func insertIndexedItem(t *testing.T, tx pgx.Tx, kind ItemKind, issueKey, body st
 	return id
 }
 
-// edgeSummary is one edge as <direction> <kind> <node kind>:<node id>[@<block id>][^<parent kind>:<parent id>].
 func edgeSummary(edge Edge) string {
 	summary := edge.Direction + " " + edge.Kind + " " + edge.Node.Kind + ":" + edge.Node.ID
 	if edge.Block != nil {
@@ -62,8 +59,6 @@ func edgeSummaries(t *testing.T, tx pgx.Tx, query Query) []string {
 	return summaries
 }
 
-// previousReleaseNodeKinds is every node kind the release before item blocks resolves: the
-// keys its registry carried a loader for, written out so a change here cannot move them.
 var previousReleaseNodeKinds = []string{"artifact", "ask", "block", "comment", "component", "issue", "message", "session"}
 
 // A build that predates item blocks knows none of comment_block, message_block and ask_block:
@@ -124,8 +119,6 @@ func TestAnOlderBuildSkipsItemBlockRows(t *testing.T) {
 		t.Errorf("this build's CORE-2 backlink count = %v; want %v", counts, want)
 	}
 
-	// Every end of an edge an item block wrote, and the refs row of the comment citing a block,
-	// is stored under comment_block, message_block or ask_block, never block.
 	var stored []string
 	if err := tx.QueryRow(ctx, `
 		select coalesce(array_agg(distinct kind order by kind), '{}') from (
@@ -143,8 +136,6 @@ func TestAnOlderBuildSkipsItemBlockRows(t *testing.T) {
 		t.Errorf("the citing comment's refs row is stored under %q (%v); want %q", cited, err, ItemComment.BlockKind())
 	}
 
-	// The previous release's resolveNodes, which skips a kind its registry resolves no node of,
-	// every other end of those edges and no item block; this build resolves the blocks.
 	rows, err := tx.Query(ctx, `
 		select from_kind, from_id from graph_edges where from_kind in ('comment', 'message', 'ask', 'comment_block', 'message_block', 'ask_block')
 		union select to_kind, to_id from graph_edges where to_kind in ('issue', 'comment_block', 'message_block', 'ask_block')`)
@@ -180,9 +171,6 @@ func TestAnOlderBuildSkipsItemBlockRows(t *testing.T) {
 		if slices.Contains(previousReleaseNodeKinds, kind) {
 			continue
 		}
-		// That release resolves no node of the kind. Its key stays, and with it the predicate
-		// VisibleKind binds: the registry answered for every kind then as it does now, and only
-		// the loader is the newer build's.
 		entry.load = nil
 		previous[kind] = entry
 	}
@@ -255,8 +243,6 @@ func TestAPostsBlockNodesCarryThePostsMarks(t *testing.T) {
 	}
 
 	mark("comments", comment, `body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}'`, deletedAt)
-	// The delete's own writes, as api's clearDeletedPostBody makes them: the index of the empty
-	// body, then the tombstone of what the index leaves of the old one.
 	if _, err := IndexItem(ctx, tx, ItemComment, comment, "", text.Origins{}, deletedAt, nil, nil); err != nil {
 		t.Fatalf("index the comment's cleared body: %v", err)
 	}
@@ -406,7 +392,6 @@ func TestBlockTextsReadsEachBlockAsTheOneItemReadsDo(t *testing.T) {
 	}
 	message := insertIndexedItem(t, tx, ItemMessage, "CORE-1", "Heads up.\n\n"+long)
 
-	// Each reworded block's first text is on record beside its later one.
 	if at, err := BlockTextAt(ctx, tx, artifact, "plan", 1); err != nil || at.Text == nil || *at.Text != "Ship it on Monday." {
 		t.Fatalf("block plan of the document at version 1 = %+v, %v; want its first text on record", at, err)
 	}
@@ -422,7 +407,6 @@ func TestBlockTextsReadsEachBlockAsTheOneItemReadsDo(t *testing.T) {
 		}
 	}
 
-	// Each block's target, the text its latest version or revision holds, and its one-item read.
 	type blockRead struct {
 		target Target
 		want   string

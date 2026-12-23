@@ -7,12 +7,8 @@ import (
 	"github.com/jackc/pgerrcode"
 )
 
-// checkResultsNoRoleVersion is the migration that lets check_results.role hold the empty string,
-// the role of a result whose session holds no role of its recording issue (INFRA-3994).
 const checkResultsNoRoleVersion = 20261128161114
 
-// insertCheckResultRole writes one result of ACME-1's check c1 holding role, straight into
-// check_results, as a write of any release would.
 func insertCheckResultRole(ctx context.Context, store *Store, role string) error {
 	_, err := store.Pool.Exec(ctx, `
 		insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version,

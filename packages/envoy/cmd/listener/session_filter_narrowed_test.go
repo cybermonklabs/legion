@@ -129,8 +129,6 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 			}
 		}
 	}
-	// Pull through a marker stored after the messages under test. The consumer
-	// returns messages in stream order, so an extra match precedes the marker.
 	delivered := func(t *testing.T, sessionID, markerSubject string) []string {
 		t.Helper()
 		ctx := testwait.Context(t)
@@ -238,12 +236,10 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 			passes++
 			switch passes {
 			case 1:
-				// Another listener's registration adds a topic under the first pass's write.
 				if _, err := registry.Upsert(store.Interest{SessionID: sesA, MachineID: "test-machine"}, []string{teamU}); err != nil {
 					t.Errorf("store %s on %s's row: %v", teamU, sesA, err)
 				}
 			case 2:
-				// The correction must build its filter from the newly narrowed subjects.
 				narrow(t, teamT, "notifications.team.>", "notifications.x.*")
 			}
 		}

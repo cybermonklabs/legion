@@ -60,7 +60,6 @@ func TestARowWhoseNodeIsGoneIsNamedAndTheBackfillMakesItLive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run the backfill: %v", err)
 	}
-	// The node was there, gone: moving it live states its state and nothing else.
 	if done := reportedKind(t, report, graphstore.KindArtifact); done.Nodes != 1 || done.Tuples != 1 {
 		t.Errorf("the backfill reports %+v for documents, want one node and the one state tuple it appended", done)
 	}
@@ -93,11 +92,6 @@ func TestARowMadeAgainAtAnAddressTakesNoVisibilityOfTheRowBefore(t *testing.T) {
 	ctx := context.Background()
 	created := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
 	seedGoneRow(t, database, created, model.Actor{Kind: "user", ID: "alice"})
-	// The removed document's node was reserved for its author before it went. The store takes no
-	// node of kind artifact reserved for its author, since not every read of a document binds the
-	// visibility predicate, so the test seeds the reservation as a store that held one would
-	// (graphseedtest.SeedAuthorOnly): what it proves is that the backfill writes the new row's
-	// own visibility, whatever the removed node held.
 	removed, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, "GONE-1/notes-md")
 	if err != nil || !held {
 		t.Fatalf("read the removed document's node: held %t, %v", held, err)
@@ -144,8 +138,6 @@ func TestTheObjectBackfillWritesNoNodeForARowRemovedWhileItRead(t *testing.T) {
 	if err != nil || len(nodes) != 1 {
 		t.Fatalf("read the document naming no node: %d node(s), %v; want 1", len(nodes), err)
 	}
-	// A build before this one removes the document between the read and the write: it deletes
-	// the row and writes no node.
 	if _, err := database.Pool.Exec(ctx, `delete from artifacts where ref_key = 'RACE-1/notes-md'`); err != nil {
 		t.Fatalf("remove the document: %v", err)
 	}
@@ -206,7 +198,6 @@ func TestTheObjectBackfillWritesNoNodeForARowReplacedWhileItRead(t *testing.T) {
 	if err != nil || len(nodes) != 1 {
 		t.Fatalf("read the document naming no node: %d node(s), %v; want 1", len(nodes), err)
 	}
-	// A build before this one removes bob's document and carol makes another at its address.
 	if _, err := database.Pool.Exec(ctx, `delete from artifacts where ref_key = 'REPL-1/notes-md'`); err != nil {
 		t.Fatalf("remove bob's document: %v", err)
 	}
@@ -231,9 +222,6 @@ func TestTheObjectBackfillWritesNoNodeForARowReplacedWhileItRead(t *testing.T) {
 	}
 }
 
-// laterObjectState is a state other than live and gone that marks an object's node: proposed,
-// which this build's state route writes on any node (api's writeNodeState), and which a later
-// release may write too.
 const laterObjectState = "proposed"
 
 // The state route, or a later release, can mark the node of an issue, a document, an ask or a
@@ -267,10 +255,6 @@ func TestANodeAtALaterReleasesStateIsPresentAndTheBackfillKeepsIt(t *testing.T) 
 	`, ask, at); err != nil {
 		t.Fatalf("seed the ask: %v", err)
 	}
-	// The issue's node names its project; the ask's names none, as a build before this one's
-	// writer left it. A write of the state then marks both, as the state route writes one: it
-	// states the node's state rather than restating the object, since an object's own writer
-	// keeps the state the store holds (graphstore.Node's Restates).
 	issueNode := graphstore.IssueNode("LATE-1", "LATE", alice, at)
 	askNode := graphstore.AskNode(ask, "", nil, alice, at)
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
@@ -316,9 +300,6 @@ func TestANodeAtALaterReleasesStateIsPresentAndTheBackfillKeepsIt(t *testing.T) 
 	}
 }
 
-// seedGoneRow writes project GONE, issue GONE-1 with its node, and a document GONE-1/notes-md
-// whose row a build before this one wrote at created, by author, after this build removed an
-// earlier document of that address and stated its node gone.
 func seedGoneRow(t *testing.T, database *store.Store, created time.Time, author model.Actor) {
 	t.Helper()
 	ctx := context.Background()
@@ -345,7 +326,6 @@ func seedGoneRow(t *testing.T, database *store.Store, created time.Time, author 
 	}
 }
 
-// objectKindOf is the backfill's object kind named kind.
 func objectKindOf(t *testing.T, kind string) objectKind {
 	t.Helper()
 	for _, held := range objectKinds {

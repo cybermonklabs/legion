@@ -23,24 +23,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The tests here run on an in-process three-server cluster (testnats.StartCluster), one per test
-// or subtest, so each has the stream and its buckets to itself; a test that needs a single server
-// says so.
-
-// testStreamMaxBytes is a byte limit every member of a test cluster can reserve.
 const testStreamMaxBytes = 8 << 20
 
-// startClusterJetStream starts a three-server cluster and returns it with a JetStream context
-// connected to whichever running member answers (testnats.Cluster.JetStream).
 func startClusterJetStream(t *testing.T) (*testnats.Cluster, nats.JetStreamContext) {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
 	return cluster, cluster.JetStream(t)
 }
 
-// clusterConn is a connection to cluster, closed when the test ends: EnsureKeyValue and
-// OpenKeyValue take the connection their bucket's jetstream handle is opened on (KeyValue), which
-// a JetStream context alone cannot name.
 func clusterConn(t *testing.T, cluster *testnats.Cluster) *nats.Conn {
 	t.Helper()
 	conn := testnats.Connect(t, cluster.URL())
@@ -48,7 +38,6 @@ func clusterConn(t *testing.T, cluster *testnats.Cluster) *nats.Conn {
 	return conn
 }
 
-// startOnCluster runs a start of a deployed program on cluster: ConnectOwningStream with options.
 func startOnCluster(t *testing.T, cluster *testnats.Cluster, options ...ConnectOption) *Client {
 	t.Helper()
 	client, err := ConnectOwningStream(cluster.URLs(), options...)
@@ -59,10 +48,6 @@ func startOnCluster(t *testing.T, cluster *testnats.Cluster, options ...ConnectO
 	return client
 }
 
-// deployedClusterStream is the stream as a deployment with three copies and a byte limit holds it,
-// with limits this binary does not own and an id, changed by change. It discards old messages, as
-// a stream an earlier build created does. Its consumer cap is the binary's own, taken from
-// streamCfg with the rest.
 func deployedClusterStream(change func(*nats.StreamConfig)) nats.StreamConfig {
 	deployed := *streamCfg
 	deployed.Replicas = 3
@@ -75,17 +60,6 @@ func deployedClusterStream(change func(*nats.StreamConfig)) nats.StreamConfig {
 	return deployed
 }
 
-// awaitKeptValue reads key through kv until the bucket answers with want, and fails the test if
-// no read does. The wait is bounded only by the test binary's deadline (testwait.Until): a
-// copy a raise adds catches up with a one-message stream in milliseconds, and a loaded machine
-// only makes it later.
-//
-// A KV read is a direct get, and nats-server hands a copy the direct-get queue group as soon as
-// that copy is 90% caught up with its leader, rather than when it is current
-// (server/jetstream_cluster.go:2622-2641, v2.10.29), so a read taken just after a raise can be
-// answered "key not found" by a copy that does not hold the key yet. A value the raise kept is
-// committed to the bucket's stream, so a copy that holds it answers; a value a raise dropped is
-// on no copy, and no read answers with it.
 func awaitKeptValue(t *testing.T, kv KeyValue, key, want string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("get %s after the raise to answer %q", key, want), func() (string, bool) {
@@ -213,10 +187,6 @@ func TestEnsureKeyValueRaisesAnR1BucketToThreeCopiesChangingNothingElse(t *testi
 	cluster, js := startClusterJetStream(t)
 	conn := clusterConn(t, cluster)
 	const bucket = "envoy_raise_test"
-	// The put below writes to the bucket through conn, and the rebuild and the raise after it look
-	// the bucket up through js and open its jetstream handle on conn: three reaches, two
-	// connections, so two members. Created through the cluster, which comes back only once every
-	// member answers for the bucket and can route a write to it.
 	created := cluster.CreateKeyValue(t, conn, &nats.KeyValueConfig{
 		Bucket:      bucket,
 		Description: "deployed by operations",
@@ -487,8 +457,6 @@ func TestARefusedRaiseNamesTheReplicaSetting(t *testing.T) {
 	cluster, js := startClusterJetStream(t)
 	startOnCluster(t, cluster, WithReplicas(1))
 	const bucket = "envoy_refused_test"
-	// The refused raise below looks the bucket up through js, a connection of its own: created
-	// through the cluster, which comes back only once every member answers for the bucket.
 	cluster.CreateKeyValue(t, clusterConn(t, cluster), &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1})
 
 	client, err := ConnectOwningStream(cluster.URLs(), WithReplicas(5))
@@ -511,18 +479,6 @@ func TestARefusedRaiseNamesTheReplicaSetting(t *testing.T) {
 	}
 }
 
-// stopAFollower waits until the JetStream meta leader of cluster, every member of which runs,
-// counts every member with its JetStream statistics (Cluster.AwaitReady), stops a member other
-// than that leader, waits until JetStream is ready without it, and returns its index.
-//
-// nats-server v2.15.1's meta leader places a stream's copies, and places one on a member only
-// while it holds that member's JetStream statistics, which reach it in the member's STATSZ: a
-// member without them it discards as offline (server/jetstream_cluster.go:10763-10767,
-// server/server.go:407-412), and with two members left for three copies it refuses the create,
-// "no suitable peers for placement, peer offline". A stop marks the member offline and keeps its
-// statistics (server/events.go:1728-1734), and a follower's stop leaves the leader leading, the
-// two members left being a quorum, so the leader that counted the follower still places a copy on
-// it.
 func stopAFollower(t *testing.T, cluster *testnats.Cluster) int {
 	t.Helper()
 	cluster.AwaitReady(t)
@@ -532,8 +488,6 @@ func stopAFollower(t *testing.T, cluster *testnats.Cluster) int {
 	return stopped
 }
 
-// metaLeader is the index of the member that leads cluster's JetStream meta group, read once every
-// member's /jsz names that member; every member must be running.
 func metaLeader(t *testing.T, cluster *testnats.Cluster) int {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -552,10 +506,6 @@ func metaLeader(t *testing.T, cluster *testnats.Cluster) int {
 	return cluster.Member(named[0])
 }
 
-// jszMetaLeader is the server_name of the JetStream meta leader server's /jsz names, "" while it
-// knows none. The read ends with ctx, the shared wait's (testwait.Context), so a monitor that never
-// answers fails the row by name at the wait's give-up rather than holding it past the binary's
-// deadline: the read runs inside a wait's own question, which the wait cannot cut short.
 func jszMetaLeader(ctx context.Context, server *testnats.Server) (string, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.MonitorURL()+"/jsz", nil)
 	if err != nil {
@@ -611,9 +561,6 @@ func TestOneServerStoppedAStartOfAThreeCopyDeploymentWritesNothing(t *testing.T)
 		t.Fatalf("a start with one server stopped wrote %v, want nothing", writes)
 	}
 
-	// nats-server v2.15.1 places a three-copy bucket with one of three servers stopped, one
-	// offline peer assigned, and the create lands rather than being refused. Our own refusal of a
-	// count the cluster cannot hold at all is TestARefusedRaiseNamesTheReplicaSetting's.
 	const made = "envoy_new_test"
 	if _, err := EnsureKeyValue(t.Context(), clusterConn(t, cluster), js, &nats.KeyValueConfig{Bucket: made, Storage: nats.FileStorage, Replicas: 3}); err != nil {
 		t.Fatalf("create a three-copy bucket with one server stopped: %v", err)
@@ -693,7 +640,7 @@ func TestARefusedStreamNamesTheSettingsItCarried(t *testing.T) {
 	const tooLarge = int64(1) << 60
 	for _, row := range []struct {
 		name    string
-		deploy  bool // a start at one copy and no byte limit creates the stream first
+		deploy  bool
 		options []ConnectOption
 		want    string
 	}{
@@ -724,11 +671,8 @@ func TestARefusedStreamNamesTheSettingsItCarried(t *testing.T) {
 	}
 }
 
-// boundedFileStore is the most a boundedStoreConfig server's JetStream keeps on disk.
 const boundedFileStore = 1 << 30
 
-// boundedStoreConfig is a server whose JetStream keeps at most boundedFileStore on disk, whatever
-// free space the machine reports, and admits a client with no credential.
 var boundedStoreConfig = fmt.Sprintf("jetstream {\n  max_file_store: %d\n  max_memory_store: %d\n}\n", boundedFileStore, 64<<20)
 
 // On a single server with the default settings, a start after the one that created the stream and
@@ -758,7 +702,6 @@ func TestASecondStartOnASingleServerWritesNothing(t *testing.T) {
 	}
 }
 
-// countingJetStream records every stream and bucket write a start sends through it.
 type countingJetStream struct {
 	nats.JetStreamContext
 	mu     sync.Mutex

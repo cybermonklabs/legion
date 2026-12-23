@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// migrationEventIDOffences reads a whole migration with PostgreSQL's parser. Each offence names the
-// migration and the line of the call, or of the statement that holds it (a routine's body, an
-// EXECUTE the parser reads), with that statement's text. A sequence call that draws no event id
-// (eventidtest.Finding.Safe: store.LatestEventID's pg_catalog.currval read, a nextval or setval of
-// one plain literal naming another sequence) is no offence.
 func migrationEventIDOffences(path, sql string) []string {
 	analysis, err := eventidtest.Analyze(sql)
 	if err != nil {
@@ -88,7 +83,6 @@ func TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault(t *testing.T) {
 	t.Logf("read %d migration files", read)
 }
 
-// textReadingSettingNames lists eventidtest.TextReadingSettings as a sentence does: "a, b or c".
 func textReadingSettingNames() string {
 	names := eventidtest.TextReadingSettings
 	return strings.Join(names[:len(names)-1], ", ") + " or " + names[len(names)-1]

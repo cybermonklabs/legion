@@ -8,12 +8,8 @@ import (
 	"github.com/jackc/pgerrcode"
 )
 
-// specCheckRunReadsVersion is the migration that records each attempt of a CI-results run
-// Dispatch read (spec_check_run_reads).
 const specCheckRunReadsVersion = 20261201131239
 
-// insertRunRead writes one read of run 41 of example-org/example-repo at attempt, straight into
-// spec_check_run_reads, with repository, outcome, code, words and results as given.
 func insertRunRead(ctx context.Context, store *Store, repository string, attempt int, outcome string, code, words *string, results int) error {
 	_, err := store.Pool.Exec(ctx, `
 		insert into spec_check_run_reads (repository, run_id, attempt, project_key, workflow_path, event, head_sha,
@@ -23,7 +19,6 @@ func insertRunRead(ctx context.Context, store *Store, repository string, attempt
 	return err
 }
 
-// tableExists is whether store's database holds a relation named table.
 func tableExists(t *testing.T, store *Store, table string) bool {
 	t.Helper()
 	var exists bool
@@ -33,8 +28,6 @@ func tableExists(t *testing.T, store *Store, table string) bool {
 	return exists
 }
 
-// runRunReadsDown runs 20261201131239_spec_check_run_reads.down.sql on store's database, as an
-// operator does by hand, and returns its error.
 func runRunReadsDown(t *testing.T, store *Store) error {
 	t.Helper()
 	down, err := migrationFiles.ReadFile("migrations/20261201131239_spec_check_run_reads.down.sql")
@@ -45,7 +38,6 @@ func runRunReadsDown(t *testing.T, store *Store) error {
 	return err
 }
 
-// runReadsVersionRecorded is whether schema_migrations records the migration's version.
 func runReadsVersionRecorded(t *testing.T, store *Store) bool {
 	t.Helper()
 	var recorded bool

@@ -122,8 +122,6 @@ func TestARefusedOrLateSignatureNamesCloudKMSAndItsCode(t *testing.T) {
 			client.Timeout = row.timeout
 			started := time.Now()
 			signature, err := client.Signer(row.version).SignRS256(t.Context(), sha256.Sum256([]byte("header.claims")))
-			// A short timeout can end while the Cloud KMS client is still being made, before any
-			// call has a gRPC code to name; that is the same timeout, read as the context's deadline.
 			namesWhy := func(err error) bool {
 				return strings.Contains(err.Error(), row.code) || row.timeout > 0 && errors.Is(err, context.DeadlineExceeded)
 			}

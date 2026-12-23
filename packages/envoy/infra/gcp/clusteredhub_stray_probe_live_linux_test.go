@@ -28,8 +28,6 @@ func TestAStrayAddressProbeCannotConnectToItself(t *testing.T) {
 
 	dialer := strayAddressDialer()
 	dialer.LocalAddr.(*net.TCPAddr).Port = port
-	// Reuse the held reservation to force the source-port collision without leaving the
-	// destination free for another test's listener.
 	dialer.Control = func(_, _ string, raw syscall.RawConn) error {
 		var optionErr error
 		err := raw.Control(func(fd uintptr) {

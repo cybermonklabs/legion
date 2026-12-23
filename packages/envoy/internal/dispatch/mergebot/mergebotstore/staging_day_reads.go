@@ -61,8 +61,6 @@ func (s *Store) DayEndedStagingLeft(ctx context.Context, repo string, day time.T
 	return s.stagingLeft(ctx, "s.ended_at", repo, day)
 }
 
-// stagingLeft answers departures of the stagings whose time at, a column of merge_bot_stagings s,
-// falls on the day.
 func (s *Store) stagingLeft(ctx context.Context, at, repo string, day time.Time) ([]mergebot.StagingLeftTold, error) {
 	start, end := dayBounds(day)
 	rows, err := s.pool.Query(ctx, `select l.repo,l.staging,l.number,l.head,l.issue_key,l.reason,l.run,l.test,

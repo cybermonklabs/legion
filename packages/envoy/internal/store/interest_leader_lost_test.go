@@ -15,15 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// lostReconnectWait is nats.go's wait between reconnect rounds, so the relayed client redials soon
-// after the relay cuts its links. No verdict reads its duration or counts reconnect attempts.
 const lostReconnectWait = 20 * time.Millisecond
 
-// relayedRegistry dials a client through a relay that drops the sends of subject once armed and
-// opens the registry on that client's connection. It returns the relay, the client's connection
-// and the registry. The client and registry requests wait until the test's give-up, so only the
-// connection loss can end a dropped request before then, and the client's own bounds run on a
-// clock held to that give-up (bustest.HeldClient).
 func relayedRegistry(t *testing.T, subject string) (*testnats.UnansweredRelay, *natsgo.Conn, *Registry) {
 	t.Helper()
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), subject)

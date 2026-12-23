@@ -18,22 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// attestations.go holds the attestation record: the verdict one testing or review step gave on the
-// work of one task, as the Legion daemon recorded it (the daemon's task_attestations row). Dispatch's
-// check of a Legion pull request reads it to know that each task the pull request carries was
-// attested at a commit the pull request's head holds.
-//
-// An attestation is one node of kind KindAttestation, part of its issue, under one id per key: the
-// issue, the plan's generation, the attested task, the attesting task and the place of the
-// attesting step in that task (AttestationID). The key is the node's identity, set once by the
-// write that makes it. The rest is one fact (attestationFact): the attesting run's step record, the
-// entry and the attempt of that run, the attested task's head the step read (source_head), the head
-// it read it at (read_head), its verdict and the handoff its completion named. A write whose
-// attempt and entry are not below the ones the node holds replaces the fact, as the daemon's own
-// row is replaced; a write below them changes nothing; a write that states the fact the node holds
-// appends nothing. Nothing deletes a tuple, so every verdict a later attempt replaced stays in the
-// log.
-
 // The attributes of an attestation beside its issue, project, generation, task and report:
 // the attesting task, the place of the attesting step in it, the attesting run's step record id,
 // the run's entry and attempt, the two heads and the verdict.
@@ -58,7 +42,6 @@ const (
 
 var attestationVerdicts = []string{VerdictPass, VerdictFail, VerdictRead}
 
-// attestationFact is the one fact of an attestation that a write of a later attempt replaces whole.
 var attestationFact = []string{
 	AttributeRun, AttributeEntry, AttributeAttempt, AttributeSourceHead, AttributeReadHead, AttributeVerdict, AttributeReport,
 }
@@ -172,8 +155,6 @@ func IssueAttestations(ctx context.Context, q store.Queryer, issueKey string) ([
 	return readAttestations(ctx, q, issueKey, nil)
 }
 
-// readAttestations reads the attestations of issue as IssueAttestations answers them, only the one
-// of the id only names where it names one.
 func readAttestations(ctx context.Context, q store.Queryer, issue string, only *string) ([]Attestation, error) {
 	rows, err := q.Query(ctx, `
 		select n.id, n.attributes, written.who, written.at
@@ -217,8 +198,6 @@ func readAttestations(ctx context.Context, q store.Queryer, issue string, only *
 	return attestations, nil
 }
 
-// attributes checks every field the attestation write states against its form and answers its id
-// with every attribute it states: its key, then its fact, in one order.
 func (write AttestationWrite) attributes() (string, []attribute, error) {
 	if strings.TrimSpace(write.Issue) == "" {
 		return "", nil, refusal(ErrAttestationInput, "issue is required: the key of the issue the attestation is part of")
@@ -286,7 +265,6 @@ func (write AttestationWrite) attributes() (string, []attribute, error) {
 	return AttestationID(write.Issue, write.Generation, write.Task, write.Attester, write.Place), stated, nil
 }
 
-// attestationAttributes is the node row's attributes as an attestation reads them.
 type attestationAttributes struct {
 	Issue      string `json:"issue"`
 	Project    string `json:"project"`
@@ -303,8 +281,6 @@ type attestationAttributes struct {
 	Report     string `json:"report"`
 }
 
-// attestationFrom reads one node row's attributes as the attestation they hold, writer and at being
-// the who and the at of its newest value tuple.
 func attestationFrom(id string, attributes, writer []byte, at time.Time) (Attestation, error) {
 	var held attestationAttributes
 	if err := json.Unmarshal(attributes, &held); err != nil {
@@ -322,8 +298,6 @@ func attestationFrom(id string, attributes, writer []byte, at time.Time) (Attest
 	}, nil
 }
 
-// heldNumber is the whole-number attribute name of a node's held attributes, and whether the node
-// holds it.
 func heldNumber(held map[string]json.RawMessage, name string) (int64, bool, error) {
 	raw, holds := held[name]
 	if !holds {
@@ -336,8 +310,6 @@ func heldNumber(held map[string]json.RawMessage, name string) (int64, bool, erro
 	return number, true, nil
 }
 
-// heldValueText is the attribute name of a node's held attributes as its value tuple's text holds
-// it: a text as it is and a whole number in decimal, "" where the node holds none.
 func heldValueText(held map[string]json.RawMessage, name string) (string, error) {
 	raw, holds := held[name]
 	if !holds {

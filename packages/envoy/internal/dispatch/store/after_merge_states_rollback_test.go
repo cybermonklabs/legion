@@ -14,12 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// afterMergeStatesVersion is the migration that stores merge metadata, commit ancestry answers and
-// deploys (20261125125702_after_merge_states).
 const afterMergeStatesVersion = 20261125125702
 
-// afterMergeStatesObjects is what 20261125125702 adds and its down migration drops: each table,
-// index and sequence by name, and each column as <table>.<column>.
 var afterMergeStatesObjects = []string{
 	"check_results_live",
 	"check_results.check_program",
@@ -37,13 +33,8 @@ var afterMergeStatesObjects = []string{
 	"delivery_runs.run_attempt",
 }
 
-// afterMergeStatesDown names the migration's down script, migrations/<afterMergeStatesDown>.down.sql.
-// Each test here runs it as an operator runs it with psql: statement by statement on one session,
-// so only the script's own transaction, if it has one, groups its statements (runDownScript).
 const afterMergeStatesDown = "20261125125702_after_merge_states"
 
-// afterMergeStatesObjectsPresent is which of afterMergeStatesObjects store's database holds, in
-// that list's order, joined by ", ".
 func afterMergeStatesObjectsPresent(t *testing.T, store *Store) string {
 	t.Helper()
 	var present string
@@ -63,7 +54,6 @@ func afterMergeStatesObjectsPresent(t *testing.T, store *Store) string {
 	return present
 }
 
-// afterMergeStatesVersionRecorded is whether schema_migrations records the migration's version.
 func afterMergeStatesVersionRecorded(t *testing.T, store *Store) bool {
 	t.Helper()
 	var recorded bool
@@ -224,9 +214,6 @@ func TestAfterMergeStatesRollbackGivesUpOnALockWaitAndChangesNothing(t *testing.
 		t.Fatal(err)
 	}
 	statements := pgmigrate.Statements(string(down))
-	// The down migration is one statement, so nothing runs between its lock waits: run it once
-	// with nothing held, inside a transaction, and read the lock_timeout its set_config(..., true)
-	// leaves in force there. The rollback puts back every drop and the version row.
 	trial, err := operator.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the operator's trial transaction: %v", err)
@@ -264,7 +251,6 @@ func TestAfterMergeStatesRollbackGivesUpOnALockWaitAndChangesNothing(t *testing.
 		defer close(done)
 		done <- runStatements(ctx, operator, string(down), psqlStops)
 	}()
-	// Release the holder and wait for the script before closing the operator's session.
 	defer func() {
 		_ = held.Rollback(ctx)
 		if err := <-done; err != nil {

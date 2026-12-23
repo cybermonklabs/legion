@@ -60,8 +60,6 @@ func TailRemovals(s Snapshot) TailPlan {
 	return plan
 }
 
-// queueDisorder is QueueDisorder of the recorded order of queue. The evaluator then holds the
-// queue as not read (BuildSnapshot), and the tail removal lists nothing.
 func queueDisorder(queue []QueueEntry) string {
 	return QueueDisorder(queue, func(entry QueueEntry) int { return entry.Position })
 }

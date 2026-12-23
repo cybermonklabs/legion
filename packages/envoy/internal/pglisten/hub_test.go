@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// hubProbe records what the callbacks of a Hub under test saw.
 type hubProbe struct {
 	connected    chan struct{}
 	disconnected chan struct{}
@@ -29,8 +28,6 @@ func newHubProbe() *hubProbe {
 	return &hubProbe{connected: make(chan struct{}, 16), disconnected: make(chan struct{}, 16)}
 }
 
-// hub is a Hub on dial whose OnConnected and OnDisconnected report to the probe, and which records
-// every connection dial returned.
 func (p *hubProbe) hub(dial func(context.Context) (*pgx.Conn, error)) *Hub {
 	hub := &Hub{Owner: "pglisten hub test", Dial: func(ctx context.Context) (*pgx.Conn, error) {
 		conn, err := dial(ctx)
@@ -56,17 +53,12 @@ func (p *hubProbe) lastConn(t *testing.T) *pgx.Conn {
 	return p.conns[len(p.conns)-1]
 }
 
-// dialed is how many connections the hub's dials have returned.
 func (p *hubProbe) dialed() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return len(p.conns)
 }
 
-// onFake runs hub's waits on a clocktest.Fake standing at fakeStart, with a fixed backoff of
-// testBackoff before each redial: the redial's wait is a timer on the fake at a moment the row
-// knows, and it ends only when the row moves the fake there, so no row waits out a backoff on the
-// wall clock.
 func onFake(hub *Hub) *clocktest.Fake {
 	fake := clocktest.New(fakeStart)
 	hub.Clock = fake
@@ -74,8 +66,6 @@ func onFake(hub *Hub) *clocktest.Fake {
 	return fake
 }
 
-// hubDialer records every connection a hub under test dials, so a test can kill the backend it
-// listens on.
 type hubDialer struct {
 	database *store.Store
 	mu       sync.Mutex
@@ -102,7 +92,6 @@ func (d *hubDialer) lastPID(t *testing.T) uint32 {
 	return d.conns[len(d.conns)-1].PgConn().PID()
 }
 
-// runHub runs hub until the returned stop is called or the test ends; stop returns once Run has.
 func runHub(t *testing.T, hub *Hub) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -122,8 +111,6 @@ func runHub(t *testing.T, hub *Hub) (stop func()) {
 	return stop
 }
 
-// counting is a callback that sends on the returned channel each time it runs, without ever
-// blocking the listener's goroutine.
 func counting() (func(), chan struct{}) {
 	ran := make(chan struct{}, 16)
 	return func() {
@@ -134,9 +121,6 @@ func counting() (func(), chan struct{}) {
 	}, ran
 }
 
-// wantNoSignal fails if ch holds something now. It proves an absence once the row has seen the
-// effect of something sent after whatever would have filled ch - a marker the hub handled after
-// it, or Run's return - so nothing owed to ch is still on its way.
 func wantNoSignal[T any](t *testing.T, ch <-chan T, what string) {
 	t.Helper()
 	select {
@@ -296,20 +280,12 @@ func TestTheHubReportsALostConnectionAndItsReturn(t *testing.T) {
 	stop := runHub(t, hub)
 	testwait.Receive(t, "the first LISTEN", probe.connected)
 	testwait.Receive(t, "the wake after the first LISTEN", wake)
-	// A hub that lost its connection would have reported it before it could hear this, and would
-	// hear nothing more while its fake stands still.
 	notifyChannel(t, database, "hub_test_a", "")
 	testwait.Receive(t, "the wake after a notification on the first connection", wake)
 	wantNoSignal(t, probe.disconnected, "OnDisconnected while the first connection stands")
 
 	terminateBackend(t, database, probe.lastConn(t).PgConn().PID())
-	// The backoff ends only when the row moves the fake, so the callback reached here ran before
-	// the redial's wait.
 	testwait.Receive(t, "OnDisconnected after the backend was killed", probe.disconnected)
-	// The first timer the hub arms once its connection is lost is that backoff, and it dials nothing
-	// before the backoff ends. A hub that redialed without one arms its dial's deadline first and
-	// dials at once, so the count read here can show it, and it never arms the backoff awaited
-	// below, whose wait fails it.
 	fake.AwaitArmed(t, "a timer armed after the first hub's backend was killed", 1)
 	if dialed := probe.dialed(); dialed != 1 {
 		t.Fatalf("the first hub dialed %d connections before its backoff ended, want 1: it redialed without backing off", dialed)
@@ -414,7 +390,7 @@ func TestAHubRefusesRegistrationAfterRun(t *testing.T) {
 	hub := &Hub{}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	hub.Run(ctx) // no channels: opens nothing, returns when ctx ends
+	hub.Run(ctx)
 	for name, register := range map[string]func(){
 		"Wake":        func() { hub.Wake("hub_test_a") },
 		"OnConnected": func() { hub.OnConnected(func() {}) },

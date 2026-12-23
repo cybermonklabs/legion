@@ -1,52 +1,10 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/database-skips-report.test.sh
-#
-# The reader contract of database-skips.sh, over the recorded reports in fixtures/database-skips/,
-# each the output of `go tool test2json -p github.com/sjawhar/envoy/internal/dispatch/api`: raced,
-# twice-1 and twice-2 of a planted test binary that test2json ran with -test.v=test2json (its exit
-# status gives the package's fail); the others of a -v log on its stdin, as database-skips-check.sh
-# converts a target's test.log. Each fixture's Output fields hold the test's log, which
-# `jq -rj 'select(.Action == "output") | .Output' FILE` prints. No case runs go test, go build or
-# any other go command: a go first on PATH that records each call in a file is never called.
-#
-#   1. a report whose tests passed passes, printing database_skips=0;
-#   2. a planted skip that EXPECTED_SKIPS does not name is printed as `SKIP <package> <test>` and
-#      fails the reader, and the expected skip beside it is not counted;
-#   3. a skip EXPECTED_SKIPS names passes; a copy of the reader without that line counts it and
-#      fails, and a copy whose line gives no reason is refused;
-#   4. a report that holds no test of the package that passed or failed reads UNKNOWN and fails:
-#      one of another package, one whose only tests are expected skips, and an empty, a missing
-#      and a broken report;
-#   5. a failed test fails, naming it and printing its own lines and no passed test's, also when
-#      a test the binary ran twice under one name failed in one run and passed in the other,
-#      whichever run failed, and a race report test2json filed under a test that passed is printed;
-#   6. -run= and -skip= narrow which EXPECTED_SKIPS lines the report must hold: with neither, every
-#      line of the package is held and a report that lacks one reads UNKNOWN; a line the pattern
-#      leaves out is not held; a line it takes and the report lacks reads UNKNOWN, naming that line
-#      alone; a pattern that is no list of whole test names is refused; a name with a non-ASCII
-#      letter is taken;
-#   6b. --shard holds a line whose test this shard runs (UNKNOWN when the report lacks it) and one
-#      whose test the binary does not declare, and no line of another shard's test; a shard list
-#      that cannot be read is UNKNOWN;
-#   7. the reader runs no go, and refuses a call without --report or --package, a second
-#      --package, and each option of the modes it no longer has.
-#
-# Each test the fixtures plant is named TestPlanted..., so a grep of a CI log tells a planted
-# failure from a real one. A case that passes prints the reader's exit and stdout only; its stderr,
-# which holds a planted failure's lines, is printed only beside a case that failed.
-#
-# It prints a PASS: or FAIL: line per case, then `database-skips-report.test.sh: passed` or
-# `database-skips-report.test.sh: failed (<n> of <m>)`, and exits 0 or 1. Needs bash, jq and
-# coreutils.
-#
-# Usage: packages/envoy/scripts/database-skips-report.test.sh
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 reader="$here/database-skips.sh"
 fixtures="$here/fixtures/database-skips"
 api=github.com/sjawhar/envoy/internal/dispatch/api
-# A test of the API package that passes, and the expected skip the fixtures hold beside it.
 anchor=TestTheDeploymentsRelatedCheckAllowanceIsTheDocumentedBound
 expected=TestSearchLatencyOnCorpus
 
@@ -57,8 +15,6 @@ passed=0
 failed=0
 runs=0
 
-# run NAME SCRIPT ARG...: runs SCRIPT with ARG..., keeping its stdout, stderr and exit by NAME;
-# RUN_NAME names the run to the planted go below.
 run() {
   local name="$1" script="$2" code=0
   shift 2
@@ -68,13 +24,9 @@ run() {
 }
 code() { cat "$work/$1.exit"; }
 out() { cat "$work/$1.out"; }
-# printed NAME LINE: whether NAME's stdout holds LINE as a whole line.
 printed() { grep -qxF -- "$2" "$work/$1.out"; }
-# said NAME TEXT: whether NAME's stderr holds TEXT.
 said() { grep -qF -- "$2" "$work/$1.err"; }
 seen() { printf 'exit %s, printed %s' "$(code "$1")" "$(tr '\n' '|' <"$work/$1.out")"; }
-# verdict <0 for a pass> CASE EVIDENCE [WHAT A FAILURE ADDS]: one PASS: or FAIL: line; the fourth
-# argument is printed only beside a FAIL.
 verdict() {
   if [ "$1" = 0 ]; then
     passed=$((passed + 1))
@@ -84,18 +36,14 @@ verdict() {
     printf 'FAIL: %s — %s%s\n' "$2" "$3" "${4:+; $4}"
   fi
 }
-# judge <0 for a pass> NAME CASE: the verdict on the run NAME, its stderr printed only beside a FAIL.
 judge() { verdict "$1" "$3" "$(seen "$2")" "stderr $(tr '\n' '|' <"$work/$2.err")"; }
-# unknown NAME TEXT CASE: the run read UNKNOWN, exited 1 and said TEXT.
 unknown() {
   judge "$([ "$(code "$1")" = 1 ] && [ "$(out "$1")" = 'database_skips=UNKNOWN' ] && said "$1" "$2" && echo 0 || echo 1)" "$1" "$3"
 }
-# refused NAME CASE: the run exited 1 on a usage error.
 refused() {
   judge "$([ "$(code "$1")" = 1 ] && said "$1" 'usage:' && echo 0 || echo 1)" "$1" "$2"
 }
 
-# table_tests: the tests EXPECTED_SKIPS lists for the API package, read off the reader's own table.
 table_tests() { sed -n "s|^\(EXPECTED_SKIPS='\)\{0,1\}$api \([A-Za-z0-9_]*\) .*|\2|p" "$reader"; }
 if ! table_tests | grep -qxF "$expected"; then
   echo "database-skips-report.test.sh: EXPECTED_SKIPS in $reader names no $api $expected, which the fixtures hold as the expected skip" >&2
@@ -104,9 +52,6 @@ if ! table_tests | grep -qxF "$expected"; then
 fi
 others="$(table_tests | grep -vxF "$expected" | paste -sd '|')"
 
-# A go first on PATH that writes each call's arguments to go-calls and fails: a file, not a
-# stream, so a reader that silenced go's output would still leave its call there. Its own
-# control: a command that runs go runs it, and leaves one line.
 mkdir -p "$work/bin"
 # shellcheck disable=SC2016 # $RUN_NAME and $* are the stub's, expanded when it runs
 printf '#!/bin/sh\necho "$RUN_NAME: go $*" >>"%s"\nexit 3\n' "$work/go-calls" >"$work/bin/go"
@@ -169,10 +114,6 @@ judge "$([ "$(code failed)" = 1 ] && [ "$(out failed)" = 'database_skips=0' ] &&
   said failed 'zz_planted_test.go:9: the planted failure' && ! said failed 'a line TestPlantedPassBeside printed itself' &&
   echo 0 || echo 1)" failed \
   "case 5: a report holding a failed test fails, naming it and printing its lines and none of a passed test's"
-# A test the binary runs twice under one name, as internal/cipher/proxy's TestMain runs its whole
-# suite once per protocol: test2json reports both runs under that name. The run that failed has
-# its failure's lines printed though the other run passed, whichever run failed, and the run that
-# passed has none of its own lines printed.
 for failed_run in 1 2; do
   run "twice-$failed_run" "$reader" --report "$fixtures/twice-$failed_run.jsonl" "-run=^(TestPlantedTwice)\$" --package "$api"
   judge "$([ "$(code "twice-$failed_run")" = 1 ] && said "twice-$failed_run" "FAIL $api TestPlantedTwice" &&
@@ -180,16 +121,12 @@ for failed_run in 1 2; do
     ! said "twice-$failed_run" 'a line TestPlantedTwice printed in the run that passed' && echo 0 || echo 1)" "twice-$failed_run" \
     "case 5: a test run twice under one name that fails in run $failed_run and passes in the other has its failure's lines printed, and none of the passing run's own"
 done
-# A race detector's report is printed unframed: printed after TestPlantedQuick's `--- PASS`, while
-# TestPlantedRace runs, test2json files it under the passed TestPlantedQuick. The reader prints it,
-# and no line a passed test printed before its own `--- PASS`.
 run raced "$reader" --report "$fixtures/raced.jsonl" "-run=^(TestPlantedPassBeside|TestPlantedQuick|TestPlantedRace)\$" --package "$api"
 judge "$([ "$(code raced)" = 1 ] && said raced "FAIL $api TestPlantedRace" && said raced 'WARNING: DATA RACE' &&
   said raced 'Write at 0x00c000 by goroutine 7:' && ! said raced 'a line TestPlantedPassBeside printed itself' && echo 0 || echo 1)" raced \
   "case 5: a race report test2json filed under a test that passed is printed, and a passed test's own line is not"
 
 echo "database-skips-report.test.sh: case 6, -run= and -skip=" >&2
-# The report -skip= passes below, read with neither: every other line of the package is named.
 run unselected "$reader" --report "$fixtures/expected.jsonl" --package "$api"
 judge "$([ "$(code unselected)" = 1 ] && [ "$(out unselected)" = 'database_skips=UNKNOWN' ] &&
   said unselected "EXPECTED_SKIPS names $api " && said unselected "$api ${others%%|*}" && ! said unselected "$api $expected" &&
@@ -215,8 +152,6 @@ judge "$([ "$(code unicode)" = 0 ] && [ "$(out unicode)" = 'database_skips=0' ] 
   "case 6: a -run= name holding a non-ASCII letter is taken, as a test group takes it"
 
 echo "database-skips-report.test.sh: case 6b, --shard" >&2
-# One shard of a go_test with shards: the binary declares the anchor and every test the package's
-# EXPECTED_SKIPS lines name; this shard ran the anchor alone.
 { echo "$anchor"; table_tests; } >"$work/declared"
 echo "$anchor" >"$work/shard-anchor"
 run shard-other "$reader" --report "$fixtures/passing.jsonl" --shard "$work/shard-anchor" "$work/declared" --package "$api"
@@ -279,9 +214,6 @@ judge "$([ "$(code failed-machine)" = 1 ] && printed failed-machine 'database_sk
   jq -e '. == {state:"complete", rejected:[], failed:true}' "$work/failed-result.json" >/dev/null &&
   echo 0 || echo 1)" failed-machine "case 8: a completed report distinguishes a test failure from unexpected skips"
 
-# After every run, go-calls holds the control's one call and no other: no run of the reader started
-# the planted go, whatever it did with go's output. The control's line shows the file was written
-# and read.
 calls="$(cat "$work/go-calls" 2>&1 || true)"
 verdict "$([ "$calls" = 'planted-go: go version' ] && [ "$runs" -gt 1 ] && echo 0 || echo 1)" \
   "case 7: no run of the reader started the planted go first on PATH" \

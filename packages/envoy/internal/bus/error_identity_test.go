@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// closedNotLost reports whether err is nats.ErrConnectionClosed and not ErrRequestLostWithConnection.
 func closedNotLost(err error) bool {
 	return errors.Is(err, nats.ErrConnectionClosed) && !errors.Is(err, ErrRequestLostWithConnection)
 }
@@ -83,16 +82,10 @@ func TestAStoredWriteWhoseAckTheDropLostIsSentAgainOnlyWhenASecondSendAnswersAli
 	t.Parallel()
 	for _, row := range []struct {
 		name, subject string
-		// send makes the write and returns the stream's acknowledgement where its caller reads
-		// it, and the zero StoredAck where it does not.
-		send func(context.Context, *Client, string) (StoredAck, error)
-		// lost says the write is sent once and answers ErrRequestLostWithConnection; otherwise it
-		// is sent again and acknowledged.
-		lost bool
-		// verdict says the caller reads the acknowledgement, which then answers the second send:
-		// a duplicate of the copy the first send stored, marked Resent.
-		verdict bool
-		stored  uint64
+		send          func(context.Context, *Client, string) (StoredAck, error)
+		lost          bool
+		verdict       bool
+		stored        uint64
 	}{
 		{"a publish under a message id whose caller reads the verdict", contracts.AgentSubject(contracts.NoProject, "ses_lost_stored"), func(ctx context.Context, c *Client, subject string) (StoredAck, error) {
 			item := contracts.Envelope{Topic: subject, Source: "test", DedupeKey: "lost-stored"}
@@ -105,7 +98,6 @@ func TestAStoredWriteWhoseAckTheDropLostIsSentAgainOnlyWhenASecondSendAnswersAli
 			return c.PublishAckOn(ctx, contracts.Envelope{EventID: "lost-ack-on", Topic: subject, Source: "agent"}, true)
 		}, false, true, 1},
 		{"PublishReportingDuplicateWithin reads the duplicate verdict", contracts.AgentSubject(contracts.NoProject, "ses_lost_reporting"), func(ctx context.Context, c *Client, subject string) (StoredAck, error) {
-			// It answers the verdict alone, with no Resent beside it, so the row reads it here.
 			duplicate, err := c.PublishReportingDuplicateWithin(ctx, contracts.Envelope{EventID: "lost-reporting", Topic: subject, Source: "agent"})
 			if err == nil && !duplicate {
 				return StoredAck{}, errors.New("the write sent again after the drop reported no duplicate, though the stream holds the copy its first send stored")
@@ -153,8 +145,6 @@ func TestAStoredWriteWhoseAckTheDropLostIsSentAgainOnlyWhenASecondSendAnswersAli
 				err error
 			}
 			answered := make(chan answer, 1)
-			// The write's own context is made here, on the test's goroutine: ownWait fails the
-			// test when the binary's deadline leaves it no span.
 			ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 			defer cancel()
 			go func() {
@@ -181,7 +171,6 @@ func TestAStoredWriteWhoseAckTheDropLostIsSentAgainOnlyWhenASecondSendAnswersAli
 	}
 }
 
-// storedOn is how many messages the stream holds on subject, read on a connection of its own.
 func storedOn(t *testing.T, subject string) uint64 {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))

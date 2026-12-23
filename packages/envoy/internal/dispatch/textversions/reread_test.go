@@ -15,16 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 )
 
-// rulesVersion1 stands for the rules of version 1, which the fill of the build before this one
-// ran: versionRules without the types version 2 added (rulesAdded), a comment's present row read
-// past its later edits alone and a message's past no later event, and no body history. A test
-// runs it on a filler (filler.rules) to write the rows a fill of that build wrote during a roll.
 var rulesVersion1 = newRuleSet(1, rulesBefore(2), map[string]postBodyRead{
 	kindComment: postBodyReadOf("comments", "comment_id", "comment.edited"),
 	kindMessage: postBodyReadOf("messages", "message_id"),
 }, false)
 
-// rulesBefore is versionRules without the types rules version version added (rulesAdded).
 func rulesBefore(version int) map[string]rule {
 	rules := maps.Clone(versionRules)
 	for _, eventType := range rulesAdded[version] {
@@ -87,7 +82,6 @@ func TestTheReReadLeavesTheRowsAFillOfThisBuildAloneWrites(t *testing.T) {
 	correctPost(t, database, broker, kindMessage, edited.id, "The edited message's second plan.\n\n"+long, false)
 
 	fill(older, "a fill of rules version 1", 1)
-	// The control: the rows the re-read changes are wrong before it.
 	if body := createdBody(t, database, message.event); body == long {
 		t.Fatal("the message's created row the fill of rules version 1 wrote holds its whole first body, so the check of the redo cannot fail")
 	}
@@ -136,7 +130,6 @@ func TestTheReReadLeavesTheRowsAFillOfThisBuildAloneWrites(t *testing.T) {
 	}
 }
 
-// createdBody is the body of the keyword row event started.
 func createdBody(t *testing.T, database *store.Store, event int64) string {
 	t.Helper()
 	var body string
@@ -146,9 +139,6 @@ func createdBody(t *testing.T, database *store.Store, event int64) string {
 	return body
 }
 
-// keywordRows is every keyword row, each as one line of every column, in the table's key order:
-// the body and the vector as their lengths and md5 digests, so a line stays short and a change of
-// either changes it.
 func keywordRows(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `

@@ -51,8 +51,6 @@ func TestAReleaseTakesEachNamesHostsAndPlaceholderPrefixFromItsKind(t *testing.T
 	}
 	holdsNothingOf(t, release, "auto-v1")
 	holdsNothingOf(t, release, "second-v1")
-	// AUTO_TOKEN sorts first, so its prefixed placeholder is the password, and a connection opens
-	// with it as with any other.
 	if release.Airlock.ProxyPassword != prefixed.Value {
 		t.Errorf("proxy password = %q; want AUTO_TOKEN's placeholder %q", release.Airlock.ProxyPassword, prefixed.Value)
 	}
@@ -221,7 +219,6 @@ func TestAnApprovalRecordsTheKindItWasGivenUnder(t *testing.T) {
 	t.Parallel()
 	m, enr, key := newAirlockFixture(t, kindFile(baseKind, "SHARED_KEY"))
 	m.AirlockProxyURL, m.ProxyRoots = testProxyURL, func() string { return testCACertificate }
-	// SHARED_KEY is shared and human tier, so its grant comes of a person's approval.
 	pending, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the shared key", "SHARED_KEY"), "")
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v; want pending", pending, err)
@@ -238,8 +235,6 @@ func TestAnApprovalRecordsTheKindItWasGivenUnder(t *testing.T) {
 		}
 	}
 
-	// Approved under base this time, then the kind loses uploads.example.com: Create reuses no
-	// grant whose release would end, and ends it itself.
 	rollProfiles(t, m, kindFile(baseKind, "SHARED_KEY"))
 	if err := m.RevokeGrant(t.Context(), decided.GrantID, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant: %v", err)

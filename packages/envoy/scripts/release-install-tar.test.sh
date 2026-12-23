@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/release-install-tar.test.sh
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -16,7 +15,6 @@ fail() {
   failures=$((failures + 1))
 }
 
-# install <dir> <cyclic bin: yes|no> <workspace vite bin: yes|no>
 install() {
   local dir=$1 cyclic_bin=$2 vite_bin=$3
   local store=$dir/node_modules/.bun

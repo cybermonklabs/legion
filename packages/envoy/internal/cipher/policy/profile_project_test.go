@@ -1,9 +1,5 @@
 package policy_test
 
-// A profile never widens what its source allows: a profile of a secret that carries a
-// dispatch-project or a project-channels tag is served with that tag, so Evaluate, and every
-// reader of a served Secret's project, holds it to the project as it holds the source.
-
 import (
 	"errors"
 	"testing"

@@ -10,8 +10,6 @@ import (
 	"time"
 )
 
-// sortedParts is one series' days as the stored figures' fold holds them: each day's samples
-// sorted.
 func sortedParts(series string, days [][]float64) []DayPart {
 	parts := make([]DayPart, len(days))
 	for index, samples := range days {
@@ -22,7 +20,6 @@ func sortedParts(series string, days [][]float64) []DayPart {
 	return parts
 }
 
-// mergedOf is every sample of days merged and sorted, as a read of the rows folds them.
 func mergedOf(days [][]float64) []float64 {
 	var merged []float64
 	for _, samples := range days {
@@ -71,8 +68,6 @@ func TestASelectedRankIsTheSortsRankBitForBit(t *testing.T) {
 		if len(merged) == 0 {
 			continue
 		}
-		// Every rank of a merge of up to 100 samples; of a longer one, its two ends and 100 ranks
-		// at random.
 		ranks := []int{0, len(merged) - 1}
 		for k := range min(len(merged), 100) {
 			if len(merged) > 100 {
@@ -131,16 +126,10 @@ func TestAPartNotSortedMergesEveryPart(t *testing.T) {
 	}
 }
 
-// sameBits reports whether got and want are one float, bit for bit.
 func sameBits(got, want float64) bool {
 	return math.Float64bits(got) == math.Float64bits(want)
 }
 
-// expectRanksOf checks every pair of adjacent ranks of lists, each sorted ascending and holding no
-// -0 and no NaN, and each quantile of ps and of the middle of each pair, against the sorted merge
-// of the lists, bit for bit: selected across the lists (SortedSamples' lists, adjacent and
-// Quantile) and read by index from the merge (its merged form). It answers how many pairs it
-// checked.
 func expectRanksOf(t *testing.T, what string, lists [][]float64, ps []float64) int {
 	t.Helper()
 	merged := mergedOf(lists)
@@ -212,7 +201,6 @@ func TestTwoAdjacentRanksSelectedAreTheSortsBitForBit(t *testing.T) {
 			if random.IntN(3) > 0 {
 				length += random.IntN(40)
 			}
-			// Each list draws from a window of the pool, so some sit wholly above others.
 			from := random.IntN(len(pool))
 			window := pool[from : from+1+random.IntN(len(pool)-from)]
 			list := make([]float64, length)

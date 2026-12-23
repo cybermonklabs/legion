@@ -12,14 +12,6 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 )
 
-// dispatchSandboxArgs are the inputs of a sandbox Dispatch: the tailnet group and the sign-in
-// group left unset, which is what asks for the mode, and the three inputs the mode then needs.
-// The NATS hub runs in the pods' own cluster, since without a front door there is no SOCKS5 proxy
-// to reach a tailnet one through, and natsUrl names that hub's Service rather than a local
-// address, which the pods would read as themselves. allowedNamespaces is the app's only ingress
-// here, so it names the one namespace whose pods reach Dispatch. envoyImage, cloudSqlProxyImage
-// and natsSeedSecret are the sandbox's as much as the tailnet's: the app's pod runs those two
-// images and mounts that seed in either mode.
 func dispatchSandboxArgs() *gcp.DispatchArgs {
 	args := &gcp.DispatchArgs{
 		Region:             "us-central1",
@@ -33,18 +25,8 @@ func dispatchSandboxArgs() *gcp.DispatchArgs {
 	return args
 }
 
-// dispatchSandboxURL is where a sandbox Dispatch is reached: its own Service in its namespace, on
-// the 8766 that Service publishes, over http because that Service terminates no TLS.
 const dispatchSandboxURL = "http://example-dispatch.dispatch.svc.cluster.local:8766"
 
-// dispatchSandboxFrontDoor is the front door, as the default mode's registration golden holds it:
-// the Tailscale Service its pods host, the tailnet pods' Deployment, the Service the two NATS
-// clients dial their SOCKS5 proxy at, the policy fencing that proxy, the account those pods run
-// as, the auth key they join the tailnet with, the Secret they keep their certificate in and the
-// Role and RoleBinding they write it with, and the ConfigMap holding the serve.json they serve
-// Dispatch by. Each resource is named in full rather than matched on "tailnet": <hostname>-serve
-// carries no such word, and a match on one would leave the sandbox free to build the front door's
-// serve configuration.
 var dispatchSandboxFrontDoor = []string{
 	"tailscale:index/service:Service example-dispatch",
 	"kubernetes:apps/v1:Deployment example-dispatch-tailnet",
@@ -58,12 +40,6 @@ var dispatchSandboxFrontDoor = []string{
 	"kubernetes:core/v1:ConfigMap example-dispatch-serve",
 }
 
-// dispatchSandboxGolden is the whole sandbox declaration: the default mode's registration golden
-// less the front door's resources, each under the name and the parent the default mode gives it.
-// Reading the rest from that golden rather than writing it out again is what holds the two modes
-// to one declaration: a resource the default mode renames, reparents, adds or drops moves this
-// expectation with it. The front-door resources are removed by name and the removals counted, so
-// one of them renamed fails here rather than passing as a resource the sandbox never had.
 func dispatchSandboxGolden(t *testing.T) string {
 	t.Helper()
 	var kept, dropped []string
@@ -126,9 +102,6 @@ func TestDispatchSandboxRendersNoSignIn(t *testing.T) {
 		secretDataKeys(dispatchSecretData(t, m)))
 }
 
-// dispatchTailnetWithoutSignInArgs is the whole tailnet group with the sign-in group unset: the
-// default fixture less its three sign-in inputs, so the front door's own inputs are the ones
-// every other default-mode test sends.
 func dispatchTailnetWithoutSignInArgs() *gcp.DispatchArgs {
 	args := dispatchArgs()
 	args.SignInClientId = ""
@@ -213,9 +186,6 @@ func TestDispatchSandboxRefusesWhatItDoesNotBuild(t *testing.T) {
 		name, input string
 		set         func(*gcp.DispatchArgs)
 	}
-	// The rows no group's table holds: the three that leave an input unset, which is how a sandbox
-	// goes without the in-cluster hub and the ingress it has no front door to do without, and the
-	// front door's own size and budget, which belong to no group and so are written here.
 	rows := []refusal{
 		{"natsInCluster unset", "natsInCluster", func(a *gcp.DispatchArgs) { a.NatsInCluster = nil }},
 		{"natsInCluster false", "natsInCluster", func(a *gcp.DispatchArgs) { a.NatsInCluster = pulumi.BoolRef(false) }},
@@ -223,8 +193,6 @@ func TestDispatchSandboxRefusesWhatItDoesNotBuild(t *testing.T) {
 		{"frontDoorReplicas", "frontDoorReplicas", func(a *gcp.DispatchArgs) { a.FrontDoorReplicas = pulumi.IntRef(2) }},
 		{"frontDoorPdbMinAvailable", "frontDoorPdbMinAvailable", func(a *gcp.DispatchArgs) { a.FrontDoorPdbMinAvailable = pulumi.IntRef(1) }},
 	}
-	// The whole sign-in group, each input set as its own table sets it and named by the input it
-	// sets.
 	for _, row := range dispatchSandboxSignInGroup {
 		rows = append(rows, refusal{row.input, row.input, row.set})
 	}
@@ -238,16 +206,10 @@ func TestDispatchSandboxRefusesWhatItDoesNotBuild(t *testing.T) {
 			requireInputError(t, err, row.input)
 		})
 	}
-	// The same inputs as a sandbox consumer sends them, which is what the mode is.
 	_, err := gcp.ResolveDispatch(dispatchSandboxArgs())
 	require.NoError(t, err)
 }
 
-// dispatchSandboxTailnetGroup is the tailnet group: the name Dispatch is served at, the tags its
-// front-door nodes carry, the two credentials they can join with and the two images their pods
-// run, each set to a value a consumer would plausibly send. The two credentials have separate
-// setters because clusterOnly refuses them separately. The tailnet group treats them as one
-// choice, which TestDispatchPartialTailnetGroupNamesEveryMissingInput checks.
 var dispatchSandboxTailnetGroup = []dispatchInput{
 	{"tailnetDnsName", func(a *gcp.DispatchArgs) { a.TailnetDnsName = "example-tailnet.ts.net" }},
 	{"tags", func(a *gcp.DispatchArgs) { a.Tags = []string{"tag:example-dispatch"} }},
@@ -257,16 +219,12 @@ var dispatchSandboxTailnetGroup = []dispatchInput{
 	{"frontDoorToolsImage", func(a *gcp.DispatchArgs) { a.FrontDoorToolsImage = dispatchToolsImage }},
 }
 
-// dispatchSandboxSignInGroup is the sign-in group: the Google client Dispatch hands a browser to,
-// and the domain whose accounts it admits. Written here alone, as the tailnet group is.
 var dispatchSandboxSignInGroup = []dispatchInput{
 	{"signInClientId", func(a *gcp.DispatchArgs) { a.SignInClientId = "example-client-id" }},
 	{"signInClientSecret", func(a *gcp.DispatchArgs) { a.SignInClientSecret = pulumi.String("example-client-secret") }},
 	{"signInDomain", func(a *gcp.DispatchArgs) { a.SignInDomain = "example.com" }},
 }
 
-// setDispatchTailnetGroup sets the full tailnet group with a key. The tests that only need a
-// front door do not set the alternative credential, since the two are mutually exclusive.
 func setDispatchTailnetGroup(args *gcp.DispatchArgs) {
 	for _, in := range dispatchSandboxTailnetGroup {
 		if in.input == "tailnetIdentity" {
@@ -286,8 +244,6 @@ func setDispatchTailnetGroup(args *gcp.DispatchArgs) {
 // at all (TestDispatchSandboxRefusesWhatItDoesNotBuild).
 func TestDispatchPartialTailnetGroupNamesEveryMissingInput(t *testing.T) {
 	t.Parallel()
-	// Each credential satisfies the same row. Expect the entire unset clause so tests
-	// catch a credential incorrectly named as missing as well as a missing name.
 	missingName := func(input string) string {
 		switch input {
 		case "tailnetAuthKey", "tailnetIdentity":
@@ -335,12 +291,6 @@ func TestDispatchPartialTailnetGroupNamesEveryMissingInput(t *testing.T) {
 			})
 		}
 	}
-	// The same shortfall where the input the consumer did set is one whose value the resolver
-	// refuses. Each row sets exactly the inputs it needs, nothing standing in for them, so the
-	// refusal it reaches is the one that bad value earns rather than a check before it, and it
-	// names that refusal in the resolver's own words: the row fails if the check it targets stops
-	// firing, and fails too if that refusal is given without the clause, since nothing else in
-	// such a message names the inputs the group is still short.
 	for _, row := range []struct {
 		name  string
 		input string
@@ -394,8 +344,6 @@ func TestDispatchPartialTailnetGroupNamesEveryMissingInput(t *testing.T) {
 			want: `frontDoorToolsImage "example.invalid/envoy:latest" must be pinned by digest`,
 		},
 		{
-			// The whole tailnet group, since a sign-in input with no tailnet is refused for being
-			// sent at all, and the one sign-in input the resolver reads before the domain.
 			name:  "sign-in signInDomain malformed",
 			input: "signInDomain",
 			group: dispatchSandboxSignInGroup,

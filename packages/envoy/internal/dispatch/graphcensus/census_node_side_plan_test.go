@@ -13,23 +13,14 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// censusNodeSideBlocks is the size of the document TestTheCensusNodeSideReadsItsRowsOnceWhateverTheStatistics
-// seeds: a few hundred blocks, so a plan that reads the row side once for each node reads it a few
-// hundred times.
 const censusNodeSideBlocks = 300
 
-// planJoin is the part of a plan node that explaintest.Node does not carry: the type of a join. A
-// plan in JSON names a join node by its strategy alone (`Nested Loop`, `Hash Join`) and gives the
-// type in a field of its own.
 type planJoin struct {
 	NodeType string     `json:"Node Type"`
 	JoinType string     `json:"Join Type"`
 	Plans    []planJoin `json:"Plans"`
 }
 
-// antiJoins appends to found the name of every node of the plan under n that is a join of an Anti
-// type, in the walk's order, named as the text form of a plan names it: `Nested Loop Anti Join`,
-// `Hash Anti Join`.
 func (n planJoin) antiJoins(found []string) []string {
 	if strings.Contains(n.JoinType, "Anti") {
 		found = append(found, strings.TrimSuffix(n.NodeType, " Join")+" "+n.JoinType+" Join")
@@ -88,9 +79,6 @@ func TestTheCensusNodeSideReadsItsRowsOnceWhateverTheStatistics(t *testing.T) {
 		t.Fatalf("backfill: %v", err)
 	}
 
-	// The precondition: every block has a node and every row names it, and the statistics of
-	// document_blocks still hold node_kind null on every row, so the plans below are read under
-	// the statistics this test is about.
 	var named, nodes int
 	var nullFraction float64
 	if err := database.Pool.QueryRow(ctx, `

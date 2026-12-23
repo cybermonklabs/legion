@@ -42,26 +42,19 @@ import (
 // TestMain gives cmdtest ownership of the calloutd binary and its cleanup.
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
-// isolationService is one listed service, with the token of its own test account and a reply
-// prefix its grant subscribes.
 type isolationService struct {
 	entry config.NATSService
 	token string
 	inbox string
-	// reply is an exact subscribed subject when the grant has no wildcard inbox (the probe).
 	reply string
 }
 
-// isolationStatic is a static user's seed and its allow lists. StaticUser cannot render denies,
-// so these users conservatively hold the grants without their denies: refusing the revisions
-// requests under these wider grants also proves their refusal with the denies installed.
 type isolationStatic struct {
 	name, seed, inbox string
 	reply             string
 	user              testnats.StaticUser
 }
 
-// staticIdentity makes an nkey user beside the callout with grant's allow lists.
 func staticIdentity(t *testing.T, name, inbox string, grant natsgrant.Permissions) isolationStatic {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -73,23 +66,17 @@ func staticIdentity(t *testing.T, name, inbox string, grant natsgrant.Permission
 		user: testnats.StaticUser{NKey: public, Publish: grant.Publish, Subscribe: grant.Subscribe}}
 }
 
-// isolationHub is a three-member hub whose service clients go through the real calloutd process.
-// Its admin and the clients a test watches all connect to member zero, so a flush orders their
-// observations on that server, not on another member's route.
 type isolationHub struct {
 	*hub
 	adminConn *nats.Conn
 	adminUser isolationStatic
 }
 
-// isolationBinary builds calloutd from the Envoy module's root, also under Bazel's runfiles.
 func isolationBinary(t *testing.T) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "calloutd", Dir: testcheckout.In(t, "../.."), Target: "./internal/testnats/cmd/calloutd"})
 }
 
-// startIsolationHub starts a hub of its own, writes calloutd's seeds and service tokens, and
-// waits for its ready line. Every directory and process belongs to this test alone.
 func startIsolationHub(t *testing.T, binary string, services []isolationService, static ...isolationStatic) *isolationHub {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
@@ -115,8 +102,6 @@ func startIsolationHub(t *testing.T, binary string, services []isolationService,
 	return &isolationHub{hub: &hub{cluster: cluster, js: js, api: conn, admin: js}, adminConn: conn, adminUser: admin}
 }
 
-// applied applies as the admin and waits for the declared copies through authorized clients.
-// hub.applied's routing probe connects anonymously, which a callout hub intentionally refuses.
 func (h *isolationHub) applied(t *testing.T, stores []topology.Store) []reconcile.Change {
 	t.Helper()
 	changes, err := h.apply(t, stores)
@@ -125,7 +110,6 @@ func (h *isolationHub) applied(t *testing.T, stores []topology.Store) []reconcil
 	return changes
 }
 
-// settle waits for each stream's and consumer's copies through the admin's authorized connection.
 func (h *isolationHub) settle(t *testing.T, stores []topology.Store) {
 	t.Helper()
 	for _, store := range stores {
@@ -136,7 +120,6 @@ func (h *isolationHub) settle(t *testing.T, stores []topology.Store) {
 	}
 }
 
-// isolationJetStream opens the legacy API with the shared test deadline rather than its default.
 func isolationJetStream(t *testing.T, conn *nats.Conn) nats.JetStreamContext {
 	t.Helper()
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -144,14 +127,11 @@ func isolationJetStream(t *testing.T, conn *nats.Conn) nats.JetStreamContext {
 	return js
 }
 
-// isolationErrors records the server's asynchronous errors without dropping one. Each identity
-// sends one request at a time, so one refused publish has exactly one error to read.
 func isolationErrors() (chan error, nats.Option) {
 	errs := make(chan error, 32)
 	return errs, nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { errs <- err })
 }
 
-// connectIsolationStatic connects once as a static user, with the name and cleanup a test owns.
 func connectIsolationStatic(t *testing.T, url string, identity isolationStatic) (*nats.Conn, <-chan error) {
 	t.Helper()
 	errs, handler := isolationErrors()
@@ -162,7 +142,6 @@ func connectIsolationStatic(t *testing.T, url string, identity isolationStatic) 
 	return conn, errs
 }
 
-// connect connects as this listed service, using the CONNECT user its parsed entry asks for.
 func (s isolationService) connect(t *testing.T, url string) (*nats.Conn, <-chan error) {
 	t.Helper()
 	errs, handler := isolationErrors()
@@ -173,8 +152,6 @@ func (s isolationService) connect(t *testing.T, url string) (*nats.Conn, <-chan 
 	return conn, errs
 }
 
-// serviceOfKind writes one widest valid entry of kind, and fails for an unhandled kind. This
-// switch supplies entry syntax and inboxes only; the grants themselves come from calloutd.
 func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 	t.Helper()
 	machine, scope, inbox := "-", "*", "_INBOX"
@@ -261,11 +238,7 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	require.Empty(t, differences)
 	require.Empty(t, owed)
 
-	// Leave every stream in place and only the durable absent, so the control must reach its
-	// consumer create rather than fail on a stream request or on an unreadable inbox.
 	require.NoError(t, h.admin.DeleteConsumer(topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, nats.Context(testwait.Context(t))))
-	// The durable's leader answered the delete once it applied the removal; Apply's read of the
-	// durable is Apply's own, which no member answers until the meta leader has applied it too.
 	h.cluster.AwaitMetaApplied(t)
 	limited, errs := connectIsolationStatic(t, h.cluster.Servers[0].URL(), control)
 	ctx, cancel := context.WithCancel(testwait.Context(t))
@@ -293,26 +266,16 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	require.ErrorIs(t, err, nats.ErrConsumerNotFound)
 }
 
-// isolationRequest is a valid request on the revisions stream. A refused publish must name its
-// complete subject, not merely a JetStream error or the expiry of the request's wait.
 type isolationRequest struct {
 	name, subject string
 	body          []byte
 }
 
-// revisionsRequests constructs five fixed-mode requests on Dispatch's durable
-// (durableRequests), all answerable once sequence is stored.
 func revisionsRequests(t *testing.T, sequence uint64) []isolationRequest {
 	t.Helper()
 	return durableRequests(t, topology.DispatchCIRevisionsDurable, sequence)
 }
 
-// durableRequests constructs five requests on durable, a pull durable of the revisions stream with
-// the declared consumer's config: its create, a pull from it, a direct get and a stored-message get
-// of sequence, and its delete, last, so that a delete served by mistake leaves the requests before
-// it their durable. Each is answerable while durable exists and sequence is stored: the create
-// names the existing durable with its own config, which the server answers as a create that
-// changes nothing.
 func durableRequests(t *testing.T, durable string, sequence uint64) []isolationRequest {
 	t.Helper()
 	consumer := revisionsRow(t).Consumers[0].Config
@@ -332,7 +295,6 @@ func durableRequests(t *testing.T, durable string, sequence uint64) []isolationR
 	}
 }
 
-// requestNamed is the request of requests named name, and fails t when none is.
 func requestNamed(t *testing.T, requests []isolationRequest, name string) isolationRequest {
 	t.Helper()
 	i := slices.IndexFunc(requests, func(request isolationRequest) bool { return request.name == name })
@@ -340,14 +302,10 @@ func requestNamed(t *testing.T, requests []isolationRequest, name string) isolat
 	return requests[i]
 }
 
-// freshDurableName is a fresh name of Dispatch's durable as the fresh consumer-name mode's creator
-// spells one: topology.DispatchCIRevisionsDurable, "~" and a nuid.
 func freshDurableName() string {
 	return topology.DispatchCIRevisionsDurable + "~" + nuid.Next()
 }
 
-// acknowledgement is the acknowledgement of delivered, a revision that durable delivered: "+ACK"
-// published to the $JS.ACK subject the server delivered it with.
 func acknowledgement(t *testing.T, durable string, delivered *nats.Msg) isolationRequest {
 	t.Helper()
 	prefix := "$JS.ACK." + topology.CIRevisionsStream + "." + durable + "."
@@ -355,16 +313,12 @@ func acknowledgement(t *testing.T, durable string, delivered *nats.Msg) isolatio
 	return isolationRequest{"acknowledgement", delivered.Reply, []byte("+ACK")}
 }
 
-// requirePublishRefusal accepts only nats-server's permission error for this exact publish.
 func requirePublishRefusal(t *testing.T, err error, subject string) {
 	t.Helper()
 	require.ErrorIs(t, err, nats.ErrPermissionViolation)
 	require.Contains(t, err.Error(), `Permissions Violation for Publish to "`+subject+`"`)
 }
 
-// sendIsolationRequest subscribes a reply subject before publishing the request. An empty reply
-// uses the connection's configured inbox prefix; an exact reply serves a grant without an inbox,
-// the session's relay and the hold probe's one subject, without widening its subscription.
 func sendIsolationRequest(t *testing.T, conn *nats.Conn, request isolationRequest, reply string) <-chan *nats.Msg {
 	t.Helper()
 	replies := make(chan *nats.Msg, 32)
@@ -379,9 +333,6 @@ func sendIsolationRequest(t *testing.T, conn *nats.Conn, request isolationReques
 	return replies
 }
 
-// requireIsolationRefusal races the server's error handler against an actual reply. An accepted
-// request, even one answered with a JetStream error, fails immediately instead of reading as a
-// refusal. A timeout can end the test's wait but can never satisfy the assertion.
 func requireIsolationRefusal(t *testing.T, conn *nats.Conn, errs <-chan error, request isolationRequest, reply string) {
 	t.Helper()
 	replies := sendIsolationRequest(t, conn, request, reply)
@@ -440,8 +391,6 @@ func TestNoServingGrantReadsTheRevisionsStream(t *testing.T) {
 		staticIdentity(t, "WebhookListenerHost", "_INBOX", natsgrant.WebhookListenerHost("isolation-webhook-host")),
 	}
 	h := startIsolationHub(t, binary, services, statics...)
-	// The production row deliberately disables direct gets. Apply a copy with them enabled so
-	// the direct request is answerable, and only the identity's grant causes its refusal.
 	stores := topology.Declared()
 	stores[0] = withStream(stores[0], func(config *nats.StreamConfig) { config.AllowDirect = true })
 	h.applied(t, stores)
@@ -458,7 +407,7 @@ func TestNoServingGrantReadsTheRevisionsStream(t *testing.T) {
 	t.Run("admin serves all four requests", func(t *testing.T) {
 		for _, request := range requests {
 			if request.name == consumerDelete.name {
-				continue // served below, once the revision is shown still stored unacknowledged
+				continue
 			}
 			t.Run(request.name, func(t *testing.T) {
 				reply := testwait.Receive(t, "admin's "+request.name+" answer", sendIsolationRequest(t, h.adminConn, request, ""))
@@ -476,10 +425,6 @@ func TestNoServingGrantReadsTheRevisionsStream(t *testing.T) {
 	t.Run("fresh durable", func(t *testing.T) { requireFreshNameRefused(t, h, services, statics) })
 }
 
-// requireRefusedByEach runs a subtest for each listed service and then each static user, which
-// connects as that identity and requires each of its requests refused, each in a subtest of its
-// own. An identity's requests are requests, except a listed kind that only names, whose requests
-// are only[kind].
 func requireRefusedByEach(t *testing.T, url string, services []isolationService, statics []isolationStatic, requests []isolationRequest, only map[config.NATSServiceKind][]isolationRequest) {
 	t.Helper()
 	for _, service := range services {
@@ -504,10 +449,6 @@ func requireRefusedByEach(t *testing.T, url string, services []isolationService,
 	}
 }
 
-// requireServed requires reply to be the served answer to request: a create's answer with the
-// config of durable, the revision payload that a pull delivers or a direct get returns, the stored
-// message at sequence with payload that a stored-message get returns, an acknowledgement's empty
-// answer, and a delete's success. No answer carries a status or a JetStream error.
 func requireServed(t *testing.T, request isolationRequest, reply *nats.Msg, durable string, sequence uint64, payload []byte) {
 	t.Helper()
 	require.Empty(t, reply.Header.Get("Status"), "admin's %s failed: %s", request.name, reply.Data)
@@ -549,16 +490,6 @@ func requireServed(t *testing.T, request isolationRequest, reply *nats.Msg, dura
 	}
 }
 
-// requireFreshNameRefused makes a fresh name of Dispatch's durable with the declared consumer's
-// config, publishes three revisions, and requires every listed service and static user refused six
-// requests: the durable's create, a pull from it, an acknowledgement of a revision it delivered,
-// a direct get and a stored-message get of the third revision, and its delete. First the admin
-// shows each request served on the state the refusals then find: the create of the existing
-// durable, a pull of the first revision and that delivery's acknowledgement, which takes it off
-// the durable's unacknowledged deliveries, and both gets. It shows the delete on a spare durable
-// of the same config, since a delete leaves nothing to refuse. The admin's second pull then holds
-// the second revision delivered and unacknowledged, whose acknowledgement the refusals publish,
-// and leaves the third revision undelivered, which a pull served by mistake would deliver.
 func requireFreshNameRefused(t *testing.T, h *isolationHub, services []isolationService, statics []isolationStatic) {
 	t.Helper()
 	fresh, spare := freshDurableName(), freshDurableName()
@@ -609,8 +540,6 @@ func requireFreshNameRefused(t *testing.T, h *isolationHub, services []isolation
 		t.Run("consumer delete", func(t *testing.T) {
 			remove := requestNamed(t, durableRequests(t, spare, sequences[2]), "consumer delete")
 			requireServed(t, remove, admin(t, remove), spare, 0, nil)
-			// The spare's leader answered the delete once it applied the removal, and no member
-			// answers this read until the meta leader has applied it too.
 			h.cluster.AwaitMetaApplied(t)
 			_, err := h.admin.ConsumerInfo(topology.CIRevisionsStream, spare, nats.Context(testwait.Context(t)))
 			require.ErrorIs(t, err, nats.ErrConsumerNotFound)
@@ -630,8 +559,6 @@ func requireFreshNameRefused(t *testing.T, h *isolationHub, services []isolation
 	require.EqualValues(t, 1, info.NumPending, "undelivered revisions: a pull served by mistake delivers the third")
 }
 
-// awaitDeliveries waits until durable has unacknowledged deliveries awaiting acknowledgement and
-// undelivered revisions not yet delivered.
 func (h *isolationHub) awaitDeliveries(t *testing.T, durable string, unacknowledged int, undelivered uint64) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%s to hold %d unacknowledged deliveries and %d undelivered revisions", durable, unacknowledged, undelivered), func() (string, bool) {
@@ -644,11 +571,6 @@ func (h *isolationHub) awaitDeliveries(t *testing.T, durable string, unacknowled
 	})
 }
 
-// declaredServiceKinds reads all NATSServiceKind constants from config's source, including typed
-// constants, literal conversions and constants inferred from a switch or composite literal. Like
-// natscallout's declaredValues (internal/cipher/natscallout/publishers_test.go), it type-checks
-// source against import export data and refuses a runtime conversion outside the parser, so a new
-// kind cannot silently escape this test.
 func declaredServiceKinds(t *testing.T) []config.NATSServiceKind {
 	t.Helper()
 	const path = "github.com/sjawhar/envoy/internal/cipher/config"
@@ -739,7 +661,6 @@ func TestAPullOnItsOwnInboxReachesNoSharedInboxSubscriber(t *testing.T) {
 		shared       int
 	}{
 		{"own reply root", natsgrant.ReplyRoot + ".isolation-reader", 0},
-		// CustomInboxPrefix takes no trailing dot; nats.go adds it before the inbox suffix.
 		{"shared inbox control", "_INBOX", 10},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -766,8 +687,6 @@ func TestAPullOnItsOwnInboxReachesNoSharedInboxSubscriber(t *testing.T) {
 			}
 			require.ElementsMatch(t, want, received)
 			h.awaitStored(t, 0)
-			// Each reply was already routed through member zero to the reader. This marker,
-			// published afterwards on that same member, follows any copy to its shared subscriber.
 			const marker = "_INBOX.isolation-marker"
 			require.NoError(t, h.adminConn.Publish(marker, nil))
 			var observed []string

@@ -48,8 +48,6 @@ func TestATradeThatDeclinesItsLauncherCredentialLeavesNoRow(t *testing.T) {
 			t.Errorf("the answer carries %s %v, and a trade that declined the credential has none to name", named, value)
 		}
 	}
-	// The access token itself is whole: declining the credential costs the caller nothing it
-	// asked for.
 	answer, err := f.provider.IntrospectAs(context.Background(), token, testReader)
 	if err != nil {
 		t.Fatalf("Introspect: %v", err)
@@ -84,8 +82,6 @@ func TestTheHelpersTradeStillGetsItsLauncherCredential(t *testing.T) {
 		t.Fatalf("the trade left %d launcher credentials, want %d: a trade that asks mints one", after, before+1)
 	}
 
-	// Asking in so many words is the same request, and the machine's one credential is moved
-	// rather than added to.
 	asking := machineForm(t, f, "box-session-1")
 	asking.Set(oauthwire.FormLauncherCredential, "true")
 	status, body = f.exchange(t, asking, key)
@@ -263,9 +259,6 @@ func TestAReadTradeMakesOrMovesNoLauncherCredential(t *testing.T) {
 	signIn := narrowingRows["person-sign-in"]
 	t.Run("a read trade after the sign-in's credential lapsed is refused until an ordinary trade renews it", func(t *testing.T) {
 		box := newKey(t)
-		// The sign-in's credential expires with the identity token its ordinary trade presents,
-		// here five minutes away: inside the fixture's fifteen-minute access lifetime, so the read
-		// token's expiry below shows the clamp to the credential's.
 		identity := f.googleIssuer.Mint(t, f.googleKey, map[string]any{
 			"iss": f.googleIssuer.URL(), "sub": "109" + person, "aud": deviceAudience, "iat": time.Now().Add(-time.Minute).Unix(),
 			"exp": time.Now().Add(5 * time.Minute).Unix(), "email": person, "email_verified": true, "hd": signInDomain,

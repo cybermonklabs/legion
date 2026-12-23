@@ -249,9 +249,6 @@ func TestAConnectToAHostOnlyAnotherGrantOfTheEnrollmentBindsIsRead(t *testing.T)
 	}
 
 	for _, host := range []string{tunnelHost, echoHost} {
-		// tunnelHost is bound by the foreign grant alone, echoHost by no grant. Each is a
-		// service that writes back what it is sent, so what comes back is what reached it: the
-		// bytes the command sent, a placeholder among them, as it sent them.
 		answer, conn, _ := r.connectRaw(net.JoinHostPort(host, "443"), basic(chatPlaceholder))
 		if answer.StatusCode != http.StatusOK {
 			t.Fatalf("CONNECT to %s answered %d; want 200 Connection established", host, answer.StatusCode)
@@ -356,8 +353,6 @@ func TestACallCarriedForAnotherGrantOfTheEnrollmentEndsWithThatGrant(t *testing.
 	if got := r.requests()[0].Header.Get("X-Second"); got != "Token "+peerValue {
 		t.Fatalf("the service received X-Second %q, want the second grant's value", got)
 	}
-	// While the second grant lives the call goes on, for many watch intervals: the watcher reads
-	// the grant the call is handled for, and the connection's own grant holds no such name.
 	for deadline := time.Now().Add(10 * watchFast); time.Now().Before(deadline); {
 		if line, err := reader.ReadString('\n'); err != nil || line != "a line of the stream\n" {
 			t.Fatalf("the stream read %q (%v) while its grant lives; want it carried on", line, err)
@@ -410,8 +405,6 @@ func TestARequestThatStillCarriesAPlaceholderAfterTheSwapIsRefused(t *testing.T)
 	endedSame := placeholder.Prefix + "endedsameendedsameendedsameended"
 	endedOther := placeholder.Prefix + "endedotherendedotherendedotheren"
 	unknown := placeholder.Prefix + "unknownunknownunknownunknownunkn"
-	// A minted capability's placeholder (placeholder.MintedPrefix), which its own host's dpop
-	// path swaps and no other request's.
 	minted := placeholder.MintedPrefix("dispatch") + "mintedmintedmintedmintedmintedmi"
 	r := newRuledRig(t, enrollmentRules(), Options{})
 	r.addGrant(peerPlaceholder, peerGrantID, testEnrollID, peerName, peerValue)
@@ -445,35 +438,23 @@ func TestARequestThatStillCarriesAPlaceholderAfterTheSwapIsRefused(t *testing.T)
 			[]string{"Authorization", "Bearer " + workerPlaceholder, "X-Second", "Token " + peerPlaceholder}, peerGrantID},
 		{"a placeholder no grant holds", "/v1/things",
 			[]string{"Authorization", "Bearer " + unknown}, ""},
-		// No boundary before the prefix: a placeholder written right after a letter would go
-		// upstream unswapped with one, which is what this refusal closes. The named revert:
-		// proxy-placeholder-left-bounded.
 		{"a placeholder written right after a letter in the path", "/v1/x" + unknown,
 			[]string{"Authorization", "Bearer " + workerPlaceholder}, ""},
 		{"a placeholder written right after a letter in a header", "/v1/things",
 			[]string{"Authorization", "Bearer " + workerPlaceholder, "X-Note", "x" + unknown}, ""},
-		// A minted capability's placeholder: the prefix, its kind's word and a hyphen, then the
-		// 32. The named revert: proxy-leftover-stored-form-only.
 		{"a minted capability's placeholder in a header no entry names", "/v1/things",
 			[]string{"Authorization", "Bearer " + workerPlaceholder, "X-Note", minted}, ""},
 		{"a minted capability's placeholder in the query", "/v1/things?capability=" + minted,
 			[]string{"Authorization", "Bearer " + workerPlaceholder}, ""},
-		// The query read pair by pair: an escape that is no escape elsewhere in it does not hide a
-		// placeholder one of whose letters is written as an escape.
 		{"the own grant's placeholder, one letter escaped, in a query with a bad escape", "/v1/things?bad=%zz&k=" +
 			workerPlaceholder[:len(workerPlaceholder)-1] + fmt.Sprintf("%%%02X", workerPlaceholder[len(workerPlaceholder)-1]),
 			[]string{"Authorization", "Bearer " + workerPlaceholder}, testGrantID},
-		// The same in a pair that also holds ';', which url.ParseQuery skips whole.
 		{"the own grant's placeholder, one letter escaped, in a pair holding ';' beside a bad escape", "/v1/things?bad=%zz&k=" +
 			workerPlaceholder[:len(workerPlaceholder)-1] + fmt.Sprintf("%%%02X", workerPlaceholder[len(workerPlaceholder)-1]) + ";x",
 			[]string{"Authorization", "Bearer " + workerPlaceholder}, testGrantID},
-		// A bad escape in the same value as the placeholder, which an unescape of that value
-		// alone refuses whole.
 		{"the own grant's placeholder, one letter escaped, after a bad escape in the same value", "/v1/things?k=%zz" +
 			workerPlaceholder[:len(workerPlaceholder)-1] + fmt.Sprintf("%%%02X", workerPlaceholder[len(workerPlaceholder)-1]),
 			[]string{"Authorization", "Bearer " + workerPlaceholder}, testGrantID},
-		// A Basic credential in base64 with no padding, which neither the swap nor a padded decode
-		// reads.
 		{"an ended grant's placeholder inside an unpadded Basic credential", "/v1/things",
 			[]string{"Authorization", "Bearer " + workerPlaceholder, "X-Note", "Basic " + base64.RawStdEncoding.EncodeToString([]byte("x-access-token:"+endedSame))}, endedSameGrant},
 	} {
@@ -502,8 +483,6 @@ func TestARequestThatStillCarriesAPlaceholderAfterTheSwapIsRefused(t *testing.T)
 	if len(seen) != 2 || seen[0].Header.Get("Authorization") != "Bearer "+workerValue || seen[1].Header.Get("X-Second") != "Token "+peerValue {
 		t.Fatalf("the controls reached the service as %v; want the own grant's and the second grant's values swapped in", seen)
 	}
-	// The prefix with no whole placeholder after it is no placeholder, in a header or inside a
-	// Basic credential, so it travels as the command wrote it.
 	prefixOnly := placeholder.Prefix + "abc and the docs"
 	r.get(client, "https://"+boundHost+"/v1/note", "Authorization", "Bearer "+workerPlaceholder, "X-Note", prefixOnly, "X-Second", gitBasic(prefixOnly))
 	seen = r.requests()

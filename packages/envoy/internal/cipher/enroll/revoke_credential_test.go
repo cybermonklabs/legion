@@ -264,8 +264,6 @@ func TestOnlyTheApproverRevokesAMachineLogin(t *testing.T) {
 	if got := liveCredentialIDs(t, svc, "ada@example.com"); !slices.Equal(got, []uuid.UUID{service.ID, ada.ID}) {
 		t.Fatalf("LiveCredentials(ada) after revoking the expired login = %v, want the service login then her devbox", got)
 	}
-	// A service's login a broker from before this rule opened, its record naming ada: the list keys
-	// on the credential's service, not on the stored approver, so bob lists it too.
 	old := mintDecidedCredential(t, svc, nil, str("legion-daemon"), "old-cluster", "ada@example.com", "ada@example.com")
 	if got := liveCredentialIDs(t, svc, "bob@example.com"); !slices.Equal(got, []uuid.UUID{old.ID, service.ID, bob.ID}) {
 		t.Fatalf("LiveCredentials(bob) = %v, want the service login whose record names ada, the other service login, then his own", got)

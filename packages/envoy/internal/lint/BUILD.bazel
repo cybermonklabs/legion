@@ -1,5 +1,3 @@
-# Each test of an analyzer runs analysistest, which lists its testdata with the declared go: Gazelle
-# writes it as go_analysis_test (bazel/go/defs.bzl), here and in every package below.
 # gazelle:map_kind go_test go_analysis_test //bazel/go:defs.bzl
 
 load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")

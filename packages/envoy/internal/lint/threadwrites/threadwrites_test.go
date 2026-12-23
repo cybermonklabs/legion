@@ -16,7 +16,6 @@ const (
 	storetestPackage = "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// testSites is the census of the tree at testdata: one site of each shape the rule reads.
 var testSites = []string{
 	"api/ask_transitions.go#answerTransition asks.Answered",
 	"api/ask_transitions.go#closeAsk closeAskTx",

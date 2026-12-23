@@ -10,21 +10,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// keptAttempt is attempt 1 of a post's delivery to a role as the sender of its send leaves it
-// before its settle: pending, claimed, with no envelope and no session.
 type keptAttempt struct {
-	post listenerwire.DispatchPost
-	// settle is the sender's settle transaction (completeCommentDelivery,
-	// completeMessageDelivery), called with what its send reported, and answers the state it
-	// settled the attempt in.
+	post   listenerwire.DispatchPost
 	settle func(outcome sendOutcome) (string, error)
-	// read is the attempt as the settle left it - its state, its error and its envelope - and the
-	// receipts it has, as commentDeliveryReceipts and messageDeliveryReceipts render them.
-	read func() (state string, failure, envelope *string, receipts string)
+	read   func() (state string, failure, envelope *string, receipts string)
 }
 
-// seedKeptAttempt writes a post of kind on issue, a person's comment that mentions target or a
-// message to it, and its attempt 1 as a sender that claimed it just now leaves it.
 func seedKeptAttempt(t *testing.T, s *server, database *store.Store, issue, kind, target string) keptAttempt {
 	t.Helper()
 	ctx := context.Background()
@@ -110,8 +101,6 @@ func seedKeptAttempt(t *testing.T, s *server, database *store.Store, issue, kind
 	}
 }
 
-// keptReceipts is the one receipt of an attempt of a post of kind that ended in state with failure,
-// as commentDeliveryReceipts and messageDeliveryReceipts render it.
 func keptReceipts(kind, state, failure string) string {
 	if kind == listenerwire.DispatchPostComment {
 		return state + "/" + failure + "//"
@@ -143,13 +132,10 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 	)
 	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
 		for _, tc := range []struct {
-			name string
-			// recordRole and recordEnvelope name the end of a copy the outbox recorded before the
-			// settle, none where recordRole is empty; forward is its qualifier.
+			name                       string
 			recordRole, recordEnvelope string
 			forward                    bool
-			// failed is whether the settle ends the attempt failed.
-			failed bool
+			failed                     bool
 		}{
 			{"the outbox has read no notice", "", "", false, false},
 			{"the outbox read the notice that the copy ended", role, envelope, false, true},

@@ -10,31 +10,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// reservationHeld is the span a read that must wait is read after (testwait.Idle): the longest the
-// read it waits behind holds its reservation (readAttributionInputs reserves before
-// fetchAttributionFacts and settles after it) on the bounds the product puts on that read, for the
-// reason reservationHeldWhy gives. Its pages are the pull request, then up to maxCommitPages commit
-// pages, and githubapp.RequestTimeout is the client's own bound on a call, which cmd/dispatch leaves
-// at that.
 var reservationHeld = attributionTokenCalls*githubapp.RequestTimeout + maxAttributionCalls*pageHeld() + githubapp.LimitRecordTimeout
 
-// pageHeld is the longest readGitHubPage takes on one page: githubPageAttempts attempts of up to
-// githubapp.RequestTimeout each, and after every attempt but the last a wait of
-// githubPageRetryWait times the attempt just made (githubPageBackoff), which add up to
-// githubPageRetryWait times 1 + 2 + ... + (githubPageAttempts-1).
 func pageHeld() time.Duration {
 	return githubPageAttempts*githubapp.RequestTimeout + githubPageAttempts*(githubPageAttempts-1)/2*githubPageRetryWait
 }
 
 const (
-	// attributionTokenCalls is the most GitHub calls fetchAttributionFacts' token asks make in one
-	// read: githubapp.Client.RepositoryToken calls GitHub only to look the repository's
-	// installation up when no lookup is cached, and to mint the installation's token when no token
-	// is cached, and each stays cached far longer than reservationHeld, so a read that asks for a
-	// token before each page makes each of the two calls at most once.
 	attributionTokenCalls = 2
-	// reservationHeldWhy is reservationHeld's reason, as testwait.Idle asks for one.
-	reservationHeldWhy = "callBudget arms no timer, and the read a reserve waits behind holds its reservation across its " +
+	reservationHeldWhy    = "callBudget arms no timer, and the read a reserve waits behind holds its reservation across its " +
 		"whole fetchAttributionFacts: attributionTokenCalls token calls (the installation lookup and the mint) and " +
 		"maxAttributionCalls pages, each read through readGitHubPage in up to githubPageAttempts attempts with " +
 		"githubPageRetryWait times the attempt just made between them, each call and attempt bounded by " +
@@ -54,10 +38,6 @@ func TestACallBudgetWaitsForAReservationThenGivesUpOnceSpent(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		budget := newCallBudget(10)
-		// A row that failed while a read still waited in reserve would leave it blocked in the bubble
-		// once the test goroutine had ended, which synctest.Test ends in a panic rather than in the
-		// row's failure: with nothing reserved, a waiting read answers at once. On the passing path
-		// nothing is reserved by then and no read waits.
 		defer func() {
 			budget.mu.Lock()
 			budget.reserved = 0
@@ -76,7 +56,6 @@ func TestACallBudgetWaitsForAReservationThenGivesUpOnceSpent(t *testing.T) {
 		default:
 		}
 
-		// The first read made 2 calls: 8 are left, so the waiting read takes its 6.
 		budget.settle(6, 2)
 		synctest.Wait()
 		select {
@@ -88,7 +67,6 @@ func TestACallBudgetWaitsForAReservationThenGivesUpOnceSpent(t *testing.T) {
 			t.Fatal("the second reservation still waited after the first settled")
 		}
 
-		// It made all 6: 2 are left and nothing is in flight, so a third read gives up at once.
 		budget.settle(6, 6)
 		third := make(chan bool, 1)
 		go func() { third <- budget.reserve(6) }()
@@ -118,12 +96,7 @@ func TestConcurrentReadsNeverOverspendACallBudget(t *testing.T) {
 		const reads, cost, used, allowance = 10, 6, 2, 20
 		budget := newCallBudget(allowance)
 		gate := make(chan struct{})
-		// open opens the gate once, below or as the row ends: a row that failed while granted
-		// reads still waited on the gate would otherwise leave them blocked in the bubble once the
-		// test goroutine had ended, which synctest.Test ends in a panic rather than in the row's
-		// failure.
 		open := sync.OnceFunc(func() { close(gate) })
-		// Each read reports its reservation's answer the moment reserve returns.
 		answered := make(chan bool, reads)
 		var wg sync.WaitGroup
 		defer func() {
@@ -144,10 +117,6 @@ func TestConcurrentReadsNeverOverspendACallBudget(t *testing.T) {
 			}()
 		}
 
-		// The first three to ask fit (18 of 20). Nothing settles until the gate opens, so every
-		// other read is waiting on a reservation and none may answer: once every read has
-		// answered or blocks, exactly three answers are there, and none more reservationHeld on
-		// (testwait.Idle).
 		synctest.Wait()
 		held := allowance / cost
 		for i := range held {

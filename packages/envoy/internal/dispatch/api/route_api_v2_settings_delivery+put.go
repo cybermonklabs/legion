@@ -14,8 +14,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:     s.putDeliverySettings,
 		Body:        requestBody{Kind: bodyJSON, Type: deliverySettingsInput{}},
 		Shape:       routeShape{Status: http.StatusOK, Response: delivery.DeliverySettings{}},
-		// A deployment-wide setting, which a credential scoped to one project may not change.
-		Scope:      scopeDeployment,
-		OfINFRA979: true,
+		Scope:       scopeDeployment,
+		OfINFRA979:  true,
 	}
 })

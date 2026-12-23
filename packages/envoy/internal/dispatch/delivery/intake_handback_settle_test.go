@@ -69,8 +69,6 @@ func TestACallbacksHandBackAsTheStopEndsLandsBeforeTheStandbyTakesOver(t *testin
 	})
 }
 
-// callbackHandBackAsTheStopEnds is one subtest of the row above: heldPastTheStop holds the callback's
-// hand-back until the stop has returned.
 func callbackHandBackAsTheStopEnds(t *testing.T, heldPastTheStop bool) {
 	logs := captureIntakeLogs(t)
 	pool, ctx := deliveryTestPool(t)
@@ -110,9 +108,6 @@ func callbackHandBackAsTheStopEnds(t *testing.T, heldPastTheStop bool) {
 	}
 	durable.recorded, durable.subject = token, wanted.DeliverSubject
 	delivery := durable.delivering
-	// Registered before the hand-back's release, so that release runs first: a finalizer waits for
-	// the hand-back to land, and then flushes once each intakeFlushWait tick of the hold's clock,
-	// which this moves until the finalizer has returned.
 	t.Cleanup(func() {
 		finalized := make(chan struct{})
 		go func() {
@@ -142,18 +137,11 @@ func callbackHandBackAsTheStopEnds(t *testing.T, heldPastTheStop bool) {
 		<-letPublishGo
 	}
 	delivery.beforeHandBackPublish.Store(&hook)
-	// admitted closes once the hand-back is admitted (afterHandBackAdmitted): counted, so
-	// handBacksLanded reads it. Read before then, handBacksLanded answers that no hand-back waits,
-	// and a row that ended the stop's context on that answer would end it before the hand-back's
-	// publish began.
 	admitted := make(chan struct{})
 	var admitting sync.Once
 	afterAdmitted := func() { admitting.Do(func() { close(admitted) }) }
 	delivery.afterHandBackAdmitted.Store(&afterAdmitted)
 
-	// The stop's hand-backs go out only once its drain has answered, and the callback's only while
-	// its connected read answers: each of the stop's calls waits for NATS with no bound, the tests'
-	// tuning's callWait (tuningFor).
 	stopping, endStop := context.WithCancel(context.Background())
 	defer endStop()
 	stopped := make(chan struct{})
@@ -175,8 +163,6 @@ func callbackHandBackAsTheStopEnds(t *testing.T, heldPastTheStop bool) {
 	testwait.Receive(t, "the holder's stop to return once its context ended", stopped)
 
 	if heldPastTheStop && !holdLive(t, pool, durable.holder) {
-		// The stop released its hold with the callback's hand-back still to be decided: the standby
-		// takes the durable over and starts the message, and only then does the hand-back go on.
 		tries.untilDelivering(t, "the standby to take over the hold the holder released")
 		waitFor(t, func() bool { return standby.fetches(number) == 1 }, func() string {
 			return "control: the standby did not start the message the holder left: " + consumerState(client)
@@ -188,8 +174,6 @@ func callbackHandBackAsTheStopEnds(t *testing.T, heldPastTheStop bool) {
 			return fmt.Sprintf("the callback's hand-back neither reached the server nor was withheld once released: %q; logged %q", recorded.since(from), loggedMessages(logs()))
 		})
 		if handBackAfterCreation(recorded.since(from)) {
-			// The -NAK reached the standby's consumer, whose handler holds the message, so the
-			// consumer delivers it a second time; the wait names the count it read should it not.
 			delivered := uint64(0)
 			waitFor(t, func() bool {
 				if info, err := client.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable); err == nil {
@@ -208,8 +192,6 @@ func callbackHandBackAsTheStopEnds(t *testing.T, heldPastTheStop bool) {
 		return
 	}
 	releasePublish()
-	// The holder releases its hold once the hand-back has landed and a flush has confirmed it: in its
-	// stop, or in the finalizer the stop left, whose flushes tick on the hold's clock.
 	moveTicks(t, holdClock, intakeFlushWait, func() bool { return holdReleased(t, pool) }, func() string {
 		return fmt.Sprintf("the holder has not released its hold once its hand-back was let go; its hold clock stands at %s, with %v armed", holdClock.Now(), holdClock.Armed())
 	})
@@ -295,8 +277,6 @@ func TestAHandBackPendingWhenTheHoldIsLostNeverReachesTheStandbysDurable(t *test
 				requireHandBackBeforeCreation(t, row.recorded, row.from, row.publisher, row.sequences)
 				return
 			}
-			// The hook marks the first sever from here on, which no other test makes (the row is
-			// serial) and the first subtest does not make: the holder's.
 			reset := make(chan struct{})
 			var resetOnce sync.Once
 			t.Cleanup(bus.AfterSeverResetForTest(func() { resetOnce.Do(func() { close(reset) }) }))
@@ -371,9 +351,6 @@ func TestAStopUnderAnEndedContextHoldsTheMessageWaitingBehindItsKey(t *testing.T
 		return fmt.Sprintf("control: %d handler(s) started and %d message(s) wait behind their key, want the first in its handler and the second behind it", started.Load(), queuedBehindKeys(delivery))
 	})
 
-	// Every failure is on the row's goroutine: the hook waits through the shared wait's helper form
-	// and reports a give-up by leaving idle open, which the row's own wait then names. ended lets a
-	// stop still held in the hook go on when the row ends early.
 	idle := make(chan struct{})
 	ended := make(chan struct{})
 	t.Cleanup(func() { close(ended) })

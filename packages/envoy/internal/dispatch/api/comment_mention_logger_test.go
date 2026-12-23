@@ -39,11 +39,7 @@ import (
 //nolint:paralleltest // it sets the process's default logger (captureLogs), which is what it tests.
 func TestTheMentionSenderWritesToItsLoggerAndWithNoneWhereTheDefaultPointsAtEachLine(t *testing.T) {
 	ctx := context.Background()
-	// written is message as the text handler writes it, so a line that is merely similar does not
-	// stand in for it.
 	written := func(message string) string { return "msg=" + strconv.Quote(message) }
-	// The pool names no server and is closed at once, so every statement on it fails without a
-	// connection: the copy rule's read (mentionCopyHolderFor) and the delivery's begin alike.
 	closed, err := pgxpool.New(ctx, "postgres://dispatch@127.0.0.1:1/none")
 	if err != nil {
 		t.Fatalf("build the pool that names no server: %v", err)
@@ -56,7 +52,6 @@ func TestTheMentionSenderWritesToItsLoggerAndWithNoneWhereTheDefaultPointsAtEach
 	)
 
 	t.Run("a sender built with a logger writes every line to it and none to the default", func(t *testing.T) {
-		// The default catches any line that goes past the logger the sender was built with.
 		defaults := captureLogs(t)
 		logs := &storetest.LockedLog{}
 		lifetime, stop := context.WithCancel(ctx)
@@ -66,8 +61,6 @@ func TestTheMentionSenderWritesToItsLoggerAndWithNoneWhereTheDefaultPointsAtEach
 			func(context.Context, []mentionClaim) ([]mentionClaim, error) { return nil, errDatabaseUnreachable },
 			func(context.Context, []mentionClaim) error { return errDatabaseUnreachable },
 		)
-		// The queue holds one send, so a second one is refused. The park's timer signals parked and
-		// never runs, so the parked lane gets no goroutine again.
 		parked := make(chan struct{}, 1)
 		sender.mu.Lock()
 		sender.capacity = 1
@@ -82,27 +75,18 @@ func TestTheMentionSenderWritesToItsLoggerAndWithNoneWhereTheDefaultPointsAtEach
 		c2.comment = model.Comment{ID: "c2", IssueKey: new("T-1")}
 		c3.comment = model.Comment{ID: "c3", IssueKey: new("T-1")}
 
-		// c1's lane sends it, the send waits, and the lane parks it: once the park's timer is asked
-		// for, no try of c1 is in flight, and c1 holds the queue's one place.
 		sender.enqueue(ctx, c1)
 		testwait.Receive(t, "the timer of c1's park, its send having waited", parked)
-		// c2 finds the queue full, and the claim it gives back fails.
 		sender.enqueue(ctx, c2)
-		// The refresh of c1's claim fails, which leaves the claim unsure, and its re-read fails too.
 		sender.refreshHeldClaims(ctx)
-		// c1's claim is still unsure, so its try reads the claim first, and that read fails.
 		sender.claimKnown(c1)
 		waited := c1
 		waited.heldSince = time.Now().Add(-time.Minute)
 		sender.warnHeld(waited, heldWait{recipient: mentionCopyRecipient{session: "s1"}, by: model.MentionCopyHolder{EventID: 9}}, time.Now())
-		// The send of a server bound to the sender: a send that waited before reads the copy rule
-		// alone, which fails, and one that did not begins its whole delivery, which fails.
 		served := &server{deps: unreachable, mentions: sender}
 		waited.heldFor = mentionCopyRecipient{session: "s1"}
 		served.sendCommentMention(ctx, waited)
 		served.sendCommentMention(ctx, c1)
-		// The drain gives back c1's claim, which fails, and c3, queued after the stop, is refused, and
-		// the claim it gives back fails.
 		stopMentionSender(t, stop, sender)
 		sender.enqueue(ctx, c3)
 

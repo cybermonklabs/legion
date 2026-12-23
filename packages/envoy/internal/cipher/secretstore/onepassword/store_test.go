@@ -405,16 +405,13 @@ func TestAWarmStoreAnswersItsKeptValueWhileTheServiceRefusesEverything(t *testin
 		t.Fatalf("the first Read = %q, %v; want the item's value", got, err)
 	}
 
-	// From now on the service refuses every List and Get, as it would a deleted service account.
 	fake.DenyAll("the service account was deleted")
 
-	// Control: a store that holds nothing asks the refusing service and fails at once.
 	cold := onepassword.New(fake, testVault, onepassword.Unlimited, at.Now)
 	if _, err := cold.Read(ctx, source, secretstore.ReadOptions{}); !errors.Is(err, onepassword.ErrDenied) {
 		t.Fatalf("control: a cold store's Read against a refusing service = %v; want onepassword.ErrDenied", err)
 	}
 
-	// The warm store answers its kept value inside ReadLag, with no call at all.
 	at.Advance(time.Minute)
 	calls := fake.Calls()
 	if got, err := warm.Read(ctx, source, secretstore.ReadOptions{}); err != nil || got != "the-kept-value" {
@@ -424,7 +421,6 @@ func TestAWarmStoreAnswersItsKeptValueWhileTheServiceRefusesEverything(t *testin
 		t.Fatalf("the warm Read inside ReadLag called 1Password (List %d to %d, Get %d to %d); it must answer the kept copy with no call", calls[onepasswordtest.CallList], after[onepasswordtest.CallList], calls[onepasswordtest.CallGet], after[onepasswordtest.CallGet])
 	}
 
-	// Past ReadLag the kept copy has expired, so the read asks the service and fails.
 	at.Advance(onepassword.ReadLag)
 	if got, err := warm.Read(ctx, source, secretstore.ReadOptions{}); !errors.Is(err, onepassword.ErrDenied) {
 		t.Fatalf("past ReadLag the warm Read = %q, %v; want onepassword.ErrDenied, since the kept copy has expired", got, err)

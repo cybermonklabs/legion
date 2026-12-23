@@ -60,7 +60,6 @@ func TestAStoreWriteWhoseAnswerIsLostSaysTheOutcomeIsUnknown(t *testing.T) {
 			out := describe(t, local, "API_KEY")
 			got := stored{deleted: out.DeletedDate != nil, value: c.want.value}
 			if !got.deleted {
-				// A deleted secret refuses value reads; its value is not this row's question.
 				got.value = valueOf(t, local, "API_KEY")
 			}
 			if got != c.want {
@@ -111,10 +110,6 @@ func TestAStoreWriteWhoseAnswerIsLostSaysTheOutcomeIsUnknown(t *testing.T) {
 				useStdin(t, c.stdin)
 			}
 			if c.form == "restore" {
-				// 1Password has no call that restores an archived item, so the form is refused
-				// before any write (secretstore.ErrNoRestore) and no answer can be lost: this row
-				// holds the store to that definite refusal instead, with no open outcome and no
-				// reread, since nothing was written.
 				if _, stderr, code := runSecretOn(t, store.stores(), "delete", "API_KEY"); code != 0 {
 					t.Fatalf("delete before the restore: exit %d stderr %q; want 0", code, stderr)
 				}

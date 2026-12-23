@@ -184,8 +184,6 @@ func TestBindWritesOnlyTheShadowsAStatementNames(t *testing.T) {
 			want: "-- events\nselect 'issues' as a, E'asks' as b, $q$ comments $q$ as c /* messages */ from people",
 		},
 		{
-			// PostgreSQL goes on with an E'...' string across a newline and a second quote, and
-			// reads the second part with escapes too: the literal is x' and events is a table.
 			name: "an E string that goes on after a newline",
 			sql:  "select e'x'\n'\\'' as a from events where 'y' = 'y'",
 			want: "with " + asof.Shadows(cut, "events") + "\nselect e'x'\n'\\'' as a from events where 'y' = 'y'",

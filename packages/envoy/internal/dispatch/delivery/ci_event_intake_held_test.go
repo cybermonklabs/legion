@@ -17,18 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Held messages (D6, "A held message"): a handler that holds a message writes its claim in the
-// batch, registers its work with AfterCommit and answers Held; the loop starts the work once the
-// batch commits, neither acknowledges nor hands the message back, skips a redelivered copy while it
-// is held, and caps the held messages at MaxHeld.
-
-// heldCalls counts, of one delivery, the handler's calls and the starts of the work it registered.
 type heldCalls struct {
 	calls, started, acked atomic.Int64
 }
 
-// holdingRegistry is a registry whose handler of ciTestKind holds the delivery named held with work,
-// counting on counts, and stores every other message in ci_rig_rows.
 func holdingRegistry(held string, counts *heldCalls, work func(cievents.HeldMessage)) *cievents.Registry {
 	return cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_held", &recordingCI{}, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
 		if msg.ID != held {
@@ -105,8 +97,6 @@ func TestAHeldMessageIsNeitherAckedNorNakedAndItsCopyIsSkipped(t *testing.T) {
 				}
 			}
 			if !row.progress {
-				// The control: the server does deliver a copy while the message is held, which the loop
-				// must skip; NumRedelivered counts only messages still pending, so it is read now.
 				testwait.Until(t, "a copy of the held message delivered again while it is held", func() (int, bool) {
 					info := r.consumer()
 					return info.NumRedelivered, info.NumRedelivered >= 1 && counts.acked.Load() == 0
@@ -116,8 +106,6 @@ func TestAHeldMessageIsNeitherAckedNorNakedAndItsCopyIsSkipped(t *testing.T) {
 			if took := time.Since(began); took < 5*time.Second {
 				t.Errorf("the floor passed the held message after %s, before its holder's 5 s", took)
 			}
-			// A batch rolled back calls the handler in it, and again on the redelivery; the work starts
-			// only for the batch that committed.
 			wantCalls := int64(1)
 			if row.failCommit {
 				wantCalls = 2
@@ -322,7 +310,6 @@ func TestAHeldClaimStaysPendingUntilItsAck(t *testing.T) {
 		func(_ context.Context, _ pgx.Tx, msg cievents.Message) error {
 			msg.AfterCommit(func(h cievents.HeldMessage) {
 				if starts.Add(1) == 1 {
-					// The first work outlives its intake's stop and never acknowledges.
 					<-release
 					return
 				}
@@ -367,8 +354,6 @@ func TestAHeldClaimStaysPendingUntilItsAck(t *testing.T) {
 	}
 }
 
-// refusedDuplicates sums envoy_dispatch_ci_intake_refused_total{reason="duplicate"} over every intake
-// the rig started on its registry, each of which registers a counter of its own.
 func (r *ciRig) refusedDuplicates() int {
 	total := 0
 	for _, line := range strings.Split(r.metric("envoy_dispatch_ci_intake_refused_total"), "\n") {

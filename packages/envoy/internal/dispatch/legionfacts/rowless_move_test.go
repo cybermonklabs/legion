@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-// reportedIssueWithNoRow gives the rig an issue under root that the daemon reports and that no
-// Legion role worked, moves child beneath it, and answers its key. A person files it, so it
-// carries no Legion phase work and the pass holds no stored row of it (computeKeys); the daemon's
-// `phase` of it makes it a Legion issue (legion.IsLegionIssue), so the tree rule climbs through it
-// from child to root (legion.TreeChain), and child's row records root as its tree.
 func reportedIssueWithNoRow(t *testing.T, run *consumer, root, child string) string {
 	t.Helper()
 	filed := run.at.Add(-time.Hour)
@@ -23,8 +18,6 @@ func reportedIssueWithNoRow(t *testing.T, run *consumer, root, child string) str
 	return middle
 }
 
-// computedWhole is every row a computation of the whole project answers as of the consumer's
-// clock, by issue key.
 func computedWhole(t *testing.T, run *consumer) map[string]Row {
 	t.Helper()
 	computed, _, err := ComputeProject(t.Context(), run.database.Pool, run.fixture.Project, run.at)
@@ -38,10 +31,6 @@ func computedWhole(t *testing.T, run *consumer) map[string]Row {
 	return whole
 }
 
-// storedRowsAreTheWholeComputation holds every stored row of the project to the row of whole, a
-// computation of the whole project (computedWhole), and holds the two to the same issues. what
-// names the input the pass before it read, for the failures. The write's own moment is no fact: a
-// rewrite stamps updated_at with its page's moment, which no computation answers.
 func storedRowsAreTheWholeComputation(t *testing.T, run *consumer, whole map[string]Row, what string) {
 	t.Helper()
 	stored := run.rows(t)
@@ -156,7 +145,6 @@ func TestAMovedIssueWithNoRowChangesTheRowsOfTheTreeItLeft(t *testing.T) {
 	}
 }
 
-// waitedOnChildren is the hours a row's bars hold waiting while a child worked, over every bar.
 func waitedOnChildren(row Row) float64 {
 	hours := 0.0
 	for _, bar := range row.Bars {

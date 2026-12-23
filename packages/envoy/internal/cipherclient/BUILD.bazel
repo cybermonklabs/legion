@@ -20,9 +20,6 @@ go_library(
         "signinauthority.go",
         "signinstore.go",
         "source.go",
-        # testhooks.go's //go:build cipher_test_backoff keeps it out of every configuration but the
-        # one that tag selects, //packages/envoy/cmd/cipher:cipher_test_backoff's gotags, which
-        # rules_go applies to that binary's dependencies; Gazelle reads the tag as false.
         "testhooks.go",  # keep
         "tokenfile.go",
         "tokentransport.go",
@@ -125,10 +122,6 @@ go_test(
     ],
 )
 
-# The sources of the packages of Google's auth library whose types
-# TestTheMirroredTypesAreGooglesLibrarys holds credentialFields and certificateConfig to, as its
-# credentials package, which this package's library imports, builds with them (bazel/go:srcs.bzl):
-# the test reads them from its runfiles, so it reads no module cache and runs in the sandbox.
 # keep
 go_srcs(
     name = "google_auth_srcs",
@@ -139,7 +132,6 @@ go_srcs(
     deps = ["@com_google_cloud_go_auth//credentials"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [

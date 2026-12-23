@@ -8,16 +8,12 @@ import (
 	"time"
 )
 
-// claims are the claims of a platform identity token this package reads, unverified: the client
-// holds the token it presents and reads only when it lapses and whom it names, which the auth
-// service decides for itself when the token is presented.
 type claims struct {
 	Subject string `json:"sub"`
 	Email   string `json:"email"`
 	Expiry  int64  `json:"exp"`
 }
 
-// errNotAJWT is a token whose payload this package cannot read.
 var errNotAJWT = errors.New("natscred: the token is not a JWT whose claims can be read")
 
 func claimsOf(raw string) (claims, error) {
@@ -36,7 +32,6 @@ func claimsOf(raw string) (claims, error) {
 	return read, nil
 }
 
-// expiryOf is when raw, a platform identity token, lapses, read from its 'exp' unverified.
 func expiryOf(raw string) (time.Time, error) {
 	read, err := claimsOf(raw)
 	if err != nil {

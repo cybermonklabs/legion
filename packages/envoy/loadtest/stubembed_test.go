@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 )
 
-// startStubEmbed starts a stub on a loopback port and gives back what an operator has: the https
-// endpoint Dispatch would be pointed at, and a client that trusts the certificate the stub wrote
-// as PEM, which is what SSL_CERT_FILE gives Dispatch. Nothing here trusts the stub any other way:
-// the client's root pool holds the written file and nothing else.
 func startStubEmbed(t *testing.T, key string) (endpoint string, client *http.Client) {
 	t.Helper()
 	certOut := filepath.Join(t.TempDir(), "stub-embed.pem")
@@ -56,8 +52,6 @@ func startStubEmbed(t *testing.T, key string) (endpoint string, client *http.Cli
 	return "https://" + stub.addr(), client
 }
 
-// azureClientFor is Dispatch's own Azure client pointed at the stub, built as cmd/dispatch builds
-// it for the key form of credential (cmd/dispatch/embedder.go:newEmbedder).
 func azureClientFor(t *testing.T, endpoint, key string, client *http.Client) *embed.AzureClient {
 	t.Helper()
 	azure, err := embed.NewAzure(embed.AzureConfig{
@@ -146,8 +140,6 @@ func TestRunStubEmbedRefusesWhatItCannotServe(t *testing.T) {
 // (TestACredentialOnTheCommandLineIsRefused).
 func TestStubEmbedReadsItsKeyFromAFile(t *testing.T) {
 	const key = "stub-embed-api-key"
-	// The file ends in white space, as one written with printf does (vm/vm.sh writes it on the
-	// load machine).
 	path := credentialFileAt(t, "embed-key", key+" \t\n")
 	opts, err := stubEmbedArgs([]string{"-key-file", path})
 	if err != nil {
@@ -157,8 +149,6 @@ func TestStubEmbedReadsItsKeyFromAFile(t *testing.T) {
 		t.Errorf("the key is %q, want the file's content with its trailing white space trimmed", opts.key)
 	}
 
-	// A file that cannot be read, and one that holds no credential: each refused by the flag and
-	// the path, before the port is taken.
 	absent := filepath.Join(t.TempDir(), "absent-key")
 	for _, bad := range []string{absent, credentialFileAt(t, "empty-key", " \n")} {
 		if _, err := stubEmbedArgs([]string{"-key-file", bad}); err == nil ||

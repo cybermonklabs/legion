@@ -139,7 +139,6 @@ func TestPersonOfPodRefuses(t *testing.T) {
 	}{
 		{"a token bound to no pod", func(_ rig, pod *identity.PodClaims) { pod.PodUID = "" }, podperson.ErrNotBoundToPod, "bound to no pod"},
 		{"a token the cluster no longer accepts, its pod deleted", func(r rig, _ *identity.PodClaims) {
-			// Every field but authenticated as before, so only that answer refuses it.
 			review := r.cluster.reviews[adaToken]
 			review.Authenticated = false
 			r.cluster.reviews[adaToken] = review

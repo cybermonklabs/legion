@@ -39,16 +39,12 @@ func TestGithubPushSubjectCutsARefPastTheSubjectBound(t *testing.T) {
 		t.Errorf("a 5,000-byte ref differing from another only in its last byte has subject …%q, want its own digest", tail(got))
 	}
 
-	// Distinct refs the sanitizer writes alike: the digest is of the ref, not of its segment.
 	dotted := GithubPushSubject("acme", "widgets", "branch", strings.Repeat("a.", 2500))
 	underscored := GithubPushSubject("acme", "widgets", "branch", strings.Repeat("a_", 2500))
 	if dotted == underscored {
 		t.Errorf("two refs differing only in . and _ share the subject …%q", tail(dotted))
 	}
 
-	// 4-byte runes, under the longest owner (39 characters) and repository (100) GitHub allows: the
-	// cut keeps as many whole runes as fit, so the subject is valid UTF-8 and within 3 bytes of the
-	// bound.
 	owner, repo := strings.Repeat("o", 39), strings.Repeat("r", 100)
 	runePrefix := GithubSubject(owner, repo, "push.tag.")
 	runes := GithubPushSubject(owner, repo, "tag", strings.Repeat("𝔸", 1250))
@@ -59,7 +55,6 @@ func TestGithubPushSubjectCutsARefPastTheSubjectBound(t *testing.T) {
 	}
 }
 
-// tail is the end of a subject, where a cut shows.
 func tail(subject string) string {
 	return subject[max(len(subject)-40, 0):]
 }

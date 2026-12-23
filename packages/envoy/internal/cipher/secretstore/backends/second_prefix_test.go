@@ -106,8 +106,6 @@ func TestEachStoreTakesAStandOnTheSecondPrefix(t *testing.T) {
 			case cfg.SecondPrefix() != row.second:
 				t.Fatalf("ParseConfig with %s=%s accepted it and answers %q: the store neither refuses the variable nor reads it", secretstore.SecondPrefixVariable, row.second, cfg.SecondPrefix())
 			}
-			// A store that reads one hands the grant re-checks both prefixes in its sources' own
-			// form (SourcePrefixes); with either empty, or the two the same, they count no move.
 			if prefix, second := cfg.SourcePrefixes(); prefix == "" || second == "" || prefix == second {
 				t.Fatalf("SourcePrefixes = %q, %q; a store that reads %s answers both prefixes in its sources' form, and two of them", prefix, second, secretstore.SecondPrefixVariable)
 			}

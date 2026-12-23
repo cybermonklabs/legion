@@ -40,8 +40,6 @@ func TestAVersionNumberInABodyAboveTheColumnsRangeIsRefusedNotAFault(t *testing.
 	})
 
 	t.Run("the read mark under /api/v2", func(t *testing.T) {
-		// The document mark's read_version is the same column's (writeDocumentRead), refused with
-		// the code its row declares for a value its field refuses, 400 INVALID_STATE.
 		path := "/api/v2/me/marks/document/" + plan.Artifact.ID
 		over := dispatchRequest(t, handler, http.MethodPatch, path, map[string]any{"read_version": pastTheColumn}, "alice")
 		if code, _ := refusalOf(t, over); over.Code != http.StatusBadRequest || code != "INVALID_STATE" {

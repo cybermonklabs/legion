@@ -2,10 +2,6 @@ package model
 
 import "github.com/sjawhar/envoy/internal/contracts"
 
-// keptDeliveryExpiredText is the error an attempt of Dispatch's delivery of a post to a role's
-// first holder is settled failed with when the copy the listener kept of it ended with no session
-// taking it (KeptDeliveryExpiredError): the copy's hour ended, or the role's live holder does not
-// take its delivery mode.
 const keptDeliveryExpiredText = "The Envoy listener kept this message for the role, and no session took it before the listener dropped it."
 
 // KeptDeliveryExpiredError is the error an attempt of Dispatch's delivery of a post is settled

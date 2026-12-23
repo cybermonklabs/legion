@@ -31,8 +31,6 @@ var _ = declareRoute(routeDecl{
 	Handler:    (*server).putProjectProvenSessions,
 	Successor:  successorIs(http.MethodPatch, "/projects/{key}"),
 	WriteClass: scopeProject,
-	// The answer is the project as GET /api/v1/projects lists it (project_proven_sessions.go). A
-	// bearer names its session in actor, which a caller may leave out.
 	Shape: routeShape{
 		Status: http.StatusOK, Response: model.Project{}, Request: actorInput{}, OptionalRequest: true,
 	},

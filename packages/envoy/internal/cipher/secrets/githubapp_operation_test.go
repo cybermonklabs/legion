@@ -41,7 +41,6 @@ func TestAppOperationsNeverQuoteWhatGitHubEchoes(t *testing.T) {
 		t.Fatalf("an App operation whose upstream echoed its token in the status line = %v; want ErrAppUnanswered", err)
 	}
 	if strings.Contains(err.Error(), jwt) {
-		// The error is not printed: it holds the token.
 		t.Fatal("an App operation's error quotes the App JSON Web Token its upstream echoed")
 	}
 	if !strings.Contains(err.Error(), "GET /app") {

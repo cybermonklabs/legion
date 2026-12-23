@@ -17,25 +17,19 @@ type Key struct {
 // Cache tracks recently delivered (dedupe_key, session_id) pairs to prevent
 // duplicate delivery during NATS retry storms. Thread-safe via sync.RWMutex.
 type Cache struct {
-	mu      sync.RWMutex
-	entries map[Key]entry
-	// forwards is, for each request key its recorder names (RecordForward), the newest stored
-	// copy that request's delivery made: the session it went to and the copy's sequence.
+	mu       sync.RWMutex
+	entries  map[Key]entry
 	forwards map[string]stored
 	ttl      time.Duration
 	clock    func() time.Time
 	stop     chan struct{}
 }
 
-// entry is one recorded delivery: when it was recorded, and the stream sequence of the copy it
-// stored where the recorder named one (RecordStored), 0 where it named none.
 type entry struct {
 	at       time.Time
 	sequence uint64
 }
 
-// stored is the newest stored copy one request's delivery made: the session it went to, when it
-// was recorded, and the copy's stream sequence.
 type stored struct {
 	sessionID string
 	at        time.Time

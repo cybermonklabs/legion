@@ -1,12 +1,5 @@
 package main
 
-// private_scope_test.go holds what the private rule (private_projects.go, private_frames.go) reads
-// of a session's registration on a shared listener's rig (newPrivateRig): a scope nothing recorded,
-// held as a private project's while one exists that the token does not name; a known-session store
-// that does not answer; one registration's scope, never a union; a role claim's credential; the
-// Legion agent and successor reads; the holder a claim refusal, a lapsed read, a failed holder read
-// and a role send name; a frame the readers cannot place; and a Legion entry that cannot be read.
-
 import (
 	"encoding/json"
 	"errors"
@@ -31,14 +24,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// listedCopy is a copy of the private projects that read projects private.
 func listedCopy(projects ...string) *privateProjects {
 	copied := newPrivateProjects(nil, logging.New("test"))
 	copied.recordRead(projects, "")
 	return copied
 }
 
-// rawPut writes fields as key's value in bucket past every store, as a writer of another build does.
 func rawPut(t *testing.T, rig *privateRig, bucket, key string, fields map[string]any) {
 	t.Helper()
 	kv, err := rig.harness.client.JS().KeyValue(bucket)
@@ -54,8 +45,6 @@ func rawPut(t *testing.T, rig *privateRig, bucket, key string, fields map[string
 	}
 }
 
-// rewriteWithout writes key's value in bucket again without the keys drop names, as a write of an
-// earlier build, which knows none of them, leaves it.
 func rewriteWithout(t *testing.T, rig *privateRig, bucket, key string, drop ...string) {
 	t.Helper()
 	kv, err := rig.harness.client.JS().KeyValue(bucket)
@@ -76,8 +65,6 @@ func rewriteWithout(t *testing.T, rig *privateRig, bucket, key string, drop ...s
 	rawPut(t, rig, bucket, key, fields)
 }
 
-// registerScoped records each of sessionIDs as having last registered as principal with a token
-// listing projects, as the registration route records a session, and waits for the store's copy.
 func registerScoped(t *testing.T, known *session.KnownSessions, principal string, projects []string, sessionIDs ...string) {
 	t.Helper()
 	for _, sessionID := range sessionIDs {
@@ -95,7 +82,6 @@ func registerScoped(t *testing.T, known *session.KnownSessions, principal string
 	}
 }
 
-// storedOn reports whether the stream holds a message on sessionID's agent subject.
 func storedOn(t *testing.T, rig *privateRig, sessionID string) bool {
 	t.Helper()
 	_, err := rig.harness.client.JS().GetLastMsg(bus.Stream, contracts.LegacyAgentSubject(sessionID))
@@ -820,8 +806,6 @@ func TestASendHeldToThePrivateRuleIsRetriedWhileTheTargetsLegionEntryCannotBeRea
 	}
 }
 
-// privateProjectsRequests counts the requests of the private-projects bucket the server's trace
-// shows connection cid sent, refused or not.
 func privateProjectsRequests(trace string, cid uint64) int {
 	connection, stream := fmt.Sprintf(" cid:%d ", cid), "KV_"+bus.PrivateProjectsBucket
 	count := 0

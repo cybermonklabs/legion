@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The seed of TestTheBlockBatchAnswersTheSameRowsWithItsLookupsMaterializedOrNot: materializedIssues
-// issues, each with one document, and materializedProjectDocs documents of the project itself,
-// each at materializedVersions versions with materializedBlocksPerVersion block rows naming no
-// node changed at each version. Version 1 of each document has its artifact.version event, version
-// 2 two of them (the lookup answers the newer), and version 3 none, beside a decoy: an
-// artifact.version event naming the document and that version, written to another issue's log,
-// which the lookup's owner clause leaves out.
 const (
 	materializedIssues           = 6
 	materializedProjectDocs      = 3
@@ -82,10 +75,6 @@ func TestTheBlockBatchAnswersTheSameRowsWithItsLookupsMaterializedOrNot(t *testi
 	}
 }
 
-// walkBlockRows walks the block rows naming no node with statement, BlockRowsStatement or a
-// variant of it, from the empty address in batches of batch, as readBlockRows reads them, in one
-// transaction under plan_cache_mode mode, and answers each row it read as text, batch by batch.
-// pgx prepares the statement, so force_generic_plan plans it once for every batch.
 func walkBlockRows(t *testing.T, pool *store.Pool, statement, mode string, batch int) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -124,7 +113,6 @@ func walkBlockRows(t *testing.T, pool *store.Pool, statement, mode string, batch
 	}
 }
 
-// firstDifference describes where two walks first part.
 func firstDifference(want, got []string) string {
 	for i := range min(len(want), len(got)) {
 		if want[i] != got[i] {
@@ -134,8 +122,6 @@ func firstDifference(want, got []string) string {
 	return fmt.Sprintf("  %d rows against %d", len(got), len(want))
 }
 
-// seedMaterializedWalk writes the seed TestTheBlockBatchAnswersTheSameRowsWithItsLookupsMaterializedOrNot
-// reads (the constants above say what it holds) and analyzes the tables its statement plans over.
 func seedMaterializedWalk(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	ctx := context.Background()
@@ -166,8 +152,6 @@ func seedMaterializedWalk(t *testing.T, pool *store.Pool) {
 			select a.id, 'b' || v || '-' || k, a.ref_key || '#b' || v || '-' || k, 'paragraph', '', 'Block ' || v || '-' || k, v, now()
 			from artifacts a cross join generate_series(1, $1::int) v cross join generate_series(1, $2::int) k
 			where a.project_key = 'BMT'`, []any{materializedVersions, materializedBlocksPerVersion}},
-		// Version 1 one event, version 2 two, version 3 none, each in the log of the document's
-		// owner: its issue's, or the document's own where it belongs to the project alone.
 		{"record versions 1 and 2's artifact.version events", `
 			insert into events (issue_key, artifact_id, seq, type, actor, payload, notify)
 			select a.issue_key, case when a.issue_key is null then a.id end, recorded.seq, 'artifact.version',

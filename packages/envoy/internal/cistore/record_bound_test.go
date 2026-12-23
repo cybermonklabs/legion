@@ -48,7 +48,6 @@ func TestACommitRecordRefusesACheckPastItsBoundsAndNeverSettles(t *testing.T) {
 				sha    = "abcdef1234567890abcdef1234567890abcdef12"
 			)
 
-			// A job name at the envelope text cap.
 			name := func(i int) string { return fmt.Sprintf("%s%04d", strings.Repeat(tc.char, 2044), i) }
 			recorded := 0
 			var refused error
@@ -65,7 +64,6 @@ func TestACommitRecordRefusesACheckPastItsBoundsAndNeverSettles(t *testing.T) {
 				t.Fatalf("after %d checks the store answered %v, want a check past the %s's bound refused with bus.ErrTooLarge", recorded, refused, tc.bound)
 			}
 
-			// Read through the bucket's jetstream handle, whose Get takes the test's deadline.
 			entry, err := store.watcher.KV().WatchHandle().Get(testnats.Context(t), Key(owner, repo, number, sha))
 			if err != nil {
 				t.Fatalf("read the record: %v", err)
@@ -80,7 +78,6 @@ func TestACommitRecordRefusesACheckPastItsBoundsAndNeverSettles(t *testing.T) {
 			if !stored.Overflowed || len(stored.Checks) != recorded {
 				t.Fatalf("record overflowed=%v with %d checks, want overflowed with the %d it recorded", stored.Overflowed, len(stored.Checks), recorded)
 			}
-			// Every check the store accepted still settles in one publish.
 			accepted := stored
 			accepted.Overflowed = false
 			settlement, err := settlementSize(accepted)
@@ -100,7 +97,6 @@ func TestACommitRecordRefusesACheckPastItsBoundsAndNeverSettles(t *testing.T) {
 	}
 }
 
-// failingPub fails every publication with err and counts them.
 type failingPub struct {
 	err      error
 	mu       sync.Mutex
@@ -128,7 +124,6 @@ func TestASettlementNATSRefusesIsNotPublishedAgain(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	store := openStore(t, conn)
-	// NATS refuses a settlement it cannot take whole.
 	pub := &failingPub{err: fmt.Errorf("publish: %w", bus.ErrTooLarge)}
 	const (
 		owner  = "example-org"

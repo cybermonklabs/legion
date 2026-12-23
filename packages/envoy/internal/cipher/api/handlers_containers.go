@@ -128,8 +128,6 @@ func (s *server) writePersonContainer(w http.ResponseWriter, r *http.Request, cr
 	var body containerBody
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBodyBytes))
 	decoder.DisallowUnknownFields()
-	// The decoder's own error can quote the body, which holds the credential, so the refusal is
-	// fixed text.
 	if decoder.Decode(&body) != nil || decoder.More() {
 		writeError(w, http.StatusBadRequest, "CONTAINER_BODY", "the body is one JSON object of the string fields value, the credential, and tier, optional")
 		return
@@ -159,8 +157,6 @@ func (s *server) writePersonContainer(w http.ResponseWriter, r *http.Request, cr
 	slog.Info("broker: person container written", "person", operator, "name", name, "created", created, "tier", tier)
 	lk, err := s.refreshAndTell(r.Context(), name, nil)
 	if err == nil && kind.Type == policy.TypeGitHubApp && lk.Reason == policy.ReasonGitHubAppByName {
-		// A dotted App is served through its access words, never by its own name, so the answer
-		// is its first word's (policy.ReasonGitHubAppByName).
 		lk, err = s.deps.Policy.RefreshOne(r.Context(), name+"."+policy.AccessWords()[0])
 	}
 	resp := containerResponse{Name: name, Created: created, Tier: tier}
@@ -261,9 +257,6 @@ func (s *server) storeContainer(w http.ResponseWriter, r *http.Request, writer s
 		return false, false
 	}
 	retag := !tagsHold(held.Tags, kind.Tags(operator, tier, held.Tags[policy.TagRequesters]))
-	// A move from human to agent tier stores the value before the retag, and every other change
-	// retags first, so a failure between the two calls leaves no value at a looser tier than the
-	// one it was stored at or asked for.
 	valueFirst := held.Tags[policy.TagTier] == policy.TierHuman && tier == policy.TierAgent
 	if retag && !valueFirst && !retagContainer(ctx, w, writer, id, name, operator, kind, tier, held, "") {
 		return false, false

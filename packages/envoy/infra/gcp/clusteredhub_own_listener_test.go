@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// clusteredRender is everything a hub registered, one line per registration, sorted: its type,
-// name, parent, provider, dependencies and property dependencies, each sorted, and its inputs as
-// JSON with sorted keys. Two renders are equal exactly when the two hubs registered the same
-// resources with the same inputs, whatever order the SDK's goroutines registered them in.
 func clusteredRender(t *testing.T, m *pulumitest.Mocks) string {
 	t.Helper()
 	var lines []string
@@ -48,12 +44,6 @@ func clusteredRender(t *testing.T, m *pulumitest.Mocks) string {
 	return strings.Join(lines, "\n")
 }
 
-// listenerCredentialProblem is what is wrong with a listener container's environment for a
-// listener that requires a credential, "" when nothing is: it must carry the token check the
-// resolver renders, ENVOY_OIDC_ISSUER, ENVOY_OIDC_AUDIENCE and ENVOY_OIDC_ACCOUNTS with the
-// fixture's values and accounts, and none of ENVOY_API_ALLOW_UNAUTHENTICATED, which would let a
-// listener with no bearer serve /v1 with no credential, ENVOY_ALLOWED_HOSTS, which a listener that
-// requires a bearer never reads, or ENVOY_API_TOKEN, a shared bearer no caller is given.
 func listenerCredentialProblem(env map[string]any, accounts string) string {
 	for _, want := range [][2]string{
 		{"ENVOY_OIDC_ISSUER", clusteredListenerIssuer},
@@ -72,8 +62,6 @@ func listenerCredentialProblem(env map[string]any, accounts string) string {
 	return ""
 }
 
-// withoutListenerDeployment is a clusteredRender with the listener's Deployment taken out, and how
-// many lines that took out.
 func withoutListenerDeployment(render string) (string, int) {
 	var kept []string
 	removed := 0

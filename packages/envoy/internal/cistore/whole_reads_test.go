@@ -168,8 +168,6 @@ func TestAVerifyAnswerWhoseLeaderRecordDoesNotCarryTheWaitedClaimPublishesNothin
 		t.Run(row.name, func(t *testing.T) {
 			fake := verifyFake()
 			s, _, z, pub, writer := answeredVerifyWait(t, fake)
-			// The cache stops following the bucket, so its row keeps the claim the leader's record
-			// loses.
 			s.StopWatch()
 			st, revision := recordRunsStored(t, s)
 			original := waitFor(st, fake.Now().UnixMilli())

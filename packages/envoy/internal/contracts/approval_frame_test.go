@@ -8,9 +8,6 @@ import (
 	"testing"
 )
 
-// approvalEvents is each event of packages/contracts/fixtures/approval-readers/events.json, the
-// artifact.* events Dispatch's own event log answered (api's
-// TestTheApprovalReaderFixturesAreThisBuildsAnswers), by scenario.
 func approvalEvents(t *testing.T) map[string]json.RawMessage {
 	t.Helper()
 	data, err := os.ReadFile("../../../contracts/fixtures/approval-readers/events.json")
@@ -24,7 +21,6 @@ func approvalEvents(t *testing.T) map[string]json.RawMessage {
 	return events
 }
 
-// withPayloadMember is event with member set to value in its payload.
 func withPayloadMember(t *testing.T, event json.RawMessage, member string, value json.RawMessage) []byte {
 	t.Helper()
 	var frame map[string]json.RawMessage

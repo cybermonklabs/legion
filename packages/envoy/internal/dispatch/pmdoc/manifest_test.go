@@ -119,8 +119,6 @@ func TestTheManifestNamesEveryNodeAndMarkThisPackageKnows(t *testing.T) {
 func TestAnElementThisBuildReadsButCannotCreateIsReadAndNeverCreated(t *testing.T) {
 	const markdown = ":::future{#future-1}\nBody.\n:::\n"
 	shipped := SchemaVersion()
-	// The build that stages future without creating it reads it from the version above the shipped
-	// manifest and creates it from the one after that (UseStagedBlockForTest), which the refusal names.
 	instruction := fmt.Sprintf("Remove it from your markdown, or write it again once Dispatch serves block schema version %d, the version that creates it", shipped+2)
 	refusesFuture := func(t *testing.T, what string, err error) {
 		t.Helper()
@@ -129,10 +127,6 @@ func TestAnElementThisBuildReadsButCannotCreateIsReadAndNeverCreated(t *testing.
 		}
 	}
 
-	// The build that stages future reads one version above the shipped manifest, so it also creates
-	// each element the shipped manifest reads and creates only from that version. Its R where future
-	// is not creatable is so the R of the shipped manifest with its version raised by one, which
-	// future, read only, leaves as it is.
 	restoreRaised, err := UseManifestForTest(manifestAheadForTest(t, func(*BlockSchema, int) {}))
 	if err != nil {
 		t.Fatalf("install the shipped manifest raised to version %d: %v", shipped+1, err)
@@ -288,8 +282,6 @@ func TestAdmitDeclared(t *testing.T) {
 	}
 }
 
-// manifestAsOf is the embedded manifest as the build of an earlier release read it
-// (ManifestAsOfForTest), failing t where it cannot be built.
 func manifestAsOf(t *testing.T, version int) []byte {
 	t.Helper()
 	encoded, err := ManifestAsOfForTest(version)
@@ -559,7 +551,6 @@ func TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 //
 //nolint:paralleltest // it installs the process-wide manifest at each version from N-1 to 19.
 func TestThePlanRoleIsReadAtNAndCreatedFromALaterVersion(t *testing.T) {
-	// n is the first version that reads plan_role, and creates the version that writes it.
 	const n, creates = 13, 19
 	const markdown = ":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n\n- one\n- two\n:::\n"
 	element := Element{Kind: TypedBlockElement, Name: "plan_role"}
@@ -636,7 +627,6 @@ func TestTheTaskOwnerIsReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 //
 //nolint:paralleltest // it installs the process-wide manifest at each version from N-1 to 19.
 func TestCheckBranchesAreReadAtNAndCreatedFromALaterVersion(t *testing.T) {
-	// n is the first version that reads branches, and creates the version that writes it.
 	const n, creates = 18, 19
 	const markdown = ":::check{#c1 branches=\"legion/ACME-1-p1\"}\nCheck the part.\n:::\n"
 	element := Element{Kind: AttributeElement, Block: "check", Name: "branches"}
@@ -650,16 +640,6 @@ func TestTheShippedSchemaCanCreateTaskOwner(t *testing.T) {
 	}
 }
 
-// requireReadFromAndWrittenFrom holds element to being read from manifest version since and
-// created from creatable, and answers the document a build at creatable-1 reads markdown as.
-// markdown is a document that holds element, and more is what a write adds beside it. A build at
-// each version from since to creatable-1 reads markdown, refuses to write it into no document,
-// saying it reads element but cannot write it yet, and writes more beside it into the document
-// markdown is. A build at creatable writes markdown into no document. A build at since-1 does not
-// declare element, refuses markdown as an element it does not know, naming it, and reads the
-// stored document markdown is as one (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT). Each
-// build is the embedded manifest as of its version (manifestAsOf). It puts back the manifest it
-// found.
 func requireReadFromAndWrittenFrom(t *testing.T, element Element, since, creatable int, markdown, more string) *Node {
 	t.Helper()
 	if versions, declared := element.Versions(); !declared || versions.Since != since || versions.CreatableSince != creatable {
@@ -717,8 +697,6 @@ func requireReadFromAndWrittenFrom(t *testing.T, element Element, since, creatab
 	return stored
 }
 
-// planTaskWithoutMerges is a plan task that holds no merges, and planTaskWithMerges is the same
-// plan task carrying merges=value.
 const planTaskWithoutMerges = ":::plan_task{#a steps=\"implementer\"}\nDo it.\n:::\n"
 
 func planTaskWithMerges(value string) string {
@@ -829,8 +807,6 @@ func TestThisBuildCreatesTheDecisionGroupAndTheFiveElementsOf19(t *testing.T) {
 	t.Parallel()
 	version := SchemaVersion()
 	decisionGroup := BlockElementVersions{Since: 12, CreatableSince: 15}
-	// want is the version from which this build reads each element and the one from which it
-	// creates it.
 	want := map[Element]BlockElementVersions{
 		{Kind: TypedBlockElement, Name: "decision"}:                 decisionGroup,
 		{Kind: TypedBlockElement, Name: "reading"}:                  decisionGroup,
@@ -886,8 +862,6 @@ func TestThisBuildCreatesTheDecisionGroupAndTheFiveElementsOf19(t *testing.T) {
 	}
 }
 
-// checkWithoutCIRepo is a check CI proves that names no repository, and checkWithCIRepo is the same
-// check naming the repository acme/widgets in ci_repo.
 const (
 	checkWithoutCIRepo = ":::check{#k ci_check=\"go-checks\" negative_control=\"Break the build and watch this fail.\"}\nThe build passes.\n:::\n"
 	checkWithCIRepo    = ":::check{#k ci_check=\"go-checks\" ci_repo=\"acme/widgets\" negative_control=\"Break the build and watch this fail.\"}\nThe build passes.\n:::\n"
@@ -901,7 +875,6 @@ const (
 //
 //nolint:paralleltest // it installs the process-wide manifest at two versions.
 func TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack(t *testing.T) {
-	// reads is the first version that reads ci_repo, and creates the version that writes it.
 	const reads, creates = 14, 19
 	attribute := Element{Kind: AttributeElement, Block: "check", Name: "ci_repo"}
 	if versions, declared := attribute.Versions(); !declared || versions != (BlockElementVersions{Since: reads, CreatableSince: creates}) {
@@ -1011,10 +984,6 @@ func TestATestProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	}
 }
 
-// storeManifestAhead is the manifest a store one version ahead of this build holds: the
-// embedded one with its version raised by one and change applied to it. The build installs it
-// through Install, which reads it as asOfVersion leaves it, so each case here is a rollback -
-// the store migrated by a newer release, the pod carrying the one before it.
 func storeManifestAhead(t *testing.T, change func(value *BlockSchema, ahead int)) BlockSchema {
 	t.Helper()
 	var value BlockSchema
@@ -1027,8 +996,6 @@ func storeManifestAhead(t *testing.T, change func(value *BlockSchema, ahead int)
 	return value
 }
 
-// changeManifestAttribute applies change to the schema of the attribute named attribute of
-// typed block block, and fails the test where value declares no such attribute.
 func changeManifestAttribute(t *testing.T, value *BlockSchema, block, attribute string, change func(*BlockAttributeSchema)) {
 	t.Helper()
 	for typeIndex := range value.Types {
@@ -1045,9 +1012,6 @@ func changeManifestAttribute(t *testing.T, value *BlockSchema, block, attribute 
 	t.Fatalf("the manifest declares no attribute %q of typed block %q", attribute, block)
 }
 
-// installStoreManifest installs value as the server installs what it read from the store, and
-// puts this build's own manifest back when the test ends. The manifest is the whole process's
-// (active), so a test that calls this runs alone (runsAlone).
 func installStoreManifest(t *testing.T, value BlockSchema) error {
 	t.Helper()
 	runsAlone(t)
@@ -1056,12 +1020,6 @@ func installStoreManifest(t *testing.T, value BlockSchema) error {
 	return Install(value)
 }
 
-// runsAlone makes the testing package refuse t as a parallel test, now and later: t.Setenv fails
-// a test that has called t.Parallel, or whose parent has, and t.Parallel fails a test that has
-// called t.Setenv. Every helper that swaps the process-wide manifest or block schema calls it, so
-// a test that swaps either cannot run beside the tests that read it, and cannot restore it out of
-// order with another swapper (pmdoctest.UseBlockSchema keeps the same rule). Nothing reads the
-// variable.
 func runsAlone(t testing.TB) {
 	t.Helper()
 	t.Setenv("PMDOC_TEST_SWAPS_THE_BLOCK_SCHEMA", "1")
@@ -1103,8 +1061,6 @@ func TestAnEnumDefaultANewerStoreMovedInstallsAsThisBuildsOwn(t *testing.T) {
 	if installed.Default != own {
 		t.Errorf("the installed default of %s is %v, want this build's own %v", attribute, installed.Default, own)
 	}
-	// What the default decides: a block whose markdown writes no value reads it, so a build
-	// that installed a default it cannot name would answer one its own readers refuse.
 	read, err := Parse(":::" + block + "{#b-c1}\nBody.\n:::\n")
 	if err != nil {
 		t.Fatalf("parse a %s that writes no %s: %v", block, attribute, err)
@@ -1154,8 +1110,6 @@ func TestABlockAttributeWhoseTargetsANewerStoreAllAddsIsNotInstalled(t *testing.
 	if kinds := LinkKinds(); slices.Contains(kinds, attribute) {
 		t.Errorf("the installed link kinds are %v, want %q left out with the attribute that makes it", kinds, attribute)
 	}
-	// The tree a newer release stored, built here rather than parsed: markdown holding an
-	// attribute no installed manifest declares is refused before a tree exists.
 	stored := &Node{Type: "doc", Children: []*Node{{
 		Type:     block,
 		Attrs:    Attrs{BlockID: Some("b-c1"), Block: BlockValues{attribute: "dispatch://CORE-1/spec#b-x"}},
@@ -1249,8 +1203,6 @@ func TestPlanTaskSkillsAndDocsAreLists(t *testing.T) {
 	}
 }
 
-// planTaskSizeCreatableSince is the version from which a build creates plan_task's size: 19, the
-// version that writes it, with check's branches.
 const planTaskSizeCreatableSince = 19
 
 // plan_task's size is read from version 16, N, and created from planTaskSizeCreatableSince, the
@@ -1346,7 +1298,6 @@ func TestPlanTaskSizeIsWholeMinutes(t *testing.T) {
 	} {
 		for _, value := range values {
 			if name == "size" {
-				// Character references carry a line ending through the directive reader.
 				value = escapeDirectiveAttribute(value)
 			}
 			markdown := ":::plan_task{#task " + name + "=\"" + value + "\"}\nBody.\n:::\n"
@@ -1506,9 +1457,6 @@ func TestThisBuildReadsAStoredSizeInBothForms(t *testing.T) {
 	}
 }
 
-// sizeWritesRefused is each size a write of the build that creates plan_task's size refuses: a
-// unit (90m, 1h30m, 2d), a fraction, a sign, zero and more than 10,000. A build before the raise
-// takes 90m, 1h30m and 0 (TestAWriteBeforeTheRaiseSetsASizeAsTheReleaseBeforeWritesIt).
 var sizeWritesRefused = []string{"90m", "1h30m", "2d", "1.5", "+5", "-5", "0", "10001"}
 
 // This build creates plan_task's size, so a write that sets or changes one takes it only as a
@@ -1556,8 +1504,6 @@ func TestAWriteSetsOrChangesASizeOnlyAsAnIntegerFrom1To10000(t *testing.T) {
 				t.Errorf("%s with size=%q = %v, want ErrSchema ending %q", what, written, err, sizeRefusal)
 			}
 		}
-		// A value that is a JSON number (0, 10001, 1.5, -5) is given as that number, and every other
-		// (90m, 1h30m, 2d, +5) as a JSON string.
 		var value any = written
 		var count float64
 		if json.Unmarshal([]byte(written), &count) == nil {
@@ -1740,10 +1686,6 @@ func TestAStoredPlanTaskSizeIsKeptBeforeTheRaise(t *testing.T) {
 	}
 }
 
-// releaseBeforeSizes is each size a write of the version-16 build of the release before
-// (legion-envoy-v37.0.0) takes, in its grammar of whole hours and minutes, and the minutes it
-// stores (its minutes-attribute-values.json, "valid"), with the plain count this build's own
-// renderings and the build that creates size write.
 var releaseBeforeSizes = []struct {
 	written string
 	minutes float64
@@ -1753,8 +1695,6 @@ var releaseBeforeSizes = []struct {
 	{"90", 90}, {"0", 0},
 }
 
-// releaseBeforeRefusedSizes is each size that build's write refuses (its "invalid" rows, but
-// "45", the plain count this build takes), with spellings no build takes.
 var releaseBeforeRefusedSizes = []string{
 	"1d", "1d2h", "", " ", "1.5h", "0.5m", "-1m", "+1h", "1H", "1m2h", "1h 30m", "45m\n", "NaNm",
 	"Infinitym", "1e2m", "9007199254740992m", "150119987579017h", "150119987579016h32m",
@@ -1879,7 +1819,6 @@ func TestAFragmentBesideARepeatedSizedIDKeepsASizeEitherHolderHolds(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	// An accept splices its replacement over its suggestion's quote: here the copy's whole text.
 	quote, err := FindQuote(live, "Copy.", nil, nil)
 	if err != nil {
 		t.Fatal(err)

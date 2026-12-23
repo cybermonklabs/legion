@@ -159,9 +159,7 @@ func TestLoadBuiltKeepsTheMarkerChecks(t *testing.T) {
 func TestExecNonTransactionalRefusesWhatLoadRefuses(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, sql string
-		// relations are the relations the statement would make if it ran, and dropped the
-		// indexes it would drop, which the row makes first.
+		name, sql          string
 		relations, dropped []string
 	}{
 		{"two statements", "create index concurrently if not exists things_kind on things (kind); create table leaked (id integer);", []string{"things_kind", "leaked"}, nil},
@@ -235,8 +233,6 @@ func TestExecNonTransactionalRefusesWhatLoadRefuses(t *testing.T) {
 	})
 }
 
-// connect opens one connection to url and closes it when t ends. The URL is the caller's, since
-// testpg.URL makes a database of its own at each call and a test's two connections share one.
 func connect(t *testing.T, ctx context.Context, url string) *pgx.Conn {
 	t.Helper()
 	conn, err := pgx.Connect(ctx, url)
@@ -247,17 +243,6 @@ func connect(t *testing.T, ctx context.Context, url string) *pgx.Conn {
 	return conn
 }
 
-// goUntilCleanup runs f on a goroutine of its own under a context that t's cleanup cancels, and
-// returns where f's result comes. The cleanup then waits for f to return. Cleanups run
-// last-registered first, so a connection that f uses and that the test opened before this call
-// (connect, whose cleanup closes it) is closed only once f is done with it, however the test ends:
-// a test that fails while f still runs would otherwise close the connection under it, which pgx
-// does not allow and the race detector reports. f must end when its context ends: where f waits
-// for something an earlier-registered cleanup releases, the two cleanups deadlock, so register
-// that one after this call. The cleanup's wait for f has no bound of its own, and takes no
-// testwait wait as the package's other cleanups do: a testwait wait asks once and fails after a
-// test has given up, and the cleanups behind this one would then close f's connection while f is
-// still returning from its cancel, which is the race this helper removes.
 func goUntilCleanup[T any](t testing.TB, ctx context.Context, f func(context.Context) T) <-chan T {
 	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
@@ -350,14 +335,12 @@ func TestExecNonTransactionalBuildsAnIndexAndRestoresTimeout(t *testing.T) {
 	if _, err := admin.Exec(ctx, "create role "+group+"; create role "+other+" in role "+group); err != nil {
 		t.Fatal(err)
 	}
-	// Registered before conn connects, so conn closes first.
 	t.Cleanup(func() {
 		if _, err := admin.Exec(context.Background(), "drop role "+other+", "+group); err != nil {
 			t.Errorf("drop the test's roles: %v", err)
 		}
 	})
 	conn := connect(t, ctx, url)
-	// format writes into the event trigger's body the values that conn reads now, when it is new.
 	if _, err := conn.Exec(ctx, `create table things (kind text);
 		create schema x;
 		do $do$ begin
@@ -388,7 +371,6 @@ func TestExecNonTransactionalBuildsAnIndexAndRestoresTimeout(t *testing.T) {
 	if err := ExecNonTransactional(ctx, conn, migration, nil); err != nil {
 		t.Fatalf("idempotent retry: %v", err)
 	}
-	// The session's search_path is x again, so the index's name carries its schema.
 	var valid bool
 	if err := conn.QueryRow(ctx, "select indisvalid from pg_index where indexrelid = 'public.things_kind'::regclass").Scan(&valid); err != nil || !valid {
 		t.Fatalf("index valid = %v, %v", valid, err)
@@ -416,9 +398,6 @@ func TestExecNonTransactionalBuildsAnIndexAndRestoresTimeout(t *testing.T) {
 	}
 }
 
-// relation is one relation of pg_class as indexState read it: its oid, whether it is an index,
-// whether that index is valid and the table it is on. The zero relation is no relation of that
-// name at all, since pg_class never gives a relation oid 0.
 type relation struct {
 	OID   uint32
 	Index bool
@@ -426,8 +405,6 @@ type relation struct {
 	Table string
 }
 
-// indexState reads the one relation of the given name in the public schema, the zero relation
-// when there is none.
 func indexState(t *testing.T, ctx context.Context, conn *pgx.Conn, name string) relation {
 	t.Helper()
 	var got relation
@@ -458,14 +435,10 @@ func indexMigration() Migration {
 	return Migration{Name: "0001_index.up.sql", SQL: "create index concurrently if not exists things_kind on things (kind)", NonTransactional: true}
 }
 
-// uniqueIndexMigration is indexMigration's build of things_kind made unique.
 func uniqueIndexMigration() Migration {
 	return Migration{Name: "0001_unique.up.sql", SQL: "create unique index concurrently if not exists things_kind on things (kind)", NonTransactional: true}
 }
 
-// indexUnique reads whether the index of the given name in the public schema is unique, which
-// indexState does not read: its fixtures compare the INVALID unique index leaveInvalidIndex makes
-// with relations that carry no uniqueness.
 func indexUnique(t *testing.T, ctx context.Context, conn *pgx.Conn, name string) bool {
 	t.Helper()
 	var unique bool
@@ -476,8 +449,6 @@ func indexUnique(t *testing.T, ctx context.Context, conn *pgx.Conn, name string)
 	return unique
 }
 
-// refusesADuplicate inserts a row of things whose kind is already there and reports whether
-// Postgres refused it as a unique violation, which only a unique index on kind gives.
 func refusesADuplicate(t *testing.T, ctx context.Context, conn *pgx.Conn, kind string) bool {
 	t.Helper()
 	_, err := conn.Exec(ctx, "insert into things values ($1)", kind)
@@ -488,13 +459,10 @@ func refusesADuplicate(t *testing.T, ctx context.Context, conn *pgx.Conn, kind s
 	return err != nil
 }
 
-// dropMigration is the marked concurrent drop of things_kind, the index indexMigration builds.
 func dropMigration() Migration {
 	return Migration{Name: "0002_drop.up.sql", SQL: "drop index concurrently if exists things_kind", NonTransactional: true}
 }
 
-// leaveInvalidIndex leaves a real INVALID index of the given name on the given table, the way a
-// failed concurrent build does: a UNIQUE concurrent build over duplicate rows fails at once.
 func leaveInvalidIndex(t *testing.T, ctx context.Context, conn *pgx.Conn, name, table, column string) relation {
 	t.Helper()
 	if _, err := conn.Exec(ctx, "create unique index concurrently "+name+" on "+table+" ("+column+")"); err == nil {
@@ -532,16 +500,12 @@ func TestExecNonTransactionalRebuildsAfterATimedOutBuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A write holds a snapshot the concurrent build must wait for, without conflicting with the
-	// build's own SHARE UPDATE EXCLUSIVE: the build waits and is cancelled at lock_timeout.
 	if _, err := tx.Exec(ctx, "insert into things values ('x')"); err != nil {
 		t.Fatal(err)
 	}
 	migration := indexMigration()
 	fake := clocktest.New(time.Unix(0, 0).UTC())
 	start := fake.Now()
-	// errs holds each attempt's error. The retry's goroutine appends to it, and this one reads it
-	// once the armed pause, or the retry's return, says that attempt is done.
 	var errs []error
 	done := goUntilCleanup(t, ctx, func(ctx context.Context) error {
 		return Locking{Clock: fake}.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
@@ -559,7 +523,6 @@ func TestExecNonTransactionalRebuildsAfterATimedOutBuild(t *testing.T) {
 		t.Fatalf("attempts before the pause = %d, want 1", len(errs))
 	}
 	got := indexState(t, ctx, conn, "things_kind")
-	// The oid is the leftover's, read here and compared after the rebuild.
 	if want := (relation{OID: got.OID, Index: true, Table: "things"}); got != want {
 		t.Fatalf("after attempt 1: things_kind = %+v, want %+v", got, want)
 	}
@@ -607,8 +570,6 @@ func TestExecNonTransactionalRebuildsAUniqueIndexAfterAnInterruptedBuild(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The write's lock on things conflicts with none the build takes, and the build waits for the
-	// write to end before it reads the table, so lock_timeout cancels the build in that wait.
 	if _, err := tx.Exec(ctx, "insert into things values ('x')"); err != nil {
 		t.Fatal(err)
 	}
@@ -675,7 +636,6 @@ func TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		locking Locking
-		// givesUp says the row's build bound ends before the test lets the holder go.
 		givesUp bool
 	}{
 		{"the zero Locking", Locking{}, false},
@@ -701,8 +661,6 @@ func TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout(t *testing.T) {
 				_, err := observer.Exec(ctx, "select pg_cancel_backend($1)", holderPID)
 				return err
 			}
-			// Registered after connect's, so it runs before the observer's and the holder's
-			// connections close; it lets go a holder the row did not let go itself.
 			t.Cleanup(func() {
 				if err := release(context.Background()); err != nil {
 					t.Errorf("let the holder go: %v", err)
@@ -725,10 +683,6 @@ func TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout(t *testing.T) {
 				return *xmin, true
 			})
 			migration := indexMigration()
-			// The control row's watch must read the build's wait inside its 5 s, which Postgres
-			// ends on the wall clock: its connections are opened before the build, so no dial
-			// falls inside that window, and each is traced (lockWaitReadings), so the row requires
-			// the error to name the wait exactly where a reading returned it.
 			locking := row.locking
 			readings := &lockWaitReadings{}
 			if row.givesUp {
@@ -817,7 +771,6 @@ func TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout(t *testing.T) {
 			if want := "(the index build's 5s)"; !strings.Contains(err.Error(), want) {
 				t.Errorf("error %q does not name the build's bound as %q", err, want)
 			}
-			// A lower bound only: load lengthens the wait, so this cannot flake.
 			if waited < locking.IndexBuildTimeout {
 				t.Errorf("the build gave up after %s, want at least its %v", waited, locking.IndexBuildTimeout)
 			}
@@ -853,8 +806,7 @@ func TestAWatchConnIsWhereTheLockWatchReads(t *testing.T) {
 	t.Parallel()
 	errNoConnection := errors.New("no connection for the lock watch")
 	for _, row := range []struct {
-		name string
-		// gives says WatchConn gives a connection rather than answer errNoConnection.
+		name  string
 		gives bool
 	}{
 		{"a connection it gives", true},
@@ -873,18 +825,10 @@ func TestAWatchConnIsWhereTheLockWatchReads(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// A write holds a snapshot the concurrent build must wait for, as in
-			// TestExecNonTransactionalRebuildsAfterATimedOutBuild.
 			if _, err := writing.Exec(ctx, "insert into things values ('x')"); err != nil {
 				t.Fatal(err)
 			}
 			writerPID := writer.PgConn().PID()
-			// gave counts the connections WatchConn gave, released the releases of them, and
-			// releasedOpen names each release of a connection still open. The watch's goroutine
-			// and then the diagnosis, once the watch has stopped, call them. The connections are
-			// opened before the build, so no dial falls inside its 2 s, and each is traced
-			// (lockWaitReadings): a reading on a loaded database can land after the build gave up,
-			// and the row requires the error to name the wait exactly where a reading returned it.
 			var mu sync.Mutex
 			var gave, released int
 			var releasedOpen []uint32
@@ -993,7 +937,6 @@ func TestExecNonTransactionalDropsTheLeftoverOfAKilledBuild(t *testing.T) {
 // that relation leaves: another table's index can be dropped concurrently, a table cannot.
 func TestExecNonTransactionalRefusesAnIndexItDidNotBuild(t *testing.T) {
 	t.Parallel()
-	// Every refusal names the relation; the remedy is each case's own, so the subtest brings it.
 	refusal := func(t *testing.T, conn *pgx.Conn, remedy ...string) {
 		t.Helper()
 		err := ExecNonTransactional(context.Background(), conn, indexMigration(), nil)
@@ -1340,7 +1283,6 @@ func TestExecNonTransactionalReportsADropTimeoutAsALockTimeoutError(t *testing.T
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { tx.Rollback(context.Background()) })
-	// DROP INDEX CONCURRENTLY needs SHARE UPDATE EXCLUSIVE on the table, which this holder has.
 	if _, err := tx.Exec(ctx, "lock table things in share update exclusive mode"); err != nil {
 		t.Fatal(err)
 	}
@@ -1481,9 +1423,8 @@ func TestExecNonTransactionalFinishesAConcurrentDropThatTimedOut(t *testing.T) {
 func TestAConcurrentDropHoldsOffNoReadOfItsTable(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		drop func(ctx context.Context, conn *pgx.Conn) error
-		// readWaits says the third session's read waits behind the drop.
+		name      string
+		drop      func(ctx context.Context, conn *pgx.Conn) error
 		readWaits bool
 	}{
 		{"a marked concurrent drop", func(ctx context.Context, conn *pgx.Conn) error {

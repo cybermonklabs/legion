@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// failingSendListener is an Envoy listener whose registry holds each of sessions live and whose
-// send falls over: a resolution finds the session, the attempt is committed pending and pinned
-// to it, and the send then leaves it `failed`. That is the attempt the answer below flips to
-// sent, and it is the one shape in which an attempt carries a session the store holds no node
-// of.
 func failingSendListener(t *testing.T, sessions ...string) string {
 	t.Helper()
 	rows := make([]map[string]any, 0, len(sessions))
@@ -69,8 +64,6 @@ func TestAFailedAttemptTheSessionAnswersRecordsTheSessionItReached(t *testing.T)
 	handler, database := newTargetedMessageHandler(t, failingSendListener(t, mentioned, targeted))
 	issue := createInteractionIssue(t, handler, "ANS", "An answer after a failed attempt", "before")
 
-	// The mention: its send falls over, so the attempt is left failed, pinned to the session
-	// the resolution found, and no settle has recorded that session.
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body":     "Look at this when you can.",
 		"mentions": []map[string]string{{"target": "session:" + mentioned}},
@@ -82,7 +75,6 @@ func TestAFailedAttemptTheSessionAnswersRecordsTheSessionItReached(t *testing.T)
 	}
 	requireNoSessionNode(t, database, mentioned, "an attempt the listener never took")
 
-	// The targeted message: the same, and a message whose delivery the store records no tuple of yet.
 	created := postAgentMessage(t, handler, targeted, map[string]any{
 		"body": "Status?", "delivery": "aside",
 	}, "alice")
@@ -96,7 +88,6 @@ func TestAFailedAttemptTheSessionAnswersRecordsTheSessionItReached(t *testing.T)
 	}
 	requireNoSessionNode(t, database, targeted, "an attempt the listener never took")
 
-	// Both sessions answer when they are back.
 	reply := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": mentioned}, "attempt": 1, "body": "Looked, and it holds.",
 	})
@@ -110,9 +101,6 @@ func TestAFailedAttemptTheSessionAnswersRecordsTheSessionItReached(t *testing.T)
 		t.Fatalf("the session's answer to its failed message: status=%d body=%s", answered.Code, answered.Body.String())
 	}
 
-	// Each attempt now reads sent, each session is a node, and the comment the mention carried
-	// reached its session. The message carries no such tuple: the store records no delivery of a
-	// message yet, though the message is a node of its own.
 	if settled := settledCommentDeliveries(t, database, comment.ID); len(settled) != 1 || settled[0].State != model.DeliveryStateSent {
 		t.Fatalf("the mention's attempts after the answer = %#v, want the one attempt flipped to sent", settled)
 	}
@@ -135,8 +123,6 @@ func TestAFailedAttemptTheSessionAnswersRecordsTheSessionItReached(t *testing.T)
 	requireStoreCensusZero(t, database, "after a failed attempt was answered by its session")
 }
 
-// requireNoSessionNode fails unless the store holds no node of session, which is what makes the
-// answer below the write that records it.
 func requireNoSessionNode(t *testing.T, database *store.Store, session, why string) {
 	t.Helper()
 	if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, graphstore.KindSession, session); err != nil || held {

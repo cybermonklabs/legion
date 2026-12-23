@@ -1,20 +1,3 @@
-// packages/envoy/scripts/approve/scan-box.test.ts
-//
-// The scan of scripts/approve/scan.ts (approve-check.sh step 1e, k31's step (e)) as a process,
-// against a stand-in Dispatch that answers every diagnostic 401.
-//
-// On a box, k31 Part 1's form (APPROVE_CHECK_DISPATCH_LOCAL unset), the session's processes are not
-// the scan's own, so the scan reads each process APPROVE_CHECK_SESSION_PIDS names. Named none, or
-// none it can read, it prints UNKNOWN and exits 3, since it would otherwise call clean an
-// environment it never read. In either form, so does a scan that read no file under a path it was
-// named, or whose broker log names no minted token's hash or no key binding: an instrument that
-// compared nothing has not passed.
-//
-// The control is a token of the shape the broker mints - two base64url parts of 43 characters
-// joined by a `.`, with no prefix (authelia's HMAC strategy, `%s.%s`, built with an empty prefix:
-// oauth/provider.go's compose.NewOAuth2HMACStrategy) - in a named process's environment, where a
-// variable reads `NAME=value`, and in a file in the forms a log, a URL or an env file writes. The
-// scan must find it in each, so the read it refuses to skip is a read that can find something.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -25,7 +8,6 @@ const SCAN = join(import.meta.dir, "scan.ts");
 
 let dispatch: { readonly port: number | undefined; stop(force?: boolean): void };
 let work: string;
-/** Every Authorization header the stand-in Dispatch was sent, in order: what left the box. */
 const presented: string[] = [];
 
 beforeAll(() => {
@@ -45,8 +27,6 @@ afterAll(() => {
   rmSync(work, { recursive: true, force: true });
 });
 
-/** A token of the shape the broker mints: two base64url parts of 43 characters (32 bytes each)
- *  joined by `.`, with no prefix. */
 function brokerShapedToken(): string {
   return `${randomBytes(32).toString("base64url")}.${randomBytes(32).toString("base64url")}`;
 }
@@ -55,18 +35,12 @@ function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
-/** A broker log line for a minted token of hash `sum`, bound to the key `jkt` where it is given. */
 function mintedLine(sum: string, jkt?: string): string {
   return `${JSON.stringify({ message: "broker: minted a grant's token", grant: "g", token_sha256: sum, ...(jkt === undefined ? {} : { jkt }) })}\n`;
 }
 
 type Form = "box" | "local";
 
-/**
- * One scan in `form`: `log` as the broker log's text, `paths` (relative to the case's directory)
- * as the paths it is named, and `pids` as APPROVE_CHECK_SESSION_PIDS. The case's directory holds a
- * `box` directory with one file in it, which a path may name.
- */
 async function scanCase(
   name: string,
   form: Form,
@@ -102,11 +76,8 @@ async function scanCase(
   return { answer: JSON.parse(stdout) as Record<string, unknown>, exitCode, stderr };
 }
 
-/** A log naming one minted token's hash and one binding, which every case below but the empty
- *  ones uses: a well-formed log, so only the case's own fault can make the scan UNKNOWN. */
 const LOGGED = mintedLine(sha256(brokerShapedToken()), "jkt");
 
-/** This test runner's own process, whose environment is readable, as the session's process. */
 const READABLE = String(process.pid);
 
 test("on a box, a scan naming no process of the session is UNKNOWN, exit 3", async () => {
@@ -289,8 +260,6 @@ test("control: a token of the broker's shape joined to a run of base64url charac
 test("the diagnostic sends Dispatch no value the broker did not mint, and names the session's environment variables without their values", {
   timeout: 60_000,
 }, async () => {
-  // Secret-shaped values the broker never minted: one of the broker's shape, one of another
-  // service's, in a named process's environment and in a file and in a DPoP answer on the box.
   const planted = [brokerShapedToken(), `ghp_${randomBytes(27).toString("base64url")}`];
   const minted = brokerShapedToken();
   const session = Bun.spawn(["sleep", "60"], {
@@ -316,12 +285,10 @@ test("the diagnostic sends Dispatch no value the broker did not mint, and names 
     });
     const sent = presented.slice(before);
     expect(exitCode, stderr).toBe(0);
-    // Nothing the broker did not mint reached Dispatch; the minted token found on the box did.
     for (const value of planted) {
       expect(sent.filter((header) => header.includes(value))).toEqual([]);
     }
     expect(sent).toEqual([`DPoP ${minted}`]);
-    // The environment is reported by its variables' names, and the scan prints no value of it.
     expect(answer["environment_names"]).toEqual(
       expect.arrayContaining(["PLANTED_SECRET", "OTHER_SERVICE_TOKEN", "DISPATCH_APPROVE_TOKEN"])
     );
@@ -340,8 +307,6 @@ test("a file over 16 MiB is read whole: a token at its end and one across a chun
   const acrossBoundary = brokerShapedToken();
   const dir = join(work, "box-large-file");
   mkdirSync(join(dir, "box"), { recursive: true });
-  // 20 MiB of text with no credential in it, a token 40 bytes before the 8 MiB mark, so it
-  // crosses it, and one after the 16 MiB mark, at the end.
   const filler = Buffer.alloc(20 * 1024 * 1024, "filler line with nothing in it\n");
   const boundary = 8 * 1024 * 1024 - 40;
   filler.write(`\n${acrossBoundary}\n`, boundary, "latin1");
@@ -361,7 +326,6 @@ test("a file over 16 MiB is read whole: a token at its end and one across a chun
   ]);
 });
 
-// Root reads a file of mode 000, so this case has nothing to show there and is skipped.
 test.skipIf(process.getuid?.() === 0)(
   "a file the scan could not read makes it UNKNOWN, exit 3, naming the file, though other files were read",
   async () => {
@@ -386,8 +350,6 @@ test.skipIf(process.getuid?.() === 0)(
   }
 );
 
-/** A private EC key as a JWK, and the RFC 7638 thumbprint of its public half, as the broker logs
- *  a binding. */
 function bindingKey(): { readonly jwk: Record<string, string>; readonly jkt: string } {
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
   const jwk = privateKey.export({ format: "jwk" }) as Record<string, string>;
@@ -398,7 +360,6 @@ function bindingKey(): { readonly jwk: Record<string, string>; readonly jkt: str
   return { jwk, jkt };
 }
 
-/** `n` characters of words and spaces, a filler that holds no credential. */
 const words = (n: number): string => "word ".repeat(Math.ceil(n / 5)).slice(0, n);
 
 for (const [shape, contents] of [

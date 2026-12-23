@@ -114,8 +114,6 @@ func TestABoundHostGetsTheValueSwappedIntoTheHeaderTheEntryNames(t *testing.T) {
 	if want := "Bearer " + workerValue; got.Header.Get("Authorization") != want {
 		t.Errorf("the service saw Authorization %q; want %q: the entry names that header, so the value goes in it", got.Header.Get("Authorization"), want)
 	}
-	// Everything the entry does not name travels as the command wrote it: the airlock swaps the
-	// headers of the entry and nothing else.
 	if want := "carried: other-text"; got.Header.Get("X-Other") != want {
 		t.Errorf("the service saw X-Other %q; want %q: a header the entry does not name is not swapped", got.Header.Get("X-Other"), want)
 	}
@@ -223,9 +221,6 @@ func TestABoundHostOnAnotherPortCarriesNoValue(t *testing.T) {
 		t.Fatalf("read the CONNECT answer: %v", err)
 	}
 	if answer.StatusCode == http.StatusOK {
-		// The proxy opened something. Whether it decrypted the connection is what the rest of
-		// the row reads: a plain tunnel to the stand-in answers a certificate this client does
-		// not trust, and a decrypted one answers the proxy's own authority.
 		pool := x509.NewCertPool()
 		pool.AddCert(r.authority.Certificate())
 		decrypted := tls.Client(conn, &tls.Config{ServerName: boundHost, RootCAs: pool})
@@ -258,8 +253,6 @@ func TestABoundNameOnAnotherPortIsTunnelled(t *testing.T) {
 	r.dialTo[net.JoinHostPort(boundHost, "8443")] = r.service.Addr()
 	target := net.JoinHostPort(boundHost, "8443")
 
-	// What answers the handshake inside the tunnel is the stand-in service's own certificate:
-	// the bytes reached that service untouched.
 	answer, conn, _ := r.connectRaw(target, basic(workerPlaceholder))
 	if answer.StatusCode != http.StatusOK {
 		t.Fatalf("CONNECT %s answered %d %q; want 200, the tunnel any host the rules say nothing about gets", target, answer.StatusCode, bodyOf(t, answer))
@@ -269,8 +262,6 @@ func TestABoundNameOnAnotherPortIsTunnelled(t *testing.T) {
 		t.Fatalf("the TLS handshake inside the tunnel on port 8443: %v; want the stand-in service's own certificate", err)
 	}
 
-	// And on a second tunnel, the proxy's own authority is not what answered: a proxy that had
-	// decrypted this connection would have served a leaf of it, as it does on port 443.
 	second, conn2, _ := r.connectRaw(target, basic(workerPlaceholder))
 	if second.StatusCode != http.StatusOK {
 		t.Fatalf("the second CONNECT %s answered %d; want 200", target, second.StatusCode)
@@ -358,9 +349,6 @@ func TestATunnelledHostKeepsItsOwnCertificateAndItsBytes(t *testing.T) {
 	if answer.StatusCode != http.StatusOK {
 		t.Fatalf("CONNECT to a tunnelled host answered %d; want 200 Connection established", answer.StatusCode)
 	}
-	// The command's own client verifies the service's certificate, and the check below is that
-	// the proxy's authority did not sign it: a proxy that had opened this connection would have
-	// answered a leaf of its own.
 	client := tls.Client(conn, &tls.Config{ServerName: tunnelHost, RootCAs: r.trust})
 	if err := client.Handshake(); err != nil {
 		t.Fatalf("the tunnelled handshake: %v", err)
@@ -448,8 +436,6 @@ func TestTheProxyRefusesTheBrokerClustersOwnRanges(t *testing.T) {
 		r.addresses["service.example.net"] = []netip.Addr{netip.MustParseAddr(clusterIPs[0])}
 		r.addresses["mixed-service.example.net"] = []netip.Addr{netip.MustParseAddr("93.184.216.40"), netip.MustParseAddr(clusterIPs[1])}
 		echo := r.dialTo[net.JoinHostPort(echoHost, "443")]
-		// Each address a refused row names is wired to the echo service, the zoned forms as the
-		// proxy would dial them, so a proxy that let one through opens a tunnel and answers 200.
 		for _, addr := range []string{clusterIPs[0], clusterIPs[1], clusterIPs[2], "34.118.224.0", "34.118.239.255", "2001:db8:5::10",
 			"2001:db8:5::10%eth0", "2001:db8:5::10%0", "2001:db8:5::10%x", "::%x",
 			"34.118.240.0", "34.118.223.255", "2001:db8:6::10", "93.184.216.40"} {
@@ -461,7 +447,6 @@ func TestTheProxyRefusesTheBrokerClustersOwnRanges(t *testing.T) {
 		t.Helper()
 		before := r.dials.Load()
 		answer, _, _ := r.connectRaw(net.JoinHostPort(host, "443"), basic(workerPlaceholder))
-		// The status first: a CONNECT answered 200 is an open tunnel, whose body never ends.
 		if answer.StatusCode != http.StatusForbidden {
 			t.Fatalf("CONNECT %s = %d after %d dial(s); want 403 and none: %s",
 				host, answer.StatusCode, r.dials.Load()-before, why)
@@ -500,18 +485,12 @@ func TestTheProxyRefusesTheBrokerClustersOwnRanges(t *testing.T) {
 		{"an address in an IPv6 range", "2001:db8:5::10", "IPv6"},
 		{"a name that resolves to a ClusterIP", "service.example.net", "IPv4"},
 		{"a name whose answer holds a ClusterIP beside a public address", "mixed-service.example.net", "IPv4"},
-		// A zone on a global IPv6 address names nothing a socket to it needs, and netip's
-		// Contains is false for any zoned address, so each of these is read without its zone.
 		{"a zoned IPv6 literal in a range (%25eth0)", "2001:db8:5::10%25eth0", "IPv6"},
 		{"a zoned IPv6 literal in a range (%250)", "2001:db8:5::10%250", "IPv6"},
 		{"a zoned IPv6 literal in a range (%25x)", "2001:db8:5::10%25x", "IPv6"},
 	} {
 		t.Run("refuses "+row.name, func(t *testing.T) { refused(t, r, row.host, row.family) })
 	}
-	// The unspecified address with a zone. netip's IsGlobalUnicast compares an address with ::
-	// whole, zone included, so ::%x was global unicast to a check that kept the zone, and Linux
-	// connects a socket to the unspecified address on the loopback: a tunnel to [::%x] reached the
-	// broker's own pod. Read without its zone it is ::, which the fixed rules refuse.
 	t.Run("refuses the unspecified address with a zone (::%25x), which a socket connects on the loopback", func(t *testing.T) {
 		refusedWith(t, r, "::%25x", "not a global unicast IPv6 address", "a socket to it connects on the pod's own loopback")
 	})
@@ -523,8 +502,6 @@ func TestTheProxyRefusesTheBrokerClustersOwnRanges(t *testing.T) {
 	} {
 		t.Run("dials "+row.name, func(t *testing.T) { admitted(t, r, row.host) })
 	}
-	// And the same ClusterIPs through a proxy given no ranges, which is a broker outside a
-	// cluster: dialled, so what refuses them above is the setting.
 	open := newRangeRig(t, nil)
 	for _, addr := range clusterIPs {
 		t.Run("with no ranges dials "+addr, func(t *testing.T) { admitted(t, open, addr) })
@@ -557,9 +534,6 @@ func TestAClusterRangeAddressIsRefusedOnEveryPathTheProxyDials(t *testing.T) {
 
 	t.Run("a bound host's request is refused when its name resolves to a ClusterIP at the dial", func(t *testing.T) {
 		r := newRig(t, options)
-		// The CONNECT's check reads a public address, and the dial of the request behind it
-		// reads the ClusterIP, which is wired to the service: a transport that did not check the
-		// range would carry the swapped value to it.
 		r.answers[boundHost] = [][]netip.Addr{{netip.MustParseAddr("93.184.216.34")}, {clusterIP}}
 		r.dialTo[net.JoinHostPort(clusterIP.String(), "443")] = r.service.Addr()
 		answer, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/things", "Authorization", "Bearer "+workerPlaceholder)
@@ -577,9 +551,6 @@ func TestAClusterRangeAddressIsRefusedOnEveryPathTheProxyDials(t *testing.T) {
 	})
 
 	t.Run("a bound host other than the private destination is refused when its name resolves to a ClusterIP at the dial", func(t *testing.T) {
-		// The row above with a destination set for another host, whose name resolves to the same
-		// ClusterIP: the destination takes its own host's requests and no other host's, so this
-		// request goes out on the proxy's own transport and is refused at its dial as before.
 		withDestination := options
 		withDestination.PrivateUpstreams = []PrivateUpstream{privateDestination()}
 		r := newRig(t, withDestination)
@@ -636,8 +607,6 @@ func TestAClusterRangeAddressIsRefusedOnEveryPathTheProxyDials(t *testing.T) {
 		}
 	})
 
-	// The plain-HTTP rows: a service that answers plain HTTP, wired to the ClusterIP and to a
-	// public address alike, so a forward of either answers 200 with its words.
 	plainRig := func(t *testing.T) (*rig, *atomic.Int64) {
 		r := newRig(t, options)
 		var served atomic.Int64
@@ -664,9 +633,6 @@ func TestAClusterRangeAddressIsRefusedOnEveryPathTheProxyDials(t *testing.T) {
 			}
 		})
 	}
-	// The zoned literals are written on a socket of the row's own (plainRaw), as the bytes a
-	// command's client may send: net/http's client drops the zone from the URL it writes to a
-	// proxy, so through it each row would be the unzoned literal and prove nothing about a zone.
 	for _, host := range []string{"[2001:db8:5::10%25eth0]", "[2001:db8:5::10%250]", "[2001:db8:5::10%25x]"} {
 		t.Run("a plain-HTTP request to the zoned literal "+host+" is refused", func(t *testing.T) {
 			r, served := plainRig(t)
@@ -710,17 +676,12 @@ func TestTheIdleLimitEndsAQuietConnectionAndKeepsABusyOne(t *testing.T) {
 		if answer.StatusCode != http.StatusOK {
 			t.Fatalf("CONNECT answered %d; want 200", answer.StatusCode)
 		}
-		// Both ends of the tunnel arm the limit, and for the whole of it: the clock starts
-		// when the proxy accepts the connection, so a limit armed for anything less than
-		// idle would end a tunnel early.
 		armed := fake.AwaitArmed(t, "the idle limit on both ends of the tunnel", 2)
 		for _, at := range armed {
 			if want := fake.Now().Add(idle); !at.Equal(want) {
 				t.Fatalf("the idle limit is armed for %s; want %s, the whole of the %s window", at, want, idle)
 			}
 		}
-		// Nothing has crossed the tunnel, so the window runs out here and nowhere else: a
-		// fake's timer fires when the test moves it and at no other moment.
 		fake.Advance(idle)
 		conn.SetReadDeadline(readDeadline(t))
 		if _, err := reader.ReadByte(); !errors.Is(err, io.EOF) && err == nil {
@@ -734,8 +695,6 @@ func TestTheIdleLimitEndsAQuietConnectionAndKeepsABusyOne(t *testing.T) {
 		r := newRig(t, Options{Idle: idle, Clock: fake})
 		_, conn, reader := r.connectRaw(net.JoinHostPort(echoHost, "443"), basic(workerPlaceholder))
 		fake.AwaitArmed(t, "the idle limit on both ends of the tunnel", 2)
-		// Three times the idle limit, a byte every half of it: a connection the limit ends
-		// here is one whose clock a read or a write did not push out.
 		for range 6 {
 			if _, err := conn.Write([]byte("x")); err != nil {
 				t.Fatalf("the busy tunnel was closed while it was carrying bytes: %v", err)
@@ -744,9 +703,6 @@ func TestTheIdleLimitEndsAQuietConnectionAndKeepsABusyOne(t *testing.T) {
 			if _, err := reader.ReadByte(); err != nil {
 				t.Fatalf("the busy tunnel was closed while it was carrying bytes: %v", err)
 			}
-			// The byte has crossed both wrappers by now — the test read it back through
-			// them — so each has pushed its clock out, and half a window costs them
-			// nothing.
 			fake.Advance(idle / 2)
 		}
 	})
@@ -787,8 +743,6 @@ func TestTheValuesOfOneGrantAreReadOnceOnThisPod(t *testing.T) {
 		if answer.StatusCode != http.StatusOK {
 			t.Fatalf("the call answered %d %q; want 200", answer.StatusCode, body)
 		}
-		// A second connection, not a second request on the first one: the read is once per
-		// grant per pod, not once per connection.
 		client.CloseIdleConnections()
 	}
 	if calls := r.grants.valueReads(testGrantID); calls != 1 {
@@ -875,11 +829,6 @@ func TestEachCallToABoundHostLogsOneLine(t *testing.T) {
 func TestACarriedCallWhoseAnswerIsCutLogsItsOneLine(t *testing.T) {
 	const partial = "partial"
 	served := airlockAnswers("served", "HTTP_200")
-	// cutRig is a rig on the fake clock, whose watcher reads the grant only when a row ticks it,
-	// and whose answers are counted on a registry of its own: an answer is counted after its
-	// handler has returned, which is after the call's line is written, so the count is the row's
-	// wait for the call to be over. Its stand-in service answers the first bytes of a body of
-	// 100 and flushes them; then it ends its answer with end, which has the request.
 	cutRig := func(t *testing.T, end func(*http.Request)) (*rig, *metrics.Registry) {
 		registry := metrics.New()
 		r := newRig(t, Options{Clock: fakeClock(), Answers: answer.NewAnswers(registry)})
@@ -892,9 +841,7 @@ func TestACarriedCallWhoseAnswerIsCutLogsItsOneLine(t *testing.T) {
 		})
 		return r, registry
 	}
-	// untilCancelled is an end that waits for the proxy to cancel the service's call.
 	untilCancelled := func(request *http.Request) { <-request.Context().Done() }
-	// call sends the row's call under ctx and reads the bytes the service flushed.
 	call := func(t *testing.T, r *rig, ctx context.Context) *http.Response {
 		t.Helper()
 		request, err := newRequest(ctx, http.MethodGet, "https://"+boundHost+"/v1/things", "", "Authorization", "Bearer "+workerPlaceholder)
@@ -949,7 +896,6 @@ func TestACarriedCallWhoseAnswerIsCutLogsItsOneLine(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r, registry, reply := row.cut(t)
-			// The row's CONNECT and its call.
 			answersCountedReach(t, registry, served, 2)
 			id := reply.Header.Get(answer.Header)
 			lines := linesNaming(r.logs.calls(), id)
@@ -984,7 +930,6 @@ func TestACarriedCallWhoseAnswerIsCutLogsItsOneLine(t *testing.T) {
 		if len(written) != 1 {
 			t.Fatalf("the call wrote %d call lines; want one: %q", len(written), written)
 		}
-		// The time is the moment the line was written, and the answer id is new for each answer.
 		line := regexp.MustCompile(`^\{"time":"[^"]*",`).ReplaceAllString(written[0], `{"time":"<time>",`)
 		line = strings.Replace(line, `"answer_id":"`+reply.Header.Get(answer.Header)+`"`, `"answer_id":"<answer id>"`, 1)
 		const want = `{"time":"<time>","severity":"INFO","message":"airlock proxy: a call to a bound host","answer_id":"<answer id>",` +
@@ -1023,8 +968,6 @@ func TestOneRequestIsHandledForOneNameOfTheGrant(t *testing.T) {
 	}
 	client := r.client(alphaPlaceholder)
 
-	// The request carries beta's placeholder and no other, so it is handled for beta: beta's
-	// value goes into the header beta's entry names.
 	r.get(client, "https://"+boundHost+"/v1/things", "X-Beta", "Token "+betaPlaceholder)
 	seen := r.requests()
 	if len(seen) != 1 {
@@ -1037,8 +980,6 @@ func TestOneRequestIsHandledForOneNameOfTheGrant(t *testing.T) {
 		t.Fatalf("the call logged the secret %v; want %s", secret, betaName)
 	}
 
-	// A request that carries no placeholder at all is still decided - for the first candidate in
-	// name order - and forwarded with nothing swapped.
 	r.get(client, "https://"+boundHost+"/v1/other", "X-Plain", "nothing of this grant")
 	seen = r.requests()
 	if len(seen) != 2 {
@@ -1051,9 +992,6 @@ func TestOneRequestIsHandledForOneNameOfTheGrant(t *testing.T) {
 		t.Fatalf("the call logged the secret %v; want %s, the first candidate in name order", secret, alphaName)
 	}
 
-	// A request that carries both is handled for the first candidate, and for that one alone:
-	// the decision is over one secret, so the other's placeholder would leave the proxy as the
-	// command wrote it, and the request is refused rather than sent.
 	answer, body := r.get(client, "https://"+boundHost+"/v1/both", "Authorization", "Bearer "+alphaPlaceholder, "X-Beta", "Token "+betaPlaceholder)
 	if answer.StatusCode != http.StatusForbidden || !strings.Contains(body, "placeholder") {
 		t.Errorf("the request carrying both answered %d %q; want 403: one request is handled for one name, and beta's placeholder would leave the proxy", answer.StatusCode, body)
@@ -1078,23 +1016,10 @@ func TestAGrantTheReleaseChecksRefuseIsRefused(t *testing.T) {
 	}{
 		{"a grant that is no longer live", fmt.Errorf("%w: AUTO_TOKEN's airlock entry changed since this grant was decided", requests.ErrGrantNotLive), http.StatusProxyAuthRequired, requests.ErrGrantNotLive.Error()},
 		{"a read of those checks the broker could not make", databaseDown, http.StatusServiceUnavailable, grantUnreadable},
-		// Not every refusal of the release checks is about the grant's life: a chain that no
-		// longer verifies, a secret the store no longer holds, a mint its own minter refused
-		// and a value the airlock cannot take apart are the broker's own answer about this
-		// grant or its secret, in words that name nothing of the store. Each is 403: a command
-		// told to make the call again would make it for ever.
 		{"a grant whose approval chain no longer verifies", fmt.Errorf("%w: record 9f2c: stored body does not reproduce its id", requests.ErrGrantChainInvalid), http.StatusForbidden, requests.ErrGrantChainInvalid.Error()},
 		{"a secret the store no longer holds", fmt.Errorf("%w: AUTO_TOKEN", requests.ErrSecretNotInStore), http.StatusForbidden, requests.ErrSecretNotInStore.Error()},
 		{"a mint the secret's own minter refused", fmt.Errorf("%w: the minter said no", requests.ErrMintFailed), http.StatusForbidden, requests.ErrMintFailed.Error()},
-		// And the one mint failure that is no answer about this grant at all: the minter could
-		// not even ask its upstream, which did not answer or answered a 5xx or a rate limit.
-		// It reaches here wrapped in ErrMintFailed like any other, so the sentinel the secrets
-		// package put inside it is what tells them apart, and a re-mint of a github-app,
-		// google-login or azure-login name behind the airlock fails this way whenever its
-		// upstream has a bad minute. 503, and nothing of the upstream's own words.
 		{"a mint whose upstream could not be asked", fmt.Errorf("%w: %w: github app 42: installation 7: 502 Bad Gateway", requests.ErrMintFailed, secrets.ErrMintUpstream), http.StatusServiceUnavailable, grantUnreadable},
-		// The shape error as the release loop hands it over: the name it refused for, and the
-		// sentinel that says the airlock could not take the value apart (requests.readRelease).
 		{"a value the airlock cannot take apart", fmt.Errorf("release %s behind the airlock: %w: its value is not a JSON object, which the airlock must take apart to stand placeholders in for its fields", workerName, requests.ErrAirlockValueShape), http.StatusForbidden, requests.ErrAirlockValueShape.Error()},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1127,8 +1052,6 @@ func TestAProfilesRefusalOfTheGrantIsARefusalAtTheProxy(t *testing.T) {
 	}{
 		{"a target outside the live profile", fmt.Errorf("%w: PROOFS_READ: the target ada/site is outside the profile, which names the account ada and the repositories ada/lean", requests.ErrTargetRefused), "TARGET_REFUSED", "ada/site"},
 		{"a scope the minter refuses", fmt.Errorf("%w: github app 42: GitHub answered HTTP 422 to the profile's token for ada: likely a repository it names (missing) that the installation does not reach", secrets.ErrMintNarrowingRefused), "PROFILE_MINT_REFUSED", "(missing)"},
-		// A stored secret under a dpop block: the API port answers its release MINTED_ONLY, and
-		// so does this port, under the same code.
 		{"a stored secret under a dpop block", fmt.Errorf("release %s behind the airlock: %w", workerName, requests.ErrMintedOnly), "MINTED_ONLY", "never a stored secret's release"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1158,7 +1081,6 @@ func TestAProfilesRefusalOfTheGrantIsARefusalAtTheProxy(t *testing.T) {
 // user, its name and its address, which no command may read. A grant that really has ended is
 // 407 in the broker's own words, as it always was.
 func TestAGrantReadThatFailedIsNotTheGrantsOwnRefusal(t *testing.T) {
-	// The words of the store's own error that no answer of this port may carry.
 	store := []string{"user=broker", "10.20.0.7", "db.internal"}
 	for _, row := range []struct {
 		name      string
@@ -1197,8 +1119,6 @@ func TestAGrantReadThatFailedIsNotTheGrantsOwnRefusal(t *testing.T) {
 				t.Fatalf("the first call answered %d %q; want 200", answer.StatusCode, body)
 			}
 			r.grants.refuseConnection(workerPlaceholder, row.err)
-			// The same client, so the connection the first call left open: no CONNECT is made
-			// for this one and the per-request read is the whole of what answers it.
 			answer, body := r.get(client, "https://"+boundHost+"/v1/things", "Authorization", "Bearer "+workerPlaceholder)
 			if answer.StatusCode != row.want || !strings.Contains(body, row.says) {
 				t.Fatalf("the second call answered %d %q; want %d naming %q", answer.StatusCode, body, row.want, row.says)
@@ -1278,8 +1198,6 @@ func TestAMintedValueIsMintedAgainBeforeItExpires(t *testing.T) {
 	if got, want := call("/v1/first"), "Bearer "+firstToken; got != want {
 		t.Fatalf("the service saw Authorization %q; want %q", got, want)
 	}
-	// Six minutes off its expiry: further than mintAgainBefore, so the held value stands and
-	// the release checks are not run again.
 	fake.Set(expires.Add(-6 * time.Minute))
 	r.grants.setValues(testGrantID, map[string]requests.AirlockSecret{
 		workerName: {Slots: map[string]string{requests.SlotValue: secondToken}, Expires: expires.Add(time.Hour), Type: "google-login"},
@@ -1291,8 +1209,6 @@ func TestAMintedValueIsMintedAgainBeforeItExpires(t *testing.T) {
 		t.Fatalf("AirlockValues ran %d times while the token had six minutes left; want once", calls)
 	}
 
-	// Four minutes off: inside mintAgainBefore, so the grant is read again and the call goes
-	// out on the token that read minted.
 	fake.Set(expires.Add(-4 * time.Minute))
 	if got, want := call("/v1/third"), "Bearer "+secondToken; got != want {
 		t.Fatalf("the service saw Authorization %q four minutes before the expiry; want the freshly minted %q", got, want)
@@ -1301,7 +1217,6 @@ func TestAMintedValueIsMintedAgainBeforeItExpires(t *testing.T) {
 		t.Fatalf("AirlockValues ran %d times; want twice: once for the first call and once inside the five minutes", calls)
 	}
 
-	// And the second answer is held in its turn: its own expiry is an hour further off.
 	if got, want := call("/v1/fourth"), "Bearer "+secondToken; got != want {
 		t.Fatalf("the service saw Authorization %q; want the held %q", got, want)
 	}
@@ -1319,8 +1234,6 @@ func TestAMintedValueIsMintedAgainBeforeItExpires(t *testing.T) {
 func TestAnEndedStoredGrantsValuesAreDropped(t *testing.T) {
 	fake := fakeClock()
 	r := newRig(t, Options{Clock: fake})
-	// Four stored grants: the first ends a quarter of an hour in, the next two an hour after it,
-	// and the last has no end (its connection carries no Expires: it lasts until its session ends).
 	type storedGrant struct {
 		id, placeholder string
 		ends            time.Time
@@ -1361,15 +1274,11 @@ func TestAnEndedStoredGrantsValuesAreDropped(t *testing.T) {
 	if !holds(first) || !holds(endless) {
 		t.Fatalf("held: first %v, endless %v after their calls; the row cannot see a drop", holds(first), holds(endless))
 	}
-	// Before the first grant's end, a new grant's read leaves the first grant's values held.
 	fake.Set(first.ends.Add(-time.Minute))
 	call(second)
 	if !holds(first) || !holds(second) {
 		t.Fatalf("held: first %v, second %v; want both, since neither grant has ended", holds(first), holds(second))
 	}
-	// At its end the broker answers the first grant's placeholder as no live grant, and the next
-	// new grant's read drops the first grant's values and keeps the live ones, the older second
-	// grant's among them.
 	fake.Set(first.ends)
 	r.grants.refuseConnection(first.placeholder, requests.ErrGrantNotLive)
 	call(third)
@@ -1417,7 +1326,6 @@ func TestDropNameDropsOneNameAndKeepsTheGrantsOthers(t *testing.T) {
 		t.Fatalf("the grant holds %v; want %v after its first request", cachedNames(r.proxy, testGrantID), want)
 	}
 
-	// A name no grant on this pod holds changes nothing, and a held one leaves the rest.
 	r.proxy.DropName("A_NAME_NO_GRANT_HOLDS")
 	if want := []string{alphaName, betaName}; !slices.Equal(cachedNames(r.proxy, testGrantID), want) {
 		t.Fatalf("the grant holds %v after a reread of another secret; want %v", cachedNames(r.proxy, testGrantID), want)
@@ -1430,7 +1338,6 @@ func TestDropNameDropsOneNameAndKeepsTheGrantsOthers(t *testing.T) {
 		t.Fatalf("AirlockValues ran %d times; want once: a drop reads nothing by itself", calls)
 	}
 
-	// The next request reads the grant's values again, and carries what that read answered.
 	r.grants.setValues(testGrantID, map[string]requests.AirlockSecret{
 		alphaName: {Slots: map[string]string{requests.SlotValue: "alpha-v1"}},
 		betaName:  {Slots: map[string]string{requests.SlotValue: "beta-v2"}},
@@ -1443,7 +1350,6 @@ func TestDropNameDropsOneNameAndKeepsTheGrantsOthers(t *testing.T) {
 	if got, want := seen[len(seen)-1].Header.Get("X-Beta"), "Token beta-v2"; got != want {
 		t.Fatalf("the service saw X-Beta %q; want %q, the version the reread brought", got, want)
 	}
-	// And the read that followed the drop put every name back.
 	if want := []string{alphaName, betaName}; !slices.Equal(cachedNames(r.proxy, testGrantID), want) {
 		t.Fatalf("the grant holds %v; want %v", cachedNames(r.proxy, testGrantID), want)
 	}
@@ -1466,8 +1372,6 @@ func TestAPolicyChangeTheReloadTookReachesTheValuesThisPodHolds(t *testing.T) {
 		t.Fatalf("AirlockValues ran %d times for the first request; want once", calls)
 	}
 
-	// A new value behind the same policy version is not read: nothing says the pod's answer is
-	// stale, and reading the grant per request is what AirlockValues' own contract forbids.
 	r.grants.setValues(testGrantID, storedValues(workerName, "value-v2"))
 	r.get(client, "https://"+boundHost+"/v1/second", "Authorization", "Bearer "+workerPlaceholder)
 	if calls := r.grants.valueReads(testGrantID); calls != 1 {
@@ -1478,8 +1382,6 @@ func TestAPolicyChangeTheReloadTookReachesTheValuesThisPodHolds(t *testing.T) {
 		t.Fatalf("the service saw Authorization %q; want the held %q", got, want)
 	}
 
-	// The reload took a policy change: the version moves, and the next request reads the grant
-	// again and carries what that read answered.
 	r.grants.setPolicyVersion("policy-v2")
 	r.get(client, "https://"+boundHost+"/v1/third", "Authorization", "Bearer "+workerPlaceholder)
 	if calls := r.grants.valueReads(testGrantID); calls != 2 {
@@ -1490,7 +1392,6 @@ func TestAPolicyChangeTheReloadTookReachesTheValuesThisPodHolds(t *testing.T) {
 		t.Fatalf("the service saw Authorization %q after the policy moved; want %q, what the new read answered", got, want)
 	}
 
-	// And that answer is held in its turn, under the version it was read at.
 	r.get(client, "https://"+boundHost+"/v1/fourth", "Authorization", "Bearer "+workerPlaceholder)
 	if calls := r.grants.valueReads(testGrantID); calls != 2 {
 		t.Fatalf("AirlockValues ran %d times; want twice: the second answer is held as the first was", calls)
@@ -1511,7 +1412,6 @@ func TestAGitHubAppInstallationsTokenIsSwappedForItsOwnSlotsPlaceholder(t *testi
 		acmeToken  = "ghs_the-real-acme-installation-token"
 		zedToken   = "ghs_the-real-zed-installation-token"
 	)
-	// A github-app name is minted and swapped in (way mint), here on GET under /v1/ alone.
 	rules := proxyrules.Rules{
 		Kinds: []proxyrules.Kind{{
 			Name: "github", Hosts: []string{boundHost}, Headers: []string{"authorization"}, Ways: []string{proxyrules.WayMint},
@@ -1531,8 +1431,6 @@ func TestAGitHubAppInstallationsTokenIsSwappedForItsOwnSlotsPlaceholder(t *testi
 	})
 	client := r.client(acmeHolder)
 
-	// zed's placeholder: zed's token, and the line names the slot so an operator reads which
-	// installation the call used.
 	r.get(client, "https://"+boundHost+"/v1/repos", "Authorization", "Bearer "+zedHolder)
 	seen := r.requests()
 	if len(seen) != 1 {
@@ -1551,7 +1449,6 @@ func TestAGitHubAppInstallationsTokenIsSwappedForItsOwnSlotsPlaceholder(t *testi
 		}
 	}
 
-	// acme's placeholder on the same connection: acme's token, for the same reason.
 	r.get(client, "https://"+boundHost+"/v1/issues", "Authorization", "Bearer "+acmeHolder)
 	seen = r.requests()
 	if got, want := seen[1].Header.Get("Authorization"), "Bearer "+acmeToken; got != want {
@@ -1561,8 +1458,6 @@ func TestAGitHubAppInstallationsTokenIsSwappedForItsOwnSlotsPlaceholder(t *testi
 		t.Fatalf("the call logged the slot %v; want %s", slot, acmeSlot)
 	}
 
-	// A request that carries no placeholder of the grant is still decided, for the first
-	// candidate pair in (name, slot) order, and forwarded with nothing swapped.
 	r.get(client, "https://"+boundHost+"/v1/plain", "X-Plain", "nothing of this grant")
 	seen = r.requests()
 	if got := seen[2].Header.Get("X-Plain"); got != "nothing of this grant" {
@@ -1601,9 +1496,6 @@ func TestANameIsDialledWhereItWasChecked(t *testing.T) {
 
 	t.Run("a name that answers another address after the check is dialled where it was checked", func(t *testing.T) {
 		r := newRig(t, Options{})
-		// One answer for the check and the metadata server for every lookup after it. Only
-		// the checked address is wired to a service, so a dial of the second answer is a
-		// dial this rig refuses and the tunnel would not open.
 		r.answers[rebindHost] = [][]netip.Addr{
 			{netip.MustParseAddr(checked)},
 			{netip.MustParseAddr(metadata)},
@@ -1614,8 +1506,6 @@ func TestANameIsDialledWhereItWasChecked(t *testing.T) {
 		if answer.StatusCode != http.StatusOK {
 			t.Fatalf("CONNECT %s = %d %q; want 200 through the address the check read", rebindHost, answer.StatusCode, bodyOf(t, answer))
 		}
-		// The bytes prove which service is on the other end: the echo the checked address
-		// is wired to.
 		if _, err := conn.Write([]byte("through the checked address\n")); err != nil {
 			t.Fatalf("write through the tunnel: %v", err)
 		}
@@ -1663,11 +1553,8 @@ func TestTheGrantIsReadAgainForEveryRequestOfABoundConnection(t *testing.T) {
 		if answer.StatusCode != http.StatusOK {
 			t.Fatalf("the first call answered %d %q; want 200", answer.StatusCode, body)
 		}
-		// The grant ends: every later read of this password is the broker's own refusal.
 		r.grants.refuseConnection(workerPlaceholder, requests.ErrGrantNotLive)
 
-		// The same client, so the same connection the first call left open: no CONNECT is
-		// made for this one, and nothing but a per-request read can refuse it.
 		answer, body = r.get(client, "https://"+boundHost+"/v1/things", "Authorization", "Bearer "+workerPlaceholder)
 		if answer.StatusCode != http.StatusProxyAuthRequired {
 			t.Fatalf("the call after the grant ended answered %d %q; want 407", answer.StatusCode, body)
@@ -1710,8 +1597,6 @@ func TestTheGrantIsReadAgainForEveryRequestOfABoundConnection(t *testing.T) {
 			t.Fatalf("the first call answered %d %q; want 200", answer.StatusCode, body)
 		}
 
-		// The operator withholds beta. The connection stays open and alpha is still the
-		// grant's, so what must change is beta's placeholder and nothing else.
 		withheld := both
 		withheld.Names = map[string]requests.AirlockGrantName{
 			alphaName: {Slots: map[string]string{requests.SlotValue: alphaPlaceholder}},
@@ -1726,7 +1611,6 @@ func TestTheGrantIsReadAgainForEveryRequestOfABoundConnection(t *testing.T) {
 			t.Fatalf("the service saw %d requests; want the first alone", len(seen))
 		}
 
-		// And alpha's own placeholder on that same connection still gets alpha's value.
 		r.get(client, "https://"+boundHost+"/v1/things", "Authorization", "Bearer "+alphaPlaceholder)
 		seen := r.requests()
 		if got, want := seen[1].Header.Get("Authorization"), "Bearer "+alphaValue; got != want {
@@ -1758,27 +1642,16 @@ func TestATunnelToAServiceThatNeverClosesIsGoneWithinTheIdleLimit(t *testing.T) 
 		t.Fatalf("write through the tunnel: %v", err)
 	}
 	upstream := <-accepted
-	// The command says everything it has to say and closes its half, as git's upload-pack and
-	// a shell pipeline do. The service answers nothing, so nothing crosses the tunnel again.
 	if err := conn.(*net.TCPConn).CloseWrite(); err != nil {
 		t.Fatalf("half-close the command's side: %v", err)
 	}
 
-	// Once the window has run out: no entry in the registry the drain reads, no goroutine of
-	// the tunnel left, and the service's own connection closed. The command's bytes and its
-	// half-close cross the tunnel on the proxy's goroutines, and a byte read or written after
-	// a move of the clock and before the timer's check pushes the window out: the check then
-	// arms the timer again for a later window, as the product should. So the row moves the fake
-	// to each window the idle timers arm until the tunnel is gone, and never reads the wall
-	// clock.
 	fake.AwaitArmed(t, "the idle limit on both ends of the tunnel", 2)
 	testwait.Until(t, "the proxy to hold no connection and no tunnel goroutine of the quiet tunnel, the fake moved to each idle window its timers arm", func() (string, bool) {
 		open, running := openTunnels(r.proxy), goroutinesIn(t, "connectTunnel")
 		if open == 0 && !running {
 			return "", true
 		}
-		// Read the pending deadlines and move to the earliest under one hold of the fake's
-		// lock, so no timer is armed or fired between the reading and the move.
 		armed, _ := fake.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
 			if len(armed) == 0 {
 				return time.Time{}, false
@@ -1788,9 +1661,6 @@ func TestATunnelToAServiceThatNeverClosesIsGoneWithinTheIdleLimit(t *testing.T) 
 		return fmt.Sprintf("%d connection(s) open, tunnel goroutines %v, timers armed at %v", open, running, armed), false
 	})
 	upstream.SetReadDeadline(readDeadline(t))
-	// What the command wrote is still in this socket's buffer, unread by a service that reads
-	// nothing; what the row is about is what comes after it, which must be the close - an end
-	// of file, or the reset of a connection closed with bytes still unread.
 	if _, err := io.Copy(io.Discard, upstream); errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatal("the service's own connection was still open after the tunnel ended; want it closed with both ends")
 	}
@@ -1815,9 +1685,6 @@ func TestTheIdleLimitKeepsATunnelTheCommandOnlyReads(t *testing.T) {
 	}
 	upstream := testwait.Receive(t, "the service's end of the tunnel", accepted)
 	fake.AwaitArmed(t, "the idle limit on both ends of the tunnel", 2)
-	// Three times the idle limit, a byte from the service every half of it and none from the
-	// command: a limit that ends the tunnel here is one whose clock the proxy's write to the
-	// command did not push out.
 	for range 6 {
 		if _, err := upstream.Write([]byte("x")); err != nil {
 			t.Fatalf("the tunnel the command only reads was closed while bytes were coming: the service's write: %v", err)
@@ -1826,9 +1693,6 @@ func TestTheIdleLimitKeepsATunnelTheCommandOnlyReads(t *testing.T) {
 		if _, err := reader.ReadByte(); err != nil {
 			t.Fatalf("the tunnel the command only reads was closed while bytes were coming: %v", err)
 		}
-		// The byte has crossed both wrappers by now - the command read it through them - so
-		// the service's side has pushed its clock out with its read and the command's side
-		// with its write, and half a window costs them nothing.
 		fake.Advance(idle / 2)
 	}
 }

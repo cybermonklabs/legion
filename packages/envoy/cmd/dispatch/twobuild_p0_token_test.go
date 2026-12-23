@@ -1,11 +1,5 @@
 //go:build twobuild
 
-// The p0 half of the two-build suite: a personal token this tree mints holding person, approve
-// and p0 (dispatch://INFRA-5637), whose set agent_tokens' check admits from migration
-// 20261126005333_agent_token_scopes_p0 on, and a token the previous build mints, each presented to
-// both builds on the database both builds share (twobuild_harness_test.go holds the harness both
-// builds start with).
-
 package main
 
 import (
@@ -19,13 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// twobuildToken is a personal token one build minted: what a row calls it, its id and its
-// plaintext.
 type twobuildToken struct {
 	name, id, token string
 }
 
-// twobuildListedToken is the one member of a token list's row the p0 row reads.
 type twobuildListedToken struct {
 	ID string `json:"id"`
 }
@@ -44,9 +35,6 @@ func TestAPersonalTokenHoldingP0KeepsItsRoutesOnBothBuilds(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, nil)
 	current := builds.startCurrent(t, nil)
-	// The migration versions the database both builds share holds, logged before the first
-	// request, as TestAReadOnlyPersonalTokenWritesThroughNeitherBuild logs them: a failure of the
-	// row is read first against a migration one build carries and the other lacks.
 	var versions []string
 	if err := builds.database.Pool.QueryRow(context.Background(),
 		"select coalesce(array_agg(version::text order by version), '{}') from schema_migrations").Scan(&versions); err != nil {
@@ -89,7 +77,6 @@ func TestAPersonalTokenHoldingP0KeepsItsRoutesOnBothBuilds(t *testing.T) {
 		}
 		tokens = append(tokens, twobuildToken{name: minter.name, id: minted.ID, token: minted.Token})
 	}
-	// The spec each process and token reviews, one of its own, so no review is another's repeat.
 	documents := map[string]string{}
 	for _, process := range processes {
 		for _, token := range tokens {

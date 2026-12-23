@@ -16,18 +16,13 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// pushFixture is GitHub's push event as the webhook's fixtures hold it (packages/envoy/scripts).
 const pushFixture = "../../../scripts/fixtures/github/push.json"
 
-// recordedPush is one push the intake handed to its importer, and whether the context it came
-// with held a connection of the pool, under which the importer's read of its sources through the
-// pool would be refused (poolguard.ErrNestedAcquire).
 type recordedPush struct {
 	repo, branch    string
 	holdsConnection bool
 }
 
-// recordingPushes is a PushImports that records each push it is handed and imports nothing.
 type recordingPushes struct {
 	mu     sync.Mutex
 	pushes []recordedPush
@@ -40,15 +35,12 @@ func (r *recordingPushes) Pushed(ctx context.Context, repo, branch string) error
 	return nil
 }
 
-// recorded is the pushes handed over so far, in the order they were.
 func (r *recordingPushes) recorded() []recordedPush {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.pushes)
 }
 
-// failingPushes is a PushImports whose first failures calls answer an error, as the importer's
-// Pushed does when its read of the sources fails, and which records every push it is handed.
 type failingPushes struct {
 	recordingPushes
 	failures atomic.Int32
@@ -62,10 +54,6 @@ func (f *failingPushes) Pushed(ctx context.Context, repo, branch string) error {
 	return nil
 }
 
-// pushEnvelope is the one envelope Envoy's webhook publishes for GitHub's push of ref to
-// owner/name: the push fixture with its repository and ref set to these, normalized and checked
-// as the webhook normalizes and checks it (contracts.GithubEnvelopes, Envelope.Validate). Each
-// call takes a delivery id of its own, since the bus stores a GitHub envelope once per delivery.
 func pushEnvelope(t *testing.T, owner, name, ref string) contracts.Envelope {
 	t.Helper()
 	raw, err := os.ReadFile(pushFixture)
@@ -108,8 +96,6 @@ func TestTheIntakeHandsABranchPushToItsImporter(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	natsClient := intakeTestClient(t)
-	// The delivery_settings row is also the one the event freshness is stamped on, which
-	// RecordEventAt updates and never inserts, and PutSettings saves it with last_event_at null.
 	seedDeliverySettings(t, ctx, pool)
 	settings := loadedSettingsCache(t, ctx, pool)
 	if settings.Load() == nil {
@@ -156,10 +142,6 @@ func TestTheIntakeHandsABranchPushToItsImporter(t *testing.T) {
 		t.Fatalf("last_event_at = %v after a push of a branch and one of a tag, want null: a push is no delivery fact", *stamped.LastEventAt)
 	}
 
-	// A workflow run of acme/gadgets, which is not the deploy repository the settings name
-	// (acme/widgets): routeWorkflowEnvelope answers that it stored nothing, with no GitHub call,
-	// and route answers it handled, so deliver stamps the freshness row once that handler has
-	// returned. The stamp is waited for rather than read once.
 	publishWorkflowEnvelope(t, natsClient, "acme", "gadgets", ".github/workflows/deploy.yml", 1)
 	waitFor(t, func() bool {
 		stamped, err = GetSettings(ctx, pool)
@@ -182,8 +164,6 @@ func TestAPushTheImporterCouldNotTakeIsHandedBackAndTakenAtItsRedelivery(t *test
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	redeliverHeadWritesSoon(t)
-	// The second delivery must be the hand-back's, so the server's own redelivery at the ack wait
-	// never comes inside the run.
 	ackWaitPastTheRun(t)
 	natsClient := intakeTestClient(t)
 	pushes := &failingPushes{}

@@ -202,7 +202,6 @@ func TestBootLogsTheBoundVersionsFingerprintInGitHubsForm(t *testing.T) {
 			t.Fatalf("the boot logged no %s line within 10 s; the log reads:\n%s", bindingLine, logged.String())
 		}
 	}
-	// The text handler quotes a value that holds '=', as base64's padding does.
 	for _, want := range []string{"level=INFO", "app=123456", "kms_key_version=" + policytest.FixtureKMSKeyVersion, "public_key_fingerprint=" + strconv.Quote(fingerprint)} {
 		if !strings.Contains(line, want) {
 			t.Fatalf("the binding line is %q; want it to carry %s", line, want)

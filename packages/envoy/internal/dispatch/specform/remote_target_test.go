@@ -47,8 +47,6 @@ func TestAnAddressOfAMachineWithNoPathIsReadAsAPerson(t *testing.T) {
 			continue
 		}
 		refusal := Message(ActRequest, findings, len(findings), "").Refusal
-		// The line is written here, not read from findingLine, and the refusal must hold it whole,
-		// so a line that writes more than the finding's detail fails this row.
 		line := fmt.Sprintf("- %s %s in %s: %s.", found.Kind, found.Node, found.Where, found.Detail)
 		if !slices.Contains(strings.Split(refusal, "\n"), line) {
 			t.Errorf("%s: the refusal\n%s\ndoes not hold the line %q of the finding", form, refusal, line)

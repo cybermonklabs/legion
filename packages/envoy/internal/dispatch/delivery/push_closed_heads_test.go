@@ -37,9 +37,6 @@ func TestPushMergedNumberReadsTheSubjectsGitHubsMergesWrite(t *testing.T) {
 	}
 }
 
-// pushHeads stores the open, merged and closed rows the push tests read, each stamped read an hour
-// ago: open #81 on base main with head topic, open #83 on base release, merged #82 and closed #84
-// both on base main, and open #85 with head other.
 func pushHeads(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	read := time.Now().Add(-time.Hour)
@@ -66,7 +63,6 @@ func pushHeads(t *testing.T, ctx context.Context, pool *store.Pool) {
 	}
 }
 
-// unreadHeadNumbers is the numbers of acme/widgets' rows left unread, in number order.
 func unreadHeadNumbers(t *testing.T, ctx context.Context, pool *store.Pool) []int {
 	t.Helper()
 	rows, err := pool.Query(ctx, `select number from pull_request_heads where repo = 'acme/widgets' and checked_at is null order by number`)

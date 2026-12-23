@@ -24,7 +24,6 @@ import (
 func TestAPriorityDescriptionNested4000DeepReadsBackAsATreeOfItsOwnText(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	// 24,001 characters: `*a ` opens one emphasis and ` c*` closes it, 4,000 times each.
 	nested := func(marker string) string {
 		return strings.Repeat(marker+"a ", 4_000) + "b" + strings.Repeat(" c"+marker, 4_000)
 	}
@@ -37,7 +36,6 @@ func TestAPriorityDescriptionNested4000DeepReadsBackAsATreeOfItsOwnText(t *testi
 		t.Error("the create stored no display tree of the description it wrote")
 	}
 
-	// The store starts with no priority (newTestHandlerWithStore), so the one created is row 0.
 	requireTextTree(t, "the listing",
 		displaymodel.DisplayTree(treeAt(t, handler, "/api/v1/priorities", "priorities.0.description_tree")), written)
 
@@ -50,8 +48,6 @@ func TestAPriorityDescriptionNested4000DeepReadsBackAsATreeOfItsOwnText(t *testi
 	}
 }
 
-// priorityTreesRequest makes one priority call as alice from the dashboard, which asks for the
-// display trees, and fails unless it is answered want.
 func priorityTreesRequest(t *testing.T, handler http.Handler, method, target string, body any, want int) *httptest.ResponseRecorder {
 	t.Helper()
 	sent, err := json.Marshal(body)
@@ -70,11 +66,6 @@ func priorityTreesRequest(t *testing.T, handler http.Handler, method, target str
 	return response
 }
 
-// requireTextTree fails unless tree, the description_tree the answer named by where carried, is
-// text read as its own characters - every one of them, under no mark, which is how the display
-// read takes marks nested past maxInlineNesting - and is the tree pmdoc.ReadForDisplay makes of
-// text, as the tree of every other stored text is. The marks are counted first, so a reading
-// that nested them stops the row before anything compares their thousands.
 func requireTextTree(t *testing.T, where string, tree displaymodel.DisplayTree, text string) {
 	t.Helper()
 	if tree == nil {

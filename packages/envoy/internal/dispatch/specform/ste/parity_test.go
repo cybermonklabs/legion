@@ -11,7 +11,6 @@ import (
 	"testing"
 )
 
-// corpusLines reads testdata/corpus.jsonl: one JSON string per line.
 func corpusLines(t *testing.T) []string {
 	t.Helper()
 	raw, err := os.ReadFile("testdata/corpus.jsonl")
@@ -34,8 +33,6 @@ func corpusLines(t *testing.T) []string {
 	return texts
 }
 
-// multiset is findings as sorted "rule\x00match" keys, so two lists with the same findings in
-// another order compare equal.
 func multiset(findings []Finding) []string {
 	keys := make([]string, len(findings))
 	for index, finding := range findings {
@@ -45,13 +42,8 @@ func multiset(findings []Finding) []string {
 	return keys
 }
 
-// steLintRerun names the environment variable that makes TestPortMatchesSteLintOnTheCorpus run
-// the Python program again outside GitHub Actions.
 const steLintRerun = "STE_LINT_RERUN"
 
-// rerunsSteLint reports whether TestPortMatchesSteLintOnTheCorpus runs the Python program again:
-// on GitHub Actions always, as every CI job that runs this package has python3, and elsewhere
-// when STE_LINT_RERUN is set.
 func rerunsSteLint() bool {
 	return os.Getenv("GITHUB_ACTIONS") == "true" || os.Getenv(steLintRerun) != ""
 }
@@ -78,9 +70,6 @@ func TestPortMatchesSteLintOnTheCorpus(t *testing.T) {
 			t.Fatalf("ste-lint must run here (GITHUB_ACTIONS or %s is set), and python3 is not on PATH: %v", steLintRerun, err)
 		}
 		command := exec.Command(python, "testdata/run_corpus.py", "testdata/corpus.jsonl")
-		// run_corpus.py imports ste-lint.py, and Python writes its bytecode beside the source it
-		// imports: outside a sandbox that is the checkout, where a later build's glob of testdata
-		// reads it as a new input. The bytecode goes under the test's temporary directory instead.
 		command.Env = append(os.Environ(), "PYTHONPYCACHEPREFIX="+t.TempDir())
 		var stderr bytes.Buffer
 		command.Stderr = &stderr

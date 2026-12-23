@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// repository makes a git repository of files, each a path below its root and its text, commits
-// them and runs the test from its root, as the check runs from the checkout.
 func repository(t *testing.T, files map[string]string) string {
 	t.Helper()
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
@@ -43,7 +41,6 @@ func repository(t *testing.T, files map[string]string) string {
 	return root
 }
 
-// storeFiles is one forward migration of each store.
 func storeFiles() map[string]string {
 	files := map[string]string{}
 	for _, store := range stores {
@@ -52,7 +49,6 @@ func storeFiles() map[string]string {
 	return files
 }
 
-// fact sets CI_COMPARISON_KIND to kind for the rest of t, or leaves it unset where set is false.
 func fact(t *testing.T, kind string, set bool) {
 	t.Helper()
 	if !set {
@@ -67,7 +63,6 @@ func fact(t *testing.T, kind string, set bool) {
 // --base or an argument without the fact, the fact beside --base, given even empty, and
 // CI_COMPARISON_KIND of another value, naming each.
 func TestTheCommandTakesABaseOrTheNoBaseFact(t *testing.T) {
-	// A repository whose base is itself, where a command that read it would compare and pass.
 	repository(t, storeFiles())
 	const usage = "usage: edited-migrations --base <commit>, or CI_COMPARISON_KIND=none edited-migrations\n"
 	for _, tc := range []struct {
@@ -125,7 +120,6 @@ func TestTheNoBaseFactComparesNothingAndLoadsTheHead(t *testing.T) {
 		t.Errorf("CI_COMPARISON_KIND=none printed %q, which does not end saying nothing was compared", stdout.String())
 	}
 
-	// A file of no migration's name in one store: that set does not load.
 	if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(stores[0].dir), "notes.txt"), []byte("notes\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

@@ -1,11 +1,5 @@
 //go:build twobuild
 
-// The issue_resolved half of the two-build suite: the projection of what each issue resolves by
-// its parent chain, which this tree's migrations add with the triggers on issues and
-// issue_components and the fill's progress row, while the previous build, which holds no code that
-// knows the table, writes those sources beside this build (twobuild_harness_test.go holds the
-// harness every half starts its builds with).
-
 package main
 
 import (
@@ -81,8 +75,6 @@ func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 	previous.createProject(t, project, "Two builds' resolved values")
 	listing := "/api/v1/issues?advances=any&advances=none&project=" + project
 	paged := listing + "&limit=50"
-	// No listing reached this process before this one, so this read is its first read of both
-	// fills' records, which read done, and it keeps that answer for its life.
 	getJSON(t, resolved, listing, nil)
 
 	walking, older, olderID := startWalkingBeside(t, builds, "issue_resolved_fill", listing, issueResolvedFillDone)
@@ -120,8 +112,6 @@ func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 	issue("The child of the root that moves", d)
 	check("the previous build's creates")
 
-	// The two processes send the two texts: a value the table holds and no source does answers
-	// c's priority in the resolved listing alone.
 	requireTheTwoTexts(t, builds, resolved, walking, listing, c, a)
 
 	write(patchIssue(a, map[string]any{"repo": "acme/" + strings.ToLower(project), "priority": 2}))
@@ -143,14 +133,10 @@ func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 	write(moveUnder(d, ""))
 	check("the previous build moves " + d + " up to the root")
 
-	// Enough issues that the fill takes several batches (store.IssueResolvedBatch), so the
-	// previous build's writes can land between them: the previous build makes them under c, which
-	// takes a's values, and under d, which takes none.
 	seeded := 2*store.IssueResolvedBatch + store.IssueResolvedBatch/2
 	makeIssuesForTheFill(t, builds, previous, project, seeded, [2]string{c, d})
 	requireIssueResolvedEqualTheWalk(t, builds, fmt.Sprintf("the previous build makes %d issues under %s and %s", seeded, c, d))
 
-	// The fill, over issues the table holds nothing of, while the previous build writes.
 	emptyForTheFill(t, builds, "issue_resolved", []string{"issue_resolved_fill"}, graphcensus.CensusIssueResolved)
 	fillWhilePreviousWrites(t, builds, previous, []sourceWrite{
 		patchIssue(a, map[string]any{"priority": 1}),
@@ -168,9 +154,6 @@ func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 		}
 	}
 
-	// The rollback: no process of this build runs, and the previous build restarts alone over this
-	// tree's schema and writes each kind of source change. Each write fires the triggers in that
-	// build's own transaction, the table's only writer while this build is gone.
 	stop(t, resolved)
 	stop(t, walking)
 	stop(t, previous)
@@ -190,8 +173,6 @@ func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 		requireIssueResolvedEqualTheWalk(t, builds, "the previous build alone "+w.what)
 	}
 
-	// The roll forward: a new process of this build. Both fills' records read done, so its boot
-	// runs no fill, and this first listing reads both records done, which it keeps for its life.
 	rolled := builds.startCurrent(t, nil)
 	getJSON(t, rolled, listing, nil)
 	walkingAgain, _, againID := startWalkingBeside(t, builds, "issue_resolved_fill", listing, issueResolvedFillDone)
@@ -246,7 +227,6 @@ func TestTwoBuildsRollBackToTheEarlierBuildAndFindNothingDeleted(t *testing.T) {
 	current.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", jsonBody(t, map[string]string{"question": "Asked before the rollback?"}), http.StatusCreated)
 	requireNoDeletionState(t, builds, "before the rollback")
 
-	// The rollback: no process of this build runs, and the previous build restarts alone.
 	stop(t, current)
 	stop(t, previous)
 	previous = builds.startPrevious(t, nil)
@@ -274,10 +254,6 @@ func TestTwoBuildsRollBackToTheEarlierBuildAndFindNothingDeleted(t *testing.T) {
 		builds.previousName())
 }
 
-// requireTheTwoTexts fails the test unless resolved reads issue_resolved and walking walks: a
-// priority written into issue's row of issue_resolved from source, which no source holds, moves
-// resolved's answer to path and not walking's. It then recomputes the row, which takes the value
-// back out.
 func requireTheTwoTexts(t *testing.T, builds *twoBuilds, resolved, walking *dispatchProcess, path, issue, source string) {
 	t.Helper()
 	ctx := context.Background()
@@ -293,14 +269,11 @@ func requireTheTwoTexts(t *testing.T, builds *twoBuilds, resolved, walking *disp
 	}
 }
 
-// patchIssue writes fields of the issue (PATCH /api/v1/issues/{key}).
 func patchIssue(issue string, fields map[string]any) sourceWrite {
 	return sourceWrite{what: fmt.Sprintf("write %s's %v", issue, fields), method: http.MethodPatch,
 		path: "/api/v1/issues/" + issue, body: fields, status: http.StatusOK}
 }
 
-// issueResolvedFillDone is whether the issue_resolved fill's record reads done
-// (store.IssueResolvedFillDone).
 func issueResolvedFillDone(t *testing.T, builds *twoBuilds) bool {
 	t.Helper()
 	done, err := builds.database.IssueResolvedFillDone(context.Background())
@@ -310,10 +283,6 @@ func issueResolvedFillDone(t *testing.T, builds *twoBuilds) bool {
 	return done
 }
 
-// requirePreviousListingAnswers fails the test unless the previous build's listing of path answers
-// the issues this build's walking listing answers, in the same order: that build reads its own
-// texts over this tree's schema, to which this tree adds a table and triggers and in which it
-// changes no column that build reads.
 func requirePreviousListingAnswers(t *testing.T, builds *twoBuilds, previous, walking *dispatchProcess, path, after string) {
 	t.Helper()
 	keys := func(body []byte) []string {

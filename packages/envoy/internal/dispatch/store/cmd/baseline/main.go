@@ -72,13 +72,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return runProve(args[1:], stdout, stderr, embeddedHead)
 		}
 	}
-	// The argument is not printed: a URL given without its flag could be it.
 	_, _ = fmt.Fprintf(stderr, "baseline: the first argument names no subcommand; give cut, inventory or prove\n%s\n", usage)
 	return exitNoAnswer
 }
 
-// parseFlags keeps the flag package's errors from quoting a value that may be a database URL,
-// including one supplied as an unknown flag's name.
 func parseFlags(flags *flag.FlagSet, args []string, stderr io.Writer) bool {
 	flags.SetOutput(io.Discard)
 	if err := flags.Parse(args); err != nil {
@@ -92,10 +89,6 @@ func parseFlags(flags *flag.FlagSet, args []string, stderr io.Writer) bool {
 	return true
 }
 
-// serverOf is the server serverURL names, which each database's own URL is built from
-// (testdb.DatabaseURL). It refuses, before anything connects, a URL pgdsn refuses (one a driver
-// would print part of the credential of) and one that is no postgres:// URL. No refusal quotes the
-// URL: url.Parse's error does, so it is not printed.
 func serverOf(serverURL string) (url.URL, error) {
 	if err := pgdsn.Refusal(urlFlag, serverURL); err != nil {
 		return url.URL{}, err
@@ -112,17 +105,10 @@ func databaseURLOf(serverURL, name string) string {
 	return testdb.DatabaseURL(server, name)
 }
 
-// scratchDatabase is a database the command made on the server: by its name, and by the URL that
-// names it, which carries the server's password and is never printed.
 type scratchDatabase struct {
 	name, url string
 }
 
-// createDatabase makes an empty database of its own on the server serverURL names, which may name
-// a database of that server: a copy of template1's files (strategy file_copy) with JIT off
-// (testdb.WithoutJIT), as cmd/coldmigration makes one and as each template the store's tests
-// migrate is made, so each migration here runs as theirs does. Its name is prefix and random hex
-// (testdb.NewDatabaseName). A database it made and could not turn JIT off on, it drops again.
 func createDatabase(ctx context.Context, serverURL, prefix string) (scratchDatabase, error) {
 	if _, err := serverOf(serverURL); err != nil {
 		return scratchDatabase{}, err
@@ -144,8 +130,6 @@ func createDatabase(ctx context.Context, serverURL, prefix string) (scratchDatab
 	return database, nil
 }
 
-// dropTimeout bounds a drop's attempts (testdb.Drop), which a client that keeps reconnecting
-// would otherwise hold forever.
 const dropTimeout = 2 * time.Minute
 
 func (d scratchDatabase) drop(ctx context.Context, serverURL string) error {
@@ -162,8 +146,6 @@ func (d scratchDatabase) drop(ctx context.Context, serverURL string) error {
 	return nil
 }
 
-// admin runs one statement over a connection of its own to the server serverURL names: create
-// database and drop database run neither inside a transaction nor on the database they name.
 func admin(ctx context.Context, serverURL, statement string) error {
 	conn, err := connect(ctx, serverURL)
 	if err != nil {
@@ -174,10 +156,6 @@ func admin(ctx context.Context, serverURL, statement string) error {
 	return err
 }
 
-// connect opens a connection to the database databaseURL names. The connect waits
-// testdb.NoDeadlineConnectTimeout at most, since pgx.Connect gives a URL that names no
-// connect_timeout no bound at all. A failed connect names the server's address and never the URL
-// (pgdsn.ConnectError).
 func connect(ctx context.Context, databaseURL string) (*pgx.Conn, error) {
 	connectCtx, cancel := context.WithTimeout(ctx, testdb.NoDeadlineConnectTimeout)
 	defer cancel()

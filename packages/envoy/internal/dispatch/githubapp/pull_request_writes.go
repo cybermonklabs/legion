@@ -20,7 +20,7 @@ type IssueComment struct {
 	CreatedAt time.Time `json:"created_at"`
 	HTMLURL   string    `json:"html_url"`
 	UserLogin string    `json:"-"`
-	AppID     int64     `json:"-"` // Zero when GitHub does not name an App.
+	AppID     int64     `json:"-"`
 }
 
 // UnmarshalJSON reads the author from GitHub's nested user and App objects.

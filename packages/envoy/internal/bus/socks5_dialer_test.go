@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// proxiedLookup is a connect's environment that names the proxy at address.
 func proxiedLookup(address string) func(string) (string, bool) {
 	return func(key string) (string, bool) {
 		if key == SOCKS5ProxyEnvVar {
@@ -44,7 +43,6 @@ func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
 			}
 			go func() {
 				defer conn.Close()
-				// Read until the client closes its end: the proxy answers nothing.
 				buf := make([]byte, 1<<10)
 				for {
 					if _, err := conn.Read(buf); err != nil {
@@ -61,8 +59,6 @@ func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
 	}
 
 	started := time.Now()
-	// The bound under test, not a wait: the dial must end at this one-second deadline, which the
-	// row tells from the bus's five-second connect timeout (above).
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	conn, err := connectWithContext(ctx, newCallbackLines(slog.Default(), "deadline-test"), "deadline-test", []string{"nats://nats.example.test:4222"}, nil, dialer, clock.Real(), connectCallbacks{}, nil)

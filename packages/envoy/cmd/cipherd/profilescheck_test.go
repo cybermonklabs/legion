@@ -369,8 +369,6 @@ func TestProfilesCheckReportsEveryField(t *testing.T) {
 	}
 	added := profilesFile(t, everyField)
 	code, stdout, stderr := runCheck(t, added)
-	// GOOGLE_READ names no kind as a string, so with no --secrets-json its kind is unread: the
-	// report is whole all the same, and the run says so and exits 3.
 	if code != exitUnknown || !strings.Contains(stdout, `profiles check: UNKNOWN: profile "GOOGLE_READ": its kind is its source GCS_READER's proxy tag`) {
 		t.Fatalf("the every-field file = exit %d with stderr %q, want exit %d and GOOGLE_READ's UNKNOWN line", code, stderr, exitUnknown)
 	}
@@ -388,8 +386,6 @@ func TestProfilesCheckReportsEveryField(t *testing.T) {
 		}
 	}
 
-	// --against the every-field file, a file that holds the other two profiles alone removes
-	// GITHUB_READ and the kind, and the report holds a line for every field each had.
 	without := profilesFile(t, `{"generation": 1, "profiles": [
   {"name": "GOOGLE_READ", "source": "GCS_READER", "google": {"scopes": ["devstorage.read_only"]}},
   {"name": "RESULTS_TOKEN", "proxy": {"hosts": ["dispatch.test"], "headers": ["Authorization"], "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}], "kind": "dpop"}}
@@ -529,8 +525,6 @@ func TestProfilesCheckRefusesAFileTheBrokerWouldNotServe(t *testing.T) {
 			`{"secrets": [{"name": "GITHUB_ADMIN_PAT", "hosts": ["api.github.com"]}]}`,
 			[]string{`unknown field "secrets"`},
 		},
-		// A name that is not a name a session can ask for: no release ever matches it, so the
-		// file would be reviewed as covering a secret it does not cover.
 		{
 			"a profile name in lower case",
 			`{"profiles": [{"name": "GITHUB_ADMIN_PAT"}, {"name": "legion_slack_bot_token"}]}`,
@@ -557,8 +551,6 @@ func TestProfilesCheckRefusesAFileTheBrokerWouldNotServe(t *testing.T) {
 			if !strings.Contains(stderr, path) {
 				t.Fatalf("the refusal does not name the file %s: %q", path, stderr)
 			}
-			// The file's path is the row's temporary directory, which holds the subtest's name,
-			// so every want is looked for in the refusal with the path taken out.
 			text := strings.ReplaceAll(stderr, path, "")
 			for _, want := range c.want {
 				if !strings.Contains(text, want) {
@@ -644,9 +636,6 @@ func TestProfilesCheckRefusesAHostTheProxyNeverCompares(t *testing.T) {
 			if code != 1 || stdout != "" {
 				t.Fatalf("%s = exit %d with stdout %q, want exit 1 and no report", c.name, code, stdout)
 			}
-			// The refusal names the file, whose path is the row's temporary directory: it holds
-			// the subtest's name and whatever the temporary directory's own path holds, so every
-			// want, and the text that must be absent, is looked for with the path taken out.
 			text := strings.ReplaceAll(stderr, path, "")
 			for _, want := range append([]string{`kinds[0] "` + hostsKind + `"`, "hosts[1]"}, c.want...) {
 				if !strings.Contains(text, want) {
@@ -713,9 +702,6 @@ func TestProfilesCheckRefusesWhatTheBootRefusesOfTheResultsProfile(t *testing.T)
 	file := func(profiles ...string) string { return `{"profiles": [` + strings.Join(profiles, ", ") + `]}` }
 	right := resultsProfileOf(name, bound, headers, allow, "dpop")
 
-	// refused runs the subcommand on body with args after the file, and holds it to a refusal of
-	// the file: exit 1, no report, one line on stderr that names the file, every want, and one of
-	// faults at least, and never a setting this run was not given.
 	refused := func(t *testing.T, body string, args []string, wants, faults []string) {
 		t.Helper()
 		path := profilesFile(t, body)
@@ -762,8 +748,6 @@ func TestProfilesCheckRefusesWhatTheBootRefusesOfTheResultsProfile(t *testing.T)
 		{"an empty allow list", file(resultsProfileOf(name, bound, headers, "[]", "dpop")), []string{name}, []string{"non-empty allow list"}},
 		{"the header X-Token", file(resultsProfileOf(name, bound, `["X-Token"]`, allow, "dpop")), []string{name, "X-Token"}, []string{"Authorization header alone"}},
 		{"a kind's *. host over the results host", `{"kinds": [{"name": "wildcard", "hosts": ["*.ci-results.test"], "ways": ["swap"]}], "profiles": [` + right + `]}`, []string{name, "wildcard"}, []string{"binds " + resultsBoundHost + ", the host of the profile " + name}},
-		// The policy reader refuses a lower-case name before the results check reads the file;
-		// either refusal names the profile as written.
 		{"dispatch_results_token of kind dpop", file(resultsProfileOf("dispatch_results_token", bound, headers, allow, "dpop")), []string{`dispatch_results_token`}, []string{"not an agent secret name", "dispatch_results_token of kind dpop"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -786,7 +770,6 @@ func TestProfilesCheckRefusesWhatTheBootRefusesOfTheResultsProfile(t *testing.T)
 		refused(t, twoProfiles, []string{"--private-upstream", upstream}, []string{"names the host " + resultsBoundHost}, []string{"no profile of BROKER_PROFILES_FILE of kind dpop binds it"})
 	})
 
-	// valid runs the subcommand and holds it to a file it would serve, answering the report.
 	valid := func(t *testing.T, body string, args ...string) string {
 		t.Helper()
 		path := profilesFile(t, body)
@@ -864,14 +847,10 @@ func TestProfilesCheckHoldsTheDestinationsAddressToTheBootsRule(t *testing.T) {
 	t.Parallel()
 	path := profilesFile(t, `{"profiles": [`+resultsProfileOf("DISPATCH_RESULTS_TOKEN", `"`+resultsBoundHost+`"`, `["Authorization"]`, `[{"method": "POST", "pathPrefix": "/api/v1/projects/"}]`, "dpop")+`]}`)
 	const (
-		notJudged = "it was not judged against the cluster ranges (no --cluster-ranges)"
-		// serviceRange is GKE's default Service range, global unicast; everything holds every
-		// address, IPv4 and IPv6, in the setting's form with a space after the comma.
+		notJudged    = "it was not judged against the cluster ranges (no --cluster-ranges)"
 		serviceRange = "34.118.224.0/20"
 		everything   = "0.0.0.0/0, ::/0"
 	)
-	// addressRefused holds a run to the refusal of a destination's address: exit 2, no report, and
-	// two lines on stderr, the first saying each of wants, the second the usage line.
 	addressRefused := func(t *testing.T, code int, stdout, stderr string, wants ...string) {
 		t.Helper()
 		if code != 2 || stdout != "" {
@@ -887,8 +866,6 @@ func TestProfilesCheckHoldsTheDestinationsAddressToTheBootsRule(t *testing.T) {
 			}
 		}
 	}
-	// Each ranges a run can give: none (no flag), and the flag given empty, with the Service
-	// range, and with every address.
 	rangesRuns := []struct {
 		name string
 		args []string
@@ -1438,14 +1415,10 @@ func TestProfilesCheckOrdersGenerations(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			invalid := generationProfiles(row.value, alphaProfile)
-			// Both files the same: a reader that took the value as any number would find one file
-			// at one generation, and pass.
 			code, stdout, stderr := profilesCheckRun(t, bin, invalid, invalid, configs...)
 			if code != 1 || stdout != "" || !strings.Contains(stderr, "generation must be an integer literal from 0 through 9223372036854775807") {
 				t.Fatalf("a file whose generation is %s = exit %d, stdout %q; want exit 1 refusing the generation and no report", row.value, code, stdout)
 			}
-			// The file in force alone: a reader of it that took the value as zero would order the
-			// new file's generation one after it, and pass.
 			code, _, stderr = profilesCheckRun(t, bin, generationProfiles("1", alphaProfile), invalid, configs...)
 			if code != 1 || !strings.Contains(stderr, "generation must be an integer literal from 0 through 9223372036854775807") {
 				t.Fatalf("against a file whose generation is %s = exit %d; want exit 1 refusing its generation", row.value, code)

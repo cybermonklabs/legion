@@ -20,7 +20,7 @@ import (
 func TestAnUnreadableKeySetCarriesItsFailureSpacingAsTheRetryAfter(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
-		spacing time.Duration // zero keeps the Keys' own
+		spacing time.Duration
 		want    time.Duration
 	}{
 		{"default spacing", 0, 5 * time.Second},
@@ -78,7 +78,6 @@ func TestAnUnreadableKeySetCarriesItsFailureSpacingAsTheRetryAfter(t *testing.T)
 		if wait, ok := RetryAfter(err); ok {
 			t.Errorf("RetryAfter(Verify's error) = %s, true; want no wait", wait)
 		}
-		// go-oidc checks the signature before any claim, so the failing set was asked.
 		if issuer.JWKSFetches() == 0 {
 			t.Fatal("the key set was never read: the row did not meet the outage")
 		}
@@ -93,8 +92,7 @@ func TestAnUnreadableKeySetCarriesItsFailureSpacingAsTheRetryAfter(t *testing.T)
 // unavailable, and carries no wait.
 func TestACodeFlowExchangeThroughAnUnreadableKeySetIsIssuerUnavailable(t *testing.T) {
 	exchanges := []struct {
-		name string
-		// exchange signs a person in through flow, from the authorization to the verified ID token.
+		name     string
 		exchange func(t *testing.T, issuer *oidctest.Issuer, flow *CodeFlow) error
 	}{
 		{"Exchange", func(t *testing.T, issuer *oidctest.Issuer, flow *CodeFlow) error {
@@ -133,8 +131,6 @@ func TestACodeFlowExchangeThroughAnUnreadableKeySetIsIssuerUnavailable(t *testin
 		for _, each := range exchanges {
 			issuer := oidctest.New(t)
 			published := issuer.PublishKey(t, "signing-key")
-			// A foreign key under the published key's id: the key set reads and resolves, and only
-			// the signature fails.
 			issuer.EnableCodeFlow(oidctest.NewKey(t, published.KeyID()), flowClientID, flowClientSecret, flowRedirect)
 			flow := NewCodeFlow(issuer.URL(), flowClientID, flowClientSecret, flowDomain, WithWaitArm(testwait.BoundArm(t)))
 			err := each.exchange(t, issuer, flow)

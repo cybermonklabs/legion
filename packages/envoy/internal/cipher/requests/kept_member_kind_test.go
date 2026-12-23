@@ -153,10 +153,8 @@ func TestWhileDispatchCannotBeAskedAPersonKeptFullIsServed(t *testing.T) {
 		return n
 	}
 	ines, outside, uma := open(fixtureOperator), open(outsider), open(unasked)
-	// Each holds a grant made before the machine asked Dispatch anything.
 	inesGrant, outsideGrant, umaGrant := granted(t, ines, "SHARED_TOKEN"), granted(t, outside, "SHARED_TOKEN"), granted(t, uma, "SHARED_TOKEN")
 
-	// The process before the outage reads ines and outsider, and keeps what Dispatch answers.
 	m.Projects = newKeptProcess(dispatch, m.Store).client
 	released(t, ines, inesGrant, "SHARED_TOKEN", "shared-token-v1", "while Dispatch answers")
 	if req, err := m.Create(ctx, outside.id, signRequest(t, m, outside.key, "needs it", "SHARED_FRESH"), ""); err != nil || req.State != "denied" {
@@ -239,7 +237,6 @@ func TestAnApproverReadsTheKeptKindWhileDispatchCannotBeAsked(t *testing.T) {
 	rows := groupApproverRows(t)
 	m := rows.m
 	ctx := context.Background()
-	// The process before the outage reads both members, and keeps what Dispatch answers.
 	m.Projects = newKeptProcess(rows.dispatch, m.Store).client
 	for _, person := range []string{secondMember, guestMember} {
 		listedStates(t, m, person, bothStates)

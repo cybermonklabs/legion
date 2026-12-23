@@ -55,11 +55,6 @@ func TestANodeWritesProjectCheckReadsItsBatchOnce(t *testing.T) {
 	for index := range nodes {
 		nodes[index] = IssueNode(fmt.Sprintf("PLAN-%d", index+1), "PLAN", who, at)
 	}
-	// The plan Postgres runs for the check depends on how the statement is planned: with the
-	// batch's own arrays (a custom plan, as the first executions of a prepared statement are) or
-	// once for any arrays (the generic plan a prepared statement settles on after five, which knows
-	// no array's length). pgx prepares and caches the statements it sends, so a settlement of many
-	// batches runs the generic plan. The test reads both.
 	plans := map[string][]map[string]json.RawMessage{}
 	errRolledBack := errors.New("rolled back")
 	err := pgx.BeginFunc(ctx, traced.Pool, func(tx pgx.Tx) error {
@@ -120,9 +115,6 @@ func TestANodeWritesProjectCheckReadsItsBatchOnce(t *testing.T) {
 	}
 }
 
-// projectCheckStatement is a pgx tracer that keeps the node write's project check, the one
-// statement of a batch that reads the incoming nodes' projects back, with the arguments it was
-// sent with.
 type projectCheckStatement struct {
 	mu   sync.Mutex
 	sql  string

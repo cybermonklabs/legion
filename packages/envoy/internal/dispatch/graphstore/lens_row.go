@@ -22,18 +22,10 @@ import (
 // invoke and a move alike, and retracts it where a write moves the lens off a document.
 const AttributeArtifactID = "artifact_id"
 
-// placesLens is whether a relation of kind out of a node of fromKind places a lens: its part_of,
-// whose write records the row of the document it places the lens on (queueLensArtifactIDs).
 func placesLens(kind, fromKind string) bool {
 	return kind == TuplePartOf && fromKind == KindLens
 }
 
-// readInWritePhase is whether a write reads its relation of kind, out of a node of fromKind at the
-// node toKind and toID name, in its own write phase: a relation the pointer type rules hold
-// (pointerRuleOf), a part_of at a kind that takes a node reserved for its author
-// (placesUnderAuthorOnly), and a lens's part_of (placesLens). The arms of a caller's statement
-// refuse each such relation (refusePointersInArms), and a write held for its cause copies the
-// held tuples it reads for it (heldTuplesRead). An attribute, whose far end is a value, is none.
 func readInWritePhase(kind, fromKind, toKind, toID string) bool {
 	return toKind != KindValue && (pointerRuleOf(kind, fromKind) != nil ||
 		placesUnderAuthorOnly(kind, toKind, toID) || placesLens(kind, fromKind))
@@ -57,15 +49,6 @@ func (e *NoDocumentRowError) Error() string {
 
 func (e *NoDocumentRowError) Unwrap() error { return ErrNoDocumentRow }
 
-// queueLensArtifactIDs queues on b, between the node write and the append, beside the reads of the
-// pointer check (pointerCheck.queue), the one statement that records on each lens a part_of of
-// tuples places the artifacts.id of the row of the document it places the lens on
-// (AttributeArtifactID): every placement of a lens records it, the write that invokes a lens and a
-// move under a new parent alike, whichever writer appends the part_of, so no lens stands on a
-// document with the row of another (lensArtifactIDsStatement). A lens two part_of tuples of one
-// write place is placed by the last. A placement on a document no row stands at is refused, the
-// statement's result (NoDocumentRowError). A write that places no lens queues nothing. Its
-// arguments build at Send, as the append's do, so a placement that cannot be encoded fails Send.
 func queueLensArtifactIDs(b *store.WriteBatch, tuples []Tuple) {
 	last := map[string]int{}
 	for index := range tuples {
@@ -94,26 +77,6 @@ func queueLensArtifactIDs(b *store.WriteBatch, tuples []Tuple) {
 	})
 }
 
-// lensArtifactIDsStatement is queueLensArtifactIDs' statement, over the placements it binds as a
-// tuple append binds its tuples (tupleParams), one for each lens, in ascending id. A lens placed on
-// a document, or on a block of one - a block whose id is no finding's (FindingIDSQL) and no block of
-// an ask, a comment or a message - records the row the artifacts table holds, as the write runs, at
-// the address of that document: the node's id for a document, and for a block the address before
-// the `#` of the block's id, which is its own address, `<ref_key>#<block id>`. That row is the one
-// whose ref_key, the trigger's `<issue key>/<slug>`, `<project key>/<slug>` or
-// `agent/<session>/<slug>`, is that address (one probe of its unique index). It reads neither the
-// row a node at the address was written for, which may be a removed one's, nor the node a block
-// stands under through its own part_of. Where the lens's row holds another value than that one, the
-// statement moves the row's attribute to it and appends its value tuple, at the placement's time,
-// writer and cause: the row's id where the lens stands on a document, and where it does not - a lens
-// moved off a document onto any other node, a finding of another lens, a block of an ask - the
-// retraction of the value it held, so the lens records none. A lens whose value is the one it holds
-// already states nothing. A lens placed on a document no row stands at states nothing either, and
-// the statement answers it, which refuses the write. It takes no row lock of its own and reads each
-// lens's row and the artifacts row plainly. The lens route takes the issue's owner lock first
-// (api's lockIssueOwner), as does the pre-mortem conversion (api's lockReasoningOwners). That lock
-// serializes placements, so no other placement moves a lens's row between this statement's read
-// of it and its update.
 var lensArtifactIDsStatement = `
 	with placed as (
 		select placement.from_id as lens, placement.to_kind, placement.to_id, placement.at, placement.who,

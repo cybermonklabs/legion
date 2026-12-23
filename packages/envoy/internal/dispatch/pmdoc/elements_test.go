@@ -64,14 +64,11 @@ func TestMarkdownPastTheElementLimitIsRefusedBeforeItIsBuilt(t *testing.T) {
 		{"hard breaks", fill("a  \n"), ErrTooManyElements},
 		{"headings", fill("# a\n"), ErrTooManyElements},
 		{"a two-column table", table, ErrTooManyElements},
-		// Escaped syntax, which weighed four elements before an escape weighed one, while the
-		// parse that read it whole allocated 330 to 720 MiB (escapeWeight).
 		{`\~a`, fill(`\~a`), ErrTooManyElements},
 		{`)\_`, fill(`)\_`), ErrTooManyElements},
 		{`\)\_`, fill(`\)\_`), ErrTooManyElements},
 		{`\[a`, fill(`\[a`), ErrTooManyElements},
 		{"&#95;a", fill("&#95;a"), ErrTooManyElements},
-		// Nested past the inline bound too, which refuses it first (nestingRefusal).
 		{"262,140 nested marks", run + "x" + run, ErrSchema},
 	} {
 		for _, reader := range []struct {
@@ -97,27 +94,11 @@ func TestMarkdownPastTheElementLimitIsRefusedBeforeItIsBuilt(t *testing.T) {
 					t.Fatalf("a mebibyte of %s: %v, want %v", shape.name, err, shape.want)
 				}
 				if shape.want != ErrTooManyElements {
-					// ErrSchema (the nesting guard) stops before the element guard ever counts a
-					// node (nestingRefusal), so there is no node count to check here; its own
-					// allocation stays far under budget regardless of -race or load.
 					if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 160<<20 {
 						t.Errorf("refusing a mebibyte of %s allocated %d MiB, want at most 160 MiB", shape.name, allocated>>20)
 					}
 					return
 				}
-				// The element guard stops goldmark at nodeGuard*MaxDocumentElements nodes however
-				// much markdown is left (elementCount.charge) - a structural cap the parse's own
-				// budget carries, so checking it directly holds under -race's allocator overhead
-				// and under load, where the allocated-bytes check this replaced did not
-				// (LEGION-569): -race alone made refusing a mebibyte of some shapes here allocate
-				// 8-10x what it allocates without it. nodes == 0 would mean the guard never
-				// counted anything - the regression this test exists to catch, a reader that
-				// skips the guard and builds the whole document instead. The upper bound is a
-				// fixed 4*MaxDocumentElements, not derived from nodeGuard, so it still catches a
-				// regression in nodeGuard itself (a looser guard lets through far more nodes than
-				// this ceiling, not fewer) - double the guard's own current cap
-				// (nodeGuard*MaxDocumentElements), slack for however many nodes one charge call may
-				// add past it.
 				if nodes := budget.elements.nodes; nodes == 0 || nodes > 4*MaxDocumentElements {
 					t.Errorf("refusing a mebibyte of %s counted %d nodes, want >0 and at most %d (2x nodeGuard's cap of %d, for slack)", shape.name, nodes, 4*MaxDocumentElements, nodeGuard*MaxDocumentElements)
 				}
@@ -187,8 +168,6 @@ func TestMeasureDocumentCountsWhatAnUploadCounts(t *testing.T) {
 				_, err := ParseForWrite(shape.build(units), nil)
 				return !errors.Is(err, ErrTooManyElements)
 			}
-			// Measure a few units to estimate the fixed cost and the cost per
-			// repeat. Only upload refusals decide the bracket and the boundary.
 			const sample = 4
 			a, b := MeasureDocument(shape.build(sample)), MeasureDocument(shape.build(2*sample))
 			if !a.Counted || !b.Counted || b.Elements <= a.Elements {
@@ -446,8 +425,6 @@ func TestEveryNodeOfTheSchemaWeighsWhatItMakes(t *testing.T) {
 			t.Errorf("the schema's node type %s has no spelling here: give it its cheapest markdown, and weigh the elements it makes", typeName)
 		}
 		for index, spelling := range spellings[typeName] {
-			// measure is what units of the spelling weigh, the elements and texts their tree
-			// holds, and how many of its nodes are of the type spelled.
 			measure := func(units int) (weight, elements, texts, spelled int) {
 				markdown := spelling(units)
 				size := MeasureDocument(markdown)

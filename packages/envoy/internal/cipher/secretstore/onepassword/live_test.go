@@ -18,28 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Five tests against a real 1Password vault, beside the registry's runs over the fake: the store
-// contract over the SDK signed in with a service account token that may read and write the vault,
-// the writer contract over the same, a retag that meets another writer's change
-// (TestOnePasswordLiveARetagThatMeetsAnotherWritersChangeIsTagsChanged), the same race through op
-// (TestOnePasswordLiveThroughOpAWriteKeepsOrReportsAnotherWritersChange), and the read-only
-// control (TestOnePasswordLiveReadOnlyTokensCreateIsADenial), which signs in with a second service
-// account's token that may only read it. Every item they make is titled under a random prefix of
-// their own and archived at the end, so the vault's other items are untouched. They run only under
-// the tag, with both tokens and op on PATH, and each name holds OnePassword, so one -run selects
-// them all; a test whose token is unset skips, which a live run counts as failed:
-//
-//	BROKER_ONEPASSWORD_LIVE_VAULT=<vault id> OP_SERVICE_ACCOUNT_TOKEN=<read-write token> \
-//	OP_SERVICE_ACCOUNT_TOKEN_READONLY=<read-only token> \
-//	  go test -v -tags onepasswordlive ./internal/cipher/secretstore/onepassword/ -run OnePassword -count=1
-//
-// Never point them at the vault named Agent: it holds the website logins the agents use, and these
-// tests create, change and archive items.
-//
-// Each live run spends requests from the account's daily limit, which every service account of
-// the account shares, so a run reports what it spent (Fake counts nothing here; the live client
-// does not count, so the spend is read with `op service-account ratelimit` before and after).
-
 // liveVault is the vault the live tests write, or the test is skipped. The token is
 // OP_SERVICE_ACCOUNT_TOKEN, which the tests read and hand to NewSDKClient, and which the writer's
 // own sign-in reads as 1Password's tools do. Before any item operation it resolves the
@@ -92,7 +70,6 @@ func TestOnePasswordLiveRunsTheWriterContract(t *testing.T) {
 	secretstoretest.WriterContract(t, "onepassword", func(t *testing.T) secretstoretest.WriterRig {
 		vault := liveVault(t)
 		prefix := onepasswordtest.LivePrefix(t)
-		// The writer's own sign-in makes its client, so the faults take it as it is made.
 		faults := onepasswordtest.NewFaults(nil)
 		live := onepassword.Options{
 			SDKClient: func(ctx context.Context, token, vault string) (onepassword.Client, error) {
@@ -131,9 +108,6 @@ func TestOnePasswordLiveReadOnlyTokensCreateIsADenial(t *testing.T) {
 	}
 	prefix := onepasswordtest.LivePrefix(t)
 	ctx := testwait.Context(t)
-	// The read-write client is made first, so its sweep of the prefix (liveClient) is registered
-	// before any write: in the failure this control exists to catch, a read-only token that can
-	// write, the item the create made is archived when the test ends, whichever check fails.
 	readWrite := liveClient(t, vault, prefix)
 	asReadOnly := onepassword.Options{
 		SDKClient: func(ctx context.Context, _, vault string) (onepassword.Client, error) {

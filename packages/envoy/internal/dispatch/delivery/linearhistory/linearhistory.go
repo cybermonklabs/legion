@@ -21,9 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// deployCommit is the commit a deploy of the run runID at head records: head where it is a whole
-// commit (commitid.Valid, 40 hex digits or a SHA-256 repository's 64), else the run id in
-// hexadecimal, padded to 40.
 func deployCommit(head string, runID int64) string {
 	if commitid.Valid(head) {
 		return head
@@ -107,8 +104,6 @@ func ShipLinearly(ctx context.Context, pool *store.Pool, settings delivery.Deliv
 		if err := prs.Scan(&number, &mergedAt, &merge); err != nil {
 			return Shipping{}, fmt.Errorf("read the pull requests of %s: %w", repo, err)
 		}
-		// The applies are in completion order, so the first created after the merge is the first
-		// deploy of this linear history whose commit holds it.
 		holder := slices.IndexFunc(shipping.Applies, func(apply delivery.Apply) bool { return apply.CreatedAt.After(mergedAt) })
 		if holder < 0 {
 			continue

@@ -13,13 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// emptySuiteApps are the Apps of the queued suites with no run one production head carried at
-// once: suites GitHub creates for an App on every push, to which that App adds no run.
 var emptySuiteApps = []string{"5789269", "5341243", "5447700"}
 
-// actionsApp is GitHub Actions' public App id, written out rather than read from
-// contracts.GithubActionsAppID, so a change of the constant fails the test instead of moving with
-// it.
 const actionsApp = "15368"
 
 // A record written before the webhook route stopped taking suite requests, whose runs have all
@@ -160,15 +155,10 @@ func TestAHeadReArmedByASuiteRequestSettlesOnceItsRunsFinish(t *testing.T) {
 	}
 }
 
-// checksTopic is the topic h's settlement is published on.
 func checksTopic(h head) string {
 	return contracts.GithubSubject(h.owner, h.repo, "pr."+h.number+".checks")
 }
 
-// heldBeforeTheChange is the putRecord edit that makes a record one a listener before the change
-// left: its runs finished in GitHub Actions' completed suite, and another App's suite queued with
-// no run, taken from a requested delivery, holds it, its last event two hours before now, a moment
-// of the store's fake.
 func heldBeforeTheChange(now time.Time) func(st *State) {
 	return func(st *State) {
 		st.LastEventAt = now.Add(-2 * time.Hour).UnixMilli()
@@ -176,11 +166,6 @@ func heldBeforeTheChange(now time.Time) func(st *State) {
 	}
 }
 
-// putRecord writes h's record to the bucket as a listener wrote it: two finished runs and GitHub
-// Actions' completed suite, unsettled, stamped, edited by edit, and waits for s's cache to hold it.
-// A suite that is not completed is written with the run_count field a listener before the change
-// kept for it. The write goes through the bucket's jetstream handle, whose Put takes the test's
-// deadline as its context.
 func putRecord(t *testing.T, s *Store, h head, edit func(st *State)) {
 	t.Helper()
 	st := State{
@@ -220,11 +205,6 @@ func putRecord(t *testing.T, s *Store, h head, edit func(st *State)) {
 	})
 }
 
-// startedRig opens a fresh store on conn's bucket with options (openStore), WithClock among them,
-// and attaches a summarizer to it, as a listener start does (StartSummaryLoop): the store reads the
-// bucket whole, then the attach counts every record the store read as changed (attachSummary). The
-// test runs each pass itself (heldRig.pass) at the time it gives, so it counts what each pass
-// published once that pass has returned.
 func startedRig(t *testing.T, conn *natsgo.Conn, options ...Option) *heldRig {
 	t.Helper()
 	store := openStore(t, conn, options...)
@@ -239,8 +219,6 @@ func startedRig(t *testing.T, conn *natsgo.Conn, options ...Option) *heldRig {
 	}
 }
 
-// wantTopics fails unless pub has published one settlement on each of topics, in that order, and
-// no other; what names the passes run so far.
 func wantTopics(t *testing.T, pub *recPub, what string, topics ...string) {
 	t.Helper()
 	got := make([]string, 0, len(topics))

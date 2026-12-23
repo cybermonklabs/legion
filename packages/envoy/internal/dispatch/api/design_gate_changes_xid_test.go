@@ -19,13 +19,6 @@ func init() {
 	})
 }
 
-// readyDesignGatesReplacingASet drives PUT /api/v1/issues/{key}/design-gates on an issue whose
-// stored set names a step the publish leaves out, so the delete writes and the transaction holds
-// its id from the delete on. The table's own design-gates row publishes on an issue with no set,
-// whose delete writes nothing, so its window opens at the insert and one more statement after it
-// goes unseen there. The publish changes the record, so writeDesignGates appends a change, which
-// it writes inside its insert of the publication; a change written as a statement of its own makes
-// this window four statements.
 func readyDesignGatesReplacingASet(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Design gates replacing a set")

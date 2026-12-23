@@ -29,16 +29,11 @@ func TestAPullRequestGitHubAnswersConflictingHoldsNothing(t *testing.T) {
 	free := map[string]string{"head-60": windowFree(60), "head-61": windowFree(61)}
 	requireVerdicts(t, "before GitHub answers a conflict", windowVerdicts(t, ctx, r.pool), held)
 
-	// at is GitHub's answer for #60 on base at head, approved there, with mergeable as its
-	// mergeable field.
 	at := func(base, head string, mergeable any) map[string]any {
 		pull := windowTestPullAt(60, base, head)
 		pull["mergeable"] = mergeable
 		return pull
 	}
-	// pass runs a complete pass in which the list answers #61 MERGEABLE at its head and high
-	// (none where it is nil), and a REST read of #60, which only a repair of its head row makes,
-	// answers rest where it is not nil.
 	pass := func(step string, high, rest map[string]any) {
 		t.Helper()
 		low := windowTestPull(61, "main")
@@ -71,8 +66,6 @@ func TestAPullRequestGitHubAnswersConflictingHoldsNothing(t *testing.T) {
 		requireVerdicts(t, step.name, windowVerdicts(t, ctx, r.pool), free)
 	}
 
-	// The list leaves #60 out, so the pass reads it directly, as a retained approval, and an
-	// event reaches #60's facts while GitHub answers that read MERGEABLE.
 	var fenced atomic.Bool
 	fake.mu.Lock()
 	fake.direct[60] = at("main", "head-60", "MERGEABLE")

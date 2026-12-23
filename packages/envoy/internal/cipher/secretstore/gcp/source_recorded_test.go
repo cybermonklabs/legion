@@ -1,28 +1,5 @@
 package gcp_test
 
-// This file holds the source of each secret the GCP store lists, and the source the policy serves
-// it by, to what main answered before the store packages moved. Postgres holds a grant's source
-// (request_secrets.source), so a source whose format changes ends every live grant of a GCP
-// deployment that upgrades. testdata/source-recorded-on-main-gcp.json was written at main
-// f57cfa7e2ffe by internal/cipher/secrets/source_recorded_test.go and export_test.go as they were
-// at 414d2709f4b4, the package the store was in, in a worktree of that commit, from the root of the
-// checkout that holds this file:
-//
-//	git worktree add --detach <tmp>/main f57cfa7e2ffe
-//	git show 414d2709f4b4:packages/envoy/internal/cipher/secrets/source_recorded_test.go > <tmp>/main/packages/envoy/internal/cipher/secrets/source_recorded_test.go
-//	git show 414d2709f4b4:packages/envoy/internal/cipher/secrets/export_test.go > <tmp>/main/packages/envoy/internal/cipher/secrets/export_test.go
-//	go test -C <tmp>/main/packages/envoy ./internal/cipher/secrets/ -run TestSourceFormatRecordedOnMain -args -record
-//	cp <tmp>/main/packages/envoy/internal/cipher/secrets/testdata/source-recorded-on-main-gcp.json packages/envoy/internal/cipher/secretstore/gcp/testdata/
-//	git worktree remove --force <tmp>/main
-//
-// This file writes no record: a record written by the code it checks compares that code with
-// itself and proves nothing. A change to main
-// that adds, drops or changes a source fails this test in its own pull request: that change edits
-// the record there, in the form -record wrote it (json.MarshalIndent with two-space indents and a
-// closing newline), which the test holds the file to, and names itself here with the lines of the
-// record that moved. A moved source ends the live grants that hold it, so that pull request's
-// review decides whether it may move.
-
 import (
 	"bytes"
 	"context"

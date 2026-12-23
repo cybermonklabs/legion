@@ -82,8 +82,6 @@ func TestOpenBuildsEachProviderFromItsSettings(t *testing.T) {
 	for _, tt := range b.Registry.TokenTypes() {
 		names = append(names, tt.Name)
 	}
-	// The providers' order, which is the order their listings join the policy (listingRank): the
-	// exchange registers the types by name, so their order decides nothing a caller sees.
 	want := []string{
 		oauthwire.SubjectTokenTypeKubernetes,
 		oauthwire.SubjectTokenTypeGitHub,
@@ -138,7 +136,6 @@ func TestOpenReadsNoIssuerItIsNotTold(t *testing.T) {
 func TestOpenAnswersTheGoogleExchangeAudienceOnlyWhereAMachineIsListed(t *testing.T) {
 	i := newIssuers(t)
 	listed := everyIssuer(i)
-	// An API caller's audience alone: the same environment with no VM service listed.
 	callerOnly := withEnv(everyIssuer(i), map[string]string{"BROKER_VM_SERVICES": "", "BROKER_SIGNIN_DEVICE_AUDIENCE": ""})
 	for _, c := range []struct {
 		name string
@@ -429,8 +426,6 @@ func TestOpenListsTheJobEntries(t *testing.T) {
 			t.Errorf("Policy().MappedProjects(%s) = %q, %v, %t; want no person and the job list %v", c.principal, person, projects, ok, c.projects)
 		}
 	}
-	// An account both settings name is refused where the provider reads its settings, before any
-	// issuer is read, and the refusal names both settings and the account.
 	twice := withEnv(env, map[string]string{"BROKER_EXCHANGE_JOB_ACCOUNTS": worker + "=ACME"})
 	_, err = boot.Load(func(name string) string { return twice[name] })
 	if err == nil || !strings.Contains(err.Error(), "BROKER_EXCHANGE_JOB_ACCOUNTS and BROKER_EXCHANGE_ACCOUNTS both name the service account "+worker) {

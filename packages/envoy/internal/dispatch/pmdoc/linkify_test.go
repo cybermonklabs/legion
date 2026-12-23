@@ -43,7 +43,7 @@ func TestLiteralURLReadsEachOffsetAsAFreshRead(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		line string
-		want map[int]int // offset → the URL's length, 0 for none; offsets not listed are checked against a fresh read only
+		want map[int]int
 	}{
 		{"_www.a_www.a_www.ab", map[int]int{1: 0, 7: 0, 13: 6}},
 		{"www.a_b.c.d www.d", map[int]int{0: 11, 12: 5}},

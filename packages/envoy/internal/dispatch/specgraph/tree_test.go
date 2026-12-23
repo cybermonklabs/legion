@@ -40,7 +40,6 @@ func TestTreeFindsNodes(t *testing.T) {
 	}
 }
 
-// ids is the id of each node, in order.
 func ids[T any](nodes []T, id func(T) string) []string {
 	var all []string
 	for _, node := range nodes {

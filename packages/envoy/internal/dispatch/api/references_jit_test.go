@@ -89,10 +89,6 @@ func TestTheReferencesListReadRunsWithJITOff(t *testing.T) {
 	}
 }
 
-// jitOnRoutes serves deps's routes on a store of one connection whose sessions start at jit = on,
-// so a read the routes serve and a statement on the store after it run in the one session, and a
-// tracer on that store records each statement the connection sends, in order. It answers the
-// routes, the store and the tracer.
 func jitOnRoutes(t *testing.T, database *store.Store, deps Deps) (http.Handler, *store.Store, *jitStatements) {
 	t.Helper()
 	sent := &jitStatements{}
@@ -107,15 +103,10 @@ func jitOnRoutes(t *testing.T, database *store.Store, deps Deps) (http.Handler, 
 	routes := http.NewServeMux()
 	served := register(routes, t.Context(), deps)
 	served.referencesBound = testReferencesClosureBound
-	// Registered after the one-connection store, so this server's wait runs before that store
-	// closes.
 	testcleanup.Add(t, served.waitBackground)
 	return routes, jitOn, sent
 }
 
-// requireSessionJITOn requires that the session of jitOn's one connection after a read is the
-// read's own, backend readBackend, and that it reads jit on, the value its sessions start with, so
-// that the read's setting was its transaction's alone.
 func requireSessionJITOn(t *testing.T, jitOn *store.Store, readBackend uint32) {
 	t.Helper()
 	var jit string
@@ -131,18 +122,11 @@ func requireSessionJITOn(t *testing.T, jitOn *store.Store, readBackend uint32) {
 	}
 }
 
-// jitOffRead is a read a route runs with JIT off, as jitOffTransactionBackend finds it among the
-// statements a pool's connections sent: name, the read as a failure names it; statement, whether
-// one statement's SQL is the read's, and none, what a failure says of a route that sent none of
-// them; jitOff, the setting the read's transaction sends first; and outside, what a statement of
-// the read that ran in no transaction says of the route.
 type jitOffRead struct {
 	name, none, jitOff, outside string
 	statement                   func(sql string) bool
 }
 
-// closureJITOff is the issue references read (inClosureRead): every statement of refs.Closure, and
-// the setting of its transaction, starts with refs.ClosureTag.
 var closureJITOff = jitOffRead{
 	name:      "the closure",
 	none:      "none starting with refs.ClosureTag",
@@ -151,11 +135,6 @@ var closureJITOff = jitOffRead{
 	statement: func(sql string) bool { return strings.HasPrefix(sql, refs.ClosureTag) },
 }
 
-// listJITOff is the references list read (inReferencesListRead), found by its two statements of its
-// own: readEdgeRows's over graph_edges, which opens with `select` and then refs.EdgesTag, and
-// StoredExcerpts's of the excerpts stored on document mentions, found by its head, which refs does
-// not export, so it is written again here. The statements of the loaders refs.Edges runs for the
-// far ends of its edges carry no tag and run after the first. Its setting carries no tag.
 var listJITOff = jitOffRead{
 	name:    "the list read",
 	none:    "neither its statement over graph_edges nor its read of stored excerpts",
@@ -167,9 +146,6 @@ var listJITOff = jitOffRead{
 	},
 }
 
-// jitOffTransactionBackend requires of sent, every statement a pool's connections sent in order,
-// that the statements of read ran on one backend in one transaction, and that the first statement
-// of that transaction after its begin is read's setting of jit off. It answers that backend.
 func jitOffTransactionBackend(t *testing.T, sent []jitStatement, read jitOffRead) uint32 {
 	t.Helper()
 	isRead := func(statement jitStatement) bool { return read.statement(statement.sql) }
@@ -211,14 +187,11 @@ func jitOffTransactionBackend(t *testing.T, sent []jitStatement, read jitOffRead
 	return backend
 }
 
-// jitStatement is one statement a connection sent: the backend it ran on and its SQL.
 type jitStatement struct {
 	backend uint32
 	sql     string
 }
 
-// jitStatementLines is sent one to a line, each with its index and backend and its SQL
-// (shownSQL), for a failure to show.
 func jitStatementLines(sent []jitStatement) string {
 	lines := make([]string, len(sent))
 	for index, statement := range sent {
@@ -227,7 +200,6 @@ func jitStatementLines(sent []jitStatement) string {
 	return shownLines(lines)
 }
 
-// shownSQL is sql quoted and cut to 120 bytes, for a failure to show.
 func shownSQL(sql string) string {
 	quoted := strconv.Quote(sql)
 	if len(quoted) > 120 {
@@ -236,8 +208,6 @@ func shownSQL(sql string) string {
 	return quoted
 }
 
-// jitStatements records each statement the connections of the pool it traces send, with the
-// backend each ran on, in the order they started (pgx.QueryTracer).
 type jitStatements struct {
 	mu   sync.Mutex
 	sent []jitStatement
@@ -252,7 +222,6 @@ func (b *jitStatements) TraceQueryStart(ctx context.Context, conn *pgx.Conn, dat
 
 func (b *jitStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// all is every statement b has recorded, in the order they started.
 func (b *jitStatements) all() []jitStatement {
 	b.mu.Lock()
 	defer b.mu.Unlock()

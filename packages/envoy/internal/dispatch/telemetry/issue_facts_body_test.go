@@ -19,7 +19,6 @@ func TestIssueFactsKeepARepairCommentWhole(t *testing.T) {
 	store := migratedStore(t)
 	const at = "2026-12-15 09:00:00"
 	const merge = "2c53f5e0c818b1002789e876cd12a13300adb0e4"
-	// The payloads go into a SQL literal, where \\n is the two characters JSON reads as a newline.
 	comments := []struct{ id, body string }{
 		{"repair", "Affected at merge " + merge + `:\\n\\nVLX-165, VLX-197\\n\\npython3 -I .legion/spec-change/route.py affected`},
 		{"mention", "See the Affected at merge " + merge + `: record\\n\\nVLX-165`},
@@ -47,8 +46,6 @@ func TestIssueFactsKeepARepairCommentWhole(t *testing.T) {
 		t.Errorf("events.issue_facts' bodies:\n got %s\nwant %s", got, want)
 	}
 
-	// The control: the DEFAULT the timeline migration made, read back from the store with the
-	// repair alternative cut out of it.
 	current := store.Query(t, telemetrytest.Admin, "SELECT default_expression FROM system.columns WHERE database = 'events' AND table = 'issue_facts' AND name = 'body'")
 	current = strings.NewReplacer(`\\`, `\`, `\'`, `'`).Replace(current)
 	const repairRule = `|Affected at merge [^\\s:]+:`
@@ -56,8 +53,6 @@ func TestIssueFactsKeepARepairCommentWhole(t *testing.T) {
 		t.Fatalf("control: events.issue_facts' body DEFAULT holds no %q: %s", repairRule, current)
 	}
 	admin := store.Client(telemetrytest.Admin)
-	// alter runs under ctx: the cleanup's is context.Background, since Go cancels t.Context before
-	// a test's cleanups run, and the shared store must get its DEFAULT back even after a failure.
 	alter := func(ctx context.Context, expression string) {
 		t.Helper()
 		statement := "ALTER TABLE events.issue_facts MODIFY COLUMN body String DEFAULT " + expression

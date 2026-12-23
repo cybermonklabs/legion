@@ -13,30 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// repositoryCIVersion is the migration of the repository CI views.
 const repositoryCIVersion = 20261222110830
 
-// repositoryCIFixture is one day, 2026-12-10, of acme/widgets' CI, with a run and a job of
-// 2026-12-11 and a run of acme/gadgets the day's reads must leave out. Pull request 7's head aaaa
-// has two required runs, CI (build, then test, then ci-ok, with lint beside build) and PR title
-// (pr-title), a run of the workflow Slow that no required check names, and a second attempt of CI;
-// its merge group bbbb runs build, test and ci-ok. Head dddd of pull request 8 is still queued.
-// Head eeee of pull request 9 has a job written before its steps were read. Head ffff of pull
-// request 10 runs PR title, then CI ten minutes later. Run 600 was cancelled with no job, and run 700
-// of a push holds a job cancelled at 360 minutes, one cancelled after 1, and one no runner took.
-// Pull request 7 entered the merge queue twice, left it once on CI_FAILURE and merged 0.5 s after
-// its last removal; 9 merged on its removal of reason MERGE; 8 was dropped by hand; 11 merged into
-// release, and 14 closed unmerged. A queue delivery's updated_at is hours before its receipt.
-// In acme/edits, head 5555 of pull request 21 has a CI run its push started and, 20 minutes later,
-// a PR title run its edit started: each run is made just after the delivery that started it, and an
-// edit was received 100 ms after the push. In acme/later, head 6666 of pull request 31 has a CI run
-// its push started on 2026-12-10 and another a label started on 2026-12-12, on a self-hosted pool
-// whose label names no cores and a GitHub-hosted runner; on 2026-12-12 CI also ran by hand, and a
-// push's Lint run completed while its job's last delivery says it is still running. Its workflow
-// Check ran on pull request 32 on 2026-12-10 and by hand on 2026-12-12; on 2026-12-12 the store
-// also holds a job of a run it does not hold, and a marker. In acme/forks, the build job of pull
-// request 41 ran 300 s and 600 s on it and 2,400 s on a fork's run that names no pull request, then
-// 300 s in its merge group.
 const repositoryCIFixture = `INSERT INTO events.ci_runs (repository, run_id, run_attempt, action, action_rank, status, conclusion, name, path, event, head_branch, head_sha, pull_requests, created_at, run_started_at, updated_at, delivery_id, received_at, written_at) VALUES
 ('acme/widgets', 100, 1, 'completed', 3, 'completed', 'success', 'CI', '.github/workflows/ci.yml', 'pull_request', 'work', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', [7], '2026-12-10 10:00:00', '2026-12-10 10:00:05', '2026-12-10 10:26:05', 'r100', '2026-12-10 10:26:05', now64(3)),
 ('acme/widgets', 101, 1, 'completed', 3, 'completed', 'success', 'PR title', '.github/workflows/pr-title.yml', 'pull_request_target', 'work', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', [7], '2026-12-10 10:00:02', '2026-12-10 10:00:03', '2026-12-10 10:00:45', 'r101', '2026-12-10 10:00:45', now64(3)),
@@ -125,13 +103,10 @@ INSERT INTO events.ci_jobs (repository, run_id, run_attempt, job_id, action, act
 ('acme/forks', 4102, 1, 41021, 'completed', 4, 'completed', 'success', 'build', 'CI', 'fork', 'adadadadadadadadadadadadadadadadadadadad', ['ubuntu-24.04'], 'GitHub Actions 43', '2026-12-10 12:00:05', '2026-12-10 12:00:05', '2026-12-10 12:40:05', 'j41021', '2026-12-10 12:40:05', now64(3), 'GitHub Actions', 'main', [], 1),
 ('acme/forks', 4103, 1, 41031, 'completed', 4, 'completed', 'success', 'build', 'CI', 'gh-readonly-queue/main/pr-41-afafafafafafafafafafafafafafafafafafafaf', 'aeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeae', ['ubuntu-24.04'], 'GitHub Actions 44', '2026-12-10 13:00:05', '2026-12-10 13:00:05', '2026-12-10 13:05:05', 'j41031', '2026-12-10 13:05:05', now64(3), 'GitHub Actions', 'main', [], 1);`
 
-// repositoryCIDay is the window of the fixture's day, the arguments of a read of a view.
 const repositoryCIDay = "repository = 'Acme/Widgets', since = '2026-12-10 00:00:00', until = '2026-12-11 00:00:00'"
 
-// repositoryCIRequired names the fixture's required checks.
 const repositoryCIRequired = repositoryCIDay + ", required = ['ci-ok', 'pr-title']"
 
-// loadRepositoryCIFixture inserts the fixture's rows as the admin login.
 func loadRepositoryCIFixture(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	for _, statement := range strings.Split(repositoryCIFixture, ";\n") {
@@ -141,18 +116,11 @@ func loadRepositoryCIFixture(t *testing.T, store *telemetrytest.Store) {
 	}
 }
 
-// repositoryCIQuery answers sql as the admin login. The repository CI views are read by
-// legion_reader, whose role sets no read limit; under legion_dispatch_reader's 5 s a read of the
-// nested views on a loaded machine can time out before it reads a row, which would test the
-// machine, not the figure. TestTheReaderRolesReadTheStoreUnderTheirLimits reads each view as both
-// reader roles.
 func repositoryCIQuery(t *testing.T, store *telemetrytest.Store, sql string) string {
 	t.Helper()
 	return store.Query(t, telemetrytest.Admin, sql)
 }
 
-// replaceRepositoryCIView makes view again from its statement in the migration with old replaced
-// by new, and makes it as the migration wrote it when the test ends.
 func replaceRepositoryCIView(t *testing.T, store *telemetrytest.Store, view, old, new string) {
 	t.Helper()
 	text, err := telemetry.SchemaFiles.ReadFile(fmt.Sprintf("schema/%d_repository_ci.up.sql", repositoryCIVersion))
@@ -185,8 +153,6 @@ func replaceRepositoryCIView(t *testing.T, store *telemetrytest.Store, view, old
 	})
 }
 
-// ciJobDelivery is GitHub's workflow_job body of job id of run 61 of Acme/Steps at action, with
-// steps, runner group and default branch where the action carries them.
 func ciJobDelivery(t *testing.T, id int, action string) telemetrytest.Publish {
 	t.Helper()
 	job := map[string]any{"id": id, "run_id": 61, "run_attempt": 1, "name": fmt.Sprintf("build-%d", id), "workflow_name": "CI",
@@ -211,7 +177,6 @@ func ciJobDelivery(t *testing.T, id int, action string) telemetrytest.Publish {
 		Delivery: fmt.Sprintf("00000000-0000-4000-8000-%012d", id*10+len(action)), Body: body}
 }
 
-// insertBusIn inserts each message of the publishes into events.bus_in, as the reader does.
 func insertBusIn(t *testing.T, store *telemetrytest.Store, publishes ...telemetrytest.Publish) {
 	t.Helper()
 	var rows strings.Builder
@@ -590,8 +555,6 @@ func TestLegionReaderReadsRepositoryCIOfAPublicRepositoryAlone(t *testing.T) {
 	}
 }
 
-// ciRunDelivery is GitHub's workflow_run body of attempt 1 of run 62 of Acme/Steps at action,
-// updated at updated.
 func ciRunDelivery(t *testing.T, action, updated, delivery string) telemetrytest.Publish {
 	t.Helper()
 	status, conclusion := "queued", any(nil)

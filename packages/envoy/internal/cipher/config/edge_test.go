@@ -57,8 +57,6 @@ func TestTheEdgeAddressSharesNoPortWithTheBrokersOtherListeners(t *testing.T) {
 	if err != nil || cfg.EdgeListenAddr != "0.0.0.0:13383" {
 		t.Fatalf("Load(BROKER_EDGE_LISTEN_ADDR=0.0.0.0:13383) = (%q, %v), want the edge on 0.0.0.0:13383", cfg.EdgeListenAddr, err)
 	}
-	// Port 0 is the kernel's choice of a free port, which a local run gives every listener: two
-	// listeners on port 0 never share one, so it is no collision, however the 0 is written.
 	for _, zero := range []string{"0", "00"} {
 		e := edgeEnv()
 		e["BROKER_LISTEN_ADDR"], e["BROKER_METRICS_LISTEN_ADDR"], e["BROKER_EDGE_LISTEN_ADDR"] = "127.0.0.1:"+zero, "127.0.0.1:"+zero, "127.0.0.1:"+zero

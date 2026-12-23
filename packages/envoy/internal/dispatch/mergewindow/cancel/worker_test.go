@@ -10,15 +10,11 @@ import (
 	"github.com/sjawhar/envoy/mergegroupcancel/mergegroupcanceltest"
 )
 
-// traceCase is one row of TestMergeGroupCancelCases: its name and its run on a rig of its own.
 type traceCase struct {
 	name string
 	run  func(t *testing.T, r *rig)
 }
 
-// traceRows are every row of TestMergeGroupCancelCases: startedRows are the rows of a
-// checks_requested event, removalRows of a destroyed one, and lifeRows of the worker's claims,
-// calls and reads.
 var traceRows = [][]traceCase{startedRows, removalRows, lifeRows}
 
 func readSharedCases(t *testing.T) []mergegroupcanceltest.Case {
@@ -34,13 +30,6 @@ func readSharedCases(t *testing.T) []mergegroupcanceltest.Case {
 	return cases
 }
 
-// runSharedCase drives the worker with tc's inputs: its runs on the fake, and the event of its
-// mode. A started case is the asking group's checks_requested, received at t0. A removal case is
-// the destroyed event of its ref and head (its removed head, or where it names none, as CI's act
-// does not, the head of the earliest run on the ref), received a minute before the first read, so
-// a read that names that head is the 60 s bound's; its two reads are the two snapshots, ten
-// seconds apart, and its merged heads are the ones the compare finds in the base. The worker's
-// force-cancels are the case's cancels, in order.
 func runSharedCase(t *testing.T, r *rig, tc mergegroupcanceltest.Case) {
 	for _, run := range tc.Runs {
 		r.gh.add(&fakeRun{

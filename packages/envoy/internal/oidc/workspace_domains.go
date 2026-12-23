@@ -9,11 +9,8 @@ import (
 	"golang.org/x/net/idna"
 )
 
-// domainShape is a lowercase DNS name of two or more labels, each 1 to 63 letters, digits and
-// inner hyphens: the shape of a Google Workspace domain.
 var domainShape = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 
-// maxDomainLength is the longest DNS name, in its dotted text form.
 const maxDomainLength = 253
 
 // IsDomainName reports whether name is a Workspace domain as a setting writes one: a lowercase DNS
@@ -69,16 +66,11 @@ func OnWorkspaceDomain(at string, workspace []string) bool {
 	if isASCII(at) {
 		return false
 	}
-	// The lookup maps every label it can even when it refuses another (one with -- as its third
-	// and fourth characters, say), and answers that mapping beside its error, so the error is not
-	// read: a domain it maps onto one the Workspace owns is the Workspace's whatever else it holds.
 	ascii, _ := idna.Lookup.ToASCII(at)
 	ascii = strings.TrimSuffix(ascii, ".")
 	return onAnyDomain(ascii, workspace) || hasEmptyLabel(ascii)
 }
 
-// onAnyDomain reports whether at is one of domains or a subdomain of one, compared without regard
-// to case. An empty entry of domains is no domain.
 func onAnyDomain(at string, domains []string) bool {
 	for _, domain := range domains {
 		tail := len(at) - len(domain)
@@ -93,13 +85,10 @@ func onAnyDomain(at string, domains []string) bool {
 	return false
 }
 
-// hasEmptyLabel reports whether at, a domain already trimmed of one trailing dot, is empty or holds
-// a label with nothing in it: a leading dot, a trailing one a second dot left, or two dots together.
 func hasEmptyLabel(at string) bool {
 	return at == "" || strings.HasPrefix(at, ".") || strings.HasSuffix(at, ".") || strings.Contains(at, "..")
 }
 
-// isASCII reports whether s holds no byte outside ASCII.
 func isASCII(s string) bool {
 	for i := range len(s) {
 		if s[i] >= utf8.RuneSelf {

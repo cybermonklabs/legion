@@ -41,14 +41,11 @@ func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
 	config, err := core.Authorization{Users: []core.User{
 		{Name: "example-listener", NKey: listenerKey, Publish: &grant.Publish, Subscribe: &grant.Subscribe, HasSeed: true},
 		{Name: "example-no-bucket-update", NKey: refusedKey, Publish: &withoutUpdate.Publish, Subscribe: &withoutUpdate.Subscribe, HasSeed: true},
-		// The cluster's readiness check and this test's reads of the bucket connect with no
-		// credential, as this user.
 		{Name: "example-admin", NKey: adminKey, Publish: &everything, Subscribe: &everything},
 	}, NoAuthUser: "example-admin"}.Render(nil)
 	require.NoError(t, err)
 	cluster := testnats.StartClusterConfig(t, 3, config)
 
-	// The admin's JetStream context (no credential: the no_auth_user) reads the bucket's copies.
 	adminJS := cluster.JetStream(t)
 	bucketStream := "KV_" + bus.InterestBucket
 
@@ -56,9 +53,6 @@ func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
 		return &natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: replicas}
 	}
 	listener, listenerJS, listenerErrs := connectGranted(t, cluster.URL(), listenerSeed, 10*time.Second)
-	// The listener's own grant creates the bucket, the request bus.EnsureKeyValue's create path
-	// sends; through the cluster, so the member each client below is on answers for the bucket
-	// before that client looks it up.
 	cluster.CreateKeyValue(t, listener, bucket(1))
 	testnats.AwaitStreamCopies(t, adminJS, bucketStream, 1)
 
@@ -89,16 +83,11 @@ func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
 	}
 }
 
-// connectGranted connects to uri as the nkey user whose seed is seed, with JetStream requests that
-// wait up to maxWait, and returns the connection, its JetStream context, and the asynchronous
-// errors the server sends it, a permissions violation among them.
 func connectGranted(t *testing.T, uri, seed string, maxWait time.Duration) (*natsgo.Conn, natsgo.JetStreamContext, <-chan error) {
 	t.Helper()
 	return connectGrantedWith(t, uri, seed, natsgo.MaxWait(maxWait))
 }
 
-// connectGrantedWith is connectGranted with its JetStream context made with wait, such as
-// testnats.MaxWait(t) for a test that measures no request's latency.
 func connectGrantedWith(t *testing.T, uri, seed string, wait natsgo.JSOpt) (*natsgo.Conn, natsgo.JetStreamContext, <-chan error) {
 	t.Helper()
 	errs := make(chan error, 16)

@@ -31,7 +31,6 @@ import (
 func TestARefusalBeforeAnythingWasSentSaysTheMessageWasNotSent(t *testing.T) {
 	t.Parallel()
 	topic := contracts.LegacyAgentSubject("ses_not_sent_target")
-	// As internal/bus's subjectNotDeployed names it: the sentinel, the stream and the topic.
 	notDeployed := fmt.Errorf("%w (stream %s, topic %s)", bus.ErrSubjectNotDeployed, bus.Stream, topic)
 	afterUnanswered := errors.Join(fmt.Errorf("publish to %s: %w", topic, bus.ErrUnacknowledged), notDeployed)
 

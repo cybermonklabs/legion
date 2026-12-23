@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// knownBucketGrant is the publish grant a NATS user needs to open the known-session bucket,
-// watch it and write it. A listener's user carries these where its hub's grant carries the
-// bucket, and none of them where it does not, which is the listener below.
 func knownBucketGrant() []string {
 	stream := "KV_" + bus.KnownSessionBucket
 	return []string{
@@ -62,7 +59,6 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 	known, err := OpenKnownSessions(t.Context(), client.Conn,
 		WithKnownSessionReplicas(1),
 		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
-		// The retry waits an hour, so the start's own attempt is the one the WARN reports.
 		withKnownSessionRetry(time.Hour, time.Hour))
 	if err != nil {
 		t.Fatalf("open the store while NATS reconnects: %v", err)
@@ -96,8 +92,6 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	known, err := OpenKnownSessions(t.Context(), conn,
 		WithKnownSessionReplicas(1),
 		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
-		// Shorten the retry for unanswered opens. This raw connection does not trigger the
-		// ten-minute grant backoff used by the listener's bus client.
 		withKnownSessionRetry(100*time.Millisecond, 500*time.Millisecond))
 	opening := time.Since(started)
 	if err != nil {
@@ -140,12 +134,9 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 
 	grant.Grant(t, knownBucketGrant()...)
 
-	// The reading is the store's log, so a give-up prints what the store said of its bucket.
 	testwait.Until(t, "the store to open its bucket by an attempt of its own once the grant arrived, with no restart", func() (*lockedWriter, bool) {
 		return logs, known.Opened()
 	})
-	// Opened is the watcher's first pass delivered, and the line is written by the goroutine that
-	// waited for it, so the two are not ordered: wait for the line before counting it.
 	logtest.AwaitLogged(t, logs, "the store's line that it opened its bucket once the grant arrived", "the known-session bucket is open")
 	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: denied, Topics: []string{topic}}, nil); err != nil {
 		t.Fatalf("record once the grant arrived: %v", err)
@@ -185,9 +176,6 @@ func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 	bustest.Fixture(conn)
 	t.Cleanup(conn.Close)
 
-	// The records a listener started before the grant finds waiting for it. Enough of them that
-	// one watcher pass over the bucket is work: a cache filled before the store answers is the
-	// whole question, and a handful of records would be filled whether it waits or not.
 	const records = 2000
 	const topic = "notifications.team.late-open"
 	filling, err := OpenKnownSessions(t.Context(), conn, WithKnownSessionReplicas(1))
@@ -208,7 +196,6 @@ func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 	}
 	filling.StopWatch()
 
-	// The grant goes away, as it is away on every listener started before it is applied.
 	grant.Grant(t, "nothing.this.store.uses")
 	known, err := OpenKnownSessions(t.Context(), conn,
 		WithKnownSessionReplicas(1),

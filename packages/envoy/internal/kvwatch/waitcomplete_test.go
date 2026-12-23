@@ -19,17 +19,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// blockedInWaitComplete reports whether this caller is waiting for a servable copy.
 func blockedInWaitComplete(id uint64) bool {
 	trace := traceOf(id)
 	header, _, _ := strings.Cut(trace, "\n")
 	return strings.Contains(header, "[select") && strings.Contains(trace, "kvwatch.(*Watcher).WaitComplete(")
 }
 
-// waitCompleteBlocked starts WaitComplete under ctx in the background and returns the channel its
-// answer arrives on, once that call is parked on its wake-up. Each test turns on its cause only
-// after that, so the answer it reads is the wake the cause makes, never a state the call found
-// already changed before it waited.
 func waitCompleteBlocked(t *testing.T, ctx context.Context, w *kvwatch.Watcher) <-chan error {
 	t.Helper()
 	answers := make(chan error, 1)
@@ -43,21 +38,11 @@ func waitCompleteBlocked(t *testing.T, ctx context.Context, w *kvwatch.Watcher) 
 	return answers
 }
 
-// answerWithin reads the answer of a WaitComplete waiting on cause (testwait.Receive), failing the
-// test, naming cause, when none has come by testwait's margin before the test binary's deadline:
-// that is the wake-up cause does not make. Each WaitComplete these tests make waits under its
-// test's own context (t.Context), which has no deadline, so a missing wake-up holds the call until
-// this wait gives up, and no bound of the call's decides the row.
 func answerWithin(t *testing.T, cause string, answers <-chan error) error {
 	t.Helper()
 	return testwait.Receive(t, "WaitComplete to return after "+cause+" (a caller gating its start on a servable copy would wait its whole bound out)", answers)
 }
 
-// refillingWatcher is a watcher of the test bucket whose first read stalls and ends at its scan's
-// idle wait, with the re-read that read armed left unfired: the cache is ready and its copy is not
-// servable (kvwatch.ErrRefilling), which is the state a WaitComplete blocks in. Nothing fires that
-// re-read, and no periodic probe runs, so only what each test turns on can end such a wait. It
-// returns the watcher and the waits it armed, the re-read among them.
 func refillingWatcher(t *testing.T, kv bus.KeyValue) (*kvwatch.Watcher, *armed) {
 	t.Helper()
 	into := newSeen()
@@ -101,11 +86,6 @@ func TestWaitCompleteReturnsOnAFailedFirstStart(t *testing.T) {
 	}
 }
 
-// recreatedStreams reads the bucket's own stream until the test moves it to another bucket's,
-// which is what a bucket deleted and created again under a live watcher looks like to Check: a
-// stream created at a moment that is not the one the watch recorded. Deleting the bucket for real
-// would also end the watcher, and that end records a terminal error of its own, so the wake this
-// test is about would no longer be the only one that can answer its wait.
 type recreatedStreams struct {
 	jetstream.JetStream
 
@@ -120,8 +100,6 @@ func (s recreatedStreams) Stream(ctx context.Context, name string) (jetstream.St
 	return s.JetStream.Stream(ctx, name)
 }
 
-// anotherBucketsStream is the stream of a second bucket, created here: it was created at its own
-// moment, which is the whole of what Check compares.
 func anotherBucketsStream(t *testing.T, conn *natsgo.Conn) string {
 	t.Helper()
 	const bucket = "kvwatch-test-other-stream"
@@ -231,8 +209,6 @@ func TestWaitCompleteReturnsItsContextsErrorWhileTheCopyIsRefilling(t *testing.T
 	_, kv := bucket(t, uri)
 	w, _ := refillingWatcher(t, kv)
 
-	// The caller's deadline is the case's input, on a fake clock the test moves past it once the
-	// call waits.
 	fake := clocktest.New(time.Now())
 	ctx, cancel := fake.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()

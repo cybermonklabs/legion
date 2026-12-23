@@ -39,8 +39,6 @@ type Object struct {
 	Name                string
 }
 
-// answerKind is the CI-lane kind of an answer that names o itself, a failed read's: o's kind, and
-// for SuiteRuns the suite's, check_suite, since the listing is read by the suite's id.
 func (o Object) answerKind() string {
 	if o.Kind == SuiteRuns {
 		return "check_suite"
@@ -109,9 +107,6 @@ func ReadCheckRun(ctx context.Context, client *githubapp.Client, token string, o
 	return []Answer{answer}, nil
 }
 
-// withoutOutputText is body, a check run as GitHub answers it, without its output.text, GitHub's
-// long text of up to 65,535 characters that no reader of the record keeps (plan D8), so an answer
-// fits the hub's payload. The other members keep their order and their bytes.
 func withoutOutputText(body json.RawMessage) (json.RawMessage, error) {
 	return withoutMember(body, func(key string, value json.RawMessage) (json.RawMessage, bool, error) {
 		if key != "output" || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
@@ -124,8 +119,6 @@ func withoutOutputText(body json.RawMessage) (json.RawMessage, error) {
 	})
 }
 
-// withoutMember is object, a JSON object, with each member keep answers with false left out and
-// each other member's value replaced with the value keep answers, in the object's order.
 func withoutMember(object json.RawMessage, keep func(key string, value json.RawMessage) (json.RawMessage, bool, error)) (json.RawMessage, error) {
 	decoder := json.NewDecoder(bytes.NewReader(object))
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
@@ -153,7 +146,6 @@ func withoutMember(object json.RawMessage, keep func(key string, value json.RawM
 		if out.Len() > 1 {
 			out.WriteByte(',')
 		}
-		// A string always encodes.
 		name, _ := json.Marshal(key)
 		out.Write(name)
 		out.WriteByte(':')
@@ -166,10 +158,6 @@ func withoutMember(object json.RawMessage, keep func(key string, value json.RawM
 	return out.Bytes(), nil
 }
 
-// inputs are the repair messages of r with f, one for each answer in r's order: each answer's kind
-// and id under r's object, read time, boundary and epoch, with f's reason (contracts.RepairReadFailed
-// for an answer that is no 200 or failed at the token), need and W1-D's delivery and cuts, and on a
-// SuiteRuns read's last answer listing_last and f's listing result. traceID is the read's.
 func (r Read) inputs(f Fields, traceID string) []contracts.RepairInput {
 	inputs := make([]contracts.RepairInput, len(r.Answers))
 	for i, answer := range r.Answers {
@@ -202,11 +190,8 @@ func (r Read) inputs(f Fields, traceID string) []contracts.RepairInput {
 	return inputs
 }
 
-// newID is 32 lowercase hex digits from the system's random source, an envelope's event or trace
-// id as every other producer of the lane writes one.
 func newID() string {
 	var b [16]byte
-	// crypto/rand.Read never returns an error (Go 1.24).
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
 }

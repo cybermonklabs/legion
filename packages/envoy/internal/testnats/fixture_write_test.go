@@ -19,11 +19,9 @@ func TestAwaitWriteSendsAgainOnlyAWriteNoStreamTookOrNobodyAnswered(t *testing.T
 	t.Parallel()
 	refused := &natsgo.APIError{Code: 400, ErrorCode: natsgo.JSErrCodeStreamWrongLastSequence}
 	for _, row := range []struct {
-		name string
-		// answer is what the n'th call of write answers under ctx.
-		answer func(ctx context.Context, n int) error
-		want   error
-		// calls and sends are how many times write is called and in how many contexts.
+		name         string
+		answer       func(ctx context.Context, n int) error
+		want         error
 		calls, sends int
 	}{
 		{"stored", func(context.Context, int) error { return nil }, nil, 1, 1},

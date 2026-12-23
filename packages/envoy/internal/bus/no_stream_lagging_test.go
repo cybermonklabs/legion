@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// preferredHoldMember describes a cluster member held before creating its local stream copy while
-// already holding the stream assignment.
 type preferredHoldMember struct {
 	serverName   string
 	ownID        string
@@ -28,12 +26,8 @@ type preferredHoldMember struct {
 	isMetaLeader bool
 }
 
-// armPreferredMemberHold, when set by an external forcing bridge, holds the recreated stream's
-// preferred member before it builds its local copy and reports that member's identity with an
-// idempotent release function. Nil on a stock server, where recreation runs unheld.
 var armPreferredMemberHold func(stream string) (<-chan preferredHoldMember, func())
 
-// streamInfoRead records one STREAM.INFO read made through routingStreams.
 type streamInfoRead struct {
 	member     string
 	connServer string
@@ -43,9 +37,6 @@ type streamInfoRead struct {
 	notFound   bool
 }
 
-// routingStreams wraps a jetstream.JetStream context on the handle's original connection and
-// optionally routes one targeted Stream read to an already-open connection on a chosen member,
-// recording the member's natural answer and running after before returning that answer.
 type routingStreams struct {
 	jetstream.JetStream
 
@@ -180,7 +171,6 @@ func TestAPutNoStreamTookOnAThreeMemberClusterIsSentAgainOnceItsStreamIsRecreate
 	kv := NewKeyValue(counted, watch, routing)
 	kv.noStreamWait = noStreamRowWait
 
-	// Confirm the handle is genuinely usable before any deletion or recreation.
 	beforeRev, beforeErr := kv.Put("before", []byte("initial"))
 	if beforeErr != nil {
 		t.Fatalf("setup failed: initial write on usable handle failed: %v", beforeErr)
@@ -191,8 +181,6 @@ func TestAPutNoStreamTookOnAThreeMemberClusterIsSentAgainOnceItsStreamIsRecreate
 	}
 	sendsBefore := counted.sends.Load()
 
-	// Delete the initial bucket stream and wait until all three members drop route interest
-	// and report the stream gone so the next real write draws ErrNoStreamResponse directly.
 	if err := adminJS.DeleteStream(stream); err != nil {
 		t.Fatalf("setup failed: delete initial bucket stream %s: %v", stream, err)
 	}
@@ -201,11 +189,6 @@ func TestAPutNoStreamTookOnAThreeMemberClusterIsSentAgainOnceItsStreamIsRecreate
 		if without != len(c.Servers) {
 			return fmt.Sprintf("%d of %d members had dropped interest", without, len(c.Servers)), false
 		}
-		// Only the meta leader answers STREAM.INFO for a stream no member holds, and a member that does
-		// not yet see the meta group leaderless answers nothing (nats-server v2.15.1
-		// jetstream_api.go:2074-2093), so a read made while that leadership moves draws no answer.
-		// adminJS waits as long as the test has left, so such a read would hold this wait until the
-		// binary's deadline; bounded, it is asked again.
 		_, err := adminJS.StreamInfo(stream, nats.MaxWait(RequestTimeout))
 		if !errors.Is(err, nats.ErrStreamNotFound) {
 			return fmt.Sprintf("every member had dropped interest, and the stream read answered %v", err), false
@@ -254,13 +237,6 @@ func TestAPutNoStreamTookOnAThreeMemberClusterIsSentAgainOnceItsStreamIsRecreate
 		heldIdx         = -1
 	)
 
-	// startRecreate sends the bucket's create once, on a goroutine of its own, since under a hold its
-	// answer waits for the held member. No refusal is expected: each member applies the delete before
-	// the create's assignment, the two being entries of the meta group's log in that order, and a
-	// memory bucket makes no store directory, so the delete's own cleanup goroutine cannot take one
-	// from under it (the store failure testnats.RecreateKeyValue sends again for). recreateJS waits
-	// for the answer as long as testnats.MaxWait lets it, so a slow answer is waited for rather than
-	// sent for again, and any refusal fails the setup with the cluster's own answer.
 	startRecreate := func() {
 		recreateStarted = true
 		recreateWG.Add(1)

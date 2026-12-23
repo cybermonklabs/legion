@@ -31,11 +31,6 @@ const CommentStoreJoins = `
 var CommentInTheStore = `(anchor.ref_key is null or octet_length(anchor.ref_key) <= ` + strconv.Itoa(graphstore.MaxAddressBytes) + `)
 		  and (owner.ref_key is null or octet_length(owner.ref_key) <= ` + strconv.Itoa(graphstore.MaxAddressBytes) + `)`
 
-// commentRow is one comments row the comment write reads (CommentsNamingNoNode): its id, its
-// author as the row stored it, when it was written, the addresses of the artifact it is anchored
-// to and the artifact that owns it, the event that stored it, and the project its issue or its
-// document belongs to or the parties of the conversation that holds it (graphstore.SessionScope),
-// which its node carries.
 type commentRow struct {
 	id        string
 	author    model.Actor
@@ -111,8 +106,6 @@ func LockCommentOwners(ctx context.Context, tx pgx.Tx, ids []string) error {
 	return store.LockOwners(ctx, tx, owners...)
 }
 
-// scanCommentRows reads every row of rows, a read of commentRow's columns in its order, and
-// closes it.
 func scanCommentRows(rows pgx.Rows) ([]commentRow, error) {
 	defer rows.Close()
 	var batch []commentRow
@@ -140,13 +133,9 @@ func scanCommentRows(rows pgx.Rows) ([]commentRow, error) {
 // (graphstore.CommentFacts), and who wrote it (graphstore.AuthorFacts). Queue then names each
 // comment's node on its row.
 type CommentWrite struct {
-	Nodes  []graphstore.Node
-	Tuples []graphstore.Tuple
-	// ids are the comments the write names the nodes of. A comment's node address is its own id.
-	ids []string
-	// baseAttributes is how many base attributes the store write states of the comment nodes it
-	// makes: each one's visibility and state, and its project or its parties where it belongs to
-	// one.
+	Nodes          []graphstore.Node
+	Tuples         []graphstore.Tuple
+	ids            []string
 	baseAttributes int64
 }
 
@@ -172,26 +161,17 @@ func (w CommentWrite) Queue(b *store.WriteBatch) {
 	`, w.ids, w.ids, graphstore.KindComment)
 }
 
-// commentWriteOf builds the write of one batch of comments rows (CommentWrite). One write writes
-// a node once, so an author several comments of the batch name is made by the first of them.
 func commentWriteOf(batch []commentRow) CommentWrite {
 	write := CommentWrite{Nodes: make([]graphstore.Node, 0, 2*len(batch)), ids: make([]string, 0, len(batch))}
 	written := map[[2]string]struct{}{}
 	for _, row := range batch {
-		// A comment any of whose relation ends is past the store's address bound is left whole
-		// out of the store, so neither reader reads it and no batch writes one: a far end past
-		// the bound does not reach here (api's commentStored, outbox's rule).
 		var node graphstore.Node
 		node, write.Tuples = graphstore.CommentFacts(write.Tuples, row.id, row.author, row.createdAt, row.event, row.anchor, row.owner, row.project, row.parties)
 		write.Nodes = append(write.Nodes, node)
-		// The owner a proved session names is made once too; each comment still states its own
-		// authored_by and aliases.
 		if authors, facts, named := graphstore.AuthorFacts(graphstore.KindComment, row.id, row.author, row.createdAt, row.event); named {
 			for _, author := range authors {
 				if _, made := written[[2]string{author.Kind, author.ID}]; !made {
 					written[[2]string{author.Kind, author.ID}] = struct{}{}
-					// The author's node is the person's or the session's, whose state and
-					// visibility no comment of theirs owns.
 					author.Restates = true
 					write.Nodes = append(write.Nodes, author)
 				}

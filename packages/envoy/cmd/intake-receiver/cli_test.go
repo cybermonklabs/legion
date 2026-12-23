@@ -123,8 +123,6 @@ func TestStopDrainsWithinEightSecondsAndWaitsForNoReadiness(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "cli-"+string(route), d.SenderID)
 	}
-	// Exercise object put and duplicate-attempt deletion while the advisory tap
-	// is live. The test's own readbacks above use only the existing durables.
 	large := bytes.Repeat([]byte("x"), 600<<10)
 	for range 2 {
 		require.Equal(t, 200, intaketest.Send(t, intaketest.GitHubRequest(t, public+"/webhook/github", "push", "cli-large", large, nil)))

@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/deletedwriters"
 )
 
-// packages are the two packages the rule reads, docs and pmdoc, which docs imports.
 var packages = []string{
 	"github.com/sjawhar/envoy/internal/dispatch/docs",
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc",

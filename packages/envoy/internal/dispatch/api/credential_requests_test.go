@@ -31,12 +31,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// credentialTestAccountToken stands in for Dispatch's own projected ServiceAccount token: what
-// the fake broker sees it present, since no fake verifies one.
 const credentialTestAccountToken = "dispatch-account-token"
 
-// accountTokenFile writes token to a file of the test's own directory, as a pod's projected
-// token volume holds it, and answers the path the client reads its bearer from.
 func accountTokenFile(t testing.TB, token string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "token")
@@ -46,11 +42,6 @@ func accountTokenFile(t testing.TB, token string) string {
 	return path
 }
 
-// newCredentialTestHandler mounts the real routes with AgentSecrets pointed at brokerURL ("" to
-// leave the feature off) on a server of its own, holding the people alice and bob and the shared
-// agent token "agent-token", that configures nothing else. A test that needs the relay beside
-// another of newTestServer's options - the route tour, or the broker token verifier
-// (broker_token_approve_test.go) - sets testServerOptions.agentSecretsURL instead.
 func newCredentialTestHandler(t *testing.T, brokerURL string) http.Handler {
 	t.Helper()
 	tokenFile := ""
@@ -60,8 +51,6 @@ func newCredentialTestHandler(t *testing.T, brokerURL string) http.Handler {
 	return newCredentialTestHandlerReading(t, brokerURL, tokenFile)
 }
 
-// newCredentialTestHandlerReading is newCredentialTestHandler with the client reading its bearer
-// from tokenFile, for a test of a token file Dispatch cannot read.
 func newCredentialTestHandlerReading(t *testing.T, brokerURL, tokenFile string) http.Handler {
 	t.Helper()
 	database := storetest.Open(t)
@@ -91,11 +80,6 @@ func newCredentialTestHandlerReading(t *testing.T, brokerURL, tokenFile string) 
 	return mux
 }
 
-// featureOffRoutes is every credential route that answers 404 FEATURE_OFF without a broker: all of
-// /api/v1's but its pending list, which answers null (TestListCredentialPendingWithAndWithoutABroker),
-// and /api/v2's, its pending list among them, so a client tells a Dispatch with no
-// broker from one with nothing waiting. body is what the route is sent, {} where it is nil; a
-// state is sent one its union takes, since the decoder refuses any other before the handler runs.
 var featureOffRoutes = []struct {
 	method, path string
 	body         any
@@ -162,7 +146,7 @@ func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
 		method, path     string
 		body             any
 		notesActingAgent bool
-		withoutBroker    string // successful body; empty means FEATURE_OFF
+		withoutBroker    string
 	}{
 		{http.MethodPost, "/api/v1/credential-requests/rec1/approve", code, true, ""},
 		{http.MethodPost, "/api/v1/credential-requests/rec1/deny", code, true, ""},
@@ -268,8 +252,6 @@ func TestListCredentialPendingWithAndWithoutABroker(t *testing.T) {
 	})
 }
 
-// fakeBrokerRig is a fake broker recording the last request it served, answering canned
-// status/body pairs keyed by "METHOD path", each with the headers set for its route.
 type fakeBrokerRig struct {
 	server        *httptest.Server
 	lastAuth      string
@@ -283,13 +265,11 @@ type fakeBrokerRig struct {
 	relays        []credentialRelay
 }
 
-// credentialRelay records one call the fake broker saw.
 type credentialRelay struct {
 	route   string
 	headers http.Header
 }
 
-// relaysSince reads the broker calls made since a snapshot of its call count.
 func (rig *fakeBrokerRig) relaysSince(before int) []credentialRelay {
 	rig.mu.Lock()
 	defer rig.mu.Unlock()
@@ -428,8 +408,6 @@ func TestCredentialRouteRelaysRequestBodyVerbatim(t *testing.T) {
 	}
 }
 
-// machineCredentialRelays drives all seven broker calls that decide or look up a credential.
-// The v2 state change uses a code, so it reads the record before and after deciding it.
 func machineCredentialRelays(id, code, action string) []struct {
 	method, path string
 	body         any
@@ -511,7 +489,6 @@ func TestTheBrowserHeaderLeavesAnOlderBrokersDecisionsWorking(t *testing.T) {
 	t.Parallel()
 	const invalidLookup, invalidDecision = "INVALID_LOOKUP", "INVALID_DECISION"
 	id := strings.Repeat("b", 64)
-	// This is the old broker's complete decision body. It has no browser flag.
 	type oldDecision struct {
 		Approver string    `json:"approver"`
 		Code     *string   `json:"code"`
@@ -654,8 +631,6 @@ func TestDecisionsNameTheCallerNeverTheBrowsersApprover(t *testing.T) {
 
 func TestCredentialRouteTransportFailureIsAgentSecretsUnavailable(t *testing.T) {
 	t.Parallel()
-	// Nothing listens at the broker's port, and the test holds it, so every call is a transport
-	// failure (testport.Refused).
 	handler := newCredentialTestHandler(t, "http://"+testport.Refused(t))
 
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/credential-grants?approver=me", nil, "alice")
@@ -698,7 +673,6 @@ func TestCredentialRouteWithAnUnreadableAccountTokenNamesDispatchsOwnCredential(
 	if rig.lastAuth != "" {
 		t.Fatalf("the broker was called with Authorization %q, want no call at all", rig.lastAuth)
 	}
-	// The request's own access-log line is not the record this test is about.
 	var lines []string
 	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
 		if !strings.Contains(line, `msg="`+accesslog.Message+`"`) {

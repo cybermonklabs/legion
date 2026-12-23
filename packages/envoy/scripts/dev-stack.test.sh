@@ -1,16 +1,5 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/dev-stack.test.sh
-#
-# Checks dev-stack.sh's credential isolation and callout bootstrap with its shell driver and local stand-ins.
-# Each run owns its signing records and the second box's credential stores. PostgreSQL passwords
-# reach psql through PGPASSWORD, client-secret files stay private, and no broker, listener,
-# Dispatch, env or python3 argument reveals a password or bearer token.
-#
-# The stand-ins report the startup lines the driver needs without opening network sockets.
-# NATS stand-ins share a store and an address lease; the listener starts only after that store is
-# provisioned through the live server's endpoint, and an unretained lease is lost at bootstrap stop.
 set -euo pipefail
-# Give the stack a process group of its own so a failed cleanup can stop its descendants.
 set -m
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -23,21 +12,16 @@ readonly temporary_dir
 readonly fake_bin_dir="${temporary_dir}/bin"
 mkdir -p "$fake_bin_dir"
 
-# The Postgres server the credential run is told to use. Nothing connects to it: the fake psql
-# answers every call.
 readonly admin_url='postgres://tester:s3cret@127.0.0.1:5999/postgres?sslmode=disable'
 unset DEV_STACK_STOP_GRACE_SECONDS DEV_STACK_READINESS_REQUEST_SECONDS
 
 instance_pid=""
 cleanup() {
-  # Best-effort: if an assertion fails mid-test, leave no dev-stack.sh instance, and no stub it
-  # started, running.
   local pid="$instance_pid"
   if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
     kill -TERM "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
   fi
-  # pkill reads an extended regex. Escape the directory so its characters match literally.
   local pattern=${temporary_dir}/dev-stack. c
   pattern=${pattern//\\/\\\\}
   for c in . '[' ']' '*' '^' '$' '?' '+' '(' ')' '{' '}' '|'; do
@@ -48,9 +32,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# --- Fake psql: records every call and answers `select current_database()` with the database
-# the URL in its first argument connects to,
-# as libpq does: a dbname= in the query string wins over the URL's path. ---
 cat >"${fake_bin_dir}/psql" <<'EOF'
 #!/usr/bin/env bash
 printf 'psql %s\n' "$*" >>"${DEV_STACK_TEST_PSQL_CALL_FILE:?}"
@@ -71,17 +52,12 @@ exit 0
 EOF
 chmod +x "${fake_bin_dir}/psql"
 
-# --- Fake curl: let the driver's readiness requests succeed without opening a socket. ---
 cat >"${fake_bin_dir}/curl" <<'EOF'
 #!/usr/bin/env bash
 exit 0
 EOF
 chmod +x "${fake_bin_dir}/curl"
 
-# --- Fake env, first on PATH: appends its arguments, one line per call, to the run's own
-# DEV_STACK_TEST_ARGV_FILE, and then runs the real env with them. With the fake
-# python3 below, which does the same, it is how the run reads every argument list a start
-# handed a process: the URL's password must be in none of them. ---
 real_env="$(command -v env)"
 cat >"${fake_bin_dir}/env" <<EOF
 #!/usr/bin/env bash
@@ -90,16 +66,6 @@ exec ${real_env} "\$@"
 EOF
 chmod +x "${fake_bin_dir}/env"
 
-# --- Fake python3, which dev-stack.sh runs as scripts/e2e/lib/held-port.py:
-# `keep` writes its own PID to the port file as the port it holds (two concurrent keepers have
-# distinct PIDs, as two kernel-chosen ports are distinct) and stays alive, writing that file last
-# as the real keeper does, which writes it only once it is serving; it writes the same port at
-# its --socket path, which stands in for the socket a server's start is handed. `exec` drops its
-# own options and executes the command after `--`, as the real one does once it has put the held
-# socket on descriptor 3; with --from, it reads the port that socket path holds and puts it for
-# each {port} in the command, as the real one puts the held socket's port. No socket is opened.
-# Its --pass branch uses the real interpreter's absolute path to execute the server with exactly
-# the named environment, without putting credential values in arguments.
 write_fake_python3() {
   local dir="$1" real_python3
   if ! real_python3="$(python3 -I -c 'import sys; print(sys.executable)')"; then
@@ -223,7 +189,6 @@ EOF
 }
 write_fake_python3 "$fake_bin_dir"
 
-# --- Fake go: install the server and client stand-ins the credential run starts. ---
 cat >"${fake_bin_dir}/go" <<'EOF'
 #!/usr/bin/env bash
 out=""
@@ -405,8 +370,6 @@ done
 EOF
 chmod +x "${fake_bin_dir}/go"
 
-# Keep the run's pid for the EXIT cleanup. Its temporary and call files belong
-# to this test, and neither database URL variable is inherited from the host.
 run_instance() {
   local log_file="$1" psql_call_file="$2"
   shift 2
@@ -431,7 +394,6 @@ wait_for_ready() {
   return 1
 }
 
-# Bound the cleanup wait; a stack that stays alive is stopped as a process group.
 wait_for_exit() {
   local bound=15 pid="$instance_pid" left_running=""
   for _ in $(seq 1 $((bound * 10))); do
@@ -459,13 +421,7 @@ fail() {
   exit 1
 }
 
-# Each reader below ends in `|| true`: under this script's own pipefail a grep that matches
-# nothing — the exact regression each caller checks for — exits 1, and head, awk and sed on empty
-# input exit 0, so that 1 would become the pipeline's status and trip errexit before the caller's
-# own emptiness check could print its diagnostic.
-# Read every field after the prefix so a work directory with spaces stays whole.
 work_dir_of() { grep -o 'dev-stack: workdir .*' "$1" | head -n1 | cut -d' ' -f3- || true; }
-# Decode an export from the complete banner without eval.
 exported() {
   rig_banner_value "$1" "${DEV_STACK_BANNER[@]}" "$2"
 }
@@ -477,16 +433,10 @@ assert_instance_ready() {
   fi
   work_dir="$(work_dir_of "$log_file")"
   [[ -n "$work_dir" && -d "$work_dir" ]] || fail "$label named no work directory"
-  # The records file this run's helper keeps its sessions in, under this run's own work
-  # directory: a named session's record holds that session's signing key, and the helper keeps
-  # its records beside its machine login by default, so a run that exported only a socket would
-  # have its helper overwrite the records of the helper installed under the caller's own HOME
-  # (dispatch://INFRA-1167).
   exported_value="$(exported "$log_file" AGENT_SECRETS_STATE_FILE)"
   [[ "$exported_value" == "${work_dir}/sessions.json" ]] ||
     fail "$label exported AGENT_SECRETS_STATE_FILE=$exported_value, not a records file of its own under its work directory"
 
-  # The second box's credential stores stay inside this run and apart from the first box's.
   local first_box_paths=" ${work_dir}/keys ${work_dir}/machine.json ${work_dir}/sessions.json ${work_dir}/operator ${work_dir}/helper.sock "
   local box2_paths=" " variable value
   for variable in AGENT_SECRETS_KEY_DIR AGENT_SECRETS_MACHINE_FILE AGENT_SECRETS_STATE_FILE \
@@ -501,13 +451,10 @@ assert_instance_ready() {
       fail "$label gave the second box one path, $value, as two of its own"
     box2_paths="${box2_paths}${value} "
   done
-  # No psql call holds the server's password in its arguments, where `ps -ww` shows it; each was
-  # handed it in PGPASSWORD alone.
   ! grep -qF 's3cret' "$psql_call_file" ||
     fail "$label handed psql the server's password in its arguments: $(grep -F 's3cret' "$psql_call_file" | head -n 1)"
   [[ "$(sort -u "${psql_call_file}.pgpassword")" == "s3cret" ]] ||
     fail "$label did not hand every psql call the server's password in PGPASSWORD: $(sort -u "${psql_call_file}.pgpassword" | tr '\n' ' ')"
-  # The issuer records the mode of the code-flow client's secret while it starts.
   grep -qE '^fake issuer: code-flow [^ :]+:600:' "${work_dir}/logs/dev-oidc-issuer.log" ||
     fail "$label did not serve the code-flow client with a 0600 secret: $(grep 'fake issuer: code-flow' "${work_dir}/logs/dev-oidc-issuer.log")"
 }
@@ -521,12 +468,6 @@ DEV_STACK_TEST_ARGV_FILE="$argv1" run_instance "$log1" "$psql_calls1"
 assert_instance_ready 'instance 1' "$log1" "$psql_calls1"
 work_dir1="$work_dir"
 [[ -f "$work_dir1/nats-store/private-projects" ]] || fail "instance 1 did not provision the private-projects bucket"
-# The broker, the listener and Dispatch are started with exactly the settings env -i gave
-# them, and neither the database URL, whose password is s3cret, nor the listener's bearer token
-# (the banner's ENVOY_TOKEN) is in any process's arguments: not the broker's, the listener's or
-# Dispatch's own (each stub reads its /proc/<pid>/cmdline), and not those of any env or python3
-# the run started along the way (the fakes of both record theirs), where env -i put every
-# setting.
 declare -A want_environ=(
   [broker]="BROKER_ACCESS_TOKEN_SECONDS BROKER_API_ACCOUNTS BROKER_DATABASE_URL BROKER_DISPATCH_SIGNIN BROKER_DRAIN_SECONDS BROKER_EXCHANGE_ACCOUNTS BROKER_EXCHANGE_K8S_AUDIENCE BROKER_GOOGLE_OIDC_AUDIENCE BROKER_GOOGLE_OIDC_ISSUER BROKER_K8S_OIDC_AUDIENCE BROKER_K8S_OIDC_ISSUER BROKER_LISTEN_ADDR BROKER_MACHINE_LOGIN_URL BROKER_MEMORY_SECRETS_FILE BROKER_METRICS_LISTEN_ADDR BROKER_POD_REGISTRARS BROKER_PUBLIC_URL BROKER_SECRETS_PREFIX BROKER_SECRETS_STORE BROKER_SERVICE_LOGINS BROKER_SIGNIN_CLIENT_ID BROKER_SIGNIN_CLIENT_SECRET_FILE BROKER_SIGNIN_DEVICE_AUDIENCE BROKER_SIGNIN_DOMAIN BROKER_SIGNIN_ISSUER BROKER_VM_EXCHANGE_ACCOUNTS BROKER_VM_SERVICES PATH "
   [listener]="ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE ENVOY_AGENT_SECRETS_URL ENVOY_API_TOKEN ENVOY_DISPATCH_PRINCIPAL ENVOY_HOST_BRIDGE ENVOY_LISTEN_FD ENVOY_LISTEN_HOST ENVOY_MACHINE_ID ENVOY_OIDC_AUDIENCE ENVOY_OIDC_ISSUER ENVOY_PUBLIC_URL NATS_URLS PATH "

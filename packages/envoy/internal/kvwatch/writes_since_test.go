@@ -24,7 +24,6 @@ func TestAScanOfTheWritesSinceARevisionHandsOverEachPutFromIt(t *testing.T) {
 	conn, kv := bucket(t, uri)
 	ctx := testwait.Context(t)
 
-	// Keep all three writes to a; the bucket helper keeps only the latest write per key.
 	js := jetStream(t, conn)
 	stream, err := js.StreamInfo("KV_"+kv.Bucket(), natsgo.Context(ctx))
 	if err != nil {

@@ -45,8 +45,6 @@ func TestAnEnvelopeWhoseHeadRowCouldNotBeStoredIsHandedBack(t *testing.T) {
 	withoutBranchCommits(t, ctx, pool)
 
 	natsClient := intakeTestClient(t)
-	// The hand-back is what must deliver the envelope again, so the server's own redelivery at the
-	// ack wait never comes inside the run (ackWaitPastTheRun).
 	ackWaitPastTheRun(t)
 	redeliverHeadWritesSoon(t)
 	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool),
@@ -54,7 +52,6 @@ func TestAnEnvelopeWhoseHeadRowCouldNotBeStoredIsHandedBack(t *testing.T) {
 	awaitBoundDurable(t, natsClient)
 	before := deliveryConsumerInfo(t, natsClient).Delivered.Consumer
 
-	// A merge, so the seed is written beside the head row and the write is the one that fails.
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 9101, map[string]string{
 		"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/widgets",
 		"number": "9101", "author": "octocat", "base_ref": "integration/x",
@@ -80,32 +77,15 @@ func TestAnEnvelopeWhoseHeadRowCouldNotBeStoredIsHandedBack(t *testing.T) {
 	}
 }
 
-// headWriteHoldNumber is the pull request the row below publishes, its own, so that row reads
-// its own envelope and no other's.
 const headWriteHoldNumber = 9104
 
-// headWriteProcess is one envoy-dispatch process of the row below: its intake, the lease pool
-// its hold is renewed on, which the row cuts to lapse that hold, and the count of the commit
-// reads its attribution made -- one per handling of the envelope, and the step the row holds a
-// handler in.
 type headWriteProcess struct {
-	intake *Intake
-	leases *cuttableLeases
-	reads  atomic.Int64
-	// release lets the held read answer.
+	intake  *Intake
+	leases  *cuttableLeases
+	reads   atomic.Int64
 	release func()
 }
 
-// startHeadWriteProcess runs a delivery intake as a process of its own on pool's database (a
-// pool of its own, storetest.SecondProcess) and natsURL's server, until the test ends. Its
-// GitHub answers the pull request's commit read with no commits, after counting it, and holds
-// the first one when hold is set until the row releases it or the handler making it is
-// abandoned. That read is where a handler can be held for this row: everything after it is the
-// head write, which is the failure under test. Its client holds its calls to the test's give-up
-// (newHoldingClient), so only the row's release or the handler's own end ends that read while the
-// row stages its next step. before runs on the intake once it is built and before it runs, for a
-// row that gives it a hold clock of its own (heldDurable.holdClock) or tries for the hold it reads
-// (holdTries.on). The process's stop is runIntake's, which waits for Run through the shared wait.
 func startHeadWriteProcess(t *testing.T, pool *store.Pool, natsURL string, hold bool, before func(*Intake)) *headWriteProcess {
 	t.Helper()
 	second := storetest.SecondProcess(t, &store.Store{Pool: pool})
@@ -135,8 +115,6 @@ func startHeadWriteProcess(t *testing.T, pool *store.Pool, natsURL string, hold 
 		mustEncode(t, w, []any{})
 	})
 	github := fake.newHoldingClient()
-	// Registered after the fake's server, so it runs first: the server's Close waits for the
-	// handler it holds.
 	process.release = sync.OnceFunc(func() { close(held) })
 	t.Cleanup(process.release)
 
@@ -147,12 +125,6 @@ func startHeadWriteProcess(t *testing.T, pool *store.Pool, natsURL string, hold 
 	return process
 }
 
-// durableAnswers records every answer published to the delivery durable while the test runs --
-// an acknowledgement and a hand-back alike, which a subscriber publishes at the message's own
-// reply subject, $JS.ACK.<stream>.<consumer>.… -- and answers their bodies, in the order they
-// were published. It is the one place a hand-back can be seen whether or not the server still
-// has a consumer to act on it, which is what the row below needs: a hand-back published after
-// a take-over has recreated the durable is exactly the fault it measures.
 func durableAnswers(t *testing.T, client *bus.Client) func() []string {
 	t.Helper()
 	var mu sync.Mutex
@@ -178,12 +150,6 @@ func durableAnswers(t *testing.T, client *bus.Client) func() []string {
 	}
 }
 
-// answersOnceAcknowledged is what durableAnswers has recorded once the record holds acks
-// acknowledgements, read through the shared wait. The recorder is handed each answer on its
-// subscription's own goroutine, after the server has had it, so a row that has read the durable's
-// ack floor reach every message reads the record once it holds the acknowledgements behind that
-// floor, the last answers the server had of the row: a hand-back published before them is in the
-// record by then, and a recorder that saw nothing gives up here rather than passing on silence.
 func answersOnceAcknowledged(t *testing.T, answers func() []string, acks int) []string {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("%d acknowledgement(s), which the durable shows, to reach the record of its answers", acks), func() ([]string, bool) {
@@ -245,9 +211,6 @@ func TestAHolderWhoseHoldLapsedPublishesNoHandBackAndTheKeeperIsHandedTheEnvelop
 	publisher := intakeTestClient(t)
 	answers := durableAnswers(t, publisher)
 
-	// The row's envelope must reach the keeper by the take-over's recreate at the ack floor, never
-	// by the server's redelivery at the ack wait, which then never comes inside the run
-	// (ackWaitPastTheRun).
 	ackWaitPastTheRun(t)
 	holdClock := fakeIntakeClock()
 	var holderTried <-chan struct{}
@@ -262,9 +225,6 @@ func TestAHolderWhoseHoldLapsedPublishesNoHandBackAndTheKeeperIsHandedTheEnvelop
 	keeper := startHeadWriteProcess(t, pool, natsURL, false, tries.on)
 	tries.standBy(t, "the keeper, while the holder held the durable", 0)
 
-	// A merge, so the head row and its branch seed are written together and the write is the
-	// one that fails; its own head repository and a branch naming no issue, so the attribution
-	// reads the commit messages and the handler can be held there.
 	publishPullRequestEnvelope(t, publisher, "acme", "widgets", headWriteHoldNumber, map[string]string{
 		"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/widgets",
 		"number": strconv.Itoa(headWriteHoldNumber), "author": "octocat",
@@ -276,8 +236,6 @@ func TestAHolderWhoseHoldLapsedPublishesNoHandBackAndTheKeeperIsHandedTheEnvelop
 		return "the holder's handler never reached the read this row holds it in: " + consumerState(publisher)
 	})
 
-	// The cut takes the holder off the lease pool its hold is renewed on, as a network that
-	// took it off Postgres would: the hold is lost, and the holder stops delivering.
 	holder.leases.cut.Store(true)
 	loseHold(t, holdClock, holder.intake)
 	waitFor(t, func() bool { return keyedRunnerStopped(holder.intake) }, func() string {
@@ -285,8 +243,6 @@ func TestAHolderWhoseHoldLapsedPublishesNoHandBackAndTheKeeperIsHandedTheEnvelop
 	})
 	holder.release()
 
-	// An unbound durable does not mean the handler has returned (intakeDelivery.stop).
-	// Keep branch_commits absent until the handler's write and its answer have ended.
 	waitFor(t, func() bool {
 		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 		return err == nil && !info.PushBound
@@ -305,8 +261,6 @@ func TestAHolderWhoseHoldLapsedPublishesNoHandBackAndTheKeeperIsHandedTheEnvelop
 			holder.reads.Load(), keeper.reads.Load(), consumerState(publisher))
 	})
 	awaitEverythingAcknowledged(t, publisher)
-	// The keeper's one acknowledgement, which the durable's ack floor above shows the server has
-	// had, is the last answer of the row.
 	published := answersOnceAcknowledged(t, answers, 1)
 	var handedBack []string
 	for _, answer := range published {

@@ -23,17 +23,12 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
-// daemon is the one writer of a step record: the session of the project's Legion daemon.
 var daemon = model.Actor{Kind: "session", ID: "legion-daemon:LEG"}
 
-// t0 is the moment every test's clock starts at. A step's times live in the node's attributes
-// and in its value tuples as text, so they come back as they were written.
 var t0 = time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC)
 
 func minute(n int) time.Time { return t0.Add(time.Duration(n) * time.Minute) }
 
-// implementer is the identity every write of the implementer's step of LEG-1 carries: task
-// default, step 2, kind step, role implementer, type implementation, its agent and generation 1.
 func implementer(id string) StepWrite {
 	return StepWrite{
 		ID:         id,
@@ -48,13 +43,11 @@ func implementer(id string) StepWrite {
 	}
 }
 
-// startOf is the write that starts a step: its identity and the moment it started.
 func startOf(identity StepWrite, started time.Time) StepWrite {
 	identity.StartedAt = new(started)
 	return identity
 }
 
-// endOf is the write that ends a step: its identity, its result and the moment it ended.
 func endOf(identity StepWrite, result string, ended time.Time) StepWrite {
 	identity.Result = new(result)
 	identity.EndedAt = new(ended)
@@ -612,21 +605,16 @@ func TestAttemptCountsWithinTaskStepAndKind(t *testing.T) {
 		startOf(ofKind(StepKindStep, 2, "implementer", 1), minute(1)),
 		inTask("docs", startOf(ofKind(StepKindStep, 2, "implementer", 1), minute(1).Add(30*time.Second))),
 		startOf(ofKind(StepKindStep, 3, "tester", 1), minute(2)),
-		// A plan may name one role at two places: each place counts its own runs.
 		startOf(ofKind(StepKindStep, 4, "tester", 1), minute(2).Add(30*time.Second)),
 		startOf(ofKind(StepKindRetro, 0, "implementer", 1), minute(3)),
 		startOf(ofKind(StepKindMerge, 0, "merger", 1), minute(4)),
-		// The merge returned the task.
 		startOf(ofKind(StepKindStep, 2, "implementer", 1), minute(5)),
 		inTask("docs", startOf(ofKind(StepKindStep, 2, "implementer", 1), minute(5).Add(30*time.Second))),
 		startOf(ofKind(StepKindStep, 3, "tester", 1), minute(6)),
 		startOf(ofKind(StepKindRetro, 0, "implementer", 1), minute(7)),
 		startOf(ofKind(StepKindMerge, 0, "merger", 1), minute(8)),
-		// A record of the next generation whose start never arrived: it is still the third.
 		ofKind(StepKindStep, 2, "implementer", 2),
 	}
-	// Written last first, so the order the read answers comes from the records and not from the
-	// order they were written in.
 	for index := len(written) - 1; index >= 0; index-- {
 		put(t, pool, written[index], minute(10))
 	}
@@ -663,9 +651,6 @@ func TestAttemptCountsWithinTaskStepAndKind(t *testing.T) {
 		t.Errorf("the read answers the records in the order %v, want generation then start: %v", order, wantOrder)
 	}
 
-	// The read of many issues (IssuesSteps, which the metrics' fallback timeline reads) answers
-	// each issue's runs in the same order, and an issue Legion never ran with none. Its count of
-	// each issue's run tuples is the revision of the issue's runs, 0 for the issue never ran.
 	runs, err := IssuesSteps(context.Background(), pool, []string{"LEG-1", "LEG-2", "LEG-3"})
 	if err != nil {
 		t.Fatalf("read the steps of three issues: %v", err)
@@ -709,13 +694,13 @@ func TestTheReadOrdersAnUnknownStartFirstThenTheStartThenTheID(t *testing.T) {
 		attempt int
 	}
 	want := []listed{
-		{"aaaaaaaa-0000-4000-8000-000000000000", 1}, // no start
-		{"bbbbbbbb-0000-4000-8000-000000000000", 2}, // no start
-		{"ffffffff-0000-4000-8000-000000000000", 3}, // minute 1
-		{"11111111-0000-4000-8000-000000000000", 4}, // minute 2
-		{"cccccccc-0000-4000-8000-000000000000", 5}, // minute 3
-		{"dddddddd-0000-4000-8000-000000000000", 6}, // minute 3
-		{"00000000-0000-4000-8000-000000000000", 7}, // generation 2, minute 0
+		{"aaaaaaaa-0000-4000-8000-000000000000", 1},
+		{"bbbbbbbb-0000-4000-8000-000000000000", 2},
+		{"ffffffff-0000-4000-8000-000000000000", 3},
+		{"11111111-0000-4000-8000-000000000000", 4},
+		{"cccccccc-0000-4000-8000-000000000000", 5},
+		{"dddddddd-0000-4000-8000-000000000000", 6},
+		{"00000000-0000-4000-8000-000000000000", 7},
 	}
 	written := []StepWrite{
 		run(want[0].id, 1, nil),
@@ -726,8 +711,6 @@ func TestTheReadOrdersAnUnknownStartFirstThenTheStartThenTheID(t *testing.T) {
 		run(want[5].id, 1, new(minute(3))),
 		run(want[6].id, 2, new(minute(0))),
 	}
-	// Written last first, so the order the read answers comes from the records and not from the
-	// order they were written in.
 	for index := len(written) - 1; index >= 0; index-- {
 		put(t, pool, written[index], minute(10))
 	}
@@ -814,21 +797,14 @@ func TestAStepWriteRefusesAValueOutsideItsForm(t *testing.T) {
 		"returned_to with no result": func(write *StepWrite) {
 			write.ReturnedTo = new(2)
 		},
-		"report": func(write *StepWrite) { write.Report = new("not-a-uuid") },
-		"id":     func(write *StepWrite) { write.ID = "not-a-uuid" },
-		"task":   func(write *StepWrite) { write.Task = new("Default") },
-		// A task id is lowercase letters, digits and hyphens, the first a letter or a digit, at
-		// most contracts.StepTaskMax bytes (contracts.StepTaskPattern), the form the Legion
-		// daemon's plan read holds a task block's id to through
-		// github.com/sjawhar/envoy/steprecord.
-		"task over the bound": func(write *StepWrite) { write.Task = new(strings.Repeat("t", contracts.StepTaskMax+1)) },
-		"role":                func(write *StepWrite) { write.Role = new("Implementer") },
-		"type":                func(write *StepWrite) { write.Type = new("Review") },
-		"generation":          func(write *StepWrite) { write.Generation = new(int64(0)) },
-		"issue":               func(write *StepWrite) { write.Issue = "" },
-		// The agent, the session and the model are printable ASCII with no space, at most 128
-		// characters (contracts.StepAgentTextPattern): `dispatch steps` joins a record's fields with
-		// spaces, so a space or a newline in one would shift its columns or forge a line.
+		"report":               func(write *StepWrite) { write.Report = new("not-a-uuid") },
+		"id":                   func(write *StepWrite) { write.ID = "not-a-uuid" },
+		"task":                 func(write *StepWrite) { write.Task = new("Default") },
+		"task over the bound":  func(write *StepWrite) { write.Task = new(strings.Repeat("t", contracts.StepTaskMax+1)) },
+		"role":                 func(write *StepWrite) { write.Role = new("Implementer") },
+		"type":                 func(write *StepWrite) { write.Type = new("Review") },
+		"generation":           func(write *StepWrite) { write.Generation = new(int64(0)) },
+		"issue":                func(write *StepWrite) { write.Issue = "" },
 		"model":                func(write *StepWrite) { write.Model = new("first/model with spaces") },
 		"model with a newline": func(write *StepWrite) { write.Model = new("first/model\ndefault 9 step forged") },
 		"model over the bound": func(write *StepWrite) { write.Model = new("first/" + strings.Repeat("m", 123)) },
@@ -957,7 +933,6 @@ func TestAStepKeepsItsVariant(t *testing.T) {
 	}
 }
 
-// put writes one step in a transaction of its own and commits it, as the route does.
 func put(t *testing.T, pool *store.Pool, write StepWrite, at time.Time) Step {
 	t.Helper()
 	written, err := tryPut(pool, write, at)
@@ -967,8 +942,6 @@ func put(t *testing.T, pool *store.Pool, write StepWrite, at time.Time) Step {
 	return written
 }
 
-// committed runs write in a transaction of its own, commits it when the write is taken, and rolls
-// it back and answers the refusal when it is not, as the route does.
 func committed[T any](pool *store.Pool, write func(ctx context.Context, tx pgx.Tx) (T, error)) (T, error) {
 	ctx := context.Background()
 	var none T
@@ -984,7 +957,6 @@ func committed[T any](pool *store.Pool, write func(ctx context.Context, tx pgx.T
 	return written, tx.Commit(ctx)
 }
 
-// tryPut runs one step write in a transaction of its own (committed).
 func tryPut(pool *store.Pool, write StepWrite, at time.Time) (Step, error) {
 	return committed(pool, func(ctx context.Context, tx pgx.Tx) (Step, error) {
 		step, _, err := PutStep(ctx, tx, write, daemon, at)
@@ -1001,7 +973,6 @@ func issueSteps(t *testing.T, pool *store.Pool, issue string) []StepRead {
 	return steps
 }
 
-// stepOf is the run id as the read of issue lists it; a read that does not list it fails the test.
 func stepOf(t *testing.T, pool *store.Pool, issue, id string) StepRead {
 	t.Helper()
 	steps := issueSteps(t, pool, issue)
@@ -1022,8 +993,6 @@ func countNodes(t *testing.T, pool *store.Pool, id string) int {
 	return nodes
 }
 
-// loggedTuple is a tuple as the log holds it, read straight from the table rather than through
-// this package, for the checks that no write rewrote or removed one.
 type loggedTuple struct {
 	seq                                  int64
 	fromKind, fromID, kind, toKind, toID string
@@ -1033,7 +1002,6 @@ type loggedTuple struct {
 	asserted                             bool
 }
 
-// wholeLog is every tuple row of the database in the order it was appended.
 func wholeLog(t *testing.T, pool *store.Pool) []loggedTuple {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `
@@ -1059,8 +1027,6 @@ func wholeLog(t *testing.T, pool *store.Pool) []loggedTuple {
 	return log
 }
 
-// shape is one table's columns and indexes as the catalogue holds them, each written with the
-// table's own prefix taken out, so two tables of one shape under two names compare equal.
 type shape struct {
 	columns []string
 	indexes []string
@@ -1099,7 +1065,6 @@ func tableShape(t *testing.T, pool *store.Pool, table string) shape {
 	}
 }
 
-// valueTuples counts the value tuples the log holds of one attribute of one step.
 func valueTuples(t *testing.T, pool *store.Pool, id, attribute string) int {
 	t.Helper()
 	var count int
@@ -1112,7 +1077,6 @@ func valueTuples(t *testing.T, pool *store.Pool, id, attribute string) int {
 	return count
 }
 
-// destination is a run's returned_to as a failure message prints it.
 func destination(returned *int) string {
 	if returned == nil {
 		return "none"

@@ -18,13 +18,10 @@ type Definition struct {
 
 // Defined is what one Define answered.
 type Defined struct {
-	// Definitions are one definition for each item of the words, in their order.
 	Definitions []Definition
-	// Calls are the model calls Define made.
-	Calls []Call
+	Calls       []Call
 }
 
-// defineReply is a definition's reply as its schema has it.
 type defineReply struct {
 	Definitions []Definition `json:"definitions"`
 }
@@ -81,8 +78,6 @@ func Define(ctx context.Context, m Model, rules []RuleSet, record Record, words 
 	return defined, nil
 }
 
-// readDefinitions is definitions as a reply wrote them, read back as the text holds them: each
-// one's words and meaning unembedded, and an empty list of links where it wrote none.
 func readDefinitions(definitions []Definition) []Definition {
 	for i := range definitions {
 		definition := &definitions[i]

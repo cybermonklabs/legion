@@ -155,7 +155,6 @@ func TestADefinitionOfTheBoxAfterATaskReadsAsNoLink(t *testing.T) {
 	}
 }
 
-// shorten is an encoded tree cut to its first 300 bytes, for a failure to show.
 func shorten(encoded []byte) string {
 	if len(encoded) > 300 {
 		return string(encoded[:300]) + "…"
@@ -207,9 +206,6 @@ func TestATreeWithoutATaskFormCommentIsTheDisplayTreeLessThatNode(t *testing.T) 
 	}
 }
 
-// takeTaskFormAtom takes the html node out of the first list item of doc whose box is read and
-// whose first paragraph holds that node alone, of value TaskFormComment, and says whether it found
-// one.
 func takeTaskFormAtom(doc *Node) bool {
 	if _, boxed := attrsOf[ListItemAttrs](doc.Attrs.Core).Checked.Get(); doc.Type == "list_item" && boxed && len(doc.Children) > 0 {
 		paragraph := doc.Children[0]

@@ -7,27 +7,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// The census of the families the bus carries, each read for its project by a row of
-// contracts.SubjectProject. Every subject the stream carries (StreamCarriedSubjects), and every
-// role lane, which it does not (roleLaneSubjects), is named here with the families its
-// publishers put under it, each with the publisher that does. A subject the stream gains fails
-// until it is named here, and a family named here fails until contracts.SubjectProject has a row
-// for it, so a family added to the bus later cannot reach the listener's scope check
-// unclassified: SubjectProject would read it as no project, which a reader of a private project's
-// message must never be left to.
-//
-// Negative control, run when this was written: delete the notifications.dispatch.document.> row
-// from subjectProjectRows (internal/contracts/subject_project.go) and this test fails naming
-// notifications.dispatch.document.>; add "notifications.newfamily.>" to streamSubjects and it
-// fails naming that subject.
 var subjectProjectCensus = map[string][]string{
-	// Each session's own messages: Dispatch's routes, mentions, follower and author copies, and
-	// every send, in either form (contracts.AgentSubject, contracts.LegacyAgentSubject, which
-	// cmd/listener sendHandler calls).
 	"notifications.agent.>": {"notifications.agent.>"},
-	// Dispatch's outbox (internal/dispatch/outbox envelope): an issue's, a document's and a
-	// project's events, and the Legion records of a run of an issue (contracts.DispatchRecordSubject);
-	// and Dispatch's start (internal/dispatch/startup Subject).
 	"notifications.dispatch.>": {
 		"notifications.dispatch.issue.>",
 		"notifications.dispatch.document.>",
@@ -35,29 +16,22 @@ var subjectProjectCensus = map[string][]string{
 		"notifications.dispatch.record.>",
 		"notifications.dispatch.server.>",
 	},
-	// A repository's webhook events and the CI settlements derived from them.
-	"notifications.github.>": {"notifications.github.>"},
-	"notifications.slack.>":  {"notifications.slack.>"},
-	// The Legion daemon's controller and issue notices, and the listener's wake lane.
-	"notifications.legion.>":     {"notifications.legion.>"},
-	"notifications.ghostwispr.>": {"notifications.ghostwispr.>"},
-	"notifications.whatsapp.>":   {"notifications.whatsapp.>"},
-	"notifications.team.>":       {"notifications.team.>"},
-	// A failed delivery's report on an agent subject and on a team topic.
+	"notifications.github.>":                               {"notifications.github.>"},
+	"notifications.slack.>":                                {"notifications.slack.>"},
+	"notifications.legion.>":                               {"notifications.legion.>"},
+	"notifications.ghostwispr.>":                           {"notifications.ghostwispr.>"},
+	"notifications.whatsapp.>":                             {"notifications.whatsapp.>"},
+	"notifications.team.>":                                 {"notifications.team.>"},
 	"notifications.envoy.exceptions.notifications.agent.>": {"notifications.envoy.exceptions.notifications.agent.>"},
 	"notifications.envoy.exceptions.notifications.team.>":  {"notifications.envoy.exceptions.notifications.team.>"},
-	// The listener's own lanes: kept role messages, their cursors and the expiry notices of the
-	// copies Dispatch's outbox kept there (KeptExpiredSubject), resume floors, and the roles a
-	// session took from another.
 	KeptTopicPrefix + ">": {
 		KeptRoleSubjectPrefix + ">",
 		KeptTopicPrefix + "cursor.>",
 		KeptRoleForPrefix + ">",
 		KeptExpiredSubjectPrefix + ">",
 	},
-	SessionResumeSubjectPrefix + ">": {SessionResumeSubjectPrefix + ">"},
-	TakeoverSubjectPrefix + ">":      {TakeoverSubjectPrefix + ">"},
-	// The role lanes and their exception twin, which travel over core NATS (roleLaneSubjects).
+	SessionResumeSubjectPrefix + ">":                       {SessionResumeSubjectPrefix + ">"},
+	TakeoverSubjectPrefix + ">":                            {TakeoverSubjectPrefix + ">"},
 	contracts.RoleTopicPrefix + ">":                        {contracts.RoleTopicPrefix + ">"},
 	ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">": {ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">"},
 }

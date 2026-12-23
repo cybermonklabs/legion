@@ -31,7 +31,6 @@ func TestAKindsAllowIsInTheFingerprintOfEachNameBehindIt(t *testing.T) {
 		headers = `"Authorization"`
 		rows    = `, "allow": [{"method": "GET", "pathPrefix": "/v1/a/"}, {"method": "POST", "pathPrefix": "/v1/a/"}]`
 	)
-	// served is the live set under kinds, failing t unless it serves each of want and OTHER_KEY.
 	served := func(t *testing.T, kinds string, want ...string) *policy.Set {
 		t.Helper()
 		store := memory.New(
@@ -62,8 +61,7 @@ func TestAKindsAllowIsInTheFingerprintOfEachNameBehindIt(t *testing.T) {
 		"a row's prefix widened":       {kinds(hosts, headers, `, "allow": [{"method": "GET", "pathPrefix": "/v1/"}, {"method": "POST", "pathPrefix": "/v1/a/"}]`), names},
 		"a row taken out":              {kinds(hosts, headers, `, "allow": [{"method": "GET", "pathPrefix": "/v1/a/"}]`), names},
 		"the allow taken away":         {kinds(hosts, headers, ""), names},
-		// NARROWED_READ's row is outside an allow of no row, so the load refuses that profile.
-		"an allow of no row": {kinds(hosts, headers, `, "allow": []`), []string{"TAG_ONLY", "STRING_READ"}},
+		"an allow of no row":           {kinds(hosts, headers, `, "allow": []`), []string{"TAG_ONLY", "STRING_READ"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			set := served(t, edit.kinds, edit.names...)

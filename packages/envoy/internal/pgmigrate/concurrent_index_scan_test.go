@@ -9,11 +9,8 @@ import (
 	"testing"
 )
 
-// marked is sql as a marked migration's file holds it: the marker on its first line.
 func marked(sql string) string { return nonTransactionalMarker + "\n" + sql }
 
-// scannerReadsAlike requires both readers to admit sql and return the same statement. The reader
-// is a parameter, scan, so negative controls exercise this same comparison.
 func scannerReadsAlike(sql string, scan func(string) (concurrentStatement, error)) (concurrentStatement, error) {
 	want, err := concurrentIndex(sql)
 	if err != nil {
@@ -38,8 +35,6 @@ func readsAlike(t *testing.T, sql string) concurrentStatement {
 	return got
 }
 
-// scannerRefusesAlike requires concurrentIndex to refuse sql, and scan to refuse it with a refusal
-// that says "non-transactional migration".
 func scannerRefusesAlike(sql string, scan func(string) (concurrentStatement, error)) error {
 	if got, err := concurrentIndex(sql); err == nil {
 		return fmt.Errorf("concurrentIndex reads %q as %+v: want a refusal", sql, got)
@@ -93,19 +88,15 @@ func TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes(t *testing.T) {
 	})
 	long := strings.Repeat("Kind", 20)
 	for _, tc := range []struct {
-		name, sql string
-		// index, schema and table are the reading both readers must give.
+		name, sql            string
 		index, schema, table string
 	}{
 		{"quoted identifiers", `create index concurrently if not exists "Things Kind" on "My Schema"."My ""Table""" (kind)`, "Things Kind", "My Schema", `My "Table"`},
 		{"a mixed-case unquoted index, schema and table, and keywords in any case", "CREATE Index Concurrently IF NOT Exists Things_Kind ON MySchema.MyTable (kind)", "things_kind", "myschema", "mytable"},
 		{"a quoted name longer than 63 bytes", `create index concurrently if not exists "` + long + `" on "` + long + `" (kind)`, long[:63], "", long[:63]},
 		{"an unquoted name longer than 63 bytes, downcased and then cut", "create index concurrently if not exists " + long + " on Schema" + long + ".things (kind)", strings.ToLower(long)[:63], strings.ToLower("Schema" + long)[:63], "things"},
-		// é is two bytes, so the 32nd of them ends at byte 64 and a cut at 63 bytes keeps 31.
 		{"a quoted name of two-byte characters past 63 bytes, cut on a character boundary", `create index concurrently if not exists "` + strings.Repeat("é", 40) + `" on things (kind)`, strings.Repeat("é", 31), "", "things"},
-		// € is three bytes: 1 + 3*20 = 61, and a 21st would end at byte 64.
 		{"a quoted name of three-byte characters past 63 bytes, cut on a character boundary", `create index concurrently if not exists "a` + strings.Repeat("€", 30) + `" on things (kind)`, "a" + strings.Repeat("€", 20), "", "things"},
-		// Postgres lowers A-Z alone under UTF-8, so Ä and É keep their case; 2 + 2*30 = 62.
 		{"an unquoted name of multibyte characters past 63 bytes, its capitals past A-Z kept", "create index concurrently if not exists Ä" + strings.Repeat("É", 40) + " on things (kind)", "Ä" + strings.Repeat("É", 30), "", "things"},
 		{"a four-byte character name past 63 bytes, cut on a character boundary", `create index concurrently if not exists things_kind on "` + strings.Repeat("😀", 20) + `" (kind)`, "things_kind", "", strings.Repeat("😀", 15)},
 		{"a schema-qualified table", "create index concurrently if not exists things_kind on public.things (kind)", "things_kind", "public", "things"},
@@ -125,8 +116,6 @@ func TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes(t *testing.T) {
 			}
 		})
 	}
-	// A unique build: both readers read it alike, and read it as unique, which the runner's
-	// leftover check and its report of a duplicate key read (dropOwnLeftover, uniqueBuildError).
 	for _, tc := range []struct {
 		name, sql            string
 		index, schema, table string
@@ -163,7 +152,6 @@ func TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes(t *testing.T) {
 	t.Run("control: changed CREATE readings fail equivalence", func(t *testing.T) {
 		t.Parallel()
 		sql := marked(`create index concurrently if not exists "Things Kind" on "My Schema"."My Table" (kind)`)
-		// Both readers admit sql alike, so an error below can only be the disagreement each change makes.
 		readsAlike(t, sql)
 		for name, change := range map[string]func(*concurrentStatement){
 			"index name": func(s *concurrentStatement) { s.Build.Idxname = "another_index" },
@@ -192,7 +180,6 @@ func TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes(t *testing.T) {
 	t.Run("control: a unique build read as not unique fails equivalence", func(t *testing.T) {
 		t.Parallel()
 		sql := marked("create unique index concurrently if not exists things_kind on things (kind)")
-		// Both readers admit sql alike, so an error below can only be the disagreement the change makes.
 		readsAlike(t, sql)
 		scan := func(sql string) (concurrentStatement, error) {
 			got, err := scanConcurrentIndex(sql)
@@ -277,7 +264,6 @@ func TestTheScannerRefusesEachShapeConcurrentIndexRefuses(t *testing.T) {
 		}
 		for _, name := range []string{"a drop of two indexes", "a drop with cascade", "a drop without concurrently"} {
 			text := marked(cases[name])
-			// The real scanner passes first, so concurrentIndex's refusal of text is established.
 			if err := scannerRefusesAlike(text, scanConcurrentIndex); err != nil {
 				t.Fatal(err)
 			}

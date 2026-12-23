@@ -11,23 +11,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// loopbackSendsFor sends loopback datagrams from this thread until it has run cpu of CPU time
-// (xidwindowtest.XidLoopbackSends): the code's own network sends, whose receives the kernel runs on
-// this thread's CPU, in its own system calls, and counts as that CPU's NET_RX.
 func loopbackSendsFor(t *testing.T, cpu time.Duration) {
 	t.Helper()
 	from := threadCPU(t)
 	xidwindowtest.XidLoopbackSends(t, func(int) bool { return threadCPU(t)-from < cpu })
 }
 
-// xidOwnSendsGap is the CPU time of the code's own network sends the capped gap runs: past the
-// bound and all the time a gap's softirqs may hold (xidwindowtest.XidSoftirqGapHold), by 1.6 ms.
 const xidOwnSendsGap = xidwindowtest.XidMaxGap + xidwindowtest.XidSoftirqGapHold + 1600*time.Microsecond
 
-// xidSleptGapSends and xidSleptGap are the code's own network sends and the sleep after them in
-// the slept gap: 6 ms, of which its thread runs 0.5 ms, so the most its softirqs may hold is
-// 0.5 ms and the gap breaks a 5.5 ms bound; were the hold not held to the thread's CPU time, it
-// would be 2.4 ms and the gap would pass under 7.4 ms.
 const (
 	xidSleptGapSends = xidwindowtest.XidMaxGap / 10
 	xidSleptGap      = xidwindowtest.XidMaxGap + xidwindowtest.XidMaxGap/10

@@ -1,9 +1,5 @@
 package store
 
-// The repair of a detach-pending partition of text_trees (attachPendingTextTreePartitionAgain), the
-// session-level partition key it holds (withTextTreePartitionKeyHeld), and what a store, an ensure
-// and retention do beside it. text_tree_partitions_test.go holds the helpers both files use.
-
 import (
 	"context"
 	"errors"
@@ -21,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// finalizeCounter counts the DETACH ... FINALIZE statements run on the connections it traces.
 type finalizeCounter struct {
 	mu    sync.Mutex
 	count int
@@ -38,10 +33,6 @@ func (f *finalizeCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data
 
 func (f *finalizeCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// holdOldSnapshot opens a REPEATABLE READ transaction on a connection of its own, which has read,
-// and commits a transaction id after it, so every snapshot taken later - a FINALIZE's - is newer
-// and FINALIZE waits for it. The transaction rolls back at the test's end where the caller has not
-// ended it before.
 func holdOldSnapshot(t *testing.T, store *Store) pgx.Tx {
 	t.Helper()
 	ctx := context.Background()
@@ -59,7 +50,6 @@ func holdOldSnapshot(t *testing.T, store *Store) pgx.Tx {
 	return snapshot
 }
 
-// partitionKeyHolders is how many sessions of store's database hold TextTreePartitionLockKey.
 func partitionKeyHolders(t *testing.T, store *Store) int {
 	t.Helper()
 	var holders int
@@ -149,8 +139,6 @@ func TestAStoreAtAVersionOnlyAPendingPartitionCoversReturnsAtOnceHoldingNoConnec
 			results <- storeResult{err, time.Since(began)}
 		}()
 	}
-	// The read goes once every store has returned, or once the stores hold every connection of the
-	// pool, as stores that waited on a FINALIZE would.
 	testwait.Until(t, "the stores to return, or to hold every connection of the pool", func() (int32, bool) {
 		held := pool.Stat().AcquiredConns()
 		return held, len(results) == cap(results) || held == pool.Stat().MaxConns()
@@ -175,8 +163,6 @@ func TestAStoreAtAVersionOnlyAPendingPartitionCoversReturnsAtOnceHoldingNoConnec
 	}
 }
 
-// waitForFinalizeWaiting waits until another backend runs a DETACH ... FINALIZE that waits on a lock
-// while it holds ACCESS EXCLUSIVE on the partition name.
 func waitForFinalizeWaiting(t *testing.T, store *Store, name string) {
 	t.Helper()
 	ctx := context.Background()
@@ -365,7 +351,6 @@ func TestAFinalizeBesideAnEnsureEndsAtItsBoundAndTheEnsureSucceedsAfterIt(t *tes
 	ensure(t, store, 12)
 	leaveDetachPending(t, store, "text_trees_v12")
 
-	// A snapshot older than the FINALIZE's, so the FINALIZE waits for it.
 	snapshot := holdOldSnapshot(t, store)
 
 	retention := otherProcessPool(t, store, 1)
@@ -377,9 +362,6 @@ func TestAFinalizeBesideAnEnsureEndsAtItsBoundAndTheEnsureSucceedsAfterIt(t *tes
 		finalizeTook = time.Since(finalizeBegan)
 		finalized <- err
 	}()
-	// The ensures start once the FINALIZE waits for the old snapshot. The control is read at that
-	// moment: its backend holds SHARE UPDATE EXCLUSIVE on text_trees, which an ensure's ATTACH waits
-	// for, and the partition key, which an ensure's make waits for.
 	testwait.Until(t, "the FINALIZE to wait for the older snapshot, holding text_trees and the partition key", func() (bool, bool) {
 		var waiting bool
 		if err := store.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity a
@@ -420,8 +402,6 @@ func TestAFinalizeBesideAnEnsureEndsAtItsBoundAndTheEnsureSucceedsAfterIt(t *tes
 		t.Errorf("text_trees_v14 is %+v, want it attached", p)
 	}
 
-	// With the old snapshot gone, the next pass, whose bound is above version 12, finishes the
-	// pending detach and drops the table, and the empty legacy partition after it.
 	if err := snapshot.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -460,7 +440,6 @@ func TestAPendingPartitionTheBoundKeepsIsAttachedAgainWithItsRows(t *testing.T) 
 		t.Fatalf("the pass below 12: %v", err)
 	}
 	flushTableStats(t, retention)
-	// The counters first: the read of the rows below moves them.
 	if after := readTableReads(t, store.Pool, v12); after.SeqScans != before.SeqScans || after.HeapBlocks != before.HeapBlocks {
 		t.Errorf("text_trees_v12's counters moved across the pass, from %+v to %+v: its attach read its rows", before, after)
 	}
@@ -474,8 +453,6 @@ func TestAPendingPartitionTheBoundKeepsIsAttachedAgainWithItsRows(t *testing.T) 
 		t.Errorf("a read at version 12 answers %d rows after the pass, want the 5 it held", got)
 	}
 
-	// The control: the same counters see an ATTACH that scans. text_trees_v13, detached with its
-	// rows, loses the CHECK its detach left, and its ATTACH then reads its rows to prove the bound.
 	ensure(t, store, 13)
 	insertTextTrees(t, store, 13, 5, "seed")
 	if err := detachTextTreePartition(ctx, retention, "text_trees_v13", detachConcurrently); err != nil {

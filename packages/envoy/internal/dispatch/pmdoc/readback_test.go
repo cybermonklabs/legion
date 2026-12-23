@@ -227,10 +227,6 @@ func TestRenderKeepsAMarkOpenWhereAFusedRunDoesNotReadBack(t *testing.T) {
 	})
 }
 
-// unreadableRun is a paragraph's text that reads back in no spelling runSpellings lists and calls
-// for every family of them (runNeeds): a tilde, a bare URL, a scheme's colon, a `www.` and an `@` in
-// text, bold whose punctuation inside it stands beside a letter outside it, a delimiter run fused
-// between nested marks, and an email link.
 const unreadableRun = "ax@y.zz</b>#!<b>_.~~a_**]-**@*&#x40;* **Which here?**Careful. http: www.q z@ http://a.bc ~x *a _b **a.**&#98; awww.q *a **b*** "
 
 // A run that reads back in no spelling is written in every one, and many write the same bytes: a
@@ -268,7 +264,6 @@ func TestRenderReadsEachWritingBackUnderAReaderOnce(t *testing.T) {
 	}
 }
 
-// assertRenders requires each markdown to render as want and to be stored by ParseForWrite.
 func assertRenders(t *testing.T, cases []struct{ markdown, want string }) {
 	t.Helper()
 	for _, c := range cases {
@@ -313,8 +308,6 @@ func TestRefuseMisreadWriteReadsStoredSpansBackOnABudgetOfTheirOwn(t *testing.T)
 	}
 }
 
-// documentBesideSpannedTable is a paragraph and a table under a header of width cells, each of
-// its rows one cell spanning the header.
 func documentBesideSpannedTable(width, rows int) *Node {
 	header := make([][2]int, width)
 	for index := range header {
@@ -332,7 +325,6 @@ func documentBesideSpannedTable(width, rows int) *Node {
 	return doc
 }
 
-// documentAdding is doc with block written after its last.
 func documentAdding(doc, block *Node) *Node {
 	return &Node{Type: "doc", Children: append(slices.Clone(doc.Children), block)}
 }
@@ -432,7 +424,6 @@ func TestAMarksMarkerIsLeftOutOfTheReadBack(t *testing.T) {
 		if err := RefuseMisreadDocument(doc); err != nil {
 			t.Errorf("%s: the rendering does not read back: %v", row.name, err)
 		}
-		// Rendering must not normalize the marker attributes in the caller's tree.
 		if !sameMark(doc.Children[0].Children[1].Marks[0], marker) {
 			t.Errorf("%s: rendering changed the caller's marker", row.name)
 		}

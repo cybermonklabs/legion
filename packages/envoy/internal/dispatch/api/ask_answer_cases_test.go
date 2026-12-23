@@ -52,8 +52,6 @@ func TestTheRepliesReadShowsTheSharedAnswerCases(t *testing.T) {
 
 		answer := map[string]any{"selected": selected, "text": written}
 		if c.Line == "" {
-			// The route refuses an answer that holds nothing; one it takes gives the ask a thread
-			// whose newest write is bob's answer, and the row below holds the case's own.
 			answer = map[string]any{"text": "A stand-in."}
 		}
 		answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", answer, "bob")
@@ -64,7 +62,6 @@ func TestTheRepliesReadShowsTheSharedAnswerCases(t *testing.T) {
 			requireLine(c.Name, ask.ID, "as the ask's node holds it", want)
 		}
 
-		// Only an ask whose row named its node is taken off it, so the read above was the node's.
 		taken, err := database.Pool.Exec(context.Background(), `
 			update asks set node_kind = null, node_address = null,
 			       answer = answer || jsonb_build_object('selected', $2::text::jsonb, 'text', $3::text::jsonb)

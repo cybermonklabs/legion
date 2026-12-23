@@ -104,8 +104,6 @@ func PauseRemerge(t testing.TB, merge string) (reached <-chan struct{}, release 
 	}
 	t.Cleanup(func() {
 		release()
-		// A stop the test did not take is taken here, so the read of remergePause before it
-		// happens before the write below.
 		select {
 		case <-stopped:
 		default:
@@ -234,7 +232,6 @@ func HoldFetch(t testing.TB, h http.Handler, repo string) func() {
 // a maintenance pass rolls into one.
 func RollCount(weights []int64) int { return rollCount(weights) }
 
-// sumRepos adds count over every repository h holds.
 func sumRepos(h http.Handler, count func(*repository) int64) int64 {
 	wh := h.(*handler)
 	wh.reposMu.Lock()

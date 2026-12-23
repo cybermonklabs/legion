@@ -13,12 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// writerModule is this module's import path. inbox_prefix_test.go names it too (envoyModule), but
-// main compiles that file in listener_source_guards_test alone, which this file is not part of.
 const writerModule = "github.com/sjawhar/envoy"
 
-// The packages the writers' inventory reads from source, and the packages whose functions it
-// knows as writes.
 const (
 	writerSessionPackage  = writerModule + "/internal/session"
 	writerStorePackage    = writerModule + "/internal/store"
@@ -28,8 +24,6 @@ const (
 	writerKVWatchPackage  = writerModule + "/internal/kvwatch"
 )
 
-// Each writing call site maps to one term of the production check. Sent-write terms also name
-// their counter; the series a call site passes supplies its label.
 const (
 	termUnchangedRegistration   = "unchanged registration"
 	termFullRegistrationWrites  = "full registration writes (envoy_listener_full_registration_writes_total)"
@@ -51,17 +45,10 @@ const (
 	termRolesOnly               = "none of the three buckets: envoy_roles alone"
 )
 
-// writerOnlyMembersCall is the caller of a row whose member no production code calls but the
-// inventory's other members, whose own call sites carry the term.
 const writerOnlyMembersCall = "no production caller but the inventory's members"
 
-// writerTermsOfNoWrite are the terms whose members write no bucket of the three: the inventory
-// holds them so their call sites map to a term, and fails where one does write.
 var writerTermsOfNoWrite = map[string]bool{termMarkerPurge: true, termRolesOnly: true}
 
-// writerHandleFields is the bucket each handle the stores write through is of, by the field that
-// holds it: the session registry's watcher, the known-session store's, and the interest registry's
-// watcher and role claim handle (store.Registry's interests and roles).
 var writerHandleFields = map[string]string{
 	"session.SessionRegistry.watcher": bus.SessionBucket,
 	"session.KnownSessions.watcher":   bus.KnownSessionBucket,
@@ -69,21 +56,14 @@ var writerHandleFields = map[string]string{
 	"store.Registry.roleKV":           bus.RoleClaimBucket,
 }
 
-// writerCheckedBuckets are the three buckets the production check reads.
 var writerCheckedBuckets = []string{bus.SessionBucket, bus.InterestBucket, bus.KnownSessionBucket}
 
-// bucketWriterTerm is one row of the writers' inventory: the production call sites of member made
-// in caller (any caller where it is empty), inside a function literal handed to the call within
-// describes where it is set, and the term they map to. series is the counter and label the call
-// site passes as the member's series, for a member that takes one: nil, a counter field of
-// productionCheckCounters, or such a field with the one label sentSeries binds to it.
 type bucketWriterTerm struct {
 	member, caller, within string
 	term                   string
 	series                 string
 }
 
-// bucketWriterTerms maps each bucket-writing member and its production call sites to one term.
 var bucketWriterTerms = []bucketWriterTerm{
 	{member: "session.SessionRegistry.PutAt", term: termUnchangedRegistration, series: `Registrations{path="unchanged"}`},
 	{member: "session.SessionRegistry.PutWithin", caller: "main.listenerDeps.registerPass", term: termFullRegistrationWrites, series: `FullRegistrationWrites{bucket="sessions"}`},
@@ -133,16 +113,12 @@ var bucketWriterTerms = []bucketWriterTerm{
 	{member: "store.Registry.RenewRoleClaims", caller: "main.subscribeHandler", term: termRolesOnly},
 }
 
-// writerMember is a member of the inventory: the function, and the parameter, or the field of the
-// parameter, its series is passed in (sent is -1 for a member that takes none).
 type writerMember struct {
 	fn        *types.Func
 	sent      int
 	sentField string
 }
 
-// seriesParam is the parameter of fn its series is passed in: one of type bus.Sent, or a struct
-// with such a field.
 func (p *writerProgram) seriesParam(fn *types.Func) (int, string) {
 	params := fn.Signature().Params()
 	for index := range params.Len() {
@@ -164,8 +140,6 @@ func (p *writerProgram) seriesParam(fn *types.Func) (int, string) {
 	return -1, ""
 }
 
-// writerSite is one production call of a member, outside the members: where it is, the
-// declaration it is in, the literal handed to a call it is in (literalWithin), and the member.
 type writerSite struct {
 	call   writerCall
 	member string
@@ -179,8 +153,6 @@ func (s writerSite) describe(p *writerProgram) string {
 	return fmt.Sprintf("%s: %s calls %s%s", p.where(s.call.call), s.call.in.name, s.member, within)
 }
 
-// check runs every check of TestEveryWriterOfTheSessionInterestAndKnownBucketsHasATerm against
-// rows.
 func (p *writerProgram) check(t *testing.T, rows []bucketWriterTerm) {
 	t.Helper()
 	members := map[string]*writerMember{}
@@ -197,8 +169,6 @@ func (p *writerProgram) check(t *testing.T, rows []bucketWriterTerm) {
 		members[row.member] = &writerMember{fn: fn.object, sent: sent, sentField: field}
 	}
 
-	// A caller that hands a member a series it was given is a member of its own, keyed by its own
-	// callers.
 	var sites []writerSite
 	for changed := true; changed; {
 		changed = false
@@ -294,15 +264,11 @@ func (p *writerProgram) check(t *testing.T, rows []bucketWriterTerm) {
 	for name := range members {
 		stopAt[name] = true
 	}
-	// The walk that follows every call meets every handle the walk that stops at members meets, so
-	// its problems are the ones reported.
 	all, problems := p.reach(steps, nil)
 	outside, _ := p.reach(steps, stopAt)
 	for _, problem := range problems {
 		t.Error(problem)
 	}
-	// The walk must find the writes the inventory is about, or it read too little to say that no
-	// other write exists.
 	for member, bucket := range map[string]string{
 		"session.SessionRegistry.PutWithin":              bus.SessionBucket,
 		"session.KnownSessions.RecordRegistrationWithin": bus.KnownSessionBucket,
@@ -328,7 +294,6 @@ func (p *writerProgram) check(t *testing.T, rows []bucketWriterTerm) {
 		}
 	}
 
-	// Every function a member reaches, through calls that pass no other member.
 	underMember := map[*writerFunction]bool{}
 	var queue []*writerFunction
 	for _, member := range members {
@@ -378,9 +343,6 @@ func (p *writerProgram) check(t *testing.T, rows []bucketWriterTerm) {
 	}
 }
 
-// seriesArgument is the expression call passes as member's series: its argument, or the field of
-// its request argument that carries it, nil (the zero value) where a composite literal leaves the
-// field out.
 func (p *writerProgram) seriesArgument(call *ast.CallExpr, member *writerMember) ast.Expr {
 	if member.sent >= len(call.Args) {
 		return ast.NewIdent("nil")
@@ -406,18 +368,11 @@ func (p *writerProgram) seriesArgument(call *ast.CallExpr, member *writerMember)
 	return ast.NewIdent("nil")
 }
 
-// passedSeries is a series a call site passes, as the inventory names it, and, for one that
-// reaches the call site through a variable, a field or a parameter, where it is set.
 type passedSeries struct {
 	series string
 	where  string
 }
 
-// seriesOf is the series expr, an expression in in's body, passes: nil, a counter field of
-// productionCheckCounters, sentSeries of one with its label, or what reaches it through a local
-// variable, a field another struct keeps it in, and the callers of the function that sets that
-// field from its parameter; depth counts those steps. An expression it cannot read is named as
-// such.
 func (p *writerProgram) seriesOf(expr ast.Expr, in *writerFunction, depth int) []passedSeries {
 	expr = ast.Unparen(expr)
 	where := ""
@@ -480,7 +435,6 @@ func (p *writerProgram) seriesOf(expr ast.Expr, in *writerFunction, depth int) [
 	return unreadable
 }
 
-// counterField is the field of productionCheckCounters expr selects.
 func (p *writerProgram) counterField(expr ast.Expr) (string, bool) {
 	selector, ok := ast.Unparen(expr).(*ast.SelectorExpr)
 	if !ok {
@@ -500,7 +454,6 @@ func (p *writerProgram) counterField(expr ast.Expr) (string, bool) {
 	return selection.Obj().Name(), true
 }
 
-// constantString is the string expr is, a literal or a named constant.
 func (p *writerProgram) constantString(expr ast.Expr) (string, bool) {
 	switch e := ast.Unparen(expr).(type) {
 	case *ast.BasicLit:

@@ -10,22 +10,17 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// beforeItemBlocks is the last migration before comment and message blocks: 0142_item_blocks
-// through 0144_messages_item_blocks_trigger apply after it. itemBlockTables is 0142, which creates
-// the tables 0143 and 0144 attach their triggers to and seed.
 const (
 	beforeItemBlocks = 141
 	itemBlockTables  = 142
 )
 
-// itemBlockState is a comment's or message's row of its block state table.
 type itemBlockState struct {
 	found               bool
 	owedAt              *time.Time
 	revision, nextBlock int
 }
 
-// readItemBlockState reads the state row of a comment (revision and next_block too) or a message.
 func readItemBlockState(t *testing.T, store *Store, kind, id string) itemBlockState {
 	t.Helper()
 	var state itemBlockState
@@ -80,7 +75,6 @@ func TestAnOlderBuildsWriteLeavesTheItemOwed(t *testing.T) {
 		t.Fatalf("an inserted comment: revision %d, next_block %d; want 0 and 1", state.revision, state.nextBlock)
 	}
 
-	// The index of a block-aware build settles it at revision 1 with blocks b1 and b2 minted.
 	if _, err := store.Pool.Exec(ctx, `
 		update comment_block_state set owed_at = null, revision = 1, next_block = 3 where comment_id = $1
 	`, comment); err != nil {
@@ -103,8 +97,6 @@ func TestAnOlderBuildsWriteLeavesTheItemOwed(t *testing.T) {
 		t.Fatalf("resolving a comment owed it again at %v, want only a body edit to", *state.owedAt)
 	}
 
-	// An edit of a comment already owed moves its owed_at, so a drain that read the earlier time
-	// leaves it owed.
 	past := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	if _, err := store.Pool.Exec(ctx, `update comment_block_state set owed_at = $2 where comment_id = $1`, comment, past); err != nil {
 		t.Fatalf("age the owed comment: %v", err)
@@ -125,7 +117,6 @@ func TestAnOlderBuildsWriteLeavesTheItemOwed(t *testing.T) {
 	assertItemOwed(t, store, "an issue message", "message", issueMessage)
 	assertItemOwed(t, store, "a direct message", "message", directMessage)
 
-	// A block-aware build inserts the comment and indexes it in one transaction.
 	tx, err := store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)

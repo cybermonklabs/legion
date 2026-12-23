@@ -55,7 +55,6 @@ func TestEachRowStatementResolvesInboxAccess(t *testing.T) {
 			}) {
 				t.Fatal("row statement did not bind the request credential")
 			}
-			// Reject an absent credential even when this request shape has a cached template.
 			r.Credential = nil
 			if _, err := statementOf(ctx, r, tc.which); err == nil {
 				t.Fatal("row statement accepted an absent request credential")

@@ -78,9 +78,6 @@ func TestAMissingBucketDoesNotHideAnotherFailureFromHealthz(t *testing.T) {
 	}
 }
 
-// pingStreamGone is a cache whose watch is clean and whose ping answers that a stream is gone: the
-// interest cache the moment either of its two buckets is deleted, before its watcher or the
-// self-health monitor has seen the delete.
 type pingStreamGone struct{ kvCache }
 
 func (pingStreamGone) WatchErr() error { return nil }
@@ -124,8 +121,6 @@ func TestHealthzNamesOnlyTheBucketsAReadFindsMissing(t *testing.T) {
 	}
 }
 
-// watchEnded is a cache whose watcher has ended with err, as a kvwatch watcher does the moment its
-// bucket is deleted under it, before the self-health monitor's next read.
 type watchEnded struct {
 	kvCache
 	err error

@@ -17,13 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The case of two drains at once - each kept copy reaches exactly one holder - is
-// TestTwoDrainsOfOneRoleHandEachKeptCopyToExactlyOneHolder in role_keep_test.go, which holds one
-// drain inside its first forward while a second listener walks the whole lane. It is not
-// duplicated here; what the claim adds to it, a lane left alone while another drain's claim can
-// still be forwarding its copy, is TestAClaimNoDrainReleasedHoldsTheLaneUntilItsWindowHasPassed
-// below.
-
 // A drain that ended on a forward it could not make loses neither that copy nor the lane behind
 // it. The drain claims a copy before it forwards it and moves the cursor past it only once the
 // forward is done, so the role's next drain reads the copy the forward never reached again, and
@@ -65,11 +58,6 @@ func TestADrainThatFailedAForwardLeavesThatCopyAndTheRestToTheNextDrain(t *testi
 		if len(attempted) < 2 {
 			return nil
 		}
-		// The holder gives the role up as this listener's forward fails, which is what ends
-		// the handover here: a handover whose holder is still live walks the lane again itself
-		// (drainKeptRole), and what this test is about is the lane one walk left behind. The
-		// claim names no process, so the release is the forced one DELETE
-		// /v1/interests/<session_id> makes (store.RoleReleaseAuthority.Force).
 		if _, err := harness.registry.Remove(ctx, holder, []string{contracts.RoleTopicPrefix + role}, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
 			t.Errorf("release %s's claim of %s: %v", holder, role, err)
 		}
@@ -79,11 +67,6 @@ func TestADrainThatFailedAForwardLeavesThatCopyAndTheRestToTheNextDrain(t *testi
 		}
 		return errors.New("the forward this listener ended on")
 	})
-	// The handover ends on the walk its pass after that failure makes with no live holder, which
-	// stops at the copy the failed forward left and fails nothing, so it reports no error. That
-	// pass comes after the pause the failed walk earns, waited on the handover's clock, which the
-	// test moves past it once it is armed. That its first walk ended on that forward is what
-	// attempted says below, and what the next drain is handed.
 	ended := startDrain(ctx, failing, role, time.Now)
 	testwait.Receive(t, "the first walk's second forward, which fails", failedForward)
 	passHandoverPause(t, clk, roleKeepDrainRetryPause)
@@ -94,8 +77,6 @@ func TestADrainThatFailedAForwardLeavesThatCopyAndTheRestToTheNextDrain(t *testi
 		t.Fatalf("the first drain attempted %v, want the first two copies %v", attempted, keys[:2])
 	}
 
-	// The listener that drains the role next, with guards of its own, which is what a second
-	// process has, for the holder that has claimed the role again.
 	var handed []string
 	next := harness.config
 	next.roleKeepDrains = newRoleKeepGuards()
@@ -134,9 +115,6 @@ func TestADrainThatEndedBetweenItsForwardAndItsConfirmLeavesTheHolderOneStoredCo
 		t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
 	}
 	key := roleForwardDedupePrefix + item.DedupeKey
-	// No listener pushes to a session's port, so only a session consumer of its own reaches this
-	// holder and it answers the forward with nothing. The forward's whole answer is the stream's
-	// acknowledgement of the copy stored on its agent subject, which is the copy this test counts.
 	entry := session.SessionEntry{MachineID: "test-machine", Port: 1}
 	subject := contracts.LegacyAgentSubject(holder)
 
@@ -162,19 +140,11 @@ func TestADrainThatEndedBetweenItsForwardAndItsConfirmLeavesTheHolderOneStoredCo
 	dying, cancelDying := context.WithCancel(ctx)
 	defer cancelDying()
 	lost := harness.config
-	// The listener ends here: its forward is published and stored, and the confirm it would
-	// write next reaches nothing.
 	lost.forwardRole = record(harness.config, cancelDying)
 	if err := drainKeptRole(dying, lost, role, time.Now); err == nil {
 		t.Fatalf("the drain that ended after its forward reported no error, so this test no longer reaches the moment it is about")
 	}
 
-	// The listener that drains the role next, with guards and caches of its own, which is what a
-	// second process has: the first listener recorded the copy it forwarded in its dedupe cache
-	// (finishRoleForward), and inside one process that record is what stops a copy already handed
-	// over from being handed over again. It drains on a clock past bus.KeptRoleClaimWindow -
-	// which is roleKeepDrainWindow, the whole of a drain's life - so the claim the drain above
-	// left behind is one no drain can still be forwarding.
 	past := func() time.Time { return time.Now().Add(roleKeepDrainWindow + time.Minute) }
 	next := harness.config
 	next.roleKeepDrains = newRoleKeepGuards()
@@ -226,15 +196,7 @@ func TestAClaimNoDrainReleasedHoldsTheLaneUntilItsWindowHasPassed(t *testing.T) 
 	if err != nil {
 		t.Fatalf("read role %s's kept lane: %v", role, err)
 	}
-	// The held drain below runs on clk, its walk as well as its pauses, and clk's moment is read
-	// here, before the claim is written: the claim is younger than bus.KeptRoleClaimWindow on it,
-	// and outstanding to that walk (bus.KeptRoleCursor.ClaimOutstanding), however long the row
-	// takes. On the real clock it would read as one no drain can still be forwarding once a minute
-	// had passed, and that walk would take it over and forward the copy.
 	clk := newClaimPauseClock()
-	// The cursor a drain leaves when it is killed with a copy claimed: the lane is finished with
-	// nothing, and that copy is claimed and unconfirmed. It is written as the bytes a drain
-	// writes rather than through the drain, so the test pins the body both of them read.
 	claim := []byte(fmt.Sprintf(`{"kept":0,"claiming":%d}`, stored.Sequence))
 	if _, err := harness.client.PublishCursorAt(ctx, bus.KeptRoleCursorSubject(role), claim, 0); err != nil {
 		t.Fatalf("write the claim role %s's killed drain left: %v", role, err)
@@ -247,10 +209,6 @@ func TestAClaimNoDrainReleasedHoldsTheLaneUntilItsWindowHasPassed(t *testing.T) 
 		handed = append(handed, forwarded.DedupeKey)
 		return nil
 	})
-	// The handover leaves the lane to the drain holding the claim and waits
-	// bus.KeptRoleClaimWindow to walk it again. That pause, waited on the handover's clock, is
-	// observed only for a walk that found the lane busy, and once it begins the handover is
-	// ended there, since the lane it left alone is the point.
 	held := cfg
 	held.clock = clk
 	heldCtx, cancelHeld := context.WithCancel(ctx)
@@ -267,8 +225,6 @@ func TestAClaimNoDrainReleasedHoldsTheLaneUntilItsWindowHasPassed(t *testing.T) 
 		t.Fatalf("a drain forwarded %v while another drain's claim of that copy could still be forwarding it; a kept copy reaches exactly one holder", handed)
 	}
 
-	// Past bus.KeptRoleClaimWindow - which is roleKeepDrainWindow, the whole of a drain's life -
-	// the claim belongs to a drain that has ended, and the copy is the next drain's to forward.
 	past := func() time.Time { return time.Now().Add(roleKeepDrainWindow + time.Minute) }
 	if err := drainKeptRole(ctx, cfg, role, past); err != nil {
 		t.Fatalf("the drain that took the abandoned claim over: %v", err)

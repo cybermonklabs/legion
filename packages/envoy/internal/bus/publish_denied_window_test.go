@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The two stream subjects below are the shape a notifying event has: an issue topic and an agent
-// session's copy, each a subject streamSubjects holds, published together on one window.
 const (
 	deniedIssueTopic   = "notifications.dispatch.issue.ACME-7.message.created"
 	deniedSessionTopic = "notifications.agent.session-7.mention.created"
@@ -30,9 +28,6 @@ func streamEnvelope(topic string) contracts.Envelope {
 	}
 }
 
-// windowAnswer is the outcome of a window's send, or a failure of the test when the send is never
-// answered. A denied JetStream send waits out the acknowledgement timeout, so the wait is bounded
-// only by the test binary's deadline (testwait.Receive).
 func windowAnswer(t *testing.T, topic string, outcome <-chan error) error {
 	t.Helper()
 	return testwait.Receive(t, "the answer to the send to "+topic, outcome)
@@ -95,9 +90,6 @@ func TestAWindowAnswersEachDeniedJetStreamSendItsOwnDenial(t *testing.T) {
 	}
 }
 
-// batchEnvelope is one event of a batch the outbox's scan sends through one window: its own event
-// and its own dedupe key, under the topic it shares with the batch's other events, as two comments
-// a person writes a moment apart on one issue share their issue topic.
 func batchEnvelope(topic, event string) contracts.Envelope {
 	item := streamEnvelope(topic)
 	item.EventID = "evt-" + event

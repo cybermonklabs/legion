@@ -25,29 +25,22 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// connectNATS connects to the package's shared NATS server, in the JetStream account
-// testnats.URL hands t, where no earlier test made a CI bucket. The connection is a fixture's
-// (bustest.Connect), so Open creates the bucket it finds missing.
 func connectNATS(t testing.TB) (*natsgo.Conn, func()) {
 	t.Helper()
 	conn := bustest.Connect(t, testnats.URL(t))
 	return conn, conn.Close
 }
 
-// openStore opens with the test's IO timeout clock, then the caller's options, and waits for its
-// cache. An explicit WithClock replaces that default for tests that measure the store's bounds.
 func openStore(t testing.TB, conn *natsgo.Conn, options ...Option) *Store {
 	t.Helper()
 	return openStoreWithTTL(t, conn, time.Hour, options...)
 }
 
-// openStoreWithTTL is openStore with the bucket's expiry ttl.
 func openStoreWithTTL(t testing.TB, conn *natsgo.Conn, ttl time.Duration, options ...Option) *Store {
 	t.Helper()
 	return openStoreLogging(t, conn, logging.New("test"), append([]Option{WithTTL(ttl)}, options...)...)
 }
 
-// openStoreLogging is openStore whose store logs through logger.
 func openStoreLogging(t testing.TB, conn *natsgo.Conn, logger *logging.Logger, options ...Option) *Store {
 	t.Helper()
 	defaults := []Option{WithReplicas(1), WithTTL(time.Hour), WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))}
@@ -62,27 +55,14 @@ func openStoreLogging(t testing.TB, conn *natsgo.Conn, logger *logging.Logger, o
 	return st
 }
 
-// standingFake is a fake clock for a row's stores (WithClock) that stands until the row moves it:
-// the stores stamp every record and claim at its moment, runSummaryTick runs each pass there, and
-// the row takes each moment it writes or judges from it, so no verdict reads the wall clock. A
-// store's own waits run on it too (a write's budget and backoff, a caller's RecordWait), and none
-// of them ends while it stands: a row whose store loses a compare-and-swap takes stampsOn instead.
 func standingFake() *clocktest.Fake {
 	return clocktest.New(time.Date(2026, 9, 7, 4, 0, 0, 0, time.UTC))
 }
 
-// stampsOn keeps fake timestamps and real compare-and-swap backoffs, while IO timeouts use the
-// test's wall-clock give-up. Moving the stamp clock must not end a pending IO call.
 func stampsOn(t testing.TB, fake *clocktest.Fake) clock.Clock {
 	return clocktest.TimeoutsAtGiveUp(t, clocktest.WithNow(clock.Real(), fake.Now))
 }
 
-// recordFor returns f's error, or an error once the shared wait gives up on f's return: a record
-// that a broken hand-over leaves waiting on its record's writer fails its test, naming what, the
-// record it waited for, instead of hanging the package until go test's alarm. Its callers,
-// recordCheck, recordSuite and record, take no t (the package's other test files call them so), so
-// the wait is testwait.ReceiveInHelper's, whose bound is every shared wait's, the test binary's
-// deadline less the margin, and whose give-up names this helper and what.
 func recordFor(what string, f func() error) error {
 	done := make(chan error, 1)
 	go func() { done <- f() }()
@@ -114,7 +94,6 @@ func recordCheck(s *Store, owner, repo, number, sha, checkName, checkRunID, url,
 	})
 }
 
-// assertCheckRuns fails unless the settlement's attempt set is exactly want.
 func assertCheckRuns(t *testing.T, runs []CheckRunRef, want map[string]uint64) {
 	t.Helper()
 	got := map[string]uint64{}
@@ -134,8 +113,6 @@ func assertCheckRuns(t *testing.T, runs []CheckRunRef, want map[string]uint64) {
 	}
 }
 
-// maxCheckRunID is the highest id in a settlement's attempt set, for tests
-// whose subject is a genuinely higher global maximum.
 func maxCheckRunID(runs []CheckRunRef) uint64 {
 	var max uint64
 	for _, run := range runs {
@@ -162,9 +139,6 @@ func recordSuite(s *Store, owner, repo, number, sha, suiteID, status, conclusion
 	})
 }
 
-// getState reads the durable state directly (bypassing the eventually-consistent
-// cache) so assertions are deterministic right after a write. It reads through the bucket's
-// jetstream handle, whose Get takes the test's deadline as its context (testnats.Context).
 func getState(t *testing.T, s *Store, owner, repo, number, sha string) State {
 	t.Helper()
 	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), Key(owner, repo, number, sha))
@@ -178,10 +152,6 @@ func getState(t *testing.T, s *Store, owner, repo, number, sha string) State {
 	return st
 }
 
-// useKV rebuilds the store's watcher over kv, a wrapper of its bucket handle that watches through
-// the handle's own jetstream one, so the store writes through kv from here on. A write the store
-// sends under its caller's context goes through the jetstream handle, so kv's jetstream twin is
-// installed there when kv has one (watchHandleFor). The replaced watcher is stopped first.
 func useKV(t testing.TB, s *Store, kv natsgo.KeyValue) {
 	t.Helper()
 	base := s.watcher.KV()
@@ -424,8 +394,6 @@ func TestRecordIgnoresStaleCheckRunID(t *testing.T) {
 func TestRecordIgnoresOlderObservationForSameRunAndSuite(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	// The store stamps the records on a fake that stands, and the claim below runs at its moment:
-	// the claim is due on the stamp alone, however long the records before it took.
 	fake := standingFake()
 	s := openStore(t, conn, WithClock(fake))
 
@@ -514,8 +482,6 @@ func TestRewatchRestartsStoppedWatcher(t *testing.T) {
 		t.Fatalf("ping after rewatch: %v", err)
 	}
 
-	// The write goes over the replacement connection through the jetstream package, whose calls
-	// take the test's deadline as their context: nats.go's older KeyValue and Put take none.
 	streams, err := jetstream.New(replacement)
 	if err != nil {
 		t.Fatalf("open replacement JetStream: %v", err)
@@ -657,7 +623,6 @@ func TestARecordUnderAnOldKeySpellingIsNotCached(t *testing.T) {
 		t.Fatalf("record check: %v", err)
 	}
 	waitCacheChecks(t, s, owner, "example.repo", number, sha, 1)
-	// The bucket's jetstream handle, whose calls take the test's deadline as their context.
 	kv, ctx := s.watcher.KV().WatchHandle(), testnats.Context(t)
 	entry, err := kv.Get(ctx, Key(owner, "example.repo", number, sha))
 	if err != nil {
@@ -669,7 +634,6 @@ func TestARecordUnderAnOldKeySpellingIsNotCached(t *testing.T) {
 	if err := kv.Delete(ctx, Key(owner, "example.repo", number, sha)); err != nil {
 		t.Fatalf("delete the record's current key: %v", err)
 	}
-	// The watch delivers in order, so a later record reaching the cache means the two writes did.
 	if err := recordCheck(s, owner, "example-repo", number, sha, "build", "901", "https://example-host/checks/901", "completed", "success", "2026-09-07T03:00:00Z"); err != nil {
 		t.Fatalf("record the later check: %v", err)
 	}
@@ -749,8 +713,6 @@ func TestRecordTimestamplessObservationUpdatesTimestamplessState(t *testing.T) {
 func TestClaimSettlementRefusesWhenHashMoved(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	// The claim runs at the moment the store's fake stamped both records at, so the head is due by
-	// its debounce and the refusal can come from nothing the wall clock did.
 	fake := standingFake()
 	s := openStore(t, conn, WithClock(fake))
 	const (
@@ -763,8 +725,6 @@ func TestClaimSettlementRefusesWhenHashMoved(t *testing.T) {
 		t.Fatalf("record initial check: %v", err)
 	}
 	initial := getState(t, s, owner, repo, pr, sha)
-	// Claimable on its own merits, so the refusal below can only come from the
-	// hash having moved.
 	if !SettlementReady(initial) {
 		t.Fatalf("fixture is not settlement-ready: %+v", initial)
 	}
@@ -831,10 +791,6 @@ func TestClaimSettlementRechecksDurableDebounce(t *testing.T) {
 func TestClaimSettlementStampsClaimAtCASTime(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	// The store's waits, its stamps and the claim's among them, run on a fake no one moves: this
-	// row's one writer meets no CAS conflict, so no backoff waits on it. A conflict's backoff would
-	// wait on that fake for good (casState's budget is armed on it too), so the claim and the
-	// reclaim run inside the shared wait, which then gives up naming the call.
 	fake := standingFake()
 	s := openStore(t, conn, WithClock(fake))
 	const (
@@ -848,7 +804,6 @@ func TestClaimSettlementStampsClaimAtCASTime(t *testing.T) {
 		t.Fatalf("record terminal check: %v", err)
 	}
 	key := Key(owner, repo, pr, sha)
-	// The bucket's jetstream handle, whose calls take the test's deadline as their context.
 	bucket, ctx := s.watcher.KV().WatchHandle(), testnats.Context(t)
 	entry, err := bucket.Get(ctx, key)
 	if err != nil {
@@ -881,8 +836,6 @@ func TestClaimSettlementStampsClaimAtCASTime(t *testing.T) {
 	if !claimed {
 		t.Fatal("ClaimSettlement did not claim an already quiet state")
 	}
-	// The fake holds the store's clock still, so the CAS ran at fake.Now(): a claim stamped with the
-	// caller's tick, three debounces earlier, or with any moment but the CAS's, differs from it.
 	if claimedState.Claim == nil || claimedState.Claim.ClaimedAt != fake.Now().UnixMilli() {
 		t.Fatalf("claim = %+v, want one stamped at the CAS's moment on the store's clock, %d", claimedState.Claim, fake.Now().UnixMilli())
 	}
@@ -902,8 +855,6 @@ func TestClaimSettlementStampsClaimAtCASTime(t *testing.T) {
 func TestStateVersionAdvancesWhenClaimsAreReleasedReclaimedAndReplaced(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	// The store stamps the record and its claims on a fake that stands, and each claim and reclaim
-	// below judges them at its moment, or a second past it.
 	fake := standingFake()
 	s := openStore(t, conn, WithClock(fake))
 	const (
@@ -955,7 +906,6 @@ func TestStateVersionAdvancesWhenClaimsAreReleasedReclaimedAndReplaced(t *testin
 func TestMarkSettledCacheWriteDoesNotOverwriteNewerWatcherRevision(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	// The claim runs at the moment the store's fake stamped the record at.
 	fake := standingFake()
 	s := openStore(t, conn, WithClock(fake))
 	const (
@@ -974,8 +924,6 @@ func TestMarkSettledCacheWriteDoesNotOverwriteNewerWatcherRevision(t *testing.T)
 	}
 
 	originalKV := s.watcher.KV()
-	// The test's own read and write of the record go through the bucket's jetstream handle, whose
-	// calls take the test's deadline as their context.
 	bucket, ctx := originalKV.WatchHandle(), testnats.Context(t)
 	var watcherRevision uint64
 	useKV(t, s, &interleavingKV{

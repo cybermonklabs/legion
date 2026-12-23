@@ -1,18 +1,5 @@
 package main
 
-// edge_mode_test.go holds the edge listener's request rules on a real bus: the admission, the
-// topics a session follows and the stored topics a plan brings in, the roles a session claims,
-// the sends and publishes, the reads, the start, and the record of the registering token's
-// projects on each session. The rows of the roles a session brings to the edge and of a role read
-// naming an outside holder are in edge_roles_test.go, the GitHub rows in
-// edge_repositories_test.go, and the rig every one of them runs on is in edge_rig_test.go.
-//
-// Every row reads the projects its listener serves from ENVOY_EDGE_PROJECTS when the test's own
-// environment sets it, and serves PRIV otherwise (edgeTestProjects). So the control every row is
-// run under once is the same command with ENVOY_EDGE_PROJECTS set empty: the listener is in no
-// edge mode, answers as every listener does today, and each row fails naming the call it expected
-// refused.
-
 import (
 	"encoding/json"
 	"errors"
@@ -71,8 +58,7 @@ func TestEdgeAdmitsOnlyTokensOfItsProjects(t *testing.T) {
 		header string
 		admit  bool
 		status int
-		// names is what the refusal's text says of the token, where the row holds it.
-		names string
+		names  string
 	}{
 		{name: "a named token of the project it serves", answer: new(answer("ses_named", ciphertoken.ProjectScopeNamed, "PRIV")), admit: true},
 		{name: "a person token listing only that project", answer: new(answer("ses_person", ciphertoken.ProjectScopePerson, "PRIV")), admit: true},
@@ -125,7 +111,6 @@ func TestEdgeAdmitsOnlyTokensOfItsProjects(t *testing.T) {
 			}
 		})
 	}
-	// The exported rule, as apiAuth asks it of each request's caller.
 	for _, tc := range []struct {
 		caller ciphertoken.Caller
 		admit  bool
@@ -149,9 +134,6 @@ func TestEdgeAdmitsOnlyTokensOfItsProjects(t *testing.T) {
 	}
 }
 
-// requireNoServedProjectNamed fails the test when text, an admission refusal's, names a project
-// of served that listed, the refused token's own projects, does not hold: the edge tells a token
-// it refuses nothing of the projects it serves.
 func requireNoServedProjectNamed(t *testing.T, text string, served, listed []string, what string) {
 	t.Helper()
 	for _, project := range served {
@@ -393,7 +375,6 @@ func TestEdgeReadsListOnlyTheTokensProjects(t *testing.T) {
 	}
 	requireStatus(t, rig.call(t, http.MethodGet, token, "/v1/legion/agents/sessions/"+peer, ""), http.StatusOK, "GET /v1/legion/agents/sessions/"+peer)
 	requireEdgeRefusal(t, rig.call(t, http.MethodPut, token, "/v1/legion/agents", `{"entries":[]}`), http.StatusForbidden, "legion_registry_not_written", "PUT /v1/legion/agents")
-	// A project's answering record is the registry's too, and the edge writes none of it.
 	requireEdgeRefusal(t, rig.call(t, http.MethodPut, token, "/v1/legion/projects/priv", `{"answering":true,"updated_at":"2026-10-26T04:00:00Z"}`),
 		http.StatusForbidden, "legion_registry_not_written", "PUT /v1/legion/projects/priv")
 
@@ -526,8 +507,6 @@ func TestAnEdgeRefusalNamesOnlyTheRefusedTopics(t *testing.T) {
 	if _, err := rig.deps.registry.Get(t.Context(), sessionID); err == nil {
 		t.Fatalf("a refused registration stored %s's interest record", sessionID)
 	}
-	// A refusal of both kinds names every topic it refuses, in the request's order, under the
-	// reason of the kind that is not GitHub's.
 	requireTopicRefusal(t, rig.subscribe(t, token, sessionID, "notifications.slack.>", allowed, refused), "topic_not_in_project",
 		"notifications.slack.>", refused)
 	requireStatus(t, rig.subscribe(t, token, sessionID, allowed), http.StatusOK, "the registration of the allowed topic alone")
@@ -574,8 +553,6 @@ func TestAnEdgeDropsTheStoredTopicsOfOtherProjects(t *testing.T) {
 	rig.storeEvent(t, "notifications.dispatch.issue.INFRA.INFRA-7.comment.created")
 	rig.storeGithubEvent(t, "acme/priv", "pr.8")
 	priv, _ := rig.storeEvent(t, "notifications.dispatch.issue.PRIV.PRIV-1.comment.created")
-	// The frames go in stream order, so PRIV's event arriving first is the proof that none of
-	// the three before it was relayed.
 	frames := standIn.collect(t, 1, 10*time.Second)
 	if frames[0].item.EventID != priv.EventID {
 		t.Fatalf("the moved session's first frame is %s on %s, want PRIV's event: an event of a stored topic of another project reached it",
@@ -770,8 +747,6 @@ func TestAnEdgeRegistryReadNamesNothingOfAGoneOrStoppedSessionOfAnotherProject(t
 		t.Fatalf("open the known-session store: %v", err)
 	}
 	t.Cleanup(known.StopWatch)
-	// The store answers nothing until its watcher's first read of the bucket completes
-	// (session.KnownSessions.Opened), so the row waits for that read, not for a time.
 	if err := known.WaitForCacheReady(t.Context()); err != nil || !known.Opened() {
 		t.Fatalf("UNKNOWN: the known-session store's first read did not complete (WaitForCacheReady %v, Opened %t)", err, known.Opened())
 	}

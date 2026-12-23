@@ -428,8 +428,6 @@ func requireGcloudEndsWithAgentSecrets(t *testing.T, launcher string) {
 		t.Fatal(err)
 	}
 	<-helper.waited
-	// Wait for the stub gcloud first, killing it here if it still runs at the give-up; child.RequireGone
-	// checks the descendant and leaves killing it to child.CleanUp, once each.
 	var readErr error
 	gone := testwait.HeldBeforeGiveUp(t, func() bool {
 		running, err := gcloud.Runs(pid)

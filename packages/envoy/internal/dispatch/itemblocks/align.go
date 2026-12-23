@@ -43,7 +43,7 @@ func Align(stored []Stored, next []Block, counter int, replaced []string) ([]str
 	ids := make([]string, len(next))
 	taken := make([]bool, len(stored))
 	untaken := indexUntaken(stored, taken)
-	kept := make([]int, len(next)) // the stored position of a block that kept its id by rule 1, else -1
+	kept := make([]int, len(next))
 	for index, block := range next {
 		kept[index] = -1
 		if match := untaken.take(true, block.Hash); match >= 0 {
@@ -52,8 +52,6 @@ func Align(stored []Stored, next []Block, counter int, replaced []string) ([]str
 			kept[index] = stored[match].Position
 		}
 	}
-	// Rule 3 takes live blocks without untaken.take, which is safe: no live block is matched by
-	// hash after rule 1.
 	lower, upper := keptBounds(kept)
 	for index, block := range next {
 		if ids[index] != "" {
@@ -141,9 +139,6 @@ func mint(counter int) (string, int) {
 // span starts in the edited body: in UTF-16 code units in what ReadCarried reads (the request's
 // `blocks`), and the byte offset in what ReadCarried returns and Carry reads.
 type Carried struct {
-	// ID is required: a span naming no block is no block of the item at base_revision, which
-	// ReadCarried refuses (400 INVALID_COMMENT). The tag is read by the OpenAPI emitter, which
-	// requires a field of a request body only where the handler refuses a body without it.
 	ID   string `json:"id" required:"true"`
 	From int    `json:"from"`
 }

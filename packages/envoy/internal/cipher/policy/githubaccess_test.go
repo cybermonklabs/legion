@@ -291,9 +291,6 @@ func TestAStoredSecretNamedAsAWordIsRefused(t *testing.T) {
 	if lk, err := cur.RefreshOne(t.Context(), "github.carol.read"); err != nil || lk.Served || lk.Reason != policy.ReasonNameIsAccessWord || lk.Owner != carol {
 		t.Errorf("RefreshOne(github.carol.read) = %+v, %v; want %s owned by %s, as the load refuses it", lk, err, policy.ReasonNameIsAccessWord, carol)
 	}
-	// A secret of a word's shape created after the load is not in the live set: its reread
-	// answers the refusal and records it there under the secret's id, as every reread records its
-	// answer, rather than leaving it to the next full load.
 	store.Put(policytest.Secret("github.carol.push", carol, policy.TierAgent, "stored-v1"))
 	if _, refused := cur.Get().Refused[policytest.ID("github.carol.push")]; refused {
 		t.Fatalf("the live set refuses github.carol.push before any read of it")
@@ -415,8 +412,6 @@ func TestAnUppercaseAppKeepsTodaysRule(t *testing.T) {
 		}
 	})
 
-	// The narrowed rule would refuse it too, for no profile naming it, but the App's own rule is
-	// weighed first.
 	t.Run("tagged proxy-narrowed=true with no profile", func(t *testing.T) {
 		set := policytest.ProfiledCurrent(t, memory.New(policytest.Narrowed(upperApp())), policytest.ProfilesFile(), accessTestServices...).Get()
 		if refusal := set.Refused[policytest.ID("GITHUB_APP_TEST")]; refusal.Reason != policy.ReasonGitHubAppByName || !strings.Contains(refusal.Detail, "no profile") {
@@ -437,9 +432,6 @@ func TestAnUppercaseAppKeepsTodaysRule(t *testing.T) {
 		}
 	})
 
-	// A word's name is reserved by its shape (WordName), which holds the first label github: an App
-	// of another first label has no word, and a stored secret that holds what would be its word's
-	// name is served as itself, not replaced.
 	t.Run("a dotted App of another first label gets no words", func(t *testing.T) {
 		app := policytest.TypeSecret("gitlab.alice", alice, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
 		app.Tags[policy.TagGitHubOwners] = "acme"

@@ -1,7 +1,5 @@
 package receiver_test
 
-//ci:reads packages/envoy/scripts/fixtures/slack/event_callback.json TestTheReceiverReadsSignedSlackFixtures os.ReadFile reads the shared published Slack body
-
 import (
 	"encoding/json"
 	"net/http"

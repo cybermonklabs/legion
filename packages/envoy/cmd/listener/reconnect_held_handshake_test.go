@@ -50,8 +50,6 @@ func TestAPublishWhoseBudgetEndsDuringAHeldReconnectHandshakeIsAnsweredAtItsBudg
 	t.Cleanup(client.Close)
 	bustest.Fixture(client.Conn)
 	deps := budgetRouteDeps(t, client, fake)
-	// nats.go's Close and the stores' cleanups wait for the connection lock a held handshake holds,
-	// so the hold ends before them (cleanups run last registered, first run).
 	t.Cleanup(hold.Restore)
 	t.Cleanup(hold.Release)
 	handler := publishHandler(deps, logging.New("test"))
@@ -67,7 +65,6 @@ func TestAPublishWhoseBudgetEndsDuringAHeldReconnectHandshakeIsAnsweredAtItsBudg
 	answered := routeAnswer(t, handler, request())
 	fake.AwaitArmedAt(t, "the publish's request budget", budgetEnd)
 	testwait.Receive(t, "the relay to swallow the publish's stream request", relay.swallowed)
-	// The relay forwards every connection made from now on, so the reconnect reaches the hold.
 	relay.arm("\r\n", 0)
 	conn := client.Connection()
 	hold.HoldReconnectUntilEnded(t, conn)

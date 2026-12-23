@@ -19,7 +19,6 @@ import (
 // read of a text does.
 func TestPmdocReadsTheUTF16CasesAsADisplayPosition(t *testing.T) {
 	t.Parallel()
-	// read is a cut of a text as a read answers it, each byte that is not UTF-8 as U+FFFD.
 	read := func(cut string) string { return string([]rune(cut)) }
 	for _, c := range units16cases.Read(t, "../text/testdata/cases/units16.json") {
 		value := c.Text

@@ -283,9 +283,6 @@ func TestARestartLogsInAgainAndKeepsItsOneCredential(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
 	firstKey := newSigningKey(t)
-	// One pod uid across both logins: a restart is the daemon's process starting again in the pod
-	// it already runs in, and a machine login is that pod's (IssueTokenLoginTx). A replaced pod is
-	// a different login, which TestAReplacedPodGetsALoginOfItsOwn drives.
 	daemonPod := uuid.NewString()
 	status, body := ts.tokenLogin(t, ts.accountToken(t, daemonAccount, daemonPod, time.Hour), ts.daemonRequest(t, firstKey))
 	if status != http.StatusOK {
@@ -419,7 +416,6 @@ func TestTwoPodsOfAnAccountLoggingInAtOnceEachKeepALoginOfTheirOwn(t *testing.T)
 	pods := make([]*pod, 2)
 	for i := range pods {
 		key := newSigningKey(t)
-		// Each login is built here, on the test's goroutine, so the goroutines below only send.
 		login, err := json.Marshal(map[string]any{
 			"token":   ts.accountToken(t, daemonAccount, fmt.Sprintf("pod-uid-at-once-%d-%s", i, uuid.NewString()), time.Hour),
 			"request": ts.daemonRequest(t, key),
@@ -482,8 +478,6 @@ func TestAPodBoundLoginFromBeforeTheUpgradeRenewsOnItsOwnRow(t *testing.T) {
 		t.Fatalf("the enrollment it made before the upgrade = %d %s, want 201", status, body)
 	}
 	enrollment := decode[wireEnrolled](t, body).EnrollmentID
-	// What migration 0028 leaves behind: the column exists and the rows that predate it are
-	// empty of it.
 	if _, err := ts.Store.Pool.Exec(context.Background(), `update launcher_credentials set pod_uid=null where id=$1`, before.CredentialID); err != nil {
 		t.Fatal(err)
 	}

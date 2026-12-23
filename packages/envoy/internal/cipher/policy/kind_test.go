@@ -349,12 +349,12 @@ func TestAGitHubOwnersCommaIsRefused(t *testing.T) {
 func TestAGitHubOwnerThatIsNoGitHubLoginIsRefused(t *testing.T) {
 	longest := strings.Repeat("a", 39)
 	for _, owners := range []string{
-		"-ada", "-x", "-", // a login starts with a letter or digit, never a hyphen
-		"_ada",                  // nor an underscore: a managed user's _<shortcode> follows a name
-		"ada.org",               // a dot is a repository name's, never a login's
-		"@ada",                  // an @ is a mention's, never a login's
-		"ada/b",                 // a slash is a path's, never a login's
-		strings.Repeat("a", 40), // GitHub's logins are at most 39 characters
+		"-ada", "-x", "-",
+		"_ada",
+		"ada.org",
+		"@ada",
+		"ada/b",
+		strings.Repeat("a", 40),
 		"none", "None", "NONE",
 		"\u212Aelvin-org", "acme-\u212A",
 		"\u0130stanbul", "b\u0130t",
@@ -380,17 +380,12 @@ func TestAGitHubOwnerThatIsNoGitHubLoginIsRefused(t *testing.T) {
 			t.Fatalf("ParseGitHubOwners(%q) = %v; want ErrGitHubOwnersMissing", empty, err)
 		}
 	}
-	// GitHub still serves accounts whose login an older sign-up rule let end in a hyphen: the
-	// organization x-, created in 2011, and the users y- and z-.
 	want := "a--b a-b-c9 " + longest + " x- y- z-"
 	if got, err := policy.ParseGitHubOwners("A-b-C9 X- Y- z- a--b " + longest); err != nil || got != want {
 		t.Fatalf("ParseGitHubOwners of valid and legacy logins = %q, %v; want %q", got, err, want)
 	}
 	secret := typeSecret("LEGACY_APP_KEY", policy.TypeGitHubApp, "value")
 	secret.Tags[policy.TagGitHubOwners] = "x- acme-org"
-	// A managed user's login ends in _<shortcode>. ada_lovelace was refused here while the broker
-	// held a login to letters, digits and hyphens, which left such an account one no github-app
-	// secret could name and so one the broker minted no token for.
 	managed := typeSecret("MANAGED_APP_KEY", policy.TypeGitHubApp, "value")
 	managed.Tags[policy.TagGitHubOwners] = "mona-cat_octo acme-org Ada_Lovelace"
 	set, err := policytest.Loader(memory.New(secret, managed)).Load(context.Background())

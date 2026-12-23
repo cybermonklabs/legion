@@ -20,13 +20,9 @@ const RetryInterval = 5 * time.Minute
 // Config is ClickHouse as Dispatch's server reaches it (DISPATCH_CLICKHOUSE_*): for the schema, and
 // for the reads of the numbers it shows. A Config with no URL is a deployment without ClickHouse.
 type Config struct {
-	// URL is the base URL of ClickHouse's HTTP interface.
-	URL string
-	// Schema is the login the migrations run as.
+	URL    string
 	Schema Login
-	// Read is the login Dispatch's reads of the views run as (Reader), a user of the role
-	// legion_dispatch_reader; with no user, Dispatch reads no view and shows no flow number.
-	Read Login
+	Read   Login
 }
 
 // Enabled reports whether the deployment configures ClickHouse.
@@ -98,8 +94,6 @@ func Run(ctx context.Context, cfg Config, lock Lock, snapshot func(context.Conte
 	}
 }
 
-// snapshotRow is one row of events.project_visibility as StoreSnapshot inserts it. Repositories is
-// never null: ClickHouse takes an Array column from JSON's array alone.
 type snapshotRow struct {
 	ProjectKey   string   `json:"project_key"`
 	Visibility   string   `json:"visibility"`

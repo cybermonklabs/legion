@@ -65,8 +65,6 @@ func CancelAtRollback(t *testing.T, frozen bool, start func(t *testing.T, databa
 	caller, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	transaction := start(t, database, through, caller)
-	// Written on the call's goroutine at the rollback, before the call answers, and read once it
-	// has.
 	var held *pgx.Conn
 	var opened Backend
 	gate.Arm(IsRollback, func(_ context.Context, conn *pgx.Conn) {
@@ -81,8 +79,6 @@ func CancelAtRollback(t *testing.T, frozen bool, start func(t *testing.T, databa
 		defer close(done)
 		answered <- transaction.Call()
 	}()
-	// Before the pools close (cleanups run last registered first): the restore lets a rollback
-	// still waiting at the freeze reach the database, so a call that never answered returns.
 	testcleanup.Add(t, func() {
 		link.Restore()
 		testwait.Receive(t, "the transaction's goroutine to return once the link was restored", done)

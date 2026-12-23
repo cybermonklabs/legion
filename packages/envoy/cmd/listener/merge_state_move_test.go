@@ -74,7 +74,6 @@ func TestMergeStateMoveRetainsSentAndQueuedIdentity(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			// Restart with the configured move. Only the former subscription remains.
 			renames, err := ghrename.Parse("sjawhar/legion=cybermonklabs/legion")
 			if err != nil {
 				t.Fatal(err)

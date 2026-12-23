@@ -19,21 +19,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// referenceTargetsRoute is one route of the batched reference read: its path, and the key its
-// answer holds the members under.
 type referenceTargetsRoute struct {
 	path, members string
 }
 
-// referenceTargetsRoutes are the two routes that answer what referenceTargets reads: GET
-// /api/v1/reference-targets, whose answer holds its members as targets, and GET
-// /api/v2/reference-targets, whose one page holds them as items.
 var referenceTargetsRoutes = []referenceTargetsRoute{
 	{path: "/api/v1/reference-targets", members: "targets"},
 	{path: "/api/v2/reference-targets", members: "items"},
 }
 
-// target is the address of one read of references over the route, each as its own ref, in order.
 func (route referenceTargetsRoute) target(references ...string) string {
 	query := url.Values{}
 	for _, reference := range references {
@@ -42,10 +36,6 @@ func (route referenceTargetsRoute) target(references ...string) string {
 	return route.path + "?" + query.Encode()
 }
 
-// read is one read of references over the route, as alice under options: the response, and for
-// a 200 its members, each decoded and each as the keys the answer wrote, so a row can tell a
-// key left out from one written empty. It fails t on a 200 that holds another count of members
-// than references.
 func (route referenceTargetsRoute) read(t *testing.T, handler http.Handler, references []string, options listReadOptions) (*httptest.ResponseRecorder, []displaymodel.ReferenceTarget, []map[string]json.RawMessage) {
 	t.Helper()
 	response := listRead(t, handler, route.target(references...), options)
@@ -70,7 +60,6 @@ func (route referenceTargetsRoute) read(t *testing.T, handler http.Handler, refe
 	return response, members, keys
 }
 
-// actorName is actor as a row of this file names one, its kind and its id, and "" for none.
 func actorName(actor *model.Actor) string {
 	if actor == nil {
 		return ""
@@ -78,8 +67,6 @@ func actorName(actor *model.Actor) string {
 	return actor.Kind + "/" + actor.ID
 }
 
-// commentAs writes body as a comment of owner, an issue's or a document's path, as login, and
-// answers the comment.
 func commentAs(t *testing.T, handler http.Handler, owner, body, login string) model.Comment {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, owner+"/comments", map[string]any{"body": body}, login)
@@ -89,8 +76,6 @@ func commentAs(t *testing.T, handler http.Handler, owner, body, login string) mo
 	return decodeBody[model.Comment](t, response)
 }
 
-// askPartIDs is the id of each current part of the ask, in the parts' order, under its type: one
-// question, each option and, once the ask is answered, one answer.
 func askPartIDs(t *testing.T, database *store.Store, askID string) map[string][]string {
 	t.Helper()
 	ids := map[string][]string{}
@@ -217,7 +202,6 @@ func TestReferenceTargetsNameTheAuthorThePartAndTheDocumentOfAPost(t *testing.T)
 			if got := actorName(member.Author); got != row.author {
 				t.Errorf("GET %s answered %s the author %q, want %q", route.path, row.what, got, row.author)
 			} else if row.author != "" {
-				// The hover card of a reference names the first maker of the node it reads.
 				if node := readNode(t, handler, row.ref); len(node.MadeBy) == 0 || !reflect.DeepEqual(*member.Author, node.MadeBy[0]) {
 					t.Errorf("GET %s answered %s the author %#v, want the first maker of its node, of %#v", route.path, row.what, *member.Author, node.MadeBy)
 				}
@@ -257,7 +241,6 @@ func TestTheReferenceTargetsETagCoversTheAuthorThePartAndTheDocumentsName(t *tes
 	runbook := createProjectDocument(t, handler, "CITE", "runbook.md", "# Runbook\n\nStep one.\n")
 	documentComment := commentAs(t, handler, "/api/v1/artifacts/"+runbook.ID, "Bob's comment on the runbook.", "bob")
 
-	// write runs one statement that must change one row of the read's own tables.
 	write := func(what, statement string, arguments ...any) {
 		t.Helper()
 		written, err := database.Pool.Exec(context.Background(), statement, arguments...)
@@ -341,13 +324,9 @@ func TestTheReferenceTargetsReadCostsNoStatementForAnAuthorOrADocumentsName(t *t
 	counter := &roundTrips{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
 	handler, _, _ := newTestServer(t, testServerOptions{
-		store: traced,
-		// The caller's identity is resolved on the untraced pool, so a count is the read's own
-		// statements and not the sign-in lookup every request makes.
+		store:    traced,
 		identity: headerIdentity(database),
-		// As blockIndexHandler's: no document settles during the test, so no settlement runs on
-		// the traced pool.
-		settle: time.Hour,
+		settle:   time.Hour,
 	})
 	createReferenceAPIProject(t, handler, "CITE")
 	names := []string{"runbook.md", "handbook.md"}
@@ -373,7 +352,6 @@ func TestTheReferenceTargetsReadCostsNoStatementForAnAuthorOrADocumentsName(t *t
 	}
 
 	for _, route := range referenceTargetsRoutes {
-		// Each set is read once before it is counted, as a page reads it again.
 		statementsOf := func(set []string) []string {
 			t.Helper()
 			route.read(t, handler, set, listReadOptions{})

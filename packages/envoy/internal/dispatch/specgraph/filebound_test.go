@@ -30,8 +30,8 @@ func TestAFileOfAScenarioOverTheBoundIsRefused(t *testing.T) {
 	const jsonBound, specBound = 16 << 20, notes.MaxFileSize
 	for _, row := range []struct {
 		scenario, file string
-		bound          int // the bound of the file
-		size           int // the size that the row writes the file to
+		bound          int
+		size           int
 	}{
 		{"carry", "approved.json", jsonBound, jsonBound + 1},
 		{"carry", "subjects.json", jsonBound, jsonBound + 1},
@@ -42,8 +42,8 @@ func TestAFileOfAScenarioOverTheBoundIsRefused(t *testing.T) {
 		{"carry", "jobs.json", jsonBound, jsonBound + 1},
 		{"carry", "uncited.json", jsonBound, jsonBound + 1},
 		{"wait-cycle", "units.json", jsonBound, jsonBound + 1},
-		{"carry", "results.json", jsonBound, jsonBound},       // a control
-		{"carry", "files/c2/spec.yaml", specBound, specBound}, // a control
+		{"carry", "results.json", jsonBound, jsonBound},
+		{"carry", "files/c2/spec.yaml", specBound, specBound},
 	} {
 		name := fmt.Sprintf("%s of %s, %d bytes", row.file, row.scenario, row.size)
 		if row.size <= row.bound {

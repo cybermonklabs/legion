@@ -11,9 +11,6 @@ import (
 	"time"
 )
 
-// The bodies of the provider fixtures under packages/dispatch/e2e/testdata/github-provider/oauth/,
-// as each file holds them (its README says which are documented shapes, published examples and
-// live answers to invalid input), with their replacement markers in place of token values.
 const (
 	oauthExpiring = `{"access_token":"replaced-access-token-not-a-secret","expires_in":28800,` +
 		`"refresh_token":"replaced-refresh-token-not-a-secret","refresh_token_expires_in":15897600,"scope":"","token_type":"bearer"}`
@@ -116,7 +113,6 @@ func TestRequestsCarryTheirGrantAndLostAnswersAreUncertain(t *testing.T) {
 		requests <- seen{r.Method, r.URL.Path, r.Header.Get("Accept"), r.Header.Get("Authorization"), r.PostForm}
 		switch {
 		case r.URL.Path == "/login/oauth/access_token" && r.PostForm.Get("grant_type") == "refresh_token":
-			// The rotated pair's answer lost on the way: headers, then a body cut off.
 			w.Header().Set("Content-Length", "200")
 			_, _ = w.Write([]byte(`{"access_token":"`))
 		case r.URL.Path == "/login/oauth/access_token":

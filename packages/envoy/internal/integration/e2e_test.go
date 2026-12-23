@@ -49,8 +49,6 @@ func TestE2E_InterestReaperCleanup(t *testing.T) {
 		})
 	}
 	gone := func(string) (bool, error) { return false, nil }
-	// The session's last heartbeat is the row's last write as the copy holds it, which age moves
-	// back, so each pass sees a session last heard from when its row was written.
 	interestLastWrite := func(id string) int64 {
 		row, _ := env.registry.Cached(id)
 		return row.UpdatedAt

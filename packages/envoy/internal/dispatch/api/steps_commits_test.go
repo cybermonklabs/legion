@@ -14,30 +14,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The commits of a run, as the Legion daemon writes them onto the run's record through a route of
-// its own, PUT /issues/{key}/steps/{id}/commit-set, one row that /api/v1 and /api/v2 serve and
-// answer alike: the commit the task's head was at when the run started and when it ended, and for
-// a fix, the block id of the CI check it fixes. The reads of the issue's steps serve them, and the
-// reads of a project count its fixes. Each test sends its writes at both paths of the row
-// (commitSetVersions).
-
-// Three commits of one task's head, in the order the head moved.
 const (
 	headX = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
 	headY = "b2c3d4e5f60718293a4b5c6d7e8f9012345678a1"
 	headZ = "c3d4e5f60718293a4b5c6d7e8f9012345678a1b2"
 )
 
-// commitSetVersions are the prefixes of the commits row's two paths.
 var commitSetVersions = []string{"/api/v1", "/api/v2"}
 
-// commitSetPath is the commits row's path under version for the step record id of issue.
 func commitSetPath(version, issue, id string) string {
 	return version + "/issues/" + issue + "/steps/" + id + "/commit-set"
 }
 
-// putCommits writes body as the commits of the step record id of issue, at the commits row's path
-// under version.
 func putCommits(t *testing.T, handler http.Handler, version, issue, id string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	return sessionRequest(t, handler, http.MethodPut, commitSetPath(version, issue, id), body)
@@ -52,12 +40,10 @@ func putCommitsOK(t *testing.T, handler http.Handler, version, issue, id string,
 	return decodeBody[model.StepRecord](t, response)
 }
 
-// commitsOf is a record's start_commit, end_commit and fix_check, each as ptrText prints it.
 func commitsOf(record model.StepRecord) string {
 	return strings.Join([]string{ptrText(record.StartCommit), ptrText(record.EndCommit), ptrText(record.FixCheck)}, " ")
 }
 
-// v2StepsOf is GET /api/v2/issues/{key}/steps's runs of issue, read whole.
 func v2StepsOf(t *testing.T, handler http.Handler, issue string) []model.StepRecord {
 	t.Helper()
 	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/steps?limit=200", nil, "alice")

@@ -13,19 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// This file holds R2 for a process that keeps its issues' inputs between its passes
-// (metrics.Kept): every pass of the process writes the rows and filings a computation of the
-// whole project writes from the same state (ComputeProject), whatever input moved, and a process
-// that did not run the pass before its own reads its issues cold. It runs over the history
-// main_pass_oracle_test.go's TestAPassWritesMainsFactsAndFilings compares with main
-// (newOneTree, narrowPass), and is a file of its own because that file is copied into main's
-// commit to record main's pass, and this one names helpers main does not hold.
-
-// wholeDifference is how the project's stored rows and filings differ from what a computation of
-// the whole project answers at the consumer's clock (ComputeProject), "" where they do not: a row
-// or a filing one side holds and the other does not, and each field of a row or a filing both
-// hold where the two differ. The write's own moment is no fact: a rewrite stamps updated_at with
-// its page's moment, which no computation answers.
 func wholeDifference(t *testing.T, run *consumer) string {
 	t.Helper()
 	rows, filings, err := ComputeProject(t.Context(), run.database.Pool, run.fixture.Project, run.at)
@@ -80,9 +67,6 @@ func wholeDifference(t *testing.T, run *consumer) string {
 	return strings.Join(lines, "\n")
 }
 
-// warmStep is one input a step of TestEveryPassOfAProcessWritesTheWholeComputation writes before
-// its pass, and the issues whose stored row the pass must change, so a step whose input moves no
-// fact is never taken for one that did.
 type warmStep struct {
 	name  string
 	moves []string
@@ -123,9 +107,6 @@ func TestEveryPassOfAStampedProcessWritesTheWholeComputation(t *testing.T) {
 	everyPassWritesTheWholeComputation(t, stampedTestBuild)
 }
 
-// everyPassWritesTheWholeComputation runs the steps of TestEveryPassOfAProcessWritesTheWholeComputation
-// on a process of build; under stampedTestBuild it also runs the passes after each step's until one
-// is idle, and compares again.
 func everyPassWritesTheWholeComputation(t *testing.T, build string) {
 	run, cases := newOneTreeAs(t, build)
 	feed, stopFeed := workflowFeed(t, run)
@@ -227,8 +208,6 @@ func everyPassWritesTheWholeComputation(t *testing.T, build string) {
 		settle("after " + step.name)
 	}
 
-	// A run write while no listener holds a connection signals nobody; the listener of the next
-	// process start (a new WorkflowSignals) owes the compare, which finds it.
 	stopFeed()
 	run.at = run.at.Add(time.Minute)
 	unheard := planStep(run, planned, 3, "reviewer")

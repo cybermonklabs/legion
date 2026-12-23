@@ -6,23 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/lint"
 )
 
-// deletedTest is a test deleted, or cut to the part that reads no Go source, because an analyzer
-// of lint.Analyzers holds its rule.
 type deletedTest struct {
-	// file is the test's file, relative to packages/envoy.
-	file string
-	// test is the test function's name.
-	test string
-	// analyzer is the name of the analyzer that holds the test's rule.
+	file     string
+	test     string
 	analyzer string
 }
 
-// deletedTests is every test deleted, or cut to the part that reads no Go source, because an
-// analyzer holds its rule: each test that checked a rule of Go code by parsing the source or
-// reading it as text, each control that proved such a test saw a planted fault, and the import rule
-// of specgraph.
 var deletedTests = []deletedTest{
-	// The files that imported go/parser or go/ast.
 	{"cmd/dispatch/document_gone_test.go", "TestNoReadReachesTheDecisionsDocument", "decisionsdoc"},
 	{"cmd/dispatch/one_answer_test.go", "TestAnAnswerIsHeldOnceOnTheAskNode", "deletedwriters"},
 	{"internal/dispatch/api/api_codes_test.go", "TestNoSourceMakesACodeOrAnErrorBodyOutsideItsWriters", "errorbody"},
@@ -74,14 +64,11 @@ var deletedTests = []deletedTest{
 	{"internal/dispatch/refs/visibility_census_test.go", "TestEveryNodeKindAnswersAVisibilityPredicate", "storereads"},
 	{"internal/dispatch/specform/boundary_test.go", "TestEveryPatternOfTheRulesIsBuiltThroughTheGuard", "regexguard"},
 
-	// The files that imported go/ast to read the change kinds, the change log's lock takers and
-	// the callers of runSearch.
 	{"internal/dispatch/api/delivery_live_issue_facts_test.go", "TestTouchedByHasAnArmForEveryChangeKind", "changekindarms"},
 	{"internal/dispatch/api/search_record_test.go", "TestEveryCallerOfRunSearchIsAnEntryPointTheRecordTestDrives", "searchcallers"},
 	{"internal/dispatch/delivery/change_outbox_test.go", "TestEveryChangeKindIsAdmittedByTheChangeLog", "changekinds"},
 	{"internal/dispatch/delivery/change_outbox_test.go", "TestEveryTakerOfTheChangeLogLockIsListed", "changelocktakers"},
 
-	// The server tests that read Go source by other means.
 	{"internal/dispatch/api/comment_names_test.go", "TestEveryGateNameACommentNamesExists", "gatenames"},
 	{"internal/dispatch/api/legion_board_read_path_test.go", "TestNoCodeOnTheBoardsReadPathComputesAFact", "boardreadpath"},
 	{"internal/dispatch/api/node_visibility_test.go", "TestNoReadAnswersANodeTheActingPersonMayNotSee", "goingauthorrule"},
@@ -89,7 +76,6 @@ var deletedTests = []deletedTest{
 	{"internal/dispatch/docs/block_index_writers_test.go", "TestTheIndexPassesAreStoreWritersAndNoRepairExists", "indexwriters"},
 	{"internal/dispatch/graphstore/lock_order_test.go", "TestEveryStoreWriteTakesOneLockOrder", "lockorderdoc"},
 
-	// The import rule of specgraph, which go list -deps checked.
 	{"internal/dispatch/specgraph/imports_test.go", "TestSpecgraphReachesNoStore", "specgraphimports"},
 }
 

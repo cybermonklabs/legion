@@ -1,17 +1,5 @@
 package bus
 
-// A write no stream takes is sent again while the stream is there, captures the write's subject
-// and the write's bound lasts (sentAgainWhileNoStream): a stream whose leader was just named
-// answers "no response from stream" until that leader serves. The loop's own rows script the
-// answers, with no server. The rest make "no responders" on one server, with no timing deciding
-// it: the bucket's or the notification stream's stream deleted; a bucket's stream moved off a
-// key's subject (keyUnserved), which a bucket write still sends again for; a stored publish sent
-// where no stream captures it while the notification stream keeps its subjects (offSubjectClient),
-// which is a stream that is there, captures the publish's subject and does not take it, as one
-// whose leader does not serve yet; or the notification stream moved off the publish's subject, a
-// narrowing, which a stored publish is not sent again for. A row that ends a context ends it from
-// inside a send, at the send it names.
-
 import (
 	"context"
 	"errors"
@@ -29,13 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// noStreamRowWait is the noStreamWait the rows below give a bucket handle: a hang guard for a row
-// whose writes the server never takes, not a wait any passing row spends.
 const noStreamRowWait = 30 * time.Second
 
-// scriptedWrite answers each send of a write as script says, in order, and nil once it is spent:
-// each step is the error that send answers. gone answers whether the stream was found gone, and
-// counts how often it was asked. No server is behind it.
 type scriptedWrite struct {
 	script []error
 	sends  int
@@ -99,8 +82,6 @@ func TestAWriteNoStreamTakesReturnsThatAnswerWhenItsContextEnds(t *testing.T) {
 	}
 }
 
-// pastDeadline is a context whose deadline has passed while it has not ended, as a deadline's
-// context is between its deadline and its timer, which fires late under load.
 type pastDeadline struct{ context.Context }
 
 func (pastDeadline) Deadline() (time.Time, bool) { return time.Now().Add(-time.Millisecond), true }
@@ -120,9 +101,6 @@ func TestAWriteNoStreamTookIsNotSentAgainPastItsDeadline(t *testing.T) {
 	}
 }
 
-// nearDeadline is a context that has not ended and whose deadline, each time it is read after its
-// first far reads, is 99 ms away: a context within noStreamMargin of its deadline however long
-// the code reading it took. The first far reads answer a deadline an hour away.
 type nearDeadline struct {
 	context.Context
 	far   int32
@@ -177,14 +155,11 @@ func TestThePauseBetweenSendsGrowsUpToTwoSeconds(t *testing.T) {
 	}
 }
 
-// countedLegacy is the legacy handle of a bucket, counting the writes sent through it. Its Put
-// answers as put says when put is set, and sends through the real handle otherwise.
 type countedLegacy struct {
 	nats.KeyValue
 	put   func(n int32, key string, value []byte) (uint64, error)
 	sends atomic.Int32
-	// conn is the connection the bucket's handles are on.
-	conn *nats.Conn
+	conn  *nats.Conn
 }
 
 func (l *countedLegacy) Put(key string, value []byte) (uint64, error) {
@@ -200,14 +175,10 @@ func (l *countedLegacy) Update(key string, value []byte, last uint64) (uint64, e
 	return l.KeyValue.Update(key, value, last)
 }
 
-// countedBucket is a bucket on the test's own server, its handle built over a counting legacy
-// handle (countedLegacy) with noStreamRowWait, and the account's JetStream context.
 func countedBucket(t *testing.T, bucket string) (KeyValue, *countedLegacy, nats.JetStreamContext, *nats.KeyValueConfig) {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	// The bucket's create is the fixture's setup, before any fault a row injects, so it waits to
-	// the shared wait's give-up; the bound a row asserts is the one its own call carries.
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
@@ -274,8 +245,6 @@ func TestAPutToABucketWhoseStreamIsGoneIsSentOnce(t *testing.T) {
 	}
 }
 
-// keyUnserved moves the stream of config's bucket off the subject of key, so a write of key draws
-// "no response from stream" while the stream is there, and returns a func that moves it back.
 func keyUnserved(t *testing.T, js nats.JetStreamContext, config *nats.KeyValueConfig) func() error {
 	t.Helper()
 	stream := "KV_" + config.Bucket
@@ -295,8 +264,6 @@ func keyUnserved(t *testing.T, js nats.JetStreamContext, config *nats.KeyValueCo
 	}
 }
 
-// awaitMessagesSent waits, until the test binary's deadline less 30 s, until conn has sent n
-// messages since before.
 func awaitMessagesSent(t *testing.T, conn *nats.Conn, before, n uint64, what string) {
 	t.Helper()
 	testwait.Until(t, what, func() (uint64, bool) {
@@ -335,7 +302,6 @@ func TestABoundPutNoStreamTookIsSentAgainAndStored(t *testing.T) {
 	}
 }
 
-// streamReadFunc replaces the stream-info read while retaining the rest of a JetStream handle.
 type streamReadFunc struct {
 	jetstream.JetStream
 	stream func(context.Context, string) (jetstream.Stream, error)
@@ -483,13 +449,6 @@ func TestAConflictingUpdateIsSentOnce(t *testing.T) {
 	}
 }
 
-// countedPublisher is a client's JetStream context that counts each publish the stored path sends
-// through it and the messages the connection sent during it, and calls after, when set, with the
-// publish's number and answer before it returns, and read, when set, with the number of publishes
-// made so far once a read of a stream through it (StreamInfo, the stored path's read after a send
-// no stream took) is answered. While off is on, it sends each publish to its subject under
-// offStreamPrefix, which no stream captures, so the server answers "no responders" whatever the
-// stream captures, and each send is still one request.
 type countedPublisher struct {
 	nats.JetStreamContext
 	conn  *nats.Conn
@@ -500,8 +459,6 @@ type countedPublisher struct {
 	sent  []uint64
 }
 
-// offStreamPrefix is what a countedPublisher whose off switch is on puts before a publish's
-// subject: no stream on the test's server captures a subject under it.
 const offStreamPrefix = "offstream."
 
 func (p *countedPublisher) PublishMsg(msg *nats.Msg, opts ...nats.PubOpt) (*nats.PubAck, error) {
@@ -536,10 +493,6 @@ func (p *countedPublisher) messages() []uint64 {
 	return slices.Clone(p.sent)
 }
 
-// countedClient is a client owning the notification stream on the test's own server, whose stored
-// path sends through the counting publisher it returns. Its keeper and its own read of the
-// deployed stream's subjects run only every hour, so neither puts back nor reads a change a row
-// makes to the stream.
 func countedClient(t *testing.T) (*Client, *countedPublisher) {
 	t.Helper()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
@@ -554,12 +507,6 @@ func countedClient(t *testing.T) (*Client, *countedPublisher) {
 	return client, counted
 }
 
-// offSubjectClient is countedClient with its publisher's off switch on: the notification stream
-// keeps its subjects, which capture agent notifications, and each stored publish goes where no
-// stream captures it, so it draws "no response from stream" while the stream is there and
-// captures the publish's subject, as a stream whose leader does not serve yet answers. It returns
-// the client and the counting publisher, whose switch a row turns off (counted.off.Store(false))
-// so the next send goes to the publish's own subject.
 func offSubjectClient(t *testing.T) (*Client, *countedPublisher) {
 	t.Helper()
 	client, counted := countedClient(t)
@@ -567,8 +514,6 @@ func offSubjectClient(t *testing.T) (*Client, *countedPublisher) {
 	return client, counted
 }
 
-// offSubjectEnvelope is an agent notification, on a subject the notification stream captures
-// until a row moves the stream off it.
 var offSubjectEnvelope = contracts.Envelope{
 	EventID: "event-off-subject", Source: "dispatch",
 	Topic: "notifications.agent.ses_off_subject", DedupeKey: "dispatch.event.off_subject",
@@ -690,10 +635,6 @@ func TestAStoredPublishToASubjectTheStreamDoesNotCaptureIsSentOnceAndStoresNothi
 	}
 }
 
-// closingPublisher is a client's JetStream context whose first publish closes the client's
-// connection and is then sent on it, so it answers that the connection closed and nothing reaches
-// the server. The connection closes without its ClosedCB, so no recovery replaces it in the
-// background: the one replacement is the one sendStored dials (ensureConnWithContext).
 type closingPublisher struct {
 	nats.JetStreamContext
 	client *Client
@@ -711,10 +652,6 @@ func (p *closingPublisher) PublishMsg(msg *nats.Msg, opts ...nats.PubOpt) (*nats
 	return p.JetStreamContext.PublishMsg(msg, opts...)
 }
 
-// afterReconnectDeadline is a context that has not ended and whose deadline is an hour away while
-// the client still has the connection it had when the row began, and 99 ms away once the client has
-// replaced it: a publish's deadline that turns near only during its reconnect. It counts the near
-// reads.
 type afterReconnectDeadline struct {
 	context.Context
 	client *Client
@@ -780,9 +717,6 @@ func TestAStoredPublishIsNotSentAgainWhenItsReconnectBringsItsDeadlineNear(t *te
 	}
 }
 
-// listenerWithoutStreamNames starts a server whose one granted user holds the listener grant
-// without $JS.API.STREAM.NAMES (a hub or callout predating that grant) and returns the server and
-// that user's nkey seed.
 func listenerWithoutStreamNames(t *testing.T) (*testnats.Granted, string) {
 	t.Helper()
 	grant := testnats.ListenerGrant(t, "box-a")
@@ -797,8 +731,6 @@ func listenerWithoutStreamNames(t *testing.T) (*testnats.Granted, string) {
 	return testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant}), seed
 }
 
-// streamNamesRefusalWarnings counts the WARN records in logs that report a $JS.API.STREAM.NAMES
-// refusal classifying a write gone without the meta leader's assignment read.
 func streamNamesRefusalWarnings(t *testing.T, logs *capturedLogs) int {
 	t.Helper()
 	count := 0

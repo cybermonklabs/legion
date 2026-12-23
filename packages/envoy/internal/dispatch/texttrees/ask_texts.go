@@ -22,9 +22,7 @@ const (
 )
 
 type AskText struct {
-	Field AskTextField
-	// Option is the index of the option Field stands in, and -1 for every field that is no
-	// option's.
+	Field  AskTextField
 	Option int
 	Text   string
 }

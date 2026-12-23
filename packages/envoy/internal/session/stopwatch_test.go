@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// openWatchedRegistry opens a session registry whose KV watcher has finished its initial scan.
 func openWatchedRegistry(t *testing.T, uri string) *SessionRegistry {
 	t.Helper()
 	conn := bustest.Connect(t, uri)
@@ -79,8 +78,6 @@ func TestStopWatchIsFinal(t *testing.T) {
 		closed := conn.IsClosed()
 		return closed, closed
 	})
-	// A span of time that is the test's subject: the window after the drain in which a watcher armed
-	// after the stop would log.
 	time.Sleep(500 * time.Millisecond)
 
 	if err := registry.WatchErr(); err != nil {

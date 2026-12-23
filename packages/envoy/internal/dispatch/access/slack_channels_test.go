@@ -115,7 +115,6 @@ func TestSetSlackChannelsStoresASortedList(t *testing.T) {
 	}
 }
 
-// changedAtOf reads project key's slack_channels_changed_at, nil while it is null.
 func changedAtOf(t *testing.T, q store.Queryer, key string) *time.Time {
 	t.Helper()
 	var changedAt *time.Time
@@ -141,8 +140,6 @@ func TestTheChannelsTimeMovesOnlyWhenTheListChanges(t *testing.T) {
 	database := seedAccess(t)
 	broker := events.NewBroker()
 	by := model.Actor{Kind: "user", ID: olga}
-	// write writes PUB's list in a transaction that sleeps first, and answers the clock just
-	// before the write and just after it, with what the write answered.
 	write := func(channels ...string) (before, after time.Time, answer model.ProjectAccess, event model.Event) {
 		t.Helper()
 		if err := inTx(t, database, func(tx pgx.Tx) error {
@@ -167,7 +164,6 @@ func TestTheChannelsTimeMovesOnlyWhenTheListChanges(t *testing.T) {
 		t.Fatalf("ReadProject of PUB before any write = %+v, %v; want its channels time null", read, err)
 	}
 
-	// The empty list over the empty list PUB starts with: the same list, so the time stays null.
 	write([]string{}...)
 	if got := changedAtOf(t, database.Pool, "PUB"); got != nil {
 		t.Errorf("a write of the empty list over PUB's empty list set PUB's channels time to %v, want it left null", got)
@@ -178,9 +174,6 @@ func TestTheChannelsTimeMovesOnlyWhenTheListChanges(t *testing.T) {
 	if first == nil || first.Before(before) || first.After(after) {
 		t.Fatalf("PUB's first write left its channels time at %v, want the write's own statement time, from %v to %v", first, before, after)
 	}
-	// project.access_changed names the project and the change alone, no list and no time (every
-	// reader of the project's events reads it), so the time is carried by the write's answer, the
-	// access read and the membership answer.
 	if payload, ok := event.Payload.(model.ProjectAccessEventPayload); !ok || payload.Change != model.AccessSlackChannelsChanged {
 		t.Errorf("the write's project.access_changed = %#v, want the slack_channels change", event.Payload)
 	}
@@ -199,8 +192,6 @@ func TestTheChannelsTimeMovesOnlyWhenTheListChanges(t *testing.T) {
 		}
 	}
 
-	// The same list, written in another order over a list stored in another order by a direct
-	// write, which leaves the time alone.
 	if _, err := database.Pool.Exec(ctx, `update projects set slack_channels = '{GABCDEFGH1,C012345678}' where key = 'PUB'`); err != nil {
 		t.Fatalf("store PUB's list in another order: %v", err)
 	}
@@ -237,9 +228,6 @@ func TestASharedSlackChannelNamesItsProjectOnlyToACallerWhoSeesIt(t *testing.T) 
 		named  = "C0SHARED001 is listed by OTHER, a private project; a Slack channel belongs to one private project"
 		hidden = "C0SHARED001 is listed by a private project you cannot see"
 	)
-	// brokerToken is a person's access token the secrets broker issued, with no list, as the API
-	// resolves it (api/broker_token.go's brokerTokenActor): the person scope alone, since no
-	// broker-issued token holds approve (brokerPersonScopes), and Proven.
 	brokerToken := model.Actor{Kind: "session", ID: "ses_olga", Owner: new(olga), Credential: &model.Credential{Scopes: []string{model.ScopePerson}, Session: "ses_olga"}, Proven: true}
 	for _, row := range []struct {
 		name   string
@@ -258,7 +246,6 @@ func TestASharedSlackChannelNamesItsProjectOnlyToACallerWhoSeesIt(t *testing.T) 
 		if err != nil {
 			t.Fatalf("%s: resolve: %v", row.name, err)
 		}
-		// The owner's write runs as the caller's person; the refusal is written for the caller.
 		by := model.Actor{Kind: "user", ID: viewer.Person}
 		err = inTx(t, database, func(tx pgx.Tx) error {
 			_, _, err := SetSlackChannels(ctx, tx, broker, "PRIV", []string{"C0SHARED001"}, by, &viewer)

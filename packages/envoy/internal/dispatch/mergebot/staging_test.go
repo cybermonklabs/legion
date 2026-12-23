@@ -51,8 +51,8 @@ type stagingReads struct {
 	failures  map[int64]mergebot.RunFailures
 	executed  map[int64][]mergebot.ExecutedTarget
 	started   map[int64]time.Time
-	runs      []mergebot.StagingRun // a scripted run listing, answered whole instead of the pushes' runs
-	noRuns    bool                  // the run listing shows no run
+	runs      []mergebot.StagingRun
+	noRuns    bool
 	keepHeads bool
 	onJobs    func(int64)
 	pull      map[int]mergebot.PullRequestState
@@ -82,8 +82,6 @@ func (g *stagingReads) jobsOf(run int64) []mergebot.RunJob {
 	return jobs
 }
 
-// runState is how GitHub ends run from its jobs: in progress while any job is, failed when any
-// failed, cancelled when any was cancelled and none failed, else successful.
 func (g *stagingReads) runState(run int64) (bool, string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -183,14 +181,14 @@ func (g *stagingReads) PullRequest(_ context.Context, _ string, n int) (mergebot
 
 type stagingBuilder struct {
 	mu            sync.Mutex
-	sent          []conflicts.StageRequest // every push the bot sent, as it sent it, whether the builder took it or not
+	sent          []conflicts.StageRequest
 	calls         int
 	deleted       []string
 	conflict      *conflicts.StageConflict
 	changed       bool
 	stopAfterSend bool
-	memberCommits bool             // each member gets a commit of its own, the last the staging's; else every commit is "sha"
-	runs          *stagingPushRuns // GitHub's push trigger: each push sent starts a run
+	memberCommits bool
+	runs          *stagingPushRuns
 }
 
 func (g *stagingBuilder) Stage(_ context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error) {
@@ -293,8 +291,6 @@ func (r *stagingRig) recordGroup(t *testing.T) {
 		if slices.ContainsFunc(r.readiness.Snapshot.PullRequests, func(pr mergewindow.PullRequest) bool { return pr.Number == m.Number }) {
 			continue
 		}
-		// A newly declared ready group needs its full window facts too. Existing
-		// facts remain caller-controlled for lapse and unreadable-fact cases.
 		pr := readyPull(m.Number, 1)
 		pr.Head, pr.FactsHead, pr.ChecksHead = m.Head, m.Head, m.Head
 		pr.Approvals[0].Commit = m.Head
@@ -315,8 +311,6 @@ func (r *stagingRig) recordGroup(t *testing.T) {
 }
 func (r *stagingRig) step(t *testing.T) {
 	t.Helper()
-	// The window's pass records the group in the bot's mode (Bot.recordGroup), and stage and land
-	// start a staging only from a group of their own mode.
 	if mode := r.b.Modes.Of(stagingRepo); (mode == mergebot.ModeStage || mode == mergebot.ModeLand) && r.group.Mode != mode {
 		r.group.Mode = mode
 		r.recordGroup(t)
@@ -535,9 +529,6 @@ func TestMergeBotStagingGroupEqualityIncludesLower(t *testing.T) {
 	}
 }
 
-// refusingStagingChanges answers each read of a member's changed files made before the staging's
-// push, the reads that decide the access its writes take, and refuses every read after it, which
-// only the run's cause-finding makes.
 type refusingStagingChanges struct {
 	*stagingReads
 	builder *stagingBuilder

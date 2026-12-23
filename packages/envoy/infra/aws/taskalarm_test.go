@@ -12,17 +12,13 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// runningTaskRun is one run of a component on a tailnet: its children, the running-task alarm's
-// and the service's logical names, and the topic the alarm pages.
 type runningTaskRun struct {
 	children              map[string]pulumitest.Registration
 	alarm, service, topic string
 }
 
-// The cluster the runs name, as ECS writes a cluster's ARN.
 const namedClusterArn = "arn:aws:ecs:us-west-2:000000000000:cluster/example-cluster"
 
-// runRunningTask runs component on a tailnet with its alarm topic and its cluster named.
 func runRunningTask(t *testing.T, component string) runningTaskRun {
 	t.Helper()
 	if component == "dispatch" {

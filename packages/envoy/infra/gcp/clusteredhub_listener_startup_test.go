@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// listenerLoopback is the address the session listener's probes ask, on the pod's own loopback.
 const listenerLoopback = "http://127.0.0.1:9020"
 
 // The session listener's startup probe passes only on a scrape that holds envoy_active_interests'
@@ -74,17 +73,12 @@ func TestClusteredNatsHubListenerStartupProbePassesOnlyOnTheSample(t *testing.T)
 		})
 	}
 	t.Run("no server", func(t *testing.T) {
-		// A port the test holds and nothing listens on, so curl's dial is refused and no other
-		// process can take the port and answer the scrape (testport.Refused).
 		closed := "http://" + testport.Refused(t)
 		exit, stderr := runStartupScript(t, strings.ReplaceAll(script, listenerLoopback, closed))
 		require.Equal(t, 1, exit, "the script's exit with nothing listening at %s (stderr %q)", closed, stderr)
 	})
 }
 
-// runStartupScript runs script under the shell gcp.ShellCommand names, with this machine's PATH
-// alone in its environment, so no proxy setting reaches curl, and returns its exit status and what
-// it wrote to stderr. A shell that does not start fails the test.
 func runStartupScript(t *testing.T, script string) (int, string) {
 	t.Helper()
 	cmd := gcp.ShellCommand(t, "-c", script)

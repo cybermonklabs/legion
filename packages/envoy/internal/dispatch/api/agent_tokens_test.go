@@ -58,8 +58,6 @@ func TestAgentTokensArePrivateRevocableAndAttributeSessionWrites(t *testing.T) {
 	if issueResponse.Code != http.StatusCreated {
 		t.Fatalf("create issue: status=%d body=%s", issueResponse.Code, issueResponse.Body.String())
 	}
-	// The deployment's shared token holds no scope, so every token route refuses it by naming
-	// the one it needs; the person's own token is admitted below.
 	for _, test := range []struct {
 		name   string
 		method string
@@ -152,8 +150,6 @@ func TestAgentTokensArePrivateRevocableAndAttributeSessionWrites(t *testing.T) {
 		t.Fatalf("last_used_at updated more than once per minute: first=%s second=%v", firstUsedAt, used)
 	}
 
-	// A personal token holds both scopes by default, so Alice's own reads the list her browser
-	// reads rather than being turned away with the shared token.
 	own := agentRequest(t, handler, http.MethodGet, "/api/v1/me/agent-tokens", nil, minted.Token)
 	if own.Code != http.StatusOK {
 		t.Fatalf("list alice's tokens with her own token: status=%d body=%s", own.Code, own.Body.String())
@@ -255,8 +251,6 @@ func TestAKeyedTokenMintKeepsNoPlaintextAndMintsOnce(t *testing.T) {
 	}
 }
 
-// tokenKeptIn answers which table keeps token, found by its hash as personalTokenActor finds it:
-// agent_tokens, agent_read_tokens, or "" for neither. Both keeping it fails the test.
 func tokenKeptIn(t *testing.T, database *store.Store, token string) string {
 	t.Helper()
 	hash := sha256.Sum256([]byte(token))
@@ -278,8 +272,6 @@ func tokenKeptIn(t *testing.T, database *store.Store, token string) string {
 	return ""
 }
 
-// tokenWhoami is what GET /api/v1/whoami answers a personal token: its kind, the person it
-// belongs to, the scopes it holds as whoami names them, and its cut, null for none.
 type tokenWhoami struct {
 	Kind   string          `json:"kind"`
 	Owner  *string         `json:"owner"`
@@ -287,7 +279,6 @@ type tokenWhoami struct {
 	Cut    json.RawMessage `json:"cut"`
 }
 
-// listedScopes is the caller's token list as name and scopes, in the order the list answers it.
 func listedScopes(t *testing.T, handler http.Handler, login string) [][]string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/agent-tokens", nil, login)
@@ -347,7 +338,6 @@ func TestAPersonalTokenMayHoldReadBesidePersonOrAlone(t *testing.T) {
 	for _, reader := range []struct {
 		name   string
 		scopes []string
-		// whoami is the scopes whoami names, and inbox what GET /api/v1/inbox answers.
 		whoami []string
 		inbox  int
 	}{

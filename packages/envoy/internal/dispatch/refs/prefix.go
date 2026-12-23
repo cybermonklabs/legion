@@ -18,10 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
-// prefixCandidateLimit bounds what one ResolvePrefix read loads, and what ResolvePrefixes loads
-// for each of its ids: it has to tell one match from more than one and list the matches for a
-// person to choose from, and ten is as long a list as anyone reads before writing more of the
-// id. A prefix more items carry is listed to this bound.
 const prefixCandidateLimit = 10
 
 var prefixLimit = strconv.Itoa(prefixCandidateLimit)
@@ -232,13 +228,6 @@ func choosePrefixCandidate(kind, prefix string, found []Candidate) (Candidate, e
 	return Candidate{}, &ErrPrefixAmbiguous{Prefix: prefix, Candidates: found}
 }
 
-// pickPrefixCandidate is the one item prefix names among found, every candidate of kind the read
-// of that prefix found, in id order, and false where it names none or two items or more, which
-// len(found) tells apart. It is the one copy of the rule every reading of a short id answers by:
-// ResolvePrefix and ResolvePrefixes through choosePrefixCandidate, and the resolver by value
-// (Reader.resolveItem), which so builds no refusal that quotes the prefix a body wrote. The id
-// written exactly as the prefix wins; where kind is no block, an id that differs from the prefix
-// in case alone wins after it; then the one candidate, where found holds one.
 func pickPrefixCandidate(kind, prefix string, found []Candidate) (Candidate, bool) {
 	for _, candidate := range found {
 		if candidate.ID == prefix {
@@ -258,11 +247,6 @@ func pickPrefixCandidate(kind, prefix string, found []Candidate) (Candidate, boo
 	return Candidate{}, false
 }
 
-// itemPrefixCandidates is the asks or comments prefix names, oldest id first. An ask and a
-// comment are owned by an issue or by a document (asks_one_owner, comments_one_owner), so either
-// scope narrows the uuid range by the column that owns the row. An item who may not see is none
-// of them, nor is one reads does not see (Viewer.Projects, access.OwnedRowClause). Its errors name
-// the table it reads, which kind chooses and does not spell (ResolvePrefix).
 func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, kind string, scope Scope, prefix string, reads model.Viewer, origins text.Origins) ([]Candidate, error) {
 	lower, upper, ok := uuidRange(prefix)
 	if !ok || scope.Version != 0 || scope.IssueKey != "" && scope.Document != "" {
@@ -272,10 +256,6 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 	if kind == "comment" {
 		table, column = "comments", "body"
 	}
-	// The placeholders and the predicate are rendered before the call that sends the statement, in
-	// the order the statement reads them: each appends its argument to args, and Go does not order
-	// the read of args.values among the arguments of one call against a call inside another of
-	// them. The statement is written at the call, so the static guards read it there.
 	var args queryArgs
 	low, high := args.param(lower), args.param(upper)
 	scoped := ""
@@ -316,16 +296,6 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 	return found, rows.Err()
 }
 
-// messagePrefixCandidates is the messages prefix names, oldest id first. A message is owned by an
-// issue alone, so a document scope names nothing. A message who may not see is none of them, nor
-// is one the viewer does not see (Viewer.Projects, access.MessageClause).
-//
-// A direct message's first line is the one a caller may not read, so for a session viewer the
-// same query reports, for each direct message among the candidates, whether that session is in
-// its conversation: the thread root, found up in_reply_to as messageThreadCTE walks it, targets
-// the session, or the session authored one of the messages of the thread, found back down
-// in_reply_to. A human needs neither arm, and nor does an index-time resolver, which reads no
-// direct message's first line at all.
 func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
 	lower, upper, ok := uuidRange(prefix)
 	if !ok || scope.Version != 0 || scope.Document != "" {
@@ -394,12 +364,6 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 	return found, rows.Err()
 }
 
-// itemCandidate is one ask, comment or message row as a candidate, addressed as the graph
-// addresses it (itemRef), owned by its issue, or by the project document it is written on, and
-// carrying the marks its row's postMarkColumns read. origins are the server's, whose dashboard
-// URLs in body are references (FirstLine). Its error, a delete mark that does not decode, names
-// neither kind nor id: the resolver logs it, kind is the word a reference wrote, and the id starts
-// with the prefix it wrote (ResolvePrefix).
 func itemCandidate(kind, id string, issueKey *string, project, slug, body string, origins text.Origins, marks postMarks) (Candidate, error) {
 	candidate := Candidate{
 		Kind:     kind,
@@ -421,16 +385,11 @@ func itemCandidate(kind, id string, issueKey *string, project, slug, body string
 	return candidate, nil
 }
 
-// artifactPrefixCandidates is the documents and files prefix names, oldest id first. A document
-// is owned by an issue or by a project, never by a document, so a document scope names nothing.
-// A document who may not see is none of them, nor is one reads leaves out, by the project_key
-// every artifact carries, its issue's for an issue's document (Viewer.Projects).
 func artifactPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, reads model.Viewer, origins text.Origins) ([]Candidate, error) {
 	lower, upper, ok := uuidRange(prefix)
 	if !ok || scope.Version != 0 || scope.Document != "" {
 		return nil, nil
 	}
-	// The placeholders and the predicate are rendered before the call, as itemPrefixCandidates'.
 	var args queryArgs
 	low, high := args.param(lower), args.param(upper)
 	scoped := ""
@@ -472,23 +431,10 @@ func artifactCandidate(document documentParent, name string, origins text.Origin
 	return candidate
 }
 
-// blockPrefixCandidates is the blocks of one version of the document scope names whose id starts
-// with prefix, in block id order. The version is the document's latest indexed one (Version 0),
-// whose blocks document_blocks holds with the excerpt a mention of each shows, or the one the
-// reference pins, whose blocks are the ids document_block_texts records a text of at or before
-// it, the latest of those texts each, and none at all unless a block-aware build indexed that
-// version (BlockTextAt reads one block the same way). A block id is text, not a uuid, so the
-// prefix is matched on it, which is a read of the one document's blocks and not a scan. A block
-// who may not see is none of them, at its node's id, the document's ref_key, '#' and the block
-// id, whichever version names it, and nor is a block of a document reads leaves out
-// (Viewer.Projects).
 func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, reads model.Viewer, origins text.Origins) ([]Candidate, error) {
 	if scope.Document == "" || scope.IssueKey != "" || scope.Version < 0 || scope.Version > math.MaxInt32 {
 		return nil, nil
 	}
-	// The placeholders and the predicates are rendered before the call, as itemPrefixCandidates':
-	// the acting credential, at $3, and the caller's projects are bound before a pinned version's
-	// placeholder.
 	var args queryArgs
 	document, written := args.param(scope.Document), args.param(strings.ToLower(prefix))
 	var rows pgx.Rows
@@ -537,12 +483,6 @@ func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 	return found, rows.Err()
 }
 
-// blockCandidate is one block of document as a candidate, body being its text: addressed under
-// its document's reference and owned by its document's owner, the issue, or else the project
-// document itself. Its first line is cut from body as a piece of the document wherever it stands
-// (firstLineOfPiece), as the block's excerpt is (BlockExcerpt), and is read as one
-// (Candidate.FirstLinePiece). origins are the server's, whose dashboard URLs in body are
-// references.
 func blockCandidate(blockID, body string, document documentParent, origins text.Origins) Candidate {
 	candidate := Candidate{Kind: "block", ID: blockID, FirstLine: firstLineOfPiece(body, origins), FirstLinePiece: true}
 	if parent := document.parent(); parent != nil {
@@ -556,19 +496,10 @@ func blockCandidate(blockID, body string, document documentParent, origins text.
 	return candidate
 }
 
-// queryArgs are the arguments of a query this file or target_prefixes.go builds by
-// concatenation: param appends one and answers the placeholder that reads it, so the text and
-// the arguments of a query whose shape depends on its scope cannot drift apart. A query that
-// binds its fixed arguments as literal placeholders starts with them in values, so the
-// placeholders param and visible answer follow them.
 type queryArgs struct {
 	values []any
-	// seen is the placeholder the acting credential is bound at, once the query binds a
-	// predicate (andVisible), and "" until then.
-	seen string
-	// reads is the placeholder the caller's projects are bound at, once the query binds their
-	// predicate (andReads), and "" until then.
-	reads string
+	seen   string
+	reads  string
 }
 
 func (a *queryArgs) param(value any) string {
@@ -576,13 +507,6 @@ func (a *queryArgs) param(value any) string {
 	return "$" + strconv.Itoa(len(a.values))
 }
 
-// visible is the predicate of node kind over address for who, the acting credential bound once
-// among the query's arguments (VisibilityArg), or `true` where who is nil: a read for no person,
-// as the index-time resolver's reads of the document a source's text belongs to and of that
-// document's question blocks are (scopeOf, questionMap). The short ids that resolver resolves
-// are no such read: it resolves them for the source's writer (Reader.Items,
-// readPrefixCandidates). A query whose version binds no predicate binds no credential either,
-// since Postgres refuses a statement with a parameter it never reads.
 func (a *queryArgs) visible(who *model.Actor, kind, address string) string {
 	if who == nil {
 		return "true"
@@ -600,11 +524,6 @@ func (a *queryArgs) andVisible(who *model.Actor, kind, address string) string {
 	return ` and ` + a.visible(who, kind, address)
 }
 
-// andReads is ` and ` the clause that passes a candidate row reads sees (Viewer.Projects): clause,
-// an access clause of that kind of row, over the viewer bound once among the query's arguments
-// (access.VisibilityArgument) at the placeholder clause takes. It is "" for a viewer that reads
-// every row (All, model.ServerViewer's), which binds no argument, and the clause for every other,
-// the zero model.Viewer included, which passes no row a project owns.
 func (a *queryArgs) andReads(reads model.Viewer, clause func(viewerParam string) string) string {
 	if reads.All {
 		return ""
@@ -615,12 +534,6 @@ func (a *queryArgs) andReads(reads model.Viewer, clause func(viewerParam string)
 	return ` and ` + clause(a.reads)
 }
 
-// uuidRange is the range of uuids prefix names: the prefix, lowercased, with its remaining hex
-// digits filled with `0` and with `f` and its remaining hyphens where a uuid writes them, so a
-// comparison against it is one range on a uuid primary key. ok is false when prefix can start no
-// uuid's text form - it is longer than one, or writes a hyphen where a uuid has a hex digit, or a
-// hex digit where a uuid has a hyphen, as a prefix of an id whose hyphens it drops does - and
-// nothing is then queried, since nothing can match.
 func uuidRange(prefix string) (lower, upper string, ok bool) {
 	const canonical = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
 	if len(prefix) > len(canonical) {

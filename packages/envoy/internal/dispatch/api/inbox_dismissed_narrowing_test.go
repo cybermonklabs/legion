@@ -14,22 +14,13 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The plan TestScanRowsReadsEveryScanNodeOfAPlan reads (testdata/explain-scan-kinds.json) was
-// captured from the pod's PostgreSQL 18. The database was one that seedDismissedNarrowing made,
-// kept for the capture. The command was:
-//
-//	psql "<the seeded test database>" -X -A -t -q -c "set enable_seqscan = off" -c "explain (analyze, format json) with marks as materialized (select thread_id, read_through from user_threads where login = 'alice' and dismissed_at > now() - interval '30 minutes') select m.thread_id, (select count(*) from comments c where c.reply_to = m.thread_id) as replies, (select count(*) from marks) as total from marks m"
-//
-// The page's plans are read live, at 1,000 dismissed threads and at 250.
-
 const (
 	dismissedNarrowingReplies  = 960
 	dismissedNarrowingAgents   = 40
 	dismissedNarrowingTieFirst = 196
 	dismissedNarrowingTieLast  = 205
-	// Both piles keep the same 40 Agent roots and at least 200 Reply threads.
-	dismissedNarrowingFewer = 250
-	dismissedNarrowingQuery = "?kind=reply,agent&state=dismissed"
+	dismissedNarrowingFewer    = 250
+	dismissedNarrowingQuery    = "?kind=reply,agent&state=dismissed"
 )
 
 // The Dismissed view answers full pages until the cursor after the fifth page reads no row.
@@ -92,13 +83,8 @@ func TestTheDismissedNarrowingAnswersAtMostOnePage(t *testing.T) {
 	}
 }
 
-// The scale seed dismisses Reply threads one minute apart and Agent roots ten minutes apart.
-// Give ranks 196 through 205 one timestamp, so paging must break a tie across the first edge.
 func seedDismissedNarrowing(t *testing.T) *dismissedScaleShape {
 	t.Helper()
-	// Keep the regular Inbox threads alongside both dismissal piles. With only the
-	// dismissed seed in this table, PostgreSQL can choose to scan the entire table
-	// for the small pile instead of using the partial index the scale test holds.
 	shape := seedDismissedScale(t, "one page", dismissedNarrowingReplies, dismissedNarrowingAgents)
 	database := shape.database
 
@@ -168,8 +154,6 @@ func putBackOldestReplies(t *testing.T, shape *dismissedScaleShape, count int) {
 	}
 }
 
-// Explain both page statements exactly as sent. The Reply half reads the partial Dismissed
-// index under either plan; sum the actual rows of the two generic plans as scanRowsOf counts them.
 func explainDismissedNarrowing(t *testing.T, shape *dismissedScaleShape, name string) float64 {
 	t.Helper()
 	ctx := context.Background()
@@ -228,8 +212,6 @@ func explainDismissedNarrowing(t *testing.T, shape *dismissedScaleShape, name st
 	return rows
 }
 
-// scanRowsOf counts the rows each scan node of an analyzed plan visited, including the rows
-// it rejected, over every loop and at any depth. PostgreSQL reports each count per loop.
 func scanRowsOf(nodes []explaintest.Node) float64 {
 	rows := 0.0
 	for _, node := range nodes {

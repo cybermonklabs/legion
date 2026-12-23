@@ -1,8 +1,5 @@
 //go:build !race
 
-// The test is static: it reads the store's migrations as text, so the race detector adds nothing
-// to it.
-
 package api
 
 import (
@@ -19,22 +16,13 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// moduleRoot is the envoy module's root, from this package.
 const moduleRoot = "../../.."
 
-// sqlWhitespace collapses the whitespace of a statement, so a clause written across several
-// lines of a raw string reads as one line.
 var sqlWhitespace = regexp.MustCompile(`\s+`)
 
-// sqlFunctionDefinition is a migration's create function: its name, and its dollar-quoted body.
 var sqlFunctionDefinition = regexp.MustCompile(
 	`(?is)create\s+(?:or\s+replace\s+)?function\s+([a-z_][a-z0-9_]*)\s*\(.*?\$\$(.*?)\$\$`)
 
-// writingFunctions is every SQL function the module's migrations create whose body, as the latest
-// migration to define it leaves it, writes a row - a write statement of its own, or a call of
-// another such function - read from the migrations under root. A baseline defines no function of
-// its own: it creates again, as pg_dump writes it, each function the files it covers left, so it is
-// not read, and the last file that defines a function stays the one that does.
 func writingFunctions(root string) ([]string, error) {
 	paths, err := filepath.Glob(filepath.Join(root, "internal", "dispatch", "store", "migrations", "*.up.sql"))
 	if err != nil {
@@ -70,7 +58,6 @@ func writingFunctions(root string) ([]string, error) {
 	return slices.Sorted(maps.Keys(writing)), nil
 }
 
-// writingCallOf matches a call of any of functions, nil when there are none.
 func writingCallOf(functions []string) *regexp.Regexp {
 	if len(functions) == 0 {
 		return nil

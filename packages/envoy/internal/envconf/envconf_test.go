@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 )
 
-// environment is a program's own read of its environment, as os.LookupEnv and Dispatch's
-// settings table both answer: the value and whether it is set.
 func environment(values map[string]string) func(string) (string, bool) {
 	return func(name string) (string, bool) {
 		value, ok := values[name]
@@ -21,8 +19,6 @@ func environment(values map[string]string) func(string) (string, bool) {
 	}
 }
 
-// logged is a logger writing to the buffer a test reads back, as each program's own logger
-// writes to its stderr.
 func logged() (*slog.Logger, *logtest.Buffer) {
 	var buffer logtest.Buffer
 	return slog.New(slog.NewJSONHandler(&buffer, nil)), &buffer
@@ -70,9 +66,6 @@ func TestPositiveDurationRefusesADurationThatIsNotPositive(t *testing.T) {
 		}
 	})
 	t.Run("a setting zero speaks for keeps taking it", func(t *testing.T) {
-		// ENVOY_UNPLACEABLE_RETRY_WINDOW=0s asks the listener for no wait before it reports the
-		// wake of a session with no record; its own default is a minute
-		// (defaultUnplaceableRetryWindow).
 		const window = "ENVOY_UNPLACEABLE_RETRY_WINDOW"
 		logger, _ := logged()
 		if got := envconf.Duration(logger, environment(map[string]string{window: "0s"}), window, time.Minute); got != 0 {

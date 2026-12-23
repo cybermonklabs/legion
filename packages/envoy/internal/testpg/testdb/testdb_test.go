@@ -9,9 +9,6 @@ import (
 	"testing"
 )
 
-// plantedPart is the first part of a password that holds an unescaped '#'. url.Parse ends the
-// URL's authority at the '#', reads the user, a colon and this part as host:port, and refuses the
-// port, quoting this part, in the error it wraps too.
 const plantedPart = "plantedfirstpart"
 
 const unparsableDSN = "postgres://u:" + plantedPart + "#rest@db.example:5432/postgres"

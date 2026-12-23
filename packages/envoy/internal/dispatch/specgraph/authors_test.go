@@ -21,10 +21,10 @@ func TestTheNamesOfOneAgentAreOneAuthor(t *testing.T) {
 		{"Alice", []string{"alice"}, false},
 		{"ALICE", []string{"bob", "alice"}, false},
 		{"alice  smith", []string{"alice smith"}, false},
-		{"alice", []string{"bob"}, true},           // control: two agents
-		{"alice", []string{"alicia", "bob"}, true}, // control: a name that only starts like another
-		{" ", []string{"bob"}, false},              // control: a fault of nobody's
-		{"alice", []string{" "}, false},            // control: a test of nobody's
+		{"alice", []string{"bob"}, true},
+		{"alice", []string{"alicia", "bob"}, true},
+		{" ", []string{"bob"}, false},
+		{"alice", []string{" "}, false},
 	} {
 		if got := byAnotherAgent(Result{FaultAuthor: row.fault, TestAuthors: row.tests}); got != row.another {
 			t.Errorf("the fault by %q and the test by %q: byAnotherAgent gives %t, want %t", row.fault, row.tests, got, row.another)

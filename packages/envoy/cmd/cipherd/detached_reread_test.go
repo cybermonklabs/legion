@@ -51,7 +51,6 @@ func TestStopWaitsForARereadRunAfterItsAnswer(t *testing.T) {
 		Detached: detached, NotifyReread: func(context.Context, string, []string) { ran.record(thePeersTold) }})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
-	// A failed request must release the held store before closing its server.
 	defer func() {
 		select {
 		case <-release:
@@ -101,10 +100,6 @@ func TestStopWaitsForARereadRunAfterItsAnswer(t *testing.T) {
 		})
 	}()
 	testwait.Receive(t, "the stop's shutdown of the API port to return", shutdownReturned)
-	// The stop's wait for the held reread begins at its call of WaitDetached, which the test sees
-	// rather than holding a span of its own: a stop that does not wait has nothing left to do
-	// once its shutdown returns, and returns at once, before any such call. The order check below
-	// shows the wait held until the reread had told the other pods.
 	testwait.Until(t, "the stop to begin waiting for the held reread", func() (string, bool) {
 		select {
 		case <-stopped:
@@ -115,10 +110,6 @@ func TestStopWaitsForARereadRunAfterItsAnswer(t *testing.T) {
 	})
 	close(release)
 	testwait.Receive(t, "the stop to return once the store answered the held reread", stopped)
-	// The wait for the held reread spends the shutdown's own budget: the two receive one
-	// deadline. The row releases the reread as soon as the wait begins, so a wait on a shorter
-	// budget of its own, or on none, would still see it finish in order; the deadlines alone
-	// tell those stops apart from this one.
 	if !shutdownHasDeadline || !waitHasDeadline || !waitDeadline.Equal(shutdownDeadline) {
 		t.Fatalf("Shutdown deadline = %v (set=%t), WaitDetached deadline = %v (set=%t); want the same deadline for both",
 			shutdownDeadline, shutdownHasDeadline, waitDeadline, waitHasDeadline)

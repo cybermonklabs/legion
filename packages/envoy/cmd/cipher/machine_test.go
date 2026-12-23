@@ -1,5 +1,3 @@
-// packages/envoy/cmd/cipher/machine_test.go
-
 package main
 
 import (

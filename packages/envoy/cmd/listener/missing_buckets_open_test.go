@@ -49,7 +49,6 @@ func TestABucketDeletedBetweenTheStartsWaitAndItsOpenHoldsTheStart(t *testing.T)
 		t.Fatalf("the start's wait with the bucket there: %v", err)
 	}
 
-	// Deleted between the start's wait and the store's open.
 	if err := js.DeleteKeyValue(bus.SessionBucket); err != nil {
 		t.Fatalf("delete the session bucket: %v", err)
 	}
@@ -98,7 +97,6 @@ func TestABucketDeletedBetweenTheStartsWaitAndItsOpenHoldsTheStart(t *testing.T)
 		t.Fatalf("the wait never logged %q:\n%s", missingBucketLine, logs.String())
 	}
 
-	// The operator creates it, as `envoy-infra buckets create` does.
 	if _, err := js.CreateKeyValue(&config); err != nil {
 		t.Fatalf("create the session bucket again: %v", err)
 	}

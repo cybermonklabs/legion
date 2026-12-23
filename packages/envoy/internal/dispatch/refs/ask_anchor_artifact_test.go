@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// insertAnchoredReferenceAsk records an ask anchored on anchorArtifactID, whatever that text is,
-// optionally naming an ask block on blockArtifactID. The anchor is written as the server writes
-// one, so the only difference between the rows a test seeds is the artifact_id it holds.
 func insertAnchoredReferenceAsk(t *testing.T, tx pgx.Tx, id, issueKey, anchorArtifactID string, blockArtifactID *string) string {
 	t.Helper()
 	anchor, err := json.Marshal(model.Anchor{ArtifactID: anchorArtifactID, MarkID: id, Version: 1, Quote: "brown"})

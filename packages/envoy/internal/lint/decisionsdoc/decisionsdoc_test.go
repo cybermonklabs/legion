@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/decisionsdoc"
 )
 
-// apiPackage is the package the rule reads.
 const apiPackage = "github.com/sjawhar/envoy/internal/dispatch/api"
 
 // A method (the plant's shape) or a function named issueDecisionsDocument in api is reported;

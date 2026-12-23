@@ -211,8 +211,6 @@ func TestNativeRESTReceiptAndObserverPrecedeBodyReads(t *testing.T) {
 	}
 }
 
-// tokenAnswerTransport answers the GraphQL calls made with userToken unpriced and every other one
-// priced at 7 points, and sends every other request on to the fake GitHub.
 type tokenAnswerTransport struct{ userToken string }
 
 func (f tokenAnswerTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -277,7 +275,6 @@ func TestNativeCostCountsALinkedUsersReadsAsNoInstallations(t *testing.T) {
 			if row.user {
 				as = UserCredential(userToken, 77)
 			}
-			// The answers are no repository's; only the receipts the reads leave matter here.
 			for _, caller := range []string{judged, other} {
 				ctx := githubrate.WithCaller(t.Context(), caller)
 				_, _ = client.RepositoryAuthorityREST(ctx, as, "acme", "widgets")

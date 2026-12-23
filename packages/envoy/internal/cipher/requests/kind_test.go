@@ -177,8 +177,6 @@ func TestMaxGrantAcceptsALifetimeAtTheTag(t *testing.T) {
 func TestPlainToTypeRetagEndsTheGrant(t *testing.T) {
 	t.Parallel()
 	machine, enrollmentID, key, _ := newFixture(t)
-	// A stored value the google-login decoder reads, so the retag below is served as that type and
-	// moves the grant's source, rather than refused for its value (policy.ReasonValueMalformed).
 	plain := policytest.Secret("PLAIN_TO_TYPE", fixtureOperator, policy.TierAgent, policytest.TypeValue(policy.TypeGoogleLogin))
 	retag(t, machine, plain)
 	calls := 0
@@ -241,8 +239,6 @@ func TestTypeRetagEndsTheGrantAndPreventsReuse(t *testing.T) {
 		"changed": func(secret memory.Secret) memory.Secret {
 			secret.Tags = maps.Clone(secret.Tags)
 			secret.Tags[policy.TagType] = policy.TypeAzureLogin
-			// The value the new type's decoder reads, so the policy serves the secret as that
-			// type rather than refusing it for its value (policy.ReasonValueMalformed).
 			secret.Value = policytest.TypeValue(policy.TypeAzureLogin)
 			return secret
 		},
@@ -543,8 +539,6 @@ func TestAFailedMintsLineNamesItsAttempts(t *testing.T) {
 	if !errors.Is(err, ErrMintFailed) || secrets.MintAttempts(err) != 3 || release.Values != nil {
 		t.Fatalf("Values = %v, %v (%d attempts); want ErrMintFailed after 3 attempts", release.Values, err, secrets.MintAttempts(err))
 	}
-	// The MintFailedMessage line with its attributes in the order it was written with, which is
-	// the order the operator's guide gives the line's fields in.
 	if want := MintFailedMessage + " name=FLAKY_LOGIN type=google-login class=upstream attempts=3 error="; !strings.Contains(loggedText(capture), want) {
 		t.Fatalf("the log holds\n%s\nwant a line that opens %q", loggedText(capture), want)
 	}
@@ -570,10 +564,8 @@ func TestAMintWhoseReleaseEndedWritesNoFailureLine(t *testing.T) {
 	retag(t, machine, requestTypeSecret("ENDED_LOGIN", policy.TypeGoogleLogin, policy.TierAgent, ""))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	// bound is the test's own context, which ends a handler whose client never hangs up.
 	bound := testwait.Context(t)
 	google := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// The server notices the client hang up only once it has read the body whole.
 		_, _ = io.Copy(io.Discard, r.Body)
 		cancel()
 		select {
@@ -619,7 +611,6 @@ func TestAMintThatPassesItsReleasesBoundIsAnUpstreamFailure(t *testing.T) {
 	t.Parallel()
 	machine, enrollmentID, key, _ := newFixture(t)
 	retag(t, machine, requestTypeSecret("SLOW_LOGIN", policy.TypeGoogleLogin, policy.TierAgent, ""))
-	// bound is the test's own context, which ends a handler whose client never hangs up.
 	bound := testwait.Context(t)
 	google := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
@@ -727,7 +718,6 @@ func TestAStoredValueRefusedAsItsCallerLeavesStillRefusesTheSecret(t *testing.T)
 	calls := 0
 	machine.Minters = map[string]Minter{policy.TypeGitHubApp: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 		calls++
-		// The caller goes away while the minter decodes the value it was handed.
 		cancel()
 		return secrets.Minted{}, fmt.Errorf("%w: GitHub App secret needs an app_id and private_key", secrets.ErrMintStoredValue)
 	}}

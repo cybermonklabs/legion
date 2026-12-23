@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// freshSubjectsClient creates ENVOY_NOTIFICATIONS with this build's subjects, as a deployment of
-// this build left it, and connects a client that owns no stream to it, whose own refresh of the
-// deployed subjects is an hour away: every read of them the row sees after the connect's is one
-// the row makes itself or a judgement or publish of the row makes. It returns the client and a raw
-// JetStream context the row plays another build's process with.
 func freshSubjectsClient(t *testing.T) (*Client, nats.JetStreamContext, string) {
 	t.Helper()
 	uri := testnats.URL(t)
@@ -29,8 +24,6 @@ func freshSubjectsClient(t *testing.T) (*Client, nats.JetStreamContext, string) 
 	return client, js, uri
 }
 
-// freshSubjectsClientVia is freshSubjectsClient on the server at uri, whose client dials dial
-// instead: uri itself, or a relay to it.
 func freshSubjectsClientVia(t *testing.T, uri, dial string) (*Client, nats.JetStreamContext) {
 	t.Helper()
 	js := rawJetStream(t, uri)
@@ -48,18 +41,6 @@ func freshSubjectsClientVia(t *testing.T, uri, dial string) (*Client, nats.JetSt
 	return client, js
 }
 
-// streamInfoReads subscribes a connection of the row's own, the watcher, to the subject a read of
-// the stream's subjects is sent on (streamInfoSubject) and returns a func that answers how many
-// such reads reached the watcher since it last answered: the wire's count, whatever sent them.
-// Each count first sends a marker on the connection client's reads go out on (ConnectedConn) and
-// waits for it at the watcher, so every read client sent on that connection before the count is
-// in it; a read another connection sent is in it only if it reached the watcher first. The count
-// rests on this rule: nats-server takes one connection's messages in the order they were sent and
-// hands each to every subscriber of its subject before it takes the next (processMsgResults), and
-// the watcher's connection puts what the server hands it on its subscriptions in the order it was
-// handed. A flush of the watcher proves nothing of the kind: the server hands a read to the
-// JetStream API's queue before it hands it to the watcher, and that queue's goroutines can answer
-// the read, and the watcher's flush come back, before the read reaches the watcher.
 func streamInfoReads(t *testing.T, client *Client, uri string) func() int {
 	t.Helper()
 	watcher, err := nats.Connect(uri, nats.Name("stream-info-watcher"))
@@ -102,9 +83,6 @@ func streamInfoReads(t *testing.T, client *Client, uri string) func() int {
 	}
 }
 
-// judgeAtOnce has n goroutines judge topic at the same moment, each under an ask of its own taken
-// before any of them is released (AskDeployedSubjects), and returns each answer of Uncaptured and
-// how long the burst took, from its release to its last answer.
 func judgeAtOnce(client *Client, topic string, n int) ([]bool, time.Duration) {
 	release := make(chan struct{})
 	answers := make([]bool, n)
@@ -122,8 +100,6 @@ func judgeAtOnce(client *Client, topic string, n int) ([]bool, time.Duration) {
 	return answers, time.Since(began)
 }
 
-// lastReread is when the client's last read of the subjects again started
-// (subjectsRereadStarted) and when the last one ended (subjectsRereadAt).
 func lastReread(client *Client) (started, ended time.Time) {
 	client.subjectsRereadMu.Lock()
 	defer client.subjectsRereadMu.Unlock()
@@ -201,15 +177,10 @@ func TestAnUncapturedJudgementReadsASubjectAddedSinceTheLastRead(t *testing.T) {
 }
 
 const (
-	// newerSubject is the subject a newer build's start adds to the stream during a roll
-	// (addNewerSubject).
 	newerSubject = "notifications.x.>"
-	// newerTopic is a topic only newerSubject captures (requireOnlyNewerCaptures).
-	newerTopic = "notifications.x.y"
+	newerTopic   = "notifications.x.y"
 )
 
-// requireOnlyNewerCaptures fails the row when a subject this build compiles captures newerTopic:
-// the row needs a topic only a newer build's subject captures.
 func requireOnlyNewerCaptures(t *testing.T) {
 	t.Helper()
 	if StreamCaptures(newerTopic) {
@@ -217,8 +188,6 @@ func requireOnlyNewerCaptures(t *testing.T) {
 	}
 }
 
-// addNewerSubject plays a newer build's start during a roll: it adds newerSubject to the stream
-// freshSubjectsClient created, through js.
 func addNewerSubject(t *testing.T, js nats.JetStreamContext) {
 	t.Helper()
 	newer := *streamCfg

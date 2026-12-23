@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// testPasswords are the logins' passwords the users.d golden holds the digests of.
 var testPasswords = eventstore.Passwords{
 	Schema: "schemaPassword0", BusWriter: "connectPassword0", Reader: "readPassword0", DispatchReader: "dispatchPassword0",
 }
@@ -42,7 +41,6 @@ func TestTheServersFilesMatchTheirGoldens(t *testing.T) {
 	require.Equal(t, readGolden(t, "access-sync.sh.golden"), eventstore.AccessSync())
 }
 
-// node is one element of an XML document, with its attributes, its text and its child elements.
 type node struct {
 	XMLName xml.Name
 	Attrs   []xml.Attr `xml:",any,attr"`
@@ -57,7 +55,6 @@ func parseXML(t *testing.T, document string) node {
 	return root
 }
 
-// child is n's one child element named name, at the path names.
 func child(t *testing.T, n node, names ...string) node {
 	t.Helper()
 	for _, name := range names {
@@ -229,10 +226,6 @@ func TestReaderEnvRefusesAURLItCannotJoin(t *testing.T) {
 	}
 }
 
-// accessSyncRound runs access-sync.sh for one round against a stand-in clickhouse-client, which
-// answers the server's state (the databases, roles and role grants counted) and records each query,
-// and a stand-in sleep, which ends the script at its pause by the TERM it traps. It returns the
-// queries and the script's output.
 func accessSyncRound(t *testing.T, databases, roles, held string) (queries []string, output string) {
 	t.Helper()
 	dir := t.TempDir()

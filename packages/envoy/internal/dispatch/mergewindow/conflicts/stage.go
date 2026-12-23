@@ -219,7 +219,6 @@ func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, 
 			return answer, nil
 		}
 		ref := "refs/heads/" + req.Ref
-		// The empty lease permits creation, never a fast-forward of an existing ref.
 		if _, err := g.run(ctx, nil, "push", "--force-with-lease="+ref+":", "--", "origin", tip+":"+ref); err != nil {
 			refs, readErr := g.remoteStagingRefs(ctx, []string{ref})
 			if readErr != nil || refs[ref] != tip {
@@ -300,7 +299,6 @@ func (r *repository) deleteStagingRefs(ctx context.Context, req DeleteRefsReques
 		return nil
 	}
 	if _, err := g.run(ctx, nil, args...); err != nil {
-		// Another worker may have completed the same delete while this request was in flight.
 		remaining, readErr := g.remoteStagingRefs(ctx, names)
 		if readErr != nil || len(remaining) != 0 {
 			return err

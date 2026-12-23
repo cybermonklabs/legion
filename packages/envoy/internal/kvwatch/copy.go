@@ -23,31 +23,17 @@ type Copy[V any] struct {
 	revisions map[string]uint64
 	marks     marks
 	readEpoch uint64
-	// taken holds, for each key a write site applied after a read of the stream had begun and
-	// before that read's BeginRead, the watcher's stream-read count at the take
-	// (Watcher.StreamReads); begun is the latest Read.StreamRead a BeginRead has seen. A take with no
-	// read in that gap, and one the fence dropped, records nothing (stamp).
-	taken map[string]uint64
-	begun uint64
+	taken     map[string]uint64
+	begun     uint64
 }
 
 // Rows is how one copy turns a record into its entry, and what the cache that keeps it records
 // beside its entries when one is stored or removed. The copy calls each under the cache's mutex.
 type Rows[V any] struct {
-	// Decode turns a put record into the entry the copy keeps for its key. keep false with a nil
-	// error removes the key as a delete marker does: the cache keeps no entry for that record. An
-	// error, a value it cannot decode, removes the key as well and is returned for the caller to
-	// log.
-	Decode func(entry Entry) (value V, keep bool, err error)
-	// Stored, when not nil, follows every entry the copy stores.
-	Stored func(key string, value V)
-	// Removed, when not nil, is handed every entry the copy removes for the bucket's sake: by a
-	// record or an Evict that passed the fence, and by a completed read that found no evidence of
-	// it when Swept is nil. Remove and Forget, the cache's own removals, call neither hook.
+	Decode  func(entry Entry) (value V, keep bool, err error)
+	Stored  func(key string, value V)
 	Removed func(key string, value V)
-	// Swept, when not nil, is handed in place of Removed each entry a completed read removes for
-	// lack of evidence.
-	Swept func(key string, value V)
+	Swept   func(key string, value V)
 }
 
 // Outcome is what became of a KV call's result handed to a copy (Put, Apply, Evict).
@@ -229,8 +215,6 @@ func (c *Copy[V]) FenceFor(epoch uint64, key string) uint64 {
 	return c.revisions[key]
 }
 
-// current reports whether a result through a handle of epoch may reach the copy, and marks key
-// for the read under way when it may.
 func (c *Copy[V]) current(w *Watcher, epoch uint64, key string) bool {
 	if w.Epoch() != epoch {
 		return false
@@ -239,9 +223,6 @@ func (c *Copy[V]) current(w *Watcher, epoch uint64, key string) bool {
 	return true
 }
 
-// stamp records key, which a write site has just applied, for the read whose stream read has begun
-// and which has not begun yet (BeginRead), with the watcher's stream-read count. A take with no such
-// read records nothing.
 func (c *Copy[V]) stamp(w *Watcher, key string) {
 	if at := w.StreamReads(); at > c.begun {
 		if c.taken == nil {
@@ -251,15 +232,10 @@ func (c *Copy[V]) stamp(w *Watcher, key string) {
 	}
 }
 
-// fenced reports whether the fence drops a result for key at revision: the copy already took a
-// higher revision of it in the current epoch.
 func (c *Copy[V]) fenced(key string, revision uint64) bool {
 	return revision < c.revisions[key]
 }
 
-// apply takes one record whose key is already marked: one the fence drops leaves the copy as it
-// is, undecoded; a put the cache keeps is stored; and a delete or purge marker, a put the cache
-// does not keep and one it cannot decode remove the key.
 func (c *Copy[V]) apply(entry Entry) (Outcome, error) {
 	if c.fenced(entry.Key, entry.Revision) {
 		return Fenced, nil

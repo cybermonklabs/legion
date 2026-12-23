@@ -66,8 +66,6 @@ func TestAnUnreadPublicationStillPreservesTheConfirmedQueueStay(t *testing.T) {
 	s := newStay(t, false)
 	h := s.h
 	h.Issue("ACME-1", "ACME", 2, "0045")
-	// Refuse both patches and both publication reads, P's and Q's, since P's rank change
-	// changes Q's held summary too.
 	h.GitHub.RefuseWrites(http.MethodPatch, http.StatusBadGateway, 2)
 	h.Pass()
 	s.failQueueRead(t)
@@ -192,8 +190,6 @@ func TestANonSubjectIntentSleepsUntilExactHeadReentry(t *testing.T) {
 	}
 }
 
-// This transport makes the two valid HTTP request timestamps distinct without sleeping or
-// changing production clocks. It models an older request whose acceptance is delayed.
 type completedAtTransport struct{ at time.Time }
 
 func (c completedAtTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -320,7 +316,6 @@ func TestARefusedPublicationReadDoesNotRepeatAConfirmedFailure(t *testing.T) {
 	h.Pass()
 	uncertain := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
 	h.Settle(2, x.q)
-	// P is read once GitHub can no longer be making a run of the lost success.
 	h.Clock.Advance(mergewindow.CreateLands)
 	h.GitHub.RefusePublicationReads(http.StatusBadGateway, 100)
 	beforeRead := h.GitHub.PublicationReads()
@@ -344,8 +339,6 @@ func TestARefusedPublicationReadDoesNotRepeatAConfirmedFailure(t *testing.T) {
 			t.Errorf("failed observation ignored durable backoff on wake %d: reads %d -> %d", i, reads, h.GitHub.PublicationReads())
 		}
 	}
-	// Changing the current answer to success cannot treat a deferred failed observation as
-	// a successful observation. The old failure stays until the exceptional read succeeds.
 	h.Settle(2, x.q, "ci-ok")
 	h.Pass()
 	if latest := requireLatestPublication(t, h, x.p, "failure", "Held by #2"); latest.ID != corrected.ID {
@@ -369,8 +362,6 @@ func TestALatePublicationReceiptReassertsFailureOnce(t *testing.T) {
 	h := x.h
 	h.Approve(2, x.q)
 	h.Pass()
-	// A process replacement resets both caches: an evaluator token minted by the
-	// first client has no installation provenance in a separately constructed client.
 	old := replica(h.Evaluator)
 	old.GitHub = h.GitHubClient(githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	h.Settle(2, x.q, "ci-ok")
@@ -458,16 +449,11 @@ func TestALostCreateAndTheNextPassMakeOneRun(t *testing.T) {
 	}
 }
 
-// foundLine is the line the window logs for run, the run of a create whose answer was lost, where
-// adopted says the run became its head's posted run. The head and the attempt are the ones the
-// create's external_id names.
 func foundLine(run mergewindowtest.PostedCheckRun, adopted bool) string {
 	head, attempt, _ := strings.Cut(run.ExternalID, ":")
 	return fmt.Sprintf("%s %s %d %t", head, attempt, run.ID, adopted)
 }
 
-// requireFoundLines fails the test unless the lines logged for the runs of lost creates are exactly
-// want, in any order, each as foundLine renders it.
 func requireFoundLines(t *testing.T, logged *logtest.Buffer, want ...string) {
 	t.Helper()
 	var got []string
@@ -483,12 +469,6 @@ func requireFoundLines(t *testing.T, logged *logtest.Buffer, want ...string) {
 	}
 }
 
-// requireLostCreateAdopted fails the test unless the pass just run took lost, the run of a create
-// whose answer was lost, as its head's posted run: GitHub received no write since the pass began,
-// when it had received attempts writes and posted runs; the pass logged lost's found line, adopted;
-// the head's verdict row names lost's run, conclusion and title, confirmed; and no write at the head
-// is left unresolved. The writes come first, so a pass that makes the run again fails naming the
-// second write.
 func requireLostCreateAdopted(t *testing.T, h *mergewindowtest.Harness, logged *logtest.Buffer, lost mergewindowtest.PostedCheckRun, attempts, posted int) {
 	t.Helper()
 	if got := h.GitHub.Attempts(); got != attempts {
@@ -521,7 +501,6 @@ func TestARunAdoptedBesideAHigherRunIsNotConfirmed(t *testing.T) {
 	h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "failure", LoseResponse: true})
 	h.Pass()
 	lost := requireLatestPublication(t, h, x.p, "failure", "Held by #2")
-	// A request GitHub took after the lost create, completed an hour earlier.
 	other := h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: completedAtTransport{time.Now().UTC().Add(-time.Hour)}}))
 	token, _, err := other.RepositoryChecksToken(t.Context(), "o", "r")
 	if err != nil {
@@ -557,7 +536,6 @@ func TestALostCreateThatIsNotGitHubsLatestGetsOnlyItsReceipt(t *testing.T) {
 	h.Approve(2, x.q)
 	h.Pass()
 	held := requireLatestPublication(t, h, x.p, "failure", "Held by #2")
-	// Another process, whose client stamps its creates an hour back: a client's tokens are its own.
 	h.Evaluator = replica(h.Evaluator)
 	h.Evaluator.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: completedAtTransport{time.Now().UTC().Add(-time.Hour)}}))
 	h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "success", LoseResponse: true})
@@ -640,9 +618,6 @@ func TestAWriteGitHubNeverTookIsSettledByOneRead(t *testing.T) {
 	}
 }
 
-// requireNoRunLines fails the test unless the heads of the lines logged for lost creates that no
-// run lists are exactly want, in any order. The line says the create may have made a run all the
-// same where an older build sent it, since that build's external_id was the head alone.
 func requireNoRunLines(t *testing.T, logged *logtest.Buffer, want ...string) {
 	t.Helper()
 	var got []string
@@ -878,7 +853,6 @@ func TestAPassCutOffMidCreateLeavesItsHold(t *testing.T) {
 			h.Approve(2, x.q)
 			h.Pass()
 			w.require(t, "P held by Q", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))
-			// A client's tokens are its own, so the old pass is a replica with its own token cache.
 			old := replica(h.Evaluator)
 			if row == "client timeout" {
 				old.GitHub = h.GitHubClient(githubapp.WithRequestTimeout(500 * time.Millisecond))

@@ -13,25 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// An issue's attestations are the verdicts its Legion daemon's testing and review steps gave on
-// the work of each task (workflowstore.PutAttestation), which Dispatch's check of a Legion pull
-// request reads to know each task the pull request carries was attested at a commit its head
-// holds. The daemon writes each under its key, PUT
-// /issues/{key}/attestations/{generation}/{task}/{attester}/{place}, a row /api/v1 and /api/v2
-// both serve, and every reader of the project reads them, GET /issues/{key}/attestations, served
-// at both too. The write's writer is the issue's daemon alone, as the step records' is
-// (requireIssueDaemon): an issue no daemon runs has no attestations. A value outside its form is
-// 400 STEP_INPUT, naming the field, as a step write's is; another writer 403 STEP_WRITER; an issue
-// Dispatch does not hold 404 ISSUE_NOT_FOUND. The write appends no issue event, as a step write
-// appends none, and reads the issue with no open check, since the daemon records the evidence of
-// a task whose issue the merge closed.
-
-// attestationInput is the body PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}
-// takes: the writer, and the attestation's fact, every member of which each write names: step, the
-// attesting run's step record id; entry and attempt, that run's entry and join attempt, 0 or more;
-// source_head, the attested task's head the step read; read_head, the head it read it at; verdict,
-// pass, fail or read; and report, the handoff the attesting completion named, which alone may be
-// left out, null or "" for none.
 type attestationInput struct {
 	Actor      *model.Actor `json:"actor"`
 	Step       *string      `json:"step" required:"true"`
@@ -43,9 +24,6 @@ type attestationInput struct {
 	Report     *string      `json:"report"`
 }
 
-// write is the attestation the request names: its key from the path, its fact from the body, and
-// its issue the path's key. It refuses a member the body leaves out and a place of the path that is
-// no whole number, naming each; the store judges every other form (workflowstore.PutAttestation).
 func (input attestationInput) write(r *http.Request) (workflowstore.AttestationWrite, error) {
 	var missing []string
 	for _, member := range []struct {
@@ -77,11 +55,6 @@ func (input attestationInput) write(r *http.Request) (workflowstore.AttestationW
 	}, nil
 }
 
-// putIssueAttestation answers PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}:
-// the issue held to exist first (404 ISSUE_NOT_FOUND), the writer to its daemon
-// (requireIssueDaemon), then the write under the issue's lock (lockRecordedIssue), answering the
-// attestation as it stands after it. A write whose attempt and entry are below the ones the
-// attestation holds answers it as it stands and writes nothing.
 func (s *server) putIssueAttestation(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
@@ -123,9 +96,6 @@ func (s *server) putIssueAttestation(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, written.Record())
 }
 
-// listIssueAttestations answers GET /issues/{key}/attestations: every attestation of the issue, of
-// every generation (workflowstore.IssueAttestations), [] for an issue no daemon attested, and 404
-// ISSUE_NOT_FOUND for a key no issue carries.
 func (s *server) listIssueAttestations(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, key) {

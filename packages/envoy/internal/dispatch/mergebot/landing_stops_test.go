@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
 
-// pushMainSameTree moves main by a push that is none of the bot's merges, onto a commit that holds
-// the tree main holds now.
 func (g *landingGitHub) pushMainSameTree() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -24,8 +22,6 @@ func (g *landingGitHub) pushMainSameTree() {
 	g.main = sha
 }
 
-// journal is each row of the rig's first staging's merge journal, oldest first: its action, whether
-// its merge is confirmed, and each layer as #number@head=commit.
 func journal(t *testing.T, r *stagingRig) []string {
 	t.Helper()
 	rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)

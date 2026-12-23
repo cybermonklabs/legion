@@ -63,14 +63,11 @@ func TestAMessageToAStoppedAgentWhoseInterestNamesThisListenerIsHandedToItsDaemo
 	}
 	handler := durableTestHandler(t, cfg)
 
-	// The row the stopped agent left behind: it registered through this listener, and nothing
-	// removes the row when its process stops.
 	if _, err := harness.registry.Upsert(store.Interest{
 		SessionID: sessionID, MachineID: cfg.machineID, Dir: "/legion/workspaces/infra-204",
 	}, nil); err != nil {
 		t.Fatalf("record the interest row the stopped agent left: %v", err)
 	}
-	// No session entry is written: the agent's process is gone.
 
 	item := envelopeFor(contracts.AgentTopicPrefix+sessionID, "dispatch-16", "dispatch")
 	handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})

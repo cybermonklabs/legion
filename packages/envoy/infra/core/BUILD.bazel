@@ -61,9 +61,6 @@ go_test(
         "seedinputs_test.go",
         "task_bucket_grants_test.go",
     ],
-    # Its plain build runs NATS servers in the process and its start scripts under the runner's sh,
-    # and reads only the files declared here, so it runs in the sandbox and Bazel can reuse its
-    # result. The natslive files, which build Dispatch and the listener, are core_natslive_test's.
     data = glob(["testdata/**"]) + [
         ":core",  # keep
         "//packages/envoy/internal/testnats:all_files",  # keep
@@ -102,10 +99,6 @@ go_test(
     ],
 )
 
-# The tests of core_test's //go:build natslive files, in its build with that tag. They build
-# Dispatch and the listener with the host go from their sources (dispatch_listener_go_srcs).
-# resources:memory: its processes held 1,886 MB at once (run 50601219288's test-arm64 (2), its
-# leg's `ci-leg: machine` line at 08:34:43Z), with a tenth more (INFRA-6469).
 # keep
 go_tagged_test(
     name = "core_natslive_test",

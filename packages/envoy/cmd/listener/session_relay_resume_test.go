@@ -14,24 +14,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// relayResumedPrefix begins the INFO line a relay writes when a registration, or at the edge a
-// role claim, ends its pause before the backoff does (sessionRelays.relay). The relay writes that
-// message as a literal in its one log call, so the rows hold their own copy of its start.
 const relayResumedPrefix = "session relay resumed:"
 
-// relayRewindPrefix begins the INFO line a paused relay writes each time it leaves its probe for
-// the full restart at the ack floor, with the cause in its cause field (sessionRelays.logRewind).
 const relayRewindPrefix = "session relay ends its pause probe"
 
-// relayInAProbe answers e0, then sends a heartbeat before e1 goes out. That heartbeat must
-// not end the pause on e1. The test fires the pause timer to get the first probe of e1 alone.
 func relayInAProbe(t *testing.T, sessionID string) (*relayRig, *clocktest.Fake, *sessionStandIn, contracts.Envelope, contracts.Envelope) {
 	t.Helper()
 	return relayInAProbeAfter(t, sessionID, nil)
 }
 
-// relayInAProbeAfter is relayInAProbe that calls beforeE1, when it is set, once e0 is acked and
-// before e1 is stored, so a row can store a message between the ack floor and e1.
 func relayInAProbeAfter(t *testing.T, sessionID string, beforeE1 func(*relayRig)) (*relayRig, *clocktest.Fake, *sessionStandIn, contracts.Envelope, contracts.Envelope) {
 	t.Helper()
 	rig, fake := newRelayRigOnFakeClock(t)
@@ -49,7 +40,6 @@ func relayInAProbeAfter(t *testing.T, sessionID string, beforeE1 func(*relayRig)
 	silent.silent.Store(true)
 	e1, _ := rig.storeEvent(t, agent)
 	requireFrames(t, silent.receive(t, 1), e1)
-	// A responsive session must still rewind at this persisted floor.
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 	expireReceiptWait(t, fake)
 	backoff := fake.Now().Add(relayPauseFirst)
@@ -62,7 +52,6 @@ func relayInAProbeAfter(t *testing.T, sessionID string, beforeE1 func(*relayRig)
 	return rig, fake, silent, e1, e2
 }
 
-// expireReceiptWait advances the fake clock once the relay arms the unanswered frame's deadline.
 func expireReceiptWait(t *testing.T, fake *clocktest.Fake) {
 	t.Helper()
 	receipt := fake.Now().Add(relayReceiptWait)
@@ -70,7 +59,6 @@ func expireReceiptWait(t *testing.T, fake *clocktest.Fake) {
 	fake.Set(receipt)
 }
 
-// sessionConsumer reads sessionID's consumer through the test's own view of the session consumers.
 func (rig *relayRig) sessionConsumer(t *testing.T, sessionID string) *jetstream.ConsumerInfo {
 	t.Helper()
 	info, err := rig.consumers.Info(testwait.Context(t), sessionID)
@@ -80,8 +68,6 @@ func (rig *relayRig) sessionConsumer(t *testing.T, sessionID string) *jetstream.
 	return info
 }
 
-// requireSameConsumer fails the test unless after is the consumer before was: no delete and no
-// create came between the two reads.
 func requireSameConsumer(t *testing.T, what string, before, after *jetstream.ConsumerInfo) {
 	t.Helper()
 	if after.Name != before.Name || !after.Created.Equal(before.Created) {
@@ -89,8 +75,6 @@ func requireSameConsumer(t *testing.T, what string, before, after *jetstream.Con
 	}
 }
 
-// requireRewinds fails the test unless the relay of sessionID logged one rewind line for each of
-// causes, in that order, and no other.
 func requireRewinds(t *testing.T, rig *relayRig, sessionID string, causes ...string) {
 	t.Helper()
 	logs := rig.harness.logs.String()
@@ -120,10 +104,6 @@ func TestARegistrationResumesARelayPausedWhileTheSessionCouldNotAnswer(t *testin
 
 	probe := returned.receive(t, 1)[0]
 	next := returned.receive(t, 1)[0]
-	// The restart may send e1 once more before e2, on a consumer created again at the ack floor:
-	// the probe's ack is a plain publish the server may not have applied when the restart reads
-	// the consumer, and a received can start the restart before the done lands at all. Either
-	// way e1 still counts as awaiting an ack, so it is delivered again, never after e2.
 	if next.item.EventID == e1.EventID {
 		next = returned.receive(t, 1)[0]
 	}
@@ -154,8 +134,6 @@ func TestARegistrationEarnsAPausedRelayOneProbe(t *testing.T) {
 
 	requireFrames(t, silent.receive(t, 1), e1)
 	expireReceiptWait(t, fake)
-	// Neither the first timer nor the registration can end this pause. The receipt wait
-	// ended, but the silent session must now wait for the third rung of the backoff.
 	backoff := fake.Now().Add(4 * relayPauseFirst)
 	fake.AwaitArmedAt(t, "the pause after the one earned probe", backoff)
 	requireRelayStillPaused(t, fake, backoff, silent)

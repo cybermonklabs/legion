@@ -51,12 +51,8 @@ func TestAForwardCarriesTheKeyOfALiveUnnamedMentionBesideASettledOne(t *testing.
 		Payload: model.CommentEventPayload{
 			Comment: model.Comment{ID: commentID, IssueKey: new("T-1"), Body: body, Mentions: []model.Mention{
 				{Target: settledTarget, Delivery: "steer"}, {Target: liveTarget, Delivery: "steer"}}},
-			// No suppression: the route is another role than either mention's target.
 		},
 	})
-	// The first mention's sender resolved its role to no session and failed the attempt, which
-	// settles it: no send of it is owed, and it names no session for any copy to be keyed by.
-	// The second stays live through the test and can be pinned to this very holder.
 	seedDelivery(t, rig.database, commentID, settledTarget, "", "failed")
 	seedDelivery(t, rig.database, commentID, liveTarget, "", "pending")
 
@@ -116,9 +112,6 @@ func TestAForwardCarriesTheKeyOfALapsedUnnamedMentionBesideASettledOne(t *testin
 				{Target: settledTarget, Delivery: "steer"}, {Target: lapsedTarget, Delivery: "steer"}}},
 		},
 	})
-	// The first mention's sender resolved its role to no session and failed the attempt; the
-	// second's died with the send in flight, so the delivery sweep owes it a resend and the
-	// outbox waits it out no longer (model.MentionResumedSQL).
 	seedDelivery(t, rig.database, commentID, settledTarget, "", "failed")
 	seedDelivery(t, rig.database, commentID, lapsedTarget, "", "resumed")
 
@@ -175,8 +168,6 @@ func TestAForwardGoesUnkeyedOnceTheOneUnnamedMentionHasSettled(t *testing.T) {
 				Mentions: []model.Mention{{Target: target, Delivery: "steer"}}},
 		},
 	})
-	// The sender resolved the role to no session and failed the attempt before the outbox read
-	// the event: the mention is settled, and it named no session on its way out.
 	seedDelivery(t, rig.database, commentID, target, "", "failed")
 
 	holding(t, rig.deps()).scan(ctx, unfenced{})

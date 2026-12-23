@@ -29,21 +29,16 @@ import (
 // metadata, each matching the body, so a store that stopped sending any of them fails here rather
 // than in production.
 type GCS struct {
-	mu            sync.Mutex
-	url           string
-	bucket        string
-	objects       map[string]memoryObject
-	requests      []string
-	authorization []string
-	failNext      int
-	// failNextUpload, when set, is the status the next upload answers once, after the
-	// metadata reads before it have been answered as usual.
+	mu             sync.Mutex
+	url            string
+	bucket         string
+	objects        map[string]memoryObject
+	requests       []string
+	authorization  []string
+	failNext       int
 	failNextUpload int
-	// granted is the set of permissions the caller holds on the bucket; nil holds every one.
-	granted map[string]bool
-	// racer, when set, is stored under the next upload's name just before that upload is
-	// handled: another writer that stored the key between the store's read and its write.
-	racer *memoryObject
+	granted        map[string]bool
+	racer          *memoryObject
 }
 
 // ServeGCS starts a GCS holding the empty bucket, stopped when t ends. files.NewGCS(ctx, bucket,
@@ -218,8 +213,6 @@ func (f *GCS) allowed(permission string) bool {
 	return f.granted == nil || f.granted[permission]
 }
 
-// uploadMetadata is the part of an object resource an upload's first part carries that the
-// bucket reads.
 type uploadMetadata struct {
 	Name        string `json:"name"`
 	ContentType string `json:"contentType"`
@@ -227,8 +220,6 @@ type uploadMetadata struct {
 	Md5Hash     string `json:"md5Hash"`
 }
 
-// readMultipartUpload reads a multipart/related upload: the object resource as JSON, then the
-// media.
 func readMultipartUpload(r *http.Request) (uploadMetadata, []byte, error) {
 	var metadata uploadMetadata
 	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -257,8 +248,6 @@ func readMultipartUpload(r *http.Request) (uploadMetadata, []byte, error) {
 	return metadata, body, nil
 }
 
-// checkUploadHashes refuses an upload whose metadata does not carry the body's CRC32C and MD5, as
-// GCS refuses one whose hashes do not match.
 func checkUploadHashes(metadata uploadMetadata, body []byte) error {
 	crc := make([]byte, 4)
 	binary.BigEndian.PutUint32(crc, crc32.Checksum(body, crc32.MakeTable(crc32.Castagnoli)))
@@ -284,8 +273,6 @@ func writeGCSObject(w http.ResponseWriter, bucket, key string, object memoryObje
 	})
 }
 
-// writeGCSError answers as GCS does: a JSON error resource, or, for a media download, the message
-// alone as plain text.
 func writeGCSError(w http.ResponseWriter, media bool, status int, reason, message string) {
 	if media {
 		w.Header().Set("Content-Type", "text/plain; charset=UTF-8")

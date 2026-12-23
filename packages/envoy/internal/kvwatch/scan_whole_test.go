@@ -219,9 +219,6 @@ func TestAScanVisitsAKeyDeletedAndWrittenAgainDuringIt(t *testing.T) {
 	}
 }
 
-// deleteThenRewrite deletes key when the scan makes its watch, after the scan listed the bucket,
-// and writes key again once the watch's first delivery has ended, before it forwards the nil entry
-// that ends that delivery.
 type deleteThenRewrite struct {
 	jetstream.KeyValue
 	kv  bus.KeyValue
@@ -291,9 +288,6 @@ func TestAScanReadsNoDeletedKeyFromTheLeader(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			inbox := scanGetInboxPrefix + row.name
-			// A bus client's connection (bustest.HeldClient), which names its inboxes under inbox
-			// (bus.WithInboxPrefix), so the bus's deadlines on the scan's bucket reads run on that
-			// client's clock, held to the test's give-up.
 			conn := bustest.HeldClient(t, uri, bus.WithInboxPrefix(inbox)).Connection()
 			ctx := testwait.Context(t)
 			kv, err := bus.OpenKeyValue(ctx, conn, jetStream(t, conn), bucket)
@@ -326,9 +320,6 @@ func TestAScanReadsNoDeletedKeyFromTheLeader(t *testing.T) {
 	}
 }
 
-// wholeScanBucket ensures the bucket name, in memory, on the connection of a bus client of its own
-// (bustest.HeldClient), closed when the test ends, so the deadlines the bus arms for the bucket
-// calls of the scans run on that client's clock, held to the test's give-up.
 func wholeScanBucket(t *testing.T, name string) bus.KeyValue {
 	t.Helper()
 	conn := bustest.HeldClient(t, testnats.URL(t)).Connection()
@@ -370,8 +361,6 @@ func runWholeScan(ctx context.Context, kv bus.KeyValue, filters []string, what s
 	return kvwatch.ScanFilteredKeys(kv, filters, what, kvwatch.ScanIdleTimeout, slog.Default(), visits.visit)
 }
 
-// leaveOut drops key only from the watch's initial delivery. The scan can still stop the real
-// watcher and drain all updates that follow the nil entry.
 type leaveOut struct {
 	jetstream.KeyValue
 	key string
@@ -405,8 +394,6 @@ func (k leaveOut) forward(watcher jetstream.KeyWatcher, err error) (jetstream.Ke
 	return &forwardedWatcher{KeyWatcher: watcher, updates: updates}, nil
 }
 
-// scanLeader records the keys the scan reads and can change the omitted key or fail its read.
-// It forwards reads through the plain handle so they do not reenter the wrapper.
 type scanLeader struct {
 	natsgo.KeyValue
 	plain      bus.KeyValue
@@ -432,8 +419,6 @@ func scanLeavingOut(kv bus.KeyValue, key string, beforeRead func() error) (bus.K
 	return bus.NewKeyValue(leader, leaveOut{KeyValue: kv.WatchHandle(), key: key}, kv.Streams()), leader
 }
 
-// seedScanMarkers sends paired puts and deletes on one connection so the server stores them in
-// order. Each batch is smaller than the async pending limit and is acknowledged before the next.
 func seedScanMarkers(t *testing.T, kv bus.KeyValue, count int) {
 	t.Helper()
 	const batchKeys = 128
@@ -470,10 +455,6 @@ func seedScanMarkers(t *testing.T, kv bus.KeyValue, count int) {
 
 const scanGetInboxPrefix = "_INBOX.scan_many_markers."
 
-// assertNoScanGets counts requests after a sentinel sent on the handle's connection. The server
-// echoes that connection's publishes in order, so when the sentinel arrives nats.go has already
-// queued every matching get the scan sent before it returned. The request's reply inbox identifies
-// the other row's gets on the shared bucket. A request with no recognized inbox still counts.
 func assertNoScanGets(t *testing.T, conn *natsgo.Conn, subs []*natsgo.Subscription, inbox string) {
 	t.Helper()
 	sentinels := make(chan *natsgo.Msg, 1)

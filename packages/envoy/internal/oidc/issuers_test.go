@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// twoIssuers starts two issuers, each publishing one key, and the set naming them first and
-// second, with no key-set spacing. The set is armed at the test's give-up (testwait.BoundArm), so
-// a slow runner is not taken for an issuer that never answered.
 func twoIssuers(t *testing.T) (set *IssuerSet, first, second *oidctest.Issuer, firstKey, secondKey *oidctest.Key) {
 	t.Helper()
 	first, second = oidctest.New(t), oidctest.New(t)
@@ -25,7 +22,6 @@ func twoIssuers(t *testing.T) (set *IssuerSet, first, second *oidctest.Issuer, f
 	return set, first, second, firstKey, secondKey
 }
 
-// reads is how often issuer's discovery document and key set have been read.
 func reads(issuer *oidctest.Issuer) [2]int {
 	return [2]int{issuer.DiscoveryRequests(), issuer.JWKSFetches()}
 }
@@ -80,8 +76,6 @@ func TestAnIssuerSetAnswersEachIssuersKey(t *testing.T) {
 	}
 }
 
-// setKeys is the issuer of set whose URL is url as a KeySource, read through the set
-// (IssuerSet.Key).
 type setKeys struct {
 	set *IssuerSet
 	url string
@@ -136,8 +130,6 @@ func TestAVerifierOverAnIssuerOfASetReadsItThroughTheSet(t *testing.T) {
 func TestAnIssuerSetBootsAndReadsTheRestInTheBackground(t *testing.T) {
 	set, first, second, _, _ := twoIssuers(t)
 	first.FailDiscovery(http.StatusServiceUnavailable)
-	// A failed read holds the next one back for discoveryRetrySpacing; on a clock of its own, the
-	// first issuer can be moved past it so Run reads at once rather than after its wait.
 	clock := newTestClock()
 	set.entries[0].keys.now = clock.Now
 	ctx := context.Background()
@@ -192,8 +184,6 @@ func TestAnIssuerSetSpacesTheRefreshOfAKeySetItHolds(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the discovered key set: %v", err)
 			}
-			// Every Key call finds the set past Lifetime + MinRefresh, so it reads the key set
-			// first and the set held is only ever the fallback.
 			keys.Lifetime, keys.MinRefresh = 0, 0
 			issuer.FailKeys(http.StatusServiceUnavailable)
 			before := issuer.JWKSFetches()

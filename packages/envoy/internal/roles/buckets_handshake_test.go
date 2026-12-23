@@ -67,7 +67,6 @@ func TestABucketsReadMadeDuringAHeldHandshakeSendsNothingAndItsOpenHoldsNoLock(t
 	}
 
 	conn := client.Connection()
-	// The client's own connect timeout, before the hold gives it the test's own.
 	connectTimeout := conn.Opts.Timeout
 	hold.HoldReconnectUntilEnded(t, conn)
 	opened := make(chan struct{}, 16)
@@ -81,10 +80,6 @@ func TestABucketsReadMadeDuringAHeldHandshakeSendsNothingAndItsOpenHoldsNoLock(t
 			_, err := buckets.RoleClaim(t.Context(), "reviewer")
 			return err
 		},
-		// Once the read's bound is armed, the row reads whether b.mu is free; then it moves the
-		// read's clock to that bound, and the read answers there. It moves the clock when b.mu is
-		// held too, so the read answers and the row reports errReadUnderLock, not a read that
-		// never answered.
 		func() error {
 			if err := testwait.InHelper("the move to the read's bound", fmt.Sprintf("the read's bound armed on the Buckets' clock at %s", bound.Format(time.RFC3339Nano)), func() bool {
 				armed = fake.Armed()
@@ -111,26 +106,18 @@ func TestABucketsReadMadeDuringAHeldHandshakeSendsNothingAndItsOpenHoldsNoLock(t
 		t.Fatal("a read of the role's claim began its bucket's open during the held handshake")
 	default:
 	}
-	// The bound the read armed lies within the client's own connect timeout, both read from where
-	// they are set: a read answers its caller before nats.go would end the attempt that holds it.
 	if limit := start.Add(connectTimeout); len(armed) == 0 || !armed[0].Before(limit) {
 		t.Fatalf("the read's bound is armed at %v, want it before %s, the client's connect timeout (%s) on: a read would wait out the attempt that holds it", armed, limit.Format(time.RFC3339Nano), connectTimeout)
 	}
 
 	openBucketHook.Store(nil)
 	hold.Release()
-	// The Buckets' fake is only moved once the client is connected again, so each read's one bound
-	// here is the shared wait's (testwait.Context), and a read nats.go refuses while it reconnects is
-	// read again.
 	ctx := testwait.Context(t)
 	testwait.Until(t, "the role's empty claim, once the hold was released", func() (string, bool) {
 		claim, err := buckets.RoleClaim(ctx, "reviewer")
 		return fmt.Sprintf("%+v, %v", claim, err), err == nil && claim.HolderSessionID == ""
 	})
 
-	// The open of a read made while the client is connected holds nats.go's lock from its start: it
-	// reads whether b.mu is free, takes the lock, and waits until the second caller has had its turn
-	// at b.mu, so that caller tries while the open has begun and its STREAM.INFO waits for the lock.
 	conn = client.Connection()
 	type openBegun struct {
 		free    bool
@@ -181,14 +168,10 @@ func TestABucketsReadMadeDuringAHeldHandshakeSendsNothingAndItsOpenHoldsNoLock(t
 				read <- err
 				return errNoOpen
 			}
-			// The open has begun with b.mu free and waits, behind nats.go's lock, for this caller: it
-			// takes b.mu now.
 			buckets.mu.Lock()
 			buckets.mu.Unlock()
 			return nil
 		},
-		// Once the second caller has had its turn, the read's bound is moved to: the read answers
-		// there, with the open still waiting for nats.go's lock.
 		func() error {
 			if _, err := testwait.ReceiveInHelper("the move to the read's bound", "the second caller's turn at b.mu", secondDone); err != nil {
 				return err

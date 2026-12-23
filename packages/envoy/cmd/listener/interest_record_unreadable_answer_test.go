@@ -58,8 +58,6 @@ func TestAnUnreadableInterestRecordIsAnsweredAsUnreadable(t *testing.T) {
 			t.Fatalf("register %s: %v", id, err)
 		}
 	}
-	// The listing answers the refilling 503 until the session copy has completed a read of its
-	// bucket, which says nothing about the record this test writes.
 	waitForSessions(t, sessions)
 	if _, err := registry.Upsert(store.Interest{SessionID: readable, MachineID: "test-machine", Dir: "/test/" + readable},
 		[]string{contracts.LegacyAgentSubject(readable), topic}); err != nil {
@@ -143,7 +141,6 @@ func TestAnUnreadableInterestRecordIsAnsweredAsUnreadable(t *testing.T) {
 	}
 }
 
-// warnLinesNaming is every WARN record in logs whose session_id is sessionID.
 func warnLinesNaming(logs string, sessionID string) []map[string]any {
 	var found []map[string]any
 	for _, line := range strings.Split(strings.TrimSpace(logs), "\n") {

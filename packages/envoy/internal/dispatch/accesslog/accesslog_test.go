@@ -24,10 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// lockedBuffer is a log sink a handler's goroutines may write while the test reads it.
 type lockedBuffer = logtest.Buffer
 
-// capture sends the default logger's lines to a buffer for the test's lifetime.
 func capture(t *testing.T) *lockedBuffer {
 	t.Helper()
 	logged := &lockedBuffer{}
@@ -35,7 +33,6 @@ func capture(t *testing.T) *lockedBuffer {
 	return logged
 }
 
-// line is the one access-log line logged holds.
 func line(t *testing.T, logged *lockedBuffer) string {
 	t.Helper()
 	lines := accesslogtest.Lines(logged.String())
@@ -117,8 +114,6 @@ func TestRequestStartEvidenceAcrossCutoff(t *testing.T) {
 		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/crossing", nil))
 	}()
 	<-entered
-	// The text logger's completion time has millisecond precision. Release the request
-	// one tick past the cutoff so the actual logged completion is unambiguously after it.
 	cutoff := time.Now().Truncate(time.Millisecond).Add(time.Millisecond)
 	timer := time.NewTimer(time.Until(cutoff.Add(time.Millisecond)))
 	<-timer.C
@@ -260,12 +255,10 @@ func TestTheLineSumsWhatItsTimingWasGivenFromEveryGoroutine(t *testing.T) {
 	}
 }
 
-// unwrapping is a writer layer that hands its writer on through Unwrap, as api's layers do.
 type unwrapping struct{ http.ResponseWriter }
 
 func (u unwrapping) Unwrap() http.ResponseWriter { return u.ResponseWriter }
 
-// hiding is a writer layer that hides what it wraps, as api.keyedAnswer does.
 type hiding struct{ http.ResponseWriter }
 
 // A request whose own context its client ended is marked closed through every layer that unwraps
@@ -370,7 +363,6 @@ func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
 	}
 }
 
-// writerWithoutReadFrom is a response writer with no ReadFrom of its own.
 type writerWithoutReadFrom struct {
 	header http.Header
 	body   bytes.Buffer
@@ -603,7 +595,6 @@ func TestTheInboxFieldsAreWrittenOnlyOnAPersonsSuccessfulRequestThatSetThem(t *t
 		NoteInboxGated(ctx, 0)
 		NoteInboxQuoted(ctx, 0)
 	}
-	// optional notes every field a read's line may carry beside the timings.
 	optional := func(ctx context.Context) {
 		NoteDirectSend(ctx, "message-1", "envelope-1")
 		NoteSearch(ctx, "0123456789abcdef", "keyword")
@@ -616,10 +607,8 @@ func TestTheInboxFieldsAreWrittenOnlyOnAPersonsSuccessfulRequestThatSetThem(t *t
 		status         int
 		note           func(context.Context)
 		panics, closed bool
-		// before are fields the line carries ahead of the Inbox fields, and want is the run of
-		// Inbox fields the line ends with; an empty want is none of the five.
-		before []string
-		want   string
+		before         []string
+		want           string
 	}{
 		{name: "a person's 200, every field set with zero counts", kind: KindUser, status: http.StatusOK,
 			note: func(ctx context.Context) { optional(ctx); every(ctx) },
@@ -724,8 +713,6 @@ func TestTheInboxFieldsAreWrittenOnlyOnAPersonsSuccessfulRequestThatSetThem(t *t
 	}
 }
 
-// timingResponseWriter keeps the headers of a 103 separately; httptest.ResponseRecorder treats
-// it as final. It also offers ReadFrom as the server's writer does.
 type timingResponseWriter struct {
 	*httptest.ResponseRecorder
 	early http.Header

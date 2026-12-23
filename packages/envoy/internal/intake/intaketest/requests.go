@@ -2,8 +2,6 @@
 
 package intaketest
 
-//ci:reads packages/envoy/scripts/fixtures/github/** GitHubFixture os.ReadFile of the fixture its caller names, at any depth
-
 import (
 	"bytes"
 	"net/http"

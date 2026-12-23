@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// decisionAtBlock is the decision of the view at block, or a failure naming the blocks the view
-// holds.
 func decisionAtBlock(t *testing.T, view issueDecisions, block string) displaymodel.Decision {
 	t.Helper()
 	blocks := make([]string, 0, len(view.Decisions))
@@ -112,8 +110,6 @@ func TestAnApproveOnlyTokenDecidesACredentialRequestAndDismissesNone(t *testing.
 				if broker.calls == before {
 					t.Errorf("the approve-only token's %s of a credential request asked the broker nothing: %d %s", state, response.Code, response.Body.String())
 				}
-				// /api/v1 relays the decision; /api/v2 reads the record the decision left (a lookup
-				// by the code) after it, so its last request to the broker is that read.
 				if version.prefix == approveV1.prefix && !strings.Contains(broker.lastBody, `"approver":"`+brokerTestPerson+`"`) {
 					t.Errorf("the broker's last request after the %s = %s; want the token's person %s as the approver", state, broker.lastBody, brokerTestPerson)
 				}

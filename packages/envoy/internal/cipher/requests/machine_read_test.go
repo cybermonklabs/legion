@@ -165,8 +165,6 @@ func TestPendingForApproverAvoidsSequentialScans(t *testing.T) {
 			if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_generic_plan"); err != nil {
 				t.Fatalf("force generic plan mode: %v", err)
 			}
-			// A prepared statement outlives the transaction on its pooled connection, so each
-			// statement is prepared under a name of its own.
 			if _, err := tx.Exec(ctx, "prepare "+statement.name+" ("+statement.types+") as "+statement.query); err != nil {
 				t.Fatalf("prepare pending query: %v", err)
 			}
@@ -255,7 +253,6 @@ func TestPendingForApproverLeavesOutARecordThatDoesNotVerify(t *testing.T) {
 		valid = append(valid, *req.RecordID)
 	}
 
-	// Twice, as the approval page's poll asks: the second list logs nothing new.
 	for range 2 {
 		rows, err := m.PendingForApprover(ctx, approver, PendingStates{})
 		if err != nil {
@@ -306,8 +303,6 @@ func TestPendingForApproverWarnsOnceAboutALeftOutRecordPastItsExpiry(t *testing.
 	m.Audience = "https://the-old-public-url.example"
 	request := signRequest(t, m, key, "login", "example-host")
 	m.Audience = current
-	// A machine login, which is pending while it carries no terminal event, so no sweep has to
-	// be held off for it to stay listed past its expiry.
 	body := record.Body{
 		Approver:        approver,
 		Enrollment:      record.Enrollment{Kind: "-", RuntimeID: "-"},

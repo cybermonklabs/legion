@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// stalledHolds is a lease pool whose every statement waits for its context to end and then fails
-// with the context's error, as a database that stops answering leaves a caller.
 type stalledHolds struct{}
 
 func (stalledHolds) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
@@ -32,7 +30,6 @@ func (stalledHolds) QueryRow(ctx context.Context, _ string, _ ...any) pgx.Row {
 	return stalledRow{err: ctx.Err()}
 }
 
-// stalledRow is the row stalledHolds answers once the read's context has ended.
 type stalledRow struct{ err error }
 
 func (r stalledRow) Scan(...any) error { return r.err }
@@ -49,9 +46,8 @@ func TestATryToTakeTheDurableEndsAtItsBound(t *testing.T) {
 	start := fakeIntakeClock().Now()
 	deadline := start.Add(time.Hour)
 	for _, row := range []struct {
-		name    string
-		options []IntakeOption
-		// hold and step are when the hold's read and the step before a take-over end, from start.
+		name       string
+		options    []IntakeOption
 		hold, step time.Duration
 	}{
 		{name: "production's bounds", hold: intakeHoldRenew, step: takeOverCallTimeout},
@@ -96,7 +92,6 @@ func TestATryToTakeTheDurableEndsAtItsBound(t *testing.T) {
 	}
 }
 
-// requireErrorLogged fails t unless logs hold a record at ERROR whose message is message.
 func requireErrorLogged(t *testing.T, logs func() []map[string]any, message string) {
 	t.Helper()
 	for _, record := range logs() {

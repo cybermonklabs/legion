@@ -36,8 +36,6 @@ func TestEachAskReadLooksItsCallerUpOnceARequest(t *testing.T) {
 		t.Fatalf("open the issue's ask: status=%d body=%s", opened.Code, opened.Body.String())
 	}
 	ask := decodeBody[model.Ask](t, opened).ID
-	// GET /api/v2/artifacts/{id}/asks lists a project document's asks alone: an issue's document
-	// is refused 400 ARTIFACT_LINKED.
 	document := createProjectDocument(t, asPerson, "ASKLOOK", "Runbook", "# Runbook\n")
 	onDocument := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/asks", map[string]any{
 		"question": "Which step first?", "actor": sessionActor(),
@@ -46,14 +44,11 @@ func TestEachAskReadLooksItsCallerUpOnceARequest(t *testing.T) {
 		t.Fatalf("open the document's ask: status=%d body=%s", onDocument.Code, onDocument.Body.String())
 	}
 
-	// A list answers its total and no id, and the read of one ask its id and no total, so each
-	// read's answer is held to both.
 	for _, read := range []struct {
 		route, target string
-		// total is how many asks the read lists, id the ask it reads, and which says what they are.
-		total int
-		id    string
-		which string
+		total         int
+		id            string
+		which         string
 	}{
 		{route: "GET /api/v2/asks", target: "/api/v2/asks", total: 2, which: "both open asks, the issue's and the document's"},
 		{route: "GET /api/v2/issues/{key}/asks", target: "/api/v2/issues/" + issue.Key + "/asks", total: 1, which: "the ask opened on " + issue.Key},
@@ -63,8 +58,6 @@ func TestEachAskReadLooksItsCallerUpOnceARequest(t *testing.T) {
 		t.Run(read.route, func(t *testing.T) {
 			counter.takeBatched()
 			response := countedGet(t, asPerson, read.target)
-			// Work the read detached runs on a context of the request's, so its statements are
-			// the read's own: they are counted once it has ended.
 			served.detached.Wait()
 			trips, batched := counter.takeBatched()
 			if response.Code != http.StatusOK {
@@ -78,8 +71,6 @@ func TestEachAskReadLooksItsCallerUpOnceARequest(t *testing.T) {
 				t.Fatalf("%s answered total %d and id %q, want %d and %q, %s: %s",
 					read.route, answer.Total, answer.ID, read.total, read.id, read.which, response.Body.String())
 			}
-			// A batch is one round trip of the statements it holds (roundTrips), so the
-			// statements are the round trips but each batch, and every statement a batch held.
 			statements := len(batched)
 			for _, trip := range trips {
 				if !strings.HasPrefix(trip, "batch of ") {

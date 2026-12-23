@@ -84,7 +84,7 @@ type Member struct {
 	Number int
 	Head   string
 	Rank   mergewindow.DeliveryRank
-	Lower  int // the member this pull request is stacked on, 0 for none
+	Lower  int
 }
 
 // LeftOut is one pull request of the window's admission list that a Group does not hold: its
@@ -240,20 +240,10 @@ type QueueEntry struct {
 
 // Store keeps the group and outcome records the bot's print loop reads and writes.
 type Store interface {
-	// RecordGroup locks and advances the repository's accepted judgement. Stale
-	// judgements are refused; new ones require a nonzero PassAt. Unchanged
-	// contents advance the marker without a row. A changed recheck of the
-	// held judgement takes fresh database time, ignoring the caller's PassAt.
 	RecordGroup(ctx context.Context, g Group) (bool, error)
-	// LastGroup answers the newest recorded judgement and its latest recheck.
 	LastGroup(ctx context.Context, repo string) (Group, bool, error)
-	// RecordOutcomes records each outcome once on its repository, number and head: an outcome
-	// already recorded for them stays as it was.
 	RecordOutcomes(ctx context.Context, outcomes []Outcome) error
-	// OutcomesBetween answers the outcomes of repo whose At falls in [from, to), in At order,
-	// oldest first.
 	OutcomesBetween(ctx context.Context, repo string, from, to time.Time) ([]Outcome, error)
-	// RecordRunCause inserts once on repository, run and attempt, answering whether inserted.
 	RecordRunCause(ctx context.Context, cause RunCause) (bool, error)
 }
 
@@ -308,25 +298,25 @@ const (
 // Staging keeps the built chain, pushes, recovery and verdict of one selected group.
 type Staging struct {
 	Repo           string
-	ID             uuid.UUID // UUIDv7, the staging component of each ref
+	ID             uuid.UUID
 	Group          uuid.UUID
-	HalfOf         uuid.UUID // uuid.Nil for none
+	HalfOf         uuid.UUID
 	BaseSHA        string
 	Members        []Member
-	SHA, Tree      string         // empty until built
-	Commits        []string       // one per member, in order
-	Pushes         []StagingPush  // ascending by N
-	Cancels        map[string]int // observed cancels by work
-	Retried        []string       // targets retried once
+	SHA, Tree      string
+	Commits        []string
+	Pushes         []StagingPush
+	Cancels        map[string]int
+	Retried        []string
 	Verdict        StagingVerdict
-	Halves         [][]int        // split halves by member number
-	ConsumedHalves []int          // one-based half ordinals retired or staged, persisted atomically
-	FirstFailure   FailureContext // written once, unchanged across retries
-	StartedAt      time.Time      // database time
-	StartedMode    string         // the mode it started under; empty for a row from before the mode was recorded
-	EndedAt        time.Time      // database time; zero while in flight
-	EndedMode      string         // the mode its verdict was written under; empty while none was, or for a row from before the mode was recorded
-	TestedAt       time.Time      // database time the run passed; zero for none
+	Halves         [][]int
+	ConsumedHalves []int
+	FirstFailure   FailureContext
+	StartedAt      time.Time
+	StartedMode    string
+	EndedAt        time.Time
+	EndedMode      string
+	TestedAt       time.Time
 	RefsDeletedAt  time.Time
 }
 
@@ -349,24 +339,22 @@ type StagingCooldown struct {
 // StagingPush is a persisted intent, written before the worker pushes its ref.
 type StagingPush struct {
 	N           int
-	Ref         string // automation/merge-bot/<ID>/<N>
+	Ref         string
 	Reason      string
-	IntendedAt  time.Time // database time
-	SentAt      time.Time // database time; zero before the worker answers
-	CompletedAt time.Time // database time of the first observed attempt-1 completion
-	Run         int64     // zero until found
+	IntendedAt  time.Time
+	SentAt      time.Time
+	CompletedAt time.Time
+	Run         int64
 	Retry       []RetryPair
 }
 
 // RetryPair is a failed target confirmed flaky at its complete input key, with its members.
 // merge_bot_staging_pushes.retry stores it under these exact keys; a renamed field must keep them.
 type RetryPair struct {
-	Target  string `json:"Target"`
-	Key     string `json:"Key"`
-	Members []int  `json:"Members"`
-	// PassedRun supplied an executed pass at this key on an earlier push of
-	// this same staging. Zero (including older JSON rows) proves nothing.
-	PassedRun int64 `json:"PassedRun,omitempty"`
+	Target    string `json:"Target"`
+	Key       string `json:"Key"`
+	Members   []int  `json:"Members"`
+	PassedRun int64  `json:"PassedRun,omitempty"`
 }
 
 // StagingLeft is one member's notice. Unknown notices come from staging members,
@@ -376,14 +364,14 @@ type StagingLeft struct {
 	Staging      uuid.UUID
 	Number       int
 	Head         string
-	IssueKey     string // empty for a pull request with no issue
+	IssueKey     string
 	Reason       string
-	Run          int64  // zero for a conflict
-	Test         string // failed target, cancelled works or conflicting files
-	Log          string // the failed build's log line of an own failure's target; empty for none
+	Run          int64
+	Test         string
+	Log          string
 	Detail       string
 	UnknownCount int
-	RetryAfter   time.Time // database-derived retry time for infrastructure endings
+	RetryAfter   time.Time
 }
 
 // StagingLeftTold is a departure with its persisted report state. A tell can have

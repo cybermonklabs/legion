@@ -12,18 +12,11 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// dispatchSeedGrantsByUID are the NATS seed's grants by uid, each with the ServiceAccount it
-// names.
 var dispatchSeedGrantsByUID = map[string]string{
 	"example-dispatch-nats-seed-uid-accessor":          "example-dispatch",
 	"example-dispatch-listener-nats-seed-uid-accessor": "example-dispatch-listener",
 }
 
-// withServiceAccountsAnsweringNoUID makes m answer the create of each ServiceAccount accounts
-// names, or of every ServiceAccount when it names none, with the registered inputs alone: metadata
-// and no uid. That is what pulumi-kubernetes' Create answers in a preview that cannot dry-run the
-// object (a namespace the same update creates, a cluster it cannot reach, server-side apply's
-// AlreadyExists), and what no API server answers in an update.
 func withServiceAccountsAnsweringNoUID(m *pulumitest.Mocks, accounts ...string) *pulumitest.Mocks {
 	computed := m.Computed
 	m.Computed = func(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
@@ -35,7 +28,6 @@ func withServiceAccountsAnsweringNoUID(m *pulumitest.Mocks, accounts ...string) 
 	return m
 }
 
-// previewDispatch previews args on m with the three providers a Dispatch program declares.
 func previewDispatch(t *testing.T, m *pulumitest.Mocks, args *gcp.DispatchArgs) error {
 	t.Helper()
 	m.Preview = true

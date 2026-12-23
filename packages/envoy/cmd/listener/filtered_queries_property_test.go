@@ -31,20 +31,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// filteredQueryCases is how many cases TestTheFilteredRoutesEqualTheListenersSubjectMatchOverTenThousandCases
-// runs, and filteredQueryLeastCases the fewest it passes with, so a walk that stops early fails
-// whatever its count says.
 const (
 	filteredQueryCases      = 10_000
 	filteredQueryLeastCases = 10_000
 )
 
-// The walk's shape: filteredQueryPool sessions its steps draw from; filteredQueryCrowd sessions
-// that follow every team topic, which come in at a fifth of the run and leave filteredQueryCrowdCases
-// cases later, so the cases between can answer more sessions than an ids query takes; and the
-// session registry's clock, moved filteredQueryClockStep at a time and at most
-// filteredQueryClockLimit in all, which keeps every registration short of the registry's one-hour
-// TTL (stalledSessionsRig) while it ages registrations across the live window and the gone horizon.
 const (
 	filteredQueryPool       = 60
 	filteredQueryCrowd      = 250
@@ -53,9 +44,6 @@ const (
 	filteredQueryClockLimit = 45 * time.Minute
 )
 
-// The words the walk's topics and subjects are made of: several projects and their issues, the
-// events of an issue, roles of a project and of none, the machines live rows name, and the words a
-// wildcard stands for in a subject.
 var (
 	filteredQueryProjects = []string{"ACME", "INFRA", "OPS"}
 	filteredQueryEvents   = []string{"created", "updated", "comment"}
@@ -108,11 +96,6 @@ func TestTheFilteredRoutesEqualTheListenersSubjectMatchOverTenThousandCases(t *t
 	sessions := sessionsHandler(d.registry, d.sessions, nil, nil)
 	const seed = 8474
 	t.Logf("filtered query seed: PCG(%d, 12)", seed)
-	// A session write and a raw bucket write are setup for the property, not tests of the JetStream
-	// request timeout or the nats.go KV's default 5 s. Give both the shared wait even under
-	// -timeout 0, when testwait.Context has no deadline. The raw bucket is opened through a
-	// JetStream context whose default wait is the same give-up, so the walk's Put on it also
-	// waits to it (the walk uses only Put on that handle).
 	giveUp := untilGiveUp(t)
 	writeCtx, cancelWrite := context.WithTimeout(testwait.Context(t), giveUp)
 	defer cancelWrite()
@@ -202,14 +185,12 @@ func TestTheFilteredRoutesEqualTheListenersSubjectMatchOverTenThousandCases(t *t
 		ran, matched, named, drew, listenerwire.MaxSessionQueryIDs)
 }
 
-// serveGet answers a GET of path from handler.
 func serveGet(handler http.Handler, path string) *http.Response {
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
 	return recorder.Result()
 }
 
-// decodeSessionRows decodes rows the sessions route sent (listedSessionRows), for a case's failure.
 func decodeSessionRows(t *testing.T, rows []json.RawMessage) []listenerwire.SessionInfo {
 	t.Helper()
 	decoded := make([]listenerwire.SessionInfo, len(rows))
@@ -221,7 +202,6 @@ func decodeSessionRows(t *testing.T, rows []json.RawMessage) []listenerwire.Sess
 	return decoded
 }
 
-// routeBody is the body handler answers a GET of path with, failing t unless it answers 200.
 func routeBody(t *testing.T, handler http.Handler, path string) []byte {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -232,16 +212,12 @@ func routeBody(t *testing.T, handler http.Handler, path string) []byte {
 	return recorder.Body.Bytes()
 }
 
-// jsonAnswer is the body a route that answers value 200 sends (writeJSON), so a route's body equals
-// it exactly when the route answered value.
 func jsonAnswer(value any) []byte {
 	recorder := httptest.NewRecorder()
 	writeJSON(recorder, http.StatusOK, value)
 	return recorder.Body.Bytes()
 }
 
-// rowsApart decodes body, the answer of GET path, and names how it differs from want, for a case's
-// failure.
 func rowsApart[T any](t *testing.T, path string, body []byte, want []T) string {
 	t.Helper()
 	var got []T
@@ -251,11 +227,6 @@ func rowsApart[T any](t *testing.T, path string, body []byte, want []T) string {
 	return fmt.Sprintf("GET %s answers %d rows, want %d: %s", path, len(got), len(want), firstRowApart(got, want))
 }
 
-// listedSessionRows splits body, the answer of GET path from the sessions route, into its rows as
-// sent and the session id each names, read from the row's first field, session_id
-// (listenerwire.SessionInfo): two rows are the same row exactly when their bytes are, as one encoder
-// wrote both. A route that answers `null` where it holds no row answers no list at all, which every
-// client reading its length would trip over, so it is refused here rather than read as an empty one.
 func listedSessionRows(t *testing.T, path string, body []byte) ([]string, []json.RawMessage) {
 	t.Helper()
 	var rows []json.RawMessage
@@ -277,7 +248,6 @@ func listedSessionRows(t *testing.T, path string, body []byte) ([]string, []json
 	return ids, rows
 }
 
-// firstRowApart names the first row at which got and want differ, for a case's failure.
 func firstRowApart[T any](got, want []T) string {
 	for i := range max(len(got), len(want)) {
 		var gotRow, wantRow any = "no row", "no row"
@@ -294,12 +264,6 @@ func firstRowApart[T any](got, want []T) string {
 	return "the rows are the same"
 }
 
-// filteredQueryWalk is the registry the property's cases run over, as a seeded walk changes it: the
-// interest rows it has written, by session id, as the routes answer them, and each session's last
-// registration stamp, which the routes answer as its last_seen; the listener it writes them
-// through, and that listener's interest bucket; and the session registry's clock, which it moves.
-// stamp numbers each row's updated_at. Every choice it makes reads rng, in an order no map
-// iteration decides, so one seed makes one walk.
 type filteredQueryWalk struct {
 	t        *testing.T
 	rng      *rand.Rand
@@ -313,30 +277,22 @@ type filteredQueryWalk struct {
 	stamp    int64
 }
 
-// pick is one of words.
 func (w *filteredQueryWalk) pick(words []string) string {
 	return words[w.rng.IntN(len(words))]
 }
 
-// poolSession is one of the walk's filteredQueryPool sessions.
 func (w *filteredQueryWalk) poolSession() string {
 	return fmt.Sprintf("ses_fq_%02d", w.rng.IntN(filteredQueryPool))
 }
 
-// issueKey is an issue of project.
 func (w *filteredQueryWalk) issueKey(project string) string {
 	return project + "-" + strconv.Itoa(1+w.rng.IntN(3))
 }
 
-// form is one of topic's forms (contracts.TopicForms).
 func (w *filteredQueryWalk) form(topic string) string {
 	return w.pick(contracts.TopicForms(topic))
 }
 
-// topic is a topic a session follows: an issue's event in either form, a wildcard over an issue in
-// either form, a whole project's issues, an event of any project's issues, a session's agent
-// subject or a role's subject in either form, a team topic or a wildcard over the team topics, a
-// wildcard over every topic or every Dispatch topic, or a GitHub repository's topics.
 func (w *filteredQueryWalk) topic() string {
 	project := w.pick(filteredQueryProjects)
 	switch w.rng.IntN(9) {
@@ -361,8 +317,6 @@ func (w *filteredQueryWalk) topic() string {
 	}
 }
 
-// row is a fresh interest row of sessionID: stopped one time in four and else live on one of
-// three machines, following one to four topics.
 func (w *filteredQueryWalk) row(sessionID string) listenerwire.Interest {
 	w.stamp++
 	item := listenerwire.Interest{SessionID: sessionID, Dir: "/fq/" + sessionID, UpdatedAt: w.stamp}
@@ -379,9 +333,6 @@ func (w *filteredQueryWalk) row(sessionID string) listenerwire.Interest {
 	return item
 }
 
-// put writes item to the interest bucket as another listener's registration or reaper writes it,
-// and reads it back through the listener's store, which caches the row it reads
-// (store.Registry.RefreshAt).
 func (w *filteredQueryWalk) put(item listenerwire.Interest) {
 	w.t.Helper()
 	raw, err := json.Marshal(item)
@@ -398,8 +349,6 @@ func (w *filteredQueryWalk) put(item listenerwire.Interest) {
 	w.rows[item.SessionID] = item
 }
 
-// remove deletes sessionID's interest row as the administrator's DELETE /v1/interests/<session_id>
-// does (store.Registry.Remove, forced).
 func (w *filteredQueryWalk) remove(sessionID string) {
 	w.t.Helper()
 	if _, err := w.d.registry.Remove(testwait.Context(w.t), sessionID, nil, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
@@ -411,11 +360,6 @@ func (w *filteredQueryWalk) remove(sessionID string) {
 	delete(w.rows, sessionID)
 }
 
-// register writes sessionID's registration, stamped by the session registry's clock, and records
-// that stamp as the session's last_seen (lastSeen): the registry stamps a registration with its
-// clock's millisecond (session.SessionRegistry.PutWithin), and after a removal it keeps the
-// session's final stamp for one TTL (session.SessionRegistry.LastSeen), longer than the walk's
-// clock moves (filteredQueryClockLimit), so a removal leaves the record as it is.
 func (w *filteredQueryWalk) register(sessionID string) {
 	w.t.Helper()
 	entry := session.SessionEntry{MachineID: "test-machine", Dir: "/fq/" + sessionID, Title: w.pick([]string{"writer", "reviewer"})}
@@ -425,9 +369,6 @@ func (w *filteredQueryWalk) register(sessionID string) {
 	w.lastSeen[sessionID] = w.clock.Now().UnixMilli()
 }
 
-// step moves the walk on: one to three of the pool's rows written afresh or removed, a
-// registration of a pool session one time in three, the removal of one one time in twenty, and the
-// session registry's clock moved on one time in 120 while it is short of its limit.
 func (w *filteredQueryWalk) step() {
 	w.t.Helper()
 	for range 1 + w.rng.IntN(3) {
@@ -453,13 +394,10 @@ func (w *filteredQueryWalk) step() {
 	}
 }
 
-// crowdSession is the ith of the sessions that follow every team topic.
 func crowdSession(i int) string {
 	return fmt.Sprintf("ses_fq_crowd_%03d", i)
 }
 
-// crowdIn writes the rows of filteredQueryCrowd sessions that follow every team topic beside topics
-// of their own, and registers every other one of them.
 func (w *filteredQueryWalk) crowdIn() {
 	w.t.Helper()
 	for i := range filteredQueryCrowd {
@@ -472,7 +410,6 @@ func (w *filteredQueryWalk) crowdIn() {
 	}
 }
 
-// crowdOut removes the rows crowdIn wrote.
 func (w *filteredQueryWalk) crowdOut() {
 	w.t.Helper()
 	for i := range filteredQueryCrowd {
@@ -480,7 +417,6 @@ func (w *filteredQueryWalk) crowdOut() {
 	}
 }
 
-// literal is a subject pattern matches: each "*" a word, and ">" one or two words.
 func (w *filteredQueryWalk) literal(pattern string) string {
 	var tokens []string
 	for token := range strings.SplitSeq(pattern, ".") {
@@ -498,11 +434,6 @@ func (w *filteredQueryWalk) literal(pattern string) string {
 	return strings.Join(tokens, ".")
 }
 
-// subject is the subject a case asks for, a published subject with no wildcard: three times in five,
-// one that a topic of a row the walk holds matches, in either of its forms; else an issue's event
-// in either form, an issue's event under a project that may not be its key's, a session's agent
-// subject or a role's subject in either form, a team topic, an issue's event with spaces around it,
-// or a topic nobody follows. While the crowd is in, half the subjects are team topics.
 func (w *filteredQueryWalk) subject(crowded bool) string {
 	if crowded && w.rng.IntN(2) == 0 {
 		return "notifications.team.squad-" + strconv.Itoa(1+w.rng.IntN(2))
@@ -531,9 +462,6 @@ func (w *filteredQueryWalk) subject(crowded bool) string {
 	}
 }
 
-// held is GET /v1/interests/'s answer as the walk holds it: every row the walk wrote, in session id
-// order, each with the last registration the session registry stamped for its session as its
-// last_seen (lastSeen), as the route reports it (lastSeenOf).
 func (w *filteredQueryWalk) held() []listenerwire.InterestRow {
 	rows := make([]listenerwire.InterestRow, 0, len(w.rows))
 	for _, sessionID := range slices.Sorted(maps.Keys(w.rows)) {
@@ -542,9 +470,6 @@ func (w *filteredQueryWalk) held() []listenerwire.InterestRow {
 	return rows
 }
 
-// scan is what GET /v1/interests/?subject= answers for subject, by a scan of every row the walk
-// holds (held): the rows with a topic one of whose forms (contracts.TopicForms) matches subject
-// under routing.Match, each with only those topics, in their stored order.
 func (w *filteredQueryWalk) scan(subject string) []listenerwire.InterestRow {
 	want := []listenerwire.InterestRow{}
 	for _, row := range w.held() {
@@ -562,7 +487,6 @@ func (w *filteredQueryWalk) scan(subject string) []listenerwire.InterestRow {
 	return want
 }
 
-// draw is listenerwire.MaxSessionQueryIDs of ids, in their order.
 func (w *filteredQueryWalk) draw(ids []string) []string {
 	chosen := w.rng.Perm(len(ids))[:listenerwire.MaxSessionQueryIDs]
 	slices.Sort(chosen)

@@ -245,8 +245,6 @@ func TestAPersonPodAccountIsRefusedThePodSessionRoute(t *testing.T) {
 		{"a token bound to the mapped account's pod", rig.MintAccountPodToken(t, personPodAccount, personPodUID, 20*time.Minute)},
 		{"a token of the mapped account bound to no pod", rig.MintAccountToken(t, personPodAccount, 20*time.Minute)},
 	}
-	// requireReleaseRefused fails t unless the release route refuses each mapped token 403
-	// PERSON_ACCOUNT naming the account; when says what the registrations are at the call.
 	requireReleaseRefused := func(when string) {
 		t.Helper()
 		for _, c := range mapped {

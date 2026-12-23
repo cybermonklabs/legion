@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// backfillRun is one deploy run the backfill fake serves, created at created.
 func backfillRun(id int64, created time.Time) map[string]any {
 	stamp := created.UTC().Format(time.RFC3339)
 	return map[string]any{
@@ -28,11 +27,6 @@ func backfillRun(id int64, created time.Time) map[string]any {
 	}
 }
 
-// backfillFake is GitHub's run listing and jobs endpoint for the deploy workflow, as GitHub serves
-// them: a created=A..B window's runs newest first, perPage at a time keyed on the request's page
-// (GitHub's page size, not the page size of githubapp.Client.ListWorkflowRuns, which a test cannot shrink),
-// with the window's whole count as total_count. It records every listing request's window and page
-// and every jobs request, and refuses a listing request with a rate limit while limit says so.
 type backfillFake struct {
 	t       *testing.T
 	runs    []map[string]any
@@ -91,7 +85,6 @@ func (f *backfillFake) list(w http.ResponseWriter, r *http.Request) {
 			inWindow = append(inWindow, run)
 		}
 	}
-	// Newest first, as GitHub lists a window.
 	slices.SortFunc(inWindow, func(a, b map[string]any) int {
 		return -compareStrings(a["created_at"].(string), b["created_at"].(string))
 	})
@@ -125,7 +118,6 @@ func (f *backfillFake) jobCalls() []int64 {
 	return slices.Clone(f.jobs)
 }
 
-// hourWindow is the created=A..B qualifier backfillRuns sends for the hour starting at start.
 func hourWindow(start time.Time) string {
 	return start.UTC().Format(time.RFC3339) + ".." + start.Add(time.Hour-time.Second).UTC().Format(time.RFC3339)
 }
@@ -159,8 +151,6 @@ func storedRunIDs(t *testing.T, reconcile *Reconcile) []int64 {
 	return ids
 }
 
-// startBackfill records the backfill step as begun over [through, beganAt], as backfillRuns does
-// on its first pass, for a test that needs a shorter walk than the 28-day window.
 func startBackfill(t *testing.T, reconcile *Reconcile, through, beganAt time.Time) {
 	t.Helper()
 	if err := StartBackfillProgress(t.Context(), reconcile.pool, backfillStep(DeliveryRunKindDeploy), runsProgressScope("acme/widgets", backfillWorkflow), through, beganAt); err != nil {
@@ -254,8 +244,6 @@ func TestBackfillRunsKeepsItsFailuresOutOfTheHealthState(t *testing.T) {
 	github.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
 		mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
 	})
-	// The regular step lists from 28 days ago in one window the fake answers empty; every one of
-	// the backfill's one-hour windows is refused.
 	github.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fdeploy.yml/runs", func(w http.ResponseWriter, r *http.Request) {
 		since, until, err := parseCreatedWindow(r.URL.Query().Get("created"))
 		if err != nil {
@@ -275,8 +263,6 @@ func TestBackfillRunsKeepsItsFailuresOutOfTheHealthState(t *testing.T) {
 		mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
 	})
 	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), NewAttributor())
-	// The pass runs at a moment the row names, on a whole second, so each stamp it writes reads
-	// back exactly.
 	pass := time.Now().UTC().Truncate(time.Second)
 	reconcile.clock = clocktest.New(pass)
 
@@ -406,7 +392,6 @@ func TestStartBackfillProgressRacesToOneRow(t *testing.T) {
 				errs[i] = StartBackfillProgress(ctx, pool, step, scope, starts[i].through, starts[i].beganAt)
 				wrote.Done()
 				wrote.Wait()
-				// Each reconcile reads the row back after starting, as backfillRuns does.
 				reads[i], _ = readBackfillProgress(ctx, pool, step, scope)
 			}()
 		}
@@ -466,7 +451,7 @@ func TestBackfillProgressIsNotRecreatedAfterASettingsChange(t *testing.T) {
 	if err := StartBackfillProgress(ctx, pool, step, scope, first.Add(-BackfillWindow), first); err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	seedDeliverySettings(t, ctx, pool) // PutSettings deletes every progress row.
+	seedDeliverySettings(t, ctx, pool)
 	if err := AdvanceBackfillProgress(ctx, pool, step, scope, first.Add(-BackfillWindow+time.Hour)); err != nil {
 		t.Fatalf("advance after the settings change: %v", err)
 	}

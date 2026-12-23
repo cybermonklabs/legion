@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// losingUpdateKV is a session bucket whose every conditional update loses, as to writers that keep
-// landing first; every other call is the bucket's own. It counts the updates it refused, and once
-// it has refused stop of them it ends the writer's context, so a write loop with no bound of its
-// own ends there.
 type losingUpdateKV struct {
 	nats.KeyValue
 	updates *atomic.Int64
@@ -27,7 +23,6 @@ func (kv losingUpdateKV) Update(string, []byte, uint64) (uint64, error) {
 	if kv.updates.Add(1) >= kv.stop {
 		kv.cancel()
 	}
-	// What nats.go v1.55.0 answers an Update over a revision another write moved.
 	moved := &nats.APIError{Code: 400, ErrorCode: nats.JSErrCodeStreamWrongLastSequence, Description: "wrong last sequence: 1"}
 	return 0, fmt.Errorf("%w: %w", moved, nats.ErrKeyRevisionMismatch)
 }
@@ -75,10 +70,6 @@ func TestAnEntryWriteStopsAfterABoundOfLostWrites(t *testing.T) {
 	}
 }
 
-// staleGetKV is a session bucket whose direct get of key answers stale, an entry the bucket has
-// since written over, as a copy of a replicated bucket that stays a write behind does; every other
-// call is the bucket's own, a read from the stream's leader (bus.KeyValue.GetLatestFromLeader)
-// among them, which does not go through this handle.
 type staleGetKV struct {
 	nats.KeyValue
 	key   string
@@ -187,7 +178,6 @@ func TestAnEntryWriteCarriesTheGapMarkOfTheEntryItReplaces(t *testing.T) {
 	}
 	writer.StopWatch()
 
-	// The mark lands after the writer's last read of the entry.
 	if err := marker.SetRepositoryGap(ctx, known, "mark-1", nil); err != nil {
 		t.Fatalf("mark %s: %v", known, err)
 	}
@@ -201,8 +191,6 @@ func TestAnEntryWriteCarriesTheGapMarkOfTheEntryItReplaces(t *testing.T) {
 		t.Fatalf("after a write over a copy that lacks the mark %s's stored entry is %+v, want the write's title and the mark another listener set", known, got)
 	}
 
-	// The mark is cleared after the writer's last read, which carried it: the writer's next
-	// write raises it no more, though the entry it writes says it is owed.
 	if err := marker.ClearRepositoryGap(ctx, known, "mark-1", nil); err != nil {
 		t.Fatalf("clear %s's mark: %v", known, err)
 	}
@@ -216,8 +204,6 @@ func TestAnEntryWriteCarriesTheGapMarkOfTheEntryItReplaces(t *testing.T) {
 		t.Fatalf("after a write over a copy that holds a cleared mark %s's stored entry is %+v, want the write's title and no mark", known, got)
 	}
 
-	// Another listener registered and marked a session the writer's copy holds nothing of, as a
-	// session that moves to the writer's listener is: the writer's first write keeps the mark.
 	if err := marker.Put(unknown, SessionEntry{MachineID: "listener-b"}); err != nil {
 		t.Fatalf("register %s on the other listener: %v", unknown, err)
 	}

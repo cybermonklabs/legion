@@ -19,8 +19,6 @@ import (
 // An ID token signed by another key under the published key id, while the set reads, is a verdict:
 // 403 SIGN_IN_UNVERIFIED with no Retry-After, and the status reports bad_signature.
 func TestASignInThroughAnUnreadableKeySetAnswersSignInUnavailableWithRetryAfter(t *testing.T) {
-	// A browser with no live session reads no record when it starts a sign-in, and no row's
-	// sign-in completes, so the record the sign-in returns to need not exist.
 	recordID := strings.Repeat("a", 64)
 	for _, row := range []struct {
 		name string
@@ -36,8 +34,6 @@ func TestASignInThroughAnUnreadableKeySetAnswersSignInUnavailableWithRetryAfter(
 		{"callback unreadable", func(t *testing.T, r *rig) ciphertest.Response {
 			b := r.browser(t)
 			authURL := b.StartSignIn(t, "/approve/"+recordID)
-			// The start read the provider's discovery document and no key set: the code flow
-			// reads its keys for the first ID token it checks, the callback's.
 			r.issuer.FailKeys(http.StatusServiceUnavailable)
 			return b.Get(t, b.Authorize(t, authURL, person(ada)))
 		}, http.StatusServiceUnavailable, "Sign-in unavailable", "", "5", "issuer_unreachable"},

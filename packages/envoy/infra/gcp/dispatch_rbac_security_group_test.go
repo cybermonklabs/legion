@@ -11,13 +11,8 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// exampleRbacSecurityGroup is the security group the tests set: gke-security-groups@ and a domain,
-// the one shape of name GKE takes for Google Groups for RBAC.
 const exampleRbacSecurityGroup = "gke-security-groups@example.com"
 
-// dispatchRbacSecurityGroupMode is one of the two modes that make the cluster rbacSecurityGroup
-// configures: its fixture, with the input unset; the run its program makes; and the providers that
-// program declares, which are all that registers when the component is refused.
 type dispatchRbacSecurityGroupMode struct {
 	name      string
 	args      func() *gcp.DispatchArgs
@@ -25,9 +20,6 @@ type dispatchRbacSecurityGroupMode struct {
 	providers []string
 }
 
-// dispatchRbacDefaultMode is the default mode, whose program declares the gcp, random and
-// tailscale providers, and dispatchRbacClusterOnlyMode is clusterOnly, whose program declares the
-// gcp provider alone (runDispatchClusterOnly).
 var (
 	dispatchRbacDefaultMode = dispatchRbacSecurityGroupMode{
 		name: "the default mode",
@@ -44,7 +36,6 @@ var (
 		run:       runDispatchClusterOnly,
 		providers: []string{gcpProviderType},
 	}
-	// dispatchRbacModes is both modes, for the tests that hold each to the same rule.
 	dispatchRbacModes = []dispatchRbacSecurityGroupMode{dispatchRbacDefaultMode, dispatchRbacClusterOnlyMode}
 )
 

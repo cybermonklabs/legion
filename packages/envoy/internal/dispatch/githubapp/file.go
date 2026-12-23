@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 )
 
-// mediaTypeObject asks the contents read for one object whatever the path holds. Under it GitHub
-// answers a file of over 1 MB with its size, the encoding "none" and no content, where its default
-// JSON answer refuses such a file outright, so a file past the bound is told by its size alone.
 const mediaTypeObject = "application/vnd.github.object+json"
 
 // File reads the file at path in owner/repo at commit sha with one contents read under an

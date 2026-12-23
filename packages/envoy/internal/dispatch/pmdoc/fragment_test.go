@@ -9,15 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// The shapes below were the browser balancer's own, one Go test per shape its suite covered,
-// when both readings of a cut snippet existed and had to agree. The browser's is gone with the
-// rest of its markdown parsing, so these are now the whole record of what a cut snippet must
-// come back as. They come from ts_headline with search.go's options (MaxWords=24, MinWords=12,
-// MaxFragments=1) run on a real Postgres.
-
-// balanced checks that balanceCutMarkdown balances fragment as want, and that the pieces it
-// answers are the bytes of fragment it kept: in order in both texts, each the fragment's own
-// bytes, and together the whole balanced text.
 func balanced(t *testing.T, fragment, want string) {
 	t.Helper()
 	got, kept := balanceCutMarkdown(fragment)
@@ -48,7 +39,6 @@ func TestASnippetCutAfterABoldSpanOpenedLosesOnlyTheDelimiterTheCutLeftOpen(t *t
 		"stop the deploy before the cut and report back** eleven",
 		"stop the deploy before the cut and report back eleven",
 	)
-	// The same for single emphasis, which CommonMark also leaves literal when unmatched.
 	balanced(t, "check this thing* before you report back", "check this thing before you report back")
 	balanced(t, "Please check *this thing before you report", "Please check this thing before you report")
 }
@@ -68,12 +58,8 @@ func TestADelimiterCommonMarkReadsAsLiteralStays(t *testing.T) {
 func TestATildeRunPairsOnlyWithACloserItsOwnLength(t *testing.T) {
 	t.Parallel()
 	balanced(t, "keep ~~a~ here", "keep a here")
-	// A run of three or more is literal text to GFM (the third marker ends the sequence), so the
-	// `~~` closer is the only delimiter here, and the cut is what took its opener.
 	balanced(t, "x ~~~a~~ y", "x ~~~a y")
-	// Runs that do pair are the author's, at either length.
 	balanced(t, "a ~~struck~~ and ~one~ here", "a ~~struck~~ and ~one~ here")
-	// A cut that took the closer leaves the opener to drop, as it does for `**`.
 	balanced(t, "report ~~struck text the cut", "report struck text the cut")
 }
 
@@ -99,9 +85,7 @@ func TestASnippetCutInsideALinkKeepsTheLinksWords(t *testing.T) {
 // mend, and the text comes back as it is.
 func TestACutLinkMendThatWouldJoinTwoRunsOfBackticksIsNoMend(t *testing.T) {
 	t.Parallel()
-	// A closed link's tail, `](y)`, between two code spans.
 	balanced(t, "`x`](y)`z` w", "`x`](y)`z` w")
-	// The `[` of a link whose destination the cut left open, between two code spans.
 	balanced(t, "`a`[`b`](c", "`a`[`b`](c")
 }
 
@@ -112,9 +96,7 @@ func TestACutLinkMendThatWouldJoinTwoRunsOfBackticksIsNoMend(t *testing.T) {
 // link's, and the mend takes it out.
 func TestACutLinkMendTakesNoBracketABackslashEscapes(t *testing.T) {
 	t.Parallel()
-	// The `[` of a link whose text the cut left open.
 	balanced(t, "alpha \\[ and beta", "alpha \\[ and beta")
-	// The `]` of a closed link's tail.
 	balanced(t, "alpha \\](https://x.io) and beta", "alpha \\](https://x.io) and beta")
 	balanced(t, "alpha \\\\[ and beta", "alpha \\\\ and beta")
 }
@@ -160,26 +142,14 @@ func TestALeftoverGoesWithTheRunOfBackticksTheCutOpened(t *testing.T) {
 // alone. Inside a code span a backslash is literal and escapes nothing.
 func TestACutReadsABackslashBeforeABacktickAsCommonMarkDoes(t *testing.T) {
 	t.Parallel()
-	// The escaped backtick opens no code span, so the `**` is a leftover. The last backtick then
-	// opens a span the cut took the closer of, and with no prose after it it goes too.
 	balanced(t, "\\`a **b` c", "\\`a b c")
 	balanced(t, "\\`a **b` c d", "\\`a b` c d")
-	// Two backslashes are one escaped backslash, which escapes nothing.
 	balanced(t, "\\\\`a **b` c", "\\\\`a **b` c")
-	// A run that starts with an escaped backtick opens with the rest, which the next run of their
-	// length closes, not the next run of the whole run's length.
 	balanced(t, "\\``a **b` c", "\\``a **b` c")
 	balanced(t, "\\```a`` **b``` c", "\\```a`` b c")
-	// The backslash inside `a\` escapes nothing, so the code span ends at its backtick and the
-	// `**` after it is a leftover.
 	balanced(t, "`a\\` **b c", "`a\\` b c")
-	// An escaped backtick at the fragment's end opens nothing, so it is no span the cut opened.
 	balanced(t, "foo \\`bar", "foo \\`bar")
-	// A run that starts with an escaped backtick and opens a span the cut took the closer of loses
-	// the backticks after the escaped one, which stays.
 	balanced(t, "x \\``dispatch-deploy.y", "x \\`dispatch-deploy.y")
-	// Here the backtick left would close the lone backtick before it, since the backslash escapes
-	// nothing inside a code span, and read the words between as code; so the run stays whole.
 	balanced(t, "x ` tick then a\\`` end", "x ` tick then a\\`` end")
 }
 
@@ -188,48 +158,29 @@ func TestACutReadsABackslashBeforeABacktickAsCommonMarkDoes(t *testing.T) {
 // read with the escaped character before it. A run of one escaped character is none.
 func TestACutReadsABackslashBeforeADelimiterAsCommonMarkDoes(t *testing.T) {
 	t.Parallel()
-	// The escaped `*` is no leftover, so the backslash still escapes it and not the backtick
-	// after it: the code span stays a code span.
 	balanced(t, "a\\*`b` c", "a\\*`b` c")
-	// The escaped `*` stays, so the backslash after it still escapes the backtick, and no code
-	// span opens there. The last backtick then opens a span the cut took the closer of, and with
-	// no prose after it it goes, as it does where an escaped backtick comes first; with prose
-	// after it the fragment comes back as it is.
 	balanced(t, "x\\*\\`y` z", "x\\*\\`y z")
 	balanced(t, "x\\*\\`y` z w", "x\\*\\`y` z w")
-	// The run after the escaped `*` is one `*`, which opens the emphasis its closer closes.
 	balanced(t, "\\**a* b", "\\**a* b")
-	// The escaped `_` is no leftover either, so the code span after it stays a code span.
 	balanced(t, "a\\_`b` c", "a\\_`b` c")
-	// The run after the escaped `~` is `~~`, the rest of it, where `~~~` would be literal text: it
-	// opens the strikethrough the `~~` after it closes.
 	balanced(t, "\\~~~a~~ b", "\\~~~a~~ b")
-	// Two backslashes are one escaped backslash, which escapes nothing, so the `*` is a leftover.
 	balanced(t, "a\\\\*b c", "a\\\\b c")
 }
 
-// U+E000 and U+E001, the first sentinel pair ts_headline writes around what a search matched
-// (searchSentinelLateralSQL in internal/dispatch/api/search.go), and CORE-1 as it marks a search
-// for CORE-1: word by word (webMarkedCore1).
 const (
 	snippetStart = "\uE000"
 	snippetStop  = "\uE001"
 	snippetCore1 = snippetStart + "CORE" + snippetStop + snippetStart + "-1" + snippetStop
 )
 
-// short is 25 words of no more than three letters, at none of which ts_headline starts or ends its
-// window (ShortWord, 3 by default), so a row's source can stand them around the match.
 const short = " w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25"
 
-// snippetText is one text node of a snippet's display read: its text without the sentinels, the
-// types of its marks, and the type of the node holding it.
 type snippetText struct {
 	text   string
 	marks  []string
 	parent string
 }
 
-// snippetTexts is every text node of markdown read for display, in document order.
 func snippetTexts(markdown string) []snippetText {
 	var texts []snippetText
 	var walk func(node *Node)
@@ -253,8 +204,6 @@ func snippetTexts(markdown string) []snippetText {
 	return texts
 }
 
-// snippetTextHolding is the text node of markdown's display read that holds word, and whether
-// there is one.
 func snippetTextHolding(markdown, word string) (snippetText, bool) {
 	for _, text := range snippetTexts(markdown) {
 		if strings.Contains(text.text, word) {
@@ -275,7 +224,6 @@ func TestASearchSnippetReadsAsTheSourceItQuotes(t *testing.T) {
 		check                        func(t *testing.T, snippet string)
 	}{
 		{
-			// ts_headline drops `Run` and the opening backtick, so CORE-1 alone read as prose.
 			name:     "a code span in a short body",
 			source:   "Run `CORE-1` locally please",
 			headline: snippetCore1 + "` locally please",
@@ -283,7 +231,6 @@ func TestASearchSnippetReadsAsTheSourceItQuotes(t *testing.T) {
 			check:    inCodeSpan("CORE-1"),
 		},
 		{
-			// The window starts inside the span; the balancer alone would drop its closing tick.
 			name: "a code span the window starts inside",
 			source: "Before you ship the change to the staging cluster for the platform team please run " +
 				"`make check --verbose --race --count one two three four five six seven eight nine ten CORE-1 locally` on a clean tree",
@@ -328,7 +275,6 @@ func TestASearchSnippetReadsAsTheSourceItQuotes(t *testing.T) {
 			check: readsText("dispatch://person/alice"),
 		},
 		{
-			// A short body's headline less its first word reads as the whole body again.
 			name:     "the first word dropped from a short body",
 			source:   "The release is blocked on CORE-99 until it lands",
 			headline: "release is blocked on " + snippetStart + "CORE" + snippetStop + snippetStart + "-99" + snippetStop + " until it lands",
@@ -337,7 +283,6 @@ func TestASearchSnippetReadsAsTheSourceItQuotes(t *testing.T) {
 			check: readsText("The release is blocked on CORE-99 until it lands"),
 		},
 		{
-			// The window starts on an indented line: the snippet keeps the lines' indentation.
 			name: "an indented code block",
 			source: "Run these on the build host when the deploy finishes.\n\n    step one alpha bravo charlie\n" +
 				"    step two delta echo foxtrot\n    step three golf hotel india\n    run gyroscope calibrate now\n" +
@@ -349,7 +294,6 @@ func TestASearchSnippetReadsAsTheSourceItQuotes(t *testing.T) {
 			check: inCodeBlock("gyroscope"),
 		},
 		{
-			// The window starts past the fence: the snippet puts the fence line back in front.
 			name: "a fenced code block",
 			source: "Run these on the build host when the deploy finishes.\n\n```sh\nstep one alpha bravo charlie\n" +
 				"step two delta echo foxtrot\nstep three golf hotel india\nrun gyroscope calibrate now\n" +
@@ -361,11 +305,6 @@ func TestASearchSnippetReadsAsTheSourceItQuotes(t *testing.T) {
 			check: inCodeBlock("gyroscope"),
 		},
 		{
-			// A blank line ends the block of HTML that `<details>` opens, so the fence under it
-			// opens a code block that the display read draws too, and the snippet is the code
-			// block's lines with the fence in front: the check that an answer draws as code only
-			// what its source does (TestASearchSnippetDrawsNoCodeBlockAFenceInsideHTMLDoesNotOpen)
-			// passes it. The headline is what PostgreSQL 18.7 answered for zqai.
 			name: "a fenced code block in a details block, after a blank line",
 			source: "<details>\n\n```\none two three four five six seven eight nine ten eleven twelve thirteen " +
 				"fourteen fifteen sixteen alpha zqai beta gamma seventeen eighteen nineteen twenty twentyone " +
@@ -379,8 +318,6 @@ func TestASearchSnippetReadsAsTheSourceItQuotes(t *testing.T) {
 			check: inCodeBlock("zqai"),
 		},
 		{
-			// The window starts inside a bold run: the widened cut is still a cut, and the
-			// balancer drops the closer whose opener it left out.
 			name: "a long body cut in the middle of prose",
 			source: "Some words open the comment before the bold part. **one two three four five six seven eight nine " +
 				"ten eleven twelve thirteen fourteen fifteen sixteen the new anchor build today** and then more words " +
@@ -430,9 +367,8 @@ func TestASearchSnippetReadsAHitInTheModeItsTextIsShownIn(t *testing.T) {
 	inComment := "Notes below.\n\n<!-- legion: " + marked + twenty
 	for _, test := range []struct {
 		name, source, headline string
-		// document and body are the snippet of a document's hit and of a body's.
-		document, body string
-		check          func(*testing.T, string)
+		document, body         string
+		check                  func(*testing.T, string)
 	}{
 		{
 			name:     "an indented code block after an HTML comment a body drops",
@@ -1179,8 +1115,6 @@ func TestASearchSnippetDrawsNoCodeBlockAFenceInsideHTMLDoesNotOpen(t *testing.T)
 	}
 }
 
-// codeTextsDrawn is each text the display read of markdown draws as code, without the sentinels:
-// each text of a code block, and each text an inline code mark marks.
 func codeTextsDrawn(markdown string) []string {
 	var codes []string
 	for _, text := range snippetTexts(markdown) {
@@ -1191,7 +1125,6 @@ func codeTextsDrawn(markdown string) []string {
 	return codes
 }
 
-// inCodeSpan checks that word reads as code text in an inline code mark, and is no link.
 func inCodeSpan(word string) func(*testing.T, string) {
 	return func(t *testing.T, snippet string) {
 		t.Helper()
@@ -1205,7 +1138,6 @@ func inCodeSpan(word string) func(*testing.T, string) {
 	}
 }
 
-// inLink checks that words read whole as the text of a link.
 func inLink(words string) func(*testing.T, string) {
 	return func(t *testing.T, snippet string) {
 		t.Helper()
@@ -1221,7 +1153,6 @@ func inLink(words string) func(*testing.T, string) {
 	}
 }
 
-// readsText checks that the snippet's text, read for display, holds words whole.
 func readsText(words string) func(*testing.T, string) {
 	return func(t *testing.T, snippet string) {
 		t.Helper()
@@ -1235,7 +1166,6 @@ func readsText(words string) func(*testing.T, string) {
 	}
 }
 
-// inCodeBlock checks that word reads inside a code block.
 func inCodeBlock(word string) func(*testing.T, string) {
 	return func(t *testing.T, snippet string) {
 		t.Helper()
@@ -1249,9 +1179,6 @@ func inCodeBlock(word string) func(*testing.T, string) {
 	}
 }
 
-// readsAsABody checks that the snippet's tree as a body hit's is read (DisplaySnippetJSON in
-// DisplayBody) holds no sentinel and no html node, and reads text with highlighted marked
-// (readHTMLSnippet).
 func readsAsABody(text string, highlighted []string) func(*testing.T, string) {
 	return func(t *testing.T, snippet string) {
 		t.Helper()
@@ -1270,7 +1197,6 @@ func readsAsABody(text string, highlighted []string) func(*testing.T, string) {
 	}
 }
 
-// readsNoBold checks that no text of the snippet is bold and none holds a `**` left over.
 func readsNoBold(t *testing.T, snippet string) {
 	t.Helper()
 	for _, text := range snippetTexts(snippet) {

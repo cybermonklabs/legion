@@ -37,7 +37,6 @@ func TestTheFiveMinuteReadsWaitAtMostFiveMinutesBetweenPasses(t *testing.T) {
 		t.Run(loop.name, func(t *testing.T) {
 			for _, tc := range []struct {
 				name string
-				// draw fixes the jitter's draw for its bound; nil keeps the loop's own.
 				draw func(n time.Duration) time.Duration
 			}{
 				{"control_no_jitter", func(time.Duration) time.Duration { return 0 }},
@@ -57,8 +56,6 @@ func TestTheFiveMinuteReadsWaitAtMostFiveMinutesBetweenPasses(t *testing.T) {
 							duty.RunJittered(ctx, loop.interval, func() bool { return false }, func(context.Context, time.Time) { passes.record() })
 						}()
 						synctest.Sleep(20 * loop.interval)
-						// Inline rather than woken_test.go's stop, so this file still names only
-						// what the comment above lists and runs against an older build.
 						cancel()
 						synctest.Wait()
 						select {

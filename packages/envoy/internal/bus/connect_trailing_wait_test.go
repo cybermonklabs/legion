@@ -58,9 +58,6 @@ func TestAConnectThatFailsEveryTryWaitsAfterItsLastAsBefore(t *testing.T) {
 				t.Fatalf("listen: %v", err)
 			}
 			t.Cleanup(func() { _ = listener.Close() })
-			// Each dial is recorded before its connection is closed, so before the connect sees that
-			// dial fail and arms the wait after it. The buffer holds one dial more than the connect
-			// may make, so an extra one is recorded rather than held at the accept.
 			dials := make(chan struct{}, connectTries+1)
 			go func() {
 				for {
@@ -88,8 +85,6 @@ func TestAConnectThatFailsEveryTryWaitsAfterItsLastAsBefore(t *testing.T) {
 			if _, err := returned.await(t, row.name+" to return once the wait after its last dial ended"); err == nil {
 				t.Fatalf("a %s of a server that closes every dial connected", row.name)
 			}
-			// Every dial was recorded before the connect returned, so a dial past connectTries is
-			// here now.
 			select {
 			case <-dials:
 				t.Fatalf("the connect dialled more than %d times", connectTries)
@@ -178,14 +173,6 @@ func TestTheRetryAfterAFailedFirstDialWaitsOnTheDialClock(t *testing.T) {
 	}
 }
 
-// closingDial is the URL of a listener of the row's own, with dials, on which it records each dial
-// it takes, and closeNext, which has the listener close the next dial it takes: it closes that one
-// and relays every other to an account of the row's own on the shared server (relayTo). The row
-// picks the dial by when it calls closeNext: a call before the constructor starts closes the
-// constructor's first dial, and a call once the constructor has returned closes the first dial
-// made after that, a replacement's. Each dial is recorded before the listener closes or relays it,
-// so before the connect sees that dial fail, and dials holds one dial more than a connect may make,
-// so an extra one is recorded rather than held at the accept.
 func closingDial(t *testing.T) (string, chan struct{}, func()) {
 	t.Helper()
 	server, err := url.Parse(testnats.URL(t))
@@ -218,7 +205,6 @@ func closingDial(t *testing.T) (string, chan struct{}, func()) {
 	return relayed.String(), dials, func() { closing.Store(true) }
 }
 
-// relayTo carries conn to the server at host and back until either side closes, then closes both.
 func relayTo(conn net.Conn, host string) {
 	defer conn.Close()
 	upstream, err := net.Dial("tcp", host)
@@ -233,23 +219,11 @@ func relayTo(conn net.Conn, host string) {
 	_, _ = io.Copy(conn, upstream)
 }
 
-// dialStep is one reading of callOnDialClock: whether the call has returned, or the waits pending on
-// its dial clock while it runs.
 type dialStep struct {
 	returned bool
 	armed    []time.Time
 }
 
-// callOnDialClock makes call, whose connect waits between its tries on dialClock (WithDialClock),
-// on a goroutine of its own (runCall), and returns what call returned once it has returned. Until
-// then it moves dialClock to each wait call arms on it, once call has armed it: the wait after each
-// failed dial, the last one included. So call makes every dial and waits out every wait it would
-// make on the wall clock, the row waits out none of them, and a constructor whose first dial a
-// loaded machine fails tries again rather than wait on a clock nothing moves. Each wait is
-// testwait's, so a call that neither returns nor arms a wait fails the row at the give-up, naming
-// what, rather than hang the test binary to its -timeout. dialClock must be a clock that only the
-// connect's waits between its tries run on: a client's own clock (WithClock) carries a start's read
-// limits and its hang guard too, which a move would fire early.
 func callOnDialClock[T any](t *testing.T, dialClock *clocktest.Fake, what string, call func() (T, error)) (T, error) {
 	t.Helper()
 	called := runCall(call)
@@ -291,8 +265,6 @@ func TestAReplacementDialWaitsBetweenItsTriesOnTheDialClock(t *testing.T) {
 		t.Fatalf("connect through a listener that relays every dial: %v", err)
 	}
 	t.Cleanup(func() { closeClient(t, client) })
-	// Each dial of the constructor's was recorded before it returned, so what is left is the
-	// replacement's from here.
 	for len(dials) > 0 {
 		<-dials
 	}

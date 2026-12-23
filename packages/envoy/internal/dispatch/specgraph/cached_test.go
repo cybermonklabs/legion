@@ -34,7 +34,6 @@ func TestARunThatGoTestReplaysFromItsCacheKeepsItsOutcome(t *testing.T) {
 		{"cached/first-mainline.jsonl", []string{mainline + "TestA could_not_run", mainline + "TestZ could_not_run"}},
 		{"cached/cached-mainline.jsonl", []string{mainline + "TestA could_not_run", mainline + "TestZ could_not_run"}},
 	})
-	// The form " [no tests to run]" holds no run, so it gives no entry.
 	if got := readReport(t, "cached/cached-norun.jsonl"); len(got) != 0 {
 		t.Errorf("ReadGoTestJSON(cached/cached-norun.jsonl) = %q, want no entry", outcomes(got))
 	}
@@ -63,8 +62,6 @@ func TestAReportCutBeforeItsPackagesEndReadsCouldNotRun(t *testing.T) {
 // it.
 func TestAPrintedCachedLineChangesNoOutcome(t *testing.T) {
 	t.Parallel()
-	// run is a report of package pkg where TestA prints line and passes, and then TestB prints
-	// nothing and passes.
 	run := func(pkg, line string) string {
 		test := func(name, printed string) string {
 			of := `"Package":"` + pkg + `","Test":"` + name + `"`

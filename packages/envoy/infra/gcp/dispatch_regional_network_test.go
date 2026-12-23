@@ -11,14 +11,8 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 )
 
-// dispatchResourceName is one registration of the component's, by its type and name.
 type dispatchResourceName struct{ typ, name string }
 
-// dispatchNetworkKept are the resources of the network half outside clusterOnly that register
-// whatever regionalNetwork says: the Network the component's own cluster and an existing one both
-// run on, and the private services range and peering the Cloud SQL instance takes its private
-// address through. dispatchNetworkRegional are the ones regionalNetwork decides: the Subnetwork,
-// Router and RouterNat in region. Each is named as the default golden holds it.
 var (
 	dispatchNetworkKept = []dispatchResourceName{
 		{networkType, "example-dispatch-network"},
@@ -32,7 +26,6 @@ var (
 	}
 )
 
-// existingClusterRegionalNetworkArgs is existingClusterArgs with regionalNetwork set to value.
 func existingClusterRegionalNetworkArgs(value bool) *gcp.DispatchArgs {
 	args := existingClusterArgs()
 	args.RegionalNetwork = pulumi.BoolRef(value)

@@ -1,11 +1,5 @@
 package main
 
-// edge_repositories_test.go holds the edge listener's GitHub rows on a real bus: which
-// repositories' events a session follows and receives, read from the broker's answer for its
-// token's projects (edge_repositories.go), how the answer's refresh, its failure and its case
-// decide that, and what a registration is told while no answer can be read. Each row runs under
-// the same edge-off control as the rows of edge_mode_test.go (edgeTestProjects).
-
 import (
 	"context"
 	"encoding/json"
@@ -83,7 +77,6 @@ func TestAnEdgeRefusesAnotherRepositorysEvents(t *testing.T) {
 		t.Fatalf("the session's first frame is %s, want acme/pub's: the event of acme/priv reached it", frames[0].item.Topic)
 	}
 	requireFrames(t, frames, pub)
-	// Nothing of acme/priv follows either: an agent message stored after both is the next frame.
 	rig.noneThroughMarker(t, standIn, sessionID)
 }
 
@@ -104,13 +97,11 @@ func TestARepositoryThatLeavesTheProjectStopsReachingTheEdge(t *testing.T) {
 	first := rig.storeGithubEvent(t, "acme/two", "pr.1")
 	requireFrames(t, standIn.receive(t, 1), first)
 
-	rig.tick(t) // Let the refresh loop read the full answer first, as in startFailedRemovalRun.
+	rig.tick(t)
 	rig.repositories.answer("PRIV", "acme/pub")
 	rig.tick(t)
 	left := rig.storeGithubEvent(t, "acme/two", "pr.2")
 	stays := rig.storeGithubEvent(t, "acme/pub", "pr.3")
-	// The frames go in stream order, so the event after it arriving first is the proof the one
-	// before it was not relayed.
 	frames := standIn.receive(t, 1)
 	if frames[0].item.EventID == left.EventID {
 		t.Fatalf("the acme/two event %s stored after acme/two left the answer reached the session", left.EventID)
@@ -190,7 +181,6 @@ func TestARepositoryGapOutlivesARelayRestart(t *testing.T) {
 	rig.repositories.failWith(http.StatusServiceUnavailable)
 	rig.clock.advance(edgeRepositoryAnswerLife + time.Second)
 	rig.storeGithubEvent(t, "acme/pub", "pr.1")
-	// One delivery after the settled agent frame rules out an ack-wait retry of the withheld event.
 	testwait.Eventually(t, "the edge to withhold the acme/pub event while no answer stands", func() bool {
 		return rig.withheld(t, "answer_unknown") >= 1
 	})
@@ -228,17 +218,11 @@ func TestARepositoryGapOutlivesAMoveToAnotherListener(t *testing.T) {
 	rig.repositories.failWith(http.StatusServiceUnavailable)
 	rig.clock.advance(edgeRepositoryAnswerLife + time.Second)
 	rig.storeGithubEvent(t, "acme/pub", "pr.1")
-	// The relay marks the entry before it acknowledges and counts the withheld event, so the row
-	// waits for both: the move below writes the entry over the marked one, as another listener's
-	// registration does.
-	// One delivery after the settled agent frame rules out an ack-wait retry of the withheld event.
 	testwait.Eventually(t, "the edge to withhold the acme/pub event and mark the session's entry", func() bool {
 		return rig.withheld(t, "answer_unknown") >= 1 && storedEdgeSessionEntry(t, rig, sessionID).RepositoryGap != ""
 	})
 	rig.requireSessionDeliveryCount(t, sessionID, 2)
 
-	// Another listener registers the session: its entry names that listener, so this one's relay
-	// stops and drops what its process noted.
 	moved := storedEdgeSessionEntry(t, rig, sessionID)
 	moved.MachineID = "another-listener"
 	if err := rig.deps.sessions.Put(sessionID, moved); err != nil {
@@ -276,10 +260,8 @@ func edgeConsumerInfo(t *testing.T, rig *edgeRig, sessionID string) *jetstream.C
 	return info
 }
 
-// awaitEdgeAckOnFirstDelivery settles the only published frame before another event is stored.
 func awaitEdgeAckOnFirstDelivery(t *testing.T, rig *edgeRig, sessionID string, seq uint64) {
 	t.Helper()
-	// A consumer delivery count of one rules out an ack-wait retry of the agent frame.
 	testwait.Until(t, "the first frame to be acknowledged", func() (uint64, bool) {
 		floor := edgeConsumerInfo(t, rig, sessionID).AckFloor.Stream
 		return floor, floor >= seq
@@ -287,13 +269,6 @@ func awaitEdgeAckOnFirstDelivery(t *testing.T, rig *edgeRig, sessionID string, s
 	rig.requireSessionDeliveryCount(t, sessionID, 1)
 }
 
-// awaitConsumerSettled waits for the server to take every ack of what sessionID's consumer has
-// delivered - the session's done for a frame, the relay's own for a GitHub event it withheld - and
-// then for the consumer's stored state (awaitSessionConsumerStored), before a row's registration
-// under a new delivery epoch restarts the relay at the ack floor. A restart that finds a delivery
-// still awaiting its ack deletes the consumer and creates it again at the floor, which sends the
-// withheld event once more, and a delete that soon after a delivery or an ack can meet the
-// consumer's state write still under way, which fails the create.
 func awaitConsumerSettled(t *testing.T, rig *edgeRig, sessionID string) {
 	t.Helper()
 	info, err := rig.consumers.Info(t.Context(), sessionID)
@@ -362,14 +337,11 @@ func TestAClearAfterAHandoverLeavesTheMarkOfALaterWithheldEvent(t *testing.T) {
 // cancellation on the frozen connection.
 func TestARelaysGapMarkWritesEndWhileTheSessionBucketDoesNotAnswer(t *testing.T) {
 	t.Parallel()
-	// A read with no caller deadline can wait this long on its own. The relay must give
-	// up sooner, even when the run it is writing for has no deadline.
 	if repositoryGapWriteTimeout >= bus.RequestTimeout {
 		t.Fatalf("repositoryGapWriteTimeout is %s, not under bus.RequestTimeout (%s): the relay's gap writes are bounded no tighter than a read with no deadline of its own", repositoryGapWriteTimeout, bus.RequestTimeout)
 	}
 	for _, stall := range []struct {
-		name string
-		// apply stalls the named step for sessionID and reports the leader read's context if stalled.
+		name  string
 		apply func(t *testing.T, rig *edgeRig, sessionID string) <-chan context.Context
 	}{
 		{"the entry's write", func(t *testing.T, rig *edgeRig, sessionID string) <-chan context.Context {
@@ -394,7 +366,6 @@ func TestARelaysGapMarkWritesEndWhileTheSessionBucketDoesNotAnswer(t *testing.T)
 			rig := newEdgeRigServing(t, edgeTestProjects(t), func(relay *sessionRelays) { relay.clock = fake })
 			const sessionID = "ses_edge_gap_unanswered"
 			requireStatus(t, rig.subscribe(t, rig.personToken(sessionID, "PRIV"), sessionID), http.StatusOK, "the registration")
-			// The clear reads the bucket only for an entry this listener's copy holds marked.
 			if err := rig.deps.sessions.SetRepositoryGap(t.Context(), sessionID, "an-earlier-mark", nil); err != nil {
 				t.Fatalf("mark %s's entry: %v", sessionID, err)
 			}
@@ -410,7 +381,6 @@ func TestARelaysGapMarkWritesEndWhileTheSessionBucketDoesNotAnswer(t *testing.T)
 				fake.AwaitArmedAt(t, what+"'s deadline", due)
 				var readCtx context.Context
 				if readStarted != nil {
-					// Each write makes one stalled read and returns on its error.
 					readCtx = testwait.Receive(t, what+"'s leader read to start", readStarted)
 				}
 				select {
@@ -419,8 +389,6 @@ func TestARelaysGapMarkWritesEndWhileTheSessionBucketDoesNotAnswer(t *testing.T)
 				default:
 				}
 				fake.Set(due.Add(time.Nanosecond))
-				// Set ends deadline contexts inline. The read must see the relay's deadline,
-				// regardless of when the goroutine that makes it runs again.
 				if readCtx != nil && readCtx.Err() == nil {
 					t.Fatalf("%s: the stream leader's read context was still live after the relay's deadline (%s)", what, repositoryGapWriteTimeout)
 				}
@@ -439,7 +407,6 @@ func TestARelaysGapMarkWritesEndWhileTheSessionBucketDoesNotAnswer(t *testing.T)
 		rig := newEdgeRigServing(t, edgeTestProjects(t), func(relay *sessionRelays) { relay.clock = fake })
 		const sessionID, earlierMark = "ses_edge_gap_frozen_leader", "an-earlier-mark"
 		requireStatus(t, rig.subscribe(t, rig.personToken(sessionID, "PRIV"), sessionID), http.StatusOK, "the registration")
-		// The clear reads the bucket only for an entry this listener's copy holds marked.
 		if err := rig.deps.sessions.SetRepositoryGap(t.Context(), sessionID, earlierMark, nil); err != nil {
 			t.Fatalf("mark %s's entry: %v", sessionID, err)
 		}
@@ -454,9 +421,6 @@ func TestARelaysGapMarkWritesEndWhileTheSessionBucketDoesNotAnswer(t *testing.T)
 			return bus.NewKeyValue(old.Legacy(), old.WatchHandle(), frozen)
 		})
 
-		// The fake clock's timeout context reports no deadline, so NewestFromLeader adds
-		// RequestTimeout beneath it. Canceling the run still reaches GetLastMsg through both
-		// contexts. A detached read instead returns its own deadline error.
 		cancelWrite := func(what string, write func(context.Context)) {
 			t.Helper()
 			runCtx, cancel := context.WithCancel(t.Context())
@@ -484,7 +448,6 @@ func TestARelaysGapMarkWritesEndWhileTheSessionBucketDoesNotAnswer(t *testing.T)
 		if len(lines) != 1 {
 			t.Fatalf("the relay logged %d clear warnings for %s, want 1", len(lines), sessionID)
 		}
-		// The logger records the wrapped error as a string.
 		loggedErr, _ := lines[0]["error"].(string)
 		if !strings.HasSuffix(loggedErr, ": "+context.Canceled.Error()) {
 			t.Errorf("the relay's clear logged error %q, want context.Canceled", loggedErr)
@@ -492,9 +455,6 @@ func TestARelaysGapMarkWritesEndWhileTheSessionBucketDoesNotAnswer(t *testing.T)
 	})
 }
 
-// stalledSessionEntryKV is stalledSessionGetKV whose conditional write of key does not answer
-// either until released is closed, as a bucket that stopped answering the entry's reads and
-// writes; every other call is the bucket's own.
 type stalledSessionEntryKV struct {
 	stalledSessionGetKV
 }
@@ -507,8 +467,6 @@ func (kv stalledSessionEntryKV) Update(key string, value []byte, last uint64) (u
 	return 0, errors.New("the session bucket's write of the entry never answered")
 }
 
-// stalledGapLeaderReadKV reports the context of a leader read for key. The read waits for
-// that context to end, without the fallback request timeout the real handle uses.
 type stalledGapLeaderReadKV struct {
 	natsgo.KeyValue
 	leader  bus.KeyValue
@@ -651,9 +609,6 @@ func TestARegistrationKeepsAGapMarkAnotherListenerSetSinceItsRead(t *testing.T) 
 	if cached, err := rig.deps.sessions.Get(sessionID); err != nil || cached.RepositoryGap != "" {
 		t.Fatalf("UNKNOWN: this listener's copy of %s's entry reads %+v (%v), not the entry without the mark, so the registration below is not made over a stale read", sessionID, cached, err)
 	}
-	// The registry stamps a registration on the harness's session clock at the millisecond, and
-	// that clock stands still until moved: one millisecond on, the second registration is stamped
-	// strictly after the first, as a heartbeat seconds later is.
 	rig.harness.sessionClock.Advance(time.Millisecond)
 
 	requireStatus(t, rig.subscribe(t, token, sessionID), http.StatusOK, "the registration after the other listener's mark")
@@ -700,9 +655,6 @@ func TestAWithheldEventIsGivenBackWhileTheSessionHasNoEntry(t *testing.T) {
 	})
 }
 
-// requireWithheldEventGivenBackUntilMarked is the give-back rows' body: the event withheld while
-// the session's entry cannot be marked (giveBackWithheldEvent) is given back and not counted, and is
-// marked, acknowledged and counted once after the entry is written whole again.
 func requireWithheldEventGivenBackUntilMarked(t *testing.T, sessionID string, spoil func(bucket natsgo.KeyValue, sessionID string) error) {
 	t.Helper()
 	rig := newEdgeRigServing(t, edgeTestProjects(t), shortenEdgeNakLadder)
@@ -716,7 +668,6 @@ func requireWithheldEventGivenBackUntilMarked(t *testing.T, sessionID string, sp
 	}
 
 	event.restore()
-	// Every delivery before the final ack must have an explicit NAK, not just an ack-wait retry.
 	testwait.Eventually(t, "the redelivered event to mark the entry and be acknowledged", func() bool {
 		return storedEdgeSessionEntry(t, rig, sessionID).RepositoryGap != "" && event.consumer().AckFloor.Stream >= event.seq
 	})
@@ -726,11 +677,6 @@ func requireWithheldEventGivenBackUntilMarked(t *testing.T, sessionID string, sp
 	}
 }
 
-// givenBackEvent is a withheld GitHub event the relay took while the session's entry could not be
-// marked (giveBackWithheldEvent): consumer reads the session's consumer now, seq is the event's
-// stream sequence, before is the consumer's delivered sequence before the event was stored, so
-// each delivery of the event moves it on by one, and restore writes the session's entry whole
-// again.
 type givenBackEvent struct {
 	consumer        func() *jetstream.ConsumerInfo
 	standIn         *sessionStandIn
@@ -741,13 +687,8 @@ type givenBackEvent struct {
 	requireAck      func(seq, attempt uint64)
 }
 
-// shortenEdgeNakLadder speeds up server redelivery without setting a limit on any wait.
 func shortenEdgeNakLadder(relay *sessionRelays) { relay.nakDelay = 20 * time.Millisecond }
 
-// watchEdgeNaks watches the relay's ACKs and NAKs without answering them. A marker on the relay's
-// connection follows every acknowledgment the relay has already sent. When the marker reaches
-// the observer, those acknowledgments are queued there, so a missing one fails without waiting
-// for redelivery.
 func watchEdgeNaks(t *testing.T, rig *edgeRig, sessionID string) (requireNakChain, requireAck func(uint64, uint64)) {
 	t.Helper()
 	conn := rig.harness.client.Conn
@@ -790,7 +731,7 @@ func watchEdgeNaks(t *testing.T, rig *edgeRig, sessionID string) (requireNakChai
 				continue
 			}
 			ack := *msg
-			ack.Reply = msg.Subject // Metadata reads the delivery's reply address.
+			ack.Reply = msg.Subject
 			meta, err := ack.Metadata()
 			if err != nil {
 				t.Fatalf("read the delivery named by acknowledgment %q: %v", msg.Subject, err)
@@ -831,7 +772,6 @@ func edgeGiveBacks(rig *edgeRig, sessionID string) int {
 	return rig.relays.givenBack[sessionID]
 }
 
-// awaitEdgeGiveBack waits for the relay's own record, then checks the NAK it actually sent.
 func awaitEdgeGiveBack(t *testing.T, rig *edgeRig, sessionID string, event givenBackEvent, count int) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%s's relay to record give-back %d", sessionID, count), func() (int, bool) {
@@ -841,13 +781,6 @@ func awaitEdgeGiveBack(t *testing.T, rig *edgeRig, sessionID string, event given
 	event.requireNakChain(event.seq, uint64(count))
 }
 
-// giveBackWithheldEvent registers sessionID at the edge to follow acme/pub. It stops the registry
-// watch and uses spoil to make the stored entry one the relay cannot mark, without changing
-// the listener's copy. It stores an acme/pub event while no repository answer stands.
-// The helper fails if the relay acknowledges the event. It returns only after it observes
-// the relay's first NAK and the server redelivers the event. The result carries the stand-in,
-// the event's stream sequence, the prior delivery count, and functions to read the consumer,
-// restore the entry, and check later NAKs (requireNakChain) or an ACK (requireAck).
 func giveBackWithheldEvent(t *testing.T, rig *edgeRig, sessionID string, spoil func(bucket natsgo.KeyValue, sessionID string) error) givenBackEvent {
 	t.Helper()
 	requireNakChain, requireAck := watchEdgeNaks(t, rig, sessionID)
@@ -876,7 +809,6 @@ func giveBackWithheldEvent(t *testing.T, rig *edgeRig, sessionID string, spoil f
 	rig.clock.advance(edgeRepositoryAnswerLife + time.Second)
 	before := consumer().Delivered.Consumer
 	rig.storeGithubEvent(t, "acme/pub", "pr.1")
-	// The relay's give-back record and its first wire NAK rule out an ack-wait retry.
 	info := testwait.Until(t, "the relay to give back or acknowledge the acme/pub event", func() (*jetstream.ConsumerInfo, bool) {
 		given := edgeGiveBacks(rig, sessionID)
 		info := consumer()
@@ -919,7 +851,6 @@ func TestAGivenBackEventIsLoggedOnceUntilItsSessionsEntryTakesAMark(t *testing.T
 		_, err := bucket.Put(sessionID, []byte(`{"machine_id":7}`))
 		return err
 	})
-	// Three relay records and three wire NAKs prove the give-backs, not just ack-wait deliveries.
 	awaitEdgeGiveBack(t, rig, sessionID, event, 2)
 	awaitEdgeGiveBack(t, rig, sessionID, event, 3)
 	if lines := edgeLogLines(rig.harness.logs.String(), "WARN", gaveBack); len(lines) != 1 || lines[0]["session_id"] != sessionID {
@@ -931,7 +862,6 @@ func TestAGivenBackEventIsLoggedOnceUntilItsSessionsEntryTakesAMark(t *testing.T
 	}
 
 	event.restore()
-	// Every delivery before the final ack must have an explicit NAK, not just an ack-wait retry.
 	testwait.Eventually(t, "the redelivered event to mark the entry and be acknowledged", func() bool {
 		return event.consumer().AckFloor.Stream >= event.seq
 	})
@@ -965,8 +895,6 @@ func TestARunOfGiveBacksEndsWhenAFreshAnswerRelaysTheEvent(t *testing.T) {
 		t.Fatalf("UNKNOWN: the first give-back logged %d WARN lines, want 1:\n%s", len(lines), rig.harness.logs.String())
 	}
 
-	// The broker answers again, and the refresh reads a fresh answer naming acme/pub, so the
-	// given-back event is relayed when it comes back, while the entry still takes no mark.
 	rig.repositories.failWith(0)
 	rig.tick(t)
 	testwait.Eventually(t, "the given-back event to be relayed and acknowledged", func() bool {
@@ -980,12 +908,9 @@ func TestARunOfGiveBacksEndsWhenAFreshAnswerRelaysTheEvent(t *testing.T) {
 		t.Errorf("the line that ends the run counts %v give-backs, want at least 1", ends[0]["given_back"])
 	}
 
-	// A second outage, the entry still taking no mark: its first give-back starts a new run. The
-	// event is delivered again only after its give-back, which logs at once.
 	rig.repositories.failWith(http.StatusServiceUnavailable)
 	rig.clock.advance(edgeRepositoryAnswerLife + time.Second)
 	rig.storeGithubEvent(t, "acme/pub", "pr.2")
-	// The second event's own first wire NAK precedes its redelivery; an ack-wait retry cannot supply it.
 	info := testwait.Until(t, "the relay to give back the second outage's event", func() (*jetstream.ConsumerInfo, bool) {
 		given := edgeGiveBacks(rig, sessionID)
 		info := event.consumer()
@@ -1022,13 +947,10 @@ func TestADropNoAnswerDecidedLeavesARunOfGiveBacksOpen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store a GitHub event that names no repository: %v", err)
 	}
-	// The first event's first two wire NAKs account for its redeliveries, not ack wait.
 	awaitEdgeGiveBack(t, rig, sessionID, event, 2)
 	testwait.Eventually(t, "the server to deliver the unnamed event and the given-back event's third delivery", func() bool {
 		return event.consumer().Delivered.Consumer >= event.before+4
 	})
-	// The relay handles the unnamed event before sending the later agent frame. Read the ACKs
-	// through a wire marker now, so a missing first-delivery ACK does not wait for ack wait.
 	rig.noneThroughMarker(t, event.standIn, sessionID)
 	event.requireAck(unnamed.Sequence, 1)
 	if got := rig.withheld(t, "not_in_project"); got != 1 {
@@ -1042,7 +964,6 @@ func TestADropNoAnswerDecidedLeavesARunOfGiveBacksOpen(t *testing.T) {
 	}
 }
 
-// nakAcker is a pulled message's answers whose NakWithDelay ends with err.
 type nakAcker struct{ err error }
 
 func (nakAcker) Ack() error                         { return nil }
@@ -1178,8 +1099,6 @@ func TestAnEdgeRefreshWaitsOutA503sRetryAfter(t *testing.T) {
 			if !rig.edgeOn() {
 				t.Fatal("this row tests an edge listener: ENVOY_EDGE_PROJECTS is set empty")
 			}
-			// The loop takes a tick only once its first read has ended, so every read the row
-			// counts from here on is a tick's.
 			rig.tick(t)
 			rig.repositories.replay(keySetOutage(t, row.retryAfter))
 			before := rig.repositories.calls.Load()
@@ -1256,8 +1175,6 @@ func TestAnEdgeRepositoriesRefusalRecordsTheUnrenewedClaims(t *testing.T) {
 	}
 }
 
-// edgeBrokerTransport answers each request the edge's repository reader sends with answer, on the
-// reader's own goroutine, as the broker would over the network.
 type edgeBrokerTransport func(*http.Request) (*http.Response, error)
 
 func (f edgeBrokerTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -1288,9 +1205,6 @@ func TestAnEdgeRefreshReadsEachProjectOnItsOwn(t *testing.T) {
 			}
 			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: io.NopCloser(strings.NewReader("{}")), Request: request}, nil
 		}
-		// This read waits for SLOW's to have begun, whichever order the reads start in, and then
-		// sees whether that one is still waiting. A read that ends before SLOW's begins, its
-		// time spent while the refresh runs one read at a time, saw no read beside it.
 		defer close(privRead)
 		select {
 		case <-slowEntered:
@@ -1369,8 +1283,6 @@ func TestAnEdgeRefreshLogsARunOfFailedReadsOnceAndItsEnd(t *testing.T) {
 		t.Errorf("the end of the run names project %v and failed_reads %v, want PRIV and 3", ends[0]["project"], ends[0]["failed_reads"])
 	}
 
-	// A reader whose first read fails holds no answer, so the project's GitHub events are
-	// withheld from that read on.
 	fresh, freshLogs, freshClock := newReader()
 	refusing.Store(true)
 	fresh.refresh(t.Context())
@@ -1381,8 +1293,6 @@ func TestAnEdgeRefreshLogsARunOfFailedReadsOnceAndItsEnd(t *testing.T) {
 	requireLoggedTime(t, warnings[0], "withheld_from", freshClock.Now())
 }
 
-// refusableReader is the edge's repository reader of PRIV on a clock of its own, logging to logs,
-// whose broker answers 503 while refusing holds and PRIV's answer of acme/pub otherwise.
 func refusableReader(refusing *atomic.Bool) (reader *edgeRepositories, logs *cmdtest.LockedBuffer, clock *listenerClock) {
 	logs = &cmdtest.LockedBuffer{}
 	clock = &listenerClock{now: time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)}
@@ -1447,9 +1357,7 @@ func TestAnEdgePruneLogsARunOfFailedRemovalsOnce(t *testing.T) {
 	const sessionID, two = "ses_edge_prune_failing", "notifications.github.acme.two.>"
 	token := rig.personToken(sessionID, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, sessionID, "notifications.github.acme.pub.>", two), http.StatusOK, "the registration")
-	// Let the loop read the full answer before giving it one that could make its prune succeed.
 	rig.tick(t)
-	// The pass the tick runs reads the answer that no longer names acme/two, after its own prune.
 	rig.repositories.answer("PRIV", "acme/pub")
 	rig.tick(t)
 
@@ -1532,10 +1440,6 @@ func TestARelaySocketLogsARunOfAnswerUnknownNaksOnceAndItsEnd(t *testing.T) {
 	}
 }
 
-// startFailedRemovalRun registers sessionID at an edge rig following acme/pub and acme/two.
-// The first tick waits for the loop's initial refresh to read the full answer, so the next
-// tick reads the reduced answer only after its prune. The prune with an ended context then
-// fails to remove acme/two and logs the first WARN of the session's run of failed removals.
 func startFailedRemovalRun(t *testing.T, sessionID string) *edgeRig {
 	t.Helper()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
@@ -1552,11 +1456,8 @@ func startFailedRemovalRun(t *testing.T, sessionID string) *edgeRig {
 	return rig
 }
 
-// edgeRowTwo is the topic of acme/two the removal-run rows follow, the repository that leaves.
 const edgeRowTwo = "notifications.github.acme.two.>"
 
-// requireRemovalRunEnd fails the test unless the next prune of rig logs exactly one end of
-// sessionID's run of failed removals, with why, and no removal.
 func requireRemovalRunEnd(t *testing.T, rig *edgeRig, sessionID, why string) {
 	t.Helper()
 	pruneEdgeInterests(t.Context(), rig.deps, "test-machine")
@@ -1570,8 +1471,6 @@ func requireRemovalRunEnd(t *testing.T, rig *edgeRig, sessionID, why string) {
 	}
 }
 
-// noneOutsideWhy is the why of a run of failed removals ended because no interest of the session
-// is outside its projects' repositories any more, whichever of the session and the answer changed.
 const noneOutsideWhy = "no interest of the session is outside its projects' repositories now"
 
 // A run of failed removals that ends with no removal is logged too: here the repository comes back
@@ -1663,8 +1562,6 @@ func TestAnEdgePruneLogsARunOfFailedListsOnceAndItsEnd(t *testing.T) {
 		t.Fatalf("connect bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	// The test's own server: its store creates the copied buckets it finds missing, as a
-	// fixture's does, since no listener creates one.
 	bustest.Fixture(client.Conn)
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
 	if err != nil {
@@ -1713,10 +1610,7 @@ func TestAnEdgePruneLogsARunOfFailedListsOnceAndItsEnd(t *testing.T) {
 func TestAHungRepositoryReadStillRenewsTheEdgeSession(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
-	// Let the initial repository refresh finish before replacing the route's reader. The rig
-	// does not refresh again unless the test sends another tick.
 	rig.tick(t)
-	// Keep the setup registration's deadline in the future even in the wall-clock control.
 	fake := clocktest.New(time.Now().Add(time.Hour))
 	rig.deps.clock = fake
 	const sessionID, pub = "ses_edge_hung_broker", "notifications.github.acme.pub.>"
@@ -1757,8 +1651,6 @@ func TestAnEdgeRepositoryReadReservesTimeBeforeTheEarlierDeadline(t *testing.T) 
 		t.Run(row.name, func(t *testing.T) {
 			rig := newEdgeRig(t)
 			rig.tick(t)
-			// The request uses a real context deadline on the fake clock's timeline. Seed the
-			// fake an hour ahead so that deadline cannot expire on the wall clock during the test.
 			start := time.Now().Add(time.Hour)
 			fake := clocktest.New(start)
 			rig.deps.clock = fake
@@ -1783,8 +1675,6 @@ func TestAnEdgeRepositoryReadReservesTimeBeforeTheEarlierDeadline(t *testing.T) 
 	}
 }
 
-// useHungEdgeRepositoryRead replaces only the registration route's reader, after the initial
-// refresh has finished. The broker stand-in returns only when the read's context ends.
 func useHungEdgeRepositoryRead(rig *edgeRig) {
 	reader := newEdgeRepositories("http://broker.example", listenerBrokerAccount(edgeAccountToken), rig.projects,
 		newEdgeWithheldCounter(metrics.New()), logging.New("test"))

@@ -89,8 +89,6 @@ func TestStatementsSplitsAtTheSemicolonsBetweenStatements(t *testing.T) {
 	}
 }
 
-// fakeClickHouse answers the runner's statements as a ClickHouse whose version table holds
-// recorded, and records each statement and whether the runner's lock was held when it came.
 type fakeClickHouse struct {
 	mu         sync.Mutex
 	recorded   string
@@ -120,7 +118,6 @@ func (f *fakeClickHouse) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// lock is a Lock that marks the fake's lock held around fn.
 func (f *fakeClickHouse) lock(ctx context.Context, fn func(context.Context) error) error {
 	f.mu.Lock()
 	f.held = true
@@ -183,8 +180,6 @@ func TestMigrateSendsEveryStatementWhileTheLockIsHeld(t *testing.T) {
 	}
 }
 
-// recordedRows is the version table's answer for migrations, each recorded as the runner records
-// it, with checksum's text for the checksum it applied.
 func recordedRows(migrations []pgmigrate.Migration, checksum func(pgmigrate.Migration) string) string {
 	var rows strings.Builder
 	for _, migration := range migrations {
@@ -276,7 +271,6 @@ func TestRunReturnsWhenItsContextEnds(t *testing.T) {
 	testwait.Receive(t, "Run to return once its context ended", done)
 }
 
-// noProjects is a boot snapshot of a Dispatch that holds no project.
 func noProjects(context.Context) ([]Visibility, error) { return nil, nil }
 
 // Once a run applies every migration, Run reads the boot snapshot and inserts each project's
@@ -379,8 +373,6 @@ func TestAClientAtAnAddressSendsEveryStatementThere(t *testing.T) {
 	}
 }
 
-// readerFile is the part of the reader's configuration the deployment and the store's tests rely
-// on.
 type readerFile struct {
 	Input struct {
 		Broker struct {
@@ -407,8 +399,6 @@ type readerFile struct {
 	} `yaml:"output"`
 }
 
-// readerVariables are the environment variables each form of the reader's configuration reads, as
-// its header, REFERENCE.md and the deployment name them.
 var readerVariables = map[string][]string{
 	"ReaderConfig": {
 		"LEGION_READER_CLICKHOUSE_ADDRESS",
@@ -590,7 +580,6 @@ func TestTheMigrationsMakeTheThreeRolesAndGrantTheBusWriterExactlyBusWriterGrant
 	}
 }
 
-// statementCode is statement without its comment lines, its words separated by one space each.
 func statementCode(statement string) string {
 	var code []string
 	for line := range strings.Lines(statement) {

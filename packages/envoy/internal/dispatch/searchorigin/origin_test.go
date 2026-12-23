@@ -11,21 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 )
 
-// long is 300 bytes of text a caller wrote, a three-byte character across byte 256, which the
-// request's line cuts (accesslog.Clip): an origin keeps the same cut of it.
 var long = strings.Repeat("a", 255) + "€" + strings.Repeat("b", 42)
 
-// latin1 is text a caller wrote that is not UTF-8, Latin-1's é (0xE9) where UTF-8 wants two bytes,
-// which an origin keeps as valid UTF-8 with U+FFFD in the byte's place (keptLatin1).
 const latin1, keptLatin1 = "dispatch/1.4.0 (caf\xe9)", "dispatch/1.4.0 (caf\uFFFD)"
 
-// longLatin1 is 300 bytes that are not UTF-8, 0xE9 at byte 255: U+FFFD, three bytes, takes its
-// place and then lies across byte 256, so the line's cut drops it and an origin keeps the 254
-// bytes before it (keptLongLatin1), valid UTF-8 within the bound.
 var longLatin1, keptLongLatin1 = strings.Repeat("a", 254) + "\xe9" + strings.Repeat("b", 45), strings.Repeat("a", 254)
 
-// request is a request of method to path that sends agent as its User-Agent, and none where agent
-// is empty, as a run's in-process call sends none.
 func request(method, path, agent string) *http.Request {
 	r := httptest.NewRequest(method, path, nil)
 	if agent != "" {
@@ -34,9 +25,6 @@ func request(method, path, agent string) *http.Request {
 	return r
 }
 
-// served is the origin read makes of r while a route serves it: r goes through accesslog.Handler,
-// which gives it the line the authentication layer names its caller on, and the handler notes
-// kind and id there, as that layer does (nothing where kind is empty), before read reads r.
 func served(r *http.Request, kind, id string, read func(*http.Request) searchorigin.Origin) searchorigin.Origin {
 	var origin searchorigin.Origin
 	accesslog.Handler(r.URL.Path, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
@@ -48,12 +36,10 @@ func served(r *http.Request, kind, id string, read func(*http.Request) searchori
 	return origin
 }
 
-// fromRoute reads a request as FromRoute does for route.
 func fromRoute(route searchorigin.Route) func(*http.Request) searchorigin.Origin {
 	return func(r *http.Request) searchorigin.Origin { return searchorigin.FromRoute(r, route) }
 }
 
-// fields are an origin's four fields, as its accessors read them.
 type fields struct{ source, callerKind, callerID, client string }
 
 func fieldsOf(origin searchorigin.Origin) fields {

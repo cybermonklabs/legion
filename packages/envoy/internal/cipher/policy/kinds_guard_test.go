@@ -28,9 +28,6 @@ func TestTheKindsRollbackGuardIsRefusedByTheMergeBaseAndIgnoredHere(t *testing.T
 			t.Fatalf("kindsguard_base_test.go records %q, but this broker and agent-secrets write %q: the golden records another string than the one written", base, head)
 		}
 	}
-	// The golden's loader registers no service, so it cannot show that no deployment's would
-	// accept the guard as one: BROKER_SERVICES holds every name to record.ValidService, which
-	// refuses it, in this release and at the merge base alike.
 	if record.ValidService(policy.KindsRollbackGuard) {
 		t.Fatalf("%q is a valid service name, so a deployment could register it and a broker before the kinds would read the guard as that service", policy.KindsRollbackGuard)
 	}

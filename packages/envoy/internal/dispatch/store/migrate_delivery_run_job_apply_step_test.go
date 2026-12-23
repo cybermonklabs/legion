@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// deliveryRunJobApplyStepVersion is the migration that adds the apply step a job was read for and
-// that step's conclusion (LEGION-761).
 const deliveryRunJobApplyStepVersion = 110
 
 // TestMigrationAddsTheJobApplyStep: a job stored before the migration reads back with both new

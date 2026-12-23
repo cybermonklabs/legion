@@ -32,8 +32,6 @@ func TestEachSubjectTypeIsHeldToItsIssuerAudienceAndExpiry(t *testing.T) {
 	stranger := oidctest.New(t)
 	strangerKey := stranger.PublishKey(t, "stranger-key")
 	now := time.Now()
-	// mint signs claims with the issuer the type trusts, or with the stranger under its own
-	// address when byStranger is set.
 	mint := func(trusted *oidctest.Issuer, key *oidctest.Key, claims map[string]any, byStranger bool) string {
 		if byStranger {
 			claims["iss"] = stranger.URL()

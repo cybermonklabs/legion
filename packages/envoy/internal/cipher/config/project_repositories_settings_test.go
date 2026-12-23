@@ -32,8 +32,6 @@ func TestProjectRepositoriesSettingsComeTogether(t *testing.T) {
 	if cfg.ProjectAccessURL != "" || cfg.ProjectAccessTokenFile != "" {
 		t.Fatalf("the repositories settings set the project access ones: URL %q, token file %q; want both empty", cfg.ProjectAccessURL, cfg.ProjectAccessTokenFile)
 	}
-	// A deployment's Dispatch inside its private network, reached over plain http by an address
-	// of that network, is taken as given.
 	private := validEnv()
 	private["BROKER_PROJECT_REPOSITORIES_URL"] = "http://10.90.0.19:8766"
 	private["BROKER_PROJECT_REPOSITORIES_TOKEN_FILE"] = "/var/run/secrets/dispatch-repositories/token"

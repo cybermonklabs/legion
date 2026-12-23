@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// sha256Head and sha256HeadOther are commits of a SHA-256 repository: 64 lowercase hex digits,
-// the head GitHub names for a pull request there.
 var (
 	sha256Head      = strings.Repeat("f6", 32)
 	sha256HeadOther = strings.Repeat("e7", 32)
@@ -126,7 +124,6 @@ func TestARowRefusedForGoodDropsTheSettlesMarksAndSaysSo(t *testing.T) {
 		t.Fatalf("the refused settle and the next pass logged %d refusals, want one", refusals)
 	}
 
-	// A refused round deletes the marks it read and no other: a mark written after the read stays.
 	rig.owe(t, rig.issue)
 	wroteAfter := false
 	rig.settler.hooks.afterMarks = func(issue string) {
@@ -308,8 +305,6 @@ func TestASettleThatStoresReleasesARefusedIssue(t *testing.T) {
 	}
 }
 
-// loggedAtError reports whether records hold an ERROR record of message whose attributes include
-// every key of want with its value.
 func loggedAtError(records *logtest.Recorder, message string, want map[string]string) bool {
 	for _, record := range records.Records() {
 		if record.Level != slog.LevelError || record.Message != message {
@@ -331,7 +326,6 @@ func loggedAtError(records *logtest.Recorder, message string, want map[string]st
 	return false
 }
 
-// recordLines is each record of records as its level, message and attributes, for a failure.
 func recordLines(records *logtest.Recorder) []string {
 	var lines []string
 	for _, record := range records.Records() {

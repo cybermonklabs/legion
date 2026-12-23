@@ -92,8 +92,6 @@ func TestAClaimOfARoleAnEarlierListenersSessionHeldSucceeds(t *testing.T) {
 			if _, err := rawRoles.Put(role, claim); err != nil {
 				t.Fatalf("store the claim of %s: %v", role, err)
 			}
-			// Subscribe gives every interest its session's own agent topic, so the role's topic is
-			// not the last one and removing it rewrites the interest rather than deleting it.
 			putInterest(t, rawInterests, Interest{SessionID: holder, MachineID: "earlier", Topics: []string{"notifications.agent." + holder, "notifications.role." + role}, UpdatedAt: registryClockStart.UnixMilli()}, nil)
 		}
 	})
@@ -121,9 +119,6 @@ func TestARegistryOverKeysOutsideTheNATSKeyAlphabetGoesOn(t *testing.T) {
 		bucket, key string
 		value       any
 	}
-	// open stores each entry, in order, by publishing it to the subject a put of its key goes to, as
-	// a direct bucket write does (no KV call names a key outside the alphabet), and opens the
-	// registry over them.
 	open := func(t *testing.T, entries ...stored) (*Registry, natsgo.KeyValue, natsgo.KeyValue) {
 		t.Helper()
 		return openRegistryOver(t, func(js natsgo.JetStreamContext, _, _ natsgo.KeyValue) {
@@ -167,8 +162,6 @@ func TestARegistryOverKeysOutsideTheNATSKeyAlphabetGoesOn(t *testing.T) {
 		}
 	})
 
-	// Removing every topic of a session releases each claim it holds, read from every key of the
-	// role bucket; bad:role is stored first, so a sweep that stops there never reaches reviewer.
 	t.Run("removing a session skips a claim it cannot read", func(t *testing.T) {
 		t.Parallel()
 		registry, _, _ := open(t, claim("bad:role", "ses_leaving"), claim("reviewer", "ses_leaving"), interest("ses_leaving"))
@@ -193,12 +186,6 @@ func TestARegistryOverKeysOutsideTheNATSKeyAlphabetGoesOn(t *testing.T) {
 	})
 }
 
-// openRegistryOver creates the interest and role buckets, has seed store entries in them directly,
-// as an earlier listener or a direct bucket write left them (js for a raw publish, the two bucket
-// handles for a put), and opens the registry over them. It returns the registry once its cache is
-// warm, with the two bucket handles. The registry's clock is a fake standing at
-// registryClockStart (WithClock), which nothing moves, so an entry seed stamps an hour before that
-// moment is past every allowance the reapers give it.
 func openRegistryOver(t *testing.T, seed func(js natsgo.JetStreamContext, rawInterests, rawRoles natsgo.KeyValue)) (*Registry, natsgo.KeyValue, natsgo.KeyValue) {
 	t.Helper()
 	conn, cleanup := connectNATS(t)

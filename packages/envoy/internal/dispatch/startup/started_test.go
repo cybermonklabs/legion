@@ -28,8 +28,6 @@ func TestMain(m *testing.M) {
 	os.Exit(storetest.MainEager(m))
 }
 
-// The two builds the fleet rolls between, and the relation kinds each writes as tuples: the two
-// lists differ, so an announcement naming one build with the other's kinds is told apart.
 const (
 	c1 = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
 	c2 = "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
@@ -40,41 +38,24 @@ var buildKinds = map[string][]string{
 	c2: {"anchored_to", "in_document", "mentions", "owned_by"},
 }
 
-// buildLists is what each build says it emits: C1 stands for a build of an earlier release, which
-// writes neither list, and C2 for a later build that publishes the kinds model.RecordEventTypes
-// lists and, unlike this release, adds a field to an existing event, so both of its lists are
-// non-empty. An announcement naming one build with the other's lists is told apart, and so is one
-// whose payload and row disagree.
 var buildLists = map[string]BuildLists{
 	c1: {},
 	c2: {Emits: model.RecordEventTypes, EmitsFields: []string{"result.recorded:observed"}},
 }
 
-// serving is the Deps of a process of build commit: it announces only that commit, with that
-// build's kinds and that build's lists.
 func serving(pool *store.Pool, publisher Publisher, commit string) Deps {
 	return Deps{Pool: pool, Publisher: publisher, Commit: commit, TupleKinds: func() []string { return buildKinds[commit] }, Lists: buildLists[commit]}
 }
 
-// recordingPublisher stands in for the bus client: it records every envelope it is asked to
-// publish while it is connected and not failing, and refuses the rest. A held publisher's
-// publishes answer only once release is called, as a stream's acknowledgement takes what time it
-// takes; a publish whose ctx ends first records nothing and returns ctx's error, as the bus client
-// sends nothing once its ctx has ended. A hanging publisher's publish never answers before its ctx
-// ends. A publisher made with entered closes it once its first publish has begun, counted as
-// running, so a test waits for that publish itself rather than for a span.
 type recordingPublisher struct {
-	// held, when set, holds every publish until release closes it.
-	held chan struct{}
-	// entered, when set, is closed by the next publish once running counts it, and then cleared.
+	held         chan struct{}
 	entered      chan struct{}
 	mu           sync.Mutex
 	disconnected bool
 	hanging      bool
 	failure      error
 	published    []contracts.Envelope
-	// running counts the publishes that have not returned.
-	running int
+	running      int
 }
 
 func (p *recordingPublisher) Connected() bool {
@@ -99,7 +80,7 @@ func (p *recordingPublisher) PublishReportingDuplicateWithin(ctx context.Context
 	}()
 	switch {
 	case hanging:
-		answered = nil // a nil channel never answers
+		answered = nil
 	case answered == nil:
 		answered = make(chan struct{})
 		close(answered)
@@ -124,7 +105,6 @@ func (p *recordingPublisher) hang(hanging bool) {
 	p.hanging = hanging
 }
 
-// release answers every held publish, and lets every later one answer at once.
 func (p *recordingPublisher) release() {
 	close(p.held)
 }
@@ -147,30 +127,22 @@ func (p *recordingPublisher) envelopes() []contracts.Envelope {
 	return append([]contracts.Envelope(nil), p.published...)
 }
 
-// connect sets whether the publisher reports a live connection.
 func (p *recordingPublisher) connect(connected bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.disconnected = !connected
 }
 
-// register registers a server process serving commit, and deregisters it when the test ends
-// unless the test has.
 func register(t *testing.T, database *store.Store, commit string) *processes.Registration {
 	t.Helper()
 	return registerOn(t, database, commit, nil)
 }
 
-// registerStopped registers a process serving commit whose heartbeat ticks on a clock nothing
-// moves, so its row stays as the registration wrote it, as a process killed without
-// deregistering leaves its row.
 func registerStopped(t *testing.T, database *store.Store, commit string) *processes.Registration {
 	t.Helper()
 	return registerOn(t, database, commit, clocktest.New(time.Now()))
 }
 
-// registerOn is register with the registration's heartbeat on heartbeats, the real clock where
-// it is nil.
 func registerOn(t *testing.T, database *store.Store, commit string, heartbeats *clocktest.Fake) *processes.Registration {
 	t.Helper()
 	keys, err := auth.ParseSigningKeys("startup-test-key")
@@ -198,7 +170,6 @@ func deregister(t *testing.T, registrations ...*processes.Registration) {
 	}
 }
 
-// announcement is one row of server_build_announcements.
 type announcement struct {
 	seq         int64
 	commit      string
@@ -230,11 +201,6 @@ func announcements(t *testing.T, database *store.Store) []announcement {
 	return all
 }
 
-// requireEnvelopes requires one announcement row per commit of commits, in that order, each
-// published and listing the kinds and the lists of the build it names, and the publisher to hold
-// exactly their envelopes, each the one Envelope builds from its row, whose payload carries the
-// row's lists: what a reader holds a build to is in the table and on the bus alike, and a row of a
-// build that writes no list leaves the member out of its payload.
 func requireEnvelopes(t *testing.T, database *store.Store, publisher *recordingPublisher, commits ...string) {
 	t.Helper()
 	got := publisher.envelopes()
@@ -384,10 +350,6 @@ func TestTwoAnnouncersAtOnceAnnounceAndPublishOnce(t *testing.T) {
 		New(serving(database.Pool, publisher, c1)),
 		New(serving(storetest.SecondProcess(t, database).Pool, publisher, c1)),
 	}
-	// Ends a pass only if a regression keeps it from ever returning. It ends at GiveUpAt, the
-	// moment at which every Receive and Returns below gives up too, so no wait is sure to fail
-	// first: where the context ends first, the pass returns, and the ctx.Err check once every pass
-	// has returned reports it.
 	ctx := testwait.Context(t)
 	start := make(chan struct{})
 	finished := make(chan int, len(announcers))
@@ -400,7 +362,6 @@ func TestTwoAnnouncersAtOnceAnnounceAndPublishOnce(t *testing.T) {
 	}
 	close(start)
 	testwait.Receive(t, "one process's publish of the announcement", entered)
-	// The holder's pass waits in its held publish, so the first pass to end is the other's.
 	other := announcers[testwait.Receive(t, "the first pass of the process whose publish is not held", finished)]
 	if running := publisher.inFlight(); running != 1 {
 		t.Fatalf("%d publishes in flight once the other process's first pass ended, want the held one", running)
@@ -473,7 +434,6 @@ func TestAPublishThatOutlivesItsBoundIsAbandoned(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	register(t, database, c1)
-	// Ends the hanging publish if a failure leaves it waiting for a bound the test never reached.
 	ctx := testwait.Context(t)
 
 	entered := make(chan struct{})
@@ -507,8 +467,6 @@ func TestAPublishThatOutlivesItsBoundIsAbandoned(t *testing.T) {
 	requireEnvelopes(t, database, publisher, c1)
 }
 
-// fixturePath is the server.started envelope this package's build publishes, shared with
-// packages/contracts, whose schema test reads it; the Legion daemon reads none of it.
 const fixturePath = "../../../../daemon/internal/intake/testdata/dispatch/server-started.json"
 
 // The envelope of announcement 7 of commit 0f1e2d3… at a fixed time, of a build that says what this

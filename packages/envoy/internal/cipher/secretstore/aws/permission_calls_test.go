@@ -1,7 +1,3 @@
-// Each AWS call the writer makes, the sign-in's own STS calls among them, and the permission each
-// needs: a refusal of that call that names its permission prints it, so a person knows which one
-// to ask for. The table is the one operate.md gives.
-
 package aws_test
 
 import (

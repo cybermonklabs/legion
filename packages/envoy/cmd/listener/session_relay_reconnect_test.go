@@ -37,9 +37,6 @@ func TestASessionRelayRestartsAtOnceWhenItsPullsConnectionReconnects(t *testing.
 	rig, fake, sessionID, standIn, held, floor := sessionWithAHeldFrame(t, "ses_relay_reconnect_")
 	agent := contracts.LegacyAgentSubject(sessionID)
 
-	// Three failed restarts raise this run's retry wait: it waits relayRetryFirst, then 2 s, then
-	// 4 s, each on the relay's fake clock, which the row moves to each wait's end, so the wait
-	// standing when the reconnect comes is 8 s.
 	failed := failCreates(t, rig, sessionID, 3)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
 	awaitCreateFailure(t, failed)
@@ -52,15 +49,9 @@ func TestASessionRelayRestartsAtOnceWhenItsPullsConnectionReconnects(t *testing.
 			awaitCreateFailure(t, failed)
 		}
 	}
-	// The fourth restart creates the consumer at the floor it read, and the relay pulls it: the
-	// message the session was holding comes again, and the session writes it this time, so the
-	// consumer's floor covers it and the restart after the reconnect sends it no third time.
 	requireFrames(t, standIn.receive(t, 1), held)
 	awaitAckState(t, rig.consumers, sessionID, 0, floor+1)
 
-	// The fake clock does not move from here on, so only a restart that waits out no retry
-	// backoff delivers the next message: one that waited the 8 s its earlier failures had raised,
-	// or even relayRetryFirst, would wait on the fake for good.
 	if err := rig.deps.consumers.consumers.ForceReconnect(); err != nil {
 		t.Fatalf("reconnect the session-consumer connection in place: %v", err)
 	}
@@ -68,8 +59,6 @@ func TestASessionRelayRestartsAtOnceWhenItsPullsConnectionReconnects(t *testing.
 	requireFrames(t, standIn.receive(t, 1), item)
 }
 
-// interestsUnread is the line a relay restart writes when it could not read the session's stored
-// topics (sessionRelays.storedFilter).
 const interestsUnread = "session relay could not read the session's interests"
 
 // The restart a reconnect of the session-consumer connection starts waits for the main
@@ -110,12 +99,6 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	first, firstSeq := rig.storeEvent(t, agent)
 	requireFrames(t, standIn.collect(t, 1, 10*time.Second), first)
-	// The session's done reply reaches the relay on the session-consumer connection, and the relay
-	// acks the frame with a publish on that connection that waits for no answer (onReply,
-	// bus.sessionAck). Until the server holds that ack, the reconnect below can lose the reply or the
-	// ack with the connection: the restart then finds the message awaiting an ack and sends it again
-	// from the floor, the at-least-once resend a session dedupes, and this row would read that resend
-	// in place of the message stored during the cut (#10275's run 50266726028).
 	awaitAcked(t, rig.consumers, sessionID, firstSeq)
 	waitFor(t, "the relay's restart to have let go of its turn", func() bool { return len(rig.relays.restarts) == 0 })
 
@@ -126,8 +109,6 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 	if err := rig.deps.consumers.consumers.ForceReconnect(); err != nil {
 		t.Fatalf("reconnect the session-consumer connection in place: %v", err)
 	}
-	// The restart returns for the main connection's loss before entering this wait, holding
-	// neither its turn nor the session's lock.
 	testwait.Receive(t, "the relay to wait after its restart lost the main connection", waiting)
 	infoCtx, cancelInfo := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelInfo()
@@ -147,8 +128,6 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 		rig.deps.consumers.locks.lock(sessionID)()
 	})
 
-	// Stored while the main connection is down, by a connection of the test's own: only the
-	// restart's pull can deliver it.
 	direct := testnats.Connect(t, url)
 	t.Cleanup(direct.Close)
 	js, err := direct.JetStream(testnats.MaxWait(t))
@@ -168,8 +147,6 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 	}
 	reconnectedAt := time.Now()
 	frame := standIn.collect(t, 1, 10*time.Second)[0]
-	// Read when collect hands the frame on, which is no earlier than its arrival, so the bound
-	// below holds a late frame no less than an arrival stamp would.
 	took := time.Since(reconnectedAt)
 	requireFrames(t, []relayedFrame{frame}, second)
 	if took > 500*time.Millisecond {
@@ -216,21 +193,14 @@ func TestAMessageStoredAfterAnInPlaceReconnectReachesTheSessionAtOnce(t *testing
 		t.Run(string(mode), func(t *testing.T) {
 			giveUp := testwait.Context(t)
 			url := testnats.URL(t)
-			// The session-consumer connection goes through the proxy. The listener's main
-			// connection, the test's view of the session consumers, the session's stand-in and the
-			// test's reads of the server's subscriptions reach the server directly.
 			link := testnats.StartProxy(t, url)
 			direct := testnats.Connect(t, url)
 			if mode == consumernames.ModeFresh {
-				// The fresh mode names each session's consumer through the selection bucket, which
-				// the operator's create-bucket makes before a listener in that mode starts.
 				if _, err := consumernames.CreateSessionBucket(giveUp, direct, bus.ConnRequester{Conn: direct}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 					t.Fatalf("create the selection bucket: %v", err)
 				}
 			}
 			client := relayRigClient(t, url, bus.WithConsumerNames(mode))
-			// The client of the session-consumer connection, through which the test reads the
-			// client id the server gave the old connection.
 			var consumersClient *bus.Client
 			dial := []bus.ConnectOption{bus.WithStartCheck(func(c *bus.Client) error {
 				consumersClient = c
@@ -252,13 +222,8 @@ func TestAMessageStoredAfterAnInPlaceReconnectReachesTheSessionAtOnce(t *testing
 			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 			first, firstSeq := rig.storeEvent(t, agent)
 			requireFrames(t, standIn.receive(t, 1), first)
-			// The session wrote the first message, so nothing awaits an ack when the relay's
-			// restart reads the consumer.
 			awaitAcked(t, rig.consumers, sessionID, firstSeq)
 
-			// The relay's pull request for the consumer, sent as the relay started, stands at the
-			// server: the old pull request, sent on the old connection and answered on the old
-			// pull's inbox.
 			before := readConsumer()
 			var oldPull testnats.PullRequest
 			for _, pull := range link.Traffic().PullRequests {
@@ -280,8 +245,6 @@ func TestAMessageStoredAfterAnInPlaceReconnectReachesTheSessionAtOnce(t *testing
 			if err := rig.deps.consumers.consumers.ForceReconnect(); err != nil {
 				t.Fatalf("reconnect the session-consumer connection in place: %v", err)
 			}
-			// The store point: the relay's first pull request for the session on the new
-			// connection, the last act of its restart, whatever the restart did to the consumer.
 			pulls := "$JS.API.CONSUMER.MSG.NEXT." + bus.Stream + "."
 			restartPull := testwait.UntilChanged(t, fmt.Sprintf("the relay of session %s to send a pull request on a new session-consumer connection after the in-place reconnect", sessionID), func() (testnats.PullRequest, bool, <-chan struct{}) {
 				traffic := link.Traffic()
@@ -308,8 +271,6 @@ func TestAMessageStoredAfterAnInPlaceReconnectReachesTheSessionAtOnce(t *testing
 				t.Logf("the restart replaced the consumer %s, created %s, with %s, created %s", before.Name, before.Created.Format(time.RFC3339Nano), after.Name, after.Created.Format(time.RFC3339Nano))
 			}
 
-			// keptToOldInbox counts the stream messages the server sent to the old pull's inbox on
-			// the old connection after its client had gone.
 			keptToOldInbox := func(traffic testnats.Traffic) int {
 				kept := 0
 				for _, delivery := range traffic.KeptDeliveries {
@@ -334,8 +295,6 @@ func TestAMessageStoredAfterAnInPlaceReconnectReachesTheSessionAtOnce(t *testing
 				}
 				select {
 				case frame = <-standIn.frames:
-					// A frame that the timer raced, received once the ack wait had passed, is the
-					// redelivery the ack wait made, not the message sent before it.
 					sent, waiting = time.Now().Before(deadline), false
 				case <-traffic.Changed:
 				case <-ackWait.C:

@@ -29,7 +29,6 @@ func TestFlakyRecordLookupFetchesOnlyTheNewestRelevantProducer(t *testing.T) {
 	_, client := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/" + repo + "/actions/artifacts":
-			// Listing order is deliberately oldest first. Its producer cannot affect the cutoff.
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "artifacts": []any{mainRecordArtifact(1, 10, "2026-12-08T23:59:59Z", zipped), mainRecordArtifact(2, 20, "2026-12-09T02:00:00Z", zipped)}})
 		case "/repos/" + repo + "/actions/runs/10", "/repos/" + repo + "/actions/runs/20":
 			id := int64(20)
@@ -135,7 +134,6 @@ func TestFlakyRecordRechecksProducerConclusionWithCachedBytes(t *testing.T) {
 
 func TestFlakyRecordByteCacheEvictsBeforeExceedingItsBound(t *testing.T) {
 	t.Parallel()
-	// Two 9 MiB records cannot both stay in the 16 MiB cache. Padding remains valid JSON.
 	data := append(recordFixture(t), bytes.Repeat([]byte(" "), 9<<20)...)
 	zipped := stagingZip(t, "main-record.json", data)
 	var artifact atomic.Int64

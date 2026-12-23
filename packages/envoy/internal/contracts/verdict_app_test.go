@@ -6,8 +6,6 @@ import (
 	"github.com/sjawhar/envoy/checknames"
 )
 
-// The verdict App's id and GitHub Actions' App's, as the text of the numbers GitHub's own JSON
-// carries them as.
 const (
 	verdictApp = "5341240"
 	actionsApp = "15368"

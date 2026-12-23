@@ -61,8 +61,6 @@ func TestARefreshWhoseAnswerIsLostAfterItCommitsLeavesTheClaimUnknownUntilRead(t
 			sender.mu.Unlock()
 			served.mentions = sender
 
-			// No outbox runs, so the issue's earlier events stay unsent and the comment's send
-			// parks under the claim its first try took, its timer left to the test.
 			issue := createInteractionIssue(t, handler, "TEST", "A refresh whose answer is lost", "before")
 			comment := postMentionOfS1(t, handler, issue.Key, "the parked one")
 			testwait.Receive(t, "the parked send's timer", timers)
@@ -119,8 +117,7 @@ func TestARefreshWhoseAnswerIsLostAfterItCommitsLeavesTheClaimUnknownUntilRead(t
 func TestALostRefreshNeverRevivesALapsedClaim(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// outage fails a refresh before it commits, and its re-read, before the claim ages.
+		name   string
 		outage bool
 		age    time.Duration
 		lose   bool
@@ -168,8 +165,6 @@ func TestALostRefreshNeverRevivesALapsedClaim(t *testing.T) {
 			sender.mu.Unlock()
 			served.mentions = sender
 
-			// No outbox runs, so the issue's earlier events stay unsent and the comment's send
-			// parks under the claim its first try took, its timer left to the test.
 			issue := createInteractionIssue(t, handler, "TEST", "A lost refresh after a lapse", "before")
 			parkedOne := postMentionOfS1(t, handler, issue.Key, "the parked one")
 			unpark := testwait.Receive(t, "the parked send's timer", timers)
@@ -217,22 +212,13 @@ func TestALostRefreshNeverRevivesALapsedClaim(t *testing.T) {
 	}
 }
 
-// errDatabaseUnreachable is a statement's answer while the database cannot be reached: it failed
-// before it committed anything.
 var errDatabaseUnreachable = errors.New("the database cannot be reached")
 
-// lossyConns dials the database through connections that, once armed, let the next refresh
-// statement of the mention sender (refreshMentionClaims, named by its text) commit, and then drop
-// its connection before any of its answer reaches the client: what a network failure after the
-// commit leaves the statement's caller with. Every other statement, of the server's background
-// loops among them, passes through untouched.
 type lossyConns struct {
 	armed   atomic.Bool
 	dropped atomic.Int32
 }
 
-// lossyRefreshSQL is the text that names the refresh's statement as the client sends it: the
-// sender's other writes of comment_deliveries name the table with no alias.
 var lossyRefreshSQL = []byte("update comment_deliveries d set claimed_at = now()")
 
 func (l *lossyConns) dial(ctx context.Context, network, address string) (net.Conn, error) {
@@ -243,19 +229,6 @@ func (l *lossyConns) dial(ctx context.Context, network, address string) (net.Con
 	return &lossyConn{Conn: conn, lossy: l}, nil
 }
 
-// lossyConn hands the server's bytes on as they come until the client writes the refresh's
-// statement while its lossyConns is armed. From then on it reads the server's side message by
-// message (a type byte and a four-byte length, which every message after the start-up has) and
-// holds each back until the server's ReadyForQuery: one that follows an UPDATE's CommandComplete
-// is sent once the statement has committed, and it then closes the connection with none of the
-// held answer read; one that does not - the round trip that prepares the statement - is handed
-// on, and it waits for the execution's.
-//
-// Write and Read run on different goroutines: pgx writes on the caller's, and its background
-// reader (pgconn's bgreader, which a write still in flight after a moment starts) reads while that
-// write goes on. So dropping, which Write sets and Read reads, is atomic; every other field is
-// Read's alone, and pgx hands reading from one goroutine to the other only under the background
-// reader's lock.
 type lossyConn struct {
 	net.Conn
 	lossy           *lossyConns
@@ -295,8 +268,6 @@ func (c *lossyConn) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// split moves every whole message read so far on or into held, and answers whether the
-// connection drops now.
 func (c *lossyConn) split() bool {
 	for len(c.in) >= 5 {
 		size := 1 + int(binary.BigEndian.Uint32(c.in[1:5]))
@@ -307,9 +278,9 @@ func (c *lossyConn) split() bool {
 		c.in = c.in[size:]
 		c.held = append(c.held, message...)
 		switch message[0] {
-		case 'C': // CommandComplete, its tag naming the command
+		case 'C':
 			c.answersAnUpdate = c.answersAnUpdate || bytes.HasPrefix(message[5:], []byte("UPDATE"))
-		case 'Z': // ReadyForQuery: the statement has committed
+		case 'Z':
 			if c.answersAnUpdate {
 				return true
 			}

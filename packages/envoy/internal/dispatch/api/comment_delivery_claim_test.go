@@ -204,9 +204,6 @@ func TestConcurrentMentionRetryResolvesNewAttemptUnderLock(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	// Each retry sends exactly once, to the session its own attempt resolved. The two sends
-	// no longer run one after the other: the claim transaction commits before the listener is
-	// called, so which of them reaches the listener first is a race by design.
 	sort.Strings(sent)
 	if roleLookups != 2 || len(sent) != 2 || sent[0] != "s1" || sent[1] != "s2" {
 		t.Fatalf("concurrent retry decisions = lookups:%d sends:%#v, want one send to the original s1 and one to the fresh s2", roleLookups, sent)
@@ -252,7 +249,6 @@ func TestAbandonedMentionAttemptIsResumedUnderItsOriginalIdempotencyKey(t *testi
 		t.Fatalf("original send keys = %#v, want %q", keys, original)
 	}
 
-	// A sender committed attempt 1 and has not come back yet.
 	if _, err := database.Pool.Exec(context.Background(), `
 		update comment_deliveries set state = 'pending', envelope_id = null, error = null, claimed_at = now()
 		where comment_id = $1 and target = 'session:s1' and attempt = 1
@@ -269,16 +265,10 @@ func TestAbandonedMentionAttemptIsResumedUnderItsOriginalIdempotencyKey(t *testi
 	if attempt := decodeBody[commentDeliveryRead](t, held); attempt.Attempt != 2 || attempt.State != "sent" {
 		t.Fatalf("retry beside a held attempt = %#v, want its own attempt 2", attempt)
 	}
-	// The key carries no attempt number: it is the mention's target and the mode the comment
-	// recorded on the mention, so a retry beside a live claim opens its own attempt ROW (nobody
-	// drives the held one) but sends under the SAME key as the original - if the held attempt's
-	// send lands too, the stream recognises the repeat and this one settles as a duplicate
-	// rather than a second delivery.
 	if len(keys) != 1 || keys[0] != original {
 		t.Fatalf("held-attempt retry keys = %#v, want the same key %q", keys, original)
 	}
 
-	// The holder never came back: the claim is old enough to be plainly abandoned.
 	if _, err := database.Pool.Exec(context.Background(), `
 		update comment_deliveries set claimed_at = now() - interval '5 minutes'
 		where comment_id = $1 and target = 'session:s1' and attempt = 1
@@ -346,9 +336,6 @@ func TestStrandedMentionAttemptIsResolvedRatherThanFailedUnsent(t *testing.T) {
 	}))
 	settledCommentDeliveries(t, database, comment.ID)
 
-	// Exactly what openCommentDeliveryAttempt leaves behind when its sender never comes back:
-	// pending, claimed, and carrying neither a session nor a resolve error. The claim is old
-	// enough to be plainly abandoned.
 	if _, err := database.Pool.Exec(context.Background(), `
 		update comment_deliveries
 		set state = 'pending', session_id = null, envelope_id = null, error = null, resolve_error = null,

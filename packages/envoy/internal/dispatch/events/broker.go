@@ -27,10 +27,6 @@ type Broker struct {
 	stream *Stream[model.Event]
 }
 
-// brokerBuffer is how far behind a Broker subscriber may fall before the stream drops it: 64
-// events, more than one request commits. A reconcile pass can commit more (the walk of the stored
-// pull requests appends two events for each pull request it moves, delivery.AttributePullRequests);
-// a dropped subscriber (the outbox's wake) subscribes again and catches up from the database.
 const brokerBuffer = 64
 
 // NewBroker creates an empty in-process broker.
@@ -124,51 +120,24 @@ func (b *Broker) Append(ctx context.Context, tx pgx.Tx, e model.Event) (model.Ev
 	return appended, nil
 }
 
-// nextOwnerSeq is the sequence an append takes: one past its owner row's last_seq, and 0 for an
-// event with no owner row (a session-addressed message or a priority's write). The insert names
-// it for the event's own seq and, for a payload that carries the owner row (ownerLastSeqPayload),
-// for the last_seq that payload stores; both read the one snapshot the statement runs in, so they
-// are the same number.
 const nextOwnerSeq = `coalesce(
 				(select last_seq from issues where key = $1) + 1,
 				(select last_seq from artifacts where id = $2) + 1,
 				(select last_seq from projects where key = $3) + 1,
 				0)`
 
-// ownerLastSeqPayload is an event payload that carries its owner's row, last_seq included: an
-// issue event's issue (model.IssueEventPayload). The row's last_seq once the event is appended is
-// the event's own sequence, so the insert derives it rather than taking it from a caller, which
-// would have to count the events queued before its own - the ones a document write queued among
-// them, which it never sees (INFRA-636).
 type ownerLastSeqPayload interface {
 	WithOwnerLastSeq(seq int) any
 }
 
-// ownerRankRevisionPayload is an event payload that carries its owner's delivery-rank revision:
-// an issue event's (model.IssueEventPayload), a project event's row (model.Project) and a
-// project.access_changed (model.ProjectAccessEventPayload). The insert stores the revision the
-// owner holds as the statement runs (store.IssueRankRevisionOf, store.ProjectRankRevisionOf),
-// which the triggers of the transaction's earlier writes have advanced, and the appended event
-// carries the value its stored payload records.
 type ownerRankRevisionPayload interface {
 	WithRankRevision(revision *int64) any
 }
 
-// ownerClosedAtPayload is an issue.closed payload that carries its issue's row
-// (model.IssueEventPayload). A close stamps the row's closed_at again in its write phase, after it
-// read the row back and so after its payload was built (api/issue_patch.go). That stamp is the
-// database's clock when the statement runs, which no writer knows in Go before the batch has run.
-// So the insert takes closed_at from the row as the close's earlier statements left it
-// (ownerClosedAtJSON), as it takes last_seq, and the payload records the stamp that the row keeps.
 type ownerClosedAtPayload interface {
 	WithOwnerClosedAt(closedAt *time.Time) any
 }
 
-// ownerClosedAtJSON is the closed_at of the event's issue row, as the insert reads it, as a JSON
-// value: JSON null where the row holds none, and else the time as encoding/json writes a
-// time.Time in UTC (time.RFC3339Nano). That is the fraction without its trailing zeros, no
-// fraction for a whole second, and the zone as Z. A reader that compares the payload's text with
-// a time that Dispatch wrote in Go, as a client compares two stamps, so reads the same text.
 const ownerClosedAtJSON = `coalesce((
 				select to_jsonb(to_char(c.at, 'YYYY-MM-DD"T"HH24:MI:SS') || rtrim(rtrim(to_char(c.at, '.US'), '0'), '.') || 'Z')
 				from (select closed_at at time zone 'UTC' as at from issues where key = $1) c),
@@ -227,21 +196,6 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	}
 	event := &e
 	lockEventOwner(batch, event)
-	// One statement takes the next sequence from the owner row and advances the row to the event
-	// it inserted. Every statement of a data-modifying CTE reads one snapshot, so the insert reads
-	// last_seq as the statements before it left it, and the owner's update writes the very
-	// sequence the insert took. Only the owner the event names matches a row: the other two keys
-	// are null, and an ownerless event (a session-addressed message or a priority's write) takes
-	// sequence 0 and advances nothing. The thread_logins the payload names are read in the same
-	// snapshot, which holds every write the transaction made before it, and so is the last_seq a
-	// payload that carries the owner row names (ownerLastSeqPayload): it reads nextOwnerSeq, the
-	// expression the event's own seq reads, so the payload records the sequence the event took.
-	// An issue's update also writes the event's created_at and seq as the row's last_event_at and
-	// last_event_at_seq (20261125143901), in the same statement, so the pair names last_seq's own
-	// event wherever this release wrote last_seq, and the priorities read takes its newest event
-	// from the row (api's priorityReadQuery). It takes no statement and no lock of its own.
-	// An issue.closed that carries its issue's row takes closed_at from that row in the same
-	// snapshot too (ownerClosedAtPayload), and reads back the value its payload stores.
 	storedPayload, storedLogins, storedClosedAt := `$6`, `null::jsonb`, `null::timestamptz`
 	args := []any{e.IssueKey, e.ArtifactID, e.ProjectKey, e.Type, actor, payload, e.Notify}
 	if logins != nil {
@@ -268,8 +222,6 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		storedPayload = `jsonb_set(` + storedPayload + `, '{closed_at}', ` + ownerClosedAtJSON + `)`
 		storedClosedAt = `(payload->>'closed_at')::timestamptz`
 	}
-	// A withdrawal is for Dispatch readers only. It must not appear owed to an older
-	// outbox lease holder during a roll, so settle it in the insert without a destination.
 	batch.Queue("", `
 		with appended as (
 			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
@@ -302,17 +254,12 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 			event.Payload = withLogins
 			opened.ThreadLogins = threadLogins
 		}
-		// The appended event carries the last_seq its stored payload records: the sequence this
-		// insert took, read back from the row (ownerLastSeqPayload). The logins swap above keeps
-		// the payload's type, so it is read here after it.
 		if carrier, ok := event.Payload.(ownerLastSeqPayload); ok {
 			event.Payload = carrier.WithOwnerLastSeq(event.Seq)
 		}
 		if carrier, ok := event.Payload.(ownerRankRevisionPayload); ok {
 			event.Payload = carrier.WithRankRevision(rankRevision)
 		}
-		// And an issue.closed carries the closed_at its stored payload records, read back from
-		// that payload (ownerClosedAtPayload), after the two swaps above, which keep its type.
 		if carrier, ok := event.Payload.(ownerClosedAtPayload); ok && takesClosedAt {
 			event.Payload = carrier.WithOwnerClosedAt(closedAt)
 		}
@@ -348,28 +295,6 @@ const SessionAccessChannel = "dispatch_session_access_changed"
 // commit.
 const AnnounceSessionAccess = `pg_notify('` + SessionAccessChannel + `', '')`
 
-// eventOwnerKey requires at most one of IssueKey/ArtifactID/ProjectKey. An event naming none
-// is a session-addressed message or viewer state (agentEventSessionID), keyed "agent:<session>";
-// a priority's write, keyed "priority:<id>"; a group's write, keyed "access_group:<name>"; a
-// late document index's publication, keyed "references:<artifact>"; a GitHub event's end of
-// repositories' authority, keyed "github_repository:<ids>", since a repository belongs to no
-// project; or a Legion record of a run of an issue (step.recorded, plan.recorded), keyed
-// "record:<issue>", which is the run's fact rather than the issue's and so
-// never takes the issue's sequence. Their typed payloads supply their keys. Any other ownerless
-// event is refused, so there is still no ownerless event for a plain configuration change: a
-// cross-project singleton settings table (no project, issue, or artifact of its own) has
-// nothing valid to pass here. See
-// api/settings_delivery.go's putDeliverySettings doc comment for a worked example of a route that
-// checked this directly and deliberately skips appending an event rather than inventing an owner.
-//
-// The key of an ownerless event locks nothing: eventOwnerLock names no owner lock for it, so
-// LockOwners takes none and lockEventOwner takes only the transaction id, and QueueAppend's
-// insert takes sequence 0 for it and advances no owner row. What orders two writes of one
-// priority is the priority_nodes row each wrote before it appended (Append's doc). Two writes of
-// different priorities share no row, so the broker adds no wait between them; they wait on each
-// other only where their own writes do, as a create and a rank move both take the order's
-// allocation lock (prioritystore.RankAt). A repository event is ordered by the generation rows
-// its transaction moved before it appended (store.EndGitHubAuthority).
 func eventOwnerKey(e model.Event) (string, error) {
 	owners := 0
 	if e.IssueKey != nil {
@@ -429,9 +354,6 @@ func eventOwnerKey(e model.Event) (string, error) {
 	return "project:" + *e.ProjectKey, nil
 }
 
-// recordOwnerKey is the owner key of a record event, "record:" + its issue: a row no
-// issue owns, so its append moves no issue's last_seq, and which the outbox publishes on the
-// record family (contracts.DispatchRecordSubject) by the issue its payload names.
 func recordOwnerKey(eventType, want, issue string) (string, error) {
 	if eventType != want || issue == "" {
 		return "", fmt.Errorf("ownerless record event requires type %s and an issue", want)
@@ -466,10 +388,6 @@ func agentEventSessionID(e model.Event) (string, error) {
 	return route.ID, nil
 }
 
-// eventOwnerLock is the owner lock of e's owner, false for an ownerless event (a session-addressed
-// message or a priority's write), which has no owner row and no lock. An event on an issue or a
-// document names its owner as every other row of that collaboration does (store.OwnerOf); a
-// project event, which no such row has, names the project.
 func eventOwnerLock(e model.Event) (store.Owner, bool) {
 	if owner := store.OwnerOf(e.IssueKey, e.ArtifactID); owner != nil {
 		return *owner, true
@@ -480,17 +398,6 @@ func eventOwnerLock(e model.Event) (store.Owner, bool) {
 	return store.Owner{}, false
 }
 
-// lockEventOwner queues e's owner lock (store.QueueLockOwner), which returns at once when the
-// transaction took it in its read phase, as every writer does, and then its owner's row `for no
-// key update`, whose callback records the owner's project on e. The row lock is a write-phase lock:
-// every Dispatch writer of an owner row takes the owner lock first, so the row is never contended
-// among them. The two stay two statements: the row's read takes its snapshot once the lock is
-// granted.
-//
-// Every branch also takes the transaction's id (pg_current_xact_id, scanned and discarded) in a
-// statement queued before the insert draws an event id: the writer invariant Append documents.
-// Inside a savepoint pg_current_xact_id assigns and returns the top-level transaction's id, which
-// is the one snapshots list. An ownerless event has no lock and no row and takes only the id.
 func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
 	owner, ok := eventOwnerLock(*e)
 	if !ok {
@@ -551,39 +458,17 @@ func Quiet(e model.Event) bool {
 	}
 	switch e.Type {
 	case "references.published":
-		// A late index publishes positions for cursor readers, not an owner's activity.
 		return true
 	case "issue.updated":
-		// A write to one issue that moves what it passes down to the issues under it that take
-		// their priority from it - a change or a clear of its own priority, a move, a detach -
-		// appends one issue.updated on each of them whose changed names resolved_priority,
-		// priority_from or both, and nothing else (J3 of dispatch://INFRA-5793). Nobody asked those
-		// issues anything and nobody on them did anything, and one write can append thousands of
-		// them, so they wake no route, claimant or author and no follower is shown them. The
-		// readers that keep an issue's resolved priority, the Legion daemon and the delivery live
-		// hub, read every event whatever Quiet says, and the daemon tells this event apart by the
-		// same test (resolvedOnly in packages/daemon/internal/intake/decode.go). No other
-		// issue.updated names only those fields: the written issue's own event names at least the
-		// field its write moved, and one whose write moved no value names none, which is not quiet.
 		if resolvedPriorityOnly(e.Payload) {
 			return true
 		}
-		// A board move between equal neighbours rewrites the rank of each issue of their run, in
-		// any project, and appends one issue.updated on each whose cause is the move
-		// (model.IssueEventPayload.Cause). The rewrite keeps every issue's place, so it asks
-		// nobody anything; the readers that keep an issue's rank, the Legion daemon and the as_of
-		// shadows, read every event whatever Quiet says.
 		if rankCaused(e.Payload) {
 			return true
 		}
 	case "comment.anchor_refreshed", "ask.anchor_refreshed":
-		// Refresh is a document mutation side effect, not a human addressing its
-		// author. Retain it for every stream consumer without waking anyone.
 		return true
 	case "ask.rewriting", "ask.rewrite_failed":
-		// A person's Rewrite of an ask that runs, and one that failed or was not applied: an open
-		// page follows the rewrite on them, and no session is told of either as a card. Its
-		// ask.edited is quiet by its payload (quietAskEdit).
 		return true
 	case "project.created", "settings.repo_project.updated", "settings.architecture_source.updated",
 		"settings.project_default_assignee.updated", "settings.spec_source.updated",
@@ -592,62 +477,20 @@ func Quiet(e model.Event) bool {
 		"project.access_changed", "access_group.changed", "issue.role_holders_changed", "project.controller_changed",
 		"deploy.written", "merge_bot.group_recorded", "merge_window.stack_lending_changed", model.GitHubRepositoryInvalidatedEvent,
 		model.StepRecordedEventType, model.PlanRecordedEventType:
-		// Settings, importer and per-viewer bookkeeping: retained on their log and carried by
-		// the event feed, but nobody is woken by them. A Keep records that a person read a
-		// decision and agreed with it, which asks its agent for nothing. A priority's write is
-		// the deployment's own configuration of what work advances, which open pages refetch on
-		// and nobody is asked anything by. A change of a project's access list, owner or
-		// visibility, or of a group, is who may see what: every reader resolves its viewer again
-		// on it, and nobody is asked anything by it. A change of an issue's role holders is the
-		// Legion daemon's own record of which session it gave each role: a reader of the issue's
-		// log reads it to learn who held a role at a past time, and it asks nobody anything. A
-		// step record (step.recorded) and a plan (plan.recorded) are the same daemon's record of
-		// its own run, which the event store reads off the record family; the daemon writes
-		// several per step, so nobody is woken by one, and a session sees one only where it
-		// subscribed to that family. A repository's invalidation withdraws an open page's snippets
-		// of those repositories, and it asks nobody anything. A deploy's write on each project that
-		// names its repository records the deploy for the log's readers; the open issues that check
-		// its program live hear of it by deploy.recorded. A merge bot group's record and a change of
-		// the merge window's stack lending, on each project that names the repository, record which
-		// pull request waited for which, for the log's readers; the window's check runs tell the pull
-		// requests themselves. This build writes no settings.repo_project.updated; the case stays for
-		// the events and outbox rows an earlier build wrote (outbox/publisher.go).
 		return true
 	case "ask.edited":
-		// A version move of an approval request that an earlier version already moved since it was
-		// opened or last handed back changes only the version it names, and a settlement's move
-		// that keeps the request waiting on the human (a settlement's version byte for byte the
-		// text the request names, docs.MoveApprovalAsk) changes only the number that text is
-		// stored under. A rewrite's edit (model.AskEditEventPayload.Rewrite) asks no agent anything
-		// either.
 		if quietAskEdit(e.Payload) {
 			return true
 		}
 	case "ask.resolved":
-		// On a closed issue, a document's delete rewrites each ask the close withdrew to
-		// document_deleted, and its restore rewrites each such ask back to withdrawn, each with an
-		// ask.resolved marked quiet (model.AskEventPayload.Quiet) so that the read at a past time
-		// reads the resolution the live read does. The ask was closed before the event and stays
-		// closed after it, so nobody is told again that it closed.
 		if quietAskResolution(e.Payload) {
 			return true
 		}
 	case model.CheckStateChangedEventType:
-		// The settler marks quiet in the payload (model.CheckStateChangedEventPayload.Quiet) each
-		// event that tells a follower of no change it can act on, so no follower of the issue is
-		// shown it: each state a release that withheld the event stored before the first start of
-		// a release that appends it, one event per check of every open head; a state of no result
-		// before any CI run of its check ended, where the check held no state at the head (each
-		// check of a push's new head, a check a version of the Verification document adds) or after
-		// a state of no result there; the yes of a check new at a head that already holds states;
-		// and the set form of a head whose set lost checks. At a head a removal made ready no
-		// event is quiet, an added check's yes included. Every other change is not quiet.
 		if quietCheckState(e.Payload) {
 			return true
 		}
 	case "artifact.version":
-		// An unnamed version is a document's autosave: every writer makes them constantly, and
-		// neither a wake nor a card is owed for one, whoever wrote it.
 		return !namedVersion(e.Payload)
 	}
 	return false
@@ -664,8 +507,6 @@ func (b *Broker) Notify(e model.Event) bool {
 	}
 	switch e.Type {
 	case "child.status", "child.added", "child.removed":
-		// A child status flip or a reparent changes the parent's Children set whoever
-		// the actor is; the parent's watchers always hear about it.
 		return true
 	}
 	return e.Actor.Kind == "user"
@@ -689,20 +530,11 @@ func namedVersion(payload any) bool {
 	}
 }
 
-// targetedMessage reports whether a message event names the session the message was aimed at.
-//
-// Quiet is asked of one event from two payload shapes, and must answer the same for both: at
-// append time (Broker.Notify) the payload is the typed value the caller built, and at publish
-// time it is the event the outbox scanned out of Postgres, whose payload JSON decodes into a
-// map[string]any (outbox/batch_read.go, readRows). quietAskEdit, quietAskResolution, namedVersion
-// and resolvedPriorityOnly read their field the same way.
 func targetedMessage(payload any) bool {
 	switch message := payload.(type) {
 	case model.MessageEventPayload:
 		return message.Target != nil
 	case map[string]any:
-		// Target is a *string, so the decoded field is a string on a targeted message and
-		// nil ("target": null) on every other.
 		_, targeted := message["target"].(string)
 		return targeted
 	default:
@@ -710,14 +542,11 @@ func targetedMessage(payload any) bool {
 	}
 }
 
-// quietAskEdit reports whether an ask edit marks itself quiet (model.AskEditEventPayload.Quiet): a
-// quiet version move of an approval request, or a rewrite's edit, from either payload shape.
 func quietAskEdit(payload any) bool {
 	switch edit := payload.(type) {
 	case model.AskEditEventPayload:
 		return edit.Quiet
 	case map[string]any:
-		// Quiet is omitempty, so the decoded field is absent unless the edit set it.
 		quiet, _ := edit["quiet"].(bool)
 		return quiet
 	default:
@@ -725,14 +554,11 @@ func quietAskEdit(payload any) bool {
 	}
 }
 
-// quietAskResolution reports whether an ask resolution marks itself a rewrite of an already closed
-// ask's resolution (model.AskEventPayload.Quiet), from either payload shape.
 func quietAskResolution(payload any) bool {
 	switch resolution := payload.(type) {
 	case model.AskEventPayload:
 		return resolution.Quiet
 	case map[string]any:
-		// Quiet is omitempty, so the decoded field is absent unless the rewrite set it.
 		quiet, _ := resolution["quiet"].(bool)
 		return quiet
 	default:
@@ -740,14 +566,11 @@ func quietAskResolution(payload any) bool {
 	}
 }
 
-// quietCheckState reports whether a check.state_changed marks itself quiet
-// (model.CheckStateChangedEventPayload.Quiet), from either payload shape.
 func quietCheckState(payload any) bool {
 	switch state := payload.(type) {
 	case model.CheckStateChangedEventPayload:
 		return state.Quiet
 	case map[string]any:
-		// Quiet is omitempty, so the decoded field is absent unless the settle set it.
 		quiet, _ := state["quiet"].(bool)
 		return quiet
 	default:
@@ -755,10 +578,6 @@ func quietCheckState(payload any) bool {
 	}
 }
 
-// resolvedPriorityOnly reports whether an issue event's changed is not empty and names only
-// resolved_priority and priority_from, from either payload shape, as targetedMessage reads its
-// field: the typed model.IssueEventPayload at append time and the map the outbox decodes at
-// publish time.
 func resolvedPriorityOnly(payload any) bool {
 	switch update := payload.(type) {
 	case model.IssueEventPayload:
@@ -772,8 +591,6 @@ func resolvedPriorityOnly(payload any) bool {
 		}
 		return true
 	case map[string]any:
-		// Changed is omitzero, so the decoded field is absent from an event that names none, and a
-		// list of strings otherwise. An entry that is no string matches neither field.
 		names, _ := update["changed"].([]any)
 		if len(names) == 0 {
 			return false
@@ -789,8 +606,6 @@ func resolvedPriorityOnly(payload any) bool {
 	}
 }
 
-// rankCaused reports whether an issue event's cause is a board move (model.IssueEventCauseRank),
-// from either payload shape, as resolvedPriorityOnly reads its field.
 func rankCaused(payload any) bool {
 	switch update := payload.(type) {
 	case model.IssueEventPayload:
@@ -804,8 +619,6 @@ func rankCaused(payload any) bool {
 	}
 }
 
-// resolvedPriorityField reports whether field is one of the two an issue event names where the
-// priority the issue resolves to, or the issue it comes from, moved.
 func resolvedPriorityField(field string) bool {
 	return field == "resolved_priority" || field == "priority_from"
 }

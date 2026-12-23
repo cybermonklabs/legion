@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// blocksByName names doc's blocks for a test: a paragraph by its text, and every other block by
-// its type and its place among the blocks of that type in document order ("bullet_list 0" is the
-// first list, the outermost where lists nest).
 func blocksByName(doc *Node) map[string]string {
 	ids := map[string]string{}
 	counts := map[string]int{}
@@ -42,12 +39,8 @@ func TestUncoveredBlocksIsWhatOfARemovalTheGuardDoesNotCover(t *testing.T) {
 		typed  = "Intro.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nAlpha.\n:::\n"
 	)
 	for _, test := range []struct {
-		name, markdown string
-		// block is the block BlockRemoval removes with nothing held, and find the text whose
-		// delete TextblockRemoval reads where block is "".
-		block, find string
-		// named is the blocks the guard names, and uncovered the blocks it leaves uncovered, each
-		// by its name (blocksByName).
+		name, markdown   string
+		block, find      string
 		named, uncovered []string
 	}{
 		{

@@ -57,7 +57,6 @@ func TestADrainEndsTheKVWatchersBeforeTheConnection(t *testing.T) {
 			}
 			watcher := kvwatch.New("drain-test", kv, discardingCache{}, kvwatch.WithLogger(logs.logger))
 			watcher.Start()
-			// No span of its own: the first scan can end late on a loaded machine with nothing wrong.
 			ctx := testwait.Context(t)
 			if err := watcher.WaitReady(ctx); err != nil {
 				t.Fatalf("wait for the watcher: %v", err)
@@ -69,8 +68,6 @@ func TestADrainEndsTheKVWatchersBeforeTheConnection(t *testing.T) {
 			if consumers := consumerNames(t, admin, "KV_drain_kv_watcher"); len(consumers) != 1 {
 				t.Fatalf("consumers before the drain = %v, want the watcher's one", consumers)
 			} else if test.consumerGone {
-				// Delete the watcher's consumer from a second connection, as the server does when it
-				// loses it, and keep nats.go from replacing it until the test ends.
 				hold = testnats.HoldConsumerLost(t, admin, "KV_drain_kv_watcher", consumers[0])
 			}
 
@@ -78,25 +75,15 @@ func TestADrainEndsTheKVWatchersBeforeTheConnection(t *testing.T) {
 			if err := client.Drain(10 * time.Second); err != nil {
 				t.Fatalf("drain: %v", err)
 			}
-			// nats.go runs an async error report after the drain's close only if it queued it before
-			// closing its callback queue; the wait gives one queued in time the moment to log.
 			time.Sleep(200 * time.Millisecond)
 			want, replaced := test.want, hold != nil && hold.Replaced(t)
 			if replaced {
-				// A stall past a whole heartbeat check let nats.go replace the lost consumer, which
-				// the hold's own record of the server's creates says, so the end met the replacement
-				// and has no loss to warn of; and a replacement still in flight when the end ran is
-				// left for the server to remove.
 				t.Logf("nats.go replaced the held consumer: the row reads the replacement's end")
 				want = ""
 			}
 			if got := strings.Join(warnOrErrorRecords(t, logs), ", "); got != want {
 				t.Fatalf("the drain logged %q, want %q", got, want)
 			}
-			// The end's own record that it ended the watcher, in every row: without it, a drain whose
-			// hook never ran the end, or whose end sent no delete, passes wherever nothing logs a WARN
-			// or an ERROR, which is every row once nats.go has replaced the held consumer. The record
-			// names no client, and logs is this test's own, so it is this watcher's.
 			if got := logs.count("", "drain-test watcher ended"); got != 1 {
 				t.Fatalf("the drain logged %d %q records, want 1: the drain hook did not end the watcher", got, "drain-test watcher ended")
 			}
@@ -162,9 +149,6 @@ func TestDrainRunsItsHooksWhileTheConnectionCarriesRequests(t *testing.T) {
 	}
 }
 
-// consumerNames lists the stream's consumers through admin. A listing that fails fails the test
-// (jetstream's lister reports its error, where nats.go's older one closes its channel and says
-// nothing), so a listing that read nothing is never taken for a stream that carries nothing.
 func consumerNames(t *testing.T, admin *natsgo.Conn, stream string) []string {
 	t.Helper()
 	js, err := jetstream.New(admin, testnats.RequestTimeout(t))
@@ -186,10 +170,6 @@ func consumerNames(t *testing.T, admin *natsgo.Conn, stream string) []string {
 	return names
 }
 
-// warnOrErrorRecords is every WARN or ERROR record logs holds, each as its level and message, with
-// the error for an async error report. logs is the test's own (captureBusLogs): only the client
-// under test and the watchers on it write there, so every record is theirs, a watcher's and a
-// reconcile's among them, which name no client.
 func warnOrErrorRecords(t *testing.T, logs *busLogs) []string {
 	t.Helper()
 	var records []string

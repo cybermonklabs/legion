@@ -1,10 +1,5 @@
 //go:build linux && (amd64 || arm64)
 
-// A gcloud call that reaches its deadline kills every process left in gcloud's process group
-// (runGcloud, through the RunChild it is given), a child that holds gcloud's output among them.
-// These tests read /proc to see a stub gcloud's child running while the call runs and gone once
-// the call has ended (gcptest.GcloudChild), so they build where it does: Linux on amd64 or arm64.
-
 package gcp_test
 
 import (
@@ -113,8 +108,6 @@ func TestGcloudLoginListAtItsDeadlineKillsGcloudsChild(t *testing.T) {
 func TestGcloudThatExitsLeavingAChildTakesTheChildWithIt(t *testing.T) {
 	dir := t.TempDir()
 	goAhead := filepath.Join(dir, "go")
-	// The stub waits for the go-ahead, and gives up when this test's process is gone, so a test
-	// that failed before its release leaves no stub behind.
 	wait := "while [ ! -e " + shellword.Word(goAhead) + " ]; do kill -0 " + strconv.Itoa(os.Getpid()) + " 2>/dev/null || exit 1; sleep 0.01; done\nexit 0"
 	gcloud, child := gcptest.GcloudStubIn(t, dir, wait)
 	release := func() {

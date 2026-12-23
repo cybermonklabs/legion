@@ -11,12 +11,8 @@ import (
 	"github.com/jackc/pgerrcode"
 )
 
-// beforeBlockIDKey is the last migration before 0127_asks_block_id_key and
-// 0128_comments_anchor_block_id_key rebuild the block id indexes over block_id_key.
 const beforeBlockIDKey = 126
 
-// incompressibleID is an id of length random hex characters, so no index holds it by compressing
-// it.
 func incompressibleID(t *testing.T, length int) string {
 	t.Helper()
 	raw := make([]byte, (length+1)/2)
@@ -26,7 +22,6 @@ func incompressibleID(t *testing.T, length int) string {
 	return hex.EncodeToString(raw)[:length]
 }
 
-// writeAskBlock writes the row of an ask block blockID on document, as settlement opens one.
 func writeAskBlock(store *Store, document, blockID string) error {
 	_, err := store.Pool.Exec(context.Background(), `
 		insert into asks (issue_key, block_id, block_artifact_id, author, question)
@@ -35,8 +30,6 @@ func writeAskBlock(store *Store, document, blockID string) error {
 	return err
 }
 
-// writeAnchored writes a comment (table comments) or an ask (asks) anchored inside block blockID
-// of document.
 func writeAnchored(store *Store, table, document, blockID string) error {
 	text := "body"
 	if table == "asks" {
@@ -136,8 +129,6 @@ func TestTheBlockIDKeyIndexesHoldIDsPastTheKeyLimit(t *testing.T) {
 		t.Fatalf("edit the ask block main wrote under a long id: %v rows (%v), want 1", tag.RowsAffected(), err)
 	}
 
-	// block_id_key is the SHA-256 of the id's UTF-8 bytes, so ids differing only in a backslash or
-	// an accent are different keys, and each is an ask block of its own on one document.
 	for _, id := range []string{`a\b`, `a\\b`, `a\x41`, `\101`, "décision", "decision\\"} {
 		var key []byte
 		if err := store.Pool.QueryRow(ctx, `select block_id_key($1)`, id).Scan(&key); err != nil {

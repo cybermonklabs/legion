@@ -78,8 +78,6 @@ func TestEveryDatabaseRunsWithoutJIT(t *testing.T) {
 	requireNoJIT("OpenFilled's clone", filledClone.Pool.QueryRow(ctx, read))
 	requireTemplateNoJIT("the filled template", filled.Key)
 	empty := Empty(t)
-	// The copy is made before any session opens on Empty's database, which Postgres requires of a
-	// database it copies.
 	copied := CopyOf(t, empty)
 	for _, database := range []struct{ what, url string }{{"Empty's database", empty}, {"CopyOf's copy of it", copied}} {
 		conn, err := pgx.Connect(ctx, database.url)

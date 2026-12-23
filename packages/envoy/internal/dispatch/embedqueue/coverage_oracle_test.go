@@ -19,22 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// mainCoverageQuery is the search coverage statement byte for byte as the Go of commit
-// 948aeca5515454dbf0f194cd5de9aa382e9de5f0, the base of dispatch://INFRA-4241, built it as
-// coverageQuery: the before text, kept as the oracle that the statement which replaced it is
-// compared against, by the equality test below (TestCoverageAnswersWhatMainsStatementAnswers) and
-// by the measurement of the two at production's size. The file testdata/main_coverage_query.sql
-// is the statement: this package embeds it and cmd/dispatch's process tests read it
-// (readCoverageOracles), so both hold the route to one text. The file must never be edited to
-// follow a schema change: a copy edited to fit answers for nothing that was ever served. If the
-// schema stops answering it, the oracle is retired with the tests that read it.
-//
 //go:embed testdata/main_coverage_query.sql
 var mainCoverageQuery string
 
-// coverageRow is one row of a coverage statement, all six of its columns: the kind, whether the
-// report covers it, its items, how many are current and how many failed, and its oldest lacking
-// age in seconds (null when nothing of it lacks).
 type coverageRow struct {
 	kind                   string
 	indexed                bool
@@ -50,10 +37,6 @@ func (r coverageRow) String() string {
 	return fmt.Sprintf("%s indexed=%t items=%d current=%d failed=%d oldest=%s", r.kind, r.indexed, r.items, r.current, r.failed, oldest)
 }
 
-// coverageRowsOf reads every row statement answers for identity ($1) in tx: each whole row
-// rendered, in sorted order, so two answers compare as sets of rows, and the rows by kind. An
-// oldest lacking age below 0 - a row pending since a moment after the statement's now() - is read
-// as 0, as coverageRead reads it, so a statement's answer compares with the report's.
 func coverageRowsOf(t *testing.T, tx pgx.Tx, statement, identity string) ([]string, map[string]coverageRow) {
 	t.Helper()
 	rows, err := tx.Query(context.Background(), statement, identity)
@@ -81,12 +64,6 @@ func coverageRowsOf(t *testing.T, tx pgx.Tx, statement, identity string) ([]stri
 	return rendered, byKind
 }
 
-// reportRowsOf renders report, as coverageRead answers it, in coverageRowsOf's form: a row for each
-// covered kind with its items, current, failed and oldest lacking age, and a row for each
-// not-indexed kind with its items alone, so the report compares with a statement's answer row for
-// row. A covered kind the report answers all zeros for, with no oldest lacking age, has no row, as
-// main's statements answer none for a kind holding no item. A covered kind whose lacking is not
-// its items less its current and failed carries it in its row, which then matches no statement's.
 func reportRowsOf(report model.SearchCoverage) ([]string, map[string]coverageRow) {
 	var rendered []string
 	byKind := map[string]coverageRow{}
@@ -114,9 +91,6 @@ func reportRowsOf(report model.SearchCoverage) ([]string, map[string]coverageRow
 	return rendered, byKind
 }
 
-// inSavepoint runs read in a savepoint of tx that it then rolls back, which undoes every setting
-// read set local and leaves tx's snapshot as it was: a statement after it plans as though none had
-// been set.
 func inSavepoint(t *testing.T, tx pgx.Tx, read func(savepoint pgx.Tx)) {
 	t.Helper()
 	ctx := context.Background()
@@ -128,9 +102,6 @@ func inSavepoint(t *testing.T, tx pgx.Tx, read func(savepoint pgx.Tx)) {
 	read(savepoint)
 }
 
-// headRowsOf reads Coverage's read (coverageRead) for identity in tx as Coverage runs it, under
-// the settings planCoverage sets, in a savepoint (inSavepoint), and answers the report as rows
-// (reportRowsOf). A read that answers an error fails the test: the comparison is of counts.
 func headRowsOf(t *testing.T, tx pgx.Tx, identity string) (rendered []string, byKind map[string]coverageRow) {
 	t.Helper()
 	inSavepoint(t, tx, func(savepoint pgx.Tx) {
@@ -147,8 +118,6 @@ func headRowsOf(t *testing.T, tx pgx.Tx, identity string) (rendered []string, by
 	return rendered, byKind
 }
 
-// mainRouteRowsOf reads main's route statement (mainRouteCoverageStatement) for identity in tx
-// under the settings main ran it under (mainRouteCoverageSettings), in a savepoint (inSavepoint).
 func mainRouteRowsOf(t *testing.T, tx pgx.Tx, identity string) (rendered []string, byKind map[string]coverageRow) {
 	t.Helper()
 	inSavepoint(t, tx, func(savepoint pgx.Tx) {
@@ -158,19 +127,12 @@ func mainRouteRowsOf(t *testing.T, tx pgx.Tx, identity string) (rendered []strin
 	return rendered, byKind
 }
 
-// The three sides every comparison of the report's answers reads, as its failures name them.
 const (
 	headSide      = "Coverage's read (coverageRead)"
 	mainRouteSide = "main's route statement (mainRouteCoverageStatement)"
 	mainSide      = "the statement before it (mainCoverageQuery)"
 )
 
-// requireCoverageSidesAgree reads in tx, a REPEATABLE READ transaction, so at one snapshot and one
-// now(), the three sides of the report's comparison for identity: Coverage's read (headRowsOf),
-// main's route statement (mainRouteRowsOf) and the statement before it (mainCoverageQuery). It
-// fails the test unless all three answer the same rows, whole - each kind and member with its
-// items, current, failed and oldest lacking age - naming the side that differs and printing all
-// three. It answers the rows mainCoverageQuery and Coverage's read gave, by kind.
 func requireCoverageSidesAgree(t *testing.T, tx pgx.Tx, stage, identity string) (mains, heads map[string]coverageRow) {
 	t.Helper()
 	mainRows, mains := coverageRowsOf(t, tx, mainCoverageQuery, identity)
@@ -195,19 +157,11 @@ func requireCoverageSidesAgree(t *testing.T, tx pgx.Tx, stage, identity string) 
 	return mains, heads
 }
 
-// requireMainsAnswer compares the report's three sides (requireCoverageSidesAgree) in one
-// REPEATABLE READ, read-only transaction, so all read one snapshot and one now(), for the
-// configured identity, for none ("") and for another identity. It answers the rows
-// mainCoverageQuery and Coverage's read gave for the configured identity, by kind.
 func requireMainsAnswer(t *testing.T, database *store.Store, stage string) (mains, heads map[string]coverageRow) {
 	t.Helper()
 	return requireMainsAnswerFor(t, database, stage, configuredIdentity)
 }
 
-// requireMainsAnswerFor is requireMainsAnswer with identity as the configured embedder's, as it is
-// once the embedder has changed: it compares the three sides for identity, for configuredIdentity
-// where identity is another, for none and for foreignIdentity, and answers the rows
-// mainCoverageQuery and Coverage's read gave for identity, by kind.
 func requireMainsAnswerFor(t *testing.T, database *store.Store, stage, identity string) (mains, heads map[string]coverageRow) {
 	t.Helper()
 	ctx := context.Background()
@@ -229,8 +183,6 @@ func requireMainsAnswerFor(t *testing.T, database *store.Store, stage, identity 
 	return mains, heads
 }
 
-// updateRow sets set (whose arguments are $3 on) on the embeddings row of kind and id ($1 and
-// $2), failing unless it wrote exactly that one row.
 func updateRow(t *testing.T, q querier, kind, id, set string, args ...any) {
 	t.Helper()
 	tag, err := q.Exec(context.Background(), `update embeddings set `+set+` where kind = $1 and id = $2`, append([]any{kind, id}, args...)...)
@@ -239,22 +191,12 @@ func updateRow(t *testing.T, q querier, kind, id, set string, args ...any) {
 	}
 }
 
-// embedRowAs commits to the row of kind and id a vector of identity at the row's current text,
-// as commitEmbeddings commits one.
 func embedRowAs(t *testing.T, q querier, kind, id, identity string) {
 	t.Helper()
 	updateRow(t, q, kind, id, `embedding = $3::vector, model = $4, embedded_hash = content_hash, embedded_at = now()`,
 		embed.Literal(oneVector()), identity)
 }
 
-// seedWindowStates writes, for each window kind, one row in each state a window row can be in
-// that the report tells apart, as the writer of windows writes it (enqueueWindow) and the queue
-// then leaves it: embedded at its text by the configured identity, by another, or at an older
-// text; waiting for its first vector; dead with no vector or with an older one; and the three
-// shapes of text the blank test reads - white space alone, embedded or waiting, and text that
-// begins with white space or outside ASCII. Each kind's rows waited a time of their own, so each
-// kind's oldest lacking age is its own, and a blank row waited longest of all, so counting one
-// would move that age.
 func seedWindowStates(t *testing.T, q querier) {
 	t.Helper()
 	for position, kind := range windowCoverageKinds {
@@ -283,25 +225,12 @@ func seedWindowStates(t *testing.T, q querier) {
 	}
 }
 
-// coverageStates names what seedEveryCoverageState wrote that changeInputsAfterRecording changes.
 type coverageStates struct {
-	// titleRestored and specRestored are issues whose inputs change with their triggers off: a
-	// title, and the markdown of the latest version of specRestoredDocument, in place.
 	titleRestored, specRestored, specRestoredDocument string
-	// titleEdited and specVersioned are issues whose inputs change with their triggers on: a title
-	// edit, and a new version of specVersionedDocument.
 	titleEdited, specVersioned, specVersionedDocument string
-	// rowGone is an issue whose embeddings row is deleted.
-	rowGone string
+	rowGone                                           string
 }
 
-// seedEveryCoverageState writes every state an item can be in, the windows' (seedWindowStates)
-// and the issue's: embedded at its title and spec, with no primary document, with a primary
-// document that has no version, with a spec that is blank, with a blank or white-space title and
-// a spec, with a blank or white-space title and none (no item), with a title that begins with
-// white space or outside ASCII, dead, waiting for its first vector, embedded by another identity,
-// embedded at an older text, and with no embeddings row at all; and the issues whose inputs
-// changeInputsAfterRecording changes, each embedded at its current text.
 func seedEveryCoverageState(t *testing.T, database *store.Store) coverageStates {
 	t.Helper()
 	const project = "ORCL"
@@ -346,7 +275,6 @@ func seedEveryCoverageState(t *testing.T, database *store.Store) coverageStates 
 	embedRowAs(t, q, "issue", foreign, foreignIdentity)
 	older := current("An issue embedded at an older text", "")
 	updateRow(t, q, "issue", older, `embedded_hash = 'an older text'`)
-	// With no row the item ages from its write, which is the oldest of any issue's.
 	noRow, _ := issue("An issue the queue holds no row of", "")
 	mustExec(t, q, `delete from embeddings where kind = 'issue' and id = $1`, noRow)
 	mustExec(t, q, `update issues set created_at = now() - interval '7 hours' where key = $1`, noRow)
@@ -365,12 +293,6 @@ func seedEveryCoverageState(t *testing.T, database *store.Store) coverageStates 
 	return states
 }
 
-// changeInputsAfterRecording changes, after the record step has recorded every issue's source,
-// each input an issue's text is built from: a title and the latest version's markdown, in place,
-// each with its table's triggers off (withTableTriggersOff), which leave the issue's row embedded
-// at its old text; a title edit and a new spec version with the triggers on, which make the row
-// wait for its new text; and an issue's row deleted. It also adds an issue embedded at its text
-// that no record run has seen, and rewrites a window at a new text, as its writer would.
 func changeInputsAfterRecording(t *testing.T, database *store.Store, states coverageStates) {
 	t.Helper()
 	withTableTriggersOff(t, database, "issues", func(q querier) {
@@ -388,12 +310,6 @@ func changeInputsAfterRecording(t *testing.T, database *store.Store, states cove
 	enqueueWindow(t, database.Pool, "document_block", "document_block/oracle", "current", "A window rewritten at a new text", "b1")
 }
 
-// trustedIssues counts the issue items (issues whose text has something to embed) whose row
-// holds a vector of identity at that row's content_hash: the issues a statement that took
-// content_hash for the hash of the issue's current text would count current. stale is how many
-// of them have a content_hash that is not that hash, the issues whose inputs changed with their
-// triggers off. It is spelled from the pass's own text and hash expressions (issueText,
-// contentHash, nothingToEmbed), not from the report's.
 func trustedIssues(t *testing.T, database *store.Store, identity string) (trusted, stale int64) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -468,13 +384,6 @@ func TestCoverageAnswersWhatMainsStatementAnswers(t *testing.T) {
 	requireIssuesCurrent("after the inputs changed and one recount", mains, heads, trusted-stale)
 }
 
-// coverageCostProfiles are the costs the plan tests read the recount's window statement's plan
-// under, each set local after planCoverage's settings: none, as the recount runs it, and three that
-// push the planner's prices to extremes. The first of them made the planner read the window arm of
-// main's coverage statement by a full scan of embeddings_pkey while the arm grouped by kind
-// (mainRouteCoverageStatement's history). A plan that is the same under all four is the
-// same because of which paths the statement leaves the planner, not because of what the planner
-// prices them at.
 var coverageCostProfiles = []struct{ name, settings string }{
 	{"planCoverage's settings alone", ""},
 	{"random reads nearly free, tuples and operators dear",
@@ -486,8 +395,6 @@ var coverageCostProfiles = []struct{ name, settings string }{
 			"set local cpu_index_tuple_cost = 0.00001; set local cpu_operator_cost = 100; set local effective_cache_size = '1TB'"},
 }
 
-// The two window indexes the recount's window statement reads the window rows through
-// (migrations 20261124011835 and 20261124011836).
 const (
 	windowEmbeddedIndex   = "embeddings_window_embedded_since"
 	windowUnembeddedIndex = "embeddings_window_unembedded_since"
@@ -594,7 +501,6 @@ func TestNoOtherIndexCanReadTheWindowKinds(t *testing.T) {
 					windowsSeqScanned = true
 				}
 			case "Bitmap Heap Scan":
-				// Read below, with the Bitmap Index Scans its bitmap is built from.
 			default:
 				otherReads = append(otherReads, node.Type+" using "+node.Index+" (Index Cond: "+node.IndexCond+")")
 			}
@@ -615,8 +521,6 @@ func TestNoOtherIndexCanReadTheWindowKinds(t *testing.T) {
 	}
 }
 
-// recountWindowGroup is the group the recount counts the window kinds in (countsGroups' planned
-// group): its kinds and its statement (recountStatement over windowClasses).
 func recountWindowGroup(t *testing.T) countsGroup {
 	t.Helper()
 	for _, group := range countsGroups {
@@ -628,16 +532,11 @@ func recountWindowGroup(t *testing.T) countsGroup {
 	return countsGroup{}
 }
 
-// explainPlanned explains the recount's window statement, as recountGroups sends it, under
-// planCoverage's settings in a transaction that is rolled back, and answers the plan's one "Plan"
-// node.
 func explainPlanned(t *testing.T, database *store.Store) json.RawMessage {
 	t.Helper()
 	return explainPlannedUnder(t, database, "")
 }
 
-// explainPlannedUnder is explainPlanned with profile, set local statements (empty for none), run
-// after planCoverage's settings in the same transaction.
 func explainPlannedUnder(t *testing.T, database *store.Store, profile string) json.RawMessage {
 	t.Helper()
 	ctx := context.Background()
@@ -649,11 +548,6 @@ func explainPlannedUnder(t *testing.T, database *store.Store, profile string) js
 	return explainPlannedIn(t, tx, profile)
 }
 
-// explainPlannedIn explains the recount's window statement (recountStatement over windowClasses,
-// with the window kinds as its $1, as recountGroups sends it) in tx once planCoverage has set its
-// settings there, as the recount sets them, and then profile has run (empty for none), and answers
-// the plan's one "Plan" node. EXPLAIN without ANALYZE runs nothing, so the statement writes no row.
-// The settings stay set in tx.
 func explainPlannedIn(t *testing.T, tx pgx.Tx, profile string) json.RawMessage {
 	t.Helper()
 	ctx := context.Background()

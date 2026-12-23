@@ -40,9 +40,6 @@ func TestABackoffIsWrittenAndJudgedOnTheDatabasesClock(t *testing.T) {
 		t.Fatalf("read the database's now(): %v", err)
 	}
 
-	// A first failure waits least(base, ceiling), the base, times 1 + 0.2 * random(). The base is a
-	// second, so its fifth of jitter is less than a second, and a stamp a second or more off the
-	// database's now() falls outside the bounds.
 	const base, ceiling = time.Second, time.Hour
 	if err := DeferExcerptsAt(ctx, tx, document, 1, base, ceiling, nil); err != nil {
 		t.Fatalf("defer with no moment: %v", err)
@@ -71,7 +68,6 @@ func TestABackoffIsWrittenAndJudgedOnTheDatabasesClock(t *testing.T) {
 			now, wait, owed, err)
 	}
 
-	// backoff reads the document's row: its version, its attempts and its next attempt.
 	backoff := func(after string) (version, attempts int, retry time.Time) {
 		t.Helper()
 		if err := tx.QueryRow(ctx, `select version, attempts, next_attempt_at from reference_excerpt_backoff where artifact_id = $1::uuid`, document).Scan(&version, &attempts, &retry); err != nil {
@@ -80,10 +76,6 @@ func TestABackoffIsWrittenAndJudgedOnTheDatabasesClock(t *testing.T) {
 		return version, attempts, retry
 	}
 
-	// A second failure at version 1 takes the update arm: it waits the base doubled, times
-	// 1 + 0.2 * random(), counted from the database's now(). The row is due an hour past that
-	// now(), so a stamp counted from the row's due time falls outside the bounds, and so does one
-	// that does not double the base, whose fifth of jitter keeps it under twice the base.
 	if err := DeferExcerptsAt(ctx, tx, document, 1, base, ceiling, nil); err != nil {
 		t.Fatalf("defer version 1 again with no moment: %v", err)
 	}
@@ -92,8 +84,6 @@ func TestABackoffIsWrittenAndJudgedOnTheDatabasesClock(t *testing.T) {
 			attempts, retry, retry.Sub(now), now, 2*base, 2*base+2*base/5)
 	}
 
-	// A failure at a new version replaces the row and counts from one: the base again, from the
-	// same now(), not from the second failure's due time.
 	if err := DeferExcerptsAt(ctx, tx, document, 2, base, ceiling, nil); err != nil {
 		t.Fatalf("defer version 2 with no moment: %v", err)
 	}

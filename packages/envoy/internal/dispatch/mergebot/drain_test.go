@@ -47,8 +47,6 @@ func TestMergeBotLandThenDrainThenOffLosesNoLanding(t *testing.T) {
 	}
 }
 
-// drainingStaging is a staging started under start whose run has not passed, in a repository the
-// bot then drains.
 func drainingStaging(t *testing.T, start string) (r *stagingRig, g *landingGitHub, release func()) {
 	t.Helper()
 	r = newStagingRig(t)
@@ -127,8 +125,6 @@ func TestMergeBotDrainClearsEveryStandingSuccess(t *testing.T) {
 	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge-async #3 head-3"}) {
 		t.Fatalf("setup merges = %v", got)
 	}
-	// A success of the bot's stands on a closed pull request though its journal row records the
-	// failure posted: only a read of that head's check run shows it.
 	g.mu.Lock()
 	g.pulls[9] = &landingPull{head: "head-9", base: botBranch, closed: true}
 	g.checks["head-9"] = "success"

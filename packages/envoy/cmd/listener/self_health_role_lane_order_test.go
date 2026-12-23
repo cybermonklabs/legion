@@ -13,14 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// The tests of how a role lane failure ranks among the self-health probe's other failures. They are
-// apart from self_health_role_lane_test.go because they name errRoleLaneInactive and pass the role
-// lane to checkSelfHealth, which a tree without the role lane's probe lacks. That file builds on
-// such a tree only beside this branch's durable_unbound_test.go, which holds the healthz helpers it
-// uses (openHealthzDeps, serveHealthz), and with the checkSelfHealth call in each of the two files
-// written for that tree's signature: that is how the probe's own tests run as their negative
-// control.
-
 // checkSelfHealth checks the role lane first and reports its failure last. A lost durable is a
 // failure the monitor rebuilds, decided from the error the probe returns
 // (isUnrecoverableSelfHealthFailure), so with the lane refused and the durable gone the error is
@@ -88,14 +80,11 @@ func TestARefusedRoleLaneDoesNotTurnFaultsTheRebuildRepairsIntoARestart(t *testi
 			logs := &lockedBuffer{}
 			var probes atomic.Int64
 			var stopped atomic.Bool
-			// lost is read and written on the monitor's goroutine alone: the probe and the rebuild
-			// both run there.
 			lost := false
 			tickStarts := true
 			probe := func() error {
 				probes.Add(1)
 				if tickStarts {
-					// The durable is lost again at the start of every tick.
 					lost = true
 				}
 				tickStarts = true
@@ -116,7 +105,6 @@ func TestARefusedRoleLaneDoesNotTurnFaultsTheRebuildRepairsIntoARestart(t *testi
 						if row.repairs {
 							lost = false
 						}
-						// The probe after the rebuild belongs to this tick.
 						tickStarts = false
 						return nil
 					},

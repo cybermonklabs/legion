@@ -23,8 +23,8 @@ type TreeCheck struct {
 	CIRun                     int64
 	CISends                   int
 	Conclusion                string
-	IntendedAt                time.Time // database time
-	SendingAt                 time.Time // database time of the latest post or CI send claim
+	IntendedAt                time.Time
+	SendingAt                 time.Time
 }
 
 type (

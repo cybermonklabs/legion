@@ -14,17 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The hooked server's points the row below reads (testdata/hooked/v<version>/server.patch):
-// deleteClosed is a consumer store's delete with the store marked closed, after the consumer left
-// its stream and before the store removes the consumer's directory (consumerFileStore.delete,
-// nats-server v2.15.4 filestore.go:14989-14995); storeLoaded is a consumer store made, carrying the
-// state it loaded from that directory (fileStore.ConsumerStore, filestore.go:14000).
 const (
 	deleteClosed = testnats.Point("delete.closed")
 	storeLoaded  = testnats.Point("store.loaded")
 )
 
-// resumedName is the durable the row deletes and creates again by its name.
 const resumedName = "D"
 
 // A create of a durable while a delete of its name still runs resumes the deleted durable: the
@@ -52,11 +46,8 @@ const resumedName = "D"
 // durable's, and once the hold is released and the delete answered, message 2 does not reach the
 // new subscriber within held, the durable holding it pending until its ack wait, an hour.
 func TestForcedOrderACreateDuringADeleteOfItsNameResumesTheDeletedDurable(t *testing.T) {
-	// heldStream's stream HOLD goes unused: each case takes a stream of its own, which its hold and
-	// its reads of the store's events name.
 	srv, hooks, conn, js := heldStream(t)
 
-	// Control: the delete answered before the create, so the create makes a fresh durable.
 	create, sub := durableWithState(t, conn, js, "FRESH")
 	if err := js.DeleteConsumer("FRESH", resumedName); err != nil {
 		t.Fatalf("the unheld delete: %v", err)
@@ -82,7 +73,6 @@ func TestForcedOrderACreateDuringADeleteOfItsNameResumesTheDeletedDurable(t *tes
 		t.Fatalf("control: the durable created after the unheld delete delivered %+v (%v), want stream sequence 2", meta, err)
 	}
 
-	// Held: the delete parked after the durable left its stream and before its directory is removed.
 	create, sub = durableWithState(t, conn, js, "RESUMED")
 	hold := hooks.Hold(deleteClosed, testnats.OnServer(srv), testnats.Stream("RESUMED"), testnats.Consumer(resumedName))
 	deleted := deleteAnswer(t, srv, "RESUMED")
@@ -108,8 +98,6 @@ func TestForcedOrderACreateDuringADeleteOfItsNameResumesTheDeletedDurable(t *tes
 	}
 	hold.Release()
 	answered(t, deleted, "the released delete")
-	// The resumed durable delivers, if at all, on its consumer's goroutine, which no round trip on
-	// another connection orders, so the window held is the proof that message 2 stays pending.
 	if msg, err := sub.NextMsg(held); err == nil {
 		meta, _ := msg.Metadata()
 		t.Fatalf("the resumed durable delivered %+v to the new subscriber within %s, want message 2 held pending until its ack wait", meta, held)
@@ -118,12 +106,6 @@ func TestForcedOrderACreateDuringADeleteOfItsNameResumesTheDeletedDurable(t *tes
 	}
 }
 
-// durableWithState makes stream, with two messages on a subject of its own, and on it the push
-// durable resumedName, explicit ack, an ack wait of an hour, started at stream sequence 1: it has
-// delivered both, message 1 is acknowledged and message 2 pending, that state is in its o.dat
-// (testnats.AwaitConsumerStored), and its subscription is gone. It returns the take-over's create
-// of the durable, the same config on a new deliver subject at the ack floor's next sequence, 2, and
-// the subscription to that subject, made and flushed before the create.
 func durableWithState(t *testing.T, conn *natsgo.Conn, js natsgo.JetStreamContext, stream string) (*natsgo.ConsumerConfig, *natsgo.Subscription) {
 	t.Helper()
 	subject := "resume." + stream
@@ -180,13 +162,6 @@ func durableWithState(t *testing.T, conn *natsgo.Conn, js natsgo.JetStreamContex
 	return &create, sub
 }
 
-// deleteAnswer sends the delete of stream's durable resumedName to srv on a goroutine of its own
-// (answer) and hands back its answer there: nil for the server's success, its error otherwise. The
-// answer's one bound is the test's deadline (testwait.Context, testnats.MaxWait), as every held
-// request's is. The request goes on a connection of its own: nats-server v2.10.29 serves a
-// client's JetStream API request in that client's read loop (jetstream_api.go:815-822), so a
-// delete held at deleteClosed parks the reads of the connection that sent it, and a create sent on
-// that connection would wait behind the hold.
 func deleteAnswer(t *testing.T, srv *testnats.Server, stream string) <-chan error {
 	t.Helper()
 	conn := testnats.Connect(t, srv.URL())
@@ -200,16 +175,10 @@ func deleteAnswer(t *testing.T, srv *testnats.Server, stream string) <-chan erro
 	})
 }
 
-// resumes reports whether info, the answer of a create, reports a delivery or an acknowledgement:
-// the deleted durable's numbering. nats-server takes the answer of a durable it makes afresh before
-// that durable's delivery loop starts (v2.15.4 consumer.go:1941, the loop at :1952; v2.10.29
-// consumer.go:1299), so a fresh durable's answer reports neither, and the take-over's create step
-// (heldDurable.finishTakeOver) treats any delivery an answer reports as resumed.
 func resumes(info *natsgo.ConsumerInfo) bool {
 	return info.Delivered.Consumer != 0 || info.AckFloor.Consumer != 0
 }
 
-// position is a durable's numbering, for a log line or a failure.
 func position(info *natsgo.ConsumerInfo) string {
 	return fmt.Sprintf("delivered=%d/%d ackfloor=%d/%d num_ack_pending=%d num_pending=%d",
 		info.Delivered.Consumer, info.Delivered.Stream, info.AckFloor.Consumer, info.AckFloor.Stream, info.NumAckPending, info.NumPending)

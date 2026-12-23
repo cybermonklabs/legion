@@ -83,8 +83,6 @@ func TestASessionNameStaysWithItsFirstRegistrar(t *testing.T) {
 	const session, ownSession = "implementer-g1", "reviewer-g1"
 	const podA, podA2, podB = "pod-uid-of-a", "pod-uid-of-a-2", "pod-uid-of-b"
 	daemonA, daemonB := ts.accountToken(t, daemonAccount, "", time.Hour), ts.accountToken(t, otherDaemonAccount, "", time.Hour)
-	// rows is every row of oauth_pod_sessions whole, so a refused registration that changed any
-	// column of any row shows.
 	rows := func() []string {
 		return ts.column(t, `select r::text from oauth_pod_sessions r order by pod_uid, session`)
 	}
@@ -167,8 +165,6 @@ func TestAPodAnotherDaemonRegisteredCannotTradeUnderAHeldName(t *testing.T) {
 		t.Fatalf("%s's trade under %s, which %s registered it for = %+v, want 200 with an access token", podA, session, daemonAccount, answer)
 	}
 	ts.admits(t, "B's registration of "+podB+" for its own name, "+ownSession, daemonB, ts.rolesPodToken(t, podB), podB, ownSession)
-	// Each check below reports and goes on, so a refusal that is missing also shows what the
-	// checks after it find.
 	status, body := ts.registerPodSession(t, daemonB, ts.rolesPodToken(t, podB), session)
 	if code := decode[wireError](t, body).Code; status != http.StatusConflict || code != "SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR" {
 		t.Errorf("%s registering %s for %s, which %s holds = %d %s, want 409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR", otherDaemonAccount, podB, session, daemonAccount, status, strings.TrimSpace(string(body)))
@@ -229,8 +225,6 @@ func TestATradeUnderANameBoundToNoDaemonIsRefused(t *testing.T) {
 	if bound := ts.column(t, `select registrar from pod_session_registrars where session_name = $1`, session); len(bound) != 0 {
 		t.Fatalf("pod_session_registrars binds %s to %v once the test wrote %s's row by hand, want no binding: the test is about a name bound to no daemon", session, bound, pod)
 	}
-	// Each check below reports and goes on, so a refusal that is missing also shows what the
-	// checks after it find.
 	answer := ts.exchangePodToken(t, ts.rolesTradeToken(t, pod), session)
 	if answer.status != http.StatusBadRequest || answer.code != "invalid_grant" || answer.issued ||
 		!strings.HasPrefix(answer.description, oauthwire.SessionNameNotThisRegistrars+":") ||

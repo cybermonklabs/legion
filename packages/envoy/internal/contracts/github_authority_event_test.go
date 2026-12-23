@@ -8,14 +8,11 @@ import (
 	"testing"
 )
 
-// authorityEnvelopes is the envelopes the listener publishes for body, a delivery of event.
 func authorityEnvelopes(t *testing.T, event string, body map[string]any) []Envelope {
 	t.Helper()
 	return GithubEnvelopes(GithubEnvelopeInput{Body: body, Delivery: "00000000-3130-4000-8000-00000000aaaa", Event: event, EventID: "e", TraceID: "t"}, "@legion")
 }
 
-// authorityAction is the delivery body of testdata/github-events/name with its action set to
-// action.
 func authorityAction(t *testing.T, name, action string) map[string]any {
 	t.Helper()
 	body := readGitHubEvent(t, name)
@@ -23,8 +20,6 @@ func authorityAction(t *testing.T, name, action string) map[string]any {
 	return body
 }
 
-// authorityCase is one delivery the listener publishes, and the event its envelope decodes to,
-// with neither its action nor its delivery.
 type authorityCase struct {
 	event, action string
 	body          map[string]any

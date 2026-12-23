@@ -38,8 +38,6 @@ func TestAnEditDuringAReadOfADeliveryRowIsReadAgain(t *testing.T) {
 			fake := newFakeGitHub(t)
 			client := fake.newTestClient()
 			intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), nil, NewAttributor())
-			// Once armed, the first read of the commits lets the edit, and its envelope, land
-			// before it is answered: after the reader's read of the pull request.
 			armed, edited := false, false
 			serveFirstSourcePullWith(t, fake, tc.number, &pull, func(http.ResponseWriter) bool {
 				if armed && !edited {
@@ -52,7 +50,6 @@ func TestAnEditDuringAReadOfADeliveryRowIsReadAgain(t *testing.T) {
 				return false
 			})
 
-			// The head row read before the edit, and the delivery row as the read races it.
 			if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/gadgets", tc.number, time.Now()); err != nil {
 				t.Fatalf("read #%d: %v", tc.number, err)
 			}
@@ -133,16 +130,12 @@ func TestARateLimitedEditAfterTheMergeLeavesTheHeadRowUnread(t *testing.T) {
 		return true
 	})
 
-	// The moment of the read before the edit and of the pass below, read once.
 	now := time.Now()
-	// The merge as Dispatch stores it: both rows credited to the issue the body's trailer names.
 	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, nil, "acme/gadgets", number, now); err != nil {
 		t.Fatalf("read #%d: %v", number, err)
 	}
 	storeFirstSourceDelivery(t, ctx, pool, number, pull, &issues.bystander)
 
-	// The edit takes the trailer out of the body, so only the commit messages name an issue, and
-	// GitHub answers their read with a rate limit.
 	pull.body, pull.updated, limited = "The work, described.", "2026-11-28T13:30:00Z", true
 	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
 	if _, err := intake.handlePullRequestEnvelope(ctx, nil, firstSourceEnvelope(t, number, "edited", pull)); err != nil {

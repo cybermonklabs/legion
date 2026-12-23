@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// roleClaimInstance is the client instance a test claim names: the process that holds it, as a
-// session registration names one (session.SessionEntry.ClientInstanceID).
 const roleClaimInstance = "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a"
 
 // A claim this build writes names the process that holds it and the moment that process last
@@ -186,10 +184,6 @@ func TestNoReaderOfTheRoleBucketReportsARecordWithNoProcessOrRenewalUnreadable(t
 	}
 }
 
-// renewedRoleClaim gives holder role at a fixed moment, through a registry whose clock the
-// returned advance moves that far past the claim: nothing ever registers holder's session, so
-// every isAlive these tests pass answers that the holder is gone and the claim's own renewal is
-// all that keeps it.
 func renewedRoleClaim(t *testing.T, role, holder string) (*Registry, func(time.Duration)) {
 	t.Helper()
 	conn, cleanup := connectNATS(t)
@@ -276,22 +270,10 @@ func TestClaimRenewedWithinWeighsEveryClaimAgainstTheWindowItIsGiven(t *testing.
 	}
 }
 
-// roleClaimSecondInstance is the second process one session id can be claimed under: another
-// client instance that resumed the session the claim names, which a renewal must not let move
-// the holder's claim.
 const roleClaimSecondInstance = "9b8a7c6d5e4f3a2b9b8a7c6d5e4f3a2b"
 
-// roleClaimPredecessor is the session a seeded claim continues, carried on the claim as
-// provenance: a renewal leaves it exactly as the claim that took the role left it.
 const roleClaimPredecessor = "ses_renewal_predecessor"
 
-// renewableRoleClaim opens a registry whose role claim view answers, since RenewRoleClaims weighs
-// the roles that view names beside the interest record it is given, and gives holder role through
-// the process instance names, which writes the role's lane topic into holder's interest record
-// too (SetRoleWithPrevious). The claim is a soft one continuing a predecessor, so what a renewal
-// leaves alone - the holder, the moment the role was taken, and whom it was taken from - is all
-// on the record to read back. The returned advance moves the registry's clock that far past the
-// claim, which is where every renewal these cases make lands.
 func renewableRoleClaim(t *testing.T, role, holder, instance string) (*Registry, func(time.Duration)) {
 	t.Helper()
 	conn, cleanup := connectNATS(t)
@@ -317,7 +299,6 @@ func renewableRoleClaim(t *testing.T, role, holder, instance string) (*Registry,
 	return reg, func(since time.Duration) { elapsed.Store(int64(since)) }
 }
 
-// storedRoleClaim reads role's claim back from the bucket, with the revision the record stands at.
 func storedRoleClaim(t *testing.T, reg *Registry, role string) RoleClaim {
 	t.Helper()
 	claim, err := reg.RoleClaim(context.Background(), role)
@@ -327,9 +308,6 @@ func storedRoleClaim(t *testing.T, reg *Registry, role string) RoleClaim {
 	return claim
 }
 
-// registeredRow is sessionID's interest record as the bucket holds it now, the row a
-// registration's own write returns and hands to RenewRoleClaims, and a row naming no topic for a
-// session the bucket holds no record for.
 func registeredRow(t *testing.T, reg *Registry, sessionID string) Interest {
 	t.Helper()
 	row, _, err := reg.RefreshAt(context.Background(), sessionID)
@@ -342,8 +320,6 @@ func registeredRow(t *testing.T, reg *Registry, sessionID string) Interest {
 	return row
 }
 
-// renewRoleClaims is RenewRoleClaims over sessionID's stored interest record (registeredRow), the
-// row a registration's write of that same record returns.
 func renewRoleClaims(t *testing.T, reg *Registry, sessionID, instance string) (RoleRenewal, error) {
 	t.Helper()
 	return reg.RenewRoleClaims(context.Background(), sessionID, instance, registeredRow(t, reg, sessionID), 0, nil)
@@ -533,8 +509,6 @@ func TestARenewalThatLosesItsCompareAndSwapWritesNothingAndIsNotRetried(t *testi
 	advance(beat)
 	racing := &racingUpdateKeyValue{KeyValue: reg.roleKV.Legacy()}
 	racing.beforeFirstUpdate = func() {
-		// A hard claim retries a conflict until it lands, so it lands under the renewal's read
-		// and the renewal's own update meets the bucket's refusal, not one this hook invented.
 		winning := RoleClaimRequest{SessionID: winner, MachineID: "example-host", ClientInstanceID: roleClaimSecondInstance, Role: role}
 		if _, err := reg.SetRoleWithPrevious(context.Background(), winning); err != nil {
 			t.Errorf("the claim that wins the race: %v", err)
@@ -586,12 +560,8 @@ func TestNoRegistrationRenewsAClaimItsHolderHandedBack(t *testing.T) {
 		beat       = 20 * time.Second
 	)
 	reg, advance := renewableRoleClaim(t, role, holder, roleClaimInstance)
-	// The handing-back client goes on running, and goes on registering the session id it
-	// handed the role back under (the registrations below), so its session is alive to every
-	// reader for as long as this case runs.
 	alive := func(string) bool { return true }
 
-	// The control: before the hand-back the holder's registration renews the claim.
 	advance(beat)
 	if _, err := renewRoleClaims(t, reg, holder, roleClaimInstance); err != nil {
 		t.Fatalf("renew %s's role claims before the hand-back: %v", holder, err)
@@ -609,7 +579,6 @@ func TestNoRegistrationRenewsAClaimItsHolderHandedBack(t *testing.T) {
 		t.Fatalf("the claim after the hand-back is %+v, want %s's claim of process %q marked handed back", marked, holder, roleClaimInstance)
 	}
 
-	// Every heartbeat the holder's process sends after it, and every one that states no process.
 	for _, since := range []time.Duration{2 * beat, liveWindow, liveWindow + beat} {
 		advance(since)
 		for _, instance := range []string{roleClaimInstance, ""} {
@@ -624,8 +593,6 @@ func TestNoRegistrationRenewsAClaimItsHolderHandedBack(t *testing.T) {
 		}
 	}
 
-	// A live window past that last renewal, the claim is nobody's live hold and the sweep frees
-	// the role, though the process that handed it back is still there and still registering.
 	advance(2 * liveWindow)
 	sweep, err := reg.ReapRoleClaims(context.Background(), alive, 0, liveWindow)
 	if err != nil || sweep.Reaped != 1 {
@@ -677,9 +644,6 @@ func TestARegistrationThatStatesNoProcessRenewsTheClaimsThatNameNone(t *testing.
 		t.Fatalf("the claim after a registration stating a process is %+v, want it exactly as the renewal that stated none left it, %+v: a claim its holder renews stating no process is adopted by no registration", stood, renewed)
 	}
 
-	// The holder's next registration, stating no process again, renews the claim that already
-	// carries the note: a client that cannot say which process it is keeps its claim renewed for
-	// as long as it runs, not only at its first heartbeat.
 	advance(3 * beat)
 	if _, err := renewRoleClaims(t, reg, holder, ""); err != nil {
 		t.Fatalf("the holder's second registration stating no process: %v", err)

@@ -40,7 +40,6 @@ go_test(
     ],
     data = [":dev-proxy-stands"],  # keep
     embed = [":dev-proxy-stands_lib"],
-    # Its tests start the command Bazel built (cmdtest's ENVOY_TEST_BINARIES), not a host go build.
     env = {"ENVOY_TEST_BINARIES": json.encode({
         "command": "dev-airlock-stands",
         "binaries": [{

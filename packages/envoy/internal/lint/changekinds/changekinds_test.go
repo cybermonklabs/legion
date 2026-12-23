@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
-// deliveryPackage is the package the rule reads.
 const deliveryPackage = "github.com/sjawhar/envoy/internal/dispatch/delivery"
 
 // A kind of change changeKinds does not name (ChangeKindPlanted) is reported, and so are a kind

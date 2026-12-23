@@ -47,15 +47,10 @@ func TestMigrateFromSeveralProcessesAtOnceOnAnEmptyDatabase(t *testing.T) {
 	for _, process := range stores {
 		process.locking.Clock = fake
 	}
-	// A runner the test stops moving the fake for, as a failure does, waits in its pause with a
-	// connection of its pool. Its context ends before the pools close (cleanups run last
-	// registered first), so the pause ends with it and the connection comes back.
 	running, stop := context.WithCancel(ctx)
 	t.Cleanup(stop)
 	set := fstest.MapFS{"migrations/0001_first.up.sql": {Data: []byte("create table guard_first (id integer)")}}
 	start := make(chan struct{})
-	// Each process sends its answer on a channel of its own, so the wait for it names the process
-	// that has not returned.
 	runners := make([]keyRunner, len(stores))
 	for i, process := range stores {
 		migrated := make(chan error, 1)
@@ -130,25 +125,10 @@ func TestMigrateRefusesTwoMigrationsSharingAVersionBeforeApplyingAny(t *testing.
 	}
 }
 
-// threeAttempts is the Locking a test of the runner's give-up sets on its Store before it runs the
-// Store on a fake clock (underLocking, which keeps its RetryBudget): production's bounds with a
-// RetryBudget of 10 s. On a fake clock only the test's moves spend the budget: the pauses it moves
-// past (2 s after the first attempt, then 4 s, doubling from pgmigrate.LockTimeoutRetryPause), and
-// the moves to the lock watch's tick inside each attempt (a 25th of the lock_timeout, 200 ms at
-// pgmigrate.LockTimeout), so three attempts spend at most 6.6 s of it, while a fourth attempt would
-// start after a pause of 8 s, at 14 s or more, past the budget. Under production's
-// pgmigrate.LockTimeoutRetryBudget the runner would go on trying for three minutes of the fake's
-// time, twenty attempts where they take none of it (pgmigrate's
-// TestARetryThatAlwaysTimesOutMakesTheAttemptsItsBudgetHolds).
 var threeAttempts = pgmigrate.Locking{RetryBudget: 10 * time.Second}
 
-// threeAttemptCount is the attempts threeAttempts makes, on a fake clock, of a step whose lock wait
-// outlasts its lock_timeout on every attempt.
 const threeAttemptCount = 3
 
-// runnerGivesUpAfter is how long threeAttemptCount attempts of a step take on the wall clock where
-// each waits out pgmigrate.LockTimeout (5 s), with the doubling pauses from
-// pgmigrate.LockTimeoutRetryPause between them (2 s, then 4 s): 21 s in all.
 const runnerGivesUpAfter = threeAttemptCount*pgmigrate.LockTimeout + ((1<<(threeAttemptCount-1))-1)*pgmigrate.LockTimeoutRetryPause
 
 // A migration whose lock another transaction holds gives up once the runner's lock timeout runs
@@ -193,8 +173,6 @@ func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 		t.Fatalf("begin the holder's transaction: %v", err)
 	}
 	defer held.Rollback(ctx)
-	// ACCESS SHARE is what any read of the table takes, and it conflicts with the ACCESS EXCLUSIVE
-	// lock ALTER TABLE asks for.
 	if _, err := held.Exec(ctx, "lock table guard_held in access share mode"); err != nil {
 		t.Fatalf("hold the table: %v", err)
 	}
@@ -204,8 +182,6 @@ func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 
 	migrated := make(chan error, 1)
 	go func() { migrated <- store.migrate(ctx, set) }()
-	// The first attempt's wait for the table, which the runner's pause after it, or migrate's
-	// return, says is over.
 	pause := fake.Now().Add(retryPause(1))
 	began := lockWaitBegan(t, store, "relation", func() bool { return len(migrated) > 0 || slices.ContainsFunc(fake.Armed(), pause.Equal) })
 	everyAttemptTimesOut(t, store, fake, "guard_held", "AccessExclusiveLock")
@@ -245,7 +221,6 @@ func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 	}
 }
 
-// existingTables reports which of names exist in the store's database.
 func existingTables(t *testing.T, store *Store, names ...string) []string {
 	t.Helper()
 	rows, err := store.Pool.Query(context.Background(),

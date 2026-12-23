@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// seedFile writes contents to a 0600 file and returns its path.
 func seedFile(t *testing.T, contents string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "nats.seed")
@@ -26,7 +25,6 @@ func seedFile(t *testing.T, contents string) string {
 	return path
 }
 
-// unsetNkeyEnvironment clears both seed variables for the test, whatever the shell running it set.
 func unsetNkeyEnvironment(t *testing.T) {
 	t.Helper()
 	fixtureenv.Unset(t, "NATS_NKEY_SEED_FILE", "NATS_NKEY_SEED")
@@ -86,13 +84,11 @@ func TestAClientWithItsSeedConnectsToAServerThatRequiresIt(t *testing.T) {
 		t.Cleanup(client.Close)
 		publishOnce(t, client, "seed-file")
 
-		// A closed connection is replaced on the next publish, as the same user.
 		client.Conn.Close()
 		publishOnce(t, client, "seed-file-after-redial")
 	})
 
 	t.Run("NATS_NKEY_SEED", func(t *testing.T) {
-		// Connect, which owns no stream, publishes into the stream the first client ensured.
 		client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithEnvironment(testnats.SeedOnly(seed)))...)
 		if err != nil {
 			t.Fatalf("connect with the seed variable: %v", err)

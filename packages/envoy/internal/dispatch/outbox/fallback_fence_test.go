@@ -19,12 +19,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// deadlinePassingOnTopic is the publisher hold a fallback pass runs under and the NATS it sends
-// through: the window writes the copy while the deadline is still open (openDeadline), and the deadline
-// passes as that copy goes out, so the pass comes back from the answer to a hold whose margin ran
-// out during the very wait it opened - what a renewal landing late leaves behind in production
-// (publisherHoldOptions). holdPassingDuringAcknowledgement is the same hold for a batch. Only a
-// send to topic passes it, so the scan that seeds the fallback row sends under a live deadline.
 type deadlinePassingOnTopic struct {
 	recordingPublisher
 	topic  string
@@ -74,7 +68,6 @@ func TestAFallbackPassRecordsACopyWhoseAnswerOutlastedTheHoldsDeadline(t *testin
 		t.Fatalf("the pass sent nothing to %s, so the hold's deadline never passed during an answer and the test holds nothing; the pass logged:\n%s",
 			sessionTopic, logged.String())
 	}
-	// The scan that seeded the row published both issue subjects; the copy is the pass's one send.
 	copies := topicsOf(publisher.all())[2:]
 	if len(copies) != 1 || copies[0] != sessionTopic {
 		t.Fatalf("the pass published %#v, want s1's copy alone: the window took it before the deadline passed; the pass logged:\n%s",
@@ -104,7 +97,6 @@ func TestAFallbackPassWhoseHoldAnotherProcessTookRecordsNothing(t *testing.T) {
 	const sessionTopic = "notifications.agent.s1"
 	for _, tc := range []struct {
 		name string
-		// lose takes the publisher hold from the pass while its copy is on the wire.
 		lose func(t *testing.T, database *store.Store)
 	}{
 		{
@@ -177,14 +169,12 @@ func TestAFallbackPassWhoseHoldAnotherProcessTookBeforeItsClaimRecordsNothing(t 
 	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
 	commentID := seedHeldFallbackCopy(ctx, t, deps)
 	stale := holdingProcess(t, database)
-	// Another process takes the hold before this one claims a row of its own.
 	holdRow(t, database, uuid.New())
 
 	before := databaseNow(t, database)
 	bareOutbox(deps, stale).publishFallbackCopies(ctx, unfenced{})
 	after := databaseNow(t, database)
 
-	// The scan that seeded the row published both issue subjects; the copy is the pass's one send.
 	if copies := topicsOf(publisher.all())[2:]; len(copies) != 1 || copies[0] != sessionTopic {
 		t.Fatalf("the pass published %#v, want s1's copy alone: the pass whose record the guard must refuse is one "+
 			"that claimed and sent; the pass logged:\n%s", copies, logged.String())
@@ -203,9 +193,6 @@ func TestAFallbackPassWhoseHoldAnotherProcessTookBeforeItsClaimRecordsNothing(t 
 	}
 }
 
-// resumedPastTheDeadline is a publisher hold whose deadline has passed: the process it names was
-// stopped - a collection that ran long, a frozen machine, a SIGSTOP - and resumed past the margin
-// its last renewal bought it (publisherHoldOptions).
 type resumedPastTheDeadline struct{}
 
 func (resumedPastTheDeadline) Deadline() time.Time { return passedDeadline }
@@ -228,8 +215,6 @@ func TestAFallbackPassResumedPastItsHoldsDeadlineClaimsNothing(t *testing.T) {
 	publisher := &recordingPublisher{}
 	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
 	commentID := seedHeldFallbackCopy(ctx, t, deps)
-	// The resend reached s1 after all, so a pass that claimed this row would settle it with
-	// nothing sent: a write of its own that no send stands behind.
 	if _, err := database.Pool.Exec(ctx,
 		`update comment_deliveries set state = 'sent' where comment_id = $1`, commentID); err != nil {
 		t.Fatalf("settle the resend of the mention: %v", err)
@@ -257,7 +242,6 @@ func TestAFallbackPassResumedPastItsHoldsDeadlineClaimsNothing(t *testing.T) {
 			"no row, so the row is the live holder's pass's now and not held out of it for fallbackClaim = %v",
 			row.due, held.due, fallbackClaim)
 	}
-	// The row is still the hold's own pass's to decide, and that pass settles it.
 	bareOutbox(deps, holdingProcess(t, database)).publishFallbackCopies(ctx, unfenced{})
 	if settled := readHeldCopy(t, database, commentID, sessionTopic); !settled.settled || settled.published {
 		t.Fatalf("the holder's own pass left the held copy settled=%v published=%v, want it settled with nothing "+

@@ -37,8 +37,6 @@ func TestATakeoverRecordWhoseHolderTookTheRoleBackCopiesOnlyWhatItDidNotRead(t *
 
 	rig.gone(b)
 	rig.claim(rig.away, b, role)
-	// The claim's handover runs in a goroutine of its own, so the control waits for its pass's
-	// write rather than for the role's guard, which that goroutine may not hold yet.
 	testwait.Until(t, "a takeover record of "+a+" that moved its sequence after "+b+" took the role", func() ([]crashRecord, bool) {
 		records := rig.records(role, a)
 		for _, record := range records {
@@ -51,8 +49,6 @@ func TestATakeoverRecordWhoseHolderTookTheRoleBackCopiesOnlyWhatItDidNotRead(t *
 	rig.idle(rig.cfg(), role)
 
 	rig.claim(rig.mux, a, role)
-	// The handover of A's claim runs a pass of the record while A holds the role, which sets the
-	// record back to reading A's floor anew.
 	testwait.Until(t, "the takeover record of "+a+" set back while "+a+" holds the role", func() ([]crashRecord, bool) {
 		records := rig.records(role, a)
 		for _, record := range records {

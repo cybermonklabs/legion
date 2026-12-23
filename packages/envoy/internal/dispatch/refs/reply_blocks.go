@@ -64,7 +64,6 @@ func PlanItemIfOwed(ctx context.Context, q store.Queryer, kind ItemKind, itemID 
 	var query string
 	switch kind {
 	case ItemAsk:
-		// An ask has no body of its own: its blocks are its parts, read from its row.
 		return planAskIfOwed(ctx, q, itemID, origins)
 	case ItemComment:
 		query = `

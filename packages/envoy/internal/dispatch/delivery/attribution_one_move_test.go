@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Each move of a pull request's issue is appended once, on each issue it left and reached (one
-// event where either is nobody), whichever writer makes it and however many rows of the pull
-// request it writes; a change the walk cannot see as a move appends none. These are the cases
-// where a second writer, a second row or a lost read could record a move twice or record one that
-// did not happen.
-
 // TestAFirstHeadWriteDuringAWalkStopsItsMoveOfTheRowWithNoHeadRow: the walk judges a delivery row
 // that has no head row, and before it takes the pull request's advisory lock, a first head row is
 // written from GitHub and what the stored inputs name changes back. The walk reads under that lock
@@ -67,8 +61,6 @@ func TestAFirstHeadWriteDuringAWalkStopsItsMoveOfTheRowWithNoHeadRow(t *testing.
 	}
 }
 
-// copyDeliveryRow stores pull request number's delivery row a second time, under spelling, as a
-// rename of the repository between two writes leaves it.
 func (m *everyMove) copyDeliveryRow(number int, spelling string) {
 	m.t.Helper()
 	if _, err := m.pool.Exec(m.ctx, `
@@ -79,8 +71,6 @@ func (m *everyMove) copyDeliveryRow(number int, spelling string) {
 	}
 }
 
-// spelledIssue is the issue pull request number's delivery row under spelling credits, "" for
-// nobody.
 func (m *everyMove) spelledIssue(number int, spelling string) string {
 	m.t.Helper()
 	got := storedIssueKey(m.t, m.ctx, m.pool, spelling, number)
@@ -211,8 +201,6 @@ func TestAPullRequestMergedBeforeItsRepositoryWasRenamedKeepsItsIssue(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			m := newEveryMove(t)
-			// GitHub answers the pull request under its new name, for the base and, where it is not
-			// a fork's, for the head.
 			pull := &firstSourcePull{
 				title: m.issues.own + ": the work", body: "Works on it.", branch: "topic", commits: []string{"Do the work"},
 				headRepo: tc.headRepo, baseRepo: "acme-corp/gadgets",
@@ -360,9 +348,6 @@ func TestAnEditUnderAnotherSpellingIsNotRevertedByTheWalk(t *testing.T) {
 		t.Fatalf("store #%d's head row under the new spelling: %v", number, err)
 	}
 
-	// The edit, as the `edited` envelope's intake writes it: the stale mark under the envelope's
-	// spelling, then a complete head write of the edited text. GitHub answers from pull as it
-	// stands at each read (serveFirstSourcePull), so the backfill's re-read sees the edited text.
 	pull.body, pull.updated = "Dispatch: "+m.issues.own, "2026-11-28T13:30:00Z"
 	if err := ForgetAttributionInputs(m.ctx, m.pool, renamed, number); err != nil {
 		t.Fatalf("mark #%d's inputs stale under %s: %v", number, renamed, err)
@@ -399,10 +384,6 @@ func TestAnEditUnderAnotherSpellingIsNotRevertedByTheWalk(t *testing.T) {
 		}
 	}
 
-	// A second edit, back to the bystander, whose head write is incomplete: an envelope that names
-	// no head repository keeps the head row's issue (upsertHeadRow). Only the forget's mark, which
-	// must reach the delivery row under the old spelling, has the backfill read the edited text, and
-	// the walk then makes the move, with its events.
 	pull.body, pull.updated = "Dispatch: "+m.issues.bystander, "2026-11-28T14:30:00Z"
 	if err := ForgetAttributionInputs(m.ctx, m.pool, renamed, number); err != nil {
 		t.Fatalf("mark #%d's inputs stale under %s again: %v", number, renamed, err)
@@ -442,7 +423,6 @@ func TestANewerReadOfTheHeadRowIsNotUndoneByOlderStoredInputs(t *testing.T) {
 	m.merge(number, pull)
 	m.credited(number, "the merge", m.issues.bystander)
 
-	// The edit, whose envelope never arrives: only GitHub's answer changes.
 	pull.body, pull.updated = "Dispatch: "+m.issues.own, "2026-11-28T13:30:00Z"
 	m.refresh(number)
 	m.credited(number, "a full read of the edited pull request", m.issues.own)
@@ -536,7 +516,6 @@ func TestAGoneReadAfterAnEditKeepsTheEditsIssue(t *testing.T) {
 	m.merge(number, pull)
 	m.credited(number, "the merge", m.issues.bystander)
 
-	// The edit, as its envelope writes it: the stale mark, then a full read of the edited text.
 	pull.body, pull.updated = "Dispatch: "+m.issues.own, "2026-11-28T13:30:00Z"
 	if err := ForgetAttributionInputs(m.ctx, m.pool, "acme/gadgets", number); err != nil {
 		t.Fatalf("mark #%d's inputs stale: %v", number, err)
@@ -563,7 +542,6 @@ func TestAGoneReadAfterAnEditKeepsTheEditsIssue(t *testing.T) {
 		}
 	}
 
-	// A reparent while GitHub is gone: under the edited text the pull request now credits nobody.
 	elsewhere := "GDGT-649"
 	m.reparentOwn(&elsewhere)
 	m.pass()
@@ -631,7 +609,6 @@ func TestAPartialRowUnderTheHeadRowsSpellingDoesNotOwnThePullRequest(t *testing.
 	}
 }
 
-// stale reports whether pull request number's stored inputs are marked stale.
 func (m *everyMove) stale(number int) bool {
 	m.t.Helper()
 	var stale bool
@@ -741,8 +718,7 @@ func TestDroppingALegacyDuplicateHeadRowRecordsTheMove(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		number int
-		// moves is whether the write moves the surviving row to a third issue.
-		moves bool
+		moves  bool
 	}{
 		{"the write keeps the surviving row's issue", 2392, false},
 		{"the write moves the surviving row too", 2393, true},
@@ -794,8 +770,6 @@ func TestDroppingALegacyDuplicateHeadRowRecordsTheMove(t *testing.T) {
 			if got := creditedTo(readHead(t, m.ctx, m.pool, survivor, tc.number).IssueKey); got != creditedTo(writes) {
 				t.Fatalf("after the write the surviving row is credited to %q, want %q", got, creditedTo(writes))
 			}
-			// The chain: the dropped row's issue to the surviving row's, then, where the write
-			// moves it, the surviving row's to the write's. Each issue counts once a move it is in.
 			want := map[string]int{}
 			for issue, count := range before {
 				want[issue] = count
@@ -835,8 +809,7 @@ func TestADropBesideAnotherOwnerLockerDoesNotDeadlock(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		number int
-		// swap gives the dropped row the issue the other case writes, and the write the other's.
-		swap bool
+		swap   bool
 	}{
 		{"one role for each issue", 2396, false},
 		{"the roles swapped", 2397, true},

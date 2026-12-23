@@ -1,15 +1,9 @@
 #!/usr/bin/env bash
-# Exercises k7's required operator inputs before it creates a work directory or starts a stack.
-# A stand-in mktemp stops the accepted run at that boundary, without network calls or builds.
-# Then, under fakes, k7's fixture and consumer boundary (airlock/k7-consumers.sh), and k8a's
-# broker start, k6's az wrapper and the run's result line, each read out of airlock-check.sh.
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/airlock-k7-inputs.XXXXXX")"
 approve_stand=""
-# One EXIT trap for the whole test: it stops the approval page's stand-in, where one was started,
-# by its PID and waits for it, then removes the work directory.
 trap '[[ -z "$approve_stand" ]] || { kill "$approve_stand" 2>/dev/null || true; wait "$approve_stand" 2>/dev/null || true; }; rm -rf "$work"' EXIT
 mkdir -p "$work/bin"
 cat >"$work/bin/mktemp" <<'EOF'
@@ -53,14 +47,11 @@ for i in "${!inputs[@]}"; do
   label="the individual refusal names ${inputs[$i]}"; check test "${output#*"${inputs[$i]}"}" != "$output"
   run_check "${supplied[@]}" "${inputs[$i]}="
   label="k7 refuses an empty ${inputs[$i]}"; check test "$status" -eq 2
-  # The first three name broker secrets, which are of policy.NameToSlug's form or no name at all.
   if [[ "${inputs[$i]}" != AIRLOCK_GWS_TIER_KEY ]]; then
     for bad in 'gws_operator_read' 'GWS__READ' '_GWS' 'GWS-READ' 'ÉGWS' 'ghp_pasted-in-by-mistake'; do
       run_check "${supplied[@]}" "${inputs[$i]}=$bad"
       label="k7 refuses ${inputs[$i]}=$bad, no broker name"; check test "$status" -eq 2
       label="that refusal names ${inputs[$i]}"; check test "${output#*"${inputs[$i]} is no broker name"}" != "$output"
-      # A value such as _GWS is also part of the input's own name, so the name is taken out of the
-      # output first, and the value must then appear nowhere in what is left.
       without_name="${output//"${inputs[$i]}"/}"
       label="that refusal does not repeat the value $bad"; check test "${without_name#*"$bad"}" = "$without_name"
     done
@@ -74,10 +65,7 @@ label='the accepted run reaches the work directory boundary'; check test "${outp
 check_id=k6 run_check
 label='other checks do not require the k7 inputs'; check test "$status" -eq 93
 
-# --- The result, read out of airlock-check.sh and run on its own: a run that asserted nothing
-# proved nothing, so report says UNKNOWN and fails; one property of two failing fails by count. Its
-# pass, fail, judge and report run in a subshell, apart from this test's own check.
-airlock_report() { # <judge status>...: report's exit status and its last line
+airlock_report() {
   (
     for name in pass fail judge report; do
       definition="$(sed -n "/^${name}() {/,/^}/p" "$script_dir/airlock-check.sh")"
@@ -103,8 +91,6 @@ output="$(airlock_report 0 0)"
 label="airlock-check.sh's report passes a run whose every property passed"
 check test "$output" = "0:check test: passed"
 
-# The fixture and Google-consumer boundary is called directly below. It does not parse text from
-# airlock-check.sh, so splitting or changing that caller cannot change this fixture test.
 boundary="$script_dir/airlock/k7-consumers.sh"
 run_boundary() {
   status=0
@@ -117,7 +103,6 @@ for input in "${inputs[@]}"; do
   label="the fixture-boundary refusal names $input"; check test "${output#*"$input"}" != "$output"
 done
 
-# The external consumers are faked; the fixture builder and the consumer boundary stay real.
 # shellcheck source=packages/envoy/scripts/airlock/k7-consumers.sh
 source "$script_dir/airlock/k7-consumers.sh"
 add_fake_secret() {
@@ -139,13 +124,8 @@ AIRLOCK_GWS_TIER_KEY="operator.with space's [key]"
 AIRLOCK_PROFILES_FILE="$work/k7-profiles.json"
 printf '{"kinds":[{"name":"stest","hosts":["s.airlock.test"],"ways":["swap"]}],"profiles":[]}\n' >"$AIRLOCK_PROFILES_FILE"
 STACK_SECRETS_PREFIX=k7-fixture-
-# The consumers' work directory's name holds a space, a '?', a '#' and a '%', each of which a file:
-# URL of it must encode (the Cloud KMS stack's state URL, below).
 K7_CONSUMER_WORK_DIR="$work/k7 dir?q#f%41"
 k7_consumer_add_fixtures
-# The fixtures are in the kinds form: the stack's own kind kept, one kind per consumer with the
-# hosts it calls and the way its value takes, no profile and no proxy object, and each consumer's
-# fake secret tagged with its own kind.
 jq -e '(.kinds | map(.name)) == ["stest", "slack", "github", "tailscale", "gcloud", "gwsread", "gwsadmin"]
    and any(.kinds[]; .name == "gcloud" and .hosts == ["cloudresourcemanager.googleapis.com", "oauth2.googleapis.com", "www.googleapis.com", "cloudkms.googleapis.com"] and .ways == ["mint"])
    and any(.kinds[]; .name == "gwsread" and .hosts == ["www.googleapis.com", "oauth2.googleapis.com"] and .ways == ["mint"])
@@ -155,16 +135,10 @@ jq -e '(.kinds | map(.name)) == ["stest", "slack", "github", "tailscale", "gclou
 [[ "$(sort "$work/k7-tags")" == "$(printf '%s\n' 'k7-fixture-gcloud-example-login gcloud' 'k7-fixture-github-admin-pat github' \
   'k7-fixture-gws-example-admin-2 gwsadmin' 'k7-fixture-gws-example-view-2 gwsread' 'k7-fixture-slack-bot-token slack' \
   'k7-fixture-tailscale-api-key tailscale' | sort)" ]]
-# Each login's fake secret is stored under policy.NameToSlug's slug of the operator's name.
 for slug in gcloud-example-login gws-example-view-2 gws-example-admin-2; do
   grep -qFx "k7-fixture-$slug" "$work/k7-names"
 done
 jq -e -s 'length == 3 and all(.[]; type == "object" and .type == "authorized_user" and (.client_id | type == "string") and (.client_secret | type == "string") and (.refresh_token | type == "string"))' "$work/k7-google-logins" >/dev/null
-# k7's broker runs on the stack's database, where the stack's brokers committed the stack's file at
-# its generation, and one generation names one file: at that same generation the broker's first
-# load of its changed file is refused (policyrev.ErrConfiguration) and it ends before it listens. So
-# its file is the stack's at the next generation: 1 after a stack file that writes none, as
-# dev-airlock.sh's does, and 5 after one at 4.
 status=0
 output="generation $(jq -c '.generation' "$K7_CONSUMER_WORK_DIR/profiles.json")"
 label="k7's profiles file is at generation 1, the one after a stack file that writes no generation (generation 0)"
@@ -177,10 +151,6 @@ output="$(
 )"
 label="k7's profiles file is at generation 5 after a stack file at 4, with the consumers' kinds added"
 check test "$output" = 'generation 5, kinds ["stest","slack","github","tailscale","gcloud","gwsread","gwsadmin"]'
-# k7's broker binds the consumers' real hosts beside the stack's. The ca stand signs an
-# intermediate that permits exactly its policy's names, and a broker takes only one that permits
-# exactly its own bound hosts, so before k7's broker starts, k7_consumer_ca_policy posts the stand
-# the policy of k7's file (lib/ca-policy.jq). A stand-in curl first on PATH records the post.
 mkdir -p "$work/ca-bin"
 cat >"$work/ca-bin/curl" <<EOF
 #!/usr/bin/env bash
@@ -197,11 +167,6 @@ mkdir -p "$consumer/gws" "$K7_CONSUMER_WORK_DIR/pulumi"
 jq -n --arg key "$AIRLOCK_GWS_TIER_KEY" \
   '{($key):{tiers:{read:{command:["agent-secrets","GWS_EXAMPLE_VIEW_2","--reason","gws operator read","--"]}}}}' >"$consumer/gws/accounts.json"
 mkdir -p "$work/consumer-bin"
-# The fake gcloud answers as Google refuses a token, naming the token it was handed, when the
-# steps set it up as an admin gcloud command's grant does: a 0600 token file in its own
-# CLOUDSDK_CONFIG, prompts and file logging off, and neither the login's variable nor any account,
-# configuration or impersonation of the caller's left. Otherwise it names what is wrong. It
-# records the CLOUDSDK_CONFIG it was given, so the test can see the steps remove it.
 cat >"$work/consumer-bin/gcloud" <<'GCLOUD'
 #!/usr/bin/env bash
 printf '%s\n' "${CLOUDSDK_CONFIG:-unset}" >>"${K7_TEST_GCLOUD_DIRS:?}"
@@ -216,8 +181,6 @@ done
 if [[ -n "$wrong" ]]; then printf 'ERROR: fake gcloud:%s\n' "$wrong"; exit 1; fi
 printf 'ERROR: %s\n' "$(cat "$CLOUDSDK_AUTH_ACCESS_TOKEN_FILE")"
 GCLOUD
-# The fake client records the names and flags it is given, up to --, and runs the command after
-# it in the environment the outer grant set up, as the real client runs it under its own grant.
 cat >"$work/consumer-bin/agent-secrets" <<'RUNNER'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -228,8 +191,6 @@ shift
 printf '%s\n' "${before[*]}" >>"${K7_TEST_CLIENT_CALLS:?}"
 exec "$@"
 RUNNER
-# The real GitHub CLI, which the gh step puts first on PATH, says what it was given; the gh behind
-# it plays Legion's wrapper, which refuses a call whose GH_TOKEN is set.
 gh_dir="$work/real-gh"
 mkdir -p "$gh_dir"
 cat >"$gh_dir/gh" <<'GH'
@@ -251,8 +212,6 @@ case "$*" in
 esac
 printf 200
 CURL
-# Pulumi's gcpkms provider is given the gcloud login as its access token. The stand-in also keeps
-# the state URL the stack init was given, beside the program it ran in.
 cat >"$work/consumer-bin/pulumi" <<'PULUMI'
 #!/usr/bin/env bash
 [[ "$1 $2" == 'stack init' ]] && printf '%s' "${PULUMI_BACKEND_URL:-unset}" >backend-url
@@ -260,13 +219,6 @@ cat >"$work/consumer-bin/pulumi" <<'PULUMI'
 PULUMI
 chmod +x "$work/consumer-bin/gcloud" "$work/consumer-bin/agent-secrets" "$work/consumer-bin/curl" "$work/consumer-bin/pulumi" \
   "$work/consumer-bin/gh" "$gh_dir/gh"
-# run_consumers [state]: writes the step script's preamble with the real k7_consumer_preamble, as
-# k7_steps does, runs it, checks the setup it made, then runs the GitHub and Google consumers. A
-# state file is sourced after the setup, so a control can leave the setup wrong and show the check
-# refuses it. PREAMBLE_EDIT, a sed program, edits the preamble first, so a control can swap its
-# mapping. The caller's own gcloud account, configuration and impersonation are set, as a box can
-# set them, so the fake gcloud shows the steps drop each. The outer grant's values are the fake
-# environment's; K7_TEST_CLIENT_CALLS collects what each nested agent-secrets call was given.
 run_consumers() {
   status=0
   K7_DOTFILES="$consumer" K7_GH_DIR="$gh_dir" k7_consumer_preamble "$K7_CONSUMER_WORK_DIR" >"$work/preamble.sh"
@@ -304,40 +256,28 @@ if [[ "$(wc -l <"$work/gcloud-dirs")" -eq 1 ]]; then
 fi
 check "$removed"
 
-# The Cloud KMS stack's state directory reaches Pulumi as one file: URL, whatever the work
-# directory's name holds: a raw '?' or '#' would start a query or a fragment, and Pulumi refuses
-# the rest of such a path ("invalid query parameter"). Decoded, the URL is the directory. The work
-# directory's name holds a space, '?', '#' and '%41', so a raw file:// of the path holds a '?' and a
-# '#', and decodes to a name with 'A' where the directory's holds '%41'.
 backend="$(cat "$K7_CONSUMER_WORK_DIR/pulumi/backend-url")"
 printf -v decoded '%b' "$(printf '%s' "${backend#file://}" | sed 's/\\/\\\\/g; s/%/\\x/g')"
 label='the Cloud KMS stack init is given its state directory as a file: URL'; check test "${backend#file://}" != "$backend"
 label='that URL holds no raw ? or #'; check test "${backend//[?#]/}" = "$backend"
 label='that URL decodes to the state directory'; check test "$decoded" = "$K7_CONSUMER_WORK_DIR/pulumi/state"
-# k7_consumer_file_url escapes each byte a URL reader or a shell would read.
 label='a path holding a space, ?, #, single quote, % and a two-byte character is one file: URL'
 check test "$(k7_consumer_file_url $'/x y/q?x/h#x/sq\'x/p%x/\xc3\xa9')" = 'file:///x%20y/q%3Fx/h%23x/sq%27x/p%25x/%C3%A9'
 
-# Control: the preamble with the read and administrator logins swapped. The read call is then sent
-# the administrator's login and the administrator call the read login, which the fake curl refuses.
 PREAMBLE_EDIT='s/^K7_CONSUMER_GWS_READ_SECRET=/K7_SWAP=/; s/^K7_CONSUMER_GWS_ADMIN_SECRET=/K7_CONSUMER_GWS_READ_SECRET=/; s/^K7_SWAP=/K7_CONSUMER_GWS_ADMIN_SECRET=/' run_consumers
 label='a preamble that swaps the read and administrator logins fails both Google Workspace calls'
 check test "$output" = $'gh=gh api user with GH_TOKEN github-placeholder and GITHUB_TOKEN github-placeholder\nkms=error: token gcloud-placeholder\ngcloud=ERROR: gcloud-placeholder\ngws_tier=agent-secrets GWS_EXAMPLE_VIEW_2 --reason gws operator read --\ngws=\nadmin='
 
-# Control: with no real GitHub CLI directory the gh step reaches the wrapper, which refuses it.
 gh_dir='' run_consumers
 label='a gh step with no real GitHub CLI first on PATH reaches the wrapper'
 check test "${output%%$'\n'*}" = 'gh=wrapper gh: refused, GH_TOKEN is set'
 
-# The Google Workspace step reads the tier command only to report it: a read tier whose command
-# names another client (here `secrets`) changes the reported tier and nothing of the call.
 jq -n --arg key "$AIRLOCK_GWS_TIER_KEY" \
   '{($key):{tiers:{read:{command:["secrets","GWS_EXAMPLE_VIEW_2","--"]}}}}' >"$consumer/gws/accounts.json"
 run_consumers
 label='a read tier command that names another client changes only the reported tier'
 check test "$output" = $'gh=gh api user with GH_TOKEN github-placeholder and GITHUB_TOKEN github-placeholder\nkms=error: token gcloud-placeholder\ngcloud=ERROR: gcloud-placeholder\ngws_tier=secrets GWS_EXAMPLE_VIEW_2 --\ngws=200\nadmin=200'
 
-# Controls: each wrong setup state must stop the consumers and name the variable that is wrong.
 cat >"$work/wrong-dotfiles.sh" <<'STATE'
 export DOTFILES_DIR="$K7_CONSUMER_WORK_DIR/wrong-dotfiles"
 STATE
@@ -353,12 +293,6 @@ for wrong in DOTFILES_DIR:wrong-dotfiles XDG_CONFIG_HOME:wrong-xdg PATH:wrong-pa
   label="that refusal names ${wrong%%:*}"; check test "${output#*"setup: ${wrong%%:*}"}" != "$output"
 done
 
-# --- k8's broker start, read out of airlock-check.sh and run on its own: broker_env copies the
-# environment of a stand-in for the stack's broker, whose BROKER_DATABASE_URL holds a password,
-# and k8_start_broker starts a stand-in broker on it under `timeout`. Every argument list of that
-# start (a stand-in env first on PATH records its own, as env -i would have carried the copy) and
-# the stand-in broker's own arguments hold no password, and the stand-in broker's environment is
-# exactly the copy and the overrides, no variable of this test's own among them.
 start_dir="$work/broker-start"
 mkdir -p "$start_dir/bin"
 real_env="$(command -v env)"
@@ -375,12 +309,9 @@ echo "fake broker: fatal: \$BROKER_PROFILES_FILE is refused" >&2
 exit 1
 EOF
 chmod +x "$start_dir/bin/env" "$start_dir/broker"
-# The stand-in's environment is exactly these three; the real env starts it, not the recording one.
 "$real_env" -i PATH="$start_dir/bin:/usr/bin:/bin" BROKER_DATABASE_URL='postgres://broker:not-a-secret@127.0.0.1:5999/db' \
   STAND_IN=1 sleep 60 &
 stand_in=$!
-# broker_env reads the stand-in's environment once it is sleep's, not env's before it execs sleep;
-# a stand-in that is not sleep by the end of the wait ends the test, naming what it is.
 stand_in_cmdline() { tr '\0' ' ' <"/proc/$stand_in/cmdline" 2>/dev/null; }
 for _ in $(seq 1 50); do
   [[ "$(stand_in_cmdline)" == sleep* ]] && break
@@ -389,7 +320,6 @@ done
 [[ "$(stand_in_cmdline)" == sleep* ]] ||
   { printf 'FAIL: the stand-in broker is not sleep after 5 s: %s\n' "$(stand_in_cmdline)"; exit 1; }
 eval "$(grep -m1 '^contains() {' "$script_dir/airlock-check.sh")"
-# with_broker_env is lib/exec-env.sh's, which airlock-check.sh sources, as this test does.
 # shellcheck source-path=SCRIPTDIR source=lib/exec-env.sh
 . "$script_dir/lib/exec-env.sh"
 for function in broker_env k8_start_broker; do
@@ -414,17 +344,6 @@ want_environ="$(printf '%s\n' BROKER_AIRLOCK_LISTEN_ADDR BROKER_DATABASE_URL BRO
 label="k8's broker start gives the broker exactly the stack broker's environment and its overrides"
 check test "$output" = "$want_environ"
 
-# --- k6's az wrapper, read out of airlock-check.sh and run on its own, on a box whose az on PATH
-# is a version manager's shim: a script that takes its own directory out of PATH and execs the az
-# it then finds there, as mise's does when it falls through. k6_azure_wrapper records the az on
-# PATH, the shim, and writes the wrapper; the wrapper then runs first on PATH, as k6_azure puts it,
-# with a config directory that holds no cloud yet, as k6's steps make it. It registers the stand-in
-# cloud, selects it and runs the command, each through the shim, and the verdict is the calls the
-# az behind the shim recorded: those three, in that order. A wrapper that ran the shim on its own
-# PATH handed the shim back to the wrapper, and the two called each other, a new pair at each
-# cloud register. So the shim refuses a fourth call in one chain of calls and says so: the row
-# ends there rather than filling the machine. The controls show the setup could fail: the az the
-# wrapper records is the shim, and the shim runs the az put where k6_azure puts the wrapper.
 az_dir="$work/az-wrapper"
 mkdir -p "$az_dir/shim" "$az_dir/real" "$az_dir/probe" "$az_dir/config"
 cat >"$az_dir/real/az" <<EOF
@@ -466,7 +385,6 @@ output="$(PATH="$az_dir/probe:$box_path" "$az_dir/shim/az" version 2>&1)" || sta
 label="the shim runs the az put first on PATH, where k6_azure puts the wrapper"
 check test "$output" = probe
 status=0
-# The wrapper's directory before the PATH the wrapper recorded, as k6_azure runs it.
 output="$(PATH="$WORK_DIR/k6/bin:${K6_AZ_PATH-}" AZURE_CONFIG_DIR="$az_dir/config" timeout 60 az group list -o json 2>&1)" || status=$?
 output="${output:+$output; }the az behind the shim recorded: $(tr '\n' ';' 2>/dev/null <"$az_dir/calls" || echo nothing)"
 label="k6's az wrapper, on a box whose az is a shim, registers the cloud, selects it and runs the command, each through the shim to the az behind it"
@@ -474,15 +392,6 @@ passed=false
 [[ "$status" -eq 0 && "$(awk '{print $2, $3}' "$az_dir/calls" 2>/dev/null)" == $'cloud register\ncloud set\ngroup list' ]] && passed=true
 check "$passed"
 
-# --- approve_record, read out of airlock-check.sh and run on its own against a stand-in of the
-# broker's approval page. The stand-in signs the approver in as the stack's issuer does (a
-# redirect, a sign-in cookie, a session cookie), prints a form for two records with two printed
-# fields and two scope_digest fields on one line, as record.html prints them.
-# Every printed record and its signed digest must come back or the page MAC is
-# refused with 403 PAGE_TOKEN_INVALID. The controls remove the digest fields or
-# the printed record fields and must each receive 403. The stand-in appends each POST's record to
-# posts, and while its mode file reads "stale" answers every POST 503 with the page's POLICY_STALE
-# words, as a broker process behind the committed policy revision does.
 approve_dir="$work/approve"
 mkdir -p "$approve_dir"
 : >"$approve_dir/mode"
@@ -557,13 +466,9 @@ unprinted="${definition//'printed+=(--data-urlencode "printed=$value")'/:}"
 output="$(approve_once "$unprinted" "$approve_dir/unprinted" 2>&1)" || status=$?
 label="control: the same helper without its printed fields is refused 403, its page token's records unnamed"
 check test "$output" = 403
-# A 503 POLICY_STALE answer of the page: approve_record answers 1 and names POLICY_STALE, records
-# the record in policy-stale and posts once, and the run's policy_stale_approvals fails it naming
-# POLICY_STALE and the record. The control is the same helper without its reading of the answer,
-# which records nothing, so the run would fail nothing for the stale replica.
 echo stale >"$approve_dir/mode"
 stale_record="$(printf 'ab%.0s' $(seq 1 32))"
-approve_stale() { # <approve_record definition> <work dir>: approve_record's exit status, then what it said
+approve_stale() {
   eval "$1"
   : >"$approve_dir/posts"
   local said code=0
@@ -575,7 +480,7 @@ output="$(approve_stale "$definition" "$approve_dir/stale")"
 output="$output:$(cat "$approve_dir/stale/approve/policy-stale" 2>/dev/null):$(wc -l <"$approve_dir/posts")"
 label="approve_record answers a 503 POLICY_STALE page 1, naming POLICY_STALE, records its record for the run's verdict, and posts once"
 check test "$output" = "1:airlock-check: the approval of record $stale_record answered 503 POLICY_STALE:$stale_record:1"
-stale_report() { # <work dir>: report's exit status and its FAIL lines, after policy_stale_approvals read the work dir
+stale_report() {
   (
     for name in pass fail report policy_stale_approvals; do
       definition="$(sed -n "/^${name}() {/,/^}/p" "$script_dir/airlock-check.sh")"
@@ -601,10 +506,6 @@ output="$output:$(cat "$approve_dir/unread/approve/policy-stale" 2>/dev/null):$(
 label="control: the same helper without its POLICY_STALE reading answers 0 and records nothing, so the run fails nothing for the stale replica"
 check test "$output" = "0:::0:"
 : >"$approve_dir/mode"
-# --- k6's login steps, read out of airlock-check.sh and run by sh as each k6 run runs them under
-# its grant, with a fake az first on PATH that records its login and the state it was handed. Their
-# TMPDIR is a directory of the test's own, so what they leave there shows: nothing, after a login,
-# after a value with no federated token, which never reaches az, and after a TERM.
 login_dir="$work/az-login"
 mkdir -p "$login_dir/bin" "$login_dir/tmp"
 cat >"$login_dir/bin/az" <<'EOF'
@@ -617,7 +518,6 @@ chmod +x "$login_dir/bin/az"
 definition="$(sed -n '/^k6_azure_login_steps() {/,/^}/p' "$script_dir/airlock-check.sh")"
 [[ -n "$definition" ]] || { printf 'FAIL: airlock-check.sh defines no k6_azure_login_steps()\n'; exit 1; }
 eval "$definition"
-# run_login <azure-login value> <command...>: runs the steps as k6_azure does, the command after them.
 run_login() {
   local value="$1"
   shift
@@ -644,16 +544,12 @@ check test "$output" = "the command ran with config $config; login variable "
 label="k6's login steps remove their directory when the command ends"
 output="$(ls -A "$login_dir/tmp")"
 check test -z "$output"
-# Control: a value with no federated token stops the steps before az and before the command.
 run_login '{"tenant_id":"tenant-1","client_id":"client-1"}' sh -c 'echo the command ran'
 label="a login value with no federated token stops the steps before az and the command, and leaves nothing"
 output="status $status; az calls: $(cat "$login_dir/calls"); output: $output; left: $(ls -A "$login_dir/tmp")"
 passed=false
 [[ "$status" -ne 0 && ! -s "$login_dir/calls" && "$output" != *'the command ran'* && -z "$(ls -A "$login_dir/tmp")" ]] && passed=true
 check "$passed"
-# A TERM to the steps' shell while the command runs: the shell ends with 143 once the command has
-# ended, and its EXIT trap still removes the directory. Without the TERM trap the shell would die
-# at once and leave the token file behind.
 started="$work/az-login-started"
 PATH="$login_dir/bin:$PATH" TMPDIR="$login_dir/tmp" K6_TEST_AZ_CALLS="$login_dir/calls" AIRLOCK_AZURE_LOGIN="$login" \
   sh -c "$(k6_azure_login_steps)" sh sh -c ': >"$0"; sleep 1' "$started" &
@@ -666,11 +562,6 @@ label="a TERM to k6's login steps ends them with 143 and still removes their dir
 output="status $status; left: $(ls -A "$login_dir/tmp")"
 check test "$output" = "status 143; left: "
 
-# --- k47's readers, read out of airlock-check.sh and run on fixtures of the shapes the stack writes:
-# the kind of dev-airlock.sh's profiles file, broker log lines, the Admin API stand's records, the
-# token exchange stand's records and lists, and the field reader every judgement of k47 goes
-# through. Each has a control in which the fixture is wrong in the one way the reader is there to
-# see, and the reader must say so.
 for function in k47_kind k47_lines k47_api k47_exchanges k47_hits k47_secrets_json k47_field k47_control_edit k8_copies k8_names k8_named k8_untagged k8_settings_json; do
   definition="$(sed -n "/^${function}() {/,/^}/p" "$script_dir/airlock-check.sh")"
   [[ -n "$definition" ]] || { printf 'FAIL: airlock-check.sh defines no %s()\n' "$function"; exit 1; }
@@ -680,8 +571,6 @@ eval "$(grep -m1 '^K47_KIND_WANT=' "$script_dir/airlock-check.sh")"
 k47="$work/k47"
 mkdir -p "$k47"
 allow3='[{"method":"GET","pathPrefix":"/v1/organizations/"},{"method":"POST","pathPrefix":"/v1/organizations/"},{"method":"DELETE","pathPrefix":"/v1/organizations/"}]'
-# The kind as dev-airlock.sh writes it, read out of that script's own heredoc so a change there
-# reaches this row.
 kind_line="$(sed -n '/^  {"name": "anthropic"/{s/^  {"name": "anthropic", \(.*\)$/\1/p;n;s/^ *\(.*\)}$/\1/p}' "$script_dir/dev-airlock.sh" | tr '\n' ' ')"
 kind_json="{\"name\": \"anthropic\", ${kind_line}}"
 kind_json="${kind_json//\$ANTHROPIC_HOST/api.anthropic.com}"
@@ -770,8 +659,6 @@ output="$(k8_untagged "$k47/store.json" glogin | jq -c .)"
 label="control: k8_untagged of a kind no secret carries changes nothing"
 check test "$output" = "$(jq -c . "$k47/store.json")"
 
-# The two control edits, on copies of the files they edit: each takes its text out of this tree's
-# file, and refuses a file it has already been made on, whose build would be the stack's own.
 envoy_dir="$(cd "$script_dir/.." && pwd)"
 for defect in kind-allow lifetime; do
   ctl="$work/ctl-$defect"
@@ -790,10 +677,6 @@ for defect in kind-allow lifetime; do
   check test "$status" -ne 0
 done
 
-# --- k8's copies of a profiles file of the stack's shape: each of the nine it writes differs from
-# the head's file in what it names, beside its generation, which is the head's plus one, the
-# malformed one is no JSON, and each passing copy's output names what k8_named wants. The control is
-# a head with none of the kinds the copies edit, whose copies are the head but for the generation.
 k8d="$work/k8"
 mkdir -p "$k8d"
 jq -n --argjson allow "$allow3" '{generation: 4, kinds: [{name: "stest", hosts: ["s.airlock.test"], ways: ["swap"]},
@@ -833,10 +716,6 @@ check test "$(k8_named new-host 'kind "scoped": hosts extra.airlock.test added' 
 label="k8_named reads the parse position of the malformed copy"
 check k8_named malformed 'profiles check: k8/malformed.json: invalid character ] after object key:value pair at byte 74'
 
-# --- k8's settings file, read out of airlock-check.sh and run on a stand-in BROKER_ENV: each listed
-# setting takes the environment's value, its last entry winning, and "" where the environment has
-# none; no setting outside the list is written, the database URL's password among them. The
-# control is an entry whose name only begins with a listed one, which is no value of it.
 printf '%s\n' BROKER_SECRETS_PREFIX BROKER_SECRETS_STORE BROKER_UPPERCASE_NAMES >"$k8d/policy-settings.txt"
 BROKER_ENV=('BROKER_DATABASE_URL=postgres://broker:not-a-secret-k8@127.0.0.1:5999/db' 'BROKER_SECRETS_STORE=memory'
   'BROKER_SECRETS_PREFIX=first/' 'BROKER_SECRETS_PREFIX=dev/agent-secrets/' 'BROKER_SECRETS_PREFIX_OTHER=other/')
@@ -848,12 +727,6 @@ output="$(k8_settings_json "$k8d/policy-settings.txt" | jq -cS .)"
 label="control: an entry whose name only begins with a listed setting's gives that setting no value"
 check test "$output" = '{"BROKER_SECRETS_PREFIX":"","BROKER_SECRETS_STORE":"","BROKER_UPPERCASE_NAMES":""}'
 
-# --- k8's descriptor step, read out of airlock-check.sh and called as check_k8 calls it, under
-# set -euo pipefail, on a stand-in broker: a descriptor with a digest is observed by it and answers
-# 0. A policy-config descriptor that fails, and one that exits 0 and writes no digest, each fail
-# the run naming why and answer 1, which check_k8 stops on, rather than end the run before any
-# verdict or compare an empty descriptor: jq of an empty file exits 0, so a `|| echo none` after it
-# never says none.
 cat >"$k8d/stand-broker" <<'EOF'
 #!/usr/bin/env bash
 [[ "$1 $2 $3" == "policy-config descriptor --settings-json" ]] || { echo "stand-broker: unexpected $*" >&2; exit 9; }
@@ -864,7 +737,7 @@ case "$K8_STAND" in
 esac
 EOF
 chmod +x "$k8d/stand-broker"
-k8_descriptor_run() { # <stand-in mode>: k8_descriptor's answer, its verdicts and its observations
+k8_descriptor_run() {
   (
     set -euo pipefail
     for name in pass fail k8_descriptor; do
@@ -894,11 +767,6 @@ output="$(k8_descriptor_run empty)"
 label="k8_descriptor fails the run for a policy-config descriptor that exited 0 and wrote no digest, and answers 1"
 check test "$output" = "1|FAIL: $refused — policy-config descriptor exited 0, and its descriptor holds no digest|$seen: none"
 
-# --- k8_named's check of the malformed copy, read out of airlock-check.sh and run on its own
-# under set -euo pipefail, with a printf that writes its text's first line and stalls before the
-# rest, as a loaded runner can leave a writer: a parse position on the first line of several is
-# read as named. Piped from printf, grep -q left at that first line, the stalled writer's next
-# write met a pipe with no reader, and pipefail read the position as absent.
 stall_dir="$work/stalled-printf"
 mkdir -p "$stall_dir"
 cat >"$stall_dir/printf.sh" <<'EOF'
@@ -921,13 +789,10 @@ output="$(bash -c 'set -euo pipefail; source "$1"; source "$2"; k8_named malform
 label="k8_named reads the malformed copy's parse position on its first line, however slowly the output is written"
 check test "$status" -eq 0
 
-# --- k8_some_answer_lacks, read out of airlock-check.sh and run on its own under set -euo
-# pipefail: k8's two reads of the brokers' answers, where an empty answer a trailing ";" or line
-# leaves counts as one that lacks the text, as the pipeline it replaced counted it.
 definition="$(sed -n '/^k8_some_answer_lacks() {/,/^}/p' "$script_dir/airlock-check.sh")"
 [[ -n "$definition" ]] || { printf 'FAIL: airlock-check.sh defines no k8_some_answer_lacks()\n'; exit 1; }
 printf '%s\n' "$definition" >"$stall_dir/k8_some_answer_lacks.sh"
-lacks() { # <answers> <text>: 0 when some answer lacks the text
+lacks() {
   bash -c 'set -euo pipefail; source "$1"; k8_some_answer_lacks "$2" "$3"' _ "$stall_dir/k8_some_answer_lacks.sh" "$1" "$2"
 }
 for row in \
@@ -946,8 +811,6 @@ lacks $'200 served=true reason=\n\n' 'served=true' || status=$?
 label="k8_some_answer_lacks counts an empty last line as an answer that lacks the text"
 check test "$status" -eq 0
 
-# --- The verdict: a property this head does not build is no pass, and a run that judged nothing
-# is no pass either.
 for function in pass fail unknown deferred report; do
   definition="$(sed -n "/^${function}() {/,/^}/p" "$script_dir/airlock-check.sh")"
   [[ -n "$definition" ]] || { printf 'FAIL: airlock-check.sh defines no %s()\n' "$function"; exit 1; }

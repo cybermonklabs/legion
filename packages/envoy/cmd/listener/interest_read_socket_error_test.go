@@ -21,10 +21,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// brokenPipeReadKV is an interest bucket whose reads fail with a raw socket error. nats.go v1.55.0
-// reconnects after a partial write, but a caller can still receive an unwrapped *net.OpError from
-// another write failure. This double holds the listener's classification of that error. Every
-// other call goes to the real bucket.
 type brokenPipeReadKV struct {
 	nats.KeyValue
 }
@@ -33,11 +29,6 @@ func (kv brokenPipeReadKV) Get(string) (nats.KeyValueEntry, error) {
 	return nil, &net.OpError{Op: "write", Net: "tcp", Err: os.NewSyscallError("write", syscall.EPIPE)}
 }
 
-// breakInterestReads makes every interest bucket read of registry fail as brokenPipeReadKV does,
-// by swapping the handle its watcher hands out, as stallSessionReads does for the session bucket.
-// The replacement watches the real bucket through the handle it replaces and feeds nothing, so the
-// registry's own copy stays as the stopped watcher left it, and the replacement's first read makes
-// that copy servable again: what breaks is the per-key read alone, never the view the lists join.
 func breakInterestReads(t *testing.T, registry *store.Registry) {
 	t.Helper()
 	field := reflect.ValueOf(registry).Elem().FieldByName("watcher")

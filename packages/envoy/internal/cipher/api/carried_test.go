@@ -160,7 +160,6 @@ func TestTheCarriedRouteAnswersTheLongestListItsBoundsAllow(t *testing.T) {
 		}
 		return len(b)
 	}
-	// json.Marshal writes U+0001 as \u0001, six bytes for each byte of the id.
 	plain, escaped := strings.Repeat("x", 255), strings.Repeat("\x01", 255)
 	for _, c := range []struct {
 		name string

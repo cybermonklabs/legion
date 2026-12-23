@@ -47,9 +47,6 @@ func TestAKeptRoleCursorEncodesUnderTheTagsBothItsReadersExpect(t *testing.T) {
 		}
 	}
 
-	// A walk that passed a copy over, or confirmed the one it forwarded, writes the cursor with
-	// nothing claimed; a body with no claiming at all is the same cursor, and one with no
-	// dead_letter, or an empty one, is a cursor whose claim is no dead letter's.
 	for _, stored := range []string{`{"kept":7,"claiming":0}`, `{"kept":7}`, `{"kept":7,"claiming":0,"dead_letter":""}`} {
 		var cursor bus.KeptRoleCursor
 		if err := json.Unmarshal([]byte(stored), &cursor); err != nil {
@@ -111,7 +108,6 @@ func TestAKeptRoleCursorsClaimIsOutstandingOnlyWhileItIsYoungerThanTheWindow(t *
 func TestReadKeptRoleCursorAnswersTheCursorTheStreamHolds(t *testing.T) {
 	t.Parallel()
 	client := keptClient(t)
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	ctx := testwait.Context(t)
 	const role = "cursor-reader"
 

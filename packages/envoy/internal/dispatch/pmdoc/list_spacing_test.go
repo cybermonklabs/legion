@@ -15,27 +15,18 @@ import (
 func TestBrowserListSpacingRefusesWhatItCannotRead(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name string
-		// refused holds a shape only the browser editor and this parser read alike; readable, when
-		// set, is the same text without one.
+		name              string
 		refused, readable string
 	}{
 		{
-			// Goldmark ends the quote and the items around the empty item there, and re-opens the
-			// quote for the next line, which the browser editor keeps in the inner list.
 			name:    "an empty list item followed by a blank line in a list in a quote in a list item",
 			refused: "- > 1. - a\n  >\n  >    -\n  >\n  >    - c\n",
 		},
 		{
-			// Every blank line goes on with the quote around the outer item, so the browser editor
-			// keeps the next block in that item, whether its text or a quote opening at the item's
-			// content column.
 			name:    "an empty list item followed by a blank quote line in a list item in two quotes",
 			refused: "> > - a\n> >\n> >   -\n> >\n> >   x\n",
 		},
 		{
-			// Goldmark ends every item around the empty one at the blank line, so a block the
-			// browser editor keeps in an item further out is refused too.
 			name:    "an empty list item followed by a blank quote line and the next item of a list further out",
 			refused: "> 1. ---\n>    2. *\n>\n>    3. Setext\n",
 		},
@@ -56,8 +47,6 @@ func TestBrowserListSpacingRefusesWhatItCannotRead(t *testing.T) {
 			refused: "* - 1.\n\n  [^m]:     indented code\n",
 		},
 		{
-			// An item's content starts one column past its marker where its marker line holds
-			// nothing, or indented code, however far in its first block stands.
 			name:    "an empty list item in an item whose marker line holds nothing, then that item's next list item",
 			refused: "2. \n     ===\n\n   - 1.\n\n   - *\n",
 		},
@@ -66,8 +55,6 @@ func TestBrowserListSpacingRefusesWhatItCannotRead(t *testing.T) {
 			refused: "*     indented code\n  > ===\n\n  > 1.\n  >\n  > text a\n",
 		},
 		{
-			// The empty item's content starts on the next line, so the ordered list is the outer
-			// item's, and so is the paragraph after the blank line.
 			name:    "an empty list item holding a list on its next line, then a blank line and a paragraph",
 			refused: "-\n  1.\n\n  para\n",
 		},
@@ -80,8 +67,6 @@ func TestBrowserListSpacingRefusesWhatItCannotRead(t *testing.T) {
 			refused: "- t\n\n  -\n\n  para\n",
 		},
 		{
-			// A definition's later lines start four columns past its quote's content, not past its
-			// marker, so "- c" stands inside the item "a" as both parsers measure it.
 			name:    "an empty list item in an item opening a definition indented in its quote",
 			refused: ">   [^n]: - a\n>\n>       -\n>\n>       - c\n",
 		},
@@ -157,8 +142,6 @@ func TestQuotedListsAreSpreadWhereTheBrowserEditorsExitLands(t *testing.T) {
 		spread   bool
 	}{
 		{
-			// The list's quote ends where the typed block's content starts on the line "> a", past
-			// the marker of the quote around the typed block, so one blank line spreads the list.
 			name:     "a list in a quote in a typed block in a quote, then a blank line and a line of the typed block",
 			markdown: "> :::callout{}\n> > - x\n> >\n> a\n",
 			spread:   true,
@@ -169,8 +152,6 @@ func TestQuotedListsAreSpreadWhereTheBrowserEditorsExitLands(t *testing.T) {
 			spread:   true,
 		},
 		{
-			// The typed block's fence is no line of its content, so the list ends before it and
-			// one blank line only ends the list's quote.
 			name:     "the same, one blank line before the typed block's fence",
 			markdown: "> :::callout{}\n> > - x\n> >\n> :::\n",
 			spread:   false,
@@ -181,8 +162,6 @@ func TestQuotedListsAreSpreadWhereTheBrowserEditorsExitLands(t *testing.T) {
 			spread:   true,
 		},
 		{
-			// The quote the item ends in holds the first blank line's ending, so the list needs
-			// one more.
 			name:     "the same, one blank line after an item ending in a quote",
 			markdown: "> :::callout{}\n> > - x\n> >   > q\n> >\n> a\n",
 			spread:   false,
@@ -193,8 +172,6 @@ func TestQuotedListsAreSpreadWhereTheBrowserEditorsExitLands(t *testing.T) {
 			spread:   true,
 		},
 		{
-			// A footnote definition opening in the quote around the list's ends the list past that
-			// quote's marker on its own line, so one blank line spreads it.
 			name:     "a blank line, then a footnote definition opening in the quote around the list's",
 			markdown: "> > - a\n> >\n> [^f]: b\n",
 			spread:   true,
@@ -205,8 +182,6 @@ func TestQuotedListsAreSpreadWhereTheBrowserEditorsExitLands(t *testing.T) {
 			spread:   true,
 		},
 		{
-			// Text opens no container, so the list ends at the start of its line and two blank
-			// lines are needed.
 			name:     "a blank line, then text in the quote around the list's",
 			markdown: "> > - a\n> >\n> a\n",
 			spread:   false,
@@ -217,15 +192,11 @@ func TestQuotedListsAreSpreadWhereTheBrowserEditorsExitLands(t *testing.T) {
 			spread:   false,
 		},
 		{
-			// A line holding a space past the quote's marker is a line of the typed block no fence
-			// closes, and ends the list on it, so two blank lines spread the list.
 			name:     "a typed block in a quote no fence closes, ending in a line of spaces past the quote's marker",
 			markdown: "> :::callout{}\n> - a\n>\n>   \n",
 			spread:   true,
 		},
 		{
-			// A line holding nothing past the marker is no line of the typed block, which ends
-			// before it, so a third blank line is needed.
 			name:     "the same, ending in a line holding nothing past the quote's marker",
 			markdown: "> :::callout{}\n> - a\n>\n> \n",
 			spread:   false,

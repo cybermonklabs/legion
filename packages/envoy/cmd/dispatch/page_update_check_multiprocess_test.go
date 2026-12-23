@@ -1,16 +1,5 @@
 //go:build multiprocess
 
-// A page's update that puts into a document what the Proof schema never admits has no effect, on
-// two real envoy-dispatch processes of this tree over one database and one NATS: refused at its
-// own apply with the refusal message, SyncStatus 0 and the 4413 close, or, for a part that parks
-// on a predecessor the room lacks, refused when the predecessor arrives, whichever page, process
-// or restart supplies it, with no page closed. Every case reads the room on each process through
-// a page opened after it, the real stored load, the stored rows, the frames of the other pages and
-// the API. Ordinary edits that break a count rule when they merge, and attributes the read
-// carries, apply without refusal. The comparisons against an earlier build live in
-// twobuild_page_update_check_test.go. Each page is a statusPeer
-// (acknowledged_edits_multiprocess_test.go), which reads SyncStatus, stateless and close frames.
-
 package main
 
 import (
@@ -41,17 +30,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// ───── the stack ─────────────────────────────────────────────────────────────
-
-// checkedPageStack is a pair of this tree's processes on one database and NATS, each settling a
-// document an hour after a change so no settlement writes a row a case compares.
 type checkedPageStack struct {
 	pair *dispatchPair
 	head string
 }
 
-// newCheckedPageStack reserves two process slots, opens an isolated database and NATS, and starts
-// two processes of this tree.
 func newCheckedPageStack(t *testing.T) *checkedPageStack {
 	t.Helper()
 	head := checkedPageHeadBinary(t)
@@ -64,9 +47,6 @@ func newCheckedPageStack(t *testing.T) *checkedPageStack {
 
 var checkedPageCommitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// checkedPageHeadBinary is this tree's envoy-dispatch, stamped with DISPATCH_TEST_SOURCE_COMMIT
-// when that variable is set and unstamped otherwise, as cmdtest.Build builds every other row's
-// binary. The build is logged either way so a run's output names what it ran.
 func checkedPageHeadBinary(t *testing.T) string {
 	t.Helper()
 	commit := os.Getenv("DISPATCH_TEST_SOURCE_COMMIT")
@@ -81,7 +61,6 @@ func checkedPageHeadBinary(t *testing.T) string {
 	return cmdtest.BuildStamped(t, "envoy-dispatch", commit, serverTag)
 }
 
-// start starts one process of this tree and returns once it answers /healthz.
 func (s *checkedPageStack) start(t *testing.T) *dispatchProcess {
 	t.Helper()
 	p := startDispatchProcessWith(t, s.pair.databaseURL(t), dispatchOptions{
@@ -91,23 +70,18 @@ func (s *checkedPageStack) start(t *testing.T) *dispatchProcess {
 	return p
 }
 
-// startHeads starts A and B of this tree.
 func (s *checkedPageStack) startHeads(t *testing.T) {
 	t.Helper()
 	s.pair.a = s.start(t)
 	s.pair.b = s.start(t)
 }
 
-// restartHeads stops A and B at once, each as a deploy stops it, and starts both again: every room
-// loads from the store.
 func (s *checkedPageStack) restartHeads(t *testing.T) {
 	t.Helper()
 	stop(t, s.pair.a, s.pair.b)
 	s.startHeads(t)
 }
 
-// document creates an issue whose spec is seed through A, and answers its document's id and the
-// text the API reads of it.
 func (s *checkedPageStack) document(t *testing.T, seed string) (string, string) {
 	t.Helper()
 	project := uniqueProjectKey(t, "CHK")
@@ -116,9 +90,6 @@ func (s *checkedPageStack) document(t *testing.T, seed string) (string, string) 
 	return id, s.pair.a.documentText(t, id)
 }
 
-// requireRooms opens a page on each process and requires the room's document it is sent to be
-// want, once that room has caught up, the page still open after it; then requires the real stored
-// load to be want.
 func (s *checkedPageStack) requireRooms(t *testing.T, id string, want *crdt.Doc, when string) {
 	t.Helper()
 	for _, p := range []*dispatchProcess{s.pair.a, s.pair.b} {
@@ -129,7 +100,6 @@ func (s *checkedPageStack) requireRooms(t *testing.T, id string, want *crdt.Doc,
 	requireCheckedPageSame(t, checkedPageStored(t, s.pair.database, id), want, "the real stored load "+when)
 }
 
-// apiText is the text both processes' API reads of the document, which must agree.
 func (s *checkedPageStack) apiText(t *testing.T, id string) string {
 	t.Helper()
 	a, b := s.pair.a.documentText(t, id), s.pair.b.documentText(t, id)
@@ -139,11 +109,6 @@ func (s *checkedPageStack) apiText(t *testing.T, id string) string {
 	return a
 }
 
-// ───── a page's frames ───────────────────────────────────────────────────────
-
-// sendCheckedPageUpdate sends update in one Update frame of p's socket as the edit name, logging
-// its bytes. local applies it to p's own document first, as an editor applies its edit before it
-// sends it; a page that makes a hand-made edit the schema never admits sends it without holding it.
 func sendCheckedPageUpdate(t *testing.T, p *statusPeer, name string, update []byte, local bool) *keptEdit {
 	t.Helper()
 	t.Logf("%s's update %s (%d bytes): %x", p.login, name, len(update), update)
@@ -161,8 +126,6 @@ func sendCheckedPageUpdate(t *testing.T, p *statusPeer, name string, update []by
 	return edit
 }
 
-// checkedPageRefusals is every refusal message (contracts.DocumentUpdateRefusedMessagePrefix) s
-// read, in order, with the place of each in s's trace. The caller holds the peer's mu.
 func checkedPageRefusals(s *statusSocket) (payloads []string, at []int) {
 	for index, message := range s.trace {
 		if !message.sent && message.frame.kind == roomMessageStateless && strings.HasPrefix(message.frame.stateless, contracts.DocumentUpdateRefusedMessagePrefix) {
@@ -173,8 +136,6 @@ func checkedPageRefusals(s *statusSocket) (payloads []string, at []int) {
 	return payloads, at
 }
 
-// requireCheckedPageOpen fails the test unless p's socket is open once the room has answered a
-// barrier sent after every frame before it, and p has read no refusal message.
 func requireCheckedPageOpen(t *testing.T, p *statusPeer, who string) {
 	t.Helper()
 	p.barrier(t)
@@ -188,7 +149,6 @@ func requireCheckedPageOpen(t *testing.T, p *statusPeer, who string) {
 	}
 }
 
-// checkedPageUpdatesRead is how many Update frames p's open socket read from the room.
 func checkedPageUpdatesRead(p *statusPeer) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -201,10 +161,6 @@ func checkedPageUpdatesRead(p *statusPeer) int {
 	return count
 }
 
-// requireCheckedPageRefusal requires the room's refusal of edit, which p sent: the refusal
-// message naming client and clock alone, then SyncStatus 0, then the close with code 4413 and
-// reason DOC_UPDATE_REFUSED. A build that applies the update answers it 1 instead, which fails here
-// as the invalid content applied.
 func requireCheckedPageRefusal(t *testing.T, p *statusPeer, edit *keptEdit, client crdt.ClientID, clock uint64) {
 	t.Helper()
 	if state := p.answer(t, edit); state != editNotStored {
@@ -238,7 +194,6 @@ func requireCheckedPageRefusal(t *testing.T, p *statusPeer, edit *keptEdit, clie
 	t.Logf("refusal of %s: message %s at frame %d, SyncStatus 0 at frame %d, close %d %s", edit.marker, payloads[0], at[0], status, closed.Code, closed.Text)
 }
 
-// requireCheckedPageRowsUnchanged fails unless after holds the rows before held, count and bytes.
 func requireCheckedPageRowsUnchanged(t *testing.T, before, after []checkedPageRow) {
 	t.Helper()
 	if !slices.EqualFunc(before, after, func(a, b checkedPageRow) bool {
@@ -248,7 +203,6 @@ func requireCheckedPageRowsUnchanged(t *testing.T, before, after []checkedPageRo
 	}
 }
 
-// requireCheckedPageLogCount requires the processes to hold n lines of message for the document.
 func requireCheckedPageLogCount(t *testing.T, s *checkedPageStack, id, message string, n int) {
 	t.Helper()
 	if lines := append(s.pair.a.logLines(message, "room="+id), s.pair.b.logLines(message, "room="+id)...); len(lines) != n {
@@ -256,17 +210,12 @@ func requireCheckedPageLogCount(t *testing.T, s *checkedPageStack, id, message s
 	}
 }
 
-// ───── the hand-made updates ─────────────────────────────────────────────────
-
-// checkedPageAttribute sets the first paragraph's attribute key to value, which ygo stores as it is.
 func checkedPageAttribute(t *testing.T, doc *crdt.Doc, key string, value any) []byte {
 	t.Helper()
 	paragraph := checkedPageElement(t, doc, "paragraph")
 	return docspeer.Transact(doc, func(txn *crdt.Transaction) { paragraph.SetAttributeValue(txn, key, value) })
 }
 
-// checkedPageMark formats the whole of the document's first text with the mark name, its payload
-// value.
 func checkedPageMark(t *testing.T, doc *crdt.Doc, name string, value any) []byte {
 	t.Helper()
 	text := crafted.FirstText(doc.GetXmlFragment("prosemirror"))
@@ -278,7 +227,6 @@ func checkedPageMark(t *testing.T, doc *crdt.Doc, name string, value any) []byte
 	})
 }
 
-// checkedPageNestedLink is crafted.NestedLinkUpdate: a link mark whose attribute nests nested.
 func checkedPageNestedLink(t *testing.T, doc *crdt.Doc, nested any) []byte {
 	t.Helper()
 	update, err := crafted.NestedLinkUpdate(doc, nested)
@@ -288,31 +236,19 @@ func checkedPageNestedLink(t *testing.T, doc *crdt.Doc, nested any) []byte {
 	return update
 }
 
-// checkedPageDeepChain writes, at the document's top level, a chain whose text stands level
-// levels down (crafted.WriteDeepChain).
 func checkedPageDeepChain(doc *crdt.Doc, level int) []byte {
 	fragment := doc.GetXmlFragment("prosemirror")
 	return docspeer.Transact(doc, func(txn *crdt.Transaction) { crafted.WriteDeepChain(txn, fragment, level, "deep") })
 }
 
-// ───── updates outside the schema ────────────────────────────────────────────
-
-// checkedPageRefusalRow is one hand-made update judged at its own apply: refused there, answered
-// SyncStatus 0 with no close, as every update ygo's decoder fails on is answered (decoder), or one
-// of the bounds the read accepts, which applies (accepted).
 type checkedPageRefusalRow struct {
-	name   string
-	change func(*testing.T, *crdt.Doc) []byte
-	// cause is a part of the refusal line, and clock the smallest refused clock.
+	name              string
+	change            func(*testing.T, *crdt.Doc) []byte
 	cause             string
 	clock             uint64
 	decoder, accepted bool
 }
 
-// checkedPageDepthClock is the smallest clock the refusal of a chain whose text stands
-// pmdoc.MaxTreeDepth+1 levels down names: WriteDeepChain writes MaxTreeDepth-1 blockquotes and a
-// paragraph from clock 0, each one clock, so the text, the first node past the bound, is clock
-// MaxTreeDepth.
 const checkedPageDepthClock = pmdoc.MaxTreeDepth
 
 func checkedPageRefusalRows() []checkedPageRefusalRow {
@@ -371,15 +307,12 @@ func checkedPageRefusalRows() []checkedPageRefusalRow {
 // lands (checkParkedPage).
 func TestAPageUpdateOutsideTheSchemaHasNoEffectOnEitherProcess(t *testing.T) {
 	t.Parallel()
-	// Each subtest runs on a stack of its own, whose processes it starts and stops.
 	t.Run("own-apply", func(t *testing.T) { checkOwnApplies(t) })
 	for _, mode := range []checkedPageParkMode{parkThenRestart, predecessorFromB, predecessorFromTheSender, mixedSenderOpen, mixedSenderGone, mixedRestartBeforeP} {
 		t.Run(string(mode), func(t *testing.T) { checkParkedPage(t, newCheckedPageStack(t), mode) })
 	}
 }
 
-// checkOwnApplies runs the cases refused, or answered, at the update's own apply, each on a
-// document of its own.
 func checkOwnApplies(t *testing.T) {
 	t.Helper()
 	s := newCheckedPageStack(t)
@@ -393,8 +326,6 @@ func checkOwnApplies(t *testing.T) {
 			rows := logCheckedPageRows(t, s.pair.database, id, "before the update")
 			reads := []int{checkedPageUpdatesRead(others[0]), checkedPageUpdatesRead(others[1])}
 			update := row.change(t, checkedPageCopy(t, state, checkedPageInvalidClient))
-			// What the update leaves where nothing checks it: the control the row's refusal is
-			// measured against, which must change the document, or the row proves nothing.
 			applied := checkedPageCopy(t, state, checkedPageControlClient)
 			err := crdt.ApplyUpdateV1(applied, update, nil)
 			switch {
@@ -425,9 +356,6 @@ func checkOwnApplies(t *testing.T) {
 				}
 				return
 			}
-			// Every other update has no effect. The room refuses it with the message, SyncStatus 0
-			// and the close, or answers the decoder row's as it answers every update ygo's decoder
-			// fails on: SyncStatus 0, no refusal message, no close and no refusal log.
 			edit := sendCheckedPageUpdate(t, sender, row.name, update, false)
 			when := "after the refusal"
 			if row.decoder {
@@ -451,7 +379,6 @@ func checkOwnApplies(t *testing.T) {
 				t.Fatalf("the API reads %q %s, want the earlier %q", text, when, earlier)
 			}
 			if row.decoder {
-				// The sender's socket stays writable for the next edit.
 				requireCheckedPageOpen(t, sender, "the sender after the decoder failure")
 				after := sender.send(t, "After the decoder failure.")
 				if state := sender.answer(t, after); state != editAcknowledged {
@@ -472,10 +399,6 @@ func checkOwnApplies(t *testing.T) {
 	}
 }
 
-// checkedPageParkMode is one way a list in a requirement that parks on its predecessor P meets P:
-// the list alone, whose P arrives after a restart of both processes, from a page on B or from the
-// page that sent the list; or the mixed frame, the list beside a valid edit, with its sender
-// connected, gone before P, or with a restart of both processes between the park and P.
 type checkedPageParkMode string
 
 const (
@@ -493,12 +416,6 @@ func (m checkedPageParkMode) restartsBeforeP() bool {
 	return m == parkThenRestart || m == mixedRestartBeforeP
 }
 
-// checkParkedPage runs one parked case: the sender on A sends the list, or the mixed frame, which
-// parks on P. The update is answered 1, closes nothing and is stored, and the rooms, the stored load
-// and the API hold only its valid part. P then arrives from a page that stays open, the list is
-// refused when it would land: no room, page or stored load holds it, no stored row holds a struct
-// of its client, one line names the room, its client and the cause, and the page that sent P keeps
-// writing. After a restart of both processes every read is the same.
 func checkParkedPage(t *testing.T, s *checkedPageStack, mode checkedPageParkMode) {
 	t.Helper()
 	id, _ := s.document(t, checkedPageSeed)
@@ -571,7 +488,6 @@ func checkParkedPage(t *testing.T, s *checkedPageStack, mode checkedPageParkMode
 		t.Fatalf("the refusal line names clock %q, want the parked part's first clock, 0: %v", fields["clock"], fields)
 	}
 
-	// The page that sent P was not closed by the later refusal: it writes again on its socket.
 	after := supplier.send(t, "Written after the refusal.")
 	if answer := supplier.answer(t, after); answer != editAcknowledged {
 		t.Fatalf("the page that sent the predecessor had its next edit answered %s, want acknowledged", answer)
@@ -592,8 +508,6 @@ func checkParkedPage(t *testing.T, s *checkedPageStack, mode checkedPageParkMode
 		t.Fatalf("the API reads %q after the restart, want the predecessor's text and the valid part", text)
 	}
 }
-
-// ───── ordinary edits on real processes ──────────────────────────────────────
 
 // A page on A sends an attribute urgency="high" on a paragraph, a core node, though an ask declares
 // an attribute of that name, and an unknown entry inside the object payload of a proofComment
@@ -729,7 +643,6 @@ func TestACalloutInsideAnAskAppliesOnBothProcesses(t *testing.T) {
 // twobuild_page_update_check_test.go).
 func TestTwoConcurrentRowDeletionsApplyAsAtMain(t *testing.T) {
 	t.Parallel()
-	// Each variant runs on a document of its own, so both run on the one stack.
 	s := newCheckedPageStack(t)
 	for _, twoProcesses := range []bool{false, true} {
 		t.Run(fmt.Sprintf("two-processes=%t", twoProcesses), func(t *testing.T) {
@@ -740,8 +653,6 @@ func TestTwoConcurrentRowDeletionsApplyAsAtMain(t *testing.T) {
 				target = s.pair.b
 			}
 			second := openStatusPeer(t, target, "bob", id)
-			// The rooms are read through pages admitted before the deletions: a page admitted
-			// after them would be refused for the table's missing body row.
 			rooms := []*docstest.Peer{checkedPageRoom(t, s.pair.a, id), checkedPageRoom(t, s.pair.b, id)}
 			state := crdt.EncodeStateAsUpdateV1(first.doc, nil)
 			updates, want := checkedPageBuildRowDeletions(t, state)

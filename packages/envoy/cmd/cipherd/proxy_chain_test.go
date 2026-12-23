@@ -214,22 +214,11 @@ func TestABrokerRenewsAThreeDayIntermediateWithTwoDaysLeft(t *testing.T) {
 		rig.first.SerialNumber.Text(16), rig.first.NotBefore.UTC().Format(time.RFC3339), rig.first.NotAfter.UTC().Format(time.RFC3339),
 		rig.due.UTC().Format(time.RFC3339), rig.due.Sub(rig.first.NotBefore))
 
-	// What would make the broker renew is the moment its renewal loop waits for, and the broker
-	// records that moment, with the serial of the intermediate it holds, before it waits. A broker
-	// that would renew while 2 days and a minute remain records a moment a minute before due and
-	// fails here. That renewsWhenDue can refuse is not assumed: the control's broker, whose margin
-	// is 49 hours, records a moment an hour before due, and renewsWhenDue must answer no for it
-	// (TestTheRenewalMomentCheckFailsOnABrokerThatRenewsEarly).
 	if at := renewalAt(t, rig.broker, rig.first); !renewsWhenDue(at, rig.due) {
 		t.Errorf("the broker records that it will ask for the next intermediate after %s at %s; want %s, the moment 2 days of it remain",
 			rig.first.SerialNumber.Text(16), at.UTC().Format(time.RFC3339Nano), rig.due.UTC().Format(time.RFC3339Nano))
 	}
 
-	// A minute past due, the broker takes its next intermediate. The stand issues from this clock
-	// proxyrulestest.CABackdate (5 minutes) before its own reading of it at the request, so the
-	// certificate's start is the record of when the broker asked, and a renewal made once 2 days
-	// remained starts no earlier than due-5m (renewedOnceDue). The control's broker renews with its
-	// clock an hour short of due, and renewedOnceDue must answer no for its certificate.
 	rig.setOffset(time.Until(rig.due.Add(time.Minute)))
 	var second *x509.Certificate
 	testwait.Until(t, "the broker to take its next intermediate once 2 days remain", func() (string, bool) {
@@ -250,7 +239,6 @@ func TestABrokerRenewsAThreeDayIntermediateWithTwoDaysLeft(t *testing.T) {
 	if got := len(rig.stand.Issued()); got != 2 {
 		t.Errorf("the stand has issued %d intermediates; want the first and its renewal", got)
 	}
-	// The loop goes on: what it waits for next is the moment 2 days of the second remain.
 	if next, due := renewalAt(t, rig.broker, second), second.NotAfter.Add(-2*24*time.Hour); !renewsWhenDue(next, due) {
 		t.Errorf("the broker records that it will ask for the next intermediate after %s at %s; want %s, the moment 2 days of it remain",
 			second.SerialNumber.Text(16), next.UTC().Format(time.RFC3339Nano), due.UTC().Format(time.RFC3339Nano))

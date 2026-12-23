@@ -1,8 +1,5 @@
 package store
 
-// canonicalUUIDForm matches the lower-case hyphenated uuid every id Dispatch hands out is spelled
-// as, and that spelling only: the form the server writes into an anchor's artifact_id and compares
-// as text.
 const canonicalUUIDForm = `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`
 
 // CanonicalUUID is the SQL expression that reads text as a uuid where text is a canonical id and

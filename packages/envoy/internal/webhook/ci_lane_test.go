@@ -26,8 +26,6 @@ import (
 
 const ciLaneCounter = "ci_lane"
 
-// ciLaneRig is a GitHub route with the CI lane on, over a bus client of a server of the test's own,
-// and that server's CI events stream as the row declares it at one copy, or none.
 type ciLaneRig struct {
 	client   *bus.Client
 	js       nats.JetStreamContext
@@ -35,11 +33,6 @@ type ciLaneRig struct {
 	registry *metrics.Registry
 }
 
-// newCILaneRig starts a rig on the package's shared server whose CI events stream is the declared
-// row changed by change, or none when change is nil. Its route has the CI lane on and the copies of
-// CI deliveries off, as production's default is (ENVOY_GITHUB_CI_COPIES unset), takes a status's
-// copy from ciCopyStatusApp's webhook once a test turns the copies on, and then takes extra, which
-// can turn the copies on (WithCICopies) or the CI lane off.
 func newCILaneRig(t *testing.T, change func(*nats.StreamConfig), extra ...GitHubOption) *ciLaneRig {
 	t.Helper()
 	return newCILaneRigOn(t, testnats.URL(t), change, extra...)
@@ -66,10 +59,8 @@ func newCILaneRigOn(t *testing.T, url string, change func(*nats.StreamConfig), e
 	return &ciLaneRig{client: client, js: js, handler: handler, registry: registry}
 }
 
-// smallStream is the declared row with a byte limit a test server holds.
 func smallStream(config *nats.StreamConfig) { config.MaxBytes = 1 << 20 }
 
-// ciEventsRow is the topology table's row of the CI events stream.
 func ciEventsRow(t *testing.T) topology.Store {
 	t.Helper()
 	for _, store := range topology.Declared() {
@@ -81,7 +72,6 @@ func ciEventsRow(t *testing.T) topology.Store {
 	return topology.Store{}
 }
 
-// ciEventsLoad is the CI events row's load of kind.
 func ciEventsLoad(t *testing.T, kind string) topology.Load {
 	t.Helper()
 	if limit := ciEventsRow(t).Limit; limit != nil {
@@ -95,7 +85,6 @@ func ciEventsLoad(t *testing.T, kind string) topology.Load {
 	return topology.Load{}
 }
 
-// recordedJob is GitHub's documented workflow_job example of action, as the file holds it.
 func recordedJob(t *testing.T, action string) []byte {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "fixtures", "github", "recorded", "workflow_job-"+action+".json"))
@@ -105,9 +94,6 @@ func recordedJob(t *testing.T, action string) []byte {
 	return raw
 }
 
-// recordedRun is a workflow_run delivery of action, compact as GitHub sends a body: GitHub's
-// documented example of requested or completed, and for in_progress the requested example with
-// its action and its run's status in_progress, as GitHub documents no in_progress example.
 func recordedRun(t *testing.T, action string) []byte {
 	t.Helper()
 	name := action
@@ -130,8 +116,6 @@ func recordedRun(t *testing.T, action string) []byte {
 	return compact.Bytes()
 }
 
-// runVariant is body, a workflow_run delivery, with change applied to it and to its run, encoded
-// again.
 func runVariant(t *testing.T, body []byte, change func(body, run map[string]any)) []byte {
 	t.Helper()
 	return bodyVariant(t, body, func(decoded map[string]any) {
@@ -143,8 +127,6 @@ func runVariant(t *testing.T, body []byte, change func(body, run map[string]any)
 	})
 }
 
-// pullRequestRun is the documented completed run as a pull request's run: event pull_request,
-// and pull request 7 in its pull_requests.
 func pullRequestRun(t *testing.T) []byte {
 	t.Helper()
 	return runVariant(t, recordedRun(t, "completed"), func(_, run map[string]any) {
@@ -152,8 +134,6 @@ func pullRequestRun(t *testing.T) []byte {
 	})
 }
 
-// mergeGroupRun is the documented completed run as a merge queue's run, which names no pull
-// request: event merge_group on the queue's branch for pull request 7.
 func mergeGroupRun(t *testing.T) []byte {
 	t.Helper()
 	return runVariant(t, recordedRun(t, "completed"), func(_, run map[string]any) {
@@ -162,14 +142,11 @@ func mergeGroupRun(t *testing.T) []byte {
 	})
 }
 
-// ciResultsRun is pullRequestRun as a run of the CI-results workflow.
 func ciResultsRun(t *testing.T) []byte {
 	t.Helper()
 	return runVariant(t, pullRequestRun(t), func(_, run map[string]any) { run["path"] = contracts.CIResultsPath })
 }
 
-// githubLaneTopics are the topics GitHub's lane publishes a workflow_run body on with the copies
-// off, as contracts.GithubEnvelopes gives them.
 func githubLaneTopics(t *testing.T, delivery string, body []byte) []string {
 	t.Helper()
 	var payload map[string]any
@@ -183,8 +160,6 @@ func githubLaneTopics(t *testing.T, delivery string, body []byte) []string {
 	return topics
 }
 
-// notificationSubjects are the subjects of the messages the notification stream holds, oldest
-// first.
 func (r *ciLaneRig) notificationSubjects(t *testing.T) []string {
 	t.Helper()
 	var subjects []string
@@ -194,19 +169,16 @@ func (r *ciLaneRig) notificationSubjects(t *testing.T) []string {
 	return subjects
 }
 
-// post sends body as a signed GitHub delivery of event under delivery and returns the answer.
 func (r *ciLaneRig) post(t *testing.T, event, delivery string, body []byte) *httptest.ResponseRecorder {
 	t.Helper()
 	return serveSigned(r.handler, event, delivery, body, "", "")
 }
 
-// messages are the messages the CI events stream holds, oldest first.
 func (r *ciLaneRig) messages(t *testing.T) []*nats.RawStreamMsg {
 	t.Helper()
 	return r.streamMessages(t, topology.CIEventsStream)
 }
 
-// streamMessages are the messages the stream named stream holds, oldest first.
 func (r *ciLaneRig) streamMessages(t *testing.T, stream string) []*nats.RawStreamMsg {
 	t.Helper()
 	info, err := r.js.StreamInfo(stream, testnats.MaxWait(t))
@@ -224,7 +196,6 @@ func (r *ciLaneRig) streamMessages(t *testing.T, stream string) []*nats.RawStrea
 	return held
 }
 
-// counted is the counter's value for event, action and result.
 func (r *ciLaneRig) counted(event, action, result string) int {
 	want := ciLaneCounter + `{event="` + event + `",action="` + action + `",result="` + result + `"} `
 	for line := range strings.SplitSeq(string(r.registry.Text(ciLaneCounter)), "\n") {
@@ -236,7 +207,6 @@ func (r *ciLaneRig) counted(event, action, result string) int {
 	return 0
 }
 
-// envelopeOf decodes a stored message's envelope.
 func envelopeOf(t *testing.T, msg *nats.RawStreamMsg) contracts.Envelope {
 	t.Helper()
 	var item contracts.Envelope
@@ -633,8 +603,6 @@ func TestACILaneBodyThatHoldsNoObjectOfItsEventIsRefused(t *testing.T) {
 	}
 }
 
-// ciEventsReading is the value of the reading name in topology/testdata/ci-events-readings.json,
-// the readings the CI events row's byte limit is sized from.
 func ciEventsReading(t *testing.T, name string) string {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "topology", "testdata", "ci-events-readings.json"))

@@ -11,21 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// githubUseInstantReads are the reads of ClickHouse's clock the views of GitHub API use make, each
-// with the text that reads the instant %s (UTC, to the nanosecond) in its place. ClickHouse reads
-// the clock when it builds the function for a query, and it builds each view of a query apart, so
-// two views of one query read the clock at two instants, in an order it does not fix.
 var githubUseInstantReads = []struct{ read, fixed string }{
 	{"now('UTC')", "toDateTime(toDateTime64('%s', 9, 'UTC'), 'UTC')"},
 	{"now64(9, 'UTC')", "toDateTime64('%s', 9, 'UTC')"},
 }
 
-// githubUseAnyClock finds a call of any clock function of ClickHouse, in any case: a statement that
-// holds one after githubUseViewAt reads a clock the test does not set.
 var githubUseAnyClock = regexp.MustCompile(`(?i)\b(now|now64|nowInBlock|nowInBlock64|today|yesterday|current_timestamp|current_date|localtimestamp|utc_timestamp|utctimestamp|curdate|sysdate)\s*\(`)
 
-// githubUseViewAt is the view's statement with each of its clock reads reading at instead, and how
-// many reads it replaced; a clock read it cannot replace fails the test.
 func githubUseViewAt(t *testing.T, view, statement, at string) (string, int) {
 	t.Helper()
 	reads := 0

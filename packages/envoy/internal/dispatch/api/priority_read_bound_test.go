@@ -16,23 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// What R1 of dispatch://INFRA-5791 reads the priorities read at: 200 reads of each form on one
-// connection, after the reads that warm it (prioritiesReadWarmReads), and the 90th percentile of
-// them, which the bound of 200 ms is on. The bound is a time, which the race detector stretches,
-// so this file is out of the race build, and api_pg_stat_test runs it, on the Postgres of its own
-// that preloads pg_stat_statements (//bazel/postgres:server_pg_stat; go_name_lists.py holds that a
-// plain unit runs it).
-// The test holds no time: c-both-forms' step holds the bound, on the median of three build Jobs'
-// readings.
 const (
-	prioritiesReadReads    = 200
-	prioritiesReadQuantile = 0.9
-	// prioritiesReadReferenceStatements and prioritiesReadReferenceRoundTrips are what resolving
-	// the corpus's description references adds to the full form (readPriorityReferences), as a
-	// run of this test measured them on PostgreSQL 18.6 (2026-12-18): the corpus cites issues
-	// alone, so the resolver reads the cited issues (refs.TargetNames), a statement and a round
-	// trip. What the caller sees it takes from the sight gate's one read (referenceTargets,
-	// requestViewer), which requireShape counts beside the read's own.
+	prioritiesReadReads               = 200
+	prioritiesReadQuantile            = 0.9
 	prioritiesReadReferenceStatements = 1
 	prioritiesReadReferenceRoundTrips = 1
 )
@@ -117,10 +103,6 @@ func TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan(t *testing.T) {
 	holdPrioritiesReadBuffers(t, buffers)
 }
 
-// holdPrioritiesReadBuffers prints what each form's own statement read under the two plans and
-// holds the two to planBuffersRatio, from buffers, which the readings above filled: the shared
-// buffers of each plan's top node by the plan's name and the form's. A form whose reading is
-// missing is one whose subtest stopped, and it is named rather than passed over.
 func holdPrioritiesReadBuffers(t *testing.T, buffers map[string]map[string]float64) {
 	t.Helper()
 	for _, form := range prioritiesReadForms {
@@ -144,19 +126,11 @@ func holdPrioritiesReadBuffers(t *testing.T, buffers map[string]map[string]float
 	}
 }
 
-// measurePrioritiesRead reads form with no project named on served's connection, prints its
-// reading, and answers the shared buffers, hit plus read, that the form's own statement read
-// under the plan served forces (prioritiesReadFormBuffers).
 func measurePrioritiesRead(t *testing.T, corpus readCorpus, served prioritiesReadServer, form prioritiesReadForm) float64 {
 	t.Helper()
 	target := form.target(nil)
 	described := form.called + " under " + served.plan.called
 	answer, request := served.warm(t, target)
-	// The request's shape first, every statement it sent counted: the read's own, with the full
-	// form's resolve of the references its descriptions hold (prioritiesReadReferenceStatements),
-	// and the gate's one resolve beside them (requireShape). What follows reads the read's own
-	// statements by their text, so a request of other statements would time, plan and EXPLAIN
-	// those instead.
 	wantOwn := priorityBodyStatements + prioritiesReadReferenceStatements
 	wantOwnTrips := priorityReadRoundTrips + prioritiesReadReferenceRoundTrips
 	if form.summary {
@@ -177,9 +151,6 @@ func measurePrioritiesRead(t *testing.T, corpus readCorpus, served prioritiesRea
 	after := prioritiesReadStatementTimes(t, corpus.database, ids)
 	served.requirePlansRun(t, statements, prioritiesReadWarmReads+prioritiesReadReads)
 
-	// The database's time of a read is the time its statements took over the reads, which
-	// pg_stat_statements must count once a read each: a count of any other number means the
-	// reading looked at a statement the reads did not run as one, and its time would be no time.
 	database := make([]prioritiesStatementTime, len(statements))
 	var executing, planned float64
 	for index, statement := range statements {
@@ -200,9 +171,6 @@ func measurePrioritiesRead(t *testing.T, corpus readCorpus, served prioritiesRea
 	for index, statement := range statements {
 		plans[index] = served.explain(t, statement)
 	}
-	// The gate's resolve is a statement of every request and no part of the read's own time,
-	// plans or bound, which are the read's alone, as they were before the gate sent it; its own
-	// line says what it took beside them.
 	resolve := served.explain(t, request.resolve)
 	t.Logf("c-both-forms: gate: form=%s plan=%s %s, 1 statement in 1 round trip beside the read's own: EXPLAIN (ANALYZE, BUFFERS) %.1f ms executing and %.1f planning, %.0f shared buffers (hit %.0f, read %.0f)\n%s",
 		form.name, served.plan.name, request.resolve.name, resolve.milliseconds, resolve.planning, resolve.buffers(), resolve.hit, resolve.read,
@@ -242,11 +210,6 @@ func measurePrioritiesRead(t *testing.T, corpus readCorpus, served prioritiesRea
 	return prioritiesReadFormBuffers(t, form, statements, plans)
 }
 
-// prioritiesReadFormBuffers is the shared buffers, hit plus read, that the top node of form's own
-// statement read under EXPLAIN (ANALYZE, BUFFERS) on the plan's connection: of the statements the
-// read sent, the one whose text is the form's (priorityReadQuery or prioritySummaryQuery), which
-// is the statement prioritiesReadStatements names the full or the summary statement. A read that
-// sent no such statement is one whose buffers would be another statement's, and stops the test.
 func prioritiesReadFormBuffers(t *testing.T, form prioritiesReadForm, statements []prioritiesReadStatement, plans []prioritiesStatementPlan) float64 {
 	t.Helper()
 	own := priorityReadQuery
@@ -262,21 +225,10 @@ func prioritiesReadFormBuffers(t *testing.T, form prioritiesReadForm, statements
 	return 0
 }
 
-// prioritiesReadProbe is one value priority_members stores on each row of a member issue
-// (migration 20261206010100), with an assignment that writes it otherwise than the issue holds it
-// and moves what a read counts or dates from it.
 type prioritiesReadProbe struct {
 	value, set string
 }
 
-// The probes of each form. The fields are those a form reads of its member issues with no project
-// named: the full read counts each priority's open issues by status, those of them claimed and
-// those closed within the window, and the summary keeps the open issues in backlog or icebox among
-// the relations' own. The project is read only where a request names one, and this test names
-// none. The pair is the full read's alone, which dates each priority by its member issues' newest
-// events; a time later than every event of the corpus, on a row whose pair names its last_seq, is
-// the newest event of each priority the issue advances wherever the statement takes the pair from
-// the row.
 var (
 	prioritiesReadFullFieldProbes = []prioritiesReadProbe{
 		{"status", "status = 'todo'"},
@@ -290,15 +242,11 @@ var (
 	prioritiesReadPairProbe = prioritiesReadProbe{"the newest-event pair", "last_event_at = '2999-12-31 00:00:00+00'"}
 )
 
-// prioritiesReadSourced is where a form's statement takes its member issues' fields and their
-// newest-event pair from (prioritiesReadSources): priority_members, issues, or, for the fields,
-// mixed where it takes some from each. pair is empty for the summary, which reads no pair.
 type prioritiesReadSourced struct {
 	fields, pair string
 	fromIssues   []string
 }
 
-// shape is what the shape line prints of s.
 func (s prioritiesReadSourced) shape() string {
 	shape := " fields=" + s.fields
 	if s.pair != "" {
@@ -307,8 +255,6 @@ func (s prioritiesReadSourced) shape() string {
 	return shape
 }
 
-// hold fails the test where the statement read, which described names, took a member issue's
-// field or pair from issues rather than from priority_members.
 func (s prioritiesReadSourced) hold(t *testing.T, described string) {
 	t.Helper()
 	if len(s.fromIssues) > 0 {
@@ -317,19 +263,6 @@ func (s prioritiesReadSourced) hold(t *testing.T, described string) {
 	}
 }
 
-// prioritiesReadSources answers where form's statement, as served sends it, takes the fields of its
-// member issues and their newest-event pair from. For each value the form reads (the probes above),
-// it reads target, writes the value otherwise onto every row of priority_members of one member
-// issue and nowhere else, reads target again, writes the issue's own values back onto those rows,
-// and reads target a third time. A statement that takes the value from priority_members answers
-// otherwise after the write, and one that takes it from issues, as main's text does
-// (priorityReadIssuesQuery, prioritySummaryIssuesQuery), answers the same. The third read must
-// answer as the first, or a value moved that the probe did not write, and the test stops. The
-// member issue is the first by key, of the live priorities' rows, that the probes move: for the
-// full read an open issue out of todo whose pair names its last_seq, for the summary an open issue
-// in backlog or icebox that states a live priority and inherits none. The probes run after the
-// form's readings and plans, and vacuum priority_members after them, so the readings after them
-// read the table without the row versions they left.
 func prioritiesReadSources(t *testing.T, corpus readCorpus, served prioritiesReadServer, form prioritiesReadForm, target string) prioritiesReadSourced {
 	t.Helper()
 	ctx := context.Background()

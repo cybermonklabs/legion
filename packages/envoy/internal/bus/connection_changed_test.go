@@ -99,13 +99,9 @@ func TestAPublishWaitingForAReconnectWhoseEventIsDelayedStillReturns(t *testing.
 		<-release
 		disconnected(nc, err)
 	})
-	// Runs before client.Close, so the held callback lets the close's own callbacks run.
 	t.Cleanup(func() { close(release) })
 
 	server.Stop(t)
-	// The client's connected flag is moved by the connection's own callbacks (noteConnection), and
-	// this row holds the disconnect's, so the outage is read from the connection itself: the flag
-	// reads connected until the held callback runs, which is this row's point.
 	testwait.Until(t, "the connection to read its outage once its server stopped (the last read is its status)", func() (nats.Status, bool) {
 		status := conn.Status()
 		return status, status != nats.CONNECTED

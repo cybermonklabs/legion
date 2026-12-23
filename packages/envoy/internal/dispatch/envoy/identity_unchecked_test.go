@@ -15,13 +15,8 @@ import (
 	"time"
 )
 
-// uncheckedIdentityAnswer is the JSON the listener answers with a 503 to an identity token it could
-// not check (cmd/listener's refuseIdentityToken).
 const uncheckedIdentityAnswer = `{"code":"identity_unchecked","error":"this identity token could not be checked; try again in a minute"}`
 
-// uncheckedListener is a listener stand-in that answers the first unchecked sends 503 with
-// Retry-After: 1, or retryAfter where it is set, and body, then answers every send as one the
-// stream stored. It records each send's Authorization and when it came.
 type uncheckedListener struct {
 	unchecked  int
 	body       string
@@ -143,8 +138,6 @@ func TestARetryAfterTooLongForTheWindowEndsTheCallAfterOneTry(t *testing.T) {
 	for _, retryAfter := range []string{"9300000000", "9223372036"} {
 		t.Run("Retry-After: "+retryAfter, func(t *testing.T) {
 			stand := &uncheckedListener{unchecked: 1 << 30, body: uncheckedIdentityAnswer, retryAfter: retryAfter}
-			// The listener takes a second to answer, so the call has taken more than the 0.85 s that
-			// a Retry-After of 9223372036 s leaves of what a time.Duration holds.
 			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				time.Sleep(time.Second)
 				stand.serve(w, r)
@@ -152,8 +145,6 @@ func TestARetryAfterTooLongForTheWindowEndsTheCallAfterOneTry(t *testing.T) {
 			t.Cleanup(listener.Close)
 			client := New(listener.URL, WithAccountTokenFile(path), WithToken("shared"), WithTimeout(window),
 				WithLogger(slog.New(slog.DiscardHandler)))
-			// A client that makes the call again, or waits for centuries, is stopped here, so the row
-			// fails rather than hangs.
 			ctx, cancel := context.WithTimeout(context.Background(), 2*window)
 			defer cancel()
 			began := time.Now()

@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// openKnown opens the known-session store on the package's shared NATS server, with a clock the
-// test moves.
 func openKnown(t *testing.T, now func() time.Time) *KnownSessions {
 	t.Helper()
 	client := setupNATS(t)
@@ -39,7 +37,6 @@ func openKnown(t *testing.T, now func() time.Time) *KnownSessions {
 	return known
 }
 
-// matchedIDs is the session ids MatchEach visits for topic, sorted.
 func matchedIDs(known *KnownSessions, topic string) []string {
 	ids := []string{}
 	known.MatchEach(topic, func(record KnownSession) { ids = append(ids, record.SessionID) })
@@ -83,9 +80,6 @@ func TestKnownSessionsAnswerByIDAndByTopic(t *testing.T) {
 // of writes nothing.
 func TestKnownSessionsTouchKeepsTheRecordAndMovesLastSeen(t *testing.T) {
 	t.Parallel()
-	// The store's sweeper reads the clock on its own goroutine, in its marker pass every
-	// kvchunk.MarkerGrace until the store stops (sweepUntilStopped), so the test moves the clock
-	// through knownClock's lock.
 	clock := &knownClock{at: time.Now()}
 	known := openKnown(t, clock.Now)
 	topics := []string{"notifications.team.deploy-squad"}
@@ -124,16 +118,11 @@ func TestKnownSessionsTouchKeepsTheRecordAndMovesLastSeen(t *testing.T) {
 // readers until its own next write.
 func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 	t.Parallel()
-	// The store's sweeper reads the clock on its own goroutine, in its start pass once the store's
-	// first read has completed (sweepUntilStopped), so the test moves the clock through
-	// knownClock's lock.
 	clock := &knownClock{at: time.Now()}
 	known := openKnown(t, clock.Now)
 	const sessionID = "ses_newer_build"
 	const field, value = "newer_build_field", `{"kept":["by","both"]}`
 	kv := watchHandle(known)
-	// storeNewer puts the record as a newer build writes it, its own field among the others, and
-	// waits for the store's copy to hold that write.
 	storeNewer := func(title string) {
 		t.Helper()
 		raw := fmt.Sprintf(`{"session_id":%q,"title":%q,"capabilities":["aside"],"topics":["notifications.team.newer"],"last_seen":%d,%q:%s}`,
@@ -146,9 +135,6 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 			return ok && record.Title == title
 		})
 	}
-	// requireKept reads the record the rewrite stored, from the bucket, and fails unless the
-	// rewrite stored it (its last_seen is the rewrite's) and kept the newer build's key with its
-	// value.
 	requireKept := func(rewrite string) {
 		t.Helper()
 		entry, err := kv.Get(sessionID)
@@ -204,14 +190,6 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 	requireKept("TouchWithin")
 }
 
-// observedKnown is openKnown with the store's watcher feeding its cache through a holdingCache, so
-// a test can wait for the watcher to deliver back a record the store wrote through (holdApply on
-// the record's key, opened at once). Once the first read has completed it ends the store's watcher
-// and puts in its place one built as startWatch builds it, over the same bucket, with the store's
-// logger and watch options, the way holdingRegistry replaces the session registry's watcher. Unlike
-// holdingRegistry it writes the field under openMu, which every read of the known store's watcher
-// takes, and it waits until the replacement's own first read has completed, so a delivery the gate
-// meets after that is of a write the test makes.
 func observedKnown(t *testing.T, now func() time.Time, extra ...KnownSessionsOption) (*KnownSessions, *holdingCache) {
 	t.Helper()
 	known := openKnownOn(t, setupNATS(t).Conn, now, extra...)
@@ -248,12 +226,7 @@ func observedKnown(t *testing.T, now func() time.Time, extra ...KnownSessionsOpt
 // such record, and it costs its memory until the next sweep.
 func TestKnownSessionsAnswerNoRecordPastTheRetention(t *testing.T) {
 	t.Parallel()
-	// The store's sweeper reads the clock on its own goroutine, in its marker pass every
-	// kvchunk.MarkerGrace until the store stops (sweepUntilStopped), so the test moves the clock
-	// through knownClock's lock.
 	clock := &knownClock{at: time.Now()}
-	// Keep automatic passes from removing the record before the expiry filters are tested:
-	// the timer clock does not advance, and the session read holds back the start pass.
 	known, cache := observedKnown(t, clock.Now,
 		WithKnownSessionTimers(clocktest.New(clock.Now())),
 		WithKnownSessionTouches(KnownSessionTouches{Ready: func(ctx context.Context) error {
@@ -332,10 +305,6 @@ func TestNilKnownSessionsAnswersNothingAndPanicsNowhere(t *testing.T) {
 	known.EndWatch(context.Background())
 }
 
-// stallingFirstWatch is a bucket's jetstream handle whose first watch delivers `after` records of
-// its scan and then nothing more of it, neither the rest nor its end marker, as a scan that stalls;
-// what the bucket delivers after the scan is forwarded. Every later watch goes through the handle
-// itself.
 type stallingFirstWatch struct {
 	jetstream.KeyValue
 	after   int
@@ -370,7 +339,6 @@ func (k *stallingFirstWatch) Watch(ctx context.Context, keys string, opts ...jet
 	return &forwardedKeyWatcher{KeyWatcher: watcher, updates: updates}, nil
 }
 
-// forwardedKeyWatcher is a watcher whose updates are another channel's.
 type forwardedKeyWatcher struct {
 	jetstream.KeyWatcher
 	updates chan jetstream.KeyValueEntry
@@ -404,8 +372,6 @@ func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.
 		t.Fatalf("open the known-session bucket: %v", err)
 	}
 
-	// The first watch stalls after one entry. Its 200 ms scan idle wait runs on the wall clock;
-	// the re-read it schedules runs only when the test advances the fake.
 	fake := clocktest.New(time.Now())
 	rereadAt := fake.Now().Add(5 * time.Second)
 	known := newKnownSessions(client.Conn, knownSessionsOpts{
@@ -446,13 +412,6 @@ func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.
 	}
 }
 
-// knownOverGrant opens a store whose bucket is open, on a server whose one user's grant the test
-// takes away and gives back (testnats.NkeyGrant): while it is away every request the store makes
-// is dropped by the server, so a move to a recovered connection fails as it fails against a
-// cluster that refuses this listener - a grant rolled back, or a bucket deleted under its
-// watcher - and succeeds again once it is back. The raw NATS connection leaves failed requests
-// unanswered, so the store uses the test's waits instead of the normal 1 s to five-minute
-// backoff for unanswered requests. Extra options belong to the calling test.
 func knownOverGrant(t *testing.T, first, longest time.Duration, extra ...KnownSessionsOption) (*KnownSessions, *nats.Conn, *testnats.NkeyGrant, func() string) {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -483,26 +442,18 @@ func knownOverGrant(t *testing.T, first, longest time.Duration, extra ...KnownSe
 	return known, conn, grant, logs.String
 }
 
-// repairRunning reports whether the store's one background repair is running.
 func repairRunning(known *KnownSessions) bool {
 	known.repairMu.Lock()
 	defer known.repairMu.Unlock()
 	return known.repairing
 }
 
-// watchHandle is the bucket handle the store's watcher reads and the store writes through
-// (kvwatch.Watcher.KV): a move that succeeded opens a new one on the connection it moved to, and a
-// move that failed leaves the one there was. It is how a test tells a move the store made from one
-// it did not.
 func watchHandle(known *KnownSessions) nats.KeyValue {
 	return known.watch().KV().Legacy()
 }
 
-// knownBackLine is the words of the line the store writes when it is back after a move that
-// failed (attemptRepair).
 const knownBackLine = "the known-session cache is back"
 
-// awaitKnown waits for what to hold, failing the test when it has not within the wait.
 func awaitKnown(t *testing.T, within time.Duration, what string, holds func() bool) {
 	t.Helper()
 	if !testwait.Holds(within, 10*time.Millisecond, holds) {
@@ -536,8 +487,6 @@ func TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore(t *testing.T) {
 		t.Fatal("no repair runs after a move that failed: nothing else moves the watcher off the connection the listener has left")
 	}
 
-	// The cluster takes this listener back, and nothing asks the store to move again: no
-	// connection event, no reconnect hook, no rebuild. The store's own retry is the whole repair.
 	grant.Grant(t, knownBucketGrant()...)
 	awaitKnown(t, 60*time.Second, "the store's own repair did not move the watcher", func() bool {
 		return watchHandle(known) != before
@@ -549,8 +498,6 @@ func TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore(t *testing.T) {
 		t.Errorf("the repair logged %d lines, want the one that reports the move it made:\n%s", lines, logged())
 	}
 
-	// The cache the repair left behind is the bucket's again: it reports the bucket open once the
-	// moved watcher's scan has delivered every record, and the records written through it answer.
 	awaitKnown(t, 60*time.Second, "the repaired store did not report its bucket open", known.Opened)
 	const repaired = "ses_after_the_repair"
 	const topic = "notifications.team.repaired-move"
@@ -580,7 +527,6 @@ func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 	if !repairRunning(known) {
 		t.Fatal("no repair runs after a move that failed")
 	}
-	// The sweep's ticks are armed too; wait for the retry's own deadline, not a timer count.
 	fake.AwaitArmedAt(t, "the retry after a move that failed", fake.Now().Add(known.retryFirst))
 
 	grant.Grant(t, knownBucketGrant()...)
@@ -682,14 +628,9 @@ func TestAStopEndsTheStoresRetry(t *testing.T) {
 	awaitKnown(t, 60*time.Second, "the retry did not end at the stop", func() bool {
 		return !repairRunning(known)
 	})
-	// A move made after the stop, however it came, would still move the handle
-	// (kvwatch.Watcher.Rewatch), so the handle is what says none was made.
 	retired := watchHandle(known)
 
-	// The cluster takes the listener back, past several of the retry's waits: a store that
-	// stopped arms nothing, and moves nothing.
 	grant.Grant(t, knownBucketGrant()...)
-	// The sweep goroutine stops its tickers independently of the retry's retirement.
 	fake.AwaitArmedWhere(t, "all store timers to stop", func(armed []time.Time) bool {
 		return len(armed) == 0
 	})
@@ -726,7 +667,6 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	bustest.Fixture(conn)
 	t.Cleanup(conn.Close)
 
-	// The records the late open is to answer once the store is repaired.
 	const topic = "notifications.team.late-open-repair"
 	held := []string{"ses_late_repair_1", "ses_late_repair_2", "ses_late_repair_3"}
 	filling, err := OpenKnownSessions(t.Context(), conn, WithKnownSessionReplicas(1))
@@ -740,10 +680,6 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	}
 	filling.StopWatch()
 
-	// reading is closed once the late open's watcher has installed its first read: the watcher arms
-	// its first wait (kvwatch.WithAfterFunc) as that read installs, after the read has taken its
-	// count of disconnects, so a disconnect said from then on lands inside the read. Every wait is
-	// armed on the real clock all the same.
 	reading := make(chan struct{})
 	var installed sync.Once
 	after := func(d time.Duration, f func()) kvwatch.Timer {
@@ -751,7 +687,6 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 		return time.AfterFunc(d, f)
 	}
 
-	// The grant goes away, as it is away on every listener started before it is applied.
 	grant.Grant(t, "nothing.this.store.uses")
 	logs := &lockedWriter{}
 	logged := logs.String
@@ -768,9 +703,6 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 		t.Fatal("the store reports its bucket open while its user may not open it")
 	}
 
-	// The first read is held at its start while the disconnect is said: its first hook takes the
-	// store's lock (knownCache.BeginRead), so it delivers nothing, let alone completes, while the
-	// test holds that lock.
 	known.mu.Lock()
 	var unlocked sync.Once
 	release := func() { unlocked.Do(known.mu.Unlock) }
@@ -791,15 +723,11 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 		t.Fatalf("the store said its bucket is open before a read of it completed:\n%s", logged())
 	}
 
-	// The reconnect after the disconnect moves the watcher, and the move fails: the cluster
-	// refuses this listener again.
 	grant.Grant(t, "nothing.this.store.uses")
 	if err := known.Rewatch(context.Background(), conn); err == nil {
 		t.Fatal("the move succeeded while the user's grant named none of the bucket's subjects; this test says nothing about a move that failed")
 	}
 
-	// The cluster takes this listener back, and nothing asks the store to move again: no
-	// connection event, no reconnect hook, no rebuild.
 	grant.Grant(t, knownBucketGrant()...)
 	awaitKnown(t, 60*time.Second, "the store did not repair itself after the move that failed during its first read", known.Opened)
 	if got := matchedIDs(known, topic); !slices.Equal(got, held) {
@@ -820,8 +748,6 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 		return !repairRunning(known)
 	})
 
-	// Opened is the moved watcher's read completed, and the open line is written by the goroutine
-	// that waited for that read, so the two are not ordered: wait for the line before counting it.
 	awaitKnown(t, 60*time.Second, "the store did not say its bucket is open", func() bool {
 		return strings.Contains(logged(), openLine)
 	})
@@ -871,7 +797,6 @@ func TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore(t *test
 		t.Fatal("the store reports its bucket open over a watch that ended before any read of it")
 	}
 
-	// The cluster grants the consumer, and nothing asks the store to move: no connection event.
 	grant.Grant(t, knownBucketGrant()...)
 	awaitKnown(t, 60*time.Second, "the store did not repair the watch that ended before its first read", known.Opened)
 	const written = "ses_after_the_ended_watch"
@@ -887,20 +812,8 @@ func TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore(t *test
 	})
 }
 
-// knownSessionMemoryBound is what the records, their revision fence and the subject index of
-// 100,000 sessions may cost in memory. Each session here carries its agent subject, which no other
-// session shares, one of ten team topics, and the principal it registered as, one of ten, with the
-// scope that registration recorded (KnownSession.Scope), which is the shape the store holds in
-// production: one unique pattern per session plus a handful of shared ones, and a few principals
-// and token scopes that many sessions share. The measurement on this machine
-// (linux/amd64, go1.27), over the watcher's copy (kvwatch.Copy), was 89,710,800 bytes, 85.6 MiB,
-// 897 bytes a record. The bound is 128 MiB: room for the allocator's own slack and for a Go
-// release that grows a map's header, while still failing a change that makes a record or an index
-// node cost half as much again.
 const knownSessionMemoryBound = 128 << 20
 
-// knownSessionMemoryRecords is the number of records the bound above is measured over: the order
-// of magnitude a publish count must answer against (~100,000 sessions in 30 days).
 const knownSessionMemoryRecords = 100_000
 
 //nolint:paralleltest // runtime.ReadMemStats reads the heap of the whole process.
@@ -927,8 +840,6 @@ func TestKnownSessionsMemoryForAHundredThousandRecords(t *testing.T) {
 		if err != nil {
 			t.Fatalf("encode %s: %v", sessionID, err)
 		}
-		// Each record reaches the store as a read delivers it (kvwatch.Cache), so what is measured
-		// is what the watcher's copy and the index keep of it, its revision fence included.
 		knownCache{known}.Apply(kvwatch.Entry{Key: sessionID, Value: value, Revision: uint64(i + 1), Op: kvwatch.OpPut}, kvwatch.Read{})
 	}
 

@@ -26,9 +26,8 @@ const (
 type ModuleClaim struct {
 	Module string
 	Note   string
-	// Path is the claim's repository-relative path, cleaned.
-	Path string
-	Kind ClaimKind
+	Path   string
+	Kind   ClaimKind
 }
 
 // ReadModules reads the module notes of the repository and their claims. It fails, naming each, on

@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// issueSeed is one issue a test writes directly: the reads below look only at priority, status
-// and parent_key.
 type issueSeed struct {
 	key      string
 	priority *int
@@ -22,9 +20,6 @@ type issueSeed struct {
 	parent   string
 }
 
-// seedIssues replaces project's issues with issues, in order, each parent written before its child.
-// A test may seed one project twice. One delete statement clears its issues, so a parent chain or
-// a cycle the earlier seed wrote is removed whole.
 func seedIssues(t *testing.T, ctx context.Context, pool *store.Pool, project string, issues []issueSeed) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `delete from issues where project_key = $1`, project); err != nil {
@@ -58,12 +53,6 @@ func setParent(t *testing.T, ctx context.Context, pool *store.Pool, key, parent 
 	}
 }
 
-// seedChainPastTheCap writes project as one parent chain: its root, project-1, at its own P0, and
-// each issue n one link below project-(n-1), the links set with setParent once every issue is
-// written. None but the root has a priority of its own, and every issue between the root and the
-// last two is done, so a read that keeps open issues answers the last two alone: atCap,
-// refs.IssueDepthCap links below the root, which takes the root's P0, and pastCap, one link
-// further, which takes none.
 func seedChainPastTheCap(t *testing.T, ctx context.Context, pool *store.Pool, project string) (atCap, pastCap string) {
 	t.Helper()
 	p0 := 0
@@ -243,9 +232,6 @@ func TestIssueAncestorsStopsAtTheDepthCap(t *testing.T) {
 		{key: "LIVED-3", parent: "LIVED-2"},
 	})
 	setParent(t, ctx, pool, "LIVED-1", "LIVED-3")
-	// The walk runs on testwait.Context(t), so one that did not stop at its cap would go round the
-	// cycle until testwait's margin before the test binary's deadline and fail here by name, while
-	// one that is merely slow on a loaded machine still answers.
 	bounded := testwait.Context(t)
 	for _, maxDepth := range []int{1, 2, 32} {
 		ancestors, err := IssueAncestors(bounded, pool, []string{"LIVED-2"}, maxDepth)

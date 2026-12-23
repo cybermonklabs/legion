@@ -20,16 +20,10 @@ import (
 )
 
 const (
-	// testKeepInterval is the keeper's period in these tests (WithKeepInterval). It sets how often a
-	// pass comes and decides no verdict: a test waits for what a pass makes (awaitKept) or counts
-	// the passes that ended (keeperPasses).
 	testKeepInterval = 250 * time.Millisecond
-	// keeperByteLimit is the byte limit of the program whose settings the keeper restores.
-	keeperByteLimit = 2_000_000
+	keeperByteLimit  = 2_000_000
 )
 
-// infoRead is one read of a stream's info: the info, or the error that came instead, so a wait
-// that gives up prints what its last read answered.
 type infoRead struct {
 	info *nats.StreamInfo
 	err  error
@@ -37,17 +31,11 @@ type infoRead struct {
 
 func (r infoRead) String() string { return fmt.Sprintf("%+v (%v)", r.info, r.err) }
 
-// readOf reads stream once.
 func readOf(js nats.JetStreamContext, stream string) infoRead {
 	info, err := js.StreamInfo(stream)
 	return infoRead{info: info, err: err}
 }
 
-// awaitKept waits until kept reports the stream holds what the keeper restores, and returns its
-// info. The wait ends on that fact alone: a keeper pass and the cluster's change of the stream take
-// what they take on a loaded machine, and the test binary's deadline is the one bound
-// (testwait.Until). Each ask is one STREAM.INFO the stream's leader answers, at the shared wait's
-// own pace.
 func awaitKept(t *testing.T, js nats.JetStreamContext, stream, what string, kept func(*nats.StreamInfo) bool) *nats.StreamInfo {
 	t.Helper()
 	return testwait.Until(t, stream+": "+what+" kept", func() (infoRead, bool) {
@@ -56,9 +44,6 @@ func awaitKept(t *testing.T, js nats.JetStreamContext, stream, what string, kept
 	}).info
 }
 
-// answeredRead reads stream until the server answers, and returns that answer, an error included:
-// a read the server leaves unanswered within the JetStream wait (unanswered) says nothing of the
-// stream, so it is asked again rather than failing the row on the wait's span.
 func answeredRead(t *testing.T, js nats.JetStreamContext, stream string) infoRead {
 	t.Helper()
 	return testwait.Until(t, "an answered read of "+stream, func() (infoRead, bool) {
@@ -67,7 +52,6 @@ func answeredRead(t *testing.T, js nats.JetStreamContext, stream string) infoRea
 	})
 }
 
-// readStream is answeredRead's info, failing the test on an answer that is an error.
 func readStream(t *testing.T, js nats.JetStreamContext, stream string) *nats.StreamInfo {
 	t.Helper()
 	read := answeredRead(t, js, stream)
@@ -77,16 +61,11 @@ func readStream(t *testing.T, js nats.JetStreamContext, stream string) *nats.Str
 	return read.info
 }
 
-// closeClient is bustest.Close, which this package's tests cannot import (bustest imports the
-// bus): it closes client through the shared wait, so a stream keeper that never ends fails the
-// test naming the close rather than hanging the binary to its timeout.
 func closeClient(t testing.TB, client *Client) {
 	t.Helper()
 	testwait.Returns(t, "the NATS client to close and its stream keeper to end", client.Close)
 }
 
-// keptAtSettings reports whether the stream has the setting program's three copies and byte limit
-// and an id, id itself when it is not empty.
 func keptAtSettings(id string) func(*nats.StreamInfo) bool {
 	return func(info *nats.StreamInfo) bool {
 		got := info.Config.Metadata[StreamIDMetadataKey]
@@ -94,9 +73,6 @@ func keptAtSettings(id string) func(*nats.StreamInfo) bool {
 	}
 }
 
-// awaitRestoredLog waits until the keeper's restore lines name every one of wants. The keeper logs
-// a restore after the server applied it, so a test that reads the stream as kept can get there
-// before the line is written.
 func awaitRestoredLog(t *testing.T, logs *capturedLogs, wants ...string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the keeper's lines to restore %q", wants), func() (string, bool) {
@@ -105,7 +81,6 @@ func awaitRestoredLog(t *testing.T, logs *capturedLogs, wants ...string) {
 	})
 }
 
-// restoredLog is every field the keeper's restore lines logged so far, joined.
 func restoredLog(t *testing.T, logs *capturedLogs) string {
 	t.Helper()
 	var fields []string
@@ -139,12 +114,6 @@ func TestTheKeeperEndsTheMixedSettingsRaceAtThreeCopiesTheByteLimitAndTheID(t *t
 	}
 
 	defaults := parseConnectOptions([]ConnectOption(nil)).streamConfig()
-	// The hook runs on the goroutine the default program's update is bounded on (Bounded), not on
-	// the test's, so it ends no test there: it closes hookBegan as it begins and hands what the
-	// setting program's start answered, and the stream that start left, over setting. A start
-	// whose step's guard passed returns with the hook still running, so once the default program's
-	// start has returned the row, if the hook began, waits for its answer, closes the client it
-	// made, and fails on it.
 	type settingStart struct {
 		client *Client
 		err    error
@@ -185,11 +154,6 @@ func TestTheKeeperEndsTheMixedSettingsRaceAtThreeCopiesTheByteLimitAndTheID(t *t
 	}
 
 	awaitKept(t, js, Stream, "three copies, the byte limit and the id", keptAtSettings(id))
-	// Under load nats-server can leave a replica change unanswered (unanswered); the default
-	// program's start then reads the stream again, finds three copies, and counts its write as
-	// done. That write may never land, or land later: the keeper only has something to restore
-	// once it lands. So the restore line is required only when the server answered the stale write,
-	// and an unanswered one must still end at the settings a few periods later.
 	if stale := *defaultStart.updateErr.Load(); stale != nil {
 		if !unanswered(stale) {
 			t.Fatalf("the default program's stale write: %v", stale)
@@ -223,11 +187,6 @@ func TestEachReleasesKeeperAddsBackItsOwnSubjectAConcurrentWriteTookAway(t *test
 	lowered.MaxBytes = -1
 	testnats.UpdateStream(t, js, lowered)
 
-	// The hook runs on the goroutine the keeper's update is bounded on (Bounded), not on the
-	// test's, so it ends no test there: it closes hookBegan as it begins and hands what the newer
-	// release's start answered, and the subjects it left, over newerStart. A pass whose step's
-	// guard passed returns with the hook still running, so once the keeper's pass has returned the
-	// row, if the hook began, waits for its answer and fails on it.
 	type newerStarted struct {
 		err  error
 		left []string
@@ -505,9 +464,6 @@ func TestTheKeeperRaisesTheBucketsItsProgramNamesBackToTheirCopies(t *testing.T)
 	}
 
 	client := startOnCluster(t, cluster, WithReplicas(3), WithKeptBuckets(listed, missing), WithKeepInterval(testKeepInterval), WithLogger(logs.logger), heldKeeperStepGuard(t))
-	// Each lowering is read back (testnats.UpdateStream): a replica change on a loaded cluster was
-	// answered after jetStreamWait, or never, and failed the row as "context deadline exceeded".
-	// The buckets are opened on the client's own context, which holdKeeperUpdates does not hold.
 	opened := client.JS()
 	open := holdKeeperUpdates(t, client)
 	before := map[string]nats.StreamConfig{}
@@ -587,9 +543,6 @@ func TestAKeeperWithTheDefaultSettingsSendsNoUpdate(t *testing.T) {
 		t.Fatalf("open a bucket at the default copies: %v", err)
 	}
 	keeperPasses(t, []*Client{client}, 6)
-	// The watch's connection reads what the server sends it in order, and the server relays the
-	// messages of the keeper's connection in the order it sent them, so the marker reaches the
-	// watch after every update those passes sent.
 	if err := client.Connection().Publish(marker, nil); err != nil {
 		t.Fatalf("send the marker: %v", err)
 	}
@@ -598,7 +551,6 @@ func TestAKeeperWithTheDefaultSettingsSendsNoUpdate(t *testing.T) {
 		t.Fatalf("the default program sent %d stream updates, want none", n)
 	}
 
-	// The watch sees an update when one is sent, so the count above is not vacuous.
 	info, err := js.StreamInfo(Stream)
 	if err != nil {
 		t.Fatalf("read the stream: %v", err)
@@ -633,9 +585,6 @@ func TestStoppingTheClientStopsItsKeeper(t *testing.T) {
 			entered := make(chan struct{})
 			client.mu.Lock()
 			conn := client.Conn
-			// The update is held until the stop has closed the connection: a gate the
-			// connection's own close opens. Removing the listener at the row's end closes the gate
-			// too, so a stop that never closed the connection leaves no keeper held.
 			closed := conn.StatusChanged(nats.CLOSED)
 			t.Cleanup(func() { conn.RemoveStatusListener(closed) })
 			client.js = &interleavedJetStream{JetStreamContext: client.js, beforeUpdate: func() {
@@ -643,12 +592,6 @@ func TestStoppingTheClientStopsItsKeeper(t *testing.T) {
 				<-closed
 			}}
 			client.mu.Unlock()
-			// A pass takes the client's JetStream context once, as it starts (keepPass), so a pass
-			// in flight at the swap still holds the context with no gate: had it read the stream
-			// after the lowering below, it would raise the stream again unheld, every later pass
-			// would find nothing to restore, and the row would wait for an update that never comes.
-			// This wait sees that pass end, and a whole pass after it, so every pass that reads
-			// the lowered stream took the gated context.
 			keeperPasses(t, []*Client{client}, 1)
 			lowered := info.Config
 			lowered.Replicas = 1
@@ -669,8 +612,6 @@ func TestStoppingTheClientStopsItsKeeper(t *testing.T) {
 			if failures := logs.recordsWithMsg(t, "envoy nats keeper could not restore the stream"); len(failures) != 0 {
 				t.Fatalf("the keeper logged %v for the pass the stop interrupted, want nothing", failures)
 			}
-			// The keeper has ended (keeperDone above) and its update failed on the closed
-			// connection, so no pass is left to raise the stream again: it stays at one copy.
 			if info := readStream(t, js, Stream); info.Config.Replicas != 1 {
 				t.Fatalf("the stream after the stop = %+v, want one copy", info)
 			}
@@ -726,9 +667,6 @@ func TestTheKeeperOfABackgroundClientRunsNoPassBeforeItsFirstReconcile(t *testin
 		read := readOf(js, Stream)
 		return read, read.err == nil && reconciled(read.info)
 	})
-	// A hundred keeper passes begun after the reconcile was read: a pass that read the stream
-	// before the reconcile has ended by then, and the subject it put back would stay, since the
-	// keeper only adds subjects.
 	keeperPasses(t, []*Client{client}, 100)
 	if info := readStream(t, js, Stream); !reconciled(info) {
 		t.Fatalf("the stream after a hundred keeper passes = %+v, want %s kept and %s gone", info, replacing, replaced)
@@ -778,9 +716,6 @@ func TestStoppingABackgroundClientBeforeItsFirstConnectionStartsNoKeeper(t *test
 	}
 }
 
-// dialsCounted listens on a port of its own, closes every connection it accepts at once and
-// answers none, as a NATS server that never answered would, and returns its NATS URL and how many
-// connections it has accepted so far. It stops listening when the test ends.
 func dialsCounted(t *testing.T) (string, *atomic.Int64) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

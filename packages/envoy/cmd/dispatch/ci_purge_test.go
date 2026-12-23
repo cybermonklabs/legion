@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// unauthenticatedToken writes the token file ci-purge reads; the unauthenticated test server
-// admits the operator's user and password without reading them. ci_purge_operator_test.go runs the
-// command against a hub whose auth service decides the token.
 func unauthenticatedToken(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "operator-token")

@@ -15,7 +15,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 )
 
-// errorRecorder is t with each Errorf recorded rather than failing t.
 type errorRecorder struct {
 	testing.TB
 
@@ -50,11 +49,6 @@ func (r *errorRecorder) recorded() []string {
 func TestAHoldWhoseLeadChangedWhileItsRoutesWereFrozenFailsByName(t *testing.T) {
 	t.Parallel()
 	const named = "the lead of stream KV_held changed while the hold of $KV.held.k froze the cluster's routes"
-	// byOutcome judges a release whose leader may lead again: nothing recorded while no copy is at
-	// a later term than the hold's; otherwise, once member 0 has settled the group's lead past that
-	// term (settledPast), nothing recorded or a held write with no answer while member 0 leads, and
-	// "no longer leads" while it does not. A loaded machine can let a follower campaign in any hold,
-	// the one released at once among them.
 	byOutcome := func(t *testing.T, cluster *Cluster, group string, term uint64, errs []string) {
 		if cluster.leaderChange(group, term) == "" {
 			if len(errs) != 0 {
@@ -78,11 +72,9 @@ func TestAHoldWhoseLeadChangedWhileItsRoutesWereFrozenFailsByName(t *testing.T) 
 		}
 	}
 	for _, row := range []struct {
-		name string
-		// meanwhile runs between the hold and its release.
+		name      string
 		meanwhile func(t *testing.T, cluster *Cluster, group string, term uint64)
-		// check judges what the release recorded.
-		check func(t *testing.T, cluster *Cluster, group string, term uint64, errs []string)
+		check     func(t *testing.T, cluster *Cluster, group string, term uint64, errs []string)
 	}{
 		{"released at once", nil, byOutcome},
 		{"released after its leader's member stopped", func(t *testing.T, cluster *Cluster, _ string, _ uint64) {

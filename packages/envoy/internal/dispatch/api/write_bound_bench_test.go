@@ -15,12 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// writeBoundProjectKey is the project every issue these benchmarks write to is opened in.
 const writeBoundProjectKey = "BOUND"
 
-// writeBoundIssueTitles are the titles of the four issues the benchmark opens, one per write
-// path, in the order its sub-benchmarks open them. They are named here rather than at each
-// b.Run so that a test can open the same four and prove the benchmark's setup runs.
 var writeBoundIssueTitles = [4]string{
 	"A document its version write edits",
 	"A document uploaded again",
@@ -28,14 +24,8 @@ var writeBoundIssueTitles = [4]string{
 	"An issue whose ask is reworded",
 }
 
-// writeBoundParagraphs is how many paragraphs the document a version write and an upload rewrite
-// holds: a ~20 KB spec, the size of a document people upload a new version of, so the markdown
-// the write renders and the tree its commit stores are the size a real write carries.
 const writeBoundParagraphs = 80
 
-// writeBoundBody is the markdown a benchmarked comment and a benchmarked ask question carry: a
-// few hundred bytes of the markdown an issue's activity actually holds, so the tree the write
-// stores is the size a reader of that text is sent rather than a word's.
 const writeBoundBody = `The deploy is **green** on staging.
 
 I read the write path again and the cost is where the text is rendered, not where it is
@@ -76,8 +66,6 @@ Next step is a benchmark of each write path at the base and at the head.`
 // cost the bound is about.
 func BenchmarkTheWritePathsThatStoreADisplayTree(b *testing.B) {
 	logtest.SetDefault(b, slog.NewTextHandler(io.Discard, nil))
-	// An hour's settlement delay keeps the document closer out of the timed writes: a settlement
-	// firing mid-run would be timed as part of whichever write it landed in.
 	handler, _, _ := newTestServer(b, testServerOptions{settle: time.Hour})
 	writeBoundProject(b, handler)
 
@@ -102,8 +90,6 @@ func BenchmarkTheWritePathsThatStoreADisplayTree(b *testing.B) {
 		version := 1
 		b.ReportAllocs()
 		for b.Loop() {
-			// The upload replaces the spec whole, so it names the token of the version it
-			// replaces, or Dispatch refuses it. The read is not the write this times.
 			b.StopTimer()
 			base := readDocumentPrecondition(b, handler, issue.PrimaryArtifactID).Token
 			b.StartTimer()
@@ -146,7 +132,6 @@ func BenchmarkTheWritePathsThatStoreADisplayTree(b *testing.B) {
 	})
 }
 
-// writeBoundProject records the project the benchmarks' issues are opened in.
 func writeBoundProject(b testing.TB, handler http.Handler) {
 	b.Helper()
 	writeBoundRequest(b, handler, http.MethodPost, "/api/v1/projects", map[string]string{
@@ -154,16 +139,6 @@ func writeBoundProject(b testing.TB, handler http.Handler) {
 	}, http.StatusCreated)
 }
 
-// writeBoundIssue opens one issue, whose spec is the document a version write and an upload
-// rewrite, and answers its key and the id of that document.
-//
-// It carries `force`, which is what that field is for: these four issues are a fixture, and
-// their titles are near copies of one another by construction - four short titles about one
-// document and one issue, opened seconds apart in one project. Without it the near-copy gate
-// answers 409 POSSIBLE_DUPLICATE to the upload's issue inside the first round and to every path
-// from the second round on, since `go test -count 10` re-invokes each sub-benchmark against the
-// same server and the same database, and A6's own command is exactly that run at the base and at
-// the head.
 func writeBoundIssue(b testing.TB, handler http.Handler, title string) struct {
 	Key               string `json:"key"`
 	PrimaryArtifactID string `json:"primary_artifact_id"`
@@ -185,7 +160,6 @@ func writeBoundIssue(b testing.TB, handler http.Handler, title string) struct {
 	return issue
 }
 
-// writeBoundAsk opens the ask the event-append benchmark rewords, and answers its id.
 func writeBoundAsk(b testing.TB, handler http.Handler, issueKey string) string {
 	b.Helper()
 	response := writeBoundRequest(b, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/asks", map[string]any{
@@ -205,9 +179,6 @@ func writeBoundAsk(b testing.TB, handler http.Handler, issueKey string) string {
 	return ask.ID
 }
 
-// writeBoundRequest makes one write through the server under benchmark, signed in as alice, and
-// fails the benchmark where it was not answered want: a benchmark may never report the cost of a
-// write the server refused.
 func writeBoundRequest(b testing.TB, handler http.Handler, method, target string, body any, want int) *httptest.ResponseRecorder {
 	b.Helper()
 	encoded, err := json.Marshal(body)
@@ -225,9 +196,6 @@ func writeBoundRequest(b testing.TB, handler http.Handler, method, target string
 	return response
 }
 
-// writeBoundMarkdown is revision revision of the benchmarks' document: writeBoundParagraphs
-// paragraphs in sections of twenty, of which paragraph 7 carries the revision number a version
-// write moves.
 func writeBoundMarkdown(revision int) string {
 	var markdown strings.Builder
 	markdown.WriteString("# Spec\n\n")

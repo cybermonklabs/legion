@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// markedItem is one kind of item as the marker's behaviour is read over it: the insert that
-// writes one, a write of the text its blocks are split from (empty for a message, which is
-// never edited), and a write of a column those blocks are not read from, which must owe
-// nothing.
 type markedItem struct {
 	kind      ItemKind
 	insert    string
@@ -75,13 +71,9 @@ func TestTheTriggerOwesAnItemItsWindowsAndWritingThemClearsIt(t *testing.T) {
 				t.Fatalf("insert the %s: %v", item.kind, err)
 			}
 
-			// The write of the item's text owes the window arm, as it owes the block arm.
 			requireWindowsOwed(t, database, item.kind, id, true, "the insert of the "+string(item.kind))
-			// It holds no block yet, so the block arm owns it and this arm lists nothing.
 			requireListed(t, database, item.kind, id, false, "the "+string(item.kind)+" before its blocks are indexed")
 
-			// The index writes the blocks and no window, and leaves the marker: the item is
-			// now this arm's, and listed for it.
 			indexOwedItem(t, database, item.kind, id, "the insert")
 			requireWindowsOwed(t, database, item.kind, id, true, "the index of the "+string(item.kind)+"'s blocks")
 			requireListed(t, database, item.kind, id, true, "the indexed "+string(item.kind))
@@ -96,15 +88,11 @@ func TestTheTriggerOwesAnItemItsWindowsAndWritingThemClearsIt(t *testing.T) {
 				t.Fatalf("the windowed %s holds no window", item.kind)
 			}
 
-			// A write of a column the blocks are not read from owes neither arm.
 			if _, err := database.Pool.Exec(ctx, item.writeElse, id); err != nil {
 				t.Fatalf("write another column of the %s: %v", item.kind, err)
 			}
 			requireWindowsOwed(t, database, item.kind, id, false, "a write of another column of the "+string(item.kind))
 
-			// A write of the text moves the blocks, so the windows written before it no longer
-			// stand for them: the arm lists the item until it writes them again, and the index
-			// of the new blocks does not take it off that list.
 			if item.writeText != "" {
 				if _, err := database.Pool.Exec(ctx, item.writeText, id); err != nil {
 					t.Fatalf("write the %s's text again: %v", item.kind, err)
@@ -119,9 +107,6 @@ func TestTheTriggerOwesAnItemItsWindowsAndWritingThemClearsIt(t *testing.T) {
 				requireListed(t, database, item.kind, id, false, "the rewindowed "+string(item.kind))
 			}
 
-			// The window rows are removed and the owner marked, as a route that removes one
-			// must mark it, and the arm writes them again and clears the marker in the one
-			// statement.
 			if _, err := database.Pool.Exec(ctx, `
 				delete from embeddings where kind = $1 and split_part(id, '#', 1) = $2
 			`, item.kind.WindowKind(), item.kind.WindowOwnerKey(id)); err != nil {
@@ -234,7 +219,6 @@ func TestACommentIndexedAtNoBlockIsListedAndWindowed(t *testing.T) {
 	const insertComment = `insert into comments (issue_key, author, body)
 	                       values ('CORE-1', '{"kind":"user","id":"alice"}', $1) returning id::text`
 
-	// A comment with no text of its own, which holds no block from its first indexing.
 	var empty string
 	if err := database.Pool.QueryRow(ctx, insertComment, "").Scan(&empty); err != nil {
 		t.Fatalf("insert the comment whose body is empty: %v", err)
@@ -253,8 +237,6 @@ func TestACommentIndexedAtNoBlockIsListedAndWindowed(t *testing.T) {
 		t.Fatalf("the empty comment holds the windows %v, want none", windows)
 	}
 
-	// A comment an edit empties holds windows of text it no longer has, and the arm's write
-	// over it is what deletes them (writeWindows' `dropped`).
 	var emptied string
 	if err := database.Pool.QueryRow(ctx, insertComment, "The paragraph the edit removes.").Scan(&emptied); err != nil {
 		t.Fatalf("insert the comment the edit empties: %v", err)
@@ -282,7 +264,6 @@ func TestACommentIndexedAtNoBlockIsListedAndWindowed(t *testing.T) {
 	}
 }
 
-// requireWindowsOwed reads the item's state row and fails unless its marker stands as owed says.
 func requireWindowsOwed(t *testing.T, database *store.Store, kind ItemKind, id string, owed bool, after string) {
 	t.Helper()
 	tables, err := kind.tables()
@@ -300,7 +281,6 @@ func requireWindowsOwed(t *testing.T, database *store.Store, kind ItemKind, id s
 	}
 }
 
-// requireListed fails unless ItemsOwedWindows lists the item exactly when listed says.
 func requireListed(t *testing.T, database *store.Store, kind ItemKind, id string, listed bool, after string) {
 	t.Helper()
 	owed, err := ItemsOwedWindows(context.Background(), database.Pool, kind, "", 100)
@@ -312,8 +292,6 @@ func requireListed(t *testing.T, database *store.Store, kind ItemKind, id string
 	}
 }
 
-// markWindowsOwed marks the item owed its windows as a route that removes one of its window rows
-// has to: the marker is what the arm reads, and nothing else says the row has gone.
 func markWindowsOwed(t *testing.T, database *store.Store, kind ItemKind, id string) {
 	t.Helper()
 	tables, err := kind.tables()
@@ -327,9 +305,6 @@ func markWindowsOwed(t *testing.T, database *store.Store, kind ItemKind, id stri
 	}
 }
 
-// indexOwedItem runs the block-index tick's owed arm over the item, which must find it owed and
-// index it: its blocks alone, in a transaction of its own, which leaves the windows those
-// blocks stand in to the window arm (queueRecordIndexed).
 func indexOwedItem(t *testing.T, database *store.Store, kind ItemKind, id, what string) {
 	t.Helper()
 	indexed, err := IndexOwedItemBlocks(context.Background(), database.Pool, OwedItemBlock{Kind: kind, ID: id}, testOrigins)
@@ -338,8 +313,6 @@ func indexOwedItem(t *testing.T, database *store.Store, kind ItemKind, id, what 
 	}
 }
 
-// windowItem runs the block-index tick's window arm over the item, in a transaction of its
-// own as docs.windowItem runs it, which must find it windowable and write its windows.
 func windowItem(t *testing.T, database *store.Store, kind ItemKind, id, what string) {
 	t.Helper()
 	ctx := context.Background()
@@ -357,7 +330,6 @@ func windowItem(t *testing.T, database *store.Store, kind ItemKind, id, what str
 	}
 }
 
-// windowIDsOf is the ids of the window rows the item holds.
 func windowIDsOf(t *testing.T, database *store.Store, kind ItemKind, id string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `

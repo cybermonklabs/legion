@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// embeddedNullLabel is unexported on purpose: encoding/json/v2 promotes the exported fields of an
-// embedded struct whose type is unexported, so "label" below is a field of embeddedNullWrapper.
 type embeddedNullLabel struct {
 	Label string `json:"label"`
 }

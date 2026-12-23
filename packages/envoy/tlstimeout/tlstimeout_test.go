@@ -19,12 +19,8 @@ import (
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 )
 
-// shortHandshake is the TLSHandshakeTimeout of the client transports these tests fail on a peer
-// that never answers (tlstimeouttest.Silent), so net/http's own timeout ends their handshake soon.
 const shortHandshake = 200 * time.Millisecond
 
-// handshakeTimeout is the error a Go client gets from a peer that takes its connection and never
-// answers its ClientHello: net/http's own, wrapped in the *url.Error http.Client returns.
 func handshakeTimeout(t *testing.T) error {
 	t.Helper()
 	client := &http.Client{Transport: &http.Transport{TLSHandshakeTimeout: shortHandshake}}
@@ -97,8 +93,6 @@ func TestHostInLineReadsTheHostOfGhsLineAlone(t *testing.T) {
 	line := func(method, address string) string {
 		return method + ` "` + address + `": net/http: TLS handshake timeout`
 	}
-	// The URL with a user is built at run time, so no line of this file reads as a URL that holds
-	// a credential to the shared leak check that scans every pushed line.
 	withUser := (&url.URL{Scheme: "https", User: url.UserPassword("someone", "invented-password"), Host: "example.com:444", Path: "/v1/secret-path", RawQuery: "token=invented-token", Fragment: "part"}).String()
 	for _, tc := range []struct {
 		name, text, host string
@@ -128,12 +122,10 @@ func TestHostInLineReadsTheHostOfGhsLineAlone(t *testing.T) {
 	}
 }
 
-// roundTripperFunc is a base transport of a test's own.
 type roundTripperFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// idleCloser is a base transport that counts the CloseIdleConnections it is handed.
 type idleCloser struct {
 	roundTripperFunc
 	closed *int
@@ -141,14 +133,10 @@ type idleCloser struct {
 
 func (c idleCloser) CloseIdleConnections() { *c.closed++ }
 
-// netHTTPsWords is an error whose whole text is net/http's own words for a handshake timeout, as a
-// base transport of a test's own returns one.
 type netHTTPsWords struct{}
 
 func (netHTTPsWords) Error() string { return "net/http: TLS handshake timeout" }
 
-// quickRecorder is a recorder whose record ends at once: its curl a path with no file, so no curl
-// runs, and its stamps in a directory of the test's own.
 func quickRecorder(t *testing.T, stderr io.Writer) *Recorder {
 	t.Helper()
 	dir := t.TempDir()
@@ -202,8 +190,7 @@ func TestTransportReturnsTheBasesAnswerExceptAtTheClientsTimeout(t *testing.T) {
 		err      error
 		records  bool
 		cancel   chan struct{}
-		// handed is the error Transport hands back where it is not the base's own err.
-		handed error
+		handed   error
 	}{
 		{name: "a handshake timeout of the base's own", err: netHTTPsWords{}, records: true},
 		{name: "a success", response: &http.Response{StatusCode: http.StatusOK}},
@@ -218,7 +205,6 @@ func TestTransportReturnsTheBasesAnswerExceptAtTheClientsTimeout(t *testing.T) {
 			base := roundTripperFunc(func(*http.Request) (*http.Response, error) { return tc.response, tc.err })
 			req := request(t, "https://"+testport.Refused(t)+"/")
 			if tc.cancel != nil {
-				// All else stands as at a client's Timeout: the context's deadline has passed.
 				ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 				t.Cleanup(cancel)
 				req = req.WithContext(ctx)
@@ -240,7 +226,6 @@ func TestTransportReturnsTheBasesAnswerExceptAtTheClientsTimeout(t *testing.T) {
 	t.Run("a nil base", func(t *testing.T) {
 		t.Parallel()
 		var stderr logtest.Buffer
-		// http.DefaultTransport dials the refused port and answers its refusal.
 		response, err := Transport(nil, quickRecorder(t, &stderr)).RoundTrip(request(t, "https://"+testport.Refused(t)+"/"))
 		var dial *net.OpError
 		if response != nil || !errors.As(err, &dial) || dial.Op != "dial" {
@@ -283,7 +268,6 @@ func TestTransportFailsAtTheClientsTimeoutAsItsBaseDoes(t *testing.T) {
 	ended := make(chan struct{})
 	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-ended }))
 	t.Cleanup(server.Close)
-	// Cleanups run last first: the handlers return before server.Close waits for them.
 	t.Cleanup(func() { close(ended) })
 	base := server.Client().Transport
 	const timeout = 100 * time.Millisecond
@@ -302,7 +286,6 @@ func TestTransportFailsAtTheClientsTimeoutAsItsBaseDoes(t *testing.T) {
 		var timeoutErr interface{ Timeout() bool }
 		return errors.As(err, &timeoutErr) && timeoutErr.Timeout()
 	}
-	// clientMark is what the client adds to the text of a call it marked timed out.
 	const clientMark = " (Client.Timeout exceeded while awaiting headers)"
 	const calls = 20
 	same := 0

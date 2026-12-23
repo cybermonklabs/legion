@@ -20,12 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The replay of parked no_handler rows (D6, "Projection versions, and replay at every bind"): at
-// each bind, and after each fetch that brought a message, never on a timer; one parked batch between
-// two fetched batches; RetryLater's backoff; NeedsMessage's replay message.
-
-// parkedAt parks a delivery of ciTestKind at (epoch, seq), its publish time an hour ago plus seq
-// seconds, and answers its envelope.
 func (r *ciRig) parkedAt(epoch int64, seq uint64) contracts.Envelope {
 	r.t.Helper()
 	item := ciEnvelope(ciTestKind, fmt.Sprintf("parked-%d", seq), `{}`)
@@ -33,15 +27,12 @@ func (r *ciRig) parkedAt(epoch int64, seq uint64) contracts.Envelope {
 	return item
 }
 
-// parkedPublished is the publish time parkedAt gives the row at seq.
 func parkedPublished(seq uint64) time.Time {
 	return time.Date(2026, 12, 19, 5, 0, 0, 0, time.UTC).Add(time.Duration(seq) * time.Second)
 }
 
-// replayed reports whether a handler's message is a replayed row: no JetStream message behind it.
 func replayed(msg cievents.Message) bool { return !msg.CanHold() && msg.AfterCommit == nil }
 
-// countReplayed is how many of calls' messages were replayed rows.
 func countReplayed(calls *recordingCI) int {
 	n := 0
 	for _, msg := range calls.all() {
@@ -92,7 +83,6 @@ func TestAReplayedRowIsFinishedInlineOrLeftParked(t *testing.T) {
 	}
 }
 
-// countingRederive is a handler's Rederive that counts its runs.
 func countingRederive(runs *atomic.Int64) func(context.Context, *store.Pool) error {
 	return func(context.Context, *store.Pool) error {
 		runs.Add(1)
@@ -279,7 +269,6 @@ func TestAReplayedRowThatNeedsAHoldIsPublishedAgainAndAppliedOnce(t *testing.T) 
 	if err != nil || stored.Header.Get("Nats-Msg-Id") != replayID {
 		t.Fatalf("the stream's last .repair message is %+v (%v), want the replay message %s", stored, err, replayID)
 	}
-	// The stream holds the replay message again, beyond its duplicate window: it is applied once.
 	original, err := json.Marshal(ciEnvelope(ciTestKind, "parked-7", `{}`))
 	if err != nil {
 		t.Fatal(err)

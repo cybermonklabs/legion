@@ -119,7 +119,6 @@ func ListSessionGroups(ctx context.Context, q store.Queryer) ([]SessionGroup, er
 	return groups, rows.Err()
 }
 
-// sessionGroupByID reads one group, by its id, with its sessions (scanSessionGroup).
 const sessionGroupByID = `select ` + sessionGroupColumns + ` ` + sessionGroupFrom + ` where g.id = $1::uuid group by g.id`
 
 func getSessionGroup(ctx context.Context, q store.Queryer, id string) (SessionGroup, error) {
@@ -130,15 +129,6 @@ func getSessionGroup(ctx context.Context, q store.Queryer, id string) (SessionGr
 	return group, err
 }
 
-// lockSessionGroups serialises every group write. The members' primary key and the name index
-// already refuse membership and name races; the lock is for the title rule, which reads other
-// groups' rows, so a rename and a removal checked at once cannot together strand a titled session.
-// It also puts a group's updated_at in commit order, since UpdateSessionGroup stamps it under the
-// lock.
-//
-// It is the first thing each group write does in its transaction, before its reads; the change
-// log's lock comes after every read, with the writes (writeSessionGroup). No other transaction
-// takes this lock, so none can hold the change log's lock and wait for it.
 func lockSessionGroups(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('delivery-session-groups'))`); err != nil {
 		return fmt.Errorf("lock session groups: %w", err)
@@ -146,15 +136,6 @@ func lockSessionGroups(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// writeSessionGroup sends, in one round trip, the change log's lock (lockChangesStatement), then
-// the statements queue adds, then the read of group id as those statements leave it, and answers that
-// group. The write's group and member statements each log a change, so the first of them would
-// take the change log's lock after its row, in the middle of the transaction: the lock is taken
-// first, before any row of the group tables, their one position for it. And it is taken last of
-// all the write's work, after the reads that decide it (the title rule's read of every pull
-// request's sessions, the members it checks), each of which ran under the session groups' own lock
-// (lockSessionGroups) before it, so the write holds the change log's lock for its writes, one round
-// trip, and its commit alone.
 func writeSessionGroup(ctx context.Context, tx pgx.Tx, id string, queue func(*pgx.Batch)) (SessionGroup, error) {
 	batch := &pgx.Batch{}
 	queueLockChanges(batch)
@@ -171,8 +152,6 @@ func writeSessionGroup(ctx context.Context, tx pgx.Tx, id string, queue func(*pg
 	return group, nil
 }
 
-// refuseHeldSessions refuses the first of sessions another group than groupID holds (any group,
-// when groupID is nil).
 func refuseHeldSessions(ctx context.Context, tx pgx.Tx, groupID *string, sessions []string) error {
 	if len(sessions) == 0 {
 		return nil
@@ -229,13 +208,6 @@ func sessionsTitled(ctx context.Context, tx pgx.Tx, name string, members []strin
 	return outside, nil
 }
 
-// refuseTitleClash holds a group's name to the title rule: a name may be a session's title only
-// while the group holds every session the population names under that title, so a Parent agent
-// label means one thing. A write that sets the name (a create or a rename) is refused for any
-// session outside the group with that title. A write that keeps the name is refused only for a
-// session it removes: a session that took the group's name as its title after the group was
-// named is already outside it, and the timeline tells the two apart by showing that session's id
-// beside its title (api/delivery.go), so it does not block edits that change nothing about it.
 func refuseTitleClash(ctx context.Context, tx pgx.Tx, name string, members, removed []string, setsName bool) error {
 	outside, err := sessionsTitled(ctx, tx, name, members)
 	if err != nil {
@@ -274,10 +246,6 @@ func CreateSessionGroup(ctx context.Context, tx pgx.Tx, name string, sessions []
 	if err != nil {
 		return SessionGroup{}, fmt.Errorf("encode session group author: %w", err)
 	}
-	// created_at and updated_at are the columns' default, the transaction's start (now()), unlike
-	// an update's (UpdateSessionGroup): the insert writes the group's first version, and every
-	// later write of it stamps its time under the lock, after this transaction commits, or later
-	// in this same transaction, so no later version holds an earlier time.
 	id := uuid.NewString()
 	return writeSessionGroup(ctx, tx, id, func(batch *pgx.Batch) {
 		batch.Queue(`
@@ -356,14 +324,6 @@ func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update Sessio
 	if err != nil {
 		return SessionGroup{}, fmt.Errorf("encode session group editor: %w", err)
 	}
-	// updated_at is the statement's own moment, clock_timestamp(), read under the lock, and always
-	// later than what the row holds, by at least a microsecond (the column's resolution). The
-	// transaction began before it took the lock, and now() is that beginning, so of two writes of
-	// one group the one that began first and committed last would stamp the earlier time, and a
-	// reader that keeps whichever version has the later updated_at would keep the version it
-	// overwrote. The floor, the stored value, keeps a clock that stepped back from moving the
-	// column backwards, as issueUpdatedNow does for an issue (api/issue_patch.go); the step past it
-	// keeps two versions of a group from tying, which a reader comparing them could not order.
 	return writeSessionGroup(ctx, tx, id, func(batch *pgx.Batch) {
 		batch.Queue(`
 			update delivery_session_groups

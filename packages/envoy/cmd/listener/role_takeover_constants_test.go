@@ -37,18 +37,10 @@ func TestTheTakeoverCopysBoundsHoldTogether(t *testing.T) {
 	if every := takeoverRecordRefresh + roleWakeInterval; every >= contracts.DeliveryDuplicateWindow {
 		t.Errorf("a record nothing moves is written every %s at the latest, at or past the stream's age limit, %s", every, contracts.DeliveryDuplicateWindow)
 	}
-	// A forward the role lane reports in time (roles.ForwardStoredTooLate, roleForwardTimeout) is
-	// one the record's passes read only while the fence, that forward's wait and the claim route's
-	// budget (sendRequestBudget), inside which the claim lands, fit inside the record's life. Each
-	// is read here from its own constant, so a change to one that breaks the sum fails here.
 	if sum := roles.ForwardFenceAge + roleForwardTimeout + sendRequestBudget; sum >= takeoverRecordLife {
 		t.Errorf("the fence %s, the role lane's forward wait %s and the claim's budget %s come to %s, at or past a takeover record's life, %s",
 			roles.ForwardFenceAge, roleForwardTimeout, sendRequestBudget, sum, takeoverRecordLife)
 	}
-	// A publish-route forward the stream stored in time by the stream's own clock
-	// (answeredLateForward, lateFrameAge) is never withdrawn, so a record's passes must read it:
-	// that bound, the claim route's budget inside which the claim lands, and the allowance between
-	// the stream's clock and a listener's must fit inside the record's life too.
 	if sum := lateFrameAge + sendRequestBudget + streamClockAllowance; sum >= takeoverRecordLife {
 		t.Errorf("the publish route's late bound %s, the claim's budget %s and the clock allowance %s come to %s, at or past a takeover record's life, %s",
 			lateFrameAge, sendRequestBudget, streamClockAllowance, sum, takeoverRecordLife)

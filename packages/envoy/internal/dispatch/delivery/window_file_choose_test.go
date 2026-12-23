@@ -99,7 +99,6 @@ func TestAChoosingCutByShutdownLogsNoWARN(t *testing.T) {
 	}
 }
 
-// windowLogLine is the first line of logs that holds msg, or "" where none does.
 func windowLogLine(logs, msg string) string {
 	for line := range strings.Lines(logs) {
 		if strings.Contains(line, msg) {

@@ -28,7 +28,6 @@ func TestTheDeleteOfAnAcceptedSuggestionNamesTheVersionItRenamed(t *testing.T) {
 	beforeDelete := lastEventID(t, database)
 	deleteThreadComment(t, handler, comment.ID, "alice")
 
-	// The control: every read of the document's versions gives the name the event names.
 	if after := documentVersionNames(t, handler, issue.PrimaryArtifactID); after[accepted] != renamed {
 		t.Fatalf("version %d after the delete is named %q, want %q", accepted, after[accepted], renamed)
 	}

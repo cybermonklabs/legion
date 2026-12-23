@@ -61,8 +61,6 @@ func TestGoogleLoginMintReportsTheExpiryGoogleGave(t *testing.T) {
 			value := `{"type":"authorized_user","client_id":"client-id","cli` + `ent_secret":"client-secret","ref` + `resh_token":"refresh-token"}`
 			got, err := (secrets.GoogleLogin{TokenURL: server.URL, HTTP: server.Client(), Now: func() time.Time { return now }}).
 				Mint(t.Context(), secrets.MintRequest{Value: value})
-			// A string expires_in is no number Google ever sends and the whole answer fails to
-			// decode, which is an upstream failure rather than a token with no expiry.
 			if name == "a string expires_in" {
 				if secrets.MintErrorClass(err) != "upstream" {
 					t.Fatalf("Mint = %+v, %v (class %s); want an upstream failure", got, err, secrets.MintErrorClass(err))

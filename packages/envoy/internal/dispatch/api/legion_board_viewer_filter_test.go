@@ -20,18 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// boardMember is the restricted member of the board's tests: named on INFRA's access list alone,
-// so VAULT, a private project, is hidden from them.
 const boardMember = "bob@example.com"
 
-// viewerFilter is the viewer's filter every statement of telemetry.Reader carries after its
-// project's (has(<the viewer's projects>, project)), which withoutViewerFilter cuts out.
 var viewerFilter = regexp.MustCompile(` AND has\(CAST\(\[[^\]]*\] AS Array\(String\)\), project\)`)
 
-// withoutViewerFilter is the base URL of a proxy of the test's own in front of the event store at
-// target, which passes each statement on with the viewer's filter cut out and answers what
-// ClickHouse answered: the control of a limited member's board read. A statement that holds no
-// such filter fails the test, so the control cannot pass because the filter's text moved.
 func withoutViewerFilter(t *testing.T, target string) string {
 	t.Helper()
 	target = strings.TrimRight(target, "/") + "/"
@@ -67,10 +59,6 @@ func withoutViewerFilter(t *testing.T, target string) string {
 	return proxy.URL
 }
 
-// storeBoardTimelines stores, as the timeline's refresh writes them (events.issue_timeline_rows),
-// the timelines of INFRA-1 and VAULT-1, each an implementer's visit of an hour that ended two hours
-// before now and its one segment, so each issue has one row of events.issue_segment_figures and one
-// of events.issue_stage_figures.
 func storeBoardTimelines(t *testing.T, eventStore *telemetrytest.Store, now time.Time) {
 	t.Helper()
 	at := func(hours int) string {
@@ -97,11 +85,6 @@ func storeBoardTimelines(t *testing.T, eventStore *telemetrytest.Store, now time
 	}
 }
 
-// newBoardNumbersRig is a Dispatch whose telemetry reader reads a migrated event store holding
-// INFRA-1's and VAULT-1's stored timelines (storeBoardTimelines) as legion_dispatch_reader, through
-// a proxy that cuts the viewer's filter out where filtered is false (withoutViewerFilter); with
-// INFRA, whose daemon reports INFRA-1 and VAULT-1 in implementing, VAULT private and owned by
-// alice, and boardMember, a restricted member named on INFRA alone.
 func newBoardNumbersRig(t *testing.T, filtered bool) http.Handler {
 	t.Helper()
 	eventStore := telemetrytest.Start(t, telemetrytest.EnvOptions())
@@ -137,9 +120,6 @@ func newBoardNumbersRig(t *testing.T, filtered bool) http.Handler {
 	return handler
 }
 
-// boardIssueNumbers is how many rows of numbers (segments and stage visits) INFRA's board, read by
-// login at GET /api/v2/projects/INFRA/legion/board, carries for each issue. The board draws a card
-// for each of INFRA-1 and VAULT-1, so it reads the numbers of both, and its telemetry is configured.
 func boardIssueNumbers(t *testing.T, handler http.Handler, login string) map[string]int {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/INFRA/legion/board", nil, login)
@@ -163,8 +143,6 @@ func boardIssueNumbers(t *testing.T, handler http.Handler, login string) map[str
 	return rows
 }
 
-// hiddenIssueNumbers is how many rows of numbers of VAULT-1, an issue of a project hidden from
-// boardMember, INFRA's board shows boardMember, who must see INFRA-1's segment and stage visit.
 func hiddenIssueNumbers(t *testing.T, handler http.Handler) int {
 	t.Helper()
 	rows := boardIssueNumbers(t, handler, boardMember)

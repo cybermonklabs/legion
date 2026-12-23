@@ -105,7 +105,6 @@ func TestDispatchBrokerInputsRefuseWhatTheAppRefuses(t *testing.T) {
 	}
 }
 
-// containerMountNamed is container's volume mount named name, nil for none.
 func containerMountNamed(t *testing.T, container map[string]any, name string) map[string]any {
 	t.Helper()
 	mounts, _ := container["volumeMounts"].([]any)

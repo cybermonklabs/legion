@@ -24,8 +24,6 @@ import (
 func TestTheBotWritesOneLineOfTheIssuesResultsEachStepRead(t *testing.T) {
 	t.Parallel()
 	const line = "dispatch: merge bot: read the issues' results"
-	// step steps a bot whose read of ACME-1 selects twelve heads and whose read of ACME-2 answers
-	// acme2 and acme2Err.
 	step := func(t *testing.T, prs []mergewindow.PullRequest, judgements int, acme2 mergebot.IssueResults, acme2Err error) []map[string]any {
 		t.Helper()
 		var records logtest.Recorder

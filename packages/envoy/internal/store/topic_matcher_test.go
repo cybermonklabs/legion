@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// matcherKeys is the sorted keys m visits for topic, every visit recorded: Match drops the
-// repeats itself, so a key visited twice shows up twice here and fails the comparison.
 func matcherKeys(m *TopicMatcher, topic string) []string {
 	keys := []string{}
 	m.Match(topic, func(key string) { keys = append(keys, key) })

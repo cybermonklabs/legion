@@ -1,8 +1,3 @@
-// A registration is its process's heartbeat, and POST /v1/interests/subscribe renews every role
-// claim that names that process (store.Registry.RenewRoleClaims). Every case here drives the real
-// route against a real role bucket, so what it proves is what a heartbeat does to the claims a
-// session holds, and what it never does to another process's.
-
 package main
 
 import (
@@ -30,13 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// roleClaimRenewalRig is the registration route over one role bucket, with the bucket itself
-// beside it: a case seeds the claim it is about as a record, as a build that wrote it before
-// this one left it, and reads back what the registration made of it. clock is the clock both of
-// newRoleClaimRenewalRigOn's registries run on: the session registry stamps each registration's
-// time on it, and the registration's renewal stamps the claim with that time
-// (store.Registry.RenewRoleClaims). It is nil on newRoleClaimRenewalRig's rig, whose two
-// registries stand together at the moment they opened (setupSessionsTest).
 type roleClaimRenewalRig struct {
 	t         *testing.T
 	deps      *listenerDeps
@@ -47,27 +35,12 @@ type roleClaimRenewalRig struct {
 	clock     *listenerClock
 }
 
-// newRoleClaimRenewalRig is the rig over a registry and a session registry on one clock standing
-// at the moment they opened (setupSessionsTest), on which the session registry stamps the
-// registration time a renewal carries: its callers seed a claim an hour before the wall clock's
-// moment (lapsedClaim), which that renewal moves forward. Callers not yet moved to
-// newRoleClaimRenewalRigOn still use this; it goes with its last caller.
 func newRoleClaimRenewalRig(t *testing.T) *roleClaimRenewalRig {
 	t.Helper()
 	registry, sessions := setupSessionsTest(t, nil, nil)
 	return roleClaimRenewalRigOver(t, setupPublishTestClient(t), registry, sessions)
 }
 
-// newRoleClaimRenewalRigOn is newRoleClaimRenewalRig with its registry and its session registry on
-// one clock of their own (rig.clock, started at the wall clock's moment; store.WithClock,
-// session.WithSessionClock), as the grant guard rig's are (newGrantGuardRig), and as the listener
-// runs both on the wall clock. A registration's renewal stamps the claim with the registration
-// time its entry's write stamped on that clock (store.Registry.RenewRoleClaims), so a case reads
-// the moment it registered at from rig.clock, and rig.clock moves only when the case moves it. The
-// registry and the session registry are opened over a connection of their own, beside the
-// listener's, as setupSessionsTest opens them, and the rig returns once the caches of both are
-// ready, the gate the listener's own start runs, with the test binary's deadline as each wait's
-// only bound (testwait.Context).
 func newRoleClaimRenewalRigOn(t *testing.T) *roleClaimRenewalRig {
 	t.Helper()
 	clock := &listenerClock{now: time.Now()}
@@ -94,16 +67,9 @@ func newRoleClaimRenewalRigOn(t *testing.T) *roleClaimRenewalRig {
 	return rig
 }
 
-// roleClaimRenewalRigOver is the registration route over registry and sessions, with client as
-// the listener's own.
 func roleClaimRenewalRigOver(t *testing.T, client *bus.Client, registry *store.Registry, sessions *session.SessionRegistry) *roleClaimRenewalRig {
 	t.Helper()
 	logs := &logtest.Buffer{}
-	// withRoleClaimDrain, because a registration that makes its session live again hands that
-	// session the kept lane of each role whose claim record it read for it (runKeptRoleDrain),
-	// and the first registration of every holder here is one: the rig's session cache has never
-	// seen it. That handover's bounds hold on a clock nothing moves (holdDeliveryBounds), as the
-	// routes' do (holdRouteBounds).
 	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}))
 	holdDeliveryBounds(deps.delivery)
 	return &roleClaimRenewalRig{
@@ -116,16 +82,6 @@ func roleClaimRenewalRigOver(t *testing.T, client *bus.Client, registry *store.R
 	}
 }
 
-// seed stores claim as role's record, leaves role's lane topic on its holder's interest record,
-// and waits for the role claim view to give its holder that role (testwait.Until, whose failure
-// prints what the view answered last).
-//
-// The renewal weighs the roles of the row the registration stored and the roles the view names,
-// so a case that did not wait would be asking whether a renewal happened before the registration
-// could know of the claim. The lane topic is on the record because a claim puts it there (POST
-// /v1/roles/set writes the holder's topic), and the registration's write keeps it in the row it
-// hands the renewal; a claim seeded without the record its claim would have left is a holder that
-// has handed the role back, which is the case of its own below.
 func (r *roleClaimRenewalRig) seed(role string, claim store.RoleClaim) store.RoleClaim {
 	r.t.Helper()
 	record, err := json.Marshal(claim)
@@ -145,29 +101,20 @@ func (r *roleClaimRenewalRig) seed(role string, claim store.RoleClaim) store.Rol
 	return r.stored(role)
 }
 
-// stored is role's claim as the bucket holds it now (storedRoleClaim).
 func (r *roleClaimRenewalRig) stored(role string) store.RoleClaim {
 	r.t.Helper()
 	return storedRoleClaim(r.t, r.registry, role)
 }
 
-// register is registerThrough the rig's own registration route.
 func (r *roleClaimRenewalRig) register(sessionID, instance string) {
 	r.t.Helper()
 	registerThrough(r.t, r.subscribe, sessionID, instance)
 }
 
-// lapsedClaim is lapsedClaimAt the wall clock's moment, for newRoleClaimRenewalRig's rig, whose
-// renewals carry the registration time its session registry stamps, at the moment its registries
-// opened. Callers not yet moved to lapsedClaimAt still use this; it goes with its last caller.
 func lapsedClaim(holder, instance string) store.RoleClaim {
 	return lapsedClaimAt(holder, instance, time.Now())
 }
 
-// lapsedClaimAt is the claim a session took an hour before now and has not answered for since,
-// the record each case starts from: a renewal moving it forward is visible against any clock. now
-// is read on the rig's clock (roleClaimRenewalRig.clock), the clock the registration time its
-// renewal is stamped with is read on.
 func lapsedClaimAt(holder, instance string, now time.Time) store.RoleClaim {
 	claimed := now.Add(-time.Hour).UnixMilli()
 	return store.RoleClaim{
@@ -237,7 +184,6 @@ func TestAnAdoptingRegistrationNamesItsProcessOnAClaimThatNamesNone(t *testing.T
 	}
 }
 
-// largestShapeHolder is the session that registers shapetest.Topics in the cases below.
 const largestShapeHolder = "ses_largest_holder"
 
 // The first registration of a holder of the largest shape production has seen (shapetest.Topics),
@@ -294,8 +240,6 @@ func TestARegistrationOfTheLargestShapeInProductionStillRenewsItsClaim(t *testin
 	recorder := httptest.NewRecorder()
 	rig.subscribe.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", bytes.NewReader(body)))
 	configs, filters := creates.read(t)
-	// The wall time is for the reader only: the registration was given until the test's deadline,
-	// and nothing below reads it.
 	t.Logf("registered %d topics in %s; the product gives a registration %s (sendRequestBudget), and this case gave it until the test binary's deadline; the server was handed %d configurations of consumer %s, %d filter subjects in all",
 		len(topics), time.Since(started).Round(time.Millisecond), sendRequestBudget, configs, consumer, filters)
 
@@ -319,8 +263,6 @@ func TestARegistrationOfTheLargestShapeInProductionStillRenewsItsClaim(t *testin
 		t.Fatalf("the claim is now %+v, want %+v adopted by the registering process %q and renewed at the registration's moment on the registry's clock, %d; the route logged %q",
 			adopted, seeded, holdingProcess, registered.UnixMilli(), unrenewed)
 	}
-	// A registration answered 200 may leave topics out of its row (subscribeHandler's warnings),
-	// and one that left most of these out would renew the claim as a far smaller shape.
 	row, _, err := rig.registry.RefreshAt(testwait.Context(t), largestShapeHolder)
 	if err != nil {
 		t.Fatalf("read %s's record from the bucket: %v", largestShapeHolder, err)
@@ -336,30 +278,14 @@ func TestARegistrationOfTheLargestShapeInProductionStillRenewsItsClaim(t *testin
 	}
 }
 
-// largestShapeServerFilterCeiling is how many filter subjects a registration of topics may hand the
-// server, over all the configurations of its session consumer it sends: half as many again as its
-// topics. The registration of shapetest.Topics sends one configuration of 1,602 filters for its
-// 1,609 topics (five runs under the race detector), so the ceiling, 2,413, leaves it half again as
-// many. It refuses a doubling: a configuration sent twice, or every topic given a second filter,
-// hands the server about 3,200.
 func largestShapeServerFilterCeiling(topics int) int { return topics * 3 / 2 }
 
-// consumerConfigs counts the configurations of one consumer a JetStream server is handed to check,
-// with the filter subjects each carries.
 type consumerConfigs struct {
-	conn *natsgo.Conn
-	subs []*natsgo.Subscription
-	// subjects are the create subjects of the consumer counted: the create request names the
-	// consumer, and one that carries a single filter adds it after the name.
+	conn     *natsgo.Conn
+	subs     []*natsgo.Subscription
 	subjects []string
 }
 
-// watchConsumerConfigs subscribes, on conn's account, to the JetStream API's consumer create
-// requests, which carry every configuration a consumer is created or updated with: the session
-// consumers send both as a create with an action (bus.SessionConsumers.upsert), and a durable may
-// be created on the older durable subject. Every such request made on that account from here on
-// reaches the subscriptions as well as the server. Each test has an account of its own
-// (testnats.URL), so no other test's consumers are read.
 func watchConsumerConfigs(t *testing.T, conn *natsgo.Conn, consumer string) *consumerConfigs {
 	t.Helper()
 	w := &consumerConfigs{conn: conn, subjects: []string{
@@ -380,13 +306,6 @@ func watchConsumerConfigs(t *testing.T, conn *natsgo.Conn, consumer string) *con
 	return w
 }
 
-// read counts the configurations of the watched consumer handed to the server since the watch
-// began, and the filter subjects they carried in all; creates of other consumers, a key-value
-// watcher's ordered consumer among them, are not counted. A create of the watched consumer that
-// does not decode, or carries no configuration, fails the case, since the count could not read it.
-// The flush comes first: the server queued each request's copy for this connection when it
-// received the request, before the reply its sender waited for, so after the flush's PONG every
-// request answered so far is in the subscriptions' queues.
 func (w *consumerConfigs) read(t *testing.T) (configs, filters int) {
 	t.Helper()
 	if err := w.conn.Flush(); err != nil {
@@ -427,25 +346,10 @@ func (w *consumerConfigs) read(t *testing.T) (configs, filters int) {
 	return configs, filters
 }
 
-// reduceAllocsChildEnv marks the run of the test binary that counts a registration's reductions
-// alone (TestReducingTheLargestShapeInProductionAllocatesPerSubjectNotPerPair).
 const reduceAllocsChildEnv = "ENVOY_TEST_LARGEST_SHAPE_REDUCE_ALLOCS_CHILD"
 
-// consumerFilterAllocsPerTopic is how many allocations sessionConsumerFilter may make for each
-// topic of shapetest.Planned: half again the 23.95 a topic it makes now (38,559 for 1,610 topics,
-// three runs under the race detector, alone). That is the filter rules read for each topic, the
-// forms and provenance of each, and one reduction with provenance (bus.SessionConsumerReduction).
-// It refuses that work done twice over. The reduction INFRA-1555 replaced made about 30,000 a topic
-// over this shape.
 const consumerFilterAllocsPerTopic = 36
 
-// reduceAllocsPerTopic is how many allocations the consumer's own reduction of that filter
-// (bus.SessionConsumerFilters) may make for each topic of shapetest.Planned: half again the 2.01 a
-// topic it makes now, the forms of each subject and one split of each form into its tokens, a
-// ceiling of 4,830 against 3,229. It is set to refuse a split of the subjects of every pair
-// weighed, which the reduction INFRA-1555 replaced made, about 30,300 a topic. A second split of
-// each form (1,612 allocations more, 4,841) is refused only by 11 allocations, so a saving of 12
-// elsewhere would let it through: the ceiling is no guard against a change that small.
 const reduceAllocsPerTopic = 3
 
 // A registration's consumer call computes its consumer's filter (sessionConsumerFilter: the
@@ -558,9 +462,6 @@ func TestARegistrationWhoseRoleClaimViewCannotAnswerRenewsTheClaimItsRowNames(t 
 	}
 }
 
-// racingRoleClaimUpdate lands another claim under a renewal's read: the hook runs before the
-// first conditional update reaches the bucket, and the update itself is the real one, so the
-// loss the renewal takes is the server's rather than one this wrapper invented.
 type racingRoleClaimUpdate struct {
 	natsgo.KeyValue
 

@@ -23,9 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// hiddenDocumentCase is one request of a route to one document of the private project: the route
-// as the table names it, what the document is, its id, whether the path writes the id short, and
-// what the project's owner is answered for that request, its status and, for a refusal, its code.
 type hiddenDocumentCase struct {
 	route, state, document string
 	short                  bool
@@ -33,7 +30,6 @@ type hiddenDocumentCase struct {
 	code                   apicode.Code
 }
 
-// spelled is the id as the case writes it in the path: whole, or short (shortDocumentID).
 func (c hiddenDocumentCase) spelled(id string) string {
 	if c.short {
 		return shortDocumentID(id)
@@ -41,13 +37,11 @@ func (c hiddenDocumentCase) spelled(id string) string {
 	return id
 }
 
-// path is the case's route with id, spelled as the case spells it, in its {id}.
 func (c hiddenDocumentCase) path(id string) string {
 	_, pattern, _ := strings.Cut(c.route, " ")
 	return strings.Replace(pattern, "{id}", c.spelled(id), 1)
 }
 
-// name names the case in a failure.
 func (c hiddenDocumentCase) name() string {
 	spelling := "whole"
 	if c.short {
@@ -56,13 +50,10 @@ func (c hiddenDocumentCase) name() string {
 	return c.route + " of " + c.state + ", the id written " + spelling
 }
 
-// shortDocumentID is id written short: all of it but its last four digits, a prefix the prefix
-// layer resolves (resolveIDPrefixes) and that no other id the test's database holds starts with.
 func shortDocumentID(id string) string {
 	return id[:32]
 }
 
-// tableRoute is the row of the table that name ("<method> <pattern>") names.
 func tableRoute(t *testing.T, name string) apiRoute {
 	t.Helper()
 	for _, route := range (&server{}).routes() {
@@ -117,7 +108,6 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 	var cases []hiddenDocumentCase
 	for _, route := range []string{"DELETE /api/v1/artifacts/{id}", "DELETE /api/v2/artifacts/{id}"} {
 		for _, short := range []bool{false, true} {
-			// The owner's removal takes an untouched document, so each removal of one has its own.
 			removed := emptyDocument(t, rig.handler, open, "Untouched notes "+strconv.Itoa(len(cases)))
 			documents = append(documents, removed.ID)
 			cases = append(cases,
@@ -150,31 +140,18 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 
 	callers := append(rig.deniedCallers(t), rig.credentialCallers(t)...)
 	owner := documentCaller{name: "the project's owner", present: func(r *http.Request) { r.Header.Set("X-Dispatch-User", brokerTestPerson) }}
-	// keyOf is key where the caller's request of route carries an Idempotency-Key: a keyed write by
-	// a credential, and not a request with no credential, which the keyed layer would refuse for
-	// want of a caller before anything else.
 	keyOf := func(caller documentCaller, route apiRoute, key string) string {
 		if caller.anonymous || !keyedMethod(route) {
 			return ""
 		}
 		return key
 	}
-	// beforeShortIDs is whether a refusal the caller names stands before the prefix layer, which
-	// resolves a short id (resolveIDPrefixes): the scope gate does (routeLayers), so it refuses a
-	// short id before it is resolved, and a short id no document the caller reads starts with is
-	// its 404 first for every refusal the handler makes.
 	beforeShortIDs := func(code apicode.Code) bool { return code == apicode.OAuthScopeRequired }
-	// beforeTheGate is whether that refusal stands before the sight gate too, which holds each of
-	// these routes on the document's row (sightPath) and answers a document its caller does not
-	// read as it answers a missing one before any handler (holdToSight): the scope gate does, and
-	// every refusal the handler or its decoder makes, of the actor or the session, stands behind it.
 	beforeTheGate := beforeShortIDs
 	for _, caller := range callers {
 		if caller.anonymous {
 			continue
 		}
-		// Each credential reads the public project's document and not the private one's, so
-		// what follows is a caller that does not read the private project.
 		if shown := rig.answer(caller, http.MethodGet, "/api/v1/artifacts/"+rig.public.document, "", ""); shown.Code != http.StatusOK {
 			t.Fatalf("%s's read of the public project's document: status=%d body=%s, want 200", caller.name, shown.Code, shown.Body.String())
 		}
@@ -183,10 +160,6 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 		}
 	}
 
-	// A short id the private project's handbook shares with a document every caller here reads -
-	// a copy of the public project's handbook whose id starts with the same eight digits - names
-	// that twin alone for each of them: each request written with the short id answers exactly
-	// as the same request written with the twin's whole id, and nothing of the private project's.
 	prefix := rig.private.document[:8]
 	twin := prefix + "-0000-4000-8000-000000000001"
 	seedExec(t, rig.database, "a public document whose id starts as the private handbook's does", `
@@ -200,8 +173,6 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 			'id', gen_random_uuid(), 'artifact_id', $2::text))).*
 		from artifact_versions v where v.artifact_id = $1::uuid`, rig.public.document, twin)
 
-	// Everything a request could change of the documents, read whole: their rows, their nodes'
-	// state, their marks, and the database's versions, stored updates and events, counted.
 	state := func() string {
 		var read string
 		if err := rig.database.Pool.QueryRow(context.Background(), `
@@ -251,18 +222,12 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 	} {
 		route := tableRoute(t, name)
 		for index, caller := range callers {
-			// A request with no credential is refused before any id is read, the short one or the
-			// twin's (TestAPrivateProjectsDocumentAnswersAsAMissingOne holds it to that).
 			if caller.anonymous {
 				continue
 			}
 			shortKey := keyOf(caller, route, "twin-short-"+strconv.Itoa(compared)+"-"+strconv.Itoa(index))
 			otherKey := keyOf(caller, route, "twin-other-"+strconv.Itoa(compared)+"-"+strconv.Itoa(index))
 			short := rig.answer(caller, route.Method, strings.Replace(route.Pattern, "{id}", prefix, 1), "", shortKey)
-			// The twin's own answer is the one its whole id gets, but for a request the route
-			// refuses the caller before the prefix layer resolves a short id (beforeShortIDs): its
-			// /api/v1 Link echoes the path as written, so that answer is the one a short id nothing
-			// carries gets, read with that short id as the twin's.
 			other, as := twin, strings.NewReplacer(otherKey, shortKey)
 			code, refused := caller.refuses[name]
 			if refused && beforeShortIDs(code) {
@@ -270,9 +235,6 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 			}
 			answer := rig.answer(caller, route.Method, strings.Replace(route.Pattern, "{id}", other, 1), "", otherKey)
 			compared++
-			// The twin is a document each caller reads: its text and its read are answered, its
-			// removal is a project document's refusal and its restore withheld, and a request the
-			// route refuses the caller before it reads any id is that refusal.
 			want := map[string]int{http.MethodGet: http.StatusOK, http.MethodDelete: http.StatusBadRequest, http.MethodPost: http.StatusConflict}[route.Method]
 			switch {
 			case refused:
@@ -316,8 +278,6 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 	t.Logf("compared %d requests of %d cases, each with an id no document has", compared, len(cases))
 }
 
-// refusalFault names how answer, route's answer, differs from the refusal code as route's version
-// writes it, its status and its code, and is empty where it is that refusal.
 func refusalFault(t *testing.T, route apiRoute, answer *httptest.ResponseRecorder, code apicode.Code) string {
 	t.Helper()
 	name, status := code.V1Name(), code.V1Status()
@@ -330,8 +290,6 @@ func refusalFault(t *testing.T, route apiRoute, answer *httptest.ResponseRecorde
 	return ""
 }
 
-// privateTrace names what of the private project an answer carries - the project's key, or the id
-// of its item hidden - in its body or in any header, and is empty where it carries nothing.
 func privateTrace(answer *httptest.ResponseRecorder, hidden string) string {
 	var traces []string
 	for _, mark := range []string{hidden, privateTestProject} {
@@ -386,8 +344,6 @@ func TestAShortIDOfAPrivateProjectsItemNamesNothingToACallerWhoDoesNotReadIt(t *
 			}
 		}
 		for _, caller := range callers {
-			// A request with no credential is refused before any id is read, so it names no item
-			// whatever its short id (TestAPrivateProjectsDocumentAnswersAsAMissingOne).
 			if caller.anonymous {
 				continue
 			}

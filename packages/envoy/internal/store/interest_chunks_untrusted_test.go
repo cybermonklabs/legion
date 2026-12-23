@@ -1,10 +1,5 @@
 package store
 
-// The cases of a chunked interest record that no write of this build makes, or that a delete reads
-// back changed: forged, damaged, borrowed and copied manifests, a removal naming a chunk's key, and
-// the cache after a delete that read nothing or found a record stored since. The storage and
-// rewrite cases are in interest_chunks_test.go, whose helpers these share.
-
 import (
 	"bytes"
 	"context"
@@ -25,11 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-// newestFailingKeyValue is missingGetKeyValue whose reads of key's newest entry from the stream's
-// leader find nothing at first, as the delete's own read does (bus.KeyValue.DeleteAtRead), and
-// fail after it, as a read-back that does not answer fails (reconcileDeleted). It answers key
-// itself, counting its reads in the missingGetKeyValue it embeds, and leaves every other key to
-// that one.
 type newestFailingKeyValue struct {
 	missingGetKeyValue
 }
@@ -85,9 +75,6 @@ func TestADeleteThatReadNothingAndCannotReadTheNewestEntryKeepsTheRow(t *testing
 	requireTopics(t, "the record after the collection", row, sortedTopics(topics))
 }
 
-// writingAfterDeleteKeyValue is the interest bucket with after run once a delete of key has landed:
-// another listener's registration storing the record again before the deleting listener reads the
-// key's newest entry back.
 type writingAfterDeleteKeyValue struct {
 	natsgo.KeyValue
 	key   string
@@ -111,8 +98,6 @@ func (kv *writingAfterDeleteKeyValue) Delete(key string, opts ...natsgo.DeleteOp
 func TestADeleteThatFindsAChunkedRecordStoredSinceLogsNoUndecodableRecord(t *testing.T) {
 	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
-	// Both registries log to the test's own logger, so the line this reads for (Registry.logger,
-	// interest_cache.go and interest_writes.go) comes from no other source.
 	logs, logger := ownLogs()
 	reg := openRegistry(t, conn, WithLogger(logger))
 	other := openRegistry(t, conn, WithLogger(logger))
@@ -136,10 +121,6 @@ func TestADeleteThatFindsAChunkedRecordStoredSinceLogsNoUndecodableRecord(t *tes
 	}
 }
 
-// forgedManifests are values under a record's key that no write of this build makes and any
-// writer of the bucket can store: manifests whose numbers no record has, one whose generation is no
-// key nats.go accepts, and two whose numbers are a write's shape but claim far more than the bucket
-// holds, which only a reader that sizes nothing by a manifest's claim reads without crashing.
 var forgedManifests = map[string]string{
 	"a negative length":         `{"chunked":{"generation":"AAAAAAAAAAAAAAAAAAAAAAAAAA","chunks":1,"bytes":-1,"sha256":"` + strings.Repeat("0", 64) + `"}}`,
 	"more chunks than bytes":    `{"chunked":{"generation":"AAAAAAAAAAAAAAAAAAAAAAAAAA","chunks":4611686018427387904,"bytes":10,"sha256":"` + strings.Repeat("0", 64) + `"}}`,
@@ -159,8 +140,6 @@ func TestAForgedManifestIsARecordThisBuildCannotDecodeAndTheNextWriteReplacesIt(
 	for what, manifest := range forgedManifests {
 		t.Run(what, func(t *testing.T) {
 			t.Parallel()
-			// Each forgery is a well-formed manifest whose one fault is its layout, so the store meets
-			// that layout rather than a decode error.
 			if !json.Valid([]byte(manifest)) {
 				t.Fatalf("the forged manifest with %s is not valid JSON, so the case would not reach its layout", what)
 			}
@@ -198,13 +177,6 @@ func TestAForgedManifestIsARecordThisBuildCannotDecodeAndTheNextWriteReplacesIt(
 	}
 }
 
-// missingGetKeyValue is the interest bucket as a read of key answers it just before a registration
-// lands: no record at all, from a direct get and from the first read of the stream's leader
-// (bus.LeaderReads), as the leader read a delete makes (bus.KeyValue.DeleteAtRead) answers when the
-// registration that stores the record lands after it. A later leader read of key is the delete's
-// read-back (reconcileDeleted), which reads the record that stands by then, so it is answered from
-// leader, as every other key is, its chunks among them. reads counts the reads of key, which a test
-// reads to see that the read-back ran.
 type missingGetKeyValue struct {
 	natsgo.KeyValue
 	key    string
@@ -242,8 +214,6 @@ func TestADeleteThatReadNothingKeepsTheChunkedRowItsCacheHolds(t *testing.T) {
 		t.Fatalf("store the record: %v", err)
 	}
 	legacy := reg.watcher.KV().Legacy()
-	// The Upsert above reads no leader, but a watcher of another test's making might; the count
-	// starts here, so it holds the delete's own reads alone.
 	reads := 0
 	useKV(t, reg, missingGetKeyValue{KeyValue: legacy, key: "ses_kept", leader: reg.watcher.KV(), reads: &reads})
 	if err := reg.deleteInterest(t.Context(), "ses_kept", nil); err != nil {
@@ -338,8 +308,6 @@ func TestAWriteOverADamagedManifestDeletesNoChunkItNames(t *testing.T) {
 	requireOwnerWhole(t, reg, kv, layout.Keys(), sortedTopics(topics), "after the write over the damaged manifest")
 }
 
-// storeOwner stores item's record of topics through reg and returns the manifest the bucket holds
-// under the session's key and the layout it names, which must be chunked.
 func storeOwner(t *testing.T, reg *Registry, kv natsgo.KeyValue, item Interest, topics []string) ([]byte, kvchunk.Layout) {
 	t.Helper()
 	if _, err := reg.Upsert(item, topics); err != nil {
@@ -356,8 +324,6 @@ func storeOwner(t *testing.T, reg *Registry, kv natsgo.KeyValue, item Interest, 
 	return head.Value(), layout
 }
 
-// requireOwnerWhole fails t unless the bucket still holds every one of keys, the chunks of
-// ses_owner's live record, and a bucket read through reg answers that record whole with want.
 func requireOwnerWhole(t *testing.T, reg *Registry, kv natsgo.KeyValue, keys, want []string, when string) {
 	t.Helper()
 	live := kvchunktest.LiveChunkKeys(t, kv)
@@ -373,10 +339,6 @@ func requireOwnerWhole(t *testing.T, reg *Registry, kv natsgo.KeyValue, keys, wa
 	requireTopics(t, "the owner's record "+when, row, want)
 }
 
-// firstChunksManifest is a manifest naming only the first chunks of layout, all of them but the
-// last, with their own length and SHA-256: one any writer of the bucket can store, which passes
-// every check a read makes (kvchunk.ReadLayout, and join's length and SHA-256 against the manifest's
-// own claims) and joins into a prefix of the record layout stores, bytes that decode as no record.
 func firstChunksManifest(t *testing.T, kv natsgo.KeyValue, layout kvchunk.Layout) []byte {
 	t.Helper()
 	if layout.Chunks < 2 {
@@ -398,11 +360,6 @@ func firstChunksManifest(t *testing.T, kv natsgo.KeyValue, layout kvchunk.Layout
 	return append(append([]byte(`{"chunked":`), named...), '}')
 }
 
-// copiedManifests are the manifests a writer of the bucket can store under another session's key
-// to name the owner's chunks, built from the owner's manifest head and its layout: an exact copy,
-// which joins into the owner's record, a record naming the owner (ErrInterestUnbound); one with a
-// forged SHA-256, which no read joins (kvchunk.ErrDamaged); and one naming only the owner's first
-// chunks, which joins into bytes that are no record (ErrMalformedInterest).
 func copiedManifests(t *testing.T, kv natsgo.KeyValue, head []byte, layout kvchunk.Layout) map[string][]byte {
 	t.Helper()
 	forged := layout
@@ -473,7 +430,6 @@ func TestACopiedOrBorrowedManifestLeavesTheOwnersChunksAlone(t *testing.T) {
 	if _, err := reg.Remove(t.Context(), "ses_owner", nil, RoleReleaseAuthority{}, nil); err != nil {
 		t.Fatalf("the owner's deregistration: %v", err)
 	}
-	// What the copy's unsubscribes stored and its manifest no longer names is the collection's.
 	for _, key := range kvchunktest.LiveChunkKeys(t, kv) {
 		if slices.Contains(chunks, key) {
 			t.Fatalf("after the owner's own deregistration the bucket still holds %s, a chunk of the owner's record", key)
@@ -509,7 +465,6 @@ func TestAWriteOverACopyOfANewerManifestThanTheCacheHoldsLeavesTheOwnerWhole(t *
 	}
 	copyRow := Interest{SessionID: "ses_copy", MachineID: "m1"}
 	copyTopics := []string{"notifications.team.copy"}
-	// Each path answers the row it wrote, or none for a path that writes no row.
 	paths := map[string]func(t *testing.T, writer *Registry) (*Interest, error){
 		"upsert": func(_ *testing.T, writer *Registry) (*Interest, error) {
 			row, err := writer.Upsert(copyRow, copyTopics)
@@ -579,10 +534,6 @@ func TestAWriteOverACopyOfANewerManifestThanTheCacheHoldsLeavesTheOwnerWhole(t *
 	}
 }
 
-// requireCopyRow fails t unless the bucket holds, under sessionID, what path left there over
-// manifest, a record this build cannot decode: the session's own row holding only topics after a
-// merging or a planned write (read through reg from the bucket), manifest itself after an
-// unsubscribe, which leaves such a record as it is, and nothing after the deregistration.
 func requireCopyRow(t *testing.T, reg *Registry, kv natsgo.KeyValue, path string, manifest []byte, sessionID string, topics []string) {
 	t.Helper()
 	switch path {
@@ -624,9 +575,6 @@ func TestADeleteThatReadNothingKeepsARowWhoseChunksHaveNotArrived(t *testing.T) 
 	if _, ok := reg.Cached("ses_early"); !ok {
 		t.Fatal("the write-through stored no row, so the case has nothing to keep")
 	}
-	// From here the count holds the delete's own reads: the first finds nothing, as the leader
-	// read made just before the registration landed does, and the read-back after it finds the
-	// record that stands.
 	reads = 0
 	if err := reg.deleteInterest(t.Context(), "ses_early", nil); err != nil {
 		t.Fatalf("the delete whose read found nothing: %v", err)

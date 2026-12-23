@@ -390,7 +390,6 @@ func TestTheTokenEndpointWaitsUntilTheCodeIsApproved(t *testing.T) {
 		t.Fatalf("poll before approval = %d %v, want authorization_pending", status, body)
 	}
 	credentialID := f.newCredential(t)
-	// The person types the code as they read it: lower case, with a space for the hyphen.
 	typed := strings.ToLower(strings.Replace(userCode, "-", " ", 1))
 	if err := f.provider.ApproveDevice(context.Background(), typed, true, map[string]any{"credential_id": credentialID}); err != nil {
 		t.Fatalf("ApproveDevice: %v", err)
@@ -715,9 +714,6 @@ func TestNewRefusesAConfigurationItCouldNotServe(t *testing.T) {
 		"no access lifetime":          func(c *oauth.Config) { c.AccessLifetime = 0 },
 		"no proof skew":               func(c *oauth.Config) { c.ProofSkew = 0 },
 		"a secret too short":          func(c *oauth.Config) { c.Secret = make([]byte, 31) },
-		// An issuer configured in part is refused where the registry is built
-		// (identity.TokenType.Validate, TestTokenTypesAreTheConfiguredOnes); what oauth.New holds
-		// is a configured type it could not serve.
 		"a machine's type with nothing to mint its credential": func(c *oauth.Config) {
 			c.Exchange.Registry = identities{googleIssuer: issuer{URL: "https://accounts.example", Audience: "broker-machines", Keys: oidc.NewKeysAt("https://accounts.example/keys")}}.registry(t)
 		},

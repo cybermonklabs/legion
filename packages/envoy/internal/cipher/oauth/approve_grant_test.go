@@ -209,7 +209,6 @@ func TestOnlyASignInIsTradedForTheApprovePlaceholder(t *testing.T) {
 	})
 	t.Run("a machine whose fleet entry names a person", func(t *testing.T) {
 		t.Parallel()
-		// An entry names its person with a project, which the exchange holds to Dispatch's answer.
 		access := newFakeAccess()
 		access.sees[person] = []string{project}
 		fleet := newSignInFixtureWith(t, func(c *oauth.Config) {
@@ -363,8 +362,6 @@ func TestAnApproveGrantEndsAtItsEndOrWithItsSignIn(t *testing.T) {
 		t.Errorf("an id that is no uuid = %v; want ErrMintedGrantNotLive", err)
 	}
 
-	// Each trade here proves a box key of its own, so each grant hangs from a credential of its
-	// own, and the delete of one credential takes its one grant and leaves the other two.
 	_, deleted := trade("ada-box-deleted")
 	before := f.count(t, "approve_grants")
 	exec(`delete from launcher_credentials where id = (select credential_id from approve_grants where id = $1)`, deleted.ID)

@@ -11,8 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// exampleSchema puts an integer everywhere the walk reaches one: a component's own input, a
-// property of an object type it refers to, an element of an array and a value of a map.
 const exampleSchema = `{
 	"resources": {"example:index:Component": {"inputProperties": {
 		"count": {"type": "integer"},
@@ -23,7 +21,6 @@ const exampleSchema = `{
 	"types": {"example:index:Item": {"properties": {"size": {"type": "integer"}, "name": {"type": "string"}}}}
 }`
 
-// fakeProvider serves schema and records whether its own Construct ran.
 func fakeProvider(schema string, schemaErr error, constructed *bool) p.Provider {
 	return p.Provider{
 		GetSchema: func(context.Context, p.GetSchemaRequest) (p.GetSchemaResponse, error) {

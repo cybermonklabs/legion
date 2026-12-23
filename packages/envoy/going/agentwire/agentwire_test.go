@@ -57,8 +57,6 @@ func TestAFramePastItsLimitIsRefusedAtItsHeader(t *testing.T) {
 	}
 }
 
-// fakeServer answers each connection on a socket of its own with what answer makes of the
-// request frame it read.
 func fakeServer(t *testing.T, answer func(Request) []byte) string {
 	t.Helper()
 	path := testtmp.Socket(t, "agent.sock")
@@ -124,7 +122,6 @@ func TestTheClientSpeaksTheContract(t *testing.T) {
 			reply, _ := json.Marshal(Answer{Error: &Error{Code: CodeGrantEnded, Message: "signed out", Reason: "SESSION_ENDED"}})
 			return reply
 		}
-		// An end answers a frame past the 4 KiB an end's answer may be.
 		reply, _ := json.Marshal(Answer{Body: json.RawMessage(`{"pad":"` + string(bytes.Repeat([]byte("z"), 8<<10)) + `"}`)})
 		return reply
 	})

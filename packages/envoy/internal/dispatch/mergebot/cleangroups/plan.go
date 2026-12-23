@@ -41,21 +41,12 @@ type Landed struct {
 
 // Input is what Plan groups.
 type Input struct {
-	// Main is the default branch's tip, even when Base is a synthetic chain.
-	Main string
-	// DefaultBranch is the default branch's name. A candidate whose base branch is empty or this
-	// one is based on the default branch.
+	Main          string
 	DefaultBranch string
-	// Base is the commit the rounds land on: Main, or Main with groups still in CI merged onto it.
-	Base string
-	// Candidates are the ready pull requests.
-	Candidates []Candidate
-	// Landed lists the pull requests squashed into Base, in landing order.
-	Landed []Landed
-	// Open is the head of each open pull request by number. A candidate whose head holds a
-	// non-candidate's open head not represented in Base cannot ride. Entries in Landed are
-	// not treated as open.
-	Open map[int]string
+	Base          string
+	Candidates    []Candidate
+	Landed        []Landed
+	Open          map[int]string
 }
 
 // Merge is the answer of one merge: the merged tree where it is clean, else the files that
@@ -76,27 +67,13 @@ type Change struct {
 
 // Git holds the probes Plan runs. It may be called from several goroutines at once.
 type Git interface {
-	// Merge merges the commit head onto the commit onto over mergeBase, a commit or a tree: a
-	// stacked layer's merge base can be the layer below merged with the default branch. Plan always
-	// names the merge base: a chain of merges and a head that merged the default branch earlier
-	// can have several, from which git builds a virtual base that conflicts in files the head
-	// never touched.
 	Merge(ctx context.Context, onto, head, mergeBase string) (Merge, error)
-	// MergeTrees merges the trees ours and theirs over the tree-ish base.
 	MergeTrees(ctx context.Context, base, ours, theirs string) (Merge, error)
-	// Changes lists every path that differs between the tree-ishes from and to, both paths of a
-	// rename among them.
 	Changes(ctx context.Context, from, to string) ([]Change, error)
-	// Files lists the path of every file under the directory dir of the tree-ish treeish.
 	Files(ctx context.Context, treeish, dir string) ([]string, error)
-	// ForkPoints lists every merge base of the commits main and head.
 	ForkPoints(ctx context.Context, main, head string) ([]string, error)
-	// Unique lists the commits commit reaches that base does not.
 	Unique(ctx context.Context, commit, base string) ([]string, error)
-	// Contains reports whether ancestor is commit or one of its ancestors.
 	Contains(ctx context.Context, commit, ancestor string) (bool, error)
-	// Commit writes tree as a commit whose one parent is parent, for the candidate number at
-	// head, and answers it.
 	Commit(ctx context.Context, parent, tree string, number int, head string) (string, error)
 }
 
@@ -106,20 +83,9 @@ var DefaultMigrations = regexp.MustCompile(`^((?:.*/)?migrations)/([0-9]{14})[^/
 
 // Options bound Plan's work. A zero field takes its default.
 type Options struct {
-	// Workers is how many probes run at once; 8 by default.
-	Workers int
-	// ExactNodes is the node budget for exact search in each connected part, 1048576 by
-	// default. A part that exhausts it uses the largest set found, at least the greedy seed.
+	Workers    int
 	ExactNodes int
-	// SwapSteps bounds the candidate checks of the swaps that improve a greedy set; 1<<24 by
-	// default. The bounds count steps, not time, so the same input gives the same answer on any
-	// machine.
-	SwapSteps int
-	// Migrations matches the path of a migration file: its first group is the migrations
-	// directory, its second the stamp. The members of a round that add migrations to one
-	// directory land in ascending order of their stamps, since the landing refuses an older stamp
-	// after a newer one. Stamps compare as text, so a pattern's stamps must all be of one width.
-	// DefaultMigrations where nil.
+	SwapSteps  int
 	Migrations *regexp.Regexp
 }
 
@@ -145,23 +111,14 @@ func (o Options) withDefaults() (Options, error) {
 // Grouping is Plan's answer. Every list is sorted by pull-request number, but a round's members
 // and the chain's links, which are in landing order.
 type Grouping struct {
-	Main string `json:"main"`
-	Base string `json:"base"`
-	// Pairs counts the pairs of the candidates that can ride and the pairs a real merge checked.
-	Pairs Pairs `json:"pairs"`
-	// Edges are the conflict graph's edges: each checked pair that conflicts, with the files.
-	Edges []Edge `json:"edges"`
-	// Rounds are the rounds, round 1 first.
-	Rounds []Round `json:"rounds"`
-	// Moved are the candidates the chain check moved out of round 1 and that stayed out, with the
-	// reason.
-	Moved []Move `json:"moved"`
-	// Repaired are the candidates added to round 1 after it was chosen because they merge cleanly
-	// onto its chain, in the order they were added.
-	Repaired []int `json:"repaired"`
-	// Chain is round 1 as merged onto the base.
-	Chain Chain `json:"chain"`
-	// Candidates say, for every candidate, where it stands and what its owner must do.
+	Main       string   `json:"main"`
+	Base       string   `json:"base"`
+	Pairs      Pairs    `json:"pairs"`
+	Edges      []Edge   `json:"edges"`
+	Rounds     []Round  `json:"rounds"`
+	Moved      []Move   `json:"moved"`
+	Repaired   []int    `json:"repaired"`
+	Chain      Chain    `json:"chain"`
 	Candidates []Status `json:"candidates"`
 }
 

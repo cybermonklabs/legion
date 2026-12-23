@@ -133,8 +133,6 @@ func AuthorOf(actor model.Actor) (kind, id string, ok bool) {
 	case actor.Kind == "session" && actor.ID != "":
 		return KindSession, actor.ID, true
 	case actor.Owner != nil && *actor.Owner != "":
-		// A personal token with no session of its own: the person it belongs to is who the
-		// server proved, and is who wrote this.
 		return KindPerson, model.CanonicalLogin(*actor.Owner), true
 	}
 	return "", "", false
@@ -159,10 +157,6 @@ func AuthorOf(actor model.Actor) (kind, id string, ok bool) {
 // writeCommentBatch).
 func AuthorFacts(kind, id string, actor model.Actor, at time.Time, event int64) (nodes []Node, tuples []Tuple, named bool) {
 	authorKind, authorID, ok := AuthorOf(actor)
-	// A session id carries no length bound (R14), so a comment whose author is a session past
-	// the store's address bound names an author the store cannot key beside the thing: its node
-	// is not written, nor the authored_by tuple nor any alias, and named is false. The comment
-	// keeps its own row, which the old comments arm answers (api's commentStoreWrite).
 	if !ok || !AddressFits(authorID) {
 		return nil, nil, false
 	}
@@ -181,11 +175,6 @@ func AuthorFacts(kind, id string, actor model.Actor, at time.Time, event int64) 
 	return nodes, tuples, true
 }
 
-// provedOwner is the person a session author's credential proved the session belongs to: a token
-// the secrets broker scoped to a person, recorded as the session it proved with that session on
-// its Act and the person as its Owner (api.bearerSessionActor), or a delegated token, recorded as
-// the proven subject with the proven daemon session on its Act and the subject's person as its
-// Owner. A session named in a body carries no Act, and so has no owner here.
 func provedOwner(session string, actor model.Actor) (string, bool) {
 	selfAct := actor.Act != nil && actor.Act.Session == session
 	delegated := actor.Kind == "session" && actor.ID == session && actor.Proven &&
@@ -197,12 +186,6 @@ func provedOwner(session string, actor model.Actor) (string, bool) {
 	return owner, owner != ""
 }
 
-// provedSession is the session a person's act names where the server itself proved it: the
-// session a broker-issued token is bound to, which api.actingPerson copies onto the act and which
-// no request can name otherwise. A personal token proves no session, so the one its act names is
-// whatever the caller claimed - a `?session=` parameter (api.actingPerson) or a body actor
-// (api.actSessionFromBody) - and the act says so by naming the token: only a personal token's act
-// carries a TokenID.
 func provedSession(actor model.Actor) (string, bool) {
 	if actor.Act == nil || actor.Act.TokenID != "" || actor.Act.Session == "" {
 		return "", false
@@ -298,25 +281,6 @@ func QueueSessionRecorded(b *store.WriteBatch, session string, who model.Actor, 
 	return nil
 }
 
-// aliases are the tuples that tie a person to how this write names them: the session the server
-// itself proved theirs, and the raw actor id the record stored where that is not the canonical
-// login. A session an actor merely claims earns neither, which is R14's rule: a session is
-// nobody's until a credential proves it.
-//
-// The proved session reaches here two ways, and both are one fact - the credential proved the
-// session and proved whose it is.
-//
-//   - The author is the person, and the agent that acted for them is named beside them: a
-//     credential acting as its person (api.actingPerson), whose Act carries the session.
-//   - The author is the session itself, and the credential that proved it names the person it
-//     belongs to: a token the secrets broker scoped to a person, recorded as the session it
-//     proved with that session on its Act (api.bearerSessionActor). Authorship stays the
-//     session's - a thing a session wrote is on no person's page - and the alias is what makes
-//     a delivery to that session reach its person (api's personNodesQuery).
-//
-// A credential that proved no session carries no Act, so a body-named session - a personal
-// token's, the shared bearer's - is no alias of anybody, and nor is the session a personal
-// token's act names, which its caller claimed (provedSession).
 func aliases(authorKind, authorID string, actor model.Actor, at time.Time, event int64) []Tuple {
 	alias := func(session, person string) Tuple {
 		return Tuple{
@@ -336,10 +300,6 @@ func aliases(authorKind, authorID string, actor model.Actor, at time.Time, event
 		return nil
 	}
 	var tuples []Tuple
-	// The proved session's own id has no length bound, so an alias whose session end is past the
-	// store's address bound is not written: the session is no node of the store either, and a
-	// delivery to it reaches its person by no alias (api's personNodesQuery). The author remains
-	// a named person, so its node and its authored_by tuple still stand.
 	if session, proved := provedSession(actor); proved && AddressFits(session) {
 		tuples = append(tuples, alias(session, authorID))
 	}

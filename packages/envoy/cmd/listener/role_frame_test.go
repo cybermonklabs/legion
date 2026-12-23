@@ -151,9 +151,6 @@ func TestARoleMarkIsReadAsTheClaimKeyOfTheRoleItNames(t *testing.T) {
 	}
 }
 
-// roleFrameErrorBound is the most an error of readRoleFrame may hold: a few dozen bytes of a key
-// beside the words. The kept lane's walk logs the error whole (judgeKeptRoleCopy), and a key or a
-// value can be as long as the message.
 const roleFrameErrorBound = 256
 
 // readRoleFrame's error names the field and the JSON type it holds, and at most a few dozen
@@ -198,9 +195,6 @@ func TestAnUnreadableRoleFrameIsNamedInAFewDozenBytes(t *testing.T) {
 	}
 }
 
-// manyKeysFrame is a message on topic whose top level holds an event id, the topic and keys
-// more distinct short keys, every other one written with an escape that the read decodes to tell
-// it from the topic.
 func manyKeysFrame(topic string, keys int) []byte {
 	var data bytes.Buffer
 	data.WriteString(`{"event_id":"evt-many-keys","topic":"` + topic + `"`)
@@ -215,14 +209,8 @@ func manyKeysFrame(topic string, keys int) []byte {
 	return data.Bytes()
 }
 
-// relaysFirstReadAllocsChildEnv marks the run of the test binary that measures the relay's first
-// read alone (TestTheRelaysFirstReadOfAFrameMakesNoAllocationForEachKey).
 const relaysFirstReadAllocsChildEnv = "ENVOY_TEST_RELAYS_FIRST_READ_ALLOCS_CHILD"
 
-// relaysFirstReadAllocsSlack is how many allocations more than for a frame of 8 keys the relay's
-// first read of a frame of 100,000 keys may count: the process's own, which the measurement counts
-// too (at most 4 for either frame in eight runs of this test alone with -race, 1 without), and
-// none of the read's.
 const relaysFirstReadAllocsSlack = 100
 
 // The session relay reads every frame it judges before it reads a claim (takeOverFrame), and that
@@ -283,7 +271,6 @@ func TestACopiedRoleMessageCarriesEveryFieldAmongManyKeys(t *testing.T) {
 	t.Parallel()
 	expires, kept := int64(1795191372979), int64(1795191371999)
 	want := contracts.Envelope{
-		// A format above 1 waits for a newer reader, so the copy must keep it as written.
 		Format:            2,
 		EventID:           "evt-every-field",
 		Source:            "agent",
@@ -326,8 +313,6 @@ func TestACopiedRoleMessageCarriesEveryFieldAmongManyKeys(t *testing.T) {
 	}
 	before := bytes.TrimSuffix(manyKeysFrame(contracts.AgentTopicPrefix+"ses_before", 5_000), []byte("}"))
 	after := bytes.TrimPrefix(manyKeysFrame(contracts.AgentTopicPrefix+"ses_after", 5_000), []byte("{"))
-	// The envelope's own topic and event id come after the ones the keys before it carry, and
-	// before the ones after it, so the frame's are the last: the keys after it are renamed.
 	after = bytes.Replace(after, []byte(`"event_id"`), []byte(`"after_event_id"`), 1)
 	after = bytes.Replace(after, []byte(`"topic"`), []byte(`"after_topic"`), 1)
 	inner := bytes.TrimSuffix(bytes.TrimPrefix(encoded, []byte("{")), []byte("}"))

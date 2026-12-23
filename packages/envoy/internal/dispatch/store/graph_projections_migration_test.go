@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// graphProjectionsVersion is the migration that gives document_blocks, block_refs and comments
-// the address of the node they project. It takes ACCESS EXCLUSIVE on all three in one
-// transaction, in that order.
 const graphProjectionsVersion = 20261109022248
 
 // 20261109022248 bounds its own lock wait below deadlock_timeout. It holds document_blocks while
@@ -58,21 +55,14 @@ func TestMigrateGraphProjectionsGivesUpBeforeACommentWriteThatWritesBlocksDeadlo
 		t.Fatalf("begin the comment write: %v", err)
 	}
 	defer writer.Rollback(ctx)
-	// The prologue of every change to an existing comment: its row, taken for update.
 	var held string
 	if err := writer.QueryRow(ctx, `select id::text from comments where id = $1::uuid for update`, comment).Scan(&held); err != nil {
 		t.Fatalf("take the comment's row: %v", err)
 	}
-	// The runner is given the set up to this migration and not the whole set: this database is
-	// seeded at the migration before it, and the later ones are no part of the cycle under test.
-	// It is the runner's own path either way (Store.Migrate is migrate over every embedded
-	// file), so the lock timeout, the retry and the log line it is read for are the same.
 	through := migrationsThrough(t, graphProjectionsVersion)
 	migrated := make(chan error, 1)
 	go func() { migrated <- store.migrate(ctx, through) }()
 	waitForQueuedLock(t, store, "comments", "AccessExclusiveLock")
-	// The suggestion's version, which writes the document's blocks while the migration holds
-	// document_blocks and waits for this transaction's comment row.
 	if _, err := writer.Exec(ctx, `
 		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
 		values ($1::uuid, 'b1', 'CORE-1/spec#b1', 'paragraph', '', 'Accepted.', 1, now())

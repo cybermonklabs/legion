@@ -153,7 +153,6 @@ func TestAnEventStreamByTheCreatedIDGoesToTheSameInstallation(t *testing.T) {
 		if calls := rr.standCalls(sent); len(calls) != 1 || calls[0].Installation != 7002 {
 			t.Errorf("%s %s reached the stand as %+v; want one call under beta's installation 7002", row.method, row.path, calls)
 		}
-		// The create's line is the first; each row's is the next.
 		checkAccountLine(t, row.method+" "+row.path, rr.logs.callsAtLeast(t, j+2)[j+1], routedApp, requests.GitHubSlot("beta"), "beta", "subscription", 7002)
 	}
 }
@@ -254,7 +253,7 @@ func TestRecordedSubscriptionRejectsReplacedInstallation(t *testing.T) {
 		t.Fatalf("unchanged installation answered %d %q; want 200", answer.StatusCode, body)
 	}
 	record := grants.recorded()[id]
-	record.Installation = 6012 // The account and slot survived, but now hold installation 7002.
+	record.Installation = 6012
 	if err := grants.RecordEventSubscription(t.Context(), record); err != nil {
 		t.Fatal(err)
 	}

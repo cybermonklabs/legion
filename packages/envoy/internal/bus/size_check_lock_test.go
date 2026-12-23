@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// smallMaxPayload is the max payload of the server this file starts: far under the 1 MiB default,
-// so the message its row measures is about 64 KiB, the bound plus one byte and the envelope's
-// fields. It is kvchunktest.MaxPayload's value, written out because that package imports this one.
 const smallMaxPayload = 64 << 10
 
 // The size checks bound a fresh read of the connection's max payload and fall back to the
@@ -33,8 +30,6 @@ func TestTheSizeChecksAnswerWhileAReconnectHoldsTheConnectionLock(t *testing.T) 
 	if err != nil {
 		t.Fatalf("connect through the handshake hold: %v", err)
 	}
-	// nats.go's Close waits for its connection lock, which a held handshake holds, so the hold is
-	// released and the proxy restored before the client closes (heldHandshakeClient).
 	t.Cleanup(client.Close)
 	t.Cleanup(hold.Restore)
 	t.Cleanup(hold.Release)
@@ -77,8 +72,6 @@ func TestTheMaxPayloadCapHoldsWhileAReconnectHoldsTheConnectionLock(t *testing.T
 	if err != nil {
 		t.Fatalf("connect through the handshake hold: %v", err)
 	}
-	// As in TestTheSizeChecksAnswerWhileAReconnectHoldsTheConnectionLock, the hold is released and
-	// the proxy restored before the client closes (heldHandshakeClient).
 	t.Cleanup(client.Close)
 	t.Cleanup(hold.Restore)
 	t.Cleanup(hold.Release)

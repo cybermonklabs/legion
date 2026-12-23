@@ -98,8 +98,6 @@ func TestANoteThatJoinsAPostedWindowGetsAMessageOfItsOwn(t *testing.T) {
 	}
 }
 
-// owedExpiry writes an expiry of eventID's copy for role kept for the attempt'th time and stored
-// at sequence, still owed a keep, due after next (nil: due now), as the intake records one.
 func owedExpiry(t *testing.T, database *store.Store, eventID int64, role string, attempt int, sequence uint64, next *time.Duration) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -110,7 +108,6 @@ func owedExpiry(t *testing.T, database *store.Store, eventID int64, role string,
 	}
 }
 
-// undeliveredCount is how many role.undelivered records name eventID.
 func undeliveredCount(t *testing.T, database *store.Store, eventID int64) int {
 	t.Helper()
 	var count int

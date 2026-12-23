@@ -11,9 +11,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// The stored sizes the census term charges for each record (packages/envoy/deploy/README.md,
-// "Capturing the absence census"): the file store's bytes for the record's subject, the headers
-// its write sends with every sequence at twenty decimal digits, and its largest value.
 const (
 	stateStoredBytes = 434
 	clockStoredBytes = 355

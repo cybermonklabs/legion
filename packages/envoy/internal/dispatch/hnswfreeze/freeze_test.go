@@ -73,7 +73,6 @@ func TestACutShortFirstPassStillLogsEveryRunLineAndItsInventory(t *testing.T) {
 			}
 		}
 	}
-	// Every HNSW heap past the threshold, in the pass's own order: the template's tables too.
 	rows, err := db.Pool.Query(ctx, `select format('%I.%I', n.nspname, c.relname) from pg_class c
 		join pg_namespace n on n.oid=c.relnamespace
 		where c.relkind in ('r', 'm') and c.relpersistence <> 't' and age(c.relfrozenxid) > 1 and exists(select from pg_index i join pg_class idx on idx.oid=i.indexrelid
@@ -112,7 +111,7 @@ func TestACutShortFirstPassStillLogsEveryRunLineAndItsInventory(t *testing.T) {
 		}
 		return fmt.Sprintf("queued=%t", queued), queued
 	})
-	cancel() // the server's shutdown
+	cancel()
 	<-ended
 	first := output.String()
 	var runs []string
@@ -150,9 +149,6 @@ func TestACutShortFirstPassStillLogsEveryRunLineAndItsInventory(t *testing.T) {
 		return fmt.Sprintf("freeze sessions left=%d", left), left == 0
 	})
 	w.Pass(ctx)
-	// cut_short itself may already be frozen: the cancelled VACUUM can still take the lock once the
-	// transaction commits, before pgx's cancel lands. Any completed run shows the pass got past the
-	// work lock and the catalog read.
 	ran := false
 	for line := range strings.Lines(output.String()[len(first):]) {
 		ran = ran || (strings.Contains(line, `msg="dispatch: HNSW freeze" `) && strings.Contains(line, "outcome=done"))
@@ -217,7 +213,6 @@ func TestAVacuumOutlivesADatabaseTransactionTimeout(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The lock holder's session predates the default and clears the limit for itself.
 	holder, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatal(err)
@@ -237,7 +232,6 @@ func TestAVacuumOutlivesADatabaseTransactionTimeout(t *testing.T) {
 	if _, err = holder.Exec(ctx, `alter database `+pgx.Identifier{name}.Sanitize()+` set transaction_timeout = '1s'`); err != nil {
 		t.Fatal(err)
 	}
-	// Control: the freeze's login, a new session of this database, reads the default.
 	probe, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatal(err)
@@ -262,7 +256,6 @@ func TestAVacuumOutlivesADatabaseTransactionTimeout(t *testing.T) {
 		default:
 		}
 		var waited float64
-		// Not the holder's session: inside its transaction pg_stat_activity is one cached snapshot.
 		if err := db.Pool.QueryRow(ctx, `select coalesce(max(extract(epoch from clock_timestamp() - a.query_start)), 0)::float8
 			from pg_stat_activity a join pg_locks l on l.pid = a.pid
 			where a.datname = current_database() and a.application_name = $1
@@ -333,8 +326,6 @@ func TestTheFreezeReadsPartitionsAndViewsButNoPartitionedParentOrTemporaryTable(
 		join pg_namespace n on n.oid = c.relnamespace where c.oid = 'freeze_temp'::regclass`).Scan(&temp); err != nil {
 		t.Fatal(err)
 	}
-	// Control: the catalog holds an HNSW index on each excluded relation, and the parent's age is
-	// past every threshold.
 	var parentAge int64
 	var excludedWithHNSW int
 	if err = db.Pool.QueryRow(ctx, `select age(relfrozenxid)::bigint from pg_class where oid = 'freeze_parted'::regclass`).Scan(&parentAge); err != nil {
@@ -372,8 +363,6 @@ func TestTheFreezeReadsPartitionsAndViewsButNoPartitionedParentOrTemporaryTable(
 			}
 		}
 	}
-	// The exclusion first: a pass that reads an excluded relation also fails its run, and that
-	// failure must not hide which relation it read.
 	for _, excluded := range []string{"public.freeze_parted", temp} {
 		if _, ran := outcomes[excluded]; ran || slices.Contains(inventory, excluded) {
 			t.Fatalf("the pass read %s, which it cannot freeze; inventory %v:\n%s", excluded, inventory, output.String())
@@ -490,8 +479,6 @@ func TestAnEmptyCatalogLogsAnEmptyInventoryOnlyOnce(t *testing.T) {
 
 type vacuumEndKey struct{}
 
-// afterVacuumTracer acts in pgx's synchronous end callback, after a real VACUUM succeeds
-// but before Exec returns to vacuum's post-command guard.
 type afterVacuumTracer struct {
 	onVacuumEnd func(conn *pgx.Conn)
 	fired       bool

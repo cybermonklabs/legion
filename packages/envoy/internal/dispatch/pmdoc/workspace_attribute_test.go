@@ -7,7 +7,6 @@ import (
 	"testing"
 )
 
-// workspaceTask is a plan task that asks for a working copy of its own.
 const workspaceTask = ":::plan_task{#build steps=\"implementer\" workspace=\"worktree\"}\nBuild the parser.\n:::\n"
 
 // plan_task's workspace, where the task works, is read from version 22 and created from 24, the

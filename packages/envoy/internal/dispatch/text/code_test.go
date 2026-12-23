@@ -39,7 +39,6 @@ func TestCodeRangesAreOrderedAndDisjoint(t *testing.T) {
 			t.Errorf("range %d starts inside range %d: %#v", index, index-1, ranges)
 		}
 	}
-	// The fenced block's own backticks open no span: the block took them.
 	if got := body[ranges[2].Start:ranges[2].End]; got != "```\nfenced `x`\n```\n" {
 		t.Errorf("the fenced range is %q", got)
 	}
@@ -148,7 +147,6 @@ func TestCodeRangesMatchTheSharedCodeTable(t *testing.T) {
 	}
 }
 
-// codeTexts is the text of each code range codeRanges reads in body, in order.
 func codeTexts(body string) []string {
 	var texts []string
 	for _, code := range codeRanges(body) {

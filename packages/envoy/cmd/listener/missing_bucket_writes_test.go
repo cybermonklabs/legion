@@ -67,15 +67,6 @@ func TestAWriteThatNeedsTheRoleBucketAnswers503WhileItIsMissing(t *testing.T) {
 	requireBucketMissing(t, js, bus.RoleClaimBucket, "after the claim that needed it")
 }
 
-// startListenerOnItsOwnAccount starts the listener as machine machineID on the test's own account
-// of the shared NATS server (testnats.URL), provisioned with every bucket it copies
-// (startListenerProcess), and waits for it to answer healthy. It returns the listener and a
-// JetStream context of the test's own on that account, which deletes and reads its buckets and
-// waits for the server's answer to the test's give-up (testnats.MaxWait), not nats.go's 5 s. A
-// test that fails logs the listener's output. The listener holds its bounds
-// (heldBoundsListenerBinary): each row's control is a write the server answers, which a loaded
-// runner's server can answer past a production bound, such as the known-session record's 1 s,
-// and the 503 each row reads is the missing bucket's, which waits on no bound.
 func startListenerOnItsOwnAccount(t *testing.T, machineID string) (*listenerProcess, natsgo.JetStreamContext) {
 	t.Helper()
 	binary := heldBoundsListenerBinary(t)
@@ -96,9 +87,6 @@ func startListenerOnItsOwnAccount(t *testing.T, machineID string) (*listenerProc
 	return listener, js
 }
 
-// deleteBucketUnderListener deletes bucket under the running listener and waits until /healthz
-// names it as 200 "degraded", so the listener holds it missing before the write that needs it.
-// /healthz only establishes that state: the write is each row's proof.
 func deleteBucketUnderListener(t *testing.T, js natsgo.JetStreamContext, listener *listenerProcess, bucket string) {
 	t.Helper()
 	if err := js.DeleteKeyValue(bucket); err != nil {

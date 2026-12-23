@@ -89,7 +89,6 @@ func TestATakeoverCopyOfADaemonsMessageNobodyTakesEndsWithOneDeadLetter(t *testi
 	}
 	rig.holdClock(now.Add(15 * time.Minute))
 	rig.sweep()
-	// The rig's deadLetters reads a daemon's report subject, so the agent subject is read here.
 	for _, item := range rig.envelopesOn(contracts.LegacyAgentSubject(receiptDaemon)) {
 		if isDeadLetter(item) && item.SourceEventID == frame.EventID {
 			t.Fatalf("the daemon's agent subject holds the dead letter %+v, want none: a daemon's letter goes on its report subject", item)

@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// takeOverLossOutage is how long the row below keeps the connection down once its first try is
-// lost: four of the first waits between tries (takeOverFirstRetry), so a step that only backed off
-// tries again into the outage at least once, and far inside the hold's loss deadline and
-// takeOverFinishWithin, so the try after the reconnect still fits.
 const takeOverLossOutage = 4 * takeOverFirstRetry
 
 // A take-over step whose try the drop of its connection lost
@@ -63,7 +59,6 @@ func TestATakeOverStepLostWithItsConnectionWaitsForReconnectBeforeRetrying(t *te
 	}
 	d := &heldDurable{nats: client, name: durable, tuning: tuningFor(t), hold: hold, holdClock: clock.Real()}
 
-	// tries records, for each try of the step, whether the connection was up as it started.
 	var (
 		mu    sync.Mutex
 		tries []bool

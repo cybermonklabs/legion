@@ -24,11 +24,6 @@ func TestALostConnectionEndsOnlyTheRequestsItCutOff(t *testing.T) {
 	conn := client.Connection()
 	life, before := lifeOf(conn).current(), conn.Stats().Reconnects
 	hold.Drop()
-	// The request below is made on the reconnected connection, in the life after the drop, so the
-	// row waits for nats.go's own reads of both: its report of the drop has ended the life before
-	// it, which a request made until then would be bound to and cut off with, and it has
-	// reconnected since. client.Connected's flag reads neither: only the connection's callbacks move
-	// it, after nats.go's report of the drop, so it can still read the connection up from before it.
 	testwait.Receive(t, "the life before the hold's drop to end at nats.go's report of the drop", life)
 	waitForReconnect(t, conn, before)
 	if _, err := RequestOnConnection(ctx, client, func(ctx context.Context) (*nats.StreamInfo, error) {

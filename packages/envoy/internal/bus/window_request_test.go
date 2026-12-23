@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// requestClient starts a NATS server of the test's own and connects a client that owns the
-// notification stream, which captures every agent subject, under options of the test's own.
 func requestClient(t *testing.T, options ...bus.ConnectOption) (*testnats.Server, string, *bus.Client) {
 	t.Helper()
 	server, url := testnats.Start(t)
@@ -31,8 +29,6 @@ func requestClient(t *testing.T, options ...bus.ConnectOption) (*testnats.Server
 	return server, url, client
 }
 
-// forwardEnvelope is a role forward as Dispatch sends one to a holder: its topic is the role's,
-// whatever subject it is sent to.
 func forwardEnvelope(name string) contracts.Envelope {
 	return contracts.Envelope{
 		EventID:       "evt-" + name,
@@ -44,8 +40,6 @@ func forwardEnvelope(name string) contracts.Envelope {
 	}
 }
 
-// responder subscribes subject on a connection of its own and answers each message with an empty
-// receipt, which answers no Request: nothing but the stream does.
 func responder(t *testing.T, url, subject string) {
 	t.Helper()
 	conn := testnats.Connect(t, url)
@@ -58,7 +52,6 @@ func responder(t *testing.T, url, subject string) {
 	}
 }
 
-// answerOf is outcome's answer.
 func answerOf(t *testing.T, outcome <-chan error) error {
 	t.Helper()
 	return testwait.Receive(t, "the answer to the window's send", outcome)
@@ -77,8 +70,6 @@ func TestARequestIsAnsweredByTheStreamsAcknowledgementAlone(t *testing.T) {
 		t.Fatalf("a Request the stream acknowledged, with nobody subscribed to its subject, returned %v, want nil", err)
 	}
 
-	// No stream subject captures a role lane (bus.StreamSubjects), so the receipt below is the
-	// only reply this Request gets.
 	const uncaptured = "notifications.role.request-receipt"
 	responder(t, url, uncaptured)
 	err := answerOf(t, window.Request(uncaptured, forwardEnvelope("receipt"), bus.RequestOptions{MsgID: bus.ForwardMsgID("receipt", uncaptured), Timeout: 300 * time.Millisecond}))
@@ -163,9 +154,6 @@ func TestAnUnansweredRequestSaysWhetherItsPublishWasConfirmed(t *testing.T) {
 		}
 	}
 
-	// A frozen server answers the flush's PING with nothing, so the flush runs out of the
-	// request's own window while the connection stays connected: the publish is not known to have
-	// been accepted.
 	thaw := server.Freeze(t)
 	err := answerOf(t, window.Request("notifications.role.request-unconfirmed", forwardEnvelope("unconfirmed"),
 		bus.RequestOptions{MsgID: bus.ForwardMsgID("unconfirmed", "notifications.role.request-unconfirmed"), Timeout: 500 * time.Millisecond}))
@@ -213,10 +201,6 @@ func TestRequestsUnderOneMsgIDLeaveTheStreamOneCopy(t *testing.T) {
 	}
 }
 
-// requestLostAnswerWithin bounds the wait for the answer of a Request whose window's life ended
-// (TestARequestWhoseConnectionIsLostAnswersUnavailable). A wait on the life's end answers within
-// milliseconds of it, and one that slept through the end never answers, so the bound is wide and
-// still ends each run of the row well inside the test binary's deadline.
 const requestLostAnswerWithin = 10 * time.Second
 
 // A Request whose connection is lost before an answer answers ErrUnavailable once the loss is
@@ -242,7 +226,6 @@ const requestLostAnswerWithin = 10 * time.Second
 func TestARequestWhoseConnectionIsLostAnswersUnavailable(t *testing.T) {
 	t.Parallel()
 	lost := make(chan struct{})
-	// sleepsOn is the channel the request's wait last went to sleep on for the loss.
 	var sleepsOn atomic.Pointer[<-chan struct{}]
 	server, _, client := requestClient(t,
 		bus.WithBeforeRequestFlush(func() { <-lost }),
@@ -326,9 +309,7 @@ func TestARequestToASubjectNATSRefusesIsRefusedAtOnce(t *testing.T) {
 func TestARequestAFullStreamRefusesIsAnsweredByThatRefusalAtOnce(t *testing.T) {
 	t.Parallel()
 	const (
-		limit = 16 << 10
-		// timeout is the outbox's own wait for a role forward's answer (roleForwardAckTimeout).
-		// Its timer never fires here; it still bounds the request's flush.
+		limit   = 16 << 10
 		timeout = 5 * time.Second
 	)
 	_, _, client := requestClient(t, bus.WithStreamMaxBytes(limit), bus.WithRequestExpiry(func(time.Time) (<-chan time.Time, func()) {
@@ -442,8 +423,6 @@ func TestAWindowSendsNothingPastItsDeadline(t *testing.T) {
 	window := client.WindowUntil(func() time.Time { return deadline })
 	item := forwardEnvelope("deadline")
 	item.Topic = subject
-	// The first send waits for its connection inside PublishAsync, so it is made on a goroutine of
-	// its own while the row moves the window clock.
 	sent := make(chan (<-chan error), 1)
 	go func() { sent <- window.PublishAsync(item) }()
 	armed := testwait.Until(t, "the send's wait for a connection to be armed on the window clock (the last read is the deadlines armed on it)", func() ([]time.Time, bool) {
@@ -473,10 +452,6 @@ func TestAWindowSendsNothingPastItsDeadline(t *testing.T) {
 		connected := client.Connected()
 		return connected, connected
 	})
-	// The span runs past the latest moment a send held until the reconnect is woken: the client's
-	// wait for a reconnect re-reads the connection's status every bus.ReconnectRecheck when the
-	// reconnect's event is queued behind a slower callback. Half a second beyond it is for the
-	// woken send's write.
 	testwait.Span(t, bus.ReconnectRecheck+500*time.Millisecond, "a send the window held until the reconnect would be written by the window's own goroutine once the connection is back, woken by the reconnect's event or, at the latest, by the wait's re-read of the connection every bus.ReconnectRecheck: the client keeps no reconnect buffer, so no state the client or the server reports shows it and a message sent after the reconnect is not ordered after it")
 	info, err := client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
 	if err != nil {
@@ -488,9 +463,6 @@ func TestAWindowSendsNothingPastItsDeadline(t *testing.T) {
 
 	pinned := windows.Now().Add(time.Hour)
 	live := client.WindowUntil(func() time.Time { return pinned })
-	// This window's first send pins it, waiting for a connection on the window clock, which nothing
-	// moves now, so it too is made on a goroutine of its own and a pin that never comes fails the
-	// row naming it.
 	liveSent := make(chan (<-chan error), 1)
 	go func() { liveSent <- live.PublishAsync(item) }()
 	if err := answerOf(t, testwait.Receive(t, "the first send of a window with an hour to its deadline to pin the live connection", liveSent)); err != nil {

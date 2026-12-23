@@ -106,8 +106,6 @@ func TestSameOwnerAsksForWhatTheProcessMayGive(t *testing.T) {
 		return
 	}
 	if os.Geteuid() == 0 {
-		// As root, the process may give any owner and group, so it asks for each that differs:
-		// the owner alone, the group alone, both, or nothing where the entry already has them.
 		for _, row := range []struct {
 			name     string
 			uid, gid int
@@ -141,8 +139,6 @@ func TestSameOwnerAsksForWhatTheProcessMayGive(t *testing.T) {
 	}
 }
 
-// sameOwnerAsks runs sameOwner on a new file whose old entry has the owner uid and the group gid,
-// through a stand-in that records what it is asked for, and holds it to want.
 func sameOwnerAsks(t *testing.T, name string, uid, gid int, want string) {
 	t.Run(name, func(t *testing.T) {
 		t.Parallel()
@@ -187,8 +183,6 @@ func TestARefusalOfAnOwnerNamesWhatPrintAskedFor(t *testing.T) {
 	}
 }
 
-// ownerFS records the owner and the group of each lchown that it is asked for, as "<uid>:<gid>",
-// and gives it to no system.
 type ownerFS struct {
 	callFS
 	asked *[]string
@@ -256,8 +250,6 @@ func TestPrintRefusesASpecFileThatBecameALinkAfterTheRead(t *testing.T) {
 	}
 }
 
-// otherGroup is a group of the process that is not its effective group. A process in no other
-// group fails the test in a CI job and skips it outside one (skipOutsideCI), and answers -1.
 func otherGroup(t *testing.T) int {
 	t.Helper()
 	groups, err := os.Getgroups()
@@ -273,8 +265,6 @@ func otherGroup(t *testing.T) int {
 	return -1
 }
 
-// ownedBy describes an entry of the owner uid and the group gid, as os.Lstat of such an entry does
-// to sameOwner, which reads only Sys.
 type ownedBy struct {
 	fs.FileInfo
 	uid, gid uint32
@@ -282,7 +272,6 @@ type ownedBy struct {
 
 func (o ownedBy) Sys() any { return &syscall.Stat_t{Uid: o.uid, Gid: o.gid} }
 
-// mustGroups is each group of the process.
 func mustGroups(t *testing.T) []int {
 	t.Helper()
 	groups, err := os.Getgroups()

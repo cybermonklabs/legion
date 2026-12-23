@@ -21,13 +21,10 @@ import (
 func TestTheConnectedFlagFollowsTheInstalledConnectionsLastEventInAnyOrder(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// dialedUp is how the dial returned the connection: connected for a dial that waited for
-		// the connect (the constructor's foreground dial, a recovery's replacement), not for the
-		// background dial nats.go connects later.
+		name     string
 		dialedUp bool
-		before   []bool // events of the connection before the install
-		after    []bool // events of the connection after the install has set the flag
+		before   []bool
+		after    []bool
 		want     bool
 	}{
 		{"a disconnect and a reconnect land after a foreground install", true, nil, []bool{false, true}, true},
@@ -85,9 +82,6 @@ func TestALateEventOfAReplacedConnectionLeavesTheFlagToItsReplacement(t *testing
 	}
 }
 
-// downConnection returns a connection to a server that has stopped, which nats.go is trying to
-// reconnect and does not report connected. It carries none of the client's callbacks, so only the
-// test's own calls report its events.
 func downConnection(t *testing.T) *nats.Conn {
 	t.Helper()
 	server, uri := testnats.Start(t)

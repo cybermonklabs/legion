@@ -17,21 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The rows of these tests: acme/widgets, the repository seedHeadIssue's issues resolve to, is the
-// fork, whose installation is the fake's one; upstream/widgets is its parent, on which the App is
-// installed nowhere, so its installation lookup answers 404 (answerInstallation). GitHub lists the
-// parent's pull request whose head is a fork's commit among that commit's pull requests
-// (GET /repos/<fork>/commits/{sha}/pulls), with the parent as its base repository and the fork as
-// its head's.
 const (
 	parentRepo = "upstream/widgets"
 	forkRepo   = "acme/widgets"
 )
 
-// parentPullJSON is pull request number of the parent whose head branch headRef lives in the fork
-// at headSHA, in state (open, or closed with mergedAt for a merge), as GitHub answers it in the list
-// form of a commit's pull requests and in the single read alike: its base names the parent and its
-// head the fork.
 func parentPullJSON(number int, title, headRef, headSHA, state string) map[string]any {
 	return map[string]any{
 		"number": number, "title": title, "body": "",
@@ -42,8 +32,6 @@ func parentPullJSON(number int, title, headRef, headSHA, state string) map[strin
 	}
 }
 
-// parentRow is one pull_request_heads row as these tests read it, with the columns the parent's
-// rows carry beside the ones readHead reads.
 type parentRow struct {
 	repo, headSHA, state, url, mergeCommit string
 	readVia, issueKey                      *string
@@ -52,7 +40,6 @@ type parentRow struct {
 	checkedAt, mergedAt                    *time.Time
 }
 
-// readParentRow is the row stored exactly under (repo, number), and false where none is.
 func readParentRow(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int) (parentRow, bool) {
 	t.Helper()
 	var row parentRow
@@ -71,7 +58,6 @@ func readParentRow(t *testing.T, ctx context.Context, pool *store.Pool, repo str
 	return row, true
 }
 
-// readViaText is the row's read_via, "" for none.
 func (r parentRow) readViaText() string {
 	if r.readVia == nil {
 		return ""
@@ -79,10 +65,6 @@ func (r parentRow) readViaText() string {
 	return *r.readVia
 }
 
-// serveForkOf makes the stand-in answer GET /repos/<fork> as GitHub answers a fork: its name, and
-// parent naming the repository it was forked from, which the read of a fork's commit's pull
-// requests and the move's guard read before they take a pull request of another repository as
-// the parent's (parentRepositoryOf). It answers how many times the fork was read.
 func serveForkOf(t *testing.T, fake *fakeGitHub, fork, parent string) *atomic.Int32 {
 	t.Helper()
 	reads := &atomic.Int32{}
@@ -114,17 +96,12 @@ func TestAForkCommitsParentPullRequestIsStoredUnderItsOwnRepository(t *testing.T
 	t.Parallel()
 	const sha = "38a8ce3c5f0000000000000000000000000000a1"
 	for _, tc := range []struct {
-		name string
-		// installed is whether the App is installed on the parent.
+		name      string
 		installed bool
-		// renamed names the repository GitHub answers both the head and the base under, "" for
-		// the fork and its parent.
-		renamed string
-		// sibling names the repository GitHub answers as the base, another fork of the parent,
-		// "" for the parent.
-		sibling string
-		wantKey string
-		wantVia string
+		renamed   string
+		sibling   string
+		wantKey   string
+		wantVia   string
 	}{
 		{name: "an uninstalled parent", wantKey: parentRepo, wantVia: forkRepo},
 		{name: "an installed parent", installed: true, wantKey: forkRepo},
@@ -394,9 +371,6 @@ func TestAParentsMergeIsNoMergeOfTheForkAndNoLinkedHead(t *testing.T) {
 	}
 }
 
-// storeParentRow writes the open pull request number of the parent read through the fork, at head,
-// credited to issue by its branch, last read at readAt, through UpsertPullRequestHead, as the
-// read-through leaves a parent's pull request.
 func storeParentRow(t *testing.T, ctx context.Context, pool *store.Pool, number int, head, issue string, readAt time.Time) {
 	t.Helper()
 	updated := time.Date(2026, 12, 10, 5, 13, 17, 0, time.UTC)

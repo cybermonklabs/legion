@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 )
 
-// senderLimitRenderings are the sender limits a component takes, each with the variables its
-// listener's environment then holds: none for no limit, the rate alone, and the rate then the
-// burst. The names are written out here rather than taken from bus, so a rename is seen in what
-// the listener reads.
 var senderLimitRenderings = []struct {
 	name        string
 	rate, burst *int
@@ -25,8 +21,6 @@ var senderLimitRenderings = []struct {
 	{"a rate and a burst", pulumi.IntRef(4), pulumi.IntRef(8), []string{"ENVOY_SENDER_MESSAGES_PER_MINUTE=4", "ENVOY_SENDER_MESSAGE_BURST=8"}},
 }
 
-// senderLimitRefusals are the sender limits every component refuses before it registers anything,
-// each with the input its refusal names, below the component's own path for its listener.
 var senderLimitRefusals = []struct {
 	name        string
 	rate, burst *int
@@ -38,8 +32,6 @@ var senderLimitRefusals = []struct {
 	{"a burst with no rate", nil, pulumi.IntRef(8), "senderMessageBurst"},
 }
 
-// senderVars are the sender limit's variables a container's environment holds, NAME=value, the
-// rate's first.
 func senderVars(env map[string]any) []string {
 	var vars []string
 	for _, name := range []string{"ENVOY_SENDER_MESSAGES_PER_MINUTE", "ENVOY_SENDER_MESSAGE_BURST"} {
@@ -50,8 +42,6 @@ func senderVars(env map[string]any) []string {
 	return vars
 }
 
-// senderArgs are the sender limit's variables anywhere in text, a VM's user data, as the listener
-// unit's docker run arguments carry them, in their order.
 func senderArgs(text string) []string {
 	var vars []string
 	for _, field := range strings.Fields(text) {

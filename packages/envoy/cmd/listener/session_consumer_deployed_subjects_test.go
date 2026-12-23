@@ -116,9 +116,6 @@ func TestFanoutLeavesATopicOnlyTheDeployedStreamCapturesToTheSessionsConsumer(t 
 	}
 }
 
-// connectToNewerBuildsStream starts a server, creates on it the stream a newer build carrying
-// extra leaves (deployNewerBuildsStream), and connects this build's listener client to it, which
-// owns the stream and leaves it as it is.
 func connectToNewerBuildsStream(t *testing.T, extra ...string) *bus.Client {
 	t.Helper()
 	url := testnats.URL(t)
@@ -131,10 +128,6 @@ func connectToNewerBuildsStream(t *testing.T, extra ...string) *bus.Client {
 	return client
 }
 
-// deployNewerBuildsStream creates the notifications stream on the server url names as a newer
-// build leaves it: every subject this build carries and extra, under a generation above any this
-// build stamps, so a start of this build that owns the stream leaves it as it is. It carries the
-// stream's identity, which a consumer registration answers with.
 func deployNewerBuildsStream(t *testing.T, url string, extra ...string) {
 	t.Helper()
 	conn := testnats.Connect(t, url)
@@ -149,8 +142,7 @@ func deployNewerBuildsStream(t *testing.T, url string, extra ...string) {
 		Retention: natsgo.LimitsPolicy,
 		Discard:   natsgo.DiscardNew,
 		Storage:   natsgo.FileStorage,
-		// The generation key is spelled out, as every build reads it: bus keeps its own unexported.
-		Metadata: map[string]string{bus.StreamIDMetadataKey: id.New(), "dispatch.stream-generation": "1000000"},
+		Metadata:  map[string]string{bus.StreamIDMetadataKey: id.New(), "dispatch.stream-generation": "1000000"},
 	}); err != nil {
 		t.Fatalf("the newer build creates %s: %v", bus.Stream, err)
 	}

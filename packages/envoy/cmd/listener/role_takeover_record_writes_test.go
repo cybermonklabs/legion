@@ -50,9 +50,6 @@ func TestATakeoverRecordThatNothingMovesIsWrittenOncePerRefresh(t *testing.T) {
 		latest = result.record
 	}
 
-	// The control runs first, while the record is inside its hour. The row below crosses the hour,
-	// and its last pass finishes the record; a finished record is one no listener runs a pass of
-	// (runTakeoverPasses), so a control after it would show a pass no sweep makes.
 	t.Run("control: a pass that copies writes the record at once", func(t *testing.T) {
 		before, at := writes.Load(), latest.Record.Next
 		rig.lateForward(a, role, "stored after the record's last write")

@@ -39,8 +39,6 @@ func TestARestatingWriteKeepsTheValuesItDoesNotOwn(t *testing.T) {
 			}
 			states := []string{StateLive}
 			visibilities := []string{VisibilityProject}
-			// write writes the node a minute after the write before it, so each tuple a write
-			// states is dated by that write.
 			writes := 0
 			write := func(node Node) {
 				t.Helper()
@@ -49,7 +47,6 @@ func TestARestatingWriteKeepsTheValuesItDoesNotOwn(t *testing.T) {
 				writeNode(t, ctx, database, node)
 			}
 
-			// A node the store does not hold is made as the restating write states it.
 			write(restated)
 			requireBaseLog(t, ctx, database, restated, StateLive, VisibilityProject, states, visibilities)
 
@@ -60,27 +57,22 @@ func TestARestatingWriteKeepsTheValuesItDoesNotOwn(t *testing.T) {
 			states, visibilities = append(states, marked), append(visibilities, VisibilityAuthor)
 			requireBaseLog(t, ctx, database, restated, marked, VisibilityAuthor, states, visibilities)
 
-			// Live and project-visible, restated: both kept, nothing stated.
 			write(restated)
 			requireBaseLog(t, ctx, database, restated, marked, VisibilityAuthor, states, visibilities)
 
-			// Gone, restated: written gone, the visibility kept.
 			gone := restated
 			gone.State = StateGone
 			write(gone)
 			states = append(states, StateGone)
 			requireBaseLog(t, ctx, database, restated, StateGone, VisibilityAuthor, states, visibilities)
 
-			// Live over gone, restated: written live, the visibility still kept.
 			write(restated)
 			states = append(states, StateLive)
 			requireBaseLog(t, ctx, database, restated, StateLive, VisibilityAuthor, states, visibilities)
 
-			// Live over live, restated: nothing moves.
 			write(restated)
 			requireBaseLog(t, ctx, database, restated, StateLive, VisibilityAuthor, states, visibilities)
 
-			// A plain write moves both.
 			plain := marking
 			plain.Visibility = VisibilityProject
 			write(plain)
@@ -89,8 +81,6 @@ func TestARestatingWriteKeepsTheValuesItDoesNotOwn(t *testing.T) {
 		})
 	}
 
-	// One write of two nodes, handed in out of (kind, id) order, restating one and moving the
-	// other: whether a node is restated travels with that node, not with its place in the list.
 	t.Run("one write restating one node and moving another", func(t *testing.T) {
 		node := func(id string) Node {
 			return Node{
@@ -196,8 +186,6 @@ func TestARestatingWriteKeepsTheStoredAttributes(t *testing.T) {
 	requireNodeAttributes(t, ctx, database, stored, replacement, "a plain write stating other attributes")
 }
 
-// requireNodeAttributes fails unless node's row holds want as its attributes after the write
-// after names.
 func requireNodeAttributes(t *testing.T, ctx context.Context, database *store.Store, node Node, want testNodeAttributes, after string) {
 	t.Helper()
 	row, held, err := ReadNode[testNodeAttributes](ctx, database.Pool, node.Kind, node.ID)
@@ -210,9 +198,6 @@ func requireNodeAttributes(t *testing.T, ctx context.Context, database *store.St
 	}
 }
 
-// requireBaseLog fails unless node's row holds state and visibility, the log's newest value of
-// each is the row's, and the log holds exactly the values states and visibilities, in order: one
-// tuple for each write that moved the attribute, and none for a write that kept it.
 func requireBaseLog(
 	t *testing.T, ctx context.Context, database *store.Store, node Node,
 	state, visibility string, states, visibilities []string,

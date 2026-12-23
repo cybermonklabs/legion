@@ -24,14 +24,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// stateClock is a session registry's clock in tests. A clock given an instant (at) holds it
-// until the test advances it: the rows of this file, of the other files that use
-// stalledSessionsRig, and of session_consumer_reap_test.go seed it from JetStream's stream
-// creation time (streamCreatedClock), and the registry stamps each registration's UpdatedAt from
-// this same clock, to the millisecond, so advancing it ages a stored entry by exactly the test's
-// advance and no verdict depends on wall time passing. A zero stateClock is the wall clock moved
-// on by what the test advanced, as the rigs of other files still use it: the role takeover rigs,
-// legacy_record_test.go, role_window_unchanged_test.go and session_consumer_sweep_test.go.
 type stateClock struct {
 	mu     sync.Mutex
 	at     time.Time
@@ -57,8 +49,6 @@ func (c *stateClock) advance(d time.Duration) {
 	c.offset += d
 }
 
-// hold stops a clock that follows the wall clock at the instant it reads now, so from then on it
-// moves only when the test advances it. A clock that already holds an instant keeps it.
 func (c *stateClock) hold() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -67,8 +57,6 @@ func (c *stateClock) hold() {
 	}
 }
 
-// streamCreatedClock is a stateClock held at the stream's creation time, truncated to the
-// millisecond that UpdatedAt keeps.
 func streamCreatedClock(t *testing.T, client *bus.Client) *stateClock {
 	t.Helper()
 	stream, err := client.JS().StreamInfo(bus.Stream)
@@ -78,23 +66,11 @@ func streamCreatedClock(t *testing.T, client *bus.Client) *stateClock {
 	return &stateClock{at: stream.Created.Truncate(time.Millisecond)}
 }
 
-// stalledSessionsRig opens the two registries and the clock these tests cross the session windows
-// with: a live window of a minute, a gone horizon of two, and a bucket whose maximum age is far
-// longer than either, which is the deployed shape (ENVOY_SESSION_MAX_AGE past the gone horizon)
-// where a stalled session's record still stands to be read as unresponsive.
 func stalledSessionsRig(t *testing.T) (*listenerDeps, *stateClock) {
 	t.Helper()
 	return stalledSessionsRigOn(t, testnats.URL(t))
 }
 
-// stalledSessionsRigOn is stalledSessionsRig on the server uri names, one the test can stop
-// answering under live connections (testnats.Server.Freeze). Its bus client takes heldClient's
-// options first, so its calls are answered and its own bounds held while the server stays live,
-// and options after them: a row that freezes the server and needs the client's own bounds to end
-// passes bus.WithClock(clock.Real()), bus.WithPublishAcknowledgementClock(clock.Real()) and
-// bus.WithRequestWait(0) among them. Its two registries wait as its bus client does
-// (client.RequestWait()): to the shared give-up under heldClient's wait, and at their own 10 s
-// default where a row's bus.WithRequestWait(0) leaves the client none.
 func stalledSessionsRigOn(t *testing.T, uri string, options ...bus.ConnectOption) (*listenerDeps, *stateClock) {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)...)
@@ -124,8 +100,6 @@ func stalledSessionsRigOn(t *testing.T, uri string, options ...bus.ConnectOption
 	return holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions}), now
 }
 
-// register writes sessionID's registration as its plugin's heartbeat does, and answers the
-// registration time the record now carries.
 func register(t *testing.T, d *listenerDeps, sessionID string, entry session.SessionEntry) int64 {
 	t.Helper()
 	if err := d.sessions.Put(sessionID, entry); err != nil {
@@ -269,8 +243,6 @@ func TestLookupsAndAReaperPassLeaveAStalledHoldersRoleClaimExactlyAsItWas(t *tes
 
 	live, _ := d.sessions.Windows()
 	logger := logging.New("test")
-	// A live window of zero, so the claim's own renewal keeps nothing: what must keep it here
-	// is the holder, which is unresponsive rather than gone.
 	sweep, err := d.registry.ReapRoleClaims(context.Background(), func(sessionID string) bool {
 		return roleHolderMayBeLive(logger, clock.Real(), d.sessions, sessionID)
 	}, live, 0)

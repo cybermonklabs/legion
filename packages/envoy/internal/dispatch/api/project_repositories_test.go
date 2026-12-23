@@ -1,11 +1,5 @@
 package api
 
-// project_repositories_test.go holds GET /api/v2/access/projects/{key}/repositories and its
-// /api/v1 path (project_repositories.go) to what it answers and to whom: the repositories every
-// issue of the project resolves to, in the one body the broker's client reads
-// (internal/cipher/projectrepos), and only to a verified service-account token whose subject and
-// issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names.
-
 import (
 	"errors"
 	"fmt"
@@ -27,19 +21,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// projectRepositoryReader is the subject of the service-account token the tests' servers list as
-// a reader, the broker's own in a deployment.
 const projectRepositoryReader = "system:serviceaccount:cipher:cipherd"
 
-// mintAs signs a service-account token for Dispatch's audience whose subject is subject.
 func (ti *serviceTokenIssuer) mintAs(t *testing.T, subject string) string {
 	t.Helper()
 	return ti.Mint(t, ti.signing, ti.Claims(subject, serviceTokenAudience))
 }
 
-// projectRepositoriesServer is a test server verifying issuer's service-account tokens, which
-// lists readers in DISPATCH_PROJECT_REPOSITORY_READERS as entries of its one bare issuer URL, wired
-// to a stub broker for the broker tokens a test presents.
 func projectRepositoriesServer(t *testing.T, issuer *serviceTokenIssuer, readers ...string) *brokerTokenRig {
 	t.Helper()
 	subjects := make([]ServiceSubject, len(readers))
@@ -49,10 +37,6 @@ func projectRepositoriesServer(t *testing.T, issuer *serviceTokenIssuer, readers
 	return newBrokerTokenRigOn(t, testServerOptions{oidc: issuer.verifier(t), projectRepositoryReaders: subjects})
 }
 
-// seedPrivateProjectIssues writes the private project PRIV, owned by alice with the default
-// repository acme/widgets, and its issues: PRIV-1 names acme/gadgets, PRIV-2 under it inherits
-// it, PRIV-3 takes the default, and PRIV-4, closed, names Other/Thing in another case. OPEN-1, of
-// another project, names acme/elsewhere, which is no repository of PRIV's.
 func seedPrivateProjectIssues(t *testing.T, handler http.Handler, database *store.Store) {
 	t.Helper()
 	createTestProject(t, handler, "PRIV", "OPEN")

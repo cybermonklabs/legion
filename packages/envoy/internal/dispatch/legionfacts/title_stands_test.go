@@ -23,8 +23,6 @@ func TestAnEventOfASessionWhoseTitleStandsRecomputesNoOtherIssueThatSessionWrote
 	run.pass(t)
 	stored := run.rows(t)
 
-	// The session's 20 issues: the first tree's implemented child, the issue its events name,
-	// and 19 issues of the other trees, none of them above or below it.
 	worked, root := run.fixture.Keys[1], run.fixture.Roots[0]
 	firstTree := run.fixture.Keys[:6]
 	wrote := []string{worked}
@@ -41,8 +39,6 @@ func TestAnEventOfASessionWhoseTitleStandsRecomputesNoOtherIssueThatSessionWrote
 	if len(wrote) != 20 {
 		t.Fatalf("the rig holds %d issues with a stored row outside %s's tree, want 19", len(wrote)-1, worked)
 	}
-	// The issue the new title names: a sibling of the worked issue, which the session never wrote
-	// on and which no tree walk from the 20 reaches.
 	named := run.fixture.Keys[2]
 	if _, has := stored[named]; !has || slices.Contains(wrote, named) {
 		t.Fatalf("%s must hold a stored row the session did not write on", named)
@@ -61,7 +57,6 @@ func TestAnEventOfASessionWhoseTitleStandsRecomputesNoOtherIssueThatSessionWrote
 			run.fixture.Project)
 	}
 
-	// The title stands: one more event on the worked issue under the title the session carries.
 	wrongRows()
 	writeTitledEvent(t, run, session, worked, worked, run.at.Add(-time.Minute))
 	run.at = run.at.Add(time.Minute)
@@ -76,7 +71,6 @@ func TestAnEventOfASessionWhoseTitleStandsRecomputesNoOtherIssueThatSessionWrote
 		}
 	}
 
-	// The title moves: an event on the project under a title that names another issue.
 	wrongRows()
 	writeProjectTitledEvent(t, run, session, named, run.at.Add(-time.Minute))
 	run.at = run.at.Add(time.Minute)

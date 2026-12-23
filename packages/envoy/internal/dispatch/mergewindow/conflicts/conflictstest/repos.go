@@ -23,7 +23,6 @@ func RepositoryRule(t *testing.T, check func(t *testing.T, repo, want string)) {
 		{"empty after suffix trim", "acme/.GIT", ""},
 		{"parent after suffix trim", "acme/...git", ""},
 		{"extra path segment", "acme/widgets/extra", ""},
-		// Dispatch lowercases config entries. The component must check the same name.
 		{"ASCII after lowercasing", "acme/Kit", "acme/kit"},
 	} {
 		t.Run(row.label, func(t *testing.T) { check(t, row.repo, row.want) })

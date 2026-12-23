@@ -16,15 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// finishedLegionRole is the role token of a Legion phase worker whose issue has left the
-// workflow, so no next holder of that role is coming.
 const finishedLegionRole = "legion-infra-infra-205-reviewer"
 
-// finishedRoleSession is the stopped reviewer the registry holds for finishedLegionRole.
 const finishedRoleSession = "ses-old-reviewer"
 
-// withFinishedHandoff is withAuditHandoff's opposite number: the registry holds one stopped agent
-// of finishedLegionRole, and the project answers for it.
 func withFinishedHandoff(t *testing.T, d *listenerDeps) {
 	t.Helper()
 	agents, err := legionagents.Open(t.Context(), d.client.Conn, legionagents.WithReplicas(1))
@@ -51,8 +46,6 @@ func withFinishedHandoff(t *testing.T, d *listenerDeps) {
 	d.delivery.handoff = d.handoff
 }
 
-// handedPublishAnswer is a publish answered with a hand-off: 200, nothing kept, the stopped agent
-// the message was handed to as recipient, and what the answer names of the topic's old form.
 type handedPublishAnswer struct {
 	contracts.Envelope
 	Kept       bool     `json:"kept"`

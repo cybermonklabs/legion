@@ -832,8 +832,6 @@ func TestDaemonDelegationPrehandlerRefusals(t *testing.T) {
 	deviceCode := url.Values{
 		"grant_type": {"urn:ietf:params:oauth:grant-type:device_code"}, "client_id": {oauthwire.ClientID}, "device_code": {"not-logged-device-code"},
 	}.Encode()
-	// The bucket holds two requests: the two forms that do not parse spend them, and every request
-	// after them is refused before its form is read.
 	for _, row := range []struct {
 		name, body, code string
 		status           int

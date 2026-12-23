@@ -115,7 +115,6 @@ func TestMergeBotViewRereadsWhenADaemonStepFirstNamesThePullRequest(t *testing.T
 	check("the daemon finishes the same linked step", 0, 2)
 }
 
-// appendEvent appends an event of kind to issue's events, as a write of it does.
 func appendEvent(t *testing.T, w *botWindow, issue, kind string) {
 	t.Helper()
 	if _, err := w.h.Store.Pool.Exec(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify)

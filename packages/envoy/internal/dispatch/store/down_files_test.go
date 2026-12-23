@@ -18,15 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// checkDownFiles compares the schema before each up file and after its down file. Keep the
-// rolled-back copy on success so the next migration also checks the data the down file left.
 func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Migration, ladder *templateLadder) (ran []string, failures []error) {
 	t.Helper()
 	if _, err := exec.LookPath("pg_dump"); err != nil {
 		testdb.SkipOutsideCI(t, "pg_dump is not on PATH: install PostgreSQL 18's client (postgresql-client-18)")
 	}
 	admin := adminDatabaseURL(t)
-	// Both passes apply the same immutable set.
 	load := func() ([]pgmigrate.Migration, error) { return migrations, nil }
 	var store *Store
 	for i, migration := range migrations {
@@ -38,8 +35,6 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 			predecessor = migrations[i-1].Version
 		}
 		if store == nil {
-			// The version-zero template contains only the version table, which both dumps
-			// must include. The up file under test is never part of the starting clone.
 			store = openTemplateCopy(t, admin, ladder.template(t, admin, predecessor))
 		} else if err := store.migrateSet(ctx, load, predecessor); err != nil {
 			t.Fatalf("migrate the rolled-back database through the migration before %s: %v", migration.Name, err)
@@ -53,7 +48,6 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 		if err != nil {
 			t.Fatalf("connect to apply %s: %v", migration.DownName, err)
 		}
-		// Like psql, run the statements outside a transaction.
 		applied := applyStatements(ctx, conn, pgmigrate.Statements(migration.Down))
 		_ = conn.Close(ctx)
 		ran = append(ran, migration.DownName)

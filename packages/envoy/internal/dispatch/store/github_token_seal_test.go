@@ -9,26 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
-// These rows hold the seal of the GitHub tokens a linked account keeps (githubTokenSeal), written
-// ahead of it. It follows the sign-in pool's refresh-token seal (peoplestore/refresh_token_seal.go): AES-256-GCM
-// under a key HKDF derives from the session signing keys, sealing under the current key and opening
-// under any key of the set. It differs in three ways these rows hold. Its key has a purpose of its
-// own, so neither seal opens the other's values. Its additional data binds the owner, the linked
-// person the connection belongs to, and the token's kind, an access token or a refresh token, so a
-// value moved to another person's row or to the other column does not open. And its errors carry
-// neither the token nor the sealed value, so a refusal never writes either to a log.
-//
-// The production seam: newGithubTokenSeal(auth.SigningKeys) githubTokenSeal, with
-// seal(owner string, kind githubTokenKind, token string) string and
-// open(owner string, kind githubTokenKind, sealed string) (string, error), and the two kinds
-// githubAccessToken and githubRefreshToken.
-
-// githubTokenKinds is every kind of token the seal binds.
 var githubTokenKinds = []githubTokenKind{githubAccessToken, githubRefreshToken}
 
-// The token as stored text in every form a broken store could keep it in while looking sealed: in
-// the clear, base64 with and without padding in both alphabets, and hexadecimal (PostgreSQL's
-// rendering of bytea).
 func githubTokenForms(token string) []string {
 	raw := []byte(token)
 	return []string{

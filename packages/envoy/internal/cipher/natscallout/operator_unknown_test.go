@@ -85,8 +85,6 @@ func TestAFailedReadRefusesOrdinaryClientsAtOnce(t *testing.T) {
 	r.decisions.after(t, listenerName, 0)
 	listener.Close()
 
-	// The operator writes held; this replica's next read times out, as natshold.Read's does past
-	// its deadline.
 	r.hold.set(holdAnswer{err: fmt.Errorf("natshold: read the hold row: %w", context.DeadlineExceeded)})
 	err := r.listen()
 	require.ErrorIs(t, err, nats.ErrAuthorization, "the listener %s was admitted on a replica whose read failed after prepare", listenerAccount)
@@ -220,11 +218,7 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 	table := holdTable{pool: direct, signer: newHoldSigner(t)}
 	a := newSession(t, "ses_a", time.Hour)
 	var phase atomic.Int32 // 0 before the outage, 1 during it, 2 after it, 3 while no phase is counted
-	// stamped is err as a per-phase record keeps it: its time, then its text.
 	stamped := func(err error) string { return time.Now().UTC().Format(time.RFC3339Nano) + " " + err.Error() }
-	// lastFailedRead is, for each of phases 0 to 2, the last error the view's read returned there,
-	// with its time: the cause of a hold_unknown refusal, which the refusal never carries. A read
-	// that starts in one phase and ends in another is kept for neither.
 	var lastFailedRead [3]atomic.Value
 	read := func(ctx context.Context) (natshold.Reading, bool, error) {
 		started := phase.Load()
@@ -241,7 +235,6 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 	})
 
 	var before, during, after outcomes
-	// lastRefused is, for each phase, the last error a worker counted refused there, with its time.
 	var lastRefused [3]atomic.Value
 	refusal := func(phase int) string {
 		last, _ := lastRefused[phase].Load().(string)
@@ -297,16 +290,11 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 	}
 	defer func() { close(stop); storm.Wait() }()
 
-	// The storm runs on a real NATS cluster and a real Postgres, so the test waits on the fact, not
-	// on a clock: both kinds of client admitted before the outage, up to Eventually's minute, a
-	// ceiling a loaded machine does not reach.
 	testwait.Eventually(t, "connections admitted before the outage", func() bool {
 		return before.admitted.Load() >= 4
 	})
 	require.Zero(t, before.refused.Load(), "a client was refused before the outage (%d admitted); %s", before.admitted.Load(), refusal(0))
 	proxy.Cut()
-	// The outage is marked by Postgres's own answer through the relay, not by the view's gauge: a
-	// view that hid the outage would hide it from the gauge too.
 	testwait.Eventually(t, "Postgres unreachable through the cut relay", func() bool {
 		return postgresAnswers(proxy.URL()) != nil
 	})
@@ -320,7 +308,6 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 	})
 	phase.Store(3)
 	require.Zero(t, during.admitted.Load(), "a listener or a session was admitted while the hold's Postgres was down (%d refused); the replica counted: %s", during.refused.Load(), decisionCounts(t, r.registry))
-	// The replica counts a refusal after it sends it (callout.go), so the count is waited for.
 	testwait.Until(t, "a refusal counted hold_unknown", func() (int, bool) {
 		refused := refusedFor(t, r.registry, labelHoldUnknown)
 		return refused, refused > 0
@@ -328,8 +315,6 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 	require.Equal(t, "1", holdUnknownGauge(t, r.registry), "broker_nats_callout_hold_unknown during the outage")
 
 	proxy.Restore()
-	// The outage's end is marked by the hold's own pool, which the outage emptied, not by a
-	// connection of the test's own: the replica reads through that pool alone.
 	testwait.Eventually(t, "the hold's pool reaching Postgres through the restored relay", func() bool {
 		return holdPoolAnswers(pool, schema)
 	})
@@ -423,8 +408,6 @@ func TestAMissingHoldRowFailsClosed(t *testing.T) {
 
 	table.admin(t, `delete from nats_hold`)
 	require.ErrorIs(t, listen(), nats.ErrAuthorization, "the listener %s was admitted after the row was deleted", listenerAccount)
-	// The replica sends its answer before it counts it (callout.go), so the count can come after
-	// the refused connect has returned.
 	refused := testwait.Until(t, "the listener's refusal counted hold_unknown", func() (int, bool) {
 		count := refusedFor(t, r.registry, labelHoldUnknown)
 		return count, count >= 1

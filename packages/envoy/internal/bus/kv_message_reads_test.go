@@ -175,26 +175,15 @@ func TestABoundCreateOnAClientWithStreamMessageReadsSendsNoDirectGet(t *testing.
 	}
 }
 
-// markerGets is the legacy handle of a bucket on a client with stream message reads, its reads of
-// a key's newest message from the stream's leader (LeaderReads: the read of a delete marker in
-// CreateWithin, newestMarkerWithin) taken over by the row: each fails at once with nats.ErrTimeout
-// (fail), or is held until the context it was given ends, or the row ends (released); or, with
-// after set, is read from the leader as the handle would read it and then runs after. A read given
-// no context fails at once too (except when passed through), and the row reads which context each
-// read was given (given). Every other call is the handle's own.
 type markerGets struct {
 	streamMessageReads
-	// leader is the handle as it was before the row took its reads over, whose own read from the
-	// leader a read passed through makes.
 	leader   KeyValue
 	fail     bool
 	after    func()
 	released chan struct{}
 	mu       sync.Mutex
-	// gets counts the reads from the leader; given is the context the last one was given, nil for
-	// none.
-	gets  int
-	given context.Context
+	gets     int
+	given    context.Context
 }
 
 func (g *markerGets) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
@@ -218,16 +207,12 @@ func (g *markerGets) NewestFromLeader(ctx context.Context, key string) (nats.Key
 	}
 }
 
-// read is the number of reads from the leader made and the context the last was given.
 func (g *markerGets) read() (int, context.Context) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.gets, g.given
 }
 
-// markerGetsOn replaces the legacy handle of kv, a handle on a client with stream message reads,
-// with markerGets over it, so the reads kv makes from the stream's leader are the row's, and
-// returns it. A read still held when the row ends is released then.
 func markerGetsOn(t *testing.T, kv *KeyValue, fail bool) *markerGets {
 	t.Helper()
 	reads, ok := kv.legacy.(streamMessageReads)
@@ -240,8 +225,6 @@ func markerGetsOn(t *testing.T, kv *KeyValue, fail bool) *markerGets {
 	return gets
 }
 
-// liveBucket is a bucket on a client with stream message reads whose key holds a live value, and
-// the client's own handle on it.
 func liveBucket(t *testing.T, bucket, key string) KeyValue {
 	t.Helper()
 	kv := withinBucket(t, testnats.URL(t), bucket, nil, WithStreamMessageReads())
@@ -262,8 +245,6 @@ func TestABoundCreatesMarkerReadTakesTheCallersContext(t *testing.T) {
 	const key = "ses_live"
 	kv := liveBucket(t, "kv_marker_read_ctx", key)
 	gets := markerGetsOn(t, &kv, false)
-	// The caller's 1 s deadline is the end of the held marker read this row is about: the read is
-	// held until its context ends, noStreamMargin before this deadline, and the Create answers then.
 	caller, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	_, err := kv.CreateWithin(caller, key, []byte("again"))
@@ -335,8 +316,6 @@ func TestABoundCreateWhoseMarkerReadFailsAnswersTheRefusedWrite(t *testing.T) {
 	if !errors.Is(err, nats.ErrKeyExists) || !IsCASConflict(err) {
 		t.Fatalf("a bound Create over a live value whose marker read failed = revision %d, %v; want nats.ErrKeyExists", revision, err)
 	}
-	// The handle's reads from the leader go through the failing reads, so the key is read back
-	// through its jetstream handle.
 	entry, err := kv.WatchHandle().Get(t.Context(), key)
 	if err != nil || string(entry.Value()) != "live" {
 		t.Fatalf("read %s after the refused Create = %v, %v; want the live value", key, entry, err)

@@ -8,18 +8,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
-// The heads of stored text that Dispatch sends a reader to draw with its references: a first
-// line, an item's excerpt, a block's excerpt and a finding's. Each is cut where no reference
-// crosses the cut (mentions.HeadRefs, mentions.HeadRefsOfPiece), so a mention, an address, a key
-// or a `#id` is never half of itself where it is drawn: `CORE-12` of `CORE-1234` would be a
-// working link to another issue. heads_test.go holds every other cut of Dispatch text to the
-// reason it is none of these.
-
-// firstLineRunes bounds a first line, its ellipsis included: the bound contracts.OneLineSummary
-// cuts a line to.
 const firstLineRunes = 160
 
-// excerptRunes bounds the head of an item's text shown beside an edge.
 const excerptRunes = 240
 
 // BlockExcerptRunes bounds the containing block a document mention's excerpt shows.
@@ -61,16 +51,10 @@ func FirstLineWithin(body string, origins text.Origins, runes int) (line string,
 	return mentions.HeadRefs(body[:mark+len(line)], runes, "…", origins), false
 }
 
-// firstLineOfPiece is FirstLine of piece, a text cut from inside another and read alone - a
-// document block's text (blockCandidate) - whose first line is a piece wherever it stands in
-// piece, its first byte included, so a U+FEFF it starts with is its first character
-// (mentions.HeadRefsOfPiece), as BlockExcerpt reads the same text.
 func firstLineOfPiece(piece string, origins text.Origins) string {
 	return mentions.HeadRefsOfPiece(contracts.FirstNonEmptyLine(piece), firstLineRunes, "…", origins)
 }
 
-// itemExcerpt is the head of an item's text shown beside an edge (Edges): its first excerptRunes
-// runes, cut where no reference crosses the cut.
 func itemExcerpt(body string, origins text.Origins) string {
 	return mentions.HeadRefs(body, excerptRunes, "", origins)
 }
@@ -85,11 +69,6 @@ func BlockExcerpt(markdown string, origins text.Origins) string {
 	return mentions.HeadRefsOfPiece(markdown, BlockExcerptRunes, "", origins)
 }
 
-// findingExcerpt is the head of a finding's text shown in its place (resolvedNode.name): its first
-// BlockExcerptRunes runes, cut where no reference crosses the cut, as BlockExcerpt cuts a block's.
-// A finding's text is a whole text, read from the store, so a U+FEFF it starts with is a byte
-// order mark, dropped before its references are read (mentions.HeadRefs), where a block's markdown
-// is a piece whose leading U+FEFF is text.
 func findingExcerpt(body string, origins text.Origins) string {
 	return mentions.HeadRefs(body, BlockExcerptRunes, "", origins)
 }

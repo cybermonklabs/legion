@@ -199,8 +199,6 @@ func TestPolicyHeadPrintsTheCommittedIdentity(t *testing.T) {
 		memory := emptyMemoryFile(t)
 		broker := startBroker(t, brokerOptions{Binary: binary, Env: configurationBrokerEnv(t, database, withSettings(map[string]string{"BROKER_MEMORY_SECRETS_FILE": memory}))})
 		adopted := adoptedIdentity(t, broker)
-		// The head this run prints is the boot's: a broker that went on running could stamp a later
-		// full load's observation between the row read and the print.
 		broker.Terminate(t)
 		broker.WaitExit(t, "SIGTERM")
 

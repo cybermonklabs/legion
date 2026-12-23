@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher-helper/main_test.go
 //go:build linux
 
 package main
@@ -35,8 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// registerEnv names the helper socket a child of this test binary registers with as a session
-// root (registerAndWait), in place of running the tests.
 const registerEnv = "AGENT_SECRETS_HELPER_TEST_REGISTER"
 
 // TestMain runs a copy as a silent systemctl sleeper by its first argument, or as a session
@@ -59,9 +56,6 @@ func TestMain(m *testing.M) {
 	os.Exit(cmdtest.Main(m))
 }
 
-// registerCopy is the path of this test binary, which a test runs as a session root with
-// registerEnv in the copy's environment. It asks copyRefusal, shared with the systemctl sleeper,
-// before naming the binary, and fails t where either role refuses another copy.
 func registerCopy(t *testing.T) string {
 	t.Helper()
 	if err := copyRefusal(); err != nil {
@@ -70,10 +64,6 @@ func registerCopy(t *testing.T) string {
 	return os.Args[0]
 }
 
-// copyRefusal is why this process may start no copy of this test binary, nil when it may.
-// registerEnv marks a session root and systemctlChildArg marks a silent systemctl sleeper.
-// TestMain runs either role without tests, so a marked process running tests has no such
-// TestMain in its build, and another copy could run the tests again.
 func copyRefusal() error {
 	if sock := os.Getenv(registerEnv); sock != "" {
 		return fmt.Errorf("this process has %s=%s, so a test started it as a session root, but it runs the tests: this build of the tests has no TestMain that runs a session root, and a copy started here would run the tests again", registerEnv, sock)
@@ -113,8 +103,6 @@ func TestACopyStartedAsASessionRootRegisters(t *testing.T) {
 	}
 }
 
-// registerAndWait registers this process with the helper at sock, prints "registered", and lives
-// until its stdin closes, so the helper keeps it as a session for as long as the test needs.
 func registerAndWait(sock string) {
 	if resp, err := helper.Call(sock, helper.Request{Op: "register"}, 5*time.Second); err != nil || !resp.OK {
 		fmt.Fprintf(os.Stderr, "register: %+v %v\n", resp, err)
@@ -127,12 +115,6 @@ func registerAndWait(sock string) {
 
 func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
 
-// shortTempDir is a directory of the test's own, removed when the test ends, with room under it
-// for the longest socket path these tests bind there: run/helper.sock, the AGENT_SECRETS_HELPER_SOCK
-// the serve tests hand the helper (longer than h.sock and the systemctl sleeper's child.sock).
-// TMPDIR places it, and testtmp falls back to /tmp only when that path would pass the system's
-// unix socket-path limit, which a t.TempDir() path, carrying the whole of the test's name, can
-// (docs/testing/unix-sockets-in-go-tests.md).
 func shortTempDir(t *testing.T) string {
 	t.Helper()
 	return testtmp.Dir(t, filepath.Join("run", "helper.sock"))
@@ -150,26 +132,15 @@ func TestConfigDerivesDefaultsAndServeRequiresURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The records hold a named session's signing key and must outlive a reboot, so they sit
-	// beside the machine login, never in the runtime directory the socket is in: that is tmpfs
-	// (dispatch://INFRA-1167). LegacyStatePath is where a helper upgraded in place finds them.
 	if cfg.Socket != "/run/user/7/agent-secrets/helper.sock" || cfg.StatePath != "/home/u/.config/agent-secrets/sessions.json" ||
 		cfg.LegacyStatePath != "/run/user/7/agent-secrets/sessions.json" ||
 		cfg.OperatorFile != "/home/u/.config/agent-secrets/operator" || cfg.MachineFile != "/home/u/.config/agent-secrets/machine.json" {
 		t.Fatalf("defaults: %+v", cfg)
 	}
-	// A helper installed with a socket of its own (install writes AGENT_SECRETS_HELPER_SOCK
-	// into its unit) migrates the records beside THAT socket, which is where its own previous
-	// release left them; reading the default socket here would migrate nothing on upgrade. Its
-	// records still go to durable storage, since its machine login is the default one.
 	cfg, _ = loadConfig(env(map[string]string{"HOME": "/home/u", "XDG_RUNTIME_DIR": "/run/user/7", "AGENT_SECRETS_URL": "https://s", "AGENT_SECRETS_HELPER_SOCK": "/run/user/7/mine/h.sock"}))
 	if cfg.StatePath != "/home/u/.config/agent-secrets/sessions.json" || cfg.LegacyStatePath != "/run/user/7/mine/sessions.json" {
 		t.Fatalf("a helper on a socket of its own must migrate its own old records and keep them durable: %+v", cfg)
 	}
-	// A second helper — a dev stack, a test rig — names a machine login of its own, which no
-	// other helper may hold at the same time (claimMachineFile), and its records follow it. So
-	// it never writes the records of the helper installed under this HOME, which now hold that
-	// helper's named sessions' signing keys and are what its next Recover reads.
 	cfg, _ = loadConfig(env(map[string]string{"HOME": "/home/u", "AGENT_SECRETS_URL": "https://s", "AGENT_SECRETS_HELPER_SOCK": "/tmp/x/h.sock", "AGENT_SECRETS_MACHINE_FILE": "/tmp/box-two/m.json"}))
 	if cfg.StatePath != "/tmp/box-two/sessions.json" || cfg.LegacyStatePath != "/tmp/x/sessions.json" {
 		t.Fatalf("a helper with a machine login of its own must keep records of its own: %+v", cfg)
@@ -263,9 +234,6 @@ func TestServeStartsWithoutCredentialAndAnswersSessions(t *testing.T) {
 	}
 }
 
-// fakeBroker answers the broker routes a logged-in helper calls: a machine login, as an OAuth
-// device grant, that issues on the first token poll with a week's expiry, enrollments, and
-// revokes.
 func fakeBroker(t *testing.T) *httptest.Server {
 	t.Helper()
 	reply := func(w http.ResponseWriter, status int, v any) {
@@ -291,8 +259,6 @@ func fakeBroker(t *testing.T) *httptest.Server {
 	return srv
 }
 
-// registerChild starts a child of this test binary that registers with the helper at sock as a
-// session root of its own, and keeps it alive until the test ends.
 func registerChild(t *testing.T, sock string) {
 	t.Helper()
 	cmd := exec.Command(registerCopy(t))
@@ -330,9 +296,6 @@ func TestServeNamesTheSignalItStopsOn(t *testing.T) {
 		{syscall.SIGINT, "interrupt"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// The two signals run at once: each subtest owns its directory, socket, fake broker and
-			// helper and changes nothing process-wide, and each waits out its helper's first token
-			// poll, which comes a whole device interval (1 s at the least) after the login.
 			t.Parallel()
 			dir := shortTempDir(t)
 			stderr, err := os.Create(filepath.Join(dir, "stderr"))
@@ -368,9 +331,6 @@ func TestServeNamesTheSignalItStopsOn(t *testing.T) {
 					<-exited
 				}
 			})
-			// serving is the reading both waits below report: the helper's stderr so far. A helper
-			// that has exited answers neither of them, so serving then fails the test at once with
-			// the exit and the stderr, rather than leave the wait to give up at its end.
 			serving := func() string {
 				select {
 				case err := <-exited:
@@ -397,8 +357,6 @@ func TestServeNamesTheSignalItStopsOn(t *testing.T) {
 			if err := cmd.Process.Signal(tc.sig); err != nil {
 				t.Fatal(err)
 			}
-			// The exit wait reads the helper's stderr as it waits, so a helper that never stops on
-			// the signal fails the wait with what it wrote.
 			var exit error
 			testwait.Until(t, fmt.Sprintf("serve to stop on %s", tc.sig), func() (string, bool) {
 				select {
@@ -648,8 +606,6 @@ func TestASecondServeOnTheSameMachineFileNeverSpendsItsRefreshToken(t *testing.T
 	}
 }
 
-// identityHelperConfig is the configuration of a machine that proves a Kubernetes identity of
-// its own, with a HOME of its own so the key it keeps is this test's.
 func identityHelperConfig(t *testing.T, home string) config {
 	t.Helper()
 	tokenFile := filepath.Join(t.TempDir(), "projected-token")
@@ -697,7 +653,6 @@ func TestAnIdentityHelperKeepsItsKeyAcrossARestart(t *testing.T) {
 		t.Fatalf("identity key mode %04o; want 600, since whoever holds this key holds this machine's credential", mode)
 	}
 
-	// The restart: a second process, with nothing of the first's memory, reading the same HOME.
 	second, made, err := identityClient(identityHelperConfig(t, home), log)
 	if err != nil || second == nil || made {
 		t.Fatalf("the restarted helper's token client: %+v %v, made %v; want the key the first kept, not one made", second, err, made)
@@ -735,8 +690,6 @@ func TestAnIdentityHelperRefusesAKeyOthersCanRead(t *testing.T) {
 	}
 }
 
-// userinfoURL is scheme://user:password@rest, built here so no test line spells a URL that
-// carries a credential in the form a secret scanner reads as one.
 func userinfoURL(scheme, user, password, rest string) string {
 	return scheme + "://" + user + ":" + password + "@" + rest
 }

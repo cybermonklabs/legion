@@ -16,20 +16,12 @@ import (
 )
 
 const (
-	// dispatchPublicOrigin is the https origin a deployment's own entrance serves Dispatch at
-	// when it has no front door, on a host Google takes in a redirect URI.
-	dispatchPublicOrigin = "https://dispatch.example.com"
-	// dispatchIAPAudience is the audience IAP signs for a load balancer's backend service:
-	// /projects/<project number>/global/backendServices/<backend service id>.
-	dispatchIAPAudience = "/projects/123456789012/global/backendServices/1234567890123456789"
-	// The app's pod at publicOrigin with Google sign-in, and behind the IAP door.
+	dispatchPublicOrigin       = "https://dispatch.example.com"
+	dispatchIAPAudience        = "/projects/123456789012/global/backendServices/1234567890123456789"
 	dispatchPublicOriginGolden = "dispatch-pod-with-public-origin.golden"
 	dispatchIAPGolden          = "dispatch-pod-with-iap.golden"
 )
 
-// dispatchPublicOriginArgs is a Dispatch with no front door served at publicOrigin with Google
-// sign-in: the sandbox's inputs, the sign-in group and publicOrigin, and no allowedNamespaces,
-// since the deployment's entrance admits its own traffic.
 func dispatchPublicOriginArgs() *gcp.DispatchArgs {
 	args := dispatchSandboxArgs()
 	args.AllowedNamespaces = nil
@@ -40,8 +32,6 @@ func dispatchPublicOriginArgs() *gcp.DispatchArgs {
 	return args
 }
 
-// dispatchIAPArgs is a Dispatch behind the IAP door: served at publicOrigin, with iapAudience and
-// the domain whose accounts may use Dispatch, and no Google client.
 func dispatchIAPArgs() *gcp.DispatchArgs {
 	args := dispatchSandboxArgs()
 	args.AllowedNamespaces = nil
@@ -65,8 +55,6 @@ func TestDispatchServesAtItsPublicOrigin(t *testing.T) {
 
 	_, err = runDispatchWithProviders(t, "example-dispatch", args, newGCPProvider, newRandomProvider)
 	require.NoError(t, err, "a Dispatch at publicOrigin declares no Tailscale Service, so it needs no tailscale provider")
-	// The registration golden was taken from a program declaring all three providers, so this run
-	// declares them too.
 	m, err := runDispatch(t, args, true)
 	require.NoError(t, err)
 	require.Equal(t, dispatchSandboxGolden(t), dispatchRegistrations(m))
@@ -144,8 +132,6 @@ func TestDispatchRefusesAPublicOriginItCannotServe(t *testing.T) {
 			requireInputError(t, err, row.input)
 		})
 	}
-	// Without browser sign-in Google's redirect rule does not apply: a deployment that serves
-	// agents alone at an address Google would not take still resolves.
 	args := dispatchPublicOriginArgs()
 	for _, in := range dispatchSandboxSignInGroup {
 		switch in.input {
@@ -297,9 +283,6 @@ func TestConstructTakesTheIAPAudienceFromAnotherResource(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// dispatchIAPConstructInputs are dispatchIAPArgs as a consumer's SDK sends them: no input of the
-// tailnet group, signInDomain alone of the sign-in group, publicOrigin, and the NATS hub in the
-// pods' own cluster.
 func dispatchIAPConstructInputs() map[string]property.Value {
 	inputs := dispatchConstructInputs()
 	for _, group := range [][]dispatchInput{dispatchSandboxTailnetGroup, dispatchSandboxSignInGroup} {
@@ -314,8 +297,6 @@ func dispatchIAPConstructInputs() map[string]property.Value {
 	return inputs
 }
 
-// dispatchIAPConstructProviders are the providers a program with no front door declares: no
-// tailscale provider, since nothing of the tailnet is built.
 func dispatchIAPConstructProviders() map[tokens.Package]p.ProviderReference {
 	providers := dispatchConstructProviders()
 	delete(providers, "tailscale")

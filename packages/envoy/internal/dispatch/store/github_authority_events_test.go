@@ -79,8 +79,6 @@ func TestGitHubAuthorityEventGenerationRejectsConcurrentColdRead(t *testing.T) {
 	if err != nil || !won {
 		t.Fatalf("claim: %v %v", won, err)
 	}
-	// No repository id is known before the first HTTP answer. A rename or installation removal
-	// must still end that answer, even though its delivery lists only a numeric id.
 	ended := endAuthorityForTest(t, database, GitHubAuthorityChange{RepositoryIDs: []int64{3130}})
 	if ended.Repositories != 1 {
 		t.Fatalf("moved %d generations, want the cold claim's row", ended.Repositories)

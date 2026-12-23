@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// twoOrigins is a Dispatch that answers at a canonical origin and at a second served address.
 var twoOrigins = text.NewOrigins("https://a.example.test", "https://b.example.test")
 
 // A dashboard URL of either origin a Dispatch answers at is the reference its `dispatch://` form

@@ -18,8 +18,6 @@ type wallStepTick struct {
 
 const wallStepInterval = time.Minute
 
-// stepLeasedLoops runs one process across a wall-clock step and starts another after the step.
-// Their ticks are offset by half an interval so only one tries the lease at a time.
 func stepLeasedLoops(t *testing.T, step time.Duration, firesAfterStep int) []wallStepTick {
 	t.Helper()
 	const name = "wall-step-loop"
@@ -38,8 +36,6 @@ func stepLeasedLoops(t *testing.T, step time.Duration, firesAfterStep int) []wal
 		}
 		at := fake.AwaitArmed(t, "each wall-step process's next tick", loops)[0]
 		fake.Set(at)
-		// The fired loop re-arms only after logging and giving the lease back. With only one
-		// tick due, only its log can grow; there is no need to assume which process fired.
 		fake.AwaitArmed(t, "the wall-step process to re-arm after its gate returns", loops)
 		logs := first
 		if second != nil && second.Len() > secondBefore {

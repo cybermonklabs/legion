@@ -6,8 +6,6 @@ import (
 	"sync"
 )
 
-// takesAtOnce is the most WouldTake calls one repository's pass has open at once: each reads the
-// pull request's issue results, a few queries of Dispatch's database.
 const takesAtOnce = 8
 
 // HeadRef is one pull request at one head.
@@ -21,13 +19,7 @@ type HeadRef struct {
 // others by its rank. The bot implements it (mergebot.Bot); this package imports nothing of the
 // bot.
 type BotView interface {
-	// Facts is the bot's facts of s's repository that the verdict reads and GitHub's facts do not
-	// carry, nil where the bot's mode is off. An error reads as every such fact unknown.
 	Facts(ctx context.Context, s Snapshot) (*BotFacts, error)
-	// WouldTake is whether the bot would take pr, a pull request of s, at its
-	// head, leaving the window's own verdict of pr out: the window decides that verdict from the
-	// holders this answer makes. unread names the fact the bot could not read, where it answers
-	// neither way.
 	WouldTake(ctx context.Context, s Snapshot, pr PullRequest) (take bool, unread string)
 }
 
@@ -35,21 +27,11 @@ type BotView interface {
 // (Snapshot.Bot). Every field but Takes is part of the completed input (fingerprintOf), so a
 // change of any one makes the repository due though GitHub's facts did not move.
 type BotFacts struct {
-	// InFlight is each member of a group the bot tests or merges now, at the head it took: a
-	// staging not ended, and an entry its journal wrote that is still queued.
-	InFlight []HeadRef
-	// Excluded is each open pull request at whose current head the bot left a group for its own
-	// failure, a conflict or a stale stack (mergebotstore.ExcludedHeads).
-	Excluded []HeadRef
-	// Revisions is, by number, each open pull request's revision of the facts of R1 at its head
-	// that only Dispatch holds: its issue's results, its design gate, and the open heads the gate
-	// places for its issue by explicit claims.
+	InFlight  []HeadRef
+	Excluded  []HeadRef
 	Revisions map[int]string
-	// Unread names why the facts could not be read, "" where they were.
-	Unread string
-	// Takes is WouldTake's answer for each pull request that could hold others by its rank, by
-	// number, which the evaluator asks before the conflict questions of the pass that judges.
-	Takes map[int]BotTake `json:"-"`
+	Unread    string
+	Takes     map[int]BotTake `json:"-"`
 }
 
 // BotTake is one WouldTake answer.
@@ -67,9 +49,6 @@ func ApprovalSubject(s Snapshot, p PullRequest) bool {
 	return !p.Draft && (p.Queued || approvalEvidence(s.ApprovalCheck.CheckMode(s.RequiredChecks), p))
 }
 
-// approvalEvidence is whether p holds the approval evidence its repository's mode reads, or that
-// evidence was not read: in check mode (checkMode) checkEvidence, in review mode a standing
-// approval at any commit or its reviews not read.
 func approvalEvidence(checkMode bool, p PullRequest) bool {
 	if checkMode {
 		return checkEvidence(p)
@@ -77,8 +56,6 @@ func approvalEvidence(checkMode bool, p PullRequest) bool {
 	return len(p.Approvals) > 0 || slices.Contains(p.Unread, UnreadReviews)
 }
 
-// botTakes asks the merge bot whether it would take each pull request that may lend a rank or
-// hold by rank (window.maySetRank), takesAtOnce at a time, by number.
 func (e *Evaluator) botTakes(ctx context.Context, s Snapshot, w *window) map[int]BotTake {
 	if e.Bot == nil || s.Bot == nil || s.Bot.Unread != "" {
 		return nil

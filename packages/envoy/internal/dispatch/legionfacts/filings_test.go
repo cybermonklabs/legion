@@ -27,11 +27,6 @@ func TestTheConsumerStoresEachLegionFilingAsMetricsClassesItAndMovesItsRootWithI
 	if len(whole) == 0 {
 		t.Fatal("the rig's history holds no Legion filing, so this check has nothing to compare")
 	}
-	// The rig's own filings, written out from its trees (legion/legiontest) rather than from the
-	// classification the consumer runs: in each tree the root's architect files the implemented,
-	// reviewed and open children, the three keys after the root, at hours 2, 5 and 8, under the
-	// root and before any implementer works it, so each is in the tree at design and stands under
-	// that root. The filer's phase at the filing is held by compareFilings alone.
 	if len(whole) != 3*len(run.fixture.Roots) {
 		t.Errorf("the whole read stored %d filings, want the 3 the architect of each of the %d trees made", len(whole), len(run.fixture.Roots))
 	}
@@ -47,9 +42,6 @@ func TestTheConsumerStoresEachLegionFilingAsMetricsClassesItAndMovesItsRootWithI
 		}
 	}
 
-	// Four filings the events feed carries to the next pass. Tree 0 starts 60 hours before the
-	// rig's end: its implemented child is implementing from hour 4 to hour 14, and its reviewed
-	// child is reviewing from hour 26 to hour 28.
 	treeStart := run.fixture.To.Add(-60 * time.Hour)
 	at := func(hours float64) time.Time { return treeStart.Add(time.Duration(hours * float64(time.Hour))) }
 	root, implemented, reviewed := run.fixture.Keys[0], run.fixture.Keys[1], run.fixture.Keys[2]
@@ -82,8 +74,6 @@ func TestTheConsumerStoresEachLegionFilingAsMetricsClassesItAndMovesItsRootWithI
 		}
 	}
 
-	// The filing out of every tree moves under the other tree's root: its class stays the one
-	// its parent at the filing gave it, and its root is the tree it stands in now.
 	run.exec(t, "move the filed issue under another root", `update issues set parent_key = $1 where key = $2`, otherRoot, outside)
 	run.writeEventAs(t, outside, `{"kind":"user","id":"alice"}`, "issue.updated", `{"changed":["parent"]}`, run.at.Add(-time.Hour))
 	run.pass(t)
@@ -103,10 +93,6 @@ func TestTheConsumerStoresEachLegionFilingAsMetricsClassesItAndMovesItsRootWithI
 		outside, added[outside].Class, across, added[across].Class, outside, added[outside].Root, moved[outside].Root)
 }
 
-// compareFilings holds the stored filings of project to the ones metric 4 classes over a whole
-// read of the project's history (metrics.ReadProject, metrics.ProjectFilings), field by field, the
-// stored root among them held to the tree the same population places the filed issue in, which is
-// what the roots cut keeps a filing by: exactly where its filed issue is the root of its tree.
 func compareFilings(t *testing.T, run *consumer, project, when string, stored map[string]Filing) {
 	t.Helper()
 	population, err := metrics.ReadProject(t.Context(), run.database.Pool, project, run.at)
@@ -132,22 +118,17 @@ func compareFilings(t *testing.T, run *consumer, project, when string, stored ma
 	t.Logf("%s: %d stored filings of %s compared with metric 4's filings of the history, by class %v", when, len(want), project, classes)
 }
 
-// sameFiling is whether two filings hold the same values, the moment compared as an instant.
 func sameFiling(got, want Filing) bool {
 	return got.Project == want.Project && got.Key == want.Key && got.At.Equal(want.At) &&
 		got.Filer == want.Filer && got.FilerIssue == want.FilerIssue &&
 		got.FilerPhase == want.FilerPhase && got.Class == want.Class && got.Root == want.Root
 }
 
-// filings is every stored filing of the history's project, by filed issue.
 func (c *consumer) filings(t *testing.T) map[string]Filing {
 	t.Helper()
 	return c.filingsOf(t, c.fixture.Project)
 }
 
-// filingsOf is every stored filing of project, by filed issue: the filings a Legion session of
-// the project made, wherever the filed issue lives, read by the stored filings' one read
-// (readFilings).
 func (c *consumer) filingsOf(t *testing.T, project string) map[string]Filing {
 	t.Helper()
 	read, err := readFilings(t.Context(), c.database.Pool, project, `where project_key = $1`, project)
@@ -161,8 +142,6 @@ func (c *consumer) filingsOf(t *testing.T, project string) map[string]Filing {
 	return stored
 }
 
-// fileIssue writes one issue of project and the `issue.created` event actor wrote of it, with
-// the parent it was filed under, and answers its key.
 func (c *consumer) fileIssue(t *testing.T, project string, number int, parent, actor string, at time.Time) string {
 	t.Helper()
 	key := fmt.Sprintf("%s-%d", project, number)
@@ -178,7 +157,6 @@ func (c *consumer) fileIssue(t *testing.T, project string, number int, parent, a
 	return key
 }
 
-// writeEventAs writes one event of the issue by actor at the moment given.
 func (c *consumer) writeEventAs(t *testing.T, issue, actor, kind, payload string, at time.Time) {
 	t.Helper()
 	c.exec(t, "write an event of "+issue, `
@@ -188,7 +166,6 @@ func (c *consumer) writeEventAs(t *testing.T, issue, actor, kind, payload string
 	`, issue, kind, actor, payload, at)
 }
 
-// showFiling is one filing written for a failure message.
 func showFiling(filing Filing) string {
 	return fmt.Sprintf("%s filed %s by %s of %q in %q, class %s, root %q",
 		filing.Key, filing.At.UTC().Format(time.RFC3339), filing.Filer, filing.FilerIssue,

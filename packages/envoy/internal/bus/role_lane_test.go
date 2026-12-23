@@ -14,9 +14,6 @@ import (
 
 const roleLaneMachine = "example machine"
 
-// requireRoleMessage publishes a role message as another connection of the same user and requires
-// the lane's handler to receive it, waiting for it bounded only by the test binary's deadline
-// (testwait.Receive).
 func requireRoleMessage(t *testing.T, uri string, received <-chan string) {
 	t.Helper()
 	publisher, err := bus.Dial("role-publisher", []string{uri}, os.LookupEnv)

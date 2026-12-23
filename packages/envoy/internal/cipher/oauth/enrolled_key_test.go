@@ -138,7 +138,6 @@ func TestOnlyTheKeyAPersonEnrolledUnderTheNameWritesUnderIt(t *testing.T) {
 		second := newKey(t)
 		f.enrolsBox(t, second, other)
 		refused(t, second, session)
-		// Control: the same key writes under the name it was enrolled under.
 		f.exchanged(t, f.boxTrade(t, signInMachine, other), second)
 	})
 
@@ -146,7 +145,6 @@ func TestOnlyTheKeyAPersonEnrolledUnderTheNameWritesUnderIt(t *testing.T) {
 		const session = "box-revoked"
 		key := newKey(t)
 		box := f.enrolsBox(t, key, session)
-		// Control: the key writes while the enrollment is live.
 		f.exchanged(t, f.boxTrade(t, signInMachine, session), key)
 		if err := box.svc.Revoke(ctx, box.cred, box.enr.ID.String(), "launcher"); err != nil {
 			t.Fatalf("Revoke: %v", err)
@@ -165,9 +163,6 @@ func TestOnlyTheKeyAPersonEnrolledUnderTheNameWritesUnderIt(t *testing.T) {
 	})
 
 	t.Run("the key under the name of an enrollment the name's holder did not make", func(t *testing.T) {
-		// No route makes this row: Create binds an enrollment's name to the principal that made
-		// it and refuses one another principal holds. It is written by hand to show that the
-		// holder's own enrollment, and not any enrollment of the name, is what admits the key.
 		const session = "box-other-principal"
 		key := newKey(t)
 		box := f.enrolsBox(t, key, session)
@@ -189,8 +184,6 @@ func TestOnlyTheKeyAPersonEnrolledUnderTheNameWritesUnderIt(t *testing.T) {
 	})
 
 	t.Run("a name that moved from the person to another holder", func(t *testing.T) {
-		// As a declared handover moves a name from a person to a pod's account: the person's
-		// enrollment of the name is no longer the holder's, and its key admits nothing.
 		const session = "box-handed-over"
 		key := newKey(t)
 		f.enrolsBox(t, key, session)
@@ -236,7 +229,6 @@ func TestOnlyAMachinesPersonlessTradeWritesWithTheKey(t *testing.T) {
 			google.GoogleEntry{Account: jobBoxMachine, Service: "example-job-fleet", Job: jobList(t, project)}))
 	key := newKey(t)
 	f.enrolsBox(t, key, session)
-	// The pod is registered for the name, so what refuses it is the claim alone.
 	f.registers(t, personlessPod, "pod-uid-personless", session)
 
 	for _, trade := range []struct {

@@ -1,11 +1,5 @@
 package store
 
-// The server writes an interest row itself when a request names that row's subject as its reply
-// subject (testnats.ServerWritesKey): a direct get's copy of another session's row, or a
-// JetStream API answer. Neither is the row of the session its key names, and the next write for
-// that session replaces it with the session's own row, under the session's own key: a stored row
-// never chooses the key a write lands on, and never lends its topics to another session.
-
 import (
 	"context"
 	"errors"
@@ -24,9 +18,6 @@ const (
 	bindingPrivTopic = "notifications.dispatch.issue.PRIV.>"
 )
 
-// awaitInterestApplied waits until the registry's copy has taken the row stored for key at
-// revision, whether it kept it or evicted it: the copy's fence holds the revision of every record
-// it applied.
 func awaitInterestApplied(t *testing.T, r *Registry, key string, revision uint64) {
 	t.Helper()
 	waitFor(t, func() bool {
@@ -37,9 +28,6 @@ func awaitInterestApplied(t *testing.T, r *Registry, key string, revision uint64
 	})
 }
 
-// registerPlanned writes item's row with topics as the listener's registration route does: a plan,
-// then the planned write, planned again over the bucket's row after a conflict, three plans at
-// most (cmd/listener's registrationPlanAttempts).
 func registerPlanned(ctx context.Context, r *Registry, item Interest, topics []string) (Interest, error) {
 	var err error
 	for attempt := 1; attempt <= 3; attempt++ {
@@ -62,8 +50,6 @@ func registerPlanned(ctx context.Context, r *Registry, item Interest, topics []s
 	return Interest{}, err
 }
 
-// rowWrites are the two writes that store a session's own row: the registration's planned write
-// and the merging write a role claim makes. suffix names each one's sessions apart.
 var rowWrites = []struct {
 	name, suffix string
 	write        func(ctx context.Context, r *Registry, item Interest, topics []string) (Interest, error)
@@ -74,8 +60,6 @@ var rowWrites = []struct {
 	}},
 }
 
-// requireOwnRow fails the test unless row is sessionID's own, on edge-a, holding the PRIV topic
-// and no PUB topic.
 func requireOwnRow(t *testing.T, row Interest, sessionID, what string) {
 	t.Helper()
 	if row.SessionID != sessionID || row.MachineID != "edge-a" || !slices.Contains(row.Topics, bindingPrivTopic) || slices.Contains(row.Topics, bindingPubTopic) {
@@ -96,7 +80,6 @@ func TestAnInterestRowNamingAnotherKeyIsReplacedNotMerged(t *testing.T) {
 	reg := openRegistry(t, conn)
 	ctx := context.Background()
 	for _, write := range rowWrites {
-		// Sequential: both writes go through the parent's registry, each over keys of its own.
 		t.Run(write.name, func(t *testing.T) {
 			source, victim := "ses_pub_"+write.suffix, "ses_priv_"+write.suffix
 			if _, err := reg.Upsert(Interest{SessionID: source, MachineID: "shared-a", Dir: "/pub"}, []string{bindingPubTopic}); err != nil {
@@ -222,7 +205,6 @@ func TestAJetStreamAnswerAtAnInterestKeyIsHealedByTheNextWrite(t *testing.T) {
 	reg := openRegistry(t, conn)
 	ctx := context.Background()
 	for _, write := range rowWrites {
-		// Sequential: both writes go through the parent's registry, each over keys of its own.
 		t.Run(write.name, func(t *testing.T) {
 			victim := "ses_priv_" + write.suffix
 			if _, err := write.write(ctx, reg, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}); err != nil {
@@ -275,14 +257,11 @@ func TestAWriteOverACopiedDeleteMarkerReplacesItAtItsTrueSequence(t *testing.T) 
 		copied       bool
 		mark         func(key string) error
 	}{
-		// A plain marker: nats.go's Delete and Purge with no LastRevision send no
-		// expected-sequence header.
 		{"a delete marker copied from another key", "copied_delete", true, func(key string) error { return kv.Delete(key) }},
 		{"a purge marker copied from another key", "copied_purge", true, func(key string) error { return kv.Purge(key) }},
 		{"the session's own delete marker", "own_delete", false, func(key string) error { return kv.Delete(key) }},
 	} {
 		for _, write := range rowWrites {
-			// Sequential: every marker and write goes through the parent's registry and bucket handle.
 			t.Run(marker.name+"/"+write.name, func(t *testing.T) {
 				victim := "ses_marked_" + marker.suffix + "_" + write.suffix
 				if _, err := write.write(ctx, reg, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}); err != nil {

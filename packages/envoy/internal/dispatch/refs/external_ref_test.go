@@ -94,8 +94,7 @@ func TestParseGitHubRepoHoldsTheStoredFormToGitHubsNames(t *testing.T) {
 	hundred := strings.Repeat("a", 100)
 	for _, row := range []struct {
 		raw, owner, name string
-		// ruled is a refusal by GitHub's rule, of a value the reading took.
-		ruled bool
+		ruled            bool
 	}{
 		{raw: "Acme/Widgets.git", owner: "acme", name: "widgets"},
 		{raw: "acme/" + hundred + ".git", owner: "acme", name: hundred},

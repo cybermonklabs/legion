@@ -33,7 +33,6 @@ func TestASelectionStoreRequestOnAConnectionNoClientOwnsEndsAtTheDrop(t *testing
 		consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatalf("create the selection bucket: %v", err)
 	}
-	// The admin, straight on the server, sees the read's stream message get arrive.
 	arrived := make(chan struct{}, 1)
 	if _, err := admin.Subscribe(jsAPI("STREAM.MSG.GET", "KV_"+consumernames.SessionBucket), func(*nats.Msg) {
 		select {
@@ -59,9 +58,6 @@ func TestASelectionStoreRequestOnAConnectionNoClientOwnsEndsAtTheDrop(t *testing
 	}
 	store := consumernames.NewKVStore(ConnRequester{Conn: conn})
 	report := watchDropReport(t, conn)
-	// The read's bound is the shared wait's, not a span of the row's own: the row waits for the
-	// read to reach the server before it cuts, which a loaded machine can delay, and a read whose
-	// bound ended first would answer that end, not the loss.
 	ctx := testwait.Context(t)
 	proxy.FreezeServerReplies()
 	answered := make(chan jetStreamPlaceAnswer, 1)

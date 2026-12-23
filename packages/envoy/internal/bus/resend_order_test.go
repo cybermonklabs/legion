@@ -142,7 +142,6 @@ func TestAPullTheDropEndedIsSentAgainOnlyOnceItsConnectionIsBack(t *testing.T) {
 		t.Fatalf("connect the session consumers through the relays: %v", err)
 	}
 	t.Cleanup(consumers.Close)
-	// Cleanups run last-registered first, so a held link is let go before the clients close.
 	t.Cleanup(proxy.Restore)
 	t.Cleanup(hold.Restore)
 	waits := newNextWaits()

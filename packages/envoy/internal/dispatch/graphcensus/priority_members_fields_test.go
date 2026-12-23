@@ -18,23 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The issue fields priority_members stores on each row (migrations 20261206010100 to
-// 20261206010102, and the rank and creation time of 20261206095642 to 20261206095644): the
-// triggers keep them in the transaction of each write, the fills write them into the rows stored
-// before, and the census names a row whose fields are not its issue's.
-
-// firstPriorityMembersFieldsMigration is the first of the stored fields' three migrations,
-// 20261206010100 to 20261206010102.
 const firstPriorityMembersFieldsMigration = 20261206010100
 
-// priorityMembersFieldsFillWaitingLine is the line FillPriorityMembersFields logs once, when it
-// begins to wait for the transactions older than its migration: the text of the store package's
-// constant of the same name.
 const priorityMembersFieldsFillWaitingLine = "dispatch: the priority_members fields fill is waiting for transactions older than the migration"
 
-// requireStoredFields stops the test unless issueKey has rows rows in priority_members and each
-// stores the issue's values as the issue holds them now (PriorityMemberFields), so a census that
-// reads no difference is not one over an issue with no row.
 func requireStoredFields(t *testing.T, database *store.Store, issueKey string, rows int, stage string) {
 	t.Helper()
 	read, err := database.Pool.Query(context.Background(), `
@@ -67,7 +54,6 @@ func requireStoredFields(t *testing.T, database *store.Store, issueKey string, r
 	}
 }
 
-// execIssues runs one write of issues on the pool, outside any transaction of the test's.
 func execIssues(t *testing.T, database *store.Store, what, sql string, args ...any) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), sql, args...); err != nil {
@@ -128,7 +114,6 @@ func TestPriorityMembersKeepTheirIssueFieldsAfterEveryWriteKind(t *testing.T) {
 		requireStoredFields(t, database, child, 1, "after "+write.what)
 	}
 
-	// A new issue under a priority, in flight, claimed and closed at its insert.
 	execIssues(t, database, "insert an issue under the child", `
 		insert into issues (key, project_key, number, title, parent_key, status, claimed_by, claimed_at, closed_at, created_by, rank)
 		values ('FLD-4', 'FLD', 4, 'New under the child', $1, 'needs_review', '{"kind":"user","id":"alice"}', now(), now(),
@@ -136,8 +121,6 @@ func TestPriorityMembersKeepTheirIssueFieldsAfterEveryWriteKind(t *testing.T) {
 	requirePriorityMembersEqual(t, database, "after a new issue under a priority")
 	requireStoredFields(t, database, "FLD-4", 1, "after a new issue under a priority")
 
-	// A parent move: the child and its own child move from root's tree, which advances fld-alpha,
-	// into other's, which advances fld-beta.
 	reparentIssue(t, database, child, &other)
 	requirePriorityMembersEqual(t, database, "after a parent move")
 	requireStoredFields(t, database, child, 1, "after a parent move")
@@ -146,7 +129,6 @@ func TestPriorityMembersKeepTheirIssueFieldsAfterEveryWriteKind(t *testing.T) {
 		t.Fatalf("after a parent move: %s has no row of fld-beta", child)
 	}
 
-	// A parent move and a status move of the same issue in one transaction fire both triggers.
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin a move and a status move: %v", err)
@@ -166,7 +148,6 @@ func TestPriorityMembersKeepTheirIssueFieldsAfterEveryWriteKind(t *testing.T) {
 	requirePriorityMembersEqual(t, database, "after a parent move and a status move in one transaction")
 	requireStoredFields(t, database, child, 1, "after a parent move and a status move in one transaction")
 
-	// A priority tuple added and removed: the rows it adds take their fields from the issue.
 	writeAdvance(t, database, child, "fld-beta", true)
 	requirePriorityMembersEqual(t, database, "after a tuple added")
 	requireStoredFields(t, database, child, 2, "after a tuple added")
@@ -175,8 +156,6 @@ func TestPriorityMembersKeepTheirIssueFieldsAfterEveryWriteKind(t *testing.T) {
 	requirePriorityMembersEqual(t, database, "after a tuple removed")
 	requireStoredFields(t, database, child, 1, "after a tuple removed")
 
-	// A field written under REPEATABLE READ is refused at its commit, naming READ COMMITTED, as
-	// the recompute refuses a parent move there.
 	rrStatus, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		t.Fatalf("begin a repeatable-read status move: %v", err)
@@ -191,9 +170,6 @@ func TestPriorityMembersKeepTheirIssueFieldsAfterEveryWriteKind(t *testing.T) {
 	}
 	requirePriorityMembersEqual(t, database, "after a refused REPEATABLE READ status move")
 
-	// An event append's update of issues moves last_seq and the pair, so it fires the pair's
-	// trigger: under READ COMMITTED its rows take the append's pair at its commit, and under
-	// REPEATABLE READ its commit is refused naming READ COMMITTED.
 	execIssues(t, database, "an event append", `
 		update issues set last_seq = last_seq + 1, last_event_at = now(), last_event_at_seq = last_seq + 1, updated_at = now()
 		where key = $1`, child)
@@ -213,8 +189,6 @@ func TestPriorityMembersKeepTheirIssueFieldsAfterEveryWriteKind(t *testing.T) {
 	if err == nil || !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), "READ COMMITTED") {
 		t.Fatalf("commit an event append under REPEATABLE READ = %v, want SQLSTATE %s naming READ COMMITTED", err, pgerrcode.ObjectNotInPrerequisiteState)
 	}
-	// An update that names no value the table stores fires no trigger and commits under
-	// REPEATABLE READ.
 	rrTouch, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		t.Fatalf("begin a repeatable-read update of updated_at: %v", err)
@@ -292,8 +266,6 @@ func TestPriorityMembersFieldsFillWritesTheRowsStoredBeforeItsMigration(t *testi
 	seedPriorityProject(t, database, "FILF")
 	createPriorityNode(t, database, "filf-p1")
 	createPriorityNode(t, database, "filf-p2")
-	// 1,200 issues in trees four levels deep, a third of them in flight and a tenth of those
-	// claimed, and 60 relations: their rows take more than two batches of the fill below.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into issues (key, project_key, number, title, parent_key, status, claimed_by, claimed_at, created_by, rank)
 		select 'FILF-' || lpad(n::text, 4, '0'),
@@ -413,12 +385,6 @@ func TestPriorityMembersFieldsFillWritesTheRowsStoredBeforeItsMigration(t *testi
 	t.Logf("after the fill: table=%d walk=%d fields_differing=%d", report.TableCount, report.WalkCount, report.FieldsDiffering)
 }
 
-// fillPriorityMembersOrder runs the fill of the rank and the creation time priority_members stores
-// (store.FillPriorityMembersOrder) and stops the test unless it then reads done: a row written
-// before 20261206095642 holds the two null until it runs, which the census reads as a row whose
-// fields are not its issue's. Its record's migration_xid is set below every transaction first,
-// since what this package's tests hold is the fields fill's wait, not this one's, and the wait
-// counts the transactions of every database on the server.
 func fillPriorityMembersOrder(t *testing.T, database *store.Store, stage string) {
 	t.Helper()
 	ctx := context.Background()
@@ -472,7 +438,6 @@ func TestADeletedIssueLeavesNoRowOfPriorityMembers(t *testing.T) {
 	requirePriorityMembersEqual(t, database, "after the deletes")
 }
 
-// rowsOfGoneIssues counts the rows of priority_members whose issue is gone.
 func rowsOfGoneIssues(t *testing.T, database *store.Store, stage string) int {
 	t.Helper()
 	var rows int

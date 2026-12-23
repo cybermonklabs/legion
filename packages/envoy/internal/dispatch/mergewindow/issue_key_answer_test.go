@@ -14,17 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
-// The window reads a pull request's issue in one of two ways: from the head row the attribution
-// writes (delivery.Attributor.LoadWindowSnapshot), or, in a repository where the merge bot reads
-// claims, from the pull request's explicit claim (LoadEveryWindowSnapshot, through the claims
-// resolver merge_bot_claimed_issue). Its check is public, so in both ways a key that names no
-// issue and a key of an issue the pull request's repository does not hold must give one answer:
-// the same issue, or none, and the same check, byte for byte. Only an issue's exact external link
-// to the pull request attributes it to an issue of another repository.
-//
-// ACME-1 resolves to the pull request's repository. OTHER-7, where a case writes it, is an issue
-// of a private project whose default repository is another one.
-
 const (
 	keyAnswerOwn       = "ACME-1"
 	keyAnswerOther     = "OTHER-7"
@@ -32,8 +21,6 @@ const (
 	keyAnswerHead      = "<head>"
 )
 
-// keyAnswerRig is the window over pull request #1 of mergewindowtest.Repo in one of the two ways
-// (claims), with the merge bot's view of it where it reads claims (newVerdictRig).
 type keyAnswerRig struct {
 	*verdictRig
 	claims bool
@@ -57,23 +44,15 @@ func newKeyAnswerRig(t *testing.T, claims bool) *keyAnswerRig {
 	return &keyAnswerRig{verdictRig: r, claims: claims}
 }
 
-// other writes OTHER-7, the issue of another repository's private project.
 func (r *keyAnswerRig) other() {
 	r.issue(keyAnswerOther, "OTHER", 1, "B")
 }
 
-// keyAnswerPull is what #1 says of itself: its branch, title, body and commit messages, which the
-// attribution reads, the key its body's standalone Dispatch line claims ("" for none), which the
-// claims read, and the issue whose exact external link is its URL ("" for none), which both read.
 type keyAnswerPull struct {
 	branch, title, body, claim, linkedBy string
 	commits                              []string
 }
 
-// open opens #1 as pull says, approved at a head whose checks passed and which GitHub answers
-// mergeable. The attribution then reads it from GitHub (RefreshPullRequestHead), and where the
-// window reads claims, the claim of its body is stored at the head row that read wrote, as the
-// merge bot's read of the body stores it.
 func (r *keyAnswerRig) open(t *testing.T, pull keyAnswerPull) {
 	t.Helper()
 	r.head = r.h.Commit(r.base, "#1 edits s.txt", map[string]string{"s.txt": "#1\n"})
@@ -95,8 +74,6 @@ func (r *keyAnswerRig) open(t *testing.T, pull keyAnswerPull) {
 	}
 }
 
-// attribute is the attribution's read of #1 from GitHub, as the reconcile's refresh of a head row
-// makes it.
 func (r *keyAnswerRig) attribute(t *testing.T) {
 	t.Helper()
 	if err := delivery.NewAttributor().RefreshPullRequestHead(t.Context(), r.h.Store.Pool, r.h.GitHubClient(), nil, nil,
@@ -105,11 +82,6 @@ func (r *keyAnswerRig) attribute(t *testing.T) {
 	}
 }
 
-// keyAnswer is what one pass answered of #1: where the window reads the attribution, the issue its
-// head row names ("" for none; the claims read ranks by the claim, not the head row); the rank the
-// window read for it; the merge bot's readiness of it where the window reads claims; and the check
-// posted last at its head, with that head written as keyAnswerHead: each rig makes its commit at
-// the second it runs, so two rigs' heads differ.
 type keyAnswer struct {
 	headIssue string
 	rank      mergewindow.DeliveryRank
@@ -117,7 +89,6 @@ type keyAnswer struct {
 	run       mergewindowtest.PostedCheckRun
 }
 
-// pass reads GitHub and runs one pass of the evaluator, and answers what that pass answered of #1.
 func (r *keyAnswerRig) pass(t *testing.T) keyAnswer {
 	t.Helper()
 	r.verdictRig.pass(true)
@@ -152,8 +123,6 @@ func (r *keyAnswerRig) pass(t *testing.T) keyAnswer {
 	return answer
 }
 
-// rankFacts is what a rank says of a pull request's issue, without the times its issues were made
-// at, which two databases do not share.
 type rankFacts struct {
 	known, hasIssue                   bool
 	unread, issue, project, boardRank string
@@ -163,8 +132,6 @@ func rankFactsOf(r mergewindow.DeliveryRank) rankFacts {
 	return rankFacts{known: r.Known, hasIssue: r.HasIssue, unread: r.Unread, issue: r.IssueKey, project: r.Project, boardRank: r.BoardRank}
 }
 
-// requireSameAnswer fails the test unless the two answers credit the same issue, read the same
-// rank and readiness, and post the same check, byte for byte but for the rig's own head.
 func requireSameAnswer(t *testing.T, missing, hidden keyAnswer) {
 	t.Helper()
 	if missing.headIssue != hidden.headIssue {
@@ -191,7 +158,6 @@ func requireSameAnswer(t *testing.T, missing, hidden keyAnswer) {
 	}
 }
 
-// keyAnswerModes are the two ways the window reads a pull request's issue.
 var keyAnswerModes = []struct {
 	name   string
 	claims bool

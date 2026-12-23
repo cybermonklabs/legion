@@ -36,28 +36,13 @@ func mintBlockID() string {
 	return mint()
 }
 
-// blockIDEntropy is the random bytes ids are minted from, read from crypto/rand a block at a time.
-// The kernel is asked once per read, and a write mints an id for every block that names none: a
-// document of 8,000 list items spent about half its parse inside sixteen-byte reads, one per item
-// (the plain list of heavy_bodies_test.go). Every id still comes from those bytes alone, 122 of
-// them as a version 4 UUID holds.
-//
-// google/uuid's own EnableRandPool buffers the same way, and this reader exists instead of it
-// because that switch is process-wide and, as its doc says, "not thread-safe and should only be
-// called when there is no possibility that New or any other UUID Version 4 generation function
-// will be called concurrently": the server mints version 4 UUIDs from other goroutines while a
-// document is parsed (a process id in dispatch/processes, a suggestion row's in dispatch/api), so
-// there is no moment at which it may be turned on. This reader is handed to one call site
-// instead, and the buffer it draws from is this package's own.
 var blockIDEntropy blockIDBytes
 
 const blockIDEntropyIDs = 256
 
 type blockIDBytes struct {
 	sync.Mutex
-	bytes [blockIDEntropyIDs * len(uuid.UUID{})]byte
-	// unread is how many bytes at the end of the buffer no id has taken yet: zero before the
-	// first id of the process, and again once a block of them is spent.
+	bytes  [blockIDEntropyIDs * len(uuid.UUID{})]byte
 	unread int
 }
 
@@ -158,7 +143,6 @@ func EnsureBlockIDsCount(tree *Node) (stamped int) {
 	return ensureBlockIDs(tree, mintBlockID)
 }
 
-// ensureBlockIDs is EnsureBlockIDsCount with mint minting every id it stamps.
 func ensureBlockIDs(tree *Node, mint func() string) (stamped int) {
 	seen := make(map[string]struct{})
 	Walk(tree, func(node *Node) bool {
@@ -186,13 +170,6 @@ func ensureBlockIDs(tree *Node, mint func() string) (stamped int) {
 	return stamped
 }
 
-// storedBlockID is node's block id, and whether it has one an ask row or an anchor can store: any
-// text but the empty string and one holding U+0000, which PostgreSQL's text cannot hold. A
-// browser's update can set any string, so such an id is minted again as a missing one is. Every
-// other id stays: the browser editor keeps whatever a pasted typed block's `#id` names up to a
-// quote, `#`, `.`, `<`, `=`, `>`, a backtick, `}` or whitespace (`q:1`, `décision`), and an ask row
-// or anchor stored under such an id is found by it. A typed block's markdown writes any such id so
-// that it reads back (TypedBlockIDAttribute).
 func storedBlockID(node *Node) (string, bool) {
 	id := node.ID()
 	return id, id != "" && strings.IndexByte(id, 0) < 0

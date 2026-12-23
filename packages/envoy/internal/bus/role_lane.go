@@ -33,8 +33,6 @@ const (
 	RoleLanePendingBytes = 1 << 30
 )
 
-// errRoleLaneRefused is wrapped by openRoleLane's error when the server refused the role-lane
-// subscription in the queue group it asked for.
 var errRoleLaneRefused = errors.New("bus: NATS refused the role-lane subscription")
 
 // ConnectRoleLane opens the listener's role lane: a Client of its own, named "envoy-role-lane"
@@ -60,8 +58,6 @@ var errRoleLaneRefused = errors.New("bus: NATS refused the role-lane subscriptio
 // would.
 func ConnectRoleLane(urls []string, machineID string, handler nats.MsgHandler, options ...ConnectOption) (*Client, string, error) {
 	queues := []string{RoleLaneQueue, ListenerQueue(machineID)}
-	// The options are read once here: openRoleLane reads them again for the client it builds, and
-	// the refusal below is logged before there is a client to read a logger from.
 	logger := parseConnectOptions(options).logger
 	client, err := openRoleLane(urls, RoleLaneQueue, handler, options)
 	if err == nil {
@@ -83,10 +79,6 @@ func ConnectRoleLane(urls []string, machineID string, handler nats.MsgHandler, o
 	return client, queue, nil
 }
 
-// openRoleLane connects a role-lane client and subscribes it in queue (ConnectRoleLane). A refusal
-// of that very subscription wraps errRoleLaneRefused; any other error the connection recorded by
-// the flush is returned as it is. The flush waits up to the client's request wait, nats.go's 10 s
-// for a client that set none (flushWithinRequestWait). The client is closed on every error.
 func openRoleLane(urls []string, queue string, handler nats.MsgHandler, options []ConnectOption) (*Client, error) {
 	client, err := Connect(urls, append([]ConnectOption{WithName("envoy-role-lane")}, options...)...)
 	if err != nil {

@@ -1,18 +1,6 @@
 # shellcheck shell=bash
-# packages/envoy/scripts/lib/daemon-release-gate-cases-developer-box-surfaces.sh
-#
-# The --clients scenarios for developer-box paths the gate cannot read. daemon-release-gate.test.sh
-# sources this file through its group runner after the harness and the client fixtures
-# (daemon-release-gate-fixtures-clients.sh). Do not run this file on its own.
 # shellcheck disable=SC2154 # every variable read here is set by the harness or the test that sources this file
 
-# The gate sends path questions and Python program arguments over the reader's pipe, so a launcher
-# such as a mise shim cannot change those arguments. jq still gets paths as command-line arguments.
-# A launcher can replace non-UTF-8 bytes in those paths or in the Python reader's startup path
-# with U+FFFD. The gate refuses non-UTF-8 names by their bytes. The cases use a python3 launcher
-# that changes arguments like the shim under C.UTF-8, and also test a profile under strict UTF-8
-# output. Each fixture holds an install that shuts or refuses the gate when read. A profile with
-# a UTF-8 name is read as any other, even when Python decodes the name in an ASCII locale.
 mangling_bin="${temporary_dir}/mangling-python"
 mkdir -p "$mangling_bin"
 quoted_python=$(printf %q "$(python3 -c 'import sys; print(sys.executable)')")
@@ -42,7 +30,6 @@ for row in profile:mangling profile:strict home:mangling dotfiles:mangling claud
       want="UNKNOWN: dotfiles omp/plugins/package.json: cannot tell whether @sjawhar/pi-envoy is installed: $home/.omp/profiles/work\\xff: the profile's name is no UTF-8"
       ;;
     home)
-      # The dotfiles are elsewhere, so only the paths under HOME change: ~/.claude records claude-envoy.
       mv "$home/.dotfiles" "${case_root}/box-dotfiles"
       ln -sfn "${case_root}/box-dotfiles/omp/plugins" "$home/.omp/plugins"
       mkdir -p "$home/.claude/plugins"
@@ -53,7 +40,6 @@ for row in profile:mangling profile:strict home:mangling dotfiles:mangling claud
       want="UNKNOWN: dotfiles: HOME is no UTF-8, so "
       ;;
     dotfiles)
-      # The dotfiles' Claude Code configuration holds a copy behind the commit.
       claude_install 3.3.0 3.3.0
       mv "$home/.dotfiles" "${case_root}/$(printf 'dot\377files')"
       sed -i "s|$home/.dotfiles|${case_root}/$(printf 'dot\377files')|" "${case_root}/$(printf 'dot\377files')/.claude/plugins/installed_plugins.json"
@@ -86,10 +72,6 @@ run_gate LC_ALL=C PYTHONUTF8=0 PYTHONCOERCECLOCALE=0 -- --clients "$commit"
 check "exits 0, the copy being the dotfiles' own" "$(is "$status" 0)"
 check "the verdict is GATE OPEN" "$(last_line_is "GATE OPEN")"
 
-# The same profile under the same Python, holding a copy of its own: the gate reads a profile by
-# the bytes of its name, so that copy is one outside the dotfiles, UNKNOWN by name. A reader that
-# hands the name back as other text (`caf\udcc3\udca9` in place of its two UTF-8 bytes) finds no
-# profile at that path and opens the gate, as the row above opens it.
 echo "case: --clients, a UTF-8 profile holding its own copy, read by a Python whose locale is ASCII"
 box_case box-utf8-profile-own-copy-ascii-python
 at="${case_root}/home/.omp/profiles/$(printf 'caf\303\251')/plugins/node_modules/@sjawhar/pi-envoy"
@@ -100,9 +82,6 @@ check "refuses UNKNOWN naming the profile's tree as one outside the dotfiles" \
   "$(grep -qF "UNKNOWN: dotfiles omp/plugins/package.json: @sjawhar/pi-envoy is installed outside ${case_root}/home/.dotfiles, in ${case_root}/home/.omp/profiles/caf" "$out" && echo true || echo false)"
 check "the verdict is UNKNOWN, never GATE OPEN" "$(last_line_is "UNKNOWN")"
 
-# Something the gate cannot tell is there or not is never read as not there: a directory it may
-# not search or list, and a link along the way whose target is gone, each hide an install that would
-# shut the gate. Each fixture holds one, and each readable control beside it shuts or refuses.
 for shape in package-parent claude-record-parent outside-claude profiles omp-tree claude-parent; do
   echo "case: --clients, a surface the gate cannot tell is there (${shape})"
   box_case "box-unseen-${shape}"
@@ -156,9 +135,6 @@ for shape in package-parent claude-record-parent outside-claude profiles omp-tre
   check "the verdict is UNKNOWN, never GATE OPEN" "$(last_line_is "UNKNOWN")"
 done
 
-# Two surfaces hidden at once, the profiles directory and the dotfiles' @sjawhar directory, which
-# ~/.omp/plugins links to: a profiles directory the gate cannot list still leaves it ~/.omp/plugins
-# to read, so the one UNKNOWN line names both, and the operator sees every surface to fix at once.
 echo "case: --clients, the profiles and ~/.omp/plugins' copy both hidden"
 box_case box-unseen-profiles-and-plugins
 home="${case_root}/home"
@@ -171,8 +147,6 @@ check "refuses UNKNOWN naming the unlisted profiles and ~/.omp/plugins' copy in 
   "$(grep -qF "$home/.omp/profiles cannot be listed: Permission denied, $home/.omp/plugins/node_modules/@sjawhar/pi-envoy: Permission denied" "$out" && echo true || echo false)"
 check "the verdict is UNKNOWN, never GATE OPEN" "$(last_line_is "UNKNOWN")"
 
-# A plugin name the gate cannot read, a tab in it among them, is refused whole: the record's fields
-# are never shifted into one another.
 echo "case: --clients, a Claude Code record whose plugin name holds a tab"
 box_case box-claude-key-tab
 claude_install 4.0.0 1.0.0
@@ -195,10 +169,6 @@ check "still reads the images" \
   "$(grep -q '^PASS: LINUX image (pi-envoy and claude-envoy) runs ' "$out" && echo true || echo false)"
 check "the verdict is the last line" "$(last_line_is "UNKNOWN")"
 
-# The gate's python3 reader can end before it answers, as an out-of-memory kill ends it, and the
-# gate reads no silence as an answer: each question it then asks is UNKNOWN by name. Here the reader
-# ends when it is asked whether the dotfiles' own pi-envoy, a directory and no link, resolves. No pin
-# shut the gate, so the run ends UNKNOWN, never with the GATE SHUT status and no verdict line.
 ending_bin="${temporary_dir}/ending-python"
 mkdir -p "$ending_bin"
 real_python=$(python3 -c 'import sys; print(sys.executable)')
@@ -228,9 +198,6 @@ check "refuses UNKNOWN naming the reader that did not answer" \
   "$(grep -q '^UNKNOWN: .*reader did not answer' "$out" && echo true || echo false)"
 check "the verdict is UNKNOWN, never GATE SHUT or no verdict at all" "$(last_line_is "UNKNOWN")"
 
-# A PYTHONIOENCODING that names no codec stops python3 before it reads a line, so the reader never
-# answers: each question is UNKNOWN by name, and python3's own error, which says why, goes to the
-# gate's stderr rather than away with the reader.
 echo "case: --clients, a python3 reader that cannot start"
 box_case box-reader-cannot-start
 run_gate PYTHONIOENCODING=no-such-codec -- --clients "$commit"
@@ -241,7 +208,6 @@ check "prints python3's own error on stderr" \
   "$(grep -qxF 'LookupError: unknown encoding: no-such-codec' "$err" && echo true || echo false)"
 check "the verdict is UNKNOWN" "$(last_line_is "UNKNOWN")"
 
-# The gate waits for its python3 reader even when the launcher takes longer to exit.
 waiting_bin="${temporary_dir}/waiting-python"
 mkdir -p "$waiting_bin"
 fake "$waiting_bin/python3" <<'EOF'

@@ -1,43 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/judge-check.test.sh
-#
-# Proves, with no stack, no broker build and no Postgres, how judge-check.sh and
-# proxy-chain-check.sh start the stack and a broker of their own (lib/check-stack.sh, which both
-# source), the one helper they, airlock-check.sh and dev-stack.sh start a process with
-# (lib/exec-env.sh's exec_with_env), and how judge-check.sh says a run's result:
-#   (a) start_extra_broker gives the broker exactly the stack broker's environment and the
-#       overrides it names, copied from a stand-in stack broker whose BROKER_DATABASE_URL holds a
-#       password, and that password is in no process's arguments: not the broker's own, and not
-#       those of any env the start ran, which a recording env first on PATH would show (env -i
-#       once carried every setting there);
-#   (b) a readonly variable the starting shell exports reaches the started program no more: no
-#       unset removes it, and exec_with_env takes off its export instead;
-#   (c) a start that names a readonly variable among its settings is refused, naming the variable,
-#       and runs nothing, in a subshell that keeps set -e as the callers' do;
-#   (d) a stack broker whose environment holds SHELLOPTS and BASHOPTS, bash's own readonly
-#       variables, still gives an extra broker that starts, holding neither;
-#   (e) under bash -x, broker_env_of and with_broker_env trace nothing of what they copy;
-#   (f) stack_start passes its options to dev-airlock.sh and reads its banner: every export, each
-#       broker's API and proxy address, pid and log, and the broker binary. The banner readers also
-#       decode with readonly caller globals without diagnostics;
-#   (h) judge-check.sh's report says UNKNOWN, and fails, when the run evaluated no property, and
-#       counts a run with one property failing as failed;
-#   (i) log_records returns the complete JSON lines of its named message alone, omits malformed
-#       lines and answers one empty array for a missing log;
-#   (j) k10's control tree (k10_control_tree), made from this module's own load.go, differs from it
-#       by the policy loader's read of the judge tag alone, and k10's control (k10_tag_control)
-#       builds its broker in that copy. For a tree with no such read to take out, or one whose read
-#       the edit does not match, the control reports UNKNOWN and builds nothing;
-#   (k) page_of and post_decision send every signed scope_digest from the page.
-#       The stand-in refuses a missing digest with 403 PAGE_TOKEN_INVALID;
-#   (l) k10's assertion for its withheld case (k10_withheld_handed_over) passes the outcome the
-#       broker gives a request whose name is withheld from the session: the judge's withheld check
-#       stops the run before the model is asked, and the judge settles no withheld name, so the
-#       refusal that check ends the run with writes nothing and the request goes to its person. It
-#       fails that refusal committed as a denial, a request the run never handed over, and a
-#       request the model was asked about.
-# The lib is sourced into this shell, each other function is read out of the script that defines
-# it, and all of them run here. Needs bash, jq, perl and Linux's /proc.
 set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/judge-check-test.XXXXXX")"
@@ -45,7 +6,7 @@ stand_in=""
 page_stand=""
 trap '[[ -z "$stand_in" ]] || kill "$stand_in" 2>/dev/null || true; [[ -z "$page_stand" ]] || kill "$page_stand" 2>/dev/null || true; rm -rf "$work"' EXIT
 failed=0
-check() { # <label> <command>...
+check() {
   local label="$1"
   shift
   if "$@"; then
@@ -64,9 +25,6 @@ CHECK_NAME=judge-check
 # shellcheck source-path=SCRIPTDIR source=lib/check-stack.sh
 . "$script_dir/lib/check-stack.sh"
 
-# --- (i) log_records. ---
-# log_records is the one JSON-lines reader every shared helper and proxy-chain check takes.
-# A malformed line is ignored, and only the named message reaches its caller.
 cat >"$work/log-records.log" <<'EOF'
 {"message":"broker listening","addr":"127.0.0.1:1"}
 not JSON
@@ -85,7 +43,6 @@ log_records_missing_is_one_empty_array() {
 }
 check "log_records reads a missing log as one empty array" log_records_missing_is_one_empty_array
 
-# --- (a) start_extra_broker, on a stand-in stack broker whose database URL holds a password. ---
 mkdir -p "$work/bin"
 real_env="$(command -v env)"
 cat >"$work/bin/env" <<EOF
@@ -102,12 +59,9 @@ echo '{"message":"airlock proxy listening","addr":"127.0.0.1:2"}'
 exec sleep 60
 EOF
 chmod +x "$work/bin/env" "$work/broker"
-# The stand-in's environment is exactly these three; the real env starts it, not the recording one.
 "$real_env" -i PATH="$work/bin:/usr/bin:/bin" BROKER_DATABASE_URL='postgres://broker:not-a-secret@127.0.0.1:5999/db' \
   STAND_IN=1 sleep 60 &
 stand_in=$!
-# broker_env reads the stand-in's environment once it is sleep's, not env's before it execs sleep;
-# a stand-in that is not sleep by the end of the wait ends the test, naming what it is.
 stand_in_cmdline() { tr '\0' ' ' <"/proc/$stand_in/cmdline" 2>/dev/null; }
 for _ in $(seq 1 50); do
   [[ "$(stand_in_cmdline)" == sleep* ]] && break
@@ -134,10 +88,6 @@ check "the shared extra broker start gives the broker exactly the stack broker's
 check "the shared extra broker start answers the addresses, the log and the pid of the broker it started" \
   test "${EXTRA_API_ADDR:-} ${EXTRA_PROXY_ADDR:-} ${EXTRA_LOG:-} ${EXTRA_PID:-}" = "127.0.0.1:1 127.0.0.1:2 $work/broker-test.log ${EXTRA_BROKER_PIDS[0]:-none}"
 
-# --- (b) and (c) exec_with_env and a readonly variable of the starting shell, each run in a
-# subshell of its own in the background, as its callers run it: `( exec_with_env ... ) >log &`.
-# That subshell keeps this test's set -e, as theirs keep their scripts'; a command substitution
-# would drop it, and with it the way a failed assignment ends the shell. ---
 (
   export JUDGE_CHECK_TEST_READONLY=not-a-secret-readonly
   readonly JUDGE_CHECK_TEST_READONLY
@@ -160,9 +110,6 @@ check "a start that names a readonly variable among its settings is refused with
   test "$refused_status:$refused_said" = "2:${0##*/}: refused to start ${real_env}: JUDGE_CHECK_TEST_NAMED is readonly in this shell, so it cannot take the value the start gives it"
 [[ "$refused_status" -eq 2 ]] || printf 'the start exited %s, saying: %s\n' "$refused_status" "$refused_said"
 
-# --- (d) A stack broker started from a shell that exported SHELLOPTS and BASHOPTS carries both,
-# bash's own readonly variables; broker_env_of leaves them out of the copy, so judge-check's extra
-# broker still starts, as env -i once started it. ---
 "$real_env" -i PATH="$work/bin:/usr/bin:/bin" SHELLOPTS=braceexpand:hashall:interactive-comments \
   BASHOPTS=checkwinsize BROKER_DATABASE_URL='postgres://broker:not-a-secret@127.0.0.1:5999/db' sleep 60 &
 shellopts_stand_in=$!
@@ -187,8 +134,6 @@ if [[ "${shellopts_status}:${shellopts_copied}" != "0:0" ]]; then
   cat "$work/shellopts.out" "$work/broker-shellopts.log" 2>/dev/null || true
 fi
 
-# --- (e) Under bash -x, broker_env_of and with_broker_env trace nothing of the environment they
-# copy: the stand-in stack broker of (a), still running, holds the password in its database URL. ---
 cat >"$work/trace-caller" <<'EOF'
 . "$EXEC_ENV_LIB"
 broker_env_of "$TRACE_STAND_IN"
@@ -201,9 +146,6 @@ check "under bash -x, broker_env_of and with_broker_env trace no line holding a 
   test -z "$traced"
 [[ -z "$traced" ]] || printf 'trace lines holding the password: %s\n' "$traced"
 
-# --- (f) stack_start, on a stand-in dev-airlock.sh that prints the banners' shape: a process's own
-# line that looks like an export, dev-broker.sh's banner, the airlock's ready line, two brokers and
-# the airlock's own exports, then waits as the real one waits. ---
 mkdir -p "$work/stack-scripts"
 cat >"$work/stack-scripts/dev-airlock.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -229,8 +171,6 @@ stack_start --one-broker --judge-skip-checks
 kill "$STACK_PID" 2>/dev/null || true
 check "stack_start passes its options to dev-airlock.sh" \
   test "$(cat "$work/stack-scripts/options" 2>/dev/null)" = "options: --one-broker --judge-skip-checks"
-# Each list is joined with "|" and counted, so a reader that split a log path at its space into two
-# entries, which a join with spaces would read back unchanged, fails here.
 # shellcheck disable=SC2031 # stack_start set BROKER_PIDS in this shell; (d)'s was its subshell's
 stack_read="$(IFS='|'; echo "${#BROKER_API_ADDRS[@]} ${BROKER_API_ADDRS[*]}/${#BROKER_PROXY_ADDRS[@]} ${BROKER_PROXY_ADDRS[*]}/${#BROKER_PIDS[@]} ${BROKER_PIDS[*]}/${#BROKER_LOGS[@]} ${BROKER_LOGS[*]}/$BROKER_BIN")"
 check "stack_start reads each broker's API and proxy address, pid and log, a log path with a space whole, and the broker binary" \
@@ -243,7 +183,6 @@ check "stack_start reads each banner from its own block, so an export line a pro
 
 banner_reads_with_readonly_globals() {
   (
-    # These are globals in this subshell, not locals that the readers could shadow.
     # shellcheck disable=SC2034 # every name guards against a collision in the sourced readers
     readonly block=caller-block lines=caller-lines log=caller-log name=caller-name word=caller-word \
       suffix=caller-suffix inner=caller-inner stripped=caller-stripped exports=caller-exports \
@@ -263,10 +202,7 @@ check "banner readers decode with readonly caller globals and emit no diagnostic
   banner_reads_with_readonly_globals
 [[ ! -s "$work/banner-readonly.err" ]] || cat "$work/banner-readonly.err"
 
-# --- (h) judge-check.sh's result: a run that asserted nothing proved nothing. Its pass, fail,
-# assert and report are read out of the script and run in a subshell, apart from this test's
-# own. ---
-judge_report() { # <assert status>...: report's exit status and its last line
+judge_report() {
   (
     for name in pass fail assert report; do
       definition="$(sed -n "/^${name}() {/,/^}/p" "$script_dir/judge-check.sh")"
@@ -289,12 +225,6 @@ check "judge-check.sh's report fails a run with one property of two failing" \
   test "$(judge_report 0 1)" = "1:check test: failed (1 of 2)"
 check "judge-check.sh's report passes a run whose every property passed" \
   test "$(judge_report 0 0)" = "0:check test: passed"
-# --- (j) k10's control: the tree k10_control_tree makes and the guard k10_tag_control keeps, on three
-# fixture modules. One holds this module's own internal/cipher/policy/load.go, so a change to the
-# loader's read of the judge tag that the control's edit no longer matches fails here, and not in
-# a run of k10 by hand. One holds a load.go with no read of the tag, and one a load.go whose read
-# the edit does not match. The stand-in go records the directory it was started in and how often
-# that tree's load.go reads the tag, and fails the build, so no case goes on to start a broker. ---
 for function in k10_control_tree k10_tag_control; do
   definition="$(sed -n "/^${function}() {/,/^}/p" "$script_dir/judge-check.sh")"
   [[ -n "$definition" ]] || { printf 'FAIL: judge-check.sh defines no %s()\n' "$function"; exit 1; }
@@ -323,7 +253,7 @@ takes_out_the_read_alone() {
 check "k10's control tree takes the loader's read of the judge tag out of this module's load.go, five lines and nothing else, and leaves the source as it was" \
   takes_out_the_read_alone
 takes_out_the_read_alone || printf 'k10_control_tree answered %s; the copy lost:\n%s\nand gained %s line(s)\n' "$tree_status" "$removed" "$added"
-control_run() { # <module>: the control lines k10_tag_control wrote, after a run of it on module
+control_run() {
   rm -f "$work/control-go-ran" "$work/control-said"
   rm -rf "$work/control-work"
   mkdir -p "$work/control-work"
@@ -350,14 +280,6 @@ check "k10's control builds its broker in its own copy of the tree, whose load.g
   test "$built_in" = "$work/control-work/k10-control-src 0"
 [[ "$built_in" == "$work/control-work/k10-control-src 0" ]] || printf 'the stand-in go ran as [%s]; the control said: %s\n' "$built_in" "$said"
 
-# --- (k) page_of and post_decision against a stand-in approval page with two
-# record=digest fields. Each signed digest must come back as printed or the
-# answer is 403 PAGE_TOKEN_INVALID and nothing is decided.
-# JUDGE_CHECK_TEST_PAGE_OF, when set, names a file holding another page_of to run in its place.
-# The stand-in appends each POST's record to posts, and while its mode file reads "stale" answers
-# every POST 503 with the page's POLICY_STALE words, as a broker process behind the committed
-# policy revision does: post_decision names it, records the record once for the run's verdict,
-# which policy_stale_decisions fails naming POLICY_STALE, and posts nothing again. ---
 for function in page_of post_decision; do
   definition="$(sed -n "/^${function}() {/,/^}/p" "$script_dir/judge-check.sh")"
   [[ -n "$definition" ]] || { printf 'FAIL: judge-check.sh defines no %s()\n' "$function"; exit 1; }
@@ -420,7 +342,7 @@ stale_seen="$posted:$(cat "$page_dir/policy-stale" 2>/dev/null):$(wc -l <"$page_
 check "post_decision answers a 503 POLICY_STALE page as 503 POLICY_STALE, records its record for the run's verdict, and posts once" \
   test "$stale_seen" = "503 POLICY_STALE:$record:1"
 [[ "$stale_seen" == "503 POLICY_STALE:$record:1" ]] || printf 'the stale POST answered, recorded and posted: %s\n' "$stale_seen"
-stale_report() { # <work dir>: report's exit status and its FAIL lines, after policy_stale_decisions read the work dir
+stale_report() {
   (
     for name in pass fail report policy_stale_decisions; do
       definition="$(sed -n "/^${name}() {/,/^}/p" "$script_dir/judge-check.sh")"
@@ -440,8 +362,6 @@ said="$(stale_report "$page_dir")"
 check "the run's policy_stale_decisions fails it once for the stale decision, naming POLICY_STALE and the record" \
   test "$said" = "1:FAIL: the approval page answered the decision of record $record 503 POLICY_STALE: the broker process that served it is behind the committed policy revision, and the check posted it once and did not try again"
 [[ "$said" == 1:FAIL:* ]] || printf 'the run with a stale decision reported: %s\n' "$said"
-# The control: the same post_decision without its reading of the POLICY_STALE answer answers a
-# bare 503 and records nothing, so the run would fail nothing for the stale replica.
 unread="$(sed -n '/^post_decision() {/,/^}/p' "$script_dir/judge-check.sh")"
 unread="${unread//"grep -q 'policy is behind the committed policy revision' \"\$WORK_DIR/decide.out\""/false}"
 [[ "$unread" != *"policy is behind"* ]] || { printf 'FAIL: the control could not take the POLICY_STALE reading out of post_decision\n'; exit 1; }
@@ -454,7 +374,6 @@ check "control: the same post_decision without its POLICY_STALE reading answers 
 [[ "$unread_seen" == "503::0:" ]] || printf 'the control answered, recorded and reported: %s\n' "$unread_seen"
 eval "$(sed -n '/^post_decision() {/,/^}/p' "$script_dir/judge-check.sh")"
 : >"$page_dir/mode"
-# The control: the same page_of with scope_digest taken out of what it reads.
 without="$(sed -n '/^page_of() {/,/^}/p' "$script_dir/judge-check.sh")"
 without="${without//\\|scope_digest/}"
 [[ "$without" != *scope_digest\\\)* ]] || { printf 'FAIL: the control could not take scope_digest out of page_of\n'; exit 1; }
@@ -465,13 +384,10 @@ check "control: the same approval without the page's scope_digest fields is refu
   test "$posted" = 403
 kill "$page_stand" 2>/dev/null || true
 
-# --- (l) k10's withheld step. k10_withheld_handed_over is read out of judge-check.sh and run on
-# the answers k10_case reads back for the withheld request (K10[withheld_*]): the broker's outcome,
-# and that outcome with the fields named changed. ---
 definition="$(sed -n '/^k10_withheld_handed_over() {/,/^}/p' "$script_dir/judge-check.sh")"
 [[ -n "$definition" ]] || { printf 'FAIL: judge-check.sh defines no k10_withheld_handed_over()\n'; exit 1; }
 eval "$definition"
-withheld_case() { # <field=value>...: k10_withheld_handed_over's answer for the broker's outcome with these fields changed
+withheld_case() {
   (
     # shellcheck disable=SC2034 # k10_withheld_handed_over, eval'd above, reads it
     declare -A K10=(

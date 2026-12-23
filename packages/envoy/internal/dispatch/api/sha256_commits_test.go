@@ -13,7 +13,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// sha256Commit is a commit of a SHA-256 repository: 64 lowercase hex digits.
 var sha256Commit = strings.Repeat("c7", 32)
 
 // TestAResultAtASHA256CommitIsRecordedAndRead: #70 is open at a SHA-256 repository's commit. The

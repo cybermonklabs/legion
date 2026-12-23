@@ -41,13 +41,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// testSigningKeyValue is the one key of testSigningKey, the set the package's session cookies are
-// signed with.
 const testSigningKeyValue = "signing-key"
 
 var testSigningKey = auth.SingleSigningKey(testSigningKeyValue)
 
-// sharedAgentTokens is a DISPATCH_AGENT_TOKEN setting parsed as the server parses it at boot.
 func sharedAgentTokens(t *testing.T, setting string) *auth.SharedAgentTokens {
 	t.Helper()
 	tokens, err := auth.ParseSharedAgentTokens(setting)
@@ -57,9 +54,6 @@ func sharedAgentTokens(t *testing.T, setting string) *auth.SharedAgentTokens {
 	return tokens
 }
 
-// withDocuments is options with a document service of the test's own, which BuildAppContext
-// requires: one over the options' store, event broker, identity and server URL, shut down once
-// the test ends. Options with no broker get one, which the router and the service then share.
 func withDocuments(t testing.TB, options AppContextOptions) AppContextOptions {
 	t.Helper()
 	if options.Events == nil {
@@ -76,7 +70,6 @@ func withDocuments(t testing.TB, options AppContextOptions) AppContextOptions {
 	return options
 }
 
-// cleanupRouterBackground waits for the router's background work after the test's lifetime ends.
 func cleanupRouterBackground(t testing.TB, background api.Background) {
 	t.Helper()
 	t.Cleanup(func() {
@@ -113,22 +106,14 @@ func (s *memorySessionStore) RevokeSessions(_ context.Context, login string) err
 	return nil
 }
 
-// memoryPeopleStore is auth.PeopleStore in memory. A sign-in under another subject than the one it
-// holds for the address ends the address's sessions in sessions, as store.PgPeopleStore does; a
-// store with no sessions refuses such a sign-in. now stands in for the database's clock: it dates
-// each sign-in and confirmation, and Membership answers a confirmation's age by it. With no
-// clock provided, confirmations stay at one fixed moment.
 type memoryPeopleStore struct {
-	mu       sync.Mutex
-	people   map[string]memoryPerson
-	sessions *memorySessionStore
-	now      func() time.Time
-	// afterSignIn, when set, runs once after the next SignIn or SignInSubject returns.
+	mu          sync.Mutex
+	people      map[string]memoryPerson
+	sessions    *memorySessionStore
+	now         func() time.Time
 	afterSignIn func()
 }
 
-// memoryPerson is one person's row in memoryPeopleStore: ConfirmedAt is the store clock's time of
-// the last confirmation, zero for none.
 type memoryPerson struct {
 	RefreshToken string
 	Name         string
@@ -157,8 +142,6 @@ func (s *memoryPeopleStore) Record(_ context.Context, email string) error {
 }
 
 func (s *memoryPeopleStore) runAfterSignIn() {
-	// afterSignIn runs once, after a sign-in (SignIn or SignInSubject) has committed and released
-	// the store: a test's window between a sign-in's commit and its cookie.
 	if hook := s.afterSignIn; hook != nil {
 		s.afterSignIn = nil
 		hook()
@@ -251,30 +234,22 @@ const (
 	rigDomain   = "example.com"
 )
 
-// signInRig is a Dispatch router signing people in through a fake sign-in issuer, with the
-// cookie identity production runs and a clock the people store dates and ages confirmations by,
-// standing in for the database's.
 type signInRig struct {
-	handler  http.Handler
-	ctx      *AppContext
-	issuer   *oidctest.Issuer
-	people   *memoryPeopleStore
-	sessions *memorySessionStore
-	// options and membership are what the rig's router was built from, for another process
-	// (process) to be built from too.
+	handler    http.Handler
+	ctx        *AppContext
+	issuer     *oidctest.Issuer
+	people     *memoryPeopleStore
+	sessions   *memorySessionStore
 	options    AppContextOptions
 	membership *identity.Membership
 	clock      *clocktest.Fake
 }
 
-// newSignInRig is a router signing the members of rigGroup in through a fake Cognito sign-in pool.
 func newSignInRig(t *testing.T, serverURL string) *signInRig {
 	t.Helper()
 	return newSignInRigFor(t, serverURL, identity.GroupRule{Group: rigGroup}, "")
 }
 
-// newDomainSignInRig is a router signing the people of the Workspace domain rigDomain in through a
-// fake issuer that mints Google's claims.
 func newDomainSignInRig(t *testing.T) *signInRig {
 	t.Helper()
 	return newSignInRigFor(t, "", identity.DomainRule{Domain: rigDomain}, rigDomain)
@@ -282,8 +257,6 @@ func newDomainSignInRig(t *testing.T) *signInRig {
 
 func newSignInRigFor(t *testing.T, serverURL string, rule identity.SignInRule, hostedDomain string) *signInRig {
 	t.Helper()
-	// The callback the rig's sign-ins name: the configured origin's, else that of the Host every
-	// rig request carries, dispatch.test.
 	callback := "http://dispatch.test/auth/callback"
 	if serverURL != "" {
 		callback = strings.TrimSuffix(serverURL, "/") + "/auth/callback"
@@ -316,7 +289,6 @@ func newSignInRigFor(t *testing.T, serverURL string, rule identity.SignInRule, h
 	return rig
 }
 
-// build builds the rig's router from its options, again after a caller changed them.
 func (r *signInRig) build(t *testing.T) {
 	t.Helper()
 	ctx, err := BuildAppContext(withDocuments(t, r.options))
@@ -329,8 +301,6 @@ func (r *signInRig) build(t *testing.T) {
 	r.ctx, r.handler = ctx, handler
 }
 
-// newSignInRigWith is newSignInRig with configure applied to its options, its router built again
-// from them.
 func newSignInRigWith(t *testing.T, configure func(*AppContextOptions)) *signInRig {
 	t.Helper()
 	rig := newSignInRig(t, "")
@@ -339,9 +309,6 @@ func newSignInRigWith(t *testing.T, configure func(*AppContextOptions)) *signInR
 	return rig
 }
 
-// process is another Dispatch process beside the rig's, holding keys: a router over an
-// AppContext of its own, sharing with the rig's only what processes share (the people and
-// session stores, which stand in for the database, and the issuer).
 func (r *signInRig) process(t *testing.T, keys auth.SigningKeys) http.Handler {
 	t.Helper()
 	options := r.options
@@ -356,8 +323,6 @@ func (r *signInRig) process(t *testing.T, keys auth.SigningKeys) http.Handler {
 	return handler
 }
 
-// personClaims is a sign-in pool ID token's claims for a person the Google provider federated:
-// its email claim names someone else, as a person can make it do.
 func personClaims(groups ...string) map[string]any {
 	return map[string]any{
 		"sub":              "person-subject",
@@ -368,19 +333,14 @@ func personClaims(groups ...string) map[string]any {
 	}
 }
 
-// start opens a sign-in and returns the pool's authorization URL and the browser's state cookie.
 func (r *signInRig) start(t *testing.T, target string) (*url.URL, *http.Cookie) {
 	t.Helper()
 	return r.startOn(t, r.handler, r.ctx.SigningKey, target)
 }
 
-// startOn opens a sign-in on handler, a process holding keys, and returns the pool's
-// authorization URL and the browser's one state cookie: signed for the sign-in state under keys,
-// carrying the state and nonce the authorization URL names.
 func (r *signInRig) startOn(t *testing.T, handler http.Handler, keys auth.SigningKeys, target string) (*url.URL, *http.Cookie) {
 	t.Helper()
 	response := httptest.NewRecorder()
-	// Read the state as of the start request, before the router signs it.
 	started := time.Now()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, target, nil))
 	if response.Code != http.StatusFound {
@@ -430,8 +390,6 @@ func TestAuthStartDrawsAStateAndANonceOfTwentyFourBytesEach(t *testing.T) {
 	}
 }
 
-// callbackOn delivers the issuer's redirect, code and state, to handler from a browser holding
-// cookie (none when nil).
 func callbackOn(handler http.Handler, code, state string, cookie *http.Cookie) *httptest.ResponseRecorder {
 	callback := httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/callback?code="+url.QueryEscape(code)+"&state="+url.QueryEscape(state), nil)
 	if cookie != nil {
@@ -442,7 +400,6 @@ func callbackOn(handler http.Handler, code, state string, cookie *http.Cookie) *
 	return response
 }
 
-// signIn runs a whole sign-in as the person claims names: start, the pool's sign-in, callback.
 func (r *signInRig) signIn(t *testing.T, claims map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	r.issuer.SignInAs(claims)
@@ -726,11 +683,8 @@ func TestSessionEndsWhenThePersonLeavesTheGroup(t *testing.T) {
 	}
 }
 
-// rigGoogleEmail is the person googleClaims names, as Dispatch names them: lowercased.
 const rigGoogleEmail = "a.person@example.com"
 
-// googleClaims is a Google ID token's claims for a verified account of the Workspace domain
-// rigDomain under subject.
 func googleClaims(subject string) map[string]any {
 	return map[string]any{
 		"sub":            subject,
@@ -740,7 +694,6 @@ func googleClaims(subject string) map[string]any {
 	}
 }
 
-// captureRouterLogs sends slog's default logger to a buffer until t ends.
 func captureRouterLogs(t *testing.T) *logtest.Buffer {
 	t.Helper()
 	var logs logtest.Buffer
@@ -1016,14 +969,11 @@ func TestAuthStartWithoutSignInIsUnavailable(t *testing.T) {
 	}
 }
 
-// newTestRouter injects header identity without configuring sign-in.
 func newTestRouter(t testing.TB) (http.Handler, *AppContext) {
 	t.Helper()
 	return newTestRouterWith(t, func(*AppContextOptions) {})
 }
 
-// newTestRouterWith is newTestRouter with configure applied to its options before the router is
-// built.
 func newTestRouterWith(t testing.TB, configure func(*AppContextOptions)) (http.Handler, *AppContext) {
 	t.Helper()
 	people := newMemoryPeople()
@@ -1122,7 +1072,6 @@ func TestTheGitHubProxyRefusesARestrictedMember(t *testing.T) {
 	}
 }
 
-// signingKeys is DISPATCH_SIGNING_KEY's set for a setting the test knows is valid.
 func signingKeys(t *testing.T, setting string) auth.SigningKeys {
 	t.Helper()
 	keys, err := auth.ParseSigningKeys(setting)
@@ -1132,8 +1081,6 @@ func signingKeys(t *testing.T, setting string) auth.SigningKeys {
 	return keys
 }
 
-// requireStateRefused asserts a callback was refused as a sign-in this browser did not start, or
-// one that lapsed: 400 naming the state, the state cookie cleared, no session and no sign-in.
 func requireStateRefused(t *testing.T, rig *signInRig, response *httptest.ResponseRecorder) {
 	t.Helper()
 	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "invalid or expired state") {
@@ -1296,7 +1243,6 @@ func TestOAuthCallbackRefusesAValueSignedForAnotherPurpose(t *testing.T) {
 			return session.Value
 		}},
 		{name: "state signed with the signing key itself", value: func(t *testing.T, state string) string {
-			// Expiry must not mask a verifier accepting a MAC for the wrong purpose.
 			expires := time.Date(9999, time.December, 31, 0, 0, 0, 0, time.UTC)
 			body, err := json.Marshal(oauthState{State: state, Nonce: "nonce", Next: "/", Exp: expires.Unix()})
 			if err != nil {
@@ -1355,9 +1301,6 @@ func TestStaticHandlerServesSpaShellForUnknownRoute(t *testing.T) {
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/unroutable", nil))
 
-	// An unknown path isn't a static asset, so the server hands back the SPA
-	// shell (like any client-routed app) and lets the client router render its
-	// own not-found view, instead of a bare JSON 404 the client never sees.
 	if response.Code != http.StatusOK {
 		t.Fatalf("unknown route status: got %d, want %d; body=%s", response.Code, http.StatusOK, response.Body.String())
 	}
@@ -1399,8 +1342,6 @@ func TestStaticHandlerServesDistDirectorySpelledThroughDotDot(t *testing.T) {
 		t.Fatalf("write dashboard index: %v", err)
 	}
 	handler, context := newTestRouter(t)
-	// The directory as an operator can spell it from a sibling package, never cleaned:
-	// DISPATCH_WEB_DIST="$PWD/../dispatch/web/dist" run from packages/envoy.
 	sep := string(filepath.Separator)
 	context.WebDistDir = filepath.Join(parent, "web", "build") + sep + ".." + sep + "dist"
 
@@ -1464,8 +1405,6 @@ func TestStaticHandlerServesSpaShellForBrowserDeepLink(t *testing.T) {
 	for _, path := range []string{
 		"/issues/CORE-1/not-a-tab",
 		"/issues",
-		// An artifact slug is user-controlled and may legitimately contain a
-		// dot; it must never be misclassified as a missing static asset.
 		"/issues/CORE-1/artifacts/notes.md",
 	} {
 		t.Run(path, func(t *testing.T) {
@@ -1493,33 +1432,21 @@ func TestStaticHandlerRoutingRules(t *testing.T) {
 
 	for _, tc := range []struct {
 		path string
-		want string // "404" | "shell"
+		want string
 	}{
-		// Exact reserved roots: no static asset or SPA route lives here.
 		{path: "/api", want: "404"},
 		{path: "/auth", want: "404"},
 		{path: "/ws", want: "404"},
 		{path: "/assets", want: "404"},
-		// Reserved subpaths.
 		{path: "/api/v1/does-not-exist", want: "404"},
 		{path: "/auth/does-not-exist", want: "404"},
 		{path: "/ws/does-not-exist", want: "404"},
 		{path: "/assets/missing.js", want: "404"},
 		{path: "/healthz/extra", want: "404"},
-		// An API path typed without its /api prefix is an API mistake, not a
-		// browser route: it must never come back as the SPA shell.
 		{path: "/v1", want: "404"},
 		{path: "/v1/issues", want: "404"},
-		// A path that merely starts with the same characters as a reserved
-		// root, but isn't the root or a subpath of it, is a real browser
-		// route and must still get the SPA shell.
 		{path: "/apix", want: "shell"},
-		// A missing static asset outside any reserved root.
 		{path: "/favicon.png", want: "404"},
-		// /healthz belongs to the process's outer mux (cmd/dispatch), mounted above this
-		// router; the router has no health route of its own. The root stays reserved so a
-		// probe that reaches the fallback gets a JSON 404 rather than a dashboard shell
-		// that any 200-checking prober would read as healthy.
 		{path: "/healthz", want: "404"},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
@@ -1638,8 +1565,6 @@ func TestNoFileUnderSourceMapsIsServed(t *testing.T) {
 			}
 		}
 	}
-	// A page of the app whose last element ends in .map is still the app's page: a person's login
-	// is an email, and .map is a domain.
 	for _, path := range []string{"/people/someone@example.map", "/issues/ACME-1/artifact/route.map"} {
 		if response := get(path, true); response.Code != http.StatusOK || response.Body.String() != "<!doctype html>" {
 			t.Errorf("%s: status %d body %q, want 200 and the app's page", path, response.Code, response.Body.String())
@@ -1688,8 +1613,7 @@ func TestStaticHandlerCacheControl(t *testing.T) {
 		path         string
 		status       int
 		cacheControl string
-		// Checked when set.
-		contentType string
+		contentType  string
 	}{
 		{path: "/", status: http.StatusOK, cacheControl: pageCacheControl},
 		{path: "/issues/CORE-1", status: http.StatusOK, cacheControl: pageCacheControl},
@@ -1728,8 +1652,6 @@ func TestStaticHandlerCacheControl(t *testing.T) {
 func TestStaticHandlerSendsAnAssetInTheEncodingTheCallerTakes(t *testing.T) {
 	t.Parallel()
 	asset := bytes.Repeat([]byte("console.log(1);\n"), 128)
-	// The server sends a brotli copy as the build wrote it and never decodes it, so the copy here
-	// is marker bytes, and a brotli answer is checked to be these bytes as they are.
 	brotli := []byte("index-abc.js in brotli")
 	var gzipped bytes.Buffer
 	compressor := gzip.NewWriter(&gzipped)
@@ -1760,9 +1682,9 @@ func TestStaticHandlerSendsAnAssetInTheEncodingTheCallerTakes(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
 		path           string
-		acceptEncoding string // none sent when empty
+		acceptEncoding string
 		encoding       string
-		body           []byte // the bytes the answer decodes to
+		body           []byte
 	}{
 		{name: "br and gzip", path: "/assets/index-abc.js", acceptEncoding: "br, gzip", encoding: "br", body: asset},
 		{name: "gzip", path: "/assets/index-abc.js", acceptEncoding: "gzip", encoding: "gzip", body: asset},
@@ -1817,7 +1739,6 @@ func TestStaticHandlerSendsAnAssetInTheEncodingTheCallerTakes(t *testing.T) {
 	}
 }
 
-// varies reports whether header's Vary names name, in any of its values.
 func varies(header http.Header, name string) bool {
 	for _, value := range header.Values("Vary") {
 		for field := range strings.SplitSeq(value, ",") {
@@ -1905,9 +1826,6 @@ func TestStaticHandlerRevalidatesPagesByContent(t *testing.T) {
 	}
 }
 
-// scriptSources is the script-src hash source of each of scripts, an inline script's text as the
-// test wrote it, each after a space as the policy writes them: computed here from the bytes the
-// test wrote, not read back from the server.
 func scriptSources(scripts ...string) string {
 	var sources strings.Builder
 	for _, script := range scripts {
@@ -1917,16 +1835,12 @@ func scriptSources(scripts ...string) string {
 	return sources.String()
 }
 
-// pagePolicy is the report-only policy of a page whose inline scripts are scripts, as the spec
-// writes it: the report route named by report-uri alone.
 func pagePolicy(scripts ...string) string {
 	return "default-src 'self'; script-src 'self'" + scriptSources(scripts...) +
 		"; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'" +
 		"; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; report-uri /api/csp-reports"
 }
 
-// policyDirective is the directive of policy named name, with its sources, or "" where the policy
-// names none.
 func policyDirective(policy, name string) string {
 	for directive := range strings.SplitSeq(policy, "; ") {
 		if directive == name || strings.HasPrefix(directive, name+" ") {
@@ -1936,15 +1850,10 @@ func policyDirective(policy, name string) string {
 	return ""
 }
 
-// pageFrame is the enforced frame protection a page carries: its Content-Security-Policy and its
-// X-Frame-Options, "" for a header it carries none of.
 type pageFrame struct{ policy, options string }
 
-// framedByNoSite is the frame protection of every page but an issue's conversation page.
 var framedByNoSite = pageFrame{policy: "frame-ancestors 'none'", options: "DENY"}
 
-// requireFrame fails unless response, the page what names, carries exactly frame: each header
-// frame names once with that value, and none of a header frame leaves "".
 func requireFrame(t *testing.T, what string, response *httptest.ResponseRecorder, frame pageFrame) {
 	t.Helper()
 	for _, header := range []struct{ name, want string }{
@@ -1961,10 +1870,6 @@ func requireFrame(t *testing.T, what string, response *httptest.ResponseRecorder
 	}
 }
 
-// requirePageHeaders fails unless response, the page what names, carries the headers of every
-// page exactly once and exactly - its report-only policy, pagePolicy's for scripts, whose
-// script-src names 'self' and the hash of each of scripts and nothing else, HSTS and nosniff -
-// no Reporting-Endpoints, and frame (requireFrame).
 func requirePageHeaders(t *testing.T, what string, response *httptest.ResponseRecorder, frame pageFrame, scripts ...string) {
 	t.Helper()
 	policy := response.Header().Get("Content-Security-Policy-Report-Only")
@@ -1998,7 +1903,6 @@ func requirePageHeaders(t *testing.T, what string, response *httptest.ResponseRe
 func TestEveryPageAndFileCarriesItsSecurityHeaders(t *testing.T) {
 	t.Parallel()
 	const (
-		// The index's script holds an entity, which a browser hashes as written, unescaped.
 		indexScript = `window.dispatchBoot = {theme: "dark", note: "a &amp; b"};`
 		firstScript = "\n  console.log(\"one\");\n"
 		otherScript = `document.title = "two < three";`
@@ -2513,7 +2417,6 @@ func TestAuthStartUsesConfiguredCanonicalOriginForCallback(t *testing.T) {
 // redirect carries none of the three.
 func TestAuthStartAsksGoogleForOfflineAccessInTheDomain(t *testing.T) {
 	t.Parallel()
-	// rig.start reads the redirect's Location.
 	query := func(rig *signInRig) url.Values {
 		t.Helper()
 		location, _ := rig.start(t, "http://dispatch.test/auth/start")
@@ -2533,8 +2436,6 @@ func TestAuthStartAsksGoogleForOfflineAccessInTheDomain(t *testing.T) {
 	}
 }
 
-// cookieRouter is a router on a cookie identity with no membership to confirm, and a session
-// cookie of sami@d.example's current generation.
 func cookieRouter(t *testing.T, serverURL string) (http.Handler, *http.Cookie, *memoryPeopleStore) {
 	t.Helper()
 	people := newMemoryPeople()

@@ -20,13 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// edgeWithheldSeries is envoy_edge_exceptions_withheld_total's series for one topic prefix and
-// reason, as /metrics renders it.
 func edgeWithheldSeries(topicPrefix, reason string) string {
 	return fmt.Sprintf(`envoy_edge_exceptions_withheld_total{topic_prefix=%q,reason=%q}`, topicPrefix, reason)
 }
 
-// registryBody is met's /metrics as an operator reads it.
 func registryBody(t *testing.T, met *metrics.Registry) string {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -34,7 +31,6 @@ func registryBody(t *testing.T, met *metrics.Registry) string {
 	return recorder.Body.String()
 }
 
-// testEdgeGrant is the grant of an edge listener of test-machine serving PRIV, counting on met.
 func testEdgeGrant(t *testing.T, met *metrics.Registry) *edgeGrant {
 	t.Helper()
 	grant, err := newEdgeGrant("test-machine", []string{"PRIV"}, met)

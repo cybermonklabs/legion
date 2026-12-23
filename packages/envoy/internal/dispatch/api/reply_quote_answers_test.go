@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// holdsType reports whether a value of ty can hold a target as encoding/json writes it: ty is one,
-// or holds one in a member of a struct, through pointers, slices, arrays and maps.
 func holdsType(ty, target reflect.Type) bool {
 	seen := map[reflect.Type]bool{}
 	var holds func(ty reflect.Type) bool
@@ -42,14 +40,10 @@ func holdsType(ty, target reflect.Type) bool {
 	return holds(ty)
 }
 
-// holdsReplyBlock reports whether a value of ty can hold a model.ReplyBlock as encoding/json
-// writes it.
 func holdsReplyBlock(ty reflect.Type) bool {
 	return holdsType(ty, reflect.TypeFor[model.ReplyBlock]())
 }
 
-// replyQuoteAnswerExceptions are the answers, by route and status, whose Go type can hold a
-// reply_block and that never carry the block of a reply, each with the reason.
 var replyQuoteAnswerExceptions = map[string]string{
 	"POST /api/v1/broadcasts 201": "the create answers each copy it sent with no replies yet: a copy is a root message, " +
 		"which names no block, and a reply to it is written after the create answers",
@@ -63,13 +57,8 @@ var replyQuoteAnswerExceptions = map[string]string{
 		"(specOpenQuestions sets no thread), so it holds no reply",
 }
 
-// deliveryFrameKind is the delivery frame's message.created (finishPendingMessageDelivery): the
-// event a frame replays a message to its session as, which the event part holds beside the kinds
-// of the log.
 const deliveryFrameKind = "message.created, the delivery frame"
 
-// replyQuoteEventExceptions are the event kinds of refs.EventPostKinds that no reply's write
-// appends, each with the reason.
 var replyQuoteEventExceptions = map[string]string{
 	"comment.reopened": "a reply is refused its reopen (reopen the thread root), so no reply writes one",
 	"comment.anchor_refreshed": "a refresh is of a comment's anchor, and a reply carries none " +
@@ -112,7 +101,6 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 			return f.replies[name].repeat(t)
 		}
 	}
-	// spare is the spare reply a pass's delete takes: one while its post stands, one after.
 	spare := func(post string) func(int) string {
 		return func(pass int) string { return post + " spare " + strconv.Itoa(pass) }
 	}
@@ -128,8 +116,7 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 		}
 	}
 	answers := map[string]struct {
-		read func(t *testing.T, pass int) *httptest.ResponseRecorder
-		// carries is the fixture's replies the read gives the block of, in each pass.
+		read    func(t *testing.T, pass int) *httptest.ResponseRecorder
 		carries func(pass int) []string
 	}{
 		"POST /api/v1/issues/{key}/comments 201":        {repeat("comment"), always("comment")},
@@ -192,7 +179,6 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 			if ty == nil || !holdsReplyBlock(ty) {
 				continue
 			}
-			// A second shape at the same status needs its own row, not the list's.
 			name := route
 			if answer.Status == shape.Status {
 				name += " " + ty.Name()
@@ -222,9 +208,7 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 	events := map[string]struct {
 		payloads func(t *testing.T, id string) []json.RawMessage
 		replies  []string
-		// again is the replies the second pass writes another event of this kind for, after the
-		// delete: an edit, a resolve, a retried delivery.
-		again []string
+		again    []string
 	}{
 		"comment.created":  {inFeed("comment.created"), []string{"comment"}, nil},
 		"comment.answered": {inFeed("comment.answered"), []string{"callback"}, nil},
@@ -280,7 +264,6 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 			}
 		}
 		if pass == 1 {
-			// The message reply's delivery, sent again after the message it answers is deleted.
 			if retried := dispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+reply("message")+"/deliveries",
 				map[string]any{"delivery": "steer"}, "alice"); retried.Code != http.StatusCreated {
 				t.Fatalf("retry the message reply's delivery: status=%d body=%s", retried.Code, retried.Body.String())

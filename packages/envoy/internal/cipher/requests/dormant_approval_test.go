@@ -65,9 +65,6 @@ func TestAnApprovalWhileTheEnrollmentIsDormantGrantsOntoTheDormantRow(t *testing
 		t.Fatalf("grant %s hangs off enrollment %s, want the dormant %s the request still names", dec.GrantID, holder, first)
 	}
 
-	// The session comes back on another box, which adopts what the dormant row held (moveSession
-	// moves the rows as enroll.Create's own adoption does), and reads the grant it was given
-	// while it had no box at all.
 	second, _ := nextBox(t, m)
 	moveSession(t, m, first, second)
 	if holder := grantHolder(t, m, dec.GrantID); holder != second {
@@ -141,7 +138,7 @@ func TestAnApprovalRacingTheAdoptionGrantsToTheEnrollmentTheRequestNamesNow(t *t
 	m.testAdoptionHook = func() {
 		hookCalls++
 		if hookCalls > 1 {
-			return // the request moved during the first attempt; there is nothing left to race.
+			return
 		}
 		moveSession(t, m, first, second)
 	}
@@ -267,8 +264,6 @@ func TestAnApprovalOnALapsedRowTheSweepHasNotEndedGrantsAndTheSweepThenCarriesIt
 		t.Fatalf("grant %s hangs off enrollment %s, want the lapsed %s the request still names", dec.GrantID, holder, first)
 	}
 
-	// The sweep catches up. It ends the row as a lapse ends one, and what the approval left on
-	// the row is what makes that end dormant rather than terminal.
 	ended, swept := sweptLapsed(t, m)[first]
 	if !swept || !ended.Dormant || ended.GrantsRevoked != 0 || ended.RequestsCancelled != 0 {
 		t.Fatalf("EndLapsed on %s = %+v (it swept the row: %t); want it ended dormant with nothing revoked and nothing cancelled",
@@ -281,8 +276,6 @@ func TestAnApprovalOnALapsedRowTheSweepHasNotEndedGrantsAndTheSweepThenCarriesIt
 		t.Fatalf("the sweep revoked grant %s; want it standing for the session to take", dec.GrantID)
 	}
 
-	// The session comes back on another box, which adopts the grant the approval left on the
-	// dormant row, and reads the secret it was approved for while it had no box at all.
 	second, _ := nextBox(t, m)
 	moveSession(t, m, first, second)
 	if holder := grantHolder(t, m, dec.GrantID); holder != second {
@@ -329,8 +322,6 @@ func TestAnApprovalOnALapsedRowWithNoPrincipalIsStillDenied(t *testing.T) {
 		t.Fatalf("%d grant rows after the denial, want none", grants)
 	}
 
-	// The sweep ends the row for good, which is what the denial answered to: it revokes nothing,
-	// since there is nothing to revoke, and cancels the request still pending on it.
 	ended, swept := sweptLapsed(t, m)[enr]
 	if !swept || ended.Dormant || ended.RequestsCancelled != 1 {
 		t.Fatalf("EndLapsed on %s = %+v (it swept the row: %t); want it ended for good, cancelling the one request still pending",
@@ -416,7 +407,6 @@ func TestTheLapsedRowGrantRuleAnswersWhatTheEndThatFollowsDoes(t *testing.T) {
 		}
 	}
 
-	// One sweep ends them all, and reports per row what endEnrollment did to it.
 	swept := sweptLapsed(t, m)
 	for _, row := range rows {
 		ended, found := swept[row.id]

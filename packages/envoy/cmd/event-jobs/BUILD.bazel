@@ -26,7 +26,6 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
-# Each container test belongs to one part and is excluded from the test that loads no images.
 # keep
 CONTAINER_PARTS = {
     "event_jobs_code_survival_containers_test": ["TestCodeSurvivalLive"],
@@ -64,7 +63,6 @@ go_test(
     ],
 )
 
-# One store, with the ClickHouse, NATS and Redpanda Connect images used by telemetry's parts.
 # keep
 [
     go_test_part(

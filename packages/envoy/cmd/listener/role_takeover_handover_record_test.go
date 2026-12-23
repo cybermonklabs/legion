@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// handoverRecords is how many of role's takeover records hand previous's messages to successor
-// (bus.HandoverSubject).
 func (rig *copiesRig) handoverRecords(t *testing.T, role, previous, successor string) int {
 	t.Helper()
 	records, err := rig.harness.client.TakeoverRecords(testwait.Context(t), role)
@@ -49,8 +47,6 @@ func TestAClaimNamingTheSessionItReplacesWritesOneHandoverRecord(t *testing.T) {
 		rig.claimReplacing(t, handoverNew, handoverRole, handoverOld, "")
 		received := rig.watch(t, taker, handoverNew, handoverRole, direct...)
 		copiesRequireEach(t, received, handoverNew, direct...)
-		// The plugin claims its role again at each registration, naming the same session, and the
-		// sweep runs the record's passes again.
 		rig.claimReplacing(t, handoverNew, handoverRole, handoverOld, "")
 		rig.awaitHandoverIdle(t, handoverRole)
 		rig.sweepPass()
@@ -131,7 +127,6 @@ func TestAClaimNamingAnIDNoConsumerCanBeNamedForIsRefused400(t *testing.T) {
 		{"control: an id a consumer can be named for, which no session registered", "ses_never_registered", http.StatusOK},
 	} {
 		// Not parallel: the rows share the rig's one role, whose claim the control writes and every
-		// case reads as unwritten after its own refused claim.
 		t.Run(row.name, func(t *testing.T) {
 			recorder := rig.postClaimReplacing(handoverNew, handoverRole, row.replaced, "")
 			var answer listenerwire.APIError

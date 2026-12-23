@@ -5,10 +5,6 @@ import (
 	"testing"
 )
 
-// The tests of the cache of the owed versions' block texts (refs.VersionTexts) stand in a file of
-// their own: block_index_owed_test.go reads only what the routes answer, and is copied alone onto
-// a build without that cache as the routes' negative control, where it must compile.
-
 // A second references read of an owed version, of another of its blocks, parses that version no
 // more: the server parses each owed version once for its process (refs.VersionTexts) and answers a
 // later read of it from the block texts it holds.

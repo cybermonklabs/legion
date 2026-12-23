@@ -23,8 +23,6 @@ func TestARunAdoptedWhileASuccessMayLandIsNotConfirmed(t *testing.T) {
 	x := newPair(t)
 	h := x.h
 	ctx := t.Context()
-	// Every run before this pass's completes an hour back, R and S2 a second and two after the
-	// first: the pass's own runs complete after them all.
 	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 	stamped := func(at time.Time) *githubapp.Client {
 		return h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: completedAtTransport{at}}))
@@ -53,7 +51,6 @@ func TestARunAdoptedWhileASuccessMayLandIsNotConfirmed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// R's receipt, as publicationReceipt records it, then S2's journal, as beginPublication writes it.
 	publicationSQL(t, h, fmt.Sprintf(`update merge_window_post_attempts set received_run_id=%d, observe_after=null where id=%d`, run, rid))
 	if err := h.Store.Pool.QueryRow(ctx, `insert into merge_window_post_attempts (installation,attempted_at,repo,head_sha,unresolved,creates_run,success_held_until,observe_after)
 		values ('installation:1',$1,$2,$3,true,true,$4,$4) returning id`, now.Add(-5*time.Second), mergewindowtest.Repo, x.p, now.Add(70*time.Second)).Scan(&sid); err != nil {

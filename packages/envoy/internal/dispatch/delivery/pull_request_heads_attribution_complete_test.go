@@ -30,8 +30,6 @@ func TestAnUpsertStoresWhetherItsAttributionIsComplete(t *testing.T) {
 		head.EventAt = &at
 		return head
 	}
-	// incomplete is the write an envelope whose commit messages could not be read makes: it
-	// credits nobody, carries no read time and says it did not read every source.
 	incomplete := func(number int, at time.Time) PullRequestHead {
 		head := attributedHeadRow(number, nil, sourceNone)
 		head.AttributionComplete, head.EventAt = false, &at
@@ -69,15 +67,12 @@ func TestAnUpsertStoresWhetherItsAttributionIsComplete(t *testing.T) {
 		}
 	}
 
-	// #180 is written by turns: complete, then incomplete, then complete again.
 	write("the complete insert", complete(180, &issue, sourceTitleBody, first))
 	expect("the complete insert", 180, row{complete: true, issue: issue, source: string(sourceTitleBody)})
 
 	write("the incomplete write over the credited row", incomplete(180, second))
 	expect("the incomplete write over the credited row", 180, row{complete: false, issue: issue, source: string(sourceTitleBody)})
 
-	// A complete write older than the row: the event-time guard refuses it, so neither its issue
-	// nor its completeness reaches the row.
 	write("the refused complete write", complete(180, &other, sourceBranch, first))
 	expect("the complete write the event-time guard refused", 180, row{complete: false, issue: issue, source: string(sourceTitleBody)})
 
@@ -89,7 +84,6 @@ func TestAnUpsertStoresWhetherItsAttributionIsComplete(t *testing.T) {
 	write("the complete write over the incomplete row", complete(180, &other, sourceBranch, third))
 	expect("the complete write over the incomplete row", 180, row{complete: true, issue: other, source: string(sourceBranch)})
 
-	// An incomplete write older than the row: refused, so the row stays complete.
 	write("the refused incomplete write", incomplete(180, second))
 	expect("the incomplete write the event-time guard refused", 180, row{complete: true, issue: other, source: string(sourceBranch)})
 
@@ -98,7 +92,6 @@ func TestAnUpsertStoresWhetherItsAttributionIsComplete(t *testing.T) {
 	}
 	expect("the stamp of the complete row", 180, row{complete: true, checked: true, issue: other, source: string(sourceBranch)})
 
-	// #181's first write is incomplete: the insert stores false, not the column's default.
 	write("the incomplete insert", incomplete(181, first))
 	expect("the incomplete insert", 181, row{complete: false, source: string(sourceNone)})
 }
@@ -219,7 +212,6 @@ func TestACutEnvelopeOfAForksPullRequestIsComplete(t *testing.T) {
 		name     string
 		number   int
 		headRepo string
-		// complete is whether the row stores its attribution complete, and so read.
 		complete bool
 	}{
 		{"a fork's pull request", 185, "stranger/widgets", true},

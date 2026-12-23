@@ -1,9 +1,5 @@
 package delivery
 
-// The merge-group cancel's intake (recordMergeGroupCancel): which merge group events the intake
-// records for the cancel and under which key, that it records each before it acknowledges the
-// message, and that a record it could not write is handed back.
-
 import (
 	"context"
 	"encoding/json"
@@ -25,12 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// cancelTestEntries is the merge-group cancel's one entry these tests run with.
 var cancelTestEntries = []cancel.Entry{{Repo: "acme/widgets", Workflow: "ci.yaml"}}
 
-// mergeGroupFields is a merge group payload of repo as the listener writes it (contracts'
-// githubPayload, `case "merge_group"`), for a group of the merge queue's whose commit is head; the
-// caller adds a reason or changes a field.
 func mergeGroupFields(repo, action, head string) map[string]string {
 	return map[string]string{
 		"kind": "merge_group", "action": action, "repo": repo, "head_sha": head,
@@ -38,9 +30,6 @@ func mergeGroupFields(repo, action, head string) map[string]string {
 	}
 }
 
-// mergeGroupEnvelope is the envelope the listener publishes of a merge group webhook whose delivery
-// GUID is guid: guid as its source_event_id and in its dedupe key, and an event id of its own,
-// which each publish generates anew, as a GitHub redelivery's does.
 func mergeGroupEnvelope(t *testing.T, guid string, fields map[string]string) *contracts.Envelope {
 	t.Helper()
 	payload, err := json.Marshal(fields)
@@ -55,13 +44,11 @@ func mergeGroupEnvelope(t *testing.T, guid string, fields map[string]string) *co
 	}
 }
 
-// noGitHubRequests is an App client whose GitHub fails the test on any request at all.
 func noGitHubRequests(t *testing.T) *githubapp.Client {
 	t.Helper()
 	return newAppClient(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) { githubtest.Unexpected(t, w, r) }})
 }
 
-// cancelEventRow is one row of merge_group_cancel_events as the intake writes it.
 type cancelEventRow struct {
 	key, guid, repo, workflow, action, headRef, headSHA, baseRef, baseSHA string
 	reason, outcome                                                       *string
@@ -69,7 +56,6 @@ type cancelEventRow struct {
 	decided                                                               *time.Time
 }
 
-// cancelEvents reads every row of merge_group_cancel_events, in the order they were inserted.
 func cancelEvents(t *testing.T, ctx context.Context, pool *store.Pool) []cancelEventRow {
 	t.Helper()
 	rows, err := pool.Query(ctx, `select delivery_key, source_guid, repo, workflow, action, head_ref, head_sha,
@@ -122,10 +108,8 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 		mainRef := mergeGroupFields("acme/widgets", "checks_requested", "h4")
 		mainRef["head_ref"] = "refs/heads/main"
 		recorded := []*contracts.Envelope{
-			// The payload names the repository in GitHub's spelling; the entry's is recorded.
 			mergeGroupEnvelope(t, "guid-asked", mergeGroupFields("Acme/Widgets", "checks_requested", "h1")),
 			mergeGroupEnvelope(t, "guid-destroyed", destroyed),
-			// An older listener's destroyed payload carries no reason.
 			mergeGroupEnvelope(t, "guid-older", mergeGroupFields("acme/widgets", "destroyed", "h3")),
 		}
 		ignored := []*contracts.Envelope{
@@ -187,7 +171,6 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 		fields := mergeGroupFields("acme/widgets", "checks_requested", "h1")
 		deliver := func(step string) cancelEventRow {
 			t.Helper()
-			// Each delivery of the webhook is published anew, with an event id of its own.
 			if handled, err := in.route(ctx, nil, mergeGroupEnvelope(t, "guid-repeated", fields)); handled || err != nil {
 				t.Fatalf("%s: route = %t, %v; want not handled and no error", step, handled, err)
 			}
@@ -331,9 +314,6 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 	})
 }
 
-// cancelRunFields is a workflow run payload of repo as the listener writes it (contracts'
-// githubPayload, `case "workflow_run"`): run of the workflow at path, attempt 1, on branch, at
-// status, updated at updated.
 func cancelRunFields(repo, path, branch, event, status string, run int, updated time.Time) map[string]string {
 	action := map[string]string{"queued": "requested", "requested": "requested", "in_progress": "in_progress", "completed": "completed"}[status]
 	return map[string]string{
@@ -343,8 +323,6 @@ func cancelRunFields(repo, path, branch, event, status string, run int, updated 
 	}
 }
 
-// workflowEnvelope is the envelope the listener publishes of a workflow_run webhook whose delivery
-// GUID is guid, on the topic of the run's workflow file and action.
 func workflowEnvelope(t *testing.T, guid string, fields map[string]string) *contracts.Envelope {
 	t.Helper()
 	envelope := mergeGroupEnvelope(t, guid, fields)
@@ -355,9 +333,6 @@ func workflowEnvelope(t *testing.T, guid string, fields map[string]string) *cont
 	return envelope
 }
 
-// cancelRuns reads every row of merge_group_cancel_runs as "<repo> <workflow> <attempt> <event>
-// <head_branch> <head_sha> <status> <updated_at>", by run, and the earliest and latest time a row
-// was received.
 func cancelRuns(t *testing.T, ctx context.Context, pool *store.Pool) (map[int64]string, time.Time, time.Time) {
 	t.Helper()
 	rows, err := pool.Query(ctx, `select run_id, repo, workflow, run_attempt, event, head_branch, head_sha, status, updated_at, received_at
@@ -403,7 +378,6 @@ func TestMergeGroupCancelIntakeRecordsTheRunsOfItsWorkflows(t *testing.T) {
 	queue := "gh-readonly-queue/main/pr-7-" + strings.Repeat("ab", 20)
 	t1, t2 := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC), time.Date(2026, 12, 16, 9, 0, 30, 0, time.UTC)
 	envelopes := map[string]map[string]string{
-		// The payload names the repository in GitHub's spelling; the entry's is recorded.
 		"guid-requested":   cancelRunFields("Acme/Widgets", ".github/workflows/ci.yaml", queue, "merge_group", "requested", 501, t1),
 		"guid-in-progress": cancelRunFields("acme/widgets", ".github/workflows/ci.yaml", queue, "merge_group", "in_progress", 501, t2),
 		"guid-dispatch":    cancelRunFields("acme/widgets", ".github/workflows/ci.yaml", queue, "workflow_dispatch", "queued", 502, t1),

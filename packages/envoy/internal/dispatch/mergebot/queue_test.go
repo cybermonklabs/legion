@@ -65,7 +65,7 @@ func TestQueueOrderGivesNoOrderToARepeatedOrSkippedPlace(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
-		places []int // of #1 and #2 in merge group g1, and #3 in g2
+		places []int
 	}{
 		{name: "a repeated place", places: []int{1, 2, 2}},
 		{name: "a skipped place", places: []int{1, 2, 4}},

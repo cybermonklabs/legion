@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
-// deliveryPackage is the package the rule reads.
 const deliveryPackage = "github.com/sjawhar/envoy/internal/dispatch/delivery"
 
 // A type that holds an answer shape (directly, and through another such type), a function taking

@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heldAttemptConn connects to hold's URL with a client whose handshake attempts last timeout and
-// come heldAttemptGap apart, as a bus client's last 5 s and come 1 s apart, and reconnects for as
-// long as the test runs. The hold is released before the client closes, since nats.go's Close waits
-// for the connection lock a held handshake holds.
 func heldAttemptConn(t *testing.T, hold *HandshakeHold, timeout time.Duration) *natsgo.Conn {
 	t.Helper()
 	conn, err := natsgo.Connect(hold.URL(),
@@ -34,19 +30,12 @@ func heldAttemptConn(t *testing.T, hold *HandshakeHold, timeout time.Duration) *
 }
 
 const (
-	// heldAttemptTimeout is the child's connect timeout, how long each of its held attempts keeps
-	// nats.go's connection lock: the child's measured call answers once an attempt ends.
 	heldAttemptTimeout = 2 * time.Second
-	// heldAttemptGap is the client's ReconnectWait, how long nats.go waits between two attempts with
-	// its lock free.
-	heldAttemptGap = time.Second
+	heldAttemptGap     = time.Second
 )
 
-// attemptChildEnv tells the re-executed test binary to run TestAnswersWithinAttemptChild, which
-// skips in an ordinary run.
 const attemptChildEnv = "TESTNATS_ATTEMPT_CHILD"
 
-// attemptHeld is the line the child logs once HoldReconnect has returned, before it measures.
 const attemptHeld = "the child's handshake attempt is held"
 
 // AnswersWithinAttempt fails a call that waits out the attempt held when it began. The child's call
@@ -78,10 +67,8 @@ func TestAnswersWithinAttemptFailsACallThatWaitsOutTheAttempt(t *testing.T) {
 		t.Fatalf("the child did not fail its measurement after its attempt was held (%v):\n%s", err, text)
 	}
 	for _, words := range []string{
-		"a status read that waits for the lock answered only after", // the counts, or the lock let go
+		"a status read that waits for the lock answered only after",
 		"nats.go's connection lock was free once the calls had answered",
-		// main's RequireLockHeld, for the overlay control at main (forced-attempt.sh); no tree with
-		// this file's own helpers prints it.
 		"its connection lock was not held when the calls answered",
 	} {
 		if strings.Contains(text, words) {

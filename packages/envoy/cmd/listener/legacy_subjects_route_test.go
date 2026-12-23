@@ -312,8 +312,6 @@ func TestARoleNamedInTheOldFormIsCountedWhereverItIsRead(t *testing.T) {
 	laneConfig = wireTestRoleForwarder(t, laneConfig)
 	lane := coreNATSDeliveryHandler(laneConfig)
 
-	// readEach reads the role under topic through each of the three readers, and answers the
-	// publish's warnings.
 	readEach := func(topic, path string) []string {
 		t.Helper()
 		recorder := httptest.NewRecorder()
@@ -399,7 +397,6 @@ func TestANameThatIsNoRoleIsNotCountedAsAnOldForm(t *testing.T) {
 	}
 }
 
-// legacyKinds is a store.LegacySubjectCounter that records the kind label of each count.
 type legacyKinds struct {
 	mu    sync.Mutex
 	kinds []string

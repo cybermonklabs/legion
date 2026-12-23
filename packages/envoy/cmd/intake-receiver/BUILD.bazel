@@ -33,9 +33,6 @@ go_test(
     ],
     data = [":intake-receiver"],  # keep
     embed = [":intake-receiver_lib"],
-    # Its tests start the receiver Bazel built (cmdtest's ENVOY_TEST_BINARIES), not a host go build,
-    # against NATS servers they start in the process, so they run in the sandbox and Bazel can
-    # reuse their result.
     env = {"ENVOY_TEST_BINARIES": json.encode({
         "command": "envoy-intake-receiver",
         "binaries": [{

@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// onlySettings is whether sql holds nothing but `set local` commands, joined with "; " as
-// beginSearchScan and readBM25 join theirs: such a statement plans nothing that work_mem bounds.
 func onlySettings(sql string) bool {
 	for part := range strings.SplitSeq(sql, "; ") {
 		if !strings.HasPrefix(strings.TrimSpace(part), "set local ") {
@@ -24,11 +22,6 @@ func onlySettings(sql string) bool {
 	return true
 }
 
-// workMemAt is the work_mem the statement at position at of seen ran at, read from the trace:
-// what the last `set local work_mem` its backend ran before it in the same transaction set, and
-// pooled, the server's default, where that was `set local work_mem to default` or none ran since
-// the transaction began. A statement of several commands joined with "; " sets what its last
-// such command sets.
 func workMemAt(seen []backendStatement, at int, pooled string) string {
 	const set, reset = "set local work_mem = ", "set local work_mem to default"
 	pid := seen[at].pid
@@ -52,15 +45,12 @@ func workMemAt(seen []backendStatement, at int, pooled string) string {
 	return pooled
 }
 
-// The names countWorkMemFaults gives the statements of a search's transaction it reads.
 const (
 	searchCountName = "the capped count"
 	searchPageName  = "the page statement"
 	searchReadName  = "the bm25 read"
 )
 
-// searchStatementNames names each text a search of the present of kinds runs after its settings:
-// each form of its bm25 read, of its capped count and of its page statement.
 func searchStatementNames(kinds searchKinds) map[string]string {
 	statements := kinds.statements()
 	names := map[string]string{}
@@ -82,14 +72,6 @@ func searchStatementNames(kinds searchKinds) map[string]string {
 	return names
 }
 
-// countWorkMemFaults is each way the search transaction in seen fails to run its capped count, and
-// that alone, at countAt, and every other statement, the page statement among them, at pooled, the
-// server's default, and to end at pooled: none where it does. The transaction is the one whose
-// backend ran the statement at position check; names names its statements (searchStatementNames),
-// and countAt "" is a search with no count statement of its own, which runs none. Each statement's
-// work_mem is read from the trace (workMemAt); a statement of `set local` commands alone runs no
-// plan and is not read. A transaction whose page statement did not run is a fault, so a trace that
-// missed the search fails rather than passing on nothing.
 func countWorkMemFaults(seen []backendStatement, check int, names map[string]string, countAt, pooled string) []string {
 	pid := seen[check].pid
 	begin := check
@@ -141,9 +123,6 @@ func countWorkMemFaults(seen []backendStatement, check int, names map[string]str
 	return faults
 }
 
-// searchTransactionAt is the position in seen, from mark on, of the first statement that set the
-// connection check every search scan sets (searchClientConnectionCheck), which only a search's own
-// transaction sends, or -1 where none did.
 func searchTransactionAt(seen []backendStatement, mark int) int {
 	for at := mark; at < len(seen); at++ {
 		if strings.Contains(seen[at].sql, searchClientConnectionCheck) {
@@ -202,8 +181,6 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 	oneProject, severalProjects, everyProject := search("ORRERY"), search("", "ORRERY", "ASTROLABE"), search("")
 	cutOfOneProject := search("ORRERY")
 	cutOfOneProject.versions = &store.TextVersions{Cut: cut.Time()}
-	// The store sends a statement at a cut with the cut written into it (asof.Bind), so the trace
-	// holds that text.
 	names := searchStatementNames(0)
 	atCutTexts := []string{searchAsOfQuery(*cutOfOneProject.versions, cutOfOneProject.ranksFirstAtACut(), 0)}
 	for _, filled := range []bool{false, true} {
@@ -266,8 +243,6 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 				}
 			}
 			mark := len(trace.statements())
-			// Past every route, so the context holds the viewer the parameters name for the search's
-			// transaction to read (snapshotViewerOf), which sends no statement for a viewer held so.
 			searchCtx := withHeldViewer(row.ctx, everyProjectViewer)
 			var err error
 			if row.meaning {
@@ -300,9 +275,6 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 		}
 	})
 
-	// The control: #10155's scope, the 16 MB set with the transaction's settings and the count
-	// inside the page statement (inStatementCount), as the keyword search of one project ran it.
-	// Both readings must see the page statement and the bm25 read at 16 MB.
 	t.Run("control: 16 MB for the whole transaction", func(t *testing.T) {
 		mark := len(trace.statements())
 		tx, err := served.beginSearchScan(ctx, append(oneProject.readScan(searchKeywordScan), searchCountWorkMem), searchStatementBound)

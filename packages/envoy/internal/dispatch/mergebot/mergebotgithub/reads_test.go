@@ -30,18 +30,12 @@ const (
 	group = "9999999999999999999999999999999999999999"
 )
 
-// step is one step of a fixture job, as GitHub's jobs list names it: its name, status and
-// conclusion ("" for none).
 type step struct{ name, status, conclusion string }
 
-// ran is a step that completed with conclusion.
 func ran(name, conclusion string) step {
 	return step{name: name, status: "completed", conclusion: conclusion}
 }
 
-// fixtureJob is one job of a fixture run: its job and check run id, its name and conclusion
-// (GitHub's status of it is completed), its steps (nil where GitHub sent no step data), and
-// whether it uploaded its failed-target file, bazel-failed-<id>.
 type fixtureJob struct {
 	id         int64
 	name       string
@@ -50,14 +44,9 @@ type fixtureJob struct {
 	uploaded   bool
 }
 
-// groupsFailed are the steps of a shard job whose configuration groups failed: the groups' step
-// is its one failed step, and the steps after it, which write and upload its file, passed.
 var groupsFailed = []step{ran("Set up job", "success"), ran(mergebot.FailedTargetsStep, "failure"),
 	ran("Write each failed target and the files it reads", "success"), ran("Upload the failed targets", "success")}
 
-// failedRuns is each fixture run's jobs, by run id. Run 21 holds a lint job that timed out and
-// uploaded nothing, a go job whose groups failed and that uploaded its file, ci-ok, and a go job
-// that passed. Runs 31 to 39 each hold one failed job that uploaded its file, but run 37's.
 var failedRuns = map[int64][]fixtureJob{
 	21: {
 		{5001, "lint", "timed_out", []step{ran("Set up job", "success"), ran("Lint", "failure")}, false},
@@ -91,9 +80,6 @@ var failedRuns = map[int64][]fixtureJob{
 		{7201, "successful", "success", nil, false}, {7202, "neutral", "neutral", nil, false}, {7203, "skipped", "skipped", nil, false},
 		{7204, mergebot.CIOKCheck, "failure", []step{ran("Check every job", "failure")}, false}},
 	49: {{7001, "go (leg 1)", "failure", groupsFailed, true}, {7201, mergebot.CIOKCheck, "action_required", nil, false}},
-	// Runs 50 and 51 each hold a job whose groups failed and that uploaded its file, beside the
-	// explained job 7001: run 50's job concluded a word GitHub does not document, and run 51's
-	// groups step timed out. Neither file may explain its job.
 	50: {{7001, "go (leg 1)", "failure", groupsFailed, true}, {7202, "go (leg 2)", "future_unknown_result", groupsFailed, true}},
 	51: {{7001, "go (leg 1)", "failure", groupsFailed, true}, {7203, "go (leg 3)", "failure", []step{ran("Set up job", "success"),
 		ran(mergebot.FailedTargetsStep, "timed_out"), ran("Write each failed target and the files it reads", "success"),
@@ -105,24 +91,16 @@ var failedRuns = map[int64][]fixtureJob{
 	56: {{7001, "test-arm64 (2)", "failure", []step{ran("Judge this leg", "failure")}, true}, {7204, "ci-ok", "failure", []step{ran("Check every job", "failure")}, false}},
 }
 
-// fakeGitHub answers the App's installation and token mint and the reads the bot makes of
-// acme/widgets: pull request #7 at head with its files, #8 at another head, the runs of one merge
-// group, run 21's jobs and artifacts, and the download of each failed-target file: zipped, the go
-// job's, and earlier, that of a job of the run's first attempt. It counts the reads of #8's files,
-// which a head that moved makes none of.
 type fakeGitHub struct {
-	t       *testing.T
-	base    string
-	zipped  []byte
-	earlier []byte
-	// readable is a failed-target file the cause reader reads: one complete failed test,
-	// //a:a_test, that reads a/BUILD.bazel and a/a.go. Jobs 7001 and 7101 upload it.
+	t        *testing.T
+	base     string
+	zipped   []byte
+	earlier  []byte
 	readable []byte
 	files8   int
 	pageSize string
 }
 
-// zipOf is a zip holding the one file mergebot.FailedTargetsName, with data.
 func zipOf(t *testing.T, data string) []byte {
 	t.Helper()
 	var out bytes.Buffer
@@ -343,8 +321,6 @@ func TestTheBotsReadsDecodeWhatGitHubAnswers(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(runs, wantRuns) {
 		t.Errorf("the merge group's runs read %+v, %v; want %+v", runs, err, wantRuns)
 	}
-	// Last, since a refusal can hold the installation's later reads: a refused list is a failed
-	// read, never a truncated change.
 	if change, err := reads.Changes(ctx, repo, 5, head); err == nil {
 		t.Errorf("the change of #5, whose files GitHub refuses, is %+v with no error; want the refusal, never a truncated change", change)
 	}
@@ -515,7 +491,6 @@ func targetFiles(entries []mergebot.FailedJob) [][]byte {
 	return files
 }
 
-// zipFile is the one file of zipped, an artifact's zip.
 func zipFile(zipped []byte) ([]byte, error) {
 	archive, err := zip.NewReader(bytes.NewReader(zipped), int64(len(zipped)))
 	if err != nil || len(archive.File) != 1 {

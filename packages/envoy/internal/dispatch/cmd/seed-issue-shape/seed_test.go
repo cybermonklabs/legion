@@ -48,8 +48,6 @@ import (
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
-// databaseURLEnv and shapeFileEnv name the database a person seeds and the shape file it is
-// seeded with.
 const (
 	databaseURLEnv = "ISSUE_SHAPE_DATABASE_URL"
 	shapeFileEnv   = "ISSUE_SHAPE_FILE"
@@ -77,10 +75,6 @@ func TestSeedIssueShape(t *testing.T) {
 	}
 }
 
-// seedNamedDatabase refuses a database URL it cannot read or parse, without printing it, since it
-// can hold a password; finds the shape file and reads it (readShape), refusing what readShape
-// refuses before it opens the database; then migrates the database, seeds it and prints the
-// report, on stdout and in the test's log.
 func seedNamedDatabase(t *testing.T, databaseURL, shapeFile string) {
 	if err := pgdsn.Refusal(databaseURLEnv, databaseURL); err != nil {
 		t.Fatal(err)
@@ -117,10 +111,6 @@ func seedNamedDatabase(t *testing.T, databaseURL, shapeFile string) {
 	t.Log(string(report))
 }
 
-// readShape is the shape the file at path holds. It refuses a file it cannot read, a shape it
-// cannot decode or that names a field Shape does not have, a file that holds anything after the
-// shape, and a shape the seed cannot write (Shape.refusal): a file of two shapes, or of a shape
-// and anything after it, would otherwise seed the first value and read nothing of the rest.
 func readShape(path string) (Shape, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -145,10 +135,6 @@ func readShape(path string) (Shape, error) {
 	return shape, nil
 }
 
-// shapePath is where the shape file name names stands: an absolute name as it is, and a relative
-// one under the module's root, the nearest directory at or above the test's working directory
-// that holds go.mod. go test runs the test in its package's directory, and the command that names
-// the file starts at the module's root.
 func shapePath(name string) (string, error) {
 	if filepath.IsAbs(name) {
 		return name, nil
@@ -172,39 +158,24 @@ func shapePath(name string) (string, error) {
 // Shape is a shape file: the counts of one issue and of what points at it. Every count is a
 // number of rows the seed writes; Versions and VersionBytes shape the documents' histories.
 type Shape struct {
-	// Source says where the counts were read, which the seed prints back.
-	Source string `json:"source"`
-	// Docs, Files and Images are the issue's own documents, files and pictures.
-	Docs   int `json:"docs"`
-	Files  int `json:"files"`
-	Images int `json:"images"`
-	// Versions is how many versions all of them hold together, LargestVersions the versions of
-	// the documents that hold the most, largest first, which the seed gives its first documents.
-	// Every other document and file holds one, and the rest go round its documents one at a time.
-	Versions        int   `json:"versions"`
-	LargestVersions []int `json:"largest_versions"`
-	// VersionBytes is the size of each document version's text.
-	VersionBytes int `json:"version_bytes"`
-	// Children are the issue's children, BlockedIssues the issues it blocks, OpenAsks its open
-	// asks.
-	Children      int `json:"children"`
-	BlockedIssues int `json:"blocked_issues"`
-	OpenAsks      int `json:"open_asks"`
-	// The links of other issues' document blocks, in the store: CitingDocuments documents hold
-	// BlockRelations blocks that state a mention of the issue, CurrentRelations of which state it
-	// now while the rest retracted it, in TupleRows tuples in all (a relation's older tuples
-	// beside its newest). DocumentMentions of the documents mention the issue themselves too,
-	// a mention their blocks hold.
-	CitingDocuments  int `json:"citing_documents"`
-	BlockRelations   int `json:"block_relations"`
-	CurrentRelations int `json:"current_relations"`
-	TupleRows        int `json:"tuple_rows"`
-	DocumentMentions int `json:"document_mentions"`
-	// Comments, Messages and Asks are other issues' items that cite the issue from Links current
-	// blocks in all, one or two each, and mention it themselves, a mention their blocks hold.
-	Comments ItemLinks `json:"comments"`
-	Messages ItemLinks `json:"messages"`
-	Asks     ItemLinks `json:"asks"`
+	Source           string    `json:"source"`
+	Docs             int       `json:"docs"`
+	Files            int       `json:"files"`
+	Images           int       `json:"images"`
+	Versions         int       `json:"versions"`
+	LargestVersions  []int     `json:"largest_versions"`
+	VersionBytes     int       `json:"version_bytes"`
+	Children         int       `json:"children"`
+	BlockedIssues    int       `json:"blocked_issues"`
+	OpenAsks         int       `json:"open_asks"`
+	CitingDocuments  int       `json:"citing_documents"`
+	BlockRelations   int       `json:"block_relations"`
+	CurrentRelations int       `json:"current_relations"`
+	TupleRows        int       `json:"tuple_rows"`
+	DocumentMentions int       `json:"document_mentions"`
+	Comments         ItemLinks `json:"comments"`
+	Messages         ItemLinks `json:"messages"`
+	Asks             ItemLinks `json:"asks"`
 }
 
 // ItemLinks is how many items of one kind cite the issue and from how many current blocks.
@@ -213,7 +184,6 @@ type ItemLinks struct {
 	Links int `json:"links"`
 }
 
-// refusal is the first count of the shape that the seed cannot write, or "".
 func (s Shape) refusal() string {
 	for _, field := range []struct {
 		name  string
@@ -278,13 +248,6 @@ func (s Shape) refusal() string {
 	return ""
 }
 
-// checkedShape is the shape the check seeds: a few documents, files and a picture, the first
-// documents holding the most versions and the rest going to the last; two children, one blocked
-// issue and two open asks; two citing documents whose blocks state five relations, three of them
-// current, two with an older tuple, and whose own mentions their current blocks hold; and comments
-// with two links for one of them, a message with two, and asks with one each. It is refused
-// nothing, and each change of checkTheRefusals breaks one rule of refusal. A fresh value for each
-// caller, so a change to it reaches no other.
 func checkedShape() Shape {
 	return Shape{
 		Source:           "TestSeedIssueShape's checked shape",
@@ -308,9 +271,6 @@ func checkedShape() Shape {
 	}
 }
 
-// checkTheRefusals holds refusal to every rule it states: checkedShape is refused nothing, and
-// each change below breaks one rule and is refused by that rule's words, so a rule taken out of
-// refusal, or one that refuses what it should not, fails here.
 func checkTheRefusals(t *testing.T) {
 	if refusal := checkedShape().refusal(); refusal != "" {
 		t.Fatalf("the checked shape is refused: %s", refusal)
@@ -335,11 +295,7 @@ func checkTheRefusals(t *testing.T) {
 		{func(s *Shape) { s.LargestVersions = []int{5, 0} }, "largest_versions holds a document of no version"},
 		{func(s *Shape) { s.Docs, s.LargestVersions = 0, nil }, "docs must be at least 1: the versions go round the issue's documents"},
 		{func(s *Shape) { s.LargestVersions = []int{5, 3, 2, 1} }, "largest_versions names more documents than docs"},
-		// The fewest versions are the largest documents' eight and one for each of the other
-		// document, the two files and the picture: twelve.
 		{func(s *Shape) { s.Versions = 11 }, "versions is fewer than largest_versions and one for every other document and file"},
-		// Every document in largest_versions: their ten and one for each of the two files and the
-		// picture leave one of the fourteen versions to no document.
 		{func(s *Shape) { s.LargestVersions = []int{5, 3, 2} }, "versions is more than largest_versions and one for every file, with no document left to take the rest"},
 		{func(s *Shape) { s.CurrentRelations = 6 }, "current_relations is more than block_relations"},
 		{func(s *Shape) { s.TupleRows = 4 }, "tuple_rows must be at least block_relations, with at most one older tuple for each current relation"},
@@ -359,9 +315,6 @@ func checkTheRefusals(t *testing.T) {
 	}
 }
 
-// checkTheCounts seeds checkedShape into a database of the test's own and holds each count the
-// seed reads back to what the shape implies (wantCounts), or to the reason it is held to no
-// number (uncheckedCounts).
 func checkTheCounts(t *testing.T) {
 	database := storetest.Open(t)
 	shape := checkedShape()
@@ -392,11 +345,6 @@ func checkTheCounts(t *testing.T) {
 	t.Logf("the seed of the checked shape reads back %v", written.Counts)
 }
 
-// wantCounts is each count of readBacks that shape implies: the issue's documents, files and
-// pictures, and every version of them; its children, the issues it blocks and its open asks;
-// every tuple of the citing blocks, and a block_refs row for each current relation alone; the
-// mentions of the citing documents that mention the issue and of every citing item; and the
-// links of each citing item kind's current blocks.
 func wantCounts(shape Shape) map[string]int64 {
 	return map[string]int64{
 		"issue_artifacts":     int64(shape.Docs + shape.Files + shape.Images),
@@ -413,7 +361,6 @@ func wantCounts(shape Shape) map[string]int64 {
 	}
 }
 
-// uncheckedCounts are the counts of readBacks no number of a shape states, each with why.
 var uncheckedCounts = map[string]string{
 	"graph_edges_to_the_issue": "graph_edges is a view of many arms - the mentions, the children, the blocking link, " +
 		"the carried block links block_ref_listed lists, each item kind's current block links and more - and which " +
@@ -428,8 +375,6 @@ type Report struct {
 	Counts map[string]int64 `json:"counts"`
 }
 
-// seed writes the shape into database, which is migrated, in one transaction and reads each count
-// back.
 func seed(ctx context.Context, database *store.Store, shape Shape) (Report, error) {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -444,9 +389,6 @@ func seed(ctx context.Context, database *store.Store, shape Shape) (Report, erro
 	if err := openAsks(ctx, tx, shape.OpenAsks); err != nil {
 		return Report{}, err
 	}
-	// The citing asks itemSteps wrote under the host get their opening events here: a read that
-	// lists an ask without its opening fails (applyOpenedEventIDs in api/asks.go), so without them
-	// every read of the host's asks would.
 	if err := appendAskOpenings(ctx, tx, shapeHost, "open the citing asks",
 		`select id::text, question from asks where issue_key = $1 order by id`, shapeHost); err != nil {
 		return Report{}, err
@@ -468,26 +410,19 @@ func seed(ctx context.Context, database *store.Store, shape Shape) (Report, erro
 	return report, nil
 }
 
-// shapeIssue is the issue the seed shapes; shapeHost is the issue every source citing it hangs
-// under. Both are of project SHAPE.
 const (
 	shapeIssue = "SHAPE-1"
 	shapeHost  = "SHAPE-2"
 	shapeActor = `{"kind":"user","id":"shape-seed"}`
 )
 
-// step is one statement of the seed and what it writes, which a failure names.
 type step struct {
 	what      string
 	statement string
 	args      []any
 }
 
-// steps is every statement of the seed for shape, in order. Each writes one kind of row with
-// generate_series, its counts bound as arguments.
 func steps(shape Shape) []step {
-	// pgx binds a nil slice as null, whose cardinality is null, which would give every document
-	// one version and drop the spread: a shape without largest_versions binds an empty array.
 	largest := shape.LargestVersions
 	if largest == nil {
 		largest = []int{}
@@ -517,8 +452,6 @@ func steps(shape Shape) []step {
 			      union all select 'file', n from generate_series(1, $3) n
 			      union all select 'image', n from generate_series(1, $4) n) a`,
 			[]any{shapeIssue, shape.Docs, shape.Files, shape.Images, shapeActor}},
-		// Each document's version count: largest_versions for the first ones, then one each, and
-		// the spread round the documents after the largest, a document at a time.
 		{"write the documents' and files' versions", `
 			with listed as (
 				select a.id, a.kind, row_number() over (order by a.kind, substr(a.slug, strpos(a.slug, '-') + 1)::int) as place
@@ -545,8 +478,6 @@ func steps(shape Shape) []step {
 			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
 			select $1, 'SHAPE', 'cite-' || n, 'cite-' || n, 'doc', $3::jsonb from generate_series(1, $2) n`,
 			[]any{shapeHost, shape.CitingDocuments, shapeActor}},
-		// Block b of the citing documents is the (b mod documents)'th document's: the current
-		// relations come first, so every document holds a current one where there are enough.
 		{"list the citing blocks", `
 			create temporary table shape_blocks on commit drop as
 			select a.id as artifact_id, a.ref_key || '#b' || b as node_id, 'b' || b as block_id,
@@ -561,8 +492,6 @@ func steps(shape Shape) []step {
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 			select 'block', node_id, 'paragraph', 'project', 'live', now(), $1::jsonb, 0 from shape_blocks`,
 			[]any{shapeActor}},
-		// A current relation's older tuple first where it has one, then each relation's newest:
-		// a current relation states the mention, any other has retracted it.
 		{"state the blocks' tuples", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			select 'block', node_id, 'mentions', 'issue', $1, now(), $2::jsonb, 0, asserted
@@ -586,8 +515,6 @@ func steps(shape Shape) []step {
 	return all
 }
 
-// openAsks writes the issue's own open asks, each with the event that opened it, which the issue
-// read reads an open ask's identity from.
 func openAsks(ctx context.Context, tx pgx.Tx, count int) error {
 	return appendAskOpenings(ctx, tx, shapeIssue, "open the issue's asks", `
 		insert into asks (issue_key, author, question)
@@ -595,10 +522,6 @@ func openAsks(ctx context.Context, tx pgx.Tx, count int) error {
 		returning id::text, question`, shapeIssue, shapeActor, count)
 }
 
-// appendAskOpenings runs statement, which answers (id::text, question) of asks under issueKey,
-// and appends each ask's opening event through the broker, the one writer of the event log
-// (events.Broker.Append), which takes the issue's next sequence under its row lock. A failure
-// names what.
 func appendAskOpenings(ctx context.Context, tx pgx.Tx, issueKey, what, statement string, args ...any) error {
 	rows, err := tx.Query(ctx, statement, args...)
 	if err != nil {
@@ -624,15 +547,8 @@ func appendAskOpenings(ctx context.Context, tx pgx.Tx, issueKey, what, statement
 	return nil
 }
 
-// itemCites is the text every item the seed writes to cite the issue holds, by which the seed
-// reads its items back: the host holds no other.
 const itemCites = "Cites the shaped issue."
 
-// itemSteps writes links.Items items of kind under the host, their text column holding itemCites,
-// with each item's own mention of the issue; then one current block of each citing the issue, and
-// a second for the first (Links - Items) of them, in its blocks and block-refs tables. revised
-// says the blocks table carries the revision a block changed at. The citing asks' opening events
-// are seed's to append, after every step.
 func itemSteps(kind, text string, revised bool, links ItemLinks) []step {
 	table := kind + "s"
 	blocks := kind + "_blocks"
@@ -669,8 +585,6 @@ func itemSteps(kind, text string, revised bool, links ItemLinks) []step {
 	}
 }
 
-// readBacks are the counts the seed reads back from the tables, each over the issue's key as $1,
-// named as the report prints them.
 var readBacks = map[string]string{
 	"issue_artifacts":          `select count(*) from artifacts where issue_key = $1`,
 	"issue_versions":           `select count(*) from artifact_versions v join artifacts a on a.id = v.artifact_id where a.issue_key = $1`,

@@ -35,8 +35,6 @@ import (
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the pull's connection at that hook's ClientPublish point.
 func TestForcedOrderAPullWaitsForItsConsumersExactPullSubscription(t *testing.T) {
 	skipOnARefusedServer(t)
-	// A route parser can be parked only on a cluster started with trace on
-	// (testnats.WithholdRoutedSubscription).
 	cluster := testnats.StartClusterConfig(t, 3, "trace: true\n")
 	r := startForcedRigOn(t, &forcedorder.Servers{
 		Topology: forcedorder.Topologies[1], Servers: cluster.Servers, Cluster: cluster, URL: cluster.URL(), Hooks: testnats.Hook(t),
@@ -79,8 +77,6 @@ func TestForcedOrderAPullWaitsForItsConsumersExactPullSubscription(t *testing.T)
 		info, err := testnats.ReadAgain(ctx, reads, func(ctx context.Context) (*jetstream.ConsumerInfo, error) { return consumers.info(ctx, name) })
 		return info, err == nil && consumerLed(conn, info)
 	})
-	// consumerLed holds with no cluster information on a connection that names no cluster, so the
-	// info is read for its leader only once it carries some.
 	if info.Cluster == nil || info.Cluster.Leader != cluster.Name(host) {
 		t.Fatalf("consumer info = %+v, want the stream's host %s named as its leader", info.Cluster, cluster.Name(host))
 	}
@@ -93,10 +89,6 @@ func TestForcedOrderAPullWaitsForItsConsumersExactPullSubscription(t *testing.T)
 	t.Logf("nats-server %s: consumer info names leader %s while the pull's server %s lacks exact %s but holds wildcard interest",
 		natsserver.VERSION, cluster.Name(host), cluster.Name(client), pull)
 
-	// ledReads counts the readiness reads answered led, not the reads sent: a read the server leaves
-	// unanswered is sent again (testnats.ReadAgain), and a count of sends would take that second
-	// send for the wait's next read and release the subscription before the wait had read the
-	// consumer led without it.
 	var ledReads atomic.Int32
 	read := func(ctx context.Context) (*jetstream.ConsumerInfo, error) {
 		info, err := consumers.info(ctx, name)

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// sessionAccount is the account the rig's broker maps to accountsessiontest.WriterService.
 const sessionAccount = "account-session@example.iam.gserviceaccount.com"
 
 func newAccountSession(t *testing.T, rig *accountsessiontest.Rig) *AccountSession {
@@ -26,8 +25,6 @@ func newAccountSession(t *testing.T, rig *accountsessiontest.Rig) *AccountSessio
 	return session
 }
 
-// renewalDue makes session's next call renew its session first, as one does once half its lease
-// has passed.
 func renewalDue(session *AccountSession) {
 	session.mu.Lock()
 	defer session.mu.Unlock()

@@ -1,23 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/merge-window-image.test.sh
-#
-# Tests merge-window-image.sh, the build //packages/envoy:merge_window_image runs. A stand-in
-# `docker` first on PATH records its arguments, its working directory and the MERGE_WINDOW_IMAGE it
-# was given, and exits with DOCKER_STATUS, so no image is built. Each case runs a copy of the script
-# at its repository path in a scratch checkout of this test's own, started from another directory:
-#
-#   1. in a checkout with a commit, it exports MERGE_WINDOW_IMAGE=legion-merge-window:<HEAD> and runs
-#      `docker buildx build --tag <that tag>` with its own arguments after it, from the checkout's
-#      root, and exits 0;
-#   2. docker's failure is its failure: the stand-in exits 3, and so does the script;
-#   3. in a checkout with no commit, and 4. in a directory that is no checkout, it exits 1 naming
-#      MERGE_WINDOW_IMAGE, and docker does not run;
-#   5. with no argument it exits 2, and docker does not run.
-#
-# It prints a PASS: or FAIL: line per property and then `merge-window-image.test.sh: passed` or
-# `merge-window-image.test.sh: failed (<n> of <m>)`, and exits 0 or 1.
-#
-# Usage: packages/envoy/merge-window-image.test.sh
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -25,8 +6,6 @@ script="$root/packages/envoy/merge-window-image.sh"
 work="$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/merge-window-image-test.XXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
 
-# git reads no configuration of the machine or the user, every commit carries one fixed identity,
-# and git looks for no repository above the scratch directory.
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_AUTHOR_NAME='Image test' GIT_AUTHOR_EMAIL=image-test@example.invalid
 export GIT_COMMITTER_NAME='Image test' GIT_COMMITTER_EMAIL=image-test@example.invalid
@@ -35,7 +14,7 @@ unset MERGE_WINDOW_IMAGE
 
 passed=0
 failed=0
-check() { # <property> <true|false> <what was seen>
+check() {
   if [ "$2" = true ]; then
     passed=$((passed + 1))
     echo "PASS: $1"
@@ -56,8 +35,6 @@ exit "${DOCKER_STATUS:-0}"
 EOF
 chmod +x "$work/bin/docker"
 
-# checkout <name> <commit|empty|none>: a directory holding the script at its repository path; a
-# git checkout with one commit, a git checkout with none, or no checkout at all.
 checkout() {
   local dir="$work/$1"
   mkdir -p "$dir/packages/envoy"
@@ -74,7 +51,6 @@ checkout() {
   echo "$dir"
 }
 
-# run <case> <checkout> [<VAR=value>...] -- [<argument>...]: the checkout's script, from $work.
 run() {
   local case=$1 dir=$2
   shift 2

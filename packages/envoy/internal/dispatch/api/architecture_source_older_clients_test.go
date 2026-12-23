@@ -1,9 +1,5 @@
 package api
 
-// The singular architecture-source routes kept for dispatch clients older than the per-repository
-// sources: their contract and their warnings. The GitHub fake and the source helpers are shared
-// with architecture_source_test.go.
-
 import (
 	"encoding/json"
 	"log/slog"
@@ -16,19 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The WARN lines the singular routes log, one per call, so an operator can find the callers that
-// still need an upgrade before the routes are removed.
 const (
 	singularReadWarning = "dispatch: GET /api/v1/projects/{key}/architecture-source called by a dispatch client older than this release; upgrade it, the route will be removed"
 	singularSyncWarning = "dispatch: POST /api/v1/projects/{key}/architecture-source/sync called by a dispatch client older than this release; upgrade it, the route will be removed"
 )
 
-// captureSourceWarnings is a log of a server's lines and the logger that writes them, which the
-// test hands its server (newArchitectureSourceServerLoggingTo). The function it answers takes the
-// WARN records about an architecture-source route logged since its last call, each as "<message>
-// project=<project>", in order. The server's background goroutines (a document settlement among
-// them) write that log while the test reads it, so it is a locked log read from an offset, never a
-// buffer the test resets.
 func captureSourceWarnings(t *testing.T) (func() []string, *slog.Logger) {
 	t.Helper()
 	logs := &storetest.LockedLog{}
@@ -57,8 +45,6 @@ func captureSourceWarnings(t *testing.T) (func() []string, *slog.Logger) {
 	}, slog.New(slog.NewJSONHandler(logs, nil))
 }
 
-// newArchitectureSourceServerLoggingTo is newArchitectureSourceServer on a server that writes its
-// lines to logger (testServerOptions.logger).
 func newArchitectureSourceServerLoggingTo(t *testing.T, fake *fakeGitHubApp, logger *slog.Logger) http.Handler {
 	t.Helper()
 	options := architectureAppOptions(t, fake)

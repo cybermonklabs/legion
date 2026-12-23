@@ -22,21 +22,8 @@ import (
 // source.
 const SyncInterval = 5 * time.Minute
 
-// syncCover is how long a successful sync covers its source, whatever started it, while a
-// process's delivery intake holds its durable (Importer.PushIntakeHold): the pass skips a source
-// whose latest sync succeeded less than syncCover ago. A push of the branch
-// that never reached the importer is repaired by the first pass once syncCover has passed, or
-// sooner by Dispatch's webhook redelivery sweep where GitHub's delivery of it failed; an
-// importer's read of the sources that fails hands the push back to the intake (delivery's
-// errPushNotHandedOver), and a push that reached an importer and that no import covered marks its
-// source for the next pass (Importer.readAtNextPass). The intake takes its hold before it reaches
-// NATS and keeps it while the database answers (delivery.PushIntakeHold), so syncCover also bounds
-// the lag while that NATS is out of reach.
 const syncCover = time.Hour
 
-// architectureImportLease names the lease one import pass runs under. Every pass reads each source
-// due an import from GitHub against one installation's rate limit, so N processes importing is N
-// times those calls for one result.
 const architectureImportLease = "architecture-import"
 
 // Run imports the enabled architecture sources that are due about every SyncInterval,
@@ -71,18 +58,6 @@ func Run(ctx context.Context, importer *Importer, leases duty.Leases, atStart bo
 	}, func(ctx context.Context, due time.Time) { syncAllLeased(ctx, importer, leases, due) })
 }
 
-// syncAllLeased runs one import pass under the lease, for the tick due at due. Its period is
-// duty.LeasePeriod(SyncInterval), shorter than any wait the loop leaves between two ticks, so a
-// lone process's tick is never refused as a period its own last pass served.
-//
-// The pass the lease runs is one attempt at reading GitHub (githubreads), recorded through
-// importer.GitHubReads when it ends: the GitHub client notes on it each request and each failure
-// no caller takes as data, and each sync notes the reads of GitHub it gave up (syncOnce). It opens
-// here and not in the sync, which the Settings Refresh route, `dispatch architecture-sync` and the
-// import a push starts (Importer.Pushed's worker, through syncAfter) also run. It is recorded on
-// the context the lease handed the pass, so a pass this process's shutdown cut short records
-// nothing. Begin also names the read as the caller kind its calls to GitHub are counted under, for
-// the rate reading.
 func syncAllLeased(ctx context.Context, importer *Importer, leases duty.Leases, due time.Time) {
 	duty.Exclusive(ctx, nil, leases, architectureImportLease, due, duty.LeasePeriod(SyncInterval), func(caller context.Context) {
 		ctx, attempt := githubreads.Begin(caller, githubreads.ArchitectureImport)

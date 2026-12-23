@@ -232,9 +232,6 @@ func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 	if err == nil {
 		t.Fatal("migrate applied a migration whose lock another transaction held")
 	}
-	// Postgres's own lock_timeout cancelled it, the one Exec sets to the Store's Locking's Timeout
-	// before every migration: a wait that ended any other way — the holder letting go, a
-	// statement timeout, this test's context — is not the bound this row is about.
 	var lockTimeout *pgmigrate.LockTimeoutError
 	if !errors.As(err, &lockTimeout) {
 		t.Fatalf("migrate gave up with %v; want a *pgmigrate.LockTimeoutError, Postgres cancelling it at the %s lock_timeout Exec sets", err, s.locking.Timeout)
@@ -301,11 +298,7 @@ func TestMigrateBoundsTheWaitOfItsFirstVersionTableStatement(t *testing.T) {
 		attempts int
 		release  bool
 	}{
-		"an earlier runner's table": {table: earlier, timeout: 100 * time.Millisecond, attempts: 3},
-		// The row reads when its statement began waiting from pg_stat_activity, polled at
-		// testwait's pace of 10 ms, and that read must land inside the wait, since no row names the
-		// holder once Postgres has cancelled the statement: 500 ms gives the poll about fifty
-		// readings, where 100 ms would give about ten.
+		"an earlier runner's table":                  {table: earlier, timeout: 100 * time.Millisecond, attempts: 3},
 		"this runner's table":                        {table: "create table broker_schema_migrations (version integer primary key, applied_at timestamptz not null default now(), " + pgmigrate.IdentityColumns + ")", timeout: 500 * time.Millisecond},
 		"a holder that ends after the first attempt": {table: earlier, timeout: 100 * time.Millisecond, release: true},
 	} {
@@ -314,9 +307,6 @@ func TestMigrateBoundsTheWaitOfItsFirstVersionTableStatement(t *testing.T) {
 			s := emptySchemaStore(t)
 			fake := clocktest.New(time.Unix(0, 0).UTC())
 			s.locking = pgmigrate.Locking{Timeout: tc.timeout, RetryBudget: threeAttempts, Clock: fake}
-			// pinned is how the runner's WARN for a lock attempt that timed out names the
-			// lock_timeout it set for that attempt, as Pin sets it from the Store's Locking: the
-			// runner's own record of the bound it waited under.
 			pinned := " lock_timeout=" + strconv.FormatInt(s.locking.Timeout.Milliseconds(), 10) + "ms "
 			if _, err := s.Pool.Exec(ctx, tc.table); err != nil {
 				t.Fatalf("create the version table: %v", err)
@@ -336,27 +326,16 @@ func TestMigrateBoundsTheWaitOfItsFirstVersionTableStatement(t *testing.T) {
 			if !tc.release {
 				defer held.Rollback(ctx)
 			}
-			// The runner's WARNs, each its record of an attempt that gave up waiting for a lock:
-			// which attempt, and the lock_timeout it had set for it. A holder that ends after the
-			// first attempt lets go of the table once that attempt has given up on it, as a pg_dump
-			// that ends between two attempts does; the runner logs the WARN as the attempt's
-			// lock_timeout ends it, before its pause on the fake and its next attempt.
 			logs := &logtest.Buffer{}
 			logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 			set := fstest.MapFS{
 				"migrations/0001_guard_first.up.sql": {Data: []byte("create table guard_first (id integer)")},
 			}
-			// awaitWARN waits for the runner's WARN that attempt n gave up waiting for the lock.
 			awaitWARN := func(n int) string {
 				return testwait.Next(t, "the runner's WARN that attempt "+strconv.Itoa(n)+" on the version table gave up waiting for the lock", logs.Stream(), func(line string) bool {
 					return strings.Contains(line, "gave up waiting for a lock") && strings.Contains(line, " attempt="+strconv.Itoa(n)+" ")
 				})
 			}
-			// movePastPause waits for the pause the runner arms on the fake after attempt n, which
-			// ends LockTimeoutRetryPause << (n-1) past the moment the last move left the fake at (2 s
-			// after the first attempt, 4 s after the second), and moves the fake there, so the runner
-			// makes its next attempt. The pause is the one timer the runner arms on the fake before it
-			// applies a migration.
 			movePastPause := func(n int) {
 				pause := fake.Now().Add(pgmigrate.LockTimeoutRetryPause << (n - 1))
 				fake.AwaitArmedAt(t, "the runner's pause after attempt "+strconv.Itoa(n), pause)
@@ -376,14 +355,10 @@ func TestMigrateBoundsTheWaitOfItsFirstVersionTableStatement(t *testing.T) {
 				}
 				movePastPause(1)
 			}
-			// A holder that stays makes every attempt but the last end in a pause.
 			for n := 1; n < tc.attempts; n++ {
 				awaitWARN(n)
 				movePastPause(n)
 			}
-			// A step the runner does not try again records no WARN, so its wait is read on the
-			// clock its lock_timeout runs on, PostgreSQL's: from when its statement began waiting
-			// behind the holder (query_start) to the database's present once migrate has returned.
 			var began time.Time
 			if !tc.release && tc.attempts == 0 {
 				holderPID := int32(holder.PgConn().PID())
@@ -411,18 +386,10 @@ func TestMigrateBoundsTheWaitOfItsFirstVersionTableStatement(t *testing.T) {
 				}
 				return
 			}
-			// Postgres's own lock_timeout cancelled it, the one Pin sets to the Store's Locking's
-			// Timeout right after the runner's advisory lock (lockAndPin): a wait that ended any
-			// other way — the holder letting go, a statement timeout, this test's context — is not
-			// the bound this row is about.
 			var pgErr *pgconn.PgError
 			if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
 				t.Fatalf("migrate returned %v; want a lock-timeout error (SQLSTATE 55P03), Postgres cancelling it at the %s lock_timeout Pin sets", err, s.locking.Timeout)
 			}
-			// And the bound is the Store's Locking's Timeout, for every attempt the runner makes:
-			// each attempt's WARN names it, what the attempts and pauses have spent of the budget
-			// on the fake by then (the pauses before it: 0s, 2s, then 6s) and the Locking's
-			// RetryBudget, the last says the runner fails, and the ones before it name their pause.
 			var warned []string
 			for line := range strings.Lines(logs.String()) {
 				if strings.Contains(line, "gave up waiting for a lock") {
@@ -444,10 +411,6 @@ func TestMigrateBoundsTheWaitOfItsFirstVersionTableStatement(t *testing.T) {
 				}
 			}
 			if tc.attempts == 0 {
-				// On the database's clock, the wait lasted at least the Store's Timeout. It is a
-				// lower bound, which no load on the runner or the database can fail, and a runner
-				// that waits under a shorter lock_timeout than its Locking's fails it.
-				// TestTheBrokersMigrationsRunUnderProductionsLockTimeout reads production's own.
 				var ended time.Time
 				if err := s.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&ended); err != nil {
 					t.Fatalf("read the database's clock: %v", err)
@@ -578,8 +541,6 @@ func TestMigrateBeginsNoMigrationTransactionAfterAPausePastTheRunsBudget(t *test
 		}
 		done := make(chan error, 1)
 		go func() { done <- s.migrate(testwait.Context(t), set) }()
-		// The pause the runner arms on the fake after each timed-out attempt is its one timer
-		// there before the migration transaction.
 		start := fake.Now()
 		fake.AwaitArmedAt(t, "the runner's pause of 2s after its first attempt", start.Add(2*time.Second))
 		fake.Set(start.Add(2 * time.Second))
@@ -671,8 +632,6 @@ func TestMigrateBeginsNoMigrationTransactionAfterAPausePastTheRunsBudget(t *test
 		alter := fstest.MapFS{"migrations/0001_pre_c.up.sql": {Data: []byte("alter table pre add column c integer")}}
 		done := make(chan error, 1)
 		go func() { done <- s.migrate(ctx, alter) }()
-		// waitsBehind waits until a backend waits behind pid's: the version-table step behind the
-		// migration lock's holder, then the migration's ALTER behind the reader.
 		waitsBehind := func(what string, pid uint32) {
 			testwait.Until(t, what, func() (bool, bool) {
 				select {
@@ -693,9 +652,6 @@ func TestMigrateBeginsNoMigrationTransactionAfterAPausePastTheRunsBudget(t *test
 			t.Fatalf("end the migration lock's holder: %v", err)
 		}
 		waitsBehind("the migration's ALTER to wait behind the reader", readerConn.PgConn().PID())
-		// The move fires the lock watch's next reading. The watch arms its next tick, at most
-		// 200 ms on, only once that reading has returned, so the reader ends only after the watch
-		// has read the ALTER's wait.
 		moved := fake.Now().Add(time.Second)
 		fake.Set(moved)
 		testwait.Until(t, "the lock watch's reading after the move to return, or migrate", func() (bool, bool) {
@@ -815,8 +771,6 @@ func TestMigrateResetsTheSessionSettingsAMigrationLeftOnItsConnection(t *testing
 	}
 	const read = "select current_setting('statement_timeout'), current_setting('search_path')"
 
-	// A new connection reads the values that the reset gives, which every pooled connection must
-	// read after migrate.
 	fresh, err := pgx.ConnectConfig(ctx, s.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect a new connection: %v", err)
@@ -893,10 +847,6 @@ func emptySchemaStore(t *testing.T, params ...string) *Store {
 		t.Fatalf("open the test schema: %v", err)
 	}
 	t.Cleanup(s.Pool.Close)
-	// Postgres takes a search_path naming a schema that does not exist yet, and finds the schema
-	// once it is made, so the schema is made over the store's own pool. A connection of its own
-	// (adminExec) would send params' pool settings, such as pool_max_conns, which only a pool reads,
-	// to the server as settings, and the server refuses them.
 	if _, err := s.Pool.Exec(ctx, "create schema "+schema); err != nil {
 		t.Fatalf("create schema %s: %v", schema, err)
 	}

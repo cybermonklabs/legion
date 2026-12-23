@@ -18,41 +18,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The tests in this file measure the related-item check on a corpus copied from a
-// Dispatch server by scripts/related-recall.sh. They are env-gated so CI never runs them, and they
-// set no bound by default: they print what they measured, which is quoted on the pull request.
-
-// recallRecord is one line of the corpus file: an issue (record "issue") or a pair of issues, one
-// closed into the other (record "pair"). Times are the server's.
 type recallRecord struct {
-	Record    string    `json:"record"`
-	Key       string    `json:"key"`
-	Title     string    `json:"title"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
-	// Status and ClosedAt are the issue as the server holds it now. A done issue is loaded done,
-	// so the open-first order the check applies is the order a reader of that server would see,
-	// and R1's count, which is of pairs whose target is open, can leave the rest out.
-	Status   string     `json:"status"`
-	ClosedAt *time.Time `json:"closed_at"`
-	Spec     string     `json:"spec"`
-	// SpecVersions holds the versions a pair needs besides the latest: a query's first, a
-	// target's as of each of its queries' filing.
+	Record       string     `json:"record"`
+	Key          string     `json:"key"`
+	Title        string     `json:"title"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
+	Status       string     `json:"status"`
+	ClosedAt     *time.Time `json:"closed_at"`
+	Spec         string     `json:"spec"`
 	SpecVersions []struct {
 		Number    int       `json:"number"`
 		CreatedAt time.Time `json:"created_at"`
 		Markdown  string    `json:"markdown"`
 	} `json:"spec_versions"`
-	// TitleVersions is a pair's issue's titles over time, present only when it changed.
 	TitleVersions []struct {
 		CreatedAt time.Time `json:"created_at"`
 		Title     string    `json:"title"`
 	} `json:"title_versions"`
 
-	// Closed is the done issue whose close reason names Survivor, in Wording ("duplicate of",
-	// "folded into" and the rest). Query is the later-filed of the two, searched with as it was
-	// filed, and Target the earlier, the issue the check should list: Direction is "forward"
-	// when Query is Closed, "reversed" when it is Survivor.
 	Closed         string    `json:"closed"`
 	Survivor       string    `json:"survivor"`
 	Wording        string    `json:"wording"`
@@ -102,8 +86,6 @@ func readRecallCorpus(t *testing.T, path string) recallCorpus {
 	return corpus
 }
 
-// specAt is the issue's spec as it stood at the given time: the latest copied version created by
-// then, or none.
 func (corpus recallCorpus) specAt(key string, at time.Time) string {
 	spec := ""
 	for _, version := range corpus.issues[key].SpecVersions {
@@ -114,8 +96,6 @@ func (corpus recallCorpus) specAt(key string, at time.Time) string {
 	return spec
 }
 
-// titleAt is the issue's title as it stood at the given time; an issue whose title never changed
-// has its title.
 func (corpus recallCorpus) titleAt(key string, at time.Time) string {
 	issue := corpus.issues[key]
 	title := issue.Title
@@ -127,14 +107,10 @@ func (corpus recallCorpus) titleAt(key string, at time.Time) string {
 	return title
 }
 
-// queryTitle is a pair's query's title at its filing, the part of queryText the check reads
-// surfaces from.
 func (corpus recallCorpus) queryTitle(pair recallRecord) string {
 	return corpus.titleAt(pair.Query, corpus.issues[pair.Query].CreatedAt)
 }
 
-// queryText is the text the check reads for a pair's query at its filing: its title and its first
-// spec version, as an issue create joins them.
 func (corpus recallCorpus) queryText(pair recallRecord) string {
 	first := ""
 	for _, version := range corpus.issues[pair.Query].SpecVersions {
@@ -154,16 +130,6 @@ func issueNumber(t *testing.T, key string) int {
 	return number
 }
 
-// loadRecallCorpus creates the corpus's project and issues in a fresh database under their own
-// keys (a text naming an issue key matches that issue, as on the server it came from), each with
-// its latest title and spec and its server's creation and update times, and each done issue
-// closed as the server holds it, so a target that is done ranks where a reader would find it.
-// DISPATCH_RECALL_LOAD_OPEN=1 loads every issue open instead, as this harness did before the
-// close times were copied: that is how a run of it at main loads the same corpus, so the two
-// runs compared on the "every pair" line differ in the ranking alone.
-// recallStagePair sets a pair's two issues as they stood at its query's filing. Then it
-// refreshes the project's term statistics, as the leased pass would have, and answers how long
-// that took.
 func loadRecallCorpus(t *testing.T, corpus recallCorpus) (*server, *store.Store, time.Duration) {
 	t.Helper()
 	ctx := context.Background()
@@ -219,13 +185,6 @@ func loadRecallCorpus(t *testing.T, corpus recallCorpus) (*server, *store.Store,
 	return srv, database, refreshed
 }
 
-// recallStagePair sets the database as it stood when a pair's query was filed, as far as the
-// check reads it, and answers what puts it back as loadRecallCorpus left it. The target takes its
-// title and spec as of that filing, so an issue that is the target of several queries filed at
-// different times holds, for each, its text at that query's filing. The query is taken out of
-// the search, its issue's and its spec's vectors emptied: it is not a competitor of its own text.
-// Every other issue stays as it is now. The term statistics are refreshed after, as each pair's
-// picker would have read them over that state.
 func recallStagePair(t *testing.T, database *store.Store, corpus recallCorpus, pair recallRecord) (restore func()) {
 	t.Helper()
 	ctx := context.Background()
@@ -250,8 +209,6 @@ func recallStagePair(t *testing.T, database *store.Store, corpus recallCorpus, p
 	const setSpec = `update artifact_versions set markdown = $3 where artifact_id = $1::uuid and number = $2`
 	exec("set the target's title", setTitle, pair.Target, corpus.titleAt(pair.Target, pair.QueryCreatedAt))
 	exec("set the target's spec", setSpec, artifactID, number, corpus.specAt(pair.Target, pair.QueryCreatedAt))
-	// The search triggers fill a vector only when its title or markdown is written, so an emptied
-	// vector stays empty until restore writes them back unchanged.
 	exec("empty the query's issue vector", `update issues set search = ''::tsvector where key = $1`, pair.Query)
 	exec("empty the query's spec vectors", `
 		update artifact_versions v set search = ''::tsvector
@@ -270,9 +227,6 @@ func recallStagePair(t *testing.T, database *store.Store, corpus recallCorpus, p
 	}
 }
 
-// recallOldQuery is the check's query before this rebuild, suggestionQuery as it stood at 08c345f7,
-// kept here only to measure the new keyword search against: up to 40 distinct words of the text
-// joined with OR for websearch_to_tsquery.
 func recallOldQuery(text string) string {
 	const wordLimit = 40
 	seen := map[string]bool{}
@@ -291,11 +245,6 @@ func recallOldQuery(text string) string {
 	return strings.Join(terms, " OR ")
 }
 
-// recallOldSearch runs the old query as the check ran it then (runFusedSearch at 08c345f7), after
-// the preparation runSearch makes (prepareSearchOfThePresent): no test server runs a search items
-// worker, so the issues loadRecallCorpus writes and the vectors recallStagePair empties reach
-// search_items only through that preparation's drain of search_items_queue. It answers nothing for
-// a text with no word (recallOldKeywordSearch).
 func recallOldSearch(ctx context.Context, srv *server, project, text string) ([]displaymodel.SearchResult, error) {
 	if recallOldQuery(text) == "" {
 		return nil, nil
@@ -306,11 +255,6 @@ func recallOldSearch(ctx context.Context, srv *server, project, text string) ([]
 	return recallOldKeywordSearch(ctx, srv, project, text)
 }
 
-// recallOldKeywordSearch is the old query's search with no preparation: nothing for a text with no
-// word or a query of stopwords alone, else search's own keyword search (runKeywordSearch) under
-// the normal statement bound. It ranks by BM25 over search_items, which the database measured must
-// hold filled, not by the weighted statement runFusedSearch ran. It runs past every route, so its
-// context is given the viewer its transaction reads (snapshotViewerOf), as its parameters name it.
 func recallOldKeywordSearch(ctx context.Context, srv *server, project, text string) ([]displaymodel.SearchResult, error) {
 	query := recallOldQuery(text)
 	if query == "" {
@@ -354,14 +298,10 @@ func TestRecallOldSearchReadsWhatTheRouteWroteBeforeIt(t *testing.T) {
 	}
 }
 
-// recallPick is the check's term selection (runRelatedCheck's stage 1): the text's rarest words.
 func recallPick(ctx context.Context, srv *server, project, text, title, exclude string) (relatedTerms, error) {
 	return srv.pickRelatedTerms(ctx, srv.deps.Store.Pool, project, text, title, relatedExclusion{issueKey: exclude}, probeUnknownTerms)
 }
 
-// recallNewSearch runs the check's keyword statement (relatedKeywordQuery) over the picked
-// terms, leaving nothing out, since the rank of every item is what is measured; nothing when no
-// term was picked.
 func recallNewSearch(ctx context.Context, srv *server, project string, picked relatedTerms) ([]displaymodel.SearchResult, error) {
 	if picked.NoLexemes || len(picked.Terms) == 0 {
 		return nil, nil
@@ -370,8 +310,6 @@ func recallNewSearch(ctx context.Context, srv *server, project string, picked re
 	return response.Results, err
 }
 
-// recallRank is the 1-based position of the target's first item (the issue, its spec or anything
-// else it owns) among the search's results, before any post-processing, or 0.
 func recallRank(results []displaymodel.SearchResult, target string) int {
 	for index, result := range results {
 		if ownedByIssue(result, target) {
@@ -381,10 +319,6 @@ func recallRank(results []displaymodel.SearchResult, target string) int {
 	return 0
 }
 
-// recallItem is one of the check's related items as the harness reports it: the owner it fills
-// a place for (an issue's key, or a project document's id) and the kind of item that was
-// matched. R1 is about which kinds take the three places, so the kind is recorded beside the
-// owner rather than thrown away.
 type recallItem struct {
 	owner string
 	kind  string
@@ -392,10 +326,6 @@ type recallItem struct {
 
 func (item recallItem) String() string { return item.owner + "(" + item.kind + ")" }
 
-// recallListed is the check's related items for results, in order. Every query's results go
-// through the check's own post-processing (fillRelatedItems): the query's own items left out,
-// one item per owner, open issues first, then other items on open owners, then everything a
-// done issue owns, and the best three of those.
 func recallListed(ctx context.Context, srv *server, project, query string, results []displaymodel.SearchResult) []recallItem {
 	suggestions := &displaymodel.Suggestions{}
 	srv.fillRelatedItems(ctx, relatedInput{project: project, source: suggestionSource{kind: "issue", issueKey: query}}, results, suggestions)
@@ -438,15 +368,9 @@ func TestRelatedRecallOnDuplicates(t *testing.T) {
 	ctx := context.Background()
 
 	rankings := []string{"old 40-word OR query", "the check's keyword query"}
-	// listed[wording][ranking] counts the pairs whose target that ranking's search listed, over
-	// the pairs R1 counts (the target open); pairs counts each wording's such pairs. everyPair
-	// counts the same over every pair whatever its target's status, which is the number a run of
-	// this harness at main answers, where every corpus issue is loaded open: the two runs are
-	// compared on that line and on no other.
 	listed := map[string][]int{}
 	pairs := map[string]int{}
 	everyPair := make([]int, 2)
-	// done counts the replayed pairs R1 leaves out: those whose target is already closed.
 	done := 0
 	for _, pair := range corpus.pairs {
 		restore := recallStagePair(t, database, corpus, pair)
@@ -561,7 +485,6 @@ func TestRelatedCheckLatencyOnRecallCorpus(t *testing.T) {
 	}
 	t.Logf("refresh of %s's term statistics: %v", corpus.project, refreshes)
 
-	// The corpus's words in the order they first appear, repeated until there are 10,000.
 	var vocabulary []string
 	seen := map[string]bool{}
 	keys := make([]string, 0, len(corpus.issues))
@@ -589,7 +512,6 @@ func TestRelatedCheckLatencyOnRecallCorpus(t *testing.T) {
 		long.WriteString(vocabulary[index%len(vocabulary)])
 	}
 
-	// The long spec's title is its first line, as a filer's title is the first thing they write.
 	title, _, _ := strings.Cut(long.String(), "\n")
 	for _, run := range []struct {
 		name, text, title, exclude string

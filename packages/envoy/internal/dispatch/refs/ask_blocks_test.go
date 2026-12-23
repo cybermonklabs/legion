@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// askPartFixture opens a database, begins the transaction every assertion of a test reads, rolled
-// back when the test ends, and creates the issue its asks hang on.
 func askPartFixture(t *testing.T) pgx.Tx {
 	t.Helper()
 	database := storetest.Open(t)
@@ -34,7 +32,6 @@ func askPartFixture(t *testing.T) pgx.Tx {
 	return tx
 }
 
-// insertAsk inserts an ask of issueKey and returns it as its writer holds it.
 func insertAsk(t *testing.T, tx pgx.Tx, issueKey, question string, options ...model.AskOption) model.Ask {
 	t.Helper()
 	ask := model.Ask{
@@ -57,7 +54,6 @@ func insertAsk(t *testing.T, tx pgx.Tx, issueKey, question string, options ...mo
 	return ask
 }
 
-// writeAskOptions writes the ask's options as an edit of its row does.
 func writeAskOptions(t *testing.T, tx pgx.Tx, ask *model.Ask, options ...model.AskOption) {
 	t.Helper()
 	encoded, err := json.Marshal(options)
@@ -70,7 +66,6 @@ func writeAskOptions(t *testing.T, tx pgx.Tx, ask *model.Ask, options ...model.A
 	ask.Options = options
 }
 
-// writeAskAnswer answers the ask as an answer write does.
 func writeAskAnswer(t *testing.T, tx pgx.Tx, ask *model.Ask, user string, selected []string, body string) {
 	t.Helper()
 	answer := model.AskAnswer{User: user, Selected: selected, Text: &body, At: time.Now().UTC()}
@@ -86,8 +81,6 @@ func writeAskAnswer(t *testing.T, tx pgx.Tx, ask *model.Ask, user string, select
 	ask.Answer, ask.State = &answer, "answered"
 }
 
-// indexAskPartsAt plans the ask's parts at the index-th second of a fixed clock, so each indexing
-// of one test has a time of its own, and writes them as a batch of their own.
 func indexAskPartsAt(t *testing.T, tx pgx.Tx, ask model.Ask, index int) []Target {
 	t.Helper()
 	ctx := context.Background()
@@ -109,15 +102,11 @@ func indexAskPartsAt(t *testing.T, tx pgx.Tx, ask model.Ask, index int) []Target
 	return indexing.Moved()
 }
 
-// askPartRow is one row of ask_blocks: a removed part's position is -1 and a part the ask's
-// author made has no maker.
 type askPartRow struct {
 	blockID, nodeID, partType, excerpt, madeBy string
 	position, revision                         int
 }
 
-// summary is the part as "<block id> <type> <position> r<revision> <excerpt>", with its maker
-// when it records one.
 func (row askPartRow) summary() string {
 	summary := fmt.Sprintf("%s %s %d r%d %s", row.blockID, row.partType, row.position, row.revision, row.excerpt)
 	if row.madeBy != "" {
@@ -126,7 +115,6 @@ func (row askPartRow) summary() string {
 	return summary
 }
 
-// readAskParts reads every part row of the ask, current ones in order, then removed ones.
 func readAskParts(t *testing.T, q store.Queryer, askID string) []askPartRow {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
@@ -149,7 +137,6 @@ func readAskParts(t *testing.T, q store.Queryer, askID string) []askPartRow {
 	return parts
 }
 
-// askPartSummaries is every part row of the ask as summary writes it.
 func askPartSummaries(t *testing.T, q store.Queryer, askID string) []string {
 	t.Helper()
 	parts := readAskParts(t, q, askID)
@@ -160,8 +147,6 @@ func askPartSummaries(t *testing.T, q store.Queryer, askID string) []string {
 	return summaries
 }
 
-// askPartTexts is every ask_block_texts row of the ask as "<block id> r<revision> <text>", a
-// removed part's text written as "-".
 func askPartTexts(t *testing.T, q store.Queryer, askID string) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
@@ -179,7 +164,6 @@ func askPartTexts(t *testing.T, q store.Queryer, askID string) []string {
 	return texts
 }
 
-// askPartState is the ask's indexed revision and the number of the next part id it mints.
 func askPartState(t *testing.T, q store.Queryer, askID string) (revision, next int) {
 	t.Helper()
 	if err := q.QueryRow(context.Background(), `
@@ -520,8 +504,6 @@ func TestTheReconciliationIndexesAnAskOwedItsParts(t *testing.T) {
 	}
 }
 
-// countingTx is a transaction that records the text of every read made through it, so a test
-// can say how many times one write asked the database the same question.
 type countingTx struct {
 	pgx.Tx
 	queries []string
@@ -537,7 +519,6 @@ func (tx *countingTx) QueryRow(ctx context.Context, sql string, args ...any) pgx
 	return tx.Tx.QueryRow(ctx, sql, args...)
 }
 
-// reads is how many of the recorded queries hold marker.
 func (tx *countingTx) reads(marker string) int {
 	count := 0
 	for _, query := range tx.queries {
@@ -604,8 +585,6 @@ func TestAnAskWriteReadsItsQuestionsOnce(t *testing.T) {
 	if got := tx.reads(`k.block_artifact_id = d.id and k.block_id is not null`); got != 1 {
 		t.Errorf("the write read the document's question blocks %d times; want once", got)
 	}
-	// Both texts resolved `#q1` against the one map the write read: the ask's own edge from its
-	// question, and one from each part holding the `#id` - the question part and the option.
 	settledAsk := Target{Kind: "ask", ID: settled}
 	if got := storedRefs(t, tx.Tx, "ask", ask.ID); !slices.Equal(got, []Target{settledAsk}) {
 		t.Errorf("the ask's question stored %v; want %v", got, settledAsk)
@@ -615,7 +594,6 @@ func TestAnAskWriteReadsItsQuestionsOnce(t *testing.T) {
 	}
 }
 
-// askPartTargets is every target the current parts of the ask link to, in part id order.
 func askPartTargets(t *testing.T, q store.Queryer, askID string) []Target {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `

@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipherclient/machine_identities_test.go
-//
-// The Go half of the one list of machine identities: testdata/machine-identities.json names each
-// kind AGENT_SECRETS_MACHINE_IDENTITY takes and the variables it needs, in the order a client reads
-// them, and packages/cipher-client's suite holds the TypeScript client to the same file.
-
 package cipherclient
 
 import (
@@ -14,7 +8,6 @@ import (
 	"testing"
 )
 
-// machineIdentities is testdata/machine-identities.json.
 type machineIdentities struct {
 	Identities []struct {
 		Kind      string   `json:"kind"`

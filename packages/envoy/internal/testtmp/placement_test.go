@@ -15,9 +15,6 @@ import (
 	"testing"
 )
 
-// exceptions are the paths under the module root this check leaves unread, with the reason each
-// places a temporary directory itself on purpose. The test logs every one it skips, so a run says
-// what it did not read and nothing is left out quietly.
 var exceptions = map[string]string{
 	"internal/testtmp": "this package, where both shapes belong: Place reads os.TempDir and makes the directory " +
 		"itself, naming /tmp when it falls back, and Dir calls it, so that no other test has to; its own tests make " +
@@ -49,9 +46,6 @@ func TestNoTestFilePlacesATemporaryDirectoryOfItsOwn(t *testing.T) {
 		len(offences), strings.Join(offences, "\n\t"), maxSocketPath(runtime.GOOS), fallbackBase)
 }
 
-// placements names, as file:line and the call, every place in the module's test files that puts a
-// temporary directory somewhere of its own. Paths are written from the module root, where this
-// package's own directory is two levels up.
 func placements(t *testing.T, root string) []string {
 	t.Helper()
 	var offences []string
@@ -97,14 +91,6 @@ func placements(t *testing.T, root string) []string {
 	return offences
 }
 
-// placementsInFile reads one test file, named relative from the module root in what it answers.
-// A file whose bytes hold neither TempDir nor MkdirTemp is not parsed: an offence is reported
-// from a selector whose Sel.Name is one of those two, copied from these same bytes, so such a
-// file can hold none. Most of the module's test files hold neither and go unparsed, where
-// parsing every one of them builds tens of megabytes of syntax tree on every run.
-//
-// One difference comes with the filter: a test file that does not parse fails this check only
-// when it mentions one of the two names. The Go build is what reads the rest.
 func placementsInFile(t *testing.T, path, relative string) []string {
 	t.Helper()
 	source, err := os.ReadFile(path)

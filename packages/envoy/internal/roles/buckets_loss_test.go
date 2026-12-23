@@ -55,7 +55,6 @@ func TestABucketsReadLostWithItsConnectionInFlightIsReadAgainOnTheNewConnection(
 	buckets := NewBuckets(client, Windows{})
 	buckets.clock = clocktest.New(time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC))
 	ctx := testwait.Context(t)
-	// The control, which also opens the role bucket's handle, so the read below sends its get alone.
 	if claim, err := buckets.RoleClaim(ctx, role); err != nil || claim.HolderSessionID != holder {
 		t.Fatalf("control: before the relay was armed the claim read %+v, %v; want %s's", claim, err, holder)
 	}
@@ -76,8 +75,6 @@ func TestABucketsReadLostWithItsConnectionInFlightIsReadAgainOnTheNewConnection(
 	})
 	conn := client.Connection()
 	relay.Drop()
-	// nats.go's own status: client.Connected's flag moves only on the connection's callbacks, after
-	// nats.go's report of the drop, so it can still read the connection up from before it.
 	testwait.Until(t, "the client to reconnect once the relay cut its link (the last read is whether it was connected again on a later connection)", func() (bool, bool) {
 		now := client.Connection()
 		again := (now != conn || conn.Stats().Reconnects > 0) && now.IsConnected()

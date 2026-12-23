@@ -1,9 +1,5 @@
 package webhook
 
-// The copy of each CI delivery that GitHub's lane carries whole: its subject, its payload and its
-// message id on a real hub, beside the envelopes the route publishes for the same delivery on
-// GitHub's lane and on the CI lane.
-
 import (
 	"bytes"
 	"context"
@@ -33,16 +29,12 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// ciCopyDelivery is one signed delivery of a CI kind: its event, its body as GitHub sends it, and
-// the GitHub-lane subject its copy is stored on, empty for a delivery that has none.
 type ciCopyDelivery struct {
 	name, event string
 	body        []byte
 	copy        string
 }
 
-// githubFixtureBody is the fixture of scripts/fixtures/github named name, compact as GitHub sends
-// a body.
 func githubFixtureBody(t *testing.T, name string) []byte {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "fixtures", "github", name))
@@ -56,7 +48,6 @@ func githubFixtureBody(t *testing.T, name string) []byte {
 	return compact.Bytes()
 }
 
-// bodyVariant is body with change applied to its decoded object, encoded again.
 func bodyVariant(t *testing.T, body []byte, change func(map[string]any)) []byte {
 	t.Helper()
 	var decoded map[string]any
@@ -71,10 +62,6 @@ func bodyVariant(t *testing.T, body []byte, change func(map[string]any)) []byte 
 	return encoded
 }
 
-// ciCopyDeliveries are a delivery of each CI kind, by both of the route's paths: a check run and a
-// check suite of a pull request, which the route records in the CI store and publishes nothing
-// else of, and every other delivery, which it publishes on GitHub's lane as it normalizes it. A
-// pull request that is not a merge queue's move has no copy.
 func ciCopyDeliveries(t *testing.T) []ciCopyDelivery {
 	t.Helper()
 	const helloWorld = "notifications.github.scrubbed-login-2.Hello-World.ci."
@@ -102,8 +89,6 @@ func ciCopyDeliveries(t *testing.T) []ciCopyDelivery {
 	}
 }
 
-// githubLaneEnvelopes are the envelopes contracts.GithubEnvelopes gives the delivery of event under
-// delivery, by topic: the normalized envelopes the route publishes on GitHub's lane.
 func githubLaneEnvelopes(t *testing.T, event, delivery string, body []byte) map[string]contracts.Envelope {
 	t.Helper()
 	var payload map[string]any
@@ -117,24 +102,18 @@ func githubLaneEnvelopes(t *testing.T, event, delivery string, body []byte) map[
 	return envelopes
 }
 
-// notificationMessages are the messages the notification stream holds, oldest first.
 func (r *ciLaneRig) notificationMessages(t *testing.T) []*nats.RawStreamMsg {
 	t.Helper()
 	return r.streamMessages(t, bus.Stream)
 }
 
-// ciCopyStatusApp is the App whose webhook the CI rig takes a status from (WithStatusApp).
 const ciCopyStatusApp = "5341305"
 
-// postFrom sends body as a signed GitHub delivery of event under delivery from the webhook whose hook
-// target headers are targetType and targetID, and returns the answer.
 func (r *ciLaneRig) postFrom(t *testing.T, event, delivery string, body []byte, targetType, targetID string) *httptest.ResponseRecorder {
 	t.Helper()
 	return serveSigned(r.handler, event, delivery, body, targetType, targetID)
 }
 
-// serveSigned has handler serve body as a signed GitHub delivery of event under delivery from the
-// webhook whose hook target headers are targetType and targetID, each left out where empty.
 func serveSigned(handler http.Handler, event, delivery string, body []byte, targetType, targetID string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(body))
 	req.Header.Set("X-GitHub-Delivery", delivery)
@@ -320,8 +299,6 @@ func TestAStatusFromAnyWebhookButTheAppsPublishesNoCopy(t *testing.T) {
 	}
 }
 
-// copyFailingPublisher publishes every envelope through mockPublisher, and fails each publish of a
-// CI copy (contracts.IsGithubNamedOnlySubject: every subject under the CI kind) with err.
 type copyFailingPublisher struct {
 	mockPublisher
 	copyErr error
@@ -759,8 +736,6 @@ func TestCICopyStatusContextSize(t *testing.T) {
 	}
 	t.Logf("status context=%d bytes (100 four-byte characters), receipt envelope=%d, wire-body=%d",
 		len(stress), len(msg.Data), bus.MessageBytes(&nats.Msg{Data: msg.Data, Header: msg.Header}))
-	// GitHub's status docs do not specify a length cap. Find the local broker boundary
-	// independently of any assumed limit from GitHub, with fresh streams at each step.
 	low, high := 0, limit
 	for high-low > 1 {
 		middle := low + (high-low)/2

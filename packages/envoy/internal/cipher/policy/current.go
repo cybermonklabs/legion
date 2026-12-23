@@ -144,9 +144,6 @@ func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk c
 			return nil, err
 		}
 	}
-	// The loader weighs a secret waiting for its value by c's clock, which PendingValue reads too,
-	// so the two never answer differently. Load and LoadOne run under the writer lock, which SetNow
-	// holds while it changes the clock.
 	c.loader.now = func() time.Time { return c.now() }
 	for attempt := 0; ; attempt++ {
 		err := c.Refresh(ctx)
@@ -284,10 +281,6 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []
 		if err != nil {
 			return nil, false, err
 		}
-		// A source whose name under the prefix is the slug of no name (NameOfSlug, such as a
-		// stray Foo beside foo) is described under no name: merge records its refusal and
-		// touches no secret, where the name its slug folds onto would take that name's served
-		// secret out of the set.
 		describe := func(id string) {
 			name, ok := NameOfSlug(strings.TrimPrefix(id, c.loader.Configuration.Prefix))
 			if !ok {
@@ -350,8 +343,6 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []
 		served := live.Secrets[name]
 		slog.Warn(ProxyKindRedundantMessage, "profile", name, "source", served.Profile.Source, "kind", served.Proxy)
 	}
-	// The loader's roster groups go beside the policy's own, since Want reads only the groups it
-	// is given.
 	if c.loader.Groups != nil {
 		names := c.loader.Profiles.apply(c.base, c.loader.Configuration.Prefix, c.loader.Configuration.UppercaseNamesOff).GroupNames()
 		c.loader.Groups.Want(append(names, c.loader.Rosters...))
@@ -564,11 +555,7 @@ func (c *Current) refresh(ctx context.Context, name string, opts secretstore.Rea
 // refreshOne is RefreshOne for a name CheckName passed, but for Moved, its Describes asked with
 // opts.
 func (c *Current) refreshOne(ctx context.Context, name string, opts secretstore.ReadOptions) (Lookup, error) {
-	// A profile's or access word's name is no secret in the store: the secret a reread of it reads
-	// is its source, and the answer is the profile or word as the policy then serves or refuses it.
 	read, profile := rereadSource(c.Get().profiles, name)
-	// The one catch-up this reread may run, the operation's own where ctx carries one (OneCatchUp):
-	// the word path's second reread below shares it.
 	budget := catchUpBudget(ctx)
 	lk, err := c.rereadAndRead(ctx, read, opts, budget)
 	if err != nil {
@@ -582,14 +569,6 @@ func (c *Current) refreshOne(ctx context.Context, name string, opts secretstore.
 		if refusal, refused := live.Refused[c.storeID(read)]; refused {
 			return Lookup{Reason: refusal.Reason, Owner: refusal.Owner}, nil
 		}
-		// The live set neither serves nor refuses the name as a profile or word, as when the App a
-		// word's shape names gets no words, so the name is whatever the store holds under it: the
-		// App's own lookup, which the reread above answered, is the answer for no name but the
-		// App's. The name is reread itself, so its answer is merged and recorded as every reread
-		// records it (a stored secret of it records ReasonNameIsAccessWord in the live set); the
-		// App's reread has merged and published by now, so a failure here is not one that merged
-		// nothing (ErrWordNameUnread). A word's shape is never served as a stored secret (the load
-		// refuses it), so what that reread answers needs no check against the live set.
 		own, err := c.rereadAndRead(ctx, name, opts, budget)
 		if err != nil && !errors.Is(err, ErrValueUnchecked) {
 			err = fmt.Errorf("%w: %w", ErrWordNameUnread, err)
@@ -742,8 +721,6 @@ func (c *Current) reread(ctx context.Context, name string, opts secretstore.Read
 		merge(&merged, name, id, lk)
 		set = setOf(c.loader.Profiles, &merged)
 	}
-	// stale keeps the reread's anchor and answers err, a refusal that leaves the published set
-	// as it was.
 	stale := func(err error) (Lookup, []valueRead, error) {
 		c.recent = recent
 		return Lookup{}, nil, err
@@ -757,9 +734,6 @@ func (c *Current) reread(ctx context.Context, name string, opts secretstore.Read
 		if !c.sameConfiguration(head) {
 			return stale(ErrPolicyStale)
 		}
-		// A reread that changed nothing, at the revision this process published, has that
-		// revision's snapshot for its candidate, whose commit would write nothing: it adopts the
-		// head it read without one.
 		if changed || head.Revision != c.base.Head.Revision {
 			candidate, err := revisionCandidate(c.loader, set, c.descriptor, c.configurationDigest)
 			if err != nil {
@@ -801,15 +775,9 @@ func (c *Current) reread(ctx context.Context, name string, opts secretstore.Read
 				return lk, reads, nil
 			}
 		}
-		// The published set never moves to an older revision: a head older than the one this
-		// process published is adopted by nobody (older), and the reread merges nothing.
 		if c.older(head) {
 			return stale(fmt.Errorf("%w: the committed head, revision %d, is older than revision %d, which this process has published", ErrPolicyStale, head.Revision, c.base.Head.Revision))
 		}
-		// Always copy the shell: an unchanged candidate can still adopt a different head or
-		// observation, and no field of a set already visible to readers is mutated. A head of
-		// another revision or validation pair than the published one is published even where the
-		// reread changed nothing.
 		moved = head.Revision != c.base.Head.Revision || head.ValidatedRevision != c.base.Head.ValidatedRevision || !head.ValidatedAt.Equal(c.base.Head.ValidatedAt)
 		adopted := *set
 		set = &adopted
@@ -1005,8 +973,6 @@ func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first
 		outcome := valueOutcome{valueRead: read}
 		switch {
 		case errors.Is(err, secretstore.ErrValueNotText):
-			// The sentinel's own words: the store's error around it names the call and the
-			// secret, which the refusal's line names already.
 			outcome.refused, outcome.why = true, secretstore.ErrValueNotText.Error()
 		case err != nil:
 			outcome.err = err
@@ -1095,9 +1061,6 @@ func (c *Current) decode(ctx context.Context, read valueRead, value string) (ref
 // gone still marks the value, and one past its bound marks nothing, leaving the next mint of the
 // secret, or the next load that reads a new version, to mark it then.
 func (c *Current) RefuseValue(ctx context.Context, name, version, secretType string, cause error) {
-	// A profile or access word has no value of its own: what a release of it decoded is its
-	// source's, so the refusal is the source's, as a load's would be, and every profile or word
-	// of the source is refused or withdrawn with it (withhold).
 	name, _ = c.Get().profiles.SourceOf(name)
 	if c.lock(ctx) != nil {
 		return
@@ -1177,7 +1140,7 @@ func (c *Current) publish(next *Set, first bool) {
 		identity, err := NewHeadIdentity(next.Head).Canonical()
 		if err != nil {
 			panic(err)
-		} // The identity contains only strings and small integers.
+		}
 		slog.Info(PolicyRevisionMessage, "identity", string(identity))
 	}
 	if live != nil {
@@ -1224,8 +1187,6 @@ func (c *Current) publish(next *Set, first bool) {
 	if live == nil {
 		c.profilesApplied(next)
 	}
-	// Every set made live carries the loader's group reader, the reread's as much as the load's,
-	// so no decision reads another; publish names no group to it (reload does, for a full load).
 	next.groups = c.loader.Groups
 	c.set.Store(next)
 }

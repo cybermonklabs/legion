@@ -28,8 +28,6 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.GoingAskerNamesNobody.Name(), contracts.GoingErrorNoModelConfigured),
 		Handler:  s.createGoingRequestV2,
 		Resource: "going-requests", Kind: kindCollection, Key: "{id}",
-		// project is optional in the body, so a question may belong to no project: a collection
-		// of no one project's, which stands at the top level (R1.2 of dispatch://INFRA-2946/spec).
 		Body:  requestBody{Kind: bodyJSON, Type: createGoingRequestInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: goingRequest{}},
 		Scope: scopeProjectInBody,

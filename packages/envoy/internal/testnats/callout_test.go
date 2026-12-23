@@ -60,12 +60,6 @@ func TestTheCalloutClusterSendsUnknownClientsToTheServiceFromEveryMember(t *test
 	})
 	require.NoError(t, err)
 	require.NoError(t, service.Flush())
-	// A member sends the service its request through the route that brought it the service's
-	// subscription, so it can send one only once that subscription has reached it
-	// (Cluster.AwaitInterest). A member asked before then sends the request to no one and refuses
-	// the client once its authorization timeout ends (CalloutAuthTimeout, 2 s). The connect below,
-	// which ConnectSeed lets wait for the server's answer, then ends refused with no request sent,
-	// and the wait for that member's request ends unmet.
 	cluster.AwaitInterest(t, natsserver.AuthCalloutSubject)
 
 	for i, url := range cluster.URLs() {
@@ -91,29 +85,11 @@ func TestTheCalloutClusterSendsUnknownClientsToTheServiceFromEveryMember(t *test
 	defer static.Close()
 	js, err := static.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	// nats-server v2.15.1 can leave a replicated stream create unanswered.
-	// This fixture can resend an unanswered identical create (CreateStreamOn).
-	// A refusal must fail the test immediately.
 	testnats.CreateStreamOn(t, static, natsgo.StreamConfig{Name: "THREE", Subjects: []string{"example.three"}, Replicas: 3})
 	info := testnats.AwaitSettledStream(t, js, "THREE")
 	require.Equal(t, 3, testnats.Copies(info.Cluster))
 }
 
-// requireCalloutRequests connects to url as the auth service (keys.ServiceSeed) and reads the
-// authorization requests the server sends it, refusing each: a client with no credential is one
-// request for each of its tries that reached the server, and the static user whose seed is
-// staticSeed is admitted with none.
-//
-// The client with no credential connects through AwaitConnectSeed's wait, which makes a try again
-// when nats.go's own timeout ends one, and a try that timed out after its CONNECT reached the
-// server was asked about all the same. So each try carries a name of its own
-// (connectTries), which the server copies into the try's request, and the requests are counted by
-// the try each names: the try the service refused reached the server, which asked the service
-// before it refused, so it is asked about exactly once; a try that timed out is asked about at most
-// once, and not at all when it timed out before its CONNECT reached the server, which nothing the
-// row reads tells apart; no request names anything else, the static user's connection, which
-// carries no name, among them. With the one try an unloaded connect makes, that is exactly one
-// request, sealed to the service's xkey.
 func requireCalloutRequests(t *testing.T, url string, keys testnats.CalloutKeys, staticSeed string) {
 	t.Helper()
 	service, err := testnats.AwaitConnectSeed(t, url, keys.ServiceSeed)
@@ -133,9 +109,6 @@ func requireCalloutRequests(t *testing.T, url string, keys testnats.CalloutKeys,
 		mu.Lock()
 		requests = append(requests, request)
 		mu.Unlock()
-		// An empty answer is the server's "no reason supplied" refusal, so the client is refused
-		// at once rather than at the authorization timeout, through the service's own publish
-		// grant on the server's reply inbox.
 		_ = msg.Respond(nil)
 	})
 	require.NoError(t, err)
@@ -181,18 +154,12 @@ func requireCalloutRequests(t *testing.T, url string, keys testnats.CalloutKeys,
 	}
 }
 
-// calloutRequest is what the auth service read of one authorization request: the name of the
-// connection it asks about, which connectTries gives each try; whether the server sealed it to the
-// service's xkey, naming its own in the header; and what opening or decoding it answered.
 type calloutRequest struct {
 	Name   string
 	Sealed bool
 	Err    error
 }
 
-// readCalloutRequest opens msg, an authorization request, with the service's xkey when the server
-// sealed it, and reads the connection's name from the request's claims (ConnectOptions.Name,
-// which nats-server v2.15.1 copies from the client's CONNECT: auth_callout.go fillConnectOpts).
 func readCalloutRequest(xkey nkeys.KeyPair, msg *natsgo.Msg) calloutRequest {
 	server := msg.Header.Get(natsserver.AuthRequestXKeyHeader)
 	request := calloutRequest{Sealed: server != ""}
@@ -214,16 +181,11 @@ func readCalloutRequest(xkey nkeys.KeyPair, msg *natsgo.Msg) calloutRequest {
 	return request
 }
 
-// connectTries names each try of a connect made through AwaitConnectSeed's wait. AwaitConnectSeed
-// applies the options it is given anew at each try, as natsgo.Connect applies each option once, so
-// the option's func runs once a try, on the test goroutine the wait asks on: it counts the try in
-// made and names the try's connection prefix-<its number>.
 type connectTries struct {
 	prefix string
 	made   int
 }
 
-// option is the natsgo option that counts and names each try.
 func (c *connectTries) option() natsgo.Option {
 	return func(options *natsgo.Options) error {
 		c.made++
@@ -232,5 +194,4 @@ func (c *connectTries) option() natsgo.Option {
 	}
 }
 
-// name is the name of the connect's try-th try.
 func (c *connectTries) name(try int) string { return fmt.Sprintf("%s-%d", c.prefix, try) }

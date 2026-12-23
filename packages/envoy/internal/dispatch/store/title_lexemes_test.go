@@ -116,8 +116,6 @@ func TestMigrate0089WaitsForAReparentWithoutDeadlockingIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, 88)
-	// The issues name a person as their assignee, and that person has signed in, so the
-	// backfill the migrate below ends at (20261111210103) reads CORE's default from them.
 	if _, err := store.Pool.Exec(ctx, `
 		insert into people (email) values ('alice@d.example');
 		insert into projects (key, name) values ('CORE', 'Core');

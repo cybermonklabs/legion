@@ -21,7 +21,6 @@ import (
 func TestAwaitReadysConditionRefusesRoutesThatAreNotSettled(t *testing.T) {
 	t.Parallel()
 	cluster := StartCluster(t, 3)
-	// routes is a member's route to each other member, route id 1, started at started.
 	routes := func(srv *natsserver.Server, started time.Time, skip string) []*natsserver.RouteInfo {
 		var list []*natsserver.RouteInfo
 		for i := range cluster.Servers {
@@ -59,7 +58,6 @@ func TestAwaitReadysConditionRefusesRoutesThatAreNotSettled(t *testing.T) {
 		}, "member " + first + "'s route 1 to "},
 		{"a route set that changes while the records are read", func(srv *natsserver.Server) ([]*natsserver.RouteInfo, error) {
 			list := routes(srv, settled, "")
-			// The first member is read first in each pass, so each of its reads starts a pass.
 			if srv.Name() == first && reads.Add(1) > 1 {
 				list[0].Rid = 2
 			}
@@ -70,9 +68,6 @@ func TestAwaitReadysConditionRefusesRoutesThatAreNotSettled(t *testing.T) {
 		}, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			// settledMeta also asks the live meta group; a leader change under load must not fail
-			// a row with an error of its own, so each row starts once metaReady holds, and the
-			// changing row's count of reads starts again here.
 			untilErr(t, boundOf(t), "metaReady to hold before the row", func() (error, bool) {
 				err := cluster.metaReady(peerRecords)
 				return err, err == nil

@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// countLogLines counts the lines of output, a listener's JSON log, at level whose msg is msg.
 func countLogLines(output, level, msg string) int {
 	count := 0
 	for line := range strings.SplitSeq(output, "\n") {
@@ -30,8 +29,6 @@ func countLogLines(output, level, msg string) int {
 	return count
 }
 
-// knownBucketNotOpenLine is the WARN the known-session store logs at its open for a bucket that
-// does not open (session.OpenKnownSessions).
 const knownBucketNotOpenLine = "the known-session bucket is not open; this listener answers no session's 30-day record and writes none until an attempt of its own opens the bucket"
 
 // A listener serves without the known-session bucket, the one copied bucket it can: a start that
@@ -70,8 +67,6 @@ func TestAListenerStartsAndServesWithTheKnownSessionBucketMissing(t *testing.T) 
 			run := id.New()
 			registration := consumerRegistrationIn(t, "ses_optional_"+run, "epoch-1", "/work/optional", "notifications.team.optional-"+run)
 
-			// The server is provisioned already, so the harness provisions nothing and the bucket
-			// stays missing for this start.
 			started := time.Now()
 			listener := startListenerProcess(t, binary, uri, "optional-bucket")
 			t.Cleanup(func() {
@@ -113,7 +108,6 @@ func TestAListenerStartsAndServesWithTheKnownSessionBucketMissing(t *testing.T) 
 			}
 			requireBucketMissing(t, js, bus.KnownSessionBucket, "after the registration")
 
-			// Past the self-health monitor's first tick, which reads the bucket missing again.
 			time.Sleep(time.Until(started.Add(35 * time.Second)))
 			if code, status, missing := healthzMissing(t, listener.port); code != http.StatusOK || status != "degraded" || !slices.Equal(missing, []string{bus.KnownSessionBucket}) {
 				t.Fatalf("/healthz after the monitor's first tick = %d %q %v, want 200 degraded naming %s", code, status, missing, bus.KnownSessionBucket)

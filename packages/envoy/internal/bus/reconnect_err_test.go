@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// reconnectErrClock is a clock a test moves itself, so a minute of the throttle's clock passes
-// without the test waiting one. nats.go's reconnect loop reads it while the test advances it. It
-// counts its reads: the throttle reads it once for each failed reconnect attempt it judges, and the
-// client at each connection event (WithReconnectErrClock), so a test that holds the events still
-// reads off the count how many attempts the throttle has judged.
 type reconnectErrClock struct {
 	mu    sync.Mutex
 	now   time.Time
@@ -84,7 +79,6 @@ func TestAFailedReconnectAttemptLogsOneWarnAMinute(t *testing.T) {
 	}
 	t.Cleanup(func() { client.Close() })
 
-	// A successful connect reports no failed attempt.
 	if got := logs.count(name, reconnectFailed); got != 0 {
 		t.Fatalf("a connected client logged %d reconnect failures, want 0", got)
 	}
@@ -116,12 +110,6 @@ func TestAFailedReconnectAttemptLogsOneWarnAMinute(t *testing.T) {
 		attempt()
 		awaitWarnings(2 + i)
 		if i == 4 {
-			// The throttle: several more attempts add no line while the clock stands still. Each
-			// attempt reads the clock once, and nats.go runs the attempts' callbacks one after
-			// another on one goroutine, so once the attempt after the last of them has read the
-			// clock, each of them has handed its connection's writer any line it was going to. The
-			// writer writes those lines on a goroutine of its own, so the count waits until no
-			// writer runs.
 			const quiet = 5
 			from := clock.Reads()
 			for n := 1; n <= quiet+1; n++ {
@@ -137,8 +125,6 @@ func TestAFailedReconnectAttemptLogsOneWarnAMinute(t *testing.T) {
 		}
 	}
 
-	// slog's JSON handler writes the record's attributes flat beside its level and message, so
-	// one decode per line reads everything the assertions below need.
 	type reconnectWarning struct {
 		Level   string
 		Msg     string
@@ -179,9 +165,6 @@ func TestAFailedReconnectAttemptLogsOneWarnAMinute(t *testing.T) {
 
 	srv.Start(t)
 	gate.Open()
-	// One attempt now that the server is back, rather than at nats.go's next. Should nats.go's own
-	// attempt have reconnected first, ForceReconnect has the client reconnect once more, which
-	// succeeds at once and reports no failure.
 	if err := client.Conn.ForceReconnect(); err != nil {
 		t.Fatalf("have the client make a reconnect attempt: %v", err)
 	}
@@ -190,11 +173,6 @@ func TestAFailedReconnectAttemptLogsOneWarnAMinute(t *testing.T) {
 		t.Fatalf("%d reconnect failures logged across a successful reconnect, want 11", got)
 	}
 
-	// The reset on ReconnectedCB: the new outage reports itself at once, without a minute of the
-	// fake clock, which never passes again. The outage is made the same way the first one was,
-	// and in the same order: the gate's address goes first, so no reconnect reaches a listening
-	// socket, and stopping the server then drops the live connection the gate's own close would
-	// have left joined, so the client's next dial is refused rather than accepted.
 	gate.Close()
 	srv.Stop(t)
 	attempt()

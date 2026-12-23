@@ -22,9 +22,6 @@ func TestResponseShapes(t *testing.T) {
 	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	artifact := model.Artifact{ID: "art-1", Project: "TEST", Slug: "spec", Name: "Spec", Kind: "doc"}
 	version := model.Version{Number: 7, Named: true, Summary: new("a named version"), CreatedAt: at}
-	// The results read's check carries what it compared with, whether a pass of it stands, and
-	// on each result where that result's commit stands, whether the check's words moved and the
-	// retraction standing against it, so the row below marshals the whole of that surface.
 	moved := false
 	readResult := displaymodel.CheckResult{
 		ID: "res-1", IssueKey: "TEST-1", CheckBlockID: "b-1", Verdict: "pass",
@@ -46,11 +43,6 @@ func TestResponseShapes(t *testing.T) {
 	edits := []model.AskEdit{{Previous: model.AskEditPrevious{Question: "Approve it?"}, At: "2026-03-04T05:06:07Z"}}
 	answers := []model.AskAnswer{{ID: "ans-1", User: "alice", Selected: []string{"yes"}, At: at}}
 	reach := askReach{Claimant: new("alice"), Route: new("implementing")}
-	// A read of an ask, a comment or a thread answers the shaped row in front of the stored one,
-	// which carries the tree of each of its texts for a caller that sent `Dispatch-Trees: 1`
-	// (display_trees.go). Those are the rows the handlers write, so they are the rows these
-	// shapes hold: every tree field is omitempty, so a row with no tree in it marshals to the
-	// bytes the route wrote before the trees existed.
 	shapedAskRow := shapedAsk{Ask: ask}
 	shapedReplies := []shapedComment{{Comment: replies[0]}}
 	shapedEdits := []askEditRead{{AskEdit: edits[0], Previous: askEditPreviousRead{AskEditPrevious: edits[0].Previous}}}
@@ -73,8 +65,6 @@ func TestResponseShapes(t *testing.T) {
 	users := []dispatchUser{{Login: "alice"}}
 	scopes := []string{"person", "approve"}
 
-	// approvalRequestResponseBefore is POST /api/v1/artifacts/{id}/approval-requests's own
-	// handler struct, kept here as the field order the named type must marshal in.
 	type approvalRequestResponseBefore struct {
 		Ask            *shapedAsk                            `json:"ask"`
 		ArtifactID     string                                `json:"artifact_id"`
@@ -85,11 +75,8 @@ func TestResponseShapes(t *testing.T) {
 	}
 
 	for _, shape := range []struct {
-		// name is the Go type the row proves, as the failure names it.
-		name string
-		// named is a value of that type, every field distinctive.
-		named any
-		// before is the literal the handler wrote before the type was declared.
+		name   string
+		named  any
 		before any
 	}{
 		{
@@ -125,8 +112,6 @@ func TestResponseShapes(t *testing.T) {
 			before: map[string]any{"result": result, "line": "- Check b-1 (before_merge): pass."},
 		},
 		{
-			// unsettled is a member of the text read, false for a text a version holds; delete_count
-			// is one too, the document's count of deletes, 0 for one never deleted.
 			name:   "artifactText",
 			named:  artifactText{Asks: []displaymodel.TextAskWithTrees{}, DeleteCount: new(int64(2)), Markdown: "# Spec", Token: "tok-1", Version: new(7)},
 			before: map[string]any{"asks": []model.TextAsk{}, "delete_count": int64(2), "markdown": "# Spec", "version": new(7), "token": "tok-1", "unsettled": false},

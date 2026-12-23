@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// seedSupertags writes a supertag node for each of names, the type a test's own kind of node
-// carries: a node write takes a node only of a type the store holds (queueSupertagCheck), and no
-// migration seeds a type for a kind that only this package's tests write.
 func seedSupertags(t *testing.T, ctx context.Context, database *store.Store, names ...string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(ctx, `
@@ -29,8 +26,6 @@ func seedSupertags(t *testing.T, ctx context.Context, database *store.Store, nam
 	}
 }
 
-// unheldTestType is the type TestAWriteTakesANodeOnlyOfATypeTheStoreHolds writes a node of once the
-// store holds it, and unheldTestAttributes what that node carries: no attribute.
 const unheldTestType = "graphstore_type_unheld"
 
 type unheldTestAttributes struct{}
@@ -104,7 +99,6 @@ func TestAWriteTakesANodeOnlyOfATypeTheStoreHolds(t *testing.T) {
 		t.Fatalf("the node of the type now held reads %+v (found %t, %v), want it written", stored, found, err)
 	}
 
-	// A type the store holds gone is no type it holds.
 	if _, err := database.Pool.Exec(ctx, `update graph_nodes set state = $2 where kind = 'supertag' and id = $1`, unheld, StateGone); err != nil {
 		t.Fatalf("mark the type gone: %v", err)
 	}
@@ -116,9 +110,6 @@ func TestAWriteTakesANodeOnlyOfATypeTheStoreHolds(t *testing.T) {
 	writeNode(t, ctx, database, again)
 }
 
-// requireSupertagNotHeld fails unless err is the store's refusal of a write of nodes of types it
-// does not hold: the sentinel a route answers 409 SUPERTAG_NOT_HELD for, and the typed refusal
-// naming exactly want, in words.
 func requireSupertagNotHeld(t *testing.T, err error, want ...string) {
 	t.Helper()
 	if !errors.Is(err, ErrSupertagNotHeld) {

@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// storedMarkdown is markdown as Dispatch stores a version of it: parsed, then rendered again. The
-// renderer writes a space at either end of a text as "&#32;", a hard break as a backslash at the
-// end of its line, and an id on each typed block.
 func storedMarkdown(t *testing.T, markdown string) string {
 	t.Helper()
 	tree, err := pmdoc.Parse(markdown)
@@ -24,7 +21,6 @@ func storedMarkdown(t *testing.T, markdown string) string {
 	return stored
 }
 
-// findingNames is "<kind> <node> <rule>" for each finding, in order.
 func findingNames(findings []Finding) []string {
 	var names []string
 	for _, finding := range findings {

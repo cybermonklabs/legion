@@ -27,7 +27,6 @@ go_test(
     srcs = ["main_test.go"],
     data = [":calloutd"],  # keep
     embed = [":calloutd_lib"],
-    # Its tests start the calloutd Bazel built (cmdtest's ENVOY_TEST_BINARIES), not a host go build.
     env = {"ENVOY_TEST_BINARIES": json.encode({
         "command": "calloutd",
         "binaries": [{

@@ -22,13 +22,6 @@ import (
 func TestAChangeToAChildRecomputesTheRootItReportsAsItsTree(t *testing.T) {
 	run := newConsumer(t, 8)
 
-	// The first tree's open child, reported under the root of the seventh. The two share no
-	// parent link, so the observation is the only thing that puts them in one tree. The pair is
-	// chosen for its hours as well: each tree opens an hour before the tree before it, and a
-	// root's own children stop working before the root closes, so this child is still working
-	// through hours the seventh root's own children leave it. Reported under a root whose own
-	// children already cover those hours, the child would move no row and this check could not
-	// tell a recomputed row from a stale one.
 	child, tree := run.fixture.Open[0], run.fixture.Roots[6]
 	_, _, parents := issueRows(t, run.history)
 	if parents[child] != run.fixture.Roots[0] || tree == run.fixture.Roots[0] {
@@ -36,10 +29,6 @@ func TestAChangeToAChildRecomputesTheRootItReportsAsItsTree(t *testing.T) {
 			child, parents[child], tree, run.fixture.Roots[0])
 	}
 
-	// The seventh tree's own open child, closed before the first pass, so the root and every
-	// issue below it stand closed and the check below reads a row only the change's stated set
-	// can reach. It closes at the moment of its last observation, which is where it stopped
-	// working, so the root waits on it for the hours it waited on it before.
 	run.exec(t, "close the seventh tree's open child", `
 		update issues set status = 'done',
 			closed_at = (select max(observed_at) from legion_observations where issue_key = issues.key)
@@ -71,8 +60,6 @@ func TestAChangeToAChildRecomputesTheRootItReportsAsItsTree(t *testing.T) {
 	if want.Issue == "" {
 		t.Fatalf("the project computed whole answered no row for %s, so this check has nothing to compare", tree)
 	}
-	// The observation has to have moved the child's root and the root's own hours, or the
-	// history states nothing and the check below asks the parent chain over again.
 	if stored[child].Tree != tree {
 		t.Fatalf("%s reports the tree %s and its stored root is %q, so this test never made a rule read a reported tree",
 			child, tree, stored[child].Tree)
@@ -82,9 +69,6 @@ func TestAChangeToAChildRecomputesTheRootItReportsAsItsTree(t *testing.T) {
 			tree, show(want))
 	}
 
-	// This pass runs at the first pass's moment, and a rewrite at the moment the row was last
-	// written stores updated_at a microsecond past it (upsert), so the row's moment is held to move
-	// from the row before rather than to equal the computation's.
 	fresh := want
 	fresh.UpdatedAt = stored[tree].UpdatedAt
 	if difference := rowDifference(stored[tree], fresh); difference != "" {

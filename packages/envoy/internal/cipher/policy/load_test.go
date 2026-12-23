@@ -80,8 +80,6 @@ func TestLoadRefusesEachUnservableSecretByNameWithTheExactLine(t *testing.T) {
 		store.Put(r.secret)
 		want[policytest.ID(name)] = r.want
 	}
-	// A name under the prefix that is no slug maps to no name a session asks for: it is refused
-	// under its whole name in the store, which is all it has, with the owner its tag names.
 	badName := policytest.Secret("X", owner, policy.TierAgent, "v")
 	badName.Name = policytest.Prefix + "Deel_Api_Key"
 	store.Put(badName)
@@ -134,7 +132,7 @@ func TestReloadServesASecretOnceItIsGivenAValue(t *testing.T) {
 			t.Fatalf("served SEEDED_LATER before it had a value: %+v", cur.Get().Secrets)
 		}
 		refused := refusedLine(policytest.ID("SEEDED_LATER"), policy.ReasonNoCurrentValue, owner, true, "") + noProfilesLine
-		time.Sleep(time.Second) // a hundred reloads that find it as the first load did
+		time.Sleep(time.Second)
 		synctest.Wait()
 		if logged.String() != refused {
 			t.Fatalf("logged:\n%s\nwant the first load's lines alone:\n%s", logged, refused)
@@ -371,8 +369,6 @@ func TestGoldenDigestWithScopesAndAdmin(t *testing.T) {
 		}
 		return set.Version
 	}
-	// The scopes tag is written unsorted and double-spaced, so the pinned bytes are the one
-	// canonical form ParseScopes answers and not the tag as a person typed it.
 	for name, tc := range map[string]struct {
 		want string
 		edit func(*memory.Secret)
@@ -654,10 +650,6 @@ func TestRequestersLoad(t *testing.T) {
 		t.Errorf("refused\n%+v\nwant each refusal with its own reason\n%+v", set.Refused, want)
 	}
 
-	// The same tag read by a loader that registers no service at all, which is what the broker
-	// has when BROKER_SERVICES is unset: an entry naming a service is refused
-	// requesters-malformed, exactly as an owner tag naming an unregistered service is refused,
-	// since no pod can prove a name the deployment does not register.
 	unregistered := policytest.ListedSecret("SERVICE_LIST_KEY", person, policy.TierAgent, daemon, "v")
 	bare, err := policytest.Loader(memory.New(unregistered)).Load(context.Background())
 	if err != nil {
@@ -689,8 +681,6 @@ func TestAdminCap(t *testing.T) {
 		devAccount   = "dev-person@example-agent-identities.iam.gserviceaccount.com"
 		accountValue = `{"service_account": "releases@example-project.iam.gserviceaccount.com"}`
 	)
-	// An admin secret as the rules want it (ListedSecret's max-grant is an hour), a secret that
-	// only lists its requesters, and a google-service-account one, each before a row's edit.
 	adminSecret := func(name, tier string, edit func(*memory.Secret)) memory.Secret {
 		s := policytest.ListedSecret(name, person, tier, person, "v")
 		s.Tags[policy.TagAdmin] = "true"
@@ -709,7 +699,6 @@ func TestAdminCap(t *testing.T) {
 		return s
 	}
 	unedited := func(*memory.Secret) {}
-	// The name a session asks for the fixture by, which the refusals are keyed under.
 	nameOf := func(s memory.Secret) string {
 		return policy.SlugToName(strings.TrimPrefix(s.Name, policytest.Prefix))
 	}
@@ -757,8 +746,6 @@ func TestAdminCap(t *testing.T) {
 	refuse(accountSecret("ACCOUNT_TWO_PEOPLE", policy.TierHuman, func(s *memory.Secret) {
 		s.Tags[policy.TagRequesters] = person + " " + other
 	}), policy.ReasonRequestersNotOwner)
-	// The same list ACCOUNT_DAEMON is served for, on a secret the deployment binds to one
-	// person's own dev-<name> account: that token is theirs, so no service may ask for it.
 	refuse(accountSecret("ACCOUNT_DEV_BOUND", policy.TierHuman, func(s *memory.Secret) {
 		s.Tags[policy.TagRequesters] = person + " " + daemon
 	}), policy.ReasonRequestersNotOwner)
@@ -976,8 +963,6 @@ func TestAFirstLabelThatIsNotTheKindIsRefused(t *testing.T) {
 // The dotted fixtures are of the namespaces acme and legion, the deployment's own, which the
 // test's profiles files declare, and are owned by shared.
 func TestAnUppercaseNameLoadsWhileTheMoveRuns(t *testing.T) {
-	// load is the live policy and the loader of a broker over store and file whose uppercase
-	// names are off, or not.
 	load := func(t *testing.T, store *memory.Store, file string, off bool) (*policy.Set, policy.Loader) {
 		t.Helper()
 		loader := policytest.Loader(store)
@@ -1032,8 +1017,6 @@ func TestAnUppercaseNameLoadsWhileTheMoveRuns(t *testing.T) {
 		t.Errorf("LoadOne(typesafe.acme) with uppercase names off = %+v, %v; want it served", lk, err)
 	}
 
-	// SLACK_READ is the one profile of a narrowed source and has no allow, so the narrowed rule
-	// refuses it; with uppercase names off its name is refused first.
 	narrowed := memory.New(policytest.Narrowed(policytest.Proxied(policytest.Secret("slack.legion", policy.OwnerShared, policy.TierAgent, "v"), "slack")))
 	narrowedFile := policytest.Declaring(policytest.KindsFile(`{"name": "SLACK_READ", "source": "slack.legion"}`), "legion")
 	for off, reason := range map[bool]string{false: policy.ReasonProxyNarrowedProfiles, true: policy.ReasonNameMalformed} {

@@ -131,8 +131,6 @@ var narrowingRows = map[string]narrowingRow{
 			key: newKey(t), session: narrowedPinnedSession}
 	}},
 	"person-sign-in": {trade: func(t *testing.T, f *signInFixture) narrowingTrade {
-		// A sign-in's read trade names the credential the sign-in already holds, which an
-		// ordinary trade of the box key mints first.
 		box := newKey(t)
 		f.exchanged(t, f.personTrade(t, narrowedBoxSession), box)
 		return narrowingTrade{form: f.personTrade(t, narrowedBoxSession), key: box, holder: newKey(t), session: narrowedBoxSession}
@@ -269,12 +267,6 @@ func withRecordedAccount(t *testing.T, f *signInFixture, kind string, answer oau
 // each of them.
 func TestEveryTradeKindNarrowsOnRequest(t *testing.T) {
 	t.Parallel()
-	// GetClient reads nothing of the store's own state: the two clients are the code's.
-	// The exchange client may present the subject token types this broker's identity providers
-	// register, which the provider tells the store at boot (oauth.New, oauthstore.Store
-	// .ExchangeTypes). A reader of that list says the same thing first, with every provider
-	// registered: a store told of none accepts the broker's own access token alone, and the walk
-	// below would read one type and call every row of narrowingRows unreachable.
 	registry, err := identities{}.build()
 	if err != nil {
 		t.Fatalf("the identity registry of every provider: %v", err)
@@ -690,7 +682,6 @@ func TestANarrowedTokenExpiresNoLaterThanItsSubject(t *testing.T) {
 		{"a machine login's access token", func(t *testing.T, at time.Time) narrowingTrade {
 			machine, credential := newKey(t), f.newCredential(t)
 			subject := f.devBoxTokenOf(t, machine, person, credential)
-			// A minute left on the login's token, in its row and in its stored session alike.
 			if _, err := f.pool.Exec(context.Background(), `update oauth_access_tokens set expires_at = $2,
 				request = jsonb_set(request, '{session,expires_at,access_token}', to_jsonb($3::text))
 				where credential_id = $1`, credential, at, at.UTC().Format(time.RFC3339Nano)); err != nil {

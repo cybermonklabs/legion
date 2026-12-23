@@ -20,13 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// removalIndexedColumns are the four columns whose foreign key to artifacts (id) an index of its
-// own leads, where no other index of the table leads with the column over every row:
-// asks.block_artifact_id, whose asks_block_id_unique holds only the rows where block_id is not
-// null; related_checks.source_artifact_id; user_document_reads.artifact_id, whose primary key
-// leads with login; and write_suggestions.source_artifact_id, whose
-// write_suggestions_pending_artifact holds only the rows where outcome = 'ignored'. Without that
-// index the check of each key, which a delete of a row of artifacts runs, reads its whole table.
 var removalIndexedColumns = []artifactColumn{
 	{table: "asks", column: "block_artifact_id"},
 	{table: "related_checks", column: "source_artifact_id"},
@@ -34,18 +27,12 @@ var removalIndexedColumns = []artifactColumn{
 	{table: "write_suggestions", column: "source_artifact_id"},
 }
 
-// artifactColumn is one column of the catalogue that can name an artifact: the table holding it
-// and its own name, read from the catalogue rather than named by hand, so a key a later change
-// adds is read too.
 type artifactColumn struct {
 	table, column string
 }
 
 func (c artifactColumn) String() string { return c.table + "." + c.column }
 
-// catalogueColumns runs one catalogue reading: list is the statement naming each table and
-// column, count the statement counting what list must have reached. A reading that reached only
-// part of them fails here rather than passing as emptiness later.
 func catalogueColumns(t *testing.T, database *store.Store, what, list, count string) []artifactColumn {
 	t.Helper()
 	ctx := context.Background()
@@ -76,10 +63,6 @@ func catalogueColumns(t *testing.T, database *store.Store, what, list, count str
 	return read
 }
 
-// everyArtifactKey is every foreign key of the catalogue that points at artifacts(id), by the
-// table and the column holding it. A key over more than one column is left out of the listing and
-// counted all the same, so a composite key a later change adds fails the count rather than being
-// read as its first column.
 func everyArtifactKey(t *testing.T, database *store.Store) []artifactColumn {
 	t.Helper()
 	return catalogueColumns(t, database, "the foreign keys to artifacts(id)", `
@@ -94,12 +77,6 @@ func everyArtifactKey(t *testing.T, database *store.Store) []artifactColumn {
 	`)
 }
 
-// removalIndexedPlan is the generic plan (explaintest.GenericPlan) of the read the check of the
-// foreign key on key makes when a row of artifacts is deleted, the rows of key's table whose
-// column names that row, by a uuid the plan is built without: a key that takes no action probes
-// those rows, one that cascades deletes them and one that sets null updates them, each through
-// the scan this read plans. Sequential scans are off: the test's tables are small, and on a small
-// table the planner reads the whole table though an index is there.
 func removalIndexedPlan(t *testing.T, ctx context.Context, connection *pgxpool.Conn, key artifactColumn) []explaintest.Node {
 	t.Helper()
 	plan := explaintest.GenericPlan(t, ctx, connection, "removal_check",
@@ -109,8 +86,6 @@ func removalIndexedPlan(t *testing.T, ctx context.Context, connection *pgxpool.C
 	return explaintest.Nodes(t, plan)
 }
 
-// removalIndexedKeyName is the name of the foreign key to artifacts (id) on key, which a failure
-// names.
 func removalIndexedKeyName(t *testing.T, ctx context.Context, database *store.Store, key artifactColumn) string {
 	t.Helper()
 	var name string
@@ -125,15 +100,6 @@ func removalIndexedKeyName(t *testing.T, ctx context.Context, database *store.St
 	return name
 }
 
-// requireRemovalIndexMigrations reads the migration set through pgmigrate.Load, which admits a
-// migration marked non-transactional only as one idempotent CREATE [UNIQUE] INDEX CONCURRENTLY or
-// DROP INDEX CONCURRENTLY (concurrentIndex), and fails unless each column of
-// removalIndexedColumns has a migration of its own,
-// <version>_issue_tree_<table>_<column>_index.up.sql, marked non-transactional, whose one
-// statement builds a plain index of the table on that column alone,
-// concurrently: no partial index, no expression and no second column. A build of the same index
-// inside a transaction, or the four builds in one file, leaves the plans below as they are and
-// fails here.
 func requireRemovalIndexMigrations(t *testing.T) {
 	t.Helper()
 	migrations, err := pgmigrate.Load(os.DirFS("../store"), "migrations")
@@ -199,7 +165,6 @@ func TestEachForeignKeyCheckOfARemovalProbesAnIndex(t *testing.T) {
 			t.Errorf("no foreign key on %s", want)
 		}
 	}
-	// The plans run on one connection, let go before the removal below takes its own.
 	func() {
 		connection, err := database.Pool.Acquire(ctx)
 		if err != nil {
@@ -269,7 +234,6 @@ func TestEachForeignKeyCheckOfARemovalProbesAnIndex(t *testing.T) {
 	}
 }
 
-// documentRowStands reads whether the document's row of artifacts stands.
 func documentRowStands(t *testing.T, ctx context.Context, database *store.Store, artifactID string) bool {
 	t.Helper()
 	var stands bool
@@ -279,12 +243,6 @@ func documentRowStands(t *testing.T, ctx context.Context, database *store.Store,
 	return stands
 }
 
-// requireRemovalLockTimeoutRefusal reads every statement of a traced pool
-// (statementTrace.recorded) and fails unless exactly one of them ended with lock_not_available
-// (55P03), the transaction of that statement set a five-second lock_timeout after its begin and
-// before the failure, and its backend's first rollback after the failure succeeded. A removal
-// that tries again after its refusal waits a lock_timeout of its own each time, so a second
-// 55P03 fails here.
 func requireRemovalLockTimeoutRefusal(t *testing.T, events []statementTraceEvent) {
 	t.Helper()
 	var refusals []int

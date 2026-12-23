@@ -21,7 +21,6 @@ var (
 	cgWinEnd   = cgWinStart.Add(10 * time.Minute)
 )
 
-// cloudsqlStepDir is a step directory whose meta.json holds the test window.
 func cloudsqlStepDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()

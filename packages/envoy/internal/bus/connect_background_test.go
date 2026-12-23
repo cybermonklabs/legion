@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// stoppedNATS is a NATS server with JetStream that a test started and then stopped, and its URL:
-// the server's relay keeps the URL's port and closes each connection it accepts until the test
-// starts the server again (testnats.Server.Start).
 func stoppedNATS(t *testing.T) (*testnats.Server, string) {
 	t.Helper()
 	srv, uri := testnats.Start(t)
@@ -114,8 +111,6 @@ func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 		_, err := client.SubscribeCore(lane, func(*natsgo.Msg) { core.Add(1) })
 		subscribed <- err
 	}()
-	// The server stays down until the wait ends, so a SubscribeCore that waits for a connection
-	// never returns, and the wait names it.
 	if err := testwait.Receive(t, "SubscribeCore to return without waiting for a connection the server cannot give", subscribed); err != nil {
 		t.Fatalf("a core subscription before the first connection: %v", err)
 	}
@@ -129,9 +124,6 @@ func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 	t.Cleanup(publisher.Close)
 	publishOnce(t, publisher, "before-the-first-connection")
 	waitFor(t, "the JetStream subscription's delivery", func() bool { return streamed.Load() > 0 })
-	// Core NATS keeps nothing for a subscriber the server has not seen yet, and nats.go reports the
-	// connection CONNECTED a moment before the server has read the subscriptions it re-sent, so the
-	// lane is published to until the subscription has received one.
 	waitFor(t, "the core subscription's delivery", func() bool {
 		_ = publisher.Publish(contracts.Envelope{
 			EventID: "evt-core", Source: "agent", SourceEventID: "src-core", Topic: lane,
@@ -141,13 +133,9 @@ func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 	})
 }
 
-// shortAcknowledgementClock bounds a publish's wait to its own duration, so a test sees the
-// deadline pass without waiting out the five seconds a publish has.
 type shortAcknowledgementClock time.Duration
 
 func (c shortAcknowledgementClock) WithTimeout(parent context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
-	// The bound under test, not a wait: c is the publish's own deadline, which the row makes pass
-	// (300 ms) to show the publish ends within it rather than waiting for a connection.
 	return context.WithTimeout(parent, time.Duration(c))
 }
 
@@ -180,7 +168,6 @@ func TestAPublishBeforeTheFirstConnectionFailsWithinItsOwnDeadline(t *testing.T)
 
 	srv.Start(t)
 	waitFor(t, "the client's first connection", client.Connected)
-	// The stream is reconciled by the first connection's hook, which may still be running.
 	waitFor(t, "a publish after the first connection", func() bool {
 		return client.Publish(envelope) == nil
 	})
@@ -303,7 +290,6 @@ func TestARefusedCredentialIsLoggedOnceAMinuteAndRetried(t *testing.T) {
 	if line := logs.lineAt("ERROR", refusal); line == "" || !strings.Contains(strings.ToLower(line), "authorization violation") {
 		t.Fatalf("the refusal is not an ERROR naming the server's answer:\n%s", logs.String())
 	}
-	// nats.go retries about once a second: three more attempts, and still one line.
 	time.Sleep(3500 * time.Millisecond)
 	if got := logs.count(name, refusal); got != 1 {
 		t.Fatalf("%d refusal lines within a minute, want 1:\n%s", got, logs.String())
@@ -333,7 +319,6 @@ func TestASilentCutIsNoticedWithinSecondsAndHealsWhenTrafficResumes(t *testing.T
 	waitFor(t, "the client's connection", client.Connected)
 
 	thaw := srv.Freeze(t)
-	// Cleanups run last-in first-out, so this thaw precedes the server's shutdown.
 	t.Cleanup(thaw)
 	cut := time.Now()
 	for client.Connected() {

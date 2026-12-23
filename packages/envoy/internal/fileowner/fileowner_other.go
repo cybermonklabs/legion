@@ -1,4 +1,3 @@
-// packages/envoy/internal/fileowner/fileowner_other.go
 //go:build !unix
 
 package fileowner

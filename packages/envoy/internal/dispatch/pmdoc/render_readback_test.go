@@ -31,7 +31,6 @@ func TestRenderReadsBackInBothParsersAsTheEditorShowsIt(t *testing.T) {
 		})
 		return found
 	}
-	// texts is markdown's reading with its text nodes' text replaced in order.
 	texts := func(markdown string, replaced ...string) *Node {
 		doc := parsed(markdown)
 		for index, node := range all(doc, "text") {
@@ -39,8 +38,6 @@ func TestRenderReadsBackInBothParsersAsTheEditorShowsIt(t *testing.T) {
 		}
 		return doc
 	}
-	// soft is doc with each hard break one the editor draws inline, as a paste of plain text used
-	// to leave it.
 	soft := func(doc *Node) *Node {
 		for _, node := range all(doc, "hardbreak") {
 			node.Attrs.Core = HardbreakAttrs{IsInline: Some(true)}
@@ -54,8 +51,6 @@ func TestRenderReadsBackInBothParsersAsTheEditorShowsIt(t *testing.T) {
 		}
 		return doc
 	}
-	// cells is markdown's first table with each listed cell's inline content replaced by the
-	// reading of its markdown and its attributes set, and the cells a span covers removed.
 	type cellChange struct {
 		row, cell int
 		inline    string
@@ -115,15 +110,11 @@ func TestRenderReadsBackInBothParsersAsTheEditorShowsIt(t *testing.T) {
 		tree *Node
 		want string
 	}{
-		// 1. A soft line break the editor draws as a space is written as one.
 		{"soft break in a paragraph", soft(parsed("a\\\nb\n")), "a b\n"},
 		{"soft break between marked text", soft(parsed("*a*\\\n*b*\n")), "*a* *b*\n"},
 		{"soft break in a list item", soft(parsed("- a\\\n  b\n")), "- a b\n"},
 		{"soft break in a heading", soft(parsed("a\\\nb\n===\n")), "# a b\n"},
 		{"soft break in a table cell", soft(cells(table, cellChange{row: 1, inline: "a\\\nb\n"})), "| h |\n| --- |\n| a b |\n"},
-		// 2. A block whose first line would be a row of a table before it is written after a blank
-		// line, which spreads a tight item, as two paragraphs in one do; every other block keeps it
-		// tight.
 		{"paragraph after a table in a tight item", tight("- x\n\n  " + strings.ReplaceAll(table, "\n", "\n  ") + "\n  after\n- y\n"), "- x\n\n  | h |\n  | --- |\n  | c |\n\n  after\n- y\n"},
 		{"paragraph after a table in a tight nested item", tight("- a\n  - x\n\n    " + strings.ReplaceAll(table, "\n", "\n    ") + "\n    after\n"), "- a\n  - x\n\n    | h |\n    | --- |\n    | c |\n\n    after\n"},
 		{"table after a table in a tight item", tight("- x\n\n  | h |\n  | --- |\n  | c |\n\n  | h2 |\n  | --- |\n  | c2 |\n"), "- x\n\n  | h |\n  | --- |\n  | c |\n\n  | h2 |\n  | --- |\n  | c2 |\n"},
@@ -131,8 +122,6 @@ func TestRenderReadsBackInBothParsersAsTheEditorShowsIt(t *testing.T) {
 		{"heading after a table keeps a tight item tight", tight("- x\n\n  | h |\n  | --- |\n  | c |\n\n  # h\n"), "- x\n  | h |\n  | --- |\n  | c |\n  # h\n"},
 		{"setext heading after a table in a tight item", tight("- x\n\n  | h |\n  | --- |\n  | c |\n\n  a\\\n  b\n  ===\n"), "- x\n\n  | h |\n  | --- |\n  | c |\n\n  a\\\n  b\n  ===\n"},
 		{"empty list item after a table keeps a tight item tight", tight("- | h |\n  | --- |\n  | c |\n  -\n"), "- | h |\n  | --- |\n  | c |\n  -\n"},
-		// 3. A delimiter run beside punctuation inside it and a letter or digit outside it opens or
-		// closes nothing as written, so that character is written as a character reference.
 		{"bold ending in punctuation before a letter", texts("**Which here?** Careful.\n", "Which here?", "Careful."), "**Which here?**&#67;areful.\n"},
 		{"italic ending in punctuation before a letter", texts("*Which here?* Careful.\n", "Which here?", "Careful."), "*Which here?*&#67;areful.\n"},
 		{"strikethrough ending in punctuation before a letter", texts("~~Which here?~~ Careful.\n", "Which here?", "Careful."), "~~Which here?~~&#67;areful.\n"},
@@ -142,19 +131,14 @@ func TestRenderReadsBackInBothParsersAsTheEditorShowsIt(t *testing.T) {
 		{"italic opening on punctuation after a letter", texts("Careful *x*\n", "Careful", "?Which"), "Carefu&#108;*?Which*\n"},
 		{"bold with punctuation at both ends between letters", texts("a **x** c\n", "a", "?b?", "c"), "&#97;**?b?**&#99;\n"},
 		{"bold opening on a space after a letter", texts("a **x**\n", "a", " b"), "&#97;**&#32;b**\n"},
-		// 4. A hard break in a table cell, which would end the row, is written as a space, as the
-		// editor writes it.
 		{"hard break in a body cell", cells(table, cellChange{row: 1, inline: "b1\\\nb2\n"}), "| h |\n| --- |\n| b1 b2 |\n"},
 		{"hard break in a header cell", cells(table, cellChange{row: 0, inline: "h1\\\nh2\n"}), "| h1 h2 |\n| --- |\n| c |\n"},
 		{"hard break between marked text in a cell", cells(table, cellChange{row: 1, inline: "*b1*\\\n*b2*\n"}), "| h |\n| --- |\n| *b1* *b2* |\n"},
-		// 5. A spanning cell is written as the cells it covers, empty past its first, and a header
-		// narrower than the table is written as wide, so no cell's text is lost.
 		{"header cell spanning two columns", cells(table2, cellChange{row: 0, cell: 0, attrs: TableCellAttrs{Colspan: Some(2.0)}}, cellChange{row: 0, cell: 1, remove: true}), "| h1 |  |\n| --- | --- |\n| c1 | c2 |\n"},
 		{"body cell spanning two columns", cells(table2, cellChange{row: 1, cell: 0, attrs: TableCellAttrs{Colspan: Some(2.0)}}, cellChange{row: 1, cell: 1, remove: true}), "| h1 | h2 |\n| --- | --- |\n| c1 |  |\n"},
 		{"body cell spanning two rows", cells(table2+"| d1 | d2 |\n", cellChange{row: 1, cell: 0, attrs: TableCellAttrs{Rowspan: Some(2.0)}}, cellChange{row: 2, cell: 0, remove: true}), "| h1 | h2 |\n| --- | --- |\n| c1 | c2 |\n|  | d2 |\n"},
 		{"body cell spanning two columns and two rows", cells(table3, cellChange{row: 1, cell: 0, attrs: TableCellAttrs{Colspan: Some(2.0), Rowspan: Some(2.0)}}, cellChange{row: 1, cell: 1, remove: true}, cellChange{row: 2, cell: 0, remove: true}, cellChange{row: 2, cell: 1, remove: true}), "| h1 | h2 | h3 |\n| --- | --- | --- |\n| c1 |  | c3 |\n|  |  | d3 |\n"},
 		{"header narrower than a body row", cells(table2, cellChange{row: 0, cell: 1, remove: true}), "| h1 |  |\n| --- | --- |\n| c1 | c2 |\n"},
-		// 6. A line feed in text, which the editor draws as a line break, is written as a hard break.
 		{"line feed in a paragraph", texts("Before after.\n", "Beforeline1\nline2 after."), "Beforeline1\\\nline2 after.\n"},
 		{"line feed in marked text", texts("*Before after.*\n", "Beforeline1\nline2 after."), "*Beforeline1*\\\n*line2 after.*\n"},
 		{"line feed in a list item", texts("- Listed item.\n- Second.\n", "Listedline1\nline2 item.", "Second."), "- Listedline1\\\n  line2 item.\n- Second.\n"},
@@ -162,34 +146,20 @@ func TestRenderReadsBackInBothParsersAsTheEditorShowsIt(t *testing.T) {
 		{"line feed in a level-three heading", level(texts("## a\n", "a\nb"), 3), "### a b\n"},
 		{"line feed in a table cell", cellText(table, "a\nb"), "| h |\n| --- |\n| a b |\n"},
 		{"line feed ending a paragraph", texts("abc\n", "abc\n"), "abc\n"},
-		// 9. A bare URL holding a backtick, which the writer escapes and linkify stops at, is written
-		// as an autolink, whose text neither parser unescapes.
 		{"bare URL holding a backtick", bareURL("https://x.com/a`b"), "<https://x.com/a`b> b\n"},
 		{"bare URL holding a backtick and a reference", bareURL("https://x.com/a&amp;`b"), "<https://x.com/a&amp;`b> b\n"},
-		// 10. A link destination is written so that both parsers, which decode its backslash
-		// escapes, read back its href: `<` and `>` escaped between angle brackets, and a backslash
-		// escaped before ASCII punctuation or at its end.
 		{"link destination holding a parenthesis and `>`", bareURL("https://x.com/(a)>"), "[https://x.com/(a)>](<https://x.com/(a)\\>>) b\n"},
 		{"link destination ending in a backslash", bareURL("https://x.com/a>b\\"), "[https://x.com/a>b\\\\](https://x.com/a>b\\\\) b\n"},
 		{"link destination holding a backslash before punctuation", bareURL("https://x.com/a\\@b>"), "[https://x.com/a\\\\@b>](https://x.com/a\\\\@b>) b\n"},
 		{"link destinations holding escapes", parsed("[a](<x\\>y\\\\>) [b](x\\_y) [c](<\\<z>)\n"), "[a](x>y\\\\) [b](x_y) [c](\\<z)\n"},
-		// A control character a destination's reference decodes to is written as that reference
-		// again: raw, a tab or line feed ends the destination and a form feed is no destination
-		// character to the engine.
 		{"link destination holding a decoded line feed", parsed("[x](https://a.b/?q=a&#10;b)\n"), "[x](https://a.b/?q=a&#10;b)\n"},
 		{"link destination holding a decoded tab", parsed("[x](a&#9;b)\n"), "[x](a&#9;b)\n"},
 		{"link destination holding a decoded form feed", parsed("[x](a&#12;b)\n"), "[x](a&#12;b)\n"},
 		{"image address holding a decoded tab", parsed("![a](u&#9;v)\n"), "![a](u&#9;v)\n"},
 		{"cell link destination holding a decoded line feed", parsed("| h |\n| --- |\n| [x](a&#10;b) |\n"), "| h |\n| --- |\n| [x](a&#10;b) |\n"},
-		// 11. Plain text whose www domain an underscore in its last two parts spoils reads as text,
-		// but the backslash the writer escapes that underscore with ends the domain before it,
-		// which then reads as a www URL; the dot after `www` is escaped as well, so neither reads one.
 		{"heading text with a www domain spoiled by underscores", texts("# a\n", "_www.1.2.3.4__;b"), "# \\_www.1.2.3.4__;b\n"},
 		{"paragraph text with a www domain spoiled by a trailing underscore", texts("a\n", "www.a.b_;x"), "www.a.b_;x\n"},
 		{"cell text with a www domain spoiled by an underscore before its last dot", cellText(table, "www.a_.b"), "| h |\n| --- |\n| www.a_.b |\n"},
-		// 12. A `|` in a cell's code after an odd run of backslashes has no spelling in a cell, where
-		// `\\|` ends the cell, so it is written as text after the code: the cell keeps every
-		// character, that one no longer code.
 		{"code holding a backslash before a pipe in a body cell", cells(table, cellChange{row: 1, inline: "`a\\|b`\n"}), "| h |\n| --- |\n| `a\\`\\|`b` |\n"},
 		{"code holding a backslash before a pipe in a header cell", cells(table, cellChange{row: 0, inline: "`a\\|b`\n"}), "| `a\\`\\|`b` |\n| --- |\n| c |\n"},
 		{"bold code holding a backslash before a pipe", cells(table, cellChange{row: 1, inline: "**`a\\|b`**\n"}), "| h |\n| --- |\n| **`a\\`\\|`b`** |\n"},
@@ -370,13 +340,11 @@ func TestURLReadingsAgreeWithTheEngine(t *testing.T) {
 		{"see \"https://x.test\" and 'https://y.test'.\n", true},
 		{"see www.x.test b\n", true},
 		{"see HTTP://x.test b\n", true},
-		// The tokenizer and the transform end these addresses differently.
 		{"x;https://x.test/a_ b\n", false},
 		{"x;https://x.test/a<b c\n", false},
 		{"x;https://a.test/*b* c\n", false},
 		{"see http\\://x.test/a_ b\n", false},
 		{"see http\\://x.test/a<b c\n", false},
-		// Each position the engine starts an address at.
 		{"éhttps://x.test b\n", false},
 		{"x—https://x.test b\n", false},
 		{"x;www.x.test b\n", false},
@@ -390,20 +358,14 @@ func TestURLReadingsAgreeWithTheEngine(t *testing.T) {
 		{"| a | b |\n| --- | --- |\n| x | \"https://x.test\" b |\n", false},
 		{"`c`;https://x.test b\n", false},
 		{"foo;\nhttps://x.test b\n", false},
-		// INFRA-172's wider comparison.
 		{"See <http://e.test/a\\\\b now.\n", false},
 		{"www.e.test*b*\n", false},
 		{"`www.e.test_\n", false},
-		// A www address inside a link label that never forms a link (INFRA-534's corpus).
 		{"y [.a www.a.com/x]\\(u) z\n", false},
-		// An explicit link's destination, its escapes and character references decoded.
 		{"[a](<x\\>y\\\\>) [b](x\\_y) [c](<\\<z>) d\n", false},
 		{"[x](https://x.test/one&amp;amp;two) [y](u&copy;v) [z](u\\&amp;v)\n", false},
-		// A www address in a link label that does not close where the label first seems to.
 		{"[[www.a.com/~x[\\![ *.](u)\n", false},
 		{"[_~www.a.com/~x\\![**www.a.com/~x](u)\n", false},
-		// A name that is a character reference only with its `;` (`&copy`, `&amp`) is text to the
-		// engine, inside an address the transform reads as anywhere else (INFRA-531 testing).
 		{"see http\\://x.test/?a=1&copy=2 b\n", false},
 		{"x;www.x.test/?a=1&amp=2 b\n", false},
 	}
@@ -450,30 +412,19 @@ func TestALinkReadFromABareAddressAfterPunctuationIsWrittenBack(t *testing.T) {
 	markdowns := []string{
 		"x;https://x.test/(a)> b\n",
 		"\\(http://x.test/a>b\\_\n",
-		// A text `<` whose `>` comes after an address in a later text node is escaped, so the two
-		// never form one autolink around the address's link.
 		"&lt;mailto:x;a@b.cc>\n",
 		"&lt;javascript:alert(1);'a@b.cc'>\n",
 		"&lt;javascript:void(0);www.a.b>\n",
 		"&lt;javascript:void(a@b.cc)>\n",
-		// So is one whose later markdown closes it into inline raw HTML: an open tag, a comment
-		// or a processing instruction around an address's link.
 		"Set \\<input value=me@x.cc> in the form.\n",
 		"Use \\<a href=https://x.cc/> here.\n",
 		"x &lt;!-- see x;https://a.bc/ --> y\n",
 		"x &lt;?php x;a@b.cc ?> y\n",
 		"x &lt;!-- a@b.cc --> y\n",
-		// So is one that only CommonMark and the engine close into raw HTML, not goldmark: a
-		// declaration after a lowercase letter, and a tag whose unquoted value holds a control
-		// character.
 		"Set \\<!doctype x;a@b.cc> now\n",
 		"Set \\<!x;a@b.cc> now\n",
 		"\\<!x;a@b.cc>\n",
 		"\\<a b=\x01;a@b.cc>\n",
-		// At a block's first character the engine also opens an HTML block (micromark's html-flow),
-		// whose start conditions accept more than inline raw HTML: a complete tag alone on its line
-		// whose unquoted value ends at `=` and reads another one, and a declaration, a comment, a
-		// processing instruction, a CDATA section, a raw or a block tag name with no closer at all.
 		"\\<span title=a=b;a@b.cc>\n",
 		"\\<a href=x?a=1&b=me@x.cc>\n",
 		"\\<a b=x=*y*>\n",
@@ -487,12 +438,8 @@ func TestALinkReadFromABareAddressAfterPunctuationIsWrittenBack(t *testing.T) {
 		"- \\<span title=a=b;a@b.cc>\n",
 	}
 	asIs := []string{
-		// A continuation line of a task item, and a later paragraph of one, start a block, where
-		// the engine opens an HTML block as at any other.
 		"- [ ] a\\\n  \\<!-- todo later\n",
 		"- [ ] a\n\n  \\<div class=x\n",
-		// Text written right after a task item's checkbox is read inside the item's paragraph,
-		// where no HTML block opens: its `<` is written as it is.
 		"- [ ] <!-- todo later\n",
 		"- [ ] <div class=x\n",
 		"- [x] <!doctype html\n",
@@ -525,12 +472,6 @@ func TestALinkReadFromABareAddressAfterPunctuationIsWrittenBack(t *testing.T) {
 	}
 }
 
-// referenceRows are escapes and character references at the edges of what CommonMark decodes: an
-// escaped `&` and an escaped backslash before a reference, a reference missing its `;`, the most
-// digits a numeric one takes and one past them, code points the parser replaces (NUL, controls,
-// surrogates, noncharacters, past U+10FFFF) beside their neighbours it keeps, a line feed in each
-// spelling, named ones HTML decodes without a `;` (`&notit;`), in other cases or not at all, ones
-// Go's HTML table lacks (`&nGt;`, `&nLt;`), and empty ones.
 var referenceRows = []string{
 	`Plain \&amp; end.`, `x\&#65; y`, `AT&T &copy 2024`, `x &amp y`, `x &#38 y`, `&#00000065;`,
 	`&#x0000041;`, `&#128;`, `&#127;`, `&#xFFFF;`, `&notit;`, `\\&amp;`, `&#0000065;`, `&#x10FFFF;`,
@@ -539,9 +480,6 @@ var referenceRows = []string{
 	`&#10;`, `&#xA;`, `&NewLine;`, `a&#10;b`, `&nGt;`, `&nLt;`,
 }
 
-// parseAsTheEngine reads each markdown with Parse and with the engine (engineReadings) and reports
-// each that Parse fails on, with the engine's tree, or reads otherwise, with both trees. It returns
-// Go's trees, nil where Go's reading failed or parted from the engine's.
 func parseAsTheEngine(t *testing.T, markdowns []string) []*Node {
 	t.Helper()
 	readings := engineReadings(t, markdowns)
@@ -564,9 +502,6 @@ func parseAsTheEngine(t *testing.T, markdowns []string) []*Node {
 	return trees
 }
 
-// rendersBackInBothParsers renders each tree and reads each rendering back with Parse and with the
-// engine (engineReadings), and reports, under the tree's name, each that does not read back as the
-// tree in either, with the rendering and both trees.
 func rendersBackInBothParsers(t *testing.T, names []string, trees []*Node) {
 	t.Helper()
 	rendered := make([]string, len(trees))
@@ -614,7 +549,6 @@ func TestEveryEscapeAndReferenceReadsAsTheEngineReadsIt(t *testing.T) {
 			return "![a](u" + row + "v)\n", true
 		}},
 		{"image alt", func(row string) (string, bool) { return "![" + row + "](u)\n", true }},
-		// A footnote label ends at a space or a `]`, so a row holding one makes no footnote.
 		{"footnote label", func(row string) (string, bool) {
 			return "x[^" + row + "]\n\n[^" + row + "]: d\n", !strings.ContainsAny(row, " ]")
 		}},
@@ -692,7 +626,6 @@ func TestGeneratedEscapesAndReferencesReadAsTheEngineReadsThem(t *testing.T) {
 	markdowns := make([]string, 2000)
 	for index := range markdowns {
 		var paragraph strings.Builder
-		// A paragraph opens on a word, so no list, heading or other block opens on its first line.
 		paragraph.WriteString(words[random.IntN(4)])
 		for range 2 + random.IntN(18) {
 			group := pieces[random.IntN(len(pieces))]
@@ -748,7 +681,6 @@ func TestReferencesInEveryValueRenderAndReadBackInBothParsers(t *testing.T) {
 		}
 		return doc
 	}
-	// inline is the paragraph holding a template's content: its table's body cell's, or its first.
 	inline := func(doc *Node) *Node {
 		if cell := firstNodeOfType(doc, "table_row"); cell != nil {
 			return cell.Children[0].Children[0]
@@ -793,7 +725,6 @@ func TestReferencesInEveryValueRenderAndReadBackInBothParsers(t *testing.T) {
 	var trees []*Node
 	for _, holder := range holders {
 		for _, value := range values {
-			// A footnote label ends at a space, so markdown has no label holding one.
 			if holder.name == "footnote label" && strings.Contains(value, " ") {
 				continue
 			}

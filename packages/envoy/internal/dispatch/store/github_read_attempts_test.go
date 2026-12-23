@@ -49,7 +49,6 @@ func TestGitHubReadAttemptsKeepOneRowPerReadWithTheNewestValues(t *testing.T) {
 	}
 }
 
-// readAttempts reads the record keyed by read, failing on a read that holds two rows.
 func readAttempts(t *testing.T, attempts *GitHubReadAttempts) map[githubreads.Read]githubreads.Recorded {
 	t.Helper()
 	rows, err := attempts.All(context.Background())
@@ -84,7 +83,6 @@ func TestTheGitHubReadAttemptsTableRefusesARowHealthCannotAnswer(t *testing.T) {
 		cause:      new(strings.Repeat("a", githubreads.CauseLimit+1)),
 		constraint: "github_read_attempts_cause_fits",
 	}, {
-		// U+FFFD is three bytes, so 342 of them are 1,026 bytes in 342 characters.
 		name:       "a cause over 1,024 bytes in fewer characters",
 		read:       string(githubreads.DeliveryReconcile),
 		cause:      new(strings.Repeat("\uFFFD", 342)),
@@ -115,7 +113,6 @@ func TestTheGitHubReadAttemptsTableRefusesARowHealthCannotAnswer(t *testing.T) {
 			}
 		})
 	}
-	// The cause at the limit is kept.
 	if err := NewGitHubReadAttempts(database.Pool).Record(ctx, githubreads.DeliveryReconcile, false, strings.Repeat("a", githubreads.CauseLimit)); err != nil {
 		t.Fatalf("record a cause of exactly %d bytes: %v", githubreads.CauseLimit, err)
 	}

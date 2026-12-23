@@ -24,15 +24,11 @@ func TestTheEdgeAndTheRelayReadAFramesFieldsAlike(t *testing.T) {
 	const plain = `{"topic":"notifications.agent.ses_v","role":"legion-priv-priv-1-tester"}`
 	const topic, role = "notifications.agent.ses_v", "legion-priv-priv-1-tester"
 	for _, tc := range []struct {
-		name string
-		data []byte
-		// topic and role are the fields both read, empty for one the frame does not name.
+		name        string
+		data        []byte
 		topic, role string
-		// withheld is the edge's answer for the frame's topic key, and for its role key when it is
-		// errPrototypeFrameKey; the edge reads no field under it.
-		withheld error
-		// relay is whether readRoleFrame reads the frame.
-		relay bool
+		withheld    error
+		relay       bool
 	}{
 		{"a frame's topic and role mark", []byte(plain), topic, role, nil, true},
 		{"past one byte order mark", []byte(bom + plain), topic, role, nil, true},

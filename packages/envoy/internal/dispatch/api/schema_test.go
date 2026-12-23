@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// readBlockSchemaRoute reads GET /api/v1/schema/blocks as an anonymous caller, which the public
-// route takes, and answers its body decoded both as the route declares it and as the bytes.
 func readBlockSchemaRoute(t *testing.T, handler http.Handler) (blockSchemaRead, []byte) {
 	t.Helper()
 	response := httptest.NewRecorder()
@@ -68,17 +66,12 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 	if ciCheck, declared := served.Types[4].Attributes.Lookup("ci_check"); !declared || ciCheck.Kind != pmdoc.BlockAttributeString {
 		t.Fatalf("check attribute ci_check = %+v (declared %v), want a string", ciCheck, declared)
 	}
-	// check's ci_repo is read from version 14 and created from 19.
 	if ciRepo, declared := served.Types[4].Attributes.Lookup("ci_repo"); !declared || ciRepo.Kind != pmdoc.BlockAttributeString || ciRepo.Since != 14 || ciRepo.CreatableSince != 19 {
 		t.Fatalf("check attribute ci_repo = %+v (declared %v), want a string read from version 14 and created from 19", ciRepo, declared)
 	}
 	if parents := served.Types[6].Parents; !slices.Equal(parents, []string{"decision", "ask"}) {
 		t.Fatalf("reading parents = %v, want decision and ask", parents)
 	}
-	// decision and reading, every attribute of decision and ask's shaped are read from version 12
-	// and created from version 15: a build of version 12, 13 or 14 reads a store a build of version
-	// 15 or later wrote and refuses to create them (readers_first_test.go), and this build creates
-	// them, as the build of version 15, the slice that gives them nodes, does.
 	for _, typ := range served.Types[5:7] {
 		if typ.Since != 12 || typ.CreatableSince != 15 {
 			t.Fatalf("typed block %s = since %d, creatable_since %d; want it read from version 12 and created from version 15", typ.Name, typ.Since, typ.CreatableSince)
@@ -95,7 +88,6 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 	if steps, declared := served.Types[3].Attributes.Lookup("steps"); !declared || steps.Kind != pmdoc.BlockAttributeString || steps.Since != 5 || steps.CreatableSince != 5 {
 		t.Fatalf("plan_task attribute steps = %+v (declared %v), want a string read and created from version 5", steps, declared)
 	}
-	// plan_role is read from version 13 and created from 19.
 	role := served.Types[7]
 	if role.Content != "block+" || role.Since != 13 || role.CreatableSince != 19 {
 		t.Fatalf("plan_role = content %q since %d creatable_since %d, want block+ read from version 13 and created from 19", role.Content, role.Since, role.CreatableSince)
@@ -105,7 +97,6 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 			t.Fatalf("plan_role attribute %s = %+v (declared %v), want a string", name, attribute, declared)
 		}
 	}
-	// check's subject and program are read from version 6 and created from version 7.
 	if subject, declared := served.Types[4].Attributes.Lookup("subject"); !declared || subject.Kind != pmdoc.BlockAttributeEnum ||
 		!slices.Equal(subject.Choices, []string{"code", "production", "graph"}) || subject.Since != 6 || subject.CreatableSince != 7 {
 		t.Fatalf("check attribute subject = %+v (declared %v), want an enum of code, production and graph, read from version 6 and created from 7", subject, declared)
@@ -123,13 +114,10 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 		!slices.Equal(merges.Choices, []string{"true", "false"}) || merges.Since != 11 || merges.CreatableSince != 12 {
 		t.Fatalf("plan_task attribute merges = %+v (declared %v), want an enum of true and false, read from version 11 and created from 12", merges, declared)
 	}
-	// check's branches is read from version 18 and created from 19.
 	if branches, declared := served.Types[4].Attributes.Lookup("branches"); !declared || branches.Kind != pmdoc.BlockAttributeString ||
 		branches.Since != 18 || branches.CreatableSince != 19 {
 		t.Fatalf("check attribute branches = %+v (declared %v), want a string read from version 18 and created from 19", branches, declared)
 	}
-	// plan_task's skills and docs are read and created from 16; its size is read from 16 and
-	// created from 19.
 	for name, want := range map[string]pmdoc.BlockAttributeSchema{
 		"size":   {Kind: pmdoc.BlockAttributeMinutes, Since: 16, CreatableSince: 19},
 		"skills": {Kind: pmdoc.BlockAttributeStringList, Since: 16, CreatableSince: 16},
@@ -140,20 +128,14 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 			t.Errorf("plan_task attribute %s = %+v (declared %v), want %s read from %d and created from %d", name, attribute, declared, want.Kind, want.Since, want.CreatableSince)
 		}
 	}
-	// plan_task's issue is read from version 17 and created from 19.
 	if issue, declared := served.Types[3].Attributes.Lookup("issue"); !declared || issue.Kind != pmdoc.BlockAttributeIssue || issue.Since != 17 || issue.CreatableSince != 19 {
 		t.Fatalf("plan_task issue = %+v (declared %v), want the issue scalar read from 17 and created from 19", issue, declared)
 	}
-	// plan_task's workspace, an enum of issue, worktree and pod, is read from version 22 and
-	// created from 24, so this build reads a task that names one and refuses a write that adds one.
 	if workspace, declared := served.Types[3].Attributes.Lookup("workspace"); !declared || workspace.Kind != pmdoc.BlockAttributeEnum ||
 		!slices.Equal(workspace.Choices, []string{"issue", "worktree", "pod"}) || workspace.Default != nil || workspace.Since != 22 || workspace.CreatableSince != 24 {
 		t.Fatalf("plan_task workspace = %+v (declared %v), want an enum of issue, worktree and pod with no default, read from 22 and created from 24", workspace, declared)
 	}
 
-	// plan_task's pull_request and attests are read from version 20, pull_request created from 23
-	// and attests from 24; its needs keep document scope, and needs into the issue tree are created
-	// from 24.
 	attrs := served.Types[3].Attributes
 	needs, declared := attrs.Lookup("needs")
 	if !declared || needs.Kind != pmdoc.BlockAttributeBlockList || needs.Scope != pmdoc.BlockAttributeScopeDocument ||

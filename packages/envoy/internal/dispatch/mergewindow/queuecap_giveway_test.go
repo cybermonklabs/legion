@@ -21,7 +21,6 @@ func TestWindowGivesWayUnderAQueueCap(t *testing.T) {
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	stale, fresh, read := now.Add(-16*time.Minute), now.Add(-time.Minute), now.Add(-time.Hour)
 	const why = "GitHub not read since 2026-11-29T11:44:00Z"
-	// #1, #2 and #3 are in the merge queue, and #10, ready, is the new entry.
 	build := func(readAt time.Time, limit int, queueUnread string) mergewindow.Snapshot {
 		s := snapshotOf(readAt, now, linked(1, "ACME-2", &read, queued), linked(2, "ACME-2", &read, queued),
 			linked(3, "ACME-2", &read, queued), linked(10, "ACME-1", &read))

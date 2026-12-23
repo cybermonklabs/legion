@@ -9,18 +9,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// trailingFor is how long a case's stream reads trail: long enough that the restart, delete or
-// create the case makes right after it is set reads only trailing answers on a loaded runner, and
-// well short of pastEndWait, so a wait outlasts it and catches up.
 const trailingFor = 400 * time.Millisecond
 
-// trailBy is how far a trailing read's last sequence falls short of the stream's: two, as in the
-// production signature, where a position was two or three past a fresh read of the stream's end.
 const trailBy = 2
 
-// setTrailingReads makes every stream read of consumers that answers within d on its client's
-// clock report the stream's last sequence trailBy lower (trailed), as a server whose copy of the
-// stream trails the consumer's leader's answers.
 func setTrailingReads(consumers *SessionConsumers, d time.Duration) {
 	consumers.streamMu.Lock()
 	defer consumers.streamMu.Unlock()
@@ -28,9 +20,6 @@ func setTrailingReads(consumers *SessionConsumers, d time.Duration) {
 	consumers.trailBy = trailBy
 }
 
-// storeThree stores three messages on session's agent subject after two bystanders' messages, so
-// the stream's first sequence lies below them, and returns their sequences; the third is the
-// stream's last.
 func storeThree(t *testing.T, owner *Client, consumers *SessionConsumers, session string) [3]uint64 {
 	t.Helper()
 	for i := range 2 {
@@ -46,9 +35,6 @@ func storeThree(t *testing.T, owner *Client, consumers *SessionConsumers, sessio
 	return stored
 }
 
-// takeAndAck creates session's consumer at the first of stored, takes all three in a pull, acks
-// the first acked of them, stops the pull and waits for the server's ack floor to reach the last
-// one acked. The ones not acked await an ack when it returns.
 func takeAndAck(t *testing.T, owner *Client, consumers *SessionConsumers, session string, stored [3]uint64, acked int) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -72,8 +58,6 @@ func takeAndAck(t *testing.T, owner *Client, consumers *SessionConsumers, sessio
 	waitForStoredState(t, owner, session)
 }
 
-// restartAtFloor is RestartAtFloor of session on its agent subject, made again once the
-// connection is back where it sent nothing (madeAgainOnceBack).
 func restartAtFloor(t *testing.T, consumers *SessionConsumers, session string) SessionConsumerStart {
 	t.Helper()
 	ctx := testwait.Context(t)

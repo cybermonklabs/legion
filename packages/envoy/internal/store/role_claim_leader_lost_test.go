@@ -35,7 +35,6 @@ func TestARoleClaimFromTheLeaderLostWithItsConnectionFailsAtTheDropNotAtItsBound
 		return err
 	})
 
-	// The read made again on the connection that came back is answered.
 	again := testwait.Context(t)
 	if claim, err := registry.RoleClaimFromLeader(again, role); err != nil || claim.HolderSessionID != holder {
 		t.Fatalf("the leader read of %s's claim again after the reconnect = %+v, %v; want %s's claim", role, claim, err, holder)

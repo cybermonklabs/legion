@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// xidJudgedWindow is a window of len(gaps)+1 statements with gaps between them and statements
-// that took statementTime, its rules' readings worked out as xidWindowOf works them out.
 func xidJudgedWindow(statementTime time.Duration, gaps ...XidGap) XidWindow {
 	window := XidWindow{StatementTime: statementTime, Gaps: gaps}
 	for i := range len(gaps) + 1 {
@@ -27,7 +25,6 @@ func xidJudgedWindow(statementTime time.Duration, gaps ...XidGap) XidWindow {
 	return window
 }
 
-// xidSoftirqsOf is a count of each vector named, as XidSoftirqs.String names them.
 func xidSoftirqsOf(counts map[string]int64) XidSoftirqs {
 	var softirqs XidSoftirqs
 	for i, vector := range xidSoftirqVectors {

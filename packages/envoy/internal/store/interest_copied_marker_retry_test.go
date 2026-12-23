@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// countedUpdates counts the conditional writes the registry sends through it, with the revision
-// each was fenced on.
 type countedUpdates struct {
 	natsgo.KeyValue
 
@@ -63,7 +61,6 @@ func TestAnInterestWriteOverACopiedMarkerLandsOnOneRetryFromTheLeader(t *testing
 	counted := &countedUpdates{KeyValue: kv}
 	useKV(t, reg, counted)
 	for _, write := range rowWrites {
-		// Sequential: both writes use the parent's registry and counted bucket handle.
 		t.Run(write.name, func(t *testing.T) {
 			victim := "ses_copied_marker_retry_" + write.suffix
 			source := victim + "_source"

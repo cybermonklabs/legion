@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// run runs program on the shared mock engine and returns its error.
 func run(program pulumi.RunFunc) error {
 	return (&pulumitest.Mocks{}).Run(program)
 }

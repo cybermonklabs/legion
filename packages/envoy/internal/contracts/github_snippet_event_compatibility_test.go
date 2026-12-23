@@ -11,8 +11,6 @@ import (
 	"testing"
 )
 
-// readGitHubEvent is the delivery body of testdata/github-events/name, a pinned octokit payload
-// example (testdata/github-events/README.md).
 func readGitHubEvent(t *testing.T, name string) map[string]any {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", "github-events", name))
@@ -26,9 +24,6 @@ func readGitHubEvent(t *testing.T, name string) map[string]any {
 	return body
 }
 
-// withUnknownFields is body with a field GitHub may add beside every object this build reads,
-// at the top level and inside the repository, the installation and the sender, none of which
-// the typed event names.
 func withUnknownFields(t *testing.T, body map[string]any) map[string]any {
 	t.Helper()
 	raw, err := json.Marshal(body)

@@ -12,8 +12,6 @@ import (
 	"unicode/utf8"
 )
 
-// sameFindings reports whether got and want hold the same findings in the same order, a nil
-// list and an empty one alike.
 func sameFindings(got, want []Finding) bool {
 	if len(got) == 0 && len(want) == 0 {
 		return true
@@ -87,7 +85,6 @@ func TestLintFindsEachHardRule(t *testing.T) {
 		{"Check the config file. Then verify the output. Verify twice.", []Finding{{"synonym-rotation", "verify"}}},
 		{"Check the config. Check the output.", []Finding{}},
 		{"a; b", []Finding{{"semicolon", ";"}}},
-		// The cases of the plan.
 		{"Perform an analysis of the seamless log; spin up the job.", []Finding{{"nominalization", "Perform an analysis"}, {"marketing-adjective", "seamless"}, {"semicolon", ";"}, {"phrasal-verb", "spin up"}}},
 		{strings.TrimSpace(strings.Repeat("word ", 30)) + ".", []Finding{{"long-sentence", "30 words"}}},
 		{"Check the config file. Then verify the output.", []Finding{{"synonym-rotation", "verify"}}},
@@ -110,12 +107,9 @@ func TestLintLeavesAdvisoryRulesOut(t *testing.T) {
 // line ends at every separator of str.splitlines, and a sentence ends at a run of Python's \s,
 // which takes \x1f where Go's \s does not.
 func TestLintSplitsLinesAsPythonDoes(t *testing.T) {
-	// "\u0085" is NEL, the character; a Go "\x85" is one byte that is no UTF-8.
 	if got, want := Lint("Check the file.\u0085Then verify it."), []Finding{{"synonym-rotation", "verify"}}; !sameFindings(got, want) {
 		t.Errorf("two lines split at NEL: Lint = %v, want %v", got, want)
 	}
-	// A rotation spans lines, so it holds one document of two lines; a list item ends at its
-	// line, so it shows the split itself.
 	for _, separator := range []string{"\v", "\f", "\x1c", "\x1d", "\x1e", "\u0085", "\u2028", "\u2029", "\r"} {
 		if got, want := Lint("- Read the file and"+separator+"- Write the file."), []Finding{{"dangling-conjunction", "Read the file and"}}; !sameFindings(got, want) {
 			t.Errorf("two list items split at %q: Lint = %v, want %v", separator, got, want)
@@ -125,7 +119,6 @@ func TestLintSplitsLinesAsPythonDoes(t *testing.T) {
 	if got := Lint(half + "\x1f" + half); len(got) != 0 {
 		t.Errorf("two sentences of 21 words split at \\x1f: Lint = %v, want none", got)
 	}
-	// The control: with no space between them the two are one sentence.
 	if got, want := Lint(half+"_"+half), []Finding{{"long-sentence", "41 words"}}; !sameFindings(got, want) {
 		t.Errorf("one sentence of 41 words: Lint = %v, want %v", got, want)
 	}
@@ -180,7 +173,6 @@ func TestRotationsJoinTheVerbsOfTexts(t *testing.T) {
 // random from the verbs of the synonym groups, the two agree. The cases hold groups that a held
 // text uses each verb of and groups that none does (counted), so both answers of the rule are read.
 func TestRotationsAreTheGroupsNoOneTextUsesEachVerbOf(t *testing.T) {
-	// byGroup is the rule read one group at a time, which Rotations answers for every group at once.
 	byGroup := func(own Verbs, held []Verbs) Verbs {
 		all := own
 		for _, each := range held {
@@ -329,12 +321,6 @@ func TestSpaceIsPythonsWhitespace(t *testing.T) {
 	}
 }
 
-// walksOfALine is how many times Lint may count each character of a line that is no table row and
-// no list item: each walk counts a character at most once (columns), and Lint walks such a line at
-// most five times, for the semicolons, for each of the three patterns and for the first places of
-// the members of the synonym groups. A walk that counts each finding's column from the start of
-// its line again counts about n*n/2 characters for n findings, which no constant times the line
-// meets.
 const walksOfALine = 5
 
 // TestEachRuleThatWalksMatchesCountsEachCharacterOfALineOnce holds Lint to a bounded count of the

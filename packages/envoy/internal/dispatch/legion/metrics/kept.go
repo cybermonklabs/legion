@@ -66,14 +66,8 @@ type Kept struct {
 // 2,700 an hour on 2026-12-18).
 const KeptAge = time.Hour
 
-// keptKey is one issue of one project: the observations of an issue are its project's daemon's
-// (readObservations reads them by project), and every other input of it is read by its key alone.
 type keptKey struct{ project, issue string }
 
-// keptIssue is what Kept holds of one issue: its observations (nil where not held), its keyed
-// inputs (nil where not held), its phase work where phaseKnown, the moment of the computation that
-// read each of the three, from which that part ages out (KeptAge), how many rows it holds and the
-// computation that last used it.
 type keptIssue struct {
 	observed   map[string][]Mark
 	keyed      *keyedInputs
@@ -86,8 +80,6 @@ type keptIssue struct {
 	used       uint64
 }
 
-// keyedInputs is an issue's inputs that its own reads by key answer, as Issue holds them, and its
-// ask turns before the tree rule keeps the ones that count (askTurn).
 type keyedInputs struct {
 	firstRoleEvent map[string]time.Time
 	handoffs       []Handoff
@@ -100,15 +92,10 @@ type keyedInputs struct {
 	mergedAt       *time.Time
 }
 
-// rows is how many rows the keyed inputs hold, one for the merge time and the counts.
 func (k *keyedInputs) rows() int {
 	return 1 + len(k.firstRoleEvent) + len(k.handoffs) + len(k.statusMarks) + len(k.runs) + len(k.plans) + len(k.askTurns)
 }
 
-// internedValueBytes is the longest observation value Kept shares between the marks that hold
-// it, and internedValues the most values it shares: the values a daemon repeats (a claim's
-// `"working"`, a phase, a slot) are short and few, and a longer one (a wait's reason) is kept as
-// read.
 const (
 	internedValueBytes = 64
 	internedValues     = 4096
@@ -161,8 +148,6 @@ func (k *Kept) Clear() {
 	k.rows, k.marked, k.through = 0, 0, 0
 }
 
-// forgetKeyed takes one issue's keyed inputs and phase work away, and the issue where it then
-// holds nothing.
 func (k *Kept) forgetKeyed(key keptKey, one *keptIssue) {
 	if one.keyed != nil {
 		k.account(one, -one.keyed.rows())
@@ -174,7 +159,6 @@ func (k *Kept) forgetKeyed(key keptKey, one *keptIssue) {
 	}
 }
 
-// drop takes one issue away whole.
 func (k *Kept) drop(key keptKey, one *keptIssue) {
 	k.account(one, -one.rows)
 	if one.observed != nil {
@@ -183,25 +167,17 @@ func (k *Kept) drop(key keptKey, one *keptIssue) {
 	delete(k.issues, key)
 }
 
-// account adds rows to what one issue and Kept hold.
 func (k *Kept) account(one *keptIssue, rows int) {
 	one.rows += rows
 	k.rows += rows
 }
 
-// keptPlan is what one computation reads cold, which Kept does not hold: the scope's issues
-// whose keyed inputs it reads (keyed) and whose observations it reads whole (observed), and the
-// issues whose phase work it reads (phase). since is whether it reads the observations written
-// after through, and otherwise it reads the newest id the log holds (readObservationsSince).
 type keptPlan struct {
 	keyed, observed, phase []string
 	since                  bool
 	through                int64
 }
 
-// plan is what a computation of project over scope, which asks the tree rule about the issues
-// placed, reads cold. A nil Kept holds nothing and keeps nothing, so every issue is cold and the
-// computation reads no observation by id (ReadProject).
 func (k *Kept) plan(project string, scope, placed []string) keptPlan {
 	if k == nil {
 		return keptPlan{keyed: scope, observed: scope, phase: placed}
@@ -224,23 +200,11 @@ func (k *Kept) plan(project string, scope, placed []string) keptPlan {
 	return plan
 }
 
-// keptMark is one row of legion_observations a computation read by its id, after the newest id
-// the kept marks covered (readObservationsSince).
 type keptMark struct {
 	project, issue, field string
 	mark                  Mark
 }
 
-// keep takes what a computation of project read cold into Kept, adds the observations it read by
-// id to the issues Kept held before it, and gives the population, from Kept, every input it did
-// not read: the keyed inputs of each issue of scope plan.keyed leaves out, with their ask turns
-// before the tree rule keeps any, the observations of each plan.observed leaves out, and the phase
-// work of each issue of placed plan.phase leaves out. through is the newest id of
-// legion_observations the computation's snapshot holds, which the kept marks cover from now on.
-// Each part it takes is read at the population's moment (population.To), from which that part ages
-// out (KeptAge); the rows read by id add to held marks and age nothing. Each issue the computation
-// used is the newest used, and the issues used longest ago are forgotten until Kept is within its
-// budget.
 func (k *Kept) keep(project string, population *Population, plan keptPlan, since []keptMark, through int64, scope, placed []string) {
 	k.used++
 	for _, row := range since {
@@ -349,8 +313,6 @@ func (k *Kept) keep(project string, population *Population, plan keptPlan, since
 	k.evict()
 }
 
-// issue is the kept issue of key of project, made where Kept holds none and charged the row every
-// issue Kept holds costs its budget.
 func (k *Kept) issue(project, key string) *keptIssue {
 	one := k.issues[keptKey{project, key}]
 	if one == nil {
@@ -361,9 +323,6 @@ func (k *Kept) issue(project, key string) *keptIssue {
 	return one
 }
 
-// age forgets each part of each issue of keys of project that Kept read KeptAge or more before now,
-// so the computation at now reads that part cold, and the issue where it then holds no part. A nil
-// Kept holds nothing.
 func (k *Kept) age(project string, keys []string, now time.Time) {
 	if k == nil {
 		return
@@ -397,7 +356,6 @@ func (k *Kept) age(project string, keys []string, now time.Time) {
 	}
 }
 
-// intern is value, shared with every mark Kept holds of the same value where it is short.
 func (k *Kept) intern(value string) string {
 	if len(value) > internedValueBytes {
 		return value
@@ -411,9 +369,6 @@ func (k *Kept) intern(value string) string {
 	return value
 }
 
-// evict forgets the issues used longest ago, whole, while Kept holds more than its budget, down
-// to nine tenths of it, so a computation just over the budget does not forget an issue on every
-// computation after it.
 func (k *Kept) evict() {
 	if k.rows <= k.budget {
 		return
@@ -437,32 +392,10 @@ func (k *Kept) evict() {
 	}
 }
 
-// observationsSincePage is the most rows one statement of readObservationsSince reads: the
-// statement is sent again after a full page, so a computation after a long gap reads every row
-// written since, a page at a time, and the plan of each page is a range of the primary key under a
-// generic plan as under the plan for its values.
 const observationsSincePage int64 = 10000
 
-// newestObservationStatement is readObservationsSince's read of the newest id of
-// legion_observations, one backward probe of its primary key: a text of its own, so a reader of
-// the instance's statements tells it from the feed's read of the log's head.
 const newestObservationStatement = `select coalesce(max(observation.id), 0) from legion_observations observation`
 
-// readObservationsSince reads, in tx, the rows of legion_observations the computation adds to the
-// issues Kept holds, and the newest id of the log tx's snapshot holds, which the kept marks cover
-// once the computation keeps them (Kept.keep). Where Kept holds marks of some issue (plan.since)
-// it reads every row after plan.through, of every project, in id order, a page at a time, through
-// the primary key: the rows written since the process's last computation, each read once over the
-// computations of the process. Otherwise it reads the newest id alone (newestObservationStatement),
-// and the computation reads each issue of its scope whole (readObservations).
-//
-// Every insert this build makes into legion_observations takes the observations' lock right before
-// it draws its ids and holds it to its commit (legion.ObservationsLockKey), so the ids are commit
-// order: a snapshot that holds a row holds every row of a lower id, and the rows after the newest
-// id a snapshot held are exactly the rows it did not hold. The previous release's intake takes no
-// such lock, and a row it commits below an id a computation read is one the kept marks miss until
-// the project is read whole, which the consumer does once no process of another build serves
-// (legionfacts' legionProjects), and which forgets the project's kept inputs (Kept.ForgetProject).
 func readObservationsSince(ctx context.Context, tx pgx.Tx, plan keptPlan) ([]keptMark, int64, error) {
 	if !plan.since {
 		var newest int64

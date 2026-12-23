@@ -10,9 +10,6 @@ import (
 
 var update = flag.Bool("update", false, "write testdata/refusals.json from the broker's source instead of comparing with it")
 
-// refusalsFile is what --refusals prints from the broker's source, committed: a reader outside
-// the broker, such as Dispatch's test of its broker calls, reads this one file and so does not
-// depend on every Go file the generator parses.
 const refusalsFile = "testdata/refusals.json"
 
 // TestTheCommittedRefusalsAreWhatTheSourcePrints holds refusalsFile to the broker's source, byte
@@ -44,7 +41,6 @@ func TestTheCommittedRefusalsAreWhatTheSourcePrints(t *testing.T) {
 	}
 }
 
-// firstDifference names the first line where the committed file and the printed refusals differ.
 func firstDifference(committed, printed []byte) string {
 	was, is := bytes.Split(committed, []byte("\n")), bytes.Split(printed, []byte("\n"))
 	for i := 0; i < len(was) || i < len(is); i++ {

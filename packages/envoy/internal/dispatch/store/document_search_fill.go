@@ -22,33 +22,6 @@ import (
 // times rather than four hundred.
 const DocumentSearchFillBatch = 1000
 
-// fillDocumentSearchBatchQuery is one batch over a database of form: it takes the next
-// DocumentSearchFillBatch documents by keyset from the cursor, writes each one's latest version
-// into document_search, moves the cursor to the last document it took, and answers the rows it
-// wrote and whether the pass is finished. $1 is the batch size.
-//
-// The cursor is read `for update`, which is what makes two processes filling at once take
-// different batches rather than the same one: the second waits for the first's batch to commit
-// and then reads the cursor it moved.
-//
-// `batch` is the keyset: the next distinct artifact_ids above the cursor, in id order, which is
-// the order artifact_versions_artifact_id_number_key holds, so the scan starts where the last
-// batch stopped instead of counting past it as an `offset` would. A version that holds document
-// text (Form.IsDocument), `markdown is not null` on a database of the base's form, is
-// 20261101182454's trigger's own guard: a version with no document text has a null search vector
-// and is no document to search.
-//
-// `latest` is 20261101182501's old write guard, unchanged: the latest version of each document
-// in the batch, with its vector (Form.SearchOf), and `filled` writes them under `on conflict
-// (artifact_id) do update … where excluded.number >= document_search.number`, so a row
-// 20261101182454's trigger wrote while the pass runs is never replaced by an older one. That
-// guard is also what makes a batch idempotent, so the pass is safe to run twice and from two
-// processes at once.
-//
-// The cursor comes from `batch` and never from `filled`'s `returning`: a row the guard skips
-// returns nothing, so a cursor taken from the write would stall on the first document whose row
-// the trigger had already written. `done` is set when the batch took no further id, which is the
-// pass finished; the cursor then stays where it is.
 func fillDocumentSearchBatchQuery(form versions.Form) string {
 	return `
 	with progress as (
@@ -123,12 +96,7 @@ func (s *Store) FillDocumentSearch(ctx context.Context, form versions.Form) (int
 	}
 }
 
-// fillDocumentSearchBatch runs one batch, query (fillDocumentSearchBatchQuery), in a transaction
-// of its own and commits it, answering the rows it wrote and whether the batch took no further
-// document, which is the pass finished.
 func (s *Store) fillDocumentSearchBatch(ctx context.Context, query string) (int64, bool, error) {
-	// A batch is a transaction like any other, so it is marked like any other: nothing it runs
-	// may take a second pooled connection while it is open.
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {

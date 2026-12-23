@@ -77,52 +77,6 @@ func Derive(in Input) (State, error) {
 	return s, nil
 }
 
-// check is the first fault of in that the derivation refuses, nil when in is whole, in the words
-// that the scenario reader refuses the same fault with. A member that the caller did not set is its
-// zero value, and the judge would read that value as a real one, which turns a state toward true or
-// hides a failure; so the judge never reads one, and no state is given. A member marked present has
-// a type whose zero value is "not set" (members.go), refused here as a file that leaves it out is;
-// a member whose zero is a value is the plain value, as its type says what a caller that leaves it
-// zero gives: Leg "" is the leg of no matrix, Ended false a run that has not ended, Removed false a
-// node that the approved spec keeps, and PartlyChecked false a statement whose checks decide all of
-// it. Each name and each path is read by the one rule of its kind (nameFault, isRepoPath):
-//
-//   - the subject: its commit, its now, exactly one of a branch and a deploy, graph_tx only with a
-//     deploy, and no name of no letter and no digit (subjectFault); with no now no time limit would
-//     end, and with neither, no check of production would be judged;
-//   - the approved spec, as ReadApproved refuses it (approvedFault), and each node under its own
-//     id, as WriteApproved refuses it: a node with no version, a document that is not its one
-//     document, a relation that names no node of the approved spec of its kind, a check whose
-//     document leaves out serves, or a key that is not its id would leave the node or the relation
-//     out, a loop of parent and support relations would leave each statement of the loop out of the
-//     tree of the statement above it (R5), and a version with no time would make no result suspect
-//     (R7: "A change to the text of a statement makes every result under it suspect");
-//   - each result (Result.fault), with the current text of its check when it carries that text's
-//     digest, so it is judged by what the judge reads of it, and no two results of one check at one
-//     At and one Seq (sameRecordFault);
-//   - History set, FixtureHistory{Commits: []FixtureCommit{}} for none: the history says which
-//     commits a failing example's planted_on can name, so with none every planted record counts at
-//     its own commit, which CI tested, and at no subject of the history (unplacedAt), and a caller
-//     that gives none is not one that states that it has none; a FixtureHistory as
-//     ReadFixtureHistory refuses it (FixtureHistory.check), Commits set among
-//     it, a GitHistory with no Dir, and a nil value of any type that implements History
-//     (historyFault): a commit with no files, or a tree with no path, would be an empty tree, and
-//     two of them one tree, a content label of no letter and no digit, such as "" or " ", would be
-//     one content at each commit that has it, a path that is no repository path a change that no
-//     tie covers, and a nil history would panic where the judge places a planted fault;
-//   - Ties set, CommitTies{} for none, as ReadCommitTies refuses it (CommitTies.fault), for the
-//     same reason: each commit and check of it a name, the map of each commit that it names set (a
-//     commit where no tie is known has {} or no key), each known tie as NewTie refuses it, since a
-//     known tie with no path covers no change, and no tie that is not known and holds a path;
-//   - JobRuns and Uncited set, empty for none: with no job run a leg that ended with no result
-//     would be hidden (R9), and with no map of the checks that CI refused, a refused check would be
-//     judged at its commit by its results, where R48 makes it unknown ("At that commit, such a
-//     check reads unknown, and no result of it counts"); and Uncited
-//     as the reader of uncited.json refuses it (uncitedFault);
-//   - each job run (JobRun.fault).
-//
-// A History that could not answer is refused later, where the judge first asks it (checkJudge).
-// current is the tree of the current texts of in.Approved.
 func (in Input) check(current Tree) error {
 	if fault := subjectFault(in.Subject, in.Now); fault != "" {
 		return fmt.Errorf("specgraph: subject: %s", fault)
@@ -147,7 +101,7 @@ func (in Input) check(current Tree) error {
 		c := &current.Checks[i]
 		texts[c.ID] = text{c, c.Digest()}
 	}
-	procedures := make([]*Check, len(in.Results)) // the current text of the check that ran each result, or nil
+	procedures := make([]*Check, len(in.Results))
 	for i, r := range in.Results {
 		if t, held := texts[r.Check]; held && t.digest == r.CheckDigest {
 			procedures[i] = t.check
@@ -188,14 +142,6 @@ func (in Input) check(current Tree) error {
 	return nil
 }
 
-// uncitedFault is the refusal of the first fault of uncited, the checks that CI refused at each
-// commit, by commit and then by check, and "" when it has none: a commit or a check of no letter
-// and no digit (hasWord), which names none, so the refusal would count nowhere, as the reader
-// refuses such a commit of a subject; a commit whose map of checks is nil; and a rule "", since a
-// refusal of CI names the rule of R48 that refused the check, and each value of a map marked
-// nonzero is nonzero (members.go). A map {} of a commit is a value: CI refused no check there. The
-// reader of uncited.json and the entry of the derivation both refuse uncited by it, and the least
-// place by commit and then by check is the one named, whatever the order of the map.
 func uncitedFault(uncited map[string]map[string]string) string {
 	for _, commit := range slices.Sorted(maps.Keys(uncited)) {
 		checks := uncited[commit]

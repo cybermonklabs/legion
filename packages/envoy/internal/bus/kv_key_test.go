@@ -55,17 +55,12 @@ func TestAKeyValueHandleRefusesAKeyNATSWouldRefuse(t *testing.T) {
 	}
 }
 
-// requireKeysChecked fails the test unless kv refuses a key NATS would refuse on every call that
-// takes one and still takes the longest key that fits, the control keys spelled with letter.
 func requireKeysChecked(t *testing.T, client *Client, kv KeyValue, letter string) {
 	t.Helper()
-	// No span of its own: the leader's answer can come late on a loaded machine with nothing wrong.
 	leaderRead := testwait.Context(t)
 
 	calls := map[string]func(key string) error{
 		"Get": func(key string) error { _, err := kv.Get(key); return err },
-		// The leader-answered read builds its own request rather than letting nats.go build one,
-		// so it refuses the keys Get refuses itself, before anything is sent (RefusesRead).
 		"GetFromLeader": func(key string) error {
 			_, err := kv.GetFromLeader(leaderRead, key)
 			return err
@@ -94,20 +89,14 @@ func requireKeysChecked(t *testing.T, client *Client, kv KeyValue, letter string
 			return err
 		},
 	}
-	// A get by revision names the revision, not the key, in its subject, so only nats.go's alphabet
-	// check refuses a key there.
 	everyCall := maps.Clone(calls)
 	everyCall["GetRevision"] = func(key string) error { _, err := kv.GetRevision(key, 1); return err }
 	for _, tc := range []struct {
-		name string
-		key  string
-		want error
-		says string
-		// also is nats.go's own error, which a caller that asks for it still finds: the jetstream
-		// package's own ErrInvalidKey on WatchKeys and ReadHistory, which go through the jetstream
-		// handle.
-		also error
-		// calls are the calls that refuse key.
+		name  string
+		key   string
+		want  error
+		says  string
+		also  error
 		calls map[string]func(key string) error
 	}{
 		{"a key past the server's protocol line", strings.Repeat("k", 5000), ErrTooLarge, "a key of 5000 bytes", nil, calls},
@@ -136,8 +125,6 @@ func requireKeysChecked(t *testing.T, client *Client, kv KeyValue, letter string
 			})
 		}
 	}
-	// The control: the same handle still takes a key that fits, the longest one included, and
-	// watches it through the jetstream handle.
 	longest := strings.Repeat(letter, maxSubjectBytes-watchOverhead("kv_key_check"))
 	for _, key := range []string{"fits-" + letter, longest} {
 		revision, err := kv.Put(key, []byte("v"))
@@ -195,8 +182,6 @@ func TestRefusesReadAnswersTheSameRefusalAGetOfTheKeyAnswers(t *testing.T) {
 		t.Fatalf("create bucket: %v", err)
 	}
 	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
-	// The keys an earlier listener stored, which no KeyValue can write: one a direct get still
-	// reads, and one past a direct get's bound but inside a delete's.
 	readable, unreadable := testnats.LegacyKeys(bucket, "r")
 	for _, key := range []string{readable, unreadable} {
 		if _, err := raw.Put(key, []byte("legacy")); err != nil {
@@ -207,8 +192,6 @@ func TestRefusesReadAnswersTheSameRefusalAGetOfTheKeyAnswers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open bucket: %v", err)
 	}
-	// The keys whose character the alphabet accepts are stored, so the get each row compares
-	// RefusesRead against reaches the bucket and answers a value rather than ErrKeyNotFound.
 	for _, key := range []string{"fits-r", "ses/sub", "ses_sub", "ses=sub", "ses.sub", "0123456789"} {
 		if _, err := kv.Put(key, []byte("v")); err != nil {
 			t.Fatalf("put the %q key, which nats.go's alphabet accepts: %v", key, err)
@@ -225,16 +208,12 @@ func TestRefusesReadAnswersTheSameRefusalAGetOfTheKeyAnswers(t *testing.T) {
 		{"an ordinary key", "fits-r"},
 		{"a stored key a direct get still reads", readable},
 		{"a stored key past a direct get's bound", unreadable},
-		// One row per character nats.go accepts beyond a letter or a digit, so a bump that
-		// dropped one of them fails here rather than reclassifying the keys holding it.
 		{"a key holding a hyphen", "fits-r"},
 		{"a key holding a slash", "ses/sub"},
 		{"a key holding an underscore", "ses_sub"},
 		{"a key holding an equals sign", "ses=sub"},
 		{"a key holding a dot", "ses.sub"},
 		{"a key of digits", "0123456789"},
-		// And the other direction, keys check passes and the alphabet refuses, so a bump that
-		// widened it fails here too.
 		{"a key holding a plus", "ses+bad"},
 		{"a key holding a wildcard", "ses*bad"},
 		{"a key holding a token wildcard", "ses>bad"},
@@ -476,9 +455,6 @@ func TestAKeyAnEarlierListenerStoredStaysListableAndDeletable(t *testing.T) {
 	}
 }
 
-// listedKeys lists the keys kv's bucket holds through one watch of every key on kv's jetstream
-// handle, delete markers skipped, as a store's listing scan does (kvwatch.ScanExistingKeys, which
-// this package cannot import).
 func listedKeys(t *testing.T, kv KeyValue) []string {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -506,8 +482,6 @@ func listedKeys(t *testing.T, kv KeyValue) []string {
 	}
 }
 
-// watchKey watches key through kv's jetstream handle and fails the test unless the watch delivers
-// the key's value, then the nil that ends its scan.
 func watchKey(t *testing.T, kv KeyValue, key string) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())

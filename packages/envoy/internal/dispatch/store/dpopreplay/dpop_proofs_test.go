@@ -14,23 +14,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// proofFixture is a migrated database of the test's own, the replay store on it, and the
-// database's clock read once (databaseNow), so each expiry a row dates, and each instant it names
-// for the store to judge at (judgeAt), is dated on that clock rather than this process's.
 func proofFixture(t *testing.T) (*DPoPProofs, time.Time) {
 	t.Helper()
 	database := storetest.Open(t)
 	return NewDPoPProofs(database.Pool), databaseNow(t, database.Pool)
 }
 
-// windowProofURI is the target URI of the record a window row on the database's clock stages
-// (recordEndingAfter) and presents or sweeps.
 const windowProofURI = "https://dispatch.test/window"
 
-// recordEndingAfter stages the record of jti against windowProofURI, over any record of that key,
-// so it ends span past the database's clock as the staging statement reads it (clock_timestamp()),
-// and answers that end as the database holds it: the stage of a window row on the database's clock
-// (judgedAroundTheCall).
 func recordEndingAfter(t *testing.T, proofs *DPoPProofs, jti string, span time.Duration) time.Time {
 	t.Helper()
 	var end time.Time
@@ -91,8 +82,6 @@ func TestTwoPresentationsOfOneProofAtOnceLeaveExactlyOneUnused(t *testing.T) {
 	inside, outside := exp.Add(jtiRetentionMargin-time.Second), exp.Add(jtiRetentionMargin+time.Second)
 
 	const presentations = 8
-	// presentAtOnce presents the proof expiring at expiry presentations times at once and answers
-	// how many of them saw it unused.
 	presentAtOnce := func(expiry time.Time) int {
 		t.Helper()
 		outcomes := make([]bool, presentations)
@@ -153,7 +142,6 @@ func TestAnExpiredRecordIsTakenOver(t *testing.T) {
 	ctx := context.Background()
 	proofs, now := proofFixture(t)
 
-	// Past by more than jtiRetentionMargin, which the record's own expiry adds.
 	expired := now.Add(-2 * jtiRetentionMargin)
 	if used, err := proofs.CheckAndSetDPoPProofUsed(ctx, "jti-expired", "jkt", "", "GET", "https://dispatch.test/a", expired); err != nil || used {
 		t.Fatalf("the expired proof's own presentation: used = %v, err = %v", used, err)
@@ -269,7 +257,6 @@ func TestSweepDeletesOnlyTheRecordsThatCanNoLongerBePresented(t *testing.T) {
 		t.Fatalf("record the live proof: %v", err)
 	}
 
-	// 1 s after the two records end, 1 s before the live one does.
 	sweptAt := gone.Add(jtiRetentionMargin + time.Second)
 	proofs.judgeAt = &sweptAt
 	deleted, err := proofs.Sweep(ctx)

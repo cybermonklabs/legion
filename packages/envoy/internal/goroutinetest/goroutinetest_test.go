@@ -44,18 +44,10 @@ func TestLiveFollowsAGoroutineUntilItReturns(t *testing.T) {
 	}
 }
 
-// parkUntil sends its goroutine's id and then parks on release, so from the send on the goroutine
-// is inside a frame of this name for the trace to show.
-//
 //go:noinline
 func parkUntil(ids chan<- uint64, release <-chan struct{}) {
 	ids <- goroutinetest.ID()
 	<-release
 }
 
-// parkUntilFrame is parkUntil's call as a trace opens its frame (`<import path>.parkUntil(`). It
-// comes from the runtime's own name of the function, since the test package's import path depends
-// on the build: `go test` names it github.com/sjawhar/envoy/internal/goroutinetest_test, and Bazel
-// names it from the target's label, as
-// packages/envoy/internal/goroutinetest/goroutinetest_test_test.
 var parkUntilFrame = runtime.FuncForPC(reflect.ValueOf(parkUntil).Pointer()).Name() + "("

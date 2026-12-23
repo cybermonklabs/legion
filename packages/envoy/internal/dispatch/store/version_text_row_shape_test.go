@@ -19,7 +19,6 @@ func TestTheVersionRowShapeRefusesEveryInvalidDelta(t *testing.T) {
 	ctx := context.Background()
 	s := openMigratedTestStore(t, latestVersion)
 
-	// No-op where the migrations have created the table.
 	if _, err := s.Pool.Exec(ctx, `
 		create table if not exists artifact_version_forms (
 		  version_id uuid primary key,

@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// deleteTuples takes out of the log every tuple of one relation out of one node, as a writer
-// that never stated it would have left the log. It is this test's own fixture: no production
-// path deletes a tuple.
 func deleteTuples(t *testing.T, database *store.Store, fromKind, fromID, kind string) {
 	t.Helper()
 	tag, err := database.Pool.Exec(context.Background(), `
@@ -25,8 +22,6 @@ func deleteTuples(t *testing.T, database *store.Store, fromKind, fromID, kind st
 	}
 }
 
-// appendTuple states one more fact through the store's own writer: a retraction where asserted
-// is false, which is how the store ends a relation.
 func appendTuple(t *testing.T, database *store.Store, tuple graphstore.Tuple) {
 	t.Helper()
 	ctx := context.Background()
@@ -63,9 +58,6 @@ func appendTuple(t *testing.T, database *store.Store, tuple graphstore.Tuple) {
 func TestTheStoreCensusHoldsEachRowToTheTuplesThatAnswerIt(t *testing.T) {
 	for _, test := range []struct {
 		name string
-		// kind is the census kind that reads the difference, at the row or node at names; lose
-		// breaks the one link in the store alone. node says the difference is a live node no
-		// row projects rather than a row that disagrees with its node.
 		kind string
 		at   func(seeded agreeingStore) string
 		lose func(t *testing.T, database *store.Store, seeded agreeingStore)
@@ -212,8 +204,6 @@ func TestTheBlockCensusReadsNoFindingAndNoTupleTheBlockIndexDoesNotProject(t *te
 			At: at, Who: censusWriter, SourceEvent: graphstore.NoEvent, Asserted: true,
 		}
 	}
-	// The block's type is no part of what the block census compares (its digest is the row's
-	// document and parent), so the census still agrees after it.
 	if tag, err := database.Pool.Exec(ctx, `update document_blocks set type = 'requirement' where node_id = $1`, seeded.inner); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("make the inner block a requirement: %d rows, %v", tag.RowsAffected(), err)
 	}
@@ -263,8 +253,6 @@ func TestTheStoreCensusReportsARowWhoseNodeIsGone(t *testing.T) {
 	database := storetest.Open(t)
 	seeded := seedAgreeingStore(t, database)
 
-	// The node is written again with its state alone moved, so every other column stands as the
-	// seed left it and the writer states the one state tuple the move is.
 	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, refs.BlockNodeKind, seeded.outer)
 	if err != nil || !held || node.State != graphstore.StateLive {
 		t.Fatalf("read the outer block's node: held %t, state %q, %v; want it live", held, node.State, err)

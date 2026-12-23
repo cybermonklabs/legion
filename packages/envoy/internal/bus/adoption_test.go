@@ -34,9 +34,6 @@ func TestTheAdoptionAllowlistNamesEverySettingTheServerAnswers(t *testing.T) {
 	}
 }
 
-// sessionCreateAsAnswered is a session consumer's create as the server answers it: the create's
-// JSON with the server's defaults for what it leaves unset (a pull consumer's max waiting, the
-// replicas it inherits).
 func sessionCreateAsAnswered(t *testing.T, create jetstream.ConsumerConfig) map[string]json.RawMessage {
 	t.Helper()
 	data, err := json.Marshal(create)
@@ -114,7 +111,6 @@ func TestTheCorrectionKeepsWhatNoUpdateChanges(t *testing.T) {
 	for key, setting := range consumerSettings {
 		switch {
 		case key == "direct" || key == "sourcing":
-			// The jetstream package types neither, so no update it sends carries them.
 		case key == "metadata":
 		case setting == settingCorrected:
 			if !sameSetting(wrote[key], wanted[key]) {

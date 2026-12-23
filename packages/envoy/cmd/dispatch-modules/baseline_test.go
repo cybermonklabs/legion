@@ -84,9 +84,8 @@ func TestTheBaselineParserRefusesEachMalformedLine(t *testing.T) {
 func TestABaselineLineMatchesOnlyItsImport(t *testing.T) {
 	t.Parallel()
 	type checked struct {
-		line      baselineLine
-		exclusion exclusion
-		// importPath is the imported package's import path.
+		line       baselineLine
+		exclusion  exclusion
 		importPath string
 	}
 	var rows []checked
@@ -159,9 +158,8 @@ func TestABaselineLineMatchesOnlyItsImport(t *testing.T) {
 			otherRule = testSupportRule
 		}
 		for message, want := range map[string]bool{
-			depguardMessage(row.importPath, row.line.Rule):              true,
-			depguardMessage(row.importPath, row.line.Rule) + ": a desc": true,
-			// A path no package holds, so no line of the real baseline names it.
+			depguardMessage(row.importPath, row.line.Rule):                                               true,
+			depguardMessage(row.importPath, row.line.Rule) + ": a desc":                                  true,
 			depguardMessage("github.com/sjawhar/envoy/internal/dispatch/nolinenamesthis", row.line.Rule): false,
 			depguardMessage(row.importPath, otherRule):                                                   false,
 			depguardMessage(row.importPath+"code", row.line.Rule):                                        false,
@@ -174,8 +172,6 @@ func TestABaselineLineMatchesOnlyItsImport(t *testing.T) {
 	}
 }
 
-// importPathOf gives the import path of a baseline line's imported package: a directory of
-// packages/envoy is a package of its Go module, and any other path is an import path as written.
 func importPathOf(repo repository, imported string) string {
 	if info, err := os.Stat(filepath.Join(repo.envoy, filepath.FromSlash(imported))); err == nil && info.IsDir() {
 		return repo.modulePath + "/" + imported

@@ -23,11 +23,9 @@ func TestReadinessApprovalSource(t *testing.T) {
 	beforeCutover := []string{"ci-ok", checknames.MergeWindowCheck}
 	afterCutover := []string{"ci-ok", checknames.MergeWindowCheck, approval.Name}
 	reviewedAt, completedAt := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC), time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
-	// reviewed is a standing approving review of commit.
 	reviewed := func(commit string) []Approval {
 		return []Approval{{Reviewer: "alice", Commit: commit, At: reviewedAt}}
 	}
-	// passed is a run of the approval check by app at commit that concluded success.
 	passed := func(commit string, app int64) *ApprovalCheckRun {
 		return &ApprovalCheckRun{Head: commit, AppID: app, ID: 41, Conclusion: "success", CompletedAt: completedAt}
 	}
@@ -44,7 +42,6 @@ func TestReadinessApprovalSource(t *testing.T) {
 			Readiness{Ready: true, Basis: "approved at fedcba9", Since: reviewedAt}},
 		{"check mode current head check", afterCutover, func(p *PullRequest) { p.ApprovalCheck = passed(head, 7) },
 			Readiness{Ready: true, Basis: "approval check dispatch-approval passed at abcdef0", Since: completedAt}},
-		// The other App's run is in the CI view, which keys it by its name alone.
 		{"check mode check of another app", afterCutover, func(p *PullRequest) {
 			p.ApprovalCheck, p.PassedChecks = passed(head, 99), append(p.PassedChecks, approval.Name)
 		}, noRun},
@@ -54,8 +51,6 @@ func TestReadinessApprovalSource(t *testing.T) {
 			p.Queued, p.QueueHead = true, head
 			p.PassedChecks, p.FailedChecks = nil, []string{"ci-ok"}
 		}, Readiness{Ready: true, Basis: "queued"}},
-		// Head merged the base and resolved a conflict: the review of the earlier head would count
-		// at Head in review mode, and the approval check passed there, but no check ran at Head.
 		{"check mode conflict resolution", afterCutover, func(p *PullRequest) {
 			p.Approvals, p.ApprovalCheck = reviewed(older), passed(older, 7)
 		}, noRun},

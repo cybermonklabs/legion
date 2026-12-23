@@ -7,11 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-// mergedThenReopened is review round 32's probe, with observations: an issue implementing from
-// hour 0 and merging at hour 2, closed at hour 3, reopened to `todo` at hour 5, admitted with no
-// slot at hour 6, implementing at hour 7 and closed at hour 9. The daemon set `done` at hour 3 and
-// kept it through the reopen: a reopened child stays `todo` with its phase `done` until its tree
-// takes it in again (the daemon's admit.go, reenterStrandedChildren), which here is hour 6.
 func mergedThenReopened(key string) *Issue {
 	return newIssue(key).worked("implementer", hour(0)).closedAt(hour(9)).
 		statusAt(hour(0), "in_progress").
@@ -26,8 +21,6 @@ func mergedThenReopened(key string) *Issue {
 		observeString(legion.FieldPhase, hour(9), "done")
 }
 
-// reopened is an issue as its event log records it: implementing from hour 0, testing at hour 2,
-// closed at hour 3, reopened to the status given at hour 5, and closed for good at hour 7.
 func reopened(key, reopenedTo string) *Issue {
 	return newIssue(key).worked("implementer", hour(0)).closedAt(hour(7)).
 		statusAt(hour(0), "in_progress").
@@ -37,8 +30,6 @@ func reopened(key, reopenedTo string) *Issue {
 		statusAt(hour(7), "done")
 }
 
-// triaged is an issue as its event log records it: implementing from hour 0, moved to `triage` at
-// hour 2, back to `todo` at hour 4, and closed at hour 6.
 func triaged(key string) *Issue {
 	return newIssue(key).worked("implementer", hour(0)).closedAt(hour(6)).
 		statusAt(hour(0), "in_progress").
@@ -47,9 +38,6 @@ func triaged(key string) *Issue {
 		statusAt(hour(6), "done")
 }
 
-// triagedAndObserved is the triaged issue with what Dispatch observed of it: the daemon parks a
-// child that leaves the workflow, for `triage` among the rest, in `done` (the daemon's
-// workflow/linger.go, leave), and reports it again in its phase once a `todo` takes it back.
 func triagedAndObserved(key string) *Issue {
 	return triaged(key).
 		observeString(legion.FieldPhase, hour(0), "implementing").
@@ -110,8 +98,6 @@ func TestAnHourOutOfTheWorkflowIsOutsideTheWorkTimeAndOnNoBar(t *testing.T) {
 			bars: map[string]float64{"implementer": 2, "tester": 3},
 		},
 		{
-			// An `in_progress` after `done` is no send-back, which only a move out of
-			// `testing`, `needs_review` or `retro` is, so it marks no phase either.
 			name:     "before observations: closed, then reopened to in_progress",
 			issue:    reopened("INFRA-1", "in_progress"),
 			timeline: []string{"implementing 0-2", "testing 2-3", "done 3-5", "testing 5-7"},
@@ -133,9 +119,6 @@ func TestAnHourOutOfTheWorkflowIsOutsideTheWorkTimeAndOnNoBar(t *testing.T) {
 			bars: map[string]float64{"implementer": 4},
 		},
 		{
-			// An hour out of the workflow is no parked hour: `parked_hours` holds the time in
-			// `backlog` or `icebox` alone, and the work time leaves out each of the two beside
-			// the other. Out from hour 2 to hour 4, parked from hour 4 to hour 5.
 			name: "before observations: moved to triage, then parked",
 			issue: newIssue("INFRA-1").worked("implementer", hour(0)).closedAt(hour(7)).
 				statusAt(hour(0), "in_progress").
@@ -157,8 +140,6 @@ func TestAnHourOutOfTheWorkflowIsOutsideTheWorkTimeAndOnNoBar(t *testing.T) {
 			}
 			w := windowOf(population, ScopeAll)
 			row := w.fact(t, each.issue.Key)
-			// The hours out of the workflow are no stored fact (no Legion eval reads them), so they
-			// are read off the timeline the work time takes them out of (outOfWorkflowSpans).
 			spans, _ := population.Phases(each.issue)
 			out := totalOf(outOfWorkflowSpans(spans)).Hours()
 			if row.WorkHours != each.work || row.ParkedHours != each.parked || row.QueuedHours != each.queued || out != each.out {
@@ -189,7 +170,6 @@ func TestBothTimelinesAnswerAnIssueOutOfTheWorkflowTheSameWay(t *testing.T) {
 		eventLog, observed *Issue
 	}{
 		{
-			// The `todo` names no phase, and the daemon takes the issue in again at testing.
 			name:     "closed, then reopened to todo",
 			eventLog: reopened("INFRA-1", "todo"),
 			observed: reopened("INFRA-1", "todo").

@@ -36,10 +36,8 @@ var _ = declareRoute(routeDecl{
 		"parameter returns 400 INVALID_QUERY. Without a version parameter, a document with no settled version " +
 		"returns 409 NO_VERSION.",
 	Handler: (*server).getArtifactSpecForm,
-	// No Successor: a merge on main added this route after /api/v2's freeze, and it awaits its
-	// /api/v2 route (testdata/v1-awaiting-v2-routes.txt), so its answers link GET /api/v2.
-	ID:   &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
-	Read: readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
+	ID:      &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
+	Read:    readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: specFormRead{}, Params: specFormQuery{},
 	},

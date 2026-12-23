@@ -47,8 +47,6 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 		sessionID := "ses_dotted_machine_" + id.New()
 		standIn := startSessionStandIn(t, uri, sessionID, answerDone)
 		postListener(t, listener.port, "/v1/interests/subscribe", consumerRegistrationIn(t, sessionID, "epoch-1", "/work/dotted-machine"))
-		// The session's entry keeps the machine id as the setting spells it; only the NATS names
-		// escape it.
 		listener.awaitSessionMachine(t, sessionID, machineID)
 
 		item := newEnvelope("agent", contracts.LegacyAgentSubject(sessionID), "a message for a session on a machine with a dotted id")
@@ -58,8 +56,6 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 	})
 
 	t.Run("a machine id that would encode as the dotted one is refused at start", func(t *testing.T) {
-		// twin is the dotted id's escape, written out: the id whose plain spelling is the dotted
-		// id's durable.
 		twin := strings.TrimPrefix(bus.ListenerDurable(machineID), "listener-")
 		if twin == machineID {
 			t.Fatalf("the durable of %s is listener-%s: the dots are not encoded, so NATS refuses the name", machineID, twin)

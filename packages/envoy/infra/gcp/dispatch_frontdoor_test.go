@@ -33,18 +33,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The front door's certificate scripts (dispatch_frontdoor.go), run rather than read: each test
-// renders a script as the Deployment does, for paths rooted in the test's own directories, and runs
-// it on the shell shellCommand names, against real certificates on disk and a stand-in API
-// server holding Secret <hostname>-tailnet-tls. A missing tool fails the test rather than skipping
-// it: without it nothing here judges the scripts.
-
 const (
 	frontDoorTestFQDN = "example-dispatch.example-tailnet.ts.net"
 	frontDoorTestPod  = "example-dispatch-tailnet-"
 )
 
-// requireFrontDoorTools fails the test unless every tool the certificate scripts call is on PATH.
 func requireFrontDoorTools(t *testing.T) {
 	t.Helper()
 	for _, tool := range []string{"sh", "curl", "openssl", "base64", "date", "sed", "tr", "grep"} {
@@ -54,8 +47,6 @@ func requireFrontDoorTools(t *testing.T) {
 	}
 }
 
-// runFrontDoorScript runs script with env added, and returns what it wrote to stdout and stderr
-// and how it exited.
 func runFrontDoorScript(t *testing.T, script string, env ...string) (stdout, stderr string, err error) {
 	t.Helper()
 	var out, errOut strings.Builder
@@ -69,8 +60,6 @@ func runFrontDoorScript(t *testing.T, script string, env ...string) (stdout, std
 	return out.String(), errOut.String(), err
 }
 
-// writeFrontDoorCert writes a self-signed certificate for name, expiring at notAfter, as
-// <dir>/<base>.crt and <base>.key, and returns its PEM.
 func writeFrontDoorCert(t *testing.T, dir, base, name string, notAfter time.Time) string {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -92,12 +81,8 @@ func writeFrontDoorCert(t *testing.T, dir, base, name string, notAfter time.Time
 	return certPEM
 }
 
-// frontDoorTestToken is the ServiceAccount token newFrontDoorCertPaths mounts, the one bearer the
-// test API servers admit, so a request that carried none, or another, is refused.
 const frontDoorTestToken = "not-a-real-token"
 
-// newFrontDoorCertPaths roots a dispatchCertPaths in the test's own directories, with tailscaled's
-// certificate cache created as tailscaled creates it, and a token for the scripts to present.
 func newFrontDoorCertPaths(t *testing.T, secretURL string) dispatchCertPaths {
 	t.Helper()
 	p := dispatchCertPaths{service: tailnetServicePaths{mount: t.TempDir()}, secret: t.TempDir(), tokens: t.TempDir(), secretURL: secretURL}
@@ -158,9 +143,6 @@ func TestDispatchCertSeedSeedsTheCacheFromThePublishedSecret(t *testing.T) {
 	}
 }
 
-// frontDoorSecretStore is the one Kubernetes Secret every front-door pod's publisher patches,
-// behind a server that applies each merge patch to it, writes it where the kubelet's mount shows
-// it, and records what was written.
 type frontDoorSecretStore struct {
 	dir    string
 	url    string
@@ -217,13 +199,11 @@ func (s *frontDoorSecretStore) count() int {
 	return len(s.writes)
 }
 
-// hold puts a certificate in the Secret, as the kubelet's mount shows it.
 func (s *frontDoorSecretStore) hold(t *testing.T, certPEM string) {
 	t.Helper()
 	require.NoError(t, os.WriteFile(filepath.Join(s.dir, "tls.crt"), []byte(certPEM), 0o600))
 }
 
-// published is the certificate in the Secret now, or "" when it holds none.
 func (s *frontDoorSecretStore) published(t *testing.T) string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(s.dir, "tls.crt"))
@@ -234,15 +214,11 @@ func (s *frontDoorSecretStore) published(t *testing.T) string {
 	return string(b)
 }
 
-// publishPod is one front-door pod's publisher: its own tailscaled cache and one pass of the loop.
 type publishPod struct {
 	paths  dispatchCertPaths
 	script string
 }
 
-// newPublishPod renders dispatchCertPublishScript for a pod writing into store, with the claim gate
-// and the endless loop (dispatchCertPublishLoop) replaced by one publish so a test drives one pass.
-// The substitution must bite, or the test would hang on the loop, so the tail is asserted first.
 func newPublishPod(t *testing.T, store *frontDoorSecretStore) *publishPod {
 	t.Helper()
 	requireFrontDoorTools(t)
@@ -253,23 +229,18 @@ func newPublishPod(t *testing.T, store *frontDoorSecretStore) *publishPod {
 	return &publishPod{paths: paths, script: strings.TrimSuffix(script, dispatchCertPublishLoop) + "publish\n"}
 }
 
-// holds puts a certificate for name, expiring at notAfter, in this pod's cache under the Service
-// name's file, with the ACME account key beside it.
 func (p *publishPod) holds(t *testing.T, name string, notAfter time.Time) {
 	t.Helper()
 	writeFrontDoorCert(t, p.paths.cache(), frontDoorTestFQDN, name, notAfter)
 	require.NoError(t, os.WriteFile(filepath.Join(p.paths.cache(), "acme-account.key.pem"), []byte("account key"), 0o600))
 }
 
-// publish runs one pass with env added. The loop keeps going past a failure by design, so a
-// non-zero exit is the test's problem and not the behaviour under test.
 func (p *publishPod) publish(t *testing.T, env ...string) {
 	t.Helper()
 	stdout, stderr, err := runFrontDoorScript(t, p.script, env...)
 	require.NoError(t, err, "one pass of the publisher: %s %s", stdout, stderr)
 }
 
-// run runs passes passes in one shell, as the container does.
 func (p *publishPod) run(t *testing.T, passes int) (stdout, stderr string, err error) {
 	t.Helper()
 	return runFrontDoorScript(t, p.script+strings.Repeat("publish\n", passes-1))
@@ -460,9 +431,6 @@ func TestDispatchCertPublishSaysOnceThatItIsWaitingForACertificate(t *testing.T)
 	require.Zero(t, store.count())
 }
 
-// certPublishRun is cert-publish's whole program running in the background: its exit, once
-// exited is closed, the files its output goes to, and the files the pauses of its publishing loop
-// and of its claim gate are recorded in.
 type certPublishRun struct {
 	cmd                    *exec.Cmd
 	exited                 chan struct{}
@@ -471,7 +439,6 @@ type certPublishRun struct {
 	loopPaused, gatePaused string
 }
 
-// output is what the program has written so far.
 func (r *certPublishRun) output(t *testing.T) (stdout, stderr string) {
 	t.Helper()
 	out, err := os.ReadFile(r.stdout)
@@ -481,21 +448,16 @@ func (r *certPublishRun) output(t *testing.T) (stdout, stderr string) {
 	return string(out), string(errOut)
 }
 
-// pauses is the pid of each pause the publishing loop has begun so far, in order.
 func (r *certPublishRun) pauses(t *testing.T) []int {
 	t.Helper()
 	return recordedPIDs(t, r.loopPaused)
 }
 
-// gatePauses is the pid of each pause the claim gate has begun so far, in order: the gate pauses
-// only once one of its passes has returned.
 func (r *certPublishRun) gatePauses(t *testing.T) []int {
 	t.Helper()
 	return recordedPIDs(t, r.gatePaused)
 }
 
-// recordedPIDs reads the pids the sleep on PATH appended to path, each with a newline, before it
-// slept. A line with no newline yet is still being written, so it is not counted.
 func recordedPIDs(t *testing.T, path string) []int {
 	t.Helper()
 	b, err := os.ReadFile(path)
@@ -513,16 +475,6 @@ func recordedPIDs(t *testing.T, path string) []int {
 	return pids
 }
 
-// startCertPublish starts cert-publish's whole program for paths, the claim gate and the
-// publishing loop as the container runs them, with a sleep first on PATH that records the pid of
-// each of the loop's 60 s pauses (pauses) and of the gate's 30 s pauses (gatePauses). It cuts
-// each of the loop's pauses to a fifth of a second or, when realPublishPause is set, makes each
-// last until the test ends it; when killGate is set it kills the gate at its 30 s pause, as an
-// out-of-memory kill would end it. The output goes to files, so the test reads it while the
-// program runs, and the shell leads a process group of its own, which the test's cleanup kills
-// with every process the program started. The shell's one bound is the test binary's deadline
-// (shellCommandUntilTheTestDeadline): each test of it waits for an event of the program with no
-// span of its own.
 func startCertPublish(t *testing.T, paths dispatchCertPaths, killGate, realPublishPause bool) *certPublishRun {
 	t.Helper()
 	requireFrontDoorTools(t)
@@ -534,7 +486,6 @@ func startCertPublish(t *testing.T, paths dispatchCertPaths, killGate, realPubli
 	}
 	publishPause := fmt.Sprintf("exec %q 0.2", realSleep)
 	if realPublishPause {
-		// A day: longer than any test binary runs, so the pause never ends by itself.
 		publishPause = fmt.Sprintf("exec %q 86400", realSleep)
 	}
 	shim := t.TempDir()
@@ -582,7 +533,6 @@ esac
 	t.Cleanup(func() {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		<-run.exited
-		// What the program said, for a test that failed waiting for something in it.
 		if t.Failed() {
 			stdout, stderr := run.output(t)
 			t.Logf("cert-publish wrote:\n%s%s", stdout, stderr)
@@ -621,24 +571,14 @@ func TestDispatchCertPublishExitsWhenTheClaimGateDies(t *testing.T) {
 			default:
 			}
 		}
-		// Each pass of the publishing loop checks the gate before it publishes
-		// (dispatchCertPublishLoop), and the first pass's own line is written by the publish that
-		// follows that check. The gate runs beside the loop in a process of its own and writes its
-		// own pass's line when it gets there, which can come after the loop's, so both lines are
-		// waited for, and the gate's first pause too: the gate pauses only once its pass has
-		// returned, so a gate that ends after its pass never gets there.
 		begun := testwait.Until(t, "the publishing loop's first pass, which follows its first reading of the gate, and the gate's own first pass and the pause after it", func() (int, bool) {
 			running()
 			stdout, _ := run.output(t)
 			ready := len(run.gatePauses(t)) > 0 &&
 				strings.Contains(stdout, "waiting for tailscaled to cache a certificate") &&
 				strings.Contains(stdout, "node id is not read yet")
-			// Counted after the gate's pause was seen, so every pause past this count began after it.
 			return len(run.pauses(t)), ready
 		})
-		// The loop's checks so far may all have come before the gate's pause. The loop's pause after
-		// the next one begins only once the loop has checked the gate again after that pause began,
-		// and found it alive.
 		testwait.Until(t, "two more pauses of the publishing loop, the second after a check of the gate made once the gate was in its pause", func() (int, bool) {
 			running()
 			n := len(run.pauses(t))
@@ -663,8 +603,6 @@ func TestDispatchCertPublishExitsOnSIGTERM(t *testing.T) {
 	t.Parallel()
 	store := newFrontDoorSecretStore(t)
 	run := startCertPublish(t, newFrontDoorCertPaths(t, store.url), false, true)
-	// The pause begins after the pass, so a SIGTERM sent once it is recorded comes while the loop
-	// sleeps, or while it starts the sleep it waits on.
 	testwait.Until(t, "the publishing loop's first pass, and the 60 s pause after it", func() ([]int, bool) {
 		stdout, _ := run.output(t)
 		pauses := run.pauses(t)
@@ -676,35 +614,23 @@ func TestDispatchCertPublishExitsOnSIGTERM(t *testing.T) {
 	require.NoError(t, run.err, "cert-publish was killed by SIGTERM rather than exiting on it:\n%s", stderr)
 }
 
-// frontDoorLedger is Secret <hostname>-tailnet-tls's claim annotation, its node registry and its
-// resourceVersion, behind a server that applies a merge patch only when its resourceVersion is the
-// current one, as the API server does, and changes only the annotations the patch names. It
-// answers a GET only as the metadata-only PartialObjectMetadata the gate asks for
-// (partialMetadataAccept), and fails the test on a GET that does not ask for it, which would read
-// the Secret's private key.
-//
-// The server's handler and the test both read and change what it holds, and only under mu: the
-// test through state and change. The gate reaches the handler from a child process, so nothing
-// else orders the handler's goroutine before or after the test's own reads and writes.
 type frontDoorLedger struct {
 	url string
 	mu  sync.Mutex
 	s   ledgerState
 }
 
-// ledgerState is what a frontDoorLedger holds and counts.
 type ledgerState struct {
 	rv                  int
 	claims, nodes       string
 	requests, writes    int
 	claimWrites         int
 	conflicts           int
-	conflictOnce        bool // moves the resourceVersion between the next read and its write
+	conflictOnce        bool
 	annotationsReceived []map[string]string
-	extra               map[string]string // further annotations the GET answers, never written
+	extra               map[string]string
 }
 
-// state is what the ledger holds, read under its lock: a copy, which no later request changes.
 func (l *frontDoorLedger) state() ledgerState {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -714,7 +640,6 @@ func (l *frontDoorLedger) state() ledgerState {
 	return s
 }
 
-// change has edit change what the ledger holds, under its lock.
 func (l *frontDoorLedger) change(edit func(s *ledgerState)) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -751,9 +676,6 @@ func newFrontDoorLedger(t *testing.T, claims string) *frontDoorLedger {
 					annotations[key] = *field
 				}
 			}
-			// A PartialObjectMetadata, its fields in the API server's order, indented as it
-			// answers curl, with no data and with the managed fields naming the annotation keys,
-			// which the gate must not take for the annotations themselves.
 			body, _ := json.MarshalIndent(struct {
 				Kind       string `json:"kind"`
 				APIVersion string `json:"apiVersion"`
@@ -821,12 +743,8 @@ func newFrontDoorLedger(t *testing.T, claims string) *frontDoorLedger {
 	return l
 }
 
-// partialMetadataAccept is the Accept header that has the API server answer a GET with the
-// object's PartialObjectMetadata, its metadata alone.
 const partialMetadataAccept = "application/json;as=PartialObjectMetadata;g=meta.k8s.io;v=v1"
 
-// gatePod is one front-door pod's view for the claim gate: its paths, rooted in the test's own
-// directories, and the files the tests read and write, taken from them.
 type gatePod struct {
 	name, flag, nodeIDFile string
 	paths                  dispatchCertPaths
@@ -841,13 +759,8 @@ func newGatePod(t *testing.T, name string) *gatePod {
 	return p
 }
 
-// gateNodeID is the node id a test pod's own tailscaled reports.
 func gateNodeID(pod string) string { return "n" + strings.TrimPrefix(pod, frontDoorTestPod) + "CNTRL" }
 
-// gate renders dispatchCertPublishScript for p against l with the claim gate's loop and the
-// publishing loop (dispatchCertPublishLoop) replaced by one pass of the gate, runs it, and returns
-// whether the pass let the pod advertise, and what it printed. The substitution must bite, or the
-// test would hang on the loop, so the tail is asserted first.
 func (p *gatePod) gate(t *testing.T, l *frontDoorLedger) (bool, string) {
 	t.Helper()
 	paths := p.paths
@@ -860,8 +773,6 @@ func (p *gatePod) gate(t *testing.T, l *frontDoorLedger) (bool, string) {
 	return err == nil, stdout + stderr
 }
 
-// registeredIn reports whether nodes, a ledger's registry, names p's own current node, and only
-// once.
 func registeredIn(nodes string, p *gatePod) bool {
 	n := 0
 	for _, e := range strings.Fields(nodes) {

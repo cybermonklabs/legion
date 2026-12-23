@@ -7,15 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-// The three tests here are dispatch://INFRA-1077's acceptance A2, which ran the shipped metrics
-// over a copy of production Dispatch's INFRA events (dispatch://INFRA-979's
-// flow979-corpus-tar-gz) beside an independent reading of the Design. Metric 1 agreed to the last
-// digit on all 289 finished issues. Metric 3 did not: the route answered a median of 1 review
-// round and a send-back share of 0.0346 where the corpus's own status history gives 3 and 0.8166,
-// and metric 4 called two filings out of the filer's tree that are in it.
-//
-// Each case below is the smallest fixture that shows the rule, written from the Design.
-
 // TestReviewRoundsStillCountStatusEntriesWhenTheOnlyObservationFollowsTheClose: Dispatch's first
 // whole read writes one `phase` observation for every issue the daemon's state names, and the
 // daemon's state names every issue it has recorded, closed ones included — in the A2 corpus all
@@ -36,7 +27,6 @@ func TestReviewRoundsStillCountStatusEntriesWhenTheOnlyObservationFollowsTheClos
 		statusAt(hour(6), "in_progress").
 		statusAt(hour(7), "needs_review").
 		statusAt(hour(8), "done").
-		// The one mark Dispatch's first whole read leaves on an issue that closed hours ago.
 		observeString("phase", hour(12), "done")
 
 	w := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll)
@@ -66,7 +56,6 @@ func TestASendBackIsCountedFromTheStatusHistoryBeforeObservations(t *testing.T) 
 		statusAt(hour(0), "in_progress").
 		statusAt(hour(2), "testing").
 		statusAt(hour(3), "needs_review").
-		// The reviewer asked for changes: back to implementing.
 		statusAt(hour(4), "in_progress").
 		statusAt(hour(6), "testing").
 		statusAt(hour(7), "needs_review").
@@ -103,7 +92,6 @@ func TestARetroSendBackCountsAsOneAndMarksImplementing(t *testing.T) {
 		statusAt(hour(0), "in_progress").
 		statusAt(hour(2), "testing").
 		statusAt(hour(3), "needs_review").
-		// The architect accepted it, and its head started conflicting with its base in retro.
 		statusAt(hour(4), "retro").
 		statusAt(hour(5), "in_progress").
 		statusAt(hour(7), "testing").
@@ -127,8 +115,6 @@ func TestARetroSendBackCountsAsOneAndMarksImplementing(t *testing.T) {
 	if share := valueOf(w.rework(t).SentBack.Share); share != 0.5 {
 		t.Errorf("sent-back share = %g, want 0.5", share)
 	}
-	// The two hours between that `in_progress` and the next `testing` are implementing, not
-	// retro: an `in_progress` after retro names a phase where an admission's does not.
 	want := []string{
 		"implementing 0-2", "testing 2-3", "reviewing 3-4", "retro 4-5", "implementing 5-7", "testing 7-9",
 	}
@@ -149,9 +135,7 @@ func TestTheHoursAfterTheFirstReviewReadTheStatusHistoryBeforeObservations(t *te
 	issue := newIssue("INFRA-1").worked("implementer", hour(0)).closedAt(hour(9)).
 		statusAt(hour(0), "in_progress").
 		statusAt(hour(2), "testing").
-		// The first review.
 		statusAt(hour(3), "needs_review").
-		// Sent back: two hours of implementing and one of testing follow it.
 		statusAt(hour(4), "in_progress").
 		statusAt(hour(6), "testing").
 		statusAt(hour(7), "needs_review").
@@ -186,8 +170,6 @@ func TestAFilingUnderAGrandchildOfTheFilersRootIsInTheTree(t *testing.T) {
 	grandchild := newIssue("INFRA-3").under("INFRA-2")
 	population := fixture(hour(-24), hour(48), root, child, grandchild)
 	population.Filed = []Filed{
-		// Filed under the filer's child, after the filer's first implementer event, with the
-		// empty ancestor list Dispatch's own event carries.
 		{Key: "INFRA-3", At: hour(10), Filer: legion.SessionTitle{Role: "architect", Issue: "INFRA-1"}, Parent: "INFRA-2", Ancestors: nil},
 	}
 

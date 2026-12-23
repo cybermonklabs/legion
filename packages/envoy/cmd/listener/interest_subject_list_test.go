@@ -35,7 +35,6 @@ func TestTheInterestListAnswersTheRowsThatFollowASubject(t *testing.T) {
 	assertListRefilling(t, rig.get(route))
 	assertListRefilling(t, rig.get(pathFor(legacy+".marker")))
 
-	// The edge refuses before it checks whether the copy can be served.
 	for _, path := range []string{route, pathFor(legacy + ".marker")} {
 		response := httptest.NewRecorder()
 		request := httptest.NewRequestWithContext(withEdgeHold(t.Context(), logging.New("test")), http.MethodGet, path, nil)

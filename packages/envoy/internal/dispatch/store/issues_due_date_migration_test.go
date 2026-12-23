@@ -5,7 +5,6 @@ import (
 	"testing"
 )
 
-// issuesDueDateVersion is the migration that adds the nullable due_date date column to issues.
 const issuesDueDateVersion = 20261130120828
 
 // TestTheDueDateMigrationKeepsEveryIssueAndAddsANullableDay: on a store migrated to the version

@@ -117,7 +117,6 @@ func TestAnApprovalIsBoundToTheKindOfASecretWithNoProfile(t *testing.T) {
 				t.Fatalf("the page for %s offers no decision", p.recordID)
 			}
 			if c.printed != c.live {
-				// The owner's retag, which the next policy read serves.
 				local.Put(proxiedSecret(c.live))
 				if err := r.machine.Policy.Refresh(t.Context()); err != nil {
 					t.Fatalf("policy refresh: %v", err)

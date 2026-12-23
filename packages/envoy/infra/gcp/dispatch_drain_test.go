@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// appDrain is the app pod's drain as rendered: its terminationGracePeriodSeconds, and the seconds
-// its envoy-dispatch container's preStop hook sleeps before the kubelet signals it.
 func appDrain(t *testing.T, m *pulumitest.Mocks) (grace, wait float64) {
 	t.Helper()
 	template := deploymentPodTemplate(t, m, "example-dispatch")

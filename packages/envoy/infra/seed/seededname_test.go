@@ -10,15 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// The exported API takes a secret's name as given; only the command's flag rule checks --name. A
-// name that holds an nkey seed is refused before any call, by Check, Generate and Verify and by
-// each method of both stores, with an error naming no part of it: every line, refusal and error
-// after a write quotes the name, the version-2 message once in each recovery command.
-
 const seededNameRefusal = "the secret's name holds an nkey seed, which is never a secret's name (not echoed)"
 
-// seededNames are names that hold seed, as a store's name rule admits them, in each spelling the
-// detector reads.
 func seededNames(t *testing.T, prefix string) (seed string, names map[string]string) {
 	t.Helper()
 	seed, _ = testnats.User(t)
@@ -30,7 +23,6 @@ func seededNames(t *testing.T, prefix string) (seed string, names map[string]str
 	}
 }
 
-// requireNoSeed requires err to be the seeded-name refusal and to hold no part of seed.
 func requireNoSeed(t *testing.T, err error, seed string) {
 	t.Helper()
 	require.ErrorIs(t, err, ErrRefused)

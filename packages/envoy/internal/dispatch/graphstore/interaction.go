@@ -15,14 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A run of the command bar (api/going.go) is an interaction node of this store
-// (spec requirement r-interaction), addressed `dispatch://interaction/<uuid>` by the
-// run's own uuid, and `going_requests` and `going_events` are its projections: the row of the
-// first projects the node and its made_by, and each row of the second one frame value of it.
-// These are the facts of one run in the one shape every writer of a run states them in: the
-// going POST's record, and the writer of one run an earlier build recorded with no node
-// (WriteRun), which the frame path and the backfill share.
-
 // The attributes of an interaction beside its words (AttributeWords), as the tuple that states
 // each value spells it and as migrations 20261123174710 and 20261122230406 declare them on the
 // interaction type: the moment the run is over, each frame of its stream, and the table that
@@ -229,9 +221,6 @@ const FrameHeldSQL = `exists (
 		  and t.kind = '` + AttributeFrame + `' and t.to_kind = '` + KindValue + `' and t.asserted
 		  and (t.to_id::jsonb->>'sequence')::integer = e.sequence)`
 
-// terminalFrameNames are the two frame names that end a run's stream (going.Event.Terminal), the
-// pair the going_events_terminal index holds as literals: every read of a run's ending names them
-// as TerminalFrameNamesSQL writes them (RunEndingSQL).
 var terminalFrameNames = []string{contracts.GoingEventEnd, contracts.GoingEventError}
 
 // TerminalFrameNamesSQL is terminalFrameNames as the SQL list the going_events_terminal index's
@@ -379,7 +368,6 @@ func WriteRun(ctx context.Context, tx pgx.Tx, id string) (RunWritten, error) {
 	}
 	written := RunWritten{Held: true, Nodes: int64(len(nodes)), Tuples: int64(len(tuples) + len(frames))}
 	for _, node := range nodes {
-		// The visibility and the state of each node it made, and its project where it names one.
 		written.Tuples += 2
 		if node.Project != "" {
 			written.Tuples++

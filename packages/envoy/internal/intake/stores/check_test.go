@@ -54,7 +54,6 @@ func TestIntakeRowsAreTopologyRows(t *testing.T) {
 	}
 }
 
-// used names the receiver's stores and required route durables.
 var used = map[stores.Program][]string{
 	stores.Receiver: {
 		bus.IntakeDeliveriesStream, bus.IntakeGitHubDurable, bus.IntakeSlackDurable,
@@ -62,10 +61,8 @@ var used = map[stores.Program][]string{
 	},
 }
 
-// programs enumerates the startup checks implemented by this slice.
 var programs = []stores.Program{stores.Receiver}
 
-// declaredNames is the name of each store of the declaration and of each of its durables.
 func declaredNames() []string {
 	var names []string
 	for _, store := range stores.Declared(stores.Copies) {
@@ -77,14 +74,11 @@ func declaredNames() []string {
 	return names
 }
 
-// account is a NATS account of a test's own that holds the stores of the declaration.
 type account struct {
 	js     natsgo.JetStreamContext
 	bodies natsgo.ObjectStore
 }
 
-// newAccount makes the stores of the declaration on a NATS account of t's own, as provisioning
-// makes them (intaketest.MakeStores), each changed by options.
 func newAccount(t *testing.T, options ...intaketest.Option) account {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
@@ -97,8 +91,6 @@ func newAccount(t *testing.T, options ...intaketest.Option) account {
 	return account{js: js, bodies: bodies}
 }
 
-// streamOf is the stream store keeps its messages in: a stream's own, a bucket's or an object
-// store's.
 func streamOf(store stores.Store) string {
 	switch {
 	case store.KeyValue != nil:
@@ -109,7 +101,6 @@ func streamOf(store stores.Store) string {
 	return store.Stream.Name
 }
 
-// remove deletes the store or the durable the declaration names name.
 func (a account) remove(t *testing.T, name string) {
 	t.Helper()
 	for _, store := range stores.Declared(stores.Copies) {
@@ -127,8 +118,6 @@ func (a account) remove(t *testing.T, name string) {
 	t.Fatalf("the declaration names no store %s", name)
 }
 
-// held is every stream the account holds and every consumer of each, each with its configuration,
-// so a row can see that a check made and changed none.
 func (a account) held(t *testing.T) []string {
 	t.Helper()
 	var held []string
@@ -146,15 +135,12 @@ func (a account) held(t *testing.T) []string {
 	return held
 }
 
-// checked is one run of stores.Check: its answer, the lines it wrote and the counter it counted
-// in.
 type checked struct {
 	err      error
 	logs     *logtest.Buffer
 	registry *metrics.Registry
 }
 
-// check runs stores.Check for program on the account, with a logger and a counter of its own.
 func (a account) check(t *testing.T, program stores.Program) checked {
 	t.Helper()
 	logs := &logtest.Buffer{}
@@ -164,15 +150,11 @@ func (a account) check(t *testing.T, program stores.Program) checked {
 	return checked{err: err, logs: logs, registry: registry}
 }
 
-// difference is one setting of one store, or of one durable, that differs from the declaration,
-// and value its declared value and the value the store holds, as the check's line writes them.
 type (
 	difference struct{ store, setting string }
 	value      struct{ declared, actual string }
 )
 
-// differences is each difference the check's lines report, each requiring one line at ERROR and
-// one count, by store and setting, and nothing else counted.
 func (c checked) differences(t *testing.T) map[difference]value {
 	t.Helper()
 	got := map[difference]value{}
@@ -189,7 +171,6 @@ func (c checked) differences(t *testing.T) map[difference]value {
 	return got
 }
 
-// declaredBytes is store's declared byte limit; 0 where the declaration gives none.
 func declaredBytes(store stores.Store) int64 {
 	switch {
 	case store.KeyValue != nil:
@@ -200,10 +181,6 @@ func declaredBytes(store stores.Store) int64 {
 	return store.Stream.MaxBytes
 }
 
-// made is what each check of program reads on stores the test made (newAccount) as they are: each
-// store and each durable the program uses holds one copy where the declaration holds
-// stores.Copies, and each store whose declared byte limit the test's server cannot reserve holds
-// the limit the test made it with.
 func (a account) made(t *testing.T, program stores.Program) map[difference]value {
 	t.Helper()
 	want := map[difference]value{}
@@ -225,8 +202,6 @@ func (a account) made(t *testing.T, program stores.Program) map[difference]value
 	return want
 }
 
-// requirePlanted requires that each program's check starts on the account and reports what the
-// test's own stores hold (made) and each planted difference of a store it uses, and nothing else.
 func (a account) requirePlanted(t *testing.T, planted map[difference]value) {
 	t.Helper()
 	for _, program := range programs {
@@ -242,7 +217,6 @@ func (a account) requirePlanted(t *testing.T, planted map[difference]value) {
 	}
 }
 
-// onStore is an option that changes the store the declaration names name.
 func onStore(name string, change func(*stores.Store)) intaketest.Option {
 	return func(store *stores.Store) {
 		if store.Name == name {
@@ -251,7 +225,6 @@ func onStore(name string, change func(*stores.Store)) intaketest.Option {
 	}
 }
 
-// onDurable is an option that changes the durable the declaration names durable.
 func onDurable(durable string, change func(*natsgo.ConsumerConfig)) intaketest.Option {
 	return func(store *stores.Store) {
 		for i := range store.Consumers {
@@ -584,7 +557,6 @@ func TestADifferentStoreSettingIsLoggedAndCounted(t *testing.T) {
 
 	t.Run("body stores that discard their oldest objects are logged and counted at each program's start", func(t *testing.T) {
 		t.Parallel()
-		// nats.go makes every object store of discard new, so the row changes the stores it made.
 		a := newAccount(t)
 		planted := map[difference]value{}
 		for _, bucket := range []string{bus.IntakeBodiesBucket} {

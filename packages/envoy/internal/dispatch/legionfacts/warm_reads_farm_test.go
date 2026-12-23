@@ -16,18 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-// warmRead is one class of statement a pass sends that this change touches, by its text: the read
-// of a scope's whole observations (production's Query Insights hash 11253776882193994615), the
-// read of the observations written since (its replacement on a warm pass), the counted read of
-// the runs (1185114960049454905), the read of the plans (7933425712597189698), and the other reads
-// by issue, which the change also sends for the cold issues alone.
 type warmRead struct {
 	name    string
 	matches *regexp.Regexp
 }
 
-// warmReads match each class by text pg_stat_statements keeps, which writes a $n in place of each
-// literal, so no pattern names a literal of its statement.
 var warmReads = []warmRead{
 	{"readObservations (scope's whole history)", regexp.MustCompile(`from legion_observations where project = \$1 and issue_key = any\(\$2\)`)},
 	{"readObservationsSince (rows after the last computation)", regexp.MustCompile(`from legion_observations where id > \$1 order by id limit \$2`)},
@@ -42,18 +35,12 @@ var warmReads = []warmRead{
 	{"merge times", regexp.MustCompile(`select issue_key, merged_at from delivery_pull_requests`)},
 }
 
-// passTotal names the sum of every statement of the database pg_stat_statements recorded over a
-// pass, each class above among them.
 const passTotal = "every statement of the pass"
 
-// statementCost is what pg_stat_statements recorded of one class of statement over one pass:
-// its calls, the rows they answered, and the shared blocks they hit and read.
 type statementCost struct {
 	calls, rows, buffers int64
 }
 
-// passCost is each class of warmReads' cost over the pass that run made, from pg_stat_statements
-// reset right before it: every statement of the instance whose normalized text one class matches.
 func passCost(t *testing.T, m *farmMeasurement, name string, wantEvents int) map[string]statementCost {
 	t.Helper()
 	pool := m.run.database.Pool
@@ -201,9 +188,6 @@ func TestTheWarmPassReadsOnTheSeededDatabase(t *testing.T) {
 	}
 }
 
-// logInputs logs, a line each, every row of legion_observations after id observed and of events
-// after id logged, every column as text, so the log of main's arm and the head's can be compared
-// line for line: the inputs step wrote.
 func logInputs(t *testing.T, m *farmMeasurement, step string, observed, logged int64) {
 	t.Helper()
 	for _, read := range []struct{ table, query string }{

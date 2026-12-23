@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// recordedKeys is how many keys the importer's record of ended flights holds an entry for.
 func recordedKeys(process *Importer) int {
 	process.ended.mu.Lock()
 	defer process.ended.mu.Unlock()
@@ -35,8 +34,6 @@ func TestACallTakesAFlightThatLookedAfterItsStampThoughThatFlightsStarterHungUp(
 	var stamped atomic.Int32
 	laterStamped, held := make(chan struct{}), make(chan struct{})
 	releaseLater := sync.OnceFunc(func() { close(held) })
-	// Cleanups run last registered first: a test that fails while the later call is held lets it
-	// go before Close waits for the flights.
 	t.Cleanup(releaseLater)
 	rig.process.afterCalledAt = func() {
 		if stamped.Add(1) == 2 {
@@ -62,9 +59,6 @@ func TestACallTakesAFlightThatLookedAfterItsStampThoughThatFlightsStarterHungUp(
 	rig.syncOf(archRepo, later)
 	receiveBeforeTheDeadline(t, "the later call to stamp its call", laterStamped)
 	installation.releaseHeld(t)
-	// A barrier on the flight's end: singleflight hands this call the answer of the flight still
-	// in flight under the key, or runs it alone when none is, so once it answers, the starter's
-	// flight has ended and recorded itself, and nothing is in flight under the key.
 	receiveBeforeTheDeadline(t, "the starter's flight to end",
 		rig.process.syncs.DoChan(syncKey("CORE", archRepo), func() (any, error) { return nil, nil }))
 	releaseLater()

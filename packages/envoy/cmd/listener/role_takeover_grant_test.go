@@ -1,9 +1,5 @@
 package main
 
-// A listener whose NATS user holds none of the session consumers' calls - Dispatch's, a host's - runs
-// no takeover pass: the server says so, and the listeners that hold the calls copy what the previous
-// holder did not read.
-
 import (
 	"context"
 	"fmt"
@@ -20,11 +16,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// grantHub is a server with JetStream whose one account holds two users: listener, which may
-// publish and subscribe to every subject, as a shared listener's user may for all a row does; and
-// dispatch, which may do the same but publish none of the calls natsgrant.Listener holds and
-// natsgrant.Dispatch does not - the session consumers' calls - as Dispatch's user. It returns the
-// server and its URL as each user.
 func grantHub(t *testing.T) (server *testnats.Server, listenerURL, dispatchURL string) {
 	t.Helper()
 	const machine = "grant-hub"
@@ -50,28 +41,19 @@ authorization {
 	return server, asUser(t, uri, "listener"), asUser(t, uri, "dispatch")
 }
 
-// answeredBy is a consumerGrantAnswer that answers with holds, for a test that builds a
-// configuration (listenerDeliveryHandlerConfig.consumerGrant).
 func answeredBy(holds func(context.Context) (bool, error)) *consumerGrantAnswer {
 	a := &consumerGrantAnswer{}
 	a.set(holds)
 	return a
 }
 
-// dispatchListener is a listener of the rig's deployment that connects as the grant hub's dispatch
-// user, on the row's clock and with the rig's takeover seams (depsOn), its own bounds held on a
-// clock of its own that nothing moves (holdDeliveryBounds). Its takeover grant's answer is a session
-// delivery of its own, on that user, as main.go wires it.
 func (rig *crashRig) dispatchListener(dispatchURL string) listenerDeliveryHandlerConfig {
 	rig.t.Helper()
 	cfg := *rig.depsOn(dispatchURL, rig.cfg().machineID).delivery
-	// Held after depsOn wired the forwarder, so the forward is built again on the held clock
-	// (holdDeliveryBounds) and the forwarder wired with it, as holdHarnessDeliveryBounds does.
 	holdDeliveryBounds(&cfg)
 	return wireTestRoleForwarder(rig.t, cfg)
 }
 
-// refusedProbes counts the dispatch user's consumer list requests the server refused.
 func refusedProbes(server *testnats.Server) int {
 	refused := 0
 	for line := range strings.SplitSeq(server.Log(), "\n") {
@@ -213,15 +195,12 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 			t.Fatalf("the listener user's delivery answered %t, %v; want the grant", holds, err)
 		}
 	}
-	// The reads go out on the delivery's own connection, so the mark does too.
 	reads := wire.countAfter(func() error { return listener.consumers.Publish(ctx, &natsgo.Msg{Subject: wire.mark}) })
 	if reads.consumerLists != 1 || reads.consumers != 0 {
 		t.Fatalf("three asks of the listener user's delivery sent %d consumer lists and %d consumer info reads, want one list and no info: the first answer counts as a call that succeeded", reads.consumerLists, reads.consumers)
 	}
 }
 
-// grantCacheRig keeps the stores and observer on the permitted user while deliveryURL chooses
-// the real grant of the listener's consumer connection. Only the grant-cache clock advances.
 func grantCacheRig(t *testing.T, listenerURL, deliveryURL string) (*sessionConsumerRig, *stateClock) {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{listenerURL}, heldClient(t, bus.WithReplicas(1))...)
@@ -247,7 +226,6 @@ func readGrantCache(m *sessionDelivery) grantCacheState {
 	return grantCacheState{m.grantedAt, m.noGrantUntil, m.noGrantLogged}
 }
 
-// countDelivery puts the wire's mark on the connection whose consumer requests it counts.
 func (w *takeoverWire) countDelivery(m *sessionDelivery) takeoverReads {
 	return w.countAfter(func() error {
 		return m.consumers.Publish(testwait.Context(w.t), &natsgo.Msg{Subject: w.mark})
@@ -336,8 +314,6 @@ func TestNoCallCleanupPreservesTheConsumerGrantAnswer(t *testing.T) {
 		if m.grantRefused() {
 			t.Fatal("no-call cleanup extended the original refusal boundary")
 		}
-		// At the boundary the episode no longer stops the delete (tryDelete), so this cleanup
-		// reaches the bus call, which makes no consumer request for an id that names no consumer.
 		rig.deregister(t, "ses.no.consumer", "")
 		if got := readGrantCache(m); got != before {
 			t.Fatalf("no-call cleanup at the original backoff boundary changed the refusal: before %+v, after %+v", before, got)
@@ -362,7 +338,6 @@ func TestNoConsumerCleanupRemainsIdempotent(t *testing.T) {
 			}
 			for range 2 {
 				answer := rig.deregister(t, sessionID, "")
-				// deregister requires HTTP 200 and waits for the asynchronous cleanup.
 				if answer.Body.Len() != 0 {
 					t.Fatalf("successful unconditional cleanup answered %q, want an empty body", answer.Body.String())
 				}
@@ -397,8 +372,6 @@ func TestAnsweredConsumerOperationsKeepTheGrantAnswer(t *testing.T) {
 				t.Fatalf("the real registration did not cache its answer: %+v", before)
 			}
 
-			// A real refused cleanup records a refusal after the earlier positive answer.
-			// Restore the permitted connection only after that episode's original boundary.
 			permitted := m.consumers
 			refused, err := bus.ConnectSessionConsumers([]string{dispatchURL}, 0, nil, heldClient(t)...)
 			if err != nil {

@@ -29,11 +29,9 @@ func TestTheDeliveryHistoryAnswersTheDeliveryRoutes(t *testing.T) {
 	to := fixture.To
 	from := to.AddDate(0, 0, -28)
 	window := url.Values{"from": {from.Format(time.RFC3339)}, "to": {to.Format(time.RFC3339)}}
-	// The Pipeline's seven days end on at's: the window's last seven.
 	at := to.Add(-time.Second)
 	shownFrom := measures.WindowStart(at)
 
-	// What the fixture wrote in the window, judged by the rules the routes judge stored rows by.
 	var windowDeployRuns []delivery.DeliveryRun
 	for _, run := range fixture.Runs {
 		if run.Kind == delivery.DeliveryRunKindDeploy && !run.StartedAt.Before(from) && run.StartedAt.Before(to) {
@@ -41,8 +39,6 @@ func TestTheDeliveryHistoryAnswersTheDeliveryRoutes(t *testing.T) {
 		}
 	}
 	deploys := len(delivery.ProductionApplies(windowDeployRuns, fixture.Jobs, fixture.Settings.Production()).Applies)
-	// merged and shipped are the window's pull requests, shownMerged and shownShipped those of the
-	// Pipeline's seven days.
 	merged, shipped, shownMerged, shownShipped := 0, 0, 0, 0
 	for i, pr := range fixture.PullRequests {
 		if pr.MergedAt.Before(from) || !pr.MergedAt.Before(to) {

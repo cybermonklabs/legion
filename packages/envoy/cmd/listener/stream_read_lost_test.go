@@ -18,11 +18,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// registrationBehindALostStreamRead bounds a registration whose consumer create joins the stream's
-// state behind a read the server never answers: the session consumers' 250 ms overlap bound
-// (internal/bus, stream_state.go), the registration's own calls and room for a loaded test
-// machine, against the 5 s that lost read takes to time out. It has no room for the node's disk:
-// the row's server keeps its store in memory, and the handler's log line goes nowhere.
 const registrationBehindALostStreamRead = time.Second
 
 // A session's restart whose read of the notification stream's state is lost holds no other

@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// botWindow is the merge window end to end (mergewindowtest.Harness) with the merge bot set as its
-// evaluator's hook, counted: #1, of issue ACME-1 at P2, opened on main at head, approved there,
-// its checks settled clean and GitHub answering it MERGEABLE, so the window frees it and every
-// readiness fact holds at its head. The bot records on the harness's database, reads GitHub
-// through gh, and reads every issue's results from results, which passes until a test fails it.
 type botWindow struct {
 	h       *mergewindowtest.Harness
 	bot     *mergebot.Bot
@@ -34,8 +29,6 @@ type botWindow struct {
 	asked   int
 }
 
-// newBotWindow is botWindow with the bot in mode. The head's first record holds no run of each
-// check lacks names: the window's view keeps a run it saw, so a later record cannot take it away.
 func newBotWindow(t *testing.T, mode string, lacks ...string) *botWindow {
 	t.Helper()
 	requireDatabaseInCI(t)
@@ -75,7 +68,6 @@ func newBotWindow(t *testing.T, mode string, lacks ...string) *botWindow {
 	return w
 }
 
-// groups is every group the bot recorded of the harness's repository today, oldest first.
 func (w *botWindow) groups(t *testing.T) []mergebot.Group {
 	t.Helper()
 	var day time.Time
@@ -89,8 +81,6 @@ func (w *botWindow) groups(t *testing.T) []mergebot.Group {
 	return groups
 }
 
-// requireHooked fails t unless the window has called the bot's hook n times: each a pass that
-// judged the repository.
 func (w *botWindow) requireHooked(t *testing.T, step string, n int32) {
 	t.Helper()
 	if got := w.hooked.Load(); got != n {

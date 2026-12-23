@@ -86,8 +86,6 @@ func TestHeldReadsDoNotTakeTurnsCommittingTwoViews(t *testing.T) {
 					t.Errorf("held reads committed %d revisions and %d policy.changed rows; want none", n-revisions, m-rows)
 				}
 				r.serving(t, brokers, name, policy.TierHuman, "ada@example.com")
-				// A's rereads of the name, a peer's notification's and the miss path's, are held as
-				// well, and change nothing either.
 				for _, reread := range []func(context.Context, string) (policy.Lookup, error){a.RefreshOne, a.RefreshUnserved} {
 					if _, err := reread(ctx, name); err != nil {
 						t.Fatalf("A's held reread of %s: %v", name, err)

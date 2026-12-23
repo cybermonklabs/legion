@@ -23,20 +23,6 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// installRig is a temp XDG config dir, a fake systemctl on PATH that appends its argv to a log
-// (all but is-active, which prints the unit's state: "active" unless a test writes another to
-// the active file, and show, which prints the unit's main process from the pid file, or with
-// --property=Job the unit's queued job from the calls log's .job file and nothing without one;
-// neither logs anything), and the helper socket path install checks for a running helper. Its
-// restart gives the unit a new main process, unless the calls log's .same-process marker exists;
-// with .fail-restart it exits 1, and with .slow-restart its stand-in never answers on its own
-// or changes the main process, and ends when the test closes its lifetime. Tests seed .job
-// explicitly to model a job systemd keeps after its client is killed, independently of whether
-// the restart command starts. Each restart leaves .restarted; with
-// .fail-read-before-restart or .fail-read-after-restart, the read of the unit's main process
-// before or after a restart fails at once, exiting 1. Its environment names a socket and a
-// runtime directory of its own, and runAs refuses to run install against any socket outside the
-// rig's directory (foreignSocket).
 type installRig struct {
 	t      testing.TB
 	dir    string
@@ -52,12 +38,6 @@ type installRig struct {
 
 func newInstallRig(t *testing.T) *installRig {
 	t.Helper()
-	// TMPDIR may sit behind a symlink; install writes the resolved path, so the rig's binary
-	// lives at one. The socket keeps the short unresolved path (unix socket paths are capped).
-	// install refuses a binary path, and a socket or other path the unit's Environment= lines
-	// name, that holds a character systemd would split or expand (needsEscaping): a guard on the
-	// unit it writes. So neither the rig's directory nor the path it resolves to holds one of
-	// them, wherever TMPDIR is and wherever it points.
 	var real string
 	dir := testtmp.WithoutAccepting(t, filepath.Join("cfg", "systemd", "user", "agent-secrets-helper.service"), needsEscaping, func(made string) error {
 		resolved, err := filepath.EvalSymlinks(made)
@@ -99,9 +79,6 @@ func newInstallRig(t *testing.T) *installRig {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
-	// XDG_RUNTIME_DIR too, so a test that unsets the socket gets the rig's default socket and not
-	// the box's: with neither set, helper.DefaultSocket is /run/user/<uid>/agent-secrets/helper.sock,
-	// the socket of the helper this machine runs.
 	r.env = map[string]string{"HOME": dir, "XDG_CONFIG_HOME": filepath.Join(dir, "cfg"), "XDG_RUNTIME_DIR": filepath.Join(dir, "run"), "AGENT_SECRETS_HELPER_SOCK": r.sock}
 	r.unit = filepath.Join(dir, "cfg", "systemd", "user", "agent-secrets-helper.service")
 	return r
@@ -112,15 +89,11 @@ func (r *installRig) run(args ...string) error {
 	return r.runAs(r.exe, args...)
 }
 
-// runAs runs install as the binary at exe in the rig's environment, and fails the test without
-// running it when the socket install would reach is not the rig's own (foreignSocket).
 func (r *installRig) runAs(exe string, args ...string) error {
 	r.t.Helper()
 	return r.prepare(exe, args...)()
 }
 
-// prepare checks socket ownership and resets output on the test goroutine, before a caller
-// runs install either directly or on a worker that must not terminate the test.
 func (r *installRig) prepare(exe string, args ...string) func() error {
 	r.t.Helper()
 	if err := r.foreignSocket(); err != nil {
@@ -130,15 +103,9 @@ func (r *installRig) prepare(exe string, args ...string) func() error {
 	return func() error { return install(args, env(r.env), exe, &r.stdout) }
 }
 
-// foreignSocket names the socket install would reach when that is an absolute path outside the
-// rig's directory, and is nil otherwise. install answers the helper there, drains it, and runs
-// the rig's systemctl, which restarts nothing; so a drain of the machine's own helper leaves it
-// refusing every registration on the box. A relative socket can reach no other user's
-// directory and install refuses it before it calls any helper.
 func (r *installRig) foreignSocket() error {
 	cfg, err := loadConfig(env(r.env))
 	if err != nil {
-		// install refuses the same environment the same way, before it calls any helper.
 		return nil
 	}
 	if !filepath.IsAbs(cfg.Socket) {
@@ -188,8 +155,6 @@ func (r *installRig) systemctlCalls(t *testing.T) []string {
 	return strings.Split(strings.TrimSpace(string(data)), "\n")
 }
 
-// fakeHelper answers on the rig's socket with the given sessions and returns the ops it was
-// asked, in order. With knowsDrain false it answers `drain` as an older helper does.
 func (r *installRig) fakeHelper(t *testing.T, sessions []helper.SessionInfo, knowsDrain ...bool) *[]string {
 	t.Helper()
 	return r.scriptedHelper(t, func(op string) helper.Response {
@@ -200,8 +165,6 @@ func (r *installRig) fakeHelper(t *testing.T, sessions []helper.SessionInfo, kno
 	})
 }
 
-// scriptedHelper answers each op on the rig's socket with answer(op) and returns the ops it was
-// asked, in order.
 func (r *installRig) scriptedHelper(t *testing.T, answer func(op string) helper.Response) *[]string {
 	t.Helper()
 	ln, err := net.Listen("unix", r.sock)
@@ -219,7 +182,6 @@ func (r *installRig) scriptedHelper(t *testing.T, answer func(op string) helper.
 			line, _ := bufio.NewReader(conn).ReadBytes('\n')
 			var req helper.Request
 			_ = json.Unmarshal(line, &req)
-			// install reads each reply before its next call, so this append happens-before the test reads ops.
 			*ops = append(*ops, req.Op)
 			data, _ := json.Marshal(answer(req.Op))
 			_, _ = conn.Write(append(data, '\n'))
@@ -309,7 +271,6 @@ func TestInstallWritesTheHelpersEnvironmentIntoTheUnit(t *testing.T) {
 	if err := bare.run("--url", "https://secrets.example"); err != nil {
 		t.Fatal(err)
 	}
-	// Two lines: the URL, and the sign-in directory, which install always writes (unitValue).
 	if data, _ := os.ReadFile(bare.unit); strings.Count(string(data), "Environment=") != 2 {
 		t.Fatalf("with only the URL set the unit has other Environment= lines:\n%s", data)
 	}
@@ -386,7 +347,6 @@ func TestInstallWritesThisMachinesIdentityIntoTheUnit(t *testing.T) {
 	for name, value := range identity {
 		r.env[name] = value
 	}
-	// install loads the helper's own configuration, which reads the device client's secret.
 	if err := os.WriteFile(identity[cipherclient.SignInClientSecretFileVar], []byte("example-device-secret"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -412,8 +372,6 @@ func TestInstallWritesThisMachinesIdentityIntoTheUnit(t *testing.T) {
 		t.Fatalf("a refused install wrote the unit: %v", err)
 	}
 
-	// An identity's own words are not paths, so a value with no leading slash is no refusal:
-	// a pool audience begins `//iam.googleapis.com/`, and a client id and a person never do.
 	relative := newInstallRig(t)
 	relative.env[cipherclient.IdentityVar] = cipherclient.IdentityMetadata
 	relative.env[cipherclient.MachineAudienceVar] = "https://secrets.example"
@@ -510,7 +468,6 @@ func TestInstallDrainsAndRestartsAHelperWithNoSessions(t *testing.T) {
 // install sent it.
 func TestInstallCannotTellWhetherTheRestartReplacedTheHelperWhenAReadFails(t *testing.T) {
 	const cannotTell = "systemctl --user restart agent-secrets-helper.service answered success, but install could not tell whether the restart replaced the helper it drained, since its main process could not be read "
-	// The read's own failure, as unitProperty wraps it: the command and how it ended.
 	const read = "systemctl --user show --property=MainPID agent-secrets-helper.service: exit status 1"
 	for _, tc := range []struct {
 		name, marker, want, ops string
@@ -560,7 +517,6 @@ func TestInstallCannotTellWhetherTheRestartReplacedTheHelperWhenAReadFails(t *te
 func TestUnitPropertyNamesTheBoundOfAReadThatDoesNotAnswer(t *testing.T) {
 	bin := t.TempDir()
 	child := newSystemctlChild(t)
-	// exec, so the kill at the bound reaches the process that holds the read's stdout.
 	if err := testexec.WriteFile(filepath.Join(bin, "systemctl"), []byte("#!/bin/sh\n"+systemctlSleep+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -815,7 +771,6 @@ func TestInstallLeavesTheDrainWhileItsTimedOutRestartIsQueued(t *testing.T) {
 	}
 }
 
-// shortenRestartTimeout sets install's restart timeout to 200 ms for the test.
 func shortenRestartTimeout(t *testing.T) {
 	t.Helper()
 	previous := restartTimeout

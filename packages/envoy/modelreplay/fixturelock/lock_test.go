@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/modelreplay/fixturelock"
 )
 
-// clients matches CLIENTS in tests/models/fixture/fixture.qnt.
 var clients = []string{"a", "b"}
 
 func TestTheLockAgreesWithTheFixtureModel(t *testing.T) {
@@ -59,8 +58,6 @@ func compareStep(lock *fixturelock.Lock, state modelreplay.State) error {
 		return fmt.Errorf("Go holder %q (held=%t), model holders %v", holder, held, want)
 	}
 
-	// The trace only takes enabled actions. Probe the refused actions on copies so a
-	// Go lock that accepts more actions than the model also disagrees.
 	for _, client := range clients {
 		for _, action := range []string{"acquire", "release"} {
 			if (action == "acquire" && len(want) == 0) || (action == "release" && len(want) == 1 && want[0] == client) {

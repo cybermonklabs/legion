@@ -27,18 +27,11 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// set is one grant as the fixtures write it.
 type set struct {
 	Publish   []string `json:"publish"`
 	Subscribe []string `json:"subscribe"`
 }
 
-// mergeBase is testdata/merge-base-grants.json: every set infra/core returned at 545b2116, before
-// the sets moved here, for each machine id the fixture names. It was written once, by a throwaway
-// program in the infra module calling core.ListenerPermissions, core.ListenerHostPermissions,
-// core.DispatchPermissions, core.HostPermissions, core.SessionPermissions, core.DaemonPermissions
-// and core.DispatchDurables at that commit, and is never regenerated: it is the record of what the
-// hub rendered before this package existed.
 type mergeBase struct {
 	MachineIDs       []string       `json:"machine_ids"`
 	Listener         map[string]set `json:"listener"`
@@ -57,8 +50,6 @@ func readJSON(t *testing.T, path string, into any) {
 	require.NoError(t, json.Unmarshal(raw, into))
 }
 
-// requireSet compares got with want element for element, after refusing an empty fixture set: an
-// empty want would compare equal to an empty grant and prove nothing.
 func requireSet(t *testing.T, want set, got natsgrant.Permissions, name string) {
 	t.Helper()
 	require.NotEmpty(t, want.Publish, "the fixture holds no publish list for %s", name)
@@ -66,11 +57,6 @@ func requireSet(t *testing.T, want set, got natsgrant.Permissions, name string) 
 	require.Equal(t, want.Subscribe, got.Subscribe, "%s subscribe", name)
 }
 
-// withStateBuckets is want with the listener state bucket's subjects for machineID
-// (natsgrant.ListenerState) and the last-seen bucket's (natsgrant.LastSeen) where listenerGrant
-// puts them, just before the interest bucket's purge, and with the merge-state bucket's KV calls
-// where bus.ListenerBuckets puts that bucket, between the CI state and spent-proof buckets. The
-// fixture was written before those buckets joined the grant, and is never regenerated.
 func withStateBuckets(t *testing.T, want set, machineID string) set {
 	t.Helper()
 	dpop := slices.Index(want.Publish, "$JS.API.STREAM.INFO.KV_envoy_dpop_proofs")
@@ -92,12 +78,8 @@ func withStateBuckets(t *testing.T, want set, machineID string) set {
 	return want
 }
 
-// mergeStatePurge is the listener's retirement of a merge-state record's earlier generations, which
-// Listener puts just before the session consumers' calls and no other set holds.
 const mergeStatePurge = "$JS.API.STREAM.PURGE.KV_envoy_merge_state"
 
-// withMergeStatePurge is a listener set of the fixture with mergeStatePurge before its first
-// session-consumer call.
 func withMergeStatePurge(t *testing.T, listener set) set {
 	t.Helper()
 	at := slices.Index(listener.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*")
@@ -106,11 +88,6 @@ func withMergeStatePurge(t *testing.T, listener set) set {
 	return listener
 }
 
-// knownSessionPurge and streamNames are the entries every set built on listenerGrant has gained
-// since the merge base the fixture records, beside the state buckets' subjects (withStateBuckets):
-// streamNames right after accountInfo, and the known-session store's purge of its replaced chunks'
-// markers (internal/kvchunk, session.KnownSessions.purgeChunkMarkers) right after the interest
-// bucket's purge.
 const (
 	accountInfo       = "$JS.API.INFO"
 	streamNames       = "$JS.API.STREAM.NAMES"
@@ -118,9 +95,6 @@ const (
 	knownSessionPurge = "$JS.API.STREAM.PURGE.KV_envoy_known_sessions"
 )
 
-// sinceMergeBase is a set the fixture records with streamNames added after its one accountInfo and
-// knownSessionPurge added after its one interestPurge, each of which it must hold, so a fixture
-// set either addition does not reach fails here rather than compare unchanged.
 func sinceMergeBase(t *testing.T, base set, name string) set {
 	t.Helper()
 	infoAt := slices.Index(base.Publish, accountInfo)
@@ -134,9 +108,6 @@ func sinceMergeBase(t *testing.T, base set, name string) set {
 	return base
 }
 
-// withRoomSubjects is dispatch, a Dispatch set of the merge-base fixture, with the document-room
-// subjects Dispatch gained after the merge base: dispatch.rooms.> as the last entry of its publish
-// list and of its subscribe list.
 func withRoomSubjects(dispatch set) set {
 	rooms := []string{"dispatch.rooms.>"}
 	return set{
@@ -194,11 +165,6 @@ func TestOnlyTheListenerSetsPurgeTheMergeStateBucket(t *testing.T) {
 	}
 }
 
-// withoutStreamConfiguration is host, a Host set of the merge-base fixture with the state buckets'
-// subjects, less every stream's create and update ($JS.API.STREAM.CREATE.<stream> and
-// $JS.API.STREAM.UPDATE.<stream>), which Host no longer holds: the listener grant's of the
-// notification stream and of each bucket. It must hold some, so a set the removal does not reach
-// fails here rather than compare unchanged.
 func withoutStreamConfiguration(t *testing.T, host set) set {
 	t.Helper()
 	publish := slices.DeleteFunc(slices.Clone(host.Publish), func(entry string) bool {
@@ -208,12 +174,6 @@ func withoutStreamConfiguration(t *testing.T, host set) set {
 	return set{Publish: publish, Subscribe: host.Subscribe}
 }
 
-// withLegionStateDurable is dispatch, a Dispatch set of the merge-base fixture, with the grant
-// Dispatch gained after the merge base: the Legion state intake's durable legion-state-events,
-// which DispatchDurables names after the two the fixture holds, so its
-// four calls follow delivery-jobs' in the publish list. Nothing else of the set moves here: the
-// listener state and last-seen buckets' subjects and the known-session purge are
-// withStateBuckets's and sinceMergeBase's.
 func withLegionStateDurable(t *testing.T, dispatch set) set {
 	t.Helper()
 	after := slices.Index(dispatch.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS.delivery-jobs.>")
@@ -229,7 +189,6 @@ func withLegionStateDurable(t *testing.T, dispatch set) set {
 	}
 }
 
-// withDispatchCIDurable adds the CI intake's four calls after the Legion state durable.
 func withDispatchCIDurable(t *testing.T, dispatch set) set {
 	t.Helper()
 	after := slices.Index(dispatch.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>")
@@ -245,9 +204,6 @@ func withDispatchCIDurable(t *testing.T, dispatch set) set {
 	}
 }
 
-// withUnfilteredDeliveryCreate is dispatch, a Dispatch set of the merge-base fixture, with the
-// create of the delivery intake's durable that names no filter right after the one that does: the
-// durable has several filter subjects, and the create of such a consumer names none in its subject.
 func withUnfilteredDeliveryCreate(t *testing.T, dispatch set) set {
 	t.Helper()
 	const filtered = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events.>"
@@ -275,9 +231,6 @@ func withRunnerEventsDurable(t *testing.T, dispatch set) set {
 	}
 }
 
-// withSelectionBucket is s with the session consumers' selection bucket's calls appended to its
-// publish list, as Listener appends them: the record store's leader read and key writes
-// (KVRecordStore), the two calls consumernames.KVStore makes.
 func withSelectionBucket(s set) set {
 	stream := "KV_" + consumernames.SessionBucket
 	s.Publish = append(slices.Clone(s.Publish),
@@ -287,11 +240,6 @@ func withSelectionBucket(s set) set {
 	return s
 }
 
-// withHandOver is s, a listener set, with what a relay's hand-over and the fixed mode's claimed
-// repair need: the consumer pause and reset right after the session consumers' pull
-// (CONSUMER.MSG.NEXT), and the repair claims' four calls on their own bucket appended, as Listener
-// appends them after the selection bucket's: the bucket's info and create, with no update, the
-// leader read and the writes.
 func withHandOver(t *testing.T, s set) set {
 	t.Helper()
 	pull := slices.Index(s.Publish, "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*")
@@ -331,7 +279,6 @@ func TestTheListenerWritesTheSelectionBucketAndCannotCreateIt(t *testing.T) {
 		}
 		require.Equal(t, want, held, "%s's entries on the selection bucket", name)
 	}
-	// Control: KVWrite, which every other bucket's writer holds, does carry the create.
 	require.Contains(t, natsgrant.KVWrite(consumernames.SessionBucket), "$JS.API.STREAM.CREATE."+stream)
 	for _, refused := range []string{"$JS.API.STREAM.CREATE." + stream, "$JS.API.STREAM.UPDATE." + stream} {
 		for name, grant := range map[string]natsgrant.Permissions{
@@ -458,14 +405,6 @@ func TestTheMeasurementGrantReadsASessionsRecordAndNothingElseOfTheBucket(t *tes
 	}
 }
 
-// subscribes reports whether grant lets a client hold a plain subscription, one with no queue
-// group, to subject, as nats-server 2.15.4 decides it (server/client.go, canSubscribeInternal,
-// which checks the subscription against each list as a filter, :3474-3507, and
-// loadMsgDenyFilterIfNeeded, :3525-3545): an allow entry covers it, and no deny entry overlaps it.
-// A deny entry that covers the subscription refuses it, and one that only overlaps it drops the
-// deliveries it names (checkDenySub, :3688-3703); this helper reads any overlap as a refusal, the
-// stricter answer. An entry with a queue group admits or denies that group alone, which this
-// helper does not model, so it fails the test on one rather than answer for it.
 func subscribes(t *testing.T, grant natsgrant.Permissions, subject string) bool {
 	t.Helper()
 	for _, entry := range slices.Concat(grant.Subscribe, grant.SubscribeDeny) {
@@ -478,8 +417,6 @@ func subscribes(t *testing.T, grant natsgrant.Permissions, subject string) bool 
 	return slices.ContainsFunc(grant.Subscribe, func(allow string) bool { return natsserver.SubjectMatchesFilter(subject, allow) })
 }
 
-// admits reports whether an entry of entries, a grant's allow list, covers subject
-// (bus.SubjectContains).
 func admits(entries []string, subject string) bool {
 	return slices.ContainsFunc(entries, func(entry string) bool { return bus.SubjectContains(entry, subject) })
 }
@@ -601,9 +538,6 @@ func TestProofFrontierGrantRefusesInvalidProjectLists(t *testing.T) {
 	}
 }
 
-// collisions is each publish entry of grant that collides with a subject of forbidden, by
-// nats-server's own rule for two subjects one literal subject could both match (SubjectsCollide),
-// with it.
 func collisions(grant natsgrant.Permissions, forbidden []string) []string {
 	var found []string
 	for _, entry := range grant.Publish {
@@ -616,9 +550,6 @@ func collisions(grant natsgrant.Permissions, forbidden []string) []string {
 	return found
 }
 
-// requireTheWholeJetStreamAPICollides is the control of a test that holds a grant's publish clear
-// of forbidden (collisions): a grant of the whole JetStream API collides with each subject of
-// forbidden that is a JetStream call, and with no other.
 func requireTheWholeJetStreamAPICollides(t *testing.T, forbidden []string) {
 	t.Helper()
 	t.Run("control: a grant of the whole JetStream API", func(t *testing.T) {
@@ -827,13 +758,6 @@ func TestOSSVFindConsumersSubscribesOnlyItsOwnInbox(t *testing.T) {
 	})
 }
 
-// topologyPublish is the publish list of the topology service's grant for the stores of
-// topology.Declared(), spelled here from each row: JetStream's account info; then, for each store,
-// the info, create and update by the exact stream name, using KV_ and OBJ_ for buckets;
-// and, after each store, for each declared consumer, the durable's info and
-// create by its exact name, and the create with a filter token after the name, the subject nats.go
-// v1.55.0 sends the create of a consumer of one filter subject on (jsm.go, the create subject with
-// the filter subject).
 func topologyPublish(t *testing.T) []string {
 	t.Helper()
 	publish := []string{"$JS.API.INFO"}
@@ -945,11 +869,9 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 	frontier, err := natsgrant.ProofFrontier([]string{"EXAMPLE"})
 	require.NoError(t, err)
 	rows := []struct {
-		name  string
-		grant natsgrant.Permissions
-		// prefix is the kind's inbox prefix under the root, empty while its client has not moved.
-		prefix string
-		// transitional are the inboxes a kind subscribes outside the root while its client moves.
+		name         string
+		grant        natsgrant.Permissions
+		prefix       string
 		transitional []string
 	}{
 		{"listener", natsgrant.Listener("m"), "", []string{"_INBOX.>"}},
@@ -959,44 +881,19 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"daemon", natsgrant.Daemon(), "", []string{"_INBOX.>"}},
 		{"session pattern", natsgrant.SessionPattern(), "", nil},
 		{"session", session, "", nil},
-		// The measurement job's prefix before its move shares the root's characters but not its
-		// token, so the root's export does not reach it; it goes when no job sets it.
 		{"measure", natsgrant.Measure(), natsgrant.MeasureInbox, []string{"_INBOX_envoy_measure.>"}},
-		// The JetStream reader's prefix is the one the deployment's static user names, outside the
-		// root. The reader only sends requests, and a request's reply comes back through the
-		// service import's response mapping, which needs no export (ReplyRoot).
 		{"jsread", natsgrant.JSRead(), "", []string{"_INBOX_legion_jsread.>"}},
 		{"proof-frontier", frontier, "", []string{"_INBOX_proof_frontier.>"}},
-		// The leader step-down service's prefix is the one the deployment's static user names; it
-		// shares the root's characters but not its token, so the root's export does not reach it.
-		// The service only sends requests, and a request's reply comes back through the service
-		// import's response mapping, which needs no export (ReplyRoot).
 		{"stepdown", natsgrant.StepDown(), "", []string{"_INBOX_envoy_stepdown.>"}},
-		// The OSS Verify find-index runner's prefix is the one the deployment's runner connects
-		// with, outside the root. The runner only sends requests, its pulls among them, and a
-		// request's reply comes back through the service import's response mapping, which needs no
-		// export (ReplyRoot).
 		{"ossv-find", natsgrant.OSSVFind(), "", []string{"_INBOX_ossv_find.>"}},
-		// The prefix of the Job that makes the runner's durable is the one the deployment's Job
-		// connects with, outside the root. The Job only sends requests, and a request's reply comes
-		// back through the service import's response mapping, which needs no export (ReplyRoot).
 		{"ossv-find-consumers", natsgrant.OSSVFindConsumers(), "", []string{"_INBOX_ossv_find_consumers.>"}},
-		// The topology service's prefix is under the root from its start.
 		{"topology", natsgrant.Topology(), natsgrant.TopologyInbox, nil},
 		{"intake receiver", natsgrant.IntakeReceiver(), bus.IntakeReceiverInbox, nil},
-		// The consumer-age job's prefix is under the root from its start.
 		{"consumer-age", natsgrant.ConsumerAge(), natsgrant.ConsumerAgeInbox, nil},
 		{"consumer-drill", natsgrant.ConsumerDrill(), natsgrant.ConsumerDrillInbox, nil},
 		{"capture-read", natsgrant.CaptureRead(), natsgrant.CaptureReadInbox, nil},
-		// ClickHouse's reader, Redpanda Connect, takes no inbox prefix (ClickHouse's comment), so it
-		// subscribes nats.go's default root, as the listener does.
 		{"clickhouse", natsgrant.ClickHouse(), "", []string{"_INBOX.>"}},
-		// The edge listener's own machine's prefix shares the root's characters but not its token,
-		// so a render with JetStream in an account of its own exports it once per edge machine
-		// until the edge listener moves under the root.
 		{"edge", edge(t, "m", "PRIV"), "", []string{"_INBOX_envoy_edge_m.>"}},
-		// A dotted machine id (R18) is one token of that prefix, spelled as the listener spells it,
-		// so the prefix a render exports for it is the spelled one, outside the root as well.
 		{"edge with a dotted machine id", edge(t, "host.example.internal", "PRIV"), "", []string{"_INBOX_envoy_edge_host%2Eexample%2Einternal.>"}},
 	}
 	for _, row := range rows {
@@ -1026,8 +923,6 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 	})
 }
 
-// outsideTheRoot returns each reply inbox grant subscribes, a subscribe whose first token begins
-// _INBOX, that is not under ReplyRoot and that transitional does not name.
 func outsideTheRoot(grant natsgrant.Permissions, transitional []string) []string {
 	var outside []string
 	for _, entry := range grant.Subscribe {
@@ -1038,10 +933,6 @@ func outsideTheRoot(grant natsgrant.Permissions, transitional []string) []string
 	return outside
 }
 
-// edgeGolden is testdata/edge.golden.json: the edge listener's grant for the machine id and the
-// projects it names, which the deployment repository's hub user for an edge listener copies entry
-// for entry. It is written by hand and never regenerated, so a change to Edge, or to a name it is
-// built from, fails here until the golden and that copy change with it.
 type edgeGolden struct {
 	MachineID   string   `json:"machine_id"`
 	Projects    []string `json:"projects"`
@@ -1050,7 +941,6 @@ type edgeGolden struct {
 	PublishDeny []string `json:"publish_deny"`
 }
 
-// edge is natsgrant.Edge(machineID, projects), which must take the list.
 func edge(t *testing.T, machineID string, projects ...string) natsgrant.Permissions {
 	t.Helper()
 	grant, err := natsgrant.Edge(machineID, projects)
@@ -1396,10 +1286,6 @@ func TestNamesSystemSubject(t *testing.T) {
 	}
 }
 
-// grantTable is natsgrant.Grants for one session, three machine ids and one project: every grant
-// this package builds, keyed by the call that builds it. TestTheGrantTableNamesEveryGrant holds
-// Grants to the declarations of the package's non-test files, so a new grant function fails that
-// test until Grants lists it, and every test that walks the table walks the new grant too.
 func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 	t.Helper()
 	grants, err := natsgrant.Grants("ses_a", []string{"example-host-a", "example-dispatch", "example-hub"}, []string{"PRIV"})
@@ -1413,8 +1299,6 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 // lanes.go, is walked by every test that reads Grants, the auth service's among them, or this test
 // names it.
 func TestTheGrantTableNamesEveryGrant(t *testing.T) {
-	// It globs *.go, the only files it reads: a Go test's data holds no BUILD file or document of
-	// its package (bazel/go/defs.bzl, test_files).
 	paths, err := filepath.Glob("*.go")
 	require.NoError(t, err)
 	files := token.NewFileSet()
@@ -1447,13 +1331,6 @@ func TestTheGrantTableNamesEveryGrant(t *testing.T) {
 	}
 }
 
-// undeclaredStreamChanges is each publish entry of grant that admits the create or the update of
-// a stream outside declared, the names of topology.Declared()'s streams: an entry that collides,
-// by nats-server's own rule for two subjects one literal subject could both match
-// (SubjectsCollide), with the create or the update of any stream, and is not the exact create or
-// update of a stream declared names. So a wildcard over the stream token counts, and so does the
-// name of a stream the table does not hold. An entry a deny entry of grant covers whole
-// (bus.SubjectContains) is refused by the server and does not count.
 func undeclaredStreamChanges(grant natsgrant.Permissions, declared []string) []string {
 	var found []string
 	for _, entry := range grant.Publish {
@@ -1470,9 +1347,6 @@ func undeclaredStreamChanges(grant natsgrant.Permissions, declared []string) []s
 	return found
 }
 
-// listenerStreamOwners are the rows of grantTable built on the listener grant that keep its stream
-// creates and updates, for each machine id grantTable names: Listener, ListenerHost,
-// WebhookListener, WebhookListenerHost and Dispatch. Host and Edge take those calls off.
 func listenerStreamOwners() []string {
 	var names []string
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
@@ -1547,12 +1421,8 @@ func TestEachGrantThatCanSourceTheRevisionsStreamNamesTheCutThatRemovesIt(t *tes
 	})
 }
 
-// The buckets envoy-infra buckets copies, whose infos the operator reads outside a hold and whose
-// streams it snapshots, makes, changes, removes and restores only inside one.
 var copiedBuckets = []string{"envoy_interests", "envoy_roles", "envoy_sessions", "envoy_known_sessions", "envoy_ci_state"}
 
-// operatorReleased is Operator(OperatorPhaseReleased)'s publish list: reads only, no snapshot and
-// no stream create, each of which writes a subject its requester chooses, and no purge.
 func operatorReleased() []string {
 	publish := []string{
 		"$JS.API.INFO",
@@ -1570,7 +1440,6 @@ func operatorReleased() []string {
 	)
 }
 
-// operatorPrepare is Operator(OperatorPhasePrepare)'s publish list as the plan writes it.
 func operatorPrepare() []string {
 	return append(operatorReleased(),
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*",
@@ -1580,9 +1449,6 @@ func operatorPrepare() []string {
 	)
 }
 
-// operatorHeld is Operator(OperatorPhaseHeld)'s publish list as the plan writes it, with every
-// snapshot and the create of ENVOY_MEASURE, which released held before, and the notification
-// stream's stored-message get and purge, which envoy-dispatch ci-purge sends under a writer hold.
 func operatorHeld() []string {
 	publish := append(operatorPrepare(),
 		"$JS.API.STREAM.CREATE.ENVOY_HOLD_BARRIER",

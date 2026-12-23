@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// recordRunsHead is the head every test below writes.
 const (
 	recordRunsOwner  = "example-org"
 	recordRunsRepo   = "example-repo"
@@ -29,7 +28,6 @@ const (
 	recordRunsSHA    = "abcdef1234567890abcdef1234567890abcdef12"
 )
 
-// recordRunsCheck is one check run of recordRunsHead.
 func recordRunsCheck(name string, id uint64, status, conclusion, observedAt string) contracts.CIObservation {
 	return contracts.CIObservation{
 		Owner:      recordRunsOwner,
@@ -45,8 +43,6 @@ func recordRunsCheck(name string, id uint64, status, conclusion, observedAt stri
 	}
 }
 
-// recordRunsStored is recordRunsHead's record as the bucket holds it, with its revision, read
-// through the bucket's jetstream handle, whose Get takes the test's deadline as its context.
 func recordRunsStored(t *testing.T, s *Store) (State, uint64) {
 	t.Helper()
 	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), Key(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA))
@@ -60,8 +56,6 @@ func recordRunsStored(t *testing.T, s *Store) (State, uint64) {
 	return st, entry.Revision()
 }
 
-// recordRunsPut is when the bucket last put recordRunsHead's record, read as recordRunsStored reads
-// it: the Created a carriage of the record answers where it carries the head (Carriage.Created).
 func recordRunsPut(t *testing.T, s *Store) time.Time {
 	t.Helper()
 	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), Key(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA))
@@ -132,8 +126,6 @@ func TestRecordRunsPastTheRecordBoundWritesNoneOfThem(t *testing.T) {
 	if err := s.Record(ctx, recordRunsCheck("seed", 1, "completed", "success", "2026-11-22T00:05:00Z")); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	// Job names at the envelope text cap, in a character that costs six bytes in the record, twice
-	// over: about 16 of them fill the record's bound, and 200 pass it.
 	runs := make([]contracts.CIObservation, 0, 200)
 	for i := range 200 {
 		name := fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i)
@@ -159,8 +151,6 @@ func TestRecordRunsPastTheRecordBoundWritesNoneOfThem(t *testing.T) {
 	}
 }
 
-// waitCacheOverflowed waits (testwait.Until) until the store's cache holds recordRunsHead's record
-// marked Overflowed, so a summary pass reads the record the bucket holds.
 func waitCacheOverflowed(t *testing.T, s *Store) {
 	t.Helper()
 	key := Key(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
@@ -196,15 +186,11 @@ func TestRecordRunsRefusesTheRunsOfTwoHeads(t *testing.T) {
 	}
 }
 
-// concludedSkipped and concludedFailed are two runs of go-tests on recordRunsHead: the job of the
-// pull_request workflow run, which skipped it, and the same job of a workflow_dispatch run of the
-// head, which failed and has the lower check-run id.
 var (
 	concludedSkipped = recordRunsCheck("go-tests", 300, "completed", "skipped", "2026-11-22T00:05:00Z")
 	concludedFailed  = recordRunsCheck("go-tests", 200, "completed", "failure", "2026-11-22T00:04:00Z")
 )
 
-// recordAll records each run of runs through s's webhook path, in order.
 func recordAll(t *testing.T, s *Store, runs ...contracts.CIObservation) {
 	t.Helper()
 	for _, run := range runs {
@@ -214,9 +200,6 @@ func recordAll(t *testing.T, s *Store, runs ...contracts.CIObservation) {
 	}
 }
 
-// settleRecordRunsHead writes recordRunsHead's record back settled at its own snapshot, its last
-// event a minute before fake's now, so the next write that changes it must re-arm it, and answers
-// the record and its revision.
 func settleRecordRunsHead(t *testing.T, s *Store, fake *clocktest.Fake) (State, uint64) {
 	t.Helper()
 	recorded, _ := recordRunsStored(t, s)

@@ -44,7 +44,6 @@ func TestAScopeTokenGitHubMintedSlowlyIsNotConfirmedWithinItsGrace(t *testing.T)
 		minted := f.mints()
 		return minted, minted >= 1
 	})
-	// GitHub answers the token request MintedGrace and five seconds after the release began.
 	clock.Set(start.Add(requests.MintedGrace + 5*time.Second))
 	close(gate)
 	got := <-done

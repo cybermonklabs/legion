@@ -30,45 +30,34 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// slotsChildEnv carries a row's orders (slotsOrders, as JSON) to the test binary it runs again:
-// set, TestSlotsChild is that child.
 const slotsChildEnv = "TESTDB_SLOTS_CHILD"
 
-// slotsServer is the server name the children of takeSlotsInFD's rows print in their lines; no
-// server is asked anything there.
 const slotsServer = "slots-test:5432"
 
-// slotsOrders is what a child does.
 type slotsOrders struct {
-	Dir                      string // the slot directory of takeSlotsInFD
-	Count                    int    // the slot count of takeSlotsInFD
-	Tests, Processes, Fewest int    // the need of takeSlotsInFD; Processes and Fewest TakeSlots's too
-	Hold                     bool   // once it took, hold the slots until its stdin ends
-	Server                   bool   // TakeSlots on DISPATCH_TEST_DATABASE_URL, in place of takeSlotsInFD on Dir
-	Main                     bool   // MainSlots on DISPATCH_TEST_DATABASE_URL, printing whether the binary may run its tests
-	Umask                    int    // where nonzero, the umask the child sets before its take
-	SwapRoot                 string // where nonempty, open <SwapRoot>/<SwapID> via shareSlotDir, swap it for a symlink, then takeSlotsInFD
+	Dir                      string
+	Count                    int
+	Tests, Processes, Fewest int
+	Hold                     bool
+	Server                   bool
+	Main                     bool
+	Umask                    int
+	SwapRoot                 string
 	SwapID                   string
 	SwapAside                string
 	SwapTarget               string
 }
 
 var (
-	// slotsResult is the line a child prints once its take answers.
-	slotsResult = regexp.MustCompile(`(?m)^testdb-slots-child: took=(\d+) of=(\d+) tests=(\d+) processes=(\d+) copy=(true|false) parallel=(\d+) dir=(.*)$`)
-	// slotsError is the line a child prints where its take answers an error.
-	slotsError = regexp.MustCompile(`(?m)^testdb-slots-child: error: (.*)$`)
-	// slotsLockedAfterError lists the slot files a lock is held on once the take answered an error.
+	slotsResult           = regexp.MustCompile(`(?m)^testdb-slots-child: took=(\d+) of=(\d+) tests=(\d+) processes=(\d+) copy=(true|false) parallel=(\d+) dir=(.*)$`)
+	slotsError            = regexp.MustCompile(`(?m)^testdb-slots-child: error: (.*)$`)
 	slotsLockedAfterError = regexp.MustCompile(`(?m)^testdb-slots-child: locked after the error: (.*)$`)
-	// slotsHolderLine reports one holder read through slotHolders in a child.
-	slotsHolderLine = regexp.MustCompile(`(?m)^testdb-slots-child: holder pid=(\d+) slots=(\d+)$`)
-	waitingLine     = regexp.MustCompile(`(?m)^testdb: waiting for (\d+) of (\d+) test connection slots on (\S+) in (\S+); (.*)$`)
-	tookLine        = regexp.MustCompile(`(?m)^testdb: took (\d+) of (\d+) test connection slots on (\S+) after ([^;\s]+)((?:; .*)?)$`)
-	copyLine        = regexp.MustCompile(`(?m)^testdb: a copy of pid (\d+), which holds slots on (\S+): taking none$`)
-	// mainAnswer is the line a child prints once MainSlots answers.
-	mainAnswer = regexp.MustCompile(`(?m)^testdb-slots-child: may run its tests=(true|false)$`)
-	// nothingListensLine is the take's line where nothing listens at the server.
-	nothingListensLine = regexp.MustCompile(`(?m)^testdb: nothing listens at (\S+) \((.*)\), so this binary takes no test connection slot there$`)
+	slotsHolderLine       = regexp.MustCompile(`(?m)^testdb-slots-child: holder pid=(\d+) slots=(\d+)$`)
+	waitingLine           = regexp.MustCompile(`(?m)^testdb: waiting for (\d+) of (\d+) test connection slots on (\S+) in (\S+); (.*)$`)
+	tookLine              = regexp.MustCompile(`(?m)^testdb: took (\d+) of (\d+) test connection slots on (\S+) after ([^;\s]+)((?:; .*)?)$`)
+	copyLine              = regexp.MustCompile(`(?m)^testdb: a copy of pid (\d+), which holds slots on (\S+): taking none$`)
+	mainAnswer            = regexp.MustCompile(`(?m)^testdb-slots-child: may run its tests=(true|false)$`)
+	nothingListensLine    = regexp.MustCompile(`(?m)^testdb: nothing listens at (\S+) \((.*)\), so this binary takes no test connection slot there$`)
 )
 
 // TestSlotsChild is the child process the slot rows run, and returns at once in any other run. It
@@ -137,7 +126,6 @@ func TestSlotsChild(t *testing.T) {
 		t.FailNow()
 	}
 	if orders.Hold {
-		// A lock held only by a file no variable refers to would go with the file's finalizer.
 		runtime.GC()
 	}
 	fmt.Printf("testdb-slots-child: took=%d of=%d tests=%d processes=%d copy=%t parallel=%s dir=%s\n",
@@ -147,18 +135,11 @@ func TestSlotsChild(t *testing.T) {
 	}
 }
 
-// slotsChild is one run of this test binary as TestSlotsChild: the process cmdtest started, its
-// output read while it writes, and its stdin, whose end tells a holding child to exit.
 type slotsChild struct {
 	*cmdtest.Process
 	stdin io.WriteCloser
 }
 
-// startSlotsChild starts this test binary as TestSlotsChild with orders, args added to its
-// command line and env to its environment, which carries none of SlotHolderEnv, SlotsEnv or
-// SlotsDirEnv of this process. Its -test.timeout is 2m unless args name another, so a child whose
-// take waits when it should not ends at its bound rather than at this test's. The child is killed
-// when the test ends (cmdtest.Start).
 func startSlotsChild(t *testing.T, orders slotsOrders, args []string, env ...string) *slotsChild {
 	t.Helper()
 	raw, err := json.Marshal(orders)
@@ -178,8 +159,6 @@ func startSlotsChild(t *testing.T, orders slotsOrders, args []string, env ...str
 	return &slotsChild{Process: cmdtest.Start(t, "a slots child", cmd), stdin: stdin}
 }
 
-// await waits until the child's output matches re and answers the match, failing t where the child
-// exits without printing it.
 func (c *slotsChild) await(t *testing.T, re *regexp.Regexp, what string) []string {
 	t.Helper()
 	match := testwait.Until(t, what, func() ([]string, bool) {
@@ -199,8 +178,6 @@ func (c *slotsChild) await(t *testing.T, re *regexp.Regexp, what string) []strin
 	return match
 }
 
-// wait waits for the child to exit and answers how it exited, as cmd.Wait would: nil for a
-// success, and otherwise an *exec.ExitError.
 func (c *slotsChild) wait(t *testing.T, what string) error {
 	t.Helper()
 	testwait.Receive(t, what, c.Exited)
@@ -210,8 +187,6 @@ func (c *slotsChild) wait(t *testing.T, what string) error {
 	return nil
 }
 
-// lockedSlots is the slot files of dir a lock is held on right now, by name: those a LOCK_EX|LOCK_NB
-// flock on a new descriptor of fails on.
 func lockedSlots(t *testing.T, dir string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -239,12 +214,10 @@ func lockedSlots(t *testing.T, dir string) []string {
 	return locked
 }
 
-// ownerOf is the line a binary that took slots writes into each: "<pid> <name>\n".
 func ownerOf(pid int) string {
 	return fmt.Sprintf("%d %s\n", pid, filepath.Base(os.Args[0]))
 }
 
-// heldByOne is the waiting line's and the bound's error's text for one binary holding one slot.
 func heldByOne(pid int) string {
 	return fmt.Sprintf("held by pid %d (%s) x1", pid, filepath.Base(os.Args[0]))
 }
@@ -279,9 +252,6 @@ func TestAHolderKilledWithSIGKILLFreesItsSlotToAWaiter(t *testing.T) {
 	})
 }
 
-// waitsForTheOneSlot runs a binary that takes and holds the one slot of a directory, then a second
-// that waits for it, checks the second's waiting line, ends the first with end, and checks that
-// the second then takes the slot and writes itself into it.
 func waitsForTheOneSlot(t *testing.T, end func(first *slotsChild)) {
 	t.Helper()
 	dir := t.TempDir()
@@ -327,10 +297,8 @@ func TestANeedAboveTheCountTakesEverySlotAndLowersTestsAndProcesses(t *testing.T
 		tests, processes string
 		lowered          string
 	}{
-		// need 8+1+8 = 17 of 5: tests 8*4/16 = 2, processes 8*4/16 = 2, below the floor of 3.
 		{"processes held at their floor", slotsOrders{Count: 5, Tests: 8, Processes: 8, Fewest: 3}, "2", "3",
 			"; -test.parallel 8 -> 2; Dispatch processes 8 -> 3"},
-		// need 8+1 = 9 of 3: tests 8*2/8 = 2, which with the harness's slot is the 3 it took.
 		{"no processes", slotsOrders{Count: 3, Tests: 8}, "2", "0", "; -test.parallel 8 -> 2"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -386,7 +354,7 @@ func TestASlotHolderVariableExemptsOnlyACopyOfALiveHolder(t *testing.T) {
 		if err := os.WriteFile(slot, []byte(ownerOf(os.Getpid())), 0o666); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chmod(slot, 0o666); err != nil { // 0666, as a take leaves it, whatever the umask
+		if err := os.Chmod(slot, 0o666); err != nil {
 			t.Fatal(err)
 		}
 		child := startSlotsChild(t, slotsOrders{Dir: dir, Count: 2, Tests: 1}, nil, SlotHolderEnv+"="+strconv.Itoa(os.Getpid()))
@@ -537,8 +505,6 @@ func TestOnlyAServerNothingListensOnLetsABinaryRunWithNoSlot(t *testing.T) {
 		return child, root
 	}
 
-	// ended fails t unless child answered that it may not run its tests, exited with an error, named
-	// the failed connect to host and no server nothing listens at, and made no slot directory.
 	ended := func(t *testing.T, child *slotsChild, root, host string) {
 		t.Helper()
 		answer := child.await(t, mainAnswer, "MainSlots' answer")
@@ -585,7 +551,7 @@ func TestOnlyAServerNothingListensOnLetsABinaryRunWithNoSlot(t *testing.T) {
 		}
 		server, err := url.Parse(admin)
 		if err != nil {
-			t.Fatal("DISPATCH_TEST_DATABASE_URL does not parse") // url.Parse's error quotes the URL
+			t.Fatal("DISPATCH_TEST_DATABASE_URL does not parse")
 		}
 		refusing := url.URL{Scheme: server.Scheme, User: url.User("testdb_no_such_role"), Host: "127.0.0.1:1," + server.Host,
 			Path: "/postgres", RawQuery: server.RawQuery}
@@ -606,7 +572,7 @@ func TestOnlyAServerNothingListensOnLetsABinaryRunWithNoSlot(t *testing.T) {
 				if err != nil {
 					return
 				}
-				_ = conn.(*net.TCPConn).SetLinger(0) // so Close sends a reset
+				_ = conn.(*net.TCPConn).SetLinger(0)
 				_ = conn.Close()
 			}
 		}()
@@ -622,8 +588,6 @@ func TestOnlyAServerNothingListensOnLetsABinaryRunWithNoSlot(t *testing.T) {
 // are not.
 func TestOnlyARefusedOrUnroutedDialIsNothingListening(t *testing.T) {
 	t.Parallel()
-	// op is the error of a TCP call to 127.0.0.1:1 that failed with errno: Go names a dial's syscall
-	// connect, and a read's read.
 	op := func(op string, errno syscall.Errno) *net.OpError {
 		call := op
 		if op == "dial" {
@@ -671,7 +635,7 @@ func TestTakeSlotsReadsTheSlotCountAndDirectoryFromTheServer(t *testing.T) {
 	}
 	server, err := url.Parse(admin)
 	if err != nil {
-		t.Fatal("DISPATCH_TEST_DATABASE_URL does not parse") // url.Parse's error quotes the URL
+		t.Fatal("DISPATCH_TEST_DATABASE_URL does not parse")
 	}
 	ctx := testwait.Context(t)
 	conn, err := pgx.Connect(ctx, WithConnectDeadline(t, admin))
@@ -684,7 +648,7 @@ func TestTakeSlotsReadsTheSlotCountAndDirectoryFromTheServer(t *testing.T) {
 		var value string
 		err := conn.QueryRow(ctx, "show "+name).Scan(&value)
 		if pgErr := (*pgconn.PgError)(nil); name == "reserved_connections" && errors.As(err, &pgErr) && pgErr.Code == "42704" {
-			return 0 // before PostgreSQL 16
+			return 0
 		}
 		if err != nil {
 			t.Fatalf("show %s: %v", name, err)
@@ -769,7 +733,6 @@ func TestTakeSlotsReadsTheSlotCountAndDirectoryFromTheServer(t *testing.T) {
 		tmp := t.TempDir()
 		child := run(t, []string{"-test.parallel=12"}, "TMPDIR="+tmp, SlotsEnv+"=2")
 		result := child.await(t, slotsResult, "the child's take")
-		// need 12+1 = 13 of 2: tests max(1, 12*1/12) = 1.
 		want := []string{"2", "2", "1", "0", "false", "1", filepath.Join(tmp, "dispatch-test-slots", id)}
 		if got := result[1:8]; !slices.Equal(got, want) {
 			t.Fatalf("the child's took, of, tests, processes, copy, -test.parallel, dir are %q, want %q:\n%s", got, want, child.Output.String())
@@ -812,12 +775,10 @@ func TestTakeSlotsMakesTheSlotDirectoryAndFilesSharedByEveryAccount(t *testing.T
 		t.Skip("DISPATCH_TEST_DATABASE_URL must be set to take a server's slots")
 	}
 	const sharedDir = os.ModeDir | os.ModeSticky | 0o777
-	// take starts a child's take of the server's slots under umask 077, with tmp its os.TempDir().
 	take := func(t *testing.T, tmp string) *slotsChild {
 		t.Helper()
 		return startSlotsChild(t, slotsOrders{Server: true, Umask: 0o077}, nil, "TMPDIR="+tmp, "GOMAXPROCS=16")
 	}
-	// took runs a child's take to its exit and answers what it took (slotsResult's match).
 	took := func(t *testing.T, tmp string) []string {
 		t.Helper()
 		child := take(t, tmp)
@@ -868,7 +829,7 @@ func TestTakeSlotsMakesTheSlotDirectoryAndFilesSharedByEveryAccount(t *testing.T
 		if err := os.Mkdir(shared, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chmod(shared, 0o755); err != nil { // 0755 whatever this process's umask
+		if err := os.Chmod(shared, 0o755); err != nil {
 			t.Fatal(err)
 		}
 		took(t, tmp)
@@ -913,7 +874,7 @@ func TestTakeSlotsMakesTheSlotDirectoryAndFilesSharedByEveryAccount(t *testing.T
 		if err := os.WriteFile(target, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chmod(target, 0o600); err != nil { // 0600 whatever this process's umask
+		if err := os.Chmod(target, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Remove(slot); err != nil {
@@ -1320,8 +1281,6 @@ func TestOpenSharedAtOpensExistingFilesWithoutCreateAndRetriesRaces(t *testing.T
 		var modes []uint32
 		wrapped := func(dfd int, name string, flags int, mode uint32) (int, error) {
 			if flags&unix.O_CREAT == 0 {
-				// Another binary made the file and has not yet set its mode: it does so only once
-				// this open has returned and the take has read the mode the file was made with.
 				if err := os.WriteFile(path, nil, 0o644); err != nil {
 					return -1, err
 				}
@@ -1331,8 +1290,6 @@ func TestOpenSharedAtOpensExistingFilesWithoutCreateAndRetriesRaces(t *testing.T
 			}
 			return openat(dfd, name, flags, mode)
 		}
-		// The maker sets the mode just after the first fstat of the opened file has read it, so the
-		// take refuses the file unless it reads the mode again.
 		stated := func(fd int, stat *unix.Stat_t) error {
 			err := fstat(fd, stat)
 			modes = append(modes, uint32(stat.Mode)&0o7777)
@@ -1353,8 +1310,6 @@ func TestOpenSharedAtOpensExistingFilesWithoutCreateAndRetriesRaces(t *testing.T
 		}
 	})
 
-	// planted is slot-0 made at 0666 in a directory of its own, and an openFn whose first refused plain
-	// opens of it fail with EACCES, as an open of another account's file its umask closed does.
 	planted := func(t *testing.T, refused int) (string, int, openatFunc, *int) {
 		t.Helper()
 		dir, dirFD := openTestDir(t)
@@ -1412,7 +1367,7 @@ func TestOpenSharedAtOpensExistingFilesWithoutCreateAndRetriesRaces(t *testing.T
 		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chmod(path, 0o644); err != nil { // 0644 whatever this process's umask
+		if err := os.Chmod(path, 0o644); err != nil {
 			t.Fatal(err)
 		}
 		file, err := openSharedAtWith(dirFD, "slot-0", path, openat, fstat)

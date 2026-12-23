@@ -46,7 +46,6 @@ func TestADiscoveryReadRunsUnderItsAttemptBound(t *testing.T) {
 	}
 }
 
-// recordingArm records each bound and gives each call a deadline an hour out.
 type recordingArm struct {
 	mu    sync.Mutex
 	calls []armCall
@@ -79,9 +78,6 @@ func (r *recordingArm) bounds() []time.Duration {
 	return bounds
 }
 
-// newSilentServer starts a test HTTP server that holds every request until the request context
-// ends or the test finishes. arrived receives as a request reaches it; it holds one report and
-// drops another while that one is unread, so a test that never reads it never holds the server.
 func newSilentServer(t *testing.T) (server *httptest.Server, arrived <-chan struct{}) {
 	t.Helper()
 	release := make(chan struct{})
@@ -265,7 +261,6 @@ func TestACallThroughAnArmedTokenClientEndsAtTheArmsEnd(t *testing.T) {
 			}
 		})
 	}
-	// A transport failure also releases a still-live arm.
 	transport := tokenTimeoutTransport{base: bodyHoldRoundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, io.ErrUnexpectedEOF
 	}), arm: later}

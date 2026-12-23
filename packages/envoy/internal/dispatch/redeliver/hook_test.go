@@ -20,16 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// otherHook is a second App's webhook beside the harness's own: its own delivery log at GitHub,
-// whose attempts take ids the harness's App's never do, and its own App client, whose JWT calls are
-// held and recorded under that App's own scope.
 type otherHook struct {
 	name    string
 	webhook *githubtest.Webhook
 	client  *githubapp.Client
 }
 
-// otherAppID is the other App's numeric ID.
 const otherAppID = 9
 
 func (h *harness) otherHook(name string) *otherHook {
@@ -48,7 +44,6 @@ func (h *harness) otherHook(name string) *otherHook {
 	return &otherHook{name: name, webhook: webhook, client: client}
 }
 
-// sweep runs one sweep of the other hook over the harness's bucket.
 func (o *otherHook) sweep(h *harness, opts redeliver.Options) redeliver.Report {
 	h.t.Helper()
 	sweeper := h.sweeper()
@@ -60,7 +55,6 @@ func (o *otherHook) sweep(h *harness, opts redeliver.Options) redeliver.Report {
 	return report
 }
 
-// record is the record a sweeper of hook keeps of guid, decoded to its members.
 func (h *harness) record(hook, guid string) map[string]any {
 	h.t.Helper()
 	entry, err := h.state.Get(redeliver.RecordKey(hook, guid))
@@ -76,7 +70,6 @@ func (h *harness) record(hook, guid string) map[string]any {
 	return members
 }
 
-// foreign returns the requests of requests that name no attempt of log.
 func foreign(requests []int64, log []githubtest.Delivery) []int64 {
 	own := map[int64]bool{}
 	for _, attempt := range log {
@@ -138,7 +131,6 @@ func TestTwoHooksOverOneBucketNeverTouchEachOthersDeliveries(t *testing.T) {
 			ownSweep()
 		}
 		if turn == 0 {
-			// The limits are judged by the database's clock, which the test's clock does not move.
 			other.webhook.Limit(http.MethodPost, 0, nil)
 			ratelimittest.PassLimits(t, h.database)
 		}

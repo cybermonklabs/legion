@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// sizeRoutesPlan is a plan of tasks a and b, each opening with the attributes attrs gives it.
 func sizeRoutesPlan(a, b string) string {
 	opener := func(id, attrs string) string {
 		if attrs == "" {

@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/lockorderdoc"
 )
 
-// apiPackage is the package whose comment holds the order.
 const apiPackage = "github.com/sjawhar/envoy/internal/dispatch/api"
 
 // A clause the doc comment of (*server).markInboxReadThreads does not hold (the plant, which says

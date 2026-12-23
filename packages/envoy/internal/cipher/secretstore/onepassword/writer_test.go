@@ -444,7 +444,6 @@ func TestAValueWriteThroughOpThatMeetsAnotherWriteSaysItMayHaveUndoneIt(t *testi
 		t.Errorf("the vault holds %+v; want the new value, with the removed tier back, which is what the error says may have happened", items)
 	}
 
-	// Where no other write comes between, the value write answers nothing: one version on.
 	if err := w.Set(ctx, id, "newer"); err != nil {
 		t.Errorf("a value write that met no other write = %v; want nil", err)
 	}

@@ -10,11 +10,8 @@ import (
 	"time"
 )
 
-// epoch is the creation time every test rank counts from.
 var epoch = time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 
-// own is the own rank of key, of the project its key names, at board place board, created minute
-// minutes after epoch.
 func own(key, board string, minute int) Base {
 	project, _, _ := strings.Cut(key, "-")
 	return Base{Issue: key, Project: project, Board: board, CreatedAt: epoch.Add(time.Duration(minute) * time.Minute)}
@@ -87,7 +84,6 @@ func TestCompareRanked(t *testing.T) {
 	}
 }
 
-// buildTestLoaded gives each base an effective rank of its own alone.
 func buildTestLoaded(bases ...Base) Loaded {
 	data := Loaded{ranked: map[string]Ranked{}, readSet: ReadSet{
 		Issues: map[string]int64{"CORE-1": 11}, Projects: map[string]int64{"CORE": 1},
@@ -98,8 +94,6 @@ func buildTestLoaded(bases ...Base) Loaded {
 	return data
 }
 
-// coreBases are seven issues whose board order is CORE-1, CORE-3, CORE-4, CORE-5, CORE-2, CORE-6,
-// CORE-7.
 func coreBases() []Base {
 	return []Base{
 		own("CORE-1", "a", 0), own("CORE-2", "e", 0), own("CORE-3", "b", 0), own("CORE-4", "c", 0),
@@ -113,7 +107,6 @@ var (
 )
 
 func TestBuildAnswer(t *testing.T) {
-	// CORE-6 and CORE-4 hold slots, so every other line key waits for one.
 	waiting := []string{"CORE-1", "CORE-2", "CORE-3", "CORE-5", "CORE-7"}
 	data := buildTestLoaded(coreBases()...)
 	got := BuildAnswer("CORE", coreReturned, coreStarting, []string{"CORE-6", "CORE-4"}, waiting, data)
@@ -315,8 +308,6 @@ func TestBuildAcross(t *testing.T) {
 	}
 }
 
-// wantAcross spells empty explanation arrays, and the empty stack lending, once for expected
-// answers.
 func wantAcross(entries ...OrderEntry) Across {
 	for i := range entries {
 		if entries[i].RankChain == nil {

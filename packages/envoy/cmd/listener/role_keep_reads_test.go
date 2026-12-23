@@ -29,8 +29,6 @@ func TestAKeptCopyWithAnExpectsReplyWordThisBuildDoesNotKnowIsReadAlikeByTheWalk
 	if frame.data == nil {
 		t.Fatal("roleFramesOfEveryShape holds no frame with an expects_reply word this build does not know")
 	}
-	// The test's reads, and the code's reads it hands this context, are bounded by the shared
-	// wait alone.
 	ctx := testwait.Context(t)
 	ack, err := harness.client.JS().Publish(bus.KeptRoleSubject(role), frame.data, natsgo.Context(ctx))
 	if err != nil {

@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipherclient/x509tls_linux_test.go
-//
-// An X.509 external_account credential's exchange presents its certificate to the security token
-// service over TLS, as Google's mTLS endpoint requires, whichever way the credential names its
-// certificate configuration. cloud.google.com/go/auth makes that call on a client of its own that
-// trusts the system's roots alone, so each row mints in a child process of this test binary whose
-// SSL_CERT_FILE names the stand-in's certificate: crypto/x509 reads that variable once, when it
-// first loads the system's roots, and on Linux only, hence this file's name.
-
 package cipherclient
 
 import (
@@ -26,8 +17,6 @@ import (
 	"testing"
 )
 
-// x509ChildCredential and x509ChildIAM carry, to the child, the credential file it mints with and
-// the IAM Credentials stand-in it mints at. The first set makes the test binary the child.
 const (
 	x509ChildCredential = "CIPHERCLIENT_X509_CHILD_CREDENTIAL"
 	x509ChildIAM        = "CIPHERCLIENT_X509_CHILD_IAM"
@@ -121,8 +110,6 @@ func TestAnX509CredentialPresentsItsCertificateToTheTokenService(t *testing.T) {
 	}
 }
 
-// mintAsX509Child is the child's half: one mint with the credential at path, whose token or error
-// it prints on stdout for the parent to read.
 func mintAsX509Child(t *testing.T, path string) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -138,8 +125,6 @@ func mintAsX509Child(t *testing.T, path string) {
 	fmt.Println("minted", token)
 }
 
-// rewriteCertificateSource replaces the certificate block of the credential file at path with
-// certificate.
 func rewriteCertificateSource(t *testing.T, path string, certificate map[string]any) {
 	t.Helper()
 	data, err := os.ReadFile(path)

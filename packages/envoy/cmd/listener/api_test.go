@@ -60,10 +60,6 @@ func (f *fakeStreamInfo) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.St
 	return f.info, f.err
 }
 
-// stalledStreamInfo is a stream-info lookup that never answers until the test ends, like a
-// JetStream API that has stopped responding. It hands each lookup's context over on issued as the
-// lookup is issued: the context nats.go was handed (nats.ContextOpt), whose deadline is what
-// nats.go bounds its own wait for the answer by, or nil for a lookup issued with none.
 type stalledStreamInfo struct {
 	issued  chan context.Context
 	release chan struct{}
@@ -550,8 +546,6 @@ func TestMessageHandlersRejectInvalidEnums(t *testing.T) {
 			field: "expects_reply",
 		},
 		{
-			// true is the one JSON literal the new vocabulary leaves out, and reading the
-			// field raw means it is refused by name rather than as unreadable JSON.
 			name:  "send expects reply true",
 			path:  "/v1/messages/send",
 			body:  `{"target_session":"ses_target","message":"hello","expects_reply":true}`,
@@ -666,10 +660,6 @@ func TestRoleHolderStateIsNamedByEachRoutesAnswer(t *testing.T) {
 			kept.LastSeen != lastSeen || kept.Topic != "notifications.role.reviewer" {
 			t.Fatalf("kept response = %+v, want kept with reason %s, holder %q as %q last seen %d, on the role topic", kept, reason, holder, holderState, lastSeen)
 		}
-		// kept_until is the end of the default hour of the copy the stream stored for this
-		// message, when a walk starts to drop it: read from the
-		// copy itself, which the keep stored before the route answered and which no handover has
-		// moved, since the subtest holds the role's handover guard.
 		item, stored, held := readKeptRoleCopy(t, client, "reviewer")
 		if !held || item.EventID != kept.EventID {
 			t.Fatalf("role reviewer's kept lane holds event %q (any copy: %t), want the copy of event %s the answer kept", item.EventID, held, kept.EventID)
@@ -679,9 +669,7 @@ func TestRoleHolderStateIsNamedByEachRoutesAnswer(t *testing.T) {
 		}
 	}
 	tests := []struct {
-		name string
-		// kept is whether this route keeps a role message it cannot deliver, answering 202,
-		// where the lookup, which has no message to keep, answers its 404.
+		name    string
 		kept    bool
 		request func() *http.Request
 		handler func(*listenerDeps) http.Handler
@@ -717,12 +705,6 @@ func TestRoleHolderStateIsNamedByEachRoutesAnswer(t *testing.T) {
 			registry, sessions := setupSessionsTest(t, nil, nil)
 			deps := withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions})
 			handler := tc.handler(deps)
-			// The publish route's keep hands the role's lane over in a goroutine of its own
-			// (keepForNextHolder), and that handover reads the role's claim and its holder while
-			// this test is changing both, which is the product's business and not that of a test
-			// about what each route answers. The guard one handover of a role takes is held here
-			// for the whole subtest, so every handover the keeps start waits and none resolves a
-			// holder while the test is setting one up.
 			release, held := deps.delivery.roleKeepDrains.hold(context.Background(), "reviewer")
 			if !held {
 				t.Fatalf("take the reviewer role's handover guard")
@@ -767,9 +749,6 @@ func TestRoleHolderStateIsNamedByEachRoutesAnswer(t *testing.T) {
 
 			lapsedRecorder := httptest.NewRecorder()
 			handler.ServeHTTP(lapsedRecorder, tc.request())
-			// A lapsed claim is kept for on the publish route, and the lookup still answers 404:
-			// no resolution releases a claim, so the holder keeps its role, and both answers name
-			// it, its state and when it was last seen (roleKeepable).
 			if tc.kept {
 				assertKept(t, client, lapsedRecorder, "holder_lapsed", "ses_holder", "gone", entry.UpdatedAt)
 			} else {
@@ -790,8 +769,6 @@ func TestRoleHolderStateIsNamedByEachRoutesAnswer(t *testing.T) {
 					t.Fatalf("lapsed response = %+v", lapsed)
 				}
 			}
-			// Nothing but the role reaper releases a claim, so the holder this answer reported
-			// lapsed still holds it: a replacement takes it with a soft claim, or the reaper does.
 			holder, err := registry.RoleHolder("reviewer")
 			if err != nil {
 				t.Fatalf("read the retained claim: %v", err)
@@ -828,56 +805,17 @@ func TestRoleHolderLapsedResponseDoesNotInventLastSeen(t *testing.T) {
 	}
 }
 
-// trailingListeners opens two listeners' stores on one NATS account: claimant, through which a
-// holder registers and claims a role, and observer, whose session cache stops following the session
-// bucket once it is warm. The stopped watcher stands in for one that has not yet delivered what the
-// claimant just wrote: either way the observer's cache answers from what it last applied, while a
-// role claim is read from the role bucket itself. During a rolling deploy the old task is the
-// observer of every claim the replacement accepts.
-// Each listener's interest and role claim caches are waited for (waitForRegistry) before the
-// observer stops following the session bucket, so a route either of them serves reports the
-// session's roles rather than the bus-unavailable 503 an incomplete claims view earns. Both
-// session registries run on one fake clock, as two listeners of one machine do, which stands at
-// the moment they opened (trailingListenersOn names it for a row that stamps or ages a
-// registration), and each listener's interest registry runs on that clock too, so a claim the
-// routes stamp with a registration time is judged on the clock that stamped it. stores go on each
-// interest registry's open after the rig's own, so a test that puts the registries on a clock of
-// its own (store.WithClock) still can. Both delivery configurations (listenerDeps.delivery,
-// withRoleClaimDrain's) run on a second fake that stands still too (trailingListenersOn says how a
-// row moves it).
 func trailingListeners(t *testing.T, stores ...store.OpenOption) (claimant, observer *listenerDeps) {
 	t.Helper()
 	return trailingListenersOn(t, clocktest.New(time.Now()), nil, stores...)
 }
 
-// trailingListenersOn is trailingListeners with both session registries, and by default both
-// interest registries, on sessionClock (session.WithSessionClock, store.WithClock): each session
-// registry stamps a registration with it and judges a session's state by it, so a row that writes
-// a registration into the session bucket itself stamps it from sessionClock, and a row that ages a
-// session moves it. clientOptions go on the one bus client
-// both listeners open their stores over and publish on (setupPublishTestClient), for a rig that
-// opens that client its own way: stillRouteListeners puts its acknowledgement wait on a fake
-// nothing moves.
-//
-// Both listeners' delivery configurations run on one clocktest.Fake made here
-// (listenerDeliveryHandlerConfig.clock), which nothing moves, and so does the durable handler a
-// listener's delivery runs (startListenerDelivery takes d.delivery's clock): a kept-lane handover
-// either listener starts (handOverKeptRole) waits each of its pauses - the busy lane's claim
-// window (bus.KeptRoleClaimWindow) and the widening pause after a walk or a read that failed
-// (roleKeepDrainBackoff) - and bounds each holder and claim read it makes (roleHolderReadTimeout)
-// on that fake, so none of them ends because time passed on the machine. A row whose handover must
-// get past one of those pauses reaches the fake through either listener's configuration
-// (d.delivery.clock.(*clocktest.Fake)), waits for the pause to be armed on it
-// (clocktest.Fake.AwaitArmedAt) and moves it past the pause then.
 func trailingListenersOn(t *testing.T, sessionClock *clocktest.Fake, clientOptions []bus.ConnectOption, stores ...store.OpenOption) (claimant, observer *listenerDeps) {
 	t.Helper()
 	client := setupPublishTestClient(t, clientOptions...)
 	deliveryClock := clocktest.New(time.Now())
 	open := func(name string) *listenerDeps {
 		t.Helper()
-		// The interest registry runs on the session registry's clock, as a listener runs both on
-		// the wall clock, so a claim the routes stamp with a registration time is judged on the
-		// clock that stamped it; stores may still give it a clock of its own.
 		registry, err := store.Open(t.Context(), client.Conn, append([]store.OpenOption{store.WithReplicas(1), store.WithClock(sessionClock.Now)}, stores...)...)
 		if err != nil {
 			t.Fatalf("open the %s's interest registry: %v", name, err)
@@ -888,9 +826,6 @@ func trailingListenersOn(t *testing.T, sessionClock *clocktest.Fake, clientOptio
 			t.Fatalf("open the %s's session registry: %v", name, err)
 		}
 		waitForSessions(t, sessions)
-		// Every listener serves the Legion agent registry's routes, empty until a daemon writes
-		// (main.go's openLegionAgentRegistry); a Dispatch in front of this one asks them for a
-		// session it delivers to, and a registry left nil would panic on that read.
 		agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1))
 		if err != nil {
 			t.Fatalf("open the %s's legion agent registry: %v", name, err)
@@ -904,7 +839,6 @@ func trailingListenersOn(t *testing.T, sessionClock *clocktest.Fake, clientOptio
 	return claimant, observer
 }
 
-// claimRole registers sessionID through d and has it claim role, as a session's plugin does.
 func claimRole(t *testing.T, d *listenerDeps, sessionID, role string) {
 	t.Helper()
 	if err := d.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
@@ -918,25 +852,11 @@ func claimRole(t *testing.T, d *listenerDeps, sessionID, role string) {
 	}
 }
 
-// roleClaimLiveWindow is the live window d's session registry runs with, which POST /v1/roles/set
-// weighs a standing claim's renewal against (store.Registry.ClaimRenewedWithin): read from that
-// registry exactly as the route reads it, so a test ages a claim past the very window the route
-// will judge it by.
 func roleClaimLiveWindow(d *listenerDeps) time.Duration {
 	live, _ := d.sessions.Windows()
 	return live
 }
 
-// ageRoleClaim moves role's stored claim back by age, both the moment it was claimed and the
-// renewal that follows it (store.RoleClaim), as a holder that has stopped answering for its claim
-// leaves it. Nothing frees a claim renewed inside the live window, so a test about a holder that
-// is gone has to age the claim the holder left behind. The age is counted back from the earlier of
-// the wall clock and the claim's own last answer, so the claim reads at least age old wherever that
-// last answer is no later than the clock its registry judges by, as for a claim the claim route
-// stamps with a registration time. A claim a row stamps from the wall clock itself can be ahead of
-// a registry on a still clock, and so can its aged copy. The helper checks the result on the
-// registry's own clock (store.Registry.ClaimRenewedWithin) and fails the test where the claim still
-// reads renewed.
 func ageRoleClaim(t *testing.T, d *listenerDeps, role string, age time.Duration) {
 	t.Helper()
 	roles, err := d.client.JS().KeyValue(bus.RoleClaimBucket)
@@ -980,8 +900,6 @@ func TestARoleClaimWritesTheServingPortOutOfTheClaimantsEntry(t *testing.T) {
 	}
 
 	recorder := httptest.NewRecorder()
-	// withRoleClaimDrain, because a claim that lands hands the role's kept lane to its new
-	// holder (runTakenRoleDrain), which needs the delivery configuration and a bus.
 	deps := withRoleClaimDrain(t, &listenerDeps{client: setupPublishTestClient(t), registry: registry, sessions: sessions})
 	roleSetHandler(deps, "test-machine", logging.New("test")).ServeHTTP(recorder,
 		httptest.NewRequest(http.MethodPost, "/v1/roles/set", strings.NewReader(`{"session_id":"`+sessionID+`","role":"ported-claimant"}`)))
@@ -1091,9 +1009,6 @@ func TestTheRoleReaperWhoseSessionCacheTrailsTheBucketKeepsAFreshClaim(t *testin
 	if err := claimant.sessions.Delete(context.Background(), "ses_gone_holder"); err != nil {
 		t.Fatalf("end ses_gone_holder's session: %v", err)
 	}
-	// The gone holder stopped answering for its claim when its session ended, which the claim's
-	// renewal has to say too: a claim renewed inside the live window is kept whatever the
-	// session bucket has lost.
 	ageRoleClaim(t, claimant, "lapsed-claim", 2*observer.sessions.TTL())
 	live := func(sessionID string) bool {
 		return roleHolderMayBeLive(logging.New("test"), clock.Real(), observer.sessions, sessionID)
@@ -1163,14 +1078,6 @@ func TestTheInterestReaperWhoseSessionCacheTrailsTheBucketKeepsALiveSessionsInte
 	}
 }
 
-// stalledReadKV is a session bucket whose writes land and whose reads it stalls never answer, like
-// a bucket the listener can write through but whose direct get and stream message get have
-// stopped answering for those reads: a direct get waits until the test ends, and a leader read
-// (bus.LeaderReads) until its context ends. stalls decides, for each read as it is about to begin,
-// whether the read is one it stalls. Each read it stalls is named on began as the read starts
-// (stalledRead), so a test knows the read is under way, under the bound its caller armed before
-// it, and can read whether a leader read's context has ended. Any other read is the bucket's own,
-// a leader read through leader, the handle it stands over.
 type stalledReadKV struct {
 	nats.KeyValue
 	leader   bus.KeyValue
@@ -1179,9 +1086,6 @@ type stalledReadKV struct {
 	released <-chan struct{}
 }
 
-// stalledRead is a read stalledReadKV holds, as it begins: the key it reads, and the context a
-// leader read was made under. A direct get takes no context (nats.KeyValue.Get): its caller's
-// bound is bus.BoundedOn's wait around the get, which hands the get nothing, so ctx is nil for it.
 type stalledRead struct {
 	key string
 	ctx context.Context
@@ -1211,19 +1115,6 @@ func (kv stalledReadKV) NewestFromLeader(ctx context.Context, key string) (nats.
 	}
 }
 
-// swapSessionBucket puts the handle sessions' (stopped) watcher hands out behind what wrap
-// returns over it, so every read sessions makes of the session bucket from here on goes through
-// it: a resolution of a role's holder reads the holder's session that way whenever this
-// listener's cache does not hold it (session.SessionRegistry.Refresh), which is how a test
-// counts those reads, fails one, or stalls them all. The field the handle hangs off is the
-// registry's own, so one helper holds the reflection that reaches it and a rename of it breaks
-// here alone. The field is written under the registry's own mutex, which sessionCache.Apply holds
-// while it reads the field (SessionRegistry.following): stopping the watcher first does not wait
-// for an apply already past its generation check, and that apply still reads the field after
-// the swap (review 5911599468 of cybermonklabs/legion#4087 made that interleaving with a delay).
-// delivery is as swapSessionHandle takes it. A write sessions sends under its caller's context
-// goes through the bucket's jetstream handle, so the wrapper's jetstream twin is installed there
-// when it has one (watchHandleFor).
 func swapSessionBucket(t *testing.T, delivery *sessionDelivery, sessions *session.SessionRegistry, wrap func(nats.KeyValue) nats.KeyValue) {
 	t.Helper()
 	swapSessionHandle(t, delivery, sessions, func(old bus.KeyValue) bus.KeyValue {
@@ -1232,16 +1123,6 @@ func swapSessionBucket(t *testing.T, delivery *sessionDelivery, sessions *sessio
 	})
 }
 
-// swapSessionHandle is swapSessionBucket for a test that replaces more than the legacy handle: the
-// jetstream context the bucket's stream is read through (bus.KeyValue.Streams), which the stream
-// leader's reads take, among them.
-//
-// It waits first for every consumer delete delivery runs off a deregistration's goroutine
-// (awaitConsumerDeletes): such a delete reads sessions' handle without the mutex the write below
-// takes (deleteConsumer's leader read, registeredTarget's read of the record), and a stop the test
-// made earlier answered before its delete ended. delivery is the session delivery of the listener
-// whose routes read sessions, nil for a test that holds a registry and no listener; one with no
-// session consumers starts no delete, and the wait returns at once.
 func swapSessionHandle(t *testing.T, delivery *sessionDelivery, sessions *session.SessionRegistry, swap func(bus.KeyValue) bus.KeyValue) {
 	t.Helper()
 	awaitConsumerDeletes(t, delivery, "the session registry's bucket handle is swapped")
@@ -1250,8 +1131,6 @@ func swapSessionHandle(t *testing.T, delivery *sessionDelivery, sessions *sessio
 	watcher := reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem()
 	swapped := swap(watcher.Interface().(*kvwatch.Watcher).KV())
 	replacement := reflect.ValueOf(kvwatch.New("session registry", swapped, discardingCache{}))
-	// The cast below trusts the field's type, so the type is checked first: a sync.Mutex there
-	// would compile, and RWMutex.Lock would write past it into the next field.
 	muField := registry.FieldByName("mu")
 	if muField.Type() != reflect.TypeOf(sync.RWMutex{}) {
 		t.Fatalf("session.SessionRegistry.mu is %s, want sync.RWMutex: swapSessionBucket locks it as one", muField.Type())
@@ -1262,19 +1141,11 @@ func swapSessionHandle(t *testing.T, delivery *sessionDelivery, sessions *sessio
 	mu.Unlock()
 }
 
-// stallSessionReads makes bucket reads of sessions stall until the test ends, keeping its writes:
-// the reads of keys, or every read when keys names none. A read that does not answer must take
-// nothing from a role holder. It returns each read it stalls as that read begins (stalledRead),
-// for a test that moves its clock past a read's bound only once the read is under way. delivery
-// is as swapSessionHandle takes it.
 func stallSessionReads(t *testing.T, delivery *sessionDelivery, sessions *session.SessionRegistry, keys ...string) *testwait.Stream[stalledRead] {
 	t.Helper()
 	return stallSessionReadsWhen(t, delivery, sessions, func(read stalledRead) bool { return len(keys) == 0 || slices.Contains(keys, read.key) })
 }
 
-// stallSessionReadsWhen is stallSessionReads for the reads stalls reports true for, asked of each
-// read as it is about to begin, for a test whose stall turns on more than the key: which read of
-// a key it is, or whether it is a direct get (a stalledRead with no context).
 func stallSessionReadsWhen(t *testing.T, delivery *sessionDelivery, sessions *session.SessionRegistry, stalls func(stalledRead) bool) *testwait.Stream[stalledRead] {
 	t.Helper()
 	released := make(chan struct{})
@@ -1287,8 +1158,6 @@ func stallSessionReadsWhen(t *testing.T, delivery *sessionDelivery, sessions *se
 	return began
 }
 
-// serveOnItsOwn serves request with handler on a goroutine of its own and hands its answer over,
-// for a request whose answer waits on a clock the test moves once the request is under way.
 func serveOnItsOwn(handler http.Handler, request *http.Request) <-chan *httptest.ResponseRecorder {
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -1299,26 +1168,11 @@ func serveOnItsOwn(handler http.Handler, request *http.Request) <-chan *httptest
 	return answered
 }
 
-// sessionRead is the read of a session's record that a caller of pastStalledRead turns on, which
-// decides what of that read's own end the stalled bucket can show.
 type sessionRead int
 
 const (
-	// directGet is session.SessionRegistry.Refresh, a direct get. nats.go's KV Get takes no
-	// context: the caller's bound is bus.BoundedOn's wait around the get, and nothing that ends
-	// with that bound reaches the bucket, so no read of the stalled bucket can show which clock
-	// ended the read. The answer that comes once the fake passed the bound is all the row reads.
 	directGet sessionRead = iota
-	// leaderRead is session.SessionRegistry.RefreshFromLeader under a caller's context that
-	// reports a deadline (a route's clock.WithShownTimeout): the read's bound is then the fake's
-	// own deadline context (clock.WithShownDeadline returns it as it is), which the fake ends
-	// inline in Advance, so it has ended once Advance returns.
 	leaderRead
-	// backgroundLeaderRead is RefreshFromLeader under a caller's context that reports no deadline,
-	// a reaper's context.Background() (sessionMayBeLive): clock.WithShownDeadline wraps the fake's
-	// deadline context in a deadline context of the context package's, on the wall clock, whose end
-	// the context package passes on from the fake's on a goroutine of its own. Whether it has ended
-	// right after Advance is a race, so pastStalledRead reads only that the read is a leader read.
 	backgroundLeaderRead
 )
 
@@ -1333,18 +1187,6 @@ func (r sessionRead) String() string {
 	}
 }
 
-// pastStalledRead waits until the read of sessionID's session the stall holds has begun (began,
-// from stallSessionReads) and its bound is armed on fake at exactly roleHolderReadTimeout past
-// the fake's present, the moment fake was made at and has stood at since: the caller moves fake
-// no further before this call. read is the read the caller's row turns on, and the read the stall
-// holds must be of that kind: a direct get, which hands the bucket no context, or a leader read,
-// which hands it its own. It fails if what answers on answered has answered while that read is
-// held, then moves fake past the bound, which ends the read as its caller's bound does. A
-// leaderRead's context has ended once that move returns, since the fake ends its own deadline
-// contexts inline in Advance: one still running is held by a bound other than its caller's on
-// fake, a timer of the wall clock's among them, which the answer that comes later would not tell
-// apart. It returns what answers then. what names the call that answers. A read the row
-// makes itself, rather than one stallSessionReads holds, names itself on began as it begins.
 func pastStalledRead[T any](t *testing.T, fake *clocktest.Fake, began *testwait.Stream[stalledRead], sessionID string, read sessionRead, answered <-chan T, what string) T {
 	t.Helper()
 	start := fake.Now()
@@ -1365,8 +1207,6 @@ func pastStalledRead[T any](t *testing.T, fake *clocktest.Fake, began *testwait.
 	return testwait.Receive(t, what+" to answer once the bound of the read of "+sessionID+"'s session passed", answered)
 }
 
-// discardingCache is a kvwatch.Cache that keeps nothing: stallSessionReads's watcher never starts,
-// and only its handle is read.
 type discardingCache struct{}
 
 func (discardingCache) Apply(kvwatch.Entry, kvwatch.Read) {}
@@ -1444,16 +1284,11 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 		harness := newListenerDeliveryHarness(t)
 		claimant := &listenerDeps{client: harness.client, registry: harness.registry, delivery: &harness.config}
 		var err error
-		// The claimant is another listener of the harness's machine, so it stamps on the harness's
-		// session clock.
 		if claimant.sessions, err = session.OpenSessionRegistry(t.Context(), harness.client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(harness.sessionClock.Now)); err != nil {
 			t.Fatalf("open the claimant's session registry: %v", err)
 		}
 		harness.sessions.StopWatch()
 		claimRole(t, claimant, "ses_holder", "unread")
-		// The claim hands the role's kept lane to its holder on a goroutine of its own
-		// (startHandover), which reads ses_holder's session through the harness's registry too:
-		// it has ended before the stall, so the one read the stall holds is the role lane's.
 		awaitKeptHandoversIdle(t, &harness.config, "unread")
 		began := stallSessionReads(t, nil, harness.sessions, "ses_holder")
 		fake := clocktest.New(time.Now())
@@ -1505,8 +1340,6 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 		}
 		swept := make(chan sweepAnswer, 1)
 		go func() {
-			// A live window of zero so the claim's own renewal keeps nothing here: what must
-			// keep it is the session bucket the reaper cannot read.
 			sweep, err := observer.registry.ReapRoleClaims(context.Background(), live, observer.sessions.TTL(), 0)
 			swept <- sweepAnswer{sweep: sweep, err: err}
 		}()
@@ -1520,14 +1353,6 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 	})
 	t.Run("a resolution's read of its holder", func(t *testing.T) {
 		t.Parallel()
-		// holderRecord is the holder read of every resolution through roleHolderSessions and
-		// cachedThenLeaderHolderSessions, the lookup's and the role delivery's among them. Its
-		// read here is one of the row's own: it hands over the context holderRecord gives it on
-		// began, as a leader read that stallSessionReads holds does, and holds until that
-		// context ends, as a bucket that stopped answering would. The registry holds no entry
-		// for ses_holder, so its cache shows it nothing live and holderRecord reads.
-		// The caller's context reports a deadline (clock.WithShownTimeout on the fake), so the
-		// read's bound is the fake's own deadline context, which the fake ends inline in Advance.
 		_, sessions := setupSessionsTest(t, nil, nil)
 		fake := clocktest.New(time.Now())
 		ctx, cancel := clock.WithShownTimeout(fake, t.Context(), time.Hour)
@@ -1594,10 +1419,6 @@ func TestPublishHandler_ReportsRoleHolderOnlyWhenLive(t *testing.T) {
 		if !kept.Kept || kept.KeptReason != "unclaimed" || kept.Holder != "" {
 			t.Fatalf("kept answer = %+v, want kept with reason unclaimed and no holder", kept)
 		}
-		// The keep hands the role's lane over on a goroutine of its own (startHandover), which
-		// publishes on the route's connection too: once it has ended, the route and its handover
-		// have made every publish they make, and a marker on each probe's own connection, the
-		// route's (nothingHeardBefore), reaches the probe after any of them.
 		awaitKeptHandoversIdle(t, state.delivery, "unheld")
 		nothingHeardBefore(t, roleProbe, "an unheld role message on the role topic")
 		nothingHeardBefore(t, exceptionProbe, "an unheld-role exception")
@@ -1748,10 +1569,6 @@ func TestRoleClaimRestoresWhileHolderIsLiveAndDropsAfterTTL(t *testing.T) {
 	if ttl := restoredSessions.TTL(); ttl != sessionTTL {
 		t.Fatalf("restored session TTL = %s, want the bucket's %s", ttl, sessionTTL)
 	}
-	// The grace a restored claim's holder gets to register again is the live window, the window
-	// that makes a session live to every other reader, and no longer the bucket's maximum age,
-	// which a deployment raises past the gone horizon for reasons that have nothing to do with
-	// how long a restarted listener waits for a holder.
 	live, _ := restoredSessions.Windows()
 	elapsed.Store(int64(live))
 	if response := get(); response.Code != http.StatusNotFound {
@@ -1815,8 +1632,6 @@ func TestRoleSetHandlerSoftClaim(t *testing.T) {
 	})
 
 	t.Run("dead holder is superseded", func(t *testing.T) {
-		// ses_live's session entry ages out at the session bucket's maximum age; here it is
-		// deleted, which is what the listener observes either way.
 		if err := sessions.Delete(context.Background(), "ses_live"); err != nil {
 			t.Fatalf("expire holder session: %v", err)
 		}
@@ -1842,11 +1657,6 @@ func TestRoleSetHandlerSoftClaim(t *testing.T) {
 	})
 
 	t.Run("a live predecessor of the claimant's own client instance gives up the role", func(t *testing.T) {
-		// ses_resumer holds the role and is still live (a fork's parent keeps
-		// heartbeating). The forked child runs inside the same client instance
-		// - one Oh My Pi Envoy extension instance, one Claude Code
-		// channel-server process - and names it as its predecessor, so the
-		// role is the same conversation's and passes to the child.
 		const instance = "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a"
 		for _, id := range []string{"ses_resumer", "ses_fork_child"} {
 			if err := sessions.Put(id, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, ClientInstanceID: instance}); err != nil {
@@ -1864,8 +1674,6 @@ func TestRoleSetHandlerSoftClaim(t *testing.T) {
 	})
 
 	t.Run("a live holder that is not the declared predecessor is still refused", func(t *testing.T) {
-		// ses_resumer now resumes its own transcript, which still records the
-		// role, but the live child holds it and ses_resumer continues nobody.
 		rec := post(`{"session_id":"ses_resumer","role":"sre","soft":true,"previous_session_id":"ses_heir"}`)
 		if rec.Code != http.StatusConflict {
 			t.Fatalf("status = %d, want 409; body = %s", rec.Code, rec.Body.String())
@@ -1877,9 +1685,6 @@ func TestRoleSetHandlerSoftClaim(t *testing.T) {
 	})
 
 	t.Run("a holder no session can register as is superseded", func(t *testing.T) {
-		// ses:bad is outside nats.go's key alphabet, so no session registers under it, and its
-		// interest can be neither read nor written (bus.ErrInvalidKey). An earlier build's
-		// bare-string claim, or a direct bucket write, can still name it as the holder.
 		roles, err := client.JS().KeyValue(bus.RoleClaimBucket)
 		if err != nil {
 			t.Fatalf("open the role bucket: %v", err)
@@ -1898,9 +1703,6 @@ func TestRoleSetHandlerSoftClaim(t *testing.T) {
 	})
 }
 
-// registerInstance registers sessionID through sessions as its client instance's plugin does, with
-// the client instance id that instance mints at its own start (empty for a client predating the
-// field).
 func registerInstance(t *testing.T, sessions *session.SessionRegistry, sessionID, instanceID string) {
 	t.Helper()
 	if err := sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, ClientInstanceID: instanceID}); err != nil {
@@ -1927,7 +1729,6 @@ func TestRoleSetHandlerSoftClaimPredecessorInstance(t *testing.T) {
 		otherInstance    = "9b8a7c6d5e4f3a2b9b8a7c6d5e4f3a2b"
 	)
 	claimant, observer := trailingListeners(t)
-	// route is POST /v1/roles/set on d, through a handler whose log is the row's own.
 	route := func(d *listenerDeps) (*logtest.Buffer, func(body string) *httptest.ResponseRecorder) {
 		logs := &logtest.Buffer{}
 		handler := roleSetHandler(d, "test-machine", logging.NewWithWriter("test", logs))
@@ -1954,9 +1755,6 @@ func TestRoleSetHandlerSoftClaimPredecessorInstance(t *testing.T) {
 
 	t.Run("a live predecessor of another client instance keeps the role", func(t *testing.T) {
 		t.Parallel()
-		// The predecessor is another process entirely, whose session id this claimant knows: a
-		// resumed transcript records it, and the role must not follow the id out of its own
-		// instance.
 		const pred, claimer, role = "ses_pred_live_elsewhere", "ses_claimant_live_elsewhere", "sre-live-elsewhere"
 		_, post := route(claimant)
 		registerInstance(t, claimant.sessions, pred, otherInstance)
@@ -1973,9 +1771,6 @@ func TestRoleSetHandlerSoftClaimPredecessorInstance(t *testing.T) {
 
 	t.Run("a predecessor with no registry entry gives up the role", func(t *testing.T) {
 		t.Parallel()
-		// The predecessor's process is gone: its entry has left the session bucket (aged out at
-		// the bucket's maximum age, deleted here), and its role is the resumed session's to take
-		// whatever instance that predecessor ran in.
 		const pred, claimer, role = "ses_pred_gone", "ses_claimant_after_gone", "sre-gone"
 		_, post := route(claimant)
 		registerInstance(t, claimant.sessions, pred, otherInstance)
@@ -1995,10 +1790,6 @@ func TestRoleSetHandlerSoftClaimPredecessorInstance(t *testing.T) {
 
 	t.Run("a claim from the process that holds the role keeps it", func(t *testing.T) {
 		t.Parallel()
-		// The holder's own process re-claims its role and names a predecessor of another
-		// instance. The predecessor rule is never reached: the role is held under this
-		// claimant's own session id, by the very process making the claim, so the route
-		// decides on that claim alone.
 		const holder, other, role = "ses_holder_own_process", "ses_other_own_process", "sre-own-process"
 		_, post := route(claimant)
 		registerInstance(t, claimant.sessions, holder, claimantInstance)
@@ -2015,11 +1806,6 @@ func TestRoleSetHandlerSoftClaimPredecessorInstance(t *testing.T) {
 
 	t.Run("a live predecessor gives the role up to the process the request states", func(t *testing.T) {
 		t.Parallel()
-		// The claimant states its own process rather than leaving the route to read it from
-		// its registration, and the predecessor belongs to that same process: the role
-		// follows it, and the takeover is not the logged one, since neither side is
-		// unidentified. The claimant's registration carries no instance at all, so this is
-		// the stated id deciding and not the stored one.
 		const pred, claimer, role = "ses_pred_stated_process", "ses_claimant_stated_process", "sre-stated-process"
 		logs, post := route(claimant)
 		registerInstance(t, claimant.sessions, pred, claimantInstance)
@@ -2056,9 +1842,6 @@ func TestRoleSetHandlerSoftClaimPredecessorInstance(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			// A client predating the field names no instance, and must still recover its own
-			// role rather than be stranded by the new rule; the listener logs the takeover with both
-			// session ids, since this is the one it cannot tell from another instance's.
 			logs, post := route(claimant)
 			registerInstance(t, claimant.sessions, tc.pred, tc.predecessorInstance)
 			claim(t, post, fmt.Sprintf(`{"session_id":%q,"role":%q}`, tc.pred, tc.role))
@@ -2079,11 +1862,6 @@ func TestRoleSetHandlerSoftClaimPredecessorInstance(t *testing.T) {
 
 	t.Run("a claim leaves the claimant's stored client instance id as it found it", func(t *testing.T) {
 		t.Parallel()
-		// The claim refreshes the claimant's registration, and that refresh must leave the id the
-		// next soft claim's predecessor rule reads: a claim that cleared it would demote every
-		// later claim. The instance the request states is not written there either, whatever it
-		// names: one registration per session id is a non-goal, and a second process claiming
-		// under this id must leave the registration of the process that registered it alone.
 		const claimer, role = "ses_claimant_keeps_instance", "sre-keeps-instance"
 		_, post := route(claimant)
 		registerInstance(t, claimant.sessions, claimer, claimantInstance)
@@ -2099,11 +1877,7 @@ func TestRoleSetHandlerSoftClaimPredecessorInstance(t *testing.T) {
 
 	t.Run("a predecessor whose entry cannot be read keeps the role", func(t *testing.T) {
 		t.Parallel()
-		// A read that does not answer takes nothing from a holder, predecessor or not: the claim
-		// is the bus-unavailable 503 naming the predecessor's read, once that read's bound has
-		// passed on the route's clock. Only the predecessor's reads stall, so the claimant's own
-		// reads answer and the read that ends the claim is the one this row is about.
-		claimant, observer := trailingListeners(t) // a pair of its own, whose observer the row stalls
+		claimant, observer := trailingListeners(t)
 		claimRole(t, claimant, "ses_pred", "unread-predecessor")
 		registerInstance(t, observer.sessions, "ses_claimant", claimantInstance)
 		began := stallSessionReads(t, observer.consumers, observer.sessions, "ses_pred")
@@ -2123,10 +1897,6 @@ func TestRoleSetHandlerSoftClaimPredecessorInstance(t *testing.T) {
 
 	t.Run("a cached predecessor entry the bucket has replaced does not decide", func(t *testing.T) {
 		t.Parallel()
-		// The observer's cache still holds an entry of the instance the claimant belongs to,
-		// while the bucket's entry says the predecessor now runs in another one. The cache trails
-		// the bucket, so it cannot be what decides: the bucket's entry is read, and the live
-		// predecessor keeps the role.
 		const pred, claimer, role = "ses_pred_replaced", "ses_claimant_of_replaced", "contested-instance"
 		claimRole(t, claimant, pred, role)
 		registerInstance(t, observer.sessions, pred, claimantInstance)
@@ -2362,8 +2132,6 @@ func TestUnwiredRepositoryWarningSkipsWildcardRepositorySegment(t *testing.T) {
 	}
 }
 
-// subscribeWarnings registers the topics for one session through subscribeHandler and returns the
-// warnings its answer carries.
 func subscribeWarnings(t *testing.T, state *listenerDeps, topics ...string) []string {
 	t.Helper()
 	body := consumerRegistration("ses_subscriber", "e", topics...)
@@ -2559,8 +2327,6 @@ func TestSubscribeHandlerDoesNotBlockOnUnwiredRepositoryCheck(t *testing.T) {
 		t.Fatal("the stream-info lookup was issued on a context that reports no deadline, which nats.go waits out on a bound of its own")
 	}
 	fake.AwaitArmedAt(t, "the unwired-repository check's bound, unwiredRepositoryWarningTimeout on the subscribe route's clock", start.Add(unwiredRepositoryWarningTimeout))
-	// The lookup never answers, so the handler can only respond by abandoning it at the check's
-	// own bound, which has not passed yet.
 	select {
 	case recorder := <-answered:
 		t.Fatalf("subscribe answered %d %s while its stream-info lookup was held, before the check's bound passed", recorder.Code, recorder.Body.String())
@@ -2615,8 +2381,6 @@ func TestSubscribeHandlerFailsWhenSessionRegistryPutFails(t *testing.T) {
 	}`))
 	subscribeHandler(state, "test-machine", logging.New("test")).ServeHTTP(recorder, request)
 
-	// A put on a closed connection did not answer, so it is the bus-unavailable 503 a caller retries,
-	// still naming the session registry.
 	if recorder.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503; body = %s", recorder.Code, recorder.Body.String())
 	}
@@ -2848,8 +2612,6 @@ func TestSessionsHandlerReportsTheMachineLabelWhereARegistrationNamedOne(t *test
 	}
 }
 
-// exampleTmuxPlace is the place the listener's tmux tests register, all ten members named so
-// that a member dropped on the way to an answer shows up as a changed value.
 func exampleTmuxPlace() *session.TmuxPlace {
 	return &session.TmuxPlace{
 		Socket:      "/tmp/tmux-1000/default",
@@ -3100,8 +2862,6 @@ func TestTheSenderStampReadsATitleTheCacheMissedThroughToTheBucket(t *testing.T)
 		t.Run(route.name, func(t *testing.T) {
 			t.Parallel()
 			client := setupPublishTestClient(t)
-			// The writing listener and this one judge the senders on one fake clock, as two
-			// listeners of one machine do.
 			sessionClock := clocktest.New(time.Now())
 			registry, sessions := setupSessionsTestAt(t, testnats.URL(t), sessionClock, nil, []string{target})
 			sessions.EndWatch(testwait.Context(t))
@@ -3228,8 +2988,6 @@ func TestTheMessageRoutesAnswerExpectsReplyInTheRequestsOwnDialect(t *testing.T)
 	state := &listenerDeps{client: client, registry: registry, sessions: sessions}
 	const topic = "notifications.team.example-team.expects-reply-dialect"
 	for _, tc := range []struct {
-		// wantAnswer and wantBus are the expects_reply bytes the answer and the envelope on the
-		// bus carry, and the empty string is neither word nor literal: it is the field absent.
 		name, path, body, subject, wantAnswer, wantBus string
 	}{
 		{
@@ -3281,9 +3039,6 @@ func TestTheMessageRoutesAnswerExpectsReplyInTheRequestsOwnDialect(t *testing.T)
 			wantBus:    `"optional"`,
 		},
 		{
-			// The escaped spelling of "none" is the one input that tells the two answers apart:
-			// echoing the request's own bytes writes these very bytes back, while re-marshalling
-			// the envelope would write the literal false. The bus gets the parsed value, false.
 			name:       "a publish writing the escaped spelling of the old none",
 			path:       "/v1/messages/publish",
 			body:       `{"topic":"` + topic + `","message":"hello","expects_reply":"\u006eone"}`,
@@ -3292,9 +3047,6 @@ func TestTheMessageRoutesAnswerExpectsReplyInTheRequestsOwnDialect(t *testing.T)
 			wantBus:    `false`,
 		},
 		{
-			// A request that wrote null said nothing about a reply, and an answer that wrote
-			// null back would be refused by the EnvelopeSchema of a plugin whose expects_reply
-			// is the three-word enum, so the answer omits the field, as the envelope does.
 			name:       "a publish writing null",
 			path:       "/v1/messages/publish",
 			body:       `{"topic":"` + topic + `","message":"hello","expects_reply":null}`,
@@ -3336,9 +3088,6 @@ func TestTheMessageRoutesAnswerExpectsReplyInTheRequestsOwnDialect(t *testing.T)
 	}
 }
 
-// rawJSONField reads one top-level field of document exactly as it is written there, escapes and
-// all, and answers the empty string for a document with no such key - which no value can be
-// mistaken for, since the empty string is not JSON.
 func rawJSONField(t *testing.T, document []byte, name string) string {
 	t.Helper()
 	var fields map[string]json.RawMessage
@@ -3348,8 +3097,6 @@ func rawJSONField(t *testing.T, document []byte, name string) string {
 	return string(fields[name])
 }
 
-// quotedOrAbsent names what rawJSONField read in a failure, so the absent field reads as a word
-// rather than as nothing at all.
 func quotedOrAbsent(raw string) string {
 	if raw == "" {
 		return "no expects_reply key"
@@ -3392,8 +3139,6 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheBusIsAskedWhateverIsLeftOfTheD
 		{"a send to a stopped session", "/v1/messages/send", map[string]string{"target_session": stopped}},
 	}
 	conn := rig.harness.client.Conn
-	// request serves one request through the rig's routes and answers it with how many messages
-	// the listener's connection sent while the route ran.
 	request := func(ctx context.Context, path string, fields map[string]string, message string) (*httptest.ResponseRecorder, uint64) {
 		body := map[string]string{"source": "agent", "message": message}
 		maps.Copy(body, fields)
@@ -3458,7 +3203,6 @@ func TestV1RoutesAnswerAKeyNATSWouldRefuseWith4xx(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
-	// ses_live, the claimant of a long role, stays live on a clock that stands still.
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(clocktest.New(time.Now()).Now))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
@@ -3497,8 +3241,6 @@ func TestV1RoutesAnswerAKeyNATSWouldRefuseWith4xx(t *testing.T) {
 		{"read the entry of a session id outside the key alphabet", http.MethodGet, "/v1/registry/ses:bad", "", http.StatusBadRequest},
 		{"read a role outside the key alphabet", http.MethodGet, "/v1/roles/bad:role", "", http.StatusBadRequest},
 		{"publish to a role outside the key alphabet", http.MethodPost, "/v1/messages/publish", `{"topic":"notifications.role.bad:role","message":"hi"}`, http.StatusBadRequest},
-		// The Legion agent registry bounds and checks every name it keys before NATS sees it, so
-		// each is its 400 naming the field.
 		{"read a long legion agent's entry", http.MethodGet, "/v1/legion/agents/sessions/" + long, "", http.StatusBadRequest},
 		{"record a long legion agent", http.MethodPut, "/v1/legion/agents/sessions/" + long, legionEntry(long, "INFRA-1", "tester", "2026-10-26T03:15:00Z"), http.StatusBadRequest},
 		{"record a batch holding a long legion agent", http.MethodPut, "/v1/legion/agents", `{"entries":[` + legionEntry(long, "INFRA-1", "tester", "2026-10-26T03:15:00Z") + `]}`, http.StatusBadRequest},
@@ -3516,9 +3258,6 @@ func TestV1RoutesAnswerAKeyNATSWouldRefuseWith4xx(t *testing.T) {
 			if recorder.Code != tc.want {
 				t.Fatalf("status = %d, want %d; body = %.300s", recorder.Code, tc.want, recorder.Body.String())
 			}
-			// A server that refuses a line closes the connection once it has read it, before it
-			// reads the PING a flush sends after it: a flush answered on this connection proves the
-			// request left it up, where a read of its state alone could come before the close.
 			flushCtx, cancel := clock.WithShownDeadline(testwait.Context(t))
 			defer cancel()
 			if err := client.Conn.FlushWithContext(flushCtx); err != nil || !client.Conn.IsConnected() {
@@ -3716,8 +3455,6 @@ func TestPublishHandler_RefusesAChosenKeyOnADispatchEnvelope(t *testing.T) {
 	if err := client.Conn.Flush(); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
-	// publish is one POST /v1/messages/publish of body, from Dispatch's own verified principal
-	// where asDispatch is set, as the API auth hands such a request to the route.
 	publish := func(asDispatch bool, body string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(body))
 		if asDispatch {
@@ -3770,9 +3507,6 @@ func TestPublishHandler_RefusesAChosenKeyOnADispatchEnvelope(t *testing.T) {
 	}
 	waitForKeptRoleMessage(t, client, control, answer.EventID)
 
-	// The re-send goes out on the route's connection, the one probe listens on, after the
-	// refusals, so the first message the probe hears is the re-send: a message a refused publish
-	// put on that connection would reach the probe before it.
 	const resend = `{"topic":"` + topic + `","source":"agent","message":"a re-send","dedupe_key":"dispatch-1000"}`
 	recorder := publish(false, resend)
 	if recorder.Code != http.StatusOK {
@@ -3849,7 +3583,6 @@ func TestSendHandler_KeysASendByAgentSendDedupeKey(t *testing.T) {
 func TestRegisterV1Routes_UnknownRouteReturnsJSONError(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
-	// No known route is requested, so no store is read.
 	registerV1Routes(mux, &listenerDeps{}, "test-machine", logging.New("test"))
 
 	for _, path := range []string{"/v1", "/v1/not-a-route"} {
@@ -3888,8 +3621,6 @@ func TestSendHandler_ReportsAJetStreamDuplicate(t *testing.T) {
 	state := &listenerDeps{client: client, registry: registry, sessions: sessions}
 	useDispatchPrincipal(state, rigDispatchPrincipal)
 
-	// sendAs is one send of body from principal, as the API auth hands the route a request whose
-	// credential proved it, or from no principal where principal is empty.
 	sendAs := func(t *testing.T, principal, body string) listenerwire.SendResponse {
 		t.Helper()
 		request := readingKeyTaken(httptest.NewRequest(http.MethodPost, "/v1/messages/send", strings.NewReader(body)))
@@ -3929,15 +3660,11 @@ func TestSendHandler_ReportsAJetStreamDuplicate(t *testing.T) {
 		t.Fatalf("a duplicate names event %s, want the copy the stream holds, the first send's %s: %+v", second.EventID, first.EventID, second)
 	}
 
-	// The control: a different key is not a duplicate, so the flag is not simply what every
-	// send after the first answers.
 	fresh := dispatchSends(t, `{"target_session":"ses_target","source":"dispatch","message":"ship it","idempotency_key":"message-dup:btw"}`)
 	if fresh.Duplicate {
 		t.Fatalf("a different idempotency key must not answer duplicate: %+v", fresh)
 	}
 
-	// An agent-sourced send under a key its caller chose is stored under the message id of its
-	// dedupe key, so the stream recognises a repeat as it does a minted key's.
 	const agentSend = `{"target_session":"ses_target","source":"agent","message":"ship it","idempotency_key":"agent-dup:steer"}`
 	agentFirst := send(t, agentSend)
 	if agentFirst.Duplicate {
@@ -3947,8 +3674,6 @@ func TestSendHandler_ReportsAJetStreamDuplicate(t *testing.T) {
 		t.Fatalf("a repeat of an agent-sourced send under its caller's own key must answer duplicate with the first send's event %s: %+v", agentFirst.EventID, repeated)
 	}
 
-	// The shared transport mints a UUID idempotency key once per message and re-sends under it only
-	// when the answer to a send that landed was lost, so that key names its event.
 	const transportSend = `{"target_session":"ses_target","source":"agent","message":"ship it","idempotency_key":"3f2a9c1e-5b7d-4e8f-9a0b-1c2d3e4f5a6b"}`
 	if first := send(t, transportSend); first.Duplicate {
 		t.Fatalf("first transport send reported a duplicate; the stream held nothing")
@@ -4146,8 +3871,6 @@ func TestSubscribeHandlerLogsTheRegistrationsHostAndClientInstance(t *testing.T)
 // control that the log read is the route's.
 func TestSubscribeHandlerLogsNoLineForARegistrationTheEdgeRefuses(t *testing.T) {
 	t.Parallel()
-	// The rig serves PRIV whatever ENVOY_EDGE_PROJECTS says (edgeTestProjects reads it), since a
-	// listener in no edge mode takes the topic and answers 200.
 	rig := newEdgeRigServing(t, []string{"PRIV"})
 	const sessionID = "ses_edge_refused_line"
 	token := rig.personToken(sessionID, "PRIV")
@@ -4238,9 +3961,6 @@ func TestSessionRoutesReportEachSessionsDeliveryMode(t *testing.T) {
 func TestSubscribeHandlerKeepsAnUncapturedNotificationTopicAndWarns(t *testing.T) {
 	t.Parallel()
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	// withRoleClaimDrain, because the last registration names a role lane, and a registration
-	// that makes its session live again hands it the kept lane of each role its row names
-	// (runKeptRoleDrain), claimed or not.
 	deps := withRoleClaimDrain(t, onStillClock(&listenerDeps{client: setupPublishTestClient(t), registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}, clocktest.New(time.Now())))
 	handler := subscribeHandler(deps, "test-machine", logging.New("test"))
 	subscribe := func(t *testing.T, sessionID string, topics ...string) *httptest.ResponseRecorder {
@@ -4300,8 +4020,6 @@ func TestSubscribeHandlerKeepsAnUncapturedNotificationTopicAndWarns(t *testing.T
 	if err := json.NewDecoder(recorder.Body).Decode(&answer); err != nil {
 		t.Fatalf("decode the answer: %v", err)
 	}
-	// The role lane in its old form earns a warning of its own (store.Registry.LegacyTopicWarnings),
-	// so the check is on the warnings that name team.bridge.>: one, in the filter's words.
 	var named []string
 	for _, warning := range answer.Warnings {
 		if strings.HasPrefix(warning, "team.bridge.> ") {
@@ -4357,18 +4075,11 @@ func TestSubscribeHandlerNamesThePrivateRuleBeforeTheUncapturedOne(t *testing.T)
 	}
 }
 
-// interestSession is the session the three registration tests below register topics for, and
-// interestIssueTopic a Dispatch issue topic it follows.
 const (
 	interestSession    = "ses_interests"
 	interestIssueTopic = "notifications.dispatch.issue.KEY-1.>"
 )
 
-// interestRig is a listener's /v1 routes over the test's own notification stream, with topics
-// already registered for interestSession. The routes carry the delivery configuration a kept-lane
-// handover runs on (withRoleClaimDrain), as main's do: a registration that makes its session live
-// again hands it the kept lane of each role whose claim record it read for that session
-// (runKeptRoleDrain).
 type interestRig struct {
 	deps *listenerDeps
 	mux  *http.ServeMux
@@ -4384,14 +4095,11 @@ func newInterestRig(t *testing.T, topics ...string) *interestRig {
 	return &interestRig{deps: deps, mux: mux}
 }
 
-// interestSubscribeAnswer is the part of a /v1/interests/subscribe answer these tests read.
 type interestSubscribeAnswer struct {
 	Topics   []string `json:"topics"`
 	Warnings []string `json:"warnings"`
 }
 
-// subscribeInterest registers topics for interestSession through /v1/interests/subscribe, requires
-// a 200, and returns the answer.
 func subscribeInterest(t *testing.T, mux *http.ServeMux, topics []string) interestSubscribeAnswer {
 	t.Helper()
 	body, err := json.Marshal(listenerwire.SubscribeRequest{SessionID: interestSession, Topics: topics, SelfSubscribed: true,
@@ -4425,9 +4133,6 @@ func TestInterestSubscribeStoresOnlyTopicsThatCannotReachAnotherSessionsInbox(t 
 	if want := []string{own, interestIssueTopic}; !slices.Equal(answer.Topics, want) {
 		t.Fatalf("answered topics = %v, want %v", answer.Topics, want)
 	}
-	// One warning names each refused topic, in order; the last names the issue topic the caller
-	// gave in the old form with its new form (store.Registry.LegacyTopicWarnings), which this
-	// registration stored as written.
 	if len(answer.Warnings) != len(refused)+1 {
 		t.Fatalf("warnings = %q, want one naming each of %v and one naming %s's new form", answer.Warnings, refused, interestIssueTopic)
 	}
@@ -4467,7 +4172,6 @@ func TestInterestSubscribeLeavesOutEveryPrivateStreamSubject(t *testing.T) {
 	}
 	answer := subscribeInterest(t, rig.mux, append([]string{githubTopic, teamTopic, own}, refused...))
 
-	// Stored topics are kept sorted.
 	want := []string{own, githubTopic, teamTopic}
 	if !slices.Equal(answer.Topics, want) {
 		t.Fatalf("answered topics = %v, want %v", answer.Topics, want)
@@ -4479,8 +4183,6 @@ func TestInterestSubscribeLeavesOutEveryPrivateStreamSubject(t *testing.T) {
 	if !slices.Equal(stored.Topics, want) {
 		t.Fatalf("stored topics = %v, want %v", stored.Topics, want)
 	}
-	// The GitHub topic may draw its own unwired-repository warning; only the ones left out are
-	// named as not registered.
 	notRegistered := make([]string, 0, len(refused))
 	for _, warning := range answer.Warnings {
 		if topic, _, found := strings.Cut(warning, " was not registered"); found {
@@ -4613,8 +4315,6 @@ func TestInterestSubscribeLeavesAControllerEveryPrivateSubjectButItsOwnLane(t *t
 	if !slices.Equal(stored.Topics, want) {
 		t.Fatalf("stored topics = %v, want %v", stored.Topics, want)
 	}
-	// The fan-out is asked for the literal subjects a message can be published on; the two
-	// wildcards above are topics a registration names, never subjects.
 	for _, subject := range []string{"notifications.legion.OTHER.controller", other, bus.ExceptionTopicPrefix + own} {
 		if matched := rig.deps.registry.Match("test-machine", subject); len(matched) != 0 {
 			t.Fatalf("Match(%s) = %v, want no session", subject, matched)
@@ -4660,8 +4360,6 @@ func TestInterestSubscribeCleansAStoredRowOfTopicsReachingPrivateStreamSubjects(
 	}
 }
 
-// sessionEntryRoute asks d's per-session route for sessionID, as a caller holding a session id and
-// about to address it does.
 func sessionEntryRoute(t *testing.T, d *listenerDeps, sessionID string) *httptest.ResponseRecorder {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -4669,7 +4367,6 @@ func sessionEntryRoute(t *testing.T, d *listenerDeps, sessionID string) *httptes
 	return recorder
 }
 
-// decodeSessionInfo reads the route's or the list's view of one session.
 func decodeSessionInfo(t *testing.T, recorder *httptest.ResponseRecorder) listenerwire.SessionInfo {
 	t.Helper()
 	var info listenerwire.SessionInfo
@@ -4729,11 +4426,6 @@ func TestSessionEntryRouteAnswers404OnlyForAGoneRecord(t *testing.T) {
 		t.Fatalf("GET /v1/registry/ses_gone for a session that never registered: status %d %s, want 404",
 			gone.Code, gone.Body.String())
 	}
-	// A session no record was ever held for has no last registration to name, so the body carries
-	// the error and the state alone, and the error says that this listener cannot name the time
-	// (noLiveSession) — after the prefix, which stays exact. The body is spelt out rather than
-	// built from contracts.NoLiveSession, so a change to the constant, which changes the wire,
-	// fails here.
 	const want = `{"error":"no live session ses_gone; this listener does not know when it last registered","state":"gone"}`
 	if body := strings.TrimSpace(gone.Body.String()); body != want {
 		t.Fatalf("body = %s, want exactly %s, whose error Dispatch classifies a delivery failure on", body, want)
@@ -4872,10 +4564,6 @@ func TestSessionEntryRouteRefusesANonGETMethod(t *testing.T) {
 	}
 }
 
-// registrationViewRoute asks d's per-session route for sessionID under view=registration, as the
-// Legion daemon's clean stop of a dead role's session asks it before it deletes that
-// registration (ReadSessionRegistration, packages/daemon/internal/notify/notify.go). It states
-// no include, since that selector decides nothing under this view.
 func registrationViewRoute(t *testing.T, d *listenerDeps, sessionID string) *httptest.ResponseRecorder {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -4884,8 +4572,6 @@ func registrationViewRoute(t *testing.T, d *listenerDeps, sessionID string) *htt
 	return recorder
 }
 
-// decodeRegistrationView reads the answer the registration view writes, which is a shape of its
-// own (listenerwire.SessionRegistration) and not the full answer's row.
 func decodeRegistrationView(t *testing.T, recorder *httptest.ResponseRecorder) listenerwire.SessionRegistration {
 	t.Helper()
 	var answer listenerwire.SessionRegistration
@@ -4895,11 +4581,6 @@ func decodeRegistrationView(t *testing.T, recorder *httptest.ResponseRecorder) l
 	return answer
 }
 
-// registrationViewDeps opens one listener's stores over the test bus, with both caches waited
-// for, and answers its deps. The two tests below each break one of the reads the full answer
-// makes and the registration view does not - the role claim view, and the session's interest
-// record - so each needs a registry of its own to break and the bus client behind it to write
-// the record with.
 func registrationViewDeps(t *testing.T) *listenerDeps {
 	t.Helper()
 	client := setupPublishTestClient(t)
@@ -4909,7 +4590,6 @@ func registrationViewDeps(t *testing.T) *listenerDeps {
 	}
 	t.Cleanup(registry.StopWatch)
 	waitForRegistry(t, registry)
-	// Each row reads its session live on a clock that stands still, however long it takes.
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(clocktest.New(time.Now()).Now))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
@@ -5047,8 +4727,6 @@ func TestSessionEntryRouteUnderTheRegistrationViewAnswersEveryRecordTheBucketHol
 		MachineID: "test-machine", Dir: "/test/stopped", SelfSubscribed: true, ClientInstanceID: instance,
 	})
 
-	// Past the live window and inside the gone horizon: the full answer asked without include is
-	// the 404 it has always been, and the registration view answers the record.
 	now.advance(90 * time.Second)
 	if refused := sessionEntryRoute(t, d, "ses_stopped"); refused.Code != http.StatusNotFound {
 		t.Fatalf("GET /v1/registry/ses_stopped without include: status %d %s, want the 404 this view is asked instead of",
@@ -5065,8 +4743,6 @@ func TestSessionEntryRouteUnderTheRegistrationViewAnswersEveryRecordTheBucketHol
 			got, instance, stoppedAt)
 	}
 
-	// Past the gone horizon the record still stands in the bucket, and this view answers it: a
-	// registration no state filter would show is exactly the one a stop is owed for.
 	now.advance(2 * time.Minute)
 	gone := registrationViewRoute(t, d, "ses_stopped")
 	if gone.Code != http.StatusOK {
@@ -5184,11 +4860,6 @@ func TestSendsToAnUnresponsiveRecipientAreCountedOnlyWhenStored(t *testing.T) {
 		}
 		return "0"
 	}
-	// source dispatch makes the key name an upstream event, which is what earns the publish a
-	// Nats-Msg-Id and so lets the stream recognise the repeat below as the duplicate it is
-	// (contracts.DedupeKeyNamesTheUpstreamEvent). Each send is Dispatch's, from its own verified
-	// principal, the one caller whose send may carry that source, the last one too, through a
-	// listener whose client is stopped, so that its refusal is the bus's and not the source's.
 	useDispatchPrincipal(d, rigDispatchPrincipal)
 	body := fmt.Sprintf(`{"target_session":%q,"source":"dispatch","source_session":"ses_sender","message":"stored for you","idempotency_key":"counted-1"}`, target)
 	send := func(through *listenerDeps) *httptest.ResponseRecorder {
@@ -5241,8 +4912,6 @@ type noInterestRecordFixture struct {
 	AfterThisChange map[string]json.RawMessage `json:"after_this_change"`
 }
 
-// readNoInterestRecordFixture reads that fixture from the contracts package, the path every other
-// fixture in this file is read by.
 func readNoInterestRecordFixture(t *testing.T) noInterestRecordFixture {
 	t.Helper()
 	raw, err := os.ReadFile("../../../contracts/fixtures/envoy-session-no-interests.json")
@@ -5259,7 +4928,6 @@ func readNoInterestRecordFixture(t *testing.T) noInterestRecordFixture {
 	return fixture
 }
 
-// rowSessionID is the session_id a row names.
 func rowSessionID(t *testing.T, row map[string]json.RawMessage) string {
 	t.Helper()
 	var sessionID string
@@ -5269,12 +4937,6 @@ func rowSessionID(t *testing.T, row map[string]json.RawMessage) string {
 	return sessionID
 }
 
-// seedNoInterestRecordSession registers the session the fixture's after row describes, and writes
-// no interest record for it: a session with no record is the state under test, so the entry is
-// written here rather than through setupSessionsTest's live list, which would give it that
-// helper's own machine id and directory instead of the fixture's. Every field of the entry is
-// seeded from the row, but not its state: the listener judges it when it answers, from the
-// registration time Put stamps (session.StateOf), so a session written here is live.
 func seedNoInterestRecordSession(t *testing.T, sessions *session.SessionRegistry, row map[string]json.RawMessage) string {
 	t.Helper()
 	var listed session.ListEntry
@@ -5291,15 +4953,8 @@ func seedNoInterestRecordSession(t *testing.T, sessions *session.SessionRegistry
 	return listed.SessionID
 }
 
-// noInterestRecordClockKeys are the two values the listener takes from the clock, so the fixture
-// cannot state them: they are checked as integers equal to each other, never against the row.
 var noInterestRecordClockKeys = map[string]bool{"updated_at": true, "last_seen": true}
 
-// compareNoInterestRecordRow holds got, the listener's row decoded key by key, to want, the
-// fixture's row: the same keys, no key more and no key less, and for each key but the two clock
-// keys the same JSON bytes, so a null and an empty list are different answers. The clock keys must
-// still be present on both sides, and are only required to be integers equal to each other. what
-// names the route in every failure it reports.
 func compareNoInterestRecordRow(t *testing.T, what string, got, want map[string]json.RawMessage) {
 	t.Helper()
 	for key := range got {
@@ -5333,8 +4988,6 @@ func compareNoInterestRecordRow(t *testing.T, what string, got, want map[string]
 	}
 }
 
-// compactNoInterestRecordJSON is one value's bytes with its formatting removed, so two values are
-// compared as JSON and not as whitespace.
 func compactNoInterestRecordJSON(t *testing.T, value json.RawMessage) string {
 	t.Helper()
 	var buffer bytes.Buffer
@@ -5396,9 +5049,6 @@ func TestSessionEntryRouteForASessionWithNoInterestRecordMatchesTheFixture(t *te
 	compareNoInterestRecordRow(t, "GET /v1/registry/"+sessionID, row, fixture.AfterThisChange)
 }
 
-// admissionRefusalRig is the message routes over the in-process server as main wires them for
-// Dispatch, its principal principal, for the rows that hold a refusal of a request's own fields
-// ahead of the routes' size checks; it returns the rig and the server's max payload.
 func admissionRefusalRig(t *testing.T, principal string) (*sessionConsumerRig, int) {
 	t.Helper()
 	rig := newSessionConsumerRig(t)
@@ -5407,9 +5057,6 @@ func admissionRefusalRig(t *testing.T, principal string) (*sessionConsumerRig, i
 	return rig, int(rig.harness.client.Conn.MaxPayload())
 }
 
-// requireRefusedBeforeSize fails the test unless answer is the refusal of field with status, and
-// discloses no size: neither the max payload nor a relay frame, which the routes' size checks name
-// (bus.MessageTooLargeError), and nothing stored, stored being the stream's count before the call.
 func requireRefusedBeforeSize(t *testing.T, client *bus.Client, answer *httptest.ResponseRecorder, status int, field string, stored uint64) {
 	t.Helper()
 	requireFieldRefusal(t, answer, status, field)
@@ -5457,10 +5104,8 @@ func TestInvalidMessageFieldsAreRefusedBeforeTheSizeCheck(t *testing.T) {
 	type refusal struct {
 		name, path, field string
 		fields            map[string]any
-		// dispatch sends the request under Dispatch's verified principal, and bound under a
-		// broker token proving another session than the one the body names.
-		dispatch, bound bool
-		status          int
+		dispatch, bound   bool
+		status            int
 	}
 	for _, step := range []struct {
 		name string

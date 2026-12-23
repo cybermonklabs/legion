@@ -6,7 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// Two Dispatch sign-ins of one person, by the launcher credential each one's approval minted.
 const (
 	firstSignIn  = "6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d11"
 	secondSignIn = "6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d12"

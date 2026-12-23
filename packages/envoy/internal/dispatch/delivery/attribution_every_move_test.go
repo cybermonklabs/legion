@@ -10,17 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A pull request's issue is its head row's (pull_request_heads.issue_key), and its delivery row
-// (delivery_pull_requests.issue_key) follows it: every move of that issue appends
-// issue.pull_request_attribution_changed on the issue it left and on the issue it reached, in the
-// transaction that moves it, whichever writer moves it. The writers are the head write
-// (UpsertPullRequestHead), which reads GitHub, and the reconcile's database-only pass
-// (AttributePullRequests), which reads the stored inputs again whenever Dispatch changes what they
-// name: a link added or removed, a reparent, a project's default repository. The pull requests
-// here are merged pull requests of acme/gadgets (seedFirstSourceIssues names the issues).
-
-// everyMove is one test's merged pull requests: their database, the broker every writer appends
-// through, and GitHub as the fake answers it.
 type everyMove struct {
 	t      *testing.T
 	ctx    context.Context
@@ -39,10 +28,6 @@ func newEveryMove(t *testing.T) *everyMove {
 	}
 }
 
-// merge stores pull as merged pull request number the way the merge stores it: the head row read
-// from GitHub through the broker, which appends the event that first credits it, and the delivery
-// row completed from the same answer, credited to the issue the head row holds. GitHub answers
-// from pull as it stands at each read.
 func (m *everyMove) merge(number int, pull *firstSourcePull) {
 	m.t.Helper()
 	pull.merged = true
@@ -52,8 +37,6 @@ func (m *everyMove) merge(number int, pull *firstSourcePull) {
 	storeFirstSourceDelivery(m.t, m.ctx, m.pool, number, *pull, head)
 }
 
-// refresh reads pull request number from GitHub and writes its head row, as the reconcile's
-// refresh does.
 func (m *everyMove) refresh(number int) {
 	m.t.Helper()
 	if err := NewAttributor().RefreshPullRequestHead(m.ctx, m.pool, m.fake.newTestClient(), m.broker, nil, "acme/gadgets", number, time.Now()); err != nil {
@@ -61,8 +44,6 @@ func (m *everyMove) refresh(number int) {
 	}
 }
 
-// heads runs the reconcile's head pass: each row a write left unread, and each a rule older than
-// this build's judged, read from GitHub (reconcilePullRequestHeads).
 func (m *everyMove) heads() {
 	m.t.Helper()
 	if err := NewReconcile(m.pool, m.fake.newTestClient(), m.broker, NewAttributor()).reconcilePullRequestHeads(m.ctx, time.Now()); err != nil {
@@ -70,7 +51,6 @@ func (m *everyMove) heads() {
 	}
 }
 
-// backfill runs the reconcile's backfill of unread attribution inputs (reconcileAttributionInputs).
 func (m *everyMove) backfill() {
 	m.t.Helper()
 	if err := NewReconcile(m.pool, m.fake.newTestClient(), m.broker, NewAttributor()).reconcileAttributionInputs(m.ctx); err != nil {
@@ -78,7 +58,6 @@ func (m *everyMove) backfill() {
 	}
 }
 
-// stored runs the reconcile's database-only pass over the stored rows (AttributePullRequests).
 func (m *everyMove) stored() {
 	m.t.Helper()
 	if _, err := NewAttributor().AttributePullRequests(m.ctx, m.pool, m.broker, AttributionResolveBatch); err != nil {
@@ -86,8 +65,6 @@ func (m *everyMove) stored() {
 	}
 }
 
-// pass runs one reconcile pass's three attribution steps in the order runOnce runs them: the head
-// pass, the backfill of unread inputs, then the database-only pass.
 func (m *everyMove) pass() {
 	m.t.Helper()
 	m.heads()
@@ -95,8 +72,6 @@ func (m *everyMove) pass() {
 	m.stored()
 }
 
-// link adds a GitHub link to issue, as an issue write does, and leaves unread the head row of the
-// pull request whose own URL it is, as the issue write does after its commit.
 func (m *everyMove) link(issue, url string) {
 	m.t.Helper()
 	if _, err := m.pool.Exec(m.ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github')`, issue, url); err != nil {
@@ -107,7 +82,6 @@ func (m *everyMove) link(issue, url string) {
 	}
 }
 
-// unlink removes that link, as an issue write does.
 func (m *everyMove) unlink(issue, url string) {
 	m.t.Helper()
 	if _, err := m.pool.Exec(m.ctx, `delete from issue_external_links where issue_key = $1 and url = $2`, issue, url); err != nil {
@@ -118,8 +92,6 @@ func (m *everyMove) unlink(issue, url string) {
 	}
 }
 
-// credited is the issue pull request number's head row and its delivery row credit ("" for
-// nobody), after the step named step; they must agree.
 func (m *everyMove) credited(number int, step, want string) {
 	m.t.Helper()
 	head := creditedTo(readHead(m.t, m.ctx, m.pool, "acme/gadgets", number).IssueKey)
@@ -132,7 +104,6 @@ func (m *everyMove) credited(number int, step, want string) {
 	}
 }
 
-// moves is how many attribution events each of the three issues carries.
 func (m *everyMove) moves() map[string]int {
 	m.t.Helper()
 	counts := map[string]int{}
@@ -142,8 +113,6 @@ func (m *everyMove) moves() map[string]int {
 	return counts
 }
 
-// moved fails the test unless the newest event on each of from and to (where not "") is the move
-// of pull request number from from to to, decided by source, and each issue carries want events.
 func (m *everyMove) moved(step string, number int, from, to string, source attributionSource, want map[string]int) {
 	m.t.Helper()
 	if got := m.moves(); !sameCounts(got, want) {
@@ -295,8 +264,6 @@ func TestARuleRejudgeAppendsItsMoveOnce(t *testing.T) {
 			commits: []string{"Do the work"}, merged: true,
 		}
 		serveFirstSourcePull(t, m.fake, tc.number, &pull)
-		// The row as the older rule left it: credited to the issue the body mentions, though the
-		// branch, which this rule ranks above the body, names the issue it belongs to.
 		read := time.Now().Add(-time.Hour)
 		head := PullRequestHead{
 			Repo: "acme/gadgets", Number: tc.number, HeadSHA: firstSourceHead(tc.number), HeadRef: pull.branch, BaseRef: "main",
@@ -343,8 +310,6 @@ func TestTheDeliveryRowFollowsAHeadWritesMove(t *testing.T) {
 		map[string]int{m.issues.bystander: 2, m.issues.own: 1})
 }
 
-// reparentOwn makes issues.own a child of parent (nil for a root) after making sure GDGT-649
-// names acme/elsewhere as its repository, so a child of it resolves there and not to acme/gadgets.
 func (m *everyMove) reparentOwn(parent *string) {
 	m.t.Helper()
 	elsewhere := seedGadgetsIssue(m.t, m.ctx, m.pool, 649)
@@ -391,8 +356,6 @@ func TestAMoveOfAPullRequestWithNoHeadRowIsRecordedFromItsDeliveryRow(t *testing
 	delivery("the reparent back", m.issues.own)
 	m.moved("the reparent back", number, "", m.issues.own, sourceBranch, map[string]int{m.issues.own: 2})
 
-	// GitHub now names the body's trailer and a branch of no issue: the first head row's read
-	// credits the bystander, and the move is from the issue the delivery row holds.
 	pull.branch, pull.body = "topic", "Dispatch: "+m.issues.bystander
 	serveFirstSourcePull(t, m.fake, number, pull)
 	m.refresh(number)

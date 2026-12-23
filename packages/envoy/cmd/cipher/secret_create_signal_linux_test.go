@@ -537,8 +537,6 @@ func TestCreateSignalWaitsOnAnAddUntilItsTimeRunsOut(t *testing.T) {
 	if strings.Contains(out, "CALL DeleteSecret") {
 		t.Fatalf("output %q; want no delete after an add whose answer was lost", out)
 	}
-	// The add arrived with the deadline on each store call, an hour, less the time it took to reach
-	// the store.
 	_, after, found := strings.Cut(out, "DEADLINE AddSecretVersion ")
 	left, err := time.ParseDuration(strings.TrimSpace(strings.SplitN(after, "\n", 2)[0]))
 	if !found || err != nil || left <= 59*time.Minute || left > time.Hour {
@@ -582,7 +580,6 @@ func TestCreateSecondSignalEndsAtOnceNamingWhatMayStay(t *testing.T) {
 				_ = p.stdin.Close()
 				p.waitFor(row.hung)
 				p.signal(row.first)
-				// The second goes only once the process has the first, so the two cannot merge.
 				p.waitFor("SIGNALLED " + signalNoun(row.first))
 			} else {
 				p.signal(row.first)
@@ -615,8 +612,6 @@ func TestCreateSignalInheritedIgnoredStaysIgnored(t *testing.T) {
 			env, file := createStoreEnv(t, store)
 			p := startCreate(t, exec.Command("bash", "-c", `trap '' HUP INT; exec "$0" -test.run='^TestCreateSignalHelper$'`, os.Args[0]), env...)
 			p.waitFor("READING")
-			// The create's watch on the signals is in place by the read: a signal it watched would
-			// have a handler of its own and be ignored no longer.
 			pid := p.cmd.Process.Pid
 			for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGINT} {
 				if !ignores(t, pid, sig) || catches(t, pid, sig) {

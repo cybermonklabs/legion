@@ -38,8 +38,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// unsetOAuthToken removes the token for the test and checks that cleanup restores it.
-// Failures report only lengths, never the token.
 func unsetOAuthToken(t *testing.T) {
 	t.Helper()
 	want, wanted := os.LookupEnv("GOOGLE_OAUTH_ACCESS_TOKEN")
@@ -58,8 +56,6 @@ func unsetOAuthToken(t *testing.T) {
 }
 
 func TestGCPCheck(t *testing.T) {
-	// The date is printed as the AWS store prints DeletedDate, whose format TestAWSCheck pins;
-	// time.Local is left alone, since the gRPC client's goroutines read it.
 	expires := time.Unix(1759190400, 500_000_000)
 	seedValue, _ := testnats.User(t)
 	metadataOnly := []string{"GetSecret", "GetSecretVersion"}
@@ -70,14 +66,11 @@ func TestGCPCheck(t *testing.T) {
 		calls []string
 	}{
 		{"absent", func(f *fakeGCP) *fakeGCP { f.exists = false; return f }, gcpSecret + ": absent", []string{"GetSecret"}},
-		// Secret Manager deletes a secret, with every version, when its expire_time comes.
 		{"set to expire", func(f *fakeGCP) *fakeGCP { f.expireAt = &expires; return f.with(seedValue, enabled) },
 			gcpSecret + ": present, scheduled for deletion (" + pythonDate(expires, time.Local) + ")", []string{"GetSecret"}},
 		{"no versions", func(f *fakeGCP) *fakeGCP { return f }, gcpSecret + ": present; latest: no", metadataOnly},
 		{"enabled", func(f *fakeGCP) *fakeGCP { return f.with(seedValue, disabled).with(seedValue, enabled) },
 			gcpSecret + ": present; latest: yes (version 2)", metadataOnly},
-		// versions/latest names the newest version whatever its state, so an enabled older version
-		// does not make the secret's default readable.
 		{"disabled", func(f *fakeGCP) *fakeGCP { return f.with(seedValue, enabled).with(seedValue, disabled) },
 			gcpSecret + ": present; latest: version 2 is DISABLED", metadataOnly},
 		{"destroyed", func(f *fakeGCP) *fakeGCP { return f.with(seedValue, enabled).with("", destroyed) },
@@ -146,7 +139,7 @@ func TestGCPOverlappingGenerateRunsLeaveTheFirstSeedServed(t *testing.T) {
 	seedA, keyA := testnats.User(t)
 	f := newFakeGCP(t)
 	f.landing = &gcpVersion{value: seedA, state: enabled}
-	f.landsAfter = "AccessSecretVersion 1" // B's last check before its write
+	f.landsAfter = "AccessSecretVersion 1"
 	serveGCP(t, f)
 	code, out, errs := runGCP(t, f, "generate")
 	require.Equal(t, 2, code, errs)
@@ -171,9 +164,6 @@ func TestGCPGenerateRefusesBeforeWriting(t *testing.T) {
 		want  string
 		lists int
 	}{
-		// Describe's read of latest names the newest version whatever its state: generate refuses
-		// on it before it lists, so neither eventually consistent read alone lets a write through.
-		// A destroyed version holds no value, but a client may have read the seed it held.
 		{"a destroyed version", func(f *fakeGCP) *fakeGCP { return f.with("", destroyed) },
 			"already holds version 1, which latest names though it is DESTROYED", 0},
 		{"a disabled version", func(f *fakeGCP) *fakeGCP { return f.with(seedValue, disabled) },
@@ -182,14 +172,10 @@ func TestGCPGenerateRefusesBeforeWriting(t *testing.T) {
 			f.unlisted = 1
 			return f.with(seedValue, enabled)
 		}, "already serves version 1 by default (latest)", 0},
-		// The listing counts what latest does not name yet, destroyed versions included, across
-		// every page.
 		{"a destroyed version only the listing shows", func(f *fakeGCP) *fakeGCP {
 			f.unnamed = 1
 			return f.with("", destroyed)
 		}, "already holds 1 version(s)", 1},
-		// latest and the listing are eventually consistent, and can both lag behind a version the
-		// secret holds; reading version 1 by number cannot, and finds it in any state.
 		{"a version neither latest nor the listing shows", func(f *fakeGCP) *fakeGCP {
 			f.unlisted, f.unnamed = 1, 1
 			return f.with(seedValue, enabled)
@@ -272,8 +258,6 @@ func TestGCPGenerateAfterItsWrite(t *testing.T) {
 			f.lateWriter = &gcpVersion{value: theirs, state: enabled}
 			return f
 		}, "error after writing: version 1 was written, but " + gcpSecret + " serves version 2 by default: another writer raced this one"},
-		// An access by number is strongly consistent with the add, so the write's own read-back
-		// reads version 1 that way, before latest and the listing are asked about another writer.
 		{"reading version 1 back fails", func(f *fakeGCP) *fakeGCP {
 			f.failAfterAdd = map[string]codes.Code{"AccessSecretVersion 1": codes.PermissionDenied}
 			return f
@@ -286,7 +270,6 @@ func TestGCPGenerateAfterItsWrite(t *testing.T) {
 			return f
 		}, "error after writing: version 1 was written, but reading it back failed: access-secret-version " + gcpLatestOf +
 			" failed: PermissionDenied"},
-		// latest names a version it will not serve: a failure, not a store still catching up.
 		{"another writer's disabled version is latest at the read-back", func(f *fakeGCP) *fakeGCP {
 			f.lateWriter = &gcpVersion{value: theirs, state: disabled}
 			return f
@@ -334,7 +317,7 @@ func TestGCPGenerateCallsAFailedWriteUnknownNotRefused(t *testing.T) {
 func TestGCPOverlappingGenerateRunsWhoseReadsBothPrecedeBothAdds(t *testing.T) {
 	seedA, keyA := testnats.User(t)
 	f := newFakeGCP(t)
-	f.earlyWriter = &gcpVersion{value: seedA, state: enabled} // A's add lands between B's read and B's add
+	f.earlyWriter = &gcpVersion{value: seedA, state: enabled}
 	serveGCP(t, f)
 	code, out, errs := runGCP(t, f, "generate")
 	require.Equal(t, 1, code, errs)
@@ -387,8 +370,8 @@ func TestGCPGenerateWaitsForTheStoreToShowItsWrite(t *testing.T) {
 		require.Empty(t, errs)
 		require.Equal(t, "public key: "+publicKeyOfSeed(t, f.versions[0].value)+"\nversion id: 1\n", out)
 		require.Equal(t, slices.Concat(before, []string{
-			"ListSecretVersions", "AccessSecretVersion 1", "AccessSecretVersion", // the listing leaves the write out, latest is not found yet
-			"ListSecretVersions", "AccessSecretVersion", // nor now
+			"ListSecretVersions", "AccessSecretVersion 1", "AccessSecretVersion",
+			"ListSecretVersions", "AccessSecretVersion",
 			"ListSecretVersions", "AccessSecretVersion",
 		}), f.recorded())
 	})
@@ -448,9 +431,6 @@ func TestGCPVerify(t *testing.T) {
 			require.Equal(t, []string{"GetSecret", "GetSecretVersion"}, f.recorded(), "verify reads no value of a version Secret Manager does not serve")
 		})
 	}
-	// The newest version can stop being served after GetSecretVersion reported it: here a disabled
-	// version lands just before AccessSecretVersion reads, which Secret Manager then refuses, and the
-	// store names that version with one more GetSecretVersion.
 	t.Run("a latest version disabled between describe and access", func(t *testing.T) {
 		f := newFakeGCP(t).with(seedValue, enabled)
 		f.lateWriter = &gcpVersion{value: seedValue, state: disabled}
@@ -594,8 +574,6 @@ func TestGCPRefusesASeedInItsConfiguration(t *testing.T) {
 			func(s string) string { return "https://secretmanager.googleapis.com/" + percentEncoded(s) }},
 		{"a seed percent-encoded in an endpoint's query", "SECRET_MANAGER_ENDPOINT",
 			func(s string) string { return "https://secretmanager.googleapis.com/?k=" + percentEncoded(s) }},
-		// A reader or a decoder takes a seed in lowercase, or split by '.', '-', '_' or whitespace, as
-		// the seed.
 		{"a lowercase access token", "GOOGLE_OAUTH_ACCESS_TOKEN", func(s string) string { return "ya29." + strings.ToLower(s) }},
 		{"an access token split by a space", "GOOGLE_OAUTH_ACCESS_TOKEN", func(s string) string { return split(s, " ") }},
 		{"a lowercase credentials path", "GOOGLE_APPLICATION_CREDENTIALS",
@@ -630,15 +608,10 @@ func TestGCPRefusesASeedInItsConfiguration(t *testing.T) {
 	}
 }
 
-// whole is a configuration value that is the seed itself.
 func whole(seed string) string { return seed }
 
-// split is seed with sep between its halves.
 func split(seed, sep string) string { return seed[:len(seed)/2] + sep + seed[len(seed)/2:] }
 
-// serviceAccount writes a service account key, as Application Default Credentials find one through
-// GOOGLE_APPLICATION_CREDENTIALS, and returns it with a check that a bearer token is a JWT that key
-// signed for that account. The library signs the JWT itself, so no token endpoint is called.
 func serviceAccount(t *testing.T) (file string, signedByIt func(token string) error) {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -745,7 +718,6 @@ func TestGCPEndpoint(t *testing.T) {
 	require.Empty(t, f.recorded())
 }
 
-// captureStderr runs run with the process's stderr pointed at a file and returns what it wrote.
 func captureStderr(t *testing.T, run func()) string {
 	t.Helper()
 	file, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
@@ -785,7 +757,6 @@ func TestGCPClientLogsNothing(t *testing.T) {
 	})
 	require.Empty(t, written, "the client library wrote to stderr")
 
-	// The control: the same library with no logger of the store's prints the request it sends.
 	f.setMode("check")
 	written = captureStderr(t, func() {
 		client, err := secretmanager.NewClient(ctx, option.WithEndpoint(addr),
@@ -835,7 +806,7 @@ func TestGCPNoSeedReachesAnOutput(t *testing.T) {
 				code, out, errs := runGCP(t, f, args...)
 				require.Contains(t, []int{0, 1, 2}, code)
 				require.NotEmpty(t, out+errs, "every run reports something")
-				if args[len(args)-1] != pasted { // a seed as the public key is refused before any call
+				if args[len(args)-1] != pasted {
 					require.NotEmpty(t, f.recorded(), "every run reaches Secret Manager")
 				}
 				require.NotContains(t, out+errs, pasted)
@@ -905,7 +876,6 @@ func TestTheGCPFakeRecordsEveryCallItDoesNotExpect(t *testing.T) {
 	f.unexpected = nil
 	f.mu.Unlock()
 
-	// The same calls, as the store makes them in their mode, are answered.
 	f.setMode("generate")
 	_, err = client.ListSecretVersions(ctx, &secretmanagerpb.ListSecretVersionsRequest{Parent: gcpSecret})
 	require.NoError(t, err)

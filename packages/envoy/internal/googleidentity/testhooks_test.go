@@ -7,9 +7,6 @@ import (
 	"testing"
 )
 
-// testHooksSource is testhooks.go as the build reads it, so the test below reads the constraint
-// that decides which builds hold StretchBoundsForTest.
-//
 //go:embed testhooks.go
 var testHooksSource string
 
@@ -34,8 +31,6 @@ func TestTheTestHooksAreOnlyInTheTaggedBuild(t *testing.T) {
 	if err != nil {
 		t.Fatalf("testhooks.go's %q does not parse: %v", lines[0], err)
 	}
-	// Exactly the one tag, so no platform's or release's tag, which an ordinary build sets, can
-	// satisfy it as an alternative (cipher_test_backoff || linux would hold on every Linux build).
 	if tag, ok := expr.(*constraint.TagExpr); !ok || tag.Tag != "cipher_test_backoff" {
 		t.Errorf("testhooks.go's %q is not exactly the tag cipher_test_backoff, so a build without that tag could hold the setter", lines[0])
 	}

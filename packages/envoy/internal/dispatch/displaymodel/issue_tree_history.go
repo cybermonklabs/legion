@@ -261,7 +261,6 @@ type HistoricalTreeAnchor struct {
 	Node     *HistoricalTreeNodeAnchor     `json:"-"`
 }
 
-// errHistoricalTreeAnchorForm is an anchor that sets no form, or both.
 var errHistoricalTreeAnchorForm = errors.New("a historical tree anchor holds exactly one form, a document's or a node's")
 
 // MarshalJSON writes the one form the anchor holds.

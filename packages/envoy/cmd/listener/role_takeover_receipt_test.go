@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// publishOwing stores on holder's agent subject a Legion daemon's role message of role, keyed on
-// key, as the publish route forwards one the daemon published under its own session to the role's
-// holder (owedFrame): the frame carries the daemon's ask for receipts and the receipt it owes. The
-// row's holder claimed the role through the claim route already. It returns the message.
 func (rig *copiesRig) publishOwing(t *testing.T, role, holder, key string) contracts.Envelope {
 	t.Helper()
 	item, header, _ := owedFrame(role, receiptDaemon, holder, key, true)
@@ -22,7 +18,6 @@ func (rig *copiesRig) publishOwing(t *testing.T, role, holder, key string) contr
 	return item
 }
 
-// receiptsOf is each receipt the daemon's agent subject holds for eventID.
 func (rig *copiesRig) receiptsOf(t *testing.T, eventID string) []contracts.Envelope {
 	t.Helper()
 	var found []contracts.Envelope

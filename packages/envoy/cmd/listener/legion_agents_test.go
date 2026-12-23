@@ -26,24 +26,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// legionListener is a listener's /v1 mux over a session registry and the Legion agent registry on
-// one NATS account: the stores the /v1/legion/agents routes read.
 type legionListener struct {
 	deps *listenerDeps
 	mux  http.Handler
 }
 
-// newLegionAgentRegistry serves store, a registry whose bucket is open: the registry a test's
-// listener holds, where the listener itself opens its own (openLegionAgentRegistry).
 func newLegionAgentRegistry(store *legionagents.Store) *legionAgentRegistry {
 	r := &legionAgentRegistry{}
 	r.state.Store(&legionAgentState{store: store})
 	return r
 }
 
-// newLegionListener is the listener the /v1/legion/agents routes are tested on, built on client,
-// whose connection it marks as a fixture's (bustest.Fixture) so its session registry creates its
-// bucket.
 func newLegionListener(t *testing.T, client *bus.Client) *legionListener {
 	t.Helper()
 	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(client.Conn), session.WithSessionReplicas(1))
@@ -70,7 +63,6 @@ func (l *legionListener) do(t testing.TB, method, target, body string) *httptest
 	return recorder
 }
 
-// want asserts a request's status and returns its body.
 func (l *legionListener) want(t testing.TB, status int, method, target, body string) string {
 	t.Helper()
 	recorder := l.do(t, method, target, body)
@@ -80,14 +72,11 @@ func (l *legionListener) want(t testing.TB, status int, method, target, body str
 	return recorder.Body.String()
 }
 
-// legionEntry is a valid registry entry's JSON: session id on issue's role under the Legion
-// project token infra, started at started.
 func legionEntry(id, issue, role, started string) string {
 	return fmt.Sprintf(`{"session_id":%q,"legion_project":"infra","issue":%q,"role":%q,"role_token":%q,"title":%q,"harness":"omp","started_at":%q}`,
 		id, issue, role, "legion-infra-"+strings.ToLower(issue)+"-"+role, "Legion "+role+" · "+issue, started)
 }
 
-// legionAnswer is one entry as a read answers it.
 type legionAnswer struct {
 	SessionID     string  `json:"session_id"`
 	LegionProject string  `json:"legion_project"`
@@ -343,7 +332,6 @@ func TestLegionAgentReadsAnswerTheirProjectsAnsweringFlag(t *testing.T) {
 				}
 			}
 		}
-		// Each session is answered by its own key, its role token's listing and its issue's.
 		if seen["ses-tester"] != 3 || seen["ses-other"] != 3 {
 			t.Fatalf("%s: the reads answered %v, want each session three times", state, seen)
 		}
@@ -370,7 +358,6 @@ func TestTheRoleReadAnswersItsProjectsAnsweringFlagWithOrWithoutAnEntry(t *testi
 	t.Parallel()
 	l := newLegionListener(t, setupPublishTestClient(t))
 	l.want(t, http.StatusOK, http.MethodPut, "/v1/legion/agents/sessions/ses-tester", legionEntry("ses-tester", "INFRA-448", "tester", "2026-10-26T03:15:00Z"))
-	// Each role token read, and how many entries its read holds.
 	reads := map[string]int{
 		"legion-infra-infra-448-tester":   1,
 		"legion-infra-infra-448-reviewer": 0,
@@ -420,8 +407,6 @@ func TestLegionAgentsSurviveAListenerRestart(t *testing.T) {
 	stored := before.want(t, http.StatusOK, http.MethodPut, "/v1/legion/agents/sessions/ses-tester", legionEntry("ses-tester", "INFRA-448", "tester", "2026-10-26T03:15:00Z"))
 
 	server.Stop(t)
-	// A read sent before the client sees the stop goes out on the dead link and waits out
-	// legionagents.ReadTimeout for the same 503.
 	testwait.Until(t, "the client to see the stopped server", func() (string, bool) {
 		status := client.Conn.Status()
 		return status.String(), status != natsgo.CONNECTED
@@ -475,8 +460,6 @@ func TestABatchFailureAnswersItsOwnStatusWithWhatItWrote(t *testing.T) {
 	}
 }
 
-// listenerGrant is a NATS configuration whose one user, listener, may subscribe to everything and
-// publish to everything but the subjects deny names.
 func listenerGrant(deny ...string) string {
 	quoted := make([]string, len(deny))
 	for i, subject := range deny {
@@ -556,8 +539,6 @@ func TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt(t *tes
 	var opens atomic.Int32
 	logs := &lockedBuffer{}
 	testwait.Bubble(t, func(t testing.TB) {
-		// The retry runs on the bubble's clock. The open stub uses the store already
-		// opened by the fixture, so the retry does not need real network I/O.
 		fourthOpen := make(chan struct{})
 		var failing atomic.Bool
 		failing.Store(true)
@@ -628,8 +609,6 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 		t.Fatalf("open the registry bucket on the latest connection: %v", err)
 	}
 	testwait.Bubble(t, func(t testing.TB) {
-		// The stub returns pre-opened stores. The only move the retry itself makes
-		// is onto an already closed connection, which cannot do network I/O.
 		var registry *legionAgentRegistry
 		started := make(chan struct{})
 		var opens atomic.Int32
@@ -638,10 +617,8 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 		registry = startLegionAgentRegistry(l.deps.client.Conn, logging.NewWithWriter("test", logs), func(_ context.Context, conn *natsgo.Conn) (*legionagents.Store, error) {
 			switch opens.Add(1) {
 			case 1:
-				// The first open fails, so the retry runs the opens after it.
 				return nil, errors.New("nats: timeout")
 			case 2:
-				// A connection event replaces the connection while this open runs.
 				<-started
 				if err := registry.reconnect(context.Background(), closed); err != nil {
 					t.Errorf("the reconnect hook without a store = %v, want nil", err)
@@ -665,8 +642,6 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 			output := logs.String()
 			return output, strings.Contains(output, "legion agent registry did not move to the new NATS connection")
 		})
-		// Not the store on the replaced connection: opens on the closed connection fail,
-		// so the routes answer 503 until a healthy connection comes.
 		body := l.want(t, http.StatusServiceUnavailable, http.MethodGet, "/v1/legion/agents?issue=INFRA-448", "")
 		if !strings.Contains(body, "envoy: the legion agent registry is unavailable: ") {
 			t.Fatalf("the 503 = %s, want it to say the registry is unavailable", body)

@@ -84,8 +84,6 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 			want:    []string{},
 		},
 		{
-			// The outbox sends a refused destination nothing again, and planChains lets the owner's
-			// later events go past it, so a copy waits behind it no more than they do.
 			name:    "refused for good by this batch, the topic family among them",
 			event:   batchEvent{destinationsOf: []destination{{subject: topic}, {subject: s1}}},
 			refused: []refusedDestination{{subject: topic, err: "nats: maximum payload exceeded"}},
@@ -147,8 +145,7 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// afterRecord moves the role once the record made as of the comment is written.
+		name        string
 		afterRecord bool
 	}{
 		{name: "the role moves after the record made as of the comment, with no event of the issue", afterRecord: true},
@@ -189,11 +186,6 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 					Mentions: []model.Mention{{Target: "session:" + next, Delivery: "steer"}},
 				}},
 			})
-			// A scan while the earlier event is not due records it again (owedAgain) as of the
-			// comment, so the rule below reads its role route, not a record older than the comment
-			// (owed_seq behind T-1's last_seq), which would hold every session's copy. Where next
-			// holds the role already, the same scan keys the earlier event's route on next, so the
-			// outbox's own order holds the comment's forward to next behind it.
 			holding(t, rig.deps()).scan(ctx, unfenced{})
 			owed, _, _, _ = eventRecord(t, rig.database, earlier.ID)
 			var lastSeq int
@@ -241,8 +233,6 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 	}
 }
 
-// eventRecord is what the record left on an event: its owed_keys, its back-off and attempts, and
-// the row version (xmin), which moves on any write of the row.
 func eventRecord(t *testing.T, database *store.Store, id int64) (owed []string, next *time.Time, attempts int, version string) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -290,7 +280,6 @@ func TestAnEventNotDueHasWhatItOwesWrittenAgain(t *testing.T) {
 	holding(t, deps).scan(ctx, unfenced{})
 	owedAfter, nextAfter, attemptsAfter, version := eventRecord(t, database, earlier.ID)
 	t.Logf("after a batch that read it not due: owed_keys %v, next_attempt_at %v, %d attempts", owedAfter, nextAfter, attemptsAfter)
-	// The route to s1 was reached by the first batch; the topic family alone is still owed.
 	want := []string{model.OwedTopicFamily}
 	if !slices.Equal(owedAfter, want) {
 		t.Fatalf("the earlier event owes %v after a batch read it not due, want %v", owedAfter, want)
@@ -373,7 +362,6 @@ func TestAnEventTheOutboxCannotReadOwesNothing(t *testing.T) {
 	}
 }
 
-// nullable is what a nullable column read holds, "null" for none.
 func nullable[T any](value *T) any {
 	if value == nil {
 		return "null"

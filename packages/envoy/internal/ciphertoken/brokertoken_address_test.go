@@ -43,7 +43,6 @@ func TestAFloodOfDistinctUnknownTokensFromOneAddressIsBoundedBeforeTheBroker(t *
 		t.Fatalf("%d requests from one address cost %d introspections, want the bucket's burst of %d and fewer than %d",
 			flood, bounded, ciphertoken.DefaultAddressLimit.Burst, flood)
 	}
-	// The negative control: the same flood with the bucket wide enough to admit all of it.
 	unbounded := spend(t, newRig(t, func(o *ciphertoken.Options) {
 		o.AddressLimit = ratelimit.Limit{Every: time.Nanosecond, Burst: flood}
 	}))
@@ -78,10 +77,6 @@ func TestARefusedAddressIsNeverTheBrokersVerdict(t *testing.T) {
 	}
 }
 
-// heldAnswer is a transport that holds each introspection back until every request counted in
-// arrived is on its way to the verifier, and then for pause more, ample time for each to reach
-// it, before it sends the introspection on: how a test has all its requests arrive while the
-// first introspection is still in flight.
 type heldAnswer struct {
 	arrived *sync.WaitGroup
 	pause   time.Duration
@@ -119,7 +114,6 @@ func TestRequestsArrivingAtOnceWithOneTokenCostOneIntrospection(t *testing.T) {
 	const token = "a-token-many-requests-arrive-with-at-once"
 	rig.broker.Says(token, liveToken(caller.jkt, time.Hour))
 
-	// Each request needs its own proof: a replayed one is refused, which is a different check.
 	signed := make([]*http.Request, requests)
 	for i := range signed {
 		signed[i] = caller.at(fmt.Sprintf("%s/%d", resourcePath, i), token)
@@ -145,12 +139,6 @@ func TestRequestsArrivingAtOnceWithOneTokenCostOneIntrospection(t *testing.T) {
 	}
 }
 
-// The three tests below hold R11 of INFRA-4425, the give-back rule Verifier.known states. Each
-// runs on newRig's default bucket (DefaultAddressLimit) and its held clock, which none of them
-// advances, so the bucket refills nothing and every answer falls inside one AffirmativeCacheTTL.
-// Every request comes from one source address, presents a token no request before it presented,
-// and is sent only once the one before it has its answer.
-
 // TestOnlyALiveAnswerGivesItsRequestBack (R11): each row presents twice the bucket's burst of
 // distinct tokens the broker answers one way. The first burst all reach the broker and are each
 // answered the row's error. Where the row's answer gives its request back, so are the second
@@ -172,13 +160,9 @@ func TestRequestsArrivingAtOnceWithOneTokenCostOneIntrospection(t *testing.T) {
 func TestOnlyALiveAnswerGivesItsRequestBack(t *testing.T) {
 	burst := ciphertoken.DefaultAddressLimit.Burst
 	for _, row := range []struct {
-		name string
-		// answer makes the broker answer token this row's way, bound to jkt where it is live.
-		answer func(broker *ciphertokentest.StubBroker, token, jkt string)
-		// first is what each token of the first burst is answered: nil for one admitted.
-		first error
-		// refused is each token of the second burst being refused ErrRateLimited without
-		// reaching the broker; where it is false, each is answered first, as the first burst was.
+		name    string
+		answer  func(broker *ciphertokentest.StubBroker, token, jkt string)
+		first   error
 		refused bool
 	}{
 		{

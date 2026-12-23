@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// hubStartupProbe is the exec command of the startup probe of the session listener's pod that
-// gcp:ClusteredNatsHub renders, read out of that pod's golden in listenerPodGoldens as a
-// listenerPod, and the path that names the golden from the repository root, for a failure read in
-// CI. The command is a shell's -c of one script, which is what the rendering is required to hold.
 func hubStartupProbe(t *testing.T) ([]string, string) {
 	t.Helper()
 	var command []string
@@ -51,8 +47,6 @@ func hubStartupProbe(t *testing.T) ([]string, string) {
 	return command, path
 }
 
-// metricsScrape is the text handler answers GET /metrics with, failing the test on any status
-// but 200.
 func metricsScrape(t *testing.T, handler http.Handler) string {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -63,12 +57,6 @@ func metricsScrape(t *testing.T, handler http.Handler) string {
 	return recorder.Body.String()
 }
 
-// runHubStartupProbe runs command, the hub pod's startup probe as its golden records it, with a
-// fake curl first on PATH (testdata/startup-probe/curl) that records its arguments, prints scrape
-// and exits 0, so the script's status is its grep's verdict on scrape. It returns that status and
-// the fake's arguments; a command that does not start fails the test. The fake is checked in rather
-// than written here: a test that writes an executable and runs it can meet ETXTBSY when another
-// test forks while the write's descriptor is open (Go issue 22315).
 func runHubStartupProbe(t *testing.T, command []string, scrape string) (int, string) {
 	t.Helper()
 	bin, err := filepath.Abs(filepath.Join("testdata", "startup-probe"))

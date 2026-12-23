@@ -76,7 +76,6 @@ func TestTheCapturedGoroutineDumpsShowAStreamDeletesCleanup(t *testing.T) {
 	}
 }
 
-// readDump is the captured goroutine dump testdata/name.
 func readDump(t *testing.T, name string) []byte {
 	t.Helper()
 	dump, err := os.ReadFile(filepath.Join("testdata", name))

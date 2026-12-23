@@ -290,7 +290,6 @@ type podSessionReleaseBody struct {
 // which encoding/json hands this method too, leave Sessions empty, which the handler refuses 400
 // SESSIONS_INVALID with the count.
 func (b *podSessionReleaseBody) UnmarshalJSON(data []byte) error {
-	// It shadows the package type: encoding/json names this type and field in a refusal a client reads.
 	type podSessionReleaseBody struct {
 		Sessions []*string `json:"sessions"`
 	}

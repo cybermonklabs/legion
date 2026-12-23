@@ -77,10 +77,6 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 		err   error
 	}
 	answers := make(chan answer, 3)
-	// The requests' bounds are the shared wait's (testwait.Context, and testnats.Context for the
-	// forward, whose window must report a deadline), not a minute of the row's own: the row waits
-	// for a step the machine can delay before it lets them go, and a request whose bound ended first
-	// would answer that end rather than the reply in its inbox.
 	ctx := testwait.Context(t)
 	go func() {
 		reply, err := client.RequestCore(ctx, subject, conn.NewInbox(), nats.Header{"Envoy-Probe": []string{"held-handshake"}})
@@ -94,10 +90,6 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 	if err != nil {
 		t.Fatalf("control: the forward's send answered %v, want it sent", err)
 	}
-	// The two requests wait for goOn once their reply wait begins, so neither answers before
-	// letGo. Each control wait below reads answers beside its own channel: a request that answered
-	// makes neither fact, and a wait on its channel alone would run on until testwait gives up near
-	// the test binary's deadline, naming the fact and not the answer.
 	beforeAnAnswer := func(what string, fact <-chan struct{}) {
 		t.Helper()
 		select {
@@ -114,8 +106,6 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 	for range 2 {
 		beforeAnAnswer("the responder to answer a request", responded)
 	}
-	// The server takes the responder's answers before it answers the responder's flush, and sends
-	// them to the client before it answers the client's own flush.
 	if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("control: flush the responder: %v", err)
 	}

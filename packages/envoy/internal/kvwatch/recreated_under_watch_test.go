@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// recreateNoticeBound is the longest the watcher's own stream probe may wait before it finds, by
-// itself, that its bucket was deleted and created again: well inside the listener's 30 s
-// self-health tick, which is the only caller of Check today and so the only other thing that finds
-// it.
 const recreateNoticeBound = 20 * time.Second
 
 // A bucket deleted and created again under a live watcher is a new incarnation the copy no longer
@@ -82,10 +78,6 @@ func TestABucketRecreatedUnderALiveWatcherIsReadWholeWithoutCheck(t *testing.T) 
 				}
 			}
 
-			// No Check and no Rewatch: the watcher alone must find the new incarnation and read it.
-			// The read's idle waits use their own hook. Of the waits armed by WithAfterFunc, the
-			// probe is the newest apart from a re-read and a discarded watcher's drain bound.
-			// This checks the delay the watcher asked for, whatever its default.
 			probe := timers.lastBut(t, rereadNow, bus.AbandonedWatcherDrain)
 			if probe.delay > recreateNoticeBound {
 				t.Fatalf("stream probe delay = %v, want at most %v", probe.delay, recreateNoticeBound)

@@ -76,8 +76,6 @@ func TestTheReleaseNamesEveryHeldBackNamesVariables(t *testing.T) {
 	granted := []string{"UTEST_TOKEN", "UONE_TOKEN", "NOVARS_TOKEN", "AWS_KEY", "SECOND_TOKEN"}
 	_, grantID := grantOf(t, m, enr, key, "read them all", granted...)
 
-	// The inventory: each granted name the policy binds, with the variables of the kind it is
-	// bound to, copied so an empty list is one that is not nil.
 	rules := m.AirlockRules()
 	want := map[string][]string{}
 	for _, name := range granted {

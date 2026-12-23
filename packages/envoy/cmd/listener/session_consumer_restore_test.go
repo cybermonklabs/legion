@@ -1,13 +1,5 @@
 package main
 
-// The consumer a delete took comes back: to a session whose registration raced that delete, even
-// where the delete was made on another listener, and at the position the session had acked
-// through rather than at the start its record names. Two things order a delete against a
-// registration, and a case here holds each: the session's lock, which a registration holds from
-// its consumer call through its interest row, its session entry and the read of its consumer
-// after it, and the bucket, which the restore reads the record from because the watched cache
-// need not hold a write yet.
-
 import (
 	"errors"
 	"slices"
@@ -46,13 +38,9 @@ func TestARegistrationRacedByAnotherListenersDeleteKeepsItsConsumer(t *testing.T
 	const sessionID = "ses_two_listeners"
 	registering.register(t, sessionID)
 	ctx := testwait.Context(t)
-	// The second listener's copy of the record, read from the bucket rather than waited for from
-	// its watch: its pass judges what its copy holds, and deletes at the revision it judged.
 	if _, err := deleting.sessions.Refresh(ctx, sessionID); err != nil {
 		t.Fatalf("the second listener could not read the record of %s: %v", sessionID, err)
 	}
-	// Only the second listener's clock is past the gone horizon, so its pass judges the record
-	// the registration below replaces while the first listener still reads the session as live.
 	deleting.now.advance(3 * time.Minute)
 	registering.requireConsumer(t, sessionID, "after its first registration")
 	freezeRegistrationBudgets(registering.deps, deleting.deps)
@@ -62,8 +50,6 @@ func TestARegistrationRacedByAnotherListenersDeleteKeepsItsConsumer(t *testing.T
 	registering.delivery.afterRegisterFilter = func() {
 		raced.Do(func() {
 			reaped <- deleting.reap(t)
-			// The window this registration is in: its consumer is created, its entry is not
-			// written, and the other listener has taken the consumer away and restored nothing.
 			if info, err := registering.consumers.Info(ctx, sessionID); !errors.Is(err, bus.ErrSessionConsumerNotFound) {
 				t.Errorf("the consumer of %s once the other listener's pass had deleted it: %+v, %v; want it gone, which is the window this registration answers in",
 					sessionID, info, err)
@@ -120,9 +106,6 @@ func TestARestoredConsumerDoesNotOfferTheAckedFramesAgain(t *testing.T) {
 			sessionID, recorded, floor)
 	}
 
-	// The delete a clean stop racing its own relaunch makes, and the one a reaper pass makes of a
-	// record a registration has written again: the record is in the bucket when the repair reads
-	// it, so the consumer is restored.
 	ctx := testwait.Context(t)
 	if err := rig.harness.sessions.Delete(ctx, sessionID); err != nil {
 		t.Fatalf("delete the record of %s the delete below follows: %v", sessionID, err)
@@ -189,10 +172,6 @@ func TestASessionThatRacesADeleteThroughItsEntryWriteIsOfferedNothingItAcked(t *
 	var raced sync.Once
 	rig.deps.consumers.afterRegisterFilter = func() {
 		raced.Do(func() {
-			// Frames the session acks after this registration's consumer call: from here the
-			// floor that call read, which the registration's own repair restores at, is
-			// behind the floor the server holds, and only a read made after this pass sees the
-			// newer one.
 			var sent []contracts.Envelope
 			for range 3 {
 				item, seq := rig.storeEvent(t, agent)
@@ -206,9 +185,6 @@ func TestASessionThatRacesADeleteThroughItsEntryWriteIsOfferedNothingItAcked(t *
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	rig.deps.consumers.afterRegisterFilter = nil
 
-	// The record that registration wrote, and the record delete every delete of a consumer
-	// follows: the delete removes nothing while a record stands, so the bucket holds none when
-	// it reads (deleteConsumer).
 	registered, err := rig.harness.sessions.Refresh(ctx, sessionID)
 	if err != nil {
 		t.Fatalf("read the record %s's registration wrote: %v", sessionID, err)
@@ -226,8 +202,6 @@ func TestASessionThatRacesADeleteThroughItsEntryWriteIsOfferedNothingItAcked(t *
 		t.Fatalf("the delete of %s's consumer reported it standing; want it gone, the bucket holding no record when the delete read it", sessionID)
 	}
 
-	// The session is sent nothing it has acked, and its consumer stands at the sequence after
-	// the floor the delete read of it.
 	info, err := rig.consumers.Info(ctx, sessionID)
 	if err != nil {
 		t.Fatalf("read the consumer of %s after the delete that raced its registration: %v", sessionID, err)
@@ -259,8 +233,6 @@ func TestARegistrationsOwnRepairDoesNotOfferTheAckedFramesAgain(t *testing.T) {
 	agent := contracts.LegacyAgentSubject(sessionID)
 	standIn := startSessionStandIn(t, registering.url, sessionID, answerDone)
 	registering.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
-	// The frames the session acks before the registration below: its floor stands at the last of
-	// them, and the start its record names stays the one its consumer was created at.
 	var written []contracts.Envelope
 	var floor uint64
 	for range 5 {
@@ -276,8 +248,6 @@ func TestARegistrationsOwnRepairDoesNotOfferTheAckedFramesAgain(t *testing.T) {
 	var raced sync.Once
 	registering.deps.consumers.afterRegisterFilter = func() {
 		raced.Do(func() {
-			// The record delete every delete of a consumer follows, and the consumer delete
-			// after it, both on the second listener and both inside this registration's window.
 			if err := deleting.deps.sessions.Delete(ctx, sessionID); err != nil {
 				t.Errorf("the second listener could not delete the record of %s: %v", sessionID, err)
 				return
@@ -296,8 +266,6 @@ func TestARegistrationsOwnRepairDoesNotOfferTheAckedFramesAgain(t *testing.T) {
 	registering.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	registering.deps.consumers.afterRegisterFilter = nil
 
-	// The record the repair reads, from the bucket as the repair reads it: its start is below the
-	// floor, so the floor and not the record is what holds the session's position here.
 	entry, err := registering.harness.sessions.Refresh(ctx, sessionID)
 	if err != nil {
 		t.Fatalf("read the record %s's registration wrote: %v", sessionID, err)
@@ -307,8 +275,6 @@ func TestARegistrationsOwnRepairDoesNotOfferTheAckedFramesAgain(t *testing.T) {
 			sessionID, entry.ConsumerStart, floor)
 	}
 
-	// The session is sent none of the frames it acked, and the consumer its own registration
-	// gave back delivers what is published next.
 	registering.noneThroughMarker(t, standIn, sessionID)
 }
 
@@ -335,8 +301,6 @@ func TestADeleteThatRacesARegistrationLeavesTheConsumerWithTheTopicItAnswered(t 
 	rig := newSessionConsumerRig(t)
 	const sessionID = "ses_delete_row_lock"
 	const followed = "notifications.dispatch.issue.DELLOCK.>"
-	// The row the consumer must not be taken back to: this registration follows no topic of its
-	// own.
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	freezeRegistrationBudgets(rig.deps)
 
@@ -362,7 +326,6 @@ func TestADeleteThatRacesARegistrationLeavesTheConsumerWithTheTopicItAnswered(t 
 	}
 
 	requireFilters(t, rig, sessionID, followed)
-	// A message on the topic the registration was answered 200 for is the consumer's to deliver.
 	rig.store(t, "notifications.dispatch.issue.DELLOCK.comment")
 	rig.awaitPending(t, sessionID, 1)
 }
@@ -389,13 +352,10 @@ func TestADeleteRestoresTheConsumerOfASessionItsCacheHasNoRecordOf(t *testing.T)
 	registering.awaitPending(t, sessionID, 1)
 
 	ctx := testwait.Context(t)
-	// The record of the registration that races the delete below, read while it stands.
 	registered, err := registering.harness.sessions.Refresh(ctx, sessionID)
 	if err != nil {
 		t.Fatalf("read the record of %s: %v", sessionID, err)
 	}
-	// The record delete the consumer delete below follows: the first half of a clean stop, or of
-	// a reaper pass, made on the second listener.
 	if err := deleting.deps.sessions.Delete(ctx, sessionID); err != nil {
 		t.Fatalf("the second listener could not delete the record of %s: %v", sessionID, err)
 	}
@@ -403,10 +363,6 @@ func TestADeleteRestoresTheConsumerOfASessionItsCacheHasNoRecordOf(t *testing.T)
 	deleting.deps.sessions.StopWatch()
 	freezeRegistrationBudgets(registering.deps, deleting.deps)
 
-	// The entry write of the registration that lands between that delete's read of the bucket
-	// and the delete itself, made on the listener the session registers through: the bucket
-	// holds its record when the restore reads it, and the second listener's cache, whose watch
-	// is stopped, will not hear of it.
 	raceTheDeleteWithARegistration(t, deleting.deps.consumers, func() {
 		if err := registering.harness.sessions.Put(sessionID, registered); err != nil {
 			t.Errorf("the entry write that raced the delete of %s: %v", sessionID, err)
@@ -460,9 +416,6 @@ func TestADeleteRestoresTheConsumerWithTheTopicItsCacheHasNotHeardOf(t *testing.
 	deleting.deps.registry.StopWatch()
 
 	ctx := testwait.Context(t)
-	// The registration that races the delete below, made on the listener the session registers
-	// through: it adds the probe topic, writes the row and the record, and the second
-	// listener's interest cache will not hear of it.
 	answer := registering.subscribe(t, consumerRegistration(sessionID, "epoch-2", probe))
 	if answer.Delivery == nil || answer.Delivery.Mode != deliveryModeConsumer {
 		t.Fatalf("the registration that added %s to %s was answered delivery %+v, want %s",
@@ -476,16 +429,11 @@ func TestADeleteRestoresTheConsumerWithTheTopicItsCacheHasNotHeardOf(t *testing.
 	if err != nil {
 		t.Fatalf("read the record that registration wrote for %s: %v", sessionID, err)
 	}
-	// The record delete the consumer delete below follows: the first half of a clean stop, or of
-	// a reaper pass, made on the second listener.
 	if err := deleting.deps.sessions.Delete(ctx, sessionID); err != nil {
 		t.Fatalf("the second listener could not delete the record of %s: %v", sessionID, err)
 	}
 	freezeRegistrationBudgets(registering.deps, deleting.deps)
 
-	// That registration's entry write, landing between the delete's read of the bucket and the
-	// delete itself: the restore reads the record it wrote and the row the bucket holds beside
-	// it, which is the row with the probe topic.
 	raceTheDeleteWithARegistration(t, deleting.deps.consumers, func() {
 		if err := registering.harness.sessions.Put(sessionID, registered); err != nil {
 			t.Errorf("the entry write that raced the delete of %s: %v", sessionID, err)
@@ -495,8 +443,6 @@ func TestADeleteRestoresTheConsumerWithTheTopicItsCacheHasNotHeardOf(t *testing.
 		t.Fatalf("the delete made on the listener whose cache is behind the row of %s reported the consumer standing; want it gone, the bucket holding no record when the delete read it", sessionID)
 	}
 
-	// A message on the topic that registration was answered 200 for is the restored consumer's
-	// to deliver.
 	registering.store(t, "notifications.dispatch.issue.PROBE.comment")
 	registering.awaitPending(t, sessionID, 1)
 }
@@ -532,8 +478,6 @@ func TestARegistrationsOwnRepairGivesBackTheTopicAnotherListenersRestoreLeftOut(
 	registering.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 
 	ctx := testwait.Context(t)
-	// The registration whose record and row the second listener's restore reads: this session
-	// follows no topic of its own yet.
 	registering.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
 	registered, err := registering.harness.sessions.Refresh(ctx, sessionID)
 	if err != nil {
@@ -544,9 +488,6 @@ func TestARegistrationsOwnRepairGivesBackTheTopicAnotherListenersRestoreLeftOut(
 	var raced sync.Once
 	registering.deps.consumers.afterRegisterFilter = func() {
 		raced.Do(func() {
-			// The record delete the second listener's consumer delete follows, and that
-			// record written back inside it, as the entry write of the registration before
-			// this one lands between the delete's read and the delete itself.
 			if err := deleting.deps.sessions.Delete(ctx, sessionID); err != nil {
 				t.Errorf("the second listener could not delete the record of %s: %v", sessionID, err)
 				return
@@ -573,22 +514,10 @@ func TestARegistrationsOwnRepairGivesBackTheTopicAnotherListenersRestoreLeftOut(
 			added, sessionID, answer.Delivery, deliveryModeConsumer)
 	}
 
-	// A message on the topic that registration was answered 200 for is its consumer's to
-	// deliver: the repair reads the bucket's newest row, which is that registration's own, and
-	// sets the filter the restore left.
 	registering.store(t, "notifications.dispatch.issue.CONFIRM.comment")
 	registering.awaitPending(t, sessionID, 1)
 }
 
-// raceTheDeleteWithARegistration holds open, for the next delete m makes, the window that delete
-// repairs: write is made from inside it, after the read of the bucket's leader that found no
-// record of the session and before the repair reads the bucket again (beforeRepairPlan,
-// repairRegistered). That is where the entry write of a registration made on another listener
-// lands, and giving such a session its consumer back is what the repair is for. It runs once,
-// so a repair that passes twice writes once, and the hook is off when the case ends. The cleanup
-// that sets it back waits first for m's consumer deletes (awaitConsumerDeletes): one a
-// deregistration started reads the hook on a goroutine of its own, and a cleanup registered with
-// the rig would run after this one.
 func raceTheDeleteWithARegistration(t *testing.T, m *sessionDelivery, write func()) {
 	t.Helper()
 	var registered sync.Once
@@ -599,8 +528,6 @@ func raceTheDeleteWithARegistration(t *testing.T, m *sessionDelivery, write func
 	})
 }
 
-// awaitLockWaitOrDone holds the test's interleaving until the second caller queues on the lock
-// or finishes without taking it. The first caller still holds the lock throughout this wait.
 func awaitLockWaitOrDone(t *testing.T, locks *sessionLocks, sessionID string, done <-chan struct{}, caller string) {
 	t.Helper()
 	testwait.Until(t, caller+" to wait for the consumer lock of "+sessionID+" or finish", func() (int, bool) {
@@ -614,8 +541,6 @@ func awaitLockWaitOrDone(t *testing.T, locks *sessionLocks, sessionID string, do
 	})
 }
 
-// awaitCacheHasNoRecord waits until sessions holds no cached record of sessionID, the state a
-// delete made through it leaves once its own watch has delivered that delete.
 func awaitCacheHasNoRecord(t *testing.T, sessions *session.SessionRegistry, sessionID string) {
 	t.Helper()
 	testwait.Eventually(t, "the session cache to hear the delete of "+sessionID, func() bool {
@@ -624,11 +549,6 @@ func awaitCacheHasNoRecord(t *testing.T, sessions *session.SessionRegistry, sess
 	})
 }
 
-// awaitCachedTopics waits until registry's interest cache holds sessionID's row with each of
-// topics in it, the state the listener's own watch leaves once it has delivered the write that
-// stored them. A case that freezes a cache to hold it behind a later write waits here first: a
-// cache holding no row reads the bucket on a miss (store.Registry.Get), so freezing it would
-// hold nothing behind anything.
 func awaitCachedTopics(t *testing.T, registry *store.Registry, sessionID string, topics ...string) {
 	t.Helper()
 	testwait.Eventually(t, "the interest cache to hold "+sessionID+"'s row with "+strings.Join(topics, ", "), func() bool {

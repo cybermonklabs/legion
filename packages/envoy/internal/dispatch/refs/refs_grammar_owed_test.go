@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// owedRows is every row of the re-index queue as "kind id", in kind then id order.
 func owedRows(t *testing.T, q store.Queryer) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
@@ -31,7 +30,6 @@ func owedRows(t *testing.T, q store.Queryer) []string {
 	return owed
 }
 
-// seedRefsGrammarIssue creates project CORE and its issue CORE-1 on the pool.
 func seedRefsGrammarIssue(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -104,7 +102,6 @@ func TestADocumentVersionLeavesItsScopeOwed(t *testing.T) {
 		t.Fatalf("the version's write owes %v, want %v", owed, wantOwed)
 	}
 
-	// The version records no author, so its writer is nobody, as the version's own write reads it.
 	reader := NewReader(ctx, tx, model.Actor{}, "artifact", document, testOrigins)
 	replacement, err := PlanReplace(ctx, tx, "artifact", document,
 		text.Refs(reader.Mentions("Blocked on CORE-1.")), &versionAt)
@@ -173,7 +170,6 @@ func TestAMovedOwedRowStaysOwedAndIsNotIndexed(t *testing.T) {
 		t.Fatalf("the drain wrote %d edges from text it left owed, want none", edges)
 	}
 
-	// The next pass lists the time the write left and re-indexes the comment.
 	listed, err = ListOwed(ctx, database.Pool, RefsGrammarOwed, 10)
 	if err != nil {
 		t.Fatalf("list what is owed again: %v", err)
@@ -227,9 +223,6 @@ func TestTheScopeDrainReadsASourceBeforeItLocksIt(t *testing.T) {
 		t.Fatalf("hold the comment's owner lock as an edit does: %v", err)
 	}
 
-	// The drain runs off the test's goroutine, so the test sees whether it waits on the owner lock
-	// the edit holds: a drain that reads the text before it locks the source answers before any
-	// backend waits on that lock, and one that locks first is seen waiting, and fails then.
 	drained := scopeDrainInBackground(ctx, database, quiet)
 	answer, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the scope drain of a comment an edit holds", drained)
 	if !early {
@@ -238,9 +231,6 @@ func TestTheScopeDrainReadsASourceBeforeItLocksIt(t *testing.T) {
 	if answer.err != nil || answer.indexed {
 		t.Fatalf("the scope drain of a comment an edit holds = %v (%v), want it passed over without waiting", answer.indexed, answer.err)
 	}
-	// A text that writes a `#id` is still read under its owner's lock and re-indexed from what
-	// that read answers: the unlocked read decides only whether to open the transaction. The edit
-	// is let go first, since this drain waits for it (TestTheScopeDrainReadsACitingSourceAgainUnderItsOwnerLock).
 	if err := edit.Rollback(ctx); err != nil {
 		t.Fatalf("release the owner lock: %v", err)
 	}
@@ -296,8 +286,6 @@ func TestTheScopeDrainReadsACitingSourceAgainUnderItsOwnerLock(t *testing.T) {
 	}
 }
 
-// scopeDrainInBackground runs the scope drain of the comment id off the test's goroutine, and
-// answers the channel its answer arrives on.
 func scopeDrainInBackground(ctx context.Context, database *store.Store, id string) <-chan drainAnswer {
 	drained := make(chan drainAnswer, 1)
 	go func() {

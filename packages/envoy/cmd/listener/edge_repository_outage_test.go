@@ -1,15 +1,5 @@
 package main
 
-// edge_repository_outage_test.go pins what a session at the edge keeps while the broker cannot
-// answer which repositories its projects' issues resolve to. The edge withholds every GitHub
-// frame of the session meanwhile (sessionRelays.edgeWithholds), so the outage needs to cost the
-// session nothing else: its registration is still renewed by its heartbeat, and its agent
-// messages still reach it. A heartbeat names the topics the session's row already holds, and a
-// row that holds a GitHub topic is judged against the repository answer, so a heartbeat that the
-// outage refuses leaves the session's record to age out: past the session bucket's maximum age
-// (session.BucketMaxAge, five minutes, which a deployment that sets no ENVOY_SESSION_MAX_AGE
-// keeps) the session is gone, a send to it is answered 404, and no agent message reaches it.
-
 import (
 	"net/http"
 	"slices"
@@ -38,8 +28,6 @@ func TestAnEdgeSessionStaysRegisteredThroughARepositoryOutage(t *testing.T) {
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	requireStatus(t, rig.subscribe(t, token, sessionID, pub), http.StatusOK, "the registration following acme/pub")
 	requireStatus(t, rig.subscribe(t, controlToken, control, privIssues), http.StatusOK, "the control's registration")
-	// A write of the entry moves its bucket revision, so the heartbeat's renewal is told from no
-	// write by the revision, whatever millisecond the clock reads.
 	_, registered := storedEdgeSessionRecord(t, rig, sessionID)
 	_, controlRegistered := storedEdgeSessionRecord(t, rig, control)
 
@@ -57,7 +45,6 @@ func TestAnEdgeSessionStaysRegisteredThroughARepositoryOutage(t *testing.T) {
 			sessionID, heartbeat.Code, heartbeat.Body.String(), got, entry.UpdatedAt, registered, session.BucketMaxAge)
 	}
 
-	// The outage still costs the session its GitHub frames, and nothing of another project's.
 	rig.clock.advance(edgeRepositoryAnswerLife + time.Second)
 	rig.storeGithubEvent(t, "acme/pub", "pr.outage")
 	agent, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))

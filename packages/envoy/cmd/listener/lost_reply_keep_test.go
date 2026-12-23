@@ -48,10 +48,6 @@ func TestAKeepWhoseAckTheDropLostAnswersTheStoredCopyAsKept(t *testing.T) {
 		err  error
 	}
 	answered := make(chan answer, 1)
-	// The keep's own context leaves testwait.Margin and five seconds of the test binary's deadline
-	// (testwait.Remaining), so it ends five seconds before the row's waits give up, at that deadline
-	// less Margin, and a keep that waits for it fails the row with its own answer. It is made here,
-	// on the test's goroutine, since Remaining fails the test when the deadline leaves no such span.
 	own, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t, testwait.Margin+5*time.Second))
 	defer cancel()
 	go func() {

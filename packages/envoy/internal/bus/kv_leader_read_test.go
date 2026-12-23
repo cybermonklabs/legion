@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// leaderReadBucket opens bucket on a connection of its own and answers the server's URL with it,
-// so a row can open a second connection to the same server and read the wire.
 func leaderReadBucket(t *testing.T, bucket string) (string, KeyValue) {
 	t.Helper()
 	uri := testnats.URL(t)
@@ -35,12 +33,6 @@ func leaderReadBucket(t *testing.T, bucket string) (string, KeyValue) {
 	return uri, kv
 }
 
-// requestFor is the next message the subscription holds whose subject names stream, waited for up
-// to wait, and nil where none came: the requests of the other rows sharing this server, and of
-// this row's own setup, name another stream and are passed over. A row waiting for a request that
-// must come gives the test binary's deadline less testwait's margin (testwait.Remaining), so a
-// request a loaded machine sends late is still read; one showing a request is absent gives
-// noRequestFor.
 func requestFor(t *testing.T, sub *nats.Subscription, stream string, wait time.Duration) *nats.Msg {
 	t.Helper()
 	deadline := time.Now().Add(wait)
@@ -62,8 +54,6 @@ func requestFor(t *testing.T, sub *nats.Subscription, stream string, wait time.D
 	}
 }
 
-// noRequestFor is the quiet wait requestFor's absence takes: long enough for a request already
-// sent to reach this subscriber, since the read that would have sent it has already answered.
 const noRequestFor = 500 * time.Millisecond
 
 // A Get of a key is a direct get, which nats-server answers from any copy of the bucket's stream
@@ -117,7 +107,6 @@ func TestTheLeaderReadSendsTheStreamMessageGetWhereGetSendsTheDirectGet(t *testi
 		t.Errorf("Get(%s) sent %s too, want the direct get alone", key, sent.Subject)
 	}
 
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	ctx := testwait.Context(t)
 	if _, err := kv.GetFromLeader(ctx, key); err != nil {
 		t.Fatalf("GetFromLeader(%s): %v", key, err)
@@ -145,7 +134,6 @@ func TestTheLeaderReadAnswersAKeyAsGetDoes(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_leader_answers"
 	_, kv := leaderReadBucket(t, bucket)
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	ctx := testwait.Context(t)
 
 	revision, err := kv.Put("ses_live", []byte("live"))
@@ -259,7 +247,6 @@ func TestTheNewestLeaderReadAnswersAMarkerAtTheSequenceItIsStoredAt(t *testing.T
 	const bucket = "kv_leader_newest"
 	_, kv := leaderReadBucket(t, bucket)
 	conn := kv.Streams().Conn()
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	ctx := testwait.Context(t)
 
 	put, err := kv.Put("ses_live", []byte("live"))

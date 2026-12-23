@@ -1,11 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 
-# The tests that read the checkout's module (realEnvoy): they read the module notes, and walk
-# packages/envoy through tables.TreePackages and tables.LintPackages (its go.mod,
-# cmd/dispatch-modules' baseline.txt, the markers of internal/dispatch/tables/lint-packages,
-# .golangci-boundaries.yml and each Go file's name, build constraint and imports), and the real
-# notes' proof copies its every tracked file (git ls-files). dispatch-modules_real_test runs them,
-# the one target that holds every file of the module.
 # keep
 REAL = [
     "TestABaselineLineMatchesOnlyItsImport",
@@ -64,15 +58,10 @@ go_test(
         "prove_test.go",
         "write_test.go",
     ],
-    # Every test but REAL, which dispatch-modules_real_test runs.
     args = [
         "-test.skip",
         anchored(REAL),
     ],  # keep
-    # Its tests run the declared go (go list, and go mod edit -json on the pinned golangci-lint
-    # module) and the runner's git (LEGION_RUNNER_TOOLS) over fixture trees in their temporary
-    # directories, with the declared module proxy, and read testdata; they read no file of the
-    # checkout, so they run in the sandbox and Bazel can reuse their result.
     data = glob(["testdata/**"]),
     embed = [":dispatch-modules_lib"],
     tools = ["go"],  # keep
@@ -83,10 +72,6 @@ go_test(
     ],
 )
 
-# REAL, with every file of the module (packages/envoy:tree), the module notes and the workspace and
-# module files (the go tool's //:go_work), in the tree of the files declared here made a git
-# repository of one commit (source_tree_git), whose tracked files the real notes' proof lists: the
-# one dispatch-modules target a change to any file of packages/envoy reruns.
 # keep
 go_test_part(
     name = "dispatch-modules_real_test",
@@ -105,8 +90,6 @@ go_test_part(
     ],
 )
 
-# The baseline that check and prove read, for the boundary check
-# (//.github/scripts:dispatch_boundary).
 # keep
 exports_files(
     [

@@ -2,8 +2,6 @@ package pmdoc
 
 import "errors"
 
-// refusalClasses are the particular refusals RefusalClass names a refusal of a document by, the
-// most particular first. Each sentinel's message is the program's own words, never a document's.
 var refusalClasses = [...]error{
 	ErrTablePadding,
 	ErrBlockHTML,

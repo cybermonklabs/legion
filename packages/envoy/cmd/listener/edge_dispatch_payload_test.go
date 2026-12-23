@@ -28,7 +28,6 @@ var (
 	payloadCreated = time.Date(2026, 11, 23, 20, 0, 0, 0, time.UTC)
 )
 
-// payloadJSON is v as Dispatch marshals it.
 func payloadJSON(t *testing.T, v any) string {
 	t.Helper()
 	data, err := json.Marshal(v)
@@ -38,24 +37,18 @@ func payloadJSON(t *testing.T, v any) string {
 	return string(data)
 }
 
-// issueEvent is an issue's event as the outbox reads it, its project the issue's
-// (readBatchSQL's coalesce of the event's, the issue's and the artifact's project key).
 func issueEvent(project, typ string, payload any) model.Event {
 	key := project + "-1"
 	return model.Event{ID: 41, IssueKey: &key, Project: project, Seq: 7, Type: typ, Actor: payloadPerson,
 		Notify: true, CreatedAt: payloadCreated, Payload: payload}
 }
 
-// documentEvent is a project document's event, which names its project and no issue.
 func documentEvent(project, typ string, payload any) model.Event {
 	artifact := documentID
 	return model.Event{ID: 42, ArtifactID: &artifact, Project: project, Seq: 3, Type: typ, Actor: payloadPerson,
 		Notify: true, CreatedAt: payloadCreated, Payload: payload}
 }
 
-// apiEvent is the event the API's targeted-message frame carries (messageEvent,
-// api/messages.go): an issue's event under issueOwner, whose project the event leaves empty, or,
-// for a message on no issue, an event with no owner at all.
 func apiEvent(issue, typ string, payload any) model.Event {
 	if issue == "" {
 		return model.Event{Type: typ, Actor: payloadPerson, Payload: payload}
@@ -63,8 +56,6 @@ func apiEvent(issue, typ string, payload any) model.Event {
 	return model.Event{IssueKey: &issue, Type: typ, Actor: payloadPerson, Payload: payload}
 }
 
-// message is a message as the API's delivery frame carries it (messageReplyThread.payload over
-// the stored message, api/messages.go), to target, on issue ("" for none).
 func message(issue, body, target string) model.MessageEventPayload {
 	stored := model.Message{ID: messageID, Author: payloadPerson, Body: body, Target: &target,
 		CreatedAt: payloadCreated, Deliveries: []model.MessageDelivery{}}
@@ -74,7 +65,6 @@ func message(issue, body, target string) model.MessageEventPayload {
 	return model.MessageEventPayload{Message: stored}
 }
 
-// comment is a comment as a comment.created event carries it, on issue or on the document.
 func comment(issue, body string) model.CommentEventPayload {
 	stored := model.Comment{ID: commentID, Author: payloadPerson, Body: body, CreatedAt: payloadCreated,
 		Mentions: []model.Mention{}, Deliveries: []model.CommentDelivery{}}
@@ -87,8 +77,6 @@ func comment(issue, body string) model.CommentEventPayload {
 	return model.CommentEventPayload{Comment: stored, ArtifactName: "spec"}
 }
 
-// routed is the outbox's copy of event to one destination (publisher.go's envelope, then
-// batch.go's routed.Topic = the destination's subject and its dedupe key where it has one).
 func routed(t *testing.T, event model.Event, destination, dedupeKey string) []byte {
 	t.Helper()
 	item := contracts.Envelope{
@@ -106,15 +94,11 @@ func routed(t *testing.T, event model.Event, destination, dedupeKey string) []by
 	return []byte(payloadJSON(t, item))
 }
 
-// sent is the API's send of a targeted frame to the session (comment_delivery.go and
-// message_delivery.go, through the listener's send route: contracts.AgentSendEnvelope of the
-// message Dispatch's client builds), with role as its role mark when the send is for a role.
 func sent(t *testing.T, event model.Event, delivery map[string]any, key, role string) []byte {
 	t.Helper()
 	return edgeDispatchPayloadTo(t, payloadSession, event, delivery, key, role)
 }
 
-// edgeDispatchPayloadTo is sent to session.
 func edgeDispatchPayloadTo(t *testing.T, session string, event model.Event, delivery map[string]any, key, role string) []byte {
 	t.Helper()
 	frame := payloadJSON(t, struct {
@@ -126,7 +110,6 @@ func edgeDispatchPayloadTo(t *testing.T, session string, event model.Event, deli
 	return []byte(payloadJSON(t, item))
 }
 
-// withPayload is frame, an envelope, with its payload replaced by payload.
 func withPayload(t *testing.T, frame []byte, payload string) []byte {
 	t.Helper()
 	var item contracts.Envelope
@@ -203,10 +186,6 @@ func TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject(t *testing.T) 
 				item.Role = payloadPrivRole
 				return []byte(payloadJSON(t, item))
 			}(), c.want},
-			// A mention in a comment on a project document, as the API sends it, first and again:
-			// the event names the document's project on every send (#4683: the first send's event
-			// is the one appended under the document's owner, and a re-send reads that event back
-			// with its project, loadCommentCreatedEvent), so the document's project decides it.
 			row{"document mention, as the API sends it: " + p + "'s document", sent(t, func() model.Event {
 				event := apiEvent("", "comment.created", comment("", "@ses_v please look"))
 				artifact := documentID
@@ -242,9 +221,6 @@ func TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject(t *testing.T) 
 		row{"a targeted Dispatch payload with a Delivery key beside delivery", withPayload(t, privMessage, strings.Replace(privMessagePayload, `"delivery":`, `"Delivery":{"attempt":1,"mode":"steer"},"delivery":`, 1)), frameDrops(withheldAmbiguousKey)},
 		row{"a Dispatch payload with a __proto__ key", ownWith(strings.Replace(privEvent, `"project":"PRIV"`, `"project":"PRIV","__proto__":{"project":"PUB"}`, 1)), frameDrops(withheldPrototypeKey)},
 		row{"a frame with a Source key beside source", []byte(`{"source":"agent","Source":"dispatch","topic":"` + own + `"}`), frameDrops(withheldAmbiguousKey)},
-		// What the edge reads must be what the plugin shows: a payload the plugin shows no event
-		// of (readDispatchPayload) is withheld, so no field the edge reads beside or around the
-		// event decides a frame the plugin shows otherwise.
 		row{"the token's project beside another project's nested event, which the plugin reads as no event",
 			ownWith(`{"event":` + pubEvent + `,"project":"PRIV","issue_key":"PRIV-1"}`), unread},
 		row{"a targeted frame with a misspelt delivery line and the token's project beside it",
@@ -376,7 +352,6 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 		})
 	}
 
-	// A listener that is no edge one runs no frame rule (sessionRelays.edgeWithholds).
 	t.Run("control: a message on no issue aimed at another session, at a listener that is no edge one", func(t *testing.T) {
 		msg := bus.SessionMessage{Subject: own, Data: sent(t, apiEvent("", "message.created", message("", "hi", "session:ses_w")), targeted, "m-1:steer", "")}
 		if verdict := (&sessionRelays{}).edgeWithholds(payloadSession, msg); verdict != framePasses() {
@@ -425,8 +400,6 @@ func TestADirectMessagesKeysAreTheOnesDispatchWrites(t *testing.T) {
 	}
 }
 
-// jsonKeysOf is every key encoding/json writes for a value of the struct type of, embedded
-// structs' keys among them.
 func jsonKeysOf(of reflect.Type) []string {
 	var keys []string
 	for index := range of.NumField() {

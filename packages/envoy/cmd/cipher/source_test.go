@@ -57,8 +57,6 @@ func TestASourceNamesTheBrokerAndTheStoreItsSettingsDescribe(t *testing.T) {
 			"the broker AGENT_SECRETS_URL names (AWS Secrets Manager)", "AWS Secrets Manager account 111122223333 in us-east-1"},
 		{"a broker from before the store field", "http://127.0.0.1:13380", Settings{Fields: map[string]string{"aws_account_id": "111122223333"}},
 			"the broker AGENT_SECRETS_URL names (AWS Secrets Manager)", "AWS Secrets Manager account 111122223333"},
-		// The memory store's line keeps main's word, "(memory)", which main printed for it as for
-		// any store it did not know; its store name adds the file the settings name.
 		{"memory", "http://127.0.0.1:13380", Settings{Store: "memory", Fields: map[string]string{"memory_secrets_file": "/tmp/memory-secrets.json"}},
 			"the broker AGENT_SECRETS_URL names (memory)", "memory file /tmp/memory-secrets.json"},
 		{"a store this release does not know", "http://127.0.0.1:13380", Settings{Store: "vault"},
@@ -66,7 +64,6 @@ func TestASourceNamesTheBrokerAndTheStoreItsSettingsDescribe(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			// The settings are base's answer, as client.Settings marks them (Settings.answeredBy).
 			row.settings.answeredBy = cipheraddr.New(row.base)
 			src := brokerSource(cipheraddr.New(row.base)).withSettings(row.settings)
 			if got := src.String(); got != row.source {
@@ -95,8 +92,6 @@ func TestASourceWithNoSettingsNamesTheBrokerItself(t *testing.T) {
 	if !strings.Contains(src.storeName(), "secrets.internal.example") {
 		t.Fatalf("store name = %q, want it to name the broker whose store it is", src.storeName())
 	}
-	// A value that is no plain http(s) URL is not printed: the allow-list proves nothing about
-	// what it holds.
 	if got := brokerSource(cipheraddr.New("not a url")).brokerAt(); !strings.Contains(got, redact.NotPrinted) || strings.Contains(got, "not a url") {
 		t.Fatalf("broker = %q, want %q", got, redact.NotPrinted)
 	}
@@ -256,8 +251,6 @@ func TestAnIDThatWouldNotNameOnePathSegmentIsRefusedByName(t *testing.T) {
 	key := newProofKey(t)
 	keyDir := key.keyDir
 	var reached, verified atomic.Int32
-	// The handler reads broker.URL, so broker is assigned before the server serves: Start, which
-	// sets the URL, runs after the assignment and before the goroutine that serves.
 	var broker *httptest.Server
 	broker = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.URL.Path, "/v1/requests/") {
@@ -343,10 +336,6 @@ func TestARedirectsTargetIsNotPrinted(t *testing.T) {
 		targetCalls.Add(1)
 	}))
 	defer target.Close()
-	// Each row's wants are what that refusal reads as. The 3xx the client hands back is a
-	// non-2xx of the broker's own, so the line ends with the source sentence, which names the
-	// variable and never its value; the Location net/url cannot parse fails as a request, and
-	// that line carries the redacted base.
 	for _, row := range []struct {
 		location string
 		wants    []string
@@ -360,8 +349,6 @@ func TestARedirectsTargetIsNotPrinted(t *testing.T) {
 		{target.URL + "/signin%zz?state=qtok77SECRET", []string{"the request failed"}, true},
 	} {
 		redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// http.Redirect's own body, which names the target in an anchor: a 3xx answer
-			// carries one for a GET, and it must reach no output of this command either.
 			http.Redirect(w, r, row.location, http.StatusFound)
 		}))
 		_, stderr, _ := runAgentSecrets(t, binary, redirector.URL, keyDir, nil, "self")
@@ -448,11 +435,6 @@ func TestNoSessionLineNamesAHostOrAStoreID(t *testing.T) {
 				if !strings.Contains(output, kind.source) {
 					t.Fatalf("stdout %q, stderr %q; want them to name %q", redactSecrets(stdout), redactSecrets(stderr), kind.source)
 				}
-				// The one exception, and only the exact URL this broker answered with: a
-				// pending request's waiting line names the page a person must open to decide
-				// it. Taking that string out and then checking the list is what keeps the
-				// exception narrow — the host anywhere else, 127.0.0.1 outside that URL, the
-				// account, the region and "the broker at" are all still refused below.
 				if page := approveURLOf(form.args, broker.URL); page != "" {
 					output = strings.ReplaceAll(output, page, "")
 				}
@@ -488,7 +470,6 @@ func TestWhatAScriptReadsIsUnchanged(t *testing.T) {
 	keyDir := newKeyDir(t)
 	broker, _ := fakeBroker(t)
 	t.Cleanup(broker.Close)
-	// unreached is a port this test holds that refuses each dial.
 	unreached := "http://" + testport.Refused(t)
 	for _, row := range []struct {
 		name   string
@@ -614,9 +595,6 @@ func TestAnAnswerFromABrokerWithNoSettingsRouteStillNamesTheBroker(t *testing.T)
 func TestABrokerThatCannotBeReachedSaysSo(t *testing.T) {
 	t.Parallel()
 	keyDir := newKeyDir(t)
-	// broker.invalid has no address in the test's resolver (runResolved), as it has none in DNS
-	// (RFC 2606), so the machine's resolver does not decide the row. The test's resolver refuses
-	// each dial to 127.0.0.1:1, so nothing that listens at that port decides the row either.
 	hosts := map[string]string{"broker.invalid": noSuchHost, "127.0.0.1:1": connectionRefused}
 	for _, row := range []struct {
 		name, base, what string

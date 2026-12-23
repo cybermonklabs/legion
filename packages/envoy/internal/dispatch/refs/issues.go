@@ -22,7 +22,6 @@ import (
 // number, and the walks it builds as SQL text splice it in.
 const IssueDepthCap = 32
 
-// issueDepthCapSQL is IssueDepthCap spliced into the walks built as SQL text.
 var issueDepthCapSQL = strconv.Itoa(IssueDepthCap)
 
 // IssueAncestors is the parent chain of the issue key, parent first up to the root, read through
@@ -44,7 +43,6 @@ func IssueAncestors(ctx context.Context, q store.Queryer, key string) ([]string,
 	return ancestors, nil
 }
 
-// issueAncestorsStatement is IssueAncestors' read: the walk above the issue $1.
 var issueAncestorsStatement = `select ` + IssueAncestorsTerm(`(select parent_key from issues where key = $1)`)
 
 // IssueAncestorsTerm is IssueAncestors' walk as one SQL expression: the chain above the issue
@@ -198,13 +196,6 @@ func IssueInheritingDescent(term, extraColumns string, seeds ...string) string {
 	)`
 }
 
-// issueDescendantColumns are the columns of the issue c that the walks of IssueDescendantRows and
-// IssueInheritingDescendantRows carry after its key, c.key, which IssueInheritingDescent writes
-// first itself and IssueDescendantRows' walk writes before them; and issueDescendantRowsAnswer the
-// select both answer their rows by, in IssueDescendant's order, nearest first and at one depth in
-// the order of their projects and numbers, so the two answer the same rows the same way and differ
-// only in where the walk stops. The answer leaves out depth 0, the issue IssueInheritingDescent
-// starts from.
 const (
 	issueDescendantColumns    = `c.parent_key, c.status, c.project_key, c.number`
 	issueDescendantRowsAnswer = `
@@ -214,10 +205,6 @@ const (
 	`
 )
 
-// The statements of IssueDescendantRows and IssueInheritingDescendantRows, $1 the key each starts
-// at, built once, at start. IssueDescendantRows' walk starts at the key's children, at depth 1, and
-// passes below every issue; IssueInheritingDescendantRows' is IssueInheritingDescent from the
-// key's own issue, at depth 0.
 var (
 	issueDescendantRowsStatement = `
 		with recursive descendants as (
@@ -233,10 +220,6 @@ var (
 		issueDescendantRowsAnswer
 )
 
-// readIssueDescendantRows reads statement, the statement of IssueDescendantRows or of
-// IssueInheritingDescendantRows, from the issue key through q, and answers its rows; the empty key
-// answers [] and reads nothing. A failure names the descendants of key, followed by what, which
-// says which of them the walk keeps ("" for every one).
 func readIssueDescendantRows(ctx context.Context, q store.Queryer, key, statement, what string) ([]IssueDescendant, error) {
 	if key == "" {
 		return []IssueDescendant{}, nil
@@ -318,8 +301,6 @@ func IssueRepoTermsOn(chain string) string {
 	), ` + issueRepoAnswer
 }
 
-// issueRepoAnswer is the term `repo` of IssueRepoTerms and IssueRepoTermsOn: each subject's
-// nearest repository and whether its walk ran out of depth, over the rows of repo_chain.
 var issueRepoAnswer = `repo as (
 		select c.start as key,
 		       max(c.repo) as owned,
@@ -449,22 +430,14 @@ func IssueRepoColumnsOver(owned, tooDeep string) string {
 	return `i.repo, ` + issueRepoResolvedOver(owned) + `, ` + issueRepoTooDeepOver(tooDeep)
 }
 
-// issueRepoResolvedOver is IssueRepoResolved's rule over owned, the nearest repository the chain
-// names or null.
 func issueRepoResolvedOver(owned string) string {
 	return `coalesce(` + owned + `, repo_default.default_repo)`
 }
 
-// issueRepoTooDeepOver is IssueRepoTooDeep's rule over tooDeep, whether the walk ran out of depth
-// with links still above it, or null where it made no row.
 func issueRepoTooDeepOver(tooDeep string) string {
 	return `coalesce(` + tooDeep + `, false)`
 }
 
-// issueRepositoryQuery is IssueRepoTerms over a subjects term of one key, the shape api's
-// issueRowStatement gives the issue page's single-key read. The text is built once, at
-// start, rather than on every read: the concatenation is work a request would repeat for a
-// statement that never differs, and pgx caches a prepared plan per statement text.
 var issueRepositoryQuery = `
 	with recursive subjects as (select $1::text as key), ` + IssueRepoTerms + `
 	select ` + IssueRepoColumns + `
@@ -482,8 +455,6 @@ func IssueRepository(ctx context.Context, q store.Queryer, key string) (*string,
 	if key == "" {
 		return nil, nil
 	}
-	// own is the issue's own repository, which this read scans and does not answer: the columns
-	// stay the issue reads' own set so the two cannot drift apart.
 	var own, resolved *string
 	var tooDeep bool
 	if err := q.QueryRow(ctx, issueRepositoryQuery, key).Scan(&own, &resolved, &tooDeep); err != nil {
@@ -498,9 +469,6 @@ func IssueRepository(ctx context.Context, q store.Queryer, key string) (*string,
 	return resolved, nil
 }
 
-// errIssueRepoTooDeep is the refusal of an issue whose parent chain the repository walk could not
-// finish (IssueRepoTooDeep): such a chain names no answer, and the project's default would be a
-// wrong one.
 func errIssueRepoTooDeep(key string) error {
 	return fmt.Errorf("resolve the repository of %s: its parent chain is deeper than %d links or loops", key, IssueDepthCap)
 }
@@ -576,9 +544,6 @@ func IssuePriorityTermsOn(chain string) string {
 	), ` + issuePriorityAnswer("priority_resolved")
 }
 
-// issuePriorityAnswer is the term named resolved of IssuePriorityTermsOver and
-// IssuePriorityTermsOn: each subject's priority and its source, over the rows of resolved +
-// "_chain".
 func issuePriorityAnswer(resolved string) string {
 	return resolved + ` as (
 		select c.start as key, max(c.priority) as priority,

@@ -1,11 +1,5 @@
 package api_test
 
-// request_session_test.go drives which session a request belongs to over the routes a session
-// calls. Every session that signs as one person's sign-in signs with that sign-in's one key, so the
-// broker holds one enrollment for all of them, and the session id each sends in a request's body is
-// what tells them apart in the diagnostics. A pending refusal and a status read name the
-// requesting session and its reason.
-
 import (
 	"bytes"
 	"encoding/json"
@@ -175,7 +169,6 @@ func TestRequestDiagnosticsDoNotDiscloseTitlesForClaimedSessionIDs(t *testing.T)
 	}
 	noTitle := func(route string, body []byte) {
 		t.Helper()
-		// Inspect the wire JSON, not the response structs above: they ignore extra fields.
 		dec := json.NewDecoder(bytes.NewReader(body))
 		for {
 			token, err := dec.Token()

@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// deliveryAttempt is one delivery attempt as its row records it: the state, the failure, the
-// session and whether it names an envelope.
 type deliveryAttempt struct {
 	State, Error, Session string
 	Envelope              bool
@@ -27,8 +25,6 @@ func (a deliveryAttempt) String() string {
 	return fmt.Sprintf("%s/%q/session %q/envelope %t", a.State, a.Error, a.Session, a.Envelope)
 }
 
-// settledAttempts waits for every attempt query reads to have left pending, and answers them in
-// attempt order.
 func settledAttempts(t *testing.T, builds *twoBuilds, what, query, id string) []deliveryAttempt {
 	t.Helper()
 	return testwait.Until(t, what+" to settle", func() ([]deliveryAttempt, bool) {
@@ -57,15 +53,6 @@ func settledAttempts(t *testing.T, builds *twoBuilds, what, query, id string) []
 	})
 }
 
-// ───── a stopped Legion agent whose daemon answers ──────────────────────────
-
-// handoffListener stands in for the Envoy listener both builds deliver through (ENVOY_URL), as a
-// listener of this tree answers for a stopped Legion agent whose project's daemon answers: its
-// read of that session (GET /v1/registry/<id>) is the no-live-session 404 carrying handoff true
-// (listenerwire.NoLiveSessionRefusal.Handoff), and it hands a send to that session to the agent's
-// daemon, answering it 200 with the session as recipient and no state. A build that reads no
-// handoff, as a release from before it, takes the 404 as no live session. It records the
-// session of every send it takes. Every other route is a 404.
 type handoffListener struct {
 	*httptest.Server
 
@@ -113,7 +100,6 @@ func (l *handoffListener) sent() []string {
 	return append([]string{}, l.sends...)
 }
 
-// servedDelivery is one attempt of a message as GET /api/v1/issues/<key>/messages answers it.
 type servedDelivery struct {
 	Attempt   int     `json:"attempt"`
 	SessionID string  `json:"session_id"`
@@ -121,7 +107,6 @@ type servedDelivery struct {
 	ReplyID   *string `json:"reply_id"`
 }
 
-// messageDeliveriesOn is the attempts of message id as process p serves its issue's messages.
 func messageDeliveriesOn(t *testing.T, p *dispatchProcess, key, id string) []servedDelivery {
 	t.Helper()
 	var rows []struct {
@@ -140,8 +125,6 @@ func messageDeliveriesOn(t *testing.T, p *dispatchProcess, key, id string) []ser
 	return nil
 }
 
-// mentionDeliveriesOn is the attempts of comment id's mention as process p serves its issue's
-// comments, each as state, error and session.
 func mentionDeliveriesOn(t *testing.T, p *dispatchProcess, key, id string) []deliveryAttempt {
 	t.Helper()
 	var comments []struct {
@@ -174,8 +157,6 @@ func mentionDeliveriesOn(t *testing.T, p *dispatchProcess, key, id string) []del
 	return nil
 }
 
-// stoppedAgentOutcome is what a build recorded for its targeted message and its mention to a
-// stopped Legion agent: attempt 1 of each, as its row holds it.
 type stoppedAgentOutcome struct{ message, mention deliveryAttempt }
 
 // A targeted message and a mention to a stopped Legion agent whose daemon answers (the listener's
@@ -247,7 +228,6 @@ func TestTwoBuildsReadEachOthersSendsToAStoppedLegionAgent(t *testing.T) {
 		message := posted.ID
 		comment := writer.mention(t, key, "Can the planner explain this?", target)
 
-		// The writer's own outcome, read first: the rest of the row expects from it.
 		got := stoppedAgentOutcome{
 			message: oneAttempt("the "+name+"'s message to "+target, `
 				select state, coalesce(error, ''), session_id, envelope_id is not null
@@ -271,12 +251,10 @@ func TestTwoBuildsReadEachOthersSendsToAStoppedLegionAgent(t *testing.T) {
 		}
 		t.Logf("the %s records the message to %s as %v and the mention as %v", name, target, got.message, got.mention)
 
-		// Nothing is lost: the listener took exactly the sends of the rows handed off so far.
 		if sends := listener.sent(); len(sends) != wantSends {
 			t.Errorf("after the %s's message and mention the listener took sends to %q, want %d: one for each send recorded handed off",
 				name, sends, wantSends)
 		}
-		// Both builds serve the writer's rows as the writer wrote them.
 		for _, reader := range []*dispatchProcess{writer, other} {
 			served := messageDeliveriesOn(t, reader, key, message)
 			if len(served) != 1 || served[0].State != got.message.State || served[0].SessionID != got.message.Session {
@@ -290,8 +268,6 @@ func TestTwoBuildsReadEachOthersSendsToAStoppedLegionAgent(t *testing.T) {
 					builds.buildName(reader), name, target, served, want)
 			}
 		}
-		// No state is left that never ends: the agent's reply through the other build answers the
-		// message's attempt, and both builds serve it answered.
 		reply := other.send(t, http.MethodPost, "/api/v1/messages/"+message+"/reply", jsonBody(t, map[string]any{
 			"actor": map[string]string{"kind": "session", "id": agent}, "attempt": 1, "body": "I did.",
 		}), http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}})

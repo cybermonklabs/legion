@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The keeper's lines about a bucket its grant refuses (keepBuckets).
 const (
 	keeperGrantRefusedMsg = "envoy nats keeper may not raise a bucket under its grant; it asks again after the backoff"
 	keeperGrantCoversMsg  = "envoy nats keeper's grant now covers a bucket the server refused it"
@@ -21,15 +20,10 @@ const (
 	keeperRaisedMsg       = "envoy nats keeper raised a bucket"
 )
 
-// keeperTestClock is the stepped client clock the keeper's grant backoff reads through
-// WithReconnectErrClock, so a row can advance by CopiedBucketNoGrantBackoff without waiting.
 func keeperTestClock() *steppedClock {
 	return &steppedClock{now: time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC)}
 }
 
-// deniedKeeper is a keeper of three copies on a three-member cluster whose NATS user may publish
-// every subject but one, behind a relay in front of member 0 that counts the sends of one subject,
-// which may be the denied one, with its own clock and the log captured.
 type deniedKeeper struct {
 	js     nats.JetStreamContext
 	relay  *testnats.UnansweredRelay
@@ -38,8 +32,6 @@ type deniedKeeper struct {
 	logs   *capturedLogs
 }
 
-// startDeniedKeeper creates buckets as an admin and starts their keeper as a user denied the
-// given subject. The relay counts sends to counted.
 func startDeniedKeeper(t *testing.T, denied, counted string, buckets ...string) *deniedKeeper {
 	t.Helper()
 	seed, user := testnats.User(t)
@@ -79,7 +71,6 @@ func TestTheKeeperAsksABucketItsGrantRefusesOncePerBackoffAndRaisesTheOthersEach
 	k := startDeniedKeeper(t, refusedRead, refusedRead, granted, refused)
 	keepers := []*Client{k.client}
 
-	// Three times over, the granted bucket is lowered and raised again, each raise a pass of its own.
 	for round := range 3 {
 		stream := "KV_" + granted
 		if round > 0 {
@@ -166,10 +157,6 @@ func TestTheKeeperClaimsNoGrantForAnUpdateItHasNotSentAgain(t *testing.T) {
 	}
 }
 
-// answeringJetStream is a JetStream context for the keeper's bucket pass (keepBuckets): it answers
-// the read of each bucket's stream with the error set for it, or with the stream at its copies
-// (three unless set), and an update with the error set for it, or by taking the update's copies. It
-// counts the reads and the updates of each stream. The keeper sends it nothing else.
 type answeringJetStream struct {
 	nats.JetStreamContext
 	mu        sync.Mutex
@@ -214,8 +201,6 @@ func (js *answeringJetStream) UpdateStream(cfg *nats.StreamConfig, _ ...nats.JSO
 	return js.info(cfg.Name), nil
 }
 
-// set changes how js answers stream from now on: its copies (0 leaves them), its read's error and
-// its update's error.
 func (js *answeringJetStream) set(stream string, copies int, readErr, updateErr error) {
 	js.mu.Lock()
 	defer js.mu.Unlock()
@@ -226,9 +211,6 @@ func (js *answeringJetStream) set(stream string, copies int, readErr, updateErr 
 	js.updateErr[stream] = updateErr
 }
 
-// readRefusal and updateRefusal are the errors a client's read or update of bucket's stream ends
-// with when the server refuses it under the connection's grant: the server's violation, named
-// ErrPublishDenied (deniedPublishError).
 func readRefusal(bucket string) error { return grantRefusalOf(openSubject(bucket)) }
 
 func updateRefusal(bucket string) error { return grantRefusalOf(updateSubject(bucket)) }
@@ -237,21 +219,16 @@ func grantRefusalOf(subject string) error {
 	return deniedPublishError(subject, fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, subject))
 }
 
-// The server's own answers to a request, which end an episode on that request as a success does.
 var (
 	notEnabledAnswer   = &nats.APIError{Code: 503, ErrorCode: 10039, Description: "jetstream not enabled for account"}
 	insufficientAnswer = &nats.APIError{Code: 500, ErrorCode: nats.JSErrCodeInsufficientResourcesErr, Description: "insufficient resources"}
 )
 
-// keeperState is what a row of a bucket pass reads: the reads and the updates of the refused
-// bucket's stream, and the counts of the keeper's lines about its buckets.
 type keeperState struct {
 	reads, updates                     int
 	refusals, failures, covers, raises int
 }
 
-// keeperPassRow is a row over the client's keeper bucket pass (keepBuckets) on a stand-in
-// JetStream and a stepped clock.
 type keeperPassRow struct {
 	t       *testing.T
 	js      *answeringJetStream
@@ -262,8 +239,6 @@ type keeperPassRow struct {
 	client  *Client
 }
 
-// newKeeperPassRow is a row whose bucket pass keeps buckets at three copies, and whose reads are of
-// bucket's stream.
 func newKeeperPassRow(t *testing.T, bucket string, buckets ...string) *keeperPassRow {
 	t.Helper()
 	clock, logs := keeperTestClock(), captureLogs()
@@ -271,19 +246,16 @@ func newKeeperPassRow(t *testing.T, bucket string, buckets ...string) *keeperPas
 		buckets: buckets, client: &Client{name: "keeper-grant-test", stopCh: make(chan struct{}), reconnectErrClock: clock.Now, logger: logs.logger, keptBuckets: buckets}}
 }
 
-// pass runs one bucket pass.
 func (r *keeperPassRow) pass() {
 	r.client.keepBuckets(r.t.Context(), r.js, r.buckets, 3)
 }
 
-// reads counts the reads of bucket's stream.
 func (r *keeperPassRow) reads(bucket string) int {
 	r.js.mu.Lock()
 	defer r.js.mu.Unlock()
 	return r.js.reads["KV_"+bucket]
 }
 
-// want fails the row unless its stream's reads and updates and the keeper's lines are want.
 func (r *keeperPassRow) want(when string, want keeperState) {
 	r.t.Helper()
 	r.js.mu.Lock()

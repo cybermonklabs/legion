@@ -25,13 +25,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		for _, value := range []string{"Operator@example.com", "operator", "operator@", "@example.com", "operator@example.com,carol@example.com", "op erator@example.com"} {
 			refusedWith(t, map[string]string{"DISPATCH_PROJECT_OWNER_FALLBACK": value}, "DISPATCH_PROJECT_OWNER_FALLBACK must be a lowercase email")
 		}
-		// Its reader, the boot's owner check (store.EnsureProjectOwners), is
-		// TestTheOwnerFallbackGrantsAnOwnerAtBoot, whose two process boots run beside the
-		// package's other tests.
 	},
 	"DISPATCH_NEW_ISSUE_LABEL": func(t *testing.T) {
-		// The label an issue the bar files from a person's typed words carries, trimmed as
-		// every other name of the table is, and empty when nothing names one.
 		if boot := resolveWith(t, map[string]string{"DISPATCH_NEW_ISSUE_LABEL": " from-the-bar "}); boot.NewIssueLabel != "from-the-bar" {
 			t.Errorf("NewIssueLabel = %q", boot.NewIssueLabel)
 		}
@@ -40,8 +35,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_NEW_ISSUE_SESSION": func(t *testing.T) {
-		// The session that issue is routed to, and that its first message goes to; unset, the
-		// issue is still made and no conversation is started on it.
 		if boot := resolveWith(t, map[string]string{"DISPATCH_NEW_ISSUE_SESSION": " 0199e2a0-1111-7000-8000-000000000001 "}); boot.NewIssueSession != "0199e2a0-1111-7000-8000-000000000001" {
 			t.Errorf("NewIssueSession = %q", boot.NewIssueSession)
 		}
@@ -50,16 +43,12 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_SPEC_ROOTS": func(t *testing.T) {
-		// The issue keys of the roots of The Spec, trimmed, and empty when nothing names one.
 		if boot := resolveWith(t, map[string]string{"DISPATCH_SPEC_ROOTS": " ACME-1 "}); boot.SpecRoots != "ACME-1" {
 			t.Errorf("SpecRoots = %q", boot.SpecRoots)
 		}
 		if boot := resolveWith(t, map[string]string{}); boot.SpecRoots != "" {
 			t.Errorf("unset: SpecRoots = %q, want no root named", boot.SpecRoots)
 		}
-		// Its readers: main builds the form of The Spec from it (api.NewSpecForm) before the boot's
-		// restoration, and each backfill command builds one for the service it writes through
-		// (gatedDocumentService), so a value that is no issue key refuses each of them.
 		documents := docs.New(docs.Deps{Events: events.NewBroker()})
 		t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
 		refused := map[string]string{"DISPATCH_SPEC_ROOTS": "acme-1"}
@@ -77,8 +66,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_PARENT_STATUS_RULE_PROJECTS": func(t *testing.T) {
-		// The projects the parent status rule holds in, their keys separated by commas, each
-		// trimmed and a key named twice once; unset or blank, no project.
 		if boot := resolveWith(t, map[string]string{"DISPATCH_PARENT_STATUS_RULE_PROJECTS": " ACME , BETA,ACME "}); !slices.Equal(boot.ParentStatusRuleProjects, []string{"ACME", "BETA"}) {
 			t.Errorf("ParentStatusRuleProjects = %q, want [ACME BETA]", boot.ParentStatusRuleProjects)
 		}
@@ -87,17 +74,10 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Errorf("%v: ParentStatusRuleProjects = %q, want no project", overrides, boot.ParentStatusRuleProjects)
 			}
 		}
-		// A value that is not a list of project keys refuses startup, naming the setting.
 		for _, value := range []string{"acme", "ACME,,BETA", "ACME BETA"} {
 			refusedWith(t, map[string]string{"DISPATCH_PARENT_STATUS_RULE_PROJECTS": value}, "DISPATCH_PARENT_STATUS_RULE_PROJECTS")
 		}
-		// The setting it replaced, DISPATCH_PARENT_STATUS_RULE, is read no more: a deployment that
-		// still sets it is refused at startup, naming this one.
 		refusedWith(t, map[string]string{"DISPATCH_PARENT_STATUS_RULE": "on"}, "DISPATCH_PARENT_STATUS_RULE_PROJECTS")
-		// Its reader: main makes the rule from it (api.NewParentStatusRule), which builds the
-		// server and runs the repair (TestTheServerAnswersOnlyAfterTheParentStatusRepair boots
-		// the binary with it). No project is the rule off, read from no database; a project that
-		// no row has refuses, named; a project that a row has is the rule on.
 		if rule, err := api.NewParentStatusRule(t.Context(), nil, resolveWith(t, nil).ParentStatusRuleProjects); err != nil || rule.On() {
 			t.Errorf("unset: the rule is on=%t (%v), want the rule off and no error", rule.On(), err)
 		}

@@ -1,9 +1,5 @@
 //go:build !race
 
-// This file holds HoldsSeed's allocation test, which the race build must not compile: under the
-// race detector testing.AllocsPerRun no longer counts only the function under test, as the test
-// says below.
-
 package holdsseedallocs_test
 
 import (
@@ -63,9 +59,6 @@ func TestHoldsSeedAllocatesAtMostOneCopyPerDecoding(t *testing.T) {
 	}
 }
 
-// allocsChildEnv marks the child process TestHoldsSeedAllocatesAtMostOneCopyPerDecoding measures
-// in: set, the test measures in its own process instead of starting one.
 const allocsChildEnv = "ENVOY_BUS_HOLDSSEED_ALLOCS_CHILD"
 
-// fill is unit repeated to exactly n bytes.
 func fill(unit string, n int) string { return strings.Repeat(unit, n/len(unit)+1)[:n] }

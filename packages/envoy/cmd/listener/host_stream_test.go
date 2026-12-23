@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// hostStartWait bounds the credential wait of the starts TestAHostsListenerReadsTheStreamAndMakesNone
-// runs: each start meets no refusal of its credential, so the bound only shortens a start that
-// waits one out, as an owning start under the host's grant would wait out the refusal of its
-// create.
 const hostStartWait = 5 * time.Second
 
 // A host's listener (ENVOY_LISTENER_ROLE=host) connects as the user that every session on its

@@ -27,12 +27,9 @@ func Traces() []string {
 func ID() uint64 {
 	buf := make([]byte, 64)
 	header := string(buf[:runtime.Stack(buf, false)])
-	// The trace opens with "goroutine <id> ".
 	return parseID(strings.Fields(header)[1], header)
 }
 
-// parseID reads token, the id field of trace's header line, and panics naming trace when it is no
-// goroutine id.
 func parseID(token, trace string) uint64 {
 	id, err := strconv.ParseUint(token, 10, 64)
 	if err != nil {

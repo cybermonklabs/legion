@@ -54,8 +54,6 @@ go_test(
     ],
 )
 
-# Job test-arm64: the control patch of issue-create-receiver.sh that mutates this package, applied
-# to a copy of it and the copy compiled (bazel/controls.bzl).
 # keep
 go_control_test(
     name = "control_issue_create_receiver_pod_name",

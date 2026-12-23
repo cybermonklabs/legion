@@ -13,10 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/livecommits"
 )
 
-// docsPackage is the package the rule reads.
 const docsPackage = "github.com/sjawhar/envoy/internal/dispatch/docs"
 
-// docsTest is the ID of docs' test variant, the one pass that judges the rule.
 const docsTest = docsPackage + " [" + docsPackage + ".test]"
 
 // A call that can commit into a document and that no row of liveCommitRows exercises, no entry of

@@ -32,8 +32,6 @@ func TestTheAccountRefusalsReadAsTheyDid(t *testing.T) {
 	if !errors.Is(err, identity.ErrAccountForm) {
 		t.Errorf("the account-form refusal does not carry identity.ErrAccountForm, which config matches it by")
 	}
-	// The same refusal as a setting's reader gives it: config.ParseAccount answers the registry's
-	// error unchanged, so an operator reading BROKER_API_ACCOUNTS sees that one sentence.
 	_, parsed := config.ParseAccount("BROKER_API_ACCOUNTS", "listener=arn:aws:iam::111122223333:role/example", "arn:aws:iam::111122223333:role/example")
 	if parsed == nil || parsed.Error() != accountFormRefusal {
 		t.Errorf("config.ParseAccount(an account of no form) = %v, want exactly %q", parsed, accountFormRefusal)
@@ -46,8 +44,6 @@ func TestTheAccountRefusalsReadAsTheyDid(t *testing.T) {
 	if pod != nil && !errors.Is(pod, identity.ErrAccountForm) {
 		t.Errorf("the pod-account refusal does not carry identity.ErrAccountForm")
 	}
-	// A sentinel that prints inside the sentence is the way this breaks: the wrap must classify
-	// the error without adding a word to what an operator reads.
 	if pod != nil && strings.Contains(pod.Error(), identity.ErrAccountForm.Error()) {
 		t.Errorf("the pod-account refusal prints the sentinel inside its own sentence: %q", pod)
 	}

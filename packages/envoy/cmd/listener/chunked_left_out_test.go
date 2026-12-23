@@ -54,7 +54,7 @@ func TestAChunkedRecordKeepsNoTopicTheFilterLeavesOut(t *testing.T) {
 			t.Parallel()
 			client, url := recordSizeBus(t, 0)
 			wide := wideTopics(recordTestTopicCount, tc.tokenBytes, "legion-controller")
-			wide = wide[:len(wide)-1] // no role lane: the session holds no role
+			wide = wide[:len(wide)-1]
 			topics := append(slices.Clone(wide), covering, fourth)
 			if size, maxPayload := len(mustJSON(t, topics)), int(client.Conn.MaxPayload()); (size > maxPayload) != tc.pastMax {
 				t.Fatalf("UNKNOWN: the topics take %d bytes as JSON against the server's max payload of %d bytes: the case wants past it %v", size, maxPayload, tc.pastMax)
@@ -95,7 +95,6 @@ func TestAChunkedRecordKeepsNoTopicTheFilterLeavesOut(t *testing.T) {
 				t.Fatalf("UNKNOWN: the stored row takes %d bytes against the max payload of %d: the case wants past it %v", rowBytes, maxPayload, tc.pastMax)
 			}
 			var record []string
-			// The known-session cache follows the bucket through a watch.
 			testwait.Eventually(t, "the known-session store to hold "+tc.sessionID+"'s record", func() bool {
 				known, ok := rig.known.Get(tc.sessionID)
 				record = known.Topics

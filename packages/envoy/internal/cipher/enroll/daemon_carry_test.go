@@ -227,8 +227,6 @@ func TestARunningSessionKeepsItsGrantsAcrossTheCarryMigration(t *testing.T) {
 	issuer, key := withPodVerifier(t, svc)
 	cred := daemonLogin(t, svc)
 	const session = "ses_running"
-	// Two rows of one session as a broker before 0037 left them: the grants are written after both
-	// rows exist, so neither row took the other's at its creation.
 	dormant := enrolPod(t, svc, issuer, key, cred, session, "pod-before-1")
 	live := enrolPod(t, svc, issuer, key, cred, session, "pod-before-2")
 	dormantGrant, liveGrant := insertLiveGrant(t, svc, dormant.ID), insertLiveGrant(t, svc, live.ID)
@@ -251,8 +249,6 @@ func TestARunningSessionKeepsItsGrantsAcrossTheCarryMigration(t *testing.T) {
 			t.Errorf("row %s carries %q after the migration, want %q, the spelling its daemon's next enrolment writes", id, got, want)
 		}
 	}
-	// The match an older replica's adopt makes for a pod enrolling under the session, the account
-	// alone, finds none of the session's rows once they carry the pair.
 	var olderReplicaFinds int
 	if err := svc.Store.Pool.QueryRow(ctx, `select count(*) from enrollments
 		where kind = 'pod' and session_id = $1 and carry_principal = 'account:' || subject`, session).Scan(&olderReplicaFinds); err != nil {

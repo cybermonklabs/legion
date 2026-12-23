@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// markedSnapshot is what a second backfill must leave as it found: how many nodes and tuples the
-// store holds and the highest tuple sequence, how many rows of each projected table carry their
-// node, and the row version (xmin) of every row the backfill could write, keyed by table and row.
-// A statement that writes a row gives it a new xmin even where it writes the values it read, so a
-// marker written again over itself is told from one left alone.
 type markedSnapshot struct {
 	nodes, tuples, highest int64
 	marked                 map[string]int64
@@ -307,15 +302,12 @@ func TestABackfillKilledAfterOneBatchLeavesThatBatchsDocumentsOwed(t *testing.T)
 		`, id, refKey, issue.blocks); err != nil {
 			t.Fatalf("write the blocks of the document of %s: %v", issue.key, err)
 		}
-		// The older build indexed the version, which settles the mark the version's own row left.
 		if tag, err := database.Pool.Exec(ctx, `
 			update document_block_versions set version = 1 where artifact_id = $1::uuid
 		`, id); err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("settle the block index of the document of %s: %d rows, %v", issue.key, tag.RowsAffected(), err)
 		}
 	}
-	// The backfill's mark is its own (store_owed_at), which the release before this one neither
-	// reads nor drains, and not the null version every release reads.
 	owed := func(issue string) bool {
 		t.Helper()
 		var owes bool
@@ -420,8 +412,6 @@ func TestABackfillOfALowerMarkingRuleLeavesAHigherRulesHorizon(t *testing.T) {
 	}
 }
 
-// appendHorizonEvent appends one event of issue CORE-1, its seq taken off the issue's own counter
-// as events.Append takes it, and answers its id.
 func appendHorizonEvent(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var id int64
@@ -436,8 +426,6 @@ func appendHorizonEvent(t *testing.T, database *store.Store) int64 {
 	return id
 }
 
-// horizonOfRule reads the horizon the newest backfill of the marking rule rule recorded, which has
-// to be there.
 func horizonOfRule(t *testing.T, database *store.Store, rule int) int64 {
 	t.Helper()
 	var horizon int64

@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// designGateReads is a staging store whose design gate read fails with err where it is set, and
-// otherwise finds the gate published with the verdict open.
 type designGateReads struct {
 	mergebot.StagingStore
 	open *bool

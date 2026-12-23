@@ -15,13 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// timelineWrite is a statement that writes one of the timeline's tables directly. The bounded
-// attribution walk (AttributePullRequests) is not one: it is a `with` statement that re-resolves up
-// to AttributionResolveBatch stored rows every pass, and is held apart by the row comparison below.
 var timelineWrite = regexp.MustCompile(`(?is)^\s*(insert\s+into|update|delete\s+from)\s+delivery_(pull_requests|runs|run_jobs)\b`)
 
-// timelineRows is every stored pull request, run and job as one comparable text each, leaving out
-// only attribution_checked_at, the stamp the bounded attribution walk moves on the rows it reads.
 func timelineRows(t *testing.T, ctx context.Context, pool *store.Pool) []string {
 	t.Helper()
 	rows, err := pool.Query(ctx, `
@@ -39,12 +34,6 @@ func timelineRows(t *testing.T, ctx context.Context, pool *store.Pool) []string 
 	return got
 }
 
-// quietReconcilePass stores prs merged pull requests a month old, with their attribution inputs
-// read, beside one finished deploy run and its job, against a GitHub that has nothing new: the
-// merged-PR search and both run listings answer nothing, and every runs backfill has finished. It
-// runs one reconcile pass to settle the progress rows, then a second on a recorded pool, and
-// answers that second pass's statements once it has proved the pass succeeded and changed no
-// stored row, logged no change and made no direct write to the timeline's tables.
 func quietReconcilePass(t *testing.T, prs int) []string {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)

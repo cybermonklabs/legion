@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// heldTestTokens is the listener's broker-token credential over broker, its verifier reading clock,
-// as apiAuth reads it once the spent-proof bucket is open.
 func heldTestTokens(t *testing.T, broker *ciphertokentest.StubBroker, clock *listenerClock) *brokerTokens {
 	t.Helper()
 	tokens := newBrokerTokens(listenerBrokerConfig{
@@ -32,8 +30,7 @@ func heldTestTokens(t *testing.T, broker *ciphertokentest.StubBroker, clock *lis
 		Replay:    &spentProofsInMemory{},
 		Address:   listenerSourceAddress,
 		Now:       clock.Now,
-		// The held answers' tests read what the broker answers, not its five-second bound.
-		WaitArm: testwait.BoundArm(t),
+		WaitArm:   testwait.BoundArm(t),
 	})
 	if err != nil {
 		t.Fatalf("build the broker-token verifier: %v", err)
@@ -42,9 +39,6 @@ func heldTestTokens(t *testing.T, broker *ciphertokentest.StubBroker, clock *lis
 	return tokens
 }
 
-// listenerHeldText is the listener's 401 MEMBERSHIP_HELD for a broker token whose broker answers
-// person held: true under every rule that signs people in to Dispatch, since the answer carries
-// none and the listener knows none.
 func listenerHeldText(person string) string {
 	return "Dispatch holds " + person + "'s credentials; they work again once Dispatch confirms them"
 }
@@ -124,8 +118,6 @@ func TestAPIAuthRefusesAHeldBoxTokenNamingNoName(t *testing.T) {
 	caller := ciphertokentest.NewCaller(t)
 	tokens := heldTestTokens(t, broker, &listenerClock{now: time.Now()})
 	const token = "access-token-of-a-held-box"
-	// A box's token names its fleet's service and no person, as the exchange mints it
-	// (identity/google/machine.go); the broker answers it held through held_for.
 	held := serviceAnswer("ses_box", "box", caller.JKT())
 	held.Held = true
 	broker.Says(token, held)
@@ -147,8 +139,6 @@ func TestAPIAuthRefusesAHeldBoxTokenNamingNoName(t *testing.T) {
 	assertBrokerRejectionLog(t, logged.String(), "membership_held", token, request.Header.Get("DPoP"))
 }
 
-// brokerUnavailableText is the listener's 503 BROKER_UNAVAILABLE for a broker token whose broker
-// answers its person not held only until a deadline that has passed.
 const brokerUnavailableText = "whether this token's person may still act could not be read; try again in a minute"
 
 // TestAPIAuthRefusesAnExpiredStanding (K11, c-iap-deadline): a broker token whose introspection

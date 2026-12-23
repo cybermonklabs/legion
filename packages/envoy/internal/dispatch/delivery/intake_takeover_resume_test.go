@@ -12,20 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// resumeFirstCreate makes the take-over's create (intakeTuning.createDurable) of the intakes t
-// builds after it, which share it through tuningFor, answer its first call once resuming reports
-// true with a durable resumed in the server's own terms, like the one a create makes when
-// nats-server v2.15.1 lets it in while a delete of the same name still runs
-// (heldDurable.finishTakeOver): a real durable, made with the take-over's config on a deliver
-// subject of the stub's own rather than the one the intake subscribed to. nats-server delivers a
-// push durable's messages only while its deliver subject has interest (consumer.go:1866, :5464), so
-// the stub subscribes observer's connection there until the server has delivered the take-over's
-// first message, which nothing acknowledges: the durable holds it ack pending until its ack wait,
-// past the run (ackWaitPastTheRun), and never delivers it to the intake inside the run, as a
-// resumed durable holds the message the deleted one had pending. The stub answers what the real
-// create answers for that durable as it then stands, which reports the delivery
-// (Delivered.Consumer), and fails t when it cannot. Every other call is the real create,
-// unchanged. It counts the calls made once resuming reports true.
 func resumeFirstCreate(t *testing.T, observer *bus.Client, resuming func() bool) *atomic.Int32 {
 	t.Helper()
 	creates := &atomic.Int32{}
@@ -35,8 +21,6 @@ func resumeFirstCreate(t *testing.T, observer *bus.Client, resuming func() bool)
 		if !resuming() || creates.Add(1) > 1 {
 			return create(js, config, opts...)
 		}
-		// The stub runs on the intake's run loop, not the test's goroutine, so it fails t with Errorf
-		// and answers its failure to the take-over as a failed create.
 		fail := func(format string, args ...any) (*natsgo.ConsumerInfo, error) {
 			err := fmt.Errorf(format, args...)
 			t.Errorf("control: the stub could not answer the take-over's first create with a resumed durable: %v", err)
@@ -92,9 +76,6 @@ func resumeFirstCreate(t *testing.T, observer *bus.Client, resuming func() bool)
 // never reaches the standby.
 func TestATakeOverWhoseCreateResumesADeletedDurablesStateCreatesItAgain(t *testing.T) {
 	t.Parallel()
-	// The hand-back and the take-over's create at the ack floor are what must bring the message to
-	// the standby, and the resumed durable holds the message it was delivered until its ack wait, so
-	// the server's own redelivery at the ack wait never comes inside the run (ackWaitPastTheRun).
 	ackWaitPastTheRun(t)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
@@ -111,8 +92,6 @@ func TestATakeOverWhoseCreateResumesADeletedDurablesStateCreatesItAgain(t *testi
 	})
 	awaitBoundDurable(t, publisher)
 	testwait.Receive(t, "the holder's first try for the hold to end", holderTried)
-	// The holder created the durable at that try and tries for nothing more while it delivers, so
-	// every create from here on is the standby's.
 	resuming.Store(true)
 	tries := newHoldTries()
 	standby := startIntakeProcessWith(t, pool, natsURL, nil, tries.on)

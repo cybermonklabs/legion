@@ -41,10 +41,6 @@ func SeedAuthorOnly(ctx context.Context, tx pgx.Tx, nodes ...graphstore.Node) er
 			if err != nil {
 				return err
 			}
-			// The row reserved for its author where the store holds it at another visibility, and
-			// its visibility tuple; the row made where the store holds none, and its base
-			// attributes, in the order the store's writer states them; nothing where the store
-			// holds the row reserved already.
 			b.Queue(fmt.Sprintf("seed %s %s reserved for its author", node.Kind, node.ID), `
 				with node as (
 					select $1::text as kind, $2::text as id, $3::text as supertag, $4::text as visibility, $5::text as state,
@@ -79,9 +75,6 @@ func SeedAuthorOnly(ctx context.Context, tx pgx.Tx, nodes ...graphstore.Node) er
 	})
 }
 
-// authorOnlyParams are the thirteen parameters SeedAuthorOnly's statement binds for node, in its
-// order: the node's row at visibility author, the value its parties attribute states
-// (graphstore.PartiesValue), and the to_kind of a value tuple (graphstore.KindValue).
 func authorOnlyParams(node graphstore.Node) ([]any, error) {
 	node.Visibility = graphstore.VisibilityAuthor
 	madeBy, err := json.Marshal(node.MadeBy.Recorded())

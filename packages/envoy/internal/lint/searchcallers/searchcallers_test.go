@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/searchcallers"
 )
 
-// apiPackage is the package the rule reads.
 const apiPackage = "github.com/sjawhar/envoy/internal/dispatch/api"
 
 // A declaration that names runSearch and that searchEntryPoints does not name is reported at its

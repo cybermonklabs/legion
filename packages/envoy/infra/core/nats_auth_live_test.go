@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The tests in this file start nats-server containers through testnats, so they run only under the
-// natslive tag: a plain `go test ./...`, as a release job runs it, needs no Docker. CI runs them
-// as //packages/envoy/infra/core:core_natslive_test, in a test leg of ci.yaml.
-
-// liveUsers is an authorization in the placeholder's shape with fresh keys, whose seeds the
-// real-server tests connect with; the fallback is grantable apart from everything else.
 type liveUsers struct {
 	listenerSeed, daemonSeed string
 	authorization            core.Authorization
@@ -65,9 +59,6 @@ func (u liveUsers) render(t *testing.T) string {
 	return text
 }
 
-// connect connects to uri, as the user whose seed is seed when it is not empty, then opts, and
-// returns the connection with the channel the server's asynchronous errors arrive on, in the order
-// it sent them.
 func connect(t *testing.T, uri, seed string, opts ...natsgo.Option) (*natsgo.Conn, <-chan error) {
 	t.Helper()
 	errs := make(chan error, 16)
@@ -78,17 +69,6 @@ func connect(t *testing.T, uri, seed string, opts ...natsgo.Option) (*natsgo.Con
 	return conn, errs
 }
 
-// requireViolation requires the next error the server sent to be exactly its permissions violation
-// for want ("Publish to …", "Subscription to …"), as nats.go reports it. The whole text is
-// compared because the server's violations nest: a refused queue subscription is "Subscription to
-// "s" using queue "q"", which holds the plain subscription's text. Every allowed operation a test
-// makes comes before the refused one, so a violation for it would arrive first and fail here.
-//
-// The server sends the violation before the flush's PONG, and nats.go records it as the
-// connection's last error as it reads it, before it queues the error callback (nats.go v1.55.0
-// processTransientError). So once the flush returns, the last error says whether the violation
-// came, and a grant that let the operation through fails here at once rather than at the test's
-// deadline; the callback's delivery, which only a loaded machine delays, is then waited for.
 func requireViolation(t *testing.T, conn *natsgo.Conn, errs <-chan error, want string) {
 	t.Helper()
 	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
@@ -206,10 +186,6 @@ func TestSubscribeDenyOnRealServers(t *testing.T) {
 			msg, err := allowed.NextMsgWithContext(testwait.Context(t))
 			require.NoError(t, err, "the allowed subscription receives what the publisher sent")
 			require.Equal(t, "allowed", string(msg.Data))
-			// The server refused both subscribes (requireViolation above), so it holds neither and
-			// delivers them nothing. The read needs no wait: secret.x was published before
-			// public.x on one connection, so a delivery of it would have reached the subscriber's
-			// connection, and nats.go's one reader, before the message allowed returned.
 			for _, sub := range []*natsgo.Subscription{queued, plain} {
 				pending, _, err := sub.Pending()
 				require.NoError(t, err)

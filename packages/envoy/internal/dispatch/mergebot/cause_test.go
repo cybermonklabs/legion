@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// failedTargets writes a failed-target file (mergebot.FailedTargetsFile) whose targets each read
-// the inputs given; complete says every target the job asked for ran to a result.
 func failedTargets(t *testing.T, complete bool, targets map[string][]string) []byte {
 	t.Helper()
 	file := mergebot.FailedTargetsFile{
@@ -48,7 +46,6 @@ func failureEntries(files ...[]byte) []mergebot.FailedJob {
 	return entries
 }
 
-// aTest is a failed test of package a that reads its BUILD file and one source.
 var aTest = map[string][]string{"//a:a_test": {"a/BUILD.bazel", "a/a.go"}}
 
 func change(number int, files ...string) mergebot.MemberChange {
@@ -63,8 +60,6 @@ func wantVerdict(t *testing.T, c mergebot.Cause, want mergebot.CauseVerdict, wan
 	}
 }
 
-// reachers is the members the cause finds reaching label, failing the test where it names no
-// such failed target.
 func reachers(t *testing.T, c mergebot.Cause, label string) []int {
 	t.Helper()
 	for _, target := range c.Targets {
@@ -232,12 +227,10 @@ func TestMergeBotRedGroupAGlobalFileReachesEveryFailedTest(t *testing.T) {
 			t.Errorf("a change to %s: cause %+v, want //a:a_test reached by #2", global, c)
 		}
 	}
-	// A removed global file reaches every failed target too.
 	c := mergebot.FindCause(failureEntries(failedTargets(t, true, aTest)), []mergebot.MemberChange{{Number: 3, Removed: []string{"bazel/old.bzl"}}})
 	if got := reachers(t, c, "//a:a_test"); !slices.Equal(got, []int{3}) {
 		t.Errorf("a removed .bzl: cause %+v, want //a:a_test reached by #3", c)
 	}
-	// A path that only begins with a global directory's name is no file under it.
 	c = mergebot.FindCause(failureEntries(failedTargets(t, true, aTest)), []mergebot.MemberChange{change(4, ".github/workflows-notes.md")})
 	if got := reachers(t, c, "//a:a_test"); len(got) != 0 {
 		t.Errorf("a file beside the workflows directory: cause %+v, want //a:a_test reached by none", c)
@@ -349,8 +342,6 @@ func TestMergeBotRedGroupReadsTheFileTheStepWrites(t *testing.T) {
 	}
 }
 
-// buildFailure is a complete failed-target file whose one target, //a:a_test, failed to build with
-// the failure class, the infrastructure mark and the log line given, as failed-targets writes them.
 func buildFailure(t *testing.T, class string, infrastructure bool, log string) []byte {
 	t.Helper()
 	var file mergebot.FailedTargetsFile
@@ -463,8 +454,6 @@ func TestMergeBotRedGroupNamesNoMemberForAnInfrastructureBuildFailure(t *testing
 			t.Fatalf("verdict %s, departures %+v; want #2 to leave with its log line; %s", s.Verdict, left, r.logs.String())
 		}
 	})
-	// exited is the failed-target file of the one failed test given that the writer writes for a
-	// run that exited 36: not complete, and marked infrastructure.
 	exited := func(t *testing.T, targets map[string][]string) []byte {
 		t.Helper()
 		var file mergebot.FailedTargetsFile

@@ -13,8 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// d0RollbackVersions are the migrations whose triggers add to the commits of other writes, newest
-// first, the order their .down.sql files run in by hand.
 var d0RollbackVersions = []string{
 	"20261222175308_task_progress_owe_issues",
 	"20261222175307_task_progress_owe_versions",
@@ -24,7 +22,6 @@ var d0RollbackVersions = []string{
 	"20261222175300_server_processes_membership_notify",
 }
 
-// d0Triggers are the triggers and d0Functions the functions those migrations create.
 var (
 	d0Triggers = []string{
 		"search_items_queue_notify", "server_build_announcements_notify", "server_processes_joined",
@@ -36,7 +33,6 @@ var (
 	}
 )
 
-// presentD0Objects is which of d0Triggers and of d0Functions the database holds, sorted.
 func presentD0Objects(t *testing.T, store *Store) (triggers, functions []string) {
 	t.Helper()
 	ctx := context.Background()
@@ -71,8 +67,6 @@ func presentD0Objects(t *testing.T, store *Store) (triggers, functions []string)
 	return triggers, functions
 }
 
-// registrationNotifies registers a server process and answers whether its commit notified
-// dispatch_server_processes, read on a connection that listens on that channel.
 func registrationNotifies(t *testing.T, store *Store) bool {
 	t.Helper()
 	ctx := context.Background()
@@ -255,8 +249,6 @@ func TestEachRollbackScriptOfD0sTriggersChangesNothingWhenItFailsPartway(t *test
 	}
 }
 
-// recordedD0Versions is which of D-0's six trigger migrations and its seed schema_migrations
-// records, in order.
 func recordedD0Versions(t *testing.T, store *Store) []int64 {
 	t.Helper()
 	rows, err := store.Pool.Query(context.Background(), `
@@ -273,20 +265,10 @@ func recordedD0Versions(t *testing.T, store *Store) []int64 {
 	return versions
 }
 
-// stampTableRollback names the rollback script of 20261209152803, which made
-// issue_task_progress_rules, the table of the task count stamps: migrations/<stampTableRollback>.down.sql.
 const stampTableRollback = "20261209152803_issue_task_progress_rules"
 
-// stampTableReaders are the versions of D-0's migrations that read issue_task_progress_rules at the
-// commit of other writes, the two task-progress triggers and the function they run, newest first,
-// the order their rollback scripts run in.
 var stampTableReaders = []int64{20261222175308, 20261222175307, 20261222175306}
 
-// stampTableState is what the stamps table's rollback script drops or deletes, beside what D-0's
-// migrations add: whether issue_task_progress_rules stands, whether 20261222175305's index on it
-// stands and is valid, the table's stamps as "<issue_key> <counted_version> <rule>" in key order,
-// D-0's triggers and functions (presentD0Objects), and every version schema_migrations records, in
-// order.
 type stampTableState struct {
 	table, index        bool
 	stamps              []string
@@ -294,14 +276,12 @@ type stampTableState struct {
 	versions            []int64
 }
 
-// sameAs is whether s and other hold the same.
 func (s stampTableState) sameAs(other stampTableState) bool {
 	return s.table == other.table && s.index == other.index && slices.Equal(s.stamps, other.stamps) &&
 		slices.Equal(s.triggers, other.triggers) && slices.Equal(s.functions, other.functions) &&
 		slices.Equal(s.versions, other.versions)
 }
 
-// readStampTableState reads store's stampTableState.
 func readStampTableState(t *testing.T, store *Store) stampTableState {
 	t.Helper()
 	ctx := context.Background()
@@ -331,7 +311,6 @@ func readStampTableState(t *testing.T, store *Store) stampTableState {
 	return state
 }
 
-// owedRowsOf is how many rows of task_progress_owed owe issue.
 func owedRowsOf(t *testing.T, store *Store, issue string) int {
 	t.Helper()
 	var owed int
@@ -395,7 +374,6 @@ func TestTheStampTablesRollbackRefusesUnderD0sTriggersAndLetsTheNextBootOweEvery
 		t.Fatalf("before the rollbacks the database holds %+v, want the stamps table, its index, the issue's stamp and every trigger and function of D-0", initial)
 	}
 
-	// D-0's version rows deleted by hand, its function and triggers left standing.
 	if _, err := store.Pool.Exec(ctx, `
 		create table stamp_rollback_saved_versions as
 			select * from schema_migrations where version in (20261222175306, 20261222175307, 20261222175308);

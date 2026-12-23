@@ -18,8 +18,6 @@ func TestCrossProjectMeaningWalkKeepsExactSortReach(t *testing.T) {
 	t.Parallel()
 	fixture := newSearchResultsFixture(t)
 	ctx := context.Background()
-	// The template holds no all-kind graph (store.RetireIndexes dropped it), so the walk can use
-	// only its own kind's index.
 	if retiredGraphStands(t, fixture.database) {
 		t.Fatal("embeddings_cosine stands on the fixture; want it retired, so the walk uses its kind's own index")
 	}
@@ -29,8 +27,6 @@ func TestCrossProjectMeaningWalkKeepsExactSortReach(t *testing.T) {
 	}
 	walkSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), searchPlanSettings...)
 	walkSettings = append(walkSettings, "set local jit = off", searchGenericPlanSetting)
-	// The exact reads are reference work, not a production latency check, so the test binary's
-	// -timeout bounds them, as in TestPerKindMeaningWalksKeepExactSortReach; the walks keep the bound.
 	exactSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), "set local statement_timeout = 0",
 		"set local enable_indexscan = off", "set local enable_bitmapscan = off", "set local jit = off")
 	arguments := relatedOtherProjectsArguments(fixture.embedder.vectors["quokka"], "OTHER", fixture.embedder.Identity(), everyProjectViewer)
@@ -63,8 +59,6 @@ func TestCrossProjectMeaningWalkKeepsExactSortReach(t *testing.T) {
 	}
 	countCandidates := func(settings []string) int64 {
 		var count int64
-		// The full statement's floor and depth parameters are not used by this count, but
-		// retain their types and positions before the credential and viewer parameters.
 		query := strings.TrimSuffix(strings.TrimSpace(beforeBest), ",") +
 			", count_parameters as (select $4::float8, $5::integer) select count(*) from " + candidates
 		runSearchStatement(t, ctx, fixture.database, query, arguments, settings,

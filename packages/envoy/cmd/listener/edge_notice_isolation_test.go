@@ -1,9 +1,5 @@
 package main
 
-// edge_notice_isolation_test.go holds the edge rows of a message too large to relay: the edge's
-// frame rule on a notice's own bytes, and the project isolation a notice keeps through the owner's
-// relay and a socket replica's real WebSocket (noticeIsolationRig).
-
 import (
 	"encoding/json"
 	"errors"
@@ -45,9 +41,8 @@ func TestAnEdgeSessionGetsTheTooLargeNoticeOfAGitHubEventOnlyForItsProjectsRepos
 	}}
 	for _, row := range []struct {
 		name, owner, repo string
-		// carried is the repo the notice carries.
-		carried string
-		want    frameVerdict
+		carried           string
+		want              frameVerdict
 	}{
 		{"the notice of an event of the session's project's repository passes", "acme", "pub", "acme/pub", frameVerdict{action: framePass, answered: true}},
 		{"the notice of an event of another project's repository is withheld", "acme", "priv", "acme/priv", frameVerdict{action: frameDrop, reason: withheldNotInProject, answered: true}},
@@ -74,12 +69,6 @@ func TestAnEdgeSessionGetsTheTooLargeNoticeOfAGitHubEventOnlyForItsProjectsRepos
 	}
 }
 
-// noticeIsolationRig is an edge deployment of two replicas for the notice rows: the owner, whose
-// relay relays each session under its edge grant's receipt family (newEdgeRigServingOn over
-// relayRigOver) on a connection to NATS held to limit, and the socket replica
-// (newRelaySocketReplica) on a connection of its own held to the same limit, which judges what it
-// forwards by a repository reader of its own, counted in met. bare is whether limit leaves a
-// session's frame room for the bare notice alone.
 type noticeIsolationRig struct {
 	owner  *edgeRig
 	socket *relaySocketRig
@@ -112,8 +101,6 @@ func newNoticeIsolationRig(t *testing.T, limit int64, bare bool) *noticeIsolatio
 	return &noticeIsolationRig{owner: owner, socket: socket, met: met, limit: limit, bare: bare, window: window}
 }
 
-// open opens session's relay socket on the socket replica with a token listing projects,
-// subscribes its relay subject, and returns the socket's client.
 func (rig *noticeIsolationRig) open(t *testing.T, session string, projects ...string) *relaySocketClient {
 	t.Helper()
 	token := "socket-token-of-" + session
@@ -123,18 +110,12 @@ func (rig *noticeIsolationRig) open(t *testing.T, session string, projects ...st
 	return client
 }
 
-// register registers session at the owner under a token listing PRIV, following topics.
 func (rig *noticeIsolationRig) register(t *testing.T, session string, topics ...string) {
 	t.Helper()
 	requireStatus(t, rig.owner.subscribe(t, rig.owner.personToken(session, "PRIV"), session, topics...), http.StatusOK, "the registration of "+session)
 	rig.window.require(t, rig.owner.consumers, session)
 }
 
-// store stores item on subject as a message in the band of the rig's limit - its event id 160
-// runes of '<', which a full notice carries escaped and a bare one leaves out, and its summary past
-// the limit - and returns the message, its bytes and its stream sequence. It fails the test unless
-// the message's frame is past the limit and the relay's notice of it takes the rig's form: the full
-// notice within the room the frame leaves, or, on a bare rig, the bare notice alone.
 func (rig *noticeIsolationRig) store(t *testing.T, subject string, item contracts.Envelope) (contracts.Envelope, []byte, uint64) {
 	t.Helper()
 	item.EventID = strings.Repeat("<", relayNoticeFieldRunes)
@@ -163,12 +144,6 @@ func (rig *noticeIsolationRig) store(t *testing.T, subject string, item contract
 	return item, data, ack.Sequence
 }
 
-// requireNotice fails the test unless frame, a msg frame the socket's client received, is the
-// relay's notice of item, the message of data stored on subject at seq, in the rig's form, with repo
-// the repository a full notice carries. Each field is read from the frame itself and held to the
-// message, not to the builder: the frame's headers name the message, the notice is envoy's naming
-// its sequence and size against the rig's limit, a full one carries the message's topic, event
-// id, repository and role mark, and a bare one carries none of them and names the stored subject.
 func (rig *noticeIsolationRig) requireNotice(t *testing.T, frame relayFrameRead, subject string, item contracts.Envelope, data []byte, seq uint64, repo string) {
 	t.Helper()
 	if frame.Op != "msg" {
@@ -192,9 +167,6 @@ func (rig *noticeIsolationRig) requireNotice(t *testing.T, frame relayFrameRead,
 	}
 }
 
-// requireMarkerNext stores a marker on session's own agent subject and fails the test unless it is
-// the next frame the socket's client receives: nothing of an earlier message reached it. The client
-// answers the marker done, and requireMarkerNext returns the marker's stream sequence.
 func (rig *noticeIsolationRig) requireMarkerNext(t *testing.T, client *relaySocketClient, session string) uint64 {
 	t.Helper()
 	marker, seq := rig.owner.storeEvent(t, contracts.LegacyAgentSubject(session))
@@ -207,8 +179,6 @@ func (rig *noticeIsolationRig) requireMarkerNext(t *testing.T, client *relaySock
 	return seq
 }
 
-// nextRelayed is the next message the relay published on a relay subject sub watches, passing over
-// the connection probe, which is no frame.
 func nextRelayed(t *testing.T, sub *natsgo.Subscription) *natsgo.Msg {
 	t.Helper()
 	for {
@@ -314,9 +284,6 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 		{"a send under OTHER's role mark", false, roleMark(otherRole), "", withheldProjectNotHeld},
 	}
 	counted := func(read func() int64) int64 { return max(read(), 0) }
-	// watchRelay subscribes session's relay subject straight, as a session holding a NATS
-	// connection of its own reads it, so a row sees what the relay published apart from what the
-	// socket, which judges each frame again, forwards.
 	watchRelay := func(t *testing.T, rig *noticeIsolationRig, session string) (*natsgo.Conn, *natsgo.Subscription) {
 		t.Helper()
 		watch := testnats.Connect(t, rig.owner.url)
@@ -341,11 +308,6 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newNoticeIsolationRig(t, form.limit, form.bare)
-			// begin opens session's socket under a token of project and registers the session at
-			// the owner, following the repository's topics for a GitHub row, after a pass of the
-			// owner's repository refresh, so its relay judges the event by an answer no older than
-			// the row; and answers the socket's client, row's message for session and the subject
-			// it is stored on.
 			begin := func(t *testing.T, session, project string, row original) (*relaySocketClient, contracts.Envelope, string) {
 				t.Helper()
 				client := rig.open(t, session, project)
@@ -370,8 +332,6 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 					if err := json.Unmarshal(nextRelayed(t, relayed).Data, &marker); err != nil || !strings.HasPrefix(marker.DedupeKey, "relay-test-") {
 						t.Errorf("the relay published %+v first (%v), want the marker: it published something of the message it withholds", marker, err)
 					}
-					// noticeAckWindow excludes automatic redelivery from this exact withheld count.
-					// Its 1 h floor leaves more than 3558 s above the measured 41.788 s run.
 					if after := counted(func() int64 { return rig.owner.withheld(t, row.reason) }); after != before+1 {
 						t.Errorf("the owner counted %d frames withheld under %s, want %d", after, row.reason, before+1)
 					}
@@ -385,8 +345,6 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 					_, _, seq := rig.store(t, subject, item)
 					markerSeq := rig.requireMarkerNext(t, client, session)
 					requireSettledBefore(t, rig.owner.consumers, session, seq, markerSeq)
-					// The same noticeAckWindow covers the socket's judgement and its done to the owner.
-					// Its 1 h floor leaves more than 3558 s above the measured 41.788 s run.
 					if after := counted(func() int64 { return withheldOn(t, rig.met, row.reason) }); after != before+1 {
 						t.Errorf("the socket counted %d frames withheld under %s, want %d", after, row.reason, before+1)
 					}
@@ -409,8 +367,6 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 					requireSettledBefore(t, rig.owner.consumers, session, seq, markerSeq)
 				})
 			}
-			// respelt writes spelling, an ordinary message's dedupe key, before the notice's own
-			// dedupe key, so the replacement names a key readers disagree on.
 			respelt := func(spelling string) func(*testing.T, []byte) []byte {
 				return func(t *testing.T, honest []byte) []byte {
 					t.Helper()
@@ -464,16 +420,12 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 					}
 					frame := client.next(listenerWaitBound(t))
 					rig.requireNotice(t, frame, github, item, data, seq, "acme/pub")
-					// noticeAckWindow leaves the socket's explicit nak as the only redelivery cause.
-					// Its 1 h floor leaves more than 3558 s above the measured 41.788 s run.
 					if delivered := frame.Headers[bus.RelayHeaderDelivered]; len(delivered) != 1 || delivered[0] != "2" {
 						t.Errorf("the client's first frame carries %s %v, want the relay's notice of the message's second delivery, after the socket's nak of the altered one", bus.RelayHeaderDelivered, delivered)
 					}
 					if floor := ackFloorOf(t, rig.owner.consumers, session); floor >= seq {
 						t.Errorf("after the socket held the altered replacement the consumer has everything through %d acknowledged, want the message at %d unacknowledged", floor, seq)
 					}
-					// That same window also guards the exact WARN and unchanged-withheld totals.
-					// The measured 41.788 s run leaves more than 3558 s below its 1 h floor.
 					if lines := edgeSessionLogLines(rig.socket.logs.String(), "WARN", "listener: the relay socket held a notice", session); len(lines) != 1 || lines[0]["reason"] != withheldNoticeNotCanonical {
 						t.Errorf("the socket logged %v for the altered replacement, want one WARN naming %s", lines, withheldNoticeNotCanonical)
 					}

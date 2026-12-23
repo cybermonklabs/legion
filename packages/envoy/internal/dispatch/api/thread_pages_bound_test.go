@@ -18,21 +18,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// R7's measurement: the seven first pages Threads reads, on the issue that holds production's
-// largest counts together, and All's three on the issue that holds production's heaviest first
-// pages. The seed is api/thread_pages_bound_seed_test.go's.
 const (
 	boundWarmups     = 5
 	boundRuns        = 30
 	boundPageRows    = 20
 	boundPageBound   = 200 * time.Millisecond
 	boundSecondTotal = 630_000
-	// boundSecondOver is the share above its weight a fitted row set may weigh: 1 %.
-	boundSecondOver = 100
+	boundSecondOver  = 100
 )
 
-// boundView is one read of R7: the view it serves, the route, the filters past order=activity,
-// and every thread the filters hold, newest first.
 type boundView struct {
 	view, route, filters string
 	threads              []string
@@ -97,7 +91,6 @@ func TestThreadPagesHoldTheirBoundOnTheLargestIssues(t *testing.T) {
 		}
 	}
 
-	// The second issue: All's three first pages, which R7 bounds together.
 	total := 0
 	for _, second := range []struct {
 		route, filters string
@@ -123,9 +116,6 @@ func TestThreadPagesHoldTheirBoundOnTheLargestIssues(t *testing.T) {
 	}
 }
 
-// openBoundDatabase opens and migrates the database the measurement seeds. One that already holds
-// any project is refused: the seed writes fixed keys, so a second run would fail halfway, and its
-// counts hold the whole database to the seed, so any other row would fail them or skew a plan.
 func openBoundDatabase(t *testing.T, databaseURL string) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -148,8 +138,6 @@ func openBoundDatabase(t *testing.T, databaseURL string) *store.Store {
 	return database
 }
 
-// logBoundSettings prints the durability settings and shared_buffers for each measurement.
-// See docs/site/src/content/docs/dispatch/server/large-test-database.md, "A large test database".
 func logBoundSettings(t *testing.T, database *store.Store) {
 	t.Helper()
 	settings := []string{}
@@ -163,21 +151,15 @@ func logBoundSettings(t *testing.T, database *store.Store) {
 	t.Logf("measurement server: %s", strings.Join(settings, " "))
 }
 
-// boundTarget is a first page of one of the issue's thread routes, under the filters given.
 func boundTarget(issue, route, filters string) string {
 	return "/api/v1/issues/" + issue + "/" + route + "?order=activity" + filters
 }
 
-// boundReading is one read's time at the handler and the bytes it answered.
 type boundReading struct {
 	took time.Duration
 	body []byte
 }
 
-// boundRead reads a first page as the person with display trees, timing the handler alone. A
-// comment page first moves the issue's comment watermark, as any comment write moves it, so the
-// page is built rather than handed back from the answer the server kept (list_answers.go): a
-// kept answer would time a copy, not the read R7 bounds.
 func boundRead(t *testing.T, shape *boundShape, issue, route, filters string) boundReading {
 	t.Helper()
 	target := boundTarget(issue, route, filters)
@@ -199,8 +181,6 @@ func boundRead(t *testing.T, shape *boundShape, issue, route, filters string) bo
 	return boundReading{took: took, body: response.Body.Bytes()}
 }
 
-// boundPage is one first page as it went on the wire: the whole answer, each row's own bytes, and
-// its two members.
 type boundPage struct {
 	body              []byte
 	members           int
@@ -229,9 +209,6 @@ func (p boundPage) rowBytes() int {
 	return sum
 }
 
-// requireOnly holds the answer to its rows and its own two members: rebuilt from them as the
-// encoder writes the page, it must be the answer byte for byte, so anything more is bytes the
-// reader receives that are not its page.
 func (p boundPage) requireOnly(t *testing.T, target string) {
 	t.Helper()
 	var rebuilt bytes.Buffer
@@ -253,7 +230,6 @@ func (p boundPage) requireOnly(t *testing.T, target string) {
 	}
 }
 
-// threadIDs are the page's threads in order, each by its root's or its ask's id.
 func (p boundPage) threadIDs(t *testing.T, route string) []string {
 	t.Helper()
 	ids := make([]string, 0, len(p.rows))

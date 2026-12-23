@@ -1,11 +1,5 @@
 //go:build basebuild
 
-// The change set of a document whose versions store no Markdown, read over HTTP from two builds that
-// serve one database: the baseline and this head, each the build of a commit the run names. The
-// run, its inputs and its pass rule are named_builds_test.go's, with
-// TestTheChangeSetRefusesAVersionThatStoresNoMarkdown as the test: BASELINE_SHA names the baseline
-// it compares with, and HEAD_SHA the commit the checkout's files are.
-
 package main
 
 import (
@@ -25,36 +19,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// noMarkdownPlanType is the type the plan stored as a file is seeded under, and noMarkdownPlanBytes
-// the file, as api's tests seed them (node_version_missing_test.go).
 const noMarkdownPlanType = "text/plain; charset=utf-8"
 
 var noMarkdownPlanBytes = []byte("The plan, typed in an editor and saved as plan.txt.\n")
 
-// The Markdown versions the run writes: the plan's version 2, the Markdown upload that makes the
-// file the plan, and its version 3; and the version 2 of the notes, whose version 1 is "".
 const (
 	noMarkdownPlanSecond = "# Plan\n\n## Goal\n\nShip the service.\n"
 	noMarkdownPlanThird  = "# Plan\n\n## Goal\n\nShip the service behind a flag.\n\n## Rollout\n\nOne region a day.\n"
 	noMarkdownNotes      = "# Launch notes\n\n## Goal\n\nShip it.\n"
 )
 
-// noMarkdownDocuments are the three documents the run reads: plan, whose version 1 holds a file's
-// bytes in its row and whose versions 2 and 3 are Markdown; lost, whose version 1 stores no
-// Markdown, no bytes and no hash and whose version 2 is recorded as ""; and notes, whose version 1
-// is recorded as "" and whose version 2 is text.
 type noMarkdownDocuments struct {
 	plan, lost, notes string
 }
 
-// apiPath is one read both APIs serve: the API, "/api/v1" or "/api/v2", whose names a refusal
-// carries, and the path with its query.
 type apiPath struct {
 	api, path string
 }
 
-// changeSetReads is the change set from version from to version to of artifactID on both APIs:
-// /api/v1's from and to, then /api/v2's version_from and version_to.
 func changeSetReads(artifactID string, from, to int) []apiPath {
 	return []apiPath{
 		{api: "/api/v1", path: fmt.Sprintf("/api/v1/artifacts/%s/changes?from=%d&to=%d", artifactID, from, to)},
@@ -62,13 +44,10 @@ func changeSetReads(artifactID string, from, to int) []apiPath {
 	}
 }
 
-// versionPath is GET of version number of artifactID on api.
 func versionPath(api, artifactID string, number int) string {
 	return fmt.Sprintf("%s/artifacts/%s/versions/%d", api, artifactID, number)
 }
 
-// answerRefusal is the body of a refusal: its code and its message. A body that is none decodes to
-// the zero value.
 type answerRefusal struct {
 	Code  string `json:"code"`
 	Error string `json:"error"`
@@ -111,8 +90,6 @@ func refusalOf(answer httpAnswer) answerRefusal {
 func TestTheChangeSetRefusesAVersionThatStoresNoMarkdown(t *testing.T) {
 	ctx := context.Background()
 	builds := prepareNamedBuilds(t)
-	// Empty, not storetest's clone of this head's migrated template: the baseline migrates it
-	// first, and the head then migrates it as a roll does.
 	databaseURL := storetest.Empty(t)
 	builds.start(t, baselineBuild, databaseURL, dispatchOptions{})
 	head := builds.start(t, headBuild, databaseURL, dispatchOptions{})
@@ -130,7 +107,6 @@ func TestTheChangeSetRefusesAVersionThatStoresNoMarkdown(t *testing.T) {
 	}
 	documents := seedNoMarkdownDocuments(t, ctx, head, databaseURL)
 
-	// A version that stores a file: refused from its row, whatever the bytes.
 	for _, read := range changeSetReads(documents.plan, 1, 2) {
 		baseline := builds.get(t, baselineBuild, read.path)
 		answer := builds.get(t, headBuild, read.path)
@@ -139,7 +115,6 @@ func TestTheChangeSetRefusesAVersionThatStoresNoMarkdown(t *testing.T) {
 			t.Errorf("GET %s: the head answers %s; want 400 NOT_DOCUMENT naming version 1, never a change set against an empty first version", read.path, answer)
 		}
 	}
-	// Two Markdown versions of the same document: Goal reworded, Rollout added.
 	for _, read := range changeSetReads(documents.plan, 2, 3) {
 		requireTheSameChangeSet(t, read.path, changeSet{
 			ArtifactID: documents.plan, From: 2, To: 3,
@@ -147,8 +122,6 @@ func TestTheChangeSetRefusesAVersionThatStoresNoMarkdown(t *testing.T) {
 			Blocks:   []changeSetBlock{},
 		}, builds.get(t, baselineBuild, read.path), builds.get(t, headBuild, read.path))
 	}
-	// A number the document has no version of, beside a version that stores a file and one that
-	// stores nothing: the number decides first, on both builds.
 	for _, document := range []string{documents.plan, documents.lost} {
 		for _, read := range changeSetReads(document, 1, 9) {
 			baseline := builds.get(t, baselineBuild, read.path)
@@ -159,7 +132,6 @@ func TestTheChangeSetRefusesAVersionThatStoresNoMarkdown(t *testing.T) {
 			requireTheSameAnswer(t, read.path, baseline, answer)
 		}
 	}
-	// A version that stores nothing: the head answers what GET of that version answers.
 	unavailable := map[string]string{"/api/v1": "FILE_STORE_UNAVAILABLE", "/api/v2": "FILE_STORE_UNCONFIGURED"}
 	for _, read := range changeSetReads(documents.lost, 1, 2) {
 		version := versionPath(read.api, documents.lost, 1)
@@ -177,8 +149,6 @@ func TestTheChangeSetRefusesAVersionThatStoresNoMarkdown(t *testing.T) {
 			t.Errorf("GET %s: the head answers %s; want what it answers GET %s with, %s", read.path, answer, version, served)
 		}
 	}
-	// A version recorded as "" is a text like any other: the later version adds the title above
-	// every section, the run before the first section, and Goal.
 	for _, read := range changeSetReads(documents.notes, 1, 2) {
 		requireTheSameChangeSet(t, read.path, changeSet{
 			ArtifactID: documents.notes, From: 1, To: 2,
@@ -189,7 +159,6 @@ func TestTheChangeSetRefusesAVersionThatStoresNoMarkdown(t *testing.T) {
 			Blocks: []changeSetBlock{},
 		}, builds.get(t, baselineBuild, read.path), builds.get(t, headBuild, read.path))
 	}
-	// The compatibility control: GET of the plan's version 1 serves the file the plan was.
 	for _, path := range []string{
 		versionPath("/api/v1", documents.plan, 1), versionPath("/api/v1", documents.plan, 1) + "?blocks=true", versionPath("/api/v2", documents.plan, 1),
 	} {
@@ -203,8 +172,6 @@ func TestTheChangeSetRefusesAVersionThatStoresNoMarkdown(t *testing.T) {
 	}
 }
 
-// requireTheSameAnswer fails the test unless the head answered path as the baseline did: the same
-// status, the same type and the same body, byte for byte.
 func requireTheSameAnswer(t *testing.T, path string, baseline, head httpAnswer) {
 	t.Helper()
 	if head.status != baseline.status || head.header.Get("Content-Type") != baseline.header.Get("Content-Type") || !bytes.Equal(head.body, baseline.body) {
@@ -213,8 +180,6 @@ func requireTheSameAnswer(t *testing.T, path string, baseline, head httpAnswer) 
 	}
 }
 
-// changeSet is a change set as a caller decodes the route's JSON: the document and the two versions
-// it read, its two flags, and what it names changed.
 type changeSet struct {
 	ArtifactID   string             `json:"artifact_id"`
 	From         int                `json:"from"`
@@ -225,9 +190,6 @@ type changeSet struct {
 	Blocks       []changeSetBlock   `json:"blocks"`
 }
 
-// changeSetSection is one changed section of a change set, or one changed run of the text outside
-// every section, as the route's JSON names it. The place fields are pointers, so a field the route
-// leaves out reads as absent rather than as "" or 0.
 type changeSetSection struct {
 	Heading         string  `json:"heading"`
 	Occurrence      int     `json:"occurrence"`
@@ -247,17 +209,12 @@ func (section changeSetSection) String() string {
 	return string(encoded)
 }
 
-// changeSetBlock is one changed typed block of a change set, as the route's JSON names it.
 type changeSetBlock struct {
 	ID     string `json:"id"`
 	Type   string `json:"type"`
 	Change string `json:"change"`
 }
 
-// requireTheSameChangeSet fails the test unless the head answered path with 200 and the change set
-// want, field for field once decoded, and the baseline with the same answer byte for byte. want is
-// the test's own, written from the two versions' Markdown, so two builds that agree on a change set
-// naming the wrong sections, or none, still fail.
 func requireTheSameChangeSet(t *testing.T, path string, want changeSet, baseline, head httpAnswer) {
 	t.Helper()
 	var changes changeSet
@@ -271,10 +228,6 @@ func requireTheSameChangeSet(t *testing.T, path string, want changeSet, baseline
 	requireTheSameAnswer(t, path, baseline, head)
 }
 
-// seedNoMarkdownDocuments writes the run's three documents (noMarkdownDocuments) through head, but
-// for the two files stored under plan.md, which it seeds by SQL, and holds each version it wrote to
-// what it stores. A failure here is the seeding's, and says so: no answer of a build under test is
-// read yet.
 func seedNoMarkdownDocuments(t *testing.T, ctx context.Context, head *dispatchProcess, databaseURL string) noMarkdownDocuments {
 	t.Helper()
 	conn, err := pgx.Connect(ctx, databaseURL)
@@ -320,8 +273,6 @@ func seedNoMarkdownDocuments(t *testing.T, ctx context.Context, head *dispatchPr
 	return documents
 }
 
-// requireConvertedPlan fails the seeding unless answer is a Markdown upload's under plan.md that made
-// plan, a file apitest.SeedRoleDocumentAsFile stored, the issue's plan document at version 2.
 func requireConvertedPlan(t *testing.T, plan string, answer httpAnswer) {
 	t.Helper()
 	var uploaded struct {
@@ -340,7 +291,6 @@ func requireConvertedPlan(t *testing.T, plan string, answer httpAnswer) {
 	}
 }
 
-// requireUploadedVersion fails the seeding unless answer is an upload's that wrote version number.
 func requireUploadedVersion(t *testing.T, what string, answer httpAnswer, number int) {
 	t.Helper()
 	var uploaded struct {
@@ -353,8 +303,6 @@ func requireUploadedVersion(t *testing.T, what string, answer httpAnswer, number
 	}
 }
 
-// requireStoredMarkdown fails the seeding unless version number of artifactID records markdown,
-// "" counting as Markdown.
 func requireStoredMarkdown(t *testing.T, ctx context.Context, conn *pgx.Conn, artifactID string, number int, markdown string) {
 	t.Helper()
 	stored, _, _ := storedVersion(t, ctx, conn, artifactID, number)
@@ -363,9 +311,6 @@ func requireStoredMarkdown(t *testing.T, ctx context.Context, conn *pgx.Conn, ar
 	}
 }
 
-// requireStoredWithoutMarkdown fails the seeding unless version number of artifactID records no
-// Markdown, and holds bytes in its row with their hash beside them where file says so, and neither
-// where it does not.
 func requireStoredWithoutMarkdown(t *testing.T, ctx context.Context, conn *pgx.Conn, artifactID string, number int, file bool) {
 	t.Helper()
 	stored, content, hash := storedVersion(t, ctx, conn, artifactID, number)
@@ -375,8 +320,6 @@ func requireStoredWithoutMarkdown(t *testing.T, ctx context.Context, conn *pgx.C
 	}
 }
 
-// storedVersion is what version number of artifactID records: its Markdown, nil where it records
-// none, and whether its row holds bytes and a hash.
 func storedVersion(t *testing.T, ctx context.Context, conn *pgx.Conn, artifactID string, number int) (markdown *string, content, hash bool) {
 	t.Helper()
 	if err := conn.QueryRow(ctx, `

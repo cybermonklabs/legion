@@ -14,9 +14,6 @@ const (
 	googleTestAccount  = "example-sink@example-project.iam.gserviceaccount.com"
 )
 
-// googleIdentityClaims is the claim set of a machine's Google identity token minted with
-// format=full: Google's numeric subject, the audience it was asked for, and the account's
-// address, which Google verified.
 func googleIdentityClaims(issuer *oidctest.Issuer, audience string) map[string]any {
 	claims := issuer.Claims("118000000000000000001", audience)
 	claims["email"] = googleTestAccount

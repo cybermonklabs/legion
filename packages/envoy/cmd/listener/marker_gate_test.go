@@ -218,11 +218,6 @@ func TestARegistrationAfterAReconnectReadsTheMarkerItself(t *testing.T) {
 	}
 }
 
-// storeStreamInfoOverTheSentinel has the server store its STREAM.INFO answer for the selection
-// bucket's stream under the sentinel's key, through a request's reply subject, and waits through
-// the shared wait (testwait.Until) until the sentinel reads as malformed, each read made under the
-// shared wait's context (testwait.Context) and not the five seconds the store gives a read whose
-// context has no deadline, as internal/bus's copy of this helper does.
 func storeStreamInfoOverTheSentinel(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
 	if err := conn.PublishRequest("$JS.API.STREAM.INFO.KV_"+consumernames.SessionBucket, "$KV."+consumernames.SessionBucket+"."+consumernames.SentinelKey, nil); err != nil {
@@ -236,8 +231,6 @@ func storeStreamInfoOverTheSentinel(t *testing.T, conn *natsgo.Conn) {
 	})
 }
 
-// markTheCutoverDone writes the selection bucket's sentinel with the cutover's done marker, as the
-// cutover's convert does.
 func markTheCutoverDone(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -264,16 +257,6 @@ func markTheCutoverDone(t *testing.T, conn *natsgo.Conn) {
 	}
 }
 
-// awaitClientConnected waits until client's connection is up again after a restart and answers
-// JetStream: cut is the connection the client held before the server stopped, which had
-// reconnected reconnects times by then. A CONNECTED status alone is not that fact: cut still
-// reports it until nats.go reads the relay's EOF, and a request sent on it meanwhile is never
-// answered, so the bind that sent it (startListenerSubscription's read of its durable) waits out
-// its whole bound. So the wait ends once the client's connection is either another one, which the
-// client dialled to replace cut once it closed, or cut with its count risen, the count read before
-// the status for the reason the bus's connectedAgain gives; that connection is CONNECTED and
-// answers a flush; and an account info request on it is answered. It gives up 30 s after the
-// restart.
 func awaitClientConnected(t *testing.T, client *bus.Client, cut *natsgo.Conn, reconnects uint64) {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
@@ -285,7 +268,6 @@ func awaitClientConnected(t *testing.T, client *bus.Client, cut *natsgo.Conn, re
 			count := conn.Stats().Reconnects
 			status := conn.Status()
 			reading = fmt.Sprintf("status %v, %d reconnect(s) where the connection before the stop had %d", status, count, reconnects)
-			// A connection dialled to replace cut counts its reconnects from 0.
 			if status == natsgo.CONNECTED && (conn != cut || count > reconnects) {
 				if err := conn.Flush(); err != nil {
 					reading = fmt.Sprintf("%s, flush: %v", reading, err)

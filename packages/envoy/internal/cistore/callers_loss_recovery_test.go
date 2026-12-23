@@ -17,14 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// ciLossRig is the CI bucket of a row of TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss,
-// created by a store on a connection of the row's own, and a client that connects through a hold
-// (testnats.ReplyHold), so the row can lose the reply of one call with its connection.
 type ciLossRig struct {
-	hold *testnats.ReplyHold
-	conn *natsgo.Conn
-	ctx  context.Context
-	// store is the store that created the bucket, past the hold, which records the row's head.
+	hold  *testnats.ReplyHold
+	conn  *natsgo.Conn
+	ctx   context.Context
 	store *Store
 }
 
@@ -43,11 +39,6 @@ func newCILossRig(t *testing.T) *ciLossRig {
 	return &ciLossRig{hold: hold, conn: client.Connection(), ctx: testwait.Context(t), store: store}
 }
 
-// lose holds the replies to the requests whose subject starts with prefix, runs call, waits until
-// the hold has withheld its reply, cuts the connection, and returns call's answer, which must come
-// while the hold still refuses every reconnect: a call that answered only once its connection was
-// back never answers, and the row gives up. It then restores the hold and waits for the client to
-// reconnect, for the call the row makes again.
 func (r *ciLossRig) lose(t *testing.T, prefix string, call func() error) error {
 	t.Helper()
 	held := r.hold.Hold(prefix)
@@ -72,8 +63,6 @@ func (r *ciLossRig) lose(t *testing.T, prefix string, call func() error) error {
 	return err
 }
 
-// requireLost requires the call what names to have answered err, the loss of its request with its
-// connection.
 func requireLost(t *testing.T, what string, err error) {
 	t.Helper()
 	if !errors.Is(err, bus.ErrRequestLostWithConnection) {
@@ -82,17 +71,11 @@ func requireLost(t *testing.T, what string, err error) {
 }
 
 const (
-	// ciWrites is the subject prefix of a write of a key of the CI bucket.
-	ciWrites = "$KV." + bus.CIStateBucket + "."
-	// ciStreamRead is the subject of a read of the CI bucket's stream (STREAM.INFO).
+	ciWrites     = "$KV." + bus.CIStateBucket + "."
 	ciStreamRead = "$JS.API.STREAM.INFO.KV_" + bus.CIStateBucket
-	// ciLeaderRead is the subject of a read of a key of the CI bucket from its stream's leader
-	// (STREAM.MSG.GET, bus.KeyValue.GetFromLeader), which names the key in its body, not its
-	// subject.
 	ciLeaderRead = "$JS.API.STREAM.MSG.GET.KV_" + bus.CIStateBucket
 )
 
-// ciGet is the subject of a direct get of key of the CI bucket.
 func ciGet(key string) string {
 	return "$JS.API.DIRECT.GET.KV_" + bus.CIStateBucket + "." + ciWrites + key
 }

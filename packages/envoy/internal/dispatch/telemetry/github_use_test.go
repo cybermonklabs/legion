@@ -18,13 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// githubUseDir holds c-github-use's fixture (fixture.json, expanded by
-// telemetrytest.LoadGithubUseFixture) and its hand count (hand-count/), written before the views.
 var githubUseDir = filepath.Join("testdata", "github-use")
 
-// githubUseReads are the figures c-github-use compares with its hand count: the views as
-// legion_reader reads them, the role the panel reads as, over the fixture's three hours. Each is
-// a file of the hand count, hand-count/<name>.tsv.
 var githubUseReads = []struct{ name, query string }{
 	{"calls", "SELECT hour, scope_kind, scope_id, program, caller, resource, status_class, calls, state FROM events.github_use_hourly " +
 		"WHERE hour >= '2026-12-18 10:00:00' AND hour <= '2026-12-18 12:00:00' ORDER BY hour, scope_kind, scope_id, program, caller, resource, status_class"},
@@ -35,7 +30,6 @@ var githubUseReads = []struct{ name, query string }{
 	{"holds", "SELECT program, hold_id, scope_kind, scope_id, stops, stops_name, started_at, until, cause, detail FROM events.github_holds ORDER BY program, hold_id"},
 }
 
-// githubUseFigures reads each of githubUseReads as legion_reader.
 func githubUseFigures(t *testing.T, store *telemetrytest.Store) map[string]string {
 	t.Helper()
 	figures := map[string]string{}
@@ -45,7 +39,6 @@ func githubUseFigures(t *testing.T, store *telemetrytest.Store) map[string]strin
 	return figures
 }
 
-// githubUseHandCount reads the hand count, one file for each of githubUseReads.
 func githubUseHandCount(t *testing.T) map[string]string {
 	t.Helper()
 	hand := map[string]string{}
@@ -59,9 +52,6 @@ func githubUseHandCount(t *testing.T) map[string]string {
 	return hand
 }
 
-// githubUseDifference says how figures differ from hand, read by read: each line the views give
-// more often than the hand count, and each the hand count gives more often than the views; empty
-// where they are equal. A line given twice where the hand count has it once is a difference.
 func githubUseDifference(figures, hand map[string]string) string {
 	var difference strings.Builder
 	for _, read := range githubUseReads {
@@ -84,12 +74,6 @@ func githubUseDifference(figures, hand map[string]string) string {
 	return difference.String()
 }
 
-// githubUseWrongCopies are c-github-use's six wrong copies of the views (the verification's
-// negative control), and three more: a refused call counted as GitHub's error, a hold's first
-// detail kept where a later write moved its end, and a refused-call row given once for each row
-// of a caller's calls. Each is a change of one view's statement as the migrations hold it (each
-// old text must be there once), with what its figures must show: has, lines one read must give,
-// each matched by a line it begins; lacks, a text no line of that read may hold.
 var githubUseWrongCopies = []struct {
 	name, view string
 	changes    [][2]string
@@ -145,15 +129,10 @@ var githubUseWrongCopies = []struct {
 	}, "refused", nil, ""},
 }
 
-// githubUseViewNames are the views of GitHub API use, the ones legion_reader reads.
 var githubUseViewNames = []string{"github_use_hourly", "github_refused_hourly", "github_quota", "github_holds"}
 
-// githubUseEngine is the view the hourly views read their figures from, given the instant and the
-// window's first hour each read once (parameters at and first_hour), so both read one instant.
 const githubUseEngine = "github_use_hourly_at"
 
-// githubUseViews are the statements of githubUseViewNames and githubUseEngine, each as the newest
-// migration that makes or replaces it holds it, by view, each made a CREATE OR REPLACE VIEW.
 func githubUseViews(t *testing.T) map[string]string {
 	t.Helper()
 	const create, replace = "CREATE VIEW IF NOT EXISTS events.", "CREATE OR REPLACE VIEW events."
@@ -166,16 +145,12 @@ func githubUseViews(t *testing.T) map[string]string {
 	return views
 }
 
-// githubUseMaterializedViews are the statements of the materialized views that fill the views'
-// tables, as the migrations hold them, by view.
 func githubUseMaterializedViews(t *testing.T) map[string]string {
 	t.Helper()
 	return githubUseStatements(t, []string{"CREATE MATERIALIZED VIEW IF NOT EXISTS events."}, "github_rate_hour_cells_mv", "github_rate_stream_hours_mv",
 		"github_rate_stream_days_mv", "github_rate_hour_callers_mv", "github_rate_listed_callers_mv", "github_rate_holds_mv", "github_rate_readings_mv")
 }
 
-// githubUseStatements takes the latest statement for each name in migration order, matching
-// one of the heads, the name and a newline or space. Every name must match.
 func githubUseStatements(t *testing.T, heads []string, names ...string) map[string]string {
 	t.Helper()
 	found := map[string]string{}
@@ -325,9 +300,6 @@ func TestLegionReaderReadsNoGithubUseRowOfAProjectNotMarkedPublic(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	// B's messages of the first hour, under each project: B's are the fixture's one program with a
-	// project, so they carry its holds, its quota readings and its calls. Each project's daemon has
-	// a deployment and hold ids of its own, so a row of PV or PU is never one of PB's.
 	sent := 0
 	for _, publish := range publishes {
 		if !strings.Contains(string(publish.Payload), `"project":"PUBLIC"`) || !strings.Contains(string(publish.Payload), `"read_at":"2026-12-18T10:`) {
@@ -409,7 +381,6 @@ func TestGithubUseViewsAnchorWindowOnVisibleHours(t *testing.T) {
 	}
 
 	insertCaller(40, "unscoped", "")
-	// A real refused count catches a cutoff leak in refused_hourly even if use_hourly is fixed.
 	if err := admin.Exec(ctx, fmt.Sprintf(`INSERT INTO events.github_rate_hour_cells
 		(hour, row_kind, caller, resource, status_class, scope_kind, scope_id, program, calls_by_seq)
 		SELECT toDateTime('%s', 'UTC') - INTERVAL 40 DAY, 1, 'caller', 'core', 'refused',
@@ -428,10 +399,6 @@ func TestGithubUseViewsAnchorWindowOnVisibleHours(t *testing.T) {
 	assertViews("newer public activity moves the window", "public", "public\t0")
 }
 
-// githubUsePayload is a github_rate message of Dispatch for installation 171974194 from process,
-// started at started, numbered seq and read at readAt, previous the read_at of its previous message
-// (null for seq 1), with calls core/2xx calls of planted_caller and holds; leaving is false, or
-// absent where leaving is false and absent is true, which makes the message malformed.
 func githubUsePayload(t *testing.T, process, started string, seq int, readAt string, previous any, calls int, holds []any, absent bool) json.RawMessage {
 	t.Helper()
 	payload := map[string]any{
@@ -781,15 +748,8 @@ func TestGithubUseViewsCountACopiedMessageOnce(t *testing.T) {
 	}
 }
 
-// githubUseHistory is the fixture of TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits,
-// testdata/github-use/history.sql: its days, its processes' scopes, the minute they leave and
-// restart, and the day written again. Its days run past the 42 events.github_use_hourly reads, so
-// its window's edge is inside; the restart is in the middle of an hour, so that hour holds both
-// starts; and the day written again is inside the 35 days the views give.
 var githubUseHistory = struct{ days, streams, leave, restart, copied int }{45, 8, 20 * 1440, 22*1440 + 30, 40}
 
-// githubUseHistoryStatements are the statements of file of testdata/github-use, its tokens filled:
-// the fixture's start t0, and the minutes first to first+minutes.
 func githubUseHistoryStatements(t *testing.T, file, t0 string, first, minutes int) []string {
 	t.Helper()
 	text, err := os.ReadFile(filepath.Join(githubUseDir, file))
@@ -806,17 +766,11 @@ func githubUseHistoryStatements(t *testing.T, file, t0 string, first, minutes in
 	return statements
 }
 
-// githubUseWindow limits the message-reading reference to the hourly views' visible window.
 const githubUseWindow = "least(toStartOfHour(now('UTC')), (SELECT max(hour) FROM events.github_rate_hour_callers " +
 	"WHERE project = '' OR project IN (SELECT project_key FROM events.public_projects))) - INTERVAL 35 DAY"
 
-// githubUseClockReads are the clock reads of the views' statements: ClickHouse reads the clock of
-// each as it builds it, so two views of one query read two instants.
 var githubUseClockReads = []string{"now('UTC')", "now64(9, 'UTC')"}
 
-// githubUseAt is statement with each of its clock reads (githubUseClockReads) replaced by the
-// instant at, which ClickHouse gave as toString(now64(9, 'UTC')). A statement that still names
-// now(, now64( or current_timestamp, in any case, fails the test.
 func githubUseAt(t *testing.T, at, statement string) string {
 	t.Helper()
 	instant, err := time.ParseInLocation("2006-01-02 15:04:05.999999999", at, time.UTC)
@@ -832,8 +786,6 @@ func githubUseAt(t *testing.T, at, statement string) string {
 	return fixed
 }
 
-// githubUseCompare compares events.<view> with control.old_<view>, each read through where: the
-// rows both give, the rows the view of before gives, and the rows not given as often by both.
 func githubUseCompare(t *testing.T, store *telemetrytest.Store, view, where string) []string {
 	t.Helper()
 	query := strings.NewReplacer("@NEW@", "events."+view, "@OLD@", "control.old_"+view, "@WHERE@", where).Replace(

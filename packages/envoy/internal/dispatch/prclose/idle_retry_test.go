@@ -48,7 +48,6 @@ func TestAnIdleCloseRetriedAfterItsCommentClosesWhenGitHubMovedTheUpdateTimeByAS
 			r.assertGitHubState(1, "closed")
 			r.assertCloseCounts(1, key, 1, 1, 1)
 
-			// Nor does the stuck attempt come back as a new idle entry once its moved time is 7 days old.
 			r.now = r.now.Add(8 * 24 * time.Hour)
 			r.pass()
 			posts := 0

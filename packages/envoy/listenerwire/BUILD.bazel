@@ -25,12 +25,6 @@ go_test(
         "legion_handoff_test.go",
         "outage_test.go",
     ],
-    # Its tests run the declared go with its module proxy (go list, and go list -deps -export,
-    # which compiles the clients' export data) in the tree of the files declared here (source_tree,
-    # testcheckout): this package, the six client packages' sources (commands_go_srcs), the load
-    # test's package, whose Go files go list reads with the files they embed, and the workspace and
-    # module files (the go tool's //:go_work). A file it does not declare is not in the tree, so it
-    # runs in the sandbox and Bazel can reuse its result.
     data = [
         ":commands_go_srcs",  # keep
         "//packages/envoy/internal/dispatch/envoy:reads_listenerwire",  # keep
@@ -49,8 +43,6 @@ go_test(
     ],
 )
 
-# The file gen-go.ts --check compares with its render and the Bun tests of //packages/contracts
-# read, named in their data.
 # keep
 filegroup(
     name = "reads_contracts",
@@ -61,9 +53,6 @@ filegroup(
     visibility = ["//packages/contracts:__pkg__"],
 )
 
-# The seven client packages clients_test.go inspects with the declared go's `go list -deps -export`
-# (wirecheck.Check), as their sources (bazel/go:srcs.bzl): no test runs a binary or archive Bazel
-# built, so a run of listenerwire_test compiles none of them with Bazel.
 # keep
 go_srcs(
     name = "commands_go_srcs",

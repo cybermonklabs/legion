@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// checkRunCommit is the commit the check runs below were made for.
 const checkRunCommit = "0123456789abcdef0123456789abcdef01234567"
 
 // CheckRun reads one check run by its id, including the App that created it.

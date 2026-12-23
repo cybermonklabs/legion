@@ -105,7 +105,6 @@ func TestEveryRankStatesItsDecidingInputFromTheTextsAndFromTheKeys(t *testing.T)
 			t.Errorf("rank %d from the keys = %q, want %q", tc.rank, got, tc.keyed)
 		}
 	}
-	// A stored row whose head row names no branch still names its key.
 	if got := (attributionCandidate{key: "GDGT-48", rank: rankBranch}).decidingInput(url, "", nil, nil); got != "the head branch names GDGT-48" {
 		t.Errorf("a branch with no head row = %q", got)
 	}

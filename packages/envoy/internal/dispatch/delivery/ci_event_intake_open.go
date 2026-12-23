@@ -5,8 +5,6 @@ import (
 	"time"
 )
 
-// ciOpenMessages tracks fetched messages until they are acknowledged, handed back, or released
-// by held work. The watch uses the set to determine whether the intake is quiet.
 type ciOpenMessages struct {
 	mu         sync.Mutex
 	inFlight   map[uint64]time.Time
@@ -14,8 +12,6 @@ type ciOpenMessages struct {
 	holding    map[uint64]time.Time
 }
 
-// fetched records the messages at seqs, published as published says, as in flight: a handed-back one
-// fetched again is no longer waiting.
 func (o *ciOpenMessages) fetched(published map[uint64]time.Time) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -28,7 +24,6 @@ func (o *ciOpenMessages) fetched(published map[uint64]time.Time) {
 	}
 }
 
-// settled ends the message at seq's flight: acknowledged (to nowhere), handed back, or held.
 func (o *ciOpenMessages) settled(seq uint64, to settledTo) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -45,7 +40,6 @@ func (o *ciOpenMessages) settled(seq uint64, to settledTo) {
 	}
 }
 
-// settledTo is where a message's flight ends.
 type settledTo int
 
 const (
@@ -54,7 +48,6 @@ const (
 	settledHeld
 )
 
-// released ends the hold of the message at seq, handed back where handedBack.
 func (o *ciOpenMessages) released(seq uint64, handedBack bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -68,21 +61,18 @@ func (o *ciOpenMessages) released(seq uint64, handedBack bool) {
 	}
 }
 
-// quiet reports whether every fetched message has been settled.
 func (o *ciOpenMessages) quiet() bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return len(o.inFlight) == 0 && len(o.handedBack) == 0 && len(o.holding) == 0
 }
 
-// forgetLostHandbacks drops handbacks after the watch has recorded their loss.
 func (o *ciOpenMessages) forgetLostHandbacks() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	clear(o.handedBack)
 }
 
-// clear drops every message, at a release of the hold: another holder works them.
 func (o *ciOpenMessages) clear() {
 	o.mu.Lock()
 	defer o.mu.Unlock()

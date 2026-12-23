@@ -191,13 +191,11 @@ func TestServiceCredentialEnrolsPodOnlyWithNoOperator(t *testing.T) {
 		t.Fatalf("service credential has operator %v, want nil", *cred.Operator)
 	}
 
-	// Refuses kind: session even with a nil operator.
 	_, err := svc.Create(ctx, cred, Enrollment{Kind: "session", RuntimeID: "box-1", Thumbprint: "tp-1"})
 	if !errors.Is(err, ErrOperatorMismatch) {
 		t.Fatalf("Create(service cred, kind session) = %v, want ErrOperatorMismatch", err)
 	}
 
-	// Refuses any non-nil operator, even for kind: pod.
 	_, err = svc.Create(ctx, cred, Enrollment{
 		Kind: "pod", RuntimeID: "pod-uid-1", Operator: str("ada@example.com"),
 		Thumbprint: "tp-1", PodToken: mintPodToken(t, issuer, key, "system:serviceaccount:legion:worker", "pod-uid-1"),
@@ -206,7 +204,6 @@ func TestServiceCredentialEnrolsPodOnlyWithNoOperator(t *testing.T) {
 		t.Fatalf("Create(service cred, kind pod, operator set) = %v, want ErrOperatorMismatch", err)
 	}
 
-	// Accepts kind: pod with operator nil and a token whose pod UID matches RuntimeID.
 	enr, err := svc.Create(ctx, cred, Enrollment{
 		Kind: "pod", RuntimeID: "pod-uid-2", Thumbprint: "tp-2",
 		PodToken: mintPodToken(t, issuer, key, "system:serviceaccount:legion:worker", "pod-uid-2"),
@@ -533,7 +530,6 @@ func TestReplayRecordsInTheTransactionItIsHanded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The pool's close waits for this connection, so a failure below must still release it.
 	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
 	txCtx := oauthstore.WithTx(ctx, tx)
 	if fresh, err := svc.Replay(txCtx, jti, expires); err != nil || !fresh {
@@ -556,13 +552,11 @@ func TestPodEnrollmentRejectsBadOrMismatchedToken(t *testing.T) {
 	issuer, key := withPodVerifier(t, svc)
 	cred := mintCredential(t, svc, nil, str("legion-daemon"), "cluster")
 
-	// A token that isn't even a valid JWT.
 	_, err := svc.Create(ctx, cred, Enrollment{Kind: "pod", RuntimeID: "pod-bad-1", Thumbprint: "tp-bad", PodToken: "not-a-jwt"})
 	if !errors.Is(err, ErrPodIdentity) {
 		t.Fatalf("Create(garbage pod token) = %v, want ErrPodIdentity", err)
 	}
 
-	// A validly-signed token whose bound pod UID does not match the claimed RuntimeID.
 	mismatched := mintPodToken(t, issuer, key, "system:serviceaccount:legion:worker", "pod-actual-uid")
 	_, err = svc.Create(ctx, cred, Enrollment{Kind: "pod", RuntimeID: "pod-claimed-uid", Thumbprint: "tp-mismatch", PodToken: mismatched})
 	if !errors.Is(err, ErrPodIdentity) {
@@ -618,7 +612,7 @@ func TestCreateRetriesWhenConflictingRowIsRevokedBeforeRecovery(t *testing.T) {
 	svc.testConflictHook = func() {
 		hookCalls++
 		if hookCalls > 1 {
-			return // already revoked on the first call; nothing left to race against.
+			return
 		}
 		if err := svc.Revoke(ctx, cred, first.ID.String(), "race-test"); err != nil {
 			t.Fatalf("Revoke inside hook: %v", err)

@@ -54,16 +54,6 @@ func TestASessionConsumerCallWhileTheConnectionIsClosedAnswersAtOnce(t *testing.
 	lossAtOnceRow(t, "ses_loss_at_once_closed", true)
 }
 
-// lossAtOnceRow makes every session consumer call of sessionID while the connection is down, its
-// proxy cut and, when closeIt is true, the connection closed after the cut, and requires each to
-// answer ErrRequestLostWithConnection at once, unsent and with no cause of nats.go's own, while its
-// own context runs and the client is not connected. It then restores the proxy and requires
-// Reconnected to report the client connected, on a replacement where the connection was closed,
-// and the stream read made then to answer. The create before the cut, which the row does not make
-// to see a loss, is made again once the connection is back where it sent nothing
-// (madeAgainOnceBack), within the row's own context (ownWait), as the calls after the restore
-// are: the client reads its connection within ConnLockWait before each request (connForRequest),
-// which a loaded runner can read down for a connection that is up.
 func lossAtOnceRow(t *testing.T, sessionID string, closeIt bool) {
 	t.Helper()
 	url := testnats.URL(t)
@@ -142,8 +132,6 @@ func lossAtOnceRow(t *testing.T, sessionID string, closeIt bool) {
 	if !Reconnected(ctx, lost) {
 		t.Fatal("Reconnected did not report the connection back once the proxy was restored")
 	}
-	// nats.go's own status, which Reconnected waits for: client.Connected's flag moves only once the
-	// reconnect's callback has run, after nats.go reads the connection connected.
 	if !natsReadsConnected(consumers.client) {
 		t.Fatal("Reconnected reported the connection back and the client is not connected")
 	}

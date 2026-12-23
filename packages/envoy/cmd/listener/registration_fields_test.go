@@ -47,9 +47,6 @@ func TestEverySubscribeRequestFieldHasAClass(t *testing.T) {
 	}
 }
 
-// subscribeBodyPaths is the JSON path of each field of typ, a struct of the subscribe body, under
-// prefix, and the paths of the fields of each SubscribeDelivery and SubscribeResume it holds, whose
-// fields subscribeFieldClasses classes one by one.
 func subscribeBodyPaths(typ reflect.Type, prefix string) []string {
 	var paths []string
 	for field := range typ.Fields() {

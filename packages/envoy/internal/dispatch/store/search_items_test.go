@@ -18,22 +18,16 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// The actors the fixtures below write as.
 const (
 	searchItemsAlice   = `{"kind":"user","id":"alice"}`
 	searchItemsBob     = `{"kind":"user","id":"bob"}`
 	searchItemsSession = `{"kind":"session","id":"sess-1"}`
 )
 
-// searchItemsMarkdown is a document's markdown holding the two things its text must not keep as
-// written: an ask block, which search_document_text removes, and a run of 17 underscore-joined
-// segments, in which search_text puts a space after the sixteenth (LEGION-465).
 var searchItemsMarkdown = "## Summary\n\nThe spec of the search table.\n\n" +
 	":::ask{urgency=\"med\"}\nShould the hidden question stay out of the text?\n:::\n\n" +
 	strings.Repeat("seg_", 16) + "end\n"
 
-// searchItemsFixture is one item of each shape the five arms search or pass over, each by the id
-// search_items keys it by.
 type searchItemsFixture struct {
 	issue                                                        string
 	spec, projectDocument, issueDocument, image, sessionDocument string
@@ -41,7 +35,6 @@ type searchItemsFixture struct {
 	issueAsk, blockAsk, issueMessage, directMessage              string
 }
 
-// seedSearchItemsExec runs one statement of a fixture, naming what it seeds when it fails.
 func seedSearchItemsExec(t *testing.T, store *Store, what, statement string, args ...any) {
 	t.Helper()
 	if _, err := store.Pool.Exec(context.Background(), statement, args...); err != nil {
@@ -49,7 +42,6 @@ func seedSearchItemsExec(t *testing.T, store *Store, what, statement string, arg
 	}
 }
 
-// seedSearchItemsRow runs one insert of a fixture and answers the id it returns.
 func seedSearchItemsRow(t *testing.T, store *Store, what, statement string, args ...any) string {
 	t.Helper()
 	var id string
@@ -59,15 +51,12 @@ func seedSearchItemsRow(t *testing.T, store *Store, what, statement string, args
 	return id
 }
 
-// seedSearchItemsProject stores the project every fixture's items belong to. A project is no
-// item.
 func seedSearchItemsProject(t *testing.T, store *Store) {
 	t.Helper()
 	seedSearchItemsExec(t, store, "the project",
 		`insert into projects (key, name, default_assignee) values ('SRCH', 'Search', 'alice@d.example')`)
 }
 
-// seedSearchItemsIssue stores issue SRCH-<number> with title.
 func seedSearchItemsIssue(t *testing.T, store *Store, number int, title string) string {
 	t.Helper()
 	return seedSearchItemsRow(t, store, "issue "+title, `
@@ -76,7 +65,6 @@ func seedSearchItemsIssue(t *testing.T, store *Store, number int, title string) 
 		fmt.Sprintf("SRCH-%d", number), number, title, searchItemsAlice, fmt.Sprintf("%08d", number))
 }
 
-// seedSearchItemsVersion stores version number of artifact with markdown.
 func seedSearchItemsVersion(t *testing.T, store *Store, artifact string, number int, markdown string) {
 	t.Helper()
 	seedSearchItemsExec(t, store, fmt.Sprintf("version %d of %s", number, artifact), `
@@ -84,7 +72,6 @@ func seedSearchItemsVersion(t *testing.T, store *Store, artifact string, number 
 		artifact, number, markdown)
 }
 
-// seedSearchItemsImage stores an image of the project with one version, which holds no markdown.
 func seedSearchItemsImage(t *testing.T, store *Store) string {
 	t.Helper()
 	image := seedSearchItemsRow(t, store, "the image", `
@@ -96,8 +83,6 @@ func seedSearchItemsImage(t *testing.T, store *Store) string {
 	return image
 }
 
-// seedSearchItemsSessionDocument stores a session's document with one version of markdown: a
-// document no project holds, which no arm searches.
 func seedSearchItemsSessionDocument(t *testing.T, store *Store) string {
 	t.Helper()
 	document := seedSearchItemsRow(t, store, "the session's document", `
@@ -107,7 +92,6 @@ func seedSearchItemsSessionDocument(t *testing.T, store *Store) string {
 	return document
 }
 
-// seedSearchItemsDirectMessage stores a message to a session on no issue, which no arm searches.
 func seedSearchItemsDirectMessage(t *testing.T, store *Store) string {
 	t.Helper()
 	return seedSearchItemsRow(t, store, "the direct message", `
@@ -115,11 +99,6 @@ func seedSearchItemsDirectMessage(t *testing.T, store *Store) string {
 		searchItemsAlice)
 }
 
-// seedSearchItems stores, by SQL, an item of every kind and every shape the arms pass over: an
-// issue whose spec is a primary document's version, a project document with two versions, a
-// document of the issue, an image, a session's document, a comment on the issue, on the project
-// document and on the session's document, an answered ask with options on the issue and an ask
-// on a block of the project document, a message on the issue and a direct message.
 func seedSearchItems(t *testing.T, store *Store) searchItemsFixture {
 	t.Helper()
 	var f searchItemsFixture
@@ -166,9 +145,6 @@ func seedSearchItems(t *testing.T, store *Store) searchItemsFixture {
 	return f
 }
 
-// restartSearchItemsFill empties search_items and its queue and sets the fill's record back to a
-// pass no batch has moved: a database whose items were stored before 20261201082432's triggers,
-// which is the database the fill exists for.
 func restartSearchItemsFill(t *testing.T, store *Store) {
 	t.Helper()
 	seedSearchItemsExec(t, store, "an empty search table", `delete from search_items`)
@@ -177,8 +153,6 @@ func restartSearchItemsFill(t *testing.T, store *Store) {
 		`update search_items_fill set kind = '', id = '', done = false, completed_at = null`)
 }
 
-// searchItemsFillRecord is the fill's record: its cursor, whether it is done, and whether it
-// says when.
 func searchItemsFillRecord(t *testing.T, store *Store) (kind, id string, done, completed bool) {
 	t.Helper()
 	if err := store.Pool.QueryRow(context.Background(),
@@ -188,7 +162,6 @@ func searchItemsFillRecord(t *testing.T, store *Store) (kind, id string, done, c
 	return kind, id, done, completed
 }
 
-// drainSearchItems runs the worker's batch until the queue is empty.
 func drainSearchItems(t *testing.T, store *Store) {
 	t.Helper()
 	for range 100 {
@@ -203,22 +176,18 @@ func drainSearchItems(t *testing.T, store *Store) {
 	t.Fatal("the search items queue was not empty after 100 batches")
 }
 
-// searchItemRow is one row of search_items as text, column by column in
-// searchItemColumns' order, so that two readings compare as arrays.
 type searchItemRow [11]string
 
 var searchItemColumns = [11]string{
 	"kind", "id", "project_key", "issue_key", "author", "written_at", "node_kind", "node_id", "name", "text", "search",
 }
 
-// The places in searchItemRow of the columns a test reads by name.
 const (
 	searchItemProjectKey = 2
 	searchItemName       = 8
 	searchItemText       = 9
 )
 
-// storedSearchItems is every row of search_items, by its key.
 func storedSearchItems(t *testing.T, store *Store) map[searchItemKey]searchItemRow {
 	t.Helper()
 	return searchItemRows(t, store, `
@@ -226,8 +195,6 @@ func storedSearchItems(t *testing.T, store *Store) map[searchItemKey]searchItemR
 		  from search_items`, func(kind, first, second string) string { return second })
 }
 
-// expectedSearchItems is the row every searchable item should have, read from the live tables
-// apart from the store's own read (searchtest.ExpectedItemsQuery).
 func expectedSearchItems(t *testing.T, store *Store) map[searchItemKey]searchItemRow {
 	t.Helper()
 	return searchItemRows(t, store, `
@@ -243,9 +210,6 @@ func expectedSearchItems(t *testing.T, store *Store) map[searchItemKey]searchIte
 	})
 }
 
-// searchItemRows reads query's rows - kind, id, project_key, issue_key, author, written_at,
-// node_kind, node_id, two name parts, text, search - making each one's name of its parts with
-// name.
 func searchItemRows(t *testing.T, store *Store, query string, name func(kind, first, second string) string) map[searchItemKey]searchItemRow {
 	t.Helper()
 	rows, err := store.Pool.Query(context.Background(), query)
@@ -281,7 +245,6 @@ func searchItemRows(t *testing.T, store *Store, query string, name func(kind, fi
 	return read
 }
 
-// requireSearchItems holds the table to want, row for row and column for column.
 func requireSearchItems(t *testing.T, got, want map[searchItemKey]searchItemRow) {
 	t.Helper()
 	for key, wanted := range want {
@@ -443,7 +406,6 @@ func TestSearchTableFillFillsEveryItem(t *testing.T) {
 			t.Errorf("%s %s is named %q, want %q", key.kind, key.id, row[searchItemName], name)
 		}
 	}
-	// A comment on a session's document belongs to no project, as today's arm reads it.
 	if row := stored[searchItemKey{"comment", f.sessionComment}]; row[searchItemProjectKey] != "<null>" {
 		t.Errorf("the session document's comment holds project %q, want none", row[searchItemProjectKey])
 	}
@@ -452,13 +414,8 @@ func TestSearchTableFillFillsEveryItem(t *testing.T) {
 	}
 }
 
-// searchItemsWalkBatch is the limit the tests that walk seedSearchItemsToWalk's items in several
-// batches hand fillSearchItemsBatch: two, a few items a batch.
 const searchItemsWalkBatch = 2
 
-// seedSearchItemsToWalk is the fixture with two more issues, so that a batch of
-// searchItemsWalkBatch leaves the issue kind part-walked, and the fixture's three comments let one
-// batch end inside the comment kind.
 func seedSearchItemsToWalk(t *testing.T, store *Store) searchItemsFixture {
 	t.Helper()
 	f := seedSearchItems(t, store)
@@ -695,8 +652,6 @@ func TestSearchTableFillShrinksAfterABatchThatHeldTheLockLong(t *testing.T) {
 			store := openMigratedTestStore(t, latestVersion)
 			seedSearchItems(t, store)
 			restartSearchItemsFill(t, store)
-			// The clock the batch reads its held time off, set before the batch begins and moved,
-			// or left where it is, only by the row.
 			fake := clocktest.New(time.Unix(0, 0).UTC())
 			store.locking.Clock = fake
 
@@ -820,10 +775,8 @@ func TestSearchTableQueuesOnlyMessagesOnAnIssue(t *testing.T) {
 		id        string
 		statement string
 		args      []any
-		// queued is how many queue rows the write leaves for the message, and held whether
-		// search_items holds its row once the worker has drained the queue.
-		queued int
-		held   bool
+		queued    int
+		held      bool
 	}{
 		{"a direct message's insert", direct,
 			`insert into messages (id, author, body, target) values ($1, $2, 'A direct message.', 'session:sess-1')`,

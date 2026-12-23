@@ -105,9 +105,6 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 				}
 			}
 
-			// The control: a live context publishes, the subscriber receives it, and the stream
-			// retains it where it captures the topic.
-			// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 			live := testwait.Context(t)
 			if err := client.PublishWithin(live, envelope); err != nil {
 				t.Fatalf("publish under a live context: %v", err)
@@ -169,13 +166,6 @@ func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 		}
 	}
 
-	// A window that ends after the publish was made is not one that ended before it: the publish
-	// stand-in makes its publish only once the deadline has passed (it waits on the context's end, no
-	// span), so the publish happens and the flush that follows finds the window spent. The error is
-	// the spent window's, and not ErrWindowEndedBeforePublish, which would tell the listener the
-	// forward never left this process.
-	// A window, not a wait: the window must end while the publish is being made, and 100 ms is how
-	// long it lasts.
 	short, cancelShort := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancelShort()
 	late := 0
@@ -191,8 +181,6 @@ func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 		t.Fatalf("publishConfirmed whose window ended after its publish = %v, want the spent window's error, not ErrWindowEndedBeforePublish", lateErr)
 	}
 
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong. rowWait,
-	// since publishConfirmed reads a context with no deadline (-timeout 0) as a spent window.
 	live := rowWait(t)
 	if err := client.publishConfirmed(live, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, publish); err != nil {
 		t.Fatalf("publishConfirmed with a deadline ahead: %v", err)
@@ -231,8 +219,6 @@ func TestAPublishWhoseStateReadItsContextEndedIsAWindowEndedBeforeThePublish(t *
 	}
 	confirmed := func(t *testing.T, when string) {
 		t.Helper()
-		// The shared wait's bound (testnats.Context, since publishConfirmed reads a context with no
-		// deadline as a spent window), not a span of the row's own.
 		ctx := testnats.Context(t)
 		if err := client.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, conn.PublishMsg); err != nil {
 			t.Fatalf("control: a core publish %s answered %v, want nil", when, err)

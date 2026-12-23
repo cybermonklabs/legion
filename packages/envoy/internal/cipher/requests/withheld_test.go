@@ -864,8 +864,6 @@ func TestWithholdingASourceWithholdsEachProfileOfIt(t *testing.T) {
 	if actor, withheld := revokedAudit(t, m, *ada.GrantID); actor != record.HumanActor(fixtureOperator) || !slices.Equal(withheld, []string{"APP_KEY_ADA"}) {
 		t.Fatalf("APP_KEY_ADA's grant.revoked audit = %s withheld %v; want human:%s withheld [APP_KEY_ADA]", actor, withheld, fixtureOperator)
 	}
-	// The request that waited on the operator is decided first, since a second request naming
-	// APP_KEY_ADA while it waits is refused as overlapping it (lockPendingNames).
 	dec, err := m.ApplyDecision(ctx, *mixed.RecordID, true, fixtureOperator)
 	if err != nil || dec.GrantID == "" {
 		t.Fatalf("ApplyDecision(%s) = %+v, %v; want granted", fixtureOperator, dec, err)

@@ -27,8 +27,6 @@ func TestAClientsOwnerIsFoundWhileAnotherClientHoldsItsLock(t *testing.T) {
 	firstConn, secondConn := first.Connection(), second.Connection()
 
 	first.mu.Lock()
-	// The row lets the lock go once the three have ended. When a wait gives up, this cleanup lets
-	// it go instead, before the clients close (closeClient), since Close takes the lock.
 	release := sync.OnceFunc(first.mu.Unlock)
 	t.Cleanup(release)
 

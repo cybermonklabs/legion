@@ -21,17 +21,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// pendingScopeQueries are the reads refs makes of the document a queued row belongs to, one per
-// kind of source a route queues (refs.pendingScope): each a `with` over the columns that insert
-// will bind. They are matched by the column list, which is what tells them from every other
-// read the request sends.
 var pendingScopeQueries = []string{
 	"with k (block_artifact_id, anchor, artifact_id, issue_key)",
 	"with c (anchor, artifact_id, ask_id, reply_to, issue_key)",
 	"with m (issue_key)",
 }
 
-// pendingScopeReads is how many of the statements one request sent read that document.
 func pendingScopeReads(counted []string) int {
 	reads := 0
 	for _, statement := range counted {
@@ -44,8 +39,6 @@ func pendingScopeReads(counted []string) int {
 	return reads
 }
 
-// countedCreate posts body to path through the handler on a request a roundTrips counts
-// (countedRead, issue_read_batch_test.go).
 func countedCreate(t *testing.T, handler http.Handler, path string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	encoded, err := json.Marshal(body)
@@ -77,19 +70,11 @@ func TestACreateWithNoQuestionCandidateReadsNoScope(t *testing.T) {
 	counter := &roundTrips{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
 	handler, _, _ := newTestServer(t, testServerOptions{
-		store: traced,
-		// The caller's identity is resolved on the untraced pool, so the count is the request's
-		// own statements and not the sign-in lookup every request makes.
+		store:    traced,
 		identity: headerIdentity(database),
-		// A settlement of the issue's spec is database work of its own on the same pool; a delay
-		// no test run reaches keeps it out of the count.
-		settle: time.Hour,
+		settle:   time.Hour,
 	})
 	issue := createInteractionIssue(t, handler, "SCOPE", "Count the scope read", "A spec")
-	// The thread the reply rows answer in. Its own create is not measured: the count starts
-	// again below for each row, and what a reply costs is the question here - its queued row
-	// names this comment in reply_to, which is where its scope is read from
-	// (refs.PendingSource.ReplyTo).
 	seeded := countedCreate(t, handler, "/api/v1/issues/"+issue.Key+"/comments",
 		map[string]any{"body": "The thread the replies answer in.", "actor": sessionActor()})
 	if seeded.Code != http.StatusCreated {

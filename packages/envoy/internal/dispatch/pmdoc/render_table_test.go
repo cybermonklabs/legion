@@ -27,27 +27,16 @@ func TestRenderBoundsAbsurdTableSpans(t *testing.T) {
 	toTheEnd := func(rows int) func(int) int { return func(index int) int { return rows - index } }
 	one := func(int) int { return 1 }
 	for _, test := range []struct {
-		name   string
-		tables func() []*Node
-		// width is the header's width in cells the case pins, or 0.
+		name     string
+		tables   func() []*Node
 		width    int
 		allocate bool
 	}{
-		// The rowspan clamp: without it a rowspan past the last row indexes past the grid's rows,
-		// and the recovered panic fails the render.
 		{name: "rowspan past the last row", tables: func() []*Node {
 			return []*Node{spanTable([][2]int{{1, 1}, {1, 1}}, [][2]int{{1, 2_000_000}, {1, 1}})}
 		}},
-		// The budget as each colspan spends it: without that, a colspan on each of 1,000 rows adds
-		// 999 cells to every row, 999,000 in all.
 		{name: "a colspan on every row", tables: func() []*Node { return []*Node{oneCellRows(1000, 1000, one)} }},
-		// The budget as a rowspan spends it on the rows below: without that, rowspans stacked to
-		// the end of 1,000 rows cover half a million positions.
 		{name: "rowspans stacked to the end", tables: func() []*Node { return []*Node{oneCellRows(1000, 1, toTheEnd(1000))} }},
-		// The budget as a rowspan spends it for each position it covers in a row below, not once
-		// for the row: charged once a row, a cell spanning 1,000 columns and 1,000 rows covers all
-		// 999,000 positions below it, where it covers 99,001 and the table writes 100,001 empty
-		// cells.
 		{name: "a cell spanning 1,000 columns and rows", tables: func() []*Node {
 			spans := [][][2]int{{{1000, 1000}}}
 			for range 999 {
@@ -55,8 +44,6 @@ func TestRenderBoundsAbsurdTableSpans(t *testing.T) {
 			}
 			return []*Node{spanTable(spans...)}
 		}},
-		// The budget as each gap filled up to a rowspan spends it: without that, 1,000 rows each
-		// fill 998 empty cells up to the column a header cell spans all of them in.
 		{name: "gaps up to a rowspan", tables: func() []*Node {
 			spans := [][][2]int{{{999, 1}, {1, 1001}}}
 			for range 1000 {
@@ -64,10 +51,6 @@ func TestRenderBoundsAbsurdTableSpans(t *testing.T) {
 			}
 			return []*Node{spanTable(spans...)}
 		}},
-		// One budget for each render, not each table: with one for each table, 500 tables of a
-		// one-cell header over a cell spanning 2,000,000 columns add 999 cells to every body row
-		// and widen every header by 999 more, 999,000 in all. This case writes all the budget
-		// allows: 100,000 cells the spans add and as many the headers are widened by.
 		{name: "many tables", allocate: true, tables: func() []*Node {
 			tables := make([]*Node, 500)
 			for index := range tables {
@@ -75,10 +58,6 @@ func TestRenderBoundsAbsurdTableSpans(t *testing.T) {
 			}
 			return tables
 		}},
-		// The grid's limit: under a one-cell header, 20 one-cell rows and a row of 100 cells each
-		// spanning 1,000 columns, only the first span is written across 1,000 columns, so the
-		// header, which every row reads back as wide as, is 1,099 cells wide. Without the limit
-		// it is 100,000, and the table reads back as 2,200,000 cells.
 		{name: "a row of wide spans under a one-cell header", width: 1099, tables: func() []*Node {
 			spans := [][][2]int{{{1, 1}}}
 			for range 20 {
@@ -165,8 +144,6 @@ func TestAReadBackReadsATableInItsShapeWhenItsRowsHoldAsManyCells(t *testing.T) 
 	}
 }
 
-// spanTable is a table of rows, the first its header, each cell holding `x` and spanning the
-// columns and rows its pair names.
 func spanTable(rows ...[][2]int) *Node {
 	table := &Node{Type: "table"}
 	for index, spans := range rows {
@@ -183,7 +160,6 @@ func spanTable(rows ...[][2]int) *Node {
 	return table
 }
 
-// spanCell is a table cell of kind holding `x`, spanning colspan columns and rowspan rows.
 func spanCell(kind string, colspan, rowspan int) *Node {
 	return &Node{
 		Type:     kind,
@@ -192,7 +168,6 @@ func spanCell(kind string, colspan, rowspan int) *Node {
 	}
 }
 
-// emptyCells counts the cells markdown's table rows hold nothing in.
 func emptyCells(markdown string) int {
 	empty := 0
 	for _, line := range strings.Split(markdown, "\n") {
@@ -208,7 +183,6 @@ func emptyCells(markdown string) int {
 	return empty
 }
 
-// headerWidth is how many cells markdown's first line, a table's header row, is written with.
 func headerWidth(markdown string) int {
 	first, _, _ := strings.Cut(markdown, "\n")
 	return strings.Count(first, "|") - 1
@@ -327,11 +301,9 @@ func TestRenderWritesACodePipeAfterAnOddRunOfBackslashesAsTextAfterTheCode(t *te
 	text := func(value string, marks ...Mark) *Node { return &Node{Type: "text", Text: value, Marks: marks} }
 	const table = "| Cmd | Note |\n| --- | --- |\n| run | x |\n"
 	for _, test := range []struct {
-		name   string
-		header bool
-		cell   []*Node
-		// written is the cell as its markdown writes it, and back what that reads back holding, or
-		// nil where it is cell.
+		name    string
+		header  bool
+		cell    []*Node
 		written string
 		back    []*Node
 	}{
@@ -416,9 +388,8 @@ func TestTableCodePipesNamesTheCellAndWhatToWriteInstead(t *testing.T) {
 		name, markdown string
 		row, column    int
 		cell           []*Node
-		// span gives the first header cell a colspan of two, the second removed.
-		span bool
-		says []string
+		span           bool
+		says           []string
 	}{
 		{name: "a body cell", markdown: "| Cmd | Note |\n| --- | --- |\n| run | x |\n", row: 1, column: 1, cell: text("git log \\| wc -l", code),
 			says: []string{`table "t1" holds code in row 1, column 1 (under the header "Note") whose text has a | right after a backslash, "git log \| wc -l"`, `drop the backslash before the |, or end the code before the | and write the | as text`}},

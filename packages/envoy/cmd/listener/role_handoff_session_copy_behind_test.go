@@ -16,38 +16,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The two tests below hold the role routes' hand-off to a stopped Legion agent's daemon to the
-// record of the role's holder as the session bucket stream's leader holds it. A session that has
-// just taken a role over from a stopped Legion agent, through another listener, holds it live, so
-// a role message is that session's, and the stopped agent's daemon is handed nothing. This
-// listener's session cache follows the bucket through a watcher and has not applied that
-// session's registration yet, and on a replicated bucket the copy a direct get reaches may not
-// have applied it either: it answers that the session has no record. Judged by that read the
-// holder is lapsed, and the hand-off, which nothing takes back, gives the daemon the message
-// while the session that took the role never receives it. role_handoff_copy_behind_test.go holds
-// the same routes to the claim as the role bucket stream's leader holds it. Each test's control
-// is the same message while the session bucket's copy is current.
-
-// sessionTakenRole is a role a stopped Legion agent of the project infra held, whose registry
-// entry is the newest of its role, and that another session has just taken over through claimant,
-// another listener on the same buckets. observer is the listener under test: its session cache
-// applied neither session's registration (trailingListeners), and where the row puts the copy
-// behind, its direct gets of the session bucket answer the new holder absent (behindForSession).
-// heardNext is what the new holder receives on its agent subject.
 type sessionTakenRole struct {
 	observer  *listenerDeps
 	role      string
 	heardNext <-chan contracts.Envelope
 }
 
-// takeRoleThroughAnotherListener builds a sessionTakenRole. stopped registers and claims the role
-// through claimant, then its session record goes and its claim stands, as a Legion agent that
-// stopped leaves them; next, whose stand-in the test hears, then registers and claims the role
-// through claimant. behind puts the copy observer's direct gets reach behind next's registration.
-// claimant's routes run on a clock that stands still (onStillClock): they only lay the two claims
-// down, and on the wall clock a loaded runner spent a claim's route budget first and the row
-// failed at its setup with "the message bus did not answer: context deadline exceeded". The
-// observer, whose routes the rows judge, keeps the wall clock.
 func takeRoleThroughAnotherListener(t *testing.T, stopped, next string, behind bool) sessionTakenRole {
 	t.Helper()
 	claimant, observer := trailingListeners(t)
@@ -69,7 +43,6 @@ func takeRoleThroughAnotherListener(t *testing.T, stopped, next string, behind b
 	return sessionTakenRole{observer: observer, role: entry.RoleToken, heardNext: heardNext}
 }
 
-// requireNoHandoff fails the test when the stream holds a hand-off to stopped's daemon.
 func (taken sessionTakenRole) requireNoHandoff(t *testing.T, stopped, next string) {
 	t.Helper()
 	if count, _ := handoffs(t, taken.observer.client, stopped); count != 0 {
@@ -77,8 +50,6 @@ func (taken sessionTakenRole) requireNoHandoff(t *testing.T, stopped, next strin
 	}
 }
 
-// requireReachedNext fails the test unless next, the session that took the role, receives
-// eventID, the one role message the test sends.
 func (taken sessionTakenRole) requireReachedNext(t *testing.T, next, eventID string) {
 	t.Helper()
 	if heard := testwait.Receive(t, "the session "+next+" that took the role to receive the role message "+eventID, taken.heardNext); heard.EventID != eventID {

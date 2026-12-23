@@ -12,7 +12,6 @@ import (
 	"time"
 )
 
-// The Detail of each rule of Compare.
 const (
 	wantUnapprovedID   = "unapproved-id: the approved spec never held this id"
 	wantUnapprovedText = "unapproved-text: the approved spec never held this text"
@@ -210,8 +209,6 @@ func TestAChangeThatLeavesARemovedStatementPasses(t *testing.T) {
 					t.Errorf("Holds[%s] = %+v, want no entry for a removed node", id, h)
 				}
 			}
-			// R28: "the files hold one that is no longer approved" is a difference, so the
-			// comparison names each removed node that the files still hold.
 			if want := []string{"a-second-payment-is-refused", "an-order-is-paid-once"}; !reflect.DeepEqual(got.Removed, want) {
 				t.Errorf("Removed = %q, want %q", got.Removed, want)
 			}
@@ -301,8 +298,6 @@ func TestReadApprovedRefusesAMalformedFixture(t *testing.T) {
 			`approved node "a-page-shows-it" version 1: bad-approved-document: parent " " is no id`},
 		{"a document that Print does not write", `{"nodes":[{"id":"a-page-shows-it","versions":[` + version("1", "2026-11-10T00:00:00Z", `"---\ntype: requirement\nid: a-page-shows-it\nkind:  behavior\ntext:\n  - The page shows it.\n"`) + `]}]}`,
 			`approved node "a-page-shows-it" version 1: not-printed: line 4 is "kind:  behavior\n", and print writes "kind: behavior\n" there (other spaces)`},
-		// A problem of the schema that keeps the node leaves the printed form to the reader, which
-		// names the line; one that loses or changes the node leaves it to ReadApproved.
 		{"a document that Print does not write, of a node that breaks a rule of the schema", `{"nodes":[{"id":"a-page-shows-it","versions":[` + version("1", "2026-11-10T00:00:00Z", `"---\ntype: requirement\nid: a-page-shows-it\ntext:\n  -   The page shows it.\n"`) + `]}]}`,
 			`approved node "a-page-shows-it" version 1: not-printed: line 5 is "  -   The page shows it.\n", and print writes "  - The page shows it.\n" there (other spaces)`},
 		{"a document that Print does not write, of a node that the schema changes", `{"nodes":[{"id":"a-page-shows-it","versions":[` + version("1", "2026-11-10T00:00:00Z", `"---\ntype: requirement\nid: a-page-shows-it\nkind: behavior\ntext:\n  - The page shows it.\nsurprise: true\n"`) + `]}]}`,
@@ -371,8 +366,6 @@ func TestAnApprovedRelationNamesANodeOfTheApprovedSpecOfItsKind(t *testing.T) {
 	envoyToDispatch.Interface, envoyToDispatch.Joins = true, []string{"dispatch", "envoy"}
 	oldEnvoyToDispatch := envoyToDispatch
 	oldEnvoyToDispatch.ID = "old-envoy-to-dispatch"
-	// others is the approved spec beside the row's node: a node of each kind kept, and a node of each
-	// kind that it removed.
 	others := func(t *testing.T) []ApprovedNode {
 		return []ApprovedNode{
 			approvedNode(t, "pages", statement("pages"), false),
@@ -524,7 +517,6 @@ func TestOnlyTheCurrentTextOfANodeIsJudgedByTheKindOfTheNodesThatItNames(t *test
 	component := func(id, parent string, joins ...string) Component {
 		return Component{ID: id, Name: "Envoy", Purpose: "It delivers each stored message.", Parent: parent, Interface: len(joins) > 0, Joins: joins}
 	}
-	// versions is the approved node of the texts of one node, oldest first.
 	versions := func(t *testing.T, texts ...interface{ Print() (string, error) }) ApprovedNode {
 		t.Helper()
 		n := ApprovedNode{Removed: false, PartlyChecked: false}
@@ -548,7 +540,7 @@ func TestOnlyTheCurrentTextOfANodeIsJudgedByTheKindOfTheNodesThatItNames(t *test
 	for _, row := range []struct {
 		name  string
 		nodes func(t *testing.T) []ApprovedNode
-		want  string // the refusal; "" for a control
+		want  string
 	}{
 		{"control: each version names pages", func(t *testing.T) []ApprovedNode {
 			return []ApprovedNode{versions(t, statement("pages"), statement("pages"))}
@@ -609,7 +601,6 @@ func TestOnlyTheCurrentTextOfANodeIsJudgedByTheKindOfTheNodesThatItNames(t *test
 	}
 }
 
-// mustParse is the tree of the one file text, and fails the test when Parse finds a problem.
 func mustParse(t *testing.T, text string) Tree {
 	t.Helper()
 	tree, problems := Parse(map[string][]byte{"x.yaml": []byte(text)})
@@ -619,7 +610,6 @@ func mustParse(t *testing.T, text string) Tree {
 	return tree
 }
 
-// idsOf is the set of the ids of the nodes of tree.
 func idsOf(tree Tree) map[string]bool {
 	ids := map[string]bool{}
 	for _, n := range Nodes(tree) {
@@ -892,7 +882,6 @@ func TestWriteApprovedWritesWhatReadApprovedReads(t *testing.T) {
 	})
 }
 
-// readApproved reads the approved fixture at path and fails the test when ReadApproved refuses it.
 func readApproved(t *testing.T, path string) Approved {
 	t.Helper()
 	f, err := os.Open(path)
@@ -907,7 +896,6 @@ func readApproved(t *testing.T, path string) Approved {
 	return approved
 }
 
-// compareFixture compares the spec files of testdata/compare/<name>/spec with its approved.json.
 func compareFixture(t *testing.T, name string) Comparison {
 	t.Helper()
 	dir := filepath.Join("testdata/compare", name)

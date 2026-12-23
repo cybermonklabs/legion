@@ -28,8 +28,6 @@ const (
 	exampleImage  = "ghcr.io/cybermonklabs/legion/envoy:example"
 )
 
-// newMocks returns the mock engine host's tests run on. A RemoteImage's state gets an imageId, as
-// the provider's does, so a container's image input can be checked against it.
 func newMocks() *pulumitest.Mocks {
 	return &pulumitest.Mocks{Computed: func(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
 		if args.TypeToken != imageType {
@@ -39,9 +37,6 @@ func newMocks() *pulumitest.Mocks {
 	}}
 }
 
-// run constructs a listener named example-host-a with args, passing it a provider of each package
-// pkgs names, and returns what the mocks saw and the run's error. check, when not nil, runs on the
-// constructed listener inside the program.
 func run(t *testing.T, args *host.ListenerArgs, check func(*host.Listener), pkgs ...string) (*pulumitest.Mocks, error) {
 	t.Helper()
 	m := newMocks()
@@ -77,7 +72,6 @@ func run(t *testing.T, args *host.ListenerArgs, check func(*host.Listener), pkgs
 	return m, err
 }
 
-// exampleArgs are the existing Docker-host container's values, on placeholders.
 func exampleArgs() *host.ListenerArgs {
 	return &host.ListenerArgs{
 		MachineID: "example-host-a",
@@ -93,7 +87,6 @@ var exampleEnvs = []string{
 	"ENVOY_ALLOW_REMOTE_NATS=1",
 }
 
-// envsOf returns a container registration's envs and whether they are secret.
 func envsOf(t *testing.T, r pulumitest.Registration) ([]string, bool) {
 	t.Helper()
 	v, secret := pulumitest.Plain(r.Inputs["envs"])
@@ -105,14 +98,12 @@ func envsOf(t *testing.T, r pulumitest.Registration) ([]string, bool) {
 	return envs, secret
 }
 
-// withoutEnvs returns a registration's inputs as plain Go values, envs left out.
 func withoutEnvs(r pulumitest.Registration) map[string]any {
 	in := r.Inputs.Mappable()
 	delete(in, "envs")
 	return in
 }
 
-// exampleContainer is the container the defaults record for exampleArgs, envs left out.
 var exampleContainer = map[string]any{
 	"name":                "envoy-listener",
 	"image":               "sha256:example-host-a-image",
@@ -135,8 +126,6 @@ var exampleContainer = map[string]any{
 
 func TestListenerDefaultsReproduceTheDockerHostContainer(t *testing.T) {
 	t.Parallel()
-	// The listener's outputs are plain Outputs that RunErr does not wait for, so each capture
-	// signals the WaitGroup the assertions below wait on.
 	var captured sync.WaitGroup
 	var containerName string
 	var port int
@@ -301,10 +290,10 @@ func TestListenerRefusesInvalidInputs(t *testing.T) {
 	t.Parallel()
 	type refusal = struct {
 		name     string
-		listener string // the listener's name; example-host-a when empty
+		listener string
 		edit     func(*host.ListenerArgs)
 		err      []string
-		input    string // the input of a core.InputError the refusal wraps, when it is core's
+		input    string
 	}
 	cases := []refusal{
 		{
@@ -349,8 +338,6 @@ func TestListenerRefusesInvalidInputs(t *testing.T) {
 			input: "machineId",
 		},
 	}
-	// The watchdog's create script echoes the listener's name inside double quotes, so a name
-	// holding what the shell expands there, or a line break, is refused with a watchdog.
 	for _, unsafe := range []string{`"`, "$", "`", `\`, "\n"} {
 		listener := "example-host-a" + unsafe + "id"
 		cases = append(cases, refusal{
@@ -393,7 +380,6 @@ func TestListenerRefusesBeforeRegistering(t *testing.T) {
 	args.Watchdog = &host.WatchdogArgs{Host: "example-host-a"}
 	m, err := run(t, args, nil, "docker", "command")
 	require.ErrorContains(t, err, "machineId contains a control character")
-	// The two provider registrations race each other, so only their set is fixed.
 	require.ElementsMatch(t, []string{"pulumi:providers:docker", "pulumi:providers:command"}, m.Types(),
 		"nothing registered beyond the test's providers")
 }
@@ -490,8 +476,6 @@ func TestListenerBlankSeedFailsTheRun(t *testing.T) {
 	require.ErrorContains(t, err, "seed is blank")
 }
 
-// watchdogOf constructs a listener with a watchdog on example-host-a and returns its command's
-// registration.
 func watchdogOf(t *testing.T, args *host.ListenerArgs) (pulumitest.Registration, *pulumitest.Mocks) {
 	t.Helper()
 	args.Watchdog = &host.WatchdogArgs{Host: "example-host-a"}

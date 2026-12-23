@@ -11,20 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// tooLargeNoticeFixture is where the notices the relay builds are recorded for the session's
-// side (packages/envoy-client/src/__tests__/relay-too-large-notice.test.ts), which renders each as
-// the plugins render a frame.
 const tooLargeNoticeFixture = "../../../contracts/fixtures/relay-too-large-notice.json"
 
-// tooLargeNoticeRecord is the fixture: a case for each form of the notice of one fixed message.
 type tooLargeNoticeRecord struct {
 	Cases []tooLargeNoticeCase `json:"cases"`
 }
 
-// tooLargeNoticeCase is one notice the relay sends a session, beside what a reader checks it by,
-// each taken from the message it stands for and not from the notice: the session it is sent to,
-// the subject the message was stored on, its stream sequence and its size, its event id, topic,
-// repo and trace id, and whether the notice is the bare one, which carries none of those four.
 type tooLargeNoticeCase struct {
 	Name      string `json:"name"`
 	Session   string `json:"session"`

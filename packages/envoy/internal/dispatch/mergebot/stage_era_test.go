@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// stageEraMembers is n plain pull requests, numbered from 1, each at head-<number>.
 func stageEraMembers(n int) []mergebot.Member {
 	members := make([]mergebot.Member, n)
 	for i := range members {
@@ -20,9 +19,6 @@ func stageEraMembers(n int) []mergebot.Member {
 	return members
 }
 
-// moveToLandAtSizeTwo moves the rig's repository to land with a group size of 2: the window's
-// next group holds members, in rank order, and leaves the rest of the stage-era members out
-// beyond the size.
 func moveToLandAtSizeTwo(t *testing.T, r *stagingRig, members []mergebot.Member, leftOut []mergebot.LeftOut) {
 	t.Helper()
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
@@ -91,15 +87,12 @@ func TestMergeBotLandsDirectOnlyAStagingStartedInLandMode(t *testing.T) {
 	}
 }
 
-// sameMembers is whether a and b hold the same pull requests at the same heads, each on the same
-// lower layer, in the same order.
 func sameMembers(a, b []mergebot.Member) bool {
 	return slices.EqualFunc(a, b, func(a, b mergebot.Member) bool {
 		return a.Number == b.Number && a.Head == b.Head && a.Lower == b.Lower
 	})
 }
 
-// halfConsumption is the split's consumed half ordinals and the reason recorded for each.
 func halfConsumption(t *testing.T, r *stagingRig, split uuid.UUID) ([]int, map[string]string) {
 	t.Helper()
 	var consumed []int
@@ -134,8 +127,6 @@ func TestMergeBotLandsDirectSettlesStageEraHalves(t *testing.T) {
 			!reflect.DeepEqual(split.Halves, [][]int{{1, 2, 3, 4}, {5, 6, 7, 8}}) || len(split.ConsumedHalves) != 0 {
 			t.Fatalf("control: stage did not end in two unconsumed halves of four: %+v; logs %s", split, r.logs.String())
 		}
-		// Stage-era facts about the members: #1's head left in a conflict, so it stays out, and #2
-		// alone stalled, so it cools down.
 		conflict := mergebot.Staging{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), Group: r.group.ID, BaseSHA: r.group.BaseSHA, Members: r.group.Members[:1], StartedMode: mergebot.ModeStage}
 		if ok, err := r.s.StartStaging(t.Context(), conflict); err != nil || !ok {
 			t.Fatal(ok, err)
@@ -152,8 +143,6 @@ func TestMergeBotLandsDirectSettlesStageEraHalves(t *testing.T) {
 			t.Fatal(ok, err)
 		}
 
-		// Land ranks #1, #2 and the stack #5 < #6 first; at size 2 the window's group leaves #1 out
-		// for its departure and closes after the stack.
 		m := r.group.Members
 		leftOut := []mergebot.LeftOut{{Number: 1, Head: "head-1", Reason: mergebot.LeftOutLeftStaging}}
 		for _, n := range []int{3, 4, 7, 8} {

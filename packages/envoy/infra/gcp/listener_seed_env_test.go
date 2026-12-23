@@ -17,20 +17,12 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// The script these tests run is the listener's seed script the golden cloud-config writes, byte for
-// byte, with the golden's fetch-secret beside it, as the VM holds both, run by /bin/sh against the
-// same fakes of the metadata server and Secret Manager the fetcher's own tests use.
-
-// seedEnvRun is one run of the script: its output, its exit code, and the env file's directory.
 type seedEnvRun struct {
 	stdout, stderr string
 	exitCode       int
 	dir, envFile   string
 }
 
-// seedEnv runs the golden's listener-seed-env, with the golden's fetch-secret beside it, against f.
-// It fails the test at once without curl, jq or base64 on this machine (tool), which fetch-secret
-// calls at every attempt.
 func seedEnv(t *testing.T, f *fakeGCP) seedEnvRun {
 	t.Helper()
 	for _, name := range []string{"curl", "jq", "base64"} {

@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 )
 
-// anchoredMarkTimingLimit is how many of the document's mark ids the three reads that name marks
-// are measured with: an edit sends the marks of the table rows it touches, a handful, not every
-// mark the document carries. Twenty is the size of a large edit's set.
 const anchoredMarkTimingLimit = 20
 
 // TestStatementTimings measures this package's changed anchor reads on the seeded measurement
@@ -44,8 +41,6 @@ func TestStatementTimings(t *testing.T) {
 	document := runner.Subjects().AnchoredDocument
 	markIDs := anchoredMarkIDs(t, runner, document)
 	for _, read := range anchorReads() {
-		// The new text adds no parameter: it reads $1 twice, once as text and once as a uuid, so
-		// both sides of a pair bind exactly the same arguments.
 		arguments := anchorReadTimingArguments(read.query, document, markIDs)
 		runner.Pair(t, "docs."+read.name,
 			benchtime.Statement{SQL: read.oracle, Args: arguments},
@@ -53,9 +48,6 @@ func TestStatementTimings(t *testing.T) {
 	}
 }
 
-// anchorReadTimingArguments are what a read binds: the document, and the mark ids for a read
-// that names marks. The read's own text says which it is, as anchorReadArguments reads it for
-// the plan test.
 func anchorReadTimingArguments(statement, document string, markIDs []string) []any {
 	if !strings.Contains(statement, "$2") {
 		return []any{document}
@@ -63,10 +55,6 @@ func anchorReadTimingArguments(statement, document string, markIDs []string) []a
 	return []any{document, markIDs}
 }
 
-// anchoredMarkIDs are mark ids the document actually carries, taken through each table's anchor
-// index rather than by the text comparison this change is about: the subject read of a
-// measurement must not itself read two tables whole, and it would warm pages unevenly between
-// the sides of the first pair.
 func anchoredMarkIDs(t *testing.T, runner *benchtime.Runner, document string) []string {
 	t.Helper()
 	ctx := context.Background()

@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// heldDocumentPlanBlocks is how many blocks the document under test holds in the store: a plan
-// that reads graph_nodes again for each member reads it that many times, which is what the
-// check counts, and the control, which runs that plan, still finishes in a second.
 const heldDocumentPlanBlocks = 1000
 
 // TestTheHeldDocumentReadProbesEachMembersNodeOnce explains heldDocumentBlocks, the store's
@@ -81,8 +78,6 @@ func TestTheHeldDocumentReadProbesEachMembersNodeOnce(t *testing.T) {
 	})
 	keyed := map[string]string{"graph_nodes": "graph_nodes_pkey", "graph_tuples": explaintest.AnyIndex}
 
-	// open is a store of t's own with graph_nodes and graph_tuples analyzed while they hold the
-	// migrations' seed rows alone, and the keys of its indexes.
 	open := func(t *testing.T) (*store.Store, *explaintest.IndexKeys) {
 		t.Helper()
 		database := storetest.Open(t)
@@ -126,8 +121,6 @@ func TestTheHeldDocumentReadProbesEachMembersNodeOnce(t *testing.T) {
 	}
 }
 
-// heldDocumentStatement runs heldDocumentBlocks over refKey after seed, in a transaction it rolls
-// back, holds its answer to every block the seed wrote, and answers the statement it sent.
 func heldDocumentStatement(t *testing.T, ctx context.Context, database *store.Store, seed []explaintest.Statement, refKey string) explaintest.Statement {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
@@ -151,10 +144,6 @@ func heldDocumentStatement(t *testing.T, ctx context.Context, database *store.St
 	return recorded.Holding(t, "'"+TupleInDocument+"'")
 }
 
-// heldDocumentJoinBefore is heldDocumentBlocks' join to graph_nodes as it stood before
-// its probe, written with the constants the read is written with, put back into the statement
-// the read sends now in place of its probe of each member's node and of the test of that node's
-// state after it: the members joined to graph_nodes plainly, under that same test.
 var heldDocumentJoinBefore = []explaintest.Part{
 	{
 		Name: "the join to graph_nodes", Opens: "cross join lateral (", Closes: "left join lateral (",

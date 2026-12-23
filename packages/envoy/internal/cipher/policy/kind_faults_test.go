@@ -159,8 +159,6 @@ func TestGrantAndTypeReadsTheTagsInTheLoadsOrder(t *testing.T) {
 		})
 	}
 
-	// The load and SecretOfTags refuse in the helper's order: a secret whose default-grant and type
-	// are both malformed is refused for its default-grant by both.
 	bad := policytest.Secret("BAD_KEY", appOwner, policy.TierAgent, "v1")
 	bad.Tags[policy.TagDefaultGrant], bad.Tags[policy.TagType] = "forever", "no-such-type"
 	profiles := policytest.Profiles(t, policytest.KindsFile(), daemonService)

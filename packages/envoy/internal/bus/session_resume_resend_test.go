@@ -18,8 +18,6 @@ func withBeforeStoredSend(before func(resend bool)) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.beforeStoredSend = before })
 }
 
-// newestMsgID is the Nats-Msg-Id of the newest message the stream holds on subject, read on a
-// connection of its own.
 func newestMsgID(t *testing.T, subject string) string {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
@@ -186,16 +184,6 @@ func TestAResumeRecordWhoseReplacementClosedAgainAnswersTheLossAtOnceAndDeletesN
 	replacementDownRow(t, "ses_resume_closed_again", true)
 }
 
-// replacementDownRow is the two rows above: a delete of session's consumer whose resume record's
-// first send goes out on the JetStream context of a connection the client has just replaced, and
-// whose replacement is down before the second, cut and, when closeAgain is true, closed. Each call
-// on the session consumers runs within the row's own context (ownWait), which the first delete
-// must answer while it runs: that answer is the row's subject. The calls the row does not make to
-// see the loss - the create before it, and the record's read once the delete made again has
-// answered - are made again once the connection is back where they sent nothing
-// (madeAgainOnceBack), as its info reads and its second delete are: the session consumers' client
-// reads its connection within ConnLockWait before each request (connForRequest), which a loaded
-// runner can read down for a connection that is up.
 func replacementDownRow(t *testing.T, session string, closeAgain bool) {
 	t.Helper()
 	uri := testnats.URL(t)
@@ -253,8 +241,6 @@ func replacementDownRow(t *testing.T, session string, closeAgain bool) {
 	}
 	stage.Store(&run)
 	floor, err := consumers.Delete(ctx, session, nil)
-	// Connected follows the client's callbacks; this row observes nats.go's close before its
-	// callback necessarily runs, so read the connection's own status as connForRequest does.
 	current := client.Connection()
 	connected, ended := current.IsConnected(), ctx.Err()
 	stage.Store(nil)

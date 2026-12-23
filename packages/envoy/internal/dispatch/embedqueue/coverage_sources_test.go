@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// recordOnce runs the record step (recordSources) to completion, as the pass and the periodic run
-// do, and answers how many sources it recorded.
 func recordOnce(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var recorded int64
@@ -25,8 +23,6 @@ func recordOnce(t *testing.T, database *store.Store) int64 {
 	return recorded
 }
 
-// repairOnce runs the pass's repair of stale issue rows (repairStaleIssues) to completion, as
-// coverPass does, and answers how many rows it repaired.
 func repairOnce(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var repaired int64
@@ -37,10 +33,6 @@ func repairOnce(t *testing.T, database *store.Store) int64 {
 	return repaired
 }
 
-// sourceMatches reports whether the refresh of key's state row (search_coverage_issue_refresh)
-// reads key's hash from the issue's row rather than building its text: whether the source
-// recorded for it is its current one, in the very expressions the refresh compares
-// (issueSourceFrom, issueSource).
 func sourceMatches(t *testing.T, database *store.Store, key string) bool {
 	t.Helper()
 	var matches bool
@@ -52,7 +44,6 @@ func sourceMatches(t *testing.T, database *store.Store, key string) bool {
 	return matches
 }
 
-// recordedSource is the source recorded for key and its row's xmin, both empty when none is.
 func recordedSource(t *testing.T, database *store.Store, key string) (source, xmin string) {
 	t.Helper()
 	err := database.Pool.QueryRow(context.Background(),
@@ -142,8 +133,6 @@ func TestTheCountsFollowEachEditOfAnIssuesInputsByTheNextRecount(t *testing.T) {
 	}
 	requireMainsAnswer(t, database, "once recorded")
 
-	// rewriteLatest rewrites the latest version's markdown in place with the triggers off: to
-	// markdown, or as it was when markdown is empty.
 	rewriteLatest := func(markdown string) func() {
 		return func() {
 			withTableTriggersOff(t, database, "artifact_versions", func(q querier) {
@@ -153,16 +142,10 @@ func TestTheCountsFollowEachEditOfAnIssuesInputsByTheNextRecount(t *testing.T) {
 		}
 	}
 	for _, edit := range []struct {
-		name string
-		edit func()
-		// current is how many issues are current after the edit: none, but after a rewrite that
-		// leaves the text as it was.
-		current int64
-		// stale is whether the edit leaves the row at the text before it, for the repair to point
-		// at the new one before the record step records it.
-		stale bool
-		// triggersOff is whether the edit fires no trigger, so the counts follow it at the next
-		// recount rather than at once.
+		name        string
+		edit        func()
+		current     int64
+		stale       bool
 		triggersOff bool
 	}{
 		{"a new spec version", func() { addVersion(t, database.Pool, spec, 2, "## Summary\n\nThe second version.\n") }, 0, false, false},
@@ -240,7 +223,6 @@ func TestTheRecordStepWritesNoEmbeddingsRow(t *testing.T) {
 	requireNoRowWritten("the record step's run after an edit")
 }
 
-// passRecords is every record the pass logged at level with message, in the order it logged them.
 func passRecords(records *logtest.Recorder, level slog.Level, message string) []slog.Record {
 	var matched []slog.Record
 	for _, record := range records.Records() {
@@ -251,7 +233,6 @@ func passRecords(records *logtest.Recorder, level slog.Level, message string) []
 	return matched
 }
 
-// attrsOf is record's attributes by key.
 func attrsOf(record slog.Record) map[string]slog.Value {
 	attrs := map[string]slog.Value{}
 	record.Attrs(func(attr slog.Attr) bool {
@@ -296,8 +277,6 @@ func TestACoveragePassWhoseReportRunsPastItsBoundFailsNothing(t *testing.T) {
 	if err := Cover(ctx, deps); err != nil {
 		t.Fatalf("Cover with its report past the bound = %v, want nil: the steps before the report are done", err)
 	}
-	// The first pass has returned, with the lock still held: the bound is production's again for
-	// the second pass, which must finish its report.
 	restore()
 	failed := passRecords(records, slog.LevelWarn, "dispatch embedqueue: coverage pass report failed")
 	if len(failed) != 1 {

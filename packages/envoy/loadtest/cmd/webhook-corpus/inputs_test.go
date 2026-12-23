@@ -8,17 +8,15 @@ import (
 	"testing"
 )
 
-// plant is one change to a copy of one input file, and what the refusal must name.
 type plant struct {
 	name     string
-	slack    bool // the file is a Slack body, not a recorded GitHub payload
+	slack    bool
 	file     string
 	old, new string
-	names    []string // each must be in the refusal
-	never    []string // none may be in the refusal
+	names    []string
+	never    []string
 }
 
-// copyDir copies the files of src, which holds no directory, into a new directory.
 func copyDir(t *testing.T, src string) string {
 	t.Helper()
 	dst := t.TempDir()
@@ -41,8 +39,6 @@ func copyDir(t *testing.T, src string) string {
 	return dst
 }
 
-// refuses plants each row in a copy of the inputs and requires the generator to refuse it with
-// exit 1, naming what the row names and writing no manifest; with no plant the copy generates.
 func refuses(t *testing.T, rows []plant) {
 	t.Helper()
 	for _, row := range rows {
@@ -168,7 +164,6 @@ func TestTheGeneratorRefusesAURLThatCarriesUserinfo(t *testing.T) {
 	t.Parallel()
 	user := func(row string) string { return "not-a-real-" + "user-" + row }
 	password := "not-a-real-" + "password"
-	// The part of a password after a raw @ in it, a marker that holds no other marker.
 	tail := "not-a-real-" + "tail"
 	body := []string{".comment.body", "a URL that carries userinfo"}
 	login := []string{".login", "a login the scrub did not write", "a URL that carries userinfo"}

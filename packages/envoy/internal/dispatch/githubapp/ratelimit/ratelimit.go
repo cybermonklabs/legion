@@ -38,30 +38,19 @@ func (s *Store) TakeGraphQLSlot(ctx context.Context, installation int64, bulk bo
 
 // Limit is one scope's row as it was read or written.
 type Limit struct {
-	Scope string
-	// Until is when a request under Scope may be sent again, by the database's clock.
-	Until time.Time
-	// Wait is Until less the database's now() when the row was read or written: how long the limit
-	// had left then, zero or less once it has passed.
-	Wait time.Duration
-	// Strikes counts the limits Strike recorded with no Clear and no StrikeReset of quiet in
-	// between: the run the doubling wait is taken from.
-	Strikes int
-	// updatedAt is the database's now() at the row's last write (every Record and Strike), which
-	// Clear matches so it deletes only the row as read, and which Wait answers as the limit's
-	// identity.
+	Scope     string
+	Until     time.Time
+	Wait      time.Duration
+	Strikes   int
 	updatedAt time.Time
 }
 
-// columns is what every read and write returns, in Limit's order.
 const columns = `scope, until, extract(epoch from until - now()), strikes, updated_at`
 
 func scan(row pgx.Row) (Limit, error) {
 	var limit Limit
 	var seconds float64
 	err := row.Scan(&limit.Scope, &limit.Until, &seconds, &limit.Strikes, &limit.updatedAt)
-	// At the duration limit, rounding the database's seconds to float64 can push
-	// the nanoseconds just past MaxInt64. Saturate before converting to Duration.
 	nanos := seconds * float64(time.Second)
 	switch {
 	case nanos >= math.MaxInt64:
@@ -153,27 +142,6 @@ func (s *Store) Record(ctx context.Context, scope string, wait time.Duration) er
 // the next strike starts at one minute again without shortening any hold GitHub named.
 const StrikeReset = time.Hour
 
-// strike is Strike's statement: one more strike, and the latest of now() plus GitHub's wait, one
-// minute doubled for each strike before this one (up to 64 minutes), and a limit already recorded.
-//
-// A scope whose last strike is older than StrikeReset starts again: its count goes to one and
-// its wait to a minute, exactly as the insert writes a scope that has no row at all. The clock
-// is struck_at (migration 20261110132532), which Strike alone writes, rather than updated_at,
-// which every write of the row moves. The two part on a scope that is both struck and recorded:
-// an installation's scope holds the secondary limits its queries meet, which are struck because
-// GitHub shares them with that installation's REST calls (githubapp.Client.recordGraphQLLimit),
-// and every ordinary REST limit of that installation, which Record writes. Read from updated_at,
-// a busy installation's REST limits would hold its run of strikes open for ever, and a secondary
-// limit days after the one before it would wait the full 64 minutes for limits unrelated to it.
-// The reset is an hour with no strike, which is what StrikeReset says it is.
-//
-// A null struck_at is a scope no strike has been recorded for: every row Record created and
-// nothing has struck -- an installation's scope that has met the ordinary REST limits alone --
-// and every row struck before the migration added the column, which nothing backfilled. The
-// first strike of such a scope begins its run at one minute, which is what '-infinity' says in
-// the reset condition below: a scope never struck is further back than any hour, so the one
-// condition reads the same in both the places it appears. For a row struck by the release
-// before the column, that costs one shorter wait, which the strike after it doubles again.
 const strike = `
 	insert into github_rate_limits as l (scope, until, strikes, struck_at, updated_at)
 	values ($1, now() + greatest(make_interval(secs => $2), interval '1 minute'), 1, now(), now())

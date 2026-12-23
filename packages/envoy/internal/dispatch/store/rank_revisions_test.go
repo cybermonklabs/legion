@@ -30,8 +30,6 @@ func TestTwoWritersAdvanceARevisionTwice(t *testing.T) {
 	}
 }
 
-// raceTwoWriters runs advance once start times, then in two transactions that race, and requires
-// the revision SQL to read start+2.
 func raceTwoWriters(t *testing.T, advance, revisionOf string, start int64) {
 	t.Helper()
 	db := openTestStore(t)
@@ -68,8 +66,6 @@ func raceTwoWriters(t *testing.T, advance, revisionOf string, start int64) {
 		_, err := second.Exec(ctx, advance)
 		done <- err
 	}()
-	// The second writer must be waiting on the first before the first commits, else the two ran
-	// one after the other and the test proves nothing.
 	for deadline := time.Now().Add(30 * time.Second); ; {
 		var waits bool
 		if err := db.Pool.QueryRow(ctx, `select cardinality(pg_blocking_pids($1)) > 0`, pid).Scan(&waits); err != nil {

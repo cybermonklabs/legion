@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/goingauthorrule"
 )
 
-// apiPackage is the package of the going routes.
 const apiPackage = "github.com/sjawhar/envoy/internal/dispatch/api"
 
 // A func goingActorNamesSomebody in the going

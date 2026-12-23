@@ -26,25 +26,20 @@ func TestDecisionsDocumentsAndDecisionsDocumentOfAnswerTheSameDocuments(t *testi
 	}
 	const updatesThrough = 1
 	cases := []struct {
-		name    string
-		project string
-		// ofProject is whether the document is its project's rather than its issue's.
-		ofProject bool
-		kind      string
-		slug      string
-		role      *string
-		retired   bool
-		// versionOffset is microseconds from the latest retirement, or nil for no version.
-		versionOffset *int
-		// versionsThrough is the retirement's version mark: 1 where the version is the
-		// retirement's own, written in its transaction, and 0 where the version followed it.
+		name            string
+		project         string
+		ofProject       bool
+		kind            string
+		slug            string
+		role            *string
+		retired         bool
+		versionOffset   *int
 		versionsThrough int
 		updateVersion   int
 		contentChange   bool
 		checkpoint      int
 		want            bool
-		// wantAtCut is what the lookup at a cut of the transaction's time answers.
-		wantAtCut bool
+		wantAtCut       bool
 	}{
 		{name: "a document of the role decisions", project: "ROLE", kind: "doc", slug: "choices", role: &decisionsRole, want: true, wantAtCut: true},
 		{name: "a roleless document under the decisions document's slug", project: "SLUG", kind: "doc", slug: RetiredDecisionsSlug, want: true, wantAtCut: true},

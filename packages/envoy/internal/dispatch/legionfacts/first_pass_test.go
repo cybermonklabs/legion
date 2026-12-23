@@ -18,8 +18,6 @@ import (
 // full and go on to the next. passPage answers that flag, which is what pass loops on.
 func TestTheFirstPassOverASeededLogReadsOnePage(t *testing.T) {
 	run := newConsumer(t, 3)
-	// A merged pull request, whose insert the delivery trigger logs as a change, so the third
-	// feed has a head above 0 for the cursor to start at.
 	run.exec(t, "seed a merged pull request", `
 		insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, issue_key)
 		values ('cybermonklabs/legion', 1, 'A pull request', 'https://example.test/pull/1', 'alice', $1, $2, $3)
@@ -37,9 +35,6 @@ func TestTheFirstPassOverASeededLogReadsOnePage(t *testing.T) {
 	}
 
 	narrow := schedule{page: 1, now: func() time.Time { return run.at }, started: run.at}
-	// The change log's head as the page reads it: the page's own write then appends an
-	// issue_facts change for every row it writes, so the cursor is held to this head rather than
-	// to the head after the write.
 	read := run.feedHeads(t)
 	changed, next, err := passPage(t.Context(), run.deps, narrow, safe, run.at, true)
 	if err != nil {

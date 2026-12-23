@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// afterLeaderKV is a legacy handle that answers the reads from the stream's leader itself
-// (bus.LeaderReads), through leader, the bucket's own handle, so a test can act at either side of
-// one.
 type afterLeaderKV struct {
 	natsgo.KeyValue
 	leader        bus.KeyValue

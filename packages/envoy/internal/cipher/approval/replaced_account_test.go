@@ -39,8 +39,6 @@ func TestTheReplacedAccountsApprovalPageEndsWithTheRevoke(t *testing.T) {
 	enrollmentID, key := r.benSession(t, "ben-box")
 	p := r.request(t, enrollmentID, key, "deploy", nil, "", "TEST_SECRET")
 	page := "/approve/" + p.recordID
-	// as is ada's claims at the provider as the Google account sub: the account Google gave her
-	// address first, and the one it gave it to after, share the address and differ in `sub`.
 	const replacedSub, holderSub = "sub-replaced-" + ada, "sub-holder-" + ada
 	as := func(sub string) map[string]any {
 		claims := person(ada)
@@ -54,8 +52,6 @@ func TestTheReplacedAccountsApprovalPageEndsWithTheRevoke(t *testing.T) {
 	if form == nil {
 		t.Fatal("the replaced account's page offers no decision before the revoke")
 	}
-	// held is an Approve from the old page whose route has read the session, live, and whose body
-	// the page has not read yet: the session the route hands the page is this one.
 	held := httptest.NewRequest(http.MethodPost, r.url+"/approve", strings.NewReader(decision(form, "approve").Encode()))
 	held.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	held.Header.Set("Origin", r.url)
@@ -162,14 +158,13 @@ func TestARevokeAndAPageDecisionOfTheReplacedAccountNeverLeaveADecisionAfterIt(t
 	ctx := context.Background()
 	enrollmentID, key := r.benSession(t, "ben-box")
 	const rounds = 136
-	// lifetime is the grant each round asks for.
 	lifetime := 600
 	var decidedFirst, refused int
 	for i := range rounds {
 		replaced, holder := fmt.Sprintf("sub-replaced-%d", i), fmt.Sprintf("sub-holder-%d", i)
 		p := r.request(t, enrollmentID, key, "deploy", &lifetime, "", "TEST_SECRET")
 		secret := make([]byte, 32)
-		_, _ = rand.Read(secret) // crypto/rand.Read never fails.
+		_, _ = rand.Read(secret)
 		if err := r.st.CreateBrowserSession(ctx, store.BrowserSignIn{
 			Hash: sha256.Sum256(secret), Login: ada, Account: store.IssuerSubject{Issuer: r.issuer.URL(), Subject: replaced},
 			Expires: time.Now().Add(time.Hour),

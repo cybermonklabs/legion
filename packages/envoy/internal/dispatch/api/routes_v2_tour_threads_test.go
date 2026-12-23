@@ -17,19 +17,13 @@ import (
 
 func init() { addTourSteps("threads", threadsTourSteps) }
 
-// threadsTourSteps are the route tour's steps of the comments, messages, broadcasts and handoffs:
-// the routes, the states of PUT /api/v2/comments/{id}/state, a follow-up reply, and
-// the reads with what include= and the filters add.
 func threadsTourSteps() []tourStep {
 	alice := tourPerson("alice")
-	// The session the tour's listener delivers to, writing under the shared agent token as an
-	// agent's session does, naming itself in actor.
 	recipient := tourBearer("agent-token")
 	asRecipient := map[string]any{"kind": "session", "id": tourRecipient}
 	commentMissing := []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.CommentNotFound}}
 	messageMissing := []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.MessageNotFound}}
 	issueMissing := []tourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}}
-	// on is a setup that makes the object param names with object and sends query, body and as.
 	on := func(param string, object func(*testing.T, *routeTour) string, query url.Values, body any, as tourCaller) func(*testing.T, *routeTour) tourRequest {
 		return func(t *testing.T, tour *routeTour) tourRequest {
 			return tourRequest{Path: map[string]string{param: object(t, tour)}, Query: query, Body: body, As: as}
@@ -255,9 +249,6 @@ func threadsTourSteps() []tourStep {
 					As:   alice,
 				}
 			},
-			// Each recipient's delivery runs behind the first answer, and a repeat answers its
-			// attempts as they stand (replayBroadcast), the attempt the first answer showed pending
-			// sent by then.
 			ReplayMoves: []string{"recipients.*.message.deliveries"},
 		},
 		{
@@ -300,7 +291,6 @@ func threadsTourSteps() []tourStep {
 	}
 }
 
-// resolvedComment makes a comment on issue by alice and resolves it, answering its id.
 func (tour *routeTour) resolvedComment(t *testing.T, issue tourIssue) string {
 	t.Helper()
 	id := tour.comment(t, issue)
@@ -310,9 +300,6 @@ func (tour *routeTour) resolvedComment(t *testing.T, issue tourIssue) string {
 	return id
 }
 
-// suggestion makes a suggestion on issue by alice, answering its id once the spec owes no
-// settlement: anchored to a quote of the issue's spec, which an accept applies, or floating, which
-// a reject decides.
 func (tour *routeTour) suggestion(t *testing.T, issue tourIssue, anchored bool) string {
 	t.Helper()
 	input := map[string]any{"body": "Say it plainer.", "suggestion": map[string]any{"replace_with": "A paragraph"}}
@@ -329,10 +316,6 @@ func (tour *routeTour) suggestion(t *testing.T, issue tourIssue, anchored bool) 
 	}](t, created).ID
 }
 
-// mentionedComment makes a comment on issue by alice mentioning tourRecipient, answering its id
-// once its mention's first attempt has settled: the mention sender sends it after the create
-// answers, and a step's write that lands between the two fingerprints of unknown-keys would read
-// as the refused request's.
 func (tour *routeTour) mentionedComment(t *testing.T, issue tourIssue) string {
 	t.Helper()
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
@@ -348,8 +331,6 @@ func (tour *routeTour) mentionedComment(t *testing.T, issue tourIssue) string {
 	return id
 }
 
-// targetedMessage posts alice's message on issue to tourRecipient, answering its id; the post
-// answers once the first attempt has settled.
 func (tour *routeTour) targetedMessage(t *testing.T, issue tourIssue) string {
 	t.Helper()
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
@@ -363,8 +344,6 @@ func (tour *routeTour) targetedMessage(t *testing.T, issue tourIssue) string {
 	}](t, created).ID
 }
 
-// answeredMessage is targetedMessage with tourRecipient's reply to its first attempt, answering the
-// message's id.
 func (tour *routeTour) answeredMessage(t *testing.T, issue tourIssue) string {
 	t.Helper()
 	id := tour.targetedMessage(t, issue)
@@ -376,9 +355,6 @@ func (tour *routeTour) answeredMessage(t *testing.T, issue tourIssue) string {
 	return id
 }
 
-// directMessage sends alice's Aside to tourRecipient, answering its id; the send answers once its
-// first attempt has settled. It is a person's direct message, the one kind of message its
-// session takes as its own turn.
 func (tour *routeTour) directMessage(t *testing.T) string {
 	t.Helper()
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/agents/"+tourRecipient+"/messages", map[string]any{
@@ -392,8 +368,6 @@ func (tour *routeTour) directMessage(t *testing.T) string {
 	}](t, created).ID
 }
 
-// broadcast sends alice's broadcast to tourRecipient, answering its id once the delivery that runs
-// behind the send's answer has settled.
 func (tour *routeTour) broadcast(t *testing.T) string {
 	t.Helper()
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/broadcasts", map[string]any{
@@ -408,7 +382,6 @@ func (tour *routeTour) broadcast(t *testing.T) string {
 	}](t, created).ID
 }
 
-// handoff records tourRecipient's plan handoff on issue, answering its id.
 func (tour *routeTour) handoff(t *testing.T, issue tourIssue) string {
 	t.Helper()
 	created := sessionRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/handoffs/plan", map[string]any{
@@ -491,8 +464,6 @@ func TestTheIssueCommentListAnswersEachVersionItsOwnShape(t *testing.T) {
 	}
 }
 
-// editedComment is tour.comment's comment on issue, its body then edited by its author, alice,
-// so its corrections hold one body; it answers the comment's id.
 func (tour *routeTour) editedComment(t *testing.T, issue tourIssue) string {
 	t.Helper()
 	id := tour.comment(t, issue)
@@ -503,8 +474,6 @@ func (tour *routeTour) editedComment(t *testing.T, issue tourIssue) string {
 	return id
 }
 
-// editedMessage is tour.targetedMessage's message on issue, its body then edited by its author,
-// alice, so its corrections hold one body; it answers the message's id.
 func (tour *routeTour) editedMessage(t *testing.T, issue tourIssue) string {
 	t.Helper()
 	id := tour.targetedMessage(t, issue)
@@ -589,7 +558,6 @@ func TestV2PostCorrections(t *testing.T) {
 			refused(t, send(t, http.MethodGet, post.corrections, id, url.Values{"after": {at(time.Now().Add(-time.Hour), 1)}}, nil, alice),
 				http.StatusBadRequest, apicode.PositionInvalid, "after", "edited_at,id")
 
-			// alice's post, as bob: each refusal names her as the author and him as the writer.
 			names := []string{
 				"only the " + post.kind + " author may ", "Dispatch records person alice as its author",
 				"this request writes as person bob",
@@ -630,9 +598,6 @@ func TestV2PostCorrections(t *testing.T) {
 			refused(t, send(t, http.MethodGet, post.corrections, id, url.Values{"after": {at(newer.EditedAt.Add(time.Minute), newer.ID)}}, nil, alice),
 				http.StatusBadRequest, apicode.PositionInvalid, "after", "edited_at,id")
 
-			// Two corrections written at one time, as two writes of one clock reading would be: a
-			// page of one read down from the newest takes each in turn by its id, and one read up
-			// from the oldest takes them back in the other order, neither lost nor repeated.
 			tied := newer.EditedAt.Add(time.Hour)
 			if _, err := tour.database.Pool.Exec(t.Context(), `
 				insert into post_body_history (`+post.column+`, body, edited_by, edited_at)

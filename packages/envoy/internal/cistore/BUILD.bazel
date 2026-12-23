@@ -2,7 +2,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 
 # gazelle:build_tags memory
 
-# The row whose bound is on time, which runs alone (exclusive-if-local) so nothing else loads its machine.
 # keep
 ALONE = ["TestADeletedBucketFailsAWriteWithinTheBudget"]
 
@@ -96,8 +95,6 @@ go_test(
         "write_loss_recovery_test.go",
         "writer_test.go",
     ],
-    # The alone row runs in cistore_alone_test; the skip takes only that row. cistore_memory_test
-    # takes none of these args.
     args = [
         "-test.skip",
         anchored(ALONE),
@@ -132,7 +129,6 @@ go_test(
     ],
 )
 
-# The tests of cistore_test's //go:build memory files, in its build with that tag.
 # keep
 go_tagged_test(
     name = "cistore_memory_test",

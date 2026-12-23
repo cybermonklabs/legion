@@ -43,8 +43,6 @@ func TestReadClosedInReadsTheClosedFactsIndex(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadClosedIn: %v", err)
 	}
-	// The seed closes FC-n n % 365 days before now where n % 10 is not 0, and the window holds
-	// the closes from 28 days before now up to now, now itself left out.
 	want := []string{}
 	for n := 1; n <= 4000; n++ {
 		if n%10 != 0 && n%365 >= 1 && n%365 <= 28 {
@@ -74,7 +72,6 @@ func TestReadClosedInReadsTheClosedFactsIndex(t *testing.T) {
 	t.Logf("ReadClosedIn answered %d issues of FC closed in 28 days", len(closed))
 }
 
-// setOf is keys as a set, which absent reads.
 func setOf(keys []string) map[string]bool {
 	set := make(map[string]bool, len(keys))
 	for _, key := range keys {
@@ -83,8 +80,6 @@ func setOf(keys []string) map[string]bool {
 	return set
 }
 
-// requireIndexReads holds the plans of a read, with the values and under the generic plan, to
-// reaching relation through index and never scanning it, and logs what each reads.
 func requireIndexReads(t *testing.T, read, relation, index string, plans map[string]json.RawMessage) {
 	t.Helper()
 	for how, plan := range plans {
@@ -134,10 +129,6 @@ func TestTheOtherBuildsRowsReadReadsTheWrittenBuildIndex(t *testing.T) {
 	if err := pool.QueryRow(ctx, "explain (format json) "+otherBuildsRowsQuery, running).Scan(&raw); err != nil {
 		t.Fatalf("explain otherBuildsRows: %v", err)
 	}
-	// Only the plan with the values: the generic plan of `written_build < $1 or written_build >
-	// $1` knows no value of $1, prices the two ranges as most of the table and scans it, and so
-	// costs more than the custom plan, which Postgres's plan_cache_mode = auto then keeps for the
-	// cached statement.
 	requireIndexReads(t, "the read of the rows another build wrote", "issue_facts", "issue_facts_written_build",
 		map[string]json.RawMessage{"with the values": explaintest.OnePlan(t, raw)})
 	t.Logf("of 20,000 rows of five projects recorded under the running build, the read answered %v", other)
@@ -177,7 +168,6 @@ func TestTheOtherBuildsFilingsReadReadsTheWrittenBuildIndex(t *testing.T) {
 	if err := pool.QueryRow(ctx, "explain (format json) "+otherBuildsFilingsQuery, running).Scan(&raw); err != nil {
 		t.Fatalf("explain otherBuildsFilings: %v", err)
 	}
-	// Only the plan with the values, for the reason the rows' read gives.
 	requireIndexReads(t, "the read of the filings another build wrote", "issue_filings", "issue_filings_written_build",
 		map[string]json.RawMessage{"with the values": explaintest.OnePlan(t, raw)})
 	t.Logf("of 20,000 filings of five projects recorded under the running build, the read answered %v", other)
@@ -228,8 +218,6 @@ func TestTheBoardsReadReadsItsRowsByKeyAndByRootAlone(t *testing.T) {
 		t.Fatalf("seed the facts: %v", err)
 	}
 	var roots, keys []string
-	// want is every row the two reads answer joined, open the open rows alone, and shown the closed
-	// rows of the trees and the keys: a row of FC is open where its number is a multiple of three.
 	want, open, shown := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	show := func(n int) {
 		want[fmt.Sprintf("FC-%d", n)] = true
@@ -350,9 +338,6 @@ func TestTheBoardsReadReadsItsRowsByKeyAndByRootAlone(t *testing.T) {
 		if lines, err = pgx.CollectRows(text, pgx.RowTo[string]); err != nil {
 			return fmt.Errorf("explain the board's read of the open rows as text: %w", err)
 		}
-		// The generic plans, in this transaction, so under readByIndex's settings and no setting
-		// of the test's own: GenericPlan prepares each statement and explains its EXECUTE under
-		// the generic plan, which BoardReadSettings forces for the reads too.
 		plans["open"]["under the generic plan"] = explaintest.GenericPlan(t, ctx, tx, "board_open_facts", openStatement,
 			[]string{"text"}, []string{"'FC'"})
 		plans["closed"]["under the generic plan"] = explaintest.GenericPlan(t, ctx, tx, "board_closed_facts", closedStatement,
@@ -367,9 +352,6 @@ func TestTheBoardsReadReadsItsRowsByKeyAndByRootAlone(t *testing.T) {
 			judged[read][how] = judge(t, read, how, plan)
 		}
 	}
-	// The control: the open read's statement planned with the board's values and the planner's
-	// own settings, outside readByIndex. The store's shape plans it as a scan of the table, so
-	// the judgement above fails without the reads' settings and is no judgement that cannot fail.
 	control := explaintest.AnalyzedPlanUnder(t, ctx, pool, openStatement, nil, "FC")
 	explaintest.RequireControlFails(t, "the board's read of the open rows planned with sequential scans on", "the control",
 		"a read the board's settings keep on its index from one they do not", control,
@@ -378,12 +360,8 @@ func TestTheBoardsReadReadsItsRowsByKeyAndByRootAlone(t *testing.T) {
 		len(rows), len(keys), len(roots), openCount, closedCount, len(bare), judged["open"], judged["closed"], strings.Join(lines, "\n"))
 }
 
-// listTest matches a condition that tests a value against a list, `= ANY (…)` or `<> ALL (…)`.
 var listTest = regexp.MustCompile(`\b(ANY|ALL) \(`)
 
-// openRowFilters is the filter of each node of plan that reads the open rows of issue_facts: an
-// index scan of issue_facts_closed keyed by closed_at IS NULL, whose own filter tests each row it
-// reads, or a bitmap heap scan whose bitmap is one, which holds the filter itself.
 func openRowFilters(t testing.TB, plan json.RawMessage) []string {
 	t.Helper()
 	open := func(node explaintest.Node) bool {
@@ -403,7 +381,6 @@ func openRowFilters(t testing.TB, plan json.RawMessage) []string {
 	return filters
 }
 
-// absent is the keys of keys that set does not hold, at most ten of them, for a failure to name.
 func absent[V any](keys []string, set map[string]V) []string {
 	var missing []string
 	for _, key := range keys {
@@ -440,8 +417,6 @@ func TestTheStoredFilingsReadKeepsItsIndexesUnderAGenericPlan(t *testing.T) {
 	if err != nil {
 		t.Fatalf("filingsToCompute: %v", err)
 	}
-	// FILE-7 is filed itself, and a phase worker's filing names FILE-7 as its filer's issue where
-	// n / 10 + 1 is 7 and n % 3 is not 0: n of 61, 62, 64, 65, 67 and 68.
 	if want := []string{"FILE-61", "FILE-62", "FILE-64", "FILE-65", "FILE-67", "FILE-68", "FILE-7"}; !slices.Equal(keys, want) {
 		t.Errorf("the filings to compute for FILE-7 are %v, want %v", keys, want)
 	}
@@ -628,15 +603,6 @@ func TestEachDeletionOfStaleFactsReadsItsListOnce(t *testing.T) {
 	pool := factsDatabase(t)
 	t.Logf("the database opened in %s", time.Since(opened).Round(time.Millisecond))
 	const issues, build = 80000, "legion-envoy-running"
-	// The database's open, the seed's parts and each deletion log their elapsed time, so a CI run
-	// shows what the test's time goes to. Each table is written with its own triggers off, inside
-	// the one transaction of its statement, so no other session sees them off. The issues' triggers
-	// fill each issue's search vector and title lexemes, queue its search terms, search item and
-	// embedding, and recount its search coverage, and in a new database, whose tables no analyze has
-	// read, each firing's work grew with the issues written before it, so 80,000 of them took most
-	// of the test's time. The rows' and the filings' triggers log each write in the change log's
-	// outbox. No statement here reads what any of them writes, and the deletions below run with every
-	// trigger on, as a pass's write does.
 	seeded := time.Now()
 	var parts []string
 	for _, part := range []struct{ name, statement string }{
@@ -671,7 +637,6 @@ func TestEachDeletionOfStaleFactsReadsItsListOnce(t *testing.T) {
 	for n := range keys {
 		keys[n] = fmt.Sprintf("PL-%d", n+1)
 	}
-	// A pass that stated every issue and computed every one but PL-1.
 	computed := keys[1:]
 	filings := make([]Filing, len(computed))
 	for n, key := range computed {

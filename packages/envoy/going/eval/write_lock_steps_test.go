@@ -14,11 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
-// lockSeedAt is the time every row of the lock steps test is written at.
 var lockSeedAt = time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
 
-// The project, the issue and the issue's document the lock steps test writes, and the markdown of
-// the document the version write indexes.
 const (
 	lockSeedProject  = "LOCK"
 	lockSeedIssue    = "LOCK-1"
@@ -131,8 +128,6 @@ func TestTheSeedsStoreWritesTakeTheStoreLockOrder(t *testing.T) {
 			Name: "the blocks' document_blocks rows", Step: lockstep.StepProjection, Taken: true, Names: nodes,
 			Statement: "insert into document_blocks (",
 		}, "document_blocks")
-		// The append that follows a node write starts with the nodes it reads back, and its
-		// insert into graph_tuples comes after them (graphstore's queueAppend).
 		tuples := holdTable(t, database, &lockstep.Hold{
 			Name: "the blocks' tuple append", Step: lockstep.StepTuple, Taken: true, Statement: "with written as (",
 		}, "graph_tuples")
@@ -172,9 +167,6 @@ func TestTheSeedsStoreWritesTakeTheStoreLockOrder(t *testing.T) {
 	})
 }
 
-// newLockSeedDatabase is a database holding the lock steps test's seed: its one person, its
-// project, its issue and the issue's document, written by the seed's own writers and committed.
-// The document's row is the one writeArtifacts writes, and its version is the subtest's to write.
 func newLockSeedDatabase(t *testing.T) (*store.Store, *Seed) {
 	t.Helper()
 	ctx := context.Background()
@@ -210,9 +202,6 @@ func newLockSeedDatabase(t *testing.T) (*store.Store, *Seed) {
 	return database, seed
 }
 
-// startLockSeedWrite runs write as one step of WriteSeed runs it, over a seed writer of its own in
-// a transaction of its own, on a connection of its own, so the test knows the backend it watches,
-// and answers that backend and the channel the write's result arrives on.
 func startLockSeedWrite(t *testing.T, database *store.Store, seed *Seed, write func(context.Context, *seedWriter) error) (uint32, <-chan error) {
 	t.Helper()
 	ctx := context.Background()
@@ -238,9 +227,6 @@ func startLockSeedWrite(t *testing.T, database *store.Store, seed *Seed, write f
 	return uint32(pid), done
 }
 
-// holdNewNode holds the row of node, which the store does not hold yet, as a row another
-// transaction inserted and has not committed: a write that makes the node waits at its own insert
-// of that key to learn whether the holder's row commits.
 func holdNewNode(t *testing.T, database *store.Store, hold *lockstep.Hold, node graphstore.Node) *lockstep.Hold {
 	t.Helper()
 	lockstep.Begin(t, database, hold)
@@ -250,8 +236,6 @@ func holdNewNode(t *testing.T, database *store.Store, hold *lockstep.Hold, node 
 	return hold
 }
 
-// holdTable holds every write of table, in share mode, which an insert's lock conflicts with and
-// no read does: the hold of a step whose rows are new.
 func holdTable(t *testing.T, database *store.Store, hold *lockstep.Hold, table string) *lockstep.Hold {
 	t.Helper()
 	lockstep.Begin(t, database, hold)

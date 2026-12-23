@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// execRun is one component's run with ecsExec set: its children, its service's, Exec policy's and
-// task definition's logical names, and its main container's name.
 type execRun struct {
 	children              map[string]pulumitest.Registration
 	service, policy, task string
@@ -40,7 +38,6 @@ func execChildren(t *testing.T, component string, enabled bool) execRun {
 	}
 }
 
-// mainContainer is the run's main container definition.
 func (r execRun) mainContainer(t *testing.T) map[string]any {
 	t.Helper()
 	for _, c := range containerDefinitions(t, r.children, r.task) {

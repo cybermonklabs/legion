@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// kindCounter is a LegacySubjectCounter that records the kind label of each count.
 type kindCounter struct{ kinds []string }
 
 func (c *kindCounter) Inc(labels ...[2]string) {
@@ -21,10 +20,6 @@ func (c *kindCounter) Inc(labels ...[2]string) {
 	}
 }
 
-// legacyFixture is the rows of packages/contracts/fixtures/subject-project.json the registry is
-// run over: the one table both languages' readers run, so the registry names and counts exactly
-// the old forms contracts.CanonicalTopic and contracts.CanonicalRole read, and besides them the
-// wildcard issue filters only old-form names match (oldOnlyIssueFilters).
 type legacyFixture struct {
 	CanonicalTopic []struct {
 		Topic     string `json:"topic"`
@@ -49,8 +44,6 @@ func readLegacyFixture(t *testing.T) legacyFixture {
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatalf("read the shared cases: %v", err)
 	}
-	// 23 topic rows and 8 role rows when this was written: a read that finds none passes while
-	// covering nothing.
 	if len(fixture.CanonicalTopic) < 23 || len(fixture.CanonicalRole) < 8 {
 		t.Fatalf("the shared cases hold %d topic rows and %d role rows, want at least 23 and 8", len(fixture.CanonicalTopic), len(fixture.CanonicalRole))
 	}
@@ -67,11 +60,6 @@ func readLegacyFixture(t *testing.T) legacyFixture {
 	return fixture
 }
 
-// oldOnlyIssueFilters is the shared cases' issue filters that only old-form names match though
-// contracts.CanonicalTopic reads each as its own new form, with their new forms: a wildcard where
-// the old form names the key, and a key whose project part is no project key (A-1). The registry
-// reads each as old (contracts.LegacyIssueFilter), as the gate does, since a subscriber on it hears
-// nothing once Dispatch publishes the new form.
 var oldOnlyIssueFilters = map[string]string{
 	"notifications.dispatch.issue.*.comment.created": "notifications.dispatch.issue.*.*.comment.created",
 	"notifications.dispatch.issue.A-1.>":             "notifications.dispatch.issue.*.A-1.>",
@@ -166,7 +154,6 @@ func TestTheSessionsOwnOldAgentSubjectIsCountedAndNamedInNoWarning(t *testing.T)
 	if !slices.Equal(counter.kinds, []string{"interest"}) {
 		t.Fatalf("counted %q, want one interest", counter.kinds)
 	}
-	// A registry the listener opened with no counter counts nothing and still names the topic.
 	bare := &Registry{}
 	if warnings := bare.LegacyTopicWarnings("ses_own", []string{"notifications.dispatch.issue.INFRA-12.>"}); len(warnings) != 1 {
 		t.Fatalf("warnings with no counter = %q, want one", warnings)
@@ -302,8 +289,6 @@ func TestRemovingATopicRemovesEveryFormOfIt(t *testing.T) {
 			}
 		})
 	}
-	// Another session's agent subject and another role's lane are other interests, whatever their
-	// form: a removal that took them would unsubscribe what the caller never named.
 	item := Interest{Topics: []string{"notifications.agent._.ses_other", "notifications.role.PRIV.other-role", kept}}
 	if got := Remove(item, []string{"notifications.agent.ses_a", "notifications.role.lead-reviewer"}).Topics; !slices.Equal(got, item.Topics) {
 		t.Fatalf("removing one session's and one role's topics left %q, want every topic of another session and another role", got)

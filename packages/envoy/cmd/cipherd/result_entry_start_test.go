@@ -57,8 +57,6 @@ func resultsProfilesBinding(hosts string, extra ...string) string {
 func TestABrokerWithNoResultEntriesHoldsTheResultsEntryToTheDestinationsOneHost(t *testing.T) {
 	t.Parallel()
 	e := newResultsEnvironment(t)
-	// The stand-in listens on 127.0.0.2: BROKER_AIRLOCK_TEST_RESOLVE refuses one address given two
-	// ports, and Dispatch's stand-in has 127.0.0.1.
 	evil, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Addr: "127.0.0.2:0", Hosts: []string{otherResultsHost}, Authority: e.dispatch.service.Authority()})
 	if err != nil {
 		t.Fatalf("start the stand-in of %s: %v", otherResultsHost, err)
@@ -108,7 +106,6 @@ func TestABrokerWithNoResultEntriesHoldsTheResultsEntryToTheDestinationsOneHost(
 		})
 	}
 
-	// Control: A's own profile and destination start, and B serves A's grant to Dispatch.
 	env := append(append([]string{}, base...), "BROKER_PROFILES_FILE="+profilesFile(t, resultsProfiles), resultsUpstream)
 	process := startBroker(t, brokerOptions{Binary: binary, Env: env})
 	thumbprint, _ := process.AwaitRecord(t, dpopKeyLine, nil)["thumbprint"].(string)

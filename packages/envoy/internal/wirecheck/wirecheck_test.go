@@ -10,13 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/wirecheck"
 )
 
-// The fixtures below are one throwaway module each, named fixture: its package fixture is the
-// client under check and its package fixture/wire is the wire package, so a finding names its
-// type as the client package spells it (fixture.sendBody).
 const fixtureWire = "fixture/wire"
 
-// wireSource is the wire package every fixture's client may use: a request body, an answer row,
-// and an error answer.
 const wireSource = `package wire
 
 type Body struct {
@@ -34,8 +29,6 @@ type Failure struct {
 }
 `
 
-// fixtureModule writes a module holding the wire package and client, the source of package
-// fixture, and returns its directory. The run is out of any workspace, so the module stands alone.
 func fixtureModule(t *testing.T, client string) string {
 	t.Helper()
 	t.Setenv("GOWORK", "off")
@@ -56,14 +49,11 @@ func fixtureModule(t *testing.T, client string) string {
 	return dir
 }
 
-// check runs wirecheck.Check over the fixture's client package.
 func check(t *testing.T, client string, transport ...string) []wirecheck.Finding {
 	t.Helper()
 	return wirecheck.Check(t, fixtureModule(t, client), []string{"./fixture"}, fixtureWire, transport)
 }
 
-// failures is a testing.TB that records what Check fails with instead of failing the test, so a
-// test can assert that Check fails and on what.
 type failures struct {
 	testing.TB
 	messages []string
@@ -83,7 +73,6 @@ func (f *failures) Fatal(args ...any) { f.messages = append(f.messages, fmt.Spri
 
 func (f *failures) Error(args ...any) { f.messages = append(f.messages, fmt.Sprint(args...)) }
 
-// want asserts findings are exactly the types named, in order, each passed to call.
 func want(t *testing.T, findings []wirecheck.Finding, call string, types ...string) {
 	t.Helper()
 	if len(findings) != len(types) {

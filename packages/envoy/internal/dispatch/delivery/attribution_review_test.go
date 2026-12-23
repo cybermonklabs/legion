@@ -17,7 +17,6 @@ import (
 func TestAttributionMatchesGitHubURLsWhateverTheirCase(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	// URLs no other row of this test links: a link's URL is unique across every issue.
 	seedAttributionIssues(t, ctx, pool, []string{"ATTR-201", "ATTR-202"}, map[string][]string{
 		"ATTR-201": {"https://github.com/acme/widgets/pull/201"},
 		"ATTR-202": {"https://github.com/acme/widgets/issues/277"},
@@ -55,10 +54,7 @@ func TestAttributingStoredPullRequestsTakesEverySourceInOrder(t *testing.T) {
 		inputs AttributionInputs
 		want   string
 	}{
-		// Every source names an issue, and ATTR-212's link names #210 itself: the external
-		// link wins.
 		{210, AttributionInputs{TitleKeys: []string{"ATTR-211"}, CitedIssues: cited, BranchKeys: []string{"ATTR-214"}, CommitKeys: []string{"ATTR-215"}}, "ATTR-212"},
-		// No issue links #211, so what the body cites wins.
 		{211, AttributionInputs{TitleKeys: []string{"ATTR-211"}, CitedIssues: cited, BranchKeys: []string{"ATTR-214"}, CommitKeys: []string{"ATTR-215"}}, "ATTR-213"},
 		{212, AttributionInputs{TitleKeys: []string{"ATTR-211"}, CitedIssues: []string{}, BranchKeys: []string{"ATTR-214"}, CommitKeys: []string{"ATTR-215"}}, "ATTR-214"},
 		{213, AttributionInputs{TitleKeys: []string{"ATTR-211"}, CitedIssues: []string{}, BranchKeys: []string{}, CommitKeys: []string{"ATTR-215"}}, "ATTR-211"},
@@ -105,7 +101,6 @@ func TestAttributingAStoredPullRequestTitledAfterAnotherRepositorysIssueKeepsIts
 		Title: foreign + ": the other repository's issue, and " + own + " (this one)",
 		URL:   "https://github.com/acme/gadgets/pull/220", Author: "octocat",
 		CreatedAt: &merged, MergedAt: &merged,
-		// The stored inputs of that title, in title order: the other repository's issue first.
 		Attribution: ownHead("acme/gadgets", AttributionInputs{TitleKeys: []string{foreign, own}}),
 	}); err != nil {
 		t.Fatalf("seed the stored pull request: %v", err)
@@ -196,7 +191,7 @@ func TestTheAttributionBackfillStaysWithinItsCallBudget(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
-	const rows = attributionBackfillCalls // twice what the budget reads at two calls a row
+	const rows = attributionBackfillCalls
 	for number := 1000; number < 1000+rows; number++ {
 		if _, err := pool.Exec(ctx, `
 			insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, partial)

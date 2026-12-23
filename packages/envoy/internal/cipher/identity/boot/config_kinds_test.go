@@ -41,8 +41,6 @@ func TestConfigKindsAreRegistered(t *testing.T) {
 			t.Errorf("ParseAccount(%s).Kind = %q, which boot.Kinds() %v does not hold", c.account, got.Kind, boot.Kinds())
 		}
 	}
-	// An account of no form this build reads: the refusal names each form, and the account is of
-	// no kind at all.
 	const unknown = "arn:aws:iam::111122223333:role/example"
 	got, err := config.ParseAccount("BROKER_API_ACCOUNTS", "listener="+unknown, unknown)
 	if err == nil {
@@ -53,8 +51,6 @@ func TestConfigKindsAreRegistered(t *testing.T) {
 			t.Errorf("ParseAccount(%s) refused with %q, which does not name the form %q this build reads", unknown, err, form)
 		}
 	}
-	// Every form this build reads is a form of a kind it registers: a provider that reads no
-	// account form (github today) names none, so there are at most as many forms as kinds.
 	if len(boot.AccountForms()) == 0 || len(boot.AccountForms()) > len(boot.Kinds()) {
 		t.Errorf("boot.AccountForms() = %v and boot.Kinds() = %v: each form belongs to a kind this build holds", boot.AccountForms(), boot.Kinds())
 	}
@@ -131,8 +127,6 @@ func TestConfigDeclaresNoProviderKind(t *testing.T) {
 			}
 		}
 	}
-	// A run that parsed nothing says nothing: the package has files, so zero means the walk is
-	// looking in the wrong place.
 	if read == 0 {
 		t.Fatalf("parsed no non-test file of %s, so this test enumerated nothing", dir)
 	}

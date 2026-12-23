@@ -127,9 +127,6 @@ func TestASpentProofCreateTheBucketDoesNotAnswerIsAnswered503AtTheRouteBudget(t 
 	assertBrokerRejectionLog(t, logged.String(), brokerTokenCheckFailed, token, request.Header.Get("DPoP"))
 }
 
-// proofCreateGate holds the first create a spent-proof bucket handle sends, through its legacy
-// handle or its jetstream handle alike: it closes entered, waits for release, sends, and puts the
-// send's answer on returned.
 type proofCreateGate struct {
 	once     sync.Once
 	entered  chan struct{}
@@ -150,7 +147,6 @@ func (g *proofCreateGate) hold(send func() (uint64, error)) (uint64, error) {
 	return revision, err
 }
 
-// gatedProofLegacy is a spent-proof bucket's legacy handle whose first create is held at gate.
 type gatedProofLegacy struct {
 	nats.KeyValue
 	gate *proofCreateGate
@@ -160,9 +156,6 @@ func (k gatedProofLegacy) Create(key string, value []byte) (uint64, error) {
 	return k.gate.hold(func() (uint64, error) { return k.KeyValue.Create(key, value) })
 }
 
-// gatedProofJS is gatedProofLegacy's jetstream twin: the create a write under its caller's context
-// sends (bus.KeyValue.CreateWithin) is held at the same gate, a Create and the Update a
-// stream-message-reads handle sends in its place alike.
 type gatedProofJS struct {
 	jetstream.KeyValue
 	gate *proofCreateGate

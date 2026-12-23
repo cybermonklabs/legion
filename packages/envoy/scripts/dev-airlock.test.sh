@@ -1,39 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/dev-airlock.test.sh
-#
-# Proves what dev-airlock.sh's own shell driver decides, with no real Postgres, no real network
-# bind and no Go build: fakes `psql`, `curl` and `go` on PATH, where the fake `go build -o
-# <path> ./cmd/<pkg>` installs a stub at <path> rather than compiling. The stubs stand in for
-# every process the stack starts - dev-oidc-issuer, the broker, agent-secrets and
-# dev-airlock-stands in its three modes - and each records what it was given, so the assertions
-# below read the stack's own decisions rather than a broker's behaviour. The broker's own
-# airlock lives in Go and has its own rows; what lives in this script is which processes are
-# started, with which settings, behind which address, and what is stopped at the end.
-#
-# dev-airlock.sh runs scripts/dev-broker.sh for Postgres, the issuer and the binaries, so that
-# script runs here too, against the same fakes and under DEV_BROKER_POSTGRES_URL (its no-Docker
-# branch, the one a Legion pod takes). `jq` is real: the stack reads the stands' JSON report
-# with it, and a fake would prove nothing about that reading.
-#
-# It asserts, one PASS line each: that every broker is given the model judge - the six
-# BROKER_JUDGE_* settings and the metadata host its own credential is minted at; that the judge's
-# five human-tier secrets are in the store, tagged as they must be for it to decide three of them,
-# leave the fourth and refuse the administrator's fifth; that the profiles file is in the kinds
-# form - every kind with a host, no profile with a proxy object, every secret but the plain
-# github-app source behind a kind of the file by its proxy tag - and holds every github-app
-# secret's profile with a github block on each. The GitHub stand holds installations on acme-org
-# and beta-org, with one repository ID each, and binds upstream/u to the separate stored token.
-# The profiles file, banner and --help expose the two credentials for explicit requests, not
-# repository-based profile selection. The Anthropic stand keeps its two test credentials, token
-# exchange and Admin API. The banner exports the stands' records, the route a check sets the
-# model's answer at, the two issues the Dispatch stand holds and the Anthropic stands' routes.
-# A run in a pod starts its airlock brokers with
-# KUBERNETES_SERVICE_HOST empty, as local processes outside the pod's cluster; that the session's
-# renewer runs against the API front with the key directory AGENT_SECRETS_KEY_DIR names and the
-# pod's token file; that a usage error exits 2; that the cleanup stops every process the run
-# started, the renewer among them, and drops the database it created; and that the password
-# DEV_BROKER_POSTGRES_URL carries reaches every psql call in PGPASSWORD alone, in no argument, and
-# no banner line.
 set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -44,7 +9,6 @@ readonly driver="${project_root}/packages/envoy/scripts/dev-airlock.sh"
 temporary_dir="$(mktemp -d)"
 readonly temporary_dir
 readonly fake_bin_dir="${temporary_dir}/bin"
-# The TMPDIR each run is given: every directory the stack makes must be under it.
 readonly run_tmpdir="${temporary_dir}/tmp"
 mkdir -p "$fake_bin_dir" "$run_tmpdir"
 
@@ -54,7 +18,6 @@ cleanup() {
     kill -TERM "$driver_pid" 2>/dev/null || true
     wait "$driver_pid" 2>/dev/null || true
   fi
-  # A stub that outlived its run would hold a port and a process slot for the next one.
   if [[ -f "${temporary_dir}/pids" ]]; then
     while read -r pid; do
       kill -KILL "$pid" 2>/dev/null || true
@@ -64,11 +27,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# --- Fake psql: records every call to DEV_AIRLOCK_TEST_PSQL_CALLS, which both dev-broker.sh's
-# and dev-airlock.sh's admin calls land in, and the PGPASSWORD each call was given, one line per
-# call, to DEV_AIRLOCK_TEST_PSQL_PASSWORDS when that is set, and answers `select
-# current_database()` with the database the URL in its first argument connects to, as libpq
-# does. ---
 cat >"${fake_bin_dir}/psql" <<'EOF'
 #!/usr/bin/env bash
 printf 'psql %s\n' "$*" >>"${DEV_AIRLOCK_TEST_PSQL_CALLS:?}"
@@ -90,9 +48,6 @@ exit 0
 EOF
 chmod +x "${fake_bin_dir}/psql"
 
-# --- Fake curl: dev-broker.sh registers its exchange pod and polls its own /healthz, and
-# dev-airlock.sh polls the API front's. Record each URL and answer at once, so no readiness loop
-# ever opens a socket. ---
 cat >"${fake_bin_dir}/curl" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${DEV_AIRLOCK_TEST_CURL_CALLS:?}"
@@ -100,9 +55,6 @@ exit 0
 EOF
 chmod +x "${fake_bin_dir}/curl"
 
-# --- Fake go: "go build -o <path> ./cmd/<pkg>" installs a stub at <path>. Each stub that stays
-# alive writes its own PID to DEV_AIRLOCK_TEST_PIDS first, which is how the cleanup assertion
-# below knows what the run started. ---
 cat >"${fake_bin_dir}/go" <<'EOF'
 #!/usr/bin/env bash
 out=""
@@ -301,8 +253,6 @@ chmod +x "$out"
 EOF
 chmod +x "${fake_bin_dir}/go"
 
-# The server every run is told to use, with a password in its query string: every psql call must
-# name the server without it and carry it in PGPASSWORD, and no banner line may print it.
 readonly admin_url='postgres://tester@127.0.0.1:5999/postgres?sslmode=disable&password=s3cret%40canary'
 readonly log="${temporary_dir}/run.log"
 readonly psql_calls="${temporary_dir}/psql-calls"
@@ -312,10 +262,6 @@ readonly stands_calls="${temporary_dir}/stands-calls"
 readonly renew_calls="${temporary_dir}/renew-calls"
 readonly pids_file="${temporary_dir}/pids"
 
-# run_stack starts dev-airlock.sh in the background with every call file emptied, and sets the
-# global driver_pid (never in a subshell: the EXIT trap's kill must see this assignment). It runs
-# the stack as a Legion pod does, with the KUBERNETES_SERVICE_HOST Kubernetes sets in every
-# container, which the stack's brokers must not inherit.
 run_stack() {
   : >"$log"
   : >"$psql_calls"
@@ -345,7 +291,6 @@ wait_for_ready() {
   exit 1
 }
 
-# stop_stack sends the run the signal a Ctrl-C sends it and waits for it to go.
 stop_stack() {
   kill -TERM "$driver_pid" 2>/dev/null || true
   for _ in $(seq 1 100); do
@@ -356,18 +301,10 @@ stop_stack() {
   driver_pid=""
 }
 
-# exported reads one "export NAME=value" line of dev-airlock.sh's own banner, from that banner's own
-# block of the log alone (lib/rig-banner.sh): dev-broker.sh's banner, printed first, exports some of
-# the same names for its own broker, and the stack's processes print lines of their own. Both
-# banners print each path with printf %q, so the reader decodes each value without eval rather than
-# cutting at its "=".
 exported() {
   rig_banner_value "$log" "${DEV_AIRLOCK_BANNER[@]}" "$1"
 }
 
-# A process's line after the banner that names an export of the same name, and would run a command
-# if evaluated, is not the banner's: exported reads the banner's value and runs nothing. The log is
-# the run's own, which run_stack below writes anew.
 decoy_ran="${temporary_dir}/exported-decoy-ran"
 {
   printf '%s\n\n' "${DEV_AIRLOCK_BANNER[0]}"
@@ -383,14 +320,9 @@ if [[ -e "$decoy_ran" || "$decoy_value" != "${temporary_dir}/the banner's" ]]; t
 fi
 echo "PASS: exported reads the banner's own value and runs no line of the log after it"
 
-# --- The default run: two brokers. ---
 run_stack
 wait_for_ready
 
-# Each broker logs one "fake broker airlock:" line naming every BROKER_AIRLOCK_* setting it was
-# started with. The airlock stack's brokers are the ones whose profiles file is the one the
-# banner exports; dev-broker.sh's own broker reads a profiles file of its own, which is what
-# keeps it out of these counts.
 profiles_file="$(exported AIRLOCK_PROFILES_FILE)"
 mapfile -t airlock_lines < <(grep -o 'fake broker airlock: .*' "$log" | grep -F "profiles=$profiles_file ")
 if [[ -z "$profiles_file" || "${#airlock_lines[@]}" -ne 2 ]]; then
@@ -399,8 +331,6 @@ if [[ -z "$profiles_file" || "${#airlock_lines[@]}" -ne 2 ]]; then
   exit 1
 fi
 
-# The contrast of the run below that sets DEV_AIRLOCK_PROXIED_GITHUB: with it unset, no broker is
-# told where GitHub's names are or may dial them, and the stands start no github-tls stand.
 for line in "${airlock_lines[@]}"; do
   resolve="${line#*"resolve=["}"
   resolve=" ${resolve%%]*} "
@@ -421,13 +351,6 @@ if [[ "$stands_call" == *'github-tls='* ]]; then
   exit 1
 fi
 
-# The profiles file, in the kinds form: no profile carries a proxy object (this stack holds no
-# dpop capability), every kind names a host (the broker refuses one that names none), and every
-# secret of the store is behind the proxy by a proxy tag naming a kind of the file but one, the
-# plain github-app source a control needs released as its value. Every github-app secret of the
-# store is a profile's (the broker refuses one no profile names), each with a github block of the
-# account its github-owners tag names: AIRLOCK_GITHUB_APP's own, behind the proxy by its source's
-# tag, AIRLOCK_PLAIN_GITHUB, whose source has no tag, POD_GITHUB_WRITE and GITHUB_ROUTED_TEST.
 store_file="$(exported AIRLOCK_MEMORY_SECRETS_FILE)"
 github_profiles="$(jq -r --slurpfile store "$store_file" '
   ($store[0].secrets | map({key: (.name | sub("^example/agent-secrets/"; "")), value: (.tags.proxy // "no-proxy")}) | from_entries) as $tag
@@ -455,8 +378,6 @@ if [[ "$pod_profile" != "$want_pod_profile" || "$pod_kind" != '{"hosts":["github
 fi
 printf 'PASS: the profiles file is in the kinds form: every kind names a host, no profile has a proxy object, every secret but the plain github-app source is behind a kind of the file by its proxy tag, the github-app secret is served as its own profile behind kind ghapp and as AIRLOCK_PLAIN_GITHUB with no proxy, and POD_GITHUB_WRITE is a value token of GITHUB_WRITE'"'"'s permissions behind GitHub'"'"'s three names, asked for by legion-daemon\n'
 
-# An App profile grants two installations; the other profile grants a stored token. The
-# stand and banner retain their separate repositories, call records and lost-answer control.
 routed_profile="$(jq -cS '.profiles[] | select(.name == "GITHUB_ROUTED_TEST")' "$profiles_file" 2>/dev/null || true)"
 public_profile="$(jq -cS '.profiles[] | select(.name == "GITHUB_PUBLIC_TEST")' "$profiles_file" 2>/dev/null || true)"
 swap_kind="$(jq -c '.kinds[] | select(.name == "githubswap") | {hosts, headers, ways}' "$profiles_file" 2>/dev/null || true)"
@@ -495,9 +416,6 @@ for want in "AIRLOCK_ROUTED_GITHUB_PROFILE=GITHUB_ROUTED_TEST" "AIRLOCK_PUBLIC_G
 done
 printf '%s\n' 'PASS: the stand exposes two App installations, a separate stored token, repository IDs, the call record and the lost-comment-answer control'
 
-# The run above was started as a pod's, with KUBERNETES_SERVICE_HOST set. A broker with an airlock
-# that sees it is a broker in a cluster and refuses to start without that cluster's ranges, which a
-# pod cannot read; the stack's brokers are local processes, so each is started with it empty.
 for line in "${airlock_lines[@]}"; do
   if [[ "$line" != *'kubernetes_service_host=[]'* ]]; then
     echo "FAIL: a broker of the stack was not started with KUBERNETES_SERVICE_HOST empty: $line" >&2
@@ -506,9 +424,6 @@ for line in "${airlock_lines[@]}"; do
 done
 printf 'PASS: a run in a pod starts both brokers with KUBERNETES_SERVICE_HOST empty, as local processes outside its cluster\n'
 
-# The model judge, on every broker that has an airlock: the six settings and the metadata host,
-# each the address or the name the banner exported. dev-broker.sh's own broker configures no
-# judge, which is what its empty model_url keeps out of these lines.
 mapfile -t judge_lines < <(grep -o 'fake broker judge: .*' "$log" | grep -v 'model_url= ')
 if [[ "${#judge_lines[@]}" -ne 2 ]]; then
   cat "$log" >&2
@@ -539,12 +454,6 @@ fi
 printf 'PASS: every broker is given the model judge (model %s at %s, Dispatch %s, its token file, and the metadata server its own credential is minted at)\n' \
   "$judge_model" "$model_url" "$dispatch_url"
 
-# The judged secrets: their judge tags give the judge seconds of four of them and nothing of the
-# fifth, no proxy block names a judge any more, and the memory store holds all five at human tier -
-# four the approver's and one owned by nobody - so each waits for a person unless the judge
-# decides it first. One of the approver's four is an administrator's secret, which the judge must
-# refuse although its judge tag gives it the same seconds: the stack writes that tag on purpose,
-# so a check can see the refusal come from the broker and not from a key that left the judge out.
 judged_secret="$(exported AIRLOCK_JUDGED_SECRET)"
 unjudged_secret="$(exported AIRLOCK_UNJUDGED_SECRET)"
 shared_secret="$(exported AIRLOCK_SHARED_SECRET)"
@@ -585,12 +494,6 @@ for want in "airlock-judged-token=$approver" "airlock-second-judged-token=$appro
     exit 1
   fi
 done
-# The admin secret's own three tags. The policy refuses an administrator's secret that is not
-# human tier, names no requesters or caps no grant (policy.TagRules), so a stack that wrote any
-# of them wrong would not serve the name at all and the check that reads the judge's refusal
-# would be reading a missing secret instead. The list has to name the service the brokers
-# themselves register (BROKER_SERVICES), since that is who the enrolled pod acts for, so the
-# name is read off a broker's own line rather than spelled again here.
 service="$(grep -o 'fake broker: .*' "$log" | grep -o 'services=[^= ]*' | head -n 1 | cut -d= -f2)"
 admin_tags="$(jq -r --arg name "airlock-admin-token" '.secrets[] | select(.name | endswith($name)) | "\(.tags.admin) \(.tags.requesters) \(.tags["max-grant"])"' "$fake_secrets")"
 if [[ "$admin_tags" != "true $approver $service $admin_max_grant" ]]; then
@@ -601,11 +504,6 @@ printf 'PASS: the judge has %s, %s and %s to decide (%s seconds each) and %s (%s
   "$judged_secret" "$shared_secret" "$admin_secret" "$judge_seconds" "$second_judged_secret" "$second_judge_seconds" "$unjudged_secret" \
   "$approver" "$service" "$admin_max_grant"
 
-# The anthropic kind's check (k47) reads this stack: the kind exactly as the spec writes it, the
-# two anthropic-federation secrets of an administrator behind it, each bound to its own account,
-# the narrowed one with proxy-narrowed=true and one profile of the kind's three rows and the other
-# with neither, the minter pointed at the iam and token exchange stands, the Admin API stand on
-# its own loopback address under api.anthropic.com's name, and every route a check reads exported.
 records_url="$(exported AIRLOCK_RECORDS_URL)"
 anthropic_kind="$(jq -c '.kinds[] | select(.name == "anthropic") | {hosts, headers, variables, ways, max_grant, allow}' "$profiles_file" 2>/dev/null || true)"
 anthropic_allow='[{"method":"GET","pathPrefix":"/v1/organizations/"},{"method":"POST","pathPrefix":"/v1/organizations/"},{"method":"DELETE","pathPrefix":"/v1/organizations/"}]'
@@ -616,7 +514,7 @@ narrowed_account="$(exported AIRLOCK_ANTHROPIC_NARROWED_ACCOUNT)"
 kind_account="$(exported AIRLOCK_ANTHROPIC_KIND_ACCOUNT)"
 narrowed_profiles="$(jq -c --arg n "$narrowed" '[.profiles[] | select(.name == $n or .source == $n) | .allow]' "$profiles_file" 2>/dev/null || true)"
 kind_profiles="$(jq -c --arg n "$kind_secret" '[.profiles[] | select(.name == $n or .source == $n)] | length' "$profiles_file" 2>/dev/null || true)"
-anthropic_tags() { # <store slug>
+anthropic_tags() {
   jq -r --arg name "$1" '.secrets[] | select(.name | endswith("/" + $name))
     | "\(.tags.owner) \(.tags.tier) \(.tags.type) \(.tags.admin) \(.tags["max-grant"]) \(.tags.proxy) \(.tags["proxy-narrowed"] // "none") \(.tags.requesters) \(.value | fromjson | .service_account)"' "$fake_secrets"
 }
@@ -661,8 +559,6 @@ fi
 printf 'PASS: the anthropic kind is the spec'"'"'s (api.anthropic.com, Authorization, ANTHROPIC_ADMIN_TOKEN, mint, 1h, three rows under /v1/organizations/), %s and %s are an administrator'"'"'s anthropic-federation secrets behind it, each bound to its own account, %s alone proxy-narrowed with one profile of the three rows, the minter points at the iam and exchange stands, and the stand routes are exported\n' \
   "$narrowed" "$kind_secret" "$narrowed"
 
-# What a check needs to drive the judge: the three stands' records, the answer route, the two
-# issues the Dispatch stand holds and the answered ask on the open one.
 records_url="$(exported AIRLOCK_RECORDS_URL)"
 for want in "AIRLOCK_MODEL_RECORDS=$records_url/records/model" \
   "AIRLOCK_DISPATCH_RECORDS=$records_url/records/dispatch" \
@@ -693,9 +589,6 @@ if [[ "${#airlock_dbs[@]}" -ne 2 || "${airlock_dbs[0]}" != "${airlock_dbs[1]}" ]
   exit 1
 fi
 
-# The renewer: the session's lease is renewed for as long as the run lasts, by one
-# `agent-secrets renew` against the API front, with the key directory the enrolment wrote into
-# and the pod's own token file, which is how the Legion worker shim renews a pod's.
 dev_broker_dir="$(exported DEV_BROKER_DIR)"
 api_front_url="$(exported AGENT_SECRETS_URL)"
 key_dir="$(exported AGENT_SECRETS_KEY_DIR)"
@@ -712,7 +605,6 @@ fi
 printf 'PASS: the session'"'"'s lease is renewed by one agent-secrets renew against the API front, with its key directory and the pod'"'"'s token file (%s)\n' \
   "$dev_broker_dir/pod-token"
 
-# The cleanup: every process this run started is gone, and the database it created is dropped.
 mapfile -t started_pids <"$pids_file"
 if [[ "${#started_pids[@]}" -lt 4 ]]; then
   echo "FAIL: the run started only ${#started_pids[@]} processes; want the issuer, three brokers, two fronts and the stands" >&2
@@ -744,10 +636,6 @@ fi
 printf 'PASS: stopping the run stops every one of the %d processes it started and drops the database it created (%s)\n' \
   "${#started_pids[@]}" "$airlock_db"
 
-# The URL's password reached every psql call, dev-broker.sh's and this run's own, in PGPASSWORD
-# alone: each call names the server without it - this run's create and drop of its own database
-# among them - and was given it in PGPASSWORD, and no argument of any call the run recorded holds
-# it in either spelling. Both banners name their database without it.
 psql_count="$(grep -c '^psql ' "$psql_calls" || true)"
 bare_count="$(grep -c '^psql postgres://tester@127\.0\.0\.1:5999/[a-z0-9_]*?sslmode=disable -' "$psql_calls" || true)"
 own_count="$(grep -cxE "psql postgres://tester@127\.0\.0\.1:5999/postgres\?sslmode=disable -v ON_ERROR_STOP=1 -q -c (create database|drop database if exists) ${airlock_db};" "$psql_calls" || true)"
@@ -769,10 +657,6 @@ if [[ "$database_lines" -ne 2 || "$leaking_lines" -ne 0 ]]; then
 fi
 printf 'PASS: both banners, dev-broker.sh'"'"'s and this run'"'"'s, name their database without the URL'"'"'s password\n'
 
-# --- The negative controls and the idle limit, which the checks turn on from the command line. ---
-# The drops of this run fail, as they do when the server is gone before the cleanup runs: each
-# cleanup must say it could not drop its database, and never claim a drop that did not happen.
-# This run also sets DEV_AIRLOCK_PROXIED_GITHUB and DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME.
 export DEV_AIRLOCK_TEST_DROP_FAILS=1 DEV_AIRLOCK_PROXIED_GITHUB=1 DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME=5m30s
 run_stack --keep-values --no-kind --idle-seconds 60 --one-broker --judge-skip-checks
 wait_for_ready
@@ -819,7 +703,6 @@ if [[ -z "$failed_db" ]] || grep -q "dropped this instance's database" "$log" \
 fi
 printf 'PASS: a run whose drop database fails says so and names the database left behind (%s)\n' "$failed_db"
 
-# --- A usage error exits 2 and starts nothing. ---
 for args in "PROXIED=yes" "LIFETIME=an-hour"; do
   : >"$psql_calls"
   status=0
@@ -845,7 +728,6 @@ for args in "PROXIED=yes" "LIFETIME=an-hour"; do
 done
 printf 'PASS: a usage error exits 2 and creates nothing (a DEV_AIRLOCK_PROXIED_GITHUB other than 1 and a DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME that is no duration)\n'
 
-# --- --help names both explicitly requested GitHub fixtures and the stand switch. ---
 help_status=0
 PATH="${fake_bin_dir}:${PATH}" TMPDIR="$run_tmpdir" bash "$driver" --help >"$log" 2>&1 || help_status=$?
 if [[ "$help_status" -ne 0 ]] || ! grep -q 'GITHUB_ROUTED_TEST' "$log" \

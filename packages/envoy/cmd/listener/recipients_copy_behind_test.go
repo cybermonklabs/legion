@@ -8,11 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// staleRoleKV is a copy of the role bucket one write behind for one role: a direct get of role
-// answers stale, the claim record that copy still holds, as a replica a direct get reaches can
-// (bus.KeyValue.GetFromLeader says why), and every other call goes to the bucket. The leader's read
-// of a key (bus.KeyValue.GetFromLeader) is a stream message get on the bucket's own connection, not
-// a call on this handle, so it answers the newest record.
 type staleRoleKV struct {
 	natsgo.KeyValue
 	role  string
@@ -26,10 +21,6 @@ func (kv staleRoleKV) Get(key string) (natsgo.KeyValueEntry, error) {
 	return kv.KeyValue.Get(key)
 }
 
-// holdRoleCopyBehind has every direct get of role's claim through registry answer the record the
-// bucket holds now, from now on, whatever is written after it, and returns the func that puts the
-// bucket's own handle back. Until a claim lands over that record the copy is current, so a claim's
-// own read and its conditional write are made against the record that stands.
 func holdRoleCopyBehind(t *testing.T, registry *store.Registry, role string) (restore func()) {
 	t.Helper()
 	base := registryRoleKV(t, registry)
@@ -41,9 +32,6 @@ func holdRoleCopyBehind(t *testing.T, registry *store.Registry, role string) (re
 	return func() { setRegistryRoleKV(t, registry, base) }
 }
 
-// requireCopyBehind fails the row as UNKNOWN unless a direct get of lostLaneRole's claim names
-// former while the role claim view, which follows the bucket on a watch of its own, names next: the
-// copy is one write behind the claim, which is the state the row is about.
 func requireCopyBehind(t *testing.T, registry *store.Registry, former, next string) {
 	t.Helper()
 	waitFor(t, "the role claim view to name "+next, func() bool {

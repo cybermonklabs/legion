@@ -22,8 +22,6 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 	require.NoError(t, core.ListenerConfig{MachineID: machineID, Port: core.DefaultListenerPort}.Check())
 
 	durable, queue := bus.ListenerDurable(machineID), bus.ListenerQueue(machineID)
-	// nats-server refuses these in a consumer name (server/jetstream.go isValidAssetName), and a
-	// dot or a wildcard would split or widen the subject token that carries the name.
 	require.False(t, strings.ContainsAny(durable, " \t\r\n\f.*>\\/"), "the listener's durable %q is no name NATS takes", durable)
 	require.False(t, strings.ContainsAny(queue, " \t\r\n\f.*>"), "the listener's queue group %q is not one token", queue)
 

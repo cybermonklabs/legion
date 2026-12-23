@@ -80,8 +80,6 @@ func TestARoleWakeNamesAKeptMessageOnlyAfterItsCopyIsStored(t *testing.T) {
 	}
 }
 
-// roleWakeCounts reads the wake reports pending on wakes and answers how many are role reports of
-// role, and how many of those are marked kept.
 func roleWakeCounts(t *testing.T, conn *nats.Conn, wakes *nats.Subscription, role string) (kept, all int) {
 	t.Helper()
 	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {

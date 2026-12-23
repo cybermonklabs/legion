@@ -1,9 +1,5 @@
 package main
 
-// The plants and harness of TestTheWriterInventoryRefusesAWriteThroughAHeadNoChunkWriteIsHanded
-// (production_terms_test.go): the files it plants in internal/session, the reading of a child's
-// output for the line that judges a plant, and the planting of a file into the loaded program.
-
 import (
 	"go/ast"
 	"go/parser"
@@ -14,13 +10,8 @@ import (
 	"testing"
 )
 
-// writerPlantChildEnv marks the child process of
-// TestTheWriterInventoryRefusesAWriteThroughAHeadNoChunkWriteIsHanded and names its plant.
 const writerPlantChildEnv = "ENVOY_LISTENER_WRITER_PLANT_CHILD"
 
-// writerPlant is a file planted in internal/session and the function of it that writes a checked
-// bucket outside every member of the inventory. judged, where it is set, holds the words one of
-// which a line naming function must also hold for the write the plant hides to count as judged.
 type writerPlant struct {
 	file, function, source string
 	judged                 []string
@@ -141,8 +132,6 @@ func plantHandsItsKnownHandle(ctx context.Context, s *KnownSessions, r *SessionR
 	},
 }
 
-// writerPlantJudged is whether output, a child's run of the inventory's check, has a line that
-// names plant's function and, where plant.judged is set, one of its words.
 func writerPlantJudged(output string, plant writerPlant) bool {
 	for line := range strings.SplitSeq(output, "\n") {
 		if !strings.Contains(line, plant.function) {
@@ -160,8 +149,6 @@ func writerPlantJudged(output string, plant writerPlant) bool {
 	return false
 }
 
-// plantSessionFile type-checks plant into internal/session as loaded, adds it to the package's
-// files and indexes the program again, so check walks it as one of the package's own files.
 func (p *writerProgram) plantSessionFile(t *testing.T, plant writerPlant) {
 	t.Helper()
 	var session *types.Package
@@ -189,7 +176,6 @@ func (p *writerProgram) plantSessionFile(t *testing.T, plant writerPlant) {
 	p.index()
 }
 
-// writerPlantImports imports a plant's packages as internal/session itself imported them.
 type writerPlantImports map[string]*types.Package
 
 func (m writerPlantImports) Import(path string) (*types.Package, error) {

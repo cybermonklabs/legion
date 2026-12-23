@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// storedVerdict reads the open an issue's design-gate publication stored, spelled true, false or
-// null, and whether the row says the publication carried open at all.
 func storedVerdict(t *testing.T, database *store.Store, issueKey string) (string, bool) {
 	t.Helper()
 	var open *bool
@@ -24,7 +22,6 @@ func storedVerdict(t *testing.T, database *store.Store, issueKey string) (string
 	return verdictOf(open), present
 }
 
-// storedPublisher reads the kind and id of the actor an issue's design-gate publication records.
 func storedPublisher(t *testing.T, database *store.Store, issueKey string) (string, string) {
 	t.Helper()
 	var kind, id string
@@ -41,8 +38,6 @@ func verdictOf(open *bool) string {
 	return strconv.FormatBool(*open)
 }
 
-// publishGates publishes body as the design gates of a new issue of the rig's project with the
-// inventory's credential named credential, and answers the issue's key.
 func publishGates(t *testing.T, rig *legionStatusRig, credential string, body map[string]any) string {
 	t.Helper()
 	key := rig.issue(t, nil, "", "")
@@ -73,11 +68,10 @@ func TestDesignGatePublicationStoresOpenOnlyFromTheDaemonsOwnToken(t *testing.T)
 	rig := newLegionStatusRig(t)
 	daemon := legionDaemonSessionPrefix + brokerTestProject
 	for _, tc := range []struct {
-		credential  string
-		open        bool
-		wantOpen    string
-		wantPresent bool
-		// wantKind and wantID are the publisher recorded, unchecked where wantID is empty.
+		credential       string
+		open             bool
+		wantOpen         string
+		wantPresent      bool
 		wantKind, wantID string
 	}{
 		{legionDaemonToken, true, "true", true, "session", daemon},

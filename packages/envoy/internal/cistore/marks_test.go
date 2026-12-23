@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// aheadClock is the wall clock, but for the time it tells, which is by ahead of it.
 type aheadClock struct {
 	clock.Clock
 	by time.Duration

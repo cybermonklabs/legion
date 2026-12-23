@@ -26,17 +26,13 @@ const (
 	rolePolicyType      = "aws:iam/rolePolicy:RolePolicy"
 	metricAlarmType     = "aws:cloudwatch/metricAlarm:MetricAlarm"
 
-	// listenerURN is the URN of the listener every mock test constructs, named example-listener.
-	listenerURN = "urn:pulumi:s::p::" + webhookListenerType + "::example-listener"
-	// constructedListenerURN is its URN under Construct, in the integration server's stack and project.
+	listenerURN            = "urn:pulumi:s::p::" + webhookListenerType + "::example-listener"
 	constructedListenerURN = "urn:pulumi:stack::project::" + webhookListenerType + "::example-listener"
 
 	listenerSecretArn = "arn:aws:secretsmanager:example-region-1:000000000000:secret:example/"
 	alarmTopicArn     = "arn:aws:sns:example-region-1:000000000000:example-alarms"
 )
 
-// exampleListenerArgs are placeholder inputs. The container definitions' inputs are the goldens':
-// the reference's own render from the same values, with a seed.
 func exampleListenerArgs() *envoyaws.WebhookListenerArgs {
 	return &envoyaws.WebhookListenerArgs{
 		EcsExec:   true,
@@ -83,16 +79,11 @@ func exampleListenerArgs() *envoyaws.WebhookListenerArgs {
 	}
 }
 
-// noWebhooks makes args a listener that serves no webhook: webhooks an empty list and none of a
-// webhook's inputs given. With the seed kept, its container definitions are
-// listener-no-webhooks-seed.golden, the reference's own render of the empty list.
 func noWebhooks(a *envoyaws.WebhookListenerArgs) {
 	a.Webhooks = []string{}
 	a.GitHubWebhookSecretArn, a.SlackSigningSecretArn, a.ReviewerAppId, a.MentionTrigger = nil, nil, nil, nil
 }
 
-// exampleListenerOutputs are the outputs exampleListenerArgs give, under their schema names: in a
-// run under mocks, and in a Construct preview whose inputs are known.
 var exampleListenerOutputs = map[string]string{
 	"serviceArn":        "arn:example:example-listener-service",
 	"serviceName":       "example-listener-service-autonamed",
@@ -101,8 +92,6 @@ var exampleListenerOutputs = map[string]string{
 	"internalUrl":       "http://example-hooks.example-namespace.internal.example:9020",
 }
 
-// runListener constructs a listener named example-listener with args, passing it an aws provider
-// when withProvider is set, and returns what the mocks saw, its outputs and the run's error.
 func runListener(t *testing.T, args *envoyaws.WebhookListenerArgs, withProvider bool) (*pulumitest.Mocks, map[string]string, error) {
 	t.Helper()
 	m := newMocks()
@@ -129,8 +118,6 @@ func runListener(t *testing.T, args *envoyaws.WebhookListenerArgs, withProvider 
 	return m, out, err
 }
 
-// listenerSignals are the listener's alarms and the filters counting into each alarm's metric,
-// by the part of their logical names after the component's name.
 var listenerSignals = []struct {
 	alarm, metric string
 	filters       []string
@@ -165,16 +152,10 @@ var listenerSignals = []struct {
 	},
 }
 
-// readPolicy is the execution-role policy that reads one secret, as the reference's json.dumps
-// writes it.
 func readPolicy(arn string) string {
 	return `{"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": ["secretsmanager:GetSecretValue"], "Resource": "` + arn + `"}]}`
 }
 
-// exampleListenerChildren are the children exampleListenerArgs register, with the seed when seed is
-// set: the reference's resources with their inputs, less the metric filters' patterns and the
-// alarms' descriptions, which listenerRegistrationChildren also drops, each named from the
-// component's name as the reference names it from envoy-listener.
 func exampleListenerChildren(t *testing.T, seed bool) map[string]child {
 	if seed {
 		return listenerChildren(t, "listener-github-slack-seed.golden", true)
@@ -182,8 +163,6 @@ func exampleListenerChildren(t *testing.T, seed bool) map[string]child {
 	return listenerChildren(t, "listener-github-slack-no-seed.golden", false)
 }
 
-// listenerChildren are exampleListenerChildren with the task definition's container definitions
-// the golden named golden: the webhooks list changes nothing else a listener registers.
 func listenerChildren(t *testing.T, golden string, seed bool) map[string]child {
 	children := map[string]child{
 		"example-listener-log-group": {logGroupType, map[string]any{
@@ -268,12 +247,6 @@ func listenerChildren(t *testing.T, golden string, seed bool) map[string]child {
 	return children
 }
 
-// listenerRegistrationChildren omits pattern spelling and alarm prose from the reference
-// comparison. TestMetricFiltersAreTheFiltersEachComponentRegisters (packages/envoy/infra/render)
-// checks that each registered pattern is the rendered one,
-// TestWebhookListenerCIRefusalFilterMatchesEmittedLines checks the CI filter's matches,
-// TestLegacyInputsReproduceMain compares every pattern and description with its fixture, and
-// TestWebhookListenerAlarmsNameItsLogGroup checks the descriptions' log-group substitution.
 func listenerRegistrationChildren(t *testing.T, m *pulumitest.Mocks) map[string]pulumitest.Registration {
 	t.Helper()
 	children := childrenOf(t, m)
@@ -437,7 +410,6 @@ func TestWebhookListenerAlarmsNameItsLogGroup(t *testing.T) {
 	require.Equal(t, 7, alarms)
 }
 
-// regexTerm is a regular expression term of a CloudWatch Logs filter pattern: text between two `%`.
 var regexTerm = regexp.MustCompile(`%[^%]+%`)
 
 // CloudWatch Logs takes at most five metric filters whose patterns hold a regular expression on
@@ -447,7 +419,7 @@ func TestEachWebhookListenerLogGroupHasAtMostFiveRegexFilters(t *testing.T) {
 	m, _, err := runListener(t, exampleListenerArgs(), true)
 	require.NoError(t, err)
 
-	regexFilters := map[string][]string{} // each declared log group's name: its filters that hold a regex
+	regexFilters := map[string][]string{}
 	var filters []pulumitest.Registration
 	for _, c := range childrenOf(t, m) {
 		switch c.Type {
@@ -525,8 +497,6 @@ func TestWebhookListenerCIRefusalFilterMatchesEmittedLines(t *testing.T) {
 		{"E1 leading space", " 2026/12/09 18:00:00 github ci record refused: x", true},
 		{"E2 double space after the date", "2026/12/09  18:00:00 github ci record refused: x", true},
 		{"E3 tabs between the fields", "2026/12/09\t18:00:00\tgithub\tci\trecord\trefused: x", true},
-		// E4-E6 matched the old space-delimited filters, but the listener never emits quoted or
-		// bracketed fields. They intentionally do not match the merged regex.
 		{"E4 quoted result field", `2026/12/09 18:00:00 github ci record "refused x"`, false},
 		{"E5 quoted record field", `2026/12/09 18:00:00 github ci "record" refused: x`, false},
 		{"E6 bracketed record field", "2026/12/09 18:00:00 github ci [record] refused: x", false},
@@ -592,8 +562,6 @@ func TestWebhookListenerValidate(t *testing.T) {
 		mutate func(*envoyaws.WebhookListenerArgs)
 		err    string
 	}{
-		// logGroupName, which each alarm's description names, past the bound those descriptions
-		// fit CloudWatch's limit with.
 		{
 			name: "logGroupName past its bound",
 			mutate: func(a *envoyaws.WebhookListenerArgs) {
@@ -601,8 +569,6 @@ func TestWebhookListenerValidate(t *testing.T) {
 			},
 			err: "logGroupName is 101 characters, over the 100-character bound",
 		},
-		// webhooks itself is required: a listener with no webhook gives [], and an omitted list is
-		// never read as one.
 		{
 			name: "webhooks omitted",
 			mutate: func(a *envoyaws.WebhookListenerArgs) {
@@ -611,7 +577,6 @@ func TestWebhookListenerValidate(t *testing.T) {
 			},
 			err: `webhooks is required: give [] for a listener with no webhook`,
 		},
-		// A listed webhook's secret.
 		{
 			name:   "github without its secret",
 			mutate: func(a *envoyaws.WebhookListenerArgs) { a.GitHubWebhookSecretArn = nil },
@@ -622,7 +587,6 @@ func TestWebhookListenerValidate(t *testing.T) {
 			mutate: func(a *envoyaws.WebhookListenerArgs) { a.SlackSigningSecretArn = nil },
 			err:    `slackSigningSecretArn is required with webhook "slack"`,
 		},
-		// A secret for a webhook that is not listed, which would otherwise be dropped silently.
 		{
 			name: "a github secret with github unlisted",
 			mutate: func(a *envoyaws.WebhookListenerArgs) {
@@ -651,7 +615,6 @@ func TestWebhookListenerValidate(t *testing.T) {
 			},
 			err: `slackSigningSecretArn is given for webhook "slack", which webhooks does not list`,
 		},
-		// The environment, through rendering.ListenerEnv.Check.
 		{
 			name: "a webhooks list this version does not take",
 			mutate: func(a *envoyaws.WebhookListenerArgs) {
@@ -659,7 +622,6 @@ func TestWebhookListenerValidate(t *testing.T) {
 			},
 			err: `webhooks ["github"] is not supported: this version takes [] or ["github" "slack"]`,
 		},
-		// The service.
 		{
 			name:   "no subnet",
 			mutate: func(a *envoyaws.WebhookListenerArgs) { a.SubnetIds = nil },
@@ -748,7 +710,6 @@ func TestWebhookListenerSenderMessageLimit(t *testing.T) {
 	}
 }
 
-// without returns text with each part removed, requiring each to occur in it exactly once.
 func without(t *testing.T, text string, parts ...string) string {
 	t.Helper()
 	for _, part := range parts {
@@ -790,7 +751,7 @@ func TestListenerContainerDefinitionsWriteEachWebhookOnlyWhenListed(t *testing.T
 			ApiTokenSecretArn: listenerSecretArn + "api-token",
 			LogGroup:          "/ecs/envoy-listener",
 			Region:            "example-region-1",
-			EcsExec:           true, // the golden carries no Exec label
+			EcsExec:           true,
 		}
 	}
 	both := map[string]string{"github": listenerSecretArn + "github-webhook", "slack": listenerSecretArn + "slack-signing"}
@@ -815,21 +776,16 @@ func TestListenerContainerDefinitionsWriteEachWebhookOnlyWhenListed(t *testing.T
 	})
 }
 
-// The ordering inputs come from resources of their own, so a test can tell their dependencies
-// from the other Input fields'.
 const (
 	tokenVersion = resource.URN("urn:pulumi:s::p::aws:secretsmanager/secretVersion:SecretVersion::token-version")
 	natsService  = resource.URN("urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:ecs/service:Service::nats-service")
 )
 
-// listenerInputs are exampleListenerArgs as a consumer sends them to Construct (listenerInputsOf).
 func listenerInputs(t *testing.T, input func(string) property.Value) map[string]property.Value {
 	t.Helper()
 	return listenerInputsOf(t, exampleListenerArgs(), input)
 }
 
-// listenerInputsOf are args as a consumer sends them to Construct, each Input field made a value by
-// input, the two ordering inputs carrying their own resources' dependencies.
 func listenerInputsOf(t *testing.T, args *envoyaws.WebhookListenerArgs, input func(string) property.Value) map[string]property.Value {
 	t.Helper()
 	in := inputs(t, args, input)
@@ -865,7 +821,6 @@ func TestWebhookListenerConstructTakesEveryInputFieldFromAnotherResource(t *test
 			"%s's %s depends on the resource its input comes from", dep.child, dep.input)
 	}
 
-	// The ordering inputs order a child after their resources and reach no input.
 	policies := []string{
 		"urn:pulumi:stack::project::" + webhookListenerType + "$" + rolePolicyType + "::example-listener-execution-api-token-read",
 		"urn:pulumi:stack::project::" + webhookListenerType + "$" + rolePolicyType + "::example-listener-execution-nats-nkey-seed-read",
@@ -903,7 +858,6 @@ func TestWebhookListenerConstructTakesUnknownInputFieldsUnderPreview(t *testing.
 		require.True(t, v.ContainsUnknowns(), "%s's %s from an unknown input is unknown, not %s",
 			unknown.child, unknown.input, v.TypeString())
 	}
-	// What depends on no Input field is as in a run with known inputs.
 	for _, name := range []string{"example-listener-log-group", "example-listener-publish-failure-filter"} {
 		require.Equal(t, want[name].inputs, children[name].Inputs.Mappable(), "%s's inputs", name)
 	}

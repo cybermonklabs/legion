@@ -60,9 +60,6 @@ func TestALossMetOnALaterPageIsAnswered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A later page of a pass, which carries no work the feeds do not name: unfed is false. It may
-	// not answer the loss, so it holds the change cursor where it stood and tells the page after
-	// it to carry the whole read at once (readPages).
 	_, next, err := passPage(t.Context(), run.deps, run.sched, safe, run.at, false)
 	if err != nil {
 		t.Fatal(err)

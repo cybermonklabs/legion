@@ -11,9 +11,6 @@ import (
 	"testing"
 )
 
-// wholeStateFile is a consumer state file as nats-server writes it (encodeConsumerState), and the
-// position it holds: magic 22 and version 2, an ack floor of consumer sequence 1 and stream
-// sequence 2, a last delivery of 3 and 300 (a varint of two bytes), and 0 pending.
 func wholeStateFile() ([]byte, storedConsumer) {
 	data := []byte{22, 2}
 	for _, field := range []uint64{1, 2, 3, 300, 0} {
@@ -31,7 +28,7 @@ func TestAStateFileFailsTheWaitAtOnceUnlessAWriteInPlaceCutItShort(t *testing.T)
 	whole, want := wholeStateFile()
 	for _, row := range []struct {
 		name  string
-		file  []byte // nil: no file
+		file  []byte
 		waits bool
 		says  string
 	}{

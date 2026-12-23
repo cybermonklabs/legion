@@ -30,8 +30,6 @@ func TestADrainWhoseConnectionClosesAfterItsFlushReportsUnreadMessages(t *testin
 	})
 	pull := pullSession(t, consumers, session)
 
-	// Hold receive before any real message reaches pull.queue. The subscription's
-	// pending count proves that nats.go still holds deliveries when the link closes.
 	pull.mu.Lock()
 	defer pull.mu.Unlock()
 	for i := range 3 {

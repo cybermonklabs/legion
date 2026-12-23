@@ -1,9 +1,5 @@
 package oauth_test
 
-// The roles of one issue pod read one exchange token and are registered for one pod uid, so a
-// registration names the key its own role proves: the exchange refuses a trade for a session
-// proved with a sibling's key, and a registration that names none stays the pod's.
-
 import (
 	"context"
 	"crypto/ecdsa"

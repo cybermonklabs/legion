@@ -40,7 +40,6 @@ func TestAConsumerNotActiveReportIsAWarning(t *testing.T) {
 	report(nil, &nats.Subscription{Subject: "_INBOX.recreate"}, fmt.Errorf("%w: recreating ordered consumer", nats.ErrConsumerNotFound))
 	report(nil, &nats.Subscription{Subject: "_INBOX.drained"}, nats.ErrConsumerNotFound)
 
-	// Only records that name the client count, so each report must carry its client's name.
 	var levels []string
 	for _, record := range recordsHandedBefore(t, lines, logs, "async-error-test") {
 		levels = append(levels, fmt.Sprint(record["subject"], "=", record["level"]))
@@ -63,14 +62,11 @@ func TestAHandshakeTheServerClosedIsAFailedReconnectAttempt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
-		// end ends a reconnect's connection once its CONNECT is read.
-		end func(net.Conn)
-		// read is what the client's failed read reports.
+		end  func(net.Conn)
 		read string
 	}{
 		{name: "closed", end: func(conn net.Conn) { _ = conn.Close() }, read: "EOF"},
 		{name: "reset", end: func(conn net.Conn) {
-			// No linger: the close sends a reset rather than a FIN.
 			_ = conn.(*net.TCPConn).SetLinger(0)
 			_ = conn.Close()
 		}, read: "connection reset by peer"},
@@ -91,18 +87,16 @@ func TestAHandshakeTheServerClosedIsAFailedReconnectAttempt(t *testing.T) {
 					}
 					_, _ = io.WriteString(conn, `INFO {"server_id":"fake","version":"2.10.29","proto":1,"max_payload":1048576}`+"\r\n")
 					reader := bufio.NewReader(conn)
-					// The CONNECT and the PING are both read before the connection ends: a close
-					// that left the PING unread would reach the client as a reset, not an EOF.
-					if _, err := reader.ReadString('\n'); err != nil { // CONNECT
+					if _, err := reader.ReadString('\n'); err != nil {
 						_ = conn.Close()
 						continue
 					}
-					if _, err := reader.ReadString('\n'); err != nil { // PING
+					if _, err := reader.ReadString('\n'); err != nil {
 						_ = conn.Close()
 						continue
 					}
 					if !first {
-						row.end(conn) // the handshake's PING is never answered
+						row.end(conn)
 						continue
 					}
 					_, _ = io.WriteString(conn, "PONG\r\n")
@@ -124,8 +118,6 @@ func TestAHandshakeTheServerClosedIsAFailedReconnectAttempt(t *testing.T) {
 			lines := func() []string {
 				var out []string
 				for _, record := range logs.records(t) {
-					// The disconnect's own INFO line carries the EOF that ended the first
-					// connection.
 					text, _ := record["error"].(string)
 					if record["name"] == name && strings.Contains(text, row.read) && record["msg"] != "envoy nats disconnected" {
 						out = append(out, fmt.Sprint(record["level"], " ", record["msg"]))
@@ -148,7 +140,6 @@ func TestAHandshakeTheServerClosedIsAFailedReconnectAttempt(t *testing.T) {
 		})
 	}
 
-	// The same EOF for a connection that is connected, and a slow consumer, stay ERRORs.
 	other := captureLogs()
 	otherLines := newCallbackLines(other.logger, "other-async-error-test")
 	report := options(otherLines, "other-async-error-test", nil, connectCallbacks{}, nil).AsyncErrorCB
@@ -235,7 +226,6 @@ func TestAHandshakeReadFailsTheWaysARealReadFails(t *testing.T) {
 func TestAWriteThePeersCloseFailedIsAWarning(t *testing.T) {
 	t.Parallel()
 	reset, timedOut := realWriteErrors(t)
-	// The flusher row sends the last of them, the "broken pipe" the listener logged in CI.
 	if !errors.Is(reset[len(reset)-1], syscall.EPIPE) {
 		t.Fatalf("the kernel failed the writes to the connection its peer reset with %v, want EPIPE last", reset)
 	}
@@ -293,8 +283,6 @@ func TestAWriteThePeersCloseFailedIsAWarning(t *testing.T) {
 			t.Fatalf("connect: %v", err)
 		}
 		t.Cleanup(nc.Close)
-		// From here each write fails as the kernel failed a write to the connection its peer
-		// reset, while the read side still reads: the flusher meets the reset first.
 		fail.Store(&reset[len(reset)-1])
 		if err := nc.Publish("peer.closed.flush", []byte("buffered")); err != nil {
 			t.Fatalf("publish: %v", err)
@@ -316,9 +304,6 @@ func TestAWriteThePeersCloseFailedIsAWarning(t *testing.T) {
 	})
 }
 
-// realWriteErrors returns the errors the kernel gave writes to a loopback connection whose peer
-// reset it, until two had failed (ECONNRESET, then EPIPE, on Linux), and the error of a write
-// whose deadline had passed.
 func realWriteErrors(t *testing.T) (reset []error, timedOut error) {
 	t.Helper()
 	listener, err := testport.ListenLoopback()
@@ -360,13 +345,10 @@ func realWriteErrors(t *testing.T) (reset []error, timedOut error) {
 	return reset, timedOut
 }
 
-// dialerFunc is a nats.CustomDialer made of a function.
 type dialerFunc func(network, address string) (net.Conn, error)
 
 func (f dialerFunc) Dial(network, address string) (net.Conn, error) { return f(network, address) }
 
-// writeFailingConn is a connection whose writes fail with the error fail holds once a row stores
-// one, while its reads go on.
 type writeFailingConn struct {
 	net.Conn
 	fail *atomic.Pointer[error]

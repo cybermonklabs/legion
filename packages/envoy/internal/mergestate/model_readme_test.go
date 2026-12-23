@@ -66,9 +66,6 @@ func refuseReadmeControl(t *testing.T, text, control string, row int, properties
 	}
 }
 
-// readmeManifestProperties returns the kind of each property of the model whose id is id, leaving
-// out the properties of the Go test that runs run in pkg, which is this test. It refuses a
-// manifest whose model names no such Go test, since then no models run reaches the check.
 func readmeManifestProperties(raw []byte, id, pkg, run string) (map[string]string, error) {
 	type manifestModel struct {
 		ID         string `json:"id"`
@@ -117,11 +114,8 @@ func readmeManifestProperties(raw []byte, id, pkg, run string) (map[string]strin
 
 var readmeReference = regexp.MustCompile("`([^`]+)`")
 
-// claimsColumns are the claims table's columns; the last names the row's properties.
 const claimsColumns = 7
 
-// claimRows returns the line index of each row of the README's claims table: the table whose
-// header's first cell is Claim.
 func claimRows(lines []string) []int {
 	var rows []int
 	in := false
@@ -146,8 +140,6 @@ func claimCells(line string) []string {
 	return cells
 }
 
-// checkReadmeClaims returns the number of claim rows, or the first row or property that breaks
-// the rule of the test.
 func checkReadmeClaims(text string, properties map[string]string) (int, error) {
 	lines := strings.Split(text, "\n")
 	rows := claimRows(lines)
@@ -198,8 +190,6 @@ func checkReadmeClaims(text string, properties map[string]string) (int, error) {
 	return len(rows), nil
 }
 
-// readmeClaimsControl returns text with one control applied to its claim row row. Each control
-// changes only this copy, so it races no other check or edit.
 func readmeClaimsControl(text, control string, row int) (string, error) {
 	lines := strings.Split(text, "\n")
 	rows := claimRows(lines)

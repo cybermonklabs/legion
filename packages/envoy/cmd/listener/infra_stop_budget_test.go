@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
-// Where the infra module writes this listener's stop budget again: read is the path from this
-// package's directory, path names the same file from the repository root for a failure read in
-// CI, and name is the constant in it.
 var (
 	infraStopBudgetRead = filepath.Join("..", "..", "infra", "gcp", "clusteredhub_listener.go")
 	infraStopBudgetPath = "packages/envoy/infra/gcp/clusteredhub_listener.go"
@@ -50,9 +47,6 @@ func TestTheInfraCopyOfTheStopBudgetIsTheStopBudget(t *testing.T) {
 			infraStopBudgetPath, infraStopBudgetName, stopBudget)
 	}
 
-	// The expression is evaluated in the universe scope, so a copy that is still a literal sum is
-	// read whatever its spelling, and one that now names something out of its own package is not
-	// silently skipped: ConstValue reports it here, as it reports a file it cannot read or parse.
 	if err != nil || value.Kind() != constant.Int {
 		t.Fatalf("%s holds the infra module's copy of this listener's stop budget as %s, which this check cannot read as an integer constant (value %v: %v): the copy has to stay a constant expression of literals for anything to hold it to stopBudget, which is %s. Whoever made it something else holds the two together another way.",
 			infraStopBudgetPath, infraStopBudgetName, value, err, stopBudget)
@@ -63,9 +57,6 @@ func TestTheInfraCopyOfTheStopBudgetIsTheStopBudget(t *testing.T) {
 			infraStopBudgetPath, infraStopBudgetName, value.ExactString(), stopBudget)
 	}
 
-	// The budget is a count of whole seconds on the infra side, so a budget here that is not one
-	// cannot be stated there at all: truncating it would let a stop of 28.5 s pass against a copy
-	// of 28 and grant the stop half a second less than it spends.
 	if stopBudget%time.Second != 0 {
 		t.Fatalf("stopBudget (packages/envoy/cmd/listener/main.go) is %s, which is not whole seconds, while %s states the same budget in seconds as %s = %d: a budget the infra module cannot state is a budget its pods cannot grant.",
 			stopBudget, infraStopBudgetPath, infraStopBudgetName, copied)

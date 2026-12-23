@@ -56,7 +56,6 @@ func (h capturingHandler) WithGroup(string) slog.Handler { return h }
 // the listener admits the account it names, so the broker shares no bearer with anyone.
 func TestNotifyPresentsTheAccountToken(t *testing.T) {
 	var gotMethod, gotPath, gotAuth string
-	// The body is read as the listener's send route reads it.
 	var gotBody listenerwire.SendRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotMethod = r.Method
@@ -155,7 +154,6 @@ func TestNotifySwallowsUnreachableServerAndLogsIt(t *testing.T) {
 	var records []slog.Record
 	logtest.SetDefault(t, capturingHandler{records: &records})
 
-	// A port the test holds and nothing listens on: the connection fails.
 	e := Envoy{URL: "http://" + testport.Refused(t), Account: staticAccount("tok"), HTTP: &http.Client{}}
 	e.Notify(context.Background(), "sess-123", "req-456", "approved")
 

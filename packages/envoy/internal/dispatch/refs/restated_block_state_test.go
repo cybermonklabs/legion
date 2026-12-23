@@ -51,7 +51,6 @@ func TestAReindexLeavesAProposedRequirementProposed(t *testing.T) {
 	first := index(1, withRequirement("We ship it."))
 	requireBlockState(t, document, requirement, graphstore.StateLive, graphstore.VisibilityProject, []string{graphstore.StateLive})
 
-	// A write that owns the state - a plain write, as the state route's is - marks it proposed.
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		return graphstore.Write(ctx, tx, []graphstore.Node{{
 			Kind: BlockNodeKind, ID: document.address(requirement), Supertag: BlockSupertag,
@@ -80,10 +79,6 @@ func TestAReindexLeavesAProposedRequirementProposed(t *testing.T) {
 		[]string{graphstore.StateLive, graphstore.StateProposed, graphstore.StateGone, graphstore.StateLive})
 }
 
-// laterBlockState is the state this build marks a requirement with (graphstore.StateProposed),
-// which cybermonklabs/legion#3178's release meets on the blocks this build marked, since it serves
-// beside this build during a roll and alone after a rollback. Its test of that rule,
-// TestAWriteOfANodeAgainKeepsTheValuesItDoesNotOwn, holds this build's block index too.
 const laterBlockState = graphstore.StateProposed
 
 // TestAWriteOfANodeAgainKeepsTheValuesItDoesNotOwn holds the block index to R8 of
@@ -142,18 +137,14 @@ func TestAWriteOfANodeAgainKeepsTheValuesItDoesNotOwn(t *testing.T) {
 	states := []string{graphstore.StateLive, laterBlockState}
 	requireBlockState(t, document, requirement, laterBlockState, visibility, states)
 
-	// A version that changes the words of another block.
 	index(2, withRequirement("We ship it.", "bb changed"))
 	changedIn(other, 2)
 	requireBlockState(t, document, requirement, laterBlockState, visibility, states)
 
-	// A version that changes the words of the requirement itself, whose node the pass writes
-	// again, live.
 	index(3, withRequirement("We ship it today.", "bb changed"))
 	changedIn(requirement, 3)
 	requireBlockState(t, document, requirement, laterBlockState, visibility, states)
 
-	// A version that drops the requirement makes it gone, and one that restores it brings it back.
 	index(4, without("bb changed"))
 	states = append(states, graphstore.StateGone)
 	requireBlockState(t, document, requirement, graphstore.StateGone, visibility, states)
@@ -163,11 +154,6 @@ func TestAWriteOfANodeAgainKeepsTheValuesItDoesNotOwn(t *testing.T) {
 	requireBlockState(t, document, requirement, graphstore.StateLive, visibility, states)
 }
 
-// markBlockState writes, by SQL, a state of a block's node as a later release's build
-// writes it: one state tuple, an attribute of the node with the value itself as its far end
-// (graphstore.KindValue), carrying the write's time and writer at the sentinel cause, as the
-// store's writer states a base attribute it moved (append.go's queueAppend), and the node
-// row's state moved to match, its cause kept.
 func markBlockState(t *testing.T, document parentDocument, blockID, state string, who model.Actor, at time.Time) {
 	t.Helper()
 	ctx := context.Background()
@@ -195,10 +181,6 @@ func markBlockState(t *testing.T, document parentDocument, blockID, state string
 	}
 }
 
-// requireBlockState fails unless the block's node row holds state, and visibility where one is
-// given, the log's newest state and visibility are the row's, and the log states exactly states,
-// in order, and one visibility. It answers the visibility the row holds. Each failure names the
-// block, the value it reads and the value it wants.
 func requireBlockState(t *testing.T, document parentDocument, blockID, state, visibility string, states []string) string {
 	t.Helper()
 	ctx := context.Background()

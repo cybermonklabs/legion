@@ -13,12 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// movedLens is the lens writeLensNode writes.
 const movedLens = "00000000-0000-4000-8000-0000000003a1"
 
-// writeLensNode writes the lens movedLens under the issue OPS-1 of project OPS, live or gone,
-// through the store's writer as the reasoning write stores one: the node and its part_of. A second
-// call moves its state alone, as the state route's write does.
 func writeLensNode(t *testing.T, database *store.Store, state string) {
 	t.Helper()
 	ctx := context.Background()

@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/launcher_linux.go
 //go:build linux
 
 // nearestLauncher names the session launcher above this process: the ancestor whose job it is to

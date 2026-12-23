@@ -1,15 +1,5 @@
 //go:build natslive
 
-// A session consumer's own messages, in both forms of its agent subject, behind other sessions'
-// traffic, against a real nats-server image; and the listener's refusal of a server that can skip
-// them. The module links nats-server v2.15.4 in process, whose scan of a consumer's stored
-// messages sees every filter, so only an image can run a server whose scan does not: nats-server
-// v2.10.29, the copy of nats:2.10 CI's test-arm64 job pulls (testnats.LegacyImage; natsversion
-// says why, and which servers).
-//
-// The file sits behind the natslive tag for the reason stream_max_consumers_live_test.go gives, and
-// //packages/envoy/internal/bus:bus_natslive_test runs it with that file's tests.
-
 package bus
 
 import (
@@ -24,13 +14,6 @@ import (
 	"github.com/sjawhar/envoy/natsversion"
 )
 
-// otherSessionsTraffic is how many messages for other sessions each case stores between the
-// consumer's position and its own messages: more than the distinct subjects a message block holds
-// once they are stored, which is where nats-server v2.10.29 stops reading a multi-filter
-// consumer's stored messages one by one and reads them by subject instead
-// (server/filestore.go:2267, firstMatchingMulti, `mb.fss.Size() < lseq-start`). Measured on
-// v2.10.29: with none of this traffic the old-form message was handed over, and with 20 messages
-// over two other sessions' subjects it was skipped.
 const otherSessionsTraffic = 24
 
 // The consumer a session gets from the listener is handed every message stored on its own agent
@@ -71,8 +54,6 @@ func TestASessionConsumerHandsOverItsOwnMessagesInBothFormsBehindOtherSessionsTr
 			t.Fatalf("restart the consumer of %s at its floor: %v", scanSession, err)
 		}
 		pull := pullSession(t, consumers, scanSession)
-		// The pull request reaches the server and the consumer reads to the stream's end before
-		// the traffic is stored: nothing is handed over meanwhile.
 		requireNoMessage(t, pull, liveQuietWindow)
 		publishOthers(t, owner, otherSessionsTraffic)
 		requireHandedOver(t, pull, publishOwn(t, owner, scanSession))
@@ -138,22 +119,10 @@ func TestASessionConsumerOnAServerThatSkipsAFilterLosesItsOldFormMessage(t *test
 	}
 }
 
-// scanSession is the session every case of this file follows its own messages for.
 const scanSession = "ses_scan"
 
-// scanSubjects is what scanSession registers: its own agent subject in the old form, as a plugin
-// does on every heartbeat.
 var scanSubjects = []string{contracts.LegacyAgentSubject(scanSession)}
 
-// releasedAndRegisteredAgain drives the idle release the Legion daemon makes: a registration
-// (Ensure, RestartAtFloor, Pull), a release (Delete), other sessions' traffic and one message on
-// the session's agent subject in each form stored while it had no consumer, more traffic, and a
-// registration again. It returns the new pull and the session's own messages, in stream order.
-// Each call is made under the shared wait's context (testwait.Context), not under the bound the
-// code under it arms for a caller with no deadline, and a call that sent nothing because the
-// session consumers' client read its connection down (connForRequest), which a loaded runner can
-// read for a connection that is up, is made again once the connection is back
-// (madeAgainOnceBack), as the listener makes it.
 func releasedAndRegisteredAgain(t *testing.T, owner *Client, consumers *SessionConsumers) (*SessionPull, []ownMessage) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -187,11 +156,8 @@ func releasedAndRegisteredAgain(t *testing.T, owner *Client, consumers *SessionC
 	return register(), own
 }
 
-// liveQuietWindow is how long a case waits to see that a pull hands over nothing.
 const liveQuietWindow = 500 * time.Millisecond
 
-// liveSessionConsumers starts image, owns the stream on it and connects SessionConsumers beside
-// the owner, both closed when the test ends.
 func liveSessionConsumers(t *testing.T, image string) (*Client, *SessionConsumers) {
 	t.Helper()
 	_, uri := testnats.StartImageConfig(t, image, "jetstream {}\n", liveServerArgs, true)
@@ -208,7 +174,6 @@ func liveSessionConsumers(t *testing.T, image string) (*Client, *SessionConsumer
 	return owner, consumers
 }
 
-// publishOthers stores n messages on two other sessions' agent subjects, in the old form, in turn.
 func publishOthers(t *testing.T, owner *Client, n int) {
 	t.Helper()
 	for i := range n {
@@ -216,14 +181,11 @@ func publishOthers(t *testing.T, owner *Client, n int) {
 	}
 }
 
-// ownMessage is one message stored for the session: its stream sequence and subject.
 type ownMessage struct {
 	seq     uint64
 	subject string
 }
 
-// publishOwn stores one message on session's agent subject in each form, the old form first, and
-// returns them in stream order.
 func publishOwn(t *testing.T, owner *Client, session string) []ownMessage {
 	t.Helper()
 	var own []ownMessage
@@ -233,7 +195,6 @@ func publishOwn(t *testing.T, owner *Client, session string) []ownMessage {
 	return own
 }
 
-// requireHandedOver requires pull to hand over want, in order, and nothing after it.
 func requireHandedOver(t *testing.T, pull *SessionPull, want []ownMessage) {
 	t.Helper()
 	for _, message := range want {

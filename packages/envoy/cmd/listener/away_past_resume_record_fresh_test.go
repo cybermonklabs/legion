@@ -30,7 +30,6 @@ func TestAFreshModeSessionAwayPastItsResumeRecordIsHandedWhatTheStreamKeptOnItsK
 	)
 	agent := contracts.LegacyAgentSubject(id)
 
-	// Before the cutover: the session is released and stopped by a listener in the fixed mode.
 	before := newSessionConsumerRig(t)
 	releaseFollowedSession(t, before, id, widgets, tools)
 	reapFollowedSession(t, before, id)
@@ -49,7 +48,6 @@ func TestAFreshModeSessionAwayPastItsResumeRecordIsHandedWhatTheStreamKeptOnItsK
 		t.Fatalf("create the selection bucket at the cutover: %v", err)
 	}
 
-	// After the cutover: a listener in the fresh mode on the same server.
 	url := testnats.URL(t)
 	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithConsumerNames(consumernames.ModeFresh))
 	if err != nil {
@@ -99,7 +97,6 @@ func TestAFreshModeSessionAwayPastItsResumeRecordIsHandedWhatTheStreamKeptOnItsK
 	if start := rig.startSeq(t, follower); start != kept+1 {
 		t.Fatalf("the first-time consumer starts at %d; want %d, after the message stored before it subscribed", start, kept+1)
 	}
-	// The first delivery must be the message stored after registration, not the older one.
 	marker := rig.store(t, "notifications.github.acme.widgets.pr.3370.comment")
 	requireNext(follower, marker)
 }

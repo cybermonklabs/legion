@@ -101,8 +101,6 @@ func TestKeepForTakesOnlyWholeMinutes(t *testing.T) {
 	}
 }
 
-// keptClient is a client of the package's shared NATS server that owns the notification stream,
-// as every test of the kept lanes needs: the kept subjects are captured by that stream alone.
 func keptClient(t *testing.T) *bus.Client {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)})
@@ -113,7 +111,6 @@ func keptClient(t *testing.T) *bus.Client {
 	return client
 }
 
-// storedOn is how many messages the stream holds on subject.
 func storedOn(t *testing.T, client *bus.Client, subject string) uint64 {
 	t.Helper()
 	info, err := client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
@@ -123,8 +120,6 @@ func storedOn(t *testing.T, client *bus.Client, subject string) uint64 {
 	return info.State.Subjects[subject]
 }
 
-// keptEnvelope is a role message the listener could not deliver: its topic is the role topic it
-// was published on, which the kept copy keeps whatever subject it is stored under.
 func keptEnvelope(role, eventID string) contracts.Envelope {
 	return contracts.Envelope{
 		EventID:        eventID,
@@ -143,7 +138,6 @@ func keptEnvelope(role, eventID string) contracts.Envelope {
 func TestLastStoredMessageAnswersTheNewestMessageOnTheSubject(t *testing.T) {
 	t.Parallel()
 	client := keptClient(t)
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	ctx := testwait.Context(t)
 	subject := bus.KeptRoleSubject("last-stored-reader")
 
@@ -182,7 +176,6 @@ func TestLastStoredMessageAnswersTheNewestMessageOnTheSubject(t *testing.T) {
 func TestPublishStoredAsKeepsTheEnvelopesOwnTopicAndCollapsesRepeats(t *testing.T) {
 	t.Parallel()
 	client := keptClient(t)
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	ctx := testwait.Context(t)
 	const role = "kept-writer"
 	subject := bus.KeptRoleSubject(role)
@@ -226,7 +219,6 @@ func TestPublishStoredAsKeepsTheEnvelopesOwnTopicAndCollapsesRepeats(t *testing.
 func TestPublishCursorAtRefusesAWriteWhoseCursorMoved(t *testing.T) {
 	t.Parallel()
 	client := keptClient(t)
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	ctx := testwait.Context(t)
 	subject := bus.KeptRoleCursorSubject("cursor-racer")
 

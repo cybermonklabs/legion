@@ -69,8 +69,6 @@ func TestRebuildArtifactRouteNeedsThePersonScopeAndRefusesADocumentThatLoads(t *
 	}
 }
 
-// invalidLoadOnceStore loads a document failNextLoad names once, for a room or a cold read, as a
-// history that does not decode, at the head it stands at.
 type invalidLoadOnceStore struct {
 	docs.VersionedStore
 	mu      sync.Mutex
@@ -83,7 +81,6 @@ func (s *invalidLoadOnceStore) failNextLoad(room string) {
 	s.invalid[room] = true
 }
 
-// takeInvalid reports whether the next load of room is to fail, and consumes that failure.
 func (s *invalidLoadOnceStore) takeInvalid(room string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -110,8 +107,6 @@ func (s *invalidLoadOnceStore) LoadDocument(ctx context.Context, room string) (d
 	return s.VersionedStore.LoadDocument(ctx, room)
 }
 
-// newBrokenTestServer is a test server whose document store hands a load the failNextLoad names a
-// history that does not decode.
 func newBrokenTestServer(t *testing.T) (http.Handler, *store.Store, *invalidLoadOnceStore) {
 	t.Helper()
 	var broken *invalidLoadOnceStore

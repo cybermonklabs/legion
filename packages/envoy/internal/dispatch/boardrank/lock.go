@@ -21,9 +21,6 @@ func Lock(ctx context.Context, tx pgx.Tx, project string) error {
 	return nil
 }
 
-// tryStatement tries the distinct board rank keys of the projects $1 once each, in ascending
-// numeric key order, and stops at the first it is not granted, which is its one row: the least
-// project name that gives it and the key. No row means every key was granted.
 const tryStatement = `with recursive keys as (
 		select min(p) as p, hashtext('issue-rank:' || p)::bigint as k,
 			row_number() over (order by hashtext('issue-rank:' || p)::bigint) as n

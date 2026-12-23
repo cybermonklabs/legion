@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// unsubscribeBody is the body of an unsubscribe of topics from sessionID, as the plugin sends it.
 func unsubscribeBody(t *testing.T, sessionID string, topics ...string) string {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{"session_id": sessionID, "topics": topics})
@@ -83,8 +82,6 @@ func TestReconnectRouteBudgetsFitTheClientAttempt(t *testing.T) {
 	}
 }
 
-// newPromptSessionConsumerRig opens both listener connections with prompt reconnect.
-// It waits for the registries' first scans through the shared test deadline.
 func newPromptSessionConsumerRig(t *testing.T, streamURL, consumerURL string) *sessionConsumerRig {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{streamURL}, bus.WithReplicas(1), bus.WithPromptReconnect())
@@ -166,7 +163,6 @@ func registerReconnectSession(t *testing.T, rig *sessionConsumerRig, body string
 	}
 }
 
-// consumerCallCutRig cuts the session-consumer connection alone, so the bucket keeps answering.
 type consumerCallCutRig struct {
 	*sessionConsumerRig
 	proxy *testnats.Proxy
@@ -181,8 +177,6 @@ func newConsumerCallCutRig(t *testing.T) *consumerCallCutRig {
 	return rig
 }
 
-// unsubscribeInOutage cuts only the consumer connection after the route's store work.
-// The consumer's Info hook shows that the filter update reached its NATS call.
 func (rig *consumerCallCutRig) unsubscribeInOutage(t *testing.T, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	fake := clocktest.New(time.Unix(0, 0))
@@ -221,7 +215,6 @@ func (rig *consumerCallCutRig) unsubscribeInOutage(t *testing.T, body string) *h
 	return answer
 }
 
-// restore waits for a new call over the restored session-consumer connection.
 func (rig *consumerCallCutRig) restore(t *testing.T, sessionID string) {
 	t.Helper()
 	from := rig.harness.logs.Len()
@@ -275,8 +268,6 @@ func TestTheRetryOfAnUnsubscribeThatEmptiedTheRecordAnswers200(t *testing.T) {
 	if err := json.Unmarshal(read.Body.Bytes(), &record); err != nil {
 		t.Fatalf("decode the record %s: %v", read.Body.String(), err)
 	}
-	// The record holds the session's own agent subject from every registration, so a removal
-	// that empties it names that subject too.
 	agentSubject := contracts.LegacyAgentSubject(sessionID)
 	if !slices.Contains(record.Topics, agentSubject) || !slices.Contains(record.Topics, topic) {
 		t.Fatalf("the record holds %v, want %s and %s among its topics", record.Topics, agentSubject, topic)

@@ -1,17 +1,4 @@
 #!/usr/bin/env bash
-# listener-deploy-probe.test.sh — Proves listener-deploy-probe.sh's per-tick lines, summary and exit
-# code over two fake listener tasks: one Python process per case that serves 127.0.0.1 and
-# 127.0.0.2 on one port the kernel chose, and a fake getent on PATH that resolves probe.test to
-# both, three ticks a run. The name itself resolves nowhere for curl, so every run also lists
-# probe.test as unreached, which names it without failing the run. Cases (l) to (n) run the probe
-# until a signal to its whole process group stops it.
-#
-# Time between ticks is the test's: the probe's sleep to its next tick is a fake on its PATH that
-# returns at once, since no verdict depends on the wall clock between ticks (each fake task counts
-# its requests, not seconds), and cases (l) to (n), whose subject is a signal during that sleep,
-# take a real one. A fake curl records each call's arguments and runs the real curl, so case (b)
-# reads the bounds the probe gives every request by default (1 s to connect, 3 s in all), and the
-# slow case, which gives --request-timeout 1, reads that bound reaching curl.
 set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -57,14 +44,12 @@ printf '%s\n' '127.0.0.1       STREAM probe.test' '127.0.0.1       DGRAM' '127.0
 EOF
 chmod +x "${fake_bin_dir}/getent"
 
-# The probe's sleep between ticks in every case but (l) to (n): it returns at once.
 cat >"${fake_bin_dir}/sleep" <<'EOF'
 #!/usr/bin/env bash
 exit 0
 EOF
 chmod +x "${fake_bin_dir}/sleep"
 
-# curl records its arguments, one call per line, in $PROBE_CURL_ARGS and then becomes the real curl.
 readonly curl_args="${temporary_dir}/curl-args"
 real_curl="$(command -v curl)"
 readonly real_curl
@@ -75,8 +60,6 @@ exec "$PROBE_REAL_CURL" "$@"
 EOF
 chmod +x "${fake_bin_dir}/curl"
 
-# The probe's sleep between ticks in cases (l) to (n), on its PATH there alone: it writes its PID to
-# $PROBE_SLEEP_MARK, so the case knows the probe is in that sleep, and then becomes the real sleep.
 readonly signal_bin_dir="${temporary_dir}/signal-bin"
 readonly sleep_mark="${temporary_dir}/probe-sleeping"
 real_sleep="$(command -v sleep)"
@@ -89,20 +72,6 @@ exec "$PROBE_REAL_SLEEP" "$@"
 EOF
 chmod +x "${signal_bin_dir}/sleep"
 
-# The fake tasks answer /healthz and GET /v1/sessions as each address's mode says: ok (both 200),
-# starting (main's shape while the durable is held: /healthz 200 "starting", /v1 503 "service
-# starting" at every tick), flap (/v1 200, then 503 at its second request, then 200), unauthorized
-# (/v1 401), exiting (/v1 200 twice, then the task stops right after it answers the next /healthz,
-# so that tick's /v1 finds nothing listening), unhealthy (/healthz 503 and /v1 503 at every tick).
-# empty, reset and slow fail /v1 at its first two requests and answer 200 at the third: empty
-# closes the connection without an answer and reset resets it, as Go's net/http does after a
-# handler panics, and slow answers after 4 s, past any bound a case gives the probe (3 s by
-# default, 1 s in the slow case). held holds every /v1 request past the probe's 3 s without
-# answering, and once it holds one it writes a file named as the port file plus .held, so a case
-# knows a request is in flight. none binds the address without listening, so it refuses every
-# connection while no other process can take the port. Any /v1 request without the probe's bearer
-# is 401 too, so a pass also proves the bearer was sent. Each address keeps its own mode and
-# request count and serves in its own thread, so a task that exits closes only its own socket.
 cat >"$server" <<'EOF'
 import errno
 import http.server
@@ -226,8 +195,6 @@ os.rename(port_file + ".tmp", port_file)
 threading.Event().wait()
 EOF
 
-# wait_file FILE PID WHAT waits until FILE is written while the process PID, named WHAT, runs: a
-# fake's port, which the fake writes once its sockets are ready, or a mark a signal case waits for.
 wait_file() {
   local file="$1" pid="$2" what="$3"
   for _ in $(seq 100); do
@@ -245,9 +212,6 @@ wait_file() {
 port=""
 listener_port_file=""
 starts=0
-# start_tasks FIRST_MODE SECOND_MODE starts one fake process serving 127.0.0.1 and 127.0.0.2 in
-# those modes on one port the kernel chose, and sets $port from the fresh port file it writes, whose
-# path it leaves in $listener_port_file.
 start_tasks() {
   starts=$((starts + 1))
   listener_port_file="${temporary_dir}/listener-port.${starts}"
@@ -258,9 +222,6 @@ start_tasks() {
 }
 
 status=0
-# run_case FIRST_MODE SECOND_MODE [PROBE_OPTION...] runs the probe for three ticks against tasks on
-# 127.0.0.1 and 127.0.0.2 in those modes, leaving its output in $output_file and its exit code in
-# $status.
 run_case() {
   local first="$1" second="$2"
   shift 2
@@ -291,8 +252,6 @@ expect_text() {
   grep -Fq -- "$1" "$output_file" || fail "$2: no $(printf '%q' "$1")"
 }
 
-# (a) Negative control: main's shape. The replacement answers /healthz "starting" and /v1 503 at
-# every tick while the old task serves both.
 run_case ok starting
 expect_status 1 "a task refusing /v1 at every tick"
 [[ "$(grep -c $'\t127.0.0.2\t200\tstarting\t503\tservice starting\t-\t-$' "$output_file")" == 3 ]] ||
@@ -304,14 +263,11 @@ expect_text '200 at 3; /v1 non-200 at 0 of those' "a task refusing /v1 at every 
 expect_text 'target probe.test: unreached - ' "a task refusing /v1 at every tick"
 printf 'PASS: a task that refuses /v1 while it answers /healthz fails the run (exit 1)\n'
 
-# (b) Both tasks serve /v1 at every tick.
 run_case ok ok
 expect_status 0 "two tasks serving /v1"
 expect_text 'target 127.0.0.1: pass - ' "two tasks serving /v1"
 expect_text 'target 127.0.0.2: pass - ' "two tasks serving /v1"
 expect_text 'verdict: pass - 2 target(s)' "two tasks serving /v1"
-# expect_curl_bounds BOUNDS WHAT holds every request of the last run, 18 of them (three ticks,
-# three targets, /healthz and /v1 each), to the curl options BOUNDS.
 expect_curl_bounds() {
   local calls bounded
   calls="$(wc -l <"$curl_args")"
@@ -322,28 +278,23 @@ expect_curl_bounds() {
 expect_curl_bounds '--connect-timeout 1 --max-time 3' "two tasks serving /v1"
 printf 'PASS: two tasks serving /v1 at every tick pass the run (exit 0)\n'
 
-# (c) A flap mid-deploy: /v1 answers 200, 503, 200.
 run_case ok flap
 expect_status 1 "a task whose /v1 flaps"
 expect_text 'target 127.0.0.2: fail - ' "a task whose /v1 flaps"
 expect_line '  1 x 503:service starting' "a task whose /v1 flaps"
 printf 'PASS: a task whose /v1 refuses one tick fails the run (exit 1)\n'
 
-# (d) Every /v1 answer is 401: the bearer is wrong, not the listener.
 run_case unauthorized unauthorized
 expect_status 2 "every /v1 answer 401"
 expect_text 'verdict: misconfigured - every /v1 answer was 401 or 403' "every /v1 answer 401"
 printf 'PASS: a run where every /v1 answer is 401 is a misconfiguration (exit 2)\n'
 
-# (e) The second address refuses every connection, as a stale A record does during the handover.
 run_case ok none
 expect_status 0 "an unreached address"
 expect_text 'target 127.0.0.2: unreached - ' "an unreached address"
 expect_text 'target 127.0.0.1: pass - ' "an unreached address"
 printf 'PASS: an address that never answers /healthz is named unreached and fails nothing (exit 0)\n'
 
-# (f) The old task stops between a tick's /healthz and its /v1: the /v1 request finds nothing
-# listening. That is the task leaving, not a refusal, and it served /v1 at every other tick.
 run_case exiting ok
 expect_status 0 "a task that stops mid-tick"
 expect_text 'target 127.0.0.1: pass - ' "a task that stops mid-tick"
@@ -352,21 +303,12 @@ expect_text 'target 127.0.0.1: pass - ' "a task that stops mid-tick"
 expect_text '  1 tick(s) where /v1 found nothing listening right after /healthz answered 200' "a task that stops mid-tick"
 printf 'PASS: a task that stops between a tick'"'"'s two requests is shown, not failed (exit 0)\n'
 
-# (g) A task that answers /healthz at every tick but never serves /v1 fails, though no tick's
-# /healthz said 200.
 run_case unhealthy ok
 expect_status 1 "a task whose /v1 never answers 200"
 expect_text 'target 127.0.0.1: fail - ' "a task whose /v1 never answers 200"
 expect_text '; /v1 never answered 200' "a task whose /v1 never answers 200"
 printf 'PASS: a task whose /v1 never answers 200 while /healthz answers fails the run (exit 1)\n'
 
-# (h) Dispatch messages during the run. A fake Dispatch takes only the request Dispatch's
-# POST /api/v1/issues/<KEY>/messages takes from a bearer (the session target, the mode, the bearer's
-# session actor) and answers it in Dispatch's own shape: in mode sent every delivery attempt is
-# sent; in mode refused-first the first attempt is failed with the listener's "service starting",
-# as a send to a replacement whose /v1 is closed fails, and the rest are sent. Any other bearer is
-# 401 "invalid bearer token", as Dispatch answers it. The run passes only when every message
-# records state sent.
 cat >"$dispatch_server" <<'EOF'
 import http.server
 import json
@@ -429,9 +371,6 @@ stop_dispatch() {
   dispatch_pid=""
 }
 
-# run_dispatch_case MODE TOKEN_FILE runs case (h)'s probe, a Dispatch message at ticks 1 and 3,
-# against a fake Dispatch in MODE, with the Dispatch bearer in TOKEN_FILE. Each start of the fake
-# binds a port the kernel chose and writes it to a fresh port file.
 run_dispatch_case() {
   local mode="$1" token_file="$2" port_file dispatch_port
   starts=$((starts + 1))
@@ -447,11 +386,6 @@ run_dispatch_case() {
 
 run_dispatch_case sent "${temporary_dir}/dispatch-token"
 expect_status 0 "every Dispatch message sent"
-# Column 6 is v1_error, no_answer()'s word for curl's exit code, and this case does not test it:
-# the name probe.test resolves nowhere, so the 1 s --connect-timeout decides whether the lookup
-# ends as 6 (not resolved) or 28 (timeout), and a loaded runner reads either. What the case tests
-# is column 8, the Dispatch state, which only the name's line carries. So the reason is any
-# no-answer word and the state is pinned.
 [[ "$(grep -cE $'\tprobe\\.test\t000\t-\t000\t[^\t]+\t-\tsent$' "$output_file")" == 2 ]] ||
   fail "every Dispatch message sent: want each attempt's sent state on the name's line at ticks 1 and 3"
 expect_text 'sent=2' "every Dispatch message sent"
@@ -467,8 +401,6 @@ printf 'PASS: a run whose Dispatch messages Dispatch refuses (401) fails (exit 1
 
 run_dispatch_case refused-first "${temporary_dir}/dispatch-token"
 expect_status 1 "a Dispatch message whose delivery failed"
-# Tick 1's lookup is the coldest of the run and the likeliest to pass 1 s, so this line reads the
-# reason the same way the case above it does.
 [[ "$(grep -cE $'\tprobe\\.test\t000\t-\t000\t[^\t]+\t-\tfailed:service starting$' "$output_file")" == 1 ]] ||
   fail "a Dispatch message whose delivery failed: want the first attempt's failed state on the name's line"
 expect_text 'target 127.0.0.1: pass - ' "a Dispatch message whose delivery failed"
@@ -477,10 +409,6 @@ expect_line 'verdict: fail - 1 of 2 Dispatch message(s) did not record state sen
   "a Dispatch message whose delivery failed"
 printf 'PASS: a Dispatch message whose delivery attempt failed fails the run though /v1 served (exit 1)\n'
 
-# (i) to (k): a task that serves /v1 by its last tick, after its first two /v1 requests drew no
-# answer at ticks its /healthz answered 200: a connection closed without an answer (Go's net/http
-# after a handler panic), a connection reset, and an answer later than the probe's 3 s. Each is a
-# request the listener failed, not a task that had stopped.
 run_case empty ok
 expect_status 1 "a task whose /v1 closes the connection without an answer"
 expect_text 'target 127.0.0.1: fail - ' "a task whose /v1 closes the connection without an answer"
@@ -502,18 +430,6 @@ expect_line '  2 x 000:timeout' "a task whose /v1 answers after the probe's --re
 expect_curl_bounds '--connect-timeout 1 --max-time 1' "a task whose /v1 answers after the probe's --request-timeout"
 printf 'PASS: a task whose /v1 answers too late fails the run (exit 1)\n'
 
-# (l) to (n): a signal sent to the probe's whole process group, as Ctrl-C at a terminal and
-# timeout -s TERM send one, also reaches the child the probe is running at that moment, its sleep
-# between ticks or a request in flight. The run still ends in the summary and the verdict, over
-# every target recorded before the signal; a target whose request it cut short is not recorded.
-#
-# run_signal_case FIRST_MODE SECOND_MODE SIGNAL MOMENT runs the probe until it is stopped, against
-# tasks in those modes, and sends SIGNAL to its process group at MOMENT: sleep once the probe is in
-# its first sleep between ticks, request once the second task holds a /v1 request. It fails the
-# case when the probe still runs 10 s after the signal. Job control gives the probe a process group
-# of its own, which it leads, and leaves SIGINT as the probe's own trap takes it, where a
-# background job started without job control ignores SIGINT; a test started with SIGINT ignored
-# hands that on to the probe, and case (n) then fails on that bound.
 run_signal_case() {
   local first="$1" second="$2" signal="$3" moment="$4" mark
   stop_servers

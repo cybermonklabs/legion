@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// listing is the object `list --json` prints, in the shape the hub's storage sizing reads: the
-// table's version, the digest of its inputs, the file store each hub member needs and every row.
 type listing struct {
 	Version      string `json:"version"`
 	InputsDigest string `json:"inputsDigest"`
@@ -96,7 +94,6 @@ func TestTopologyListIncludesIntake(t *testing.T) {
 
 func TestTopologyApplyRecognizesGoogleAudience(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	// Without --servers, argument validation must stop before requesting a token.
 	require.Equal(t, 2, run(t.Context(), []string{"apply", "--google-audience", "test-topology"}, "", &stdout, &stderr))
 	require.Contains(t, stderr.String(), "--servers is required")
 	require.NotContains(t, stderr.String(), "a flag it does not take")

@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// storedAttribution is what a delivery row holds that the attribution reads: its six inputs, its
-// session trailers and its issue. A column that holds null reads as a nil slice, and an empty
-// array as an empty one.
 type storedAttribution struct {
 	titleKeys, citedIssues, branchKeys, commitKeys, bodyTrailerKeys, commitTrailerKeys, sessions []string
 	issue                                                                                        *string
@@ -33,8 +30,6 @@ func readStoredAttribution(t *testing.T, ctx context.Context, pool *store.Pool, 
 	return row
 }
 
-// sameStoredAttribution reports whether a and b hold the same arrays, null apart from empty, and
-// the same issue.
 func sameStoredAttribution(a, b storedAttribution) bool {
 	for _, pair := range [][2][]string{
 		{a.titleKeys, b.titleKeys}, {a.citedIssues, b.citedIssues}, {a.branchKeys, b.branchKeys},

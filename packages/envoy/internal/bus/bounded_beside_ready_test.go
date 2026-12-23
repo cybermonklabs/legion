@@ -11,17 +11,8 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// readyRuns is how many times each row below runs boundedBeside. In a run where the answer and
-// the other case are both ready, a select chooses between them at random, so boundedBeside without
-// its read of a ready answer (ready) fails at least a quarter of the runs, and 200 runs leave it
-// no real chance to pass.
 const readyRuns = 200
 
-// endsAtFirstWait is a ctx that has not ended when boundedBeside first reads it (Err), and that
-// ends at the first pass of boundedBeside's select: its Done, which the select calls each time it
-// is entered, waits until every other goroutine of the test's bubble is durably blocked or has
-// exited (synctest.Wait), so the call's answer is in its channel, and then returns a closed
-// channel. The answer and the end of ctx are then both ready as the select chooses.
 type endsAtFirstWait struct {
 	context.Context
 	ended atomic.Bool
@@ -114,18 +105,11 @@ func TestBoundedBesideAnswersACallEndedByItsCtxAsTheCtxsEnd(t *testing.T) {
 	}
 }
 
-// typedEnd is an error of a type of its own that wraps ctx's error alone, as an error a caller
-// reads with errors.As can.
 type typedEnd struct{ err error }
 
 func (e typedEnd) Error() string { return "typed: " + e.err.Error() }
 func (e typedEnd) Unwrap() error { return e.err }
 
-// neverEnds is a ctx that never ends and whose Done waits, at each call, until every other
-// goroutine of the test's bubble is durably blocked or has exited (synctest.Wait): by then the
-// call has sent its answer, and the watch's goroutine (connWatch.bound) has read the loss and
-// ended its context. It implements AfterFunc, so context.WithCancelCause starts no goroutine of
-// its own on it to wait for the end of a ctx that never ends.
 type neverEnds struct {
 	context.Context
 	never chan struct{}

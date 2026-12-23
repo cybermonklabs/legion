@@ -17,25 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A mention attempt a Retry from the card overtook stands until that Retry has delivered the
-// comment (model.MentionAttemptStandsSQL). These are the paths that rule decides, each on an
-// issue with no route, where the mention's own send is the only thing that can hand the session
-// the comment: a Retry that fails, one that is sent, one still in flight when the lane reaches
-// the attempt it overtook (both outcomes), one in another mode whose frame landed but whose
-// receipt timed out, a keyed repeat's queued send, and the delivery sweep's, which sends an
-// attempt that stands and settles one a later attempt has delivered the comment in the place of.
-// Every one of them must leave the session exactly one copy (copiesOfTheComment): never none,
-// and never two.
-
-// bothMentionAttemptsSettled reports whether the comment's mention has two attempts and neither
-// is pending.
 func bothMentionAttemptsSettled(attempts []model.CommentDelivery) bool {
 	return len(attempts) == 2 && attempts[0].State != "pending" && attempts[1].State != "pending"
 }
 
-// copiesOfTheComment is how many copies of the comment session was handed: one for every attempt
-// of its mention the listener took as a new frame - sent, and not a repeat the stream dropped -
-// and one for every copy the outbox published to that session's own topic.
 func copiesOfTheComment(
 	t *testing.T, database *store.Store, published *recordingOutboxPublisher, commentID, session string,
 ) int {
@@ -55,10 +40,6 @@ func copiesOfTheComment(
 	return copies
 }
 
-// awaitUnclaimedPendingAttempt waits until the comment's first attempt for target is pending with
-// no claim on it: the shape a lane leaves an attempt it stood down from because a later attempt was
-// still in flight (claimCommentDeliveryAttempt). Its one bound is the test binary's deadline
-// (waitUntil).
 func awaitUnclaimedPendingAttempt(t *testing.T, database *store.Store, commentID, target string) {
 	t.Helper()
 	waitUntil(t, "the attempt of "+commentID+" for "+target+" to be pending and unclaimed: the lane that reached it "+
@@ -67,10 +48,6 @@ func awaitUnclaimedPendingAttempt(t *testing.T, database *store.Store, commentID
 	})
 }
 
-// mentionAttemptSplit is how the delivery sweep and the outbox each count the comment's attempt
-// for target: owed (model.OwedMentionAttemptSQL, the sweep sends it now), and the outbox's
-// three-way split of a pending attempt (model.MentionResumedSQL, model.MentionAbandonedSQL,
-// model.MentionLiveSQL).
 func mentionAttemptSplit(
 	t *testing.T, database *store.Store, commentID, target string, attempt int,
 ) (owed, resumed, abandoned, live bool) {
@@ -88,8 +65,6 @@ func mentionAttemptSplit(
 	return owed, resumed, abandoned, live
 }
 
-// retryTheQueuedMention asks for a Retry of the queued comment's mention of s1 and answers the
-// attempt it reports.
 func retryTheQueuedMention(t *testing.T, lane queuedMention) commentDeliveryRead {
 	t.Helper()
 	retry := dispatchRequest(t, lane.handler, http.MethodPost, "/api/v1/comments/"+lane.queued+"/deliveries",
@@ -100,8 +75,6 @@ func retryTheQueuedMention(t *testing.T, lane queuedMention) commentDeliveryRead
 	return decodeBody[commentDeliveryRead](t, retry)
 }
 
-// sendsOfTheQueuedComment is how many sends of the comment queued behind the stalled one the
-// listener took, refused ones included.
 func sendsOfTheQueuedComment(listener *mentionListener) int {
 	sends := 0
 	for _, send := range listener.sent() {
@@ -148,7 +121,6 @@ func TestAFailedRetryLeavesTheQueuedAttemptToItsLane(t *testing.T) {
 		t.Fatalf("the Retry = %#v, want an attempt 2 of its own, failed: attempt 1 waits on the held lane "+
 			"and s1's host refused this send", retried)
 	}
-	// s1's host is back before the lane reaches the attempt the Retry overtook.
 	lane.listener.allowSends("s1")
 
 	lane.release()
@@ -205,12 +177,6 @@ func TestARetryThatIsSentSupersedesTheAttemptItOvertook(t *testing.T) {
 	}
 }
 
-// aRetryStillInFlightWhenTheLaneArrives posts the two comments of a queued mention on an issue
-// with no route, fires a Retry of the queued one whose own send stalls at the listener, and lets
-// the lane reach the attempt that Retry overtook while it is still in flight. The lane can
-// neither send that attempt - a second copy, in another mode, should the Retry land - nor settle
-// it superseded - no copy at all should the Retry fail - so it stands down and leaves it pending
-// and unclaimed. It answers the lane, the release of the Retry's send, and the Retry's answer.
 func aRetryStillInFlightWhenTheLaneArrives(
 	t *testing.T,
 ) (queuedMention, func(), <-chan *httptest.ResponseRecorder) {
@@ -305,7 +271,6 @@ func TestAKeyedRepeatSendsTheAttemptAFailedRetryOvertook(t *testing.T) {
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
 		envoyURL: listener.URL, envoyTimeout: 30 * time.Second,
 	})
-	// Only the refreshes this test makes itself run.
 	withMentionClaimRefresh(t, served, time.Hour)
 	published := &recordingOutboxPublisher{}
 	runOutboxBeside(t, deps, published)
@@ -319,8 +284,6 @@ func TestAKeyedRepeatSendsTheAttemptAFailedRetryOvertook(t *testing.T) {
 	comments := "/api/v1/issues/" + issue.Key + "/comments"
 	queued := decodeMentionedComment(t,
 		keyedRequest(t, handler, http.MethodPost, comments, keyed, "alice", "mention-queued")).ID
-	// The process that queued the send stopped writing its claim, so the repeat takes the attempt
-	// over and queues it on this process's lane again.
 	ageQueuedClaims(t, database, served.mentions, model.DeliveryClaimLapse+time.Second)
 	repeat := keyedRequest(t, handler, http.MethodPost, comments, keyed, "alice", "mention-queued")
 	if repeat.Code != http.StatusCreated || !replayed(repeat) {
@@ -367,8 +330,6 @@ func TestTheSweepSendsTheAttemptAFailedRetryOvertookOnceItsClaimLapses(t *testin
 	}
 	lane.listener.allowSends("s1")
 
-	// The process holding the queued send is gone: its attempt is a lease old and nothing has
-	// written its claim since.
 	ageAttempts(t, lane.database, lane.queued)
 	ageQueuedClaims(t, lane.database, lane.served.mentions, model.DeliveryClaimLapse+time.Second)
 	owed, resumed, abandoned, live := mentionAttemptSplit(t, lane.database, lane.queued, "session:s1", 1)
@@ -389,10 +350,6 @@ func TestTheSweepSendsTheAttemptAFailedRetryOvertookOnceItsClaimLapses(t *testin
 	}
 }
 
-// framesOf is what the listener took of the comment whose body is body: how many sends of it
-// reached session, the distinct idempotency keys those sends went under, and how many of them
-// session was actually handed - a send answered as a repeat of a key the recipient's host
-// already holds hands it nothing (dropRepeats).
 func framesOf(listener *mentionListener, session, body string) (sends int, keys []string, handedOver int) {
 	for _, send := range listener.sent() {
 		if !send.is(session, body) {
@@ -409,8 +366,6 @@ func framesOf(listener *mentionListener, session, body string) (sends int, keys 
 	return sends, keys, handedOver
 }
 
-// framesOfTheQueuedComment is framesOf the comment queued behind the stalled send, which every
-// test of this file posts as "second" and mentions s1 in.
 func framesOfTheQueuedComment(listener *mentionListener) (sends int, keys []string, handedOver int) {
 	return framesOf(listener, "s1", "second")
 }
@@ -437,8 +392,6 @@ func TestARetryInAnotherModeThatTimedOutLeavesTheRecipientOneCopy(t *testing.T) 
 	clock := clocktest.New(start)
 	lane := aMentionQueuedOnClock(t, "", clock)
 	lane.listener.dropRepeats()
-	// The Retry's frame reaches s1 and its answer is held until the test moves the server's clock
-	// past the window the listener client gives the call, below.
 	landed, answerRetry := lane.listener.holdAnswer("s1")
 	testcleanup.Add(t, answerRetry)
 	answered := make(chan *httptest.ResponseRecorder, 1)
@@ -448,12 +401,8 @@ func TestARetryInAnotherModeThatTimedOutLeavesTheRecipientOneCopy(t *testing.T) 
 	}()
 	testwait.Receive(t, "the Retry's frame to reach the listener", landed)
 
-	// The lane reaches the attempt that Retry overtook while it is still in flight, so it stands
-	// down and leaves it pending and unclaimed.
 	lane.release()
 	awaitUnclaimedPendingAttempt(t, lane.database, lane.queued, "session:s1")
-	// The clock has not moved since the lane began, so the Retry's call, whose window was armed
-	// before its frame went out, ends one envoy.CallWindow on.
 	window := start.Add(dispatchenvoy.CallWindow)
 	awaitArmedAt(t, clock, "the window of the Retry's call, whose answer the listener holds", window)
 	clock.Set(window)
@@ -465,8 +414,6 @@ func TestARetryInAnotherModeThatTimedOutLeavesTheRecipientOneCopy(t *testing.T) 
 	}
 	answerRetry()
 
-	// Nothing else can send that attempt now: its lane is gone and the Retry failed, so the
-	// delivery sweep owes it.
 	ageAttempts(t, lane.database, lane.queued)
 	if err := lane.served.resumeOwedDeliveries(context.Background()); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
@@ -504,7 +451,6 @@ func TestTheSweepSettlesAnOvertakenAttemptNoSenderSettled(t *testing.T) {
 		t.Fatalf("the Retry = %#v, want its own attempt 2, failed: s1's host refused its send", retried)
 	}
 	lane.listener.allowSends("s1")
-	// s1 answers the frame all the same, which records the reply on attempt 2 and turns it sent.
 	reply := bearerRequest(t, lane.handler, http.MethodPost, "/api/v1/comments/"+lane.queued+"/reply", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 2,
 		"target": "session:s1", "body": "Answered after its send was recorded failed.",

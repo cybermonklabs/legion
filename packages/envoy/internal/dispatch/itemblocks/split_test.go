@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// typed is a block's type and text, what most cases compare.
 type typed struct{ Type, Text string }
 
 func typesAndTexts(t *testing.T, body string, blocks []Block) []typed {
@@ -37,7 +36,6 @@ func TestSplitReadsTopLevelBlocks(t *testing.T) {
 	assertSplit(t, "# Plan\n\nFirst.\n\n- a\n- b\n\n```\ncode\n```", []typed{
 		{"heading", "# Plan"}, {"paragraph", "First."}, {"bullet_list", "- a\n- b"}, {"code_block", "```\ncode\n```"},
 	})
-	// A block the parser places inside its line, after a tab, starts at its line's start.
 	assertSplit(t, "First.\n\n\tcode\n\nLast.\n", []typed{
 		{"paragraph", "First."}, {"code_block", "\tcode"}, {"paragraph", "Last."},
 	})

@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// currentWindowsOf counts the windows of kind an owner holds that the retirement arm reads as
-// current (docs' wholeTextOwner.retire): a vector, and that vector taken at the text the window
-// holds now.
 func currentWindowsOf(t *testing.T, database *store.Store, kind, ownerKey string) int {
 	t.Helper()
 	var current int
@@ -25,8 +22,6 @@ func currentWindowsOf(t *testing.T, database *store.Store, kind, ownerKey string
 	return current
 }
 
-// wholeTextRowsOf counts the whole-text embeddings rows of a message: the one row the release
-// before this one's trigger wrote and its meaning search reads.
 func wholeTextRowsOf(t *testing.T, database *store.Store, messageID string) int {
 	t.Helper()
 	var rows int
@@ -37,9 +32,6 @@ func wholeTextRowsOf(t *testing.T, database *store.Store, messageID string) int 
 	return rows
 }
 
-// reconcileBlockIndexPass runs one pass of the block-index reconciliation - the tick the server
-// runs every docs.BlockIndexReconcileInterval, here called straight so the test waits for
-// nothing - and answers what it did.
 func reconcileBlockIndexPass(t *testing.T, deps Deps) docs.BlockIndexTick {
 	t.Helper()
 	tick, err := deps.Docs.(*docs.Service).ReconcileBlockIndex(context.Background(), docs.BlockIndexCursors{}, nil)
@@ -79,21 +71,12 @@ func TestAWindowedItemKeepsItsWholeTextRowUntilItsWindowIsCurrent(t *testing.T) 
 	windowKind := refs.ItemMessage.WindowKind()
 	owner := refs.ItemMessage.WindowOwnerKey(message.ID)
 
-	// The window first, and stale before the whole-text row exists. The retirement arm deletes a
-	// whole-text row whenever its owner holds one current window, and does not ask whether that
-	// row is embedded, so a run that enqueued the row first would be racing its own queue
-	// against the arm. With no window current, the arm cannot take the row, so what follows is
-	// decided by the queue alone.
 	embedWindowsAs(t, database, embedder, windowKind, owner, angledVector(0.9, 2))
 	processAllPending(t, database, embedder)
 	if current := currentWindowsOf(t, database, windowKind, owner); current != 1 {
 		t.Fatalf("current windows of %s = %d, want the message's one embedded window", owner, current)
 	}
 
-	// A window waiting for its vector: the state every item is in between this build's write and
-	// the queue's pass over it. dead keeps the queue from embedding it again while the retirement
-	// arm is given its chance; the vector it already holds stays, as a stale window's does, so
-	// the newer build still finds the message through it.
 	if _, err := database.Pool.Exec(ctx, `
 		update embeddings set embedded_hash = null, dead = true
 		where kind = $1 and split_part(id, '#', 1) = $2
@@ -104,9 +87,6 @@ func TestAWindowedItemKeepsItsWholeTextRowUntilItsWindowIsCurrent(t *testing.T) 
 		t.Fatalf("current windows of %s = %d after the window was made stale, want none", owner, current)
 	}
 
-	// The row the previous build's trigger wrote for this message, which this build no longer
-	// writes at a write (migration 20261102233628 dropped that trigger): the same call the
-	// trigger made, over the body the message holds.
 	if _, err := database.Pool.Exec(ctx, `
 		select embeddings_enqueue('message', m.id::text, m.body) from messages m where m.id = $1::uuid
 	`, message.ID); err != nil {
@@ -114,8 +94,6 @@ func TestAWindowedItemKeepsItsWholeTextRowUntilItsWindowIsCurrent(t *testing.T) 
 	}
 	processAllPending(t, database, embedder)
 
-	// Two passes of the reconciliation over it, and the row the older build reads is still
-	// there: alive, with its vector and the message's own text.
 	for pass := 1; pass <= 2; pass++ {
 		if tick := reconcileBlockIndexPass(t, deps); tick.Retired != 0 {
 			t.Fatalf("pass %d with no current window retired %d whole-text rows (%+v), want none", pass, tick.Retired, tick)
@@ -134,9 +112,6 @@ func TestAWindowedItemKeepsItsWholeTextRowUntilItsWindowIsCurrent(t *testing.T) 
 			alive, embedded, atItsText, holdsTheBody)
 	}
 
-	// The hit the newer build already serves for the same message, so both builds find it while
-	// the row is there. The query shares no word with the message, so only the meaning leg can
-	// answer it.
 	requireNoKeywordHit(t, handler, "q="+query)
 	response := searchResponse(t, handler, "q="+query)
 	if response.Degraded != "" {
@@ -144,7 +119,6 @@ func TestAWindowedItemKeepsItsWholeTextRowUntilItsWindowIsCurrent(t *testing.T) 
 	}
 	searchHit(t, response, "message", message.ID)
 
-	// Once the window is current again, the first pass after that takes the whole-text row.
 	if _, err := database.Pool.Exec(ctx, `
 		update embeddings set dead = false, embedded_hash = content_hash
 		where kind = $1 and split_part(id, '#', 1) = $2

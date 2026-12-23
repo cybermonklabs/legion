@@ -41,7 +41,6 @@ func main() {
 	}
 }
 
-// run reads the project over the window and writes the reading to standard output.
 func run(project, database, from, to string) error {
 	if project == "" {
 		return errors.New("name the project to read with -project")
@@ -71,8 +70,6 @@ func run(project, database, from, to string) error {
 	if err != nil {
 		return fmt.Errorf("read -database: %w", err)
 	}
-	// pgx scans a timestamptz in the host's zone, and the reading prints its first observations
-	// as they were scanned: scan them in UTC, the zone of the window and of the eval routes.
 	config.AfterConnect = func(_ context.Context, conn *pgx.Conn) error {
 		conn.TypeMap().RegisterType(&pgtype.Type{
 			Name: "timestamptz", OID: pgtype.TimestamptzOID, Codec: &pgtype.TimestamptzCodec{ScanLocation: time.UTC},

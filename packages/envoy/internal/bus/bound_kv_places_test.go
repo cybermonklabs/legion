@@ -15,18 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// kvPlaceBucket and kvPlaceKey are the bucket and the key the KV places' rows make their calls on.
 const (
 	kvPlaceBucket = "envoy_kv_place"
 	kvPlaceKey    = "key"
 )
 
-// kvPlaceClient is a client through a proxy (jetStreamPlaceProxied) with kvPlaceBucket opened on
-// its connection, as the listener opens its buckets (EnsureKeyValue through a JetStream context of
-// the connection whose MaxWait is jetStreamPlaceWait), and kvPlaceKey written in it. Every request
-// of that setup is answered before it returns, so an observer a row subscribes after it
-// (jetStreamPlaceArrivals) sees only the row's own request. config, when not nil, changes the
-// bucket's configuration.
 func kvPlaceClient(t *testing.T, config func(*nats.KeyValueConfig)) (*Client, *testnats.Proxy, KeyValue) {
 	t.Helper()
 	client, proxy := jetStreamPlaceProxied(t)
@@ -200,10 +193,8 @@ func TestBoundedOnAnswersAsBeforeUnderANestedWatch(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		options []ConnectOption
-		// prefix is the subject of the request whose reply the loss row holds.
-		prefix string
-		// read makes the row's read and answers what it read, and whether its wait answered.
-		read func(ctx context.Context, client *Client, kv KeyValue) ([]byte, bool, error)
+		prefix  string
+		read    func(ctx context.Context, client *Client, kv KeyValue) ([]byte, bool, error)
 	}{
 		{"GetLatest inside BoundedOn", nil, jsAPI("DIRECT.GET", stream), func(ctx context.Context, _ *Client, kv KeyValue) ([]byte, bool, error) {
 			latest, answered, err := BoundedOn(ctx, kv, func() (LatestEntry, error) { return kv.GetLatest(key) })

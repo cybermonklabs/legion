@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heldForward is a publisher whose window holds the first forward to subject after the forward
-// has passed its fence and before it is published, until release is closed, as a goroutine the
-// machine did not run holds one: entered is closed once that forward has reached the window.
-// Every other send goes through at once.
 type heldForward struct {
 	*bus.Client
 	subject string
@@ -79,8 +75,6 @@ func TestAForwardStoredAfterItsFenceAndAckWindowIsNotADelivery(t *testing.T) {
 		outbox.scan(ctx, unfenced{})
 	}()
 	testwait.Receive(t, "the forward to the first holder to reach the window", publisher.entered)
-	// The role moves to the next holder while the forward waits, and the forward is stored past
-	// its resolution's fence and acknowledgement window.
 	rig.claim(t, role, second, session.SessionEntry{SelfSubscribed: true})
 	offset.Store(int64(roles.ForwardFenceAge + roleForwardAckTimeout + 10*time.Minute))
 	close(publisher.release)

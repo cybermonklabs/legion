@@ -14,26 +14,17 @@ import (
 )
 
 const (
-	// dispatchFrontDoorURL is the front door's name as an origin: Dispatch's canonical address on
-	// the tailnet, and a served one beside publicOrigin.
 	dispatchFrontDoorURL = "https://example-dispatch.example-tailnet.ts.net"
-	// dispatchServedOrigin is a second address Dispatch serves, on a host Google takes in a
-	// redirect URI, so it serves beside browser sign-in.
 	dispatchServedOrigin = "https://b.example.com"
-	// dispatchFormerOrigin is an address Dispatch served before, which needs no Google callback.
 	dispatchFormerOrigin = "https://old.example.test"
 )
 
-// dispatchFrontDoorPublicOriginArgs is the default fixture, the tailnet inputs and browser
-// sign-in, with publicOrigin beside them: the canonical address a load balancer of the
-// deployment's own serves, and the front door's name a served one.
 func dispatchFrontDoorPublicOriginArgs() *gcp.DispatchArgs {
 	args := dispatchArgs()
 	args.PublicOrigin = dispatchPublicOrigin
 	return args
 }
 
-// editedDispatchArgs is base's fixture with edit applied to it.
 func editedDispatchArgs(base func() *gcp.DispatchArgs, edit func(*gcp.DispatchArgs)) func() *gcp.DispatchArgs {
 	return func() *gcp.DispatchArgs {
 		args := base()
@@ -42,15 +33,10 @@ func editedDispatchArgs(base func() *gcp.DispatchArgs, edit func(*gcp.DispatchAr
 	}
 }
 
-// dispatchArgsWith edits the default Dispatch fixture.
 func dispatchArgsWith(edit func(*gcp.DispatchArgs)) func() *gcp.DispatchArgs {
 	return editedDispatchArgs(dispatchArgs, edit)
 }
 
-// appOriginEnv is the app's envoy-dispatch environment from DISPATCH_SERVER_URL up to
-// DISPATCH_LISTEN_HOST, which follows Dispatch's addresses and its proxy ranges where
-// parentStatusRuleProjects is not set, as in every fixture here, each variable as NAME=value, in the
-// order the pod template lists them.
 func appOriginEnv(t *testing.T, m *pulumitest.Mocks) []string {
 	t.Helper()
 	var lines []string

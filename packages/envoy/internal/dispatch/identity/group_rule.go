@@ -97,8 +97,6 @@ func (r GroupRule) WriteConfirm(ctx context.Context, people auth.PeopleStore, em
 	return people.Confirm(ctx, email, refreshToken)
 }
 
-// providerEmail is the email a federated provider's username carries, the Cognito sign-in pool's
-// `<provider>_<email>` shape, with its ASCII letters lowered (fold.ASCII) and nothing else folded.
 func providerEmail(claims oidc.Claims) (string, bool) {
 	for _, provider := range claims.Providers {
 		if provider == "" {

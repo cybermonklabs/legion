@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// relayNoticeTestIssuedAt is the issue time the rows that build a notice straight give the builder
-// (tooLargeMessage), which reads no clock, so each build of one message is the same bytes.
 const relayNoticeTestIssuedAt int64 = 1_800_000_000_000
 
 // The notice of a frame too large to publish fits its own frame whatever the message it stands for
@@ -109,17 +107,12 @@ func TestATooLargeNoticeNamesEachFieldItCutAndNoOther(t *testing.T) {
 	longOwner := strings.Repeat("o", githubOwnerRunes+1)
 	payloadNames, envelopeNames := jsonFieldNames(relayTooLargePayload{}), jsonFieldNames(contracts.Envelope{})
 	for _, row := range []struct {
-		name string
-		// stored is the subject the stream stored the message on.
+		name   string
 		stored string
 		item   contracts.Envelope
-		// repo is the repository the message names, owner/name, and unread a message that names
-		// one in a way readers disagree on.
 		repo   string
 		unread bool
-		// bare builds the notice under a room one byte smaller than its first build.
-		bare bool
-		// stands is the cut the row's message makes the notice carry differently.
+		bare   bool
 		stands []string
 	}{
 		{"a message held whole", github, message(github, func(item *contracts.Envelope) {
@@ -236,8 +229,6 @@ func TestATooLargeNoticePastItsRoomIsBuiltBareAndABareOnePastItIsRefused(t *test
 	}
 }
 
-// decodeNotice is the notice data encodes (relayTooLargeNotice): its envelope and the payload it
-// carries.
 func decodeNotice(t *testing.T, data []byte) (contracts.Envelope, relayTooLargePayload) {
 	t.Helper()
 	var notice contracts.Envelope
@@ -251,11 +242,6 @@ func decodeNotice(t *testing.T, data []byte) (contracts.Envelope, relayTooLargeP
 	return notice, payload
 }
 
-// wantNoticeCut is the cut the notice of message must carry, judged from the notice itself: the
-// name of each text message holds whose value in the notice differs, the payload's value for the
-// six the payload carries and the envelope's for the role mark and the trace id, in that order.
-// repo is the repository message names, owner/name, and repoUnread a message that names one in a
-// way readers disagree on, which no notice carries.
 func wantNoticeCut(message contracts.Envelope, repo string, repoUnread bool, notice contracts.Envelope, payload relayTooLargePayload) []string {
 	var want []string
 	for _, text := range []struct {
@@ -278,7 +264,6 @@ func wantNoticeCut(message contracts.Envelope, repo string, repoUnread bool, not
 	return want
 }
 
-// jsonFieldNames is the JSON name of each field of v's struct type, as its json tag gives it.
 func jsonFieldNames(v any) map[string]bool {
 	names := map[string]bool{}
 	typ := reflect.TypeOf(v)

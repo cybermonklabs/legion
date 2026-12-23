@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// lastIssueEventPayload reads the payload of the issue's newest event.
 func lastIssueEventPayload(t *testing.T, database *store.Store, key string) map[string]any {
 	t.Helper()
 	var raw []byte
@@ -46,7 +45,7 @@ func TestIssueRepoResolvesThroughParentsThenTheProjectDefault(t *testing.T) {
 	if root.Repo != nil || root.ResolvedRepo == nil || *root.ResolvedRepo != "acme/widgets" {
 		t.Fatalf("root repo=%v resolved=%v, want none and the project default acme/widgets", root.Repo, root.ResolvedRepo)
 	}
-	created := lastIssueEventPayload(t, database, root.Key) // the issue.created the create wrote
+	created := lastIssueEventPayload(t, database, root.Key)
 	if created["repo"] != nil || created["resolved_repo"] != "acme/widgets" {
 		t.Fatalf("issue.created payload repo=%v resolved_repo=%v, want null and acme/widgets", created["repo"], created["resolved_repo"])
 	}
@@ -87,13 +86,10 @@ func TestIssueRepoResolvesThroughParentsThenTheProjectDefault(t *testing.T) {
 	if cleared.Code != http.StatusOK || decodeBody[model.Issue](t, cleared).Repo != nil {
 		t.Fatalf("clear the leaf's own repo: status=%d body=%s", cleared.Code, cleared.Body.String())
 	}
-	payload := lastIssueEventPayload(t, database, leaf.Key) // the issue.updated the clear wrote
+	payload := lastIssueEventPayload(t, database, leaf.Key)
 	if payload["repo"] != nil || payload["resolved_repo"] != "acme/gadgets" {
 		t.Fatalf("issue.updated payload repo=%v resolved_repo=%v, want null and acme/gadgets", payload["repo"], payload["resolved_repo"])
 	}
-	// An issue's own repository is any `owner/name` (INFRA-2543 R3): its project's default,
-	// another project's default, and one no project names are each taken, by the create route
-	// and by the patch route, and each is what the issue then resolves to.
 	createTestProject(t, handler, "OTHER")
 	setDefaultRepository(t, handler, "OTHER", "other/tools")
 	for _, taken := range []struct{ name, repo string }{
@@ -116,7 +112,6 @@ func TestIssueRepoResolvesThroughParentsThenTheProjectDefault(t *testing.T) {
 			t.Fatalf("created issue repo=%v resolved=%v, want its own %s (%s)", issue.Repo, issue.ResolvedRepo, taken.repo, taken.name)
 		}
 	}
-	// A value that is not `owner/name` is refused by both routes, as it was.
 	const notARepo = "not-a-repo"
 	response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+leaf.Key, map[string]any{"repo": notARepo}, "alice")
 	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "INVALID_ISSUE") {
@@ -148,8 +143,6 @@ func TestIssueRepoResolvesToNoneWithoutADefault(t *testing.T) {
 	}
 }
 
-// createChain creates issues under parent, each the parent of the next, and returns their keys:
-// keys[i] is i+1 links below parent.
 func createChain(t *testing.T, handler http.Handler, project, parent string, length int) []string {
 	t.Helper()
 	keys := make([]string, 0, length)
@@ -173,7 +166,7 @@ func TestIssueCreateRefusesAParentPastTheDepthCap(t *testing.T) {
 	createTestProject(t, handler, "CORE")
 	setDefaultRepository(t, handler, "CORE", "acme/widgets")
 	root := decodeBody[model.Issue](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "CORE", "title": "Root", "repo": "acme/gadgets"}, "alice"))
-	keys := append([]string{root.Key}, createChain(t, handler, "CORE", root.Key, parentDepthCap)...) // keys[d] is d links below the root
+	keys := append([]string{root.Key}, createChain(t, handler, "CORE", root.Key, parentDepthCap)...)
 	listed := map[string]displaymodel.IssueSummary{}
 	for _, issue := range decodeBody[[]displaymodel.IssueSummary](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=CORE", nil, "alice")) {
 		listed[issue.Key] = issue
@@ -204,9 +197,9 @@ func TestIssuePatchRefusesAReparentPastTheDepthCap(t *testing.T) {
 	handler := newTestHandler(t)
 	dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "CORE", "name": "Core"}, "alice")
 	top := decodeBody[model.Issue](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "CORE", "title": "Top"}, "alice"))
-	upper := append([]string{top.Key}, createChain(t, handler, "CORE", top.Key, 20)...) // upper[d] is d links below Top
+	upper := append([]string{top.Key}, createChain(t, handler, "CORE", top.Key, 20)...)
 	moved := decodeBody[model.Issue](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "CORE", "title": "Moved", "force": true}, "alice"))
-	createChain(t, handler, "CORE", moved.Key, 12) // Moved's subtree is 12 links deep
+	createChain(t, handler, "CORE", moved.Key, 12)
 	refused := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+moved.Key, map[string]any{"parent": upper[20]}, "alice")
 	if refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), "PARENT_INPUT") || !strings.Contains(refused.Body.String(), "at most 32 links") {
 		t.Fatalf("move a 12-deep subtree 21 links below Top: status=%d body=%s, want 409 PARENT_INPUT naming the 32-link limit", refused.Code, refused.Body.String())
@@ -257,7 +250,7 @@ func TestIssueRepoWalkStopsAtTheDepthCap(t *testing.T) {
 	ctx := context.Background()
 	createTestProject(t, handler, "DEEP")
 	setDefaultRepository(t, handler, "DEEP", "acme/widgets")
-	const length = 2000 // DEEP-1 is the root; DEEP-n is n-1 links below it
+	const length = 2000
 	if _, err := database.Pool.Exec(ctx, `
 		insert into issues (key, project_key, number, title, parent_key, created_by, rank)
 		select 'DEEP-' || n, 'DEEP', n, 'Deep ' || n, case when n = 1 then null else 'DEEP-' || (n - 1) end,
@@ -267,10 +260,6 @@ func TestIssueRepoWalkStopsAtTheDepthCap(t *testing.T) {
 	`, length); err != nil {
 		t.Fatalf("insert a %d-issue chain: %v", length, err)
 	}
-	// The walk's cost is its steps, the rows its recursive term makes (repo_chain): one for each
-	// issue and one per link above it up to the cap, so the issue n links below the root costs
-	// min(n, parentDepthCap)+1 of them. A walk that climbed every chain to its root would make
-	// 2,001,000 here rather than the 65,472 a capped one makes.
 	var steps int
 	if err := database.Pool.QueryRow(ctx, `
 		with recursive subjects as (select i.key from issues i where i.project_key = 'DEEP'),

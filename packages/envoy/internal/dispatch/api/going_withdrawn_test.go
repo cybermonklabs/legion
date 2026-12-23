@@ -1,13 +1,5 @@
 package api
 
-// going_withdrawn_test.go holds R3 of dispatch://INFRA-1523 on the stored frames of an answer run
-// (going_events): once a comment or an issue message whose text a run gave its model is deleted,
-// every read of that run's stream from before the run's ending gives none of its frames, no text
-// and no item among them, and ends on the withdrawal in the place of the run's ending, and a read
-// resumed at or past that ending is written nothing (goingWithdrawal). A run given only posts that
-// stand streams as it did before. The read of the run's own address, dispatch://interaction/<uuid>,
-// answers the frames the stream answers, before the delete and after it (refs' interactionFrames).
-
 import (
 	"context"
 	"encoding/json"
@@ -33,16 +25,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// withdrawnGoingStream is everything the stream writes for a withdrawn run whose ending holds
-// sequence: the withdrawal alone, under that id.
 func withdrawnGoingStream(sequence int) string {
 	return fmt.Sprintf("id: %d\nevent: %s\ndata: {\"code\":%q}\n\n",
 		sequence, contracts.GoingEventError, contracts.GoingErrorAnswerWithdrawn)
 }
 
-// quotingFrames are the frames of an answer that quotes phrase and cites the post it was read
-// from, kind and id: a text frame carrying the post's words, an item frame naming the post, and
-// the end.
 func quotingFrames(kind, id, phrase string) []going.Event {
 	return []going.Event{
 		going.Text("The note says " + phrase + "."),
@@ -51,26 +38,17 @@ func quotingFrames(kind, id, phrase string) []going.Event {
 	}
 }
 
-// quotingStream is what the stream of a run that stored quotingFrames writes, byte for byte: each
-// payload in the key order jsonb stores it in, as TestGoingStreamReplaysStoredFramesAndResumes
-// reads it.
 func quotingStream(kind, id, phrase string) string {
 	return fmt.Sprintf("id: 1\nevent: text\ndata: {\"text\":\"The note says %s.\"}\n\n", phrase) +
 		fmt.Sprintf("id: 2\nevent: item\ndata: {\"id\":%q,\"href\":\"/items/%s\",\"kind\":%q,\"title\":\"Posts an answer reads\"}\n\n", id, id, kind) +
 		"id: 3\nevent: end\ndata: {\"items\":1,\"words\":4}\n\n"
 }
 
-// askQuotingPost asks a question on project whose run searches for phrase, is given the post kind
-// id among the hits with its text, and answers quotingFrames; it waits for the run's ending and
-// answers the run. It fails the test unless the run was given that post's text: what the rows
-// below withdraw is an answer that read the post.
 func askQuotingPost(t *testing.T, rig goingRoutesRig, answerer *fakeAnswerer, project, kind, id, phrase string) askedRun {
 	t.Helper()
 	return askQuotingPostFound(t, rig, answerer, project, phrase, kind, id, phrase)
 }
 
-// askQuotingPostFound is askQuotingPost for a run that searches for searches rather than for
-// phrase: the post kind id must still be among its hits, with phrase in its text.
 func askQuotingPostFound(t *testing.T, rig goingRoutesRig, answerer *fakeAnswerer, project, searches, kind, id, phrase string) askedRun {
 	t.Helper()
 	answerer.searches = searches
@@ -90,8 +68,6 @@ func askQuotingPostFound(t *testing.T, rig goingRoutesRig, answerer *fakeAnswere
 	return run
 }
 
-// readStream reads the whole of one run's stream as alice, resuming after lastEventID when it is
-// not empty, and fails the test on anything but 200.
 func (rig goingRoutesRig) readStream(t *testing.T, id, lastEventID string) string {
 	t.Helper()
 	response := rig.stream(t, id, "alice", lastEventID)
@@ -204,9 +180,6 @@ func TestGoingStreamOfARunGivenOnlyStandingPostsIsUnchanged(t *testing.T) {
 	}
 }
 
-// heldAnswerer is a model that is still writing when the delete commits: it makes the search and
-// the body read a real answer makes, emits first, then waits for release before it emits rest,
-// and says what storing rest answered on stored.
 type heldAnswerer struct {
 	searches string
 	first    going.Event
@@ -301,9 +274,6 @@ func TestGoingRunStillAnsweringAtTheDeleteSlipsNoFramePastIt(t *testing.T) {
 	}
 }
 
-// graphFrameOf is one frame as a graph read of its run answers it (model.GraphFrame): its
-// sequence, its name, and data, its payload's JSON, decoded as that read's JSON decodes a frame's,
-// so two views of one frame compare as decoded values.
 func graphFrameOf(t *testing.T, sequence int, name string, data []byte) model.GraphFrame {
 	t.Helper()
 	frame := model.GraphFrame{Sequence: sequence, Name: name}
@@ -313,8 +283,6 @@ func graphFrameOf(t *testing.T, sequence int, name string, data []byte) model.Gr
 	return frame
 }
 
-// streamedFrames is every frame a run's stream wrote, in the order written, each its id as the
-// sequence, its event as the name and its data decoded as graphFrameOf decodes it.
 func streamedFrames(t *testing.T, stream string) []model.GraphFrame {
 	t.Helper()
 	var frames []model.GraphFrame
@@ -346,9 +314,6 @@ func streamedFrames(t *testing.T, stream string) []model.GraphFrame {
 	return frames
 }
 
-// storedFrames is every frame the run stored, as its going_events rows hold them: the base's
-// goingRig.frames reads them as a reader of the stream does, and each `<sequence> <name> <data>`
-// line it answers is decoded as graphFrameOf decodes a frame.
 func (rig goingRoutesRig) storedFrames(t *testing.T, id string) []model.GraphFrame {
 	t.Helper()
 	lines := goingRig{server: rig.server, database: rig.database}.frames(t, id)
@@ -365,8 +330,6 @@ func (rig goingRoutesRig) storedFrames(t *testing.T, id string) []model.GraphFra
 	return frames
 }
 
-// graphFrames is the frames alice reads at the run's own address, dispatch://interaction/<uuid>,
-// through GET /api/v1/references?from=, which answers them as the node's frames (refs.Node).
 func (rig goingRoutesRig) graphFrames(t *testing.T, id string) []model.GraphFrame {
 	t.Helper()
 	address := "dispatch://" + graphstore.KindInteraction + "/" + id
@@ -377,11 +340,6 @@ func (rig goingRoutesRig) graphFrames(t *testing.T, id string) []model.GraphFram
 	return read.Node.Frames
 }
 
-// requireTheGraphReadAnswersTheStream reads the run's stream from the start as alice, and then the
-// run's own address, and fails unless the address answers exactly the frames the stream wrote: the
-// same sequences, names and data, compared as decoded values. A failure names the first frame the
-// graph read answers past what the stream answers, or the first the stream wrote that the graph
-// read leaves out. It answers the frames the two answer.
 func (rig goingRoutesRig) requireTheGraphReadAnswersTheStream(t *testing.T, id, when string) []model.GraphFrame {
 	t.Helper()
 	streamed := streamedFrames(t, rig.readStream(t, id, ""))
@@ -446,8 +404,6 @@ func TestTheGraphReadOfARunWithdrawnBeforeItsEndingAnswersWhatItsStreamWillAnswe
 	if err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
-	// What a run does before it stores a frame of the text it read: it records the post it is given
-	// (goingBodies), and then stores the frame.
 	given := going.Hit{Kind: "comment", ID: comment.ID}
 	if err := rig.server.recordGoingPosts(ctx, run.ID, []going.Hit{given}, map[string]going.Body{given.Key(): {Passage: body}}); err != nil {
 		t.Fatalf("record the comment as given to run %s: %v", run.ID, err)

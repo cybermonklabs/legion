@@ -80,8 +80,6 @@ func TestTheDisplayEncodingWritesATypedBlockWhole(t *testing.T) {
 	}
 }
 
-// displayEncodingCorpus is every document both corpora hold: the writer's and the display
-// read's own.
 func displayEncodingCorpus(t *testing.T) []string {
 	t.Helper()
 	var paths []string
@@ -95,9 +93,6 @@ func displayEncodingCorpus(t *testing.T) []string {
 	return paths
 }
 
-// fillSchemaDefaults gives every node and mark of tree the attributes the encoding left out, as
-// the browser's schema gives them to a node built with none: the declared default of each
-// attribute the object does not name. It fills only fields the encoding may omit.
 func fillSchemaDefaults(tree *Node) {
 	Walk(tree, func(node *Node) bool {
 		if c, ok := nodeAttrCodecs[node.Type]; ok {

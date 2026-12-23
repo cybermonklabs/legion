@@ -29,8 +29,6 @@ const (
 	ebsVolumeType        = "aws:ebs/volume:Volume"
 	networkInterfaceType = "aws:ec2/networkInterface:NetworkInterface"
 
-	// What the mocks answer for the store: its data volume's id, its interface's address, the
-	// subnet's zone and the default AMI.
 	storeVolumeID  = "vol-0123456789abcdef0"
 	storeAddress   = "10.0.0.10"
 	storeZone      = providerRegion + "a"
@@ -39,9 +37,6 @@ const (
 	storeSeedArn = "arn:aws:secretsmanager:example-region-1:000000000000:secret:example/event-store/nats-seed-AbCdEf"
 )
 
-// newStoreMocks are newMocks with what the store reads back, its volume's id, its interface's
-// address, its log group's ARN and its instance profile's name, and the reads it makes through its
-// aws provider: a subnet's zone, an instance type's architectures and the Amazon Linux parameter.
 func newStoreMocks() *pulumitest.Mocks {
 	m := newMocks()
 	computed := m.Computed
@@ -70,7 +65,6 @@ func newStoreMocks() *pulumitest.Mocks {
 				"supportedArchitectures": resource.NewProperty([]resource.PropertyValue{resource.NewProperty("arm64")}),
 			}, nil
 		case "aws:ssm/getParameter:getParameter":
-			// The provider marks value sensitive and answers the same text as insecureValue.
 			ami := resource.NewProperty(storeLatestAmi + "@" + args.Args["name"].StringValue())
 			return resource.PropertyMap{"name": args.Args["name"], "value": resource.MakeSecret(ami), "insecureValue": ami}, nil
 		}
@@ -79,12 +73,8 @@ func newStoreMocks() *pulumitest.Mocks {
 	return m
 }
 
-// latestArm64Ami is what the mocks answer for the latest Amazon Linux 2023 AMI of arm64: the AMI,
-// with the parameter it was read from, so a test sees which parameter the component read.
 const latestArm64Ami = storeLatestAmi + "@/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64"
 
-// exampleStoreArgs are a store on a named network, admitting Dispatch's group, with its NATS
-// service's group named.
 func exampleStoreArgs() *envoyaws.EventStoreArgs {
 	return &envoyaws.EventStoreArgs{
 		Image:               "example.registry/clickhouse-server@sha256:" + strings.Repeat("1", 64),
@@ -100,7 +90,6 @@ func exampleStoreArgs() *envoyaws.EventStoreArgs {
 	}
 }
 
-// minimalStoreArgs are the inputs aws:EventStore requires and nothing else.
 func minimalStoreArgs() *envoyaws.EventStoreArgs {
 	full := exampleStoreArgs()
 	return &envoyaws.EventStoreArgs{
@@ -108,20 +97,16 @@ func minimalStoreArgs() *envoyaws.EventStoreArgs {
 	}
 }
 
-// storeOutput is one of the store's outputs as the program sees it.
 type storeOutput struct {
 	value  string
 	secret bool
 }
 
-// runStore constructs example-store from args with an aws and a random provider and returns its
-// children by name, its outputs by schema name, and the run's error.
 func runStore(t *testing.T, args *envoyaws.EventStoreArgs) (map[string]pulumitest.Registration, map[string]storeOutput, error) {
 	t.Helper()
 	return runStoreOn(t, newStoreMocks(), args)
 }
 
-// runStoreOn is runStore on the mocks m.
 func runStoreOn(t *testing.T, m *pulumitest.Mocks, args *envoyaws.EventStoreArgs) (map[string]pulumitest.Registration, map[string]storeOutput, error) {
 	t.Helper()
 	outputs := map[string]storeOutput{}
@@ -166,7 +151,6 @@ func mustRunStore(t *testing.T, args *envoyaws.EventStoreArgs) (map[string]pulum
 	return children, outputs
 }
 
-// storeCloudConfig is the cloud-config the instance's user data holds: userDataBase64, gzipped.
 func storeCloudConfig(t *testing.T, children map[string]pulumitest.Registration) string {
 	t.Helper()
 	gzipped, err := base64.StdEncoding.DecodeString(inputsOf(t, children, "example-store-instance")["userDataBase64"].(string))
@@ -244,7 +228,6 @@ func TestEventStoreReplacesItsInstanceAroundTheVolumeAndInterface(t *testing.T) 
 		"subnetId": "example-subnet-a", "securityGroups": []any{"example-store-sg-id"},
 		"description": "The event store example-store", "tags": tags("example-store"),
 	}, inputsOf(t, children, "example-store-eni"))
-	// IMDSv2 alone, one hop: no container on Docker's bridge takes the instance's credentials.
 	require.Equal(t, map[string]any{"httpEndpoint": "enabled", "httpTokens": "required", "httpPutResponseHopLimit": float64(1)},
 		instance["metadataOptions"])
 	require.Equal(t, "example-store-instance-profile-autonamed", instance["iamInstanceProfile"])

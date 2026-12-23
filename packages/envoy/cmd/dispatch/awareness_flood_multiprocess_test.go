@@ -104,8 +104,6 @@ func TestAReaderJoiningDuringALiveAwarenessFloodIsSeenOnTheOtherProcess(t *testi
 	}
 }
 
-// inventedState is the state a flooding tab gives each of the client ids it invents from first:
-// a cursor-sized one, as the tabs of this suite's readers announce.
 func inventedState(first uint64) func(client uint64) string {
 	return func(client uint64) string {
 		return fmt.Sprintf(`{"user":{"name":"invented %d"}}`, client-first)

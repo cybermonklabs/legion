@@ -5,11 +5,8 @@ import (
 	"testing"
 )
 
-// beforeUserThreads is the last migration before user_threads: the five that make, fill and catch
-// it up (0095_user_threads through 0099_user_threads_catch_up) apply after it.
 const beforeUserThreads = 94
 
-// userThread is one person's row for one thread, as the Replies page reads it.
 type userThread struct {
 	kind        string
 	unread      bool
@@ -56,7 +53,6 @@ func TestUserThreadsSeedStartsReadAndTriggersKeepEachRow(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed issue: %v", err)
 	}
-	// A padded, mixed-case author id keys the same person as the read routes' canonicalLogin.
 	comment := insertReturningID(t, store, `
 		insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":" Alice "}', 'Ship it?')
 		returning id::text`)
@@ -108,14 +104,12 @@ func TestUserThreadsSeedStartsReadAndTriggersKeepEachRow(t *testing.T) {
 		}
 	}
 
-	// A session's reply after the migration makes the row unread and names itself.
 	reply := insertReturningID(t, store, `
 		insert into comments (issue_key, author, body, reply_to) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Done.', $1)
 		returning id::text`, comment)
 	if row, _ := readUserThread(t, store, "alice", comment); !row.unread || row.lastReplyID == nil || *row.lastReplyID != reply {
 		t.Fatalf("after a session reply: %+v, want unread naming %s", row, reply)
 	}
-	// Editing it does not bring a row back once read; the person's own reply reads it.
 	insertReturningID(t, store, `
 		insert into comments (issue_key, author, body, reply_to) values ('CORE-1', '{"kind":"user","id":"ALICE\t"}', 'Thanks.', $1)
 		returning id::text`, comment)
@@ -128,7 +122,6 @@ func TestUserThreadsSeedStartsReadAndTriggersKeepEachRow(t *testing.T) {
 	if row, _ := readUserThread(t, store, "alice", comment); row.unread {
 		t.Fatalf("after an edit: %+v, want still read", row)
 	}
-	// A second session reply brings it back.
 	insertReturningID(t, store, `
 		insert into comments (issue_key, author, body, reply_to) values ('CORE-1', '{"kind":"session","id":"s2"}', 'Also.', $1)
 		returning id::text`, comment)
@@ -136,7 +129,6 @@ func TestUserThreadsSeedStartsReadAndTriggersKeepEachRow(t *testing.T) {
 		t.Fatalf("after a second session reply: %+v, want unread", row)
 	}
 
-	// An issue message reply under a reply lands on the thread's root.
 	child := insertReturningID(t, store, `
 		insert into messages (issue_key, author, body, in_reply_to) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Thanks', $1)
 		returning id::text`, message)
@@ -150,7 +142,6 @@ func TestUserThreadsSeedStartsReadAndTriggersKeepEachRow(t *testing.T) {
 		t.Fatalf("a nested message has a row of its own, want only the root")
 	}
 
-	// A session's reply on the answered ask makes it unread; changing the answer reads it.
 	insertReturningID(t, store, `
 		insert into comments (issue_key, author, body, ask_id) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Follow-up.', $1)
 		returning id::text`, ask)
@@ -215,7 +206,6 @@ func TestUserThreadsCatchUpCountsAReplyTheSeedRaced(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed issue: %v", err)
 	}
-	// Alice wrote in the thread before the deploy, so only the seed gives her a row.
 	root := insertReturningID(t, store, `
 		insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Ship it?')
 		returning id::text`)
@@ -233,7 +223,6 @@ func TestUserThreadsCatchUpCountsAReplyTheSeedRaced(t *testing.T) {
 	if _, err := tx.Exec(ctx, string(seed)); err != nil {
 		t.Fatalf("run the seed: %v", err)
 	}
-	// Another connection commits a session's reply while the seed's row is uncommitted.
 	reply := insertReturningID(t, store, `
 		insert into comments (issue_key, author, body, reply_to) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Yes.', $1)
 		returning id::text`, root)
@@ -343,7 +332,6 @@ func TestUserThreadsSeedStopsTheMessageWalkWhereTheTriggerDoes(t *testing.T) {
 	if _, ok := readUserThread(t, store, "alice", chain[1]); !ok {
 		t.Fatalf("the seed did not stop at the root 64 steps up")
 	}
-	// A second message of alice's at the same depth, which the trigger walks, joins that thread.
 	insertReturningID(t, store, `
 		insert into messages (issue_key, author, body, in_reply_to) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Again', $1)
 		returning id::text`, chain[64])

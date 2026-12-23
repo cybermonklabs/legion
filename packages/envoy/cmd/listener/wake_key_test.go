@@ -1,14 +1,5 @@
 package main
 
-// One message to the agent subject of a session with no entry stores one agent wake report: the
-// send route's report, at each of its exits, and the report of each listener's durable that
-// decides the message take one key, made of the session and the message's dedupe key, which the
-// copy the stream holds, each repeat of its send under the same idempotency key and the copy
-// Dispatch queues for a send answered 404 all carry, and the stream keeps the first report under
-// that key and drops every later one as a duplicate. Each row reads what the stream stores
-// (readStored), never only what a core subscription hears: a core subscriber is handed every
-// publish, one the stream drops as a duplicate among them.
-
 import (
 	"encoding/json"
 	"maps"
@@ -30,17 +21,10 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// agentWakeKeyOf is the key an agent wake report of sessionID takes for the message whose dedupe
-// key is dedupeKey: its stream message id and its dedupe key, legion.wake.agent.<session>.<dedupe
-// key>. It is written out here rather than read from the listener, so a listener that names the
-// report another way fails the rows.
 func agentWakeKeyOf(sessionID, dedupeKey string) string {
 	return "legion.wake.agent." + sessionID + "." + dedupeKey
 }
 
-// underNewIdempotencyKey is fields, a send's body fields, with a new idempotency key, and the
-// dedupe key the send's envelope carries for target under that key (contracts.AgentSendDedupeKey),
-// which the copy the send stores, each repeat of it and the copy Dispatch queues for it carry too.
 func underNewIdempotencyKey(target string, fields map[string]any) (map[string]any, string) {
 	key := uuid.NewString()
 	keyed := map[string]any{"idempotency_key": key}
@@ -48,10 +32,6 @@ func underNewIdempotencyKey(target string, fields map[string]any) (map[string]an
 	return keyed, contracts.AgentSendDedupeKey(target, key)
 }
 
-// dispatchSendRequest is Dispatch's send of text to target under the idempotency key key, as
-// internal/dispatch/envoy's Client.Send makes it: source dispatch and no source session, on
-// Dispatch's verified principal (wakeRowPrincipal), the one caller whose send may carry that
-// source (dispatchFieldRefusal).
 func dispatchSendRequest(t *testing.T, target, key, text string) *http.Request {
 	t.Helper()
 	request := postJSON("/v1/messages/send", messageJSON(t, map[string]any{
@@ -60,10 +40,6 @@ func dispatchSendRequest(t *testing.T, target, key, text string) *http.Request {
 	return request.WithContext(withVerifiedPrincipal(request.Context(), wakeRowPrincipal))
 }
 
-// requireOneKeyedWake fails the test unless copies, the copies of the wake reports the stream holds
-// for one session or role (storedWakeCopies), are one report on the shared wake subject stored
-// under key as its stream message id and its dedupe key, with the event id keyedEventID makes of
-// key.
 func requireOneKeyedWake(t *testing.T, what string, copies map[string][]wakeCopy, key string) {
 	t.Helper()
 	wakes := copies[bus.LegionWakeTopic]
@@ -77,10 +53,6 @@ func requireOneKeyedWake(t *testing.T, what string, copies map[string][]wakeCopy
 	}
 }
 
-// requireNoStoredWake fails the test when the stream holds a wake report of kind naming name on
-// any wake subject (storedWakeCopies). A route raises a report before it answers
-// (wakeReporter.report), so once reporter holds none in flight (awaitNoWakeInFlight) a report the
-// route raised is stored or was never raised.
 func requireNoStoredWake(t *testing.T, what string, reporter *wakeReporter, client *bus.Client, kind, name string) {
 	t.Helper()
 	awaitNoWakeInFlight(t, reporter)
@@ -89,10 +61,6 @@ func requireNoStoredWake(t *testing.T, what string, reporter *wakeReporter, clie
 	}
 }
 
-// heardWakeIDs waits on wakes, a core subscription of bus.LegionWakeTopic, for n publishes of a wake
-// report of kind naming name, passing over every other, and returns the stream message id each was
-// published under, in the order they arrived. It reads the reports the producers made; how many
-// the stream keeps is storedWakeCopies's to say.
 func heardWakeIDs(t *testing.T, wakes *natsgo.Subscription, kind, name string, n int) []string {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -109,17 +77,11 @@ func heardWakeIDs(t *testing.T, wakes *natsgo.Subscription, kind, name string, n
 	return ids
 }
 
-// newWakeKeyRig is a senderLimitRig on the package's shared server whose listener client, routes
-// and delivery configuration hold their bounds to the give-up (holdWakeKeyRig).
 func newWakeKeyRig(t *testing.T) *senderLimitRig {
 	t.Helper()
 	return holdWakeKeyRig(t, newSenderLimitRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t))))
 }
 
-// holdWakeKeyRig holds rig's routes and its delivery configuration to the give-up
-// (heldToTheGiveUp), as TestSenderLimitCost's rig is held, so no answer a row reads and no wake
-// report the durable stores (storeAgentWake) ends at a bound on the machine's clock. The rig's
-// reporter is held so already (newRigWakeReporter).
 func holdWakeKeyRig(t *testing.T, rig *senderLimitRig) *senderLimitRig {
 	t.Helper()
 	budgetsUntilTheDeadline(t, rig.deps)
@@ -128,7 +90,6 @@ func holdWakeKeyRig(t *testing.T, rig *senderLimitRig) *senderLimitRig {
 	return rig
 }
 
-// storedCopyOn is the message the stream holds last on sessionID's agent subject, and its envelope.
 func storedCopyOn(t *testing.T, client *bus.Client, sessionID string) (bus.StoredMessage, contracts.Envelope) {
 	t.Helper()
 	subject := contracts.LegacyAgentSubject(sessionID)
@@ -143,11 +104,6 @@ func storedCopyOn(t *testing.T, client *bus.Client, sessionID string) (bus.Store
 	return stored, item
 }
 
-// sendTwiceUnderOneKey sends target a message from first and then one from repeat under the same
-// new idempotency key, through rig's routes, and returns both answers, the first stored and the
-// second a duplicate of it, and the dedupe key both envelopes carry (underNewIdempotencyKey). Each
-// send raises its wake report before it answers, so both reports have gone out once the reporter
-// holds none in flight.
 func sendTwiceUnderOneKey(t *testing.T, rig *senderLimitRig, first, repeat, target string) (limitedAnswer, limitedAnswer, string) {
 	t.Helper()
 	fields, dedupeKey := underNewIdempotencyKey(target, nil)
@@ -184,9 +140,6 @@ func TestAnAgentWakeIsKeyedOnTheMessagesDedupeKey(t *testing.T) {
 	key := agentWakeKeyOf(target, dedupeKey)
 	awaitNoWakeInFlight(t, rig.deps.wakes)
 
-	// The durable's handler is handed the stored message as the stream holds it, with no
-	// metadata, so it decides it at once (noRecordAgentDelivery) and stores its report before it
-	// returns (reportNoRecordWake).
 	durable := durableTestHandler(t, *rig.deps.delivery)
 	durable(&natsgo.Msg{Subject: stored.Subject, Data: stored.Data})
 	if reports := deliveryRecords(t, rig.harness.logs.String(), "listener agent wake reported"); len(reports) != 1 ||
@@ -213,7 +166,6 @@ func TestAnAgentWakeIsKeyedOnTheMessagesDedupeKey(t *testing.T) {
 func TestARepeatedSendToAStoppedSessionStoresOneWake(t *testing.T) {
 	t.Parallel()
 	rig := newWakeKeyRig(t)
-	// The rows run one after the other: each reads the rig's one subscription of the wake topic.
 	for _, tc := range []struct {
 		name          string
 		first, repeat string
@@ -241,11 +193,6 @@ func TestARepeatedSendToAStoppedSessionStoresOneWake(t *testing.T) {
 		})
 	}
 
-	// This row's server is its own, as its grant is: the listener's user may do everything but
-	// read a stored message of the notification stream. The first send reads nothing back. The
-	// repeat's duplicate verdict names the first send's copy, whose read the server refuses, so the
-	// route answers the repeat 503 having read no copy, and raises its wake all the same. The
-	// stream is read once the server grants the read again.
 	t.Run("a repeat whose read of the stored copy fails", func(t *testing.T) {
 		const sender, target = "ses_repeat_wake_unread_sender", "ses_repeat_wake_unread_target"
 		server, uri := testnats.StartConfig(t, listenerGrant("$JS.API.STREAM.MSG.GET."+bus.Stream), []string{"-js"}, false)
@@ -292,11 +239,8 @@ func TestASendAnsweredNotFoundAndDispatchsQueuedCopyStoreOneWake(t *testing.T) {
 	t.Parallel()
 	rig := newWakeCopiesRig(t)
 	const text = "a message for an agent no listener knows"
-	// The rows run one after the other on one rig; each reads the wakes of a session of its own.
 	for _, tc := range []struct {
-		name string
-		// project is the project the session's registry entry names, and "" for a session the
-		// registry holds no entry for, whose wake goes on the shared subject alone.
+		name    string
 		project string
 	}{
 		{"a session whose registry entry names a project", wakeRowProject},
@@ -335,9 +279,6 @@ func TestASendAnsweredNotFoundAndDispatchsQueuedCopyStoreOneWake(t *testing.T) {
 			if err != nil || ack.Duplicate {
 				t.Fatalf("queue Dispatch's copy %s on %s: %+v, %v; want it stored as a new message", queued.EventID, queued.Topic, ack, err)
 			}
-			// The durable's handler is handed the copy as the stream holds it, with no metadata, so
-			// it decides it at once (noRecordAgentDelivery) and stores its report before it returns
-			// (reportNoRecordWake), whose line names the copy's own event id.
 			handFollowedMessage(t, rig.harness.client, durableTestHandler(t, rig.cfg()), ack.Sequence)
 			if reports := deliveryRecords(t, rig.harness.logs.String(), "listener agent wake reported"); !slices.ContainsFunc(reports, func(r deliveryRecord) bool {
 				return r.SessionID == target && r.EventID == queued.EventID
@@ -419,9 +360,6 @@ func TestEachExitOfTheSendRouteWakesAsToday(t *testing.T) {
 		rig.requireCount(t, sender, false)
 	})
 
-	// The server refuses the listener's publish of the message under its grant, which leaves the
-	// target's agent subject out: the route answers 403 publish_denied, the stream holds no copy,
-	// and the wake, which the rig's reporter publishes on the wake topic the grant keeps, is stored.
 	t.Run("a refusal of the publish wakes under the request's dedupe key and costs one", func(t *testing.T) {
 		const sender, target = "ses_exit_denied", "ses_exit_denied_target"
 		_, uri := testnats.StartConfig(t, listenerGrant(contracts.LegacyAgentSubject(target)), []string{"-js"}, false)
@@ -490,11 +428,6 @@ func TestEachExitOfTheSendRouteWakesAsToday(t *testing.T) {
 		rig.requireCount(t, other, true)
 	})
 
-	// Dispatch sends these, as only Dispatch may mark a send with its role or a keep time
-	// (dispatchFieldRefusal), and the sender limit counts no Dispatch send, so they cost nothing
-	// whatever they raise. The targets register through the routes of a machine whose listener is
-	// gone and claim their roles there, as TestAMarkedSendToAHolderThatIsNotLiveIsKept's do; the
-	// live row runs before the session clock moves past the live window, and the others after it.
 	t.Run("a role-marked send with keep_for raises no agent wake", func(t *testing.T) {
 		marked := newCrashRig(t)
 		marked.deps.wakes = newRigWakeReporter(t, marked.url)
@@ -537,8 +470,6 @@ func TestEachExitOfTheSendRouteWakesAsToday(t *testing.T) {
 			t.Fatalf("the marked send to the unresponsive %s = %d %s (%v), want 202 kept", away, keeping.Code, keeping.Body.String(), err)
 		}
 		requireNoStoredWake(t, "the kept marked send", marked.deps.wakes, client, wakeKindAgent, away)
-		// The route's role wake is one report for each publish: a key of its own, which is its
-		// stream message id, and not the sweep's key of the role's interval (sweptRoleWakeID).
 		roleWakes := storedWakeCopies(t, client, wakeKindRole, awayRole)[bus.LegionWakeTopic]
 		if len(roleWakes) != 1 {
 			t.Fatalf("the stream holds the role wake reports %v naming %s, want the kept send's one", roleWakes, awayRole)

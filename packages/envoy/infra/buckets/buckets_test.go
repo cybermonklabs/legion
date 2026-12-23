@@ -28,9 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// world is what the fake kubectl and ssh answer: the pods the API lists, each node's runtime list
-// (or the error reading it), and each host query's output, this machine's (--this-machine, run
-// through sh) under the key here. hostAnswers is consumed in order, one answer a query.
 type world struct {
 	pods        string
 	nodes       string
@@ -38,15 +35,12 @@ type world struct {
 	runningErr  map[string]error
 	hostAnswers map[string][]string
 	hostErr     map[string]error
-	// hang names the programs ("kubectl", or the ssh program) whose calls never answer until
-	// their context ends, as a connected request that stops answering does.
-	hang  map[string]bool
-	calls []string
+	hang        map[string]bool
+	calls       []string
 }
 
 const noPods = `{"items":[]}`
 
-// here is the key of world's answers to the host query --this-machine runs through sh.
 const here = "this machine"
 
 func clean(processes int) string {
@@ -140,7 +134,6 @@ func podJSON(namespace, name, uid, node, container string, terminated bool) stri
 		name, namespace, uid, node, container, container, state)
 }
 
-// server starts a NATS server of the test's own and returns its URL and a JetStream context on it.
 func server(t *testing.T) (string, natsgo.JetStreamContext) {
 	t.Helper()
 	_, uri := testnats.Start(t)
@@ -163,8 +156,6 @@ func created(t *testing.T, js natsgo.JetStreamContext, bucket string) time.Time 
 	return streamOf(t, js, bucket).Created
 }
 
-// brokenStdout is a stdout that takes remaining writes and refuses each after them, as a closed
-// pipe does.
 type brokenStdout struct {
 	remaining int
 }
@@ -322,8 +313,6 @@ func TestFirstDeploymentProvesOnlyAServerNoWriterReached(t *testing.T) {
 	}
 }
 
-// makeBuckets creates each of buckets with its copied configuration, as `envoy-infra buckets
-// create` makes it.
 func makeBuckets(t *testing.T, js natsgo.JetStreamContext, buckets ...string) {
 	t.Helper()
 	for _, bucket := range buckets {
@@ -334,7 +323,6 @@ func makeBuckets(t *testing.T, js natsgo.JetStreamContext, buckets ...string) {
 	}
 }
 
-// bucketFlags is each of buckets as a --bucket flag.
 func bucketFlags(buckets ...string) []string {
 	var flags []string
 	for _, bucket := range buckets {
@@ -441,17 +429,12 @@ func TestTheCommandNeedsAnInventory(t *testing.T) {
 	if code != 2 || !strings.Contains(stderr, "legion_agents is no bucket a listener copies") {
 		t.Fatalf("check of a bucket no listener copies = %d: %s", code, stderr)
 	}
-	// --this-machine names a place: the run goes on to connect, and fails there, at a closed port.
 	code, _, stderr = runCommand(t, &world{}, nil, "check", "--nats", "nats://127.0.0.1:1", "--this-machine")
 	if code != 1 || !strings.Contains(stderr, "connect to nats://127.0.0.1:1") {
 		t.Fatalf("check --this-machine = %d, want past the inventory check and refused at the connect: %s", code, stderr)
 	}
 }
 
-// fixtureSecret is a credential a test hands the command: random, so no literal of the source reads
-// as one and no word of it is on a line for any other reason, and tag names it in a failure. Its "+"
-// is no host name character, so a host read from it fails its lookup at once: Go's resolver refuses
-// a name that is no domain name before it asks DNS.
 func fixtureSecret(tag string) string {
 	return tag + "+" + rand.Text()
 }
@@ -640,9 +623,6 @@ func TestAUserGrantedOnlyTheCommandsInboxRunsIt(t *testing.T) {
 	}
 }
 
-// grantConfig is the authorization of a server whose one restricted user, the nkey user public, may
-// publish only to publish and subscribe only to subscribe, and whose users unrestricted, each an
-// nkey user's public key, may do anything, as the hub's users are rendered (core.Authorization).
 func grantConfig(t *testing.T, public string, publish, subscribe []string, unrestricted ...string) string {
 	t.Helper()
 	users := []core.User{{Name: "granted", NKey: public, Publish: &core.Rules{Allow: publish}, Subscribe: &core.Rules{Allow: subscribe}}}
@@ -673,8 +653,6 @@ func grantConfig(t *testing.T, public string, publish, subscribe []string, unres
 // granted its own inbox alone is refused.
 func TestAUserGrantedExactlyTheCommandsGrantRunsEveryStep(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
-	// A control's refused create or read is sent again until refusalWait (untilGranted): a second
-	// here, not 180.
 	shortenRefusalWait(t, time.Second, 100*time.Millisecond)
 	publish, subscribe := Grant()
 	withInventory := func(args ...string) []string {
@@ -696,8 +674,6 @@ func TestAUserGrantedExactlyTheCommandsGrantRunsEveryStep(t *testing.T) {
 		code, stdout, stderr := runCommand(t, w, nil, withInventory(append(append([]string{}, args...), "--nats", uri)...)...)
 		return code, stdout + stderr
 	}
-	// sent is each $JS.API and $JS.SNAPSHOT subject the granted user published to in the run of
-	// every step, as the operator's watch saw it.
 	var sent []string
 	t.Run("every step with the whole grant", func(t *testing.T) {
 		seed, public := testnats.User(t)
@@ -731,8 +707,6 @@ func TestAUserGrantedExactlyTheCommandsGrantRunsEveryStep(t *testing.T) {
 		step("check", "--first-deployment")
 		step("create")
 		step("check")
-		// The restore after check: the operator takes each copied bucket's snapshot and deletes the
-		// bucket, and the granted user restores it.
 		operatorJS, err := watcher.JetStream()
 		if err != nil {
 			t.Fatalf("the operator's jetstream: %v", err)
@@ -840,8 +814,6 @@ func TestTheHostQuerySeesARealWriterProcessUnderEachOfItsNamesUntilItEnds(t *tes
 	}
 }
 
-// startStandIn runs a copy of sleep named name for the test's length, a stand-in for a writer the
-// host query reads by name, and returns it.
 func startStandIn(t *testing.T, name string) *exec.Cmd {
 	t.Helper()
 	sleep, err := exec.LookPath("sleep")
@@ -864,7 +836,6 @@ func startStandIn(t *testing.T, name string) *exec.Cmd {
 	return process
 }
 
-// localSSH is a program taking ssh's arguments that runs the remote command here.
 func localSSH(t *testing.T) string {
 	t.Helper()
 	ssh := filepath.Join(t.TempDir(), "local-ssh")
@@ -874,15 +845,11 @@ func localSSH(t *testing.T) string {
 	return ssh
 }
 
-// running reports whether process still runs under name (its /proc/<pid>/comm).
 func running(process *exec.Cmd, name string) bool {
 	comm, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", process.Process.Pid))
 	return err == nil && strings.TrimSpace(string(comm)) == name[:min(len(name), 15)]
 }
 
-// ownProcesses is a Runner that runs the real host query here (execRunner, through localSSH) and
-// drops every writer line but those of the processes own names: this machine may run writers of its
-// own (a dev box runs listeners), and a test judges only the stand-ins it started.
 func ownProcesses(own func() []*exec.Cmd) Runner {
 	return func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		out, err := execRunner(ctx, name, args...)
@@ -1026,11 +993,6 @@ func TestBestEffortCheckHoldsNothingThroughARestoreUntilTheServerSideHoldLands(t
 	}
 }
 
-// listenerUsers is the authorization of a hub with two users: a listener's, the nkey user the hub
-// renders for the in-cluster gke listener, holding exactly core.ListenerHostPermissions("gke"); and
-// a watcher, which a client presenting no credential becomes and which may do anything, so the test
-// reads streams and stream requests through it. It returns the authorization and the listener
-// user's seed.
 func listenerUsers(t *testing.T) (config, seed string) {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -1038,8 +1000,6 @@ func listenerUsers(t *testing.T) (config, seed string) {
 	return gkeUsers(t, public, watcher), seed
 }
 
-// listenerUserServer starts a NATS server with listenerUsers' users, and returns it, its URL and
-// the listener user's seed.
 func listenerUserServer(t *testing.T) (server *testnats.Server, uri, seed string) {
 	t.Helper()
 	config, seed := listenerUsers(t)
@@ -1047,7 +1007,6 @@ func listenerUserServer(t *testing.T) (server *testnats.Server, uri, seed string
 	return server, uri, seed
 }
 
-// jetStream opens the watcher's JetStream on uri (listenerUserServer), or on a server with no users.
 func jetStream(t *testing.T, uri string) (*natsgo.Conn, natsgo.JetStreamContext) {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
@@ -1059,16 +1018,12 @@ func jetStream(t *testing.T, uri string) (*natsgo.Conn, natsgo.JetStreamContext)
 	return conn, js
 }
 
-// streamRequests records each request of a stream's JetStream API ($JS.API.STREAM.<verb>.<stream>)
-// as it reaches the server.
 type streamRequests struct {
 	server *testnats.Server
 	conn   *natsgo.Conn
 	sub    *natsgo.Subscription
 }
 
-// watchStreamRequests records the stream requests that reach server, through conn, a connection
-// to it.
 func watchStreamRequests(t *testing.T, server *testnats.Server, conn *natsgo.Conn) *streamRequests {
 	t.Helper()
 	sub, err := conn.SubscribeSync("$JS.API.STREAM.>")
@@ -1081,20 +1036,8 @@ func watchStreamRequests(t *testing.T, server *testnats.Server, conn *natsgo.Con
 	return &streamRequests{server: server, conn: conn, sub: sub}
 }
 
-// runConnection begins the name of each connection the command makes (bus.WithName in buckets.go).
 const runConnection = "envoy-infra-buckets"
 
-// take returns each request since the last take, as <verb>.<stream> in the order they came, but
-// those of the notification stream, whose info every connect reads (bus.Connect), and a racer's own
-// (racerInbox).
-//
-// The run's answer does not order its requests here. nats-server v2.15.1 hands a JetStream API
-// request to a pool of workers (apiDispatch, jetstream_api.go 1011-1029) while it matches the
-// request's subscriptions, and only then queues the watch's copy (processMsgResults, client.go
-// 5447), so the run can have its answer, and end, first. The server's read loop of a connection
-// queues every copy of what the connection sent before it reads the connection's end, which it
-// records as "Client Closed". So take waits until the server has so recorded each connection a
-// run made; the flush, a round trip after that, then leaves each of the run's requests queued here.
 func (r *streamRequests) take(t *testing.T) []string {
 	t.Helper()
 	testwait.Until(t, "the server to read the end of each connection a run of the command made", func() (string, bool) {
@@ -1140,8 +1083,6 @@ func (r *streamRequests) take(t *testing.T) []string {
 // token, and so does a connect failure that prints --nats as it was given.
 func TestNoLineTheCommandWritesCarriesTheURLsCredential(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
-	// No nkey seed, from either variable: the run connects with the URL's userinfo alone. t.Setenv
-	// puts each back when the test ends.
 	for _, name := range []string{"NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE"} {
 		t.Setenv(name, "")
 		if err := os.Unsetenv(name); err != nil {
@@ -1259,7 +1200,7 @@ func TestCreateMakesTheCopiedBucketsAtTheDeploymentsCopies(t *testing.T) {
 	_, js := jetStream(t, uri)
 	for _, step := range []struct {
 		name     string
-		replicas string // ENVOY_NATS_REPLICAS
+		replicas string
 		args     []string
 		buckets  []string
 		copies   int
@@ -1306,8 +1247,6 @@ func TestABucketNamedTwiceIsOneBucket(t *testing.T) {
 	if code != 0 || stdout != "created "+bus.SessionBucket+" (1 copies)"+uncertainCreateSuffix || strings.Count(stderr, "break-glass: operator op creates") != 1 {
 		t.Fatalf("create --break-glass with %s named twice = %d, want it created and logged once\n%s%s", bus.SessionBucket, code, stdout, stderr)
 	}
-	// The run's read, the create's own lookup, the create, the lookup after it and the handle open,
-	// once each.
 	if got, want := requests.take(t), []string{"INFO." + stream, "INFO." + stream, "CREATE." + stream, "INFO." + stream, "INFO." + stream}; !slices.Equal(got, want) {
 		t.Fatalf("create --break-glass with %s named twice sent %v, want %v", bus.SessionBucket, got, want)
 	}

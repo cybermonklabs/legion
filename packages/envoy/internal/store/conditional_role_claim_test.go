@@ -1,7 +1,3 @@
-// A conditional claim's precondition is weighed twice: once on the claim this call reads, and
-// again by the conditional write itself. These cases force the second one, the race the
-// precondition exists for, by landing another claim between the read and the write.
-
 package store
 
 import (
@@ -14,12 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// racingUpdateKeyValue runs a hook before the first conditional update reaches the bucket, so
-// the claim that update is conditional on can be moved under it. The hook's own writes go
-// through this wrapper too and are neither hooked again nor counted: updates counts the writes
-// of the call under test, and a claim the hook makes writes with the revision it read, so an
-// update of its own (SetRoleWithPrevious). The update itself is the real one: the loss it suffers
-// is the server's, not one this wrapper invented.
 type racingUpdateKeyValue struct {
 	natsgo.KeyValue
 
@@ -41,9 +31,6 @@ func (kv *racingUpdateKeyValue) Update(key string, value []byte, revision uint64
 	return kv.KeyValue.Update(key, value, revision)
 }
 
-// raceConditionalClaim seeds role for seed, hands the claimant the revision it reads, and lands
-// winner's claim between that read and the conditional write. It returns the claim's error and
-// the revision the claimant required.
 func raceConditionalClaim(t *testing.T, role, seed, winner, claimant string) (*Registry, error, uint64) {
 	t.Helper()
 	reg, _, _, _ := clockedColdRegistry(t)

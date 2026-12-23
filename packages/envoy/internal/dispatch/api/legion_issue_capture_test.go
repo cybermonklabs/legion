@@ -15,20 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// a-c-real-state: GET /api/v1/issues/{key}/legion against a real daemon's state. The test reads a
-// capture of one daemon's GET /legion/v1/state, which LEGION_STATE_CAPTURE names: `legion state
-// --json --operator-token-file <file> > "$TMPDIR/state.json"` writes the state as the daemon
-// LEGION_DAEMON_URL names serves it, read with the operator's bearer, since the route answers no
-// caller without a credential of the daemon (daemon API contract entry 20261130025255). The test
-// serves the capture's bytes unchanged as the project's daemon, lets the base's own whole read
-// record it, and holds the route's answer for every issue of the file to the file's own record of
-// that issue. CI has no capture, so the test skips there (packages/envoy/scripts/database-skips.sh
-// names it in EXPECTED_SKIPS); it has no build tag, so the race build still compiles it.
-
-// capturedState is the part of a daemon's state the comparison reads, decoded from the capture in
-// the daemon's own wire shape (packages/daemon/internal/api/state.go's State, Issue, ClaimView,
-// SlotView, WaitingLineView and WaitingOnView; packages/contracts/fixtures/daemon-api/state.json),
-// never through Dispatch's decode of it (legion.State), which is what the comparison checks.
 type capturedState struct {
 	Admission *struct {
 		Blocked []struct {
@@ -39,12 +25,10 @@ type capturedState struct {
 	Issues map[string]capturedIssue `json:"issues"`
 }
 
-// capturedClaim is a role's claim, in the one field compared: where it is in its life.
 type capturedClaim struct {
 	State string `json:"state"`
 }
 
-// capturedIssue is one issue of the capture in the fields compared.
 type capturedIssue struct {
 	Phase     string         `json:"phase"`
 	Architect *capturedClaim `json:"architect"`
@@ -61,15 +45,11 @@ type capturedIssue struct {
 	WaitingOn json.RawMessage `json:"waitingOn"`
 }
 
-// captureDisagreements reports each way the route disagrees with the capture, naming the issue. A
-// defect that makes every issue disagree would print some thousands of lines, so the first
-// captureDisagreementsShown are printed and the rest counted.
 type captureDisagreements struct {
 	t     *testing.T
 	count int
 }
 
-// captureDisagreementsShown is how many disagreements are printed in full.
 const captureDisagreementsShown = 50
 
 func (d *captureDisagreements) add(format string, args ...any) {
@@ -80,7 +60,6 @@ func (d *captureDisagreements) add(format string, args ...any) {
 	}
 }
 
-// done reports how many disagreements were not printed.
 func (d *captureDisagreements) done() {
 	d.t.Helper()
 	if d.count > captureDisagreementsShown {
@@ -88,9 +67,6 @@ func (d *captureDisagreements) done() {
 	}
 }
 
-// capturedProject is the one project every key of the capture names, the prefix before its first
-// `-`: a daemon keeps the records of its own project only, so a capture of two is no one daemon's
-// state.
 func capturedProject(t *testing.T, keys []string) string {
 	t.Helper()
 	projects := map[string]int{}
@@ -107,7 +83,6 @@ func capturedProject(t *testing.T, keys []string) string {
 	return slices.Collect(maps.Keys(projects))[0]
 }
 
-// capturedJSON is raw decoded, or nil for a member the daemon left out or sent null.
 func capturedJSON(raw json.RawMessage) (any, error) {
 	if len(raw) == 0 {
 		return nil, nil
@@ -117,10 +92,6 @@ func capturedJSON(raw json.RawMessage) (any, error) {
 	return value, err
 }
 
-// compareCapturedIssue holds key's answer to the capture's record of it, C-1 to C-6. C-6 compares
-// the answer's waiting_on with the capture's waitingOn through the seven members the answer names
-// (answerWaitOf): the capture's gateVersion with the answer's gate_version, and so on, and no
-// member of another name.
 func compareCapturedIssue(report *captureDisagreements, key string, issue capturedIssue, blockedBy []string, answer wireLegionIssue) {
 	report.t.Helper()
 	if !answer.Configured {
@@ -134,8 +105,6 @@ func compareCapturedIssue(report *captureDisagreements, key string, issue captur
 	if state.Phase != issue.Phase {
 		report.add("C-1 %s: the phase is %q, want the capture's %q", key, state.Phase, issue.Phase)
 	}
-	// A claim whose state is empty is no claim: the daemon writes PhaseView.Claim's zero value for
-	// a role that has a phase row and no claim row.
 	want := []string{}
 	if issue.Architect != nil && issue.Architect.State != "" {
 		want = append(want, "architect="+issue.Architect.State)
@@ -222,8 +191,6 @@ func TestTheLegionReadMatchesACapturedDaemonState(t *testing.T) {
 
 	handler, database := newTestHandlerWithStore(t)
 	seedLegionProjects(t, handler, project)
-	// Every captured key as a Dispatch issue, in one statement, with the columns
-	// seedLegionIssue writes.
 	legionExec(t, database, `
 		insert into issues (key, project_key, number, title, status, rank, priority, parent_key, created_by)
 		select captured.key, $2, split_part(captured.key, '-', 2)::int, 'The captured issue ' || captured.key,
@@ -283,7 +250,6 @@ func TestTheLegionReadMatchesACapturedDaemonState(t *testing.T) {
 		}
 		compareCapturedIssue(report, key, issue, blockedBy, answer)
 	}
-	// C-7: one board answer, each card of which agrees with its issue's answer.
 	cards := 0
 	for _, column := range legionBoardOf(t, handler, project).Columns {
 		for _, card := range column.Cards {

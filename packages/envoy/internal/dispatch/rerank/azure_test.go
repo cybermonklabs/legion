@@ -28,8 +28,6 @@ type staticTokens struct {
 
 func (s staticTokens) Token(context.Context) (string, error) { return s.token, s.err }
 
-// contextTokens signs in only when the caller's context carries signInKey, so a client that
-// signs in with any other context fails.
 type contextTokens struct{}
 
 type signInKey struct{}
@@ -41,8 +39,6 @@ func (contextTokens) Token(ctx context.Context) (string, error) {
 	return testToken, nil
 }
 
-// testAzureClient builds an AzureClient against server, signed in with testToken unless cfg sets
-// its own token source.
 func testAzureClient(t *testing.T, server *httptest.Server, cfg AzureConfig) *AzureClient {
 	t.Helper()
 	cfg.Endpoint = server.URL
@@ -60,9 +56,6 @@ func testAzureClient(t *testing.T, server *httptest.Server, cfg AzureConfig) *Az
 	return client
 }
 
-// rerankAnswer renders Cohere's rerank response with one result per index, best first in the
-// order given. It runs inside a test server's handler, so it takes no *testing.T: encoding ints
-// and finite floats cannot fail.
 func rerankAnswer(indices ...int) []byte {
 	type result struct {
 		Index          int     `json:"index"`
@@ -80,7 +73,6 @@ func rerankAnswer(indices ...int) []byte {
 	return body
 }
 
-// fourInputs are four hits, enough for an order to leave some out.
 func fourInputs(text string) []Input {
 	return []Input{
 		{Kind: "issue", OwnerKey: "INFRA-1", OwnerTitle: "one", Text: text},
@@ -230,8 +222,6 @@ func TestSelectedProviderResponsePermutationAndFailures(t *testing.T) {
 	})
 
 	t.Run("a captured order", func(t *testing.T) {
-		// The order Cohere Rerank v4.0 Pro gave the first query of the 2026-12-19 measurement, on
-		// its top 50 (ic5-pro-si-50.jsonl, query A001): indexes alone, no text.
 		captured := []int{6, 32, 35, 12, 38, 25, 7, 16, 11, 34, 15, 13, 42, 44, 37, 24, 2, 46, 3, 0, 1, 39, 17, 36, 31,
 			19, 20, 48, 49, 8, 18, 43, 10, 21, 9, 5, 4, 45, 41, 14, 40, 22, 47, 26, 29, 30, 23, 33, 27, 28}
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -251,9 +241,6 @@ func TestSelectedProviderResponsePermutationAndFailures(t *testing.T) {
 	t.Run("an answer with bytes after its JSON leaves the connection to the next call", func(t *testing.T) {
 		var connections atomic.Int64
 		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			// The order, flushed, then 16 KiB of white space in a second flush: a JSON decoder
-			// stops after the order and reads at most its buffer of what follows, so a client
-			// that closes the body there leaves bytes unread and loses the connection.
 			_, _ = w.Write([]byte(`{"results":[{"index":1},{"index":0}]}`))
 			w.(http.Flusher).Flush()
 			_, _ = w.Write([]byte(strings.Repeat(" ", 16<<10) + "\n"))
@@ -285,8 +272,6 @@ func TestSelectedProviderCancellationAndRedirectRefusal(t *testing.T) {
 	t.Run("a cancel ends the request in flight", func(t *testing.T) {
 		arrived, ended, released := make(chan struct{}), make(chan struct{}), make(chan struct{})
 		server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-			// Reading the body whole lets net/http watch the connection and end r's context when
-			// the client gives up.
 			_, _ = io.Copy(io.Discard, r.Body)
 			close(arrived)
 			select {

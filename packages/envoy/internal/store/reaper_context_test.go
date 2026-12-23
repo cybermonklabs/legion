@@ -28,18 +28,6 @@ func TestAnInterestDeleteEndsWithTheReapersContext(t *testing.T) {
 	requireTheHeldReapWriteEndsWithTheReapersContext(t, "ses_delete_cancelled", "notifications.agent.ses_delete_cancelled", true)
 }
 
-// requireTheHeldReapWriteEndsWithTheReapersContext runs one StartReaper pass over sessionID's row,
-// its one topic topic, past its allowance, and holds the pass's write of the row before it is
-// sent: the stop's update, or the delete when deletes. The reaper's context is cancelled while the
-// write is held, and the write is then let go. The context the write was handed must report that
-// cancellation at once, and the bucket must still hold the row as it was. The pass must log that
-// its cycle ended with its loop, at INFO with the context's error, and nothing at ERROR: the
-// listener ends the reaper's context to shut down, and a SIGTERM is an ordered shutdown, not a
-// failure (cmd/listener/shutdown_test.go, which cannot put a pass in flight at its signal).
-//
-// The reaper's context has no deadline, so the held write is handed that very context rather than
-// a child the bus derives for a caller with a deadline (bus.KeyValue.UpdateWithin, DeleteWithin),
-// and the test's guards keep their deadlines apart from it.
 func requireTheHeldReapWriteEndsWithTheReapersContext(t *testing.T, sessionID, topic string, deletes bool) {
 	t.Helper()
 	start := time.Now().Truncate(time.Millisecond)
@@ -72,8 +60,6 @@ func requireTheHeldReapWriteEndsWithTheReapersContext(t *testing.T, sessionID, t
 	ctx, cancel := context.WithCancel(t.Context())
 	done := reg.StartReaper(ctx, func(string) (bool, error) { return false, nil }, interestLastWrite(reg), time.Minute, InterestReapGrace)
 	t.Cleanup(func() { cancel(); testwait.Receive(t, "the reaper loop to end", done) })
-	// Registered after the loop's cleanup so it runs first: a held write the reaper's context does
-	// not end keeps the pass, and so the loop, from returning.
 	t.Cleanup(held.letGo)
 	timers.AwaitArmedAt(t, "the first reaper tick", start.Add(time.Minute))
 	timers.Advance(time.Minute)
@@ -116,11 +102,6 @@ func requireTheHeldReapWriteEndsWithTheReapersContext(t *testing.T, sessionID, t
 	}
 }
 
-// heldReapWrite is the interest bucket's legacy handle, whose jetstream twin holds the first write
-// of key sent through it, an update or, when deletes, a delete: the twin hands the context the
-// write was given to received, waits for letGo, sends the write under that same context and hands
-// its answer to returned. The legacy handle holds nothing, since a write given its caller's context
-// goes through the twin (jetstream_twins_test.go).
 type heldReapWrite struct {
 	natsgo.KeyValue
 
@@ -138,13 +119,10 @@ func (kv *heldReapWrite) watching(inner jetstream.KeyValue) jetstream.KeyValue {
 	return &heldReapWriteJS{KeyValue: inner, kv: kv}
 }
 
-// letGo releases the held write; a later call does nothing.
 func (kv *heldReapWrite) letGo() {
 	kv.released.Do(func() { close(kv.release) })
 }
 
-// hold reports whether the write of key, a delete when deleting, is the one kv holds, and holds
-// it: it hands ctx to received and waits for letGo.
 func (kv *heldReapWrite) hold(ctx context.Context, key string, deleting bool) bool {
 	if key != kv.key || deleting != kv.deletes {
 		return false

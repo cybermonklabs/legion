@@ -90,9 +90,6 @@ func TestATTLGrantEndsAfterItsLifetime(t *testing.T) {
 		if err != nil || len(release.Values) != 1 {
 			t.Fatalf("Values(%s grant) at once = %v, %v; want its value", name, release.Values, err)
 		}
-		// The grant's expiry is judged on the clock that made it: insertGrant stamps created_at and
-		// expires_at from one now() of its transaction, so a grant that lasts its asked lifetime
-		// expires exactly that long after its own creation, however long this test took to ask.
 		var created time.Time
 		if err := m.Store.Pool.QueryRow(ctx, `select created_at from grants where id=$1`, grantID).Scan(&created); err != nil {
 			t.Fatalf("read the %s grant's creation: %v", name, err)
@@ -428,7 +425,7 @@ func TestAMalformedTagAtApprovalKeepsTwelveHours(t *testing.T) {
 	retag(t, m, bad)
 	approved, err := m.ApplyDecision(ctx, *pending.RecordID, true, approver)
 	if err != nil {
-		return // refusing the approval is also safe
+		return
 	}
 	if approved.GrantID == "" {
 		return

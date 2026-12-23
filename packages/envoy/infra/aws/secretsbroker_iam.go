@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// The role names a SecretsBroker gives its roles, each <namePrefix><name>-<role name> under
-// iamPath (the Aurora monitoring role at /). They are a contract: every policy names the roles by
-// these names before they exist, and an operator whose own resource policies name a role builds its
-// ARN from them (README.md, "aws:SecretsBroker").
 const (
 	brokerTaskRole              = "broker-task"
 	brokerExecutionRole         = "broker-exec"
@@ -29,13 +25,11 @@ const (
 	brokerDatabaseMasterDefault = "agent_secrets"
 )
 
-// brokerIDs holds the account, region and administrator patterns used by broker and Dispatch policies.
 type brokerIDs struct {
 	account, region string
 	admins          []string
 }
 
-// rolePatterns are a role's ARN under path and its sessions' ARN, which carries no path.
 func (id brokerIDs) rolePatterns(path, name string) []string {
 	return []string{"arn:aws:iam::" + id.account + ":role" + path + name, "arn:aws:sts::" + id.account + ":assumed-role/" + name + "/*"}
 }
@@ -44,8 +38,6 @@ func (id brokerIDs) rdsRotation() []string {
 	return id.rolePatterns("/aws-service-role/rds.amazonaws.com/", "AWSServiceRoleForRDS")
 }
 
-// callerAdministrators are the patterns of the identity applying the stack, when the operator
-// names no administrator: its role under any path and its sessions, or the IAM user it is.
 func callerAdministrators(account, arn string) []string {
 	if rest, ok := strings.CutPrefix(arn, "arn:aws:sts::"+account+":assumed-role/"); ok {
 		role, _, _ := strings.Cut(rest, "/")
@@ -55,8 +47,6 @@ func callerAdministrators(account, arn string) []string {
 	return []string{arn}
 }
 
-// callerIDs are the brokerIDs of the identity caller answers for, in region: administered by
-// admins, or by that identity when admins is empty (callerAdministrators).
 func callerIDs(caller awssdk.GetCallerIdentityResultOutput, region pulumi.StringOutput, admins []string) pulumi.AnyOutput {
 	return pulumi.All(caller.AccountId(), caller.Arn(), region).ApplyT(func(v []any) brokerIDs {
 		id := brokerIDs{account: v[0].(string), region: v[2].(string), admins: admins}
@@ -67,8 +57,6 @@ func callerIDs(caller awssdk.GetCallerIdentityResultOutput, region pulumi.String
 	}).(pulumi.AnyOutput)
 }
 
-// keyDeletionWindow is how many days a key the component makes waits before AWS deletes it: the
-// shortest, 7, for a disposable stack, otherwise 30.
 func keyDeletionWindow(disposable bool) int {
 	if disposable {
 		return 7
@@ -76,14 +64,12 @@ func keyDeletionWindow(disposable bool) int {
 	return 30
 }
 
-// resolveIDs sets account and ids, the broker's brokerIDs as one output.
 func (b *brokerBuild) resolveIDs() {
 	caller := awssdk.GetCallerIdentityOutput(b.ctx, awssdk.GetCallerIdentityOutputArgs{}, b.invoke)
 	b.account = caller.AccountId()
 	b.ids = callerIDs(caller, b.region, b.args.Administrators)
 }
 
-// policy is document rendered from the broker's ids and the values of others.
 func (b *brokerBuild) policy(document func(id brokerIDs, v []string) string, others ...pulumi.StringInput) pulumi.StringOutput {
 	all := []any{b.ids}
 	for _, o := range others {
@@ -102,8 +88,6 @@ func (b *brokerBuild) patterns(id brokerIDs, role string) []string {
 	return id.rolePatterns(b.s.iamPath, b.s.physical(role))
 }
 
-// newBrokerRole registers <name>-<logical>, the role <namePrefix><name>-<role> under path that
-// service assumes, with boundary (none when nil), kept on removal with retainRolesOnDelete.
 func (b *brokerBuild) newBrokerRole(logical, role, path, service, tagService string, boundary pulumi.StringInput, retain bool) (*iam.Role, error) {
 	return newNamedRole(b.ctx, b.s.logical(logical), namedRole{
 		physical: b.s.physical(role), path: path, service: service, tags: b.tags(tagService), boundary: boundary,
@@ -118,7 +102,6 @@ func (b *brokerBuild) inlinePolicy(logical string, role *iam.Role, document pulu
 	return newInlinePolicy(b.ctx, b.s.logical(logical), role.ID(), document, b.child)
 }
 
-// connectPolicy lets a task role sign in to the database by IAM token as user alone.
 func connectPolicy(id brokerIDs, resourceID, user string) string {
 	return policyDocument(core.Object{
 		{Key: "Sid", Value: "SignInAsTheDatabaseUser"}, {Key: "Effect", Value: "Allow"}, {Key: "Action", Value: "rds-db:connect"},
@@ -126,8 +109,6 @@ func connectPolicy(id brokerIDs, resourceID, user string) string {
 	})
 }
 
-// brokerTaskPolicy is what the broker itself may do: list the agent secrets' namespace with its
-// tags and keys, read and describe one secret, resolve key aliases, and decrypt through its key.
 func (b *brokerBuild) brokerTaskPolicy(id brokerIDs, key string) string {
 	sid := func(sid string, action, resource any) core.Object {
 		return core.Object{{Key: "Sid", Value: sid}, {Key: "Effect", Value: "Allow"}, {Key: "Action", Value: action}, {Key: "Resource", Value: resource}}
@@ -144,10 +125,6 @@ func (b *brokerBuild) namespaceArn(id brokerIDs) string {
 	return "arn:aws:secretsmanager:" + id.region + ":" + id.account + ":secret:" + b.s.secretsPrefix
 }
 
-// The key-policy actions everyone outside a key's administrators and grantees is denied: every use
-// and every policy, lifecycle, grant, tag and alias change. Metadata reads are not denied here, and
-// no IAM policy can grant them: the key policy's root statement admits the administrators alone, so
-// only the principals its own statements name, metadataReaders among them, describe the key.
 var deniedKeyActions = []string{
 	"kms:Decrypt", "kms:Encrypt", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:CreateGrant", "kms:RetireGrant",
 	"kms:RevokeGrant", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:DisableKey", "kms:EnableKey",
@@ -158,23 +135,16 @@ func arnCondition(op string, patterns []string) core.Object {
 	return core.Object{{Key: op, Value: core.Object{{Key: "aws:PrincipalArn", Value: patterns}}}}
 }
 
-// denyCondition is a Deny's condition: the request carries a principal ARN, and it matches none of
-// patterns.
 func denyCondition(patterns []string) core.Object {
 	return append(arnCondition("ArnNotLike", patterns), core.Field{Key: "Null", Value: core.Object{{Key: "aws:PrincipalArn", Value: "false"}}})
 }
 
 func everyone() core.Object { return core.Object{{Key: "AWS", Value: "*"}} }
 
-// keyPolicy is the package's keyPolicy with the broker's metadata readers under its metadata Sid.
 func (b *brokerBuild) keyPolicy(id brokerIDs, policyID string, grants []core.Object, grantees []string) string {
 	return keyPolicy(id, policyID, grants, grantees, b.args.MetadataReaders, b.s.metadataSid)
 }
 
-// keyPolicy is a key's policy: the administrators hold kms:*, then grants, then metadataReaders'
-// reads of the key's metadata under metadataSid, then a Deny of every use and change to everyone
-// who is neither an administrator nor a grantee. Each of denyExcept is one more condition of that
-// Deny, so it leaves out the requests that condition does not match.
 func keyPolicy(id brokerIDs, policyID string, grants []core.Object, grantees, metadataReaders []string, metadataSid string,
 	denyExcept ...core.Field,
 ) string {
@@ -200,8 +170,6 @@ func keyPolicy(id brokerIDs, policyID string, grants []core.Object, grantees, me
 		core.PyJSONOptions{EnsureASCII: true})
 }
 
-// managedSecretGrants are the grants every key of an RDS-managed master secret carries beside its
-// readers: Secrets Manager uses the key for itself, and RDS rotates the secret under it.
 func managedSecretGrants(id brokerIDs) []core.Object {
 	inAccount := func() core.Object {
 		return core.Object{{Key: "kms:CallerAccount", Value: id.account}, {Key: "kms:ViaService", Value: "secretsmanager." + id.region + ".amazonaws.com"}}
@@ -224,10 +192,6 @@ func managedSecretGrants(id brokerIDs) []core.Object {
 	}
 }
 
-// agentSecretsKeyPolicy is the agent secrets' key: the broker's task role and the bootstrap's
-// execution role decrypt through Secrets Manager, Secrets Manager uses it for itself, RDS rotates
-// the managed master secret under it, and keyUserRoleArns, while tagged, create and update agent
-// secrets under it.
 func (b *brokerBuild) agentSecretsKeyPolicy(id brokerIDs) string {
 	viaSM := "secretsmanager." + id.region + ".amazonaws.com"
 	readers := append(b.patterns(id, brokerTaskRole), b.patterns(id, brokerBootstrapRole)...)
@@ -260,8 +224,6 @@ func (b *brokerBuild) agentSecretsKeyPolicy(id brokerIDs) string {
 	return b.keyPolicy(id, b.s.base+"-key-policy", grants, grantees)
 }
 
-// backupKeyPolicy is the dumps' key: the dump task's role encrypts through S3 and nobody else
-// but the administrators touches it.
 func (b *brokerBuild) backupKeyPolicy(id brokerIDs) string {
 	writers := b.patterns(id, brokerBackupTaskRole)
 	grant := core.Object{
@@ -274,15 +236,11 @@ func (b *brokerBuild) backupKeyPolicy(id brokerIDs) string {
 	return b.keyPolicy(id, b.s.base+"-backup-key-policy", []core.Object{grant}, writers)
 }
 
-// rdsRotationActions are the writes RDS makes on its managed master secret routinely: rotation,
-// deletion with the cluster and tagging.
 var rdsRotationActions = []string{
 	"secretsmanager:PutSecretValue", "secretsmanager:UpdateSecret", "secretsmanager:UpdateSecretVersionStage",
 	"secretsmanager:DeleteSecret", "secretsmanager:RotateSecret", "secretsmanager:TagResource",
 }
 
-// masterSecretPolicy is the RDS-managed master secret's resource policy: only the bootstrap's
-// execution role reads it, only administrators change it, and RDS keeps its routine writes.
 func (b *brokerBuild) masterSecretPolicy(id brokerIDs) string {
 	readers := b.patterns(id, brokerBootstrapRole)
 	return masterSecretPolicy(id, readers, everyone())
@@ -313,8 +271,6 @@ func masterSecretPolicy(id brokerIDs, readers []string, readPrincipal core.Objec
 	)
 }
 
-// backupBucketPolicy grants nothing: it refuses plain HTTP, every action but reads and PutObject to
-// everyone but the administrators, and PutObject to everyone but them and the dump task's role.
 func (b *brokerBuild) backupBucketPolicy(id brokerIDs, bucket string) string {
 	arn := "arn:aws:s3:::" + bucket
 	resources := []string{arn, arn + "/*"}

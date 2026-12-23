@@ -1,11 +1,3 @@
-// The guard of a write that expects its subject to hold no message
-// (Nats-Expected-Last-Subject-Sequence: 0). The stream's leader alone checks that expectation, and
-// nats-server v2.15.4's check reads the subject's last sequence with a load that drops the error
-// of a message block the leader cannot open (filestore.go LoadLastSeq), so it takes the write over
-// a record in such a block as over an empty subject
-// (https://github.com/nats-io/nats-server/issues/9072). The leader's index of subjects still lists
-// the subject then, so the guard asks that index first.
-
 package bus
 
 import (
@@ -54,14 +46,10 @@ func RegisterUnreadableSubjects(registry *metrics.Registry) *metrics.Counter {
 
 // JetStreamAPI is what ReadSubject and CreateIfAbsent reach a stream through.
 type JetStreamAPI struct {
-	// Requests is request-reply over the caller's own connection: a *nats.Conn, or a Client's
-	// APIRequester.
 	Requests interface {
 		RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
 	}
-	// Prefix is the JetStream API prefix of the caller's account, "$JS.API" where it is empty.
-	Prefix string
-	// Unreadable counts each unreadable subject (RegisterUnreadableSubjects).
+	Prefix     string
 	Unreadable *metrics.Counter
 }
 
@@ -80,19 +68,14 @@ func (api JetStreamAPI) RegisterUnreadableSeries(stream, writer string) {
 	api.Unreadable.Declare(unreadableLabels(stream, writer)...)
 }
 
-// unreadableLabels are the labels of envoy_unreadable_subject_total's series of stream and writer,
-// in the one order that names that series.
 func unreadableLabels(stream, writer string) [][2]string {
 	return [][2]string{{"stream", stream}, {"writer", writer}}
 }
 
 // SubjectRead is what a stream's leader holds on one subject.
 type SubjectRead struct {
-	// Listed is whether the leader's index lists a message on the subject.
 	Listed bool
-	// Seq is the sequence of the subject's last message, 0 where it is not listed.
-	Seq uint64
-	// Marker is whether that message is a KV delete or purge marker.
+	Seq    uint64
 	Marker bool
 }
 
@@ -129,9 +112,6 @@ func ReadSubject(ctx context.Context, api JetStreamAPI, stream, subject, writer 
 	return read, err
 }
 
-// readSubjectOnce reads subject in the leader's index and, where it is listed, its last message.
-// A listed subject on which the leader finds no message is jetstream.ErrMsgNotFound; every other
-// error is named with the stream and the subject.
 func readSubjectOnce(ctx context.Context, api JetStreamAPI, stream, subject string) (SubjectRead, error) {
 	listed, err := subjectListed(ctx, api, stream, subject)
 	if err != nil {
@@ -147,10 +127,6 @@ func readSubjectOnce(ctx context.Context, api JetStreamAPI, stream, subject stri
 	return read, err
 }
 
-// subjectListed reports whether stream's leader lists a message on subject, from a STREAM.INFO
-// filtered to it. An answer from a copy that is not the leader, which a group with no leader
-// gives (nats-server jetstream_api.go jsStreamInfoRequest), is refused: that copy can lack the
-// subject.
 func subjectListed(ctx context.Context, api JetStreamAPI, stream, subject string) (bool, error) {
 	request, err := json.Marshal(struct {
 		SubjectsFilter string `json:"subjects_filter"`
@@ -175,9 +151,6 @@ func subjectListed(ctx context.Context, api JetStreamAPI, stream, subject string
 	return page.State.Subjects[subject] > 0, nil
 }
 
-// lastOnSubject reads subject's last message in stream with STREAM.MSG.GET and last_by_subj, which
-// the stream's leader alone answers. A subject that holds no message the leader can read is
-// jetstream.ErrMsgNotFound.
 func lastOnSubject(ctx context.Context, api JetStreamAPI, stream, subject string) (SubjectRead, error) {
 	request, err := json.Marshal(lastStoredMessageRequest{LastFor: subject})
 	if err != nil {

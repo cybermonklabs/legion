@@ -18,29 +18,17 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The two processes one session id can be claimed under: the one that registered the session and
-// holds the role, and a second that resumed that id - another Oh My Pi Envoy extension instance,
-// another Claude Code channel-server process - and so sends the same session_id with a client
-// instance of its own.
 const (
 	holdingProcess = "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a"
 	secondProcess  = "9b8a7c6d5e4f3a2b9b8a7c6d5e4f3a2b"
 )
 
-// roleClaimProcessRig is one listener's role routes over one listener's stores: POST
-// /v1/roles/set with the live window main gives it (withRoleClaimDrain reads it from the rig's
-// own session registry, as main reads it from its own), the route's log, and the lookup every
-// refused claimant reads to see which process holds the role.
 type roleClaimProcessRig struct {
 	deps *listenerDeps
 	logs *logtest.Buffer
 	set  http.Handler
 }
 
-// newRoleClaimProcessRig registers sessionID as the process that registered it (holdingProcess)
-// and returns the routes over it. The registration is written once and never again by these
-// tests: what each claim states is the process making it, and the record is the thing the claim
-// rule stops trusting.
 func newRoleClaimProcessRig(t *testing.T, sessionID string) *roleClaimProcessRig {
 	t.Helper()
 	registry, sessions := setupSessionsTest(t, nil, nil)
@@ -55,9 +43,6 @@ func newRoleClaimProcessRig(t *testing.T, sessionID string) *roleClaimProcessRig
 	}
 }
 
-// claim is a soft claim of role under sessionID by the process instance names, as a client makes
-// it. An empty instance is a request that states none: a client predating the field, whose claim
-// is weighed by the standing claim's renewal alone.
 func (r *roleClaimProcessRig) claim(sessionID, role, instance string) *httptest.ResponseRecorder {
 	instanceField := ""
 	if instance != "" {
@@ -69,7 +54,6 @@ func (r *roleClaimProcessRig) claim(sessionID, role, instance string) *httptest.
 	return recorder
 }
 
-// seed is the claim that puts role in the hands of instance, which every test here starts from.
 func (r *roleClaimProcessRig) seed(t *testing.T, sessionID, role, instance string) {
 	t.Helper()
 	if recorder := r.claim(sessionID, role, instance); recorder.Code != http.StatusOK {
@@ -77,15 +61,12 @@ func (r *roleClaimProcessRig) seed(t *testing.T, sessionID, role, instance strin
 	}
 }
 
-// lookup is GET /v1/roles/<role>, the answer a refused claimant reads.
 func (r *roleClaimProcessRig) lookup(role string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
 	roleGetHandler(r.deps, logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/roles/"+role, nil))
 	return recorder
 }
 
-// holdingProcessOf is the process the stored claim names, read from the bucket itself with the
-// test binary's deadline as the read's only bound (testwait.Context).
 func (r *roleClaimProcessRig) holdingProcessOf(t *testing.T, role string) string {
 	t.Helper()
 	claim, err := r.deps.registry.RoleClaim(testwait.Context(t), role)

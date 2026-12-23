@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
 )
 
-// appendUniqueByScan is how delivery kept each value once before distinct.Strings: a scan of the
-// kept list for each value. The differential row holds distinct.Strings to its answers; the
-// distinct package's own rows count its steps.
 func appendUniqueByScan(list []string, values ...string) []string {
 	for _, value := range values {
 		if !slices.Contains(list, value) {

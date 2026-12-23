@@ -27,8 +27,6 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 	t.Parallel()
 	spec, _, _ := crafted.LoadSpec(rand.New(rand.NewPCG(715, 1)), "LOAD-1", 25_000)
 
-	// The ask each case below starts from, as the document holds it before the upload: the id is
-	// the document's, and state is the only server attribute it names.
 	const ask = ":::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n- REST: Matches the existing platform\n- gRPC: Adds streaming\n:::\n"
 
 	oneToken := func(t *testing.T, old, replacement string, wantTypes []string) {
@@ -621,8 +619,6 @@ func TestAnUploadGivesAChangedLeafAFreshID(t *testing.T) {
 	}
 }
 
-// writeLiveDocument writes tree into a fresh document's fragment and returns the document, the
-// fragment and the tree read back from it, as a room holds it.
 func writeLiveDocument(t *testing.T, tree *Node) (*crdt.Doc, *crdt.YXmlFragment, *Node) {
 	t.Helper()
 	doc := crdt.New()
@@ -635,9 +631,6 @@ func writeLiveDocument(t *testing.T, tree *Node) (*crdt.Doc, *crdt.YXmlFragment,
 	return doc, frag, live
 }
 
-// liveMarkdown parses markdown into a fresh document (writeLiveDocument) and returns that
-// document, its fragment, the tree read back from it and the markdown that tree renders as,
-// which is what an upload over it writes.
 func liveMarkdown(t *testing.T, markdown string) (*crdt.Doc, *crdt.YXmlFragment, *Node, string) {
 	t.Helper()
 	parsed, err := Parse(markdown)
@@ -652,9 +645,6 @@ func liveMarkdown(t *testing.T, markdown string) (*crdt.Doc, *crdt.YXmlFragment,
 	return doc, frag, live, rendered
 }
 
-// uploadOver writes markdown over live as an upload does (ParseForWrite, then Update into the
-// document holding live) and returns the tree read back and the size of the update the write
-// added.
 func uploadOver(t *testing.T, doc *crdt.Doc, frag *crdt.YXmlFragment, live *Node, markdown string) (*Node, int) {
 	t.Helper()
 	next, err := ParseForWrite(markdown, live)
@@ -670,12 +660,6 @@ func uploadOver(t *testing.T, doc *crdt.Doc, frag *crdt.YXmlFragment, live *Node
 	return after, len(crdt.EncodeStateAsUpdateV1(doc, before))
 }
 
-// requireOnlyTheChangedLeafChangesID walks before and after in parallel, which must have one
-// shape, and requires exactly one text node to differ, the blocks holding it to be wantTypes
-// (outermost first), the innermost of them - the block the changed text sits in - to carry an id
-// before did not, and every other block to keep its id, each untyped container above the changed
-// text included: such a container's identity is its place in the tree and not its contents
-// (carryKept).
 func requireOnlyTheChangedLeafChangesID(t *testing.T, before, after *Node, wantTypes []string) {
 	t.Helper()
 	var changedText [][]int
@@ -727,7 +711,6 @@ func requireOnlyTheChangedLeafChangesID(t *testing.T, before, after *Node, wantT
 	}
 }
 
-// blockIDsOf is the id of every block in tree that carries one, in document order.
 func blockIDsOf(tree *Node) []string {
 	var ids []string
 	walkBlockIDs(tree, func(id string) bool {
@@ -737,8 +720,6 @@ func blockIDsOf(tree *Node) []string {
 	return ids
 }
 
-// blockIDOfNode is node's stored block id, which every block of a written document carries
-// (EnsureBlockIDs).
 func blockIDOfNode(t *testing.T, node *Node) string {
 	t.Helper()
 	id, ok := storedBlockID(node)

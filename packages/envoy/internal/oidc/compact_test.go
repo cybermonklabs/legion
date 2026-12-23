@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// jwsJSON is compact re-serialized as a flattened JWS JSON object: the same signed header, payload
-// and signature, which go-jose's ParseSigned verifies as it verifies the compact form.
 func jwsJSON(t *testing.T, compact string) string {
 	t.Helper()
 	parts := strings.Split(compact, ".")
@@ -37,7 +35,6 @@ func TestOnlyTheCompactSerializationVerifies(t *testing.T) {
 	compact := issuer.Mint(t, signing, issuer.Claims(testSubject, testAudience))
 	asJSON := jwsJSON(t, compact)
 
-	// The control: the key set verifies the compact form and answers its payload.
 	payload, err := keySet{keys: keys}.VerifySignature(context.Background(), compact)
 	if err != nil || !strings.Contains(string(payload), testSubject) {
 		t.Fatalf("the compact form: payload %q, err %v; want the verified payload naming %s", payload, err, testSubject)
@@ -87,12 +84,6 @@ func TestVerifyClaimsReadsTheVerifiedPayload(t *testing.T) {
 	}
 }
 
-// whiteSpaced is compact carrying white space in each of the places a token has been seen to
-// carry it or could: a trailing line feed, a trailing CRLF, a space inside the payload segment, a
-// tab inside the signature and a trailing no-break space. go-jose's ParseSigned stripped every
-// space before it parsed a compact token, so each verified before only the compact serialization
-// was taken, and each must verify still: the change refuses the JSON serialization and nothing
-// else.
 func whiteSpaced(compact string) map[string]string {
 	dot := strings.IndexByte(compact, '.') + 5
 	last := strings.LastIndexByte(compact, '.') + 5

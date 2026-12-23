@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// filteredQueryAtEdge asks a route as one session of project, after the edge has admitted it.
 func filteredQueryAtEdge(t *testing.T, handler http.Handler, path, sessionID, project string) *httptest.ResponseRecorder {
 	t.Helper()
 	caller := ciphertoken.Caller{Session: sessionID, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{project}}
@@ -28,7 +27,6 @@ func filteredQueryAtEdge(t *testing.T, handler http.Handler, path, sessionID, pr
 	return response
 }
 
-// readFilteredQuery decodes the JSON body after checking the requested status.
 func readFilteredQuery[T any](t *testing.T, response *http.Response, path string, status int) T {
 	t.Helper()
 	defer response.Body.Close()

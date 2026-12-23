@@ -63,8 +63,6 @@ func TestCheckClientReadsTheIssuersAnswerAboutTheClient(t *testing.T) {
 	})
 
 	t.Run("a token endpoint that answers something else", func(t *testing.T) {
-		// Neither invalid_grant nor invalid_client: the check has no verdict on the client and
-		// must not invent one.
 		issuer.FailToken(http.StatusInternalServerError, "temporarily_unavailable")
 		defer issuer.FailToken(0, "")
 		before := len(issuer.TokenRequests())
@@ -152,8 +150,7 @@ func TestCheckClientReadsARefusalByItsStatusAlone(t *testing.T) {
 		status int
 		code   string
 		want   ClientCheck
-		// down is whether the error says the provider could not answer.
-		down bool
+		down   bool
 	}{
 		{http.StatusBadRequest, "", ClientCheckRejected, false},
 		{http.StatusUnauthorized, "", ClientCheckRejected, false},
@@ -191,7 +188,7 @@ func TestCheckClientReadsARefusalByItsStatusAlone(t *testing.T) {
 func TestCheckClientIsOneTokenRequest(t *testing.T) {
 	for _, c := range []struct {
 		name    string
-		methods []string // nil keeps the test issuer's own list, Google's
+		methods []string
 		secret  string
 		want    ClientCheck
 		sent    string

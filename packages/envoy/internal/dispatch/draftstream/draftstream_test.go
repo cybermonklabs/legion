@@ -17,15 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// read is one reading of a run: its draft and whether it is done.
 type read struct {
 	draft string
 	done  bool
 }
 
-// served is a stream Serve answers on a test server of its own: Source answers reads in turn, and
-// the last of them from then on; every poll of the fake ends as it is armed. served answers the
-// frames the stream sent, each `<event> <data>`, and whether Serve returned.
 func served(t *testing.T, bound time.Duration, reads ...read) ([]string, <-chan struct{}) {
 	t.Helper()
 	fake := clocktest.New(time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC))
@@ -58,7 +54,6 @@ func served(t *testing.T, bound time.Duration, reads ...read) ([]string, <-chan 
 	return frames(t, response), returned
 }
 
-// frames are the event stream's frames to its end, each `<event> <data>`.
 func frames(t *testing.T, response *http.Response) []string {
 	t.Helper()
 	var (

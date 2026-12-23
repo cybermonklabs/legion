@@ -8,14 +8,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// storedRun is a row of merge_group_cancel_runs as these tests read it.
 type storedRun struct {
 	Attempt               int
 	Event, Status         string
 	UpdatedAt, ReceivedAt time.Time
 }
 
-// storedRuns is every row of acme/widgets' ci.yaml in merge_group_cancel_runs, by run.
 func storedRuns(t *testing.T, pool *store.Pool) map[int64]storedRun {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select run_id, run_attempt, event, status, updated_at, received_at

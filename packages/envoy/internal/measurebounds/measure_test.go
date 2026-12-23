@@ -56,7 +56,6 @@ func TestMeasureTheFourRequestsWithNoBoundOfTheHelpers(t *testing.T) {
 	t.Cleanup(client.Close)
 	js := client.JS()
 
-	// A KV watch's create (bus.KeyValue.WatchKeys), on a bucket holding a few keys.
 	kv, err := bus.EnsureKeyValue(t.Context(), client.Connection(), js, &nats.KeyValueConfig{Bucket: "measure_watch", Storage: nats.MemoryStorage})
 	if err != nil {
 		t.Fatalf("ensure the bucket: %v", err)
@@ -78,7 +77,6 @@ func TestMeasureTheFourRequestsWithNoBoundOfTheHelpers(t *testing.T) {
 	}
 	report(t, "a KV watch's create (WatchKeys)", watch)
 
-	// The durable consumer's bind (Subscribe with nats.Bind), on a durable that exists.
 	bind := make([]time.Duration, 0, runs)
 	for i := range runs {
 		name := fmt.Sprintf("measure-bind-%d", i)
@@ -96,7 +94,6 @@ func TestMeasureTheFourRequestsWithNoBoundOfTheHelpers(t *testing.T) {
 	}
 	report(t, "the durable consumer's bind (Subscribe, nats.Bind)", bind)
 
-	// The consumer-name lister, over a stream holding 50 consumers.
 	for i := range 50 {
 		if _, err := js.AddConsumer(bus.Stream, &nats.ConsumerConfig{Durable: fmt.Sprintf("measure-list-%d", i), AckPolicy: nats.AckExplicitPolicy}); err != nil {
 			t.Fatalf("add a listed consumer: %v", err)
@@ -116,7 +113,6 @@ func TestMeasureTheFourRequestsWithNoBoundOfTheHelpers(t *testing.T) {
 	}
 	report(t, "the consumer-name lister (ConsumerNames, 50 consumers)", list)
 
-	// Dispatch's agent-stream replay, answered by a session on its control subject.
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
 	const sessionID = "ses_measure_replay"

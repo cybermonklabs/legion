@@ -18,8 +18,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// runStartScript runs script, a StartScript, with a stub nats-server first on PATH, so the script
-// writes its configuration and its exec ends at once.
 func runStartScript(t *testing.T, script string) {
 	t.Helper()
 	bin := t.TempDir()
@@ -30,11 +28,6 @@ func runStartScript(t *testing.T, script string) {
 	require.NoError(t, err, "the start script: %s", out)
 }
 
-// startFromScript runs script (runStartScript), which writes its configuration to configPath, then
-// starts nats-server in this process on that file and serverArgs, through server.ConfigureOptions,
-// the parse nats-server's own main runs, so the file and the flags merge as they do in a task, on
-// a random client port, since the box's 4222 may be another program's. It returns the address the
-// monitoring listener bound.
 func startFromScript(t *testing.T, script, configPath string, serverArgs []string) *net.TCPAddr {
 	t.Helper()
 	runStartScript(t, script)
@@ -53,32 +46,21 @@ func startFromScript(t *testing.T, script, configPath string, serverArgs []strin
 	return addr
 }
 
-// outsideAddress is an address of this machine other than 127.0.0.1, the one address a
-// loopback-only listener binds: a listener bound to every address answers there and the 127.0.0.1
-// listener does not, as one answers another host or another container of a task and the other
-// does not. It is 127.0.0.2, which Linux routes to the loopback interface with the rest of
-// 127.0.0.0/8, so a run with no interface but loopback, as in Bazel's sandbox, still tells the two
-// binds apart.
 func outsideAddress() net.IP {
 	return net.IPv4(127, 0, 0, 2)
 }
 
-// monitorHealthz reports whether GET /healthz at host:port answers 200.
 func monitorHealthz(host net.IP, port int) (bool, error) {
 	client := http.Client{Timeout: 2 * time.Second}
 	resp, err := client.Get(fmt.Sprintf("http://%s/healthz", net.JoinHostPort(host.String(), fmt.Sprint(port))))
 	if err != nil {
 		return false, err
 	}
-	// The answer is its status alone: the body is drained and dropped, so neither its read nor its
-	// close says anything of it.
 	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, resp.Body)
 	return resp.StatusCode == http.StatusOK, nil
 }
 
-// monitorArgs are server arguments that open nats-server's monitoring on a free port, as a
-// component's serverArgs open it on 8222 for its health check (aws/rendering/nats.go:50-51).
 var monitorArgs = []string{"--http_port", "-1"}
 
 // TestAPrivateStartScriptServesMonitoringOnLoopbackAlone: nats-server's monitoring answers

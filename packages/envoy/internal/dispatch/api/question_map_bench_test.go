@@ -19,17 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The production shape the benchmark reads: a spec of 45,793 bytes, and 152 comments that write a
-// `#` candidate, half a block id (`#q2`) and half a pull-request number (`#6224`). That spec holds
-// no question block, so the shape adds a second spec of the same size with the three of
-// productionQuestionBlocks.
 const (
 	productionSpecBytes  = 45_793
 	productionCandidates = 152
 )
 
-// productionQuestionBlocks are the question blocks of the shape's second spec, as settlement
-// stores each once it has opened its ask: open asks carry no stored state attribute.
 var productionQuestionBlocks = []struct{ id, text string }{
 	{"q1", ":::ask{#q1 urgency=\"med\" multiple=\"false\"}\nWhich region goes first?\n:::\n"},
 	{"q2", ":::ask{#q2 urgency=\"med\" multiple=\"false\"}\nWho holds the rollout?\n:::\n"},
@@ -101,8 +95,6 @@ func BenchmarkQuestionMapRead(b *testing.B) {
 		{"comment", "comment", comments, threeIDs},
 	} {
 		b.Run(read.name, func(b *testing.B) {
-			// One read before the loop holds the shape to its answer, so a map whose blocks never
-			// settled is not what the loop times.
 			answer := decodeBody[struct {
 				Questions []struct {
 					BlockID string `json:"block_id"`
@@ -150,8 +142,6 @@ func BenchmarkQuestionMapRead(b *testing.B) {
 	}
 }
 
-// createShapeIssue creates an issue of project SHAPE with spec as its spec. The two specs of the
-// shape share their prose, so each create is forced past the near-copy gate.
 func createShapeIssue(b *testing.B, handler http.Handler, title, spec string) struct {
 	Key               string `json:"key"`
 	PrimaryArtifactID string `json:"primary_artifact_id"`

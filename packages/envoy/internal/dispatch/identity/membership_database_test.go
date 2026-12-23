@@ -21,9 +21,6 @@ import (
 // TestMain gives the package's Postgres-backed tests a database each (storetest.Main).
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
-// fixedDatabaseClock opens a pool whose unqualified now() returns a fixed instant. Its search
-// path puts a schema of the test's own before pg_catalog, so the test can set a database time
-// behind the process clock without letting confirmations age between statements.
 func fixedDatabaseClock(t *testing.T, database *store.Store, at time.Time) *store.Pool {
 	t.Helper()
 	ctx := testwait.Context(t)

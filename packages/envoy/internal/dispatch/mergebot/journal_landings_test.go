@@ -58,9 +58,6 @@ func TestMergeBotJournalsWhenEachLayerLanded(t *testing.T) {
 	})
 }
 
-// requireLandings holds the journal row of r's staging whose bottom layer is number to record, for
-// each of its layers, the time that layer's pull request merged on GitHub where landed says it
-// landed, and no time where it says it did not.
 func requireLandings(t *testing.T, r *stagingRig, g *landingGitHub, number int, landed map[int]bool) {
 	t.Helper()
 	a := journalRow(t, r, number)

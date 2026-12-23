@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
-// configXML is ConfigDir's ConfigFile. Its comments are the operator's, who reads the file in the
-// server's container; they say why each part is there. Without .Keeper it is a one-server store
-// with Keeper inside the server; with .Keeper, the hosts of a Keeper ensemble of its own, it is
-// one replica of several.
 var configXML = template.Must(template.New(ConfigFile).Parse(`<!--
 {{- if .Keeper}}
   Legion's event store: one ClickHouse server of several replicas, on the image's own config.xml
@@ -144,7 +140,6 @@ func renderConfig(keeperHosts []string) string {
 	return out.String()
 }
 
-// usersXML is UsersDir's UsersFile.
 var usersXML = template.Must(template.New(UsersFile).Parse(`<!--
   The event store's logins. Each password is held as its SHA-256 alone.
   default is the image's administrator, with no password: it is reached over loopback alone, by
@@ -205,8 +200,6 @@ func UsersXML(passwords Passwords) string {
 	return out.String()
 }
 
-// grantQueries are grants as users.d's <grants> writes them, each a GRANT with no grantee, its
-// text escaped for XML.
 func grantQueries(grants []telemetry.Grant) []string {
 	queries := make([]string, len(grants))
 	for i, grant := range grants {

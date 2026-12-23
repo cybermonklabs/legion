@@ -78,8 +78,6 @@ func TestTheWakeReportsWireShape(t *testing.T) {
 	}
 }
 
-// wakeLogged is the first line of logs, a wake report's log of one JSON object a line, whose
-// message is msg, decoded. The row fails, printing the log, when no line is.
 func wakeLogged(t *testing.T, logs *lockedBuffer, msg string) map[string]any {
 	t.Helper()
 	line, ok := logtest.LineWhere(logtest.JSONLines(t, logs.String()), func(line map[string]any) bool {
@@ -101,8 +99,6 @@ func wakeLogged(t *testing.T, logs *lockedBuffer, msg string) map[string]any {
 func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
-	// The client's timers and acknowledgement wait are held to the give-up, so the stream's ensure
-	// and the bucket opens of its start end when the server answers them.
 	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
 		bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	if err != nil {
@@ -126,15 +122,6 @@ func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 		{Kind: wakeKindFollowed, Session: "session-1", Topic: "notifications.team.example"},
 		{Kind: wakeKindReady},
 	} {
-		// The report's attempt, budget and retry waits and the client's acknowledgement wait are held
-		// to the give-up (heldToTheGiveUp), so each report is one attempt that ends when the stream
-		// answers it, however late, and the row reads one message per report. Each goes under the
-		// key its producer gives it: the route's role wake and listener_ready one of their own
-		// (freshWakeID), the route's agent wake its message's (agentWakeID), and a followed-topic
-		// report its interval's, stored once under it (storeKeyedWake), as the delivery stores it.
-		// Each goes on the project its producer reads too: the role's token names one, whose copy the
-		// row's subscriber of the shared subject does not hear, and the sessions have no registry
-		// entry, so their reports are the shared subject's alone, as listener_ready is.
 		reportClock := heldToTheGiveUp(t)
 		logger := logging.New("test")
 		var key string
@@ -244,8 +231,6 @@ func TestAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T) {
 			wakeReport{Kind: wakeKindAgent, Session: "session-released"}, agentWakeID("session-released", id.New()), wakeProject{})
 	}()
 
-	// The first attempt finds no stream and ends: the report says it will try again and waits
-	// for its next attempt on its own clock.
 	testwait.Next(t, "the report's first attempt to fail and say it is retried", logs.Stream(), func(line string) bool {
 		return strings.Contains(line, "retrying until the bus takes it")
 	})
@@ -254,17 +239,12 @@ func TestAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T) {
 	}
 	reportClock.AwaitArmedAt(t, "the report's wait before its second attempt", start.Add(wakeReportRetry))
 
-	// The stream arrives only once the first attempt has ended, as a reconnect or a deployment's
-	// first reconcile brings it back: a report published once, however long its own bound, is gone
-	// by then, and only a retry still has it to send.
 	owner, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("create the stream: %v", err)
 	}
 	t.Cleanup(owner.Close)
 	reportClock.Advance(wakeReportRetry)
-	// Read the retried attempt's outcome before waiting for its goroutine, so a failed attempt
-	// fails the row by name.
 	if retried := testwait.Next(t, "the retried attempt's outcome in the report's log", logs.Stream(), func(line string) bool {
 		return strings.Contains(line, "legion wake report") && strings.Contains(line, `"attempts":2`)
 	}); !strings.Contains(retried, "legion wake report published") {
@@ -276,9 +256,6 @@ func TestAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T) {
 		t.Fatalf("the report was published at attempt %v, want its second, the retry: %v", published["attempts"], published)
 	}
 
-	// What the report is read from is the stream, not the subject: a publish the stream never
-	// acknowledged still reaches a core subscriber of that subject, and a wake the stream does
-	// not hold reaches no daemon's durable and survives no daemon restart (R3).
 	message, err := owner.JS().GetLastMsg(bus.Stream, bus.LegionWakeTopic)
 	if err != nil {
 		t.Fatalf("the stream never stored the agent_message report: %v", err)
@@ -322,7 +299,6 @@ func TestAWakeReportTheGrantRefusesIsGivenUpAtOnce(t *testing.T) {
 	})
 	elapsed := time.Since(started)
 	output := logs.String()
-	// A wall-time verdict, kept on the machine's clock on purpose.
 	if strings.Contains(output, "retrying until the bus takes it") || elapsed > wakeReportAttempt+3*time.Second {
 		t.Fatalf("the refused report was retried, or ended after %s, want one attempt within %s:\n%s",
 			elapsed.Round(time.Millisecond), wakeReportAttempt+3*time.Second, output)
@@ -344,20 +320,14 @@ func TestAWakeReportTheGrantRefusesIsGivenUpAtOnce(t *testing.T) {
 func TestWakeReportsEndWithTheListenerAndAreCappedInFlight(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
-	// The client's own timers are held to the give-up (bus.WithClock(heldToTheGiveUp(t))), so its
-	// start ends when the server answers it. The close that follows is the outage the row needs.
 	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}
-	// A closed connection is the outage: every publish from here fails and every report retries.
 	client.Close()
 	lifetime, stopListener := context.WithCancel(context.Background())
 	t.Cleanup(stopListener)
 	reporter := newWakeReporter(lifetime, client)
-	// The reports' clock never moves, so each one, its first attempt failed, waits for a second
-	// that never comes: every one is still retrying when the listener stops, however long the
-	// raising took.
 	start := time.Unix(0, 0)
 	reportClock := clocktest.New(start)
 	reporter.clock = reportClock
@@ -380,18 +350,10 @@ func TestWakeReportsEndWithTheListenerAndAreCappedInFlight(t *testing.T) {
 	}
 	reportClock.AwaitArmedCountAt(t, "every report in flight to wait for its second attempt", start.Add(wakeReportRetry), wakeReportsInFlight)
 
-	// The listener stops: every report still retrying ends with it, rather than holding its
-	// goroutine for the rest of its budget.
 	stopListener()
 	awaitNoWakeInFlight(t, reporter)
 }
 
-// listedWakeSubjects are the wake subjects the publish route refuses, the topics
-// bus.IsLegionWakeSubject names as the publish route hands it a topic it has trimmed, and
-// listedOtherSubjects topics it does not name. A token no daemon names (INFRA) is still of the
-// form, and so is a wildcard token, whose stored copy a consumer filtering that place with a
-// wildcard reads. Each is spelled out, so a listener that builds a wake subject another way fails
-// the rows.
 var (
 	listedWakeSubjects = []string{
 		"notifications.legion.wake",
@@ -447,8 +409,6 @@ func TestIsLegionWakeSubjectNamesEveryWakeSubjectAndNoOther(t *testing.T) {
 // asked before it, takes (edgeSenderRefusal).
 func TestThePublishRouteRefusesEveryWakeSubject(t *testing.T) {
 	t.Parallel()
-	// heldUnderLegion is every message the stream on client's server holds under
-	// notifications.legion., in stream order.
 	heldUnderLegion := func(t *testing.T, client *bus.Client) []string {
 		t.Helper()
 		held, err := readStored(testwait.Context(t), client, contracts.LegionNoticeTopicPrefix+">")
@@ -484,8 +444,6 @@ func TestThePublishRouteRefusesEveryWakeSubject(t *testing.T) {
 					if !notNotifications && !strings.Contains(refusal.Error, "cannot publish to "+subject+";") {
 						t.Errorf("%s was refused %q, want the refusal to name %s", what, refusal.Error, subject)
 					}
-					// A wake the route raised takes a slot of the reporter before the route
-					// answers, so once none is in flight every one has been stored.
 					awaitNoWakeInFlight(t, d.wakes)
 					if held := heldUnderLegion(t, client); len(held) != 0 {
 						t.Fatalf("after %s the stream holds messages on %v, want nothing stored and no wake", what, held)
@@ -549,7 +507,6 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 	t.Parallel()
 	rig := newWakeCopiesRig(t)
 	client := rig.harness.client
-	// The rows run one after the other on the rig: they share its stream and its routes.
 	for _, producer := range wakeProducers() {
 		t.Run(producer.site, func(t *testing.T) {
 			raised := producer.raise(t, rig, wakeRowProject)
@@ -565,8 +522,6 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 			"ACME.legion-acme-controller",
 		} {
 			t.Run(role, func(t *testing.T) {
-				// The routes canonicalize their role names before reporting. Give the reporter each
-				// form directly so its project lookup must also accept the project-qualified form.
 				reportRoleWake(rig.deps, rig.deps.delivery.logger, role, false)
 				awaitNoWakeInFlight(t, rig.deps.wakes)
 				requireOneWakeOnEachSubject(t, role, storedWakeCopies(t, client, wakeKindRole, role),
@@ -578,8 +533,6 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 	t.Run("wake.go startListenerReadyReports: the report at the start and each at its interval on the shared subject alone", func(t *testing.T) {
 		ctx, stop := context.WithCancel(t.Context())
 		defer stop()
-		// The interval is the reports' real one, a ticker of the loop's own, so the row waits a few
-		// of its milliseconds for the loop's second report.
 		startListenerReadyReports(ctx, client, logging.New("test"), 10*time.Millisecond)
 		testwait.Until(t, "the report at the start and one at the interval to be stored", func() (int, bool) {
 			stored := len(storedWakeCopies(t, client, wakeKindReady, "")[bus.LegionWakeTopic])
@@ -595,8 +548,6 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 
 	t.Run("confirmed.go roleSend.noHolder: the route's report is retried until its project copy is stored", func(t *testing.T) {
 		role := rig.role(wakeRowProject)
-		// The route's reports run on a reporter of the row's own, over the held client, whose clock
-		// the row moves past the held attempt's bound and the wait before the report's next attempt.
 		held, withheld := rig.projectCopyHeld(t, role)
 		lifetime, stop := context.WithCancel(context.Background())
 		t.Cleanup(stop)
@@ -624,14 +575,6 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 			wakeRaised{kind: wakeKindRole, name: role, key: "legion.wake.", keyPrefix: true}, wakeRowProjectSubject)
 	})
 
-	// sentBackUntilStored delivers item through a durable of its own over its one subject to the
-	// listener's handler of cfg, over a client whose project copy of the wake naming name is held
-	// back (projectCopyHeld) and on a clock of the row's own: it moves that clock past the held
-	// attempt's bound and requires the first delivery to store the wake's shared copy alone and to
-	// be answered with a NAK, which sends the message back. It then lets the held copy on, asks the
-	// server for the redelivery at once (ackWatch.redeliverNow) where the NAK asked it to wait, as
-	// the followed-topic wake's does (durableRetryDelay), and requires that delivery to meet both
-	// copies stored and the message to be acknowledged. kind is the wake's.
 	sentBackUntilStored := func(t *testing.T, cfg listenerDeliveryHandlerConfig, consumerOf string, item contracts.Envelope, kind, name string) {
 		t.Helper()
 		acks := watchAcks(t, rig.url)
@@ -694,8 +637,6 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 		topic := "notifications.team.wake-row-refused-" + strings.ToLower(id.New())
 		rig.agentOf(t, follower, wakeRowProject)
 		putWakeFollower(t, rig.harness, follower, topic, true)
-		// Both deliveries fall in one interval of the followed-topic wake (followedWakeInterval),
-		// so both name one report.
 		cfg := rig.cfg()
 		at := time.Now()
 		cfg.now = func() time.Time { return at }
@@ -708,8 +649,6 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 	t.Run("role_keep_sweep.go raiseKeptRoleWake: the sweep raises its report again at its next pass until its project copy is stored", func(t *testing.T) {
 		role := rig.role(wakeRowProject)
 		cfg := rig.cfg()
-		// Both passes fall in one interval of the sweep (roleWakeInterval), so both name one
-		// report.
 		at := time.Now()
 		cfg.now = func() time.Time { return at }
 		logs := &lockedBuffer{}

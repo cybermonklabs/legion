@@ -24,29 +24,19 @@ import (
 )
 
 const (
-	// gateReplaced is the session a claim names as the one it replaces, gateClaimant the session
-	// that claims gateRole naming it. gateHeldRole is a role gateReplaced held, which the claim
-	// does not take: its message reaches that role's kept lane only through the handover.
-	gateReplaced  = "ses_gate_replaced"
-	gateClaimant  = "ses_gate_claimant"
-	gateRole      = "gate-role"
-	gateHeldRole  = "gate-held-role"
-	gatePerson    = "ada@example.com"
-	gateOther     = "grace@example.com"
-	gateService   = "example-fleet"
-	gateProject   = "ACME"
-	gateNoneToken = ""
-	// gateSignIn and gateOtherSignIn are two Dispatch sign-ins of gatePerson, by the launcher
-	// credential each one's approval minted (ciphertoken.Caller.SignIn).
+	gateReplaced    = "ses_gate_replaced"
+	gateClaimant    = "ses_gate_claimant"
+	gateRole        = "gate-role"
+	gateHeldRole    = "gate-held-role"
+	gatePerson      = "ada@example.com"
+	gateOther       = "grace@example.com"
+	gateService     = "example-fleet"
+	gateProject     = "ACME"
+	gateNoneToken   = ""
 	gateSignIn      = "6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d11"
 	gateOtherSignIn = "6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d12"
 )
 
-// gateRig is a copiesRig whose /v1 routes are also served behind apiAuth with broker tokens
-// taken (front), as newBrokerRig mounts them: the credential is real but the broker, a stub that
-// answers what each row says each token is, and the routes behind it are the copies rig's own, over
-// the same bus, relays and stores. A request sent past front, through the copies rig's own mux,
-// presents no credential, as one on an open /v1 does.
 type gateRig struct {
 	*copiesRig
 	front  http.Handler
@@ -57,8 +47,6 @@ type gateRig struct {
 func newGateRig(t *testing.T) *gateRig {
 	t.Helper()
 	rig := newCopiesRig(t)
-	// The successor read a row makes is Dispatch's (readSuccessors), which the route names the
-	// successors' principal to alone.
 	rig.deps.dispatchPrincipal = testDispatchPrincipal
 	broker := ciphertokentest.NewStubBroker(t)
 	accountFile := filepath.Join(t.TempDir(), "account-token")
@@ -81,25 +69,18 @@ func newGateRig(t *testing.T) *gateRig {
 	}
 }
 
-// personToken is the access token of sessionID acting for person, which the stub broker answers.
-// Each session and person has a token of its own, since the listener keeps what the broker
-// answered for a token, so one token never acts for two principals.
 func (rig *gateRig) personToken(sessionID, person string) string {
 	token := "access-token-of-" + sessionID + "-for-" + person
 	rig.broker.Says(token, sessionAnswer(sessionID, person, rig.caller.JKT()))
 	return token
 }
 
-// serviceToken is the access token of sessionID naming service and no person.
 func (rig *gateRig) serviceToken(sessionID, service string) string {
 	token := "access-token-of-" + sessionID + "-for-" + service
 	rig.broker.Says(token, serviceAnswer(sessionID, service, rig.caller.JKT()))
 	return token
 }
 
-// namedToken is the access token of sessionID that an operator's entry gave person for project
-// (ciphertoken.ProjectScopeNamed): a worker pod's, which acts for person on that one project and
-// is an agent's, not the person's own.
 func (rig *gateRig) namedToken(sessionID, project, person string) string {
 	token := "access-token-of-" + sessionID + "-for-" + person + "-on-" + project
 	answer := sessionAnswer(sessionID, person, rig.caller.JKT())
@@ -108,9 +89,6 @@ func (rig *gateRig) namedToken(sessionID, project, person string) string {
 	return token
 }
 
-// consentedToken is the access token of sessionID traded from person's Dispatch sign-in signIn
-// (ciphertoken.ProjectScopeConsented), holding the scope person: each sign-in is a principal of
-// its own, so two tokens of one sign-in are one principal and tokens of two sign-ins are two.
 func (rig *gateRig) consentedToken(sessionID, person, signIn string) string {
 	token := "access-token-of-" + sessionID + "-for-" + person + "-signed-in-as-" + signIn
 	answer := sessionAnswer(sessionID, person, rig.caller.JKT())
@@ -119,8 +97,6 @@ func (rig *gateRig) consentedToken(sessionID, person, signIn string) string {
 	return token
 }
 
-// boxToken is the access token of sessionID that the broker mints for person's own dev box: the
-// person scope, no project, and the creation time of the person's machine login.
 func (rig *gateRig) boxToken(sessionID, person string) string {
 	token := "access-token-of-" + sessionID + "-for-" + person + "-on-their-box"
 	answer := sessionAnswer(sessionID, person, rig.caller.JKT())
@@ -129,10 +105,6 @@ func (rig *gateRig) boxToken(sessionID, person string) string {
 	return token
 }
 
-// personPodToken is the access token of sessionID that the broker mints for a person's pod that
-// acts for person, whose trade named project (internal/cipher/oauth's
-// TestAPersonsPodTradesForItsPersonsToken pins its answer): the person scope and the projects its
-// trade named, and no credential time, since no credential of the person's made it.
 func (rig *gateRig) personPodToken(sessionID, person, project string) string {
 	token := "access-token-of-" + sessionID + "-for-" + person + "-in-a-pod-on-" + project
 	answer := sessionAnswer(sessionID, person, rig.caller.JKT())
@@ -141,10 +113,6 @@ func (rig *gateRig) personPodToken(sessionID, person, project string) string {
 	return token
 }
 
-// entryNoProjectToken is the access token of sessionID that an operator's entry naming person and
-// no project gives (ciphertoken.ProjectScopeNamed with no project, named::<person>): an agent's,
-// not the person's own, and the token a person's pod was minted before it carried the person
-// scope.
 func (rig *gateRig) entryNoProjectToken(sessionID, person string) string {
 	token := "access-token-of-" + sessionID + "-for-" + person + "-on-no-project"
 	answer := sessionAnswer(sessionID, person, rig.caller.JKT())
@@ -153,8 +121,6 @@ func (rig *gateRig) entryNoProjectToken(sessionID, person string) string {
 	return token
 }
 
-// postOn sends one POST of body to path presenting token, through front, or past it with no
-// credential when token is empty.
 func (rig *gateRig) postOn(t *testing.T, token, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -166,8 +132,6 @@ func (rig *gateRig) postOn(t *testing.T, token, path, body string) *httptest.Res
 	return recorder
 }
 
-// registerOn registers sessionID in consumer mode, as the copies rig's register does, presenting
-// token, and fails the row unless the registration is taken.
 func (rig *gateRig) registerOn(t *testing.T, token, sessionID string) {
 	t.Helper()
 	body := map[string]any{
@@ -186,9 +150,6 @@ func (rig *gateRig) registerOn(t *testing.T, token, sessionID string) {
 	}
 }
 
-// claimOn has gateClaimant claim gateRole outright presenting token, naming gateReplaced as the
-// session it replaces, and fails the row unless the claim is granted. It returns the claim's
-// warnings.
 func (rig *gateRig) claimOn(t *testing.T, token string) []string {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{"session_id": gateClaimant, "role": gateRole, "previous_session_id": gateReplaced})
@@ -206,12 +167,6 @@ func (rig *gateRig) claimOn(t *testing.T, token string) []string {
 	return answer.Warnings
 }
 
-// replacedUnread starts gateReplaced's process, registers it presenting token and has it claim
-// gateHeldRole, stores a message to it that it reads, then one it does not read and one role
-// message of gateHeldRole it does not read, and stops its process as a crash does, past its live
-// window: its consumer stands, holding the unread messages unacknowledged, and it is not live.
-// It returns the event ids of the read message, the unread direct message and the unread role
-// message, and their sequences.
 func (rig *gateRig) replacedUnread(t *testing.T, token string) (string, string, string, map[string]uint64) {
 	t.Helper()
 	standIn := startCopiesStandIn(t, rig.url, gateReplaced, copiesHolderAnswer)
@@ -230,11 +185,6 @@ func (rig *gateRig) replacedUnread(t *testing.T, token string) (string, string, 
 	return read, unread, role, seqs
 }
 
-// claimantReceives starts gateClaimant's process, registers it presenting token, has it claim
-// gateRole naming gateReplaced on that token, or on the one claimsAs gives where it is set, and
-// counts what it receives by event id: want, through the claim's handover, then once more through
-// a pass of the kept lane's sweep, which runs the passes of every record not finished. It returns
-// the claim's warnings too.
 func (rig *gateRig) claimantReceives(t *testing.T, token string, claimsAs func() string, want ...string) ([]string, copiesReceived) {
 	t.Helper()
 	taker := startCopiesStandIn(t, rig.url, gateClaimant, answerDone)
@@ -251,8 +201,6 @@ func (rig *gateRig) claimantReceives(t *testing.T, token string, claimsAs func()
 	return warnings, received
 }
 
-// gateWarning is the claim's warning naming the replaced session's messages as not handed over,
-// and whether it has one.
 func gateWarning(warnings []string) (string, bool) {
 	for _, warning := range warnings {
 		if strings.Contains(warning, gateReplaced) && strings.Contains(warning, "no message of") {
@@ -262,10 +210,6 @@ func gateWarning(warnings []string) (string, bool) {
 	return "", false
 }
 
-// gateClaimDrainHeld has the claim route start no handover of gateRole (skipClaimHandover), for a
-// row whose fault must run in the sweep's pass: the claim's own handover runs on a goroutine of its
-// own, and one that starts late runs its pass after the row has stopped the replaced session and
-// moved the clock, outside the seam the row sets, and copies everything first.
 func gateClaimDrainHeld(role string) bool { return role == gateRole }
 
 // A claim that names the session it replaces hands that session's unread messages to the claimant
@@ -290,16 +234,11 @@ func gateClaimDrainHeld(role string) bool { return role == gateRole }
 func TestTheHandoverGateHandsOverOnlyBetweenSessionsOfOnePrincipal(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// replaced and claimant are the credentials each session registers on, and the
-		// claimant claims on, by the token each mints for its own session. claimsAs, where set,
-		// is another token of the claimant's own session, which it claims on once registered.
+		name               string
 		replaced, claimant func(rig *gateRig, sessionID string) string
 		claimsAs           func(rig *gateRig, sessionID string) string
 		handedOver         bool
-		// principal is the principal a row that hands over names both sessions for, as the
-		// successor read answers it.
-		principal string
+		principal          string
 	}{
 		{
 			name:       "a allowed: both sessions act for one person",
@@ -477,8 +416,6 @@ func TestTheHandoverGateHandsOverOnlyBetweenSessionsOfOnePrincipal(t *testing.T)
 	}
 }
 
-// wantIf is eventIDs when want holds, and none otherwise: a watch for a message the row expects
-// no copy of returns once the claim's handover has ended instead of waiting out its bound.
 func wantIf(want bool, eventIDs ...string) []string {
 	if !want {
 		return nil
@@ -501,8 +438,6 @@ func wantIf(want bool, eventIDs ...string) []string {
 func TestTheHandoverGateRefusesWhatNoRegistrationAttests(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
-	// The store's clock, which stamps each record it writes and judges every record by; a record
-	// the row writes itself is stamped on it too.
 	storeClock := clocktest.Held()
 	known := openKnownSessionsOn(t, client.Conn, storeClock.Now)
 	request := httptest.NewRequest(http.MethodPost, "/v1/roles/set", nil)
@@ -527,8 +462,6 @@ func TestTheHandoverGateRefusesWhatNoRegistrationAttests(t *testing.T) {
 			t.Fatalf("write %s's record as an earlier build does: %v", sessionID, err)
 		}
 	}
-	// Each read of a known-session record is bounded (handoverReadBound) on the clock the caller
-	// passes; these calls pass one nothing moves, so each read is answered by the store.
 	refused := func(t *testing.T, known *session.KnownSessions, replaced, claimant, reason string) {
 		t.Helper()
 		why, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, replaced, claimant)
@@ -717,8 +650,6 @@ func TestAHandoverPassEndsWhenASessionRegistersAsAnotherPrincipalWhileItRuns(t *
 			rig := newGateRig(t)
 			standIn := startCopiesStandIn(t, rig.url, gateReplaced, copiesHolderAnswer)
 			rig.registerOn(t, rig.personToken(gateReplaced, gatePerson), gateReplaced)
-			// The claim's own handover is held, so the sweep's pass after the stop is the one the
-			// fault runs in.
 			setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{skipClaimHandover: gateClaimDrainHeld})
 			read := rig.sendDirect(t, gateReplaced, "dispatch", copiesReadMark+"a message to "+gateReplaced+" it read")
 			first := rig.sendDirect(t, gateReplaced, "dispatch", "the first unread message to "+gateReplaced)
@@ -792,8 +723,6 @@ func TestAHandoverPassEndsWhenTheReplacedSessionRegistersAgainWhileItRuns(t *tes
 			replacedToken := rig.personToken(gateReplaced, gatePerson)
 			standIn := startCopiesStandIn(t, rig.url, gateReplaced, copiesHolderAnswer)
 			rig.registerOn(t, replacedToken, gateReplaced)
-			// The claim's own handover is held, so the sweep's pass after the stop is the one the
-			// seam runs in.
 			setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{skipClaimHandover: gateClaimDrainHeld})
 			read := rig.sendDirect(t, gateReplaced, "dispatch", copiesReadMark+"a message to "+gateReplaced+" it read")
 			first := rig.sendDirect(t, gateReplaced, "dispatch", "the first unread message to "+gateReplaced)
@@ -963,8 +892,6 @@ func TestAFirstRegistrationWhoseRecordTheBucketRefusesIsAnsweredTheStoresRefusal
 	}
 }
 
-// registerTitled registers sessionID in consumer mode with title, presenting token, and answers
-// what the route answered, as it came.
 func (rig *gateRig) registerTitled(t *testing.T, token, sessionID, title string) *httptest.ResponseRecorder {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{
@@ -1006,22 +933,14 @@ func (rig *gateRig) registerTitled(t *testing.T, token, sessionID, title string)
 func TestARegistrationThroughAListenerWhoseKnownSessionBucketIsNotOpenIsAdmittedWithAWarning(t *testing.T) {
 	const line = "listener registered a session with no principal recorded"
 	rig := newGateRig(t)
-	// The routes weigh the line's minute on their clock (d.clk()), which the row moves a minute on
-	// rather than backdating the line. Held reads the wall clock until it is moved, as the
-	// route's clock read it before.
 	routeClock := clocktest.Held()
 	rig.deps.clock = routeClock
 	token := rig.personToken(gateClaimant, gatePerson)
 	rig.registerOn(t, rig.personToken(gateReplaced, gatePerson), gateReplaced)
 	rig.registerOn(t, token, gateClaimant)
 	open := rig.deps.known
-	// The routes read the deps at each request, so what follows is served as a listener whose
-	// store has no bucket open serves it; the records are read from the open store, over the same
-	// bucket.
 	rig.deps.known = &session.KnownSessions{}
 	t.Cleanup(func() { rig.deps.known = open })
-	// No other test runs beside this one (it is not parallel), so the listener-wide minute starts
-	// here.
 	knownBucketNotOpenWarnings.mu.Lock()
 	knownBucketNotOpenWarnings.last, knownBucketNotOpenWarnings.held = time.Time{}, 0
 	knownBucketNotOpenWarnings.mu.Unlock()
@@ -1068,7 +987,6 @@ func TestARegistrationThroughAListenerWhoseKnownSessionBucketIsNotOpenIsAdmitted
 		if lines := logged(); len(lines) != 1 || !strings.Contains(lines[0], `"level":"WARN"`) || !strings.Contains(lines[0], `"held_back":0`) {
 			t.Fatalf("the listener logged %q for two registrations within a minute; want one WARN line holding back none", lines)
 		}
-		// The route's clock moves past the minute warnKnownBucketNotOpen weighs on it.
 		routeClock.Advance(2 * time.Minute)
 		registerWarned(t, "registered a minute later")
 		if lines := logged(); len(lines) != 2 || !strings.Contains(lines[1], `"held_back":1`) {
@@ -1273,8 +1191,6 @@ func TestAHandoverWaitsForAReplacedSessionThatStaysLivePastTheRecordsLife(t *tes
 			if warning, warned := gateWarning(rig.claimOn(t, token)); warned {
 				t.Fatalf("the claim of one person's session naming that person's other session warned %q", warning)
 			}
-			// The claim's moment on the listener's clock, which stamped the record's ClaimedAt and
-			// judges the record's life from it.
 			claimed := rig.listenerClock.Now()
 			t.Cleanup(rig.listenerClock.unpin)
 			if row.pastTheLife {
@@ -1337,8 +1253,6 @@ func TestADirectMessageSentAfterTheClaimsHourIsHandedOver(t *testing.T) {
 			if warning, warned := gateWarning(rig.claimOn(t, token)); warned {
 				t.Fatalf("the claim of one person's session naming that person's other session warned %q", warning)
 			}
-			// The claim's moment on the listener's clock, which stamped the record's ClaimedAt and
-			// judges the record's hour and life from it.
 			claimed := rig.listenerClock.Now()
 			t.Cleanup(rig.listenerClock.unpin)
 			rig.listenerClock.pin(claimed.Add(row.after))
@@ -1400,8 +1314,6 @@ func TestAHandoverWhoseFloorIsUnknownStartsAtTheFirstMessageTheStreamHolds(t *te
 			copiesSeqs(t, receiveFrames(t, standIn, 1), unread)
 			rig.crash(t, gateReplaced, standIn)
 			rig.sessionClock.advance(session.LiveWindow + 30*time.Second)
-			// The server's removal of an inactive consumer: a delete of the consumer itself, which
-			// records no floor.
 			name, _ := bus.SessionConsumerName(gateReplaced)
 			if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, name); err != nil {
 				t.Fatalf("delete %s's consumer %s: %v", gateReplaced, name, err)

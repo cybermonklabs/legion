@@ -33,10 +33,6 @@ func TestNoQueueOrParkedHourEntersTheWorkTime(t *testing.T) {
 	if median := valueOf(w.workTime().Median); median != 7 {
 		t.Errorf("the median work time = %g, want 7", median)
 	}
-	// Queue time is every observed stretch in `admitted` with no slot, whenever it falls (the
-	// spec's "Rule details — Queue time, one definition"), so this issue's is three hours: the
-	// two before it was ever given work and the one it went back for. Only the second is inside
-	// the work time, which is why the row above reports one.
 	phases, _ := fixture(hour(-24), hour(24), issue).Phases(issue)
 	if queued := totalOf(queuedSpans(phases)); queued.Hours() != 3 {
 		t.Errorf("the queued spans total %v, want the three hours the issue was admitted holding no slot", queued)
@@ -69,10 +65,6 @@ func TestTimeInIceboxIsParkedAndOutOfTheWorkTime(t *testing.T) {
 // `in_progress` of admission starts none, and whose handoff leaves an hour on no phase at all,
 // and the observed one, which goes back to the queue mid-life.
 func TestTheSevenBarsOfAnIssueAddUpToItsWorkTime(t *testing.T) {
-	// The fallback: an `in_progress` at hour -3 that starts no phase, the tester's own event at
-	// hour 2 — the first worker event, where the work time and the first phase both start —
-	// testing ended by its handoff at hour 3, the reviewer's own event an hour later, and two
-	// parked hours from hour 5.
 	fallback := newIssue("INFRA-1").
 		statusAt(hour(-3), "in_progress").
 		worked("tester", hour(2)).
@@ -81,8 +73,6 @@ func TestTheSevenBarsOfAnIssueAddUpToItsWorkTime(t *testing.T) {
 		statusAt(hour(5), "backlog").
 		statusAt(hour(7), "needs_review").
 		closedAt(hour(9))
-	// The observed: a design hour before the first worker event, implementing from it, two hours
-	// back in the queue from hour 4 with the slot given up, and one parked hour from hour 7.
 	observed := newIssue("INFRA-2").worked("implementer", hour(0)).closedAt(hour(10)).
 		observeString(legion.FieldPhase, hour(-1), "admitted").
 		observe(legion.FieldSlot, hour(-1), "1").
@@ -100,15 +90,9 @@ func TestTheSevenBarsOfAnIssueAddUpToItsWorkTime(t *testing.T) {
 		queued    float64
 		bars      map[string]float64
 	}{
-		// Seven hours of life less the two parked ones. The three implementing hours before the
-		// first worker event are on no bar, the `test` handoff starts the reviewer's phase an
-		// hour before the reviewer's own first event, and the two parked hours of reviewing are
-		// gone.
 		{fallback, 5, 2, 0, map[string]float64{
 			"architect": 0, "planner": 0, "implementer": 0, "tester": 1, "reviewer": 4, "merger": 0, barNoRole: 0,
 		}},
-		// Ten hours of life less the hour parked and the two back in the queue. The design hour
-		// before the first worker event is on no bar, and so are the queued hours.
 		{observed, 7, 1, 2, map[string]float64{
 			"architect": 0, "planner": 0, "implementer": 7, "tester": 0, "reviewer": 0, "merger": 0, barNoRole: 0,
 		}},
@@ -144,8 +128,6 @@ func TestAnIssueThatClosedWithNoLegionWorkIsNotCounted(t *testing.T) {
 	early := newIssue("INFRA-4").worked("implementer", hour(-100)).closedAt(hour(-50))
 	reported := newIssue("INFRA-5").observeString(legion.FieldPhase, hour(1), "implementing").closedAt(hour(5))
 	w := windowOf(fixture(hour(-24), hour(24), worked, handedOff, bare, early, reported), ScopeAll)
-	// The finished issues are every measure's population. The work-time rows below are not: an
-	// issue with no worker event has none, whether or not it is counted.
 	if !reflect.DeepEqual(w.finished, []string{"INFRA-1", "INFRA-2"}) {
 		t.Fatalf("%v finished, want the worked issue and the one with a handoff", w.finished)
 	}
@@ -188,8 +170,6 @@ func TestAHandoffBeforeTheFirstWorkerEventDoesNotStartTheWorkTime(t *testing.T) 
 func TestEachCutCountsRootsOrChildren(t *testing.T) {
 	root := newIssue("INFRA-1").worked("architect", hour(0)).closedAt(hour(9))
 	child := newIssue("INFRA-2").under("INFRA-1").worked("implementer", hour(1)).closedAt(hour(8))
-	// An issue under a parent no Legion session ever worked is a root of its own: a Legion tree
-	// does not climb into the tracking issues above it.
 	tracking := newIssue("INFRA-9")
 	free := newIssue("INFRA-3").under("INFRA-9").worked("implementer", hour(2)).closedAt(hour(7))
 	population := fixture(hour(-24), hour(24), root, child, tracking, free)
@@ -244,7 +224,6 @@ func TestEachPhaseStartsAtItsRolesFirstEventAndEndsWhereTheNextStarts(t *testing
 	if !reflect.DeepEqual(hoursPerBar, want2) {
 		t.Fatalf("the bars are %v, want %v: the architect's design and accepting, and the implementer's phase from the plan handoff rather than from its own first event, which leaves the bar of no role empty", hoursPerBar, want2)
 	}
-	// Nothing was observed, so segments 2 and 3 can hold through nothing and every hour is idle.
 	if share := valueOf(w.phaseTime(t).IdleShare); share != 1 {
 		t.Errorf("the idle share = %g, want 1 before any observation exists", share)
 	}
@@ -329,21 +308,15 @@ func TestAnIssuesOwnArchitectEventsGiveItADesignPhase(t *testing.T) {
 		worked("planner", hour(2)).
 		handedOff("review", hour(7)).
 		closedAt(hour(9))
-	// A child with an architect of its own: a sub-architect titles its session by the child's
-	// own key, so the child has a design phase as its root does.
 	child := newIssue("INFRA-2").under("INFRA-1").
 		worked("architect", hour(3)).
 		worked("planner", hour(4)).
 		handedOff("review", hour(6)).
 		closedAt(hour(8))
-	// A child no architect session of its own ever wrote on: its architect bar is its accepting
-	// phase alone, from its review handoff to its close.
 	plain := newIssue("INFRA-3").under("INFRA-1").
 		worked("implementer", hour(1)).
 		handedOff("review", hour(3)).
 		closedAt(hour(5))
-	// Dispatch recorded a slot an hour before this one's architect spoke, which is where its
-	// design phase begins.
 	admitted := newIssue("INFRA-4").
 		observe(legion.FieldSlot, hour(1), "2").
 		worked("architect", hour(2)).
@@ -365,8 +338,6 @@ func TestAnIssuesOwnArchitectEventsGiveItADesignPhase(t *testing.T) {
 			}
 		})
 	}
-	// The child with its own architect holds a design hour and two accepting ones; the one
-	// without holds its two accepting hours and no design hour at all.
 	if bar := barOf(t, windowOf(population, ScopeChildren), "architect"); bar.Hours != 5 {
 		t.Fatalf("the two children's architect bar = %g hours, want 5: one design hour and two accepting of INFRA-2, and the two accepting of INFRA-3", bar.Hours)
 	}
@@ -477,8 +448,6 @@ func TestTheNoRoleBarHoldsAwaitingPersonAndHeld(t *testing.T) {
 	if bar.Hours != 2 {
 		t.Fatalf("the no-role bar = %g hours, want the awaiting_person hour and the held one", bar.Hours)
 	}
-	// The hour the daemon recorded the issue in `awaiting_person` is segment 1 of that bar; the
-	// held hour is no wait on a person, so it is idle.
 	if bar.Segments != (Segments{WaitingOnPerson: 1, Idle: 1}) {
 		t.Fatalf("the no-role bar is %+v, want the awaiting_person hour waiting on a person and the held one idle", bar.Segments)
 	}
@@ -567,8 +536,6 @@ func TestAfterASendBackTheDispatchStatusSetsThePhase(t *testing.T) {
 		statusAt(hour(1), "testing").
 		worked("reviewer", hour(2)).
 		statusAt(hour(2), "needs_review").
-		// The reviewer asked for changes: implementing, testing and reviewing again, each named
-		// by the status alone, and the round's review handoff starts the accepting that follows.
 		statusAt(hour(3), "in_progress").
 		statusAt(hour(4), "testing").
 		statusAt(hour(5), "needs_review").
@@ -576,9 +543,6 @@ func TestAfterASendBackTheDispatchStatusSetsThePhase(t *testing.T) {
 		statusAt(hour(8), "done").
 		closedAt(hour(8))
 	population := fixture(hour(-24), hour(24), issue)
-	// The admission's `in_progress` at hour -1 starts no phase ("A status write such as the
-	// `in_progress` of admission starts no phase", the spec's "What starts planning"), and this
-	// issue has no planner event, so its timeline opens at its implementer's first event.
 	want := []string{
 		"implementing 0-1", "testing 1-2", "reviewing 2-3", "implementing 3-4",
 		"testing 4-5", "reviewing 5-6", "accepting 6-8",
@@ -588,7 +552,6 @@ func TestAfterASendBackTheDispatchStatusSetsThePhase(t *testing.T) {
 	}
 	w := windowOf(population, ScopeAll)
 	hoursPerBar, whole := w.hoursPerBar(t)
-	// The hour before the first worker event is on no bar, whatever phase named it.
 	want2 := map[string]float64{
 		"architect": 2, "planner": 0, "implementer": 2, "tester": 2, "reviewer": 2, "merger": 0, barNoRole: 0,
 	}
@@ -771,8 +734,6 @@ func TestWorkHoursBeforeTheFirstPhaseMarkAreOnThatPhasesBar(t *testing.T) {
 		handedOff("implement", hour(3)).
 		closedAt(hour(5))
 	population := fixture(hour(-24), hour(24), issue)
-	// The implementing the plan handoff starts at hour 2 reaches back to the handoff that opened
-	// the work time, so the two hours between them are on the implementer's bar and not on none.
 	want := []string{"implementing 0-3", "testing 3-5"}
 	if got := timelineOf(population, issue); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the fallback timeline is %v, want %v", got, want)

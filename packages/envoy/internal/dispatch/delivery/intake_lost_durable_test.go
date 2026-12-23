@@ -52,9 +52,6 @@ func TestADurableLostOutsideATakeOverIsCreatedAgainAfterTheLastAckFloorRead(t *t
 	intake.holdClock = holdClock
 	startIntake(t, intake)
 	bound := awaitPushBound(t, natsClient, "", "the intake never bound its durable")
-	// check moves the hold clock to the intake's next check of its durable, once the run loop has
-	// armed it (clock.Ticker arms a tick once the work for the one before has returned), and waits
-	// for that check to end (the tuning's checked hook).
 	check := func(n int, what string) {
 		t.Helper()
 		holdClock.AwaitArmedAt(t, fmt.Sprintf("the intake's check %d of its durable", n), start.Add(time.Duration(n)*intakeHoldRenew))
@@ -112,9 +109,6 @@ func TestADurableLostOutsideATakeOverIsCreatedAgainAfterTheLastAckFloorRead(t *t
 	if held := testwait.Receive(t, "the test's duty.Exclusive to return once the lease was released", ran); !held {
 		t.Fatalf("the test never held the %s lease, so the durable could be created again before the publishes", consumerLease(bus.DispatchDeliveryDurable))
 	}
-	// The intake's next try for the durable after the loss is the one that creates it again: the
-	// tries tick a durableBindInterval apart on the hold clock, and one that comes while the test
-	// holds the lease is skipped.
 	moveTicks(t, holdClock, durableBindInterval, func() bool {
 		info, err := natsClient.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 		return err == nil && info.PushBound && info.Config.DeliverSubject != bound.Config.DeliverSubject

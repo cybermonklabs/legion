@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// passingStoreReport is a store census that passes: every kind the census holds the store to
-// (projections) checked a row and found no difference in either direction, and every
-// project-owned kind (projectKinds) holds a row whose node is complete. No sizing was asked for.
 func passingStoreReport() StoreReport {
 	report := StoreReport{}
 	for _, held := range projections {

@@ -102,8 +102,6 @@ func TestASettledCommitIsRefusedUntilItsSpanEndsAndTheSweepKeepsItUntilThen(t *t
 	if reads.Claim("acme/widgets", "abc", start.Add(CommitPullSettledFor-time.Nanosecond)) {
 		t.Fatal("a claim of a settled pair inside its span was granted, want it refused")
 	}
-	// Enough pairs to pass commitPullReadSweepAt, then one claim to run the sweep over them: the
-	// claims' own moments have passed and go, and the settled pair's stands and stays.
 	for number := range commitPullReadSweepAt {
 		if !reads.Claim("acme/widgets", fmt.Sprintf("%040x", number), start) {
 			t.Fatalf("claim %d of a pair of its own was refused, want it granted", number)
@@ -115,13 +113,9 @@ func TestASettledCommitIsRefusedUntilItsSpanEndsAndTheSweepKeepsItUntilThen(t *t
 	if reads.Claim("acme/widgets", "abc", start.Add(CommitPullReadStaleAfter)) {
 		t.Fatal("the swept pair was claimed again, want the settling kept: GitHub has answered about it")
 	}
-	// A pair nothing settled is bounded by the claim's span alone, so the settling refuses its
-	// own pair and no other.
 	if !reads.Claim("acme/widgets", "def", start.Add(CommitPullReadStaleAfter)) {
 		t.Fatal("a claim of an unsettled pair one span later was refused, want it granted")
 	}
-	// Past the settled span the pair is read through again, and the sweep drops what the
-	// settling left: nothing here is held for the life of the process.
 	ended := start.Add(CommitPullSettledFor)
 	if reads.Refuses("acme/widgets", "abc", ended) {
 		t.Fatal("the read of the settled pair once its span had passed answered that a claim would be refused, want granted")
@@ -169,8 +163,6 @@ func TestAFailedCommitPullReadAnswersFailedUntilItsSpanEnds(t *testing.T) {
 	if held := reads.Held("acme/widgets", "abc", inside); held != CommitPullFailed {
 		t.Fatalf("a failed pair a claim was refused is held %v, want %v still", held, CommitPullFailed)
 	}
-	// Enough pairs to pass commitPullReadSweepAt, then a claim inside the span to run the sweep:
-	// the failed marks stand, and stay.
 	for number := range commitPullReadSweepAt {
 		if !reads.Claim("acme/widgets", fmt.Sprintf("%040x", number), start.Add(-CommitPullReadStaleAfter)) {
 			t.Fatalf("claim %d of a pair of its own was refused, want it granted", number)
@@ -189,7 +181,6 @@ func TestAFailedCommitPullReadAnswersFailedUntilItsSpanEnds(t *testing.T) {
 	if !reads.Claim("acme/widgets", "abc", ended) {
 		t.Fatal("a claim of a failed pair once its span had passed was refused, want it granted")
 	}
-	// Past the span, the sweep drops the failed mark with every other entry whose span passed.
 	for number := range commitPullReadSweepAt {
 		if !reads.Claim("acme/widgets", fmt.Sprintf("%040x", number), ended) {
 			t.Fatalf("claim %d past the failed span was refused, want it granted", number)
@@ -199,8 +190,6 @@ func TestAFailedCommitPullReadAnswersFailedUntilItsSpanEnds(t *testing.T) {
 		t.Fatal("the sweep kept a failed mark whose span had passed, want it dropped with the rest")
 	}
 
-	// A claim released for a store that failed and one released for a request that ended make the
-	// same terminal call, Release, which leaves the pair as though nothing had claimed it.
 	var released CommitPullReads
 	if !released.Claim("acme/widgets", "abc", start) {
 		t.Fatal("the first claim was refused, want it granted")
@@ -230,8 +219,6 @@ func TestAClaimInFlightIsToldFromAFinishedOne(t *testing.T) {
 	for _, row := range []struct {
 		name string
 		end  func(reads *CommitPullReads)
-		// held is the hold inside the claim's span after end, and lasts until the moment span past
-		// the claim, 0 where it holds nothing.
 		held CommitPullHold
 		span time.Duration
 	}{
@@ -357,7 +344,6 @@ func TestACompletionIsToldFromOneBeforeAMark(t *testing.T) {
 		t.Fatal("a settle after the mark reads not completed since it inside its span, want since")
 	}
 
-	// A late terminal call of a holder whose claim lapsed and was granted again completes nothing.
 	again := start.Add(CommitPullReadStaleAfter)
 	if !reads.Claim("acme/widgets", "before", again) {
 		t.Fatal("the claim once the first one's span had passed was refused, want it granted")

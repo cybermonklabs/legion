@@ -15,11 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// statesDocumentID is the spec TestCensusCountsEveryNodeThatIsNotGone indexes.
 const statesDocumentID = "00000000-0000-4000-8000-0000000000e1"
 
-// statesRequirements are the requirement blocks of that spec, one at each value of the node
-// state, in document order. The last is the block the second version drops.
 var statesRequirements = []struct{ id, state string }{
 	{"r-live", graphstore.StateLive},
 	{"r-proposed", graphstore.StateProposed},
@@ -76,7 +73,6 @@ func TestCensusCountsEveryNodeThatIsNotGone(t *testing.T) {
 	requireStatesHeld(t, database, document, states)
 	requireTheCensusCountsEveryBlockNotGone(t, database, document, "the census over one block at each state", kept)
 
-	// The proposed requirement moves to settled, and the settled one to overtaken.
 	moveStates(t, database, document,
 		stateMove{"r-proposed", graphstore.StateSettled}, stateMove{"r-settled", graphstore.StateOvertaken})
 	states["r-proposed"], states["r-settled"] = graphstore.StateSettled, graphstore.StateOvertaken
@@ -85,7 +81,6 @@ func TestCensusCountsEveryNodeThatIsNotGone(t *testing.T) {
 		"the census after proposed moved to settled and settled to overtaken", kept)
 }
 
-// statesMarkdown is the spec holding the requirement blocks ids, in that order.
 func statesMarkdown(ids []string) string {
 	blocks := make([]string, len(ids))
 	for index, id := range ids {
@@ -94,14 +89,10 @@ func statesMarkdown(ids []string) string {
 	return strings.Join(blocks, "\n")
 }
 
-// statesRequirement is the markdown of requirement block id.
 func statesRequirement(id string) string {
 	return ":::requirement{#" + id + "}\nThe requirement " + id + ".\n:::\n"
 }
 
-// indexStatesVersion indexes version version of document, holding markdown, through the block
-// index as a version write does: refs.IndexBlocks over the requirement blocks ids, and the facts
-// it stated appended in the same transaction (graphstore.Caused), here with no event.
 func indexStatesVersion(t *testing.T, database *store.Store, document preStoreDocument, version int, markdown string, ids []string) {
 	t.Helper()
 	ctx := context.Background()
@@ -133,12 +124,8 @@ func indexStatesVersion(t *testing.T, database *store.Store, document preStoreDo
 	}
 }
 
-// stateMove is one block of the spec and the state it is moved to.
 type stateMove struct{ id, state string }
 
-// moveStates writes each block's node at its new state through the store's writer, in one
-// transaction, as a route that moves a node's state does: the row moves and a state tuple is
-// appended beside it.
 func moveStates(t *testing.T, database *store.Store, document preStoreDocument, moves ...stateMove) {
 	t.Helper()
 	ctx := context.Background()
@@ -164,9 +151,6 @@ func moveStates(t *testing.T, database *store.Store, document preStoreDocument, 
 	}
 }
 
-// requireStatesHeld fails unless each block of the spec stands at the state want names for it,
-// on its node row and in its newest state tuple, so the census below reads a store holding one
-// block at each value it was meant to.
 func requireStatesHeld(t *testing.T, database *store.Store, document preStoreDocument, want map[string]string) {
 	t.Helper()
 	ctx := context.Background()
@@ -188,11 +172,6 @@ func requireStatesHeld(t *testing.T, database *store.Store, document preStoreDoc
 	}
 }
 
-// requireTheCensusCountsEveryBlockNotGone takes the store census and fails unless it read zero
-// differences in both directions over every kind, each difference named with where it is; its
-// block line checked exactly the rows document_blocks holds, which the test counts with its own
-// select and which are as many as present or more, and as many present nodes; and the spec's gone
-// block holds no projection row.
 func requireTheCensusCountsEveryBlockNotGone(t *testing.T, database *store.Store, document preStoreDocument, what string, present []string) {
 	t.Helper()
 	ctx := context.Background()

@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// testLeaseCallers numbers test reservations because the lease pool refuses a name used twice.
 var testLeaseCallers atomic.Uint64
 
 // Leases reserves one connection of pool's lease pool and returns the tracked pool for a

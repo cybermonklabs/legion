@@ -14,17 +14,12 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// ciTestEnvelope is a completed workflow_job's CI-lane envelope, keyed on a delivery GUID.
 var ciTestEnvelope = contracts.Envelope{
 	EventID: "event-ci", Source: "github", SourceEventID: "72d3162e-cc78-11e3-81ab-4c9367dc0958",
 	Topic: "notifications.ci.example-org.example-repo.workflow_job", DedupeKey: "github.72d3162e-cc78-11e3-81ab-4c9367dc0958",
 	IssuedAt: 1, PayloadSummary: "workflow_job completed", TraceID: "trace-ci",
 }
 
-// ciCountedClient is countedClient with the CI events stream on the test's server, at one copy,
-// with its publisher's off switch on: each send goes where no stream captures it, so it draws
-// "no response from stream" while topology.CIEventsStream is there and captures the publish's subject, as
-// a stream whose leader does not serve yet answers.
 func ciCountedClient(t *testing.T) (*Client, *countedPublisher) {
 	t.Helper()
 	client, counted := countedClient(t)

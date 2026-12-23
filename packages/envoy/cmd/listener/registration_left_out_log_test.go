@@ -36,14 +36,10 @@ func TestARegistrationLogsALeftOutTopicOncePerSessionAndTopicAnHour(t *testing.T
 		other    = "*.team.registration-log-b"
 		kept     = "notifications.team.registration-log-kept"
 	)
-	// The limiter's clock stands still until the row moves it past the window.
 	clk := clocktest.New(time.Now())
 	t.Cleanup(registrationLeftOutLogs.isolate(clk.Now))
 	rig := newSessionConsumerRig(t)
-	// The routes run on the harness's session clock, which no row here moves (onStillClock).
 	onStillClock(rig.deps, rig.harness.sessionClock)
-	// register registers sessionID on topics, fails unless the answer names each of named as not
-	// registered, and answers the registration lines logged meanwhile for sessionID and each topic.
 	register := func(t *testing.T, sessionID string, named []string, topics ...string) map[string]int {
 		t.Helper()
 		before := rig.harness.logs.Len()
@@ -98,15 +94,9 @@ func TestARegistrationWhoseEntryWriteFailsStillLogsTheTopicsItLeftOut(t *testing
 		leftOut   = "*.team.registration-log-entry-fails"
 		kept      = "notifications.team.registration-log-entry-kept"
 	)
-	// The limiter's clock stands still, so the one line this row reads is inside the window
-	// however long the machine takes.
 	t.Cleanup(registrationLeftOutLogs.isolate(clocktest.New(time.Now()).Now))
 	rig := newSessionConsumerRig(t)
-	// The routes run on the harness's session clock, which no row here moves (onStillClock): the
-	// 503 is the injected write failure's, never a bound of the route's.
 	onStillClock(rig.deps, rig.harness.sessionClock)
-	// An earlier build's row: it holds a topic the session's consumer filter leaves out, which
-	// this registration's body does not name.
 	if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{leftOut}); err != nil {
 		t.Fatalf("store the earlier build's row: %v", err)
 	}
@@ -114,7 +104,6 @@ func TestARegistrationWhoseEntryWriteFailsStillLogsTheTopicsItLeftOut(t *testing
 	if err != nil || !slices.Contains(stored.Topics, leftOut) {
 		t.Fatalf("control: the row before the registration holds %v (%v), want %s among its topics", stored.Topics, err, leftOut)
 	}
-	// A stopped watcher's handle is the one swapSessionBucket swaps (its own comment).
 	rig.harness.sessions.StopWatch()
 	swapSessionBucket(t, rig.deps.consumers, rig.harness.sessions, func(kv nats.KeyValue) nats.KeyValue {
 		return refusingEntryKV{KeyValue: kv, before: func() {}}

@@ -20,28 +20,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A comment list is answered under a validator read before its body is built: the watermark three
-// deferred constraint triggers raise for every write of comments, comment_mentions and
-// comment_deliveries (migration 20261106020619, answerCommentList), and that an index of a
-// comment's or an ask's blocks raises for the lists replying to them (refs.ItemIndexing.Queue).
-// This file holds that bargain to both of its sides - every write the list shows moves the
-// validator, and a read that finds it unmoved builds nothing - and to the two properties the
-// triggers' shape turns on: a write held open blocks no other write of the same list, and two
-// writers committing at once each keep their bump.
-
-// commentListOf is the route an issue's comment list is read at.
 func commentListOf(key string) string {
 	return "/api/v1/issues/" + key + "/comments"
 }
 
-// commentListValidator is the validator the list answers now, read as the dashboard reads it.
 func commentListValidator(t *testing.T, handler http.Handler, target, what string) string {
 	t.Helper()
 	return listETagOf(t, listRead(t, handler, target, listReadOptions{trees: true}), what)
 }
 
-// requireMovedValidator fails unless a reader holding the validator from before write is answered
-// the whole list again under one of its own, and returns the validator the list now stands at.
 func requireMovedValidator(t *testing.T, handler http.Handler, target, before, write string) string {
 	t.Helper()
 	response := listRead(t, handler, target, listReadOptions{trees: true, etag: before})
@@ -56,8 +43,6 @@ func requireMovedValidator(t *testing.T, handler http.Handler, target, before, w
 	return moved
 }
 
-// commentWatermark is the counter an issue's comment list stands on, 0 for an issue nothing has
-// written a comment row of yet.
 func commentWatermark(t *testing.T, database *store.Store, key string) int64 {
 	t.Helper()
 	var seq int64
@@ -130,7 +115,6 @@ func TestADeliveryResolutionMovesTheCommentListsValidator(t *testing.T) {
 		t.Fatalf("commit the claim: %v", err)
 	}
 
-	// The validator the claim left behind: what moves from here is the resolution alone.
 	before := commentListValidator(t, handler, target, "GET "+target+" after the claim")
 	lastSeq := issueLastSeq(t, database, issue.Key)
 	resolved := ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: new("s1")}
@@ -429,8 +413,6 @@ func TestARaiseRunsAfterEveryLockItsBatchTakes(t *testing.T) {
 	}
 }
 
-// requireReplyBlockText fails unless the comment list answered holds reply once, carrying text as
-// the text of the block it names.
 func requireReplyBlockText(t *testing.T, response *httptest.ResponseRecorder, reply, text, when string) {
 	t.Helper()
 	comments := decodeBody[[]struct {
@@ -465,13 +447,9 @@ func TestAWarmCommentListReadRunsOnlyItsValidatorsStatement(t *testing.T) {
 	counter := &roundTrips{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
-		store: traced,
-		// The caller's identity is resolved on the untraced pool, so the count is the read's own
-		// statements and not the sign-in lookup every request makes.
+		store:    traced,
 		identity: headerIdentity(database),
-		// A settlement of the issue's spec is database work of its own on the same pool; a delay
-		// no test run reaches keeps it out of the count.
-		settle: time.Hour,
+		settle:   time.Hour,
 	})
 	key := issueWithComments(t, handler, "WARMW", 5)
 	target := commentListOf(key)
@@ -504,8 +482,6 @@ func TestNoTwoCommentListsShareAValidator(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	first := createInteractionIssue(t, handler, "SCOPEW", "The first issue", "A spec")
-	// The second issue is of the same project and carries one comment too, so both lists stand at
-	// the same counts: without the owner in the hash they would answer one validator.
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
 		"project": "SCOPEW", "title": "The second issue", "spec": "A spec",
 	}, "alice")

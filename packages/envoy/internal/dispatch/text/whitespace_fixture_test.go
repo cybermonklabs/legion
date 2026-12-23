@@ -10,13 +10,8 @@ import (
 	"unicode"
 )
 
-// goSpaceFixturePath is the committed list of the scalars Go's unicode.IsSpace reports, read by
-// relative path as the other shared fixtures of this repository are. Its other reader is a Bun
-// test of packages/contracts, which holds goBlankPattern - the same set written out as a
-// regular expression - to the same list.
 const goSpaceFixturePath = "../../../../contracts/fixtures/go-unicode-isspace.json"
 
-// goSpaceCodePoints writes scalars as a reader meets them in a Unicode table: U+0085, U+200A.
 func goSpaceCodePoints(scalars []rune) string {
 	written := make([]string, len(scalars))
 	for index, scalar := range scalars {

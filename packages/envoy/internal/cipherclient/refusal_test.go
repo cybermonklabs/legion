@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipherclient/refusal_test.go
-//
-// What a person running a deployment is told when the broker refuses the trade. Every caller of
-// this package prints a broker failure through internal/redact, whose allow-list prints an
-// error's own text only when it can prove that text carries nothing of the URL the deployment
-// configured. A refusal that did not read as the answered HTTP refusal it is printed as "the
-// request failed", and the broker's own words — the ones that say the request names no session,
-// or that no entry lists this account — never reached the person, who had nothing to act on.
-
 package cipherclient
 
 import (
@@ -20,11 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// A refusal vouches that its sentence is fixed words, the identity it names, and the broker's
-// answer alone.
 var _ redact.Printable = (*RefusedError)(nil)
 
-// tradeID is a caller's typed id, the kind of value a caller wraps around a failure.
 type tradeID string
 
 // TestARefusalPrintsItsSentenceAndNoneOfACallersWrapper: redact prints a refusal as its own
@@ -103,8 +91,6 @@ func TestARefusalWhoseDescriptionHoldsALineBreakForgesNoLine(t *testing.T) {
 	}
 }
 
-// refusalBody is the broker's own words for the refusal that costs the most to diagnose: the
-// deployment's entry fixes no session, so a trade that names none mints nothing.
 const refusalBody = "the fleet example-fleet is listed with no session of its own, so the request names one"
 
 // TestARefusalCarriesTheBrokersWordsThroughTheRedaction: the refusal reaches the caller as the

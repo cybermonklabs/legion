@@ -55,9 +55,6 @@ func TestAHalfClosedRequestGetsNoAnswerFromAnOldKeySet(t *testing.T) {
 	}
 }
 
-// rawSessionsStatus sends GET /v1/sessions with bearer over a raw connection to addr, half-closing
-// it after the request when halfClose is set, and answers the status of the answer it reads. The
-// read gives up where the test's waits do (testwait.GiveUpAt).
 func rawSessionsStatus(t *testing.T, addr, bearer string, halfClose bool) int {
 	t.Helper()
 	conn, err := net.Dial("tcp", addr)
@@ -119,8 +116,6 @@ func TestAnIdentityTokenOfASilentIssuerIsAnswered503(t *testing.T) {
 				}
 				server := serveThroughTheServer(t, auth)
 				if joins {
-					// The background read dials the issuer, which accepts and then says nothing:
-					// once it has accepted, an attempt is under way for the request to join.
 					go verifier.Run(t.Context())
 					testwait.Receive(t, "the background discovery to dial the silent issuer", accepted)
 				}
@@ -197,9 +192,6 @@ func TestAProjectedTokenOfASlowIssuerIsAnsweredWithinTheWriteDeadline(t *testing
 	awaitReads(t, "the first request's key-set read, once discovery answered", issuer.JWKSFetches, 1)
 	requireABudget503(t, fake, start, first, "a projected token of an issuer 3 s slow to discover and 7 s slow to give its keys")
 
-	// The key read the first request started is still under way. A request until it lands joins it,
-	// cut at its own budget, or admitted when the read lands inside that budget, and none starts a
-	// read of its own.
 	requireABudget503(t, fake, fake.Now(), server.send(t, token), "a projected token while the first request's key read is under way")
 	admitted := server.send(t, token)
 	fake.AwaitArmed(t, "the identity budget of the request the key read lands for", 1)
@@ -249,20 +241,12 @@ func TestANewKeyIDDuringASlowReadIsAnswered503(t *testing.T) {
 	if fetches := issuer.JWKSFetches(); fetches != 2 {
 		t.Fatalf("the key set was read %d times, want 2: the cached set's read and the one the first B token started, which the second joined", fetches)
 	}
-	// The token below may arrive before the released read lands, and joins it then (oidc's
-	// settleMiss), or after, when the landed set answers it: either way, 204.
 	releaseKeys()
 	if got := testwait.Receive(t, "the answer to a token signed by B once the read is let go", server.send(t, tokenB)); got.err != nil || got.status != http.StatusNoContent {
 		t.Fatalf("a token signed by B once the read that finds B is let go: %+v; want 204", got)
 	}
 }
 
-// requireABudget503 holds one request, sent with fake standing at arrival, to identityBudget armed
-// on fake, the auth's clock: the request arms its budget as it arrives; at arrival +
-// identityBudget less a nanosecond it is not answered and its budget is all that is pending; and
-// once the fake reaches arrival + identityBudget the budget has ended and the answer is a 503 with
-// Retry-After: 1. A budget armed later than that, or never ended, fails it naming the missing 503;
-// one armed sooner fails it naming the early end. what names the request in a failure.
 func requireABudget503(t *testing.T, fake *clocktest.Fake, arrival time.Time, answered <-chan serverAnswer, what string) {
 	t.Helper()
 	end := arrival.Add(identityBudget)
@@ -286,8 +270,6 @@ func requireABudget503(t *testing.T, fake *clocktest.Fake, arrival time.Time, an
 	}
 }
 
-// awaitReads waits until count, a stand-in issuer's count of the reads it was asked for, reaches
-// n: the read what names is under way.
 func awaitReads(t *testing.T, what string, count func() int, n int) {
 	t.Helper()
 	testwait.Until(t, what, func() (string, bool) {
@@ -296,23 +278,17 @@ func awaitReads(t *testing.T, what string, count func() int, n int) {
 	})
 }
 
-// serverAnswer is what a request sent through the listener's server got: its status and
-// Retry-After, or the error of a request that got no answer.
 type serverAnswer struct {
 	status     int
 	retryAfter string
 	err        error
 }
 
-// throughTheServer is the listener's real server (newHTTPServer) over apiAuth, with a route behind
-// it that answers 204, on a loopback port of its own.
 type throughTheServer struct {
 	server *http.Server
 	url    string
 }
 
-// serveThroughTheServer serves apiAuth with auth on the listener's real server until the test
-// ends.
 func serveThroughTheServer(t *testing.T, auth listenerAPIAuth) *throughTheServer {
 	t.Helper()
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
@@ -326,8 +302,6 @@ func serveThroughTheServer(t *testing.T, auth listenerAPIAuth) *throughTheServer
 	return &throughTheServer{server: server, url: "http://" + ln.Addr().String() + "/v1/sessions"}
 }
 
-// send sends GET /v1/sessions with bearer on a goroutine of its own, on the test's context
-// (testwait.Context), and answers the channel its answer comes on.
 func (s *throughTheServer) send(t *testing.T, bearer string) <-chan serverAnswer {
 	t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, s.url, nil)
@@ -348,8 +322,6 @@ func (s *throughTheServer) send(t *testing.T, bearer string) <-chan serverAnswer
 	return answered
 }
 
-// silentIssuer is the URL of a server that accepts every connection and never answers, held open
-// until the test ends, and a channel that is closed once it has accepted its first connection.
 func silentIssuer(t *testing.T) (string, <-chan struct{}) {
 	t.Helper()
 	silent, err := net.Listen("tcp", "127.0.0.1:0")
@@ -383,11 +355,6 @@ func silentIssuer(t *testing.T) (string, <-chan struct{}) {
 	return "http://" + silent.Addr().String(), accepted
 }
 
-// unsignedToken is a JWT-shaped token naming issuer, the listener's test audience, a subject and
-// an hour's expiry, with kid in its header when kid is not empty, signed by nothing: enough to
-// reach an identity branch, and to be classified there as a token the issuer could not be read
-// for (oidc.ErrIssuerUnavailable) rather than refused for its claims. Its expiry is read on the
-// machine's clock, the one the verifier checks exp on.
 func unsignedToken(issuer, kid string) string {
 	encode := base64.RawURLEncoding.EncodeToString
 	header := `{"alg":"RS256","typ":"JWT"}`

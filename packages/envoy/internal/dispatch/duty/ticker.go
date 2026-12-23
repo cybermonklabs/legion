@@ -33,8 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// jitterN draws a duration in [0, n), and zero for an n of zero or less. Every jittered wait in this
-// package draws from it, and it is a variable only so a test can fix the draw.
 var jitterN = func(n time.Duration) time.Duration {
 	if n <= 0 {
 		return 0
@@ -128,7 +126,6 @@ func RunLeasedTo(ctx context.Context, logger *slog.Logger, leases Leases, name s
 	RunLeasedOn(ctx, clock.Real(), logger, leases, name, interval, first, pass)
 }
 
-// orReal returns c, or the wall clock when the caller passes nil.
 func orReal(c clock.Clock) clock.Clock {
 	if c == nil {
 		return clock.Real()
@@ -164,9 +161,6 @@ func RunLeasedOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 	runLeased(ctx, c, logger, leases, name, interval, first, Exclusive, pass)
 }
 
-// runLeased takes ticks from a clock.Ticker on c and arms the next tick only after the supplied
-// gate returns. A schedule test can supply its own gate and run without Postgres, including
-// inside a synctest bubble with clock.Real().
 func runLeased(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name string, interval time.Duration, first FirstTick, exclusive ExclusiveFunc, pass func(context.Context)) {
 	ticks := clock.NewTicker(c, interval, first == TickAtStart)
 	defer ticks.Stop()

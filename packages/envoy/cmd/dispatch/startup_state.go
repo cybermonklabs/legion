@@ -50,19 +50,11 @@ type startupState struct {
 	dataDir     string
 	appCfg      *auth.AppConfig
 
-	// signals ends at SIGINT or SIGTERM. ctx, the boot's and the loops' context, ends with it and
-	// at every exit of the boot, so only signals says whether a signal stopped the process.
 	signals     context.Context
 	stopSignals context.CancelFunc
 	ctx         context.Context
 	cancel      context.CancelFunc
 
-	// In step-on mode (DISPATCH_MIGRATE_STEP=on) listenWhileStarting makes the listener, the
-	// server, its request observer and the readiness gate after the publisher's stream check, and
-	// serveErr is that server's. In step-off mode serve makes the listener, server and observer;
-	// state.gate and state.observer stay nil.
-	// registration is this process's row in the registry of live server processes once the
-	// registry admitted it: in registerBeforeLoops in step-on mode, in serve in step-off mode.
 	listener     net.Listener
 	server       *http.Server
 	serveErr     <-chan error
@@ -75,18 +67,16 @@ type startupState struct {
 	agentStream    agentstream.Source
 	agentPublisher api.AgentPublisher
 
-	database           *store.Store
-	mergeWindow        []string
-	approvalCheck      mergewindow.ApprovalCheck
-	mergeableReadSince time.Time
-	attributor         *delivery.Attributor
-	webDistDir         string
-	release            readiness.Build
-	dashboardEntry     string
-	releaseEnv         releasePassEnv
-	fileStore          files.Store
-	// searchIndexesInBackground is that openDatabase left the search indexes to the background
-	// task, which startStoreLoops starts (buildSearchIndexesAtBoot).
+	database                  *store.Store
+	mergeWindow               []string
+	approvalCheck             mergewindow.ApprovalCheck
+	mergeableReadSince        time.Time
+	attributor                *delivery.Attributor
+	webDistDir                string
+	release                   readiness.Build
+	dashboardEntry            string
+	releaseEnv                releasePassEnv
+	fileStore                 files.Store
 	searchIndexesInBackground bool
 
 	signIn          *oidc.CodeFlow
@@ -128,19 +118,16 @@ type startupState struct {
 	windowReconcileRecords delivery.CIRecords
 	reconcile              *delivery.Reconcile
 
-	waitIntakes func()
-	waitFill    func()
-	waitCounts  func()
-	// waitCancel waits for the merge-group cancel's worker to stop (startGitHubLoops); only a
-	// cancelled ctx stops it.
+	waitIntakes      func()
+	waitFill         func()
+	waitCounts       func()
 	waitCancel       func()
 	exitAfterIntakes func()
 	announcer        *startup.Announcer
 	background       api.Background
 	routesHandler    http.Handler
 	serving          chan struct{}
-	// exitDeadline is serveUntilStopped's exit deadline, zero until serving stops.
-	exitDeadline time.Time
+	exitDeadline     time.Time
 }
 
 type startupLeases struct {

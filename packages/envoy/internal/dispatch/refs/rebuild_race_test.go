@@ -57,8 +57,6 @@ func TestARebuildBesideAnEditKeepsTheEditsReferences(t *testing.T) {
 	defer gate.releaseRebuild()
 	rebuilt := gate.rebuild(t, ctx, database)
 
-	// Which build this is, asked of the database rather than of the clock: the rebuild's read
-	// of the comment either took its issue's owner lock or did not.
 	owner := store.IssueOwner("ACME-1")
 	probe := beginProbe(t, ctx, database.Pool, gate)
 	locked := probeRefused(t, ctx, probe, gate, owner)
@@ -93,7 +91,6 @@ func TestARebuildBesideADocumentEditKeepsTheEditsReferences(t *testing.T) {
 	defer gate.releaseRebuild()
 	rebuilt := gate.rebuild(t, ctx, database)
 
-	// The owner lock is what a document writer takes, so it is what this asks about.
 	owner := store.IssueOwner("ACME-1")
 	probe := beginProbe(t, ctx, database.Pool, gate)
 	locked := probeRefused(t, ctx, probe, gate, owner)
@@ -133,8 +130,6 @@ func TestARebuildBesideAProjectDocumentEditKeepsTheEditsReferences(t *testing.T)
 	defer gate.releaseRebuild()
 	rebuilt := gate.rebuild(t, ctx, database)
 
-	// The artifact's owner lock is what a writer of a project document takes, so it is what this
-	// asks about.
 	owner := store.ArtifactOwner(document)
 	probe := beginProbe(t, ctx, database.Pool, gate)
 	locked := probeRefused(t, ctx, probe, gate, owner)
@@ -153,8 +148,6 @@ func TestARebuildBesideAProjectDocumentEditKeepsTheEditsReferences(t *testing.T)
 	wantRefs(t, database.Pool, "artifact", document, []Target{{"issue", "ACME-2"}})
 }
 
-// insertProjectDocument writes a document of project rather than of an issue: its artifact row
-// carries no issue_key, which is what makes the artifact itself the owner a writer locks.
 func insertProjectDocument(t *testing.T, tx pgx.Tx, project, slug string) string {
 	t.Helper()
 	var id string
@@ -168,14 +161,11 @@ func insertProjectDocument(t *testing.T, tx pgx.Tx, project, slug string) string
 	return id
 }
 
-// The texts the edits write, each naming a different issue from the text the rebuild reads.
 const (
 	editedComment  = "ACME-2 is the issue this comment names now."
 	editedDocument = "ACME-2 is the issue this document names now."
 )
 
-// readGate holds a rebuild inside its transaction, once that rebuild has read the text of the
-// source whose read statement holds match.
 type readGate struct {
 	match   string
 	once    sync.Once
@@ -188,11 +178,8 @@ func newReadGate(match string) *readGate {
 	return &readGate{match: match, read: make(chan struct{}), release: make(chan struct{})}
 }
 
-// releaseRebuild lets a held rebuild run on. Every exit of a row runs it, a t.Fatal's included,
-// so no rebuild is left holding a connection the pool's own close would then wait for.
 func (g *readGate) releaseRebuild() { g.freed.Do(func() { close(g.release) }) }
 
-// rebuild starts one rebuild through the gate and waits until it has read the gated text.
 func (g *readGate) rebuild(t *testing.T, ctx context.Context, database *store.Store) chan error {
 	t.Helper()
 	gated := readGatePool{Pool: database.Pool, read: func(sql string) {
@@ -220,12 +207,9 @@ func (g *readGate) rebuild(t *testing.T, ctx context.Context, database *store.St
 	return rebuilt
 }
 
-// order runs the edit on whichever side of the rebuild the lock puts it, and waits for both.
 func (g *readGate) order(t *testing.T, ctx context.Context, pool Pool, probe pgx.Tx, locked bool, rebuilt chan error, edit func(pgx.Tx)) {
 	t.Helper()
 	if locked {
-		// The rebuild holds the owner, so the edit is a writer that waits. It waits here by
-		// letting the rebuild finish, which is what the lock makes it do in a server.
 		_ = probe.Rollback(ctx)
 		g.releaseRebuild()
 		if err := testwait.Receive(t, "the rebuild to finish", rebuilt); err != nil {
@@ -234,8 +218,6 @@ func (g *readGate) order(t *testing.T, ctx context.Context, pool Pool, probe pgx
 		writeInTx(t, ctx, pool, edit)
 		return
 	}
-	// Nothing holds the owner, so the edit goes first and in full, holding the lock the probe
-	// took, and the rebuild writes after it from the text it read before it.
 	edit(probe)
 	if err := probe.Commit(ctx); err != nil {
 		t.Fatalf("commit the edit: %v", err)
@@ -246,8 +228,6 @@ func (g *readGate) order(t *testing.T, ctx context.Context, pool Pool, probe pgx
 	}
 }
 
-// beginProbe opens the transaction the edit runs in, which first asks whether the rebuild holds
-// the owner.
 func beginProbe(t *testing.T, ctx context.Context, pool Pool, gate *readGate) pgx.Tx {
 	t.Helper()
 	probe, err := pool.Begin(ctx)
@@ -257,9 +237,6 @@ func beginProbe(t *testing.T, ctx context.Context, pool Pool, gate *readGate) pg
 	return probe
 }
 
-// probeRefused reports whether the rebuild holds owner's lock, which is the question a try of
-// that lock has the server answer without waiting: refused is the lock the fix takes, and taken
-// is its absence, after which the probe holds the lock the edit then writes under.
 func probeRefused(t *testing.T, ctx context.Context, probe pgx.Tx, gate *readGate, owner store.Owner) bool {
 	t.Helper()
 	taken, err := store.TryLockOwners(ctx, probe, owner)
@@ -270,8 +247,6 @@ func probeRefused(t *testing.T, ctx context.Context, probe pgx.Tx, gate *readGat
 	return len(taken) == 0
 }
 
-// editText writes new text with one statement and then the edges of that text, as a live writer
-// of an ask, a comment or a message does, for writer, the author the source's row records.
 func editText(t *testing.T, ctx context.Context, tx pgx.Tx, sql, kind, id, body string, writer model.Actor) {
 	t.Helper()
 	if _, err := tx.Exec(ctx, sql, id, body); err != nil {
@@ -280,8 +255,6 @@ func editText(t *testing.T, ctx context.Context, tx pgx.Tx, sql, kind, id, body 
 	writeEdges(t, ctx, tx, kind, id, body, writer)
 }
 
-// writeEdges stores the edges of one text, as every writer does after it writes, its short ids
-// resolved for writer, the author the source records.
 func writeEdges(t *testing.T, ctx context.Context, tx pgx.Tx, kind, id, body string, writer model.Actor) {
 	t.Helper()
 	located := NewReader(ctx, tx, writer, kind, id, testOrigins).Mentions(body)
@@ -290,7 +263,6 @@ func writeEdges(t *testing.T, ctx context.Context, tx pgx.Tx, kind, id, body str
 	}
 }
 
-// lockOwnerOrFail takes the owner lock every writer of a source takes before it writes.
 func lockOwnerOrFail(t *testing.T, ctx context.Context, tx pgx.Tx, owner store.Owner) {
 	t.Helper()
 	if err := store.LockOwner(ctx, tx, owner); err != nil {
@@ -298,7 +270,6 @@ func lockOwnerOrFail(t *testing.T, ctx context.Context, tx pgx.Tx, owner store.O
 	}
 }
 
-// writeInTx runs one write in a transaction of its own and commits it.
 func writeInTx(t *testing.T, ctx context.Context, pool Pool, write func(pgx.Tx)) {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
@@ -312,8 +283,6 @@ func writeInTx(t *testing.T, ctx context.Context, pool Pool, write func(pgx.Tx))
 	}
 }
 
-// wantRefs reads the edges one source stores and reports them against the ones the edited text
-// writes.
 func wantRefs(t *testing.T, q store.Queryer, kind, id string, want []Target) {
 	t.Helper()
 	slices.SortFunc(want, func(a, b Target) int {
@@ -324,10 +293,6 @@ func wantRefs(t *testing.T, q store.Queryer, kind, id string, want []Target) {
 	}
 }
 
-// readGatePool is a Pool that reports each read a transaction of the rebuild makes, with the
-// statement it made, once that read has returned: a QueryRow's once it is scanned, and each
-// statement of a batch once the batch is closed, which is how the text is read after the owner
-// lock (store.LockOwnerAndRead).
 type readGatePool struct {
 	Pool
 	read func(sql string)

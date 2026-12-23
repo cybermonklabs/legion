@@ -12,15 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// streamSignal is the hooked server's point the row below holds (testdata/hooked/v<version>/
-// server.patch): a stream's signalConsumersLoop with the signal of one stored message taken off the
-// stream's queue, before it signals the stream's consumers (nats-server v2.15.4 server/stream.go:8515,
-// v2.10.29 stream.go:4826). The goroutine holds no lock there, so while it is
-// held the stream still stores and answers publishes.
 const streamSignal = testnats.Point("stream.signal")
 
-// signalStream is the stream the row uses, heldStream's, and signalSubject the one subject of it
-// the row publishes on.
 const (
 	signalStream  = "HOLD"
 	signalSubject = "hold.signal"
@@ -52,7 +45,6 @@ const (
 func TestForcedOrderAPublishIsAnsweredBeforeItsConsumersCountIt(t *testing.T) {
 	srv, hooks, _, js := heldStream(t)
 
-	// Control: no hold, so the signal of the answered publish counts the message pending.
 	signalDurable(t, js, "CONTROL")
 	ack, err := js.Publish(signalSubject, nil)
 	if err != nil {
@@ -63,11 +55,8 @@ func TestForcedOrderAPublishIsAnsweredBeforeItsConsumersCountIt(t *testing.T) {
 		t.Fatalf("control: the stream's last sequence is %d after the unheld publish, want its answered sequence %d", last, ack.Sequence)
 	}
 
-	// Held: the signal of the second publish parked before the stream's consumers count it.
 	signalDurable(t, js, "HELD")
 	hold := hooks.Hold(streamSignal, testnats.OnServer(srv), testnats.Stream(signalStream), testnats.Subject(signalSubject))
-	// The publish returns with the hold unreleased: the stream answers it before it queues the
-	// signal the hold parks.
 	ack, err = js.Publish(signalSubject, nil)
 	if err != nil {
 		t.Fatalf("the publish whose signal is held: %v", err)
@@ -94,9 +83,6 @@ func TestForcedOrderAPublishIsAnsweredBeforeItsConsumersCountIt(t *testing.T) {
 	awaitPending(t, js, "HELD", 1)
 }
 
-// signalDurable makes the push durable name on signalStream: explicit acks, a deliver subject no
-// one subscribes to, so the server delivers nothing and a message it counts stays pending, and
-// DeliverNew, so it starts past every message the stream holds.
 func signalDurable(t *testing.T, js natsgo.JetStreamContext, name string) {
 	t.Helper()
 	if _, err := js.AddConsumer(signalStream, &natsgo.ConsumerConfig{
@@ -109,15 +95,10 @@ func signalDurable(t *testing.T, js natsgo.JetStreamContext, name string) {
 	}
 }
 
-// everythingAcknowledged is awaitEverythingAcknowledged's condition (internal/dispatch/delivery)
-// on info: nothing outstanding, nothing pending, the ack floor level with what the durable has
-// delivered, and that floor at or past stream sequence last, the stream's last sequence the wait
-// read first. With last 0 the floor clause always holds, and it reads the durable's counts alone.
 func everythingAcknowledged(info *natsgo.ConsumerInfo, last uint64) bool {
 	return info.AckFloor.Stream >= last && info.NumAckPending == 0 && info.NumPending == 0 && info.AckFloor.Consumer == info.Delivered.Consumer
 }
 
-// consumerInfo reads durable's state on signalStream.
 func consumerInfo(t *testing.T, js natsgo.JetStreamContext, durable string) *natsgo.ConsumerInfo {
 	t.Helper()
 	info, err := js.ConsumerInfo(signalStream, durable)
@@ -127,7 +108,6 @@ func consumerInfo(t *testing.T, js natsgo.JetStreamContext, durable string) *nat
 	return info
 }
 
-// lastSequence reads signalStream's last sequence, as StreamInfo reports it.
 func lastSequence(t *testing.T, js natsgo.JetStreamContext) uint64 {
 	t.Helper()
 	info, err := js.StreamInfo(signalStream)
@@ -137,7 +117,6 @@ func lastSequence(t *testing.T, js natsgo.JetStreamContext) uint64 {
 	return info.State.LastSeq
 }
 
-// awaitPending waits for durable to count want messages pending (testwait.Until).
 func awaitPending(t *testing.T, js natsgo.JetStreamContext, durable string, want uint64) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("durable %s to count %d message(s) pending", durable, want), func() (string, bool) {

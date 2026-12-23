@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipherclient/membership_held_test.go
-//
-// What the client does when the broker answers that Dispatch holds the person a credential
-// names: the token endpoint's `membership_held`. A hold is not a revocation. It ends at the
-// person's next Dispatch sign-in, or the next refresh that confirms them, and the credential the
-// client holds is the one the broker serves again then, with no new login. So the refusal is one
-// a later trade cures: the renewal loop goes on trading, and a person's sign-in on this machine
-// is not remembered as refused.
-
 package cipherclient
 
 import (
@@ -22,13 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// heldDescription is the broker's description of its membership_held refusal, with the person's
-// login in it.
 const heldDescription = "ada@example.com's credentials are held by Dispatch; they work again when ada@example.com signs in to Dispatch, or when Dispatch can confirm ada@example.com with Google again"
 
-// directoryHeldDescription is the same refusal from an Identity-Aware Proxy deployment's broker
-// (BROKER_HOLD_REQUIRES_DEADLINE), where the Workspace Directory's next active answer, not a
-// sign-in, ends the hold (hold.Verdict.HeldWords).
 const directoryHeldDescription = "Google's Workspace Directory no longer confirms ada@example.com; their credentials work again once it does"
 
 // TestMembershipHeldIsNotPermanent: the broker's `membership_held` is not a refusal the client
@@ -128,7 +114,7 @@ func TestARefusalNamesTheIdentityItRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		source Source
-		names  string // how the refusal names the identity
+		names  string
 	}{
 		{"a pod's projected token", &scriptedSource{token: "projected.service.account.token", tokenType: oauthwire.SubjectTokenTypeKubernetes,
 			describe: NewProjectedToken(tokenFile).Describe()}, "this machine's identity"},

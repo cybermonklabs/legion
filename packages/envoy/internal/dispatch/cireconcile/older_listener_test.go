@@ -17,25 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// putOlderListenerRecord writes st as the head's record, keyed and named as the head is, at
-// generation 1 and schema 1, in the form a listener that writes no mark writes it: st's Webhook and
-// every suite's NoPullRequest are left false, and both fields are omitempty, so the record holds
-// neither a `webhook` field nor a `no_pull_request` one. That listener's State and Suite have
-// neither.
 func (h *harness) putOlderListenerRecord(st cistore.State) {
 	h.t.Helper()
 	h.putRecordAt(gitHubOwner, gitHubName, fakePull{number: 7, sha: headSHA}, st)
 }
 
-// rewriteAsTheOlderListener writes the head's record again as a listener that writes no mark
-// leaves it at its next write: with no `webhook` field and no `webhook_at`, and no
-// `no_pull_request` on any suite. That listener decodes a record into a State that has none of
-// them, so it judges the record as if none were there, and its own next write drops them. This
-// listener's own rule on a record with none of them is the older one's -- cistore's suiteHolds and
-// SettlementReady read only a suite's status, conclusion and App where it carries no
-// no_pull_request -- so the test shows the record to this listener as the older listener reads it.
-// The write is a compare-and-swap at the revision it read, as that listener's writes are, and one
-// another write overtook is made again from a new read; any other failure fails the test.
 func (h *harness) rewriteAsTheOlderListener() {
 	h.t.Helper()
 	kv, err := h.bus.JS().KeyValue(bus.CIStateBucket)
@@ -105,7 +91,6 @@ func TestBesideAnOlderListenerAHeadHeldOnARunIsReadAtEachPass(t *testing.T) {
 	}
 	h.noSettlement(settlements, "beside an older listener, while the run is unfinished")
 
-	// GitHub finishes the run, and its completion webhook is lost.
 	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T03:06:00Z"))
 	advance(Interval)
 	h.pass()
@@ -142,8 +127,6 @@ func TestBesideAnOlderListenerAForkHeadWaitingForApprovalNeitherSettlesNorWaits(
 		Checks: map[string]cistore.Check{
 			"lint": {Name: "lint", CheckRunID: 1, Status: "in_progress", ObservedAt: "2026-11-30T05:32:30Z"},
 		},
-		// The suite has no NoPullRequest: the pass that listed every open pull request
-		// wrote it so.
 		Suites: map[string]cistore.Suite{
 			"900": {ID: "900", AppID: strconv.Itoa(githubActionsApp), Status: "completed", Conclusion: "action_required", ObservedAt: "2026-11-30T05:32:05Z"},
 		},
@@ -155,7 +138,6 @@ func TestBesideAnOlderListenerAForkHeadWaitingForApprovalNeitherSettlesNorWaits(
 	ran := checkSuite(901, "completed", "success", githubActionsApp, "2026-11-30T05:33:00Z")
 	ran["latest_check_runs_count"] = 1
 	ran["pull_requests"] = []any{}
-	// The workflow that needed no approval finished.
 	lint := checkRun(1, "lint", "completed", "success", otherApp, "2026-11-30T05:33:00Z")
 	h.github.setCheckRuns(gitHubRepository, headSHA, lint)
 	h.github.setCheckSuites(gitHubRepository, headSHA, waiting, ran)
@@ -176,7 +158,6 @@ func TestBesideAnOlderListenerAForkHeadWaitingForApprovalNeitherSettlesNorWaits(
 			"the release before, legion-envoy-v35.68.1, read every open head at each pass of its 5-minute Interval", len(asked))
 	}
 
-	// The person approves the run; GitHub runs the suite, and its job fails.
 	approved := checkSuite(900, "completed", "failure", githubActionsApp, "2026-11-30T06:10:00Z")
 	approved["latest_check_runs_count"] = 1
 	approved["pull_requests"] = []any{}
@@ -192,16 +173,6 @@ func TestBesideAnOlderListenerAForkHeadWaitingForApprovalNeitherSettlesNorWaits(
 	}
 }
 
-// besideAListenerThatMarksRecords makes this harness's passes run beside a listener that marks
-// records, as a test of that listener's waits needs. The pass tells the listener it runs beside by
-// the newest webhook mark the bucket's records hold (readMarks, besideMarks), and a bucket whose
-// records hold no mark is what a listener that writes no mark leaves, so a test that wants the
-// waits of a listener that marks records has that listener write a marked record first. It posts a
-// check run webhook for a head of its own, whose record the listener's webhook
-// route marks, seeds that head's open row with its event long ago, and runs one pass, which finds
-// the mark in the bucket, finds the record carrying its head and stamps the head with no GitHub
-// read; it fails the test otherwise. A test calls it before it seeds its own heads, so that pass
-// takes up this head alone.
 func (h *harness) besideAListenerThatMarksRecords() {
 	h.t.Helper()
 	marking := head(990)
@@ -312,7 +283,6 @@ func TestThePassLineSaysWhetherThePassRunsBesideAListenerThatMarksRecords(t *tes
 		t.Fatalf("the first pass, whose bucket holds no mark, ran beside a listener that marks records (%v), want false", marks)
 	}
 
-	// A listener that marks records writes the run's end, and its webhook marks the record.
 	h.post("check_run", webhookBody("check_run", atHead(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T03:06:00Z"))), "d1")
 	advance(Interval)
 	h.pass()
@@ -352,8 +322,6 @@ func TestAProcessStartedAfterARollbackReadsAgainTheHeadsAnotherProcessStamped(t 
 		t.Fatalf("beside a listener that marks records the held head is stamped read at %q, want %q", read, headSHA)
 	}
 
-	// The listener is rolled back to one that writes no mark and drops the mark at its next write; GitHub finishes
-	// the run, and the completion webhook is lost. A new process of Dispatch takes the pass over.
 	h.rewriteAsTheOlderListener()
 	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T03:06:00Z"))
 	successor := h.replica()
@@ -367,9 +335,6 @@ func TestAProcessStartedAfterARollbackReadsAgainTheHeadsAnotherProcessStamped(t 
 	}
 }
 
-// successorAt is a new process of Dispatch over this harness's database, bucket and GitHub (replica),
-// whose clock stands at at until the test moves it with the function it answers, and which logs
-// where the harness's own Reconciler does, so passLine reads its pass lines.
 func (h *harness) successorAt(at time.Time) (*Reconciler, func(time.Duration)) {
 	h.t.Helper()
 	successor := h.replica()
@@ -455,8 +420,6 @@ func TestANewProcessBesideABucketWhoseNewestMarkIsOlderThanAnHourReadsEachHeldHe
 		t.Fatalf("beside a listener that marks records the head whose marked record holds it is stamped read at %q, want %q", read, marked.sha)
 	}
 
-	// From here on no listener writes a mark: the listener is rolled back to one that writes no mark. A new
-	// process takes the pass over an hour and an Interval after the mark.
 	successor, advance := h.successorAt(marking.Add(time.Hour + Interval))
 	reads := func() (int, int) {
 		return len(h.github.sincePath(0, runsOf(marked))), len(h.github.sincePath(0, checkRunsPath))
@@ -481,8 +444,6 @@ func TestANewProcessBesideABucketWhoseNewestMarkIsOlderThanAnHourReadsEachHeldHe
 	h.noSettlement(settlements, "while neither held head's run has finished")
 }
 
-// marksUnread is a CI record writer whose read of the bucket's webhook marks fails, as a read past
-// cistore.MarksWait or one the bucket does not answer does; every other call is the writer's own.
 type marksUnread struct{ Writer }
 
 func (marksUnread) ReadMarks(context.Context, time.Time, time.Time, cistore.MarksCursor) (cistore.Marks, error) {
@@ -554,7 +515,6 @@ func TestAProcessWhoseReadOfTheMarksFailsReadsEachHeldHeadAtEachPassAndClearsNoS
 	wantPass("the pass one Interval on", 2)
 	h.noSettlement(settlements, "while the held head's run has not finished")
 
-	// GitHub finishes the run, and its completion webhook is lost.
 	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T03:06:00Z"))
 	advance(Interval)
 	h.pass()
@@ -585,7 +545,6 @@ func TestAfterALeaseMoveThePassReadsTheHeadsAnotherProcessStampedBesideAMarkingL
 		t.Fatalf("process B's first pass line is %v, want it beside a listener that writes no mark, with its read of the marks", line)
 	}
 
-	// The lease moves to A, beside a listener that marks records.
 	h.listHead()
 	settlements := h.subscribe()
 	h.post("check_run", webhookBody("check_run", atHead(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))), "lease-1")
@@ -599,13 +558,10 @@ func TestAfterALeaseMoveThePassReadsTheHeadsAnotherProcessStampedBesideAMarkingL
 		t.Fatalf("process A read the check runs of the head whose marked record carries it %d times, want none", len(asked))
 	}
 
-	// The listener is rolled back to one that writes no mark; GitHub finishes the run,
-	// and the completion webhook is lost.
 	h.rewriteAsTheOlderListener()
 	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T03:06:00Z"))
 	h.noSettlement(settlements, "beside the rolled-back listener, while the run's end is not in the record")
 
-	// More than an hour after the mark, the lease comes back to B.
 	advance(marked.Sub(start) + time.Hour + Interval)
 	h.pass()
 	if line := h.passLine(); line["listener_marks"] != false || line["marks_read"] != true {
@@ -659,8 +615,6 @@ func TestAStaleMarkThatComesBackOnDispatchsOwnWriteKeepsTheOlderListenersRound(t
 	}
 }
 
-// failingMarks makes reconciler's passes bind a CI record writer whose read of the bucket's webhook
-// marks fails (marksUnread), from its next pass on.
 func failingMarks(reconciler *Reconciler) {
 	open := reconciler.Open
 	reconciler.Open = func() (Writer, error) {
@@ -707,7 +661,6 @@ func TestAProcessBackFromALeaseGapWhoseReadOfTheMarksFailsClearsNoStamp(t *testi
 	h.github.setCheckRuns(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))
 	failingMarks(p)
 
-	// Another process serves every period for more than an hour; then P takes a period again.
 	advance(time.Hour + 2*Interval)
 	for pass := 1; pass <= 2; pass++ {
 		p.Pass(h.ctx)
@@ -809,10 +762,6 @@ func TestAnHourOfFailedReadsWithAPassThatBoundNoWriterLeavesTheMarkingMode(t *te
 	}
 }
 
-// stampedThenEveryReadOfTheMarksFails runs a pass of a new process P beside a listener that marks
-// records, which marks the record of a head held on a run GitHub has not finished, so that P
-// stamps the head with no GitHub read; from then on every read of the marks by P fails, and GitHub
-// finishes the run, whose completion webhook is lost. It answers P and P's clock, at that pass.
 func (h *harness) stampedThenEveryReadOfTheMarksFails(delivery string) (*Reconciler, func(time.Duration)) {
 	h.t.Helper()
 	h.listHead()
@@ -827,12 +776,6 @@ func (h *harness) stampedThenEveryReadOfTheMarksFails(delivery string) (*Reconci
 	return p, advance
 }
 
-// stampedByAnotherProcessThenRolledBack runs a pass of the harness's process, A, beside a listener
-// that writes no mark. One Interval on, the lease moves to process B for one period: a listener
-// that marks records writes the record of a head held on a run GitHub has not finished, and B's
-// pass stamps that head with no GitHub read. The listener is then rolled back and writes that
-// record again without the mark; GitHub finishes the run, and its completion webhook is lost. It
-// answers A's clock, at A's first pass, and the head's settlements.
 func (h *harness) stampedByAnotherProcessThenRolledBack(delivery string) (advance func(time.Duration), settlements *nats.Subscription) {
 	h.t.Helper()
 	start := h.ciClock.Now()

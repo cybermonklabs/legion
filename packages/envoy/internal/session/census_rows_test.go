@@ -6,8 +6,6 @@ import (
 	"time"
 )
 
-// The absence census (internal/census) keeps its clock and per-session state in this bucket
-// under CensusKeyPrefix. These are its largest values, at the maximum of each field.
 var censusRows = map[string]string{
 	CensusKeyPrefix + "clock":                        `{"v":1,"o":"` + strings.Repeat("f", 32) + `","c":18446744073709551615,"t":9223372036854775807,"s":9223372036854775807,"p":18446744073709551615,"g":18446744073709551615,"q":false,"m":255,"f":false,"r":255}`,
 	CensusKeyPrefix + "s." + strings.Repeat("e", 64): `{"v":1,"w":9223372036854775807,"a":"` + strings.Repeat("f", 32) + `","c":18446744073709551615}`,

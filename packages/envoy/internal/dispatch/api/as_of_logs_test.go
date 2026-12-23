@@ -22,8 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// loggedPayloads is the payload of each event of an event log's answer whose payload names the
-// post id, in the order of the answer.
 func loggedPayloads(t *testing.T, body []byte, id string) []map[string]any {
 	t.Helper()
 	var events []model.Event
@@ -39,7 +37,6 @@ func loggedPayloads(t *testing.T, body []byte, id string) []map[string]any {
 	return payloads
 }
 
-// loggedEventIDs is the id of each event of an event log's answer, in the order of the answer.
 func loggedEventIDs(t *testing.T, body []byte) []int64 {
 	t.Helper()
 	var events []model.Event
@@ -149,8 +146,6 @@ func TestAPostDeletedAfterTheCutAnswersItsOwnEventsWithNoBody(t *testing.T) {
 		}
 	}
 
-	// A page that holds the events of the comment deleted before the cut and of the edited message,
-	// and of no post deleted after the cut, names nothing absent.
 	var held []string
 	for _, id := range []string{early, edited} {
 		var events []model.Event
@@ -171,7 +166,6 @@ func TestAPostDeletedAfterTheCutAnswersItsOwnEventsWithNoBody(t *testing.T) {
 	if named := page.header.Get(contracts.DispatchAsOfAbsentHeader); named != "" {
 		t.Errorf("the page of events %v names %s %q, want nothing: no post of it was deleted after the cut", held, contracts.DispatchAsOfAbsentHeader, named)
 	}
-	// The comment's own events give no body; its comment.deleted, as written, an empty one.
 	for _, payload := range loggedPayloads(t, page.body, early) {
 		deletedAt, _ := time.Parse(time.RFC3339Nano, fmt.Sprint(payload["deleted_at"]))
 		if body, holds := payload["body"]; (holds && body != "") || deletedAt.IsZero() || deletedAt.After(cut.Time()) {
@@ -296,10 +290,6 @@ func TestAPastTimeEventLogPageUnderTheFallbackHorizonPool(t *testing.T) {
 	}
 }
 
-// pageBounds is the upper bound of the id range of each read of a page of the whole log
-// (readEventsAfterID) that statements recorded since mark. The store sends a statement that it
-// bound to a cut with pgx.QueryExecModeCacheDescribe in front of its arguments, which the tracer
-// records with them.
 func pageBounds(statements *statementCounter, since int) []string {
 	statements.mu.Lock()
 	defer statements.mu.Unlock()

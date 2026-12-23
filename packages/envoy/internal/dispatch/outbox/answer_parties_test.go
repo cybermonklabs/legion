@@ -26,9 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// answerRoute is a Dispatch API server of its own on database and broker, as cmd/dispatch runs one
-// beside the outbox, whose answer route a test posts a person's answer to: the event it appends is
-// the one the outbox then publishes.
 func answerRoute(t *testing.T, database *store.Store, broker *events.Broker) http.Handler {
 	t.Helper()
 	documents := docs.New(docs.Deps{Store: database, Events: broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
@@ -55,8 +52,6 @@ func answerRoute(t *testing.T, database *store.Store, broker *events.Broker) htt
 	return mux
 }
 
-// answerAs posts login's answer text to askID through the answer route, as a person's browser
-// sends it, and fails unless the route takes it.
 func answerAs(t *testing.T, handler http.Handler, askID, login, text string) {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{"text": text, "expected_edited_at": nil})
@@ -73,7 +68,6 @@ func answerAs(t *testing.T, handler http.Handler, askID, login, text string) {
 	}
 }
 
-// answeredEvent is the ask.answered event the answer to askID appended.
 func answeredEvent(t *testing.T, database *store.Store, askID string) int64 {
 	t.Helper()
 	var id int64
@@ -99,8 +93,6 @@ func TestAnAnswerGoesToEachAgentAndRoleItsTextNames(t *testing.T) {
 	seedIssue(t, database, "T-1", nil)
 	asker := model.Actor{Kind: "session", ID: "session-asker"}
 	askID := seedAsk(t, database, "T-1", asker, "Which region goes first?")
-	// The ask route appends the ask's ask.opened with its row, the event the answer route reads
-	// the ask's identity from (events.OpenedEventIDs).
 	appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "ask.opened", Actor: asker,
 		Payload: model.NewAskEventPayload(model.Ask{
@@ -125,7 +117,6 @@ func TestAnAnswerGoesToEachAgentAndRoleItsTextNames(t *testing.T) {
 		"notifications.dispatch.issue.TT.T-1.ask.answered",
 	}
 	waitFor(t, "the answer's publication", func() bool { return publishedAt(t, database, event) != nil })
-	// The copies of the answer's own event; the ask's opening publishes on the issue's topic too.
 	var copies []contracts.Envelope
 	for _, item := range publisher.all() {
 		if item.EventID == fmt.Sprintf("dispatch-%d", event) {
@@ -215,7 +206,6 @@ func TestAnAnswersNamedPartiesTakeOneCopyAndAnAnswerNamingNobodyGoesWhereItWent(
 	}
 }
 
-// countOf is how many times value is in values.
 func countOf(values []string, value string) int {
 	count := 0
 	for _, item := range values {

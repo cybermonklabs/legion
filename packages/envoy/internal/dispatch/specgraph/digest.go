@@ -48,8 +48,6 @@ func recordList(list []string) string {
 	return strings.Join(slices.Sorted(slices.Values(list)), " ")
 }
 
-// digest is the SHA-256 of fields, each written as "<byte length>:<bytes>", so no two lists of
-// fields write the same record.
 func digest(fields ...string) string {
 	h := sha256.New()
 	for _, field := range fields {

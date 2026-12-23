@@ -125,8 +125,6 @@ func (s *Store) PostedFailure(ctx context.Context, id int64, layers []mergebot.M
 	})
 }
 
-// updateMerge runs update on unit row id, locked, with its layers taking each one's squash commit
-// and landing time from layers, the row's layers in order, as JSON.
 func (s *Store) updateMerge(ctx context.Context, id int64, layers []mergebot.MergeLayer, update func(pgx.Tx, mergebot.MergeAction, string) error) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -184,7 +182,6 @@ func (s *Store) JournalDrained(ctx context.Context, repo string) error {
 	return err
 }
 
-// oneRow is err, or absent where the update changed no row.
 func oneRow(tag pgconn.CommandTag, err error, absent string) error {
 	if err != nil {
 		return err

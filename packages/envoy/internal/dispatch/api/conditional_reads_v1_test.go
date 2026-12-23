@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// v1IssueReadHeaders are the names of the headers GET /api/v1/issues/{key} answers, the Link that
-// names the route's /api/v2 successor (v1_successor.go) among them: its row names no TaggedAtV1, so
-// the conditional-read layer does not wrap its /api/v1 mount (apiRoute.tagsItsAnswers).
 var v1IssueReadHeaders = []string{"Content-Type", "Link", "Vary", "X-Content-Type-Options"}
 
 // TestAV1ReadAnswersAsItDidBefore holds that a /api/v1 read whose row names no TaggedAtV1 stays
@@ -28,8 +25,6 @@ func TestAV1ReadAnswersAsItDidBefore(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	key := issueWithComments(t, handler, "VONE", 1)
-	// The spec's settlement writes after the create answers, and would move the answer between
-	// two reads.
 	awaitSettledDocuments(t, database)
 	target := "/api/v1/issues/" + key
 	first := listRead(t, handler, target, listReadOptions{})
@@ -55,9 +50,6 @@ func TestAV1ReadAnswersAsItDidBefore(t *testing.T) {
 	}
 }
 
-// v1TaggedReads are the /api/v1 GET mounts the conditional-read layer serves, sorted. A route
-// whose /api/v1 mount comes to be a conditional read joins this list with one entry, and
-// TestTheV1ConditionalReadsAnswerAnETagAndA304 reads it in a row of its own.
 var v1TaggedReads = []string{
 	"GET /api/v1/agents",
 	"GET /api/v1/agents/states",
@@ -125,12 +117,8 @@ func TestTheTagLayerServesTheseV1Reads(t *testing.T) {
 	t.Logf("the /api/v1 reads that answer a 304 of their own: %q", slices.Sorted(maps.Keys(ownNotModified)))
 }
 
-// v1ConditionalProject is the project of v1ConditionalRig's issue. alice creates both, so the
-// project defaults to her and the issue is assigned to her: an ask on it waits on her.
 const v1ConditionalProject = "CONDVONE"
 
-// v1ConditionalRig bypasses the stored roster so each listener change is visible on the next
-// read. The optional broker lets the same assertions cover configured and unconfigured servers.
 type v1ConditionalRig struct {
 	handler  http.Handler
 	database *store.Store
@@ -163,7 +151,6 @@ func (rig *v1ConditionalRig) changeSessions(change func([]map[string]any) []map[
 	rig.listener.sessions = change(rig.listener.sessions)
 }
 
-// Settle the ask write before comparing reads, or background work could change their bytes.
 func (rig *v1ConditionalRig) openAskForAlice(t *testing.T, question string) {
 	t.Helper()
 	openAskAs(t, rig.handler, rig.issue, "session-condvone-asker", question)
@@ -178,19 +165,13 @@ func (rig *v1ConditionalRig) putPendingRequest() {
 }
 
 type v1ConditionalReadRow struct {
-	name     string
-	route    string
-	target   string
-	noBroker bool
-	// seed is what the rig holds before the first read; nil for what newV1ConditionalRig holds.
-	seed func(t *testing.T, rig *v1ConditionalRig)
-	// answers is the body alice's first read answers, its newline trimmed, where the row pins it.
-	answers string
-	// change is one change alice's answer shows, made once her reads hold their tag; nil for a
-	// row whose answer no change reaches.
-	change func(t *testing.T, rig *v1ConditionalRig)
-	// otherReader is a second person whose answer of target is not alice's; empty for a row
-	// alice alone reads.
+	name        string
+	route       string
+	target      string
+	noBroker    bool
+	seed        func(t *testing.T, rig *v1ConditionalRig)
+	answers     string
+	change      func(t *testing.T, rig *v1ConditionalRig)
 	otherReader string
 }
 

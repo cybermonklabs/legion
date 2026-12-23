@@ -323,8 +323,6 @@ func TestARestrictedMemberKeepsWhatIsTheirOwn(t *testing.T) {
 		t.Run(who.name, func(t *testing.T) {
 			rows := ownerApproverRows(t, who.person)
 			m, approves := rows.m, !who.restricted
-			// Their own session's grant is taken as the broker took it before it asked Dispatch
-			// anything; a restricted member's session asks for nothing now.
 			m.Projects = nil
 			retag(t, m, policytest.Secret("SHARED_TOKEN", policy.OwnerShared, policy.TierAgent, "shared-token-v1"))
 			session, key := newEnrollment(t, m.Store, "session", "own-box-"+t.Name(), new(who.person), nil)
@@ -424,8 +422,6 @@ func TestAnApproverWhoseMemberKindCannotBeReadIsNoApprover(t *testing.T) {
 		}
 	})
 	t.Run("while Dispatch cannot say, their own expired machine login is dismissed, asking nothing", func(t *testing.T) {
-		// A fresh client, so a read here would be a call of its own and not a failure the reads
-		// above kept (projectaccess's failureTTL).
 		rows.asks()
 		asked := rows.dispatch.Calls()
 		if d, err := m.Dismiss(ctx, lapsed, secondMember); err != nil || !d.Wrote {
@@ -452,8 +448,6 @@ func TestAnApproverWhoseMemberKindCannotBeReadIsNoApprover(t *testing.T) {
 	t.Run("while Dispatch cannot say, a member's revoke of the group's grant is refused", func(t *testing.T) {
 		capture := captureRecords(m)
 		asked := rows.dispatch.Calls()
-		// A fresh client, so the read is a call of its own and not the failure the reads above
-		// kept (projectaccess's failureTTL): the revoke is seen to ask.
 		rows.asks()
 		err := m.RevokeByApprover(ctx, rows.grant, secondMember, record.HumanActor(secondMember))
 		var refused *projectaccess.MemberKindUncheckable
@@ -871,11 +865,6 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 			r.m.Projects = projectaccess.New("http://dispatch.example", r.dispatch.Account, client)
 		}
 	}
-	// revokedAhead fails t unless person's revoke of rows' grant, which answered err while capture
-	// held the lines of rows' machine, ended the grant, marked its grant.revoked audit row
-	// member_kind_unchecked and wrote one WARN RevokeUncheckedMessage line naming them. It reads
-	// nothing of where the revoke ran, so a row that made the call on a goroutine of its own
-	// checks it here, on the test goroutine.
 	revokedAhead := func(t *testing.T, rows approverRows, person string, capture *logtest.Recorder, err error) {
 		t.Helper()
 		if err != nil {
@@ -917,10 +906,6 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 			wentAhead(t, rows, secondMember)
 		})
 	}
-	// Dispatch holds its answer past the run, so only the read's bound
-	// (projectaccess.RelayedReadBound) ends the read. The bound runs on the machine's clock, a
-	// clocktest.Fake here: the revoke runs on a goroutine of its own, and once the read has reached
-	// Dispatch the test moves the fake past the bound (passBound).
 	t.Run("the named approver's revoke goes ahead: Dispatch answers after the read's bound", func(t *testing.T) {
 		rows := ownerApproverRows(t, secondMember)
 		fake := clocktest.New(time.Now())
@@ -941,9 +926,6 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 		got := passBound(t, fake, "the revoke's relayed member-kind read's bound", at, answered)
 		revokedAhead(t, rows, secondMember, capture, got.err)
 	})
-	// unread, cannotRead and the two words after them are how a MemberKindUncheckable ends: the
-	// broker could not ask Dispatch, Dispatch answered what the broker cannot read, Dispatch refused
-	// the broker's own account, and Dispatch answered a member kind this broker does not know.
 	const (
 		unread     = "the broker could not ask Dispatch"
 		cannotRead = "Dispatch answered what the broker cannot read"
@@ -991,9 +973,6 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 		{"Dispatch's certificate does not verify", reads(untrustedCertificate), nil, cannotRead},
 		{"Dispatch's name does not resolve", readsThrough(resolvedAs(&net.DNSError{Err: "no such host", Name: "dispatch.example", IsNotFound: true})), nil, cannotRead},
 	} {
-		// Each fault ends the read on its own, so the read's bound (projectaccess.RelayedReadBound)
-		// runs on a clocktest.Fake that no row moves: the fault, not how long a loaded machine
-		// takes to reach it, decides the read.
 		t.Run("the named approver's revoke is refused: "+fault.name, func(t *testing.T) {
 			rows := ownerApproverRows(t, secondMember)
 			rows.m.Clock = clocktest.New(time.Now())
@@ -1027,7 +1006,6 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 		if !slices.ContainsFunc(readClock.Armed(), now.Add(projectaccess.RelayedReadBound).Equal) {
 			t.Fatal("the member-kind read did not arm its bound on the machine clock")
 		}
-		// Model a handshake slower than the read bound without firing the machine's timer.
 		handshakeClock.Advance(delay)
 		got := testwait.Receive(t, "the TLS certificate refusal", answered)
 		refusedAnswer(t, rows, secondMember, nil, cannotRead, capture, got.err)
@@ -1039,8 +1017,6 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 	t.Run("the named approver's revoke whose caller hung up while it read is refused", func(t *testing.T) {
 		rows := ownerApproverRows(t, secondMember)
 		ctx, hangUp := context.WithCancel(t.Context())
-		// Dispatch has the request when the caller goes: the transport fails with the caller's
-		// own cancellation, as when Dispatch's server hangs up on the broker's route.
 		hanging := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 			hangUp()
 			<-r.Context().Done()
@@ -1058,9 +1034,6 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 			t.Fatalf("the log holds %v of %q; want none: nothing went ahead", lines, RevokeUncheckedMessage)
 		}
 	})
-	// personRouteFails is a Dispatch whose person route alone fails as fail makes it, while its
-	// project route answers, so a row the person rule shows meets the member-kind read and nothing
-	// else of the outage. It answers the stand-in that fails, for a row to check it was asked.
 	personRouteFails := func(t *testing.T, rows approverRows, fail func(*projectaccesstest.Server)) *projectaccesstest.Server {
 		t.Helper()
 		kinds := projectaccesstest.NewServer(t, nil, approverKinds())
@@ -1175,8 +1148,6 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 	t.Run("a failure an earlier read kept is asked again", func(t *testing.T) {
 		rows := ownerApproverRows(t, guestMember)
 		rows.dispatch.SetDown(true)
-		// The grant list asks what kind of member guestMember is, and the client keeps the failure
-		// as the answer to that person's next reads for a while (projectaccess's failureTTL).
 		if listsGrant(t, rows.m, guestMember, rows.grant) {
 			t.Fatalf("GrantsForApprover(%s) while Dispatch is down holds the grant of their secret", guestMember)
 		}

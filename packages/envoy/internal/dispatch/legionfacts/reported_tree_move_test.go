@@ -26,13 +26,6 @@ import (
 func TestATreeObservationMovesAChildAndRecomputesBothRoots(t *testing.T) {
 	run := newConsumer(t, 8)
 
-	// The first tree's open child, reported under the root of the seventh. The two share no
-	// parent link, so the observation is the only thing that moves the child between the trees.
-	// The pair is chosen for its hours as well: each tree opens an hour before the tree before
-	// it, and a root's own children stop working before the root closes, so this child is still
-	// working through hours the seventh root's own children leave it. Reported under a root
-	// whose own children already cover those hours, the child would move no row and this check
-	// could not tell a recomputed row from a stale one.
 	child, joined := run.fixture.Open[0], run.fixture.Roots[6]
 	_, _, parents := issueRows(t, run.history)
 	left := parents[child]
@@ -41,12 +34,6 @@ func TestATreeObservationMovesAChildAndRecomputesBothRoots(t *testing.T) {
 			child, left, joined, run.fixture.Roots[0])
 	}
 
-	// The seventh tree's own open child, closed before the first pass, so both roots and every
-	// issue below them stand closed: an issue whose input moved names its root to a pass, and the
-	// checks below must read a row only the observation's stated set can reach. The first tree's
-	// one open issue is the child itself, which the observation takes out of that tree. The child
-	// closes at the moment of its last observation, which is where it stopped working, so its
-	// root waits on it for the hours it waited on it before.
 	run.exec(t, "close the seventh tree's open child", `
 		update issues set status = 'done',
 			closed_at = (select max(observed_at) from legion_observations where issue_key = issues.key)
@@ -67,13 +54,8 @@ func TestATreeObservationMovesAChildAndRecomputesBothRoots(t *testing.T) {
 		t.Fatalf("%s stands under %q before the observation, want %s", child, before[child].Tree, left)
 	}
 
-	// The observation is the only change this pass reads: no event is written on the child, so
-	// the move states its two trees or nothing states them.
 	seedTree(t, run.history, child, joined)
 
-	// What the move states, read from the same database at the same moment the pass about to
-	// run reads it: the whole set (rowsToCompute) and the rows of the tree the child leaves,
-	// which are the rows the two reads of leftTrees add to it.
 	moves := map[string]bool{child: true}
 	stated := statedSet(t, run, []string{child}, moves)
 	above := projectLinks(t, run.database.Pool, run.fixture.Project)
@@ -94,8 +76,6 @@ func TestATreeObservationMovesAChildAndRecomputesBothRoots(t *testing.T) {
 	for _, row := range whole {
 		want[row.Issue] = row
 	}
-	// The observation has to have moved the child between the two roots and moved the hours of
-	// each, or the history states nothing and the checks below ask the parent chain over again.
 	if stored[child].Tree != joined {
 		t.Fatalf("%s reports the tree %s and its stored root is %q, so this test never moved it between trees",
 			child, joined, stored[child].Tree)
@@ -111,9 +91,6 @@ func TestATreeObservationMovesAChildAndRecomputesBothRoots(t *testing.T) {
 	}
 
 	for _, root := range []struct{ key, moved string }{{left, "left"}, {joined, "joined"}} {
-		// This pass runs at the first pass's moment, and a rewrite at the moment the row was last
-		// written stores updated_at a microsecond past it (upsert), so the row's moment is held to
-		// move from the row before rather than to equal the computation's.
 		fresh := want[root.key]
 		fresh.UpdatedAt = stored[root.key].UpdatedAt
 		if difference := rowDifference(stored[root.key], fresh); difference != "" {

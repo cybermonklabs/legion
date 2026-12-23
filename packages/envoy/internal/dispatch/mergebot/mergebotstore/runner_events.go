@@ -37,7 +37,6 @@ func (s *Store) ApplyRunnerEvent(ctx context.Context, streamID string, sequence 
 		return false, err
 	}
 	if inserted.RowsAffected() == 0 {
-		// A repeat changes nothing; a set back is kept, so it is logged once.
 		if position.setBack {
 			return false, position.commit(ctx, tx, streamID)
 		}
@@ -156,8 +155,6 @@ func (s *Store) ReplayParkedRunnerEvent(ctx context.Context, streamID string, se
 	return true, nil
 }
 
-// runnerPosition is the durable's position as a transaction locked it: its sequence in the stream
-// the transaction applies, and, when the row named another stream, that stream and its sequence.
 type runnerPosition struct {
 	sequence    int64
 	setBack     bool
@@ -165,12 +162,6 @@ type runnerPosition struct {
 	oldStream   string
 }
 
-// lockRunnerPosition locks the durable's position in tx, creating it at 0 in the stream streamID
-// when it has none. The position counts in one stream. A stream created again numbers its messages
-// from 1, below a position of the stream before it, where a compare with that position would
-// acknowledge each of its messages unapplied and say nothing. So a position that names another
-// stream counts as 0 and is rewritten with streamID in tx, and commit logs one Error line, as the
-// outbox's expiry notices' cursor does (outbox keptExpiryStart).
 func lockRunnerPosition(ctx context.Context, tx pgx.Tx, streamID string) (runnerPosition, error) {
 	if _, err := tx.Exec(ctx, `insert into merge_bot_runner_event_positions (durable, stream_sequence, stream_id)
 		values ($1, 0, $2) on conflict (durable) do nothing`, bus.DispatchMergeBotRunnerDurable, streamID); err != nil {
@@ -192,14 +183,12 @@ func lockRunnerPosition(ctx context.Context, tx pgx.Tx, streamID string) (runner
 	return runnerPosition{setBack: true, oldSequence: p.sequence, oldStream: stream}, nil
 }
 
-// move sets the position to sequence in tx.
 func (p runnerPosition) move(ctx context.Context, tx pgx.Tx, sequence uint64) error {
 	_, err := tx.Exec(ctx, `update merge_bot_runner_event_positions set stream_sequence = $2 where durable = $1`,
 		bus.DispatchMergeBotRunnerDurable, int64(sequence))
 	return err
 }
 
-// commit commits tx, and then logs a set back of the position to the stream streamID.
 func (p runnerPosition) commit(ctx context.Context, tx pgx.Tx, streamID string) error {
 	if err := tx.Commit(ctx); err != nil {
 		return err

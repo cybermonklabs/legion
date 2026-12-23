@@ -25,7 +25,6 @@ const (
 	KeeperServerIDEnv = "KEEPER_SERVER_ID"
 )
 
-// keeperXML is KeeperConfigDir's KeeperConfigFile.
 var keeperXML = template.Must(template.New(KeeperConfigFile).Funcs(template.FuncMap{"inc": func(i int) int { return i + 1 }}).Parse(`<!--
   One ClickHouse Keeper server of the event store's ensemble of {{len .Members}}.
   Every server reads this file, and each takes its Raft id, its place in raft_configuration, from
@@ -90,11 +89,6 @@ func KeeperArgs() []string {
 	return []string{"clickhouse", "keeper", "--config-file=" + KeeperConfigDir + "/" + KeeperConfigFile}
 }
 
-// keeperInQuorum is a bash script that passes while the Keeper server at host $1 answers mntr as
-// the ensemble's leader or a follower, which is to say it has joined the quorum and serves
-// sessions. Not ruok, whose answer ClickHouse's documentation says does not mean the server has
-// joined the quorum. bash's /dev/tcp makes the connection, since the server's image ships no
-// netcat; Keeper closes it after its answer, which ends the read.
 var keeperInQuorum = fmt.Sprintf(`exec 3<>"/dev/tcp/$1/%d" && printf mntr >&3 && grep -qE "^zk_server_state[[:space:]]+(leader|follower)$" <&3`, KeeperPort)
 
 // KeeperReadyCommand is a Keeper server's readiness check: the server in the pod answers mntr as

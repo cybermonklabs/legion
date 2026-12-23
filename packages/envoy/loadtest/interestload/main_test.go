@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// monitoredCluster starts three servers of one cluster in this process (testnats.StartCluster, each
-// at a loopback address of its own) and reads each one's /varz, as -monitors makes the program do.
 func monitoredCluster(t *testing.T) (*testnats.Cluster, []build) {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
@@ -29,7 +27,6 @@ func monitoredCluster(t *testing.T) (*testnats.Cluster, []build) {
 	return cluster, builds
 }
 
-// without is builds less the one of the server named name, as -monitors that leave that server out.
 func without(builds []build, name string) []build {
 	return slices.DeleteFunc(slices.Clone(builds), func(b build) bool { return b.Name == name })
 }

@@ -8,7 +8,6 @@ import (
 // Option configures a Watcher.
 type Option func(*Watcher)
 
-// defaultRequestWait is the request wait of a watcher that WithRequestWait does not set.
 const defaultRequestWait = 10 * time.Second
 
 // WithLogger sets the logger the watcher writes its lines through: each read's warm-up, a first

@@ -90,7 +90,6 @@ func TestDescribeAndListHoldsEachLogTheirStartAndEnd(t *testing.T) {
 	r := newBudgetRig(t, 900)
 	b := onepassword.NewBudget(r.db, 900, r.clock.Now, slog.New(slog.NewTextHandler(r.log, nil)))
 	ctx := context.Background()
-	// Saturate Describe, then hold List.
 	for range 91 {
 		if _, err := b.Spend(ctx, onepassword.SpendDescribe, 1); err != nil {
 			t.Fatal(err)

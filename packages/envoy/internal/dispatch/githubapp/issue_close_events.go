@@ -42,7 +42,6 @@ func (c *Client) NewestIssueCloseEventSince(ctx context.Context, token, owner, r
 		}
 		return body, response, err
 	}, func(body []byte) (bool, error) {
-		// JSON leaves absent fields alone when it reuses elements in a slice.
 		clear(page)
 		if err := json.Unmarshal(body, &page); err != nil {
 			return false, fmt.Errorf("decode issue events: %w", ShownErr(err))

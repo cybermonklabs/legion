@@ -72,17 +72,11 @@ func TestTheShapedListingsAnswerTheirModelsBytesWithoutTheHeader(t *testing.T) {
 	})
 }
 
-// architectureTreeBefore is the shape GET /api/v1/projects/{key}/architecture answered before a
-// Not architectural row carried the tree of its reason: the model, with its components shaped to
-// carry their prose's tree, which encoding/json writes after the model's other fields.
 type architectureTreeBefore struct {
 	model.ArchitectureTree
 	Components []architectureComponentRead `json:"components"`
 }
 
-// requireModelBytes fails unless the answer target gives a caller that asked for no trees is,
-// byte for byte, the encoding of the model M it decodes into: the keys the model writes, in the
-// order it writes them, and no other.
 func requireModelBytes[M any](t *testing.T, handler http.Handler, target string) {
 	t.Helper()
 	bare := treesRequest(t, handler, target, false)

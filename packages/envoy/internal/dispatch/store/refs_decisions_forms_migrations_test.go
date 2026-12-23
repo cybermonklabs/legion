@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// beforeRefsDecisionsForms is the schema the seed's test stores its text at: the last migration
-// before 20261126040000_refs_decisions_forms_owed, which the queue's table, its relay, its four
-// insert triggers and its seed follow. lastRefsDecisionsFormsTrigger is the last of the triggers
-// (20261126040500) that the seed runs after.
 const (
 	beforeRefsDecisionsForms      = 20261125005337
 	lastRefsDecisionsFormsTrigger = 20261126040500
@@ -189,22 +185,18 @@ func TestTheRefsFormsDeleteRelaysToTheDecisionsQueue(t *testing.T) {
 	write("delete nothing", `delete from refs_forms_owed where kind = 'comment' and id = $1::uuid and enqueued_at < '2000-01-01'`, fixture.comment)
 	assertOwedIn(t, store, queue)
 
-	// The settle an older build makes: the one row, by kind and id, in a statement of its own.
 	write("settle the comment as an older build does", `
 		with grammar as (delete from refs_grammar_owed where kind = 'comment' and id = $1::uuid)
 		delete from refs_forms_owed where kind = 'comment' and id = $1::uuid
 	`, fixture.comment)
 	owed := assertOwedIn(t, store, queue, comment)
 
-	// A row already owed keeps the enqueued_at it holds.
 	write("owe the comment again", `insert into refs_forms_owed (kind, id) values ('comment', $1::uuid)`, fixture.comment)
 	write("settle it again", `delete from refs_forms_owed where kind = 'comment' and id = $1::uuid`, fixture.comment)
 	if at := readOwedIn(t, store, queue)[comment]; !at.Equal(owed[comment]) {
 		t.Fatalf("a second settle moved the relayed comment's enqueued_at to %v, want %v", at, owed[comment])
 	}
 
-	// A source that is gone, an issue message with no issue, and a row a drain settles for a source
-	// that is gone: none is relayed.
 	write("drain the queue", `delete from refs_decisions_forms_owed`)
 	var gone string
 	if err := store.Pool.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&gone); err != nil {
@@ -217,8 +209,6 @@ func TestTheRefsFormsDeleteRelaysToTheDecisionsQueue(t *testing.T) {
 	write("settle them", `delete from refs_forms_owed where id in ($1::uuid, $2::uuid)`, gone, fixture.direct)
 	assertOwedIn(t, store, queue)
 
-	// One statement that deletes every source's row relays each once: the four texts, and not the
-	// image, which no trigger owes.
 	write("owe every source", `
 		insert into refs_forms_owed (kind, id) values
 			('artifact', $1::uuid), ('ask', $2::uuid), ('comment', $3::uuid), ('message', $4::uuid)
@@ -285,8 +275,6 @@ func TestABlockTablesInsertOfTheRetiredDocumentsEdgeOwesItsOwner(t *testing.T) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	// The forms queue and the relay's rows are not what this test reads: the writes owe the forms
-	// queue through their own triggers, and settling them relays them.
 	write("drain the queues", `delete from refs_forms_owed; delete from refs_decisions_forms_owed`)
 	insert := func(table, column string) string {
 		extraColumn, extraValue := "", ""
@@ -310,24 +298,18 @@ func TestABlockTablesInsertOfTheRetiredDocumentsEdgeOwesItsOwner(t *testing.T) {
 		source := owedSource{owner.kind, owner.id}
 		query := insert(owner.table, owner.column)
 
-		// The issue's own edge, an artifact that is not the retired document, a block and a
-		// document whose key only contains the slug owe nothing.
 		for _, target := range [][2]string{{"issue", "CORE-1"}, {"artifact", "CORE-1/spec"}, {"block", "CORE-1/decisions-md#b1"}, {"artifact", "CORE-1/decisions-md-notes"}} {
 			write(owner.table+" "+target[0]+" "+target[1], query, owner.id, target[0], target[1])
 		}
 		assertOwedIn(t, store, queue)
 
-		// The retired document's edge owes the owner.
 		write(owner.table+" retired document", query, owner.id, "artifact", "CORE-1/decisions-md")
 		assertOwedIn(t, store, queue, source)
 
-		// An insert that finds the row already there inserts nothing and owes nothing.
 		write("clear the row", `delete from refs_decisions_forms_owed`)
 		write(owner.table+" retired document again", query, owner.id, "artifact", "CORE-1/decisions-md")
 		assertOwedIn(t, store, queue)
 
-		// A project's document and an agent's, whose keys end in the same slug, owe too, and a row
-		// already owed keeps the enqueued_at it holds.
 		write(owner.table+" a project's retired document", query, owner.id, "artifact", "CORE/decisions-md")
 		owed := assertOwedIn(t, store, queue, source)
 		write(owner.table+" an agent's retired document", query, owner.id, "artifact", "agent/s1/decisions-md")
@@ -337,8 +319,6 @@ func TestABlockTablesInsertOfTheRetiredDocumentsEdgeOwesItsOwner(t *testing.T) {
 		write("clear the row", `delete from refs_decisions_forms_owed`)
 	}
 
-	// One statement inserting the retired document's edge in two blocks owes the document once, and
-	// the same statement's other rows owe nothing.
 	write("two blocks in one statement", `
 		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, created_version) values
 			($1::uuid, 'b2', 'node#b2', 'artifact', 'CORE-1/decisions-md', 1),
@@ -348,7 +328,6 @@ func TestABlockTablesInsertOfTheRetiredDocumentsEdgeOwesItsOwner(t *testing.T) {
 	assertOwedIn(t, store, queue, owedSource{"artifact", fixture.document})
 	write("clear the row", `delete from refs_decisions_forms_owed`)
 
-	// An upsert that does update a row owes nothing: the row was already there.
 	write("upsert", `
 		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, created_version, to_types)
 		values ($1::uuid, 'b2', 'node#b2', 'artifact', 'CORE-1/decisions-md', 1, array['spec'])
@@ -356,7 +335,6 @@ func TestABlockTablesInsertOfTheRetiredDocumentsEdgeOwesItsOwner(t *testing.T) {
 	`, fixture.document)
 	assertOwedIn(t, store, queue)
 
-	// A direct message holds no block edge any build writes, and is owed nothing if one is written.
 	write("a direct message's edge", insert("message_block_refs", "message_id"), fixture.direct, "artifact", "CORE-1/decisions-md")
 	assertOwedIn(t, store, queue)
 }

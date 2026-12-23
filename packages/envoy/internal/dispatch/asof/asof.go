@@ -8,8 +8,6 @@ import (
 	"time"
 )
 
-// cutLayout is RFC 3339 with exactly six fractional digits. A Cut in UTC formats its offset as
-// Z.
 const cutLayout = "2006-01-02T15:04:05.000000Z07:00"
 
 // Cut is the time a past-time read answers as of: a UTC time at PostgreSQL's precision, the
@@ -29,8 +27,6 @@ type Cut struct {
 // answer 500. The gate refuses a cut later than the database's now() and an as_of given twice;
 // ParseCut does not.
 func ParseCut(raw string) (Cut, error) {
-	// time.Parse reads a comma before a fraction of a second as it reads a period. An RFC 3339
-	// time holds no comma at all, so a value that holds one is refused.
 	if strings.Contains(raw, ",") {
 		return Cut{}, &InvalidError{Value: raw, Err: errCommaFraction}
 	}
@@ -45,7 +41,6 @@ func ParseCut(raw string) (Cut, error) {
 	return cut, nil
 }
 
-// errCommaFraction and errYearBeforeOne are why ParseCut refuses a value that time.Parse takes.
 var (
 	errCommaFraction = errors.New("a comma comes before the fraction of a second, and RFC 3339 allows only a period")
 	errYearBeforeOne = errors.New("the time in UTC is before the year 1, which PostgreSQL does not read as a timestamptz literal")
@@ -74,11 +69,8 @@ func (c Cut) Literal() string { return "'" + c.String() + "'::timestamptz" }
 // InvalidError is an as_of that ParseCut cannot read. The gate answers it with 400
 // contracts.DispatchInvalidAsOf.
 type InvalidError struct {
-	// Value is the as_of as the request sent it.
 	Value string
-	// Err is why ParseCut refused Value: the error of time.Parse, errCommaFraction or
-	// errYearBeforeOne.
-	Err error
+	Err   error
 }
 
 func (e *InvalidError) Error() string {

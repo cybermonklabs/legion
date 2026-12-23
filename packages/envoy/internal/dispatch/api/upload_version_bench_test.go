@@ -17,11 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// uploadVersionHistory is how many versions the benchmark spec has before its timed uploads.
 const uploadVersionHistory = 28
 
-// uploadVersionComments is how many anchored comments the benchmark spec carries: the production
-// median per spec.
 const uploadVersionComments = 25
 
 // BenchmarkUploadVersion measures POST /api/v1/issues/{key}/artifacts uploading the next version
@@ -31,8 +28,6 @@ const uploadVersionComments = 25
 // history, as an upload to a spec nobody has open, minutes after its last version, does. The
 // document service settles after an hour, keeping settlement out of the timed uploads.
 func BenchmarkUploadVersion(b *testing.B) {
-	// The access log's line for every request would split the benchmark's result line; warnings
-	// and errors still reach stderr.
 	logtest.SetDefault(b, slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	handler, database, deps := newTestServer(b, testServerOptions{settle: time.Hour})
 	documents, ok := deps.Docs.(*docs.Service)
@@ -41,19 +36,12 @@ func BenchmarkUploadVersion(b *testing.B) {
 	}
 	issueKey, artifactID := newUploadVersionSpec(b, handler)
 	next := uploadVersionHistory + 1
-	// One sub-benchmark keeps the setup above to a single run: the framework calls a benchmark
-	// with no sub-benchmarks again for the requested iteration count.
 	b.Run(fmt.Sprintf("versions=%d", uploadVersionHistory), func(b *testing.B) {
 		b.ReportAllocs()
 		b.ResetTimer()
 		for range b.N {
 			b.StopTimer()
-			// The upload replaces the spec whole, so it names the token of the version it
-			// replaces. That token is read before the eviction below, so the timed upload
-			// still loads the document cold.
 			base := readDocumentPrecondition(b, handler, artifactID).Token
-			// The room's compaction as it closes folds only updates older than its tail window;
-			// an hour old, every one of them is.
 			if _, err := database.Pool.Exec(context.Background(), `update doc_updates set created_at = created_at - interval '1 hour' where artifact_id = $1`, artifactID); err != nil {
 				b.Fatalf("backdate spec updates: %v", err)
 			}
@@ -80,8 +68,6 @@ func BenchmarkUploadVersion(b *testing.B) {
 // TestHeavyDocumentWriteVerdicts (heavy_document_write_test.go); this is here to be measured by
 // hand when the reader or the write path changes.
 func BenchmarkHeavyDocumentWrite(b *testing.B) {
-	// The access log's line for every request would split the benchmark's result line; warnings
-	// and errors still reach stderr.
 	logtest.SetDefault(b, slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	handler, _, _ := newTestServer(b, testServerOptions{settle: time.Hour})
 	issueKey := newBenchmarkIssue(b, handler, "HEAVY", "Heavy bodies", "Heavy document writes")
@@ -104,8 +90,6 @@ func BenchmarkHeavyDocumentWrite(b *testing.B) {
 	}
 }
 
-// newBenchmarkIssue creates a project and one issue in it, and answers the issue's key: the
-// prologue both benchmarks' fixtures open with.
 func newBenchmarkIssue(tb testing.TB, handler http.Handler, projectKey, projectName, title string) string {
 	tb.Helper()
 	if response := uploadVersionRequest(tb, handler, "/api/v1/projects", map[string]string{
@@ -128,13 +112,9 @@ func newBenchmarkIssue(tb testing.TB, handler http.Handler, projectKey, projectN
 	return issue.Key
 }
 
-// newUploadVersionSpec creates an issue whose spec has uploadVersionHistory uploaded versions,
-// with uploadVersionComments anchored comments spread over its history and its paragraphs.
 func newUploadVersionSpec(tb testing.TB, handler http.Handler) (issueKey, artifactID string) {
 	tb.Helper()
 	issueKey = newBenchmarkIssue(tb, handler, "BENCH", "Benchmark project", "Upload benchmark")
-	// The issue's creation made its spec, so the document every version below replaces is there
-	// to be read for its token before the first of them.
 	artifactID = artifactIDNamed(tb, handler, "/api/v1/issues/"+issueKey+"/artifacts", "spec.md")
 	if artifactID == "" {
 		tb.Fatalf("%s carries no spec.md for the benchmark to write versions of", issueKey)
@@ -142,7 +122,6 @@ func newUploadVersionSpec(tb testing.TB, handler http.Handler) (issueKey, artifa
 	comment := 0
 	for version := 1; version <= uploadVersionHistory; version++ {
 		uploadSpecVersion(tb, handler, issueKey, version, readDocumentPrecondition(tb, handler, artifactID).Token)
-		// Comment i follows version 1 + i*(history-1)/comments.
 		for comment < uploadVersionComments && 1+comment*(uploadVersionHistory-1)/uploadVersionComments == version {
 			quote := fmt.Sprintf("Paragraph %d revision", 8+16*comment)
 			if response := uploadVersionRequest(tb, handler, "/api/v1/issues/"+issueKey+"/comments", map[string]any{
@@ -160,9 +139,6 @@ func newUploadVersionSpec(tb testing.TB, handler http.Handler) (issueKey, artifa
 	return issueKey, artifactID
 }
 
-// uploadSpecVersion uploads version of the spec and fails unless the upload succeeds. The issue's
-// creation made its spec, so every upload replaces a document that already exists and names base,
-// the token of the version it replaces.
 func uploadSpecVersion(tb testing.TB, handler http.Handler, issueKey string, version int, base string) {
 	tb.Helper()
 	response := uploadVersionRequest(tb, handler, "/api/v1/issues/"+issueKey+"/artifacts", map[string]any{
@@ -173,7 +149,6 @@ func uploadSpecVersion(tb testing.TB, handler http.Handler, issueKey string, ver
 	}
 }
 
-// uploadVersionRequest POSTs body as JSON, signed in as alice.
 func uploadVersionRequest(tb testing.TB, handler http.Handler, target string, body any) *httptest.ResponseRecorder {
 	tb.Helper()
 	data, err := json.Marshal(body)
@@ -188,8 +163,6 @@ func uploadVersionRequest(tb testing.TB, handler http.Handler, target string, bo
 	return response
 }
 
-// uploadVersionMarkdown is version of a ~98 KB spec: 400 paragraphs in 20 sections, of which
-// version rewrites the 5% where (paragraph+version)%20 == 0.
 func uploadVersionMarkdown(version int) string {
 	var b strings.Builder
 	b.WriteString("# Spec\n\n")

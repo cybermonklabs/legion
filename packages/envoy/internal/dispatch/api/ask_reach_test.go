@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// askReachRead is the claimant, route, route status and route holder an ask read carries, at the
-// single-ask read's top level and on every thread the Inbox and an issue's ask list hand back.
 type askReachRead struct {
 	Claimant    *string `json:"claimant"`
 	Route       *string `json:"route"`
@@ -36,8 +34,6 @@ func (reach askReachRead) matches(want askReachRead) bool {
 		stringPointersEqual(reach.RouteHolder, want.RouteHolder)
 }
 
-// routedAskCase is one issue an ask reach test opens an ask on, the claim and route it then
-// gives that issue (want.Route), and the reach every read of the ask must carry.
 type routedAskCase struct {
 	name      string
 	key       string
@@ -51,8 +47,6 @@ type askReachExpectation struct {
 	want     askReachRead
 }
 
-// openRoutedAsks opens one ask on each case's issue and then sets that issue's claim and route,
-// returning what each ask's reads must carry keyed by ask id.
 func openRoutedAsks(t *testing.T, handler http.Handler, database *store.Store, cases []routedAskCase) map[string]askReachExpectation {
 	t.Helper()
 	expected := map[string]askReachExpectation{}
@@ -70,10 +64,6 @@ func openRoutedAsks(t *testing.T, handler http.Handler, database *store.Store, c
 	return expected
 }
 
-// requireAskReaches reads every expected ask all three ways a client sees its reach - the
-// single-ask read, its Inbox row's thread and its issue ask list's thread - and requires each to
-// carry the expected reach. With a roster it also requires the listener calls the reads make: one
-// per single-ask read of a routed ask, none for an unrouted one, and one for the whole Inbox.
 func requireAskReaches(t *testing.T, handler http.Handler, roster *fakeRoster, expected map[string]askReachExpectation) {
 	t.Helper()
 	lookups := func() int32 {
@@ -91,7 +81,6 @@ func requireAskReaches(t *testing.T, handler http.Handler, roster *fakeRoster, e
 		if got := decodeBody[askReachRead](t, read); !got.matches(want.want) {
 			t.Fatalf("%s: ask read %s, want %s", want.name, got, want.want)
 		}
-		// The listener is asked only when the ask's issue has a route, and then once.
 		wantCalls := int32(0)
 		if roster != nil && want.want.Route != nil {
 			wantCalls = 1
@@ -206,10 +195,6 @@ func TestAskReadsCarryTheIssueClaimantAndRoute(t *testing.T) {
 	requireAskReaches(t, handler, roster, expected)
 }
 
-// unknownReachCases are the asks an unanswered listener leaves unjudged: a held role route and a
-// live session route both read unknown with a null holder, never no_holder, because a read
-// cannot tell whether anyone receives the route; the claimant still reads, and an unrouted ask
-// stays all null.
 func unknownReachCases(t *testing.T, handler http.Handler) []routedAskCase {
 	t.Helper()
 	return []routedAskCase{

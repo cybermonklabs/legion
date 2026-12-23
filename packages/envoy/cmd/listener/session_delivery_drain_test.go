@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// drainDeadline supplies the shutdown deadline without arming a timer in the test.
-// drain uses only the deadline to choose whether to drain or close.
 type drainDeadline struct {
 	context.Context
 	at time.Time
@@ -45,8 +43,6 @@ func TestTheSessionConsumerDrainSaysWhenTheShutdownLeftItNoTime(t *testing.T) {
 				t.Fatalf("connect the session-consumer connection: %v", err)
 			}
 			t.Cleanup(delivery.close)
-			// Both deadlines are in the wall clock's past. Only the delivery's clock
-			// sees time left in the second case.
 			fake := clocktest.New(time.Unix(0, 0))
 			delivery.clock = fake
 			delivery.drain(drainDeadline{Context: testwait.Context(t), at: fake.Now().Add(test.remaining)})

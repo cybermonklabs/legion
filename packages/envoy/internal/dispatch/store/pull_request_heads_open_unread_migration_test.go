@@ -6,9 +6,6 @@ import (
 	"time"
 )
 
-// pullRequestHeadsOpenUnreadVersion is the migration that leaves every open pull request's head
-// row unread once, so the delivery reconcile, which from its release reads an open row only while
-// it is unread, reads each open row once more (delivery.ListStalePullRequestHeads).
 const pullRequestHeadsOpenUnreadVersion = 20261129203708
 
 // TestTheOpenUnreadMigrationLeavesEveryOpenRowUnread: after the

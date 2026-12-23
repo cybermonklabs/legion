@@ -22,12 +22,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// deregister sends DELETE /v1/sessions/<sessionID><query> through the rig's routes and returns
-// the answer once the consumer delete the route started has ended (awaitConsumerDeletes); query
-// carries the condition the caller names, "" for a request that names none. The route answers
-// before that delete ends, and the delete reads what a row writes later - the session registry's
-// bucket handle, the delivery's repair hooks, the connection the rig closes at its end - so the
-// row's writes are ordered after it here.
 func (rig *sessionConsumerRig) deregister(t *testing.T, sessionID, query string) *httptest.ResponseRecorder {
 	t.Helper()
 	recorder := rig.deregisterWithoutWaiting(t, sessionID, query)
@@ -35,10 +29,6 @@ func (rig *sessionConsumerRig) deregister(t *testing.T, sessionID, query string)
 	return recorder
 }
 
-// deregisterWithoutWaiting is deregister answering the moment the route does, the consumer delete
-// it started still running, for a row that holds that delete on the session's lock, or that waits
-// for that delete itself: such a row orders its own writes after the delete. Every outcome of this
-// route is a 200, so any other status is the row's failure.
 func (rig *sessionConsumerRig) deregisterWithoutWaiting(t *testing.T, sessionID, query string) *httptest.ResponseRecorder {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -49,8 +39,6 @@ func (rig *sessionConsumerRig) deregisterWithoutWaiting(t *testing.T, sessionID,
 	return recorder
 }
 
-// requireNoConsumer fails the test unless the stream holds no consumer named for sessionID
-// (bus.SessionConsumerName, s-<session id>), which is the slot the deregistration frees.
 func (rig *sessionConsumerRig) requireNoConsumer(t *testing.T, sessionID string) {
 	t.Helper()
 	if info, err := rig.consumers.Info(context.Background(), sessionID); !errors.Is(err, bus.ErrSessionConsumerNotFound) {
@@ -59,7 +47,6 @@ func (rig *sessionConsumerRig) requireNoConsumer(t *testing.T, sessionID string)
 	}
 }
 
-// awaitNoConsumer waits for the asynchronous deregistration delete to remove the consumer.
 func (rig *sessionConsumerRig) awaitNoConsumer(t *testing.T, sessionID string) {
 	t.Helper()
 	awaitConsumerGone(t, rig.consumers, sessionID, "after deregistration")
@@ -74,7 +61,6 @@ func awaitConsumerGone(t *testing.T, consumers *bus.SessionConsumers, sessionID,
 	})
 }
 
-// requireConsumer fails the test unless sessionID's consumer is on the stream.
 func (rig *sessionConsumerRig) requireConsumer(t *testing.T, sessionID string) {
 	t.Helper()
 	if _, err := rig.consumers.Info(context.Background(), sessionID); err != nil {
@@ -174,8 +160,6 @@ func TestADeletedSessionsConsumerIsNotBroughtBackByTheRelaysRetry(t *testing.T) 
 	}
 	testwait.Receive(t, "the deregistered session's relay to end", run.done)
 
-	// Model a retry that already passed its ownership check by calling its restart step.
-	// This reads the same pending start the failed create left on the delivery connection.
 	_, pull, outcome := rig.relays.restart(ctx, &relayRun{sessionID: sessionID})
 	if pull != nil {
 		pull.Stop()
@@ -202,8 +186,6 @@ func TestAPublishToALaneTheListenerOwnsIsRefused(t *testing.T) {
 		t.Fatal("the listener owns no lane of the stream; this row has nothing to refuse")
 	}
 	for _, lane := range lanes {
-		// bus spells a lane as every topic under it begins and as a refusal names it
-		// (bus.ListenerOwnLanes), so a topic of that lane is the lane and a name.
 		subject := lane + "mine"
 		t.Run(subject, func(t *testing.T) {
 			recorder, _ := publishThrough(d,
@@ -233,8 +215,6 @@ func TestADeregistrationAnswersWhileItsConsumerDeleteWaits(t *testing.T) {
 		"delivery":{"consumer":true,"epoch":"e"}}`)
 	rig.requireConsumer(t, sessionID)
 	freezeRegistrationBudgets(rig.deps)
-	// The session's lock, held as one of this listener's own consumer calls holds it: the
-	// delete waits for it, and the answer must not.
 	unlock := sync.OnceFunc(rig.deps.consumers.locks.lock(sessionID))
 	defer unlock()
 
@@ -272,12 +252,8 @@ func TestACleanStopKeepsTheConsumerOfARegistrationThatLandedUnderIt(t *testing.T
 		"delivery":{"consumer":true,"epoch":"epoch-1"}}`)
 	rig.requireConsumer(t, sessionID)
 	freezeRegistrationBudgets(rig.deps)
-	// The moment the stop belongs to: the registration above was written at or before it, so
-	// the stop removes that entry and answers that it did.
 	stopAt := strconv.FormatInt(rig.entry(t, sessionID).UpdatedAt, 10)
 
-	// The relaunch, held where the race is: it waits for the session's lock inside its consumer
-	// call, with its entry unwritten.
 	unlock := sync.OnceFunc(rig.deps.consumers.locks.lock(sessionID))
 	defer unlock()
 	relaunched := make(chan *httptest.ResponseRecorder, 1)
@@ -290,15 +266,12 @@ func TestACleanStopKeepsTheConsumerOfARegistrationThatLandedUnderIt(t *testing.T
 	}()
 	awaitLockUsers(t, &rig.deps.consumers.locks, sessionID, 2)
 
-	// Its delete waits for the lock this row holds, so the stop answers with that delete running.
 	answer := rig.deregisterWithoutWaiting(t, sessionID, "?if_not_registered_after="+stopAt)
 
 	if got := strings.TrimSpace(answer.Body.String()); got != `{"deleted":true}` {
 		unlock()
 		t.Fatalf("the clean stop answered %s, want {\"deleted\":true}: this row is about the delete that outcome starts", got)
 	}
-	// Its delete queues on the lock behind the relaunch, which the release below hands the lock
-	// to first; the wait for an empty lock is the wait for both to be done with it.
 	awaitLockUsers(t, &rig.deps.consumers.locks, sessionID, 3)
 	unlock()
 	awaitLockUsers(t, &rig.deps.consumers.locks, sessionID, 0)
@@ -313,11 +286,6 @@ func TestACleanStopKeepsTheConsumerOfARegistrationThatLandedUnderIt(t *testing.T
 	rig.requireConsumer(t, sessionID)
 }
 
-// laggingFollowerBucket is the session bucket as a copy that has not caught up answers a direct
-// get: a key whose record the stream's leader holds reads nats.ErrKeyNotFound, and every such
-// read is counted. The leader's read of a key does not come through here - it is nats.go's
-// stream message get on the bucket's connection (bus.KeyValue.GetFromLeader), not a call on
-// this handle - so the count is the direct gets alone.
 type laggingFollowerBucket struct {
 	natsgo.KeyValue
 	gets *atomic.Int64
@@ -351,10 +319,6 @@ func TestTheConsumerDeleteReadsTheSessionBucketsLeader(t *testing.T) {
 	rig.subscribe(t, `{"session_id":"`+sessionID+`","self_subscribed":true,"topics":[],
 		"delivery":{"consumer":true,"epoch":"e"}}`)
 	rig.requireConsumer(t, sessionID)
-	// The registry's watcher is retired before its bucket handle is swapped, as every other
-	// caller of swapSessionBucket retires it: that handle is the watcher's own field, and a
-	// watcher still delivering records reads it while the swap writes it. Nothing below needs
-	// the cache to follow the bucket - both reads here go to the bucket itself.
 	rig.harness.sessions.StopWatch()
 	directGets := &atomic.Int64{}
 	swapSessionBucket(t, rig.deps.consumers, rig.harness.sessions, func(kv natsgo.KeyValue) natsgo.KeyValue {
@@ -367,7 +331,6 @@ func TestTheConsumerDeleteReadsTheSessionBucketsLeader(t *testing.T) {
 	if _, err := rig.harness.sessions.RefreshFromLeader(ctx, sessionID); err != nil {
 		t.Fatalf("the leader's read of %s: %v, want the live registration the bucket holds", sessionID, err)
 	}
-	// The two reads above are the row's own; what the delete reads is counted from here.
 	directGets.Store(0)
 
 	gone := rig.deps.consumers.deleteConsumer(ctx, rig.deps, sessionID, nil)

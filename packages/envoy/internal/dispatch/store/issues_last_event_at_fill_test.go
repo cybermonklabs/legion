@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// newestEventFillMigration is the migration that fills each issue's newest-event pair
-// (last_event_at, last_event_at_seq) from its event of last_seq.
 const newestEventFillMigration = "20261125144002_issues_last_event_at_backfill.up.sql"
 
 // TestTheNewestEventFillNeverWaitsOnAHeldIssueRow holds 20261125144002's fill to
@@ -94,9 +92,6 @@ func TestTheNewestEventFillNeverWaitsOnAHeldIssueRow(t *testing.T) {
 		_, err := filler.Exec(ctx, string(fill))
 		done <- err
 	}()
-	// Its one bound is the test binary's deadline less testwait's margin (testwait.Until): a fill
-	// that waits behind the second transaction fails the test on the pass that reads it there, not
-	// on how long the fill took.
 	testwait.Until(t, fmt.Sprintf("the fill to end while a second transaction holds the row of %s", held), func() (struct{}, bool) {
 		select {
 		case err := <-done:
@@ -182,10 +177,6 @@ func TestTheNewestEventFillNeverWaitsOnAHeldIssueRow(t *testing.T) {
 	}
 }
 
-// statementNamed is how a failure names the statement a backend runs: the first line of its text
-// in pg_stat_activity. For a migration that is the comment naming its file, since Postgres keeps
-// only the start of a long text there (track_activity_query_size) and the fill's text opens with
-// its comments.
 func statementNamed(statement string) string {
 	first, _, _ := strings.Cut(strings.TrimSpace(statement), "\n")
 	return strings.TrimSpace(first)

@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// requireTheCensusAgreesOver takes the store census over database as `envoy-dispatch census
-// --store` takes it and fails unless it read no difference in either direction over any kind,
-// every far end of a kind no table projects resolves, and each kind of populated read rows and
-// live nodes, since zero differences over a kind that compared nothing prove nothing of it. It
-// logs every kind it read, so a failure says which side of which kind drifted.
 func requireTheCensusAgreesOver(t *testing.T, database *store.Store, what string, populated ...string) *graphcensus.StoreReport {
 	t.Helper()
 	report, err := graphcensus.StoreCensus(context.Background(), database.Pool.Config().ConnString(), false, docs.ReturnDeclined)
@@ -49,8 +44,6 @@ func requireTheCensusAgreesOver(t *testing.T, database *store.Store, what string
 	return report
 }
 
-// requireReadingParent fails unless the document_blocks row of the reading names the block want
-// as its parent: the ask block holding it, which its part_of to the ask's node projects.
 func requireReadingParent(t *testing.T, database *store.Store, document decisionDocument, reading, want string) {
 	t.Helper()
 	var parent *string
@@ -224,8 +217,6 @@ func TestTheCensusHoldsAPersonWhoseAnswerWasTakenOff(t *testing.T) {
 	}
 }
 
-// incompressibleText is n lower-case alphanumeric bytes no B-tree compresses below n: a run of one
-// byte compresses, so an address meant to stand past the store's bound needs bytes like these.
 func incompressibleText(t *testing.T, n int) string {
 	t.Helper()
 	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
@@ -252,8 +243,6 @@ func TestTheCensusHoldsTheAuthorOfAnAskPastTheBound(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	ctx := context.Background()
 	createReferenceAPIProject(t, handler, "LKY")
-	// ref_key LKY/<slug> is 2,692 incompressible bytes: past the store's bound and inside the
-	// B-tree bound artifacts_ref_key_key holds its own rows to.
 	slug := incompressibleText(t, 2688)
 	var document, refKey string
 	if err := database.Pool.QueryRow(ctx, `

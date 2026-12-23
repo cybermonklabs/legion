@@ -56,7 +56,6 @@ func TestARunsChangedByRunFromADocumentIsListedInBothDirectionsAndCounted(t *tes
 	}); err != nil {
 		t.Fatalf("write alice's run: %v", err)
 	}
-	// The issue create's own write of the two nodes, made for the run (api's createIssue).
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		return graphstore.Write(store.WithRun(ctx, run), tx, []graphstore.Node{
 			graphstore.Created(graphstore.IssueNode(issue, project, alice, at)),

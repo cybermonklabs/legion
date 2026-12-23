@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heldAuthentication holds each client's authentication, once it has said so on entered, until
-// release is closed, and then refuses the client.
 type heldAuthentication struct {
 	entered chan<- struct{}
 	release <-chan struct{}
@@ -28,10 +26,6 @@ func (a heldAuthentication) Check(natsserver.ClientAuthentication) bool {
 	return false
 }
 
-// heldShutdown is a server one of whose clients is in its authentication, which holds until letGo
-// is called: nats-server checks it on the client's read loop, and its Shutdown waits for that
-// goroutine, so the server's shutdown cannot end before letGo. The row's end lets it go and shuts
-// the server down, whatever the row found; letGo may be called more than once.
 func heldShutdown(t *testing.T) (server *Server, srv *natsserver.Server, letGo func()) {
 	t.Helper()
 	entered, release := make(chan struct{}, 1), make(chan struct{})
@@ -65,9 +59,6 @@ func heldShutdown(t *testing.T) (server *Server, srv *natsserver.Server, letGo f
 	return server, srv, letGo
 }
 
-// errorRecorderWithDeadline is an errorRecorder that names its own test binary's deadline, as
-// deadlineRecorder does for a fatalRecorder, so a row can set the moment every wait for a fact
-// gives up (testwait.GiveUpAt) rather than wait for the binary's.
 type errorRecorderWithDeadline struct {
 	*errorRecorder
 	deadline time.Time
@@ -75,8 +66,6 @@ type errorRecorderWithDeadline struct {
 
 func (r *errorRecorderWithDeadline) Deadline() (time.Time, bool) { return r.deadline, true }
 
-// errorsGivingUpAt is an errorRecorderWithDeadline for t whose waits give up at end
-// (testwait.DeadlineGivingUpAt), as givingUpAt is for a fatalRecorder.
 func errorsGivingUpAt(t *testing.T, end time.Time) *errorRecorderWithDeadline {
 	return &errorRecorderWithDeadline{errorRecorder: &errorRecorder{TB: t}, deadline: testwait.DeadlineGivingUpAt(end)}
 }
@@ -112,9 +101,6 @@ func TestAStopWhoseServerDoesNotShutDownFailsNamingTheServer(t *testing.T) {
 			t.Errorf("the failure does not say %q:\n%s", want, failures[0])
 		}
 	}
-	// Between those two phrases the failure says how long the stop waited: no longer than the call
-	// took (stop rounds it to the millisecond). It can be 0s, where a stall spent the span before
-	// the give-up before the stop began.
 	if _, rest, found := strings.Cut(failures[0], before); found {
 		reported, _, _ := strings.Cut(rest, after)
 		waited, err := time.ParseDuration(reported)
@@ -176,9 +162,6 @@ func TestAStopWaitsForAShutdownLongerThanTheCleanupShare(t *testing.T) {
 	}
 }
 
-// passingGiveUp is t, whose deadline a row moves, when it calls pass, so that the moment every
-// wait for a fact gives up passed a second before and the deadline itself is still ahead, as for a
-// binary whose last test ended near its deadline.
 type passingGiveUp struct {
 	testing.TB
 	mu       sync.Mutex
@@ -203,20 +186,12 @@ func (p *passingGiveUp) pass() {
 	p.deadline = testwait.DeadlineGivingUpAt(time.Now().Add(-time.Second))
 }
 
-// mainRunResult is what afterTheTests's MainRun answered: its exit code, what the stop reported,
-// and when MainRun returned.
 type mainRunResult struct {
 	code     int
 	report   string
 	returned time.Time
 }
 
-// afterTheTests has MainRun stop server after the last test, as it stops the package's shared
-// server, for a test whose deadline is deadline. MainRun runs on a goroutine of its own, and the
-// channel answered gets its result; the shared server is set aside until then. However the row
-// ends, its end lets the server's shutdown go (letGo) and waits for that goroutine, so no later
-// test finds the shared server set aside or set back late, even where the stop ignores its own
-// end.
 func afterTheTests(t *testing.T, server *Server, letGo func(), deadline time.Time) <-chan mainRunResult {
 	t.Helper()
 	var reported strings.Builder
@@ -309,8 +284,6 @@ func TestMainRunWaitsForAShutdownPastTheGiveUpAfterTheTests(t *testing.T) {
 		running := server.running()
 		return running, !running
 	})
-	// The release is timed before the shutdown is let go: a stop that waits for the shutdown
-	// returns after both, and timing it after letGo could read a moment after such a return.
 	released := make(chan time.Time, 1)
 	release := time.AfterFunc(2*time.Second, func() {
 		released <- time.Now()
@@ -398,7 +371,6 @@ func TestTheDeadlineATestMainCountsIsNoLaterThanTheRunsDeadlineEnd(t *testing.T)
 	}
 }
 
-// firstLine is the first line of a report, without the goroutine stacks after it.
 func firstLine(report string) string {
 	line, _, _ := strings.Cut(report, "\n")
 	return line

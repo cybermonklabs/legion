@@ -1,9 +1,3 @@
-// A start that creates or raises a stream of more than one copy, or finds one another program
-// created or raised a moment ago, answers once the stream has a leader, on in-process
-// three-server clusters (testnats.StartCluster). A row that needs the stream's first election
-// slow forces the order a slow election makes; the issue's verification runs the rest against a
-// server that holds that election.
-
 package bus
 
 import (
@@ -26,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// createdBucketSendWait is the JetStream wait of the row below: the known-session bucket's, the
-// shortest a production caller opens a bucket with (internal/session/known.go,
-// knownBucketOpenWait).
 const createdBucketSendWait = 2 * time.Second
 
 // A start creates a three-copy bucket however long the bucket's first leader election takes. The
@@ -103,21 +94,12 @@ func TestAStartThatRaisesTheStreamToThreeCopiesServesItsFirstPublish(t *testing.
 	}
 }
 
-// hasLeader reads stream within ctx and reports whether it names a leader then: the fact a start
-// that answered must leave behind, read from one answer so that the row does not itself wait for
-// it (rowRead). It reads the name alone, not whether that leader takes a write yet
-// (leaderNotServing): a read a member other than the leader answers names the leader with no
-// LeaderSince, so one read cannot tell, and each row's write after it is what shows the leader
-// serves.
 func hasLeader(t *testing.T, ctx context.Context, js nats.JetStreamContext, stream string) bool {
 	t.Helper()
 	info := rowRead(t, ctx, js, stream)
 	return info.Cluster != nil && info.Cluster.Leader != ""
 }
 
-// raiseAsAnotherProgram raises bucket to three copies as another program's keeper does: the read
-// of its stream (readBucketStream), then the update that raises it (raiseStream); both calls run
-// within ctx, the row's deadline.
 func raiseAsAnotherProgram(t *testing.T, ctx context.Context, js nats.JetStreamContext, bucket string) {
 	t.Helper()
 	info, err := readBucketStream(ctx, slog.Default(), js, bucket)
@@ -129,10 +111,6 @@ func raiseAsAnotherProgram(t *testing.T, ctx context.Context, js nats.JetStreamC
 	}
 }
 
-// rowRead reads stream until a read is answered. Each read takes a context of its own, cut to
-// RequestTimeout and to ctx, the row's deadline, and ends with it, so a read the server leaves
-// unanswered (a member answers some reads with nothing at all, sentAgain) ends before the next is
-// sent, and is logged. An answer that is an error, or the end of ctx, fails the row.
 func rowRead(t *testing.T, ctx context.Context, js nats.JetStreamContext, stream string) *nats.StreamInfo {
 	t.Helper()
 	for {
@@ -173,8 +151,6 @@ func TestAWaitForTheLeaderEndsOnlyOnceTheLeaderTakesWrites(t *testing.T) {
 	if !leaderless(unserved) {
 		t.Fatal("a start reads a stream whose named leader takes no write yet as led: its first write would draw no answer")
 	}
-	// Three copies, every replica current: the named leader taking no write is the only shortfall,
-	// and the same read with LeaderSince set is current.
 	unserved.Cluster.Replicas = []*nats.PeerInfo{{Name: "n2", Current: true}, {Name: "n3", Current: true}}
 	if got, want := copiesBehind(unserved, 3), leaderNotServing(unserved); want == "" || got != want {
 		t.Fatalf("a raised bucket's wait reads three current copies under a leader that takes no write yet as %q, want %q", got, want)
@@ -186,7 +162,6 @@ func TestAWaitForTheLeaderEndsOnlyOnceTheLeaderTakesWrites(t *testing.T) {
 		t.Fatalf("the same three current copies under a leader that takes writes read as %q, want current", got)
 	}
 	unserved.Cluster.Replicas = nil
-	// A stream of one copy has no Raft node and reports no LeaderSince: its named member serves.
 	unserved.Config.Replicas = 1
 	if short := leaderNotServing(unserved); short != "" {
 		t.Fatalf("a one-copy stream named with its member reads as %q, want serving: a wait on it would last to the hang guard", short)
@@ -246,9 +221,6 @@ func TestAStartAtOneCopyThatFindsAJustRaisedBucketAnswersOnceItHasALeader(t *tes
 	}
 }
 
-// missingOnceJetStream answers the first KeyValue lookup "bucket not found", as a start's lookup
-// is answered when it lands just before another start's create: the start then sends its own
-// create and draws "stream name already in use".
 type missingOnceJetStream struct {
 	nats.JetStreamContext
 	looked bool
@@ -307,8 +279,6 @@ func TestAStartAtOneCopyWhoseCreateMeetsAnotherStartsCreateAnswersOnceItHasALead
 		}(abandoned)
 	}
 	send()
-	// The reading is how many tries were made and how the last one that ended ended, so a try
-	// that always fails before its create goes out names its error when the wait gives up.
 	type createTries struct {
 		Tries   int
 		LastErr error
@@ -365,8 +335,6 @@ func TestAStartThatFindsAJustRaisedStreamAnswersOnceItHasALeader(t *testing.T) {
 	cluster, js := startClusterJetStream(t)
 	wait := rowWait(t)
 	startOnCluster(t, cluster, WithReplicas(1)).Close()
-	// Another program's raise, made as a start makes one (raiseStream), so an update the server
-	// leaves unanswered is read again rather than taken for a refusal.
 	if _, err := raiseStream(wait, slog.Default(), js, rowRead(t, wait, js, Stream), 3); err != nil {
 		t.Fatalf("another program's raise: %v", err)
 	}
@@ -382,20 +350,12 @@ func TestAStartThatFindsAJustRaisedStreamAnswersOnceItHasALeader(t *testing.T) {
 	}
 }
 
-// earlyAnswerJetStream loses the answer to a start's first create of the stream. That send goes
-// out under a context the row ends the moment creates, a listener on the same connection, sees the
-// create reach the server, and it answers context.DeadlineExceeded, as a send whose wait ran out
-// does, whatever the server sent back. So the server has taken the first create, its answer never
-// reaches the start, and the start sends the create again (sentAgain), on any machine. It records
-// whether an answer the start took for a create sent again named no leader (answeredNoLeader).
 type earlyAnswerJetStream struct {
 	nats.JetStreamContext
-	wait    context.Context
-	creates *nats.Subscription
-	sent    int
-	// first is the first create as the listener saw it reach the server, nil when it saw none.
-	first []byte
-	// answeredNoLeader is whether a create's answer the start took named no leader for the stream.
+	wait             context.Context
+	creates          *nats.Subscription
+	sent             int
+	first            []byte
 	answeredNoLeader bool
 }
 
@@ -471,23 +431,12 @@ func TestAStartWhoseStreamCreateIsAnsweredEarlyAnswersOnceItHasALeader(t *testin
 	t.Logf("a create's answer the start took named no leader: %t", early.answeredNoLeader)
 }
 
-// scriptedCreate is the start's JetStream context in the row below, with no server behind it. The
-// first read finds no stream; the first create's answer is lost (context.DeadlineExceeded, as a
-// send whose wait ran out); the second create is answered with a three-copy stream with no leader,
-// as a server answers an equal create while the stream's first election runs
-// (jetstream_cluster.go:6957-6979); and the reads after that answer find no leader once and then
-// a leader that takes writes, one whose read carries LeaderSince (servingStreamInfo), since a
-// start's wait for the leader ends only on that (leaderNotServing). Every other call panics on the
-// nil JetStreamContext, so the start makes no call the script does not name. It records each
-// create's configuration as JSON taken the moment it is sent, so a map or slice the start changes
-// between two sends shows in the bytes, and the reads made after the creates.
 type scriptedCreate struct {
 	nats.JetStreamContext
 	mu      sync.Mutex
 	creates [][]byte
-	// config is the last create's configuration, which the reads after the creates answer.
-	config nats.StreamConfig
-	after  int
+	config  nats.StreamConfig
+	after   int
 }
 
 func (s *scriptedCreate) StreamInfo(stream string, _ ...nats.JSOpt) (*nats.StreamInfo, error) {

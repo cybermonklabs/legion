@@ -25,12 +25,8 @@ func TestAReconcilePassWhoseLeaseIsHeldElsewhereAsksGitHubNothing(t *testing.T) 
 	fake := newFakeGitHub(t)
 	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 
-	// 0: this caller stands for the other process's pass while it is inside it, which is all
-	// this row is about, and records no pass of its own -- so what the passes below do is the
-	// lease's doing alone and not the reconcile interval's.
 	taken, release := make(chan struct{}), make(chan struct{})
 	held := make(chan bool, 1)
-	// Registered before any wait or check below, so a failure there still lets the holder go.
 	releaseHolder := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(releaseHolder)
 	go func() {
@@ -41,8 +37,6 @@ func TestAReconcilePassWhoseLeaseIsHeldElsewhereAsksGitHubNothing(t *testing.T) 
 	}()
 	testwait.Receive(t, "the other caller to take the delivery-reconcile lease", taken)
 
-	// Both passes below are ticks due at one moment, read once: the skipped pass serves no period,
-	// so the next pass at that moment is the lease's to refuse or run, and no period's.
 	due := time.Now()
 	reconcile.leasedPass(ctx, leases, due)
 	if mints := fake.tokenMints.Load(); mints != 0 {
@@ -61,7 +55,6 @@ func TestAReconcilePassWhoseLeaseIsHeldElsewhereAsksGitHubNothing(t *testing.T) 
 		t.Fatal("the other caller never held the lease, so the pass was free to reconcile")
 	}
 
-	// The lease is the pass's, not the process's: the next pass takes it and reconciles.
 	reconcile.leasedPass(ctx, leases, due)
 	settings, err = GetSettings(ctx, pool)
 	if err != nil {

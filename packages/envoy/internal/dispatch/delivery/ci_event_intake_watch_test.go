@@ -18,15 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The gap and lag watch (D6, "Gaps and lag" and "The stream's epoch"), at each bind and after each
-// fetch while the intake runs, and the intake's create of a durable the hub does not hold.
-
-// recordingRegistry is a registry whose one handler of ciTestKind records each message.
 func recordingRegistry(calls *recordingCI) *cievents.Registry {
 	return cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_recording", calls, nil))
 }
 
-// publishOutsideFilters publishes n messages on a CI-lane subject outside the durable's filters.
 func (r *ciRig) publishOutsideFilters(n int) {
 	r.t.Helper()
 	for i := range n {
@@ -36,8 +31,6 @@ func (r *ciRig) publishOutsideFilters(n int) {
 	}
 }
 
-// purge removes every message of the stream below seq ($JS.API.STREAM.PURGE with seq: NATS purges up
-// to and not including it).
 func (r *ciRig) purge(seq uint64) {
 	r.t.Helper()
 	if err := r.js.PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: seq}); err != nil {
@@ -45,7 +38,6 @@ func (r *ciRig) purge(seq uint64) {
 	}
 }
 
-// awaitGaps waits until the watch has recorded n gap rows, and answers them.
 func (r *ciRig) awaitGaps(n int) []ciGap {
 	r.t.Helper()
 	return testwait.Until(r.t, fmt.Sprintf("%d gap rows", n), func() ([]ciGap, bool) {
@@ -54,8 +46,6 @@ func (r *ciRig) awaitGaps(n int) []ciGap {
 	})
 }
 
-// awaitStreamFirst waits until the stream's first sequence reaches first: every message below it
-// has left the stream (MaxAge or a purge).
 func (r *ciRig) awaitStreamFirst(first uint64) {
 	r.t.Helper()
 	testwait.Until(r.t, fmt.Sprintf("the stream's first sequence to reach %d", first), func() (uint64, bool) {
@@ -67,8 +57,6 @@ func (r *ciRig) awaitStreamFirst(first uint64) {
 	})
 }
 
-// gapCounter is envoy_dispatch_ci_intake_gap_messages_total summed over every intake the rig started
-// on its registry, each of which registers a counter of its own: 0 where none has a sample.
 func (r *ciRig) gapCounter() int {
 	total := 0
 	for _, line := range strings.Split(r.metric("envoy_dispatch_ci_intake_gap_messages_total"), "\n") {
@@ -98,7 +86,6 @@ func TestTheFirstBindRecordsNoGap(t *testing.T) {
 	})
 }
 
-// newDurableFirstBind is case (a) of TestTheFirstBindRecordsNoGap.
 func newDurableFirstBind(t *testing.T) {
 	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{noDurable: true})
 	r.publishOutsideFilters(999)
@@ -157,8 +144,6 @@ func TestTwoGapChecksOnAnUnchangedStreamRecordNoGap(t *testing.T) {
 	}
 }
 
-// insertRunAt stores check run id completed with conclusion at (epoch, seq), as an earlier stream's
-// delivery stored it.
 func (r *ciRig) insertRunAt(id int64, conclusion string, epoch int64, seq uint64) {
 	r.t.Helper()
 	at := time.Now().UTC().Add(-time.Hour)
@@ -364,8 +349,6 @@ func TestAFetchRecordedDuringAWatchIsNoRecreation(t *testing.T) {
 	}
 	recorded := make(chan error, 1)
 	read := func(context.Context) (ciStreamReading, error) {
-		// The stream as it answered: its last sequence 12. A fetch of sequences up to 15, published
-		// after that answer, then records them; the watch is given the record's time to land.
 		reading := ciStreamReading{firstSeq: 1, lastSeq: 12, firstTime: at, lastTime: at, epoch: epoch, delivered: 12}
 		go func() { recorded <- recordCIFetch(context.Background(), pool, durable, epoch, 15, at, at) }()
 		select {
@@ -394,7 +377,6 @@ func TestAFetchRecordedDuringAWatchIsNoRecreation(t *testing.T) {
 	}
 }
 
-// A failed fetch on a recreated stream causes a bind and refreshes the epoch.
 func recreatedWhileRunning(t *testing.T) {
 	r := newCIRig(t, writingRegistry(&recordingCI{}, nil), ciRigOptions{})
 	r.rowsTable()
@@ -442,10 +424,6 @@ func recreatedWhileRunning(t *testing.T) {
 	}
 }
 
-// oldDurableFirstBind is case (b) of TestTheFirstBindRecordsNoGap: the first bind of a durable created
-// long before, whose delivered sequence still points below messages MaxAge has since removed, stores
-// max(delivered, first - 1), so with its first batch handed back the checks after it find nothing
-// lost.
 func oldDurableFirstBind(t *testing.T) {
 	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: time.Second})
 	for i := range 5 {

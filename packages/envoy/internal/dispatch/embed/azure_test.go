@@ -24,17 +24,12 @@ import (
 
 const testAzureKey = "test-azure-key-never-in-errors"
 
-// azureVector is a Dimension-wide vector whose first component is mark, so a test can tell which
-// input it was answered for.
 func azureVector(mark float32) []float32 {
 	v := make([]float32, Dimension)
 	v[0] = mark
 	return v
 }
 
-// azureAnswer renders Azure's Get Embeddings response with one item per index, in the order
-// given, each vector marked with its own index. It runs inside a test server's handler, so it
-// takes no *testing.T: encoding ints and finite floats cannot fail.
 func azureAnswer(indices ...int) []byte {
 	type item struct {
 		Index     int       `json:"index"`
@@ -48,8 +43,6 @@ func azureAnswer(indices ...int) []byte {
 	return body
 }
 
-// testAzureClient builds an AzureClient against server's "/models" base with the key form of
-// credential unless cfg sets the token form.
 func testAzureClient(t *testing.T, server *httptest.Server, cfg AzureConfig) *AzureClient {
 	t.Helper()
 	cfg.Endpoint = server.URL + "/models"
@@ -533,9 +526,6 @@ func TestNewAzureLeavesTheCallersClientAlone(t *testing.T) {
 	}
 }
 
-// hangingServer answers no request: each handler reads the request whole, so net/http watches its
-// connection and ends the request's context when the client gives up, and waits for that or for
-// the test's end, which releases it before the server closes.
 func hangingServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	ended := make(chan struct{})
@@ -576,7 +566,6 @@ func TestAzureEmbedMarksACallThatRanOutOfTimeAnOutage(t *testing.T) {
 	})
 }
 
-// timedOutError is a network error that names itself a timeout, as net/http's client timeout does.
 type timedOutError struct{}
 
 func (timedOutError) Error() string   { return "simulated: i/o timeout" }

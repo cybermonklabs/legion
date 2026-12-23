@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// proxiedClient is a client of its own through a handshake hold of its own (testnats.HandshakeHold),
-// whose connection's handshakes nats.go's own timeout does not end before the test's waits give up
-// (testnats.OwnConnectTimeout, testwait.UntilGiveUp), so a held handshake lasts until the row
-// releases the hold. The hold is released and the proxy restored before the client closes, since
-// nats.go's Close waits for its connection lock, which a held handshake holds.
 func proxiedClient(t *testing.T, options ...ConnectOption) (*Client, *testnats.HandshakeHold) {
 	t.Helper()
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
@@ -30,8 +25,6 @@ func proxiedClient(t *testing.T, options ...ConnectOption) (*Client, *testnats.H
 	return client, hold
 }
 
-// awaitHeld waits until held, the channel a handshake hold's Hold or HoldNext returns, is closed: a
-// client's CONNECT has reached the server through the hold, so its handshake is held.
 func awaitHeld(t *testing.T, held <-chan struct{}) {
 	t.Helper()
 	testwait.Receive(t, "a reconnect's CONNECT to reach the server through the hold", held)
@@ -61,8 +54,6 @@ func TestARequestDuringAHeldHandshakeAnswersAtOnce(t *testing.T) {
 		})
 		answered <- err
 	}()
-	// A give-up leaves the hold's release to proxiedClient's cleanup, which runs before the
-	// client's close.
 	err := testwait.Receive(t, "an answer of a request made during the held handshake (one that waits for nats.go's connection lock, which the handshake holds, gives none)", answered)
 	if !errors.Is(err, ErrRequestLostWithConnection) || !RequestUnsent(err) || sends.Load() != 0 {
 		t.Fatalf("a request made during the held handshake answered %v (unsent: %t) after %d sends, want ErrRequestLostWithConnection, unsent, and no send", err, RequestUnsent(err), sends.Load())
@@ -135,8 +126,6 @@ func TestASessionConsumerCallDuringAHeldHandshakeAnswersAtOnce(t *testing.T) {
 	for _, call := range calls {
 		answered := make(chan error, 1)
 		go func() { answered <- call.call(ctx) }()
-		// A give-up leaves the hold's release to the row's cleanup, which runs before the
-		// consumers' close.
 		err := testwait.Receive(t, "an answer of "+call.name+" made during the held handshake (one that waits for nats.go's connection lock, which the handshake holds, gives none)", answered)
 		var answer *connectionLost
 		if !errors.As(err, &answer) || !answer.unsent || answer.cause != nil {
@@ -154,8 +143,6 @@ func TestASessionConsumerCallDuringAHeldHandshakeAnswersAtOnce(t *testing.T) {
 	if !Reconnected(ctx, lost) {
 		t.Fatal("Reconnected did not report the connection back once the hold ended")
 	}
-	// nats.go's own status, which Reconnected waits for: so the read-again below cannot stand in for
-	// a Reconnected that reported the connection back too early.
 	if !natsReadsConnected(consumers.client) {
 		t.Fatal("Reconnected reported the connection back and the client is not connected")
 	}

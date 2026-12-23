@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// clusteredTailnetName is clusteredArgs' tailnet hosts' name, <name>-tailnet: their ConfigMap's,
-// ServiceAccount's, Deployment's and budget's.
 const clusteredTailnetName = "envoy-nats-tailnet"
 
 const (
@@ -25,31 +23,26 @@ const (
 	clusteredTailnetGoogleAccount = "example-hub@example-project.iam.gserviceaccount.com"
 )
 
-// clusteredTailnetIdentity is the identity used in place of the key for the same hub.
 func clusteredTailnetIdentity() *gcp.TailnetIdentityArgs {
 	return &gcp.TailnetIdentityArgs{
 		ClientID: clusteredTailnetClientID, Audience: clusteredTailnetAudience, GoogleServiceAccount: clusteredTailnetGoogleAccount,
 	}
 }
 
-// useClusteredTailnetIdentity switches the hub to identity mode and returns the identity for editing.
 func useClusteredTailnetIdentity(args *gcp.ClusteredNatsHubArgs) *gcp.TailnetIdentityArgs {
 	args.TailnetAuthKey, args.TailnetIdentity = nil, clusteredTailnetIdentity()
 	return args.TailnetIdentity
 }
 
-// clusteredChildURN is the URN of the hub's child of type typ named name.
 func clusteredChildURN(typ, name string) string {
 	return "urn:pulumi:s::p::" + clusteredHubType + "$" + typ + "::" + name
 }
 
-// clusteredTailnetSpec is the tailnet hosts' Deployment spec, as the mocks recorded it.
 func clusteredTailnetSpec(t *testing.T, m *pulumitest.Mocks) map[string]any {
 	t.Helper()
 	return m.Named(t, deploymentType, clusteredTailnetName).Inputs.Mappable()["spec"].(map[string]any)
 }
 
-// clusteredTailnetPodSpec is the tailnet hosts' pod spec.
 func clusteredTailnetPodSpec(t *testing.T, m *pulumitest.Mocks) map[string]any {
 	t.Helper()
 	return deploymentPodTemplate(t, m, clusteredTailnetName)["spec"].(map[string]any)
@@ -141,7 +134,6 @@ func TestClusteredNatsHubTailnetDeployment(t *testing.T) {
 	}
 }
 
-// preStopSeconds is a container's preStop hook's sleep: the hook must be `sleep <seconds>`.
 func preStopSeconds(t *testing.T, container map[string]any) float64 {
 	t.Helper()
 	command := container["lifecycle"].(map[string]any)["preStop"].(map[string]any)["exec"].(map[string]any)["command"].([]any)

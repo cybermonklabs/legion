@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipherclient/externalaccount_sources_test.go
-//
-// Each credential_source an external_account credential file takes its subject token from mints
-// the broker's identity token the same way: the file's own exchange at the security token
-// service, whose federated access token its service_account_impersonation_url spends on the
-// account's access token, which generateIdToken spends. Each row runs the real reader against
-// local stand-ins: the file GOOGLE_APPLICATION_CREDENTIALS names, the security token service its
-// token_url names, the impersonation URL, and the source of its subject token.
-
 package cipherclient
 
 import (
@@ -88,7 +79,6 @@ func TestEachCredentialSourceMintsWithTheAccountsAccessToken(t *testing.T) {
 			return map[string]any{"environment_id": "aws1", "region_url": metadata + "/region", "url": metadata + "/credentials",
 				"regional_cred_verification_url": "https://sts.{region}.amazonaws.com?Action=GetCallerIdentity&Version=2011-06-15"}
 		}, func(t *testing.T, got string) {
-			// The subject token is the signed GetCallerIdentity request, URL-encoded JSON.
 			decoded, err := url.QueryUnescape(got)
 			if err != nil {
 				t.Fatalf("the AWS subject token does not unescape: %v", err)
@@ -160,7 +150,6 @@ func TestEachCredentialSourceMintsWithTheAccountsAccessToken(t *testing.T) {
 	}
 }
 
-// equals is a subject token check that wants want.
 func equals(want string) func(t *testing.T, got string) {
 	return func(t *testing.T, got string) {
 		t.Helper()
@@ -170,10 +159,6 @@ func equals(want string) func(t *testing.T, got string) {
 	}
 }
 
-// iamCredentialsAt is a client that sends a request for Google's IAM Credentials
-// (iamcredentials.googleapis.com) to the stand-in at base, and any other as it stands. The
-// credential names IAM Credentials' own impersonation URL because Google's library tells an
-// executable the account it acts as only where the URL is that one.
 func iamCredentialsAt(t *testing.T, base string) *http.Client {
 	t.Helper()
 	standIn, err := url.Parse(base)

@@ -81,6 +81,5 @@ func TestARelockWhoseBudgetEndedBeforeItTookTheFreeLockAnswersNoRetry(t *testing
 	if users := lockUsers(&m.locks, sessionID); users != 0 {
 		t.Fatalf("%d callers hold or wait for the lock after a relock whose budget had ended, want none", users)
 	}
-	// The release the caller makes on its way out releases nothing.
 	unlock()
 }

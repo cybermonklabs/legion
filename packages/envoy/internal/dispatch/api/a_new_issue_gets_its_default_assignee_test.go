@@ -15,8 +15,6 @@ import (
 func TestANewIssueGetsItsDefaultAssignee(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	// carol is nobody's creator and holds no token here, so an issue reaching her reached the
-	// project's default and nothing else.
 	seedPeople(t, database, "carol")
 	createAssigneeProject(t, handler)
 	putDefaultAssignee(t, handler, "CORE", "carol")
@@ -31,7 +29,6 @@ func TestANewIssueGetsItsDefaultAssignee(t *testing.T) {
 	})
 
 	for _, step := range []struct {
-		// step is the step of the chain the create rests on, person whom it must reach.
 		step   string
 		person string
 		create func() assigneeIssue
@@ -167,8 +164,6 @@ func TestAParentInAnotherProjectPassesOnNoAssignee(t *testing.T) {
 func TestACreateNamingNobodyTakesTheDefault(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	// carol is nobody's creator and holds no token here, so an issue reaching her reached the
-	// project's default and nothing else.
 	seedPeople(t, database, "carol")
 	createAssigneeProject(t, handler)
 	putDefaultAssignee(t, handler, "CORE", "carol")
@@ -179,7 +174,6 @@ func TestACreateNamingNobodyTakesTheDefault(t *testing.T) {
 
 	created := map[string]string{}
 	for _, step := range []struct {
-		// step is who sends the null, person whom the issue must reach.
 		step   string
 		person string
 		create func() assigneeIssue

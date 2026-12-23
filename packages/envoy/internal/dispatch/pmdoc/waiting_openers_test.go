@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// useWaitingCopy makes the manifest the shipped one with poll, a copy of ask, waiting on a person
-// in ask's place (WaitingCopySchemaForTest), for the rest of t.
 func useWaitingCopy(t *testing.T) {
 	t.Helper()
 	schema, err := WaitingCopySchemaForTest("poll")
@@ -20,8 +18,6 @@ func useWaitingCopy(t *testing.T) {
 	}
 }
 
-// useAskAndPollWaiting makes the manifest the shipped one with poll, a copy of ask, waiting on a
-// person beside ask, ask first (BothWaitingSchemaForTest), for the rest of t.
 func useAskAndPollWaiting(t *testing.T) {
 	t.Helper()
 	schema, err := BothWaitingSchemaForTest("poll")
@@ -114,7 +110,6 @@ func TestWaitingOpenersFindTheBlockAsItsMarkdownIsWrittenAndRendered(t *testing.
 	forms := func(typeName, id string) []string {
 		return []string{written(typeName, id, ""), written(typeName, id, ` urgency="med"`)}
 	}
-	// holds reports whether markdown and its rendering each hold an opener of id after fence.
 	holds := func(t *testing.T, markdown, id, fence string) (inWritten, inRendered bool) {
 		t.Helper()
 		tree, err := Parse(markdown)

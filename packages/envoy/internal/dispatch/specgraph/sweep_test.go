@@ -17,13 +17,6 @@ import (
 	"testing/fstest"
 )
 
-// sweepMaps is each object of the JSON files of a scenario whose names its writer picks, as the
-// forms write them ({"<repository path>":"<content label>"}, {"<commit>":{"<check id>":…}}), by its
-// place: the names of the path to it from the root of the file, "*" for any name or index. A member
-// of such an object is an entry of a map: a record of the scenario, which the sweep puts null in the
-// place of and TestTakingOutAWholeRecordMovesAStateOnlyByItsRight takes out, and whose key the
-// sweep writes as a name that names nothing. Like each table that a sweep reads, it is a function
-// that gives a new value at each call, not a variable of the package.
 func sweepMaps() map[string][][]string {
 	return map[string][][]string{
 		"history.json": {{"commits", "*", "files"}},
@@ -32,9 +25,6 @@ func sweepMaps() map[string][][]string {
 	}
 }
 
-// sweepPaths is each place of a repository path in the JSON files of a scenario: the keys of a tree
-// of the history, the entries of a tie, and the paths of a fault of a result. The sweep writes each
-// such path in the forms that name no repository path, which no tie entry covers.
 func sweepPaths() map[string]struct{ keysOf, values [][]string } {
 	return map[string]struct{ keysOf, values [][]string }{
 		"history.json": {keysOf: [][]string{{"commits", "*", "files"}}},
@@ -43,11 +33,8 @@ func sweepPaths() map[string]struct{ keysOf, values [][]string } {
 	}
 }
 
-// namesOfNothing are the texts that the sweep writes at each string place and as each key of a map:
-// no name, and a name of no letter and no digit.
 func namesOfNothing() []string { return []string{"", " "} }
 
-// notRepoPaths are the forms of path that name no repository path, as the sweep writes them.
 func notRepoPaths(path string) []string {
 	forms := []string{"./" + path, "/" + path, path + "/"}
 	if strings.Contains(path, "/") {
@@ -114,7 +101,7 @@ func TestNoInputThatSaysNothingMovesAStateTowardTrue(t *testing.T) {
 			}
 			n := sweepAgainst(t, "inputs", base, inputs)
 			atFloor(t, "tree", name, n)
-			legs := 0 // the inputs that write the leg of no matrix at the leg of a record
+			legs := 0
 			for _, in := range inputs {
 				if strings.HasSuffix(in.what, `/leg as ""`) {
 					legs++
@@ -126,11 +113,6 @@ func TestNoInputThatSaysNothingMovesAStateTowardTrue(t *testing.T) {
 	}
 }
 
-// baseStates is the state of each check, statement and wait of the base (scenarioStates), a copy of
-// its caller's own. The states are a function of the files of the base alone, so the test process
-// derives them once for each base, by the key of its files (filesKey), from a copy of the files of
-// its own, and holds the derivation and its refusal (baseStatesOf): a base that the reader or the
-// derivation refuses fails each test that asks with the same message.
 func baseStates(t *testing.T, base fstest.MapFS) map[string]string {
 	t.Helper()
 	key := filesKey(base)
@@ -145,25 +127,13 @@ func baseStates(t *testing.T, base fstest.MapFS) map[string]string {
 	return maps.Clone(whole)
 }
 
-// baseStatesOf is, by the key of the files of each base that baseStates derived (filesKey), the
-// derivation of its states (scenarioStates), made once in the test process.
 var baseStatesOf sync.Map
 
-// sweepCount is what a sweep read of the inputs that it built (sweepAgainst): how many it built, how
-// many of them the reader or the derivation refused, how many it read with no state moved toward
-// true beyond the input's right, and how many of those moved a state toward true by their right,
-// with what each of them changed. An input that fails the judgment fails the test and is counted
-// nowhere.
 type sweepCount struct {
 	inputs, refused, read, byRight int
 	rights                         []string
 }
 
-// judge counts the input in, against whole, the states of its base: got, its states as the reader
-// and the derivation read it (scenarioStates), or err, their refusal, which counts as refused. It
-// judges an input that they read against whole (judgeAnswer): one that moves a state toward true
-// beyond its right fails the test by its line, and one that does not counts as read, and as moved by
-// its right where it moved a state toward true.
 func (n *sweepCount) judge(t *testing.T, whole map[string]string, in sweepInput, got map[string]string, err error) {
 	t.Helper()
 	if err != nil {
@@ -187,8 +157,6 @@ func (n *sweepCount) judge(t *testing.T, whole map[string]string, in sweepInput,
 	}
 }
 
-// add adds to n what c, the count of a part of the inputs of n, read: its refused, read and byRight,
-// and its rights after those of n.
 func (n *sweepCount) add(c sweepCount) {
 	n.refused += c.refused
 	n.read += c.read
@@ -196,19 +164,6 @@ func (n *sweepCount) add(c sweepCount) {
 	n.rights = append(n.rights, c.rights...)
 }
 
-// sweepAgainst derives base and each of its inputs in the test process (scenarioStates) and judges
-// each input that the reader and the derivation read against the base (judgeAnswer): an input that
-// moves a state toward true beyond its right fails the test by its line. A right with allowed covers
-// only the places where the input reads the state that allowed holds there. Two rights name no
-// place, so an input that has one is judged by its right alone: a parent left out of an approved
-// block (parentLeftOut),
-// whose statement then sits at the top of the tree, so the statement above it loses it, which can
-// leave that one and each above it met. The places that such an input may move are those that the
-// derivation itself reaches from its change, so a list of them would be a second derivation. An
-// input whose files are the base's, or those of an earlier input of the list, fails the test too
-// (distinctInputs), in the caller's subtest, before any input is judged. Each other input is derived
-// and judged in the parallel subtests of the group subtest group (sweepChunks), and the counts of
-// the subtests are summed once the group returns.
 func sweepAgainst(t *testing.T, group string, base fstest.MapFS, inputs []sweepInput) sweepCount {
 	t.Helper()
 	whole := baseStates(t, base)
@@ -233,15 +188,8 @@ func sweepAgainst(t *testing.T, group string, base fstest.MapFS, inputs []sweepI
 	return n
 }
 
-// sweepWhat is what the input in changed, the name of the input in the name of a subtest
-// (sweepChunks).
 func sweepWhat(in sweepInput) string { return in.what }
 
-// distinctInputs is, for each input of inputs, whether the sweep judges it. An input whose files are
-// the base's (sameFiles) fails the test, and is not judged: its writer wrote nothing, and it would
-// read as the base and pass. So does an input whose files are those of an earlier input of the
-// list, byte for byte (filesKey): the sweep would read one case twice and the case that it means not
-// at all, as when a writer or a table turned one input into another.
 func distinctInputs(t *testing.T, base fstest.MapFS, inputs []sweepInput) []bool {
 	t.Helper()
 	distinct := make([]bool, len(inputs))
@@ -262,18 +210,8 @@ func distinctInputs(t *testing.T, base fstest.MapFS, inputs []sweepInput) []bool
 	return distinct
 }
 
-// sweepChunk is the most inputs that one subtest of a sweep judges (sweepChunks): few enough that a
-// subtest of the costliest inputs, those of the member sweep, most of which the reader reads and the
-// derivation derives at each subject, ends well within a second.
 const sweepChunk = 50
 
-// sweepChunks hands inputs, in their order, to parallel subtests of at most sweepChunk inputs each,
-// inside the subtest group, and gives what each of them counted (judge), in the order of the
-// inputs. Each subtest is named by what its first and its last input changed (what), so that its
-// name says which inputs it judges; judge judges the inputs of one subtest, in that subtest. A
-// subtest puts its count in its own place, which no other subtest writes, and the group returns
-// only once each of its parallel subtests has ended, so each count is whole when sweepChunks gives
-// them.
 func sweepChunks[In, Count any](t *testing.T, group string, inputs []In, what func(In) string, judge func(t *testing.T, chunk []In) Count) []Count {
 	t.Helper()
 	chunks := slices.Collect(slices.Chunk(inputs, sweepChunk))
@@ -293,9 +231,6 @@ func sweepChunks[In, Count any](t *testing.T, group string, inputs []In, what fu
 	return counts
 }
 
-// filesKey is the sha256 of the files of the scenario fsys, each by its name and the length and the
-// bytes of its data, in the order of the names: two scenarios have one key where they hold the same
-// files, byte for byte.
 func filesKey(fsys fstest.MapFS) [sha256.Size]byte {
 	h := sha256.New()
 	for _, name := range slices.Sorted(maps.Keys(fsys)) {
@@ -305,9 +240,6 @@ func filesKey(fsys fstest.MapFS) [sha256.Size]byte {
 	return [sha256.Size]byte(h.Sum(nil))
 }
 
-// sameFiles is whether the scenarios a and b hold the same files with the same contents: each JSON
-// file as its decoded tree, since the base's files are as their author wrote them and a write is as
-// encodeTree writes it, and each other file by its bytes.
 func sameFiles(t *testing.T, a, b fstest.MapFS) bool {
 	t.Helper()
 	if !slices.Equal(slices.Sorted(maps.Keys(a)), slices.Sorted(maps.Keys(b))) {
@@ -352,8 +284,6 @@ func TestAddingARefusalOfCIMovesNoStateTowardTrue(t *testing.T) {
 	t.Parallel()
 	bases := sweepBases(t)
 	floorsCover(t, "refusals", bases)
-	// refusal is one input of the sweep: CI's refusal of a check at commit, and whether the sweep
-	// judges it (distinctInputs).
 	type refusal struct {
 		sweepInput
 		commit string
@@ -407,7 +337,6 @@ func TestAddingARefusalOfCIMovesNoStateTowardTrue(t *testing.T) {
 	}
 }
 
-// awayFrom is states with no state of a subject of s at commit.
 func awayFrom(s Scenario, commit string, states map[string]string) map[string]string {
 	away := maps.Clone(states)
 	for i, subject := range s.Subjects {
@@ -418,7 +347,6 @@ func awayFrom(s Scenario, commit string, states map[string]string) map[string]st
 	return away
 }
 
-// decodedScenario is the scenario of base as ReadScenario reads it, decoded for its caller alone.
 func decodedScenario(t *testing.T, base fstest.MapFS) Scenario {
 	t.Helper()
 	s, err := ReadScenario(base)
@@ -428,14 +356,8 @@ func decodedScenario(t *testing.T, base fstest.MapFS) Scenario {
 	return s
 }
 
-// plantedOnElsewhere is the right of a planted_on added to a failing example where it names a
-// commit of the history: a record counts at the commit it names and at no other (R8), so at every
-// other subject the older evidence decides, as with no such record. A planted_on that names a
-// commit the history does not hold has no right and needs none: such a record stays at its own
-// commit (unplacedAt), so it counts where it counted and moves no state.
 const plantedOnElsewhere = `a planted_on that names a commit of the history leaves the record counting at that commit alone (R8); at each other subject the older evidence decides`
 
-// withoutResult is the states of base with result i of results.json taken out (scenarioStates).
 func withoutResult(t *testing.T, base fstest.MapFS, i int) map[string]string {
 	t.Helper()
 	fsys := changedFile(t, base, "results.json", treeChange{place: []string{strconv.Itoa(i)}, out: true}, leftOutAt)
@@ -446,9 +368,6 @@ func withoutResult(t *testing.T, base fstest.MapFS, i int) map[string]string {
 	return states
 }
 
-// addableMembers is each member that a record of a JSON file of a scenario can leave out (the
-// twelve members marked zero that a file can leave out, memberMark), by the place of the list of
-// its records and the kind of the values that the sweep gives it.
 func addableMembers() map[string]addableRecords {
 	return map[string]addableRecords{
 		"results.json": {nil, [][2]string{{"commit", "commit"}, {"deploy", "deploy"}, {"graph_tx", "graph_tx"}, {"job", "job"},
@@ -459,11 +378,9 @@ func addableMembers() map[string]addableRecords {
 	}
 }
 
-// addableRecords is the records of a JSON file to which the member sweep adds members: the place of
-// their list, and each member with its kind (addableMembers).
 type addableRecords struct {
 	records []string
-	members [][2]string // each member and its kind
+	members [][2]string
 }
 
 // A member that a record leaves out, added, states one more fact of the record. No such input may
@@ -499,7 +416,7 @@ func TestAddingAMemberMovesNoStateTowardTrue(t *testing.T) {
 			values := map[string][]any{"attempt": {2}}
 			for kind, other := range map[string]string{"commit": "c9", "deploy": "d9", "graph_tx": "g9", "job": "other-job", "author": "other-author", "path": "packages/envoy/cmd/other/main.go"} {
 				for slices.Contains(names[kind], other) {
-					other += "x" // the value that no record of the base names: carry with a failing example planted on c9 names c9
+					other += "x"
 				}
 				for _, v := range append(slices.Clone(names[kind]), other) {
 					values[kind] = append(values[kind], v)
@@ -524,23 +441,14 @@ func TestAddingAMemberMovesNoStateTowardTrue(t *testing.T) {
 				}
 				for i, record := range list.([]any) {
 					place := append(slices.Clone(addable[file].records), strconv.Itoa(i))
-					var without map[string]string // the states of base with record i taken out, derived once for the record
+					var without map[string]string
 					for _, m := range addable[file].members {
 						if _, set := record.(map[string]any)[m[0]]; set {
 							continue
 						}
 						for _, v := range values[m[1]] {
-							// The read back takes the member and its value from the input's words, and
-							// changedFile builds the file that it means before the writer runs and hands the
-							// writer copies of its own.
 							fsys := changedFile(t, base, file, treeChange{place: append(slices.Clone(place), m[0]), value: v}, valueAt)
 							in := sweepInput{what: fmt.Sprintf("%s %s with %s %s", file, treePointer(place), m[0], encodeTree(t, v)), fsys: fsys}
-							// A planted_on added moves the record to the commit it names only where the
-							// history holds that commit (unplacedAt); one it does not hold leaves the
-							// record where it was, which moves no state and so needs no right. The base
-							// "carry with a later failing example planted by no step at the subject's own
-							// commit" is where this sweep reads both, over a record that counts at the
-							// subject before the member is added.
 							if commit, named := v.(string); file == "results.json" && m[0] == "planted_on" && named {
 								if _, held, err := s.History.Changed(commit, commit); err == nil && held {
 									if without == nil {
@@ -561,12 +469,6 @@ func TestAddingAMemberMovesNoStateTowardTrue(t *testing.T) {
 	}
 }
 
-// namesOf is each name that a record of the scenario fsys names, by its kind (commit, deploy,
-// graph_tx, job, author, path), sorted, each once: the commits of the history, of the subjects, of
-// the results, among them the commits that faults were planted on, of the job runs and of the maps
-// of ties.json and uncited.json; the deploys and the transactions of the subjects and of the
-// results; the jobs of the results and of the job runs; the authors of the results; and the paths
-// of the trees of the history and of the faults of the results.
 func namesOf(t *testing.T, fsys fstest.MapFS) map[string][]string {
 	t.Helper()
 	names := map[string]map[string]bool{}
@@ -622,9 +524,6 @@ func namesOf(t *testing.T, fsys fstest.MapFS) map[string][]string {
 	return sorted
 }
 
-// sweepInput is one input of the sweep: what it changed, for the line of a failure alone, the files
-// of the scenario with it, the reason of its right to move a state toward true, "" for none, and the
-// states that the right allows, by place, nil for a right that covers each place.
 type sweepInput struct {
 	what    string
 	fsys    fstest.MapFS
@@ -632,11 +531,6 @@ type sweepInput struct {
 	allowed map[string]string
 }
 
-// sweepInputs is each input of the sweep of the scenario base, and base with each JSON file written
-// again by the sweep's own decoder and encoder, unchanged, which the sweep reads as base. Each input
-// is read back against the change that its words name, which changedFile builds into the file that
-// it means before the writer runs; the writers are functions of the package (nullAt, leftOutAt,
-// renamedAt, valueAt, takenOut), each handed copies of its own.
 func sweepInputs(t *testing.T, base fstest.MapFS) ([]sweepInput, fstest.MapFS) {
 	t.Helper()
 	var inputs []sweepInput
@@ -706,10 +600,6 @@ func sweepInputs(t *testing.T, base fstest.MapFS) ([]sweepInput, fstest.MapFS) {
 	return inputs, roundTrip
 }
 
-// recordKinds is each kind of record of a scenario, a fact that CI or the repository recorded about
-// a check, by its file and its place: a result, a run of a job, a refusal of CI, a tie, a commit of
-// the history and a file of a commit's tree. The approved spec, the subjects and the units are what
-// the derivation judges and where, not records.
 func recordKinds() map[string][][]string {
 	return map[string][][]string{
 		"results.json": {{"*"}},
@@ -738,12 +628,10 @@ func TestTakingOutAWholeRecordMovesAStateOnlyByItsRight(t *testing.T) {
 		setup         func(t *testing.T, fsys fstest.MapFS) fstest.MapFS
 		file          string
 		place         []string
-		subject       int    // from 1
-		check         string // whose state the row reads
-		with, without string // the state of the check with the record and with it taken out
+		subject       int
+		check         string
+		with, without string
 	}
-	// linuxPassAtM2 is silent-leg with a pass of leg linux at m2, where leg arm's run ended with no
-	// result: m2 reads unknown (ci_fault).
 	linuxPassAtM2 := func(t *testing.T, fsys fstest.MapFS) fstest.MapFS {
 		return editTree(t, fsys, "results.json", resultsAdded([]addedResult{{0, map[string]any{"commit": "m2", "at": "2026-11-13T10:00:00Z", "seq": 7}}}))
 	}
@@ -810,10 +698,6 @@ func TestTakingOutAWholeRecordMovesAStateOnlyByItsRight(t *testing.T) {
 	}
 }
 
-// refusalAdded is a copy of base, of its own (editTree), with CI's refusal of the check id at
-// commit added to uncited.json by its writer (refusalAt), read back by the reader against the
-// refusals that the sweep means, which it builds before the writer runs from a decode of base of
-// their own: those of base, and that one with the rule test-did-not-run (refusalRead).
 func refusalAdded(t *testing.T, base fstest.MapFS, commit, id string) fstest.MapFS {
 	t.Helper()
 	want := map[string]map[string]string{commit: {}}
@@ -826,8 +710,6 @@ func refusalAdded(t *testing.T, base fstest.MapFS, commit, id string) fstest.Map
 	return fsys
 }
 
-// refusalAt is the writer of the refusal sweep: the tree of uncited.json that it is handed with CI's
-// refusal of the check id at commit, by the rule test-did-not-run.
 func refusalAt(commit, id string) treeEdit {
 	return func(v any) any {
 		uncited := v.(map[string]any)
@@ -841,11 +723,6 @@ func refusalAt(commit, id string) treeEdit {
 	}
 }
 
-// refusalRead fails the test unless the scenario fsys, to which the refusal sweep added CI's
-// refusal of the check id at commit, reads, through the reader, as want, the refusals that the
-// sweep means, and no other refusal: the read back of the refusal by its commit, its check and its
-// rule, so that a writer that writes the refusal of another check, at another commit, or an entry
-// of the commit that holds no refusal, fails by name.
 func refusalRead(t *testing.T, fsys fstest.MapFS, commit, id string, want map[string]map[string]string) {
 	t.Helper()
 	if read, err := ReadScenario(fsys); err != nil || !reflect.DeepEqual(read.Uncited, want) {

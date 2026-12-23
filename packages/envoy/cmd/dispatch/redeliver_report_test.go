@@ -43,8 +43,6 @@ func TestRedeliveryReportShowsGitHubsTextToABound(t *testing.T) {
 			t.Errorf("the report holds the %d-byte %s whole; want it only as ShownBody shows it", len(whole.text), whole.name)
 		}
 	}
-	// The table pads each column but the last with at least two spaces, and ShownBody's words
-	// hold single spaces only, so a column is its text between two runs of two spaces.
 	for _, column := range []struct{ name, text string }{
 		{"the GUID", githubapp.ShownBody(guid)},
 		{"the event, a dot and the action", githubapp.ShownBody(event) + "." + githubapp.ShownBody(action)},

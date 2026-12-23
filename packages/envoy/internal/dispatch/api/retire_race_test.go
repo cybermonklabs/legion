@@ -15,11 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// retireDuring retires artifactID through docs.RetireDocument in a transaction that holds the
-// document owner's lock the retirement takes (lockArtifactOwner) until write, started on a
-// goroutine of its own, waits on that lock, and then commits it: write's reads before the lock
-// find the document standing, and every read after it finds it retired. It answers write's
-// response.
 func retireDuring(t *testing.T, database *store.Store, artifactID string, write func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	t.Helper()
 	ctx := context.Background()

@@ -19,11 +19,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// stalledRoleKV is a role bucket whose claim read does not answer: a Get blocks until the test
-// ends, the way a legacy nats.go KV call waits out the JetStream MaxWait on a bus that has stopped
-// answering. Every other call goes to the real bucket. So only the route's own budget can end a
-// request that reads the claim: a route bounded by its budget answers once that budget is spent,
-// and one that waited the call out would not answer before the test ends.
 type stalledRoleKV struct {
 	nats.KeyValue
 	started  chan<- struct{}
@@ -66,8 +61,6 @@ func answerStalledClaim(t *testing.T, clk *clocktest.Fake, started <-chan struct
 	deadline := arrived.Add(sendRequestBudget)
 	clk.AwaitArmedAt(t, "the role claim read budget", deadline)
 	testwait.Receive(t, "the role claim read to reach the stalled bucket", started)
-	// A timer just inside the budget is the marker. Record the first header on the fake
-	// as well, so a late wake of the test goroutine cannot hide an early write.
 	marker := clk.After(sendRequestBudget - time.Nanosecond)
 	clk.Set(deadline.Add(-time.Nanosecond))
 	testwait.Receive(t, "the marker just before the role claim read budget ends", marker)
@@ -102,9 +95,6 @@ func TestARoleResolutionWhoseStoreCallDoesNotAnswerAnswersInsideTheBudget(t *tes
 		role   = "reviewer"
 		holder = "ses_unanswered_holder"
 	)
-	// The budget ends the role read inside the send window, and the window ends inside one attempt
-	// of the caller (contracts.ListenerCallTimeout, envoy-client's own), so the 503 below reaches a
-	// caller whose attempt still waits for it.
 	if !(sendRequestBudget < publishDeliveryWindow && publishDeliveryWindow < contracts.ListenerCallTimeout) {
 		t.Fatalf("sendRequestBudget %s, publishDeliveryWindow %s, contracts.ListenerCallTimeout %s; want sendRequestBudget < publishDeliveryWindow < contracts.ListenerCallTimeout",
 			sendRequestBudget, publishDeliveryWindow, contracts.ListenerCallTimeout)
@@ -180,9 +170,6 @@ func TestARoleLookupWhoseStoreDoesNotAnswerIsRefusedAsTheBusNotAnswering(t *test
 		role   = "reviewer"
 		holder = "ses_lookup_unanswered_holder"
 	)
-	// The budget the lookup's claim read runs under ends inside one attempt of the caller
-	// (contracts.ListenerCallTimeout, envoy-client's own), so the 503 below reaches a caller whose
-	// attempt still waits for it.
 	if sendRequestBudget >= contracts.ListenerCallTimeout {
 		t.Fatalf("sendRequestBudget %s, contracts.ListenerCallTimeout %s; want sendRequestBudget < contracts.ListenerCallTimeout", sendRequestBudget, contracts.ListenerCallTimeout)
 	}
@@ -242,8 +229,6 @@ func TestARoleLookupWhoseStoreDoesNotAnswerIsRefusedAsTheBusNotAnswering(t *test
 func TestADeniedPublishIsRefusedPermanentlyAndNotRecordedAsBusUnavailable(t *testing.T) {
 	t.Parallel()
 	subject := contracts.RoleTopicPrefix + "reviewer"
-	// As internal/bus/confirm.go's confirmPublished names it: ErrPublishDenied around the subject
-	// and the connection's last error, which is nats.go's permissions violation.
 	denied := fmt.Errorf("bus: %w to %q: %w", bus.ErrPublishDenied, subject,
 		fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, subject))
 	unreachable := fmt.Errorf("bus: publish to %q: %w", subject, nats.ErrConnectionClosed)

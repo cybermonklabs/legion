@@ -16,14 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// releaseInstall is the install line's time the release waits after.
 const releaseInstall = int64(1_797_000_000_000_000_000)
 
 func releaseAt(ms int64) int64 { return releaseInstall + ms*int64(time.Millisecond) }
 
-// releaseUncounted are answers that did not begin inside the read, as a poll's file holds them: a
-// 200 that began at the install line's time, the refilling 503 that began 5 ms after it, and a 200
-// the poll could not decode.
 func releaseUncounted(t testing.TB) string {
 	return jsonLines(t,
 		rereadAnswer(releaseAt(0), releaseAt(20)),
@@ -32,11 +28,8 @@ func releaseUncounted(t testing.TB) string {
 	)
 }
 
-// releaseCounted is the first answer that began inside the read: a 200 that began 2 ms after the
-// install line.
 var releaseCounted = rereadAnswer(releaseAt(2), releaseAt(31))
 
-// jsonLines is values as JSON lines, one each, as a poll writes its answers and the relay its log.
 func jsonLines[T any](t testing.TB, values ...T) string {
 	t.Helper()
 	var b strings.Builder
@@ -77,8 +70,6 @@ func wantNoRelease(t testing.TB, path, when string) {
 	}
 }
 
-// wantReleased fails t unless the release file exists and the release printed the counted
-// answer's end, then a time from began to ended.
 func wantReleased(t testing.TB, path, printed string, began, ended int64) {
 	t.Helper()
 	if _, err := os.Stat(path); err != nil {
@@ -124,7 +115,6 @@ func TestReleaseFollowsAPollFileWrittenAfterItStarts(t *testing.T) {
 			defer close(ended)
 			done <- releaseWhenObserved(releaseArgs(poll, release, "1m"), &out)
 		}()
-		// A bubble's goroutines end before it does: after a failure, the release ends at its timeout.
 		t.Cleanup(func() { <-ended })
 		following := func(when string) {
 			t.Helper()

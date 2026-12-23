@@ -71,12 +71,12 @@ func TestAGraphCheckReadsTheTransactionOfTheSubject(t *testing.T) {
 	for _, row := range []struct {
 		name       string
 		check      Check
-		branch     string // the branch of the subject, which then names no deploy; "" for deploy d2
-		tx         string // the transaction of the subject
+		branch     string
+		tx         string
 		runs       []Result
-		want       CheckState // ID "" is the row's check
+		want       CheckState
 		statements string
-		absent     bool // the check has no state at the subject
+		absent     bool
 	}{
 		{name: "control: a pass at tx1, the transaction of the subject", check: g, tx: "tx1",
 			runs: []Result{run(g, "tx1", "", OutcomePass, time.Hour)},
@@ -99,10 +99,6 @@ func TestAGraphCheckReadsTheTransactionOfTheSubject(t *testing.T) {
 		{name: "a pass at tx1, at a deploy that names no transaction", check: g, tx: "",
 			runs: []Result{run(g, "tx1", "", OutcomePass, time.Hour)},
 			want: CheckState{State: "unknown", Reason: "subject_moved"}, statements: "unknown"},
-		// R13: "A query that cannot read its data, or that passes a time or row limit, gives unknown."
-		// Such a run names the transaction that it tried to read, the subject's, and counts there
-		// alone (TestTheDerivationRefusesAnInputThatIsNotWhole refuses one that names none): the newest
-		// run at tx1 could not run, and one at tx2 says nothing of tx1.
 		{name: "a pass at tx1, then a run at tx1 that could not run", check: g, tx: "tx1",
 			runs: []Result{run(g, "tx1", "", OutcomePass, time.Hour), run(g, "tx1", "", OutcomeCouldNotRun, 2*time.Hour)},
 			want: CheckState{State: "unknown", Reason: "could_not_run"}, statements: "unknown"},

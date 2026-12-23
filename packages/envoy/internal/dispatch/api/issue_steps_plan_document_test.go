@@ -152,7 +152,6 @@ func TestIssueStepsNameEachRunsPlanDocument(t *testing.T) {
 		requireStepsDocument(t, "default run plan_document after owner plan", page.Items[0].PlanDocument, nil)
 	})
 
-	// The v2 pages carry the same task and run values, not a second provenance read.
 	for _, route := range []string{"step-tasks", "steps"} {
 		response := dispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/v2/issues/%s/%s", issue, route), nil, "alice")
 		if response.Code != http.StatusOK {

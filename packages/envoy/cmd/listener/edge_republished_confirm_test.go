@@ -23,11 +23,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// republishSessionRecord stores, by a RePublish of another stream, a session record at sessionID's
-// key that names the key, a machine, a time and projects, with that stream's headers, and waits
-// until the registry's cache has taken it as a record listing projects[0]. A direct get and the
-// cache read it as a registration of sessionID; only the stream's leader's headers tell it from a
-// writer's record (session.SessionRegistry.StoredByWriter).
 func republishSessionRecord(t *testing.T, rig *edgeRig, sessionID string, projects ...string) {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{"session_id": sessionID, "machine_id": "shared-listener", "updated_at": time.Now().UnixMilli(),

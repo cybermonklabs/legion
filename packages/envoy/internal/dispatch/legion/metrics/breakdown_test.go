@@ -29,7 +29,6 @@ func TestTheFactsShareOutEachIssuesBarHours(t *testing.T) {
 	population := fixture(hour(-24), hour(24), root, child)
 
 	facts := factsAt(population, nil)
-	// The root waited on its child from hour 3 to hour 5, and the child waited on none.
 	waited := map[string]float64{"INFRA-1": 2, "INFRA-2": 0}
 	for key, row := range facts {
 		var sum float64
@@ -96,7 +95,6 @@ func TestEveryIssueWithPhaseWorkHasFactsWhateverItsHoursAre(t *testing.T) {
 // own `slot` observations say it held a slot, and the depth is the child_of links between the
 // issue and its tree's root.
 func TestTheFactsCountTheSlotHoursAndTheDepthInTheTree(t *testing.T) {
-	// The root took slot 1 at hour 2 and gave it up at hour 7, so it held one for five hours.
 	root := newIssue("INFRA-1").worked("architect", hour(0)).closedAt(hour(12)).
 		statusAt(hour(0), "in_progress").
 		statusAt(hour(12), "done").
@@ -162,13 +160,8 @@ func TestTheFactsNameWhenAnIssueOpenedClosedAndWasWorked(t *testing.T) {
 // history.
 func TestTheFactsOfNamedIssuesAreTheFactsOfTheWholeProject(t *testing.T) {
 	database := storetest.Open(t)
-	// Two trees, so a read of one tree's issues covers one tree and leaves the other unread. Each
-	// tree's sessions file an issue of every class beside the architect's children (Spec.Filings):
-	// one into the tree, one outside every tree and one by the controller.
 	fixture := legiontest.Seed(t, database.Pool, legiontest.Spec{Trees: 2, AwaitingChildren: true, Filings: true})
 	now := fixture.To
-	// The first tree: Seed writes each tree's root, that tree's children and then the issues its
-	// sessions filed, so the history's first issues per tree are the first tree's.
 	perTree := len(fixture.Keys) / len(fixture.Roots)
 	keys, otherTree := fixture.Keys[:perTree], fixture.Keys[perTree:]
 
@@ -178,17 +171,12 @@ func TestTheFactsOfNamedIssuesAreTheFactsOfTheWholeProject(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the project: %v", err)
 	}
-	// The tree's keys name its filed issues too: ReadIssues keeps the ones a Legion session of the
-	// project filed.
 	startedIssues := time.Now()
 	named, err := ReadIssues(t.Context(), database.Pool, fixture.Project, keys, keys, now, nil)
 	issuesRead := time.Since(startedIssues)
 	if err != nil {
 		t.Fatalf("read the named issues: %v", err)
 	}
-	// The same filed issues and no key asked for: the scope then holds the tree only through the
-	// filers ReadIssues adds to it, and each filing's class and filer's phase read the filer's
-	// timeline.
 	filedAlone, err := ReadIssues(t.Context(), database.Pool, fixture.Project, nil, keys, now, nil)
 	if err != nil {
 		t.Fatalf("read the named filed issues alone: %v", err)
@@ -203,8 +191,6 @@ func TestTheFactsOfNamedIssuesAreTheFactsOfTheWholeProject(t *testing.T) {
 	for _, key := range keys {
 		want, has := whole[key]
 		if !has {
-			// An issue no Legion role worked (the follow-up a person filed, and the three issues
-			// Spec.Filings files), which has facts in neither read.
 			continue
 		}
 		compared++
@@ -223,15 +209,11 @@ func TestTheFactsOfNamedIssuesAreTheFactsOfTheWholeProject(t *testing.T) {
 	if got := whole[fixture.Roots[0]].PhaseHours[legion.ColumnAwaitingChildren]; got <= 0 {
 		t.Errorf("root %s holds %g h in awaiting_children, want nonzero awaiting_children phase hours", fixture.Roots[0], got)
 	}
-	// The other tree is outside the keys asked for, so its issues carry no Legion work this read
-	// gathered and no facts: that is what makes the two reads different reads.
 	for _, key := range otherTree {
 		if got, read := part[key]; read {
 			t.Errorf("the facts of %s, in the tree nobody asked for, are %+v, want none", key, got)
 		}
 	}
-	// The filings of the tree's filed issues are the whole project's, filing for filing, in the
-	// order both read them, from the tree's read and from the read of its filed issues alone.
 	inTree := make(map[string]bool, len(keys))
 	for _, key := range keys {
 		inTree[key] = true

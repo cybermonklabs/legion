@@ -9,14 +9,11 @@ import (
 	"testing"
 )
 
-// bodyDelivery is one signed delivery's event and its body as GitHub sent it.
 type bodyDelivery struct {
 	name, event string
 	raw         []byte
 }
 
-// changedBody is the fixture of scripts/fixtures/github named name with change applied to its
-// decoded object, encoded again: the bytes of a delivery octokit's examples hold none of.
 func changedBody(t *testing.T, name string, change func(map[string]any)) []byte {
 	t.Helper()
 	_, body := githubFixtureBody(t, name)
@@ -28,7 +25,6 @@ func changedBody(t *testing.T, name string, change func(map[string]any)) []byte 
 	return raw
 }
 
-// authorityBody is the provider example testdata/github-events/name, as the file holds it.
 func authorityBody(t *testing.T, name string) []byte {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", "github-events", name))
@@ -38,16 +34,12 @@ func authorityBody(t *testing.T, name string) []byte {
 	return raw
 }
 
-// fixtureRaw is the fixture of scripts/fixtures/github named name, as the file holds it.
 func fixtureRaw(t *testing.T, name string) []byte {
 	t.Helper()
 	raw, _ := githubFixtureBody(t, name)
 	return raw
 }
 
-// threeCommitPush is the push fixture of a branch with three commits and a head commit whose
-// message runs over several lines, and the repository's pushed_at as GitHub sends a push's, in
-// Unix seconds: a push octokit's recorded example (a tag deleted) does not show.
 func threeCommitPush(t *testing.T) []byte {
 	t.Helper()
 	return changedBody(t, "push.json", func(body map[string]any) {
@@ -65,9 +57,6 @@ func threeCommitPush(t *testing.T) []byte {
 	})
 }
 
-// legionMention is the pull request comment fixture with a body that mentions @legion, so the
-// listener publishes it three times: on the pull request's mention, the repository's mention and
-// its own topic.
 func legionMention(t *testing.T) []byte {
 	t.Helper()
 	return changedBody(t, "issue-comment-pr-created.json", func(body map[string]any) {
@@ -75,7 +64,6 @@ func legionMention(t *testing.T) []byte {
 	})
 }
 
-// nonCIDeliveries is a delivery of each non-CI kind the listener publishes.
 func nonCIDeliveries(t *testing.T) []bodyDelivery {
 	t.Helper()
 	return []bodyDelivery{
@@ -98,7 +86,6 @@ func nonCIDeliveries(t *testing.T) []bodyDelivery {
 	}
 }
 
-// bodyInput is the input of the delivery under delivery d-body, with raw as its body when withRaw.
 func bodyInput(t *testing.T, row bodyDelivery, withRaw bool) GithubEnvelopeInput {
 	t.Helper()
 	body := map[string]any{}

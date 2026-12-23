@@ -16,14 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// clusteredResolvedSeedInputs are gcp:ClusteredNatsHub's string Inputs, which may come from
-// another resource and so are checked for a seed once they resolve
-// (TestClusteredNatsHubRefusesABlankOrSeededSecretOnceItResolves), not by the resolver.
 var clusteredResolvedSeedInputs = []string{"kubeconfig", "tailnetAuthKey"}
 
-// constructClustered serves the plugin in process with the mocks behind it and constructs a
-// clustered hub named example-clustered-hub from inputs, as a consumer's program does. The
-// component takes no provider of the consumer's: it builds its own Kubernetes provider.
 func constructClustered(t *testing.T, inputs map[string]property.Value, dryRun bool) (*pulumitest.Mocks, p.ConstructResponse, error) {
 	t.Helper()
 	m := newMocks()
@@ -31,7 +25,6 @@ func constructClustered(t *testing.T, inputs map[string]property.Value, dryRun b
 	return m, resp, err
 }
 
-// stringArray is values as a property array.
 func stringArray(values ...string) property.Value {
 	array := make([]property.Value, len(values))
 	for i, v := range values {
@@ -40,8 +33,6 @@ func stringArray(values ...string) property.Value {
 	return property.New(property.NewArray(array))
 }
 
-// clusteredPlainInputs are clusteredArgs' plain fields, as a consumer sends them, the users
-// plainInputs sends to gcp:NatsHub among them.
 func clusteredPlainInputs() map[string]property.Value {
 	return map[string]property.Value{
 		"namespace":        property.New("envoy"),
@@ -68,8 +59,6 @@ func clusteredPlainInputs() map[string]property.Value {
 	}
 }
 
-// requireClusteredOutputs requires Construct's state to hold the hub's outputs, known and plain,
-// the tailnet URLs only with tailnet.
 func requireClusteredOutputs(t *testing.T, resp p.ConstructResponse, tailnet bool) {
 	t.Helper()
 	want := map[string]string{

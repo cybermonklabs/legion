@@ -143,8 +143,6 @@ func TestEachProxyTagRefusalNamesWhatIsWrong(t *testing.T) {
 				t.Errorf("the refusal names the owner %q, want %s", refusal.Owner, appOwner)
 			}
 
-			// A reread finds the same refusal, detail and all: the secret starts served, the
-			// store is retagged, and RefreshOne merges what LoadOne reads.
 			store := memory.New(plain())
 			cur := policytest.ProfiledCurrent(t, store, policytest.KindsFileOf(row.kinds), daemonService)
 			servedSecret(t, cur.Get(), "ROW_KEY")
@@ -454,7 +452,6 @@ func TestANarrowedProfilesAllowStaysInsideItsKind(t *testing.T) {
 			t.Errorf("the refusal's detail %q does not name the billing row alone", refusal.Detail)
 		}
 		servedProfile(t, kindsProfiled(t, wider, source(true), profile(inside+`, `+billing)), "GEA_TOKEN")
-		// The check skipped: the binding the load would have made, decided as the proxy decides.
 		var kind []proxyrules.Kind
 		kind = policytest.Profiles(t, policytest.KindsFileOf(kinds)).Kinds()
 		rules := proxyrules.Rules{Kinds: kind, Names: []proxyrules.Binding{{Name: "GEA_TOKEN", Kind: "github", Way: proxyrules.WaySwap, Allow: []proxyrules.Allow{
@@ -530,7 +527,6 @@ func TestAProxyTagOrAnAllowEndsTheGrantsOfItsNameAlone(t *testing.T) {
 		}
 	}
 
-	// A kind that gains a host or a header: every name's fingerprint and the version stay.
 	const (
 		before = `[{"name": "github", "hosts": ["api.github.com"], "headers": ["Authorization"], "ways": ["swap"]}, {"name": "example", "hosts": ["api.example.com"], "ways": ["swap"]}]`
 		gained = `[{"name": "github", "hosts": ["api.github.com", "uploads.github.com"], "headers": ["Authorization", "X-Api-Key"], "ways": ["swap"]}, {"name": "example", "hosts": ["api.example.com", "www.example.com"], "ways": ["swap"]}]`

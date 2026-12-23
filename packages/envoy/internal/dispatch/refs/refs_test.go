@@ -405,9 +405,6 @@ func readProvenance(t *testing.T, database *store.Store, fromKind, fromID string
 	return got
 }
 
-// replaceAndStamp replaces the references of one source with those body writes and stamps them
-// with eventID, in one transaction. Each edge it inserts is created at insertedAt, or at the
-// database's now() when insertedAt is nil, as a request's write does.
 func replaceAndStamp(t *testing.T, database *store.Store, fromKind, fromID, body string, eventID int64, insertedAt *time.Time) {
 	t.Helper()
 	ctx := context.Background()
@@ -448,9 +445,6 @@ func TestReplaceReconcilesAndStampPreservesSurvivingProvenance(t *testing.T) {
 		t.Fatalf("first rows = %#v; want ask/keep sorted first", first)
 	}
 
-	// The second write inserts its new edge at a moment it is given, a second after the
-	// survivor's, so the edge's created_at is that moment and no other, however long or short the
-	// time between the two writes was.
 	at := survivor.CreatedAt.Add(time.Second)
 	replaceAndStamp(t, database, "comment", "c1", "now dispatch://CORE-1/ask/keep and dispatch://OPS-2/spec", 9, &at)
 	second := readProvenance(t, database, "comment", "c1")
@@ -654,8 +648,6 @@ func TestGraphReadsSkipANodeKindThisBuildCannotAddress(t *testing.T) {
 	} else if want := map[string]int{"CORE-1": 1}; !reflect.DeepEqual(counts, want) {
 		t.Errorf("issue backlink counts = %v; want %v", counts, want)
 	}
-	// Every ask read passes AskBacklinkExclusions, so this is the count each ask card and the
-	// Inbox show: the comment's mention stays and the unknown-kind row stays out.
 	askCounts, err := BacklinkCounts(ctx, tx, model.Actor{}, "issue", []string{"CORE-1", "OPS-1"}, AskBacklinkExclusions)
 	if err != nil {
 		t.Errorf("count issue backlinks with the ask exclusions: %v", err)
@@ -861,8 +853,6 @@ func TestCountedChangesNameTheIssueOfAChangedContentTarget(t *testing.T) {
 	})
 }
 
-// changedLines is each changed target as "<kind> <id>", with its issue, its document and its
-// reference where it carries them, so a failure prints what each pointer holds.
 func changedLines(references []model.ChangedReference) []string {
 	lines := make([]string, len(references))
 	for index, reference := range references {

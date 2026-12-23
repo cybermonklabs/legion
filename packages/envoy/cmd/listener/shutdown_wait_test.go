@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// endedContext is a context that has already ended, as the shutdown's is when its HTTP window was
-// spent before a later step's wait begins.
 func endedContext() context.Context {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -57,8 +55,6 @@ func TestAShutdownWaitReadsWorkThatEndedAsEndedWhenItsContextHasEndedToo(t *test
 		t.Fatal("a goroutine that returned read as still running")
 	}
 
-	// A Done with nothing counted panics, as sync.WaitGroup's does, rather than read work that
-	// is still running as finished.
 	func() {
 		defer func() {
 			if recover() == nil {

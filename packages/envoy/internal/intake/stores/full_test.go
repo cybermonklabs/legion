@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// store stores d as one attempt of the receiver does, its body's object first where its body is
-// one and then the delivery, and answers the store's refusal.
 func (a account) store(t *testing.T, d delivery.Delivery) error {
 	t.Helper()
 	if d.Object != "" {
@@ -34,7 +32,6 @@ func (a account) store(t *testing.T, d delivery.Delivery) error {
 	return err
 }
 
-// stored is how many deliveries the delivery stream holds, and the sequence of its first.
 func (a account) stored(t *testing.T) (msgs, first uint64) {
 	t.Helper()
 	info, err := a.js.StreamInfo(bus.IntakeDeliveriesStream)
@@ -42,7 +39,6 @@ func (a account) stored(t *testing.T) (msgs, first uint64) {
 	return info.State.Msgs, info.State.FirstSeq
 }
 
-// githubDelivery is the nth GitHub delivery a row stores, of body.
 func githubDelivery(n int, body []byte) delivery.Delivery {
 	d := intaketest.Delivery(delivery.GitHub, fmt.Sprintf("f1d2c3e4-0000-4000-8000-%012d", n), body)
 	d.Event = "issue_comment"
@@ -50,8 +46,6 @@ func githubDelivery(n int, body []byte) delivery.Delivery {
 	return d
 }
 
-// largeBody is the nth body a row stores above delivery.InlineLimit, so the receiver stores it as
-// an object: a GitHub body padded by a field no mapper reads.
 func largeBody(t *testing.T, n int) []byte {
 	t.Helper()
 	var body map[string]any
@@ -62,7 +56,6 @@ func largeBody(t *testing.T, n int) []byte {
 	return padded
 }
 
-// requireFull requires err to be a full store's refusal, as NATS describes it.
 func requireFull(t *testing.T, err error, description string) {
 	t.Helper()
 	require.Error(t, err, "the full store took the write")
@@ -70,8 +63,6 @@ func requireFull(t *testing.T, err error, description string) {
 	require.ErrorContains(t, err, description)
 }
 
-// requireReadBack requires that the processor reads each of stored back whole, in order, through
-// its route's durable.
 func (a account) requireReadBack(t *testing.T, stored []delivery.Delivery) {
 	t.Helper()
 	taken := intaketest.Take(t, a.js, delivery.GitHub, len(stored))

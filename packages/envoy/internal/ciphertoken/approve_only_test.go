@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// approveOnlyToken is the broker's answer for the token its proxy spends for a person's approve
-// grant: live, bound to jkt (the broker pod's own key in production), acting as its person, naming
-// no project, and holding the one scope approve.
 func approveOnlyToken(jkt string, life time.Duration) ciphertoken.Introspection {
 	answer := liveToken(jkt, life)
 	answer.ProjectScope, answer.Projects, answer.Scope = ciphertoken.ProjectScopePerson, nil, ciphertoken.ScopeApprove

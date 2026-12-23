@@ -45,7 +45,6 @@ const Project = "ACME"
 // one of the two.
 const Issue = Project + "-1"
 
-// author is the user the events of these helpers name as their actor.
 var author = model.Actor{Kind: "user", ID: "alice"}
 
 // Failer is what the helpers that write a fixture fail through and take their context from: a
@@ -82,8 +81,6 @@ func WriteFixture(ctx context.Context, write func(Failer)) (err error) {
 	return nil
 }
 
-// fixtureFailer is the Failer WriteFixture runs its write through: its Context is the Fill's, and
-// its Fatalf panics with a fixtureFailure, which WriteFixture recovers.
 type fixtureFailer struct{ ctx context.Context }
 
 func (fixtureFailer) Helper() {}
@@ -94,7 +91,6 @@ func (fixtureFailer) Fatalf(format string, args ...any) {
 	panic(fixtureFailure{err: fmt.Errorf(format, args...)})
 }
 
-// fixtureFailure is the panic of fixtureFailer's Fatalf.
 type fixtureFailure struct{ err error }
 
 // SeedProject writes project ACME.
@@ -146,8 +142,6 @@ func BeginTransaction(t testing.TB, database *store.Store) (pgx.Tx, time.Time) {
 	if err != nil {
 		t.Fatalf("begin a transaction: %v", err)
 	}
-	// TransactionStart fails the test where it cannot read the start, before the caller has
-	// deferred the transaction's end, so this ends it then.
 	held := false
 	defer func() {
 		if !held {
@@ -200,8 +194,6 @@ func WriteIssue(t Failer, database *store.Store, broker *events.Broker, n int) [
 	return written
 }
 
-// writeIssue writes WriteIssue's issue ACME-n, its primary document and its events in tx, and
-// answers each event with the versions it starts.
 func writeIssue(t Failer, tx pgx.Tx, broker *events.Broker, n int) []Written {
 	t.Helper()
 	title := fmt.Sprintf("Rotate the signing keys of region %d", n)
@@ -296,16 +288,12 @@ func (issue WrittenIssue) Event(eventType, title string) model.Event {
 		Payload: map[string]any{"key": issue.Key, "title": title, "primary_artifact_id": issue.Artifact}}
 }
 
-// postEvent is a comment.* or message.* event of type eventType of the post id on the issue, with
-// body, as the routes write one for a body its event carries whole.
 func (issue WrittenIssue) postEvent(eventType, id, body string) model.Event {
 	key := issue.Key
 	return model.Event{IssueKey: &key, Type: eventType, Actor: author,
 		Payload: map[string]any{"id": id, "issue_key": key, "body": body}}
 }
 
-// askEvent is an ask.* event of type eventType of the ask id on the issue, a question with two
-// options, as the routes write one: open, with answer where it is answered.
 func (issue WrittenIssue) askEvent(eventType, id, question string, answer *model.AskAnswer) model.Event {
 	key := issue.Key
 	return model.Event{IssueKey: &key, Type: eventType, Actor: author, Payload: model.AskEventPayload{Ask: model.Ask{
@@ -322,20 +310,14 @@ func (issue WrittenIssue) InsertVersion(t Failer, tx pgx.Tx, number int, markdow
 	return issue.versionEvent(number, len(markdown))
 }
 
-// versionEvent is the artifact.version event of version number of the issue's primary document,
-// of size bytes, as the route that writes a version appends it.
 func (issue WrittenIssue) versionEvent(number, size int) model.Event {
 	key := issue.Key
 	return model.Event{IssueKey: &key, Type: "artifact.version", Actor: author,
 		Payload: map[string]any{"artifact_id": issue.Artifact, "version": map[string]any{"number": number, "size": size}}}
 }
 
-// versionSchemaVersion is the schema version each version these helpers write records
-// (versions.Insert): their documents hold headings and paragraphs alone, the elements every
-// version of the block manifest reads, for which pmdoc.DocumentSince answers 1.
 const versionSchemaVersion = 1
 
-// insertVersion writes version number of the issue's primary document, of markdown, in tx.
 func (issue WrittenIssue) insertVersion(t Failer, tx pgx.Tx, number int, markdown string) {
 	t.Helper()
 	statement, args, err := versions.Insert(versions.InsertParams{
@@ -353,9 +335,6 @@ func (issue WrittenIssue) insertVersion(t Failer, tx pgx.Tx, number int, markdow
 	}
 }
 
-// insertNoMarkdownVersion writes version number of the issue's primary document in tx as a file
-// uploaded with no markdown, whose document vector is null, and answers the artifact.version event
-// that the route that writes a version appends with it.
 func (issue WrittenIssue) insertNoMarkdownVersion(t Failer, tx pgx.Tx, number int) model.Event {
 	t.Helper()
 	const content = "%PDF-1.7 a spec version uploaded as a file, with no markdown"

@@ -81,9 +81,6 @@ func TestProjectOwnerCommandGivesTheProject(t *testing.T) {
 	if err := json.Unmarshal(payloadJSON, &payload); err != nil {
 		t.Fatalf("decode the event's payload %s: %v", payloadJSON, err)
 	}
-	// The owner itself is projects.owner's, read above; the event names the project, the change,
-	// the project's visibility after it and the delivery-rank revision the project holds, since
-	// every reader of the project's events reads it.
 	var revision int64
 	if err := database.Pool.QueryRow(ctx, `select `+store.ProjectRankRevisionOf("'WID'")).Scan(&revision); err != nil {
 		t.Fatalf("read WID's rank revision: %v", err)

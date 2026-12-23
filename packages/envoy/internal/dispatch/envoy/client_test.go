@@ -28,11 +28,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// testPublishedPost is the post the role publishes of these tests deliver (RolePublishInput.Post).
 var testPublishedPost = listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: "8f14e45f-ceea-467a-9c1e-000000000001"}
 
-// identityTokenFile is a file holding an account token for Dispatch's principal that expires in an
-// hour, which a client presents as Dispatch's identity (WithAccountTokenFile), and the token.
 func identityTokenFile(t *testing.T) (path, token string) {
 	t.Helper()
 	path = filepath.Join(t.TempDir(), "listener-account-token")
@@ -91,8 +88,6 @@ func TestSendDistinguishesAReceiptTimeoutFromARefusal(t *testing.T) {
 		t.Fatalf("a receipt timeout is still a listener failure: %v", err)
 	}
 
-	// The refused send's window ends when the row's own waits give up, so on a slow machine the
-	// row still reads the listener's refusal, never a window that ended before it.
 	_, err = New(listener.URL, WithCallDeadline(clock.DeadlineAt(testwait.GiveUpAt(t))), identity).Send(context.Background(), SendInput{
 		TargetSession: "s1", Message: "refused outright", IdempotencyKey: "refused:steer",
 	})
@@ -195,7 +190,6 @@ func TestACallTheWindowEndedIsErrCallWindowAndOneItsCallerEndedIsNot(t *testing.
 		{"a token as the user name", func(host string) string { return "http://" + token + "@" + host }},
 		{"a token in the query", func(host string) string { return "http://" + host + "?token=" + token }},
 	} {
-		// Each form's own listener, so a call of one form that reached it is no arrival of the next's.
 		reached, held := make(chan struct{}, 4), make(chan struct{})
 		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			reached <- struct{}{}
@@ -316,9 +310,6 @@ func TestSendCarriesTheListenersDuplicateVerdict(t *testing.T) {
 // been delivered. Only a request that was written and then went unanswered qualifies. The
 // distinguishing case is a connect that times out - a timeout, but one where nothing was sent.
 func TestSendDoesNotCallAConnectFailureAReceiptTimeout(t *testing.T) {
-	// 203.0.113.0/24 is TEST-NET-3: reserved, routed nowhere. The dial either times out or is
-	// refused outright; both mean nothing was written, and neither may read as a receipt
-	// timeout. The window ends when the test moves the clock past it, whichever comes first.
 	fake := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
 	identity := sendIdentity(t)
 	answered := make(chan error, 1)
@@ -352,12 +343,8 @@ func TestSendDoesNotCallAConnectFailureAReceiptTimeout(t *testing.T) {
 	}
 }
 
-// callerMark is the key of a value a row puts on a call's context, for the transport WithHTTPClient
-// names to read back from the request it is handed.
 type callerMark struct{}
 
-// handedTransport is a listener in memory: it answers a send and a sessions read 200, and records
-// each request it is handed as its method, its path and the callerMark its context carries.
 type handedTransport struct {
 	mu     sync.Mutex
 	handed []string
@@ -439,8 +426,6 @@ func TestSessionsMapsListenerRowsAndDefaultsMissingSlices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The row this older listener sends names no state; a session it lists is one it holds
-	// live, so the client reads it as live rather than leaving it blank.
 	want := []Session{{
 		SessionID:    "s1",
 		Title:        "planner",
@@ -494,7 +479,6 @@ func TestSessionsReportsUnavailableListener(t *testing.T) {
 		t.Fatalf("500: err = %v, want ErrUnavailable", err)
 	}
 
-	// A port the test holds and nothing listens on: every dial to it is refused.
 	closed := "http://" + testport.Refused(t)
 	if _, err := New(closed).Sessions(context.Background()); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("refused: err = %v, want ErrUnavailable", err)
@@ -680,10 +664,6 @@ func TestUnsubscribeReportsUnavailableListener(t *testing.T) {
 	}
 }
 func TestRoleAndSendPreserveTheListenerDeliveryContract(t *testing.T) {
-	// A non-loopback listener requires a bearer on every /v1 call: a read takes the shared token,
-	// and the send, the one that reaches a live agent, takes Dispatch's own identity alone, since it
-	// carries the source dispatch (TestEverySendIsMadeOnDispatchsIdentityAlone). So a send on any
-	// other bearer fails delivery in production while every read succeeds.
 	var sent map[string]any
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch got := r.Header.Get("Authorization"); {
@@ -825,7 +805,6 @@ func TestARoleLookupsNoHolderRefusalCarriesTheListenersAnswering(t *testing.T) {
 				t.Fatalf("role error = %v (ErrNoRoleHolder %v, RoleAnswers %v), want ErrNoRoleHolder %v and RoleAnswers %v",
 					err, errors.Is(err, ErrNoRoleHolder), RoleAnswers(err), tc.noHolder, tc.answering)
 			}
-			// The publish route's 404 is no lookup: it carries no answering, whatever its body.
 			_, err = New(listener.URL, WithAccountTokenFile(identity)).PublishToRole(context.Background(), RolePublishInput{
 				Role: "legion-planner", Post: testPublishedPost, Message: "m", IdempotencyKey: "k",
 			})
@@ -882,7 +861,6 @@ func TestARoleRefusedForAnUnresponsiveHolderResolvesToThatHolder(t *testing.T) {
 		t.Fatalf("session reads = %d, want the holder read once", registryReads)
 	}
 
-	// A holder the registry calls gone is the refusal it is: nothing holds the role now.
 	if _, err := client.Role(context.Background(), "legion-reviewer"); err == nil ||
 		err.Error() != "role legion-reviewer holder s9 lapsed; claim retained (last seen 1)" {
 		t.Fatalf("role error for a gone holder = %v, want the listener's own refusal", err)
@@ -1003,10 +981,6 @@ func TestSessionDecodesTheListenerRowAndFillsWhatItOmits(t *testing.T) {
 			},
 		},
 		{
-			// The answer INFRA-392 turns on: a session past the live window is a 200 with its
-			// own state. A caller that read that 200 as a live session would keep calling a
-			// stalled one live; one that read a missing row as death would retire a session
-			// that is still working.
 			name: "a row the listener names unresponsive",
 			body: `{"session_id":"s1","title":"planner","state":"unresponsive","last_seen":1700000000002}`,
 			want: Session{
@@ -1143,7 +1117,6 @@ func TestSessionReportsAnUnreachableListenerAsUnavailable(t *testing.T) {
 func TestEverySessionReadAsksForTheUnresponsiveSessionsToo(t *testing.T) {
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("include") != "unresponsive" {
-			// The live-only answer: the stalled session is simply not in it.
 			switch r.URL.Path {
 			case "/v1/sessions":
 				_, _ = w.Write([]byte(`[]`))
@@ -1182,8 +1155,6 @@ func TestEverySessionReadAsksForTheUnresponsiveSessionsToo(t *testing.T) {
 	if session.State != StateUnresponsive || session.LastSeen != 42 {
 		t.Fatalf("session = %#v, want it unresponsive with its last_seen", session)
 	}
-	// A role answer names the holder's state as holder_state, and a holder that is only
-	// unresponsive still holds the role: the caller delivers to it and the message waits.
 	holder, err := client.Role(context.Background(), "legion-planner")
 	if err != nil {
 		t.Fatalf("resolve role: %v", err)
@@ -1428,12 +1399,10 @@ func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 	identity, account := identityTokenFile(t)
 	const role = "legion-infra-infra-204-planner"
 	for _, tc := range []struct {
-		name   string
-		status int
-		body   string
-		want   RolePublishResult
-		// refusal is the listener's own text a refused publish reports alone, which is not
-		// ErrUnavailable; a failure with none is ErrUnavailable.
+		name     string
+		status   int
+		body     string
+		want     RolePublishResult
 		refusal  string
 		noHolder bool
 	}{
@@ -1582,8 +1551,6 @@ func TestPublishToRoleDistinguishesAReceiptTimeoutFromARefusal(t *testing.T) {
 	}
 }
 
-// refusedRolePublishLine is the Error line a client with no identity writes for each publish for a
-// role it refuses (PublishToRole).
 const refusedRolePublishLine = "dispatch: a publish for a role is refused: this Dispatch presents no identity to the Envoy listener"
 
 // The listener keeps a role publish that names no session only for the Dispatch post it names,

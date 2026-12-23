@@ -48,9 +48,6 @@ func TestMergeBotJournalsEachRefusalsKindAndTimes(t *testing.T) {
 	})
 }
 
-// refusedRow is the journal row of r's staging whose bottom layer is number. It must record a
-// refusal of kind, when the bot refused it, at or after the row's write, and its failure posted at
-// or after the refusal: each refusal the bot records comes before the failure it posts for it.
 func refusedRow(t *testing.T, r *stagingRig, number int, kind string) mergebot.MergeAction {
 	t.Helper()
 	a := journalRow(t, r, number)
@@ -65,7 +62,6 @@ func refusedRow(t *testing.T, r *stagingRig, number int, kind string) mergebot.M
 	return a
 }
 
-// journalRow is the journal row of r's staging whose bottom layer is number.
 func journalRow(t *testing.T, r *stagingRig, number int) mergebot.MergeAction {
 	t.Helper()
 	rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)

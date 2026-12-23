@@ -27,13 +27,11 @@ var EventPostKinds = map[string]ItemKind{
 	"comment.resolved":         ItemComment,
 	"comment.reopened":         ItemComment,
 	"comment.anchor_refreshed": ItemComment,
-	// The two suggestion kinds are a comment's own events under another name (the API's
-	// commentAction).
-	"suggestion.accepted": ItemComment,
-	"suggestion.rejected": ItemComment,
-	"message.created":     ItemMessage,
-	"message.edited":      ItemMessage,
-	"message.answered":    ItemMessage,
+	"suggestion.accepted":      ItemComment,
+	"suggestion.rejected":      ItemComment,
+	"message.created":          ItemMessage,
+	"message.edited":           ItemMessage,
+	"message.answered":         ItemMessage,
 }
 
 // EventPost names one post an event names: the kind of post it is, which names the table its id
@@ -87,8 +85,6 @@ type EventPostMarks struct {
 // came from, which the id alone does not say.
 func ReadEventPostMarks(ctx context.Context, q store.Queryer, ids map[ItemKind][]string) (map[EventPost]EventPostMarks, error) {
 	marks := map[EventPost]EventPostMarks{}
-	// One select per kind that has an id to read, in a fixed order rather than a map's, each with
-	// the parameter its ids are passed as.
 	selects, arguments := []string{}, []any{}
 	for _, kind := range []ItemKind{ItemComment, ItemMessage} {
 		if len(ids[kind]) == 0 {
@@ -172,16 +168,9 @@ func MarkEventPayload(eventType string, payload []byte, marks EventPostMarks) ([
 		decoded["edited_at"] = marks.editedAt
 	}
 	if marks.deletedAt != nil {
-		// The body, the mark that it was cut short, and a suggestion's replacement text, which is
-		// the comment's text too and which the delete clears with the body.
 		delete(decoded, "body")
 		delete(decoded, "body_truncated")
 		delete(decoded, "suggestion")
-		// The quote the row holds empty, which every event the comment wrote before its delete
-		// carries in its anchor as it stood then. A quote is document text and stays - an accepted
-		// insert's, a replace's, a delete's and a plain comment's - but for one: the text an insert
-		// suggestion put in the document and no accept made document text, which the comment's own
-		// delete emptied with the body.
 		if anchor, ok := decoded["anchor"].(map[string]any); ok && marks.quoteCleared {
 			anchor["quote"] = ""
 		}

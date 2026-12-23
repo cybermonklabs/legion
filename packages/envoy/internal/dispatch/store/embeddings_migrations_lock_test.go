@@ -49,7 +49,6 @@ func TestEmbeddingsMigrationsLockOneTableAtATime(t *testing.T) {
 	migrated := make(chan error, 1)
 	go func() { migrated <- store.Migrate(ctx) }()
 
-	// Wait until the runner is queued on messages, and read, in that reading, what it holds on issues.
 	if waiting := runnerHoldsWhileItWaits(t, store, "messages", "ShareRowExclusiveLock", "issues"); waiting.Holds {
 		t.Fatalf("while the runner (pid %d) waited for messages, it held issues' ACCESS EXCLUSIVE lock, which a read of issues waits behind", waiting.PID)
 	}

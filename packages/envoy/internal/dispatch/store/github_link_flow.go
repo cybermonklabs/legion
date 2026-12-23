@@ -12,13 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 )
 
-// A GitHub account link in flight is a row of github_pending_links under its flow's nonce, which
-// the link start writes (StartLink), its completion takes before it exchanges the code (ClaimLink)
-// and deletes when it writes the connection (CompleteLink), and an unlink deletes at any point
-// between (Unlink). The browser's signed flow cookie keeps the PKCE verifier; the row keeps the
-// flow's expiry, its single use and the connection generation it started from, on the database's
-// clock, which every process reads alike.
-
 var (
 	// ErrGitHubLinkNotPending is a completion whose flow no pending row names for its person and
 	// principal: the flow was never started on this database, its pending bound passed, a
@@ -133,7 +126,6 @@ func (s *GitHubConnections) CompleteLink(ctx context.Context, claim GitHubLinkCl
 	if taken.RowsAffected() == 0 {
 		return ErrGitHubLinkEnded
 	}
-	// The connected row a relink replaces, whose access token is revoked once the write commits.
 	var replaced *string
 	var replacedUserID *int64
 	args := []any{key.Issuer, key.Subject, user.ID, user.Login, access, refresh, accessExpires, refreshExpires}
@@ -143,8 +135,6 @@ func (s *GitHubConnections) CompleteLink(ctx context.Context, claim GitHubLinkCl
 		refresh_claimant = null, refresh_claim_until = null, updated_at = clock_timestamp()
 		where issuer = $1 and subject = $2 and connection_generation = $9`
 	if claim.ConnectionGeneration == 0 {
-		// No row stood when the flow started: the first connection of the principal, unless
-		// another completion wrote one meanwhile.
 		statement = `insert into github_connections (issuer, subject, state, github_user_id, github_login,
 			access_token, refresh_token, access_expires_at, refresh_expires_at, connection_generation, token_generation)
 			values ($1, $2, 'connected', $3, $4, $5, $6, $7, $8, 1, 1)
@@ -178,15 +168,6 @@ func (s *GitHubConnections) CompleteLink(ctx context.Context, claim GitHubLinkCl
 	return nil
 }
 
-// completionStands reads, after a COMMIT of claim's completion answered an error, whether the
-// completion's write stands: the principal's connected row holds access, the very sealed access
-// token the completion wrote, which no other write ever holds, at the connection generation it
-// wrote, one past claim's. The completion's transaction deleted claim's pending row first and holds
-// that row's lock until it commits or aborts, and a COMMIT whose answer was lost can still be
-// committing, so the read waits on that lock: only once the transaction has ended does the
-// connection row tell its outcome. An unlink or relink after the commit leaves another row, which
-// is no write of this completion's. The error is the database's where it could not be read within
-// ctx.
 func (s *GitHubConnections) completionStands(ctx context.Context, claim GitHubLinkClaim, access string) (bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -207,8 +188,6 @@ func (s *GitHubConnections) completionStands(ctx context.Context, claim GitHubLi
 	return held == 1, nil
 }
 
-// expiresAfter is lifetime after from, or nil, which the database keeps as no expiry, for a
-// lifetime of zero: a token GitHub answered with no expiry.
 func expiresAfter(from time.Time, lifetime time.Duration) *time.Time {
 	if lifetime <= 0 {
 		return nil

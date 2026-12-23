@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// GitHub's maximum is not a bot input. This read exists only in the fixture so a
-// negative control can plant a forbidden read at the Bot.recordGroup boundary.
 type maximumEntriesReads struct {
 	*fakeReads
 	maximum int

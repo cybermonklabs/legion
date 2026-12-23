@@ -25,8 +25,6 @@ func TestTwoDefinesOfOneRecordNameOneSessionToTheGateway(t *testing.T) {
 	}
 }
 
-// defineWordsRequest is the one request a Define of words in markerRecord makes on an Anthropic
-// stand-in that defines exactly those words.
 func defineWordsRequest(t *testing.T, words string) modeltest.Request {
 	t.Helper()
 	reply := fmt.Sprintf(`{"definitions":[{"words":%q,"meaning":"A marker.","links":[]}]}`, words)
@@ -42,8 +40,6 @@ func defineWordsRequest(t *testing.T, words string) modeltest.Request {
 	return requests[0]
 }
 
-// gatewaySession is the session a request names to the gateway: its x-litellm-session-id header,
-// else its body's metadata.user_id, "" for none.
 func gatewaySession(t *testing.T, request modeltest.Request) string {
 	t.Helper()
 	if id := request.Header.Get("X-Litellm-Session-Id"); id != "" {

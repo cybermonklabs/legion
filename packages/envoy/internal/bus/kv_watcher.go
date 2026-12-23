@@ -13,12 +13,8 @@ import (
 // reads its updates until they close hands it to DrainWatcher as it is.
 type KeyWatcher struct {
 	jetstream.KeyWatcher
-	// owner is the client that owns conn, found when the handle the watch was made on was built
-	// (KeyValue.owner), and nil on a connection no client owns, whose watcher stops as nats.go's
-	// does.
 	owner *Client
-	// conn is the connection the watch is on, the handle's (KeyValue.Conn).
-	conn *nats.Conn
+	conn  *nats.Conn
 }
 
 // Stop stops the watcher as nats.go's Stop does: it unsubscribes the watch, whose updates close

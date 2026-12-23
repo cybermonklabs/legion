@@ -399,7 +399,6 @@ func TestMatchingFollowersUseOnlyARealFullValidation(t *testing.T) {
 			}
 		}
 	}
-	// The full reader stops: two periods pass with no full load.
 	fake.Advance(specAge)
 	for i, f := range followers {
 		lists := f.view.ListCount.Load()
@@ -669,8 +668,6 @@ func TestThePolicyAgeIsExported(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	local := fixtureStore(m)
-	// Postgres holds the observation to the microsecond, so a clock on a whole microsecond reads
-	// the observation's own instant at the load, and every age below is the whole seconds moved.
 	fake := clocktest.New(time.Now().Truncate(time.Microsecond))
 	registry := metrics.New()
 	m.Clock = fake

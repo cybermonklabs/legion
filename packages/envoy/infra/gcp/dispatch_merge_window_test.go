@@ -63,8 +63,6 @@ func TestConstructMergeWindow(t *testing.T) {
 			}
 			require.Equal(t, true, worker["securityContext"].(map[string]any)["readOnlyRootFilesystem"])
 			require.Equal(t, []any{map[string]any{"name": "git", "mountPath": "/var/lib/merge-window"}}, worker["volumeMounts"])
-			// Autopilot rejects a pod with more than 10Gi of ephemeral storage, so the clones' 20Gi
-			// are a generic ephemeral volume, never an emptyDir.
 			require.Equal(t, []any{map[string]any{"name": "git", "ephemeral": map[string]any{"volumeClaimTemplate": map[string]any{"spec": map[string]any{
 				"accessModes": []any{"ReadWriteOnce"},
 				"resources":   map[string]any{"requests": map[string]any{"storage": "20Gi"}},

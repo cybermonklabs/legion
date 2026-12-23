@@ -6,14 +6,6 @@ import (
 	"time"
 )
 
-// grow.go holds how an issue's facts grow after the moment they are closed at (ClosedFacts): the
-// one computation a reader of a stored row makes (IssueFacts.Grown, which the reader of the rows
-// a later slice stores calls, dispatch://INFRA-5577), which adds each fact's growth over the time
-// from that moment to the reader's clock, and the rates of it a Legion board entry carries
-// (Rates). Measuring the growth is the computation's (closed.go); this file is the half every
-// reader shares, the names a growth is keyed by, the arithmetic that applies it and the board's
-// reading of those names.
-
 // Growth is how fast each of an issue's facts grows after the moment its facts are closed at, in
 // hours an hour, by the fact's name: its IssueFacts field's name in snake case, and for an entry
 // of a map the entry's key after a dot (`work_hours`, `phase_hours.implementing`,
@@ -28,7 +20,6 @@ import (
 // of a set of spans or a sum of such measures, and a span still open grows one hour an hour.
 type Growth map[string]float64
 
-// The names Growth keys a fact by, the facts of a map by the prefix their key follows.
 const (
 	growthWorkHours      = "work_hours"
 	growthSlotHours      = "slot_hours"
@@ -96,14 +87,11 @@ func (g Growth) Rates() GrowthRates {
 	return rates
 }
 
-// namedHours is one hours fact of an issue that is no entry of a map, with its name in a Growth.
 type namedHours struct {
 	name  string
 	field *float64
 }
 
-// scalarHours is every hours fact of f that is no entry of a map: the one list of them that
-// measuring a growth (hoursFacts) and applying one (addHours) both read.
 func (f *IssueFacts) scalarHours() [7]namedHours {
 	return [7]namedHours{
 		{growthWorkHours, &f.WorkHours},
@@ -116,8 +104,6 @@ func (f *IssueFacts) scalarHours() [7]namedHours {
 	}
 }
 
-// hoursFacts is every hours fact f holds, by its name in a Growth: the values a growth is
-// measured between (growthBetween).
 func (f IssueFacts) hoursFacts() map[string]float64 {
 	facts := map[string]float64{}
 	for _, scalar := range f.scalarHours() {
@@ -138,8 +124,6 @@ func (f IssueFacts) hoursFacts() map[string]float64 {
 	return facts
 }
 
-// workMoment is the moment of measured work name names in a Growth, and nil for a name that is
-// none: the field itself, so a caller can move it.
 func (f *IssueFacts) workMoment(name string) **time.Time {
 	switch name {
 	case growthWorkFirstAt:
@@ -183,8 +167,6 @@ func (f IssueFacts) Grown(growth Growth, elapsed time.Duration) IssueFacts {
 	return grown
 }
 
-// grownValue is a grown hours value rounded as the computation rounds, with no negative zero,
-// which would encode as `-0` and read as a change of the stored row.
 func grownValue(value float64) float64 {
 	value = round(value)
 	if value == 0 {
@@ -193,9 +175,6 @@ func grownValue(value float64) float64 {
 	return value
 }
 
-// addHours adds delta to the hours fact name names (Growth), rounded as the computation rounds
-// (grownValue), in the maps Grown copied, and changes nothing for a name that is no fact or names
-// an entry of a map f does not hold. A phase whose hours fall to nothing leaves PhaseHours.
 func (f *IssueFacts) addHours(name string, delta float64) {
 	for _, scalar := range f.scalarHours() {
 		if scalar.name == name {

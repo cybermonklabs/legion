@@ -58,8 +58,6 @@ func TestAnIntakeBindsOnlyOnceTheSettingsCachesFirstReadHasAnswered(t *testing.T
 	stopFirst := runIntake(t, newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
 	stopFirst()
-	// The durable the first intake made, which any take-over of the second would delete and create
-	// again on a deliver subject of its own.
 	first := deliveryConsumerInfo(t, natsClient)
 
 	holder, err := pool.Begin(ctx)
@@ -74,7 +72,6 @@ func TestAnIntakeBindsOnlyOnceTheSettingsCachesFirstReadHasAnswered(t *testing.T
 
 	cache := newSettingsCache(pool, nil, tuningFor(t))
 	runSettingsCache(t, cache)
-	// Set once the first intake has stopped, so they read the second alone.
 	tuning := tuningFor(t)
 	awaiting := make(chan uint64, 1)
 	awaited := func() {
@@ -103,8 +100,6 @@ func TestAnIntakeBindsOnlyOnceTheSettingsCachesFirstReadHasAnswered(t *testing.T
 		"title": "feat: a widget", "author": "octocat", "url": "https://github.com/acme/widgets/pull/42",
 		"merged": "true", "merge_commit_sha": "abc123", "updated_at": "2024-01-01T02:00:00Z",
 	})
-	// The cache's first read queues behind the transaction that holds the lock, counted through that
-	// transaction's own connection (pg_blocking_pids), so no other database's waiter counts.
 	storetest.WaitForLockWaiters(t, holder, 1)
 	running := testwait.Receive(t, "the intake's Run to begin its wait for the settings cache's first read", awaiting)
 	testwait.Until(t, "the intake's Run to be parked in its select on the settings cache's first read, which waits on the lock (Intake.Run)", func() (string, bool) {

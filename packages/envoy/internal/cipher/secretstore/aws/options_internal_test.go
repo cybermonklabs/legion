@@ -35,8 +35,6 @@ func TestTheZeroOptionsReachTheSDKsOwnLoading(t *testing.T) {
 func TestTheEndpointCredentialRetryerIsTheSDKsOwnUnlessSet(t *testing.T) {
 	t.Parallel()
 	const region = "us-east-1"
-	// loaded is the zero LoadOptions with each of sdkLoadOptions' options applied, as the SDK's
-	// LoadDefaultConfig applies them.
 	loaded := func(endpointRetryer func() aws.Retryer) sdkconfig.LoadOptions {
 		var o sdkconfig.LoadOptions
 		for _, option := range sdkLoadOptions(region, endpointRetryer) {

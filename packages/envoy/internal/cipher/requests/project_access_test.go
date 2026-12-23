@@ -58,8 +58,6 @@ func projectSecrets() []memory.Secret {
 		taggedSecret("PRIV_HUMAN", policy.OwnerShared, policy.TierHuman, privProject, "priv-human-v1"),
 		taggedSecret("TEAM_TOKEN", fixtureOperator, policy.TierAgent, teamProject, "team-v1"),
 		taggedSecret("GONE_KEY", policy.OwnerShared, policy.TierAgent, goneProject, "gone-v1"),
-		// The Legion Slack bot token as #t-d-12 tags it: no project of its own, and a limit a
-		// private project's credential carries to the proxy (slack_channels_test.go).
 		slack,
 	}
 }
@@ -622,8 +620,6 @@ func TestAnUntaggedDeploymentAsksDispatchNothing(t *testing.T) {
 			if err != nil || pending.RecordID == nil {
 				t.Fatalf("Create(SHARED_KEY) = %+v, %v", pending, err)
 			}
-			// A shared secret's request of the operator's session is listed for the operator,
-			// the person responsible for the agent (responsiblePerson).
 			if listed, err := m.PendingForApprover(t.Context(), fixtureOperator, PendingStates{}); err != nil || len(listed) != 1 {
 				t.Fatalf("PendingForApprover(%s) = %+v, %v; want the one request", fixtureOperator, listed, err)
 			}

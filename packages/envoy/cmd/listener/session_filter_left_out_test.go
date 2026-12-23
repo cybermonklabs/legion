@@ -55,12 +55,8 @@ func TestATopicTheFilterLeavesOutIsNamedLoggedAndKeptOutOfTheRow(t *testing.T) {
 		sesA     = "ses_left_out_a"
 		sesB     = "ses_left_out_b"
 		sesC     = "ses_left_out_c"
-		// counted follows notifications.team.foo as a registration of this build stores it, so a
-		// publish on that subject has one recipient the count must find.
-		counted = "ses_left_out_counted"
+		counted  = "ses_left_out_counted"
 	)
-	// A subject a publish can carry that each left-out topic matches, and the part of its warning
-	// that says why it went.
 	matched := map[string]string{outside: "notifications.team.foo", pairFoo: "notifications.envoy.exceptions.foo.bar", pairBar: "notifications.envoy.exceptions.foo.bar"}
 	reason := map[string]string{outside: "begin with the literal notifications.", pairFoo: merged, pairBar: merged}
 	for topic, subject := range matched {
@@ -72,8 +68,6 @@ func TestATopicTheFilterLeavesOutIsNamedLoggedAndKeptOutOfTheRow(t *testing.T) {
 		t.Fatalf("no stream subject captures %s, so a publish on it is refused and carries no count", matched[outside])
 	}
 
-	// The registration line is logged once per session and topic an hour (registrationLeftOutLogs);
-	// each run reads a limiter of its own, so a run after the first is told the same.
 	t.Cleanup(registrationLeftOutLogs.isolate(nil))
 	rig := newRecipientRig(t)
 	registry := rig.harness.registry
@@ -85,8 +79,6 @@ func TestATopicTheFilterLeavesOutIsNamedLoggedAndKeptOutOfTheRow(t *testing.T) {
 		}
 		return answer
 	}
-	// named checks that answer names each of leftOut once, as not registered and why, and names
-	// the kept topic in no warning.
 	named := func(t *testing.T, answer interestSubscribeAnswer, leftOut ...string) {
 		t.Helper()
 		for _, topic := range leftOut {
@@ -106,9 +98,6 @@ func TestATopicTheFilterLeavesOutIsNamedLoggedAndKeptOutOfTheRow(t *testing.T) {
 			}
 		}
 	}
-	// logged checks that logs, the listener's log since a step began, holds one WARN line for
-	// sessionID and each of leftOut, written by the path from names, with the topic's kind and,
-	// for the fifth kind alone, the merged filter that made it go.
 	logged := func(t *testing.T, logs, sessionID, from string, leftOut ...string) {
 		t.Helper()
 		for _, topic := range leftOut {
@@ -126,9 +115,6 @@ func TestATopicTheFilterLeavesOutIsNamedLoggedAndKeptOutOfTheRow(t *testing.T) {
 			}
 		}
 	}
-	// recipients is how many sessions a publish on subject from recipientSender counts
-	// (recipientCounts), read as the count judges a publish the stream stores: the pair's subject
-	// takes core NATS, whose publish carries no count (the doc above).
 	recipients := func(t *testing.T, subject string) int {
 		t.Helper()
 		total, _ := recipientCounts(t.Context(), rig.deps, subject, recipientSender, true)
@@ -137,9 +123,6 @@ func TestATopicTheFilterLeavesOutIsNamedLoggedAndKeptOutOfTheRow(t *testing.T) {
 		}
 		return *total
 	}
-	// outOfRow checks that sessionID's interest row holds none of leftOut and holds keptTopic, and
-	// that a publish on a subject one of leftOut matches counts the session as no recipient, while
-	// one on keptTopic, which the session alone follows, counts it, so the count sees the session.
 	outOfRow := func(t *testing.T, sessionID, keptTopic string, leftOut ...string) {
 		t.Helper()
 		row, _, err := registry.RefreshAt(context.Background(), sessionID)
@@ -213,8 +196,6 @@ func TestATopicTheFilterLeavesOutIsNamedLoggedAndKeptOutOfTheRow(t *testing.T) {
 		const keptC = kept + "-c"
 		earlier := []string{contracts.LegacyAgentSubject(sesC), keptC, outside, pairFoo, pairBar}
 		rig.register(t, counted, []string{matched[outside]})
-		// The row and the record as an earlier build left them: a merging write, which no plan of
-		// this build's registration shapes, and the record written from that row.
 		if _, err := registry.Upsert(store.Interest{SessionID: sesC, MachineID: "other-machine"}, earlier); err != nil {
 			t.Fatalf("store %s's row as an earlier build stored it: %v", sesC, err)
 		}
@@ -232,13 +213,9 @@ func TestATopicTheFilterLeavesOutIsNamedLoggedAndKeptOutOfTheRow(t *testing.T) {
 		if got := recipients(t, keptC); got != 1 {
 			t.Errorf("a publish on %s, which %s alone follows, counts %d recipients, want 1, so the count does not see the session", keptC, sesC, got)
 		}
-		// No subject of this build captures the pair's lanes, so the publish route refuses a
-		// publish on one; the count it would carry is read on its own.
 		if got := recipients(t, matched[pairFoo]); got != 0 {
 			t.Errorf("a publish on %s counts %d recipients, want none: only %s's %s and %s match it", matched[pairFoo], got, sesC, pairFoo, pairBar)
 		}
-		// A real publish on notifications.team.foo counts the session that follows it as this build
-		// stores it, and not the one whose row and record match it only through *.team.foo.
 		assertCounts(t, rig.publish(t, matched[outside], "left-out-count"), 1, 1)
 	})
 }
@@ -319,7 +296,6 @@ func TestAFifthKindPairANewerBuildsSubjectsCaptureIsLeftOutOfTheRegistration(t *
 	if !slices.Contains(row.Topics, kept) {
 		t.Errorf("the interest row of %s holds %v, without %s", sesNewer, row.Topics, kept)
 	}
-	// The count sees the session at all: a publish on the topic it alone keeps counts it.
 	assertCounts(t, rig.publish(t, kept, "newer-kept"), 1, 1)
 	assertCounts(t, rig.publish(t, subject, "newer-pair"), 0, 0)
 }

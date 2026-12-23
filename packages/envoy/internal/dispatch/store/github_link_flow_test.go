@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// githubLinkLifetime is the link flow's pending bound the router passes, ten minutes.
 const githubLinkLifetime = 10 * time.Minute
 
 // A link flow is taken once, by its own person and principal, within its pending bound: another
@@ -76,7 +75,6 @@ func TestGitHubLinkFlowIsTakenOnceByItsOwnPrincipalWithinItsBound(t *testing.T) 
 	if _, err := connections.ClaimLink(t.Context(), "nonce-2", "alice@example.com", alice, githubLinkLifetime); !errors.Is(err, ErrGitHubLinkNotPending) {
 		t.Errorf("a flow past its ten minutes: %v, want ErrGitHubLinkNotPending", err)
 	}
-	// The next start drops the lapsed flow.
 	if err := connections.StartLink(t.Context(), "nonce-3", "alice@example.com", alice, githubLinkLifetime); err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +108,6 @@ func TestGitHubLinkCompletionLosesToAnUnlinkOrAMovedGeneration(t *testing.T) {
 		return claim
 	}
 
-	// A never-linked principal's unlink moves no connection, and still ends the flow in flight.
 	held := take("held")
 	if ended, err := connections.Unlink(t.Context(), alice, nil); err != nil || ended.State != "unlinked" || ended.ConnectionGeneration != 0 {
 		t.Fatalf("the unlink: %+v, %v", ended, err)
@@ -133,7 +130,6 @@ func TestGitHubLinkCompletionLosesToAnUnlinkOrAMovedGeneration(t *testing.T) {
 	if !linked.AccessExpiresAt.Equal(first.ClaimedAt.Add(tokens.AccessExpiresIn)) || !linked.RefreshExpiresAt.Equal(first.ClaimedAt.Add(tokens.RefreshExpiresIn)) {
 		t.Errorf("the expiries %v and %v, want 8 hours and 184 days after the claim at %v", linked.AccessExpiresAt, linked.RefreshExpiresAt, first.ClaimedAt)
 	}
-	// A relink flow started at generation 1, overtaken by an unlink that moves it to 2.
 	relink := take("relink")
 	if relink.ConnectionGeneration != 1 {
 		t.Fatalf("the relink started from generation %d, want 1", relink.ConnectionGeneration)
@@ -204,7 +200,6 @@ func TestAGitHubLinkCompletionWhoseCommitAnswerFailsSettlesBeforeAnyRevoke(t *te
 	})
 	connections := NewGitHubConnections(database.Pool, testSigningKey)
 	user := githuboauth.User{ID: 7100001, Login: "octo-alice"}
-	// claimed is subject's link flow, taken, with the tokens its completion writes.
 	claimed := func(t *testing.T, subject string) (GitHubLinkClaim, githuboauth.Tokens) {
 		t.Helper()
 		principal := auth.Principal{Issuer: "https://issuer.example", Subject: subject}
@@ -271,8 +266,6 @@ func TestAGitHubLinkCompletionWhoseCommitAnswerFailsSettlesBeforeAnyRevoke(t *te
 		fault.Arm(commitfaulttest.Held, "")
 		go func() { answered <- connections.CompleteLink(ctx, claim, user, tokens, nil) }()
 		held := testwait.Receive(t, "the completion's held COMMIT", fault.Held)
-		// A read that does not wait on the fence answers at once, before the COMMIT it reads the
-		// outcome of.
 		call.awaitQueuedBehindItsCommit(t, database, answered)
 		select {
 		case err := <-answered:
@@ -364,23 +357,15 @@ func TestAGitHubLinkCompletionWhoseCommitAnswerFailsSettlesBeforeAnyRevoke(t *te
 	})
 }
 
-// heldCallWatch is the tracer on a held-COMMIT test's pool. It keeps nothing itself: the call under
-// test runs on a context carrying its record (heldCallKey), so each statement the call sends is
-// recorded with the backend of the connection it ran on, whichever connection of the pool that is,
-// and the pool's other work is recorded nowhere.
 type heldCallWatch struct{}
 
-// heldCallKey marks the context of the call under test with its record.
 type heldCallKey struct{}
 
-// heldCall is the backend that ran the call's COMMIT, and the backend of the call's latest
-// statement.
 type heldCall struct {
 	commitPID atomic.Uint32
 	latestPID atomic.Uint32
 }
 
-// heldCallContext is ctx carrying a new record of the call that runs on it.
 func heldCallContext(ctx context.Context) (context.Context, *heldCall) {
 	call := &heldCall{}
 	return context.WithValue(ctx, heldCallKey{}, call), call
@@ -399,10 +384,6 @@ func (heldCallWatch) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data p
 
 func (heldCallWatch) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// awaitQueuedBehindItsCommit waits until the backend of the call's latest statement, one other than
-// the backend whose COMMIT a Held fault keeps, waits on a lock behind that backend, read from
-// pg_locks and pg_blocking_pids (docs/testing/a-test-reads-a-lock-wait-from-pg_locks.md), or until
-// answered holds the call's answer.
 func (call *heldCall) awaitQueuedBehindItsCommit(t *testing.T, database *Store, answered chan error) {
 	t.Helper()
 	testwait.Eventually(t, "the call's statement after its held COMMIT to queue behind it, or the call to answer", func() bool {

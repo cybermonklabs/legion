@@ -1,8 +1,3 @@
-// What the send route and the topic publish route answer a caller's repeat under the same
-// idempotency_key: the stream keeps the first copy and stores no second one, so the answer is
-// the copy the stream holds, with duplicate, and never the new envelope the route built for the
-// repeat, whose event_id no stored message carries.
-
 package main
 
 import (
@@ -59,9 +54,6 @@ func TestASendRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testing.T) {
 		rig.requireCount(t, sender, true)
 	})
 
-	// A key of the caller's own form, no UUID, is the same promise: the daemon's answer loop sends
-	// under an envelope's dedupe key, and a caller answered 503 maybe_stored sends again under the
-	// key it gave (listenerwire.CodeMaybeStored).
 	t.Run("case: a repeat under a key of the caller's own form answers 200 with the stored copy and duplicate, and costs nothing", func(t *testing.T) {
 		const sender, target = "ses_repeat_own_key_send", "ses_repeat_own_key_send_target"
 		rig.live(t, target, nil)
@@ -136,12 +128,6 @@ func TestAPublishRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testing.T
 		repeat.requireHeld(t, "the repeated publish", kept, true)
 	})
 
-	// An explicit dedupe_key keeps the event id's message id, whatever its form: the daemon's state
-	// message names its outbox row there (record.OutboxKey), a sequence of its own store that a
-	// replaced store counts again from 1 on the same topic, so a stored-once rule would drop that
-	// store's new message as the old one's repeat. A repeat is a second stored copy, answered with no
-	// duplicate; Dispatch's reader skips a republished state message by its stateId, run and
-	// sequences.
 	storedTwice := func(t *testing.T, sender, subject string, fields map[string]any) {
 		t.Helper()
 		first := held(t, rig.publishFrom(t, sender, subject, fields))
@@ -170,8 +156,6 @@ func TestAPublishRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testing.T
 		storedTwice(t, "ses_repeat_explicit_key_publish", topic(), map[string]any{"dedupe_key": "legion-outbox:" + id.New()})
 	})
 
-	// The daemon's own shape of that publish: its project's state lane, the outbox row's key, a
-	// payload, and keep and handoff false (notify.HTTPPublisher).
 	t.Run("control: a state message published again under its outbox row's dedupe_key is stored again, with no duplicate", func(t *testing.T) {
 		rig.deps.senderLimit = nil
 		subject := "notifications.legion.repeat" + strings.ToLower(id.New()[:8]) + ".state"
@@ -247,8 +231,6 @@ func TestARepeatWhoseStoredCopyCannotBeReadAnswers503(t *testing.T) {
 			if repeat.envelope.EventID != "" || repeat.Duplicate {
 				t.Fatalf("the %s repeated while the read is denied answered an envelope: %s", route.name, repeat.raw)
 			}
-			// The body names the stored copy it could not read, not a bus that did not answer or
-			// the publish's denial, and the record says the same (storedCopyUnreadablePrefix).
 			if !strings.HasPrefix(repeat.Error, "envoy: the stream already knows this message's id, and no stored copy of it was read: ") {
 				t.Fatalf("the %s repeated while the read is denied answered the error %q, want the unread stored copy's", route.name, repeat.Error)
 			}
@@ -326,7 +308,6 @@ func TestTheStoredCopyIsReadOnlyAtTheSequenceTheVerdictNamed(t *testing.T) {
 	}
 	refused("at the first message's sequence once the stream no longer holds it", client, firstAck.Sequence)
 
-	// The sequence guard: the next copy on the subject carries the same dedupe key.
 	sameKeyTopic := "notifications.team.stored-copy-same-key-" + id.New()
 	sameKey := contracts.MessageEnvelope(contracts.Message{SourceSession: "ses_stored_copy", Text: "one key, two copies"}, sameKeyTopic, bus.PublishDedupePrefix+uuid.NewString())
 	keptAck, err := client.PublishStoredAck(ctx, sameKeyTopic, sameKey, bus.ForwardMsgID(sameKey.DedupeKey, sameKeyTopic))
@@ -343,7 +324,6 @@ func TestTheStoredCopyIsReadOnlyAtTheSequenceTheVerdictNamed(t *testing.T) {
 	}
 	refusedOn("at a deleted copy's sequence, the next copy carrying its dedupe key", sameKeyTopic, sameKey, client, keptAck.Sequence)
 
-	// The subject, not the topic: a role forward under a holder's own send key.
 	const holder, key = "ses_stored_copy_holder", "3f2a9c1e-5b7d-4e8f-9a0b-1c2d3e4f5a6c"
 	subject := contracts.LegacyAgentSubject(holder)
 	send := contracts.AgentSendEnvelope(holder, key, contracts.Message{SourceSession: "ses_stored_copy", Text: "a repeat of the forward"})

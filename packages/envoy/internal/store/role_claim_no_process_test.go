@@ -1,11 +1,3 @@
-// A role claim that names no process: one a client wrote that states none, which is a client of
-// an older build, or a session pod's claim of its launch role (the pod's role claimer, which
-// sends POST /v1/roles/set with no client_instance_id). In a release an absent process matches
-// nothing, so no release but the administrator's force frees such a claim; a hand-back that
-// states no process marks it, as it marks a claim that names one; and a registration that states
-// a process adopts it only at the first heartbeat after it was written, before any registration
-// that states no process has renewed it.
-
 package store
 
 import (
@@ -20,24 +12,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// noProcessClaimed is the moment every claim below is written at, on its registry's clock.
 var noProcessClaimed = time.Date(2026, 11, 6, 9, 30, 0, 0, time.UTC)
 
-// noProcessLiveWindow is the live window the role claim reaper is given below.
 const noProcessLiveWindow = time.Minute
 
-// claimReleasePath is one of the three ways a release reaches a session's role claims.
 type claimReleasePath struct {
-	name string
-	// handsBack names the role's own lane topic, which is a client's hand-back of that one
-	// role (releaseRoleClaims). Without it the release names no topic and is the session's
-	// deregistration (releaseAllRoleClaims).
+	name      string
 	handsBack bool
-	// viewed opens the registry with a role claim view that answers (Open), so a deregistration
-	// releases the roles that view names. Without it the view cannot be served (coldRegistry),
-	// and a deregistration falls back to the scan of the role bucket
-	// (releaseAllRoleClaimsByScan).
-	viewed bool
+	viewed    bool
 }
 
 var claimReleasePaths = []claimReleasePath{
@@ -46,8 +28,6 @@ var claimReleasePaths = []claimReleasePath{
 	{name: "the scan that stands in for the view"},
 }
 
-// topics is what a release on this path names: the role's lane topic for a hand-back, and none
-// for a deregistration.
 func (p claimReleasePath) topics(role string) []string {
 	if p.handsBack {
 		return []string{contracts.RoleTopicPrefix + role}
@@ -55,11 +35,6 @@ func (p claimReleasePath) topics(role string) []string {
 	return nil
 }
 
-// claimForRelease opens a registry over a fresh pair of buckets for path, with holder's interest
-// record carrying a topic of its own, and gives holder role through the process instance names
-// (none where instance is empty). For a deregistration the role's lane topic is taken back off
-// the record, so what names the claim to the release is the view, or the scan, alone. The
-// returned advance moves the registry's clock that far past the claim.
 func claimForRelease(t *testing.T, path claimReleasePath, role, holder, instance string) (*Registry, func(time.Duration)) {
 	t.Helper()
 	conn, cleanup := connectNATS(t)
@@ -95,7 +70,6 @@ func claimForRelease(t *testing.T, path claimReleasePath, role, holder, instance
 	return reg, func(since time.Duration) { elapsed.Store(int64(since)) }
 }
 
-// releaseClaimOn sends path's release of holder's claim of role with authority.
 func releaseClaimOn(t *testing.T, reg *Registry, path claimReleasePath, holder, role string, authority RoleReleaseAuthority) {
 	t.Helper()
 	if _, err := reg.Remove(context.Background(), holder, path.topics(role), authority, nil); err != nil {
@@ -103,7 +77,6 @@ func releaseClaimOn(t *testing.T, reg *Registry, path claimReleasePath, holder, 
 	}
 }
 
-// assertClaimFreed fails the test unless role has no claim record at all.
 func assertClaimFreed(t *testing.T, reg *Registry, role string) {
 	t.Helper()
 	if claim := storedRoleClaim(t, reg, role); claim.Revision != 0 {
@@ -111,10 +84,6 @@ func assertClaimFreed(t *testing.T, reg *Registry, role string) {
 	}
 }
 
-// raceFirstMarkWith lands the write wins makes between a hand-back's read of the claim and the
-// first conditional update it sends, the write of its mark: a hand-back states no process and
-// frees nothing, so that update is its first write (racingUpdateKeyValue hooks the first update
-// alone, and wins's own writes are not hooked again).
 func raceFirstMarkWith(reg *Registry, wins func()) *racingUpdateKeyValue {
 	racing := &racingUpdateKeyValue{KeyValue: reg.roleKV.Legacy(), beforeFirstUpdate: wins}
 	reg.roleKV = withTwin(racing, reg.roleKV)
@@ -246,12 +215,7 @@ func TestARoleClaimThatNamesNoProcess(t *testing.T) {
 						name  string
 						later time.Duration
 					}{
-						// An hour on, so the grant's moment is one the claim the hand-back read
-						// cannot share.
 						{later: time.Hour},
-						// No time on, so the grant is stamped in the very millisecond of the
-						// claim the hand-back read: its ClaimedAt and RenewedAt are that claim's,
-						// and only the grant's own identity tells the two apart.
 						{name: " in the same millisecond"},
 					} {
 						for name, instance := range map[string]string{
@@ -335,17 +299,10 @@ func TestARoleClaimThatNamesNoProcess(t *testing.T) {
 	}
 }
 
-// adoptionClock is one way the clocks of the two listeners a session's registrations reach can
-// read against the moment its claim was written: a renewal written after it, at it, or before
-// it. A claim's renewal time is therefore no evidence of whether the claim was renewed.
 type adoptionClock struct {
-	name string
-	// moves is whether the claim's listener's clock moves on between registrations.
-	moves bool
-	// behind is how far the second listener's clock is behind the first's.
-	behind time.Duration
-	// renewOnSecond sends the registration that renews or adopts the claim to the second
-	// listener rather than the one the claim was written through.
+	name          string
+	moves         bool
+	behind        time.Duration
 	renewOnSecond bool
 }
 
@@ -355,12 +312,6 @@ var adoptionClocks = []adoptionClock{
 	{name: "a second listener whose clock is behind", moves: true, behind: time.Hour, renewOnSecond: true},
 }
 
-// adoptionListeners opens two registries over one fresh pair of buckets, standing for two
-// listeners that serve one session's registrations: first, whose clock the claim is written on,
-// and second, whose clock is clock.behind behind it. Neither has a role claim view, so a
-// registration weighs the roles of the session's interest record. renewer is the listener the
-// registration that renews or adopts the claim goes to: second where clock.renewOnSecond, else
-// first. The returned advance moves both clocks on, where clock.moves says they move.
 func adoptionListeners(t *testing.T, clock adoptionClock) (first, second, renewer *Registry, advance func(time.Duration)) {
 	t.Helper()
 	conn, cleanup := connectNATS(t)
@@ -381,8 +332,6 @@ func adoptionListeners(t *testing.T, clock adoptionClock) (first, second, renewe
 	}
 }
 
-// registerSessionWithLane stores holder's interest record carrying role's lane topic beside a
-// topic of its own, as a grant leaves it, so every registration of holder weighs role's claim.
 func registerSessionWithLane(t *testing.T, reg *Registry, holder, role string) {
 	t.Helper()
 	if _, err := reg.Upsert(Interest{SessionID: holder, MachineID: "example-host"}, []string{releaseKeptTopic, contracts.RoleTopicPrefix + role}); err != nil {

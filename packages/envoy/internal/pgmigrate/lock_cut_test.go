@@ -34,14 +34,10 @@ func TestEachStepOfARunIsCutAtWhatIsLeftOfItsBudget(t *testing.T) {
 	const budget = 8 * time.Second
 	lockTimeout := &LockTimeoutError{Migration: "0001_held.up.sql", Timeout: LockTimeout, Err: &pgconn.PgError{Code: lockNotAvailable}}
 	for _, row := range []struct {
-		name string
-		// timedOutFirst says step 1's first attempt times out 3 s after it began, and its pause of
-		// 2 s follows, before the attempt that succeeds 10 min later.
+		name          string
 		timedOutFirst bool
-		// beforeStep says step 2 is a step no retry begins, whose cut BeforeStep sets.
-		beforeStep bool
-		// left is how long after step 2 began its cut falls.
-		left time.Duration
+		beforeStep    bool
+		left          time.Duration
 	}{
 		{"a step after a long successful step", false, false, budget},
 		{"a step after a timed-out attempt, a pause and a long successful attempt", true, false, 3 * time.Second},
@@ -69,7 +65,6 @@ func TestEachStepOfARunIsCutAtWhatIsLeftOfItsBudget(t *testing.T) {
 			if row.timedOutFirst {
 				due := start.Add(5 * time.Second)
 				fake.AwaitArmedAt(t, "step 1's pause of 2s after its timed-out attempt", due)
-				// Forward only: the attempt the pause wakes moves the fake on (driveRetry).
 				fake.Advance(due.Sub(fake.Now()))
 			}
 			if err := testwait.Receive(t, "step 1 to return", step1); err != nil {

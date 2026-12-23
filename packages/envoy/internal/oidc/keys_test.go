@@ -19,15 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// testAlgorithm is the algorithm oidctest signs and publishes with, the one a caller asks Key for.
 const testAlgorithm = string(jose.RS256)
 
-// keysFor publishes one key as kid and returns the key source for the issuer serving it, with
-// nothing fetched yet: NewKeys reads discovery alone, so a test may count the first key-set read.
-// Its key-set reads end at the test's give-up (testwait.BoundArm) in place of FetchTimeout, so a
-// slow runner is not taken for an issuer that never answered; a test of FetchTimeout itself arms
-// each read with FetchTimeout on a fake clock instead
-// (TestCallersThatHangUpCostNoMoreThanOneReadPerSpacing).
 func keysFor(t *testing.T, issuer *oidctest.Issuer, kid string) (*Keys, *oidctest.Key) {
 	t.Helper()
 	signing := issuer.PublishKey(t, kid)
@@ -39,18 +32,11 @@ func keysFor(t *testing.T, issuer *oidctest.Issuer, kid string) (*Keys, *oidctes
 	return keys, signing
 }
 
-// checkUnread fails the test unless keys, just built on issuer, has read no key set, and has the
-// test's cleanup wait out a key-set read still in flight.
 func checkUnread(t *testing.T, issuer *oidctest.Issuer, keys *Keys) {
 	t.Helper()
 	if fetches := issuer.JWKSFetches(); fetches != 0 {
 		t.Fatalf("NewKeys read the key set %d times, want 0: the first Key reads it", fetches)
 	}
-	// A read that outlives its test (startReadLocked runs it detached from its caller) can still
-	// be in the transport when the issuer closes, and a request whose connection the closing server
-	// drops is sent again on a new connection, to whatever listens on that loopback port then: a
-	// later test's issuer that took the port counts it as its own read. Cleanups run last in, first
-	// out, so this wait for the read in flight ends before oidctest.New's Close of the issuer.
 	t.Cleanup(func() {
 		if inflight := inFlight(keys); inflight != nil {
 			testwait.Receive(t, "the key-set read in flight to end before the issuer closes", inflight.done)
@@ -58,18 +44,12 @@ func checkUnread(t *testing.T, issuer *oidctest.Issuer, keys *Keys) {
 	})
 }
 
-// inFlight is keys' key-set read in flight, nil for none. A read starts before the call that
-// starts it returns (startReadLocked), so once that call has returned a read it started is in
-// flight or has ended, and against a local issuer one that ended has reached it: no read in flight
-// and an unchanged count of the issuer's reads show that the call started none.
 func inFlight(keys *Keys) *keysFetch {
 	keys.mu.Lock()
 	defer keys.mu.Unlock()
 	return keys.inflight
 }
 
-// signs reports whether raw, a token the test minted, verifies against key: the one way to show
-// that Key answered the material the issuer signs with rather than some other published key.
 func signs(t *testing.T, raw string, key crypto.PublicKey) bool {
 	t.Helper()
 	signed, err := jose.ParseSigned(raw, []jose.SignatureAlgorithm{jose.RS256})
@@ -160,8 +140,6 @@ func TestKeyFindsAKeyPublishedAfterTheWindowHasPassed(t *testing.T) {
 func TestAnOldSetWhoseReadFailsStillAnswersTheKeysItHolds(t *testing.T) {
 	issuer := oidctest.New(t)
 	keys, signing := keysFor(t, issuer, "exchange-key")
-	// Every set is past Lifetime + MinRefresh, so every Key reads the issuer first and the cached
-	// set is only ever the fallback.
 	keys.Lifetime, keys.MinRefresh = 0, 0
 	if _, err := keys.Key(context.Background(), "exchange-key", testAlgorithm); err != nil {
 		t.Fatalf("Key(the published key): %v", err)
@@ -283,8 +261,6 @@ func TestAHungUpCallerGetsNoAnswerFromAnOldSet(t *testing.T) {
 
 func TestKeyReadsTheSetOnceForConcurrentCallers(t *testing.T) {
 	issuer := oidctest.New(t)
-	// The read is slow enough that every caller arrives while the first one is still waiting,
-	// which is the case this test is about.
 	issuer.DelayKeys(100 * time.Millisecond)
 	keys, _ := keysFor(t, issuer, "exchange-key")
 
@@ -590,18 +566,9 @@ func TestACallerThatHangsUpEndsOnlyItsOwnWait(t *testing.T) {
 	}
 }
 
-// hungUpCaller is one caller that hung up before it asked a new Keys at jwksURI for a key no read
-// has fetched: it must be ErrKeySet, and the read it started must be kept and answer the next
-// caller, with no read of that caller's own. The read is held in the transport, before it reaches
-// the issuer, until the test lets it go, so the test sets the order. With readEndsFirst the caller
-// is held where its wait begins (its keys deadline's look-up, heldWait) until its read, let go,
-// has ended; without it the caller has its answer while its read is still held, and the read is
-// let go after.
 func hungUpCaller(t *testing.T, issuer *oidctest.Issuer, jwksURI string, readEndsFirst bool, run, runs int) {
 	t.Helper()
 	keys := NewKeysAt(jwksURI)
-	// The read is held for as long as the test chooses, so its own bound is the test binary's
-	// deadline, not a span that a machine which stalls the test could outlast.
 	keys.FetchTimeout = testwait.Remaining(t, 30*time.Second)
 	release, letGo := context.WithCancel(context.Background())
 	defer letGo()
@@ -683,8 +650,6 @@ func TestAWaitThatEndedBeforeItBeganIsErrKeySetThoughItsReadHasEnded(t *testing.
 	}
 }
 
-// heldRead holds each key-set read in the transport, before it reaches the issuer, until release
-// is closed or the read's own context ends, and then sends it on.
 type heldRead struct {
 	release <-chan struct{}
 }
@@ -698,9 +663,6 @@ func (h heldRead) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-// heldWait is a caller's context whose first look-up of the keys deadline runs hold. wait looks
-// the keys deadline up before it looks at the read or at the caller's end, so hold runs where the
-// caller's wait begins, after the read the caller joined or started is under way.
 type heldWait struct {
 	context.Context
 	once sync.Once
@@ -721,8 +683,6 @@ func TestCallersThatHangUpCostNoMoreThanOneReadPerSpacing(t *testing.T) {
 	issuer := oidctest.New(t)
 	issuer.PublishKey(t, "exchange-key")
 	fake := clocktest.New(time.Now())
-	// The fake's WithTimeout, as the arm, bounds each read by the FetchTimeout it is handed, on the
-	// fake: keysFor's arm would bound it by the test's give-up instead.
 	keys, err := NewKeys(testwait.Context(t), issuer.URL(), WithWaitArm(fake.WithTimeout))
 	if err != nil {
 		t.Fatalf("NewKeys(%s): %v", issuer.URL(), err)
@@ -758,9 +718,6 @@ func TestCallersThatHangUpCostNoMoreThanOneReadPerSpacing(t *testing.T) {
 		}
 		hangUp()
 		wg.Wait()
-		// Each read the callers start is waited for until it reaches the issuer, which counts it,
-		// and until it ends once the fake passes its FetchTimeout, so its failure starts
-		// FailureSpacing at that moment and not at a later step.
 		if current := inFlight(keys); current != nil && current != read {
 			read, due = current, fake.Now().Add(keys.FetchTimeout)
 			started++
@@ -882,7 +839,6 @@ func TestAMissWindowDoesNotReopenAfterAGoodRead(t *testing.T) {
 	}
 	issuer.FailKeys(0)
 	fake.Advance(keys.FailureSpacing)
-	// A good read that no miss prompted: the stale set's background refresh.
 	keys.Lifetime = time.Millisecond
 	if _, err := keys.Key(context.Background(), "key-a", testAlgorithm); err != nil {
 		t.Fatalf("Key(the cached key) on the stale set: %v", err)

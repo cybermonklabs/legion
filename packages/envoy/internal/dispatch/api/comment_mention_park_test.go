@@ -17,17 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// parkRig is a mention sender whose sends to one recipient, session:parked, wait for an earlier
-// event (the send answers its item to take up again, as sendCommentMention does for a
-// *mentionHeldForOrder) until the test opens it, and whose every other send takes a moment and
-// records itself. It runs in a testing/synctest bubble (testwait.Bubble), whose clock is the time
-// package's own, so the sender's own clock (clock.Real, mentionSender.sendClock) is the bubble's:
-// the parks' timers, the claim refresh's ticks, the stand-in's latency and the moment each try is
-// stamped with all run on it, and the sender makes no network call that would hold it still. Its
-// timers are the sender's own (after, an AfterFunc on that clock), counted: pending is how many
-// parks' timers have been started and not run, which the sender starts only once no goroutine
-// serves the parked lane (serve), and fired how many have run. parked has a value once a park's
-// timer has started since it was last read (awaitPark).
 type parkRig struct {
 	sender  *mentionSender
 	open    atomic.Bool
@@ -59,8 +48,6 @@ func newParkRig(t testing.TB, capacity int) *parkRig {
 			rig.active++
 			rig.most = max(rig.most, rig.active)
 			rig.mu.Unlock()
-			// A stand-in latency on the bubble's clock, so the other recipients' sends overlap and
-			// the bound on how many run at once is read: no wait for a fact.
 			time.Sleep(20 * time.Millisecond)
 			rig.mu.Lock()
 			rig.active--
@@ -112,11 +99,6 @@ func (r *parkRig) enqueue(id, target string) mentionSend {
 	return item
 }
 
-// awaitPark waits for the sender's next park - which, in the bubble, moves the bubble's clock on
-// to the timers that make the next tries - and then for every goroutine of the bubble to block. A
-// lane that stops trying never parks again: the wait then gives up where the shared wait does, on
-// the bubble's clock (testwait.Bubble), which its own pace and the sender's claim refresh keep
-// moving at no real cost, naming what the sender holds.
 func (r *parkRig) awaitPark(t testing.TB) {
 	t.Helper()
 	testwait.Until(t, "the sender's next park (what the sender holds)", func() (string, bool) {
@@ -132,12 +114,6 @@ func (r *parkRig) awaitPark(t testing.TB) {
 	synctest.Wait()
 }
 
-// state is what the sender holds now: how many goroutines serve lanes, whether session:parked's
-// held lane is parked - its timer started and not run - how many sends wait on it, and how many
-// claims it writes again, one for each send it holds (mentionSender.held). The rig's comments
-// name no owner, so they share one held lane (heldLane). The four are read as of one moment: a
-// read that a timer's run crossed is read again, since the run starts a goroutine on the lane
-// (unpark) after it counts itself fired.
 func (r *parkRig) state() (serving int, parked bool, onLane, queued int) {
 	held := heldLane(laneKey{recipient: "session:parked"}, "")
 	for {
@@ -151,10 +127,6 @@ func (r *parkRig) state() (serving int, parked bool, onLane, queued int) {
 	}
 }
 
-// countParks has sender count each park whose timer it starts - which it does once no goroutine
-// serves the parked lane (serve) - and start that timer with the after it had, the sender's own (an
-// AfterFunc on its clock, sendClock), unless hold, which leaves every parked lane parked for the
-// rest of the test. It answers the count. Call it before the first send is queued.
 func countParks(sender *mentionSender, hold bool) *atomic.Int32 {
 	parks := &atomic.Int32{}
 	sender.mu.Lock()
@@ -169,32 +141,19 @@ func countParks(sender *mentionSender, hold bool) *atomic.Int32 {
 	return parks
 }
 
-// serveStacks counts the goroutines whose stack is in the sender's lane loop.
 func serveStacks() int {
 	buffer := make([]byte, 1<<22)
 	stacks := string(buffer[:runtime.Stack(buffer, true)])
 	return strings.Count(stacks, "(*mentionSender).serve(")
 }
 
-// parkedReadEvery and parkedFirstWait are the pace the cost requirement allows a parked lane,
-// written here rather than read from mentionOrderRetryMax and mentionOrderRetryFirst, so that a
-// change to the sender's schedule fails these tests rather than moving their bound with it. Once
-// its waits reach their longest value, a parked lane reads the order rule at most once each 2 s:
-// N parked lanes and M waiting fallback rows read it at most N + M times each 2 s. Its first wait
-// is 50 ms, and each park of the same send doubles it up to that bound. A longer wait only reads
-// the rule less, so no wait is bounded above.
 const (
 	parkedReadEvery = 2 * time.Second
 	parkedFirstWait = 50 * time.Millisecond
 )
 
-// parkedTries is how many tries the pacing tests read of a parked send: its first, and one after
-// each of nine waits, the last three of which come after the ramp, at parkedReadEvery or more.
 const parkedTries = 10
 
-// parkedWait is the shortest wait the cost requirement allows before a parked send's next try,
-// the parks'th time it waited: parkedFirstWait doubled for each park before it, at most
-// parkedReadEvery.
 func parkedWait(parks int) time.Duration {
 	wait := parkedFirstWait
 	for park := 1; park < parks && wait < parkedReadEvery; park++ {
@@ -203,8 +162,6 @@ func parkedWait(parks int) time.Duration {
 	return min(wait, parkedReadEvery)
 }
 
-// shortWaits reads the times a parked send was tried at: the waits between them, and each wait
-// shorter than parkedWait allows, described.
 func shortWaits(tries []time.Time) (waits []time.Duration, short []string) {
 	for index := 1; index < len(tries); index++ {
 		wait := tries[index].Sub(tries[index-1])
@@ -249,8 +206,6 @@ func TestAParkedLaneHoldsNoGoroutineAndKeepsTheLanesBounds(t *testing.T) {
 			t.Fatalf("%d goroutines are in the sender's lane loop while its one lane is parked, want none", stacks)
 		}
 
-		// The two parked sends fill a queue of two, however long they have waited: another
-		// recipient's send is refused and its claim given back.
 		refused := rig.enqueue("one-too-many", "session:other-z")
 		rig.mu.Lock()
 		gaveUp := append([]mentionClaim(nil), rig.gaveUp...)
@@ -259,18 +214,12 @@ func TestAParkedLaneHoldsNoGoroutineAndKeepsTheLanesBounds(t *testing.T) {
 			t.Fatalf("the queue gave back %v with its two places held by the parked sends, want the one send past its capacity", gaveUp)
 		}
 
-		// Ten other recipients' sends go while the lane is parked, the queue holding twelve.
 		rig.sender.mu.Lock()
 		rig.sender.capacity = 12
 		rig.sender.mu.Unlock()
 		for index := range 10 {
 			rig.enqueue("other-"+string(rune('a'+index)), "session:other-"+string(rune('a'+index)))
 		}
-		// A send is in the rig's list before its goroutine lets it go (claimedDuring) and leaves
-		// its lane (next), so the ten are done only once the sender holds the two parked sends
-		// alone and no goroutine serves a lane. The wait gives up where the shared wait does, on
-		// the bubble's clock (testwait.Bubble), which costs no real time, so a send that never goes
-		// fails the row by name.
 		testwait.Until(t, "the other recipients' ten sends sent, the 2 parked sends alone queued and no goroutine serving", func() (string, bool) {
 			rig.mu.Lock()
 			sent := append([]string(nil), rig.sent...)
@@ -280,7 +229,6 @@ func TestAParkedLaneHoldsNoGoroutineAndKeepsTheLanesBounds(t *testing.T) {
 				len(sent) == 10 && queued == 2 && serving == 0
 		})
 
-		// The parked send's tries until it has made parkedTries, the lane read after each park.
 		for {
 			rig.mu.Lock()
 			tried := len(rig.tries)
@@ -323,9 +271,6 @@ func TestAParkedLaneHoldsNoGoroutineAndKeepsTheLanesBounds(t *testing.T) {
 			t.Errorf("the parked sends' claims were written again %d and %d times, want both kept live", writtenFirst, writtenSecond)
 		}
 
-		// Once open, the lane's next try sends both, whenever its timer runs. Each reading is
-		// taken once every goroutine of the bubble is blocked, and a lane that has sent fewer than
-		// its two and is neither parked nor served never will.
 		rig.open.Store(true)
 		testwait.Until(t, "the opened lane's two sends", func() (string, bool) {
 			synctest.Wait()

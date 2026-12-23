@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// countingDepsJudgedBy is countingDeps with the role-route holders judged by windows
-// (depsJudgedBy), so a row can judge one holder's record at a clock moved past the live window.
 func (r *roleRig) countingDepsJudgedBy(windows roles.Windows) (Deps, *metrics.Registry) {
 	registry := metrics.New()
 	deps := r.depsJudgedBy(windows)
@@ -33,11 +31,6 @@ func (r *roleRig) countingDepsJudgedBy(windows roles.Windows) (Deps, *metrics.Re
 	return deps, registry
 }
 
-// probeRelaySubject asks once, over conn, whether anything subscribes sessionID's relay subject
-// (bus.DeliverSubject), as a connection probe asks it: a core request carrying
-// bus.ConnectionProbeHeader and no body. A subscriber's answer is nil, and nats.ErrNoResponders
-// says nothing subscribes the subject. The request waits for its answer until ctx ends, so a
-// subscriber that answers late on a busy machine is not read as none (testwait.Context).
 func probeRelaySubject(ctx context.Context, conn *natsgo.Conn, sessionID string) error {
 	msg := natsgo.NewMsg(bus.DeliverSubject(sessionID))
 	msg.Header.Set(bus.ConnectionProbeHeader, "1")
@@ -45,9 +38,6 @@ func probeRelaySubject(ctx context.Context, conn *natsgo.Conn, sessionID string)
 	return err
 }
 
-// awaitNoRelayResponder waits for the server to remove the closed connection's
-// subscription before asking once. Probing a closed but not yet removed subscriber
-// would wait for a reply nobody can send.
 func awaitNoRelayResponder(t *testing.T, conn *natsgo.Conn, sessionID string) {
 	t.Helper()
 	testnats.AwaitNoSubscription(t, conn, bus.DeliverSubject(sessionID))
@@ -75,10 +65,6 @@ func TestTheOutboxForwardsToARoleHolderInsideTheLiveWindow(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	roleTopic, holderSubject := contracts.RoleTopicPrefix+role, contracts.LegacyAgentSubject(holder)
 
-	// The holder's process: its relay subscriber, answering a connection probe as a plugin
-	// answers one, and its registration in consumer mode with its claim of the role. Then the
-	// process stops as a crash stops it: the subscriber's connection closes and it registers no
-	// more, so its record stays as it last wrote it.
 	relay := testnats.Connect(t, rig.url)
 	if _, err := relay.Subscribe(bus.DeliverSubject(holder), func(msg *natsgo.Msg) {
 		_ = msg.Respond([]byte("done"))
@@ -102,8 +88,6 @@ func TestTheOutboxForwardsToARoleHolderInsideTheLiveWindow(t *testing.T) {
 	if record.UpdatedAt == 0 {
 		t.Fatal("the holder's record carries no registration stamp")
 	}
-	// Judge the same stored heartbeat at two fixed ages, independent of how long
-	// registration and disconnect took.
 	registered := time.UnixMilli(record.UpdatedAt)
 	live := roles.Windows{Now: func() time.Time { return registered.Add(time.Second) }}
 	if age := live.Now().Sub(registered); age >= session.LiveWindow {

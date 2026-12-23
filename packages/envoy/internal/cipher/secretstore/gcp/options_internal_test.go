@@ -46,13 +46,12 @@ func TestTheZeroOptionsReachGoogle(t *testing.T) {
 	}
 	armedClock := clocktest.New(time.Time{})
 	armed := Options{
-		CredentialsFile:   armedCredentialsFile,
-		MetadataToken:     armedMetadataToken,
-		MetadataPrincipal: armedMetadataPrincipal,
-		Userinfo:          armedUserinfo,
-		ClientDial:        armedClientDial,
-		FindGcloud:        armedFindGcloud,
-		// GcloudSettingsDeadline stands for a test's own bound.
+		CredentialsFile:        armedCredentialsFile,
+		MetadataToken:          armedMetadataToken,
+		MetadataPrincipal:      armedMetadataPrincipal,
+		Userinfo:               armedUserinfo,
+		ClientDial:             armedClientDial,
+		FindGcloud:             armedFindGcloud,
 		GcloudSettingsDeadline: time.Hour,
 		Clock:                  armedClock,
 	}.WithDefaults()

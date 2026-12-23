@@ -18,8 +18,6 @@ const Ceiling = 1 << 30
 // Divisor sets each cache's share of the process's memory: one sixteenth.
 const Divisor = 16
 
-// cgroupMemoryMax is the memory limit of the process's own cgroup under cgroup v2, which a
-// container sees at its cgroup's root.
 const cgroupMemoryMax = "/sys/fs/cgroup/memory.max"
 
 // Limit is the memory this process may use: its Go memory limit where one is set (GOMEMLIMIT, or
@@ -30,7 +28,6 @@ func Limit() int64 {
 	return limitOf(debug.SetMemoryLimit(-1), func() ([]byte, error) { return os.ReadFile(cgroupMemoryMax) })
 }
 
-// limitOf is Limit given the Go memory limit and the read of memory.max.
 func limitOf(goLimit int64, readCgroup func() ([]byte, error)) int64 {
 	if goLimit != math.MaxInt64 {
 		return goLimit
@@ -39,7 +36,6 @@ func limitOf(goLimit int64, readCgroup func() ([]byte, error)) int64 {
 	if err != nil {
 		return 0
 	}
-	// memory.max holds a number of bytes, or "max" for a cgroup with no limit.
 	bytes, err := strconv.ParseInt(strings.TrimSpace(string(read)), 10, 64)
 	if err != nil || bytes <= 0 {
 		return 0

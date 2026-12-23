@@ -78,7 +78,6 @@ func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 		}
 	}
 
-	// A second run reads no row the first marked: it writes no node and states nothing.
 	var tuplesBefore int64
 	if err := database.Pool.QueryRow(ctx, `select count(*) from graph_tuples`).Scan(&tuplesBefore); err != nil {
 		t.Fatalf("count the tuples: %v", err)
@@ -100,11 +99,6 @@ func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 		t.Errorf("the second run appended %d tuples, want none", tuplesAfter-tuplesBefore)
 	}
 
-	// The control: a row whose node is taken away is named again, by its kind and its id. No path
-	// of the tree deletes a node, so the control takes the ask's node and every tuple on either side
-	// of it out of the store itself. The asks pass marked the ask's row and its followers' rows with
-	// the node, and a mark is a foreign key into graph_nodes, so the control first takes the marks
-	// off, leaving the rows as a build before the store wrote them.
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		for _, table := range []string{"asks", "ask_followers"} {
 			if _, err := tx.Exec(ctx, `update `+table+` set node_kind = null, node_address = null
@@ -143,8 +137,6 @@ func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 	}
 }
 
-// requireComplete fails unless the project census reads zero in every class of every kind, and
-// ProjectComplete answers nothing.
 func requireComplete(t *testing.T, ctx context.Context, database *store.Store, when string) {
 	t.Helper()
 	census, err := ProjectCensus(ctx, database.Pool)
@@ -168,7 +160,6 @@ func requireComplete(t *testing.T, ctx context.Context, database *store.Store, w
 	}
 }
 
-// seededRows is what seedRowsWithoutNodes wrote.
 type seededRows struct {
 	at                               time.Time
 	session                          string
@@ -176,8 +167,6 @@ type seededRows struct {
 	comment                          string
 }
 
-// seedRowsWithoutNodes writes, by SQL alone, the rows a build before the node writers wrote, and a
-// comment whose node a build before a node named its project stored with none.
 func seedRowsWithoutNodes(t *testing.T, ctx context.Context, database *store.Store) seededRows {
 	t.Helper()
 	seeded := seededRows{
@@ -226,8 +215,6 @@ func seedRowsWithoutNodes(t *testing.T, ctx context.Context, database *store.Sto
 	`, seeded.reply, seeded.session, seeded.direct, seeded.at.Add(time.Minute)); err != nil {
 		t.Fatalf("seed the session's reply: %v", err)
 	}
-	// The comment writer of the build before stored the node with no project, then the row that
-	// names it.
 	node, tuples := graphstore.CommentFacts(nil, seeded.comment, model.Actor{Kind: "user", ID: "alice"}, seeded.at,
 		graphstore.NoEvent, "", "", "", nil)
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {

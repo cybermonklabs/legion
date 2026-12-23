@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// factsState is every row the consumer writes or moves: its rows, its filings, the records of
-// its whole reads, its cursors, and the change log's outbox and log, each table as one sorted
-// JSON array. Owed must leave all of it as it found it.
 func factsState(t *testing.T, run *consumer) []string {
 	t.Helper()
 	var state []string
@@ -38,9 +35,6 @@ func factsState(t *testing.T, run *consumer) []string {
 	return state
 }
 
-// owedIdentity models a distinct registry clock and canonical first-pass evidence with the real
-// text handler. These controlled fixtures know their schedule's start; production observes only
-// the first own pass line and cannot claim to know that private value.
 func owedIdentity(t *testing.T, run *consumer, build string) ProcessIdentity {
 	t.Helper()
 	var log bytes.Buffer
@@ -55,9 +49,6 @@ func owedIdentity(t *testing.T, run *consumer, build string) ProcessIdentity {
 	}
 }
 
-// observeOwed supplies canonical first-pass evidence and the current clock in a context that
-// tracks the transaction. A second pool acquire while the snapshot is open fails as a request's
-// would (poolguard.ErrNestedAcquire). It also checks that no consumer state moved.
 func observeOwed(t *testing.T, run *consumer, build string) (Observation, error) {
 	t.Helper()
 	before := factsState(t, run)
@@ -69,8 +60,6 @@ func observeOwed(t *testing.T, run *consumer, build string) (Observation, error)
 	return facts, err
 }
 
-// requireOwed requires Owed, under the consumer's build, to name each of want, or nothing at all
-// where want is empty.
 func requireOwed(t *testing.T, run *consumer, want ...string) Observation {
 	t.Helper()
 	facts, err := observeOwed(t, run, run.deps.Build)
@@ -91,8 +80,6 @@ func requireOwed(t *testing.T, run *consumer, want ...string) Observation {
 	return facts
 }
 
-// settle makes the two passes that leave the consumer owing nothing: the first computes what it
-// owes and drains the changes its write left pending, and the second reads those changes.
 func settle(t *testing.T, run *consumer) {
 	t.Helper()
 	run.pass(t)
@@ -181,8 +168,6 @@ func TestLegionFactsOwedAllowsTheYieldToAFutureRecord(t *testing.T) {
 	settle(t, run)
 	requireOwed(t, run)
 
-	// A mark between the real start and the observation still yields. Keep the cursor's age
-	// within retention so only a real restart, not lost-cursor recovery, can owe the whole read.
 	run.exec(t, "record the other build after the original start but before this observation",
 		`update issue_facts_computed set computed_at = $1`, run.sched.started.Add(time.Second))
 	run.at = run.at.Add(time.Minute)
@@ -231,8 +216,7 @@ func TestLegionFactsOwedNeedsABuildOnlyForComputedProjects(t *testing.T) {
 func TestLegionFactsOwedNamesEachFeedsTailAndTheWorkflowCompare(t *testing.T) {
 	for _, row := range []struct {
 		name string
-		// owe writes the input and answers the debt Owed names for it.
-		owe func(*testing.T, *consumer) string
+		owe  func(*testing.T, *consumer) string
 	}{
 		{"event", func(t *testing.T, run *consumer) string {
 			run.writeEvent(t, run.fixture.Open[0], "implementer", "comment.created", `{}`, run.at)
@@ -376,9 +360,6 @@ func TestLegionFactsOwedJudgesTheChangeCursorByTheConsumersRule(t *testing.T) {
 	}
 }
 
-// pruneTheRestingChange has a pass read a change recorded 25 hours ago, which the change cursor
-// then rests on, and prunes the log past its retention (delivery.PruneChanges), as a quiet day's
-// prune takes it.
 func pruneTheRestingChange(t *testing.T, run *consumer) {
 	t.Helper()
 	run.exec(t, "log a change a day old", `insert into delivery_changes (kind, repo, ref, at)
@@ -452,7 +433,6 @@ func TestLegionFactsOwedReadsOneSnapshot(t *testing.T) {
 			  and relation = 'server_processes'::regclass and not granted)`).Scan(&waiting); err != nil {
 			t.Fatalf("read the registry's lock: %v", err)
 		}
-		// An answer before the wait can only be a failure, which Receive reports below.
 		return waiting, waiting || len(answer) > 0
 	})
 	if _, err := write.Exec(t.Context(), `delete from issue_facts_computed`); err != nil {

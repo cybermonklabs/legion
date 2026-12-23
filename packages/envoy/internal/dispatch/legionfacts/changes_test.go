@@ -11,35 +11,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// factsProject is the project every row below belongs to, and factsOpened when each of its issues
-// was created: a row carries an opening whatever its work came to.
 const factsProject = "LEGION"
 
 var factsOpened = time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
 
-// factsDatabase is a database of its own, with no Legion history: these checks state each close
-// themselves, so the days a change names are the ones the check wrote and no computation's.
 func factsDatabase(t *testing.T) *store.Pool {
 	t.Helper()
 	return storetest.Open(t).Pool
 }
 
-// workedAt is a moment of the history these checks state their rows in: the hour of a UTC day of
-// November 2026.
 func workedAt(day, hour int) time.Time {
 	return time.Date(2026, 11, day, hour, 0, 0, 0, time.UTC)
 }
 
-// workedRow is one issue's row carrying the span of its measured work and its close, nil while it
-// is open. A nil first and last is an issue with no measured work, which still has a row.
 func workedRow(issue string, first, last, closed *time.Time) Row {
 	return Row{Project: factsProject, Issue: issue, ClosedFacts: metrics.ClosedFacts{IssueFacts: metrics.IssueFacts{
 		OpenedAt: factsOpened, WorkFirstAt: first, WorkLastAt: last, ClosedAt: closed,
 	}}}
 }
 
-// changeLogHead is the newest change the log holds once the outbox is drained, which a check reads
-// before its own write so its assertions see only the rows that write logged.
 func changeLogHead(t *testing.T, pool *store.Pool) int64 {
 	t.Helper()
 	if _, err := delivery.DrainPending(t.Context(), pool); err != nil {
@@ -52,9 +42,6 @@ func changeLogHead(t *testing.T, pool *store.Pool) int64 {
 	return head.Seq
 }
 
-// changesLogged is every change after seq, oldest first. The facts' triggers record their changes
-// in the change log's outbox, and WriteProject is called here outside the pass that drains after
-// its commit (writePass), so it drains first, as the live hub drains before it reads.
 func changesLogged(t *testing.T, pool *store.Pool, seq int64) []delivery.Change {
 	t.Helper()
 	if _, err := delivery.DrainPending(t.Context(), pool); err != nil {
@@ -67,10 +54,6 @@ func changesLogged(t *testing.T, pool *store.Pool, seq int64) []delivery.Change 
 	return changes
 }
 
-// markedDays is the UTC days a change names, each once and in order: the day of its t_old and the
-// day of its t_new, where each is set. They are the days a later reader of per-day rows rewrites
-// for that change (R6), so for a facts change they must be the issue's close day before the change
-// and after it, and no other.
 func markedDays(change delivery.Change) []string {
 	days := []string{}
 	for _, at := range []*time.Time{change.TOld, change.TNew} {
@@ -82,9 +65,6 @@ func markedDays(change delivery.Change) []string {
 	return slices.Compact(days)
 }
 
-// closeMarkProblems is what is wrong with the days a facts change marked, against the close days
-// the change moved the issue between: a marked day that is none of them, and one of them left
-// unmarked. An open issue's change wants no day at all.
 func closeMarkProblems(marked, closes []string) []string {
 	var problems []string
 	for _, day := range marked {
@@ -282,8 +262,6 @@ func TestAFactsChangeMarksTheIssuesCloseDaysAndNoWorkDay(t *testing.T) {
 		t.Fatal("no change marked a day, so the judgement above read nothing")
 	}
 
-	// The negative control: a change naming the issue's work days is judged by the same rule and
-	// found wrong.
 	workSpan := delivery.Change{Kind: delivery.ChangeKindIssueFacts, Repo: factsProject, Ref: "LEGION-3", TOld: &movedFirst, TNew: &movedLast}
 	problems := closeMarkProblems(markedDays(workSpan), []string{"2026-11-06", "2026-11-08"})
 	if len(problems) == 0 {

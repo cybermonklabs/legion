@@ -61,8 +61,6 @@ import (
 // module its judging pass reaches declares and TSGateNames does not admit.
 var Analyzer = newAnalyzer(TSGateNames)
 
-// newAnalyzer is the rule over tsGateNames, the census of the names only a .ts or .tsx file
-// declares: the module's own (TSGateNames), or a test's.
 func newAnalyzer(tsGateNames map[string]string) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:      "gatenames",
@@ -73,8 +71,6 @@ func newAnalyzer(tsGateNames map[string]string) *analysis.Analyzer {
 }
 
 const (
-	// apiPackage is the package whose comments the rule reads, externalPackage its external test
-	// package, and rootPackage the program whose pass judges the comments of api's non-test files.
 	apiPackage      = routes.APIPackage
 	externalPackage = apiPackage + "_test"
 	rootPackage     = report.ModulePath + "/cmd/dispatch"
@@ -86,14 +82,10 @@ const (
 var TSGateNames = map[string]string{}
 
 var (
-	// gateName matches a citation: a refuse… or within… name standing as a word.
-	gateName = regexp.MustCompile(`\b((?:refuse|within)[A-Z][A-Za-z0-9]*)\b`)
-	// declaredName matches the refuse… or within… name a declared name starts with.
+	gateName     = regexp.MustCompile(`\b((?:refuse|within)[A-Z][A-Za-z0-9]*)\b`)
 	declaredName = regexp.MustCompile(`^(?:refuse|within)[A-Z][A-Za-z0-9]*`)
 )
 
-// declared is the package fact of each package of the module: the refuse… or within… names it and
-// every package it imports declare, sorted.
 type declared struct {
 	Names []string
 }
@@ -102,8 +94,6 @@ func (*declared) AFact() {}
 
 func (d *declared) String() string { return "declares " + strings.Join(d.Names, ", ") }
 
-// cited is the package fact of api: its non-test citations, and the citations and declarations
-// of ignored external tests. go list supplies those ignored files to api, not api_test.
 type cited struct {
 	Citations     []Citation
 	External      []Citation
@@ -120,7 +110,6 @@ func (c *cited) String() string {
 	return text
 }
 
-// described names each of citations at its site, or says there is none.
 func described(citations []Citation) string {
 	if len(citations) == 0 {
 		return "nothing"
@@ -136,8 +125,7 @@ func described(citations []Citation) string {
 type Citation struct {
 	Name string
 	Site report.Site
-	// at is the citation's position where its file is one of the pass's own files.
-	at token.Pos
+	at   token.Pos
 }
 
 func run(pass *analysis.Pass, tsGateNames map[string]string) error {
@@ -163,8 +151,6 @@ func run(pass *analysis.Pass, tsGateNames map[string]string) error {
 		ownNames = append(ownNames, fromAPI.ExternalNames...)
 	}
 	names := declaredNames(pass, ownNames)
-	// No package imports a main package, a test's generated one among them, so its names serve no
-	// pass and it exports none.
 	if pass.Pkg.Name() != "main" && len(names) > 0 {
 		pass.ExportPackageFact(&declared{Names: names})
 	}
@@ -210,8 +196,6 @@ func run(pass *analysis.Pass, tsGateNames map[string]string) error {
 	return nil
 }
 
-// carried is citations as a fact carries them: each with its site alone, since a position means
-// nothing outside the pass that found it, and the pass that imports the fact reports at the site.
 func carried(citations []Citation) []Citation {
 	sites := make([]Citation, len(citations))
 	for index, citation := range citations {
@@ -220,7 +204,6 @@ func carried(citations []Citation) []Citation {
 	return sites
 }
 
-// declaredNames adds compiled declarations and imported package facts to the ignored names.
 func declaredNames(pass *analysis.Pass, names []string) []string {
 	for _, object := range pass.TypesInfo.Defs {
 		if object != nil {
@@ -241,8 +224,6 @@ func sortedNames(names []string) []string {
 	return slices.Compact(names)
 }
 
-// judge reports each citation whose name names neither holds nor tsGateNames admits. It fails on
-// a citation whose site it cannot place in a file of the module.
 func judge(pass *analysis.Pass, citations []Citation, names []string, tsGateNames map[string]string, reach string) error {
 	for _, citation := range citations {
 		if _, found := slices.BinarySearch(names, citation.Name); found {
@@ -265,13 +246,11 @@ func judge(pass *analysis.Pass, citations []Citation, names []string, tsGateName
 
 type sourceFile struct {
 	name    string
-	lines   *token.File // nil if the build leaves out the file
+	lines   *token.File
 	clause  string
-	content []byte // already read if the build leaves out the file
+	content []byte
 }
 
-// readIgnored reads declarations in excluded Go files. Keep source only for the two passes
-// that collect citations.
 func readIgnored(pass *analysis.Pass, testBuild bool) (files []sourceFile, own, external []string, err error) {
 	pkg := pass.Pkg.Path()
 	readsCitations := pkg == apiPackage || pkg == externalPackage
@@ -293,7 +272,6 @@ func readIgnored(pass *analysis.Pass, testBuild bool) (files []sourceFile, own, 
 		if readsCitations {
 			files = append(files, file)
 		}
-		// Excluded files need not parse in this build. Still read their citations.
 		if err != nil {
 			continue
 		}
@@ -316,8 +294,6 @@ func appendName(names []string, candidate string) []string {
 	return names
 }
 
-// appendDeclarations reads declaration sites, not references. An identifier reused in a short
-// declaration was already declared in the same scope; the census deduplicates its name.
 func appendDeclarations(names []string, file *ast.File) []string {
 	add := func(id *ast.Ident) {
 		if id != nil {
@@ -334,7 +310,6 @@ func appendDeclarations(names []string, file *ast.File) []string {
 		case *ast.FuncDecl:
 			add(node.Name)
 			if node.Recv != nil && len(node.Recv.List) == 1 {
-				// A generic receiver's type arguments declare the method's type parameters.
 				recv := ast.Unparen(node.Recv.List[0].Type)
 				if ptr, ok := recv.(*ast.StarExpr); ok {
 					recv = ast.Unparen(ptr.X)
@@ -370,7 +345,6 @@ func appendDeclarations(names []string, file *ast.File) []string {
 			add(node.Label)
 		case *ast.AssignStmt:
 			if node.Tok == token.DEFINE {
-				// A type switch guard has no Defs entry; it declares a variable in each case.
 				if len(node.Rhs) == 1 {
 					if assertion, ok := node.Rhs[0].(*ast.TypeAssertExpr); ok && assertion.Type == nil {
 						break
@@ -391,7 +365,6 @@ func appendDeclarations(names []string, file *ast.File) []string {
 	return names
 }
 
-// An embedded struct field declares a field named for its type, even when that type is imported.
 func embeddedFieldName(expr ast.Expr) *ast.Ident {
 	for {
 		switch node := expr.(type) {
@@ -411,7 +384,6 @@ func embeddedFieldName(expr ast.Expr) *ast.Ident {
 	}
 }
 
-// citations separates api's non-test, internal test and external test citations.
 func citations(pass *analysis.Pass, ignored []sourceFile) (source, tests, external []Citation, err error) {
 	var files []sourceFile
 	directory := ""
@@ -464,7 +436,6 @@ func citations(pass *analysis.Pass, ignored []sourceFile) (source, tests, extern
 	return source, tests, external, nil
 }
 
-// isTest is whether the file named name is a test file.
 func isTest(name string) bool {
 	return strings.HasSuffix(name, "_test.go")
 }

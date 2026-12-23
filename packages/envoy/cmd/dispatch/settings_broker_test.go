@@ -106,7 +106,6 @@ func TestMergeBotBrokerSettings(t *testing.T) {
 	}
 }
 
-// testAuthorityPEM is a PEM certificate of an authority of the test's own.
 func testAuthorityPEM(t *testing.T) []byte {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

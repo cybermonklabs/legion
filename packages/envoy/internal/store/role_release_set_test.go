@@ -1,15 +1,3 @@
-// The roles a deregistration releases come from the session's interest record, read from the
-// bucket for that deregistration, and from the role claim view together, and each is released
-// only as its own claim record says (Registry.Remove, Registry.releaseAllRoleClaims). The view is
-// a copy of the bucket and can lose a claim, so a release that took its set from the view alone
-// would leave that claim standing for as long as its session goes on heartbeating; the record is
-// what names it. The release under a view that cannot be served keeps the scan of the role bucket
-// as its fallback, which is what finds a claim the record does not name.
-//
-// The cases about the release's direction of drift and about a claim read that fails are
-// subtests of TestEachActReadsTheRecordInBothDirections and TestTheActHoldsOnAFailedRead
-// (role_renewal_record_test.go), beside every other act's.
-
 package store
 
 import (
@@ -22,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// bucketClaims is every claim the role bucket holds, as role=holder and sorted, read from one
-// scan of it: what a case records of the claims before and after a deregistration. The scan goes
-// through the registry's role handle, so a case that counts that handle's calls reads its counts
-// before it calls this.
 func bucketClaims(t *testing.T, reg *Registry) []string {
 	t.Helper()
 	scanned, err := reg.roleClaimsUntil(context.Background())
@@ -39,9 +23,6 @@ func bucketClaims(t *testing.T, reg *Registry) []string {
 	return claims
 }
 
-// assertNoInterestRecord fails the test unless the interest bucket itself holds no record for
-// sessionID, which a deregistration deletes. The bucket is read and not the registry, whose
-// interest cache a case may have stopped (stopInterestCache).
 func assertNoInterestRecord(t *testing.T, rig *repairRig, sessionID string) {
 	t.Helper()
 	if _, err := rig.interests.Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
@@ -112,9 +93,6 @@ func TestAReleaseUnderARefusingViewFreesEveryClaim(t *testing.T) {
 		unrecorded = "refusing-view-unrecorded"
 		ownTopic   = "notifications.team.refusing-view"
 	)
-	// deregister gives holder both claims on reg, takes the lane topic of unrecorded back off its
-	// interest record, deregisters it with every role bucket call counted, and returns the scans
-	// the deregistration made. It records the bucket's claims before and after.
 	deregister := func(t *testing.T, reg *Registry) int {
 		t.Helper()
 		ctx := context.Background()

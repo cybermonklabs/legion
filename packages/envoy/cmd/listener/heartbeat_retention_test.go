@@ -1,9 +1,5 @@
 package main
 
-// What a session that does not change for more than 30 days keeps while its heartbeats take the
-// unchanged path: its known-session record, its principal binding and, once it stops, its
-// subscriptions for 30 days from its last heartbeat.
-
 import (
 	"encoding/json"
 	"errors"
@@ -25,9 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// interestPass runs one pass of rig A's interest reaper as main runs it (StartReaper's pass):
-// liveness from the session copy, or the bucket where the copy holds no entry (sessionMayBeLive),
-// and the session's last heartbeat from the copy (sessionLastHeartbeat), with main's grace.
 func (c *clockedCase) interestPass(t *testing.T) store.InterestSweep {
 	t.Helper()
 	sessions := c.a.harness.sessions
@@ -40,8 +33,6 @@ func (c *clockedCase) interestPass(t *testing.T) store.InterestSweep {
 	return sweep
 }
 
-// storedInterest is the interest row of sessionID as rig A's registry reads it from the bucket, and
-// whether the bucket holds one.
 func (c *clockedCase) storedInterest(t *testing.T, sessionID string) (store.Interest, bool) {
 	t.Helper()
 	row, err := c.a.harness.registry.Get(testwait.Context(t), sessionID)
@@ -54,8 +45,6 @@ func (c *clockedCase) storedInterest(t *testing.T, sessionID string) (store.Inte
 	return row, true
 }
 
-// requireKeptSubscriptions fails the row unless the bucket holds an interest row of s that keeps
-// each of topics, stopped as stopped says.
 func (c *clockedCase) requireKeptSubscriptions(t *testing.T, s *causeSession, topics []string, stopped bool, what string) store.Interest {
 	t.Helper()
 	row, held := c.storedInterest(t, s.id)
@@ -74,8 +63,6 @@ func (c *clockedCase) requireKeptSubscriptions(t *testing.T, s *causeSession, to
 	return row
 }
 
-// requireRecordedPrincipal fails the row unless rig A's known-session store holds s's record
-// naming principal, recorded.
 func (c *clockedCase) requireRecordedPrincipal(t *testing.T, s *causeSession, principal, what string) {
 	t.Helper()
 	record, held := c.a.known.Get(s.id)
@@ -84,8 +71,6 @@ func (c *clockedCase) requireRecordedPrincipal(t *testing.T, s *causeSession, pr
 	}
 }
 
-// personSession is a session of the row whose registrations and claims present a credential acting
-// for person on its own project.
 func personSession(t *testing.T, name, person string, topics ...string) *causeSession {
 	t.Helper()
 	s := newCauseSession(t, name, topics...)
@@ -93,8 +78,6 @@ func personSession(t *testing.T, name, person string, topics ...string) *causeSe
 	return s
 }
 
-// claimReplacing has s claim role through rig A's routes, presenting its credential and naming
-// replaced as the session it replaces, and answers the claim's warnings.
 func (c *clockedCase) claimReplacing(t *testing.T, s *causeSession, role string, replaced *causeSession) []string {
 	t.Helper()
 	recorder := c.a.send(http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q,"previous_session_id":%q}`, s.id, role, replaced.id), s.caller)
@@ -108,8 +91,6 @@ func (c *clockedCase) claimReplacing(t *testing.T, s *causeSession, role string,
 	return answer.Warnings
 }
 
-// refusesHandoverOf reports whether warnings hold the claim's warning that no message of replaced
-// is handed over (handoverRefusedWarning), and answers it.
 func refusesHandoverOf(warnings []string, replaced string) (string, bool) {
 	for _, warning := range warnings {
 		if strings.HasPrefix(warning, "no message of "+replaced) {
@@ -169,8 +150,6 @@ func retentionRowListener(t *testing.T) {
 		days   = 31
 	)
 	day := 24 * time.Hour
-	// The session bucket's age outlasts the row's 31 days, since the copy ends an entry one age past
-	// the moment the server stored it (newClockedCase).
 	c := newClockedCase(t, testnats.URL(t), session.WithSessionLiveWindow(day+time.Hour), session.WithSessionTTL(40*day))
 	topics := []string{"notifications.team.retention", "notifications.team.retention-more"}
 	s := personSession(t, "retention", person, topics...)

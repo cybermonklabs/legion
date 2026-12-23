@@ -12,14 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// releasedByItsProcess is the release POST /v1/interests/unsubscribe makes for the process that
-// holds the claims these tests seed (roleClaimInstance): the holder's own instance and no force,
-// which is the only release of that shape that frees them.
 var releasedByItsProcess = RoleReleaseAuthority{ClientInstanceID: roleClaimInstance}
 
-// claimRoleAs gives sessionID role through the process instance names, as a client's own claim
-// does (SetRoleWithPrevious carries the claimant's client instance), so the stored claim says
-// which process holds the role and a release can be weighed against it.
 func claimRoleAs(t *testing.T, reg *Registry, sessionID, machineID, role, instance string) {
 	t.Helper()
 	claim := RoleClaimRequest{SessionID: sessionID, MachineID: machineID, ClientInstanceID: instance, Role: role}
@@ -28,10 +22,6 @@ func claimRoleAs(t *testing.T, reg *Registry, sessionID, machineID, role, instan
 	}
 }
 
-// releasableRoleClaim opens a registry over an empty pair of buckets, on a clock of the test's
-// own (clockedColdRegistry), gives holder role through the process instance names, and leaves
-// holder's interest record carrying that role's lane topic beside a topic of its own, so a
-// release can be read on both halves at once.
 func releasableRoleClaim(t *testing.T, role, holder, instance string) *Registry {
 	t.Helper()
 	reg, _, _, _ := clockedColdRegistry(t)
@@ -44,8 +34,6 @@ func releasableRoleClaim(t *testing.T, role, holder, instance string) *Registry 
 	return reg
 }
 
-// releaseKeptTopic is a topic of the holder's own, neither a role lane nor named by any release
-// below: the record must still carry it wherever the record survives.
 const releaseKeptTopic = "notifications.team.release"
 
 // A release frees a role claim only for the process the claim names. The holder's own process
@@ -232,12 +220,6 @@ func TestARefusedReleaseLeavesTheStoredClaimAtItsOwnRevision(t *testing.T) {
 	}
 }
 
-// racingEachDeleteKeyValue runs a hook before each of the first racedDeletes conditional deletes
-// reaches the bucket, so the claim each one is conditional on can be moved under it. It is the
-// wrapper a release that sends more than one delete needs, where racingDeleteKeyValue (kv_test)
-// hooks the first delete alone and answers an error of its own: the hook's own writes go through
-// this wrapper too and are not hooked again, and every delete is the real one, so the loss it
-// suffers is the server's rather than one this wrapper invented.
 type racingEachDeleteKeyValue struct {
 	natsgo.KeyValue
 
@@ -254,10 +236,6 @@ func (kv *racingEachDeleteKeyValue) Delete(key string, opts ...natsgo.DeleteOpt)
 	return kv.KeyValue.Delete(key, opts...)
 }
 
-// raceReleaseWith lands the write wins makes against role under each of the first races
-// conditional deletes a release sends, which is the race a release meets between its read of the
-// claim and the delete conditional on the revision that read returned. It returns the wrapper,
-// whose count of deletes is how many the release sent in all.
 func raceReleaseWith(t *testing.T, reg *Registry, role string, races int, wins func()) *racingEachDeleteKeyValue {
 	t.Helper()
 	racing := &racingEachDeleteKeyValue{KeyValue: reg.roleKV.Legacy(), racedDeletes: races, beforeDelete: wins}
@@ -344,12 +322,6 @@ func TestAReleaseLeavesAClaimGrantedInTheMillisecondOfItsReadStanding(t *testing
 	releaseUnderAFreshGrant(t, "ses_released_under_a_same_moment_grant", "ses_granted_in_the_same_moment", 0)
 }
 
-// releaseUnderAFreshGrant runs the race of a grant landing between a release's read of the
-// claim and its conditional delete, on each of the three release paths, under the holder's own
-// release and the administrator's force, for a grant to the process the release states, to a
-// second process under holder's id, and to the session another. The grant is stamped
-// grantAfter past the claim the release read on the registry's clock; zero stamps it in that
-// claim's own millisecond.
 func releaseUnderAFreshGrant(t *testing.T, holder, another string, grantAfter time.Duration) {
 	t.Helper()
 	const role = "legion-controller"
@@ -488,8 +460,6 @@ func TestADeregistrationLeavesAGrantMadeSinceTheRowsReadStanding(t *testing.T) {
 		role   = "legion-controller"
 		holder = "ses_deregistered_under_a_grant"
 	)
-	// handsBack keeps the role's lane topic on the stored row (claimForRelease), and no view
-	// leaves the copy unservable; the deregistration below names no topic all the same.
 	path := claimReleasePath{name: "the stored row names the role while the copy cannot be served", handsBack: true}
 	for _, by := range []struct {
 		name      string
@@ -707,9 +677,7 @@ func TestAMarkThatRacesAFreshGrantByItsOwnProcessMarksNothing(t *testing.T) {
 		holder = "ses_marked_under_its_own_grant"
 	)
 	for name, later := range map[string]time.Duration{
-		// An hour on, so the moment the grant was claimed at is one the seeded claim cannot share.
-		"a grant in a later millisecond": time.Hour,
-		// No time on: the grant carries the seeded claim's ClaimedAt, its process and its session.
+		"a grant in a later millisecond":  time.Hour,
 		"a grant in the same millisecond": 0,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -743,12 +711,6 @@ func TestAMarkThatRacesAFreshGrantByItsOwnProcessMarksNothing(t *testing.T) {
 	}
 }
 
-// racingEachUpdateKeyValue runs a hook before each of the first racedUpdates conditional updates
-// reaches the bucket, so the claim each one is conditional on can be moved under it. It is the
-// wrapper a release whose mark is written more than once needs, where racingUpdateKeyValue
-// (conditional_role_claim_test) hooks the first update alone. The hook's own updates are not
-// hooked again - racing says one is running - and every update is the real one, so the loss it
-// suffers is the server's rather than one this wrapper invented.
 type racingEachUpdateKeyValue struct {
 	natsgo.KeyValue
 

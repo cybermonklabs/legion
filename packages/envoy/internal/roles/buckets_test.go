@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// bucketsRig is a NATS server with a bus client Buckets reads through, and the registries a
-// listener writes claims and sessions through, on a fixture's connection (bustest.Connect) that
-// creates their buckets.
 func bucketsRig(t *testing.T) (*roles.Buckets, *store.Registry, *session.SessionRegistry, nats.JetStreamContext) {
 	t.Helper()
 	holders, registry, sessions, conn := bucketsRigConn(t)
@@ -30,8 +27,6 @@ func bucketsRig(t *testing.T) (*roles.Buckets, *store.Registry, *session.Session
 	return holders, registry, sessions, js
 }
 
-// bucketsRigConn is bucketsRig with the test's own connection to the server, which the
-// registries write through.
 func bucketsRigConn(t *testing.T) (*roles.Buckets, *store.Registry, *session.SessionRegistry, *nats.Conn) {
 	t.Helper()
 	_, url := testnats.Start(t)
@@ -133,8 +128,6 @@ func TestBucketsJudgeAHolderByItsRegistrationAndNotTheBucketsAge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the session bucket: %v", err)
 	}
-	// Written now, so the bucket holds it; last registered long before the moment it is judged at,
-	// as a session that stopped heartbeating leaves its record.
 	holders.Now = judgedAt
 	stalled := session.SessionEntry{SelfSubscribed: true, UpdatedAt: judgedMoment.Add(-10 * time.Minute).UnixMilli()}
 	stored, err := json.Marshal(stalled)
@@ -154,8 +147,6 @@ func TestBucketsJudgeAHolderByItsRegistrationAndNotTheBucketsAge(t *testing.T) {
 	if seen := holders.LastSeen("ses_stalled"); seen != 0 {
 		t.Fatalf("LastSeen is %d, want 0: Dispatch remembers no session whose record has gone", seen)
 	}
-	// The windows alone decide the state, so these read the same record through Buckets built
-	// with windows of their own and no bucket to read.
 	for _, tc := range []struct {
 		name    string
 		windows roles.Windows
@@ -218,7 +209,6 @@ func TestBucketsReadACopyOfAnotherSessionsRecordAsNoHolder(t *testing.T) {
 	if entry, err := holders.Holder(context.Background(), "ses_victim"); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Fatalf("Holder(ses_victim) over a copy of ses_source's record = %+v, %v; want nats.ErrKeyNotFound", entry, err)
 	}
-	// The control: the source's own record is its holder's.
 	if entry, err := holders.Holder(context.Background(), "ses_source"); err != nil || entry.Title != "source" {
 		t.Fatalf("Holder(ses_source) = %+v, %v; want its record", entry, err)
 	}

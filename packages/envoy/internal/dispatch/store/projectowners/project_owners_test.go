@@ -12,11 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// projectAccessVersion stores who may see a project: projects.owner and projects.visibility, the
-// access lists, the groups, people.member_kind, agent_tokens.projects and the sessions' projects.
 const projectAccessVersion = 20261116015736
 
-// The person the operator's setting names in these tests (DISPATCH_PROJECT_OWNER_FALLBACK).
 const ownerFallback = "operator@example.com"
 
 // TestEveryProjectHasAnOwner (c-owner): the migration gives each project its default assignee as
@@ -131,7 +128,6 @@ func TestAWriteThatClearsTheOwnerIsRefused(t *testing.T) {
 	if got := projectOwner(t, database, "KEPT"); got != "carol@example.com" {
 		t.Fatalf("owner after the refused write = %q, want carol@example.com", got)
 	}
-	// Moving the owner to another person is a write the trigger lets through.
 	if _, err := database.Pool.Exec(ctx, `update projects set owner = 'dave@example.com' where key = 'KEPT'`); err != nil {
 		t.Fatalf("giving the project to another person: %v", err)
 	}
@@ -181,11 +177,6 @@ func TestAnInsertWithNoOwnerTakesTheDefaultAssignee(t *testing.T) {
 	}
 }
 
-// giveByUpdate is this package's stand-in for the boot's giver (access.GiveOwnerless), so these
-// tests read EnsureProjectOwners alone: it writes the owner of a project that still has none, and
-// nothing else.
-// The boot's own record of the grant is held by cmd/dispatch's DISPATCH_PROJECT_OWNER_FALLBACK row
-// and access's TestTheBootsGrantIsRecordedAsTheCommandsIs.
 func giveByUpdate(ctx context.Context, tx pgx.Tx, key, owner string) error {
 	_, err := tx.Exec(ctx, `update projects set owner = $2 where key = $1 and owner is null`, key, owner)
 	return err

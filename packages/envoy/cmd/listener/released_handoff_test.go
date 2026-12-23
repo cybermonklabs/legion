@@ -20,25 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A Legion agent whose issue pod the daemon released because it was idle has stopped as any other
-// stopped agent has, and its daemon decides what its message does: the answer loop answers a
-// question for it and wakes it for everything else. So the listener hands the agent's message to
-// its daemon on notifications.legion.<project>.agents.<session>, and raises no wake report for a
-// message it handed off, on every path a message reaches the hand-off by: a send to its session, a
-// role publish, a send Dispatch marked with its role (a message and a picker mention of the role),
-// and the decision on a copy Dispatch put on its agent subject (a person's reply in a thread it
-// wrote in, decideNoRecordAgentMessage). Each test's control is the same message for a target the
-// registry does not name, which is kept, stored, woken or, for a marked send that names no source
-// session, refused as it would be with no hand-off, and raises the wake.
-//
-// Each test writes the released agent's entry with an extra field the registry's entry does not
-// declare, "released": true, as a daemon that marked its idle-released claims might
-// (putReleasedEntry): the listener reads past the field and hands the agent's message off.
-
-// putReleasedEntry writes entry to the Legion agent registry with an extra, undeclared field, as a
-// daemon that marked its idle-released claims might: the entry as the registry stores it
-// (agents.Put, which writes its three keys and its recorded_at), then each of those keys again as
-// raw bytes carrying "released": true, a field the registry's entry does not declare.
 func putReleasedEntry(t *testing.T, client *bus.Client, agents *legionagents.Store, entry legionagents.Entry) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -66,7 +47,6 @@ func putReleasedEntry(t *testing.T, client *bus.Client, agents *legionagents.Sto
 	}
 }
 
-// reportWakes has d's routes report their wakes, and reads them from here on.
 func reportWakes(t *testing.T, d *listenerDeps) *natsgo.Subscription {
 	t.Helper()
 	lifetime, stop := context.WithCancel(context.Background())
@@ -286,14 +266,10 @@ func TestReleasedAgentsThreadReplyIsHandedToItsDaemonAndRaisesNoWake(t *testing.
 	if wire := decodeHandoff(t, data); wire.TargetSession != released || wire.OriginalTopic != item.Topic {
 		t.Fatalf("the stored hand-off is %+v, want the reply on %s handed to %s", wire, item.Topic, released)
 	}
-	// The handler ran on this goroutine (reply), so it has returned: an exception it published went
-	// out on harness.client before the marker requireNoException publishes there.
 	requireNoException(t, unplaceableDeliveryRun{harness: harness, item: item, exceptions: probe})
 	if count := wakeLines(released); count != 0 {
 		t.Fatalf("%d lines report the wake of %s, want none: the reply was handed off:\n%s", count, released, harness.logs.String())
 	}
-	// The delivery stores its wake inline on harness.client (storeAgentWake), before the handler
-	// returns, so a reporter over that client, which holds nothing in flight, carries the marker.
 	requireNoWake(t, newWakeReporter(t.Context(), harness.client), wakes, wakeKindAgent, released)
 
 	item, probe = reply(unnamed)

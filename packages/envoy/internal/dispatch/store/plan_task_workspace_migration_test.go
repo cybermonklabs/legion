@@ -8,11 +8,7 @@ import (
 )
 
 const (
-	// planTaskNeedsVersion is the migration that reads plan_task's issue-tree needs at block
-	// schema 21, the last schema raise before the workspace migration.
-	planTaskNeedsVersion = 20261222135742
-	// planTaskWorkspaceMigration is the migration that reads plan_task's workspace at block
-	// schema 22, by its file name without the direction.
+	planTaskNeedsVersion       = 20261222135742
 	planTaskWorkspaceMigration = "20261222142100_graph_supertags_plan_task_workspace"
 	planTaskWorkspaceVersion   = 20261222142100
 )
@@ -60,10 +56,6 @@ func TestTheWorkspaceMigrationsWayBackLeavesTheSchemaAsTheNeedsMigrationLeftIt(t
 	}
 }
 
-// blockSchemaRows reads the block schema as it stands, one line each, in a fixed order: every
-// supertag and attribute node the store holds at any state but gone, the relations out of each
-// whose newest tuple asserts, and the newest value of each of its attributes, without the seq, the
-// moment and the writer of the tuple that states it.
 func blockSchemaRows(t *testing.T, ctx context.Context, store *Store) []string {
 	t.Helper()
 	rows, err := store.Pool.Query(ctx, `

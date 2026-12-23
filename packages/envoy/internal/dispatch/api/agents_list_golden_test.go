@@ -22,26 +22,13 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// goldenRecordCommand is the command, run from the repository's root, that recorded both goldens
-// at goldenRecorderCommit, each naming base as the commit whose server answered it: the
-// collaborators parity golden, which TestRecordTheCollaboratorsParityGoldens recorded, and the
-// agents list golden, which TestTheAgentsListAnswersTheSameBytes recorded. Each recorder is
-// deleted once its golden is committed: run at any later head, it would record that head's own
-// answers under a base that did not answer them. The run needs a test database
-// (DISPATCH_TEST_DATABASE_URL), as every test of this package does.
 func goldenRecordCommand(base string) string {
 	return "cd packages/envoy && DISPATCH_RECORD_GOLDENS=1 DISPATCH_RECORD_BASE=" + base +
 		" go test -count=1 -v -run '^(TestRecordTheCollaboratorsParityGoldens|TestTheAgentsListAnswersTheSameBytes)$' ./internal/dispatch/api/"
 }
 
-// goldenRecorderCommit is the commit the goldens were recorded at (goldenRecordCommand): the base
-// 5da5c22c plus the two recorders. It is an ancestor of the pull request's head, so after the
-// squash merge `git fetch origin pull/6804/head` reaches it.
 const goldenRecorderCommit = "6d15ed3e7f87"
 
-// readGolden decodes the golden at path into golden, failing t when there is none: a golden is
-// recorded at goldenRecorderCommit (goldenRecordCommand) and committed, so a missing one is a test
-// that cannot compare anything.
 func readGolden(t *testing.T, path string, golden any) {
 	t.Helper()
 	raw, err := os.ReadFile(path)
@@ -57,8 +44,6 @@ func readGolden(t *testing.T, path string, golden any) {
 	}
 }
 
-// readGoldenBodies reads each target of targets through handler as alice, failing t unless it
-// answers 200, and answers each body byte for byte under its key, the route a golden names it by.
 func readGoldenBodies(t *testing.T, handler http.Handler, targets map[string]string) map[string]string {
 	t.Helper()
 	bodies := make(map[string]string, len(targets))
@@ -72,9 +57,6 @@ func readGoldenBodies(t *testing.T, handler http.Handler, targets map[string]str
 	return bodies
 }
 
-// bodyDifference says how the body got differs from the body want, both JSON: the first line
-// where the two part once each is indented, and then both, indented, so a reader sees which key
-// moved.
 func bodyDifference(got, want string) string {
 	gotText, wantText := indentedJSONBody(got), indentedJSONBody(want)
 	gotLines, wantLines := strings.Split(gotText, "\n"), strings.Split(wantText, "\n")
@@ -95,7 +77,6 @@ func bodyDifference(got, want string) string {
 	return parting + "\ngot:\n" + gotText + "\nwant:\n" + wantText
 }
 
-// indentedJSONBody is body indented two spaces a level, or body itself where it is not JSON.
 func indentedJSONBody(body string) string {
 	var indented bytes.Buffer
 	if err := json.Indent(&indented, []byte(body), "", "  "); err != nil {
@@ -104,29 +85,16 @@ func indentedJSONBody(body string) string {
 	return indented.String()
 }
 
-// agentsListGoldenPath is the golden of the agents list: the exact bodies GET /api/v1/agents and GET
-// /api/v2/agents answered at the base commit over agentsListSessions. A key the wire type gained
-// later is added to the recorded rows by hand, with the value its row of agentsListSessions names
-// and at the place the encoder writes it: ses-full's machine_label, after its host.
 const agentsListGoldenPath = "testdata/agents_list.json"
 
-// agentsListGolden is agentsListGoldenPath: the base commit the bodies were recorded at, the
-// command that recorded them, and each route's body.
 type agentsListGolden struct {
 	BaseCommit string            `json:"base_commit"`
 	RecordedBy string            `json:"recorded_by"`
 	Bodies     map[string]string `json:"bodies"`
 }
 
-// agentsListSeen is the moment the stand-in listener's sessions were last seen: a whole second of
-// UTC, as milliseconds since the epoch on the wire.
 var agentsListSeen = time.Date(2026, time.October, 26, 12, 0, 0, 0, time.UTC)
 
-// agentsListSessions is the session list the stand-in listener answers GET /v1/sessions with:
-// ses-full names every key of listenerwire.SessionInfo, its whole tmux place included; ses-no-pane
-// sits in no pane, names no host and no capabilities, and ties ses-full's last_seen, so the list's
-// order falls to the session id; ses-stalled is unresponsive, last seen two minutes earlier, in a
-// pane whose layout the client dropped.
 var agentsListSessions = []listenerwire.SessionInfo{
 	{
 		SessionID:    "ses-full",
@@ -183,9 +151,6 @@ var agentsListSessions = []listenerwire.SessionInfo{
 	},
 }
 
-// jsonKeyPaths is every key a value of typ marshals under, each as its path from the top: typ's
-// JSON fields (liveJSONFields), and for a field that holds a struct or a pointer to one, that
-// struct's keys under the field's name and a dot.
 func jsonKeyPaths(typ reflect.Type, prefix string) []string {
 	var paths []string
 	for _, field := range liveJSONFields(typ) {
@@ -201,8 +166,6 @@ func jsonKeyPaths(typ reflect.Type, prefix string) []string {
 	return paths
 }
 
-// servedKeyPaths adds to paths every key value holds, a decoded JSON value, as jsonKeyPaths
-// spells them: an object's keys under prefix, and each array member's under the array's own.
 func servedKeyPaths(value any, prefix string, paths map[string]bool) {
 	switch held := value.(type) {
 	case map[string]any:

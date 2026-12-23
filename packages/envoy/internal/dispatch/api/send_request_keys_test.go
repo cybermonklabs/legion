@@ -54,10 +54,6 @@ func TestTheSendRequestKeyIsKeptOnANewDatabaseAndOnOneThatRanTheColumn(t *testin
 	})
 }
 
-// sendStoredInTheColumn writes alice's direct Send to s1 under key as a release that ran the first
-// text of 20261204090404 stored it: the messages row through the insert of that release's
-// createStoredMessage (storetest.SendRequestKeyColumnInsert), with no issue and the key in
-// send_request_key. It answers the message's id.
 func sendStoredInTheColumn(t *testing.T, database *store.Store, key string) string {
 	t.Helper()
 	author, err := json.Marshal(model.Actor{Kind: "user", ID: "alice"})
@@ -72,7 +68,6 @@ func sendStoredInTheColumn(t *testing.T, database *store.Store, key string) stri
 	return id
 }
 
-// messageRowAsStored is the row version and every column of the message id, as text.
 func messageRowAsStored(t *testing.T, database *store.Store, id string) string {
 	t.Helper()
 	var version, row string
@@ -83,12 +78,6 @@ func messageRowAsStored(t *testing.T, database *store.Store, id string) string {
 	return version + " " + row
 }
 
-// requireSendRequestKeysKept starts the server on database, makes alice's direct Send to s1 under
-// the key press-1 and her reply to it under the key press-reply, and fails t unless those two
-// messages and each message of stored, a message id to the key a send stored before, give back
-// their key: each is in message_send_request_keys, alice's v1 and v2 agent conversation reads give
-// it as send_request_key, on a root or on a reply, and bob's give none, and the read of the message
-// at a cut of now, the messages shadow joined to the key table, gives it.
 func requireSendRequestKeysKept(t *testing.T, database *store.Store, stored map[string]string) {
 	t.Helper()
 	ctx := context.Background()
@@ -127,7 +116,6 @@ func requireSendRequestKeysKept(t *testing.T, database *store.Store, stored map[
 		t.Fatalf("message_send_request_keys holds %v, want %v", inTable, want)
 	}
 
-	// gives is the key a read gives a message: the key quoted, or "no key".
 	gives := func(key *string) string {
 		if key == nil {
 			return "no key"

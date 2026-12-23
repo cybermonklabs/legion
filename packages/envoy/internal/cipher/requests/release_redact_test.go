@@ -34,7 +34,6 @@ func TestACommandHoldingAKnownCredentialShapeIsRedacted(t *testing.T) {
 	slackRefresh := shaped("xo", "xe-", "1-NotASecret0000")
 	slackClient := shaped("xo", "xc-", "NotASecret-0000")
 	slackCookie := shaped("xo", "xd-", "NotASecret0000")
-	// A Slack d cookie's body is base64, which a -b d=… argument usually carries URL-encoded.
 	cookieEncoded := shaped("xo", "xd-", "NotASecret%2BNotA%2FSecret%3D%3D")
 	cookieDecoded := shaped("xo", "xd-", "NotASecret+NotA/Secret==")
 	pem := shaped("-----BEGIN ", "RSA PRIVATE KEY-----\n", "NotASecret\n", "-----END RSA PRIVATE KEY-----")
@@ -143,8 +142,6 @@ func TestAStoredJSONValueIsRedactedLeafByLeaf(t *testing.T) {
 	const secretKey = "not-a-secret/aws+secret/key/0000000000"
 	accessKey := shaped("AK", "IA", "NOTASECRET000000")
 	m, enr, key, _ := newFixture(t)
-	// The field names are written in pieces too, as shaped's are, so no line holds a credential
-	// field next to its value for a scanner to report.
 	passwordField, secretKeyField := shaped("pass", "word"), shaped("secret_", "access_key")
 	retag(t, m,
 		policytest.Secret("DB_LOGIN", fixtureOperator, policy.TierAgent,

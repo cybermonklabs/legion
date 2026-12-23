@@ -41,9 +41,6 @@ func TestWhileDispatchCannotBeAskedAPersonKeptFullEnrolls(t *testing.T) {
 		unasked:  projectaccess.MemberFull,
 	})
 	svc := newService(t)
-	// keeping is a client of a broker process keeping in svc's store, logging to logs and counting
-	// on registry; its clock stands still, so every read it makes falls in one minute whatever the
-	// box's load.
 	keeping := func(logs *logtest.Recorder, registry *metrics.Registry) *projectaccess.Client {
 		client := projectaccess.New(dispatch.URL, dispatch.Account, nil)
 		now := time.Now()

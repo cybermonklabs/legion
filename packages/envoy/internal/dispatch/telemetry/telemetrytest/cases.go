@@ -30,51 +30,28 @@ import (
 // Publish is one recorded owner event, as a case file holds it: the route its producer publishes
 // it through and what that route takes.
 type Publish struct {
-	// Route is dispatch-outbox, listener-publish, github-webhook, github-ci, github-rate or stored.
 	Route string `json:"route"`
 
-	// dispatch-outbox: Event is the row of Dispatch's event log (model.Event's JSON) and Slug the
-	// document's slug for a document's event. github-webhook and github-ci: Event is GitHub's
-	// event name, a JSON string; for github-ci, an event the CI lane carries (workflow_job or
-	// workflow_run, contracts.IsCILaneEvent).
 	Event json.RawMessage `json:"event"`
 	Slug  string          `json:"slug"`
 
-	// listener-publish: the topic, the summary text, the payload (any JSON value, which the route
-	// carries as the envelope's payload string), the dedupe key and the source, as a caller of the
-	// listener's /v1/messages/publish sends them without dispatch_post. github-rate: Payload is the
-	// message's payload, I3 of INFRA-3663's intake plan (section W1-I), and Source, where set, the
-	// envelope's source in place of the payload's program.
 	Topic     string          `json:"topic"`
 	Message   string          `json:"message"`
 	Payload   json.RawMessage `json:"payload"`
 	DedupeKey string          `json:"dedupe_key"`
 	Source    string          `json:"source"`
 
-	// github-webhook: the delivery's GUID, GitHub's body and the mention trigger the listener
-	// reads comments for. github-ci: the delivery's GUID and GitHub's workflow_job or workflow_run
-	// body, which the CI lane's route stores whole (BodyBytes and Marker say otherwise).
 	Delivery string          `json:"delivery"`
 	Body     json.RawMessage `json:"body"`
 	Trigger  string          `json:"trigger"`
 
-	// github-ci: BodyBytes, where set, is the size GitHub's body takes as sent: the body with a key
-	// no reader of the lane reads, "padding", filled to that many bytes, as a job of many steps
-	// sends (CIBody). Marker, where set, is the reason the route gives for leaving the body out of
-	// a delivery past the hub's max payload, as the route words it: the route then stores a marker
-	// naming the delivery in place of the envelope.
 	BodyBytes int    `json:"body_bytes"`
 	Marker    string `json:"marker"`
 
-	// stored: the subject and, in Body, the bytes as the stream stores them. github-rate: where
-	// set, the subject the message goes on in place of the one its scope gives it
-	// (notifications.envoy.github_rate.<scope>.<id>).
 	Subject string `json:"subject"`
 
-	// github-rate: where set, the message id in place of the one I3 builds from the payload.
 	ID string `json:"id"`
 
-	// Path is the case file the publish was read from (LoadCase).
 	Path string `json:"-"`
 }
 
@@ -218,8 +195,6 @@ func (p Publish) CIBody() ([]byte, error) {
 	return []byte(body[:len(body)-1] + open + strings.Repeat("x", fill) + closing), nil
 }
 
-// compact is raw with the space a case file's indentation adds taken out, as a producer encodes
-// its JSON.
 func compact(raw json.RawMessage) (string, error) {
 	var out bytes.Buffer
 	if err := json.Compact(&out, raw); err != nil {
@@ -355,7 +330,6 @@ func (c Case) Check(t testing.TB, s *Store) {
 	c.check(t, s, "")
 }
 
-// check is Check, with when naming the point of the run in each failure.
 func (c Case) check(t testing.TB, s *Store, when string) {
 	t.Helper()
 	if when != "" {
@@ -402,13 +376,8 @@ type TableCounts struct {
 // CaseCounts are a case's TableCounts, for each typed table its messages reach.
 type CaseCounts map[string]TableCounts
 
-// redeliveryDeadline bounds the wait for the stream to deliver a held message again: a durable
-// that waits 1 s for an acknowledgement delivers it again within seconds, so three minutes is a
-// durable that does not.
 const redeliveryDeadline = 3 * time.Minute
 
-// The first delivery on a held subject delays the reader's acknowledgement
-// by 2.5 s, past the durable's wait of 1 s. The redelivery is not held again.
 const (
 	ackWait = time.Second
 	ackHold = 2500 * time.Millisecond
@@ -482,8 +451,6 @@ func (c Case) DeliverTwice(t testing.TB, s *Store, send Sender) CaseCounts {
 	return counts
 }
 
-// redeliver is the first way for one publish (DeliverTwice), and answers the messages of it a
-// durable reads.
 func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, publish Publish, send Sender) []Message {
 	t.Helper()
 	name := c.publishName(publish)
@@ -565,9 +532,6 @@ func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, publish
 	return held
 }
 
-// insertTimes fails t where an owner id the held messages give a typed table does not carry, in
-// that table's rows written since began, exactly the insert times of those messages' copies in
-// events.bus, or carries fewer than two.
 func (s *Store) insertTimes(t testing.TB, views map[string]string, name, began string, held []Message) {
 	t.Helper()
 	if len(held) == 0 {
@@ -608,8 +572,6 @@ func (s *Store) insertTimes(t testing.TB, views map[string]string, name, began s
 	}
 }
 
-// publishAgain is the second way for one publish (DeliverTwice), and answers the messages of it a
-// durable reads.
 func (c Case) publishAgain(t testing.TB, s *Store, views map[string]string, publish Publish, send Sender, first []Message, afterFirst CaseCounts) []Message {
 	t.Helper()
 	name := c.publishName(publish)
@@ -647,7 +609,6 @@ func (c Case) publishAgain(t testing.TB, s *Store, views map[string]string, publ
 	return held
 }
 
-// caseCounts are the TableCounts of messages, the case's messages a durable reads.
 func (s *Store) caseCounts(t testing.TB, views map[string]string, messages []Message) CaseCounts {
 	t.Helper()
 	counts := CaseCounts{}
@@ -673,20 +634,14 @@ func (s *Store) caseCounts(t testing.TB, views map[string]string, messages []Mes
 	return counts
 }
 
-// final is how many rows of table, read with FINAL, hold an owner id the messages of hashes give it.
 func (s *Store) final(t testing.TB, views map[string]string, table, hashes string) int {
 	t.Helper()
 	owner := TypedTables[table].Owner
 	return s.count(t, "SELECT count() FROM events."+table+" FINAL WHERE ("+owner+") IN (SELECT "+owner+" FROM ("+views[table]+") WHERE body_md5 IN ("+hashes+"))")
 }
 
-// harnessColumns are what a typed view's row holds beside the view's own columns (TypedView): the
-// envelope's event_id, which no typed table keeps, and the subject and the body's MD5 of the row of
-// events.bus it came from, which name one message's copies.
 const harnessColumns = " JSONExtractString(body, 'event_id') AS envelope_event_id, hex(MD5(body)) AS body_md5, subject AS bus_subject,"
 
-// viewTarget matches the table of events a materialized view inserts into, in its CREATE as
-// system.tables writes it.
 var viewTarget = regexp.MustCompile("^CREATE MATERIALIZED VIEW \\S+ TO `?events`?\\.`?(\\w+)`?")
 
 // TypedView is the SELECT of typed table's view as the store runs it, with harnessColumns after
@@ -701,9 +656,6 @@ func (s *Store) TypedView(t testing.TB, table string) string {
 	return s.typedViews(t)[table]
 }
 
-// typedViews reads each typed table's view from the store, as its server runs it, and answers
-// the view's SELECT with harnessColumns after its own SELECT keyword: the rows the view makes of
-// events.bus, keyed on nothing. A case's counts are read from these.
 func (s *Store) typedViews(t testing.TB) map[string]string {
 	t.Helper()
 	answer, err := s.Client(Admin).Query(t.Context(), "SELECT create_table_query, as_select FROM system.tables WHERE database = 'events' AND engine = 'MaterializedView' FORMAT JSONEachRow")
@@ -741,9 +693,6 @@ func (s *Store) typedViews(t testing.TB) map[string]string {
 	return views
 }
 
-// topLevelSelect is the index of the first SELECT keyword of query at parenthesis depth 0, outside
-// quotes and comments, or -1: the query's own SELECT, past a WITH clause and not one of a
-// subquery.
 func topLevelSelect(query string) int {
 	word := func(c byte) bool {
 		return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
@@ -781,17 +730,13 @@ func topLevelSelect(query string) int {
 	return -1
 }
 
-// durable is a durable of the store's NATS: its stream and its name.
 type durable struct{ stream, name string }
 
-// durableOf is the durable that reads subject (testnatsstream.DurableOf), or none.
 func durableOf(s *Store, subject string) durable {
 	stream, name, _ := testnatsstream.DurableOf(s.Carried, subject)
 	return durable{stream, name}
 }
 
-// heldSubjects are the subjects publish's route puts it on (Publish.Messages) that a durable reads,
-// each once. It logs each other subject: no reader takes a message there.
 func (c Case) heldSubjects(t testing.TB, s *Store, publish Publish) []string {
 	t.Helper()
 	planned, err := publish.Messages()
@@ -811,7 +756,6 @@ func (c Case) heldSubjects(t testing.TB, s *Store, publish Publish) []string {
 	return subjects
 }
 
-// read are the messages a durable reads.
 func (s *Store) read(messages []Message) []Message {
 	var read []Message
 	for _, message := range messages {
@@ -822,7 +766,6 @@ func (s *Store) read(messages []Message) []Message {
 	return read
 }
 
-// storedOn is how many messages the stream that holds each subject holds on it.
 func (s *Store) storedOn(t testing.TB, subjects []string) map[string]uint64 {
 	t.Helper()
 	stored := map[string]uint64{}
@@ -837,8 +780,6 @@ func (s *Store) storedOn(t testing.TB, subjects []string) map[string]uint64 {
 	return stored
 }
 
-// deliveredBy is each durable that reads one of subjects, with its consumer sequence: every
-// delivery it made, a message delivered again included.
 func (s *Store) deliveredBy(t testing.TB, subjects []string) map[durable]uint64 {
 	t.Helper()
 	delivered := map[durable]uint64{}
@@ -856,13 +797,6 @@ func (s *Store) deliveredBy(t testing.TB, subjects []string) map[durable]uint64 
 	return delivered
 }
 
-// awaitEveryDelivery waits until events.bus holds a copy of held for each delivery each durable of
-// subjects made since before, and the reader runs no insert, and answers the durables' consumer
-// sequences then. The reader acknowledges a message once its first copy is in, so a delivery made
-// again before that acknowledgement can still be in the reader when the durable holds nothing
-// unacknowledged (Settle); and an insert writes events.bus before the typed views under it, so a
-// copy in events.bus can still lack its typed rows while its insert runs. Either would land rows
-// under a check that has begun.
 func (s *Store) awaitEveryDelivery(t testing.TB, name string, held []Message, subjects []string, before map[durable]uint64) map[durable]uint64 {
 	t.Helper()
 	deadline := time.Now().Add(redeliveryDeadline)
@@ -894,12 +828,8 @@ func (s *Store) awaitEveryDelivery(t testing.TB, name string, held []Message, su
 	return delivered
 }
 
-// readerLogTail is how many of the reader's last log lines readerState shows.
 const readerLogTail = 40
 
-// readerState says what a failed redelivery leaves to read: each durable that reads one of
-// subjects, as the server holds it; the reader's last inserts, with how long each took and how it
-// ended (system.query_log); and the reader's last log lines.
 func (s *Store) readerState(t testing.TB, subjects []string) string {
 	t.Helper()
 	var state strings.Builder
@@ -918,12 +848,10 @@ func (s *Store) readerState(t testing.TB, subjects []string) string {
 	return state.String()
 }
 
-// publishName names publish in a log line: its case and its file.
 func (c Case) publishName(publish Publish) string {
 	return filepath.Base(c.Dir) + "/" + filepath.Base(publish.Path)
 }
 
-// onSubject is how many of messages are on subject.
 func onSubject(messages []Message, subject string) int {
 	n := 0
 	for _, message := range messages {
@@ -934,19 +862,15 @@ func onSubject(messages []Message, subject string) int {
 	return n
 }
 
-// copiesOf is the condition on events.bus of message's copies: the rows of its subject whose body
-// is its bytes.
 func copiesOf(message Message) string {
 	return "subject = " + quote(message.Subject) + " AND hex(MD5(body)) = '" + bodyHash(message.Data) + "'"
 }
 
-// bodyHash is the MD5 of data as ClickHouse's hex(MD5(body)) writes it.
 func bodyHash(data []byte) string {
 	sum := md5.Sum(data)
 	return strings.ToUpper(hex.EncodeToString(sum[:]))
 }
 
-// bodyHashes is the list of the bodies' hashes of messages, each once, for an IN clause.
 func bodyHashes(messages []Message) string {
 	var hashes []string
 	for _, message := range messages {
@@ -958,8 +882,6 @@ func bodyHashes(messages []Message) string {
 	return strings.Join(hashes, ", ")
 }
 
-// envelopeID is the event_id of the envelope message holds, or "" for a message that is no
-// envelope.
 func envelopeID(message Message) string {
 	var envelope struct {
 		EventID string `json:"event_id"`
@@ -968,12 +890,10 @@ func envelopeID(message Message) string {
 	return envelope.EventID
 }
 
-// quote is text as a ClickHouse string literal.
 func quote(text string) string {
 	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(text) + "'"
 }
 
-// count answers query, a single count, as the administrator.
 func (s *Store) count(t testing.TB, query string) int {
 	t.Helper()
 	answer := s.Query(t, Admin, query)
@@ -984,7 +904,6 @@ func (s *Store) count(t testing.TB, query string) int {
 	return n
 }
 
-// exec runs statement as the administrator.
 func (s *Store) exec(t testing.TB, statement string) {
 	t.Helper()
 	if err := s.Client(Admin).Exec(t.Context(), statement); err != nil {

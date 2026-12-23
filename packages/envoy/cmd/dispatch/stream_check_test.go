@@ -198,8 +198,6 @@ func TestALostStreamShowsByNameAndItsEventWaitsInTheOutbox(t *testing.T) {
 
 	key, _ := p.createIssue(t)
 	issue := waitForStreamCheckBackoff(t, database, key, "no responders")
-	// Begin observing only after the issue publish has counted "no responders": a core
-	// subscription would otherwise keep NATS from returning that error.
 	observed, err := conn.SubscribeSync("notifications.>")
 	if err != nil {
 		t.Fatal(err)
@@ -260,8 +258,6 @@ func TestAnEventAnotherStreamWouldStoreStaysPending(t *testing.T) {
 	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{NATSURL: url})
 	p.waitHealthy(t)
 	bustest.RemoveStream(t, js)
-	// Deleting the account's last stream leaves a goroutine removing its empty directories.
-	// The next create must not race that removal.
 	testnats.AwaitStreamDeleteCleanups(t)
 	const other = "OTHER_DISPATCH_ISSUES"
 	bustest.TakeSubjectsInto(t, conn, other, []string{"notifications.dispatch.issue.>"})
@@ -289,7 +285,6 @@ func streamCheckBus(t *testing.T, url string) (*natsgo.Conn, natsgo.JetStreamCon
 	return conn, js
 }
 
-// The health and metric reads share one 15-second bound, the follow interval plus one read.
 func waitForStreamHealthAndMetric(t *testing.T, p *dispatchProcess, missing []string, gauge int) {
 	t.Helper()
 	line := fmt.Sprintf("envoy_dispatch_nats_stream_missing{stream=%q} %d\n", bus.Stream, gauge)

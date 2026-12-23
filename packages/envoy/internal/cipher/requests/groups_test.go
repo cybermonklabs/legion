@@ -369,7 +369,6 @@ func TestALapsedGroupApprovalWritesOneLogLine(t *testing.T) {
 	lapsedSoFar := func() int { return len(loggedLines(t, capture, GrantApproverLapsedMessage)) }
 	chainsSoFar := func() int { return len(loggedLines(t, capture, GrantChainInvalidMessage)) }
 
-	// The group stale: one line at the release, one at the reuse, no chain line.
 	f.directory.MarkStale(approversGroup)
 	mark, chainMark := lapsedSoFar(), chainsSoFar()
 	if _, err := f.m.Values(ctx, grantID, f.asker, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
@@ -382,7 +381,6 @@ func TestALapsedGroupApprovalWritesOneLogLine(t *testing.T) {
 	}
 	requireLines(t, capture, mark, chainMark, 0, lapsedLine{grantID, recordID, groupMember, "reuse"})
 
-	// The group fresh again, and the decision row rewritten to name a person it never held.
 	f.directory.Set(approversGroup, groupMember, secondMember)
 	if _, err := f.m.Store.Pool.Exec(ctx, `update credential_request_events set login=$2 where record_id=$1 and event='approved'`, recordID, groupOutsider); err != nil {
 		t.Fatalf("rewrite the decision row: %v", err)
@@ -396,7 +394,6 @@ func TestALapsedGroupApprovalWritesOneLogLine(t *testing.T) {
 		t.Fatalf("restore the decision row: %v", err)
 	}
 
-	// The member dropped from a group that stays fresh: one of each at the release and the reuse.
 	f.directory.Drop(approversGroup, groupMember)
 	mark, chainMark = lapsedSoFar(), chainsSoFar()
 	if _, err := f.m.Values(ctx, grantID, f.asker, ReleaseCall{}); !errors.Is(err, ErrGrantChainInvalid) {

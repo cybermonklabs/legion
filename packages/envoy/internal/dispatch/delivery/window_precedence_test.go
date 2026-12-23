@@ -39,7 +39,6 @@ func TestAnUnsettledApprovalKeepsQueueAndStaleReadPrecedence(t *testing.T) {
 		h.Approve(p.n, p.head)
 		h.Settle(p.n, p.head)
 	}
-	// verdict is the window's verdict of head, judged from the snapshot the evaluator loads.
 	verdict := func(when, head string) mergewindow.HeadVerdict {
 		t.Helper()
 		snapshot, err := delivery.NewAttributor().LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
@@ -53,7 +52,6 @@ func TestAnUnsettledApprovalKeepsQueueAndStaleReadPrecedence(t *testing.T) {
 		}
 		return verdicts[i]
 	}
-	// posted runs one pass of the evaluator and answers the run it posted at head.
 	posted := func(when, head string) mergewindowtest.PostedCheckRun {
 		t.Helper()
 		h.Pass()
@@ -63,7 +61,6 @@ func TestAnUnsettledApprovalKeepsQueueAndStaleReadPrecedence(t *testing.T) {
 		}
 		return run
 	}
-	// reviewsUnread is whether ReadWindow answers pull request n with its reviews unread.
 	reviewsUnread := func(when string, n int) bool {
 		t.Helper()
 		read, err := delivery.ReadWindow(t.Context(), h.Store.Pool, mergewindowtest.Repo)
@@ -76,8 +73,6 @@ func TestAnUnsettledApprovalKeepsQueueAndStaleReadPrecedence(t *testing.T) {
 		}
 		return read.PullRequests[i].Facts != nil && slices.Contains(read.PullRequests[i].Facts.Unread, mergewindow.UnreadReviews)
 	}
-	// unsettle delivers a later approval of alice's at #1's head. Its event proves no write
-	// access, so #1's reviews are unread until a writers-only read returns it; no read runs here.
 	reviewID := 900
 	unsettle := func(when string) {
 		t.Helper()
@@ -101,8 +96,6 @@ func TestAnUnsettledApprovalKeepsQueueAndStaleReadPrecedence(t *testing.T) {
 		t.Fatalf("#1's run queued with its reviews unread = %+v, want success In the merge queue: #1 lands", run)
 	}
 
-	// The dequeue's refresh reads the writers' reviews, which settles the approval; a later one
-	// leaves them unread again.
 	h.Dequeue(1)
 	unsettle("dequeued")
 	if run := posted("dequeued, its reviews unread", one); run.Conclusion != "failure" || run.Title != "Not judged: the reviews of #1" {

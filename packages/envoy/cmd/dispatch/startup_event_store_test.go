@@ -79,8 +79,6 @@ func TestTheBootSnapshotReadsEachProjectAtItsOwnVisibilityEvent(t *testing.T) {
 	for _, project := range snapshot {
 		read[project.Project] = project
 	}
-	// keepsInFlight is the check of P's row: public, the visibility it had before the change in
-	// flight, at an id below that change's, so the change outranks it once it lands.
 	keepsInFlight := func(p telemetry.Visibility) error {
 		if p.Visibility != model.ProjectPublic || p.EventID >= uint64(x.ID) {
 			return fmt.Errorf("the snapshot reads P %q at event %d, want public at an id below its in-flight change's %d", p.Visibility, p.EventID, x.ID)
@@ -151,8 +149,6 @@ func TestTheBootSnapshotCarriesEachProjectsRepositories(t *testing.T) {
 	t.Logf("the snapshot's repositories: %v", read)
 }
 
-// setDefaultRepository sets project key's default repository to repo with the statement Dispatch's
-// PUT /api/v1/projects/{key}/default-repository runs (api's writeProjectDefaultRepository).
 func setDefaultRepository(t *testing.T, pool *store.Pool, key, repo string) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `
@@ -163,9 +159,6 @@ func setDefaultRepository(t *testing.T, pool *store.Pool, key, repo string) {
 	}
 }
 
-// createIssueNaming inserts issue key of project, numbered number, naming repo as its own
-// repository ("" for none), with the columns of the issue create's insert (api's createIssue) it
-// does not leave null. Each issue of one project takes its own number, which ranks it.
 func createIssueNaming(t *testing.T, pool *store.Pool, key, project string, number int, repo string) {
 	t.Helper()
 	var named *string
@@ -180,7 +173,6 @@ func createIssueNaming(t *testing.T, pool *store.Pool, key, project string, numb
 	}
 }
 
-// newestEventID is the newest event id a REPEATABLE READ transaction begun now sees.
 func newestEventID(t *testing.T, begin func(context.Context, pgx.TxOptions) (pgx.Tx, error)) int64 {
 	t.Helper()
 	ctx := context.Background()

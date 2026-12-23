@@ -29,8 +29,6 @@ func NewTie(paths []string) (Tie, error) {
 	return Tie{Paths: slices.Compact(slices.Sorted(slices.Values(paths))), Known: true}, nil
 }
 
-// tiePathsFault is the fault of paths that NewTie refuses, or nil. The entry of the derivation
-// refuses a known Tie by it too, since a known tie with no path would cover no change.
 func tiePathsFault(paths []string) error {
 	if len(paths) == 0 {
 		return errors.New("specgraph: a tie holds no path")
@@ -49,15 +47,6 @@ func tiePathsFault(paths []string) error {
 // commit that it does not hold.
 type CommitTies map[string]map[string]Tie
 
-// fault is the first fault of ties, by commit and then by check, that ReadCommitTies and the entry
-// of the derivation refuse, or nil: a commit or a check of no letter and no digit, which names none
-// (hasWord), as the reader refuses such a commit of a subject, so the tie of a check would be under
-// a name that no result reads and a carry would end nowhere; a commit whose map is nil, since a
-// commit where no tie is known has {} or no key; a known tie that NewTie refuses, since a known tie
-// with no path covers no change; and a tie that is not known and holds a path, which says two
-// things that cannot both be true, so a caller that wrote the paths and left Known out would read
-// as one with no tie (R18: "A tie that Dispatch cannot derive reads as unknown, not as none"). A
-// Tie{} is a tie that is not known.
 func (ties CommitTies) fault() error {
 	for _, commit := range slices.Sorted(maps.Keys(ties)) {
 		switch {
@@ -104,11 +93,6 @@ func ReadCommitTies(r io.Reader) (CommitTies, error) {
 	return ties, nil
 }
 
-// isRepoPath is whether path is a repository path: relative, with its parts separated by "/", and
-// none of them empty, "." or "..". So "", "./a", "/a", "a/" and "a//b" are none: no tie entry
-// covers such a path, and a tree of the history that held one would hold a change that no tie
-// covers. Git paths can hold "*" and "\", so a path of the history may; a tie entry may not
-// (isTieEntry). NewTie and the history of a scenario both read a path by it.
 func isRepoPath(path string) bool {
 	for part := range strings.SplitSeq(path, "/") {
 		if part == "" || part == "." || part == ".." {

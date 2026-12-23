@@ -52,8 +52,6 @@ func dispatchPodFixtures(t *testing.T) []dispatchPodFixture {
 		{"dispatch-listener-pod-with-service-identity.golden", "example-dispatch-listener", dispatchServiceIdentityArgs, 0},
 		{"dispatch-tailnet-pod.golden", "example-dispatch-tailnet", dispatchArgs, 0},
 		{"dispatch-tailnet-identity-pod.golden", "example-dispatch-tailnet", dispatchArgsWith(func(a *gcp.DispatchArgs) { useDispatchTailnetIdentity(a) }), 0},
-		// These enabled renders retain the retired inputs from ab9c434a and the seed-stat
-		// init container added on main; only the retired env entries may differ from step-off.
 		{"dispatch-pod-before-outside-removal.golden", "example-dispatch", dispatchArgs, 2},
 		{"dispatch-pod-before-passkey-removal.golden", "example-dispatch", dispatchArgs, 2},
 	}
@@ -61,8 +59,6 @@ func dispatchPodFixtures(t *testing.T) []dispatchPodFixture {
 
 func requireDispatchStepOffPodGoldens(t *testing.T, edit func(*gcp.DispatchArgs)) {
 	t.Helper()
-	// The retired env entries are each a plain name/value object followed by a comma. Drop
-	// only those bytes; parsing and re-encoding the historical goldens would hide other changes.
 	retired := regexp.MustCompile(`(?m)^          \{\n            "name": "DISPATCH_(SIGNIN_OUTSIDE|SIGNIN_PASSKEY|OUTSIDE_ORIGIN)",\n            "value": "[^"\n]*"\n          \},\n`)
 	covered := []string{filepath.Join("testdata", dispatchMigratePodGolden)}
 	for _, row := range dispatchPodFixtures(t) {
@@ -124,10 +120,6 @@ func TestConstructRefusesTheRemovedSignInInputs(t *testing.T) {
 	}
 }
 
-// dispatchServerSettingNames reads only the rows each feature declares through declareSettingGroup,
-// not other constants or strings in the source that could mention a variable which no setting reads.
-// A row names its variable with a string literal or with a string constant that one of the same
-// settings_*.go files declares, the only Go files of cmd/dispatch in this test's Bazel data.
 func dispatchServerSettingNames(t *testing.T) map[string]bool {
 	t.Helper()
 	paths, err := filepath.Glob("../../cmd/dispatch/settings_*.go")
@@ -280,8 +272,6 @@ func TestEveryDispatchVariableThePodRendersIsAServerSetting(t *testing.T) {
 				require.NotEmpty(t, seen, "the inventory found Dispatch settings in pods")
 				require.Equal(t, args.MergeWindowImage != "", seen["DISPATCH_MERGE_WINDOW_WORKER_URL"])
 				require.Equal(t, len(args.SignInWorkspaceDomains) > 0, seen["DISPATCH_SIGNIN_WORKSPACE_DOMAINS"])
-				// The list renders only beside the cancel App, which it needs; the App's three
-				// variables render whenever the App is set, list or no list.
 				require.Equal(t, len(args.MergeGroupCancels) > 0, seen["DISPATCH_MERGE_GROUP_CANCELS"])
 				for _, name := range []string{"DISPATCH_CANCEL_APP_CLIENT_ID", "DISPATCH_CANCEL_APP_ID", "DISPATCH_CANCEL_APP_PEM_B64"} {
 					require.Equal(t, args.CancelAppClientId != "", seen[name], name)
@@ -335,8 +325,6 @@ func TestTheMigrateStepRendersAJobOfTheAppPod(t *testing.T) {
 // alone it bounds.
 func TestTheMigrateDeadlineSetsTheJobsDeadlineAndItsWait(t *testing.T) {
 	t.Parallel()
-	// render is every registration of m by type and name, as its inputs and its custom timeouts,
-	// with the migrate Job's deadline and waits taken out once they are held to deadline and wait.
 	render := func(m *pulumitest.Mocks, deadline float64, wait time.Duration) map[string]string {
 		t.Helper()
 		rendered := map[string]string{}
@@ -370,7 +358,7 @@ func TestTheMigrateDeadlineSetsTheJobsDeadlineAndItsWait(t *testing.T) {
 	require.Equal(t, unset, render(runDispatchWithMigrateStep(t, deadline(300)), 300, 300*time.Second))
 	require.Equal(t, unset, render(runDispatchWithMigrateStep(t, deadline(120)), 120, 120*time.Second))
 	require.Equal(t, unset, render(runDispatchWithMigrateStep(t, deadline(150)), 150, 150*time.Second))
-	const ceiling = 9223372036 // math.MaxInt64 / int64(time.Second): the longest wait Pulumi reads
+	const ceiling = 9223372036
 	require.Equal(t, unset, render(runDispatchWithMigrateStep(t, deadline(ceiling)), ceiling, ceiling*time.Second))
 
 	for _, row := range []struct {

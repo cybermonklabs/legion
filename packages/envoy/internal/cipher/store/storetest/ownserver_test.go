@@ -82,13 +82,9 @@ func ownServer(t *testing.T) url.URL {
 	}
 	began := time.Now()
 	data := filepath.Join(t.TempDir(), "data")
-	// Every copy of the untouched directory has the cluster's one system identifier, which only
-	// replication reads, and none of these servers replicates, so each copy is a cluster of its own.
 	if err := os.CopyFS(data, os.DirFS(pristineData)); err != nil {
 		t.Fatalf("copy the test binary's untouched data directory %s: %v", pristineData, err)
 	}
-	// postgres refuses a data directory that others may enter or its group may write, and CopyFS
-	// makes each directory 0777 less the umask; 0700 is the mode initdb gives it.
 	if err := os.Chmod(data, 0o700); err != nil {
 		t.Fatalf("make the copy of the untouched data directory its owner's alone: %v", err)
 	}
@@ -97,15 +93,12 @@ func ownServer(t *testing.T) url.URL {
 	server := exec.Command(ownServerPostgres, "-D", data, "-p", port,
 		"-c", "listen_addresses=", "-c", "unix_socket_directories="+sockets, "-c", "fsync=off",
 		"-c", "pg_textsearch.compress_segments=off")
-	// One writer for both, so exec copies them through one pipe on one goroutine; it is read only
-	// once that goroutine is done, after the process has exited.
 	var output bytes.Buffer
 	server.Stdout, server.Stderr = &output, &output
 	if err := startServer(server); err != nil {
 		t.Fatalf("start %s: %v", ownServerPostgres, err)
 	}
 	started := time.Now()
-	// exited is closed once postgres has exited, with exit its Wait's answer.
 	exited := make(chan struct{})
 	var exit error
 	go func() {
@@ -125,10 +118,9 @@ func ownServer(t *testing.T) url.URL {
 		}
 	})
 	own := url.URL{
-		Scheme: "postgres",
-		User:   url.User("postgres"),
-		Path:   "/postgres",
-		// url.QueryEscape writes a space as a plus, which pgx, as libpq, reads as a plus.
+		Scheme:   "postgres",
+		User:     url.User("postgres"),
+		Path:     "/postgres",
 		RawQuery: "host=" + strings.ReplaceAll(url.QueryEscape(sockets), "+", "%20") + "&port=" + port,
 	}
 	raw := testdb.WithConnectDeadline(t, own.String())

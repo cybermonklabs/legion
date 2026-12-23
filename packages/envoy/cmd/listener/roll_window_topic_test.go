@@ -23,26 +23,13 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The rows here play a roll: this build's listener runs against the stream a deployment of this
-// build left, and a newer build's start adds a subject this build does not compile
-// (rollNewerSubject) while the listener runs.
 const (
-	// rollNewerSubject is the subject the newer build adds, and rollTopic a topic only it
-	// captures.
 	rollNewerSubject = "notifications.x.>"
 	rollTopic        = "notifications.x.roll"
-	// rollRereadGap is bus.streamSubjectsRereadGap, the least time between the end of one read
-	// of the deployed subjects a judgement makes and the start of the next.
-	rollRereadGap = 250 * time.Millisecond
-	// rollPull is how long a pull of a session's consumer waits for its messages.
-	rollPull = 300 * time.Millisecond
+	rollRereadGap    = 250 * time.Millisecond
+	rollPull         = 300 * time.Millisecond
 )
 
-// rollWindowRig is a listener's /v1 routes whose client dials dial (the server at url, or a relay
-// to it) and owns the stream a deployment of this build left there, which it leaves as it is, and
-// a raw JetStream context of the row's own on url, which plays the newer build and pulls the
-// session consumers as a session's relay does. options are the client's own, applied after its
-// one stream copy (bus.WithReplicas(1)).
 func rollWindowRig(t *testing.T, url, dial string, options ...bus.ConnectOption) (*sessionConsumerRig, natsgo.JetStreamContext) {
 	t.Helper()
 	if bus.StreamCaptures(rollTopic) {
@@ -64,8 +51,6 @@ func rollWindowRig(t *testing.T, url, dial string, options ...bus.ConnectOption)
 	return rig, js
 }
 
-// addStreamSubject plays the newer build's start: it adds subject to the stream. Its two requests
-// wait for their answers to the shared give-up (testnats.MaxWait), not nats.go's 5 s.
 func addStreamSubject(t *testing.T, js natsgo.JetStreamContext, subject string) {
 	t.Helper()
 	info, err := js.StreamInfo(bus.Stream, testnats.MaxWait(t))
@@ -79,7 +64,6 @@ func addStreamSubject(t *testing.T, js natsgo.JetStreamContext, subject string) 
 	}
 }
 
-// publishOn posts a publish of topic to handler and returns its answer.
 func publishOn(handler http.Handler, topic string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/messages/publish",
@@ -87,11 +71,6 @@ func publishOn(handler http.Handler, topic string) *httptest.ResponseRecorder {
 	return recorder
 }
 
-// requireStored fails the row unless the stream comes to hold a message on topic. The publish's
-// 200 says the server took it. In the roll window the route can send it over core NATS
-// (bus.Client.PublishTakesJetStream), confirmed by a flush alone, and the stream stores it just
-// after, so the row waits for the stored copy through the shared wait, which names the stream's
-// last answer when it gives up.
 func requireStored(t *testing.T, js natsgo.JetStreamContext, topic string) {
 	t.Helper()
 	testwait.Until(t, "the stream to hold the message published on "+topic, func() (string, bool) {
@@ -122,16 +101,12 @@ func TestAPublishOnATopicASubjectAddedInsideTheRereadGapCapturesIsNotRefused(t *
 	const uncaptured = "notifications.lxspec.probe.gap"
 	url := testnats.URL(t)
 	rereads := clocktest.New(time.Now())
-	// No periodic read of the subjects comes in the row (WithStreamSubjectsRefresh): one that
-	// started after the publish asked would answer it without the wait the row reads.
 	rig, js := rollWindowRig(t, url, url, bus.WithSubjectsRereadClock(rereads), bus.WithStreamSubjectsRefresh(24*time.Hour))
 	onStillClock(rig.deps, clocktest.New(time.Now()))
 	if ended := rig.deps.client.SubjectsRereadEnded(); !ended.IsZero() {
 		t.Fatalf("a read of the stream's subjects ended at %s before the row's first publish, on a reread clock that stands still: that publish would wait out a gap the clock never ends", ended)
 	}
 
-	// A publish of a topic no stream captures reads the subjects again, and is refused on that
-	// read: the read whose end the gap runs from (bus.Client.SubjectsRereadEnded).
 	if answer := publishOn(rig.mux, uncaptured); answer.Code != http.StatusBadRequest {
 		t.Fatalf("a publish on %s, which no stream captures, was answered %d %s, want 400", uncaptured, answer.Code, answer.Body.String())
 	}
@@ -147,8 +122,6 @@ func TestAPublishOnATopicASubjectAddedInsideTheRereadGapCapturesIsNotRefused(t *
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- publishOn(rig.mux, rollTopic) }()
 	gapEnd := read.Add(rollRereadGap)
-	// A publish answered before the gap ended did not wait out the gap, and can arm no wait any more,
-	// so the wait fails at once on it.
 	testwait.Until(t, "the publish to arm its wait out of the rest of the reread gap, to "+gapEnd.String(), func() ([]time.Time, bool) {
 		select {
 		case answer := <-answered:
@@ -267,8 +240,6 @@ func TestAPublishByAUserThatMayNotReadTheStreamIsJudgedOnTheSubjectsItHolds(t *t
 	}
 }
 
-// pullOnce sends one pull request to sessionID's consumer, as a session's relay does, acks what it
-// delivers, and returns the subjects of those messages.
 func pullOnce(t *testing.T, js natsgo.JetStreamContext, sessionID string) []string {
 	t.Helper()
 	name, ok := bus.SessionConsumerName(sessionID)
@@ -383,8 +354,6 @@ func TestATopicNoStreamCapturesIsKeptInTheRowAndTheFilterAndDeliversNothing(t *t
 		if want := []string{own, topic}; !slices.Equal(stored.Topics, want) {
 			t.Fatalf("registration %d stored %v, want %v: the topic no stream subject captures is kept", registration+1, stored.Topics, want)
 		}
-		// The filter carries every form of each subject (bus.SessionConsumerFilters), the kept topic
-		// among them.
 		if want := bus.SessionConsumerFilters([]string{own, topic}); !slices.Equal(rig.filters(t, sessionID), want) {
 			t.Fatalf("registration %d left the consumer of %s filtering on %v, want %v", registration+1, sessionID, rig.filters(t, sessionID), want)
 		}
@@ -421,8 +390,6 @@ func TestAStoppedRowKeepsAnUncapturedTopicAndWakesOnceASubjectCapturesIt(t *test
 
 	releaseFollowedSession(t, rig, sessionID, rollTopic)
 	reapFollowedSession(t, rig, sessionID)
-	// Not fatal: the wake below is asked for too, so a run whose reaper deleted the row also shows
-	// that no wake came.
 	row, held := rig.harness.registry.Cached(sessionID)
 	if !held || !row.Stopped || row.MachineID != "" || !slices.Equal(row.Topics, []string{rollTopic}) {
 		t.Errorf("past the grace the reaper left %s with row %+v (held %t), want a stopped row naming no listener and keeping %s, which no stream subject captures yet",
@@ -472,9 +439,6 @@ func TestAFollowedTopicWhoseSecondFormOnlyANewerSubjectCapturesKeepsBothFormsInT
 	if err != nil {
 		t.Fatalf("open the row's JetStream: %v", err)
 	}
-	// The older build's stream: this build's subjects but its issue subject, and the older one
-	// that captures the followed topic's first form alone, under a generation this build leaves as
-	// it is (deployNewerBuildsStream).
 	subjects := slices.DeleteFunc(bus.StreamCarriedSubjects(), func(subject string) bool {
 		return strings.HasPrefix(subject, "notifications.dispatch.")
 	})

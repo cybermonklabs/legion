@@ -38,8 +38,6 @@ func TestARegistrationWaitsForItsStoresToMoveBeforeItPlansAgain(t *testing.T) {
 	caches := listenerCaches(rig.harness.registry, rig.harness.sessions, nil, nil)
 	moveStores := make(chan struct{})
 	moved := make(chan error, 1)
-	// rewatched is set as the hook begins to move the stores, the only thing that moves them, so
-	// while it is unset both registries' handles are on the connection they were opened on.
 	var rewatched atomic.Bool
 	client.AddReconnectHook(func(ctx context.Context, conn *natsgo.Conn) error {
 		select {

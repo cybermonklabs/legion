@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/appendonly"
 )
 
-// storeMigrations is the directory of the store's migrations, from the repository's root.
 const storeMigrations = "packages/envoy/internal/dispatch/store/migrations"
 
 // TestNoMigrationDeletesANodeOrATuple holds the store's migrations to append-only (R1). Since the
@@ -46,8 +45,6 @@ func TestNoMigrationDeletesANodeOrATuple(t *testing.T) {
 	t.Logf("the scan read %d migrations under %s: %d delete a node or a tuple", migrations, storeMigrations, len(removals))
 }
 
-// requireTheScanFindsWhatItShould runs the scan over statements whose answers are known, so a
-// scan that stopped seeing a removal fails here rather than passing the migrations.
 func requireTheScanFindsWhatItShould(t *testing.T) {
 	t.Helper()
 	for _, statement := range []struct {
@@ -64,11 +61,7 @@ func requireTheScanFindsWhatItShould(t *testing.T) {
 		{"insert into graph_tuples (kind) values ('a')", ""},
 		{"update graph_nodes set state = 'gone'", ""},
 		{"-- delete from graph_nodes", ""},
-		// A -- comment ends at a carriage return, as Postgres's scan.l ends it, so the delete after
-		// one is a statement.
 		{"select 1 -- c\rdelete from graph_nodes", "delete from graph_nodes"},
-		// A dollar quote's tag takes bytes 0x80-0xff, so the -- between its two tags is inside its
-		// body and comments out nothing after the closing tag.
 		{"select $é$ -- $é$; delete from graph_tuples", "delete from graph_tuples"},
 		{`delete from "Graph_Nodes"`, ""},
 	} {
@@ -86,17 +79,12 @@ func requireTheScanFindsWhatItShould(t *testing.T) {
 	}
 }
 
-// storeRemoval is one statement found that takes rows out of the store: the file, from the
-// repository's root, the line its verb is on, and the clause as the scan read it.
 type storeRemoval struct {
 	path   string
 	line   int
 	clause string
 }
 
-// migrationRemovals reads the text of every migration of the store, answering each statement
-// that takes rows out of the store, in the order of their files and lines, and how many
-// migrations it read.
 func migrationRemovals(t *testing.T, root string) ([]storeRemoval, int) {
 	t.Helper()
 	read := 0
@@ -128,11 +116,6 @@ func migrationRemovals(t *testing.T, root string) ([]storeRemoval, int) {
 	}), read
 }
 
-// goWorkRoot is the repository's root: the directory holding go.work, found by climbing out of
-// this package's directory, where go test runs the test. It reads go.work and not .git or .jj,
-// because under Bazel the test runs in its runfiles tree, which holds go.work (the target
-// declares //:go_work) and no version-control directory. The root's go.work is the only one
-// above this package: packages/envoy has none of its own.
 func goWorkRoot(t *testing.T) string {
 	t.Helper()
 	here, err := filepath.Abs(".")
@@ -151,7 +134,6 @@ func goWorkRoot(t *testing.T) string {
 	}
 }
 
-// repositoryPath is path from root, with forward slashes, as a failure names it.
 func repositoryPath(root, path string) (string, error) {
 	relative, err := filepath.Rel(root, path)
 	if err != nil {

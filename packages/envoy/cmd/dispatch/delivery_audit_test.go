@@ -15,7 +15,6 @@ import (
 // cannot reach exits 1 with no password in what it prints. No database is needed.
 func TestDeliveryAuditAnswersHelpAndRefusesBadArguments(t *testing.T) {
 	t.Parallel()
-	// marker is the URL's password: an unreachable database's error must not print it.
 	const marker = "audit-7f3c-marker"
 	dsn := url.URL{Scheme: "postgres", User: url.UserPassword("audit", marker), Host: "127.0.0.1:1", Path: "/none", RawQuery: "sslmode=disable&connect_timeout=1"}
 	unreachable := map[string]string{"DATABASE_URL": dsn.String()}

@@ -14,12 +14,10 @@ func TestAStartRefusedForAHostPortInUseIsTriedAgain(t *testing.T) {
 	inUse := errors.New("generic container: start container: container start: Error response from daemon: failed to set up container networking: driver failed programming external connectivity on endpoint friendly_black (1cff24f3725c4c709598a2bef2636d4d568327235a091ee68f4dba163c4812af): failed to bind host port for 0.0.0.0::10.211.0.4:4195/tcp: address already in use")
 	noImage := errors.New("generic container: create container: Error response from daemon: No such image: ghcr.io/cybermonklabs/legion/ci:connect-4.123.0-ab320197")
 	for _, c := range []struct {
-		name string
-		// errs is each start's error in turn; a start past the last succeeds.
+		name       string
 		errs       []error
 		wantStarts int
-		// wantErr is the error the starts answer, nil where one succeeds.
-		wantErr error
+		wantErr    error
 	}{
 		{name: "in use once, then started", errs: []error{inUse}, wantStarts: 2},
 		{name: "in use on every start", errs: []error{inUse, inUse, inUse, inUse}, wantStarts: 3, wantErr: inUse},

@@ -74,9 +74,6 @@ func TestReadRefusesADirectoryInsideDir(t *testing.T) {
 	}
 }
 
-// history makes a repository that serves partial clones and whose base commit holds fileCount
-// files under migrations/, each rewritten by the commit after it, so a clone checked out at
-// neither holds none of the base's blobs. It answers the repository and the base.
 func history(t *testing.T) (string, string) {
 	t.Helper()
 	for _, entry := range os.Environ() {
@@ -127,9 +124,6 @@ func assertBaseFiles(t *testing.T, files fstest.MapFS) {
 	}
 }
 
-// partialClone clones src over file:// with no blobs and no checkout, so the clone lacks every
-// blob of src, as CI's checkout lacks each blob of an older commit that its own commit does not
-// hold.
 func partialClone(t *testing.T, src string) string {
 	t.Helper()
 	clone := filepath.Join(t.TempDir(), "clone")
@@ -137,8 +131,6 @@ func partialClone(t *testing.T, src string) string {
 	return clone
 }
 
-// fetches counts the fetches the repository made from its promisor remote: git keeps the pack
-// of each such fetch with a .promisor file beside it, the clone's own fetch among them.
 func fetches(t *testing.T, repository string) int {
 	t.Helper()
 	promisors, err := filepath.Glob(filepath.Join(repository, ".git", "objects", "pack", "*.promisor"))
@@ -153,7 +145,6 @@ func commit(t *testing.T, repository, message string) {
 	gitIn(t, repository, "-c", "user.name=gitfs", "-c", "user.email=gitfs@example.test", "commit", "-q", "-m", message)
 }
 
-// gitIn runs git with args in dir and answers its standard output, trimmed.
 func gitIn(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	var stderr bytes.Buffer

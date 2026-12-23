@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 )
 
-// precisionTolerance is how far apart a stored row read at a moment and the computation at that
-// moment may stand: a ten-thousandth of an hour, what R2 holds a read to, and 1e-9 beside it, so
-// floating-point noise in the sum of a value and its rate times the hours fails no run.
 const precisionTolerance = 1e-4 + 1e-9
 
 // TestAStoredRowGrownToAMomentIsTheComputationAtThatMomentToATenThousandthOfAnHour: a pass writes

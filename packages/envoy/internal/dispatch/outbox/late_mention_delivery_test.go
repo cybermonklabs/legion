@@ -117,8 +117,6 @@ func TestAMentionThatSettlesBeforeItsCommentsBatchIsRecordedOnce(t *testing.T) {
 // part_of its role and nothing else.
 func TestALateMentionOfASessionThatClaimedARoleGivesItNoPageOfItsOwn(t *testing.T) {
 	t.Parallel()
-	// The holder is the session recordingPublisher acknowledges a role forward to, so the routed
-	// message is published and its record written like any other.
 	const role, holder = "late-mention-role", roleHolder
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -130,8 +128,6 @@ func TestALateMentionOfASessionThatClaimedARoleGivesItNoPageOfItsOwn(t *testing.
 	`, "role:"+role); err != nil {
 		t.Fatalf("create issue T-2: %v", err)
 	}
-	// The claim store names the session and its record was written now, so every resolution of
-	// the role reads it live and holding.
 	claim := liveClaim(holder)
 	outbox := holding(t, Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker,
 		RoleClaims: claim, Sessions: claim})
@@ -172,12 +168,6 @@ func TestALateMentionOfASessionThatClaimedARoleGivesItNoPageOfItsOwn(t *testing.
 	}
 }
 
-// settleMention settles the pending attempt of commentID's mention of session as the API's sender
-// settles it once its send is answered (api's completeCommentDelivery and settleDeliveryAttempt):
-// in one transaction, under the comment's owner lock, the row is set sent, or failed with
-// failure when that is not empty; the attempt's comment.delivery receipt is appended; and the
-// session a sent attempt reached is made a node under that receipt (graphstore.QueueReached). It
-// returns the receipt.
 func settleMention(t *testing.T, database *store.Store, broker *events.Broker, commentID, session string, actor model.Actor, failure string) model.Event {
 	t.Helper()
 	ctx := context.Background()
@@ -221,10 +211,6 @@ func settleMention(t *testing.T, database *store.Store, broker *events.Broker, c
 	return appended
 }
 
-// requireMentionRecorded fails unless the store holds what a mention of commentID delivered to a
-// session that claimed no role states, each fact once and every tuple and the page caused by the
-// receipt cause: the comment's delivered_to tuple into the session, the session's node, the
-// session's own page, and that page's part_of the session, with the session part of no role.
 func requireMentionRecorded(t *testing.T, database *store.Store, commentID, session string, cause int64) {
 	t.Helper()
 	requireDeliveredOnce(t, database, commentID, session, cause)
@@ -243,8 +229,6 @@ func requireMentionRecorded(t *testing.T, database *store.Store, commentID, sess
 	}
 }
 
-// requireDeliveredOnce fails unless the comment's one delivered_to tuple is into session, written
-// by the outbox and caused by the receipt cause.
 func requireDeliveredOnce(t *testing.T, database *store.Store, commentID, session string, cause int64) {
 	t.Helper()
 	delivered := history(t, database, graphstore.KindComment, commentID, graphstore.TupleDeliveredTo)
@@ -255,7 +239,6 @@ func requireDeliveredOnce(t *testing.T, database *store.Store, commentID, sessio
 	}
 }
 
-// history is every tuple of one node under one kind, in the order the log holds them.
 func history(t *testing.T, database *store.Store, fromKind, fromID, kind string) []graphstore.Tuple {
 	t.Helper()
 	tuples, err := graphstore.History(context.Background(), database.Pool, fromKind, fromID, kind)
@@ -265,7 +248,6 @@ func history(t *testing.T, database *store.Store, fromKind, fromID, kind string)
 	return tuples
 }
 
-// requireLiveNode fails unless the store holds the node live, and returns it.
 func requireLiveNode(t *testing.T, database *store.Store, kind, id string) graphstore.Node {
 	t.Helper()
 	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, kind, id)
@@ -278,7 +260,6 @@ func requireLiveNode(t *testing.T, database *store.Store, kind, id string) graph
 	return node
 }
 
-// requireNoNode fails if the store holds the node.
 func requireNoNode(t *testing.T, database *store.Store, kind, id string) {
 	t.Helper()
 	if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, kind, id); err != nil || held {
@@ -286,7 +267,6 @@ func requireNoNode(t *testing.T, database *store.Store, kind, id string) {
 	}
 }
 
-// storeRows counts every node and every tuple the store holds.
 func storeRows(t *testing.T, database *store.Store) (nodes, tuples int) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `

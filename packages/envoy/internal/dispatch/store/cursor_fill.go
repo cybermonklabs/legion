@@ -28,48 +28,21 @@ import (
 // batch, share the remaining cursor range without repeating work, and stop as soon as done reads
 // true.
 type CursorFill struct {
-	// name is what every line and error calls the fill, before the word "fill": the projection's
-	// table, or "priority_members fields" for the fill of the fields priority_members stores; table
-	// is the progress row's table; article is the one the name takes in an error ("a
-	// priority_members fill batch", "an issue_resolved fill batch").
-	name, table, article string
-	// gone is the sentinel every read of the progress row wraps an absent row or table in
-	// (progressRowGone).
-	gone error
-	// recompute writes the fill's rows for $1, a batch of issue keys, and nothing below them: the
-	// projection's recompute, or the update of the fields priority_members stores from each row's
-	// issue.
-	recompute string
-	// last is the statement the batch that finds no issue left runs before it records the fill
-	// done, under the same lock and in the same transaction, so a read that reads the fill done
-	// reads what it left; none where empty.
-	last string
-	// The pass's five log lines.
+	name, table, article                                           string
+	gone                                                           error
+	recompute                                                      string
+	last                                                           string
 	beganLine, waitingLine, fillingLine, finishedLine, nothingLine string
-	// batchSize is how many issues one batch recomputes, and progressEvery how often a running pass
-	// logs where it has got to: the fill's batch constant and cursorFillProgressEvery. A test makes
-	// the pass of a copy with both smaller, to see a pass of several batches and its progress lines
-	// over a small fixture.
-	batchSize     int
-	progressEvery time.Duration
+	batchSize                                                      int
+	progressEvery                                                  time.Duration
 }
 
-// cursorFillProgressEvery is how often a running fill logs where it has got to.
 const cursorFillProgressEvery = 30 * time.Second
 
-// cursorFillXidPoll is how often a fill checks whether every transaction older than its progress
-// row's migration has ended before running its first batch.
 const cursorFillXidPoll = 50 * time.Millisecond
 
-// lockPriorityMembersQuery takes, exclusive, the one transaction-scoped advisory lock shared by the
-// triggers of priority_members and issue_resolved and by every boot fill's batches, so a batch runs
-// after every writer that held the lock before it and beside none. The lock comment in
-// migrations/20261206010101_priority_members_fields_trigger.up.sql says which writer takes it in
-// which mode. Migration 20261203101732's priority_members_lock spells the key, which both
-// recompute functions take through the same function.
 const lockPriorityMembersQuery = `select public.priority_members_lock()`
 
-// fillNextKeysQuery reads the next keyset page of issues above the cursor.
 const fillNextKeysQuery = `
 	select key
 	from issues
@@ -87,8 +60,6 @@ func (f *CursorFill) Table() string { return f.table }
 // read: the row absent from its table, or the table absent from the database.
 func (f *CursorFill) Gone() error { return f.gone }
 
-// cursorQuery locks the progress row for the length of one batch transaction, after
-// lockPriorityMembersQuery.
 func (f *CursorFill) cursorQuery() string {
 	return `select cursor, done from ` + f.table + ` for update`
 }
@@ -140,10 +111,6 @@ func (f *CursorFill) Run(ctx context.Context, s *Store) (int64, error) {
 	}
 }
 
-// waitForMigrationXid waits until every transaction with an xid at or below the progress row's
-// migration_xid has ended (pg_snapshot_xmin(pg_current_snapshot()) > migration_xid), or until
-// another process records done = true. It answers the cursor its last read of the row found, which
-// is where the first batch starts unless another process's batch moves it first.
 func (f *CursorFill) waitForMigrationXid(ctx context.Context, s *Store) (cursor string, alreadyDone bool, err error) {
 	loggedWait := false
 	for {
@@ -171,10 +138,6 @@ func (f *CursorFill) waitForMigrationXid(ctx context.Context, s *Store) (cursor 
 	}
 }
 
-// batch runs one batch of f.batchSize issues in a short transaction on the shared pool and commits
-// it, answering how many issues it recomputed and whether the fill is finished. The batch that
-// finds no issue left runs the fill's last statement, where it has one, in the transaction that
-// records the fill done.
 func (f *CursorFill) batch(ctx context.Context, s *Store) (int64, bool, error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)

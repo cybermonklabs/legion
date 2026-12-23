@@ -594,8 +594,6 @@ func TestAGroupNotReadForTwoHoursAdmitsNobody(t *testing.T) {
 	if got := r.reader.GroupsOf(member); !slices.Equal(got, []string{reviewers}) {
 		t.Fatalf("GroupsOf(%s) = %v, want only %s, the group read since", member, got, reviewers)
 	}
-	// A member's grants list reads every group whose last good read lists them, however old: the
-	// stale group stays on it, as its member may still revoke the group's grants.
 	if got := r.reader.GroupsListing(member); !slices.Equal(got, []string{approvers, reviewers}) {
 		t.Fatalf("GroupsListing(%s) = %v, want [%s %s], the stale group included", member, got, approvers, reviewers)
 	}
@@ -836,8 +834,6 @@ func TestTheReadFollowsEveryPage(t *testing.T) {
 		}
 	}
 
-	// The group is now its first three people, two pages; the second page fails, so a read that
-	// kept the pages it read would hold a and b alone.
 	r.directory.set(func(d *directory) {
 		d.groups[approvers] = everyone[:3]
 		d.refuse = func(_, pageToken string) *refusal {

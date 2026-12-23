@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// detachContextEntry reports the first wait (Done) or flush (Deadline) a Detach
-// reaches. flushWithin's child context (context.WithDeadline) reads the parent's
-// Deadline before its Done, so a Detach that begins its flush reports Deadline.
 type detachContextEntry struct {
 	context.Context
 	once    sync.Once
@@ -161,7 +158,6 @@ func TestAConcurrentDetachThatEndsLastAnswersTheOutcomeAlreadyRecorded(t *testin
 	resume := make(chan struct{})
 	letFirstGo := sync.OnceFunc(func() { close(resume) })
 	t.Cleanup(letFirstGo)
-	// The first flush to end takes the one hold; every later flush passes.
 	hold := make(chan struct{}, 1)
 	hold <- struct{}{}
 	pull.flushEnded = func(end SessionPullFlushEnd) {
@@ -186,8 +182,6 @@ func TestAConcurrentDetachThatEndsLastAnswersTheOutcomeAlreadyRecorded(t *testin
 		t.Fatalf("the second Detach returned %v while the first was held; want the drain it confirmed to end with nil", err)
 	}
 
-	// Without its closed handler the client starts no recovery (onClosed), which would dial a
-	// replacement, so the close is the row's only connection event.
 	conn := pull.watch.conn
 	conn.SetClosedHandler(nil)
 	conn.Close()

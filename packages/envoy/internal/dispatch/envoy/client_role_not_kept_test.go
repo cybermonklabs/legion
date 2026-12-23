@@ -37,7 +37,6 @@ func TestSendReadsARoleSendThatKeptNothingByItsCode(t *testing.T) {
 				_, _ = w.Write([]byte(row.body))
 			}))
 			defer listener.Close()
-			// A send for a role is made on Dispatch's own identity alone (Client.Send).
 			path := filepath.Join(t.TempDir(), "listener-account-token")
 			writeAccountToken(t, path, accountToken(t, "system:serviceaccount:dispatch:example-dispatch", time.Now().Add(time.Hour)))
 			_, err := New(listener.URL, WithAccountTokenFile(path), WithCallDeadline(clock.DeadlineAt(testwait.GiveUpAt(t)))).Send(context.Background(), SendInput{

@@ -416,9 +416,6 @@ func TestARowWaitingOnAnotherRowsQuestionHoldsNoSlot(t *testing.T) {
 	clock, cancel := context.WithTimeout(t.Context(), listOwnRowsBound)
 	defer cancel()
 	list := withAccessMemo(clock)
-	// The hook drops a signal it has no room for rather than block: once the clock ends, the rows
-	// that find the question cut short each join again as they ask afresh, more often than any
-	// buffer counts, and a blocked hook would hold its row, and this test, for good.
 	joined := make(chan struct{}, 32)
 	listMemo(t, list).joined = func() {
 		select {
@@ -713,9 +710,6 @@ func TestAReadThatPanicsFailsItsRowClosedAndTheListGoesOn(t *testing.T) {
 		})
 	}
 
-	// privatePod is a pod of a service whose account an operator's entry maps to PRIV for insider
-	// (BROKER_EXCHANGE_ACCOUNTS), as TestAPrivateProjectsPodRequestIsDecidedListedAndShownOnlyToItsPeople
-	// makes it: its requests and grants are PRIV's.
 	privatePod := func(t *testing.T, m *Machine) (string, *ecdsa.PrivateKey) {
 		t.Helper()
 		set, err := kubernetesPolicy([]kubernetes.AccountEntry{{Account: fixtureSubject, Project: privProject, Person: insider}})

@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The commits these tests name: a merge commit of each pull request and its final head, 40 hex
-// each, so every one is a commit a row can hold.
 const (
 	mergeOfFive  = "5555555555555555555555555555555555555555"
 	mergeOfSix   = "6666666666666666666666666666666666666666"
@@ -30,7 +28,6 @@ const (
 	headOfTen    = "fafafafafafafafafafafafafafafafafafafafa"
 )
 
-// mergeTestTime reads an RFC 3339 time a test writes as a literal.
 func mergeTestTime(t *testing.T, value string) time.Time {
 	t.Helper()
 	at, err := time.Parse(time.RFC3339, value)
@@ -40,8 +37,6 @@ func mergeTestTime(t *testing.T, value string) time.Time {
 	return at
 }
 
-// storedMerge is what a row holds of its merge, as a test reads it: the title too, so a test can
-// tell that a later write applied at all.
 type storedMerge struct {
 	title          string
 	mergeCommitSHA string
@@ -59,7 +54,6 @@ func readMerge(t *testing.T, ctx context.Context, pool *store.Pool, repo string,
 	return merge
 }
 
-// numbersOf is the pull request numbers of merged, in its order, which is what a failure names.
 func numbersOf(merged []MergedPullRequest) []int {
 	numbers := make([]int, len(merged))
 	for i, pull := range merged {
@@ -114,8 +108,6 @@ func TestAMergedHeadRowKeepsItsMergeCommitAndItsTime(t *testing.T) {
 	}
 }
 
-// pullRequestWebhook is the body GitHub posts for one `pull_request` event of acme/widgets: a
-// merged pull request of issue's branch, carrying its merge commit and the time it merged.
 func pullRequestWebhook(issue, action string, number int, head, base, mergeCommit, mergedAt, updatedAt string) map[string]any {
 	return map[string]any{
 		"action":     action,
@@ -134,8 +126,6 @@ func pullRequestWebhook(issue, action string, number int, head, base, mergeCommi
 	}
 }
 
-// envelopePayload is the payload the listener's normalizer makes of a GitHub webhook body, as
-// the intake decodes it from the envelope it publishes.
 func envelopePayload(t *testing.T, body map[string]any) map[string]string {
 	t.Helper()
 	envelope := contracts.GithubEnvelope(contracts.GithubEnvelopeInput{
@@ -231,7 +221,6 @@ func TestTheReconcileOffersEachMergedRowOnceForItsTime(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("store #%d: %v", number, err)
 		}
-		// The rule the release before this one stamped every row it read with.
 		if _, err := pool.Exec(ctx, `
 			update pull_request_heads set attribution_rule = 2 where repo = 'acme/widgets' and number = $1
 		`, number); err != nil {
@@ -450,8 +439,6 @@ func TestTheLinkedMergeIsTheNewestLinkedPullRequestsMerge(t *testing.T) {
 			t.Fatalf("store acme/tools#%d: %v", number, err)
 		}
 	}
-	// #10 merged first and was edited last, so the order by event_at and the order by number
-	// both answer #10.
 	write(10, headOfSix, "release", mergeOfSix, "2026-03-01T10:00:00Z", "2026-03-03T10:00:00Z")
 	write(9, headOfFive, "main", mergeOfFive, "2026-03-02T10:00:00Z", "2026-03-02T10:00:00Z")
 
@@ -510,8 +497,6 @@ func TestTheMergeRankNamesTheNewestMergeInTheIssueAndInEachRepository(t *testing
 	if len(heads) != 5 {
 		t.Fatalf("HeadsAttributedTo(%s) = %+v, want the five pull requests stored for it", issue, heads)
 	}
-	// newest names the merged head of the lowest MergeRank of each group: "" for the whole issue,
-	// and each repository under its lower-cased name.
 	newest, rank := map[string]string{}, map[string]int{}
 	for _, head := range heads {
 		if head.Open {

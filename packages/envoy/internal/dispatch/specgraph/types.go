@@ -21,17 +21,13 @@ const (
 )
 
 type Statement struct {
-	ID string
-	// Text is its text, the lines of its document's text joined with "\n".
-	Text string
-	Kind Kind
-	// Parent is the statement it sits under, "" at the top level.
+	ID     string
+	Text   string
+	Kind   Kind
 	Parent string
-	// Serves is the statements it supports (R5), sorted and unique.
 	Serves []string
-	// About is the components and interfaces it is about (R16), sorted and unique.
-	About []string
-	Pos   Position
+	About  []string
+	Pos    Position
 }
 
 type Subject string
@@ -57,18 +53,14 @@ type Test struct {
 }
 
 type Check struct {
-	ID string
-	// Serves holds the id of the one statement the check sits under; the schema refuses a value
-	// that is not one id, such as two ids joined by a space.
+	ID                                   string
 	Serves                               string
 	Claim, ProcedureText, FailingExample string
 	Subject                              Subject
 	Procedure                            Procedure
-	// Test is non-nil exactly when the document holds a test part.
-	Test *Test
-	// TimeLimit is how long a result of the check counts (R9); 0 is no time limit.
-	TimeLimit time.Duration
-	Pos       Position
+	Test                                 *Test
+	TimeLimit                            time.Duration
+	Pos                                  Position
 }
 
 // Component is a component node (R15). An interface is a component with Interface set, which
@@ -76,9 +68,8 @@ type Check struct {
 type Component struct {
 	ID, Name, Purpose, Parent string
 	Interface                 bool
-	// Joins is the components an interface joins, sorted and unique.
-	Joins []string
-	Pos   Position
+	Joins                     []string
+	Pos                       Position
 }
 
 // Term is a term node: a noun of the system and its definition of one sentence (R50).
@@ -102,10 +93,8 @@ type Node interface {
 	NodeID() string
 	NodePos() Position
 	KindName() string
-	// WithPos is the node at pos, so that WithPos(Position{}) compares two nodes by their data.
 	WithPos(pos Position) Node
 	Digest() string
-	// Print writes the node as its YAML document, which Parse reads back as the node.
 	Print() (string, error)
 	file() (any, *nodePrinter)
 	addTo(t *Tree)

@@ -15,21 +15,12 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 )
 
-// urlDSN is a postgres URL with the user legion and password, built from parts, so no source line
-// holds a URL with userinfo and its "@".
 func urlDSN(password string) string {
 	return "postgres://legion:" + password + "@" + "db.invalid:5432/legion"
 }
 
-// madeUp are the parts of the made-up passwords below; no refusal and no connect error of a DSN
-// that spills holds any of them.
 var madeUp = []string{"madeuphead", "zqtail", "48213", "db.invalid"}
 
-// spilled are DSNs whose made-up password leaves part of itself after pgx's user part, each named
-// by its shape: the "@" shapes leave the password's tail in the host list, the database or the
-// query, the "/" shapes end pgx's search for the userinfo before the password's "@". The round-8
-// shapes (`@…/` and after) passed the rule before it read every "@" after the user part, which cut
-// the host list at the first "/" or "?" and read nothing after it once a userinfo was there.
 var spilled = map[string]string{
 	"@":              urlDSN("madeuphead0123@zqtail0123"),
 	"/ after digits": urlDSN("48213579/zqtail0123"),
@@ -174,18 +165,6 @@ func TestEveryHostFormPgxTakesIsKept(t *testing.T) {
 	}
 }
 
-// printedShapes are DSNs Postgres or pgx prints with their made-up password, each with the start
-// of the refusal that names it. A value that names the postgres scheme but that pgx reads as no
-// URL (upper or mixed case, a space before it, or no "//"), and any value with a key no keyword or
-// parameter name has (a misspelt scheme, a SQLAlchemy or JDBC URL, a BOM before the scheme, a key
-// holding a space), pgx reads up to its first "=" as one keyword, sends that name to the server as
-// a parameter's, and a server that admits the client answers `invalid configuration parameter name
-// "<the URL>"`. A user, a database, a host or a hostaddr, in a keyword DSN or a URL's user info,
-// path or query, pgx names in its connect error, and the server echoes the user and the database:
-// one holding "://" anywhere (whatever stands before the scheme: a space, punctuation, `jdbc:`),
-// a user holding a ":", a database holding an "@", and a host or hostaddr holding an "@", an "="
-// or a ":" outside an IP address. Each DSN that names host=127.0.0.1 port=1, or 127.0.0.1:1 in a
-// URL, is pointed at the echo server by its port.
 var printedShapes = map[string]struct{ dsn, want string }{
 	"an upper-case scheme":                             {"POSTGRES://legion:madeuphead0123" + "@" + "db.invalid:5432/legion?sslmode=require", "it names the postgres scheme"},
 	"a mixed-case scheme":                              {"Postgresql://legion:madeuphead0123" + "@" + "db.invalid/legion?sslmode=require", "it names the postgres scheme"},
@@ -292,11 +271,6 @@ const (
 	databaseWords       = "its database name holds an \"@\""
 )
 
-// maskedShapes are keyword DSNs Refusal keeps, since every key and value is a keyword DSN's, whose
-// password ConnectError masks wherever pgx or the server prints it: a user missing the space
-// before password= (pgx reads it as the user, so the password it parsed is empty), with the
-// password quoted, or holding a quote, two quotes in a row, a backtick, or a space pgx read from
-// a backslash before it.
 var maskedShapes = map[string]string{
 	"a missing space before password=":    "host=127.0.0.1 port=1 user=apppassword=madeuphead0123 dbname=app",
 	"a quoted password after a user":      "host=127.0.0.1 port=1 user=apppassword='" + "madeuphead0123' dbname=app",
@@ -332,20 +306,10 @@ func TestRefusalRefusesEachShapePostgresWouldPrint(t *testing.T) {
 	}
 }
 
-// echoUser is the one role the echo server knows.
 const echoUser = "legion"
 
-// serverParameterName is the shape of a parameter name a Postgres server knows: a custom setting's
-// takes "$" after its first character.
 var serverParameterName = regexp.MustCompile(`^[a-z_][a-z0-9_.$]*$`)
 
-// echoServer is a Postgres server for these rows, on a port of this machine: it admits every
-// client without a password, as a trust-auth server does, and answers each startup with the FATAL
-// error such a server gives, the text it echoes: `invalid configuration parameter name "<name>"`
-// for a parameter no server has, `role "<user>" does not exist` for a user other than echoUser,
-// `invalid value for parameter "DateStyle": "<value>"` for a datestyle that names no date style,
-// given as a setting of its own or as `-c datestyle=<value>` in options, and `database
-// "<database>" does not exist` otherwise. It declines TLS and GSS encryption.
 func echoServer(t *testing.T) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -366,7 +330,6 @@ func echoServer(t *testing.T) string {
 	return port
 }
 
-// serveEcho answers one client's startup as echoServer does.
 func serveEcho(conn net.Conn) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
@@ -389,7 +352,6 @@ func serveEcho(conn net.Conn) {
 	}
 }
 
-// echoOf is the FATAL error echoServer answers a startup's parameters with.
 func echoOf(parameters map[string]string) *pgproto3.ErrorResponse {
 	fatal := func(code, message string) *pgproto3.ErrorResponse {
 		return &pgproto3.ErrorResponse{Severity: "FATAL", SeverityUnlocalized: "FATAL", Code: code, Message: message}
@@ -411,15 +373,10 @@ func echoOf(parameters map[string]string) *pgproto3.ErrorResponse {
 	return fatal("3D000", "database \""+parameters["database"]+"\" does not exist")
 }
 
-// dateStyle is the shape of a DateStyle a server takes: words such as ISO and MDY, with commas.
 var dateStyle = regexp.MustCompile(`^[A-Za-z, ]+$`)
 
-// timeoutValue is the shape of a statement_timeout a server takes: a number and maybe a unit.
 var timeoutValue = regexp.MustCompile(`^[0-9]+ *[a-z]*$`)
 
-// startupSetting is the value a startup sets for name, as a parameter of its own or as `-c
-// name=<value>` (or `-cname=<value>`) among its options, which the server splits at spaces a
-// backslash does not take (pg_split_opts), and whether it sets one.
 func startupSetting(parameters map[string]string, name string) (string, bool) {
 	if value, ok := parameters[name]; ok {
 		return value, true
@@ -437,8 +394,6 @@ func startupSetting(parameters map[string]string, name string) (string, bool) {
 	return "", false
 }
 
-// optionWords is options split as the server's pg_split_opts splits it: at spaces, a backslash
-// taking the next character into the word.
 func optionWords(options string) []string {
 	var words []string
 	var word strings.Builder
@@ -465,20 +420,14 @@ func optionWords(options string) []string {
 	return words
 }
 
-// leaked reports whether text holds part of a made-up password of these rows.
 func leaked(text string) bool {
 	return strings.Contains(text, "uphead0123") || strings.Contains(text, "zqtailtwo")
 }
 
-// noServerWord is true for the shapes no server sees: a host or hostaddr pgx cannot use, and a
-// password of two words pgx refuses to parse; pgx never sends hostaddr, so no server prints it
-// either. The JDBC URL's password stands in the value of its misspelt key, which no server
-// echoes, so it is refused for the key alone.
 func noServerWord(name, want string) bool {
 	return want == hostWords || name == "a password of two words" || name == "jdbc:postgresql://"
 }
 
-// atPort points dsn, a row's, at port: `port=1` of a keyword DSN, `127.0.0.1:1/` of a URL.
 func atPort(dsn, port string) string {
 	dsn = strings.Replace(dsn, "port=1 ", "port="+port+" ", 1)
 	return strings.Replace(dsn, "127.0.0.1:1/", "127.0.0.1:"+port+"/", 1)
@@ -698,8 +647,6 @@ func TestADatabaseNameHoldingAnAtIsRefusedWrittenEitherWay(t *testing.T) {
 	}
 }
 
-// pgURLCorpus is the libpq split's corpus, which the Dispatch e2e (TypeScript), the shell and the
-// search-measure (Python) splits share: each case checked against libpq's own PQconninfoParse.
 type pgURLCorpus struct {
 	Accepted []struct {
 		URL          string `json:"url"`
@@ -711,15 +658,11 @@ type pgURLCorpus struct {
 	} `json:"refused"`
 }
 
-// spillFaults are the corpus's faults of a URL part of whose credential stands in the address.
 var spillFaults = map[string]bool{
 	"a host holds a raw @":                    true,
 	"an @ sits between the first / and the ?": true,
 }
 
-// queryValueAt names the corpus's accepted URLs holding an unencoded "@" in a query value, which
-// Refusal refuses by design (TestRefusalRefusesAnAtInAQueryValueAndPercent40LoadsIt).
-// The corpus holds none today.
 var queryValueAt = map[string]bool{}
 
 // Refusal holds to the corpus: every URL it marks spilled is refused, and every URL it accepts is

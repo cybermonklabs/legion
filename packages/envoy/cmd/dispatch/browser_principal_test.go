@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
-// requireMachineRefused fails t unless both versions' GitHub account status and a same-origin link
-// start refuse a request headers and b describe with 403 BROWSER_SIGN_IN_REQUIRED, and the start
-// sends it nowhere and sets no flow cookie: the request names no browser principal.
 func requireMachineRefused(t *testing.T, what string, handler http.Handler, b browser, headers map[string]string) {
 	t.Helper()
 	send := func(method, path string) *httptest.ResponseRecorder {

@@ -27,7 +27,6 @@ func TestTypedAttributesRenderInDeclarationOrder(t *testing.T) {
 		),
 	})
 
-	// The paragraph's id is not written in markdown, so the reader mints the one it holds here.
 	SetBlockIDGenerator(func() string { return "b-2" })
 	t.Cleanup(func() { SetBlockIDGenerator(nil) })
 

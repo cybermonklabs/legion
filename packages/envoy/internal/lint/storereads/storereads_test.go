@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/storereads"
 )
 
-// refsPackage is the package the rule reads.
 const refsPackage = "github.com/sjawhar/envoy/internal/dispatch/refs"
 
 // A viewer read no record call of graphReads names (Closure, whose one record call names its read

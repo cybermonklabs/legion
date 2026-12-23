@@ -32,22 +32,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// asOfCorpusURLEnv names the database that holds the copy of production's event log that
-// TestAsOfCostOnACorpusCopy reads.
 const asOfCorpusURLEnv = "DISPATCH_ASOF_CORPUS_URL"
 
-// asOfCorpusDerived are the tables that testdata/asof_corpus_derive.test.sql writes from the
-// copy of the event log, in the order it writes them.
 var asOfCorpusDerived = []string{
 	"projects", "issues", "artifacts", "artifact_versions", "artifact_version_counts", "document_search", "events",
 	"issue_sessions", "asks", "comments", "messages",
 }
 
-// asOfCostCuts are the two fixed cuts that the plan names. The third cut is the copy's newest
-// event.
 var asOfCostCuts = []string{"2026-10-26T12:00:00Z", "2026-11-10T00:00:00Z"}
 
-// asOfCostFixedCuts is asOfCostCuts parsed, with room for the newest event's cut after them.
 func asOfCostFixedCuts(t *testing.T) []asof.Cut {
 	t.Helper()
 	cuts := make([]asof.Cut, 0, len(asOfCostCuts)+1)
@@ -61,8 +54,6 @@ func asOfCostFixedCuts(t *testing.T) []asof.Cut {
 	return cuts
 }
 
-// asOfCostSearches are the searches the test sends: two common words and a rare pair, the queries
-// the plan measured the keyword table with.
 var asOfCostSearches = []struct{ label, query string }{
 	{label: "a common word", query: "dispatch"},
 	{label: "the commonest word", query: "issue"},
@@ -70,36 +61,18 @@ var asOfCostSearches = []struct{ label, query string }{
 }
 
 const (
-	// asOfCostRuns is how many times the test sends a read that its first run answers within its
-	// bound: the first run is the cold one, and the table gives it and the median of the runs. A
-	// read whose first run is over its bound is sent once.
-	asOfCostRuns = 3
-	// asOfCostCap is the longest the test waits for one read. A read still running then is
-	// stopped, its statement cancelled, and its row says so: such a read is far over every bound,
-	// and three cuts of reads that each run for many minutes would hold the pod for hours.
-	asOfCostCap = 2 * time.Minute
-	// asOfCostBound is the plan's bound on each read at a cut, on the pod.
-	asOfCostBound = 2 * time.Second
-	// asOfCostSearchMargin is how much longer than the present search the same search at a cut
-	// may take.
+	asOfCostRuns         = 3
+	asOfCostCap          = 2 * time.Minute
+	asOfCostBound        = 2 * time.Second
 	asOfCostSearchMargin = 3 * time.Second
-	// asOfCostReader is the person the reads are sent as (headerIdentity).
-	asOfCostReader = "alice"
-	// asOfCostPage is the size of the event log page the test reads.
-	asOfCostPage = 1000
+	asOfCostReader       = "alice"
+	asOfCostPage         = 1000
 )
 
-// asOfCostRead is the key of the mark that the context of a timed read carries. The tracer times
-// only the statements of a context that carries it.
 type asOfCostRead struct{}
 
-// asOfCostStarted is the key of the time that the tracer gives the context of a statement it
-// times.
 type asOfCostStarted struct{}
 
-// asOfCostTracer times each statement and each batch that a timed read sends, from the start of
-// its send to the end of its rows. A read's statements can overlap, so the tracer keeps each one's
-// time and not a sum.
 type asOfCostTracer struct {
 	mu    sync.Mutex
 	times []time.Duration
@@ -141,8 +114,6 @@ func (c *asOfCostTracer) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx.T
 	c.end(ctx)
 }
 
-// take answers how many statements and batches the tracer timed since the last take, and the
-// longest of them, and forgets them.
 func (c *asOfCostTracer) take() (int, time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -155,11 +126,6 @@ func (c *asOfCostTracer) take() (int, time.Duration) {
 	return count, longest
 }
 
-// asOfCostRow is one row of the printed table: what the row times, at which cut, how many times it
-// was sent, the first run's time and the median of the runs, how many statements the last run sent
-// and the longest of them, the bound the median is held to, and the status each run answered, in
-// the order of the runs. stopped is a read that the cap stopped. A row the copy cannot time holds
-// why in note.
 type asOfCostRow struct {
 	statement, cut string
 	runs           int
@@ -172,25 +138,17 @@ type asOfCostRow struct {
 	note           string
 }
 
-// asOfCostRig sends the timed reads to the server, as asOfCostReader. The elapsed time includes
-// any keyword fallback. A rig that records refusals keeps a non-200 run in its row and
-// continues. Other rigs stop at that run.
 type asOfCostRig struct {
 	handler         http.Handler
 	tracer          *asOfCostTracer
 	recordsRefusals bool
 }
 
-// time sends target up to asOfCostRuns times (timeRuns).
 func (r *asOfCostRig) time(t *testing.T, statement, cut, target string, bound time.Duration) asOfCostRow {
 	t.Helper()
 	return r.timeRuns(t, statement, cut, target, bound, asOfCostRuns)
 }
 
-// timeRuns sends target up to most times, each run for asOfCostCap at most, and answers its row.
-// A run over the bound, or stopped at the cap, is the last. A read at a cut answered 200 must
-// carry the cut in Dispatch-As-Of, or the test stops. A run answered other than 200 stops the test
-// too, a time of a refusal being no time of the read, unless the rig records refusals.
 func (r *asOfCostRig) timeRuns(t *testing.T, statement, cut, target string, bound time.Duration, most int) asOfCostRow {
 	t.Helper()
 	runs := make([]time.Duration, 0, most)
@@ -234,17 +192,12 @@ func (r *asOfCostRig) timeRuns(t *testing.T, statement, cut, target string, boun
 	return row
 }
 
-// asOfCostTargets are the items that the reads at one cut name: the issue with the most events at
-// the cut, the issue and the project with the most asks at the cut, the newest event id at the
-// cut, and counts that the row labels give.
 type asOfCostTargets struct {
 	busiestIssue, askedIssue, askedProject string
 	newestEventID                          int64
 	issues, asks, events                   int64
 }
 
-// asOfCostTargetsAt reads the targets of cut from the present tables, which hold every item, with
-// no cut on the context, so that no statement of the choice is a statement the test times.
 func asOfCostTargetsAt(t *testing.T, database *store.Store, cut asof.Cut) asOfCostTargets {
 	t.Helper()
 	var targets asOfCostTargets
@@ -357,8 +310,6 @@ func TestAsOfCostOnACorpusCopy(t *testing.T) {
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: tracer})
 	rig := &asOfCostRig{handler: handler, tracer: tracer}
 
-	// Each read is timed at the present too, with the targets of the newest cut: what the same
-	// read costs on this copy and machine with no cut, beside which a time at a cut is read.
 	rows := []asOfCostRow{}
 	for _, read := range asOfCostReads(asOfCostTargetsAt(t, database, cuts[len(cuts)-1])) {
 		rows = append(rows, rig.time(t, "present "+read.statement, "present", read.target, 0))
@@ -398,10 +349,8 @@ func TestAsOfCostOnACorpusCopy(t *testing.T) {
 	t.Logf("sizes:\n%s", asOfCorpusSizes(t, database))
 }
 
-// asOfCostTimed is one read of the table but a search: what it reads, and its path and query.
 type asOfCostTimed struct{ statement, target string }
 
-// asOfCostReads are the reads of the table but the searches, on targets.
 func asOfCostReads(targets asOfCostTargets) []asOfCostTimed {
 	return []asOfCostTimed{
 		{"issue read GET /api/v1/issues/{key}: the issue with the most events", "/api/v1/issues/" + url.PathEscape(targets.busiestIssue)},
@@ -417,21 +366,12 @@ func asOfCostReads(targets asOfCostTargets) []asOfCostTimed {
 	}
 }
 
-// asOfJITOff is the change a measurement makes to its pool's configuration (storetest.Reopened): jit
-// off on each connection, as production runs. Cloud SQL does not support PostgreSQL's LLVM JIT
-// (benchtime.Open says the same), and under the default jit = on a measurement of these statements
-// times their compilation, which production never pays. On TestAsOfMeaningCostOnASyntheticCorpus's
-// corpus, with jit on, EXPLAIN ANALYZE of a search with meaning at a cut put 7.5 s of 8.3 s in
-// compiling it. A URL that sets jit itself keeps it as it is. The map is never nil: pgx makes it
-// when it parses the URL.
 func asOfJITOff(config *pgxpool.Config) {
 	if _, set := config.ConnConfig.RuntimeParams["jit"]; !set {
 		config.ConnConfig.RuntimeParams["jit"] = "off"
 	}
 }
 
-// asOfCorpusHoldsTheCopy reports whether database holds a copy of the event log: rows in
-// corpus.events, which the test has not derived yet, or rows in public.events, which it has.
 func asOfCorpusHoldsTheCopy(t *testing.T, database *store.Store) bool {
 	t.Helper()
 	for _, table := range []string{"corpus.events", "public.events"} {
@@ -452,14 +392,6 @@ func asOfCorpusHoldsTheCopy(t *testing.T, database *store.Store) bool {
 	return false
 }
 
-// deriveAsOfCorpus writes, on the first run, the present tables the shadows join on from the copy
-// in corpus.events, and the copy into public.events (testdata/asof_corpus_derive.test.sql), then
-// vacuums them, as production's tables are (deriveAsOfCorpusWith); a later run finds public.events
-// filled and skips the file, and fills issue_sessions where the copy owes that fill
-// (fillReusedAsOfCorpus). It reports whether the present tables are derived from corpus.events,
-// now or by an earlier run, and answers each with its rows, which it logs (countAsOfCorpus), the
-// fill done. A database whose public.events is filled and that holds no corpus.events (a restored
-// dump) is not derived: it reports false, answers no counts and logs nothing.
 func deriveAsOfCorpus(t *testing.T, database *store.Store) (bool, map[string]int64) {
 	t.Helper()
 	var filled, copied bool
@@ -477,7 +409,6 @@ func deriveAsOfCorpus(t *testing.T, database *store.Store) (bool, map[string]int
 	return true, countAsOfCorpus(t, database)
 }
 
-// asOfCorpusDerivation is the text of testdata/asof_corpus_derive.test.sql.
 func asOfCorpusDerivation(t *testing.T) string {
 	t.Helper()
 	statements, err := os.ReadFile("testdata/asof_corpus_derive.test.sql")
@@ -487,8 +418,6 @@ func asOfCorpusDerivation(t *testing.T) string {
 	return string(statements)
 }
 
-// deriveAsOfCorpusWith runs statements, a derivation of the present tables from corpus.events, and
-// vacuums the tables it writes: deriveAsOfCorpus's first run, with the file's text.
 func deriveAsOfCorpusWith(t *testing.T, database *store.Store, statements string) {
 	t.Helper()
 	ctx := t.Context()
@@ -506,12 +435,6 @@ func deriveAsOfCorpusWith(t *testing.T, database *store.Store, statements string
 	t.Logf("vacuumed the derived tables in %v", time.Since(started).Round(time.Millisecond))
 }
 
-// fillReusedAsOfCorpus fills issue_sessions on a copy an earlier run derived, which deriveAsOfCorpus
-// does not derive again. A copy that a build before 20261204124950 derived holds its events and no
-// (issue, session) pair, and the Migrate that brought it to this head found those events and wrote
-// the fill's progress row (20261204124952), so the table answers main's group by over the events
-// only once store.FillIssueSessions has run, as a server's boot runs it before any reader of the
-// table. On a copy this head derived the fill finds no progress row and writes nothing.
 func fillReusedAsOfCorpus(t *testing.T, database *store.Store) {
 	t.Helper()
 	started := time.Now()
@@ -525,27 +448,12 @@ func fillReusedAsOfCorpus(t *testing.T, database *store.Store) {
 	t.Logf("filled issue_sessions on the copy an earlier run derived: %d rows in %v", written, time.Since(started).Round(time.Millisecond))
 }
 
-// asOfSearchItemsPrepared is what fillAsOfSearchItems did: whether it ran the fill, the search
-// indexes it built, and each step it took with its time.
 type asOfSearchItemsPrepared struct {
 	filled bool
 	built  []string
 	steps  []string
 }
 
-// fillAsOfSearchItems fills search_items on a corpus and builds the search indexes on the filled
-// table, as a production database holds them. The migration that made the table found the corpus's
-// public tables empty and so wrote the fill done (20261201082431), and the derivation writes the
-// present tables with their triggers off (testdata/asof_corpus_derive.test.sql), so nothing queued
-// a row: the table a search of the present reads is empty, and a present row would time a read of
-// nothing. Where search_items holds no row and issues holds one, it resets the fill's progress to
-// the start, as TestASearchOfThePresentWaitsForTheSearchItemsFill does. Where the fill is then not
-// done, it drops the search indexes, which a build on the empty table may have made, and runs
-// store.FillSearchItems, which loops to the end of the pass, so that store.BuildSearchIndexes
-// builds each on the filled table, the order the migration's header gives: the fill does not keep
-// an index up to date row by row only to have it dropped. A corpus an earlier run filled skips the
-// fill. It then builds each missing index, and analyzes the table where it filled or built
-// anything, so a corpus an earlier run filled and indexed is read as it stands.
 func fillAsOfSearchItems(t *testing.T, database *store.Store) asOfSearchItemsPrepared {
 	t.Helper()
 	ctx := t.Context()
@@ -592,8 +500,6 @@ func fillAsOfSearchItems(t *testing.T, database *store.Store) asOfSearchItemsPre
 	return prepared
 }
 
-// countAsOfCorpus counts the rows of each table of asOfCorpusDerived, logs them, and answers them by
-// table.
 func countAsOfCorpus(t *testing.T, database *store.Store) map[string]int64 {
 	t.Helper()
 	counts := make(map[string]int64, len(asOfCorpusDerived))
@@ -611,13 +517,6 @@ func countAsOfCorpus(t *testing.T, database *store.Store) map[string]int64 {
 	return counts
 }
 
-// asOfCorpusFixture writes the small copy of an event log TestAsOfCorpusDerivePopulatesIssueSessions
-// derives into corpus.events, which it creates as TestAsOfCostOnACorpusCopy's doc comment says: a
-// project's own events, one by a person and one by a session, which name no issue; an issue's
-// creation by its architect's session and a later comment of that session; two comments of its
-// implementer's session, the earlier one logged after the later, so its first time is not its first
-// event's; and a person's comment. main's group by reads two pairs from it, the architect's at its
-// creation and the implementer's at its earlier comment.
 func asOfCorpusFixture(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `
@@ -643,11 +542,8 @@ func asOfCorpusFixture(t *testing.T, database *store.Store) {
 	}
 }
 
-// asOfCorpusPairsInsert is the derivation's statement that writes public.issue_sessions.
 var asOfCorpusPairsInsert = regexp.MustCompile(`(?s)\ninsert into public\.issue_sessions .*?;\n`)
 
-// withoutAsOfCorpusPairsInsert is statements, the derivation's text, with its one insert into
-// public.issue_sessions removed.
 func withoutAsOfCorpusPairsInsert(t *testing.T, statements string) string {
 	t.Helper()
 	if found := len(asOfCorpusPairsInsert.FindAllStringIndex(statements, -1)); found != 1 {
@@ -656,9 +552,6 @@ func withoutAsOfCorpusPairsInsert(t *testing.T, statements string) string {
 	return asOfCorpusPairsInsert.ReplaceAllString(statements, "\n")
 }
 
-// mainsAsOfCorpusDerivation is the derivation as a build before 20261204124950 ran it on its own
-// schema, which holds no issue_sessions: the file without its insert into the table and without the
-// table in its analyze.
 func mainsAsOfCorpusDerivation(t *testing.T) string {
 	t.Helper()
 	statements := withoutAsOfCorpusPairsInsert(t, asOfCorpusDerivation(t))
@@ -669,14 +562,8 @@ func mainsAsOfCorpusDerivation(t *testing.T) string {
 	return strings.Replace(statements, analyzed, "", 1)
 }
 
-// firstIssueSessionsMigration is the first migration of the issue_sessions table and its fill,
-// 20261204124950_issue_sessions.up.sql.
 const firstIssueSessionsMigration = 20261204124950
 
-// openBeforeIssueSessions opens a test store this tree's runner migrated through the version that
-// sorts immediately before firstIssueSessionsMigration and no further: `main`'s schema, on which a
-// test writes what a database held before issue_sessions and then applies the rest with
-// database.Migrate.
 func openBeforeIssueSessions(t *testing.T) *store.Store {
 	t.Helper()
 	entries, err := os.ReadDir("../store/migrations")
@@ -708,11 +595,6 @@ func openBeforeIssueSessions(t *testing.T) *store.Store {
 	})
 }
 
-// openReusedAsOfCorpus is a copy an earlier build derived, as TestAsOfCostOnACorpusCopy reuses
-// one: on `main`'s schema (openBeforeIssueSessions), asOfCorpusFixture in corpus.events and the
-// present tables and public.events that build's derivation wrote (mainsAsOfCorpusDerivation), then
-// Migrate to this head, whose 20261204124952 found the events and wrote the fill's progress row. It
-// fails t unless the fill is owed and issue_sessions holds no pair, the state a fill must end.
 func openReusedAsOfCorpus(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := t.Context()
@@ -734,10 +616,6 @@ func openReusedAsOfCorpus(t *testing.T) *store.Store {
 	return database
 }
 
-// asOfCorpusPairs reads a derived copy: how many (issue, session) pairs main's group by answers over
-// public.events (legion's sessionWrote), how many rows public.issue_sessions holds that the group by
-// does not and how many of the group by's it lacks, first times compared, and how many rows
-// issue_sessions_fill holds.
 const asOfCorpusPairs = `
 	with stored as (select issue_key, session_id, first_at from public.issue_sessions),
 	     logged as (select issue_key, actor->>'id' as session_id, min(created_at) as first_at
@@ -749,11 +627,6 @@ const asOfCorpusPairs = `
 	       (select count(*) from (select * from logged except all select * from stored) missing),
 	       (select count(*) from issue_sessions_fill)`
 
-// checkAsOfCorpusPairs fails t where public.issue_sessions differs from main's group by over
-// public.events, or holds no pair, where issue_sessions_fill holds a row, or where counts, which
-// deriveAsOfCorpus answered, does not hold issue_sessions with the group by's number of pairs. Each
-// failure is an Errorf, so a control's run of it can be held to failing it
-// (explaintest.RequireControlFails).
 func checkAsOfCorpusPairs(t testing.TB, database *store.Store, counts map[string]int64) {
 	t.Helper()
 	var logged, extra, missing, owed int64
@@ -834,15 +707,9 @@ func TestAsOfCorpusDerivePopulatesIssueSessions(t *testing.T) {
 	})
 }
 
-// asOfCorpusSearchItems is what search_items holds of asOfCorpusFixture's issue and its comments:
-// each row's kind, id and name, in that order, a row to a line.
 const asOfCorpusSearchItems = `select coalesce(string_agg(kind || ' ' || id || ' ' || name, E'\n' order by kind, id), '')
 	from public.search_items where issue_key = 'ACORP-1' and kind in ('issue', 'comment')`
 
-// checkAsOfSearchItems fails t unless search_items holds asOfCorpusFixture's issue, named by its key
-// and the title its creation gives it, and its four comments, and the fill is recorded done. Each
-// failure is an Errorf, so a control's run of it can be held to failing it
-// (explaintest.RequireControlFails).
 func checkAsOfSearchItems(t testing.TB, database *store.Store) {
 	t.Helper()
 	var held string
@@ -905,7 +772,6 @@ func TestAsOfCorpusFillsSearchItemsAfterTheDerivation(t *testing.T) {
 		func(tb testing.TB) { checkAsOfSearchItems(tb, control) })
 }
 
-// asOfCostTable is rows as a table of aligned columns.
 func asOfCostTable(rows []asOfCostRow) string {
 	var table strings.Builder
 	writer := tabwriter.NewWriter(&table, 0, 0, 2, ' ', 0)
@@ -935,8 +801,6 @@ func asOfCostTable(rows []asOfCostRow) string {
 	return table.String()
 }
 
-// asOfCostAnswers is the statuses the runs of a row answered: the one status when every run
-// answered it, else each run's in the order of the runs.
 func asOfCostAnswers(answers []int) string {
 	statuses := make([]string, len(answers))
 	for index, answer := range answers {
@@ -948,9 +812,6 @@ func asOfCostAnswers(answers []int) string {
 	return strings.Join(statuses, ", ")
 }
 
-// asOfCorpusSizes is the size of events with its indexes, of each index of events, of the keyword
-// table with its indexes, and of search_items, which a search of the present reads, with its
-// indexes.
 func asOfCorpusSizes(t *testing.T, database *store.Store) string {
 	t.Helper()
 	return asOfSizes(t, database, `
@@ -968,8 +829,6 @@ func asOfCorpusSizes(t *testing.T, database *store.Store) string {
 		order by 3, 1`)
 }
 
-// asOfSizes is the sizes that query reads, as aligned lines of a name and its size in MB: each row
-// of query is a name, a size in bytes and an order, by which query sorts its rows.
 func asOfSizes(t *testing.T, database *store.Store, query string) string {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), query)

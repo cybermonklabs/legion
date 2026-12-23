@@ -10,12 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// forEachFileStore runs check on a server of its own with the project CORE and an issue holding a
-// spec, once with every upload's bytes in its row and once beside a file store, which is how
-// production serves uploads. putUploadedFile refuses a file upload before its object is written
 // (refuseUploadBeforeItsObject) only where a store stands, and its comment says that check makes
-// the refusals storeArtifact's transaction makes, since nothing deletes an object and one a
-// refused upload left would be named by no row.
 func forEachFileStore(t *testing.T, check func(t *testing.T, handler http.Handler, database *store.Store, issueKey string, memory *filestest.Memory)) {
 	t.Helper()
 	for _, withStore := range []bool{false, true} {

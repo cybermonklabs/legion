@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// setRecordFault makes every resume record consumers writes call fault(session id) first and fail,
-// unsent, with the error it returns; nil removes it (recordFault).
 func setRecordFault(consumers *SessionConsumers, fault func(sessionID string) error) {
 	consumers.pendingMu.Lock()
 	defer consumers.pendingMu.Unlock()

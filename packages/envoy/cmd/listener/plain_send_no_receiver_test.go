@@ -60,8 +60,6 @@ func TestPlainSendDistinguishesUnavailableConversationReceiver(t *testing.T) {
 		t.Fatalf("the stream holds %d messages on %s after the plain send, want 1", held, subject)
 	}
 
-	// The control: the mod connects, and the terminal registers again with the modes it now
-	// takes. The same plain send then answers connected and live.
 	rig.register(t, terminal, map[string]any{
 		"title":          "a terminal with its mod",
 		"capabilities":   []string{"aside", "btw", "steer"},

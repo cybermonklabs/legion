@@ -13,27 +13,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The two migrations of block_refs' index of targets: blockRefsSourceIndex builds
-// block_refs_to_source on (to_kind, to_id, ((artifact_id)::text)), and dropBlockRefsTargetIndex
-// drops block_refs_to on (to_kind, to_id), the index it replaces.
 const (
 	blockRefsSourceIndex     = 20261120222732
 	dropBlockRefsTargetIndex = 20261120222733
 )
 
-// blockRefsDropBound is the drop's own lock_timeout, which dropBlockRefsTargetIndex's file sets
-// with set local before its drop index.
 const blockRefsDropBound = 120 * time.Second
 
-// blockRefsReaderHold is how long the drop must have waited for block_refs, read on the database's
-// clock, before TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts has its reader
-// commit: longer than three of the runner's attempts at production's lock_timeout and the pauses
-// between them take (runnerGivesUpAfter, 21 s), and shorter than the drop's own lock_timeout
-// (blockRefsDropBound).
 const blockRefsReaderHold = 30 * time.Second
 
-// blockRefsDropWait is a reading of the drop's wait for block_refs: the waiting backend, the moment
-// its wait began, and how long it had waited, both on the database's clock.
 type blockRefsDropWait struct {
 	PID    uint32
 	Since  *time.Time
@@ -128,14 +116,9 @@ func TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts(t *tes
 
 	migrated := make(chan error, 1)
 	go func() { migrated <- store.Migrate(context.Background()) }()
-	// pausing reports whether pending holds the pause the runner arms after a step's first attempt
-	// has given up, retryPause(1) past the fake's moment now: no other timer of the runner's is
-	// armed at that moment.
 	pausing := func(now time.Time, pending []time.Time) bool {
 		return slices.ContainsFunc(pending, now.Add(retryPause(1)).Equal)
 	}
-	// dropWait reads the drop's wait for block_refs from pg_locks, and reports false when pg_locks
-	// holds none.
 	dropWait := func() (blockRefsDropWait, bool) {
 		var wait blockRefsDropWait
 		err := store.Pool.QueryRow(ctx, `select pid, waitstart, coalesce(clock_timestamp() - waitstart, interval '0') from pg_locks
@@ -156,20 +139,11 @@ func TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts(t *tes
 		wait, _ := dropWait()
 		return wait, wait.Waited > shortLockTimeout
 	})
-	// A timer of the runner's own on the store's clock, a deadline around the drop among them, ends
-	// in this move, before the reader commits. The move is made only where no pause is armed, under
-	// the one hold of the fake's lock it begins with, so it fires none: a pause the runner arms while
-	// it runs is armed past it.
 	if armed, moved := fake.SetWhen(func(now time.Time, pending []time.Time) (time.Time, bool) {
 		return now.Add(blockRefsDropBound), !pausing(now, pending)
 	}); !moved {
 		t.Fatalf("the runner armed its pause after an attempt that gave up at its own lock_timeout of %s (armed: %v): the drop waited for the reader under the runner's bound, not its own", shortLockTimeout, armed)
 	}
-	// The reader holds block_refs until the drop has waited blockRefsReaderHold for it, on the
-	// database's clock, so a bound shorter than that which ends the wait, on the server, on the wall
-	// clock or on the store's clock, ends it here. Each reading fails the test at once, naming what
-	// it read, when store.Migrate has returned, when the runner has armed its pause, or when the
-	// drop's wait is gone from pg_locks or another wait has taken its place.
 	last := waited
 	held := testwait.Until(t, fmt.Sprintf("the drop of block_refs_to to wait %s for block_refs, on the database's clock", blockRefsReaderHold), func() (blockRefsDropWait, bool) {
 		wait, found := dropWait()

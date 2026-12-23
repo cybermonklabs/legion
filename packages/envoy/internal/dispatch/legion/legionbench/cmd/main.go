@@ -67,7 +67,6 @@ func main() {
 	}
 }
 
-// load is the load subcommand (the package comment).
 func load(args []string) error {
 	flags := flag.NewFlagSet("load", flag.ExitOnError)
 	var spec legionbench.Spec
@@ -116,8 +115,6 @@ func load(args []string) error {
 	return nil
 }
 
-// standin is the standin subcommand (the package comment): it reads the state once, serves it
-// until SIGTERM or SIGINT, and prints one STANDIN line once it serves.
 func standin(args []string) error {
 	flags := flag.NewFlagSet("standin", flag.ExitOnError)
 	var database, listen, project string

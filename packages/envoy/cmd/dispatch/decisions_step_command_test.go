@@ -139,15 +139,6 @@ func TestDecisionDryRunCommandsLeaveDocumentStorageUnchanged(t *testing.T) {
 	}
 }
 
-// seedDryRunIssue makes issue DRY-1 of project DRY and its two documents, each written twice
-// through a document service as the decisions step's own tests write theirs (docs'
-// newRestoreIssue): its spec, and its decisions document, whose second section holds an open ask
-// block, the restore's work of the second shape (graphcensus.RestoreMoves) for both commands, and
-// whose first section the conversion turns into a decision. The service is then quiesced: its
-// rooms are written to the store and closed, its settlements called off, and its compaction queue
-// emptied. The decisions step's first phase then states the rows the seed wrote below the store, as
-// a server's boot does (docs.DecisionStep.Boot), since a dry run refuses a database that owes it any
-// (docs.ErrDryRunOwesBackfill). It returns the spec's id, then the decisions document's.
 func seedDryRunIssue(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -179,13 +170,6 @@ func seedDryRunIssue(t *testing.T, database *store.Store) []string {
 	return []string{spec, decisions}
 }
 
-// seedDryRunDocument creates a document of DRY-1, role role where it is not empty, and writes each
-// of versions over it as alice through service, each in a transaction of its own joined to the
-// service: the first as an upload of a new document is written, with its version 1 and its block
-// index, and each later one as a replacement with its version, whose block index the version
-// writes. Each write's facts are queued on its write phase with no event, as a version of the
-// decisions step's fixtures is recorded, and each write is settled before the next. It returns the
-// document's id.
 func seedDryRunDocument(t *testing.T, database *store.Store, service *docs.Service, slug, name string, primary bool, role string, versions ...string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -253,8 +237,6 @@ func seedDryRunDocument(t *testing.T, database *store.Store, service *docs.Servi
 	return id
 }
 
-// decisionsStepCommand runs an envoy-dispatch subcommand over database, answering its exit code,
-// what it printed to stdout and what it wrote to stderr.
 func decisionsStepCommand(t *testing.T, database *store.Store) func(args ...string) (int, string, string) {
 	env := envGetter(map[string]string{"DATABASE_URL": database.Pool.Config().ConnString()})
 	return func(args ...string) (int, string, string) {

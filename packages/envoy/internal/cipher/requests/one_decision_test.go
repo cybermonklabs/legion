@@ -48,8 +48,6 @@ func TestFiftyConcurrentDecisionsOfOneRequestCommitOne(t *testing.T) {
 	start := make(chan struct{})
 	var wg sync.WaitGroup
 	for k := range calls {
-		// k alternates the person, and every second k the answer, so each person sends 25
-		// decisions, approvals and denials both.
 		who := k % len(persons)
 		calls[k].person, calls[k].approve = persons[who], k/len(persons)%2 == 0
 		wg.Go(func() {

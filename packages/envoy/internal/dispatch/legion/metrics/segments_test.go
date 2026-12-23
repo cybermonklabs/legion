@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-// segmentHours is one segment's hours of a bar, so a test names a segment rather than a field.
 func segmentHours(segments Segments, segment Segment) float64 {
 	switch segment {
 	case SegmentWaitingOnPerson:
@@ -22,16 +21,10 @@ func segmentHours(segments Segments, segment Segment) float64 {
 	return 0
 }
 
-// segmentOrder is the precedence as the spec writes it, less CI wait, which is not measured and
-// holds through no hour (TestCIWaitIsEmptyOnEveryRead): the four segments the split walks, in
-// order. The list is written out here rather than read from `precedence`, so a reordering of the
-// code's one list fails these cases instead of moving with them.
 var segmentOrder = []Segment{
 	SegmentWaitingOnPerson, SegmentInATurn, SegmentWaitingOnChildren, SegmentIdle,
 }
 
-// holdSegment makes a segment hold over [hour(1), hour(2)) of a root whose implementing phase runs
-// from hour(0) to hour(3). Idle holds wherever nothing else does, so it arranges nothing.
 var holdSegment = map[Segment]func(root, child *Issue){
 	SegmentWaitingOnPerson: func(root, _ *Issue) {
 		root.asked(hour(1), hour(2))
@@ -41,9 +34,6 @@ var holdSegment = map[Segment]func(root, child *Issue){
 			observeString(legion.ClaimFieldPrefix+"implementer", hour(2), "idle")
 	},
 	SegmentWaitingOnChildren: func(_, child *Issue) {
-		// The child's own work time starts at its first worker event: a phase it is in before
-		// that one makes no root wait (the spec's "When a child makes its root wait on
-		// children"), so the child here starts working where its implementing phase opens.
 		child.worked("implementer", hour(1)).
 			observeString(legion.FieldPhase, hour(1), "implementing").
 			observeString(legion.FieldPhase, hour(2), "done")
@@ -51,14 +41,11 @@ var holdSegment = map[Segment]func(root, child *Issue){
 	SegmentIdle: func(_, _ *Issue) {},
 }
 
-// claimedHour is legion-phase-time's implementer bar over a root whose implementing phase runs
-// hour(0) to hour(3), with each named segment made to hold over hour(1) to hour(2).
 func claimedHour(t *testing.T, segments ...Segment) BarFold {
 	t.Helper()
 	root := newIssue("INFRA-1").worked("implementer", hour(0)).closedAt(hour(3)).
 		observeString(legion.FieldPhase, hour(0), "implementing").
 		observeString(legion.FieldPhase, hour(3), "done")
-	// The child does nothing of its own until the waiting-on-children rule gives it a phase.
 	child := newIssue("INFRA-2").under("INFRA-1")
 	for _, segment := range segments {
 		holdSegment[segment](root, child)
@@ -92,7 +79,6 @@ func TestEachOrderedPairOfSegmentsGivesTheHourToTheEarlierOne(t *testing.T) {
 					t.Fatalf("with %s and %s both holding, the bar is %+v, want the hour on %s: %+v",
 						earlier, later, bar.Segments, earlier, want)
 				}
-				// Idle is the two hours no rule holds through, so only a rule is held to zero.
 				if later != SegmentIdle && segmentHours(bar.Segments, later) != 0 {
 					t.Errorf("%s claimed %g hours of a phase %s already holds through",
 						later, segmentHours(bar.Segments, later), earlier)
@@ -130,8 +116,6 @@ func TestCIWaitIsEmptyOnEveryRead(t *testing.T) {
 	root := newIssue("INFRA-1").worked("implementer", hour(0)).closedAt(hour(3)).
 		observeString(legion.FieldPhase, hour(0), "implementing").
 		observeString(legion.FieldPhase, hour(3), "done")
-	// The one fact of a pull request the population holds is its merge (delivery_pull_requests):
-	// merged as the phase closes, it stood unmerged through the whole phase.
 	merged := hour(3)
 	root.MergedAt = &merged
 	bar := barOf(t, windowOf(fixture(hour(-24), hour(24), root), ScopeAll), "implementer")
@@ -241,7 +225,6 @@ func TestAChildInAPhaseFromPlanningToAwaitingMergeMakesItsRootWait(t *testing.T)
 				observeString(legion.FieldPhase, hour(3), "done")
 			child := newIssue("INFRA-2").under("INFRA-1").worked("implementer", hour(1)).closedAt(hour(2))
 			if each.phase == "design" {
-				// The daemon names no design phase: an admitted issue holding a slot is in design.
 				child.observeString(legion.FieldPhase, hour(1), "admitted").observe(legion.FieldSlot, hour(1), "1")
 			} else {
 				child.observeString(legion.FieldPhase, hour(1), each.phase)

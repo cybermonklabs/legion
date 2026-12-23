@@ -60,8 +60,6 @@ func TestABuilderBehindAHeldTemplateLockGivesUpNamingIt(t *testing.T) {
 	holder := holdTemplateLock(t, testdb.DatabaseURL(server, lockDatabase))
 
 	stdout, stderr, err := testwait.RunChild(t, os.Args[0], lockWaitChildGuard, "^"+test+"$", lockWaitChildURL+"="+builder)
-	// The child's backend may still wait on the lock after the child is gone; end it, so the
-	// login's cleanup drops what the login owns with nothing of it left on the server.
 	if _, err := holder.Exec(ctx, "select pg_terminate_backend(pid) from pg_stat_activity where usename = $1", login.role()); err != nil {
 		t.Errorf("end the child's backends: %v", err)
 	}

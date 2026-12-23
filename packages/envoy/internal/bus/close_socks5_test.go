@@ -53,8 +53,6 @@ func TestADialThroughTheProxyThatFindsNoServerToReplaceAClosedConnectionIsLost(t
 	if !bus.Reconnected(testwait.Context(t), err) {
 		t.Fatalf("Reconnected did not match %v once the proxy relayed again", err)
 	}
-	// nats.go's own status, which Reconnected waits for: client.Connected's flag follows it, set by
-	// the replacement's install or the connection's callbacks.
 	if !client.Connection().IsConnected() {
 		t.Fatal("Reconnected answered true and the client is not connected")
 	}

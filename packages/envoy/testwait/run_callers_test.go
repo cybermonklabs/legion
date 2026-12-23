@@ -13,15 +13,8 @@ import (
 	"testing"
 )
 
-// goModules are the Go modules whose sources the check reads, as directories from the repository's
-// root. Each is walked whole, testdata included, since Bazel can compile a file there (hang_test
-// does), but for node_modules and hidden directories, which hold none of its Go files;
-// packages/envoy/infra, a module of its own, is under packages/envoy's walk and counted apart.
 var goModules = []string{"packages/daemon", "packages/envoy", "packages/envoy/infra", "tools"}
 
-// allowedRuns are the uses of (*testing.M).Run the check allows, each by its file and the function
-// that holds it, with why. Each must be found, so an entry that went stale fails, and the testdata
-// entries prove the walk reads testdata.
 var allowedRuns = map[string]struct{ function, why string }{
 	"packages/envoy/testwait/run.go":                                                                    {"Run", "the one call every TestMain reaches"},
 	"packages/envoy/testwait/testdata/hang/hang_test.go":                                                {"TestMain", "alarm.test.sh's control, a TestMain written as before testwait.Run"},
@@ -112,7 +105,6 @@ func TestEveryTestMainRunsItsTestsThroughRun(t *testing.T) {
 	}
 }
 
-// refusal is what the check says of a site.
 const refusal = "the tests run through (*testing.M).Run outside testwait.Run, so go test's alarm can ring after bazel/sh/deadline.sh's TERM and a test that hangs prints no stacks: write testwait.Run(m), or func() int { return testwait.Run(m) } where a helper takes the function"
 
 // The check refuses a direct m.Run(), one on a parenthesized m, the method expression
@@ -162,16 +154,10 @@ func TestTheRunCheckSeesWhatItRefuses(t *testing.T) {
 	}
 }
 
-// site is one place a file names (*testing.M).Run: "<path>:<line>:<column>" of the selector, and
-// the name of the function declaration that holds it, "" at the file's top level.
 type site struct {
 	position, function string
 }
 
-// runSites is each site in the Go file src, read under path: each selector .Run on an
-// identifier the file declares as *testing.M (go/parser's resolution of a parameter or a
-// variable), in parentheses or not ((m).Run()), and each method expression (*testing.M).Run,
-// testing being the file's name for package "testing".
 func runSites(path string, src []byte) ([]site, error) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, path, src, 0)
@@ -210,9 +196,6 @@ func runSites(path string, src []byte) ([]site, error) {
 	return sites, nil
 }
 
-// isTestingMRun reports whether x, the operand of a selector .Run, names (*testing.M).Run: an
-// identifier declared as *testing.M, or the type *testing.M itself, a method expression, each in
-// any number of parentheses.
 func isTestingMRun(x ast.Expr, testing string) bool {
 	for {
 		paren, ok := x.(*ast.ParenExpr)
@@ -230,7 +213,6 @@ func isTestingMRun(x ast.Expr, testing string) bool {
 	return false
 }
 
-// isTestingM reports whether typ spells the type <testing>.M.
 func isTestingM(typ ast.Expr, testing string) bool {
 	named, ok := typ.(*ast.SelectorExpr)
 	if !ok || named.Sel.Name != "M" {
@@ -240,8 +222,6 @@ func isTestingM(typ ast.Expr, testing string) bool {
 	return ok && pkg.Name == testing
 }
 
-// declaredTestingM reports whether ident resolves to a parameter or a variable that its file
-// declares with type *<testing>.M.
 func declaredTestingM(ident *ast.Ident, testing string) bool {
 	if ident.Obj == nil || ident.Obj.Kind != ast.Var {
 		return false
@@ -259,7 +239,6 @@ func declaredTestingM(ident *ast.Ident, testing string) bool {
 	return ok && isTestingM(star.X, testing)
 }
 
-// moduleOf is the module of goModules whose directory holds rel, the longest that does.
 func moduleOf(rel string) string {
 	best := ""
 	for _, module := range goModules {
@@ -270,9 +249,6 @@ func moduleOf(rel string) string {
 	return best
 }
 
-// repositoryRoot is the directory the module directories are read from: under Bazel, the main
-// repository's tree of the test's runfiles (TEST_SRCDIR), which holds the target's data; under go
-// test, the checkout, the nearest directory above the working directory that holds go.work.
 func repositoryRoot(t *testing.T) string {
 	t.Helper()
 	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" {

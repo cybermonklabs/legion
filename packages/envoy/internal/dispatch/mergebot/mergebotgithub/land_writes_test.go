@@ -43,7 +43,6 @@ func landClientForApp(t *testing.T, slug string, handle http.HandlerFunc, option
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Error(err)
 			}
-			// The bot's writes carry the broker's grants, so no repository-scoped token is minted.
 			if len(body.RepositoryIDs) > 0 {
 				t.Errorf("a repository-scoped token was minted: %+v", body)
 				w.WriteHeader(http.StatusBadRequest)
@@ -230,15 +229,12 @@ func TestLandWritesTakeAnEndedGrantsProxyAnswerAsUnknown(t *testing.T) {
 	}
 }
 
-// refusedGrants is a broker that grants nothing.
 type refusedGrants struct{}
 
 func (refusedGrants) Grant(context.Context, string) (brokertokens.Grant, error) {
 	return brokertokens.Grant{}, errors.New("broker: GITHUB_MERGE_BOT_LAND is not granted")
 }
 
-// dialRefused refuses the connection of each merge-async call before the request is sent, as a
-// refused dial to GitHub or to the airlock proxy does, and sends every other request on.
 type dialRefused struct{ next http.RoundTripper }
 
 func (d dialRefused) RoundTrip(r *http.Request) (*http.Response, error) {

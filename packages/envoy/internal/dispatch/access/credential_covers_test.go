@@ -138,7 +138,6 @@ func TestTheListRuleIsOneInGoAndSQL(t *testing.T) {
 		}
 		personSees[person] = viewer.Sees
 	}
-	// The rule's stated answer, written apart from both forms.
 	want := func(c caller, project string) bool {
 		listed := slices.Contains(c.listed, project)
 		switch {

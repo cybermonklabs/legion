@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 )
 
-// quotedTMPDIRs are the names of the directories
-// TestTheScriptFixturesWriteEachTemporaryPathAsOneShellWord points GOTMPDIR and TMPDIR at, one at a
-// time. Each holds one character that a script reads: a space ends a word the shell does not
-// quote, a single quote starts a quoted string, and a question mark is a glob to the shell and an
-// operator to grep -E, sed -E and awk.
 var quotedTMPDIRs = []string{"tmp with space", "tmp-sq'x", "tmp-q?x"}
 
 // The data disk's tests and the tailnet service's script tests write paths under their
@@ -36,14 +31,9 @@ func TestTheScriptFixturesWriteEachTemporaryPathAsOneShellWord(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := filepath.Join(base, name)
 			require.NoError(t, os.Mkdir(dir, 0o755))
-			// t.TempDir makes its directory under GOTMPDIR where that is set, and under TMPDIR
-			// where not; a run with only TMPDIR forced passes a planted unquoted path whenever the
-			// caller's environment sets GOTMPDIR.
 			t.Setenv("GOTMPDIR", dir)
 			t.Setenv("TMPDIR", dir)
 			require.True(t, strings.HasPrefix(t.TempDir(), dir+string(os.PathSeparator)), "t.TempDir is not made under %s", dir)
-			// Each test calls t.Parallel(), so they run beside each other, all under this directory:
-			// this subtest, and with it its t.Setenv, ends only once every one of them has ended.
 			for _, test := range slices.Sorted(maps.Keys(tests)) {
 				t.Run(test, tests[test])
 			}

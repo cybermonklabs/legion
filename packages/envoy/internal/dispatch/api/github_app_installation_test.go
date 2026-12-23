@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// appInstallationServer is Dispatch holding an App key, its GitHub answering the installation
-// lookup with github.
 func appInstallationServer(t *testing.T, github http.HandlerFunc) http.Handler {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)

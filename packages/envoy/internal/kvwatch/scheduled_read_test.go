@@ -16,13 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// scheduledEvery is the scheduled read's interval these tests set (kvwatch.WithScheduledRead). No
-// other wait the watcher arms -- a stream probe's 2 s, a re-read's 0 or 5 s, an abandoned watch's
-// drain bound (bus.AbandonedWatcherDrain, 1 s), a scan idle wait's 10 s, or a repair wait's
-// minute -- has that delay, so a test can find scheduled waits by delay alone.
 const scheduledEvery = 45 * time.Second
 
-// putKeys writes each of keys into the bucket kv is a handle on.
 func putKeys(t *testing.T, kv bus.KeyValue, keys ...string) {
 	t.Helper()
 	for _, key := range keys {
@@ -32,7 +27,6 @@ func putKeys(t *testing.T, kv bus.KeyValue, keys ...string) {
 	}
 }
 
-// bucketKeys is every key the bucket kv is a handle on holds, sorted.
 func bucketKeys(t *testing.T, kv bus.KeyValue) []string {
 	t.Helper()
 	keys, err := kv.Legacy().Keys()
@@ -43,24 +37,18 @@ func bucketKeys(t *testing.T, kv bus.KeyValue) []string {
 	return keys
 }
 
-// remove takes key out of the copy for a reason of the cache's own (kvwatch.Copy.Remove), so the
-// copy lacks a key its bucket may still hold until a read delivers it again.
 func (s *seen) remove(key string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.keys.Remove(key)
 }
 
-// put hands the copy key, written at revision through a handle of the watcher's current epoch, as
-// a store's write-through does once its write answered (kvwatch.Copy.Put), and returns what
-// became of it.
 func (s *seen) put(w *kvwatch.Watcher, key string, revision uint64) kvwatch.Outcome {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.keys.Put(w, w.Epoch(), key, true, revision)
 }
 
-// keyList is every key the copy holds, sorted.
 func (s *seen) keyList() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -72,8 +60,6 @@ func (s *seen) keyList() []string {
 	return keys
 }
 
-// scheduledReadsAre fails the test, naming when, unless the watcher has armed count scheduled
-// reads in all and has stopped every one of them, but the last when lastArmed.
 func scheduledReadsAre(t *testing.T, timers *pending, count int, lastArmed bool, when string) {
 	t.Helper()
 	waits := timers.armed(scheduledEvery)
@@ -88,9 +74,6 @@ func scheduledReadsAre(t *testing.T, timers *pending, count int, lastArmed bool,
 	}
 }
 
-// heldScan holds one read in the middle of its scan: its watcher delivers the bucket's first
-// `after` records, then holds the rest of the scan, its nil among them, until the test lets them
-// go. reached closes once it holds, those records handed to the watcher.
 type heldScan struct {
 	after            int
 	reached, release chan struct{}
@@ -103,10 +86,8 @@ func newHeldScan(t *testing.T, after int) *heldScan {
 	return h
 }
 
-// let releases the rest of the scan.
 func (h *heldScan) let() { h.once.Do(func() { close(h.release) }) }
 
-// step is the watch that holds its scan on h.
 func (h *heldScan) step() watchStep {
 	return func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
 		watcher, err := kv.WatchAll(ctx)
@@ -130,9 +111,6 @@ func (h *heldScan) step() watchStep {
 	}
 }
 
-// heldCreate is a watch that creates its watcher on the bucket and holds it until the test lets it
-// go: the watch it serves has read the bucket's stream and armed its watcher, and has not yet taken
-// the watcher's locks to install it. created closes once it holds.
 type heldCreate struct {
 	created, release chan struct{}
 	once             sync.Once
@@ -144,10 +122,8 @@ func newHeldCreate(t *testing.T) *heldCreate {
 	return h
 }
 
-// let hands the created watcher to the watch.
 func (h *heldCreate) let() { h.once.Do(func() { close(h.release) }) }
 
-// step is the watch that holds its create on h.
 func (h *heldCreate) step() watchStep {
 	return func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
 		watcher, err := kv.WatchAll(ctx)
@@ -198,8 +174,6 @@ func TestARescanIsArmedAtEachCompletedReadAndNeverDuringOne(t *testing.T) {
 		eventually(t, "the first read's completion", w.Following)
 		scheduledReadsAre(t, timers, 1, true, "after the first read completed")
 
-		// A Rewatch's install clears the wait, and its read's completion arms the next. The handle
-		// it moves to holds the end of the scheduled read's watch too.
 		rewatched, scheduled := newHeldEnd(t), newHeldEnd(t)
 		if err := kvwatch.WatchOn(w, scripted(kv, rewatched.step(), scheduled.step()).handle()); err != nil {
 			t.Fatalf("the rewatch: %v", err)
@@ -210,8 +184,6 @@ func TestARescanIsArmedAtEachCompletedReadAndNeverDuringOne(t *testing.T) {
 		eventually(t, "the rewatch's read's completion", w.Following)
 		scheduledReadsAre(t, timers, 2, true, "after the rewatch's read completed")
 
-		// The scheduled read itself: a re-read through the current handle, whose install clears
-		// the wait that started it and whose completion arms the next.
 		timers.last(t, scheduledEvery).fire()
 		wait(t, scheduled.reached, "the scheduled read to deliver every record")
 		scheduledReadsAre(t, timers, 2, false, "while the scheduled read is under way")
@@ -222,7 +194,6 @@ func TestARescanIsArmedAtEachCompletedReadAndNeverDuringOne(t *testing.T) {
 			t.Fatalf("reads begun %+v; want the start's, the rewatch's and the scheduled one, none of a recreated bucket", reads)
 		}
 
-		// A disconnect clears it; the read the reconnect's Rewatch makes arms the next.
 		w.Disconnected()
 		scheduledReadsAre(t, timers, 3, false, "after a disconnect")
 		endingClient, _ := clientBucket(t, uri)
@@ -233,7 +204,6 @@ func TestARescanIsArmedAtEachCompletedReadAndNeverDuringOne(t *testing.T) {
 		eventually(t, "the read after the disconnect to complete", w.Following)
 		scheduledReadsAre(t, timers, 4, true, "after the read that followed the disconnect completed")
 
-		// The watcher's own end clears it: the connection it reads through closes.
 		bustest.Close(t, endingClient)
 		eventually(t, "the watcher's own end", func() bool { return w.Err() != nil })
 		scheduledReadsAre(t, timers, 4, false, "after the watcher ended on its own")
@@ -298,7 +268,6 @@ func TestARescanWhoseSetupFailsIsTriedAgainWhileTheOldWatcherFollows(t *testing.
 	into := newSeen()
 	timers := &pending{}
 	logger, records := jsonLogger(t)
-	// The start's watch is the bucket's own; the scheduled read's is refused.
 	handle := scripted(kv, nil, fails(errors.New("the watch was refused")))
 	w := kvwatch.New("test cache", handle.handle(), into, kvwatch.WithLogger(logger), kvwatch.WithAfterFunc(timers.afterFunc()),
 		kvwatch.WithStreamProbeInterval(0), kvwatch.WithScheduledRead(scheduledEvery))
@@ -377,7 +346,6 @@ func TestARepairMidScanKeepsAKeyWrittenAfterTheScanPassedIt(t *testing.T) {
 	into := newSeen()
 	timers := &pending{}
 	held := newHeldEnd(t)
-	// The start's watch is the bucket's own; the scheduled read's holds its end.
 	w := kvwatch.New("test cache", scripted(kv, nil, held.step()).handle(), into, kvwatch.WithAfterFunc(timers.afterFunc()),
 		kvwatch.WithStreamProbeInterval(0), kvwatch.WithScheduledRead(scheduledEvery))
 	t.Cleanup(w.Stop)
@@ -387,9 +355,6 @@ func TestARepairMidScanKeepsAKeyWrittenAfterTheScanPassedIt(t *testing.T) {
 
 	timers.last(t, scheduledEvery).fire()
 	wait(t, held.reached, "the scheduled read to deliver every record")
-	// The write reaches the copy alone, as a write-through's result does: the bucket is not
-	// written, so no record the watcher delivers after the read can put the key back, and only the
-	// read's marks can keep it through the sweep.
 	if outcome := into.put(w, "written-mid-scan", 1); outcome != kvwatch.Applied {
 		t.Fatalf("the write into the copy came to outcome %d, want Applied (%d)", outcome, kvwatch.Applied)
 	}
@@ -414,8 +379,6 @@ func TestARepairMidScanKeepsAKeyWrittenAfterTheScanPassedIt(t *testing.T) {
 func TestARepairOneReaderLeavesEveryKeyWhenARewatchRacesTheScheduledRead(t *testing.T) {
 	t.Parallel()
 	const keys, deliveredBeforeTheHold = 20, 5
-	// start starts a watcher on a bucket of keys keys, whose first watch is the bucket's own and
-	// whose later watches go as steps say, and waits for its first read to complete.
 	start := func(t *testing.T, steps ...watchStep) (*kvwatch.Watcher, *seen, *pending, bus.KeyValue) {
 		t.Helper()
 		uri := testnats.URL(t)
@@ -432,8 +395,6 @@ func TestARepairOneReaderLeavesEveryKeyWhenARewatchRacesTheScheduledRead(t *test
 		eventually(t, "the first read's completion", w.Following)
 		return w, into, timers, kv
 	}
-	// rewatchHeldMidScan installs a Rewatch's read whose scan holds after deliveredBeforeTheHold
-	// records, and returns it with the handle it reads through.
 	rewatchHeldMidScan := func(t *testing.T, w *kvwatch.Watcher, kv bus.KeyValue) (*heldScan, *scriptedKV) {
 		t.Helper()
 		mid := newHeldScan(t, deliveredBeforeTheHold)
@@ -444,17 +405,12 @@ func TestARepairOneReaderLeavesEveryKeyWhenARewatchRacesTheScheduledRead(t *test
 		wait(t, mid.reached, "the rewatch's read to hold mid-scan")
 		return mid, handle
 	}
-	// underWay fails the test unless the Rewatch's read is still under way: only the start's read
-	// has completed and the copy does not follow its bucket.
 	underWay := func(t *testing.T, w *kvwatch.Watcher, into *seen, when string) {
 		t.Helper()
 		if done := len(into.completions()); done != 1 || w.Following() {
 			t.Fatalf("%s: %d reads completed, Following %v; want the rewatch's read under way", when, done, w.Following())
 		}
 	}
-	// oneReader lets the Rewatch's scan go and fails the test unless the start's read and the
-	// Rewatch's are the only reads that began, and the copy holds what the bucket holds once the
-	// Rewatch's read completes. It records both key counts.
 	oneReader := func(t *testing.T, w *kvwatch.Watcher, into *seen, kv bus.KeyValue, mid *heldScan) {
 		t.Helper()
 		mid.let()

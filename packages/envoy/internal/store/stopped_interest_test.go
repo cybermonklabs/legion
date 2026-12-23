@@ -20,7 +20,6 @@ import (
 
 const stoppedTestTopic = "notifications.github.acme.widgets.pr.3370.>"
 
-// reapGone runs one pass in which every session is gone and requires the expected sweep.
 func reapGone(t *testing.T, reg *Registry, want InterestSweep) {
 	t.Helper()
 	got, err := reg.Reap(t.Context(), func(string) (bool, error) { return false, nil }, interestLastWrite(reg), InterestReapGrace)
@@ -29,8 +28,6 @@ func reapGone(t *testing.T, reg *Registry, want InterestSweep) {
 	}
 }
 
-// requireStoppedInterest reads the row from the bucket and checks that the stop cleared its
-// machine, kept its last write and directory, and kept exactly the given topics.
 func requireStoppedInterest(t *testing.T, reg *Registry, id string, updatedAt int64, dir string, topics ...string) {
 	t.Helper()
 	row, _, err := reg.RefreshAt(t.Context(), id)
@@ -39,8 +36,6 @@ func requireStoppedInterest(t *testing.T, reg *Registry, id string, updatedAt in
 	}
 }
 
-// requireNoInterest checks that the bucket no longer holds the row, not just that the cache
-// omits it.
 func requireNoInterest(t *testing.T, kv natsgo.KeyValue, id string) {
 	t.Helper()
 	if _, err := kv.Get(id); !errors.Is(err, natsgo.ErrKeyNotFound) {
@@ -92,7 +87,6 @@ func TestAStoppedRowIsRoutedByNoListener(t *testing.T) {
 	if got := reg.MatchStopped(review); len(got) != 0 {
 		t.Fatalf("MatchStopped of the live row = %+v; want nothing", got)
 	}
-	// A row naming no machine without the stopped mark cannot enter the cache or index.
 	raw, err := json.Marshal(Interest{SessionID: "ses_unowned", Topics: []string{stoppedTestTopic}, UpdatedAt: live.UpdatedAt})
 	if err != nil {
 		t.Fatal(err)
@@ -155,7 +149,6 @@ func TestAStoppedRowLastsUntilTheSessionUnsubscribesDeregistersOrEnds(t *testing
 	requireNoInterest(t, kv, "ses_unsubscribes")
 	remove("ses_deregistered")
 	requireNoInterest(t, kv, "ses_deregistered")
-	// This partial unsubscribe must not start the lifetime clock over.
 	remove("ses_ends", extra)
 	clock.Set(start.Add(StoppedInterestRetention + InterestRefreshAge))
 	reapGone(t, reg, InterestSweep{})
@@ -233,8 +226,6 @@ func TestAReaperPassDeletesAndLogsARowItCannotStop(t *testing.T) {
 	}
 }
 
-// stopRefusingKeyValue refuses the stop of key while leaving reads, deletes and other writes
-// available.
 type stopRefusingKeyValue struct {
 	natsgo.KeyValue
 	key string
@@ -319,7 +310,6 @@ func TestAStoppedRowKeepsNoPrivateStreamSubject(t *testing.T) {
 	reg, kv := clockedRegistry(t, clock)
 	const team = "notifications.team.stopped-inventory"
 	for i, pattern := range bus.PrivateStreamSubjects() {
-		// Sequential: each row uses the parent's registry and moves its clock past the reap allowance.
 		t.Run(pattern, func(t *testing.T) {
 			private := strings.TrimSuffix(pattern, ">") + "stopped-inventory"
 			if !bus.StreamCaptures(private) || !bus.ReachesPrivateStreamSubject("ses_inventory", private, nil) {

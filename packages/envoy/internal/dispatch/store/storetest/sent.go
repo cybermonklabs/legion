@@ -88,8 +88,6 @@ func (s SentStatement) Int8(index int) (int64, bool) {
 	return number, err == nil
 }
 
-// format is the format code of s's index'th value: none given is text for every value, and one
-// given is for every value.
 func (s SentStatement) format(index int) int16 {
 	switch {
 	case len(s.formats) == 0:
@@ -162,8 +160,6 @@ func SentStore(t testing.TB, database *store.Store, sent *SentStatements) *store
 	return withTestDeadline(t, sending)
 }
 
-// The codes of the packets a client may send before its startup packet, in place of the protocol
-// version.
 const (
 	cancelRequestCode  = 80877102
 	sslRequestCode     = 80877103
@@ -172,47 +168,21 @@ const (
 	messageHeaderBytes = 5
 )
 
-// copyEnd is the kind of the mark a CopyDone or a CopyFail leaves among the messages waiting when
-// it is sent before the server's CopyInResponse is read: where copy-in will end (copyIn). The
-// server answers neither. It is left only while a message waiting may still start a copy
-// (copyMayStart).
 const copyEnd byte = 'c'
 
-// sent is one message a connection sent that the server answers, waiting for that answer: its
-// type, and what the answer makes of it.
 type sent struct {
-	kind byte
-	// name is a Parse's statement, a Bind's or an Execute's portal, a Close's or a Describe's
-	// object.
-	name string
-	// statement is a Bind's prepared statement.
-	statement string
-	// query is a Parse's SQL or a simple query's text.
-	query string
-	// object is a Close's or a Describe's object type: 'S' a statement, 'P' a portal.
-	object  byte
-	formats []int16
-	values  [][]byte
-	// function is a function call's object id.
-	function uint32
-	// refused is whether the server refused a simple query or a function call, which then waits
-	// for its ReadyForQuery: an error after it, such as the FATAL that ends the connection, records
-	// it no second time.
-	refused bool
-	// resultBytes is the bytes of the DataRow messages the server has answered an Execute or a
-	// simple query's current statement with so far (SentStatement.ResultBytes).
+	kind        byte
+	name        string
+	statement   string
+	query       string
+	object      byte
+	formats     []int16
+	values      [][]byte
+	function    uint32
+	refused     bool
 	resultBytes int
 }
 
-// sendingConn is a connection whose writes and reads its SentStatements reads. written and
-// answered hold the bytes of a message not yet whole each way. waiting holds, in order, the
-// messages sent that the server has not yet answered; discarding is set from a refusal in an
-// extended query until the client's next Sync, since the server discards everything sent in
-// between. copying is set while the server is in copy-in, from its CopyInResponse until the
-// client's CopyDone or CopyFail, since the server ignores a Sync or a Flush sent then. prepared
-// holds the connection's prepared statements and portals its portals, by name, each as the server
-// last acknowledged it. lost is set once the recorder reads no more of the connection: one it
-// could not read (lose), or one the server ended with a FATAL error (refused).
 type sendingConn struct {
 	net.Conn
 	recorder   *SentStatements
@@ -246,9 +216,6 @@ func (c *sendingConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// readWritten reads the whole messages the bytes written so far hold. A packet before the startup
-// packet has no type byte: its length, then a code. Every message after it has a type byte, then
-// its length, which counts itself and not the type byte.
 func (c *sendingConn) readWritten(p []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -289,8 +256,6 @@ func (c *sendingConn) readWritten(p []byte) {
 	}
 }
 
-// readAnswered reads the whole messages the bytes read so far hold, every one of which, from the
-// server, has a type byte.
 func (c *sendingConn) readAnswered(p []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -308,8 +273,6 @@ func (c *sendingConn) readAnswered(p []byte) {
 	}
 }
 
-// next is the first message pending holds: its type, its body and its whole length, or false when
-// pending does not yet hold all of it. A length too short to be one loses the connection.
 func (c *sendingConn) next(pending []byte) (kind byte, body []byte, length int, whole bool) {
 	if len(pending) < messageHeaderBytes {
 		return 0, nil, 0, false
@@ -325,23 +288,12 @@ func (c *sendingConn) next(pending []byte) (kind byte, body []byte, length int, 
 	return pending[0], pending[messageHeaderBytes:length], length, true
 }
 
-// lose records what could not be read and reads nothing more of this connection, whose later
-// messages it can no longer pair with their answers.
 func (c *sendingConn) lose(what string) {
 	c.lost = true
 	c.written, c.answered, c.waiting = nil, nil, nil
 	c.recorder.blindTo(what)
 }
 
-// sentMessage reads one whole message the connection sent, and keeps the ones the server answers -
-// a Parse, a Bind, a Close, a Describe, an Execute, a Sync, a simple query, a function call - in
-// order, until their answers come. A Flush, a Terminate, a CopyData and the authentication
-// messages get no answer of their own. While the server discards what follows a refusal,
-// everything before the next Sync has no effect. In copy-in the server ignores a Sync and a Flush,
-// and a CopyDone or a CopyFail ends it; any other message ends the copy and the connection
-// (refused). A CopyDone or a CopyFail sent before the server's CopyInResponse is read is kept as
-// the mark where copy-in will end (copyIn), while a message waiting may still start a copy
-// (copyMayStart); one sent when none may is one the server ignores, and leaves no mark.
 func (c *sendingConn) sentMessage(kind byte, body []byte) {
 	if c.discarding {
 		if kind != 'S' {
@@ -357,9 +309,6 @@ func (c *sendingConn) sentMessage(kind byte, body []byte) {
 			c.copying = false
 			return
 		}
-		// Since PostgreSQL 14 the server checks the type of any other message before it reads
-		// the body: it refuses the copy with 08P01 and ends the connection with a FATAL 08P01. The
-		// message is kept as any other, and that FATAL drops it with everything else waiting.
 	}
 	switch kind {
 	case 'c', 'f':
@@ -429,12 +378,6 @@ func (c *sendingConn) sentMessage(kind byte, body []byte) {
 	}
 }
 
-// copyMayStart is whether a message waiting may still be answered with a CopyInResponse: an
-// Execute, or a simple query the server has not refused. Once none may, a CopyDone or a CopyFail
-// the client sends ends no copy, and the server ignores it. pgx's CopyFrom sends its CopyDone after
-// it reads the server's refusal of the COPY, and that refusal's ReadyForQuery may not have been
-// read yet: the refused query still waits, but no copy will start for it, and a mark there would
-// be left at the head of the messages waiting, where the next statement's answers would meet it.
 func (c *sendingConn) copyMayStart() bool {
 	for _, waiting := range c.waiting {
 		if waiting.kind == 'E' || (waiting.kind == 'Q' && !waiting.refused) {
@@ -444,9 +387,6 @@ func (c *sendingConn) copyMayStart() bool {
 	return false
 }
 
-// answer reads one whole message from the server and pairs it with the oldest message sent that
-// waits for it. The startup's own messages, up to its ReadyForQuery, answer nothing sent; a
-// notice, a parameter status or a notification answers nothing either, wherever it comes.
 func (c *sendingConn) answer(kind byte, body []byte) {
 	if !c.greeted {
 		if kind == 'Z' {
@@ -500,8 +440,6 @@ func (c *sendingConn) answer(kind byte, body []byte) {
 		c.recorder.record(portal)
 		c.done()
 	case (kind == 'C' || kind == 'I') && head.kind == 'Q':
-		// A simple query may hold several statements, each ended by its own CommandComplete: the
-		// rows read so far are this one's, and the next statement's start from none.
 		c.recorder.record(SentStatement{SQL: head.query, ResultBytes: head.resultBytes})
 		head.resultBytes = 0
 	case kind == 'V' && head.kind == 'F':
@@ -517,16 +455,10 @@ func (c *sendingConn) answer(kind byte, body []byte) {
 	}
 }
 
-// done drops the oldest message waiting, which its answer has ended.
 func (c *sendingConn) done() {
 	c.waiting = c.waiting[1:]
 }
 
-// copyIn reads the server's CopyInResponse to the oldest message waiting: the server is in copy-in
-// until the client's CopyDone or CopyFail, and ignores every Sync the client sends before it. The
-// Syncs already waiting, up to a CopyDone or CopyFail already sent, are dropped; if none was sent
-// yet, the Syncs to come are dropped as they are sent (copying). Any other message waiting ends
-// the copy and the connection (refused).
 func (c *sendingConn) copyIn() {
 	for index := 1; index < len(c.waiting); {
 		switch c.waiting[index].kind {
@@ -542,26 +474,6 @@ func (c *sendingConn) copyIn() {
 	c.copying = true
 }
 
-// refused reads an ErrorResponse from the server. An Execute, a simple query or a function call
-// waiting for an answer that it refuses is recorded as Failed, once: a simple query or a function
-// call it refused waits for its ReadyForQuery, and an error after the refusal records it no second
-// time. A refusal ends any copy-in, and with it the marks of a CopyDone or CopyFail sent before a
-// CopyInResponse that will not come now (copyEnd): every mark up to the first message the server
-// will still run that may start a copy (an Execute or a simple query). In an extended query that is
-// past the next Sync, since the server discards everything before it, the Execute of the COPY
-// among them, though a client may send the copy's data and end after that Sync, all in one write.
-//
-// A FATAL or PANIC error ends the connection: the server closes it and answers nothing more, so
-// nothing after it is read and nothing still waiting ran. It ends a statement the server was
-// running, such as one a second connection terminates, and it follows the refusal of a message
-// the server cannot read, such as one sent in copy-in that is not the copy's own. With nothing
-// waiting it is no answer the recorder failed to pair; any other error with nothing waiting is
-// (lose).
-//
-// After any other refusal in an extended query the server discards every message up to the next
-// Sync, so none of them has any effect, and those sent after this answer are discarded as they
-// come (discarding). A simple query, a function call or a Sync it refuses still waits for its
-// ReadyForQuery.
 func (c *sendingConn) refused(body []byte) {
 	var refusal pgproto3.ErrorResponse
 	if err := refusal.Decode(body); err != nil {
@@ -632,10 +544,6 @@ func (c *sendingConn) refused(body []byte) {
 	c.discarding = len(c.waiting) == 0
 }
 
-// readyForQuery reads the server's ReadyForQuery, which ends a Sync, a simple query or a function
-// call, and says whether a transaction is still open there. When none is ('I'), every portal has
-// ended with the transaction that held it; a simple query has also dropped the unnamed statement
-// and the unnamed portal.
 func (c *sendingConn) readyForQuery(body []byte) {
 	head := c.waiting[0]
 	if head.kind != 'S' && head.kind != 'Q' && head.kind != 'F' {

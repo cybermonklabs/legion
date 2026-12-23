@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// abandonKV makes each watch for real, so the server has answered the consumer's create, and
-// hands back a watcher whose updates nothing closes. With end set it ends the run before it hands
-// the watcher back: the window where a watch's run ends after the create was answered and before
-// nats.go's WatchFiltered sets the handler that closes them (jetstream/kv.go 1356-1368). Its Stop
-// closes stopping as it begins and is then held until release closes, standing in for the consumer
-// delete it sends, a request that takes no context and goes unanswered on a connection that
-// dropped.
 type abandonKV struct {
 	jetstream.KeyValue
 	end      func()

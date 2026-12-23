@@ -102,14 +102,11 @@ func TestMergeBotOrderLeavesOutWhatTheWindowHolds(t *testing.T) {
 	}
 }
 
-// stackedOn makes p a layer of stack 7, based on the head branch of lower, with trunk main, as
-// GitHub's stack read gives it (mergewindow.PullRequest.Stack).
 func stackedOn(p mergewindow.PullRequest, lower mergewindow.PullRequest) mergewindow.PullRequest {
 	p.BaseRef, p.Stack, p.StackKnown = lower.HeadRef, &mergewindow.StackPlace{Number: 7, Trunk: botBranch}, true
 	return p
 }
 
-// stackBottom makes p the bottom layer of stack 7, based on main.
 func stackBottom(p mergewindow.PullRequest) mergewindow.PullRequest {
 	p.Stack, p.StackKnown = &mergewindow.StackPlace{Number: 7, Trunk: botBranch}, true
 	return p
@@ -136,8 +133,6 @@ func TestMergeBotOrderTakesALayerOnlyAfterTheLayerBelowIt(t *testing.T) {
 		unapproved.Approvals = nil
 		s := mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA, RequiredChecks: botRequired,
 			QueueCap: 5, PullRequests: []mergewindow.PullRequest{unapproved, top, other}}
-		// The conflict worker answers every question the verdict asks clean, so only the cap and
-		// the stack decide.
 		answers := mergewindow.Answers{}
 		for _, q := range mergewindow.Needed(s) {
 			answers[mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = conflicts.Answer{
@@ -175,7 +170,6 @@ func TestMergeBotOrderTakesALayerOnlyAfterTheLayerBelowIt(t *testing.T) {
 	t.Run("a ready top takes its bottom in at its own rank", func(t *testing.T) {
 		t.Parallel()
 		g := mergebot.Build(botInput([]mergewindow.PullRequest{bottom, top, other}, 50))
-		// The lower-ranked bottom must enter at the top's place, before the unrelated head.
 		if want := []int{30, 31, 40}; !slices.Equal(botMembers(g), want) || len(g.LeftOut) != 0 {
 			t.Fatalf("the group applies %v and leaves out\n%v\nwant %v and nothing left out", botMembers(g), leftOutText(g.LeftOut), want)
 		}
@@ -187,8 +181,6 @@ func TestMergeBotOrderTakesALayerOnlyAfterTheLayerBelowIt(t *testing.T) {
 		for number := 1; number <= 9; number++ {
 			prs = append(prs, readyPull(number, 0))
 		}
-		// N = 10: the bottom alone would make 10, and the stack's unit of 2 goes in while the
-		// group then holds at most 15, so no boundary splits it.
 		g := mergebot.Build(botInput(append(prs, bottom, top), 10))
 		if want := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 31}; !slices.Equal(botMembers(g), want) || len(g.LeftOut) != 0 {
 			t.Fatalf("the group applies %v and leaves out\n%v\nwant %v and nothing left out", botMembers(g), leftOutText(g.LeftOut), want)

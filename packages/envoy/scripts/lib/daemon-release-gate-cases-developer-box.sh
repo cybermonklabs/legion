@@ -1,17 +1,4 @@
 # shellcheck shell=bash
-# packages/envoy/scripts/lib/daemon-release-gate-cases-developer-box.sh
-#
-# The --clients scenarios of the developer box. daemon-release-gate.test.sh sources this file after
-# the harness and the client fixtures (daemon-release-gate-fixtures-clients.sh), whose box_case and
-# claude_install it uses; it is not run on its own.
-#
-# On the developer box --clients reads the dotfiles' pins and what is installed from them: the
-# pi-envoy pin of omp/plugins/package.json and the copy installed beside it, each claude-envoy
-# install the dotfiles' Claude Code plugin record holds, by the manifest at its installPath, and the
-# claude-envoy version the marketplace legion-plugins serves to .claude/settings.json; each version
-# by the commit of its release tag. A client installed where the dotfiles' pins say nothing about it
-# (~/.omp/plugins or a profile's tree, ~/.claude, another CLAUDE_CONFIG_DIR) is UNKNOWN, and so is
-# anything the gate cannot tell is there or not. Each run's HOME is the case's own (run_bare).
 # shellcheck disable=SC2154 # every variable read here is set by the harness or the test that sources this file
 
 echo "case: --clients, the developer box at or after the commit"
@@ -95,8 +82,6 @@ check "exits 3" "$(is "$status" 3)"
 check "refuses UNKNOWN naming the marketplace's source" \
   "$(has_line 'UNKNOWN: dotfiles .claude/settings.json: the marketplace legion-plugins it names is {"source":"directory","path":"/srv/plugins"}, which is no GitHub repository this gate reads')"
 
-# A marketplace entry jq cannot index (a string where Claude Code takes an object) is refused by
-# name, never a gate that stops with no verdict.
 echo "case: --clients, a marketplace legion-plugins that is no object"
 box_case box-marketplace-string
 printf '{"extraKnownMarketplaces": {"legion-plugins": "sjawhar/legion"}, "enabledPlugins": {"claude-envoy@legion-plugins": true}}\n' \

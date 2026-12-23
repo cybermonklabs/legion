@@ -1,9 +1,5 @@
 package api
 
-// The own writes of own_dismiss_test.go that wait for the issue's owner lock: a reply another
-// writer commits while the person's own write waits, and the database clock a waiting decline is
-// dated by. They take the fixture own_dismiss_test.go declares (ownDismissFixture).
-
 import (
 	"net/http"
 	"net/http/httptest"
@@ -41,9 +37,6 @@ func TestAnOwnWriteLeavesAReplyThatCommittedWhileItWaitedUnread(t *testing.T) {
 				response.Code, response.Body.String())
 		}
 
-		// As in TestAReplyThatWaitedForTheOwnerRowIsTheNewest, write the other reply
-		// directly: its API route would queue on the same owner lock. Its insert and
-		// trigger commit before the caller gets the lock, but take a later timestamp.
 		var replyID string
 		var replyAt time.Time
 		if err := database.Pool.QueryRow(ctx, insertReply, issue.Key, threadID).Scan(&replyID, &replyAt); err != nil {

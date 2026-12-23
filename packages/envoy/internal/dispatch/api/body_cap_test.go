@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// paragraphBody is count paragraphs of width characters each, the shape a body splits into one
-// block a paragraph (itemblocks.Split).
 func paragraphBody(count, width int) string {
 	return strings.TrimSuffix(strings.Repeat(strings.Repeat("a", width)+"\n\n", count), "\n\n")
 }
@@ -65,9 +63,7 @@ func TestBodiesAreBoundedOnEveryWriteRoute(t *testing.T) {
 	for name, route := range map[string]struct {
 		accepted int
 		send     func(body string) *httptest.ResponseRecorder
-		// settle waits out whatever the accepted write left running, so the test's teardown
-		// never cuts it off; nil when the write finished inside its request.
-		settle func(t *testing.T, accepted *httptest.ResponseRecorder)
+		settle   func(t *testing.T, accepted *httptest.ResponseRecorder)
 	}{
 		"comment create": {accepted: http.StatusCreated, send: func(body string) *httptest.ResponseRecorder {
 			return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": body}, "alice")
@@ -83,8 +79,6 @@ func TestBodiesAreBoundedOnEveryWriteRoute(t *testing.T) {
 				"body": body, "delivery": "btw", "session_ids": []string{"planner"},
 			}, "alice")
 		}, settle: func(t *testing.T, accepted *httptest.ResponseRecorder) {
-			// The send delivers behind its 201; a delivery still writing its body to the fake
-			// listener when the listener closes fails the test.
 			awaitBroadcastDeliveries(t, handler, decodeBody[broadcastResponse](t, accepted).ID)
 		}},
 	} {

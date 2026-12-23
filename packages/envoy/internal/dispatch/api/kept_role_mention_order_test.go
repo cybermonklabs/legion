@@ -58,8 +58,6 @@ func TestAMentionKeptForARolesFirstHolderWaitsForAnEarlierEventOwedToTheRole(t *
 			comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 				"body": "the kept mention", "mentions": []map[string]any{{"target": roleTarget}},
 			})).ID
-			// parkedOrPublished waits for the lane's next park, answering its timer, or for a publish,
-			// answering nil.
 			parkedOrPublished := func(what string) func() {
 				t.Helper()
 				var parked func()

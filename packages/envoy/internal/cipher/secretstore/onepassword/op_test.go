@@ -281,7 +281,6 @@ func TestOpCommandsCarryNoValue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	// A Put writes onto the item as op read it, here the one the create answered.
 	made.Credential, made.Cipher = item.Credential, item.Cipher
 	if _, err := client.Put(ctx, made); err != nil {
 		t.Fatalf("Put: %v", err)

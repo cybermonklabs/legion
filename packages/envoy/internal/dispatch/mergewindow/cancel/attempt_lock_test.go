@@ -19,7 +19,7 @@ func TestAnAttemptRecordWaitingOnItsRunKeepsItsEventFromATakeover(t *testing.T) 
 	t.Parallel()
 	pool, ctx := openPool(t)
 	record(t, pool, delivery("guid-a"), at(0))
-	first := claim(t, pool, at(0)) // held until 30 s, its requests ending by 60 s
+	first := claim(t, pool, at(0))
 	if _, recorded, err := cancel.RecordAttempt(ctx, pool, first.ID, first.Owner, 100, cancel.Call{}, at(1)); err != nil || !recorded {
 		t.Fatalf("the first attempt: %t, %v", recorded, err)
 	}
@@ -51,8 +51,6 @@ func TestAnAttemptRecordWaitingOnItsRunKeepsItsEventFromATakeover(t *testing.T) 
 	}
 	answered := make(chan attempt, 1)
 	ended := make(chan struct{})
-	// The connection goes back once its statement has ended: where the test failed with the
-	// record still waiting, the deferred rollback has freed the run's row by then.
 	t.Cleanup(func() {
 		testwait.Receive(t, "the attempt's statement to end", ended)
 		conn.Release()

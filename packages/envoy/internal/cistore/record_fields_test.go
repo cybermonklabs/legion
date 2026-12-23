@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// waitRecordFieldsRevision waits on the revision itself: these fields are not all in cachedRecord,
-// and an unchanged hash alone cannot show that the watcher has taken the write.
 func waitRecordFieldsRevision(t *testing.T, s *Store, revision uint64) {
 	t.Helper()
 	testwait.Until(t, "the cache to hold the record fields' revision", func() (cachedRecord, bool) {
@@ -26,8 +24,6 @@ func waitRecordFieldsRevision(t *testing.T, s *Store, revision uint64) {
 	})
 }
 
-// recordFieldsRequests counts successful request puts, including a redundant put within one pass.
-// Reads, claim writes and deletes still go through the real bucket.
 type recordFieldsRequests struct {
 	natsgo.KeyValue
 	puts atomic.Int64
@@ -231,7 +227,6 @@ func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T)
 				secondClaim.Claim.ID == firstClaim.Claim.ID || secondClaim.Generation <= firstClaim.Generation || secondClaim.Hash() != settled.Hash() {
 				t.Fatalf("returning to success: claim %+v, request %d, asks %d, settlements %d; want a new claim and request for the same snapshot", secondClaim.Claim, second.Revision, requests.puts.Load(), pub.count())
 			}
-			// Replaying the earlier read must neither answer nor delete the new claim's request.
 			if changed, err := writer.MarkVerified(t.Context(), first.Head, first.Revision, first.Stream); err != nil || changed {
 				t.Fatalf("replay the earlier answer: changed %v, %v", changed, err)
 			}
@@ -622,7 +617,6 @@ func TestRecordMetadataLeavesTheSnapshotUnchanged(t *testing.T) {
 	}
 }
 
-// concludedHashHead is a record with runs, a suite and a status and no concluded run.
 func concludedHashHead() State {
 	return State{
 		Owner: "acme", Repo: "widgets", Number: "7", SHA: "0123456789abcdef0123456789abcdef01234567",
@@ -637,11 +631,8 @@ func concludedHashHead() State {
 	}
 }
 
-// concludedHashGolden is concludedHashHead's snapshot as the listener of the release before
-// Check.Concluded wrote it, computed on that release's State.Hash.
 const concludedHashGolden = "cad568f917434a8b622f4ceb0d1717189c656f10a9d5fc42bec834e394b6a625"
 
-// concludedHeadWith is concludedHashHead with go-tests keeping run as its concluded run.
 func concludedHeadWith(run ConcludedRun) State {
 	st := concludedHashHead()
 	check := st.Checks["go-tests"]
@@ -650,7 +641,6 @@ func concludedHeadWith(run ConcludedRun) State {
 	return st
 }
 
-// concludedFailure is the failed run concludedHeadWith's go-tests keeps below its skipped run.
 var concludedFailure = ConcludedRun{CheckRunID: 200, Conclusion: "failure", URL: "https://github.com/acme/widgets/runs/200", ObservedAt: "2026-11-17T06:01:30Z"}
 
 // A record that keeps no concluded run hashes byte for byte as the release before the field
@@ -683,8 +673,6 @@ func TestARecordWithoutAConcludedRunHashesAsTheReleaseBefore(t *testing.T) {
 	}
 }
 
-// deployedCheck is Check as the release before Check.Concluded declares it: the shape that
-// release's listener reads a record's checks in.
 type deployedCheck struct {
 	Name        string     `json:"name,omitempty"`
 	CheckRunID  checkRunID `json:"check_run_id,omitempty"`
@@ -696,8 +684,6 @@ type deployedCheck struct {
 	ObservedAt  string     `json:"observed_at"`
 }
 
-// deployedSummary is Summary as the release before Summary.ConcludedRuns declares it: the shape
-// a consumer built on that release reads a settlement in.
 type deployedSummary struct {
 	Kind                 string         `json:"kind"`
 	Repo                 string         `json:"repo"`

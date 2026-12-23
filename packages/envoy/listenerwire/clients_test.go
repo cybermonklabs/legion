@@ -1,9 +1,5 @@
 package listenerwire_test
 
-// The listener's Go clients held to its wire package: wirecheck.Check type-checks them over
-// the export data of `go list -deps -export`, which it runs in each module's own directory, and
-// the load-test harness's main package is parsed for a listener route named outside its client.
-
 import (
 	"go/ast"
 	"go/parser"
@@ -47,12 +43,6 @@ func TestListenerClientsUseListenerwire(t *testing.T) {
 	}
 }
 
-// namesListenerRoute reports whether s, a string literal's value, names a route of the listener's
-// API, which the listener mounts whole at /v1 of its base URL (cmd/listener/main.go, v1Handler): a
-// /v1 path segment at the start of s, after a format verb that stands for the base ("%s/v1/..."),
-// or after a URL's scheme and host with no path between ("http://host:port/v1/..."), and the
-// "v1" segment a path join takes on its own. A /v1 after a path segment is another API's version
-// (Dispatch's /api/v1, the metadata server's /computeMetadata/v1), which the harness also calls.
 func namesListenerRoute(s string) bool {
 	if s == "v1" || strings.HasPrefix(s, "v1/") {
 		return true

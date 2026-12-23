@@ -47,7 +47,6 @@ func TestASecondReconnectRunsItsHooksWithoutWaitingOutTheFirstRunsRequest(t *tes
 
 	proxy.cutAndArm(time.Second)
 	dropped := testwait.Receive(t, "a stream request to reach the proxy after the first outage", proxy.dropped)
-	// The connection is back once the proxy's 3 s refusal ends and nats.go reconnects.
 	testwait.Until(t, "the connection to be back after the second outage (the last read is its status)", func() (string, bool) {
 		conn := client.Connection()
 		if conn == nil {

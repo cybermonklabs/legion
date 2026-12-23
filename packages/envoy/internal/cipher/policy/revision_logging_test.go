@@ -72,8 +72,6 @@ func TestAMovedHeadIsNotLoggedAsAStoreFailure(t *testing.T) {
 	published := current.Get()
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
-	// FirstList runs on the reload ticker's goroutine, so the peer's refresh sends its error here
-	// for the test's own goroutine to fail on.
 	refreshed := make(chan error, 1)
 	view.FirstList = func() {
 		r.retag("OTHER", policy.TagGuidance, "a peer changed the head")

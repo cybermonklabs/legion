@@ -1,9 +1,5 @@
 package delivery
 
-// The merge window's evidence that a reviewer can write to the repository: every read of reviews
-// asks GitHub for the writers' alone, and a review event's approval counts only once such a read
-// returns it.
-
 import (
 	"fmt"
 	"maps"
@@ -16,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// windowWritersOnly is nodes, a page of reviews, as GitHub answers it to query: with
-// writersOnly:true, without each review of an account in readers; without it, whole.
 func windowWritersOnly(query string, nodes []any, readers map[string]bool) []any {
 	if !strings.Contains(query, "writersOnly:true") {
 		return nodes
@@ -34,10 +28,6 @@ func windowWritersOnly(query string, nodes []any, readers map[string]bool) []any
 	return kept
 }
 
-// windowWritersPull copies pull, omits an unrequested mergeable field, and applies
-// windowWritersOnly to its requested latest opinions, without changing the fixture. It answers
-// the approval check as GitHub filters it (windowApprovalCheckAnswered), and none where the
-// query asks for none.
 func windowWritersPull(query string, pull map[string]any, readers map[string]bool) map[string]any {
 	answered := maps.Clone(pull)
 	asked := false
@@ -65,8 +55,6 @@ func windowWritersPull(query string, pull map[string]any, readers map[string]boo
 	return answered
 }
 
-// windowReviewLines is every review ReadWindow answers of acme/widgets, as "#<n> <reviewer>
-// <state>", in its order.
 func windowReviewLines(t *testing.T, r *WindowReconcile) []string {
 	t.Helper()
 	read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
@@ -82,14 +70,11 @@ func windowReviewLines(t *testing.T, r *WindowReconcile) []string {
 	return lines
 }
 
-// windowReviewNode is reviewer's approval of #number at its head, review id, as GitHub answers it.
 func windowReviewNode(reviewer string, number, id int) map[string]any {
 	return map[string]any{"databaseId": id, "state": "APPROVED", "submittedAt": fmt.Sprintf("2026-01-01T00:%02d:00Z", id%60),
 		"author": map[string]any{"login": reviewer}, "commit": map[string]any{"oid": fmt.Sprintf("head-%d", number)}}
 }
 
-// recordWindowApproval records author's submitted approval of acme/widgets#number at its head, as
-// review id, through the intake.
 func recordWindowApproval(t *testing.T, r *WindowReconcile, author string, number, id int) {
 	t.Helper()
 	payload := fmt.Sprintf(`{"kind":"review","action":"submitted","repo":"acme/widgets","number":"%d","head_sha":"head-%d","author":%q,"review_id":"%d","state":"approved","commit_id":"head-%d","submitted_at":"2026-01-01T00:%02d:00Z"}`,

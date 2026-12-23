@@ -19,8 +19,7 @@ import (
 
 func TestBearerToken(t *testing.T) {
 	for _, test := range []struct {
-		name string
-		// authorization is the header's value; empty sends no Authorization header.
+		name          string
 		authorization string
 		token         string
 		present       bool
@@ -50,7 +49,6 @@ func TestBearerToken(t *testing.T) {
 	}
 }
 
-// sharedTokens is setting parsed as the server parses DISPATCH_AGENT_TOKEN at boot.
 func sharedTokens(t *testing.T, setting string) *SharedAgentTokens {
 	t.Helper()
 	tokens, err := ParseSharedAgentTokens(setting)
@@ -125,8 +123,6 @@ func TestParseSharedAgentTokensRefusesAnEmptyOrRepeatedEntry(t *testing.T) {
 	}
 }
 
-// warnings routes the default logger into a buffer until the test ends, and returns the lines
-// logged so far, decoded.
 func warnings(t *testing.T) func() []map[string]any {
 	t.Helper()
 	var buffer logtest.Buffer
@@ -193,8 +189,6 @@ func TestAPreviousTokenIsLoggedOncePerCallerEveryTenMinutes(t *testing.T) {
 			}
 		}
 
-		// The same address and User-Agent on another path, and with another hop before the load
-		// balancer's, are the same caller within the window.
 		authenticate("/ws/doc/room", "203.0.113.7", "agent/1", "old-token")
 		authenticate("/api/v1/issues", "10.0.0.1, 203.0.113.7", "agent/1", "old-token")
 		lineCount(1, "the same caller again")
@@ -217,10 +211,6 @@ func TestAPreviousTokenIsLoggedOncePerCallerEveryTenMinutes(t *testing.T) {
 		authenticate("/api/v1/whoami", "203.0.113.7", "agent/1", "new-token")
 		lineCount(5, "the first value ten minutes on")
 
-		// The router resolves a request's caller address once, here the client a trusted proxy
-		// appended second from the right, and the line takes it rather than reading the header
-		// for itself: the rightmost entry, the proxy's forwarding rule, is a caller logged within
-		// the window, so a line that read it would not be written.
 		resolved := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
 		resolved.RemoteAddr = "192.0.2.4:51000"
 		resolved.Header.Set("X-Forwarded-For", "198.51.100.9, 203.0.113.20, 203.0.113.7")
@@ -316,8 +306,6 @@ func TestARememberedCallerHoldsOnlyItsClippedFields(t *testing.T) {
 	}
 	grown := heap() - before
 	runtime.KeepAlive(tokens)
-	// 2x the worst-case clipped bytes covers the loggedCaller struct (two string headers)
-	// and the map's own slot overhead. The 64 callers hold 25.7 KB of these 64 KiB.
 	if limit := int64(callers * 2 * callerFieldBytes * 2); grown > limit {
 		t.Errorf("remembering %d callers, each sending a %d-byte User-Agent and X-Forwarded-For, grew the heap by %d bytes, want at most %d: a remembered caller keeps the whole header it sent, not its first %d bytes",
 			callers, headerBytes, grown, limit, callerFieldBytes)
@@ -340,15 +328,15 @@ func TestARememberedCallerIsRefreshedWhileTheLogIsFull(t *testing.T) {
 			}
 		}
 
-		authenticate("first") // the first sweep's mark
+		authenticate("first")
 		synctest.Sleep(callerLogWindow / 2)
 		authenticate("remembered")
 		synctest.Sleep(callerLogWindow / 2)
-		authenticate("sweeper") // sweeps "first" away; "remembered" is half a window old
+		authenticate("sweeper")
 		for caller := len(tokens.callers.logged); caller < callerLogBound; caller++ {
 			authenticate(fmt.Sprintf("agent/%d", caller))
 		}
-		synctest.Sleep(callerLogWindow / 2) // "remembered" lapses; the next sweep is not due
+		synctest.Sleep(callerLogWindow / 2)
 		before := len(logged())
 		for range 5 {
 			authenticate("remembered")

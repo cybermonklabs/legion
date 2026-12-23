@@ -7,9 +7,6 @@ import (
 	"testing"
 )
 
-// storedTreeReaders are the readers of stored text that answer a tree (loneCRReaders). Each mints
-// its block ids without setting the process's generator, so a test reading through them runs
-// beside the others.
 var storedTreeReaders = []struct {
 	name string
 	read func(markdown string) (*Node, error)
@@ -113,7 +110,6 @@ func TestRenderWritesATitlesLoneCRAsItsReference(t *testing.T) {
 		return paragraph(&Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("https://x.test/i.png"), Alt: Some("alt"), Title: Some(title)}}},
 			&Node{Type: "text", Text: " after"})
 	}
-	// titles is each title held in back: a link's from its mark, an image's from its attributes.
 	titles := func(back *Node) (links, images []string) {
 		Walk(back, func(node *Node) bool {
 			if node.Type == "image" {

@@ -18,9 +18,6 @@ go_analysis_test(
     name = "storewriters_test",
     srcs = ["storewriters_test.go"],
     data = glob(["testdata/**"]) + [
-        # The census test stats each file the analyzer's data names and lists each driver's
-        # directory for a _test.go file: the test_files of each of those packages, which hold
-        # its Go files, the tests among them (internal/lint/internal/linttest).
         "//packages/envoy/cmd/dispatch-seed:test_files",  # keep
         "//packages/envoy/going/eval:test_files",  # keep
         "//packages/envoy/internal/dispatch/api:test_files",  # keep

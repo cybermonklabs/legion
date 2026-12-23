@@ -165,8 +165,6 @@ func TestARoleAnEventNamesGetsANodeAndAPageWithoutARoute(t *testing.T) {
 	})
 }
 
-// requireRoleNodeAndPage fails unless the store holds role's node and its page live, and the
-// page's one part_of the role, all three caused by the event cause.
 func requireRoleNodeAndPage(t *testing.T, database *store.Store, role string, cause int64) {
 	t.Helper()
 	if node := requireLiveNode(t, database, graphstore.KindRole, role); node.SourceEvent != cause {

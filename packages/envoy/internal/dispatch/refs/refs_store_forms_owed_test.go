@@ -8,15 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// storeFormsRisk is the id of a risk the comment of these tests cites by its store address,
-// `dispatch://risk/<uuid>`, which the release before reads as no reference and this build reads
-// as an edge to the risk.
 const storeFormsRisk = "6f1d2c3b-4a5e-4f60-8172-93a4b5c6d7e8"
 
-// settleAsTheReleaseBeforeDoes runs, for the source kind id, the two statements the release before
-// settles a text with once it has indexed the text itself (its queueSettleSourceOwed): the delete
-// of the source's rows of the whole grammar's queue and of the forms queue, and after it the delete
-// of its rows of the Decisions page's two queues, which clears what the first relayed there.
 func settleAsTheReleaseBeforeDoes(t *testing.T, tx pgx.Tx, kind, id string) {
 	t.Helper()
 	execAll(t, tx, []any{kind, id}, `

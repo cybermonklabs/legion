@@ -1,11 +1,3 @@
-// packages/envoy/internal/cipherclient/projected_test.go
-//
-// A pod's whole path, which is an acceptance clause of dispatch://INFRA-958: the client is given
-// a projected Kubernetes service-account token in a file, trades it for one of the broker's
-// access tokens — the token its session writes Dispatch with — and renews that token before it
-// expires, reading the file again as it does, because the kubelet rewrites a projected token in
-// place and this grant issues no refresh token to spend instead.
-
 package cipherclient
 
 import (
@@ -70,7 +62,6 @@ func TestProjectedServiceAccountTokenIsTradedAndRenewed(t *testing.T) {
 		held = append(held, mustToken(t, client, ctx))
 		switch len(held) {
 		case 1:
-			// The kubelet rewrites the projected token in place; the renewal must read it.
 			writeProjected(t, path, secondProjected)
 		case 2:
 			stop()
@@ -123,8 +114,6 @@ func TestProjectedServiceAccountTokenIsTradedAndRenewed(t *testing.T) {
 	}
 }
 
-// mustToken is what the caller of a live client asks for: the token in hand, which inside
-// onToken is the one that trade just landed.
 func mustToken(t *testing.T, client *Client, ctx context.Context) *Token {
 	t.Helper()
 	token, err := client.Token(ctx)

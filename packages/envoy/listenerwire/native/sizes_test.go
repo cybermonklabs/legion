@@ -8,16 +8,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// wide is n bytes of a character JSON writes as two, the most a bounded text field's JSON holds.
 func wide(n int) string {
 	return strings.Repeat(`"`, n)
 }
 
-// longestSessionID is a session id at NativeSessionIDMaxBytes, whose characters JSON writes as they
-// are.
 var longestSessionID = strings.Repeat("s", native.NativeSessionIDMaxBytes)
 
-// capabilityWord is the i-th capability word of PresenceCapabilityMaxBytes characters.
 func capabilityWord(i int) string {
 	return string(rune('a'+i)) + strings.Repeat("z", native.PresenceCapabilityMaxBytes-1)
 }
@@ -51,8 +47,6 @@ func maximalPresence() native.Presence {
 	}
 }
 
-// longestStreamID is a stream identity at StreamIDMaxBytes, whose characters JSON writes as they
-// are.
 var longestStreamID = strings.Repeat("s", native.StreamIDMaxBytes)
 
 func maximalPosition() native.NativePosition {

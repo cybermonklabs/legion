@@ -7,8 +7,6 @@ import (
 	"time"
 )
 
-// versionsAddress is the address a DOCUMENT_RETIRED refusal names for the retired document's
-// versions (retiredDocumentRefusal's "its versions stay readable at ...").
 var versionsAddress = regexp.MustCompile(`/api/v1/artifacts/[0-9a-f-]+/versions(?:/[0-9]+)?`)
 
 // A write into a retired document is refused 409 DOCUMENT_RETIRED, and the refusal tells the

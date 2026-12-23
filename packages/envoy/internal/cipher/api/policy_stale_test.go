@@ -108,8 +108,6 @@ func TestAStalePolicyAnswers503PolicyStale(t *testing.T) {
 				s.take()
 			}
 			asked, used := len(s.column(t, `select id::text from requests`)), len(s.column(t, `select id::text from audit where kind='grant.used'`))
-			// The reread's candidate is the server's set with the name merged, which differs from the
-			// head on WORKER_TOKEN's guidance, so the reread takes the catch-up load too.
 			moved := s.behind(t, func() {
 				worker, _ := s.Secrets.Get(policytest.ID("WORKER_TOKEN"))
 				worker.Tags = maps.Clone(worker.Tags)
@@ -127,7 +125,6 @@ func TestAStalePolicyAnswers503PolicyStale(t *testing.T) {
 			case "reread":
 				status, raw = s.sessionReread(t, "DEEL_API_KEY")
 			}
-			// The catch-up listing ran the second commit before the route could answer.
 			select {
 			case err := <-moved:
 				if err != nil {

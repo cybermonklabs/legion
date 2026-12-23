@@ -12,13 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// deployedSubjects is the subject list a deployment of the stream carries here: one subject no
-// binary of this checkout compiles, so a caller that reconciled the stream is seen doing it
-// whatever this binary's own list holds.
 var deployedSubjects = []string{"notifications.legion.>", "notifications.publishonly.>"}
 
-// deployStream creates ENVOY_NOTIFICATIONS as a deployment left it: the subjects above, and
-// retention and duplicate windows no binary of this checkout would install.
 func deployStream(t *testing.T, uri string) nats.JetStreamContext {
 	t.Helper()
 	conn := testnats.Connect(t, uri)

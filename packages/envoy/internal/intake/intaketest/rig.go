@@ -62,12 +62,8 @@ func (r *Rig) Logger() *slog.Logger { return slog.New(slog.NewJSONHandler(r.Logs
 
 // ReceiverSetup is what a row changes of the receiver it starts.
 type ReceiverSetup struct {
-	// Store wraps the receiver's NATS store, as a row that plants a kill, a refusal or a late
-	// acknowledgement between the receiver and the store does.
-	Store func(receiver.Store) receiver.Store
-	// Clock is the receiver's clock; the wall clock where nil.
-	Clock clock.Clock
-	// GitHubBound and SlackBound are the receiver's bounds; the declared ones where zero.
+	Store       func(receiver.Store) receiver.Store
+	Clock       clock.Clock
 	GitHubBound time.Duration
 	SlackBound  time.Duration
 }
@@ -221,7 +217,6 @@ func Count(registry *metrics.Registry, name string, labels map[string]string) in
 	return total
 }
 
-// holds reports whether got carries each label of want with its value.
 func holds(got, want map[string]string) bool {
 	for key, value := range want {
 		if got[key] != value {

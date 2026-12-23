@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// recordWords records one Define use of person's for each of words, an hour apart from asked.
 func recordWords(t *testing.T, database *store.Store, person string, asked time.Time, words ...string) {
 	t.Helper()
 	for i, word := range words {
@@ -24,7 +23,6 @@ func recordWords(t *testing.T, database *store.Store, person string, asked time.
 	}
 }
 
-// wordsOf are the words of a page of the reader's words.
 func wordsOf(answer page[store.ReaderWord]) []string {
 	var listed []string
 	for _, word := range answer.Items {

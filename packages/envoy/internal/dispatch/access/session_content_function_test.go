@@ -36,7 +36,7 @@ func TestTheContentFunctionIsTheBodyGoRenders(t *testing.T) {
 	defer func() { _ = tx.Rollback(ctx) }()
 	var held string
 	var settings []string
-	var cost float32 // pg_proc.procost is a float4
+	var cost float32
 	if err := tx.QueryRow(ctx, `
 		select coalesce(pg_get_function_sqlbody(oid), ''), coalesce(proconfig, '{}'), procost
 		from pg_proc where oid = 'public.session_content_visible(text, jsonb)'::regprocedure`).Scan(&held, &settings, &cost); err != nil {

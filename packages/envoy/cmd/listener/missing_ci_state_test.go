@@ -45,7 +45,6 @@ func TestAWriteThatNeedsTheCIStateBucketAnswers503WhileItIsMissing(t *testing.T)
 	})
 	listener.waitHealthy(t)
 
-	// checkSuite is a completed check_suite of pull request number at head, from GitHub Actions.
 	checkSuite := func(number int, head string) string {
 		return `{"action":"completed","check_suite":{"id":` + strconv.Itoa(900+number) + `,"status":"completed","conclusion":"success",` +
 			`"updated_at":"2026-10-26T03:01:00Z","head_sha":"` + head + `","app":{"id":15368},` +

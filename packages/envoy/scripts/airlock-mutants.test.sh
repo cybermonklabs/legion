@@ -1,49 +1,4 @@
 #!/usr/bin/env bash
-# airlock-mutants.test.sh: what airlock-mutants.sh counts for a mutant held to the tests it names,
-# run against a fixture tree and a stand-in `go`, so no real package, database or model is used.
-#
-# The real script is copied into a fixture packages/envoy that holds two fixture packages, each
-# with one file, fixture.go: internal/cipher/requests, with requests-* mutants of it, and
-# internal/cipher/proxy, with proxy-* mutants of it. The stand-in go answers `go test -c -o <bin>`
-# with a stand-in test binary, which answers `-test.run '^<Test>$'` from the fixture.go of the
-# directory it runs in: TestFixtureEnds passes while the requests fixture says ENDS=yes and fails
-# once a patch made it say ENDS=no, and every named test fails when BROKER_TEST_DATABASE_URL names
-# port 1, as a real test does when its database refuses the connection. The proxy fixture says,
-# for each protocol, whether TestFixtureProxy passes, fails, skips, hangs or crashes. A crash
-# ends the binary with no verdict. The binary runs the protocol AIRLOCK_PROXY_TEST_PROTOCOL
-# names, or both if unset. It prints a banner before each protocol as the proxy's TestMain does.
-# It answers a hang as go test's alarm does, with no verdict. The stand-in go also answers
-# the form the script used before each named test had runs of its own, `go test -run
-# '^(<Test>|...)$' <package>`, both protocols in one binary, so this file run beside that script
-# shows what it counted. It holds the script to:
-#   - a mutant its named test catches, on a database that answers, is PASS and the run exits 0;
-#   - the same mutant on a database that refuses connections is UNKNOWN ("its named tests fail
-#     without the mutant") and the run exits 3, since the failure is the database's and not the
-#     mutant's: the named tests are run on the unpatched copy first and must pass there;
-#   - a mutant its named test does not catch is FAIL and the run exits 1, so the first run on the
-#     unpatched copy hides no hole;
-#   - with no database, the mutant is UNKNOWN and the run exits 3; with --skip-database-mutants it
-#     is SKIPPED, and a run in which no mutant ran at all still exits 3, as UNKNOWN;
-#   - a model mutant (lean-*) whose `lake build` fails in Airlock/Proofs.lean is PASS and names
-#     the theorem the error's line is in, and one whose build fails in another file is FAIL and
-#     the run exits 1, since a mutant that does not build is no proof that no longer holds. The
-#     fixture holds a Lean project of two files and a stand-in `lake` that fails where the
-#     mutated Model.lean's BREAKS line says.
-#   - proxy mutants are caught only if their named test fails in both protocol runs;
-#   - a named test that passes or skips in the patched h2 run is a hole, even if HTTP/1.1 caught
-#     the mutant, and the line of a skip says the test was skipped in that run;
-#   - a named test that times out, or whose test binary crashes, in the patched h2 run gives no
-#     verdict and is refused as a test that did not run to a verdict; the line of a timeout says
-#     its deadline or a kill ended it, and the line of a crash says the binary ended before the
-#     test gave a verdict, and never that a deadline or a kill ended it, which did not happen;
-#   - a failure in the unpatched h2 run leaves the mutant UNKNOWN;
-#   - the unpatched and patched tests have separate processes for each protocol, each with
-#     the default deadline of 90s;
-#   - a proxy mutant named twice is caught twice;
-#   - a proxy mutant with `# fails in: http/1.1` is caught when only the patched HTTP/1.1
-#     run fails. The unpatched copy still runs both protocols;
-#   - an invalid protocol or two `# fails in:` lines are refused;
-#   - a deadline of 30s or an invalid duration is refused.
 set -uo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -56,7 +11,7 @@ mkdir -p "$envoy/scripts" "$envoy/internal/cipher/requests/testdata/mutants" "$w
 cp "$script_dir/airlock-mutants.sh" "$envoy/scripts/"
 printf 'package requests\n\n// ENDS=yes\n' >"$envoy/internal/cipher/requests/fixture.go"
 
-mutant() { # <name> <the line its patch writes in place of "// ENDS=yes"> <the test it names>
+mutant() {
 	cat >"$envoy/internal/cipher/requests/testdata/mutants/$1.patch" <<EOF
 # $1: a fixture mutant.
 # must fail: $3
@@ -75,7 +30,7 @@ lean="$envoy/internal/cipher/proxyrules/lean"
 mkdir -p "$lean/Airlock" "$envoy/internal/cipher/proxyrules/testdata/mutants"
 printf -- '-- BREAKS=none\n' >"$lean/Airlock/Model.lean"
 printf 'theorem fixture_one : True := trivial\n\ntheorem fixture_two : True := by\n  trivial\n' >"$lean/Airlock/Proofs.lean"
-lean_mutant() { # <name> <what the mutated Model.lean's BREAKS line says>
+lean_mutant() {
 	cat >"$envoy/internal/cipher/proxyrules/testdata/mutants/$1.patch" <<EOF
 # $1: a fixture model mutant.
 
@@ -106,7 +61,7 @@ mutant requests-fixture-missed '// ENDS=yes, said again' TestFixtureEnds
 proxy="$envoy/internal/cipher/proxy"
 mkdir -p "$proxy/testdata/mutants"
 printf 'package proxy\n\n// http/1.1=pass\n// h2=pass\n' >"$proxy/fixture.go"
-proxy_mutant() { # <name> <h2 outcome, when HTTP/1.1 fails> [<fails-in value>...]
+proxy_mutant() {
 	local name="$1" h2="$2" fails_in=""
 	if [[ $# -gt 2 ]]; then
 		fails_in="$(printf '# fails in: %s\n' "${@:3}")"$'\n'
@@ -224,7 +179,7 @@ EOF
 chmod +x "$work/bin/go"
 
 failures=0
-check() { # <label> <want exit> <want text> <run's output> <run's exit>
+check() {
 	if [[ "$5" == "$2" && "$4" == *"$3"* ]]; then
 		printf 'PASS: %s\n' "$1"
 	else
@@ -232,13 +187,13 @@ check() { # <label> <want exit> <want text> <run's output> <run's exit>
 		failures=$((failures + 1))
 	fi
 }
-check_runs() { # <label> <want run log>
+check_runs() {
 	local actual_runs runs_status=0
 	actual_runs="$(<"$FIXTURE_RUNS")"
 	[[ "$actual_runs" == "$2" ]] || runs_status=1
 	check "$1" 0 "$2" "$actual_runs" "$runs_status"
 }
-run() { # <database url, or "" for none> <args...>
+run() {
 	local url="$1"
 	shift
 	if [ -n "$url" ]; then

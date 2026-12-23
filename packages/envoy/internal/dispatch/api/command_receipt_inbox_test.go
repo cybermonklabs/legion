@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// acceptedSendAnswered: alice sends body to s1 as a Send, s1 accepts attempt 1 as its user turn
-// (as pi-envoy does before it runs a typed command) and answers it with reply, carrying the
-// command outcome when one is given (pi-envoy's typedInputAnswer).
 func acceptedSendAnswered(t *testing.T, body, reply, outcome string) (http.Handler, string) {
 	t.Helper()
 	live := true

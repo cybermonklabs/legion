@@ -26,8 +26,6 @@ func TestAThreadMarkWaitsForTheProjectLockHoldingNoTransactionID(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Mark behind the project", "A spec")
 	thread := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Waiting"}, "alice")
-	// A session's reply leaves Alice's row unread, so her mark moves it and takes the project's
-	// lock; a mark that moves nothing stops before that lock.
 	sessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "Reply", "reply_to": thread.ID})
 
 	ctx := context.Background()

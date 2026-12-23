@@ -23,15 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The tests of this file hold this build's delete to that of legion-envoy-v36.7.0 and v37.0.0,
-// whose removal is the same: both delete routes remove only an untouched document of an open
-// issue, whole, with every row that names it, and write no delete mark. The restore refusal and the
-// by-id text read are in artifact_restore_text_test.go; what a removal does to rooms, lenses and
-// embedding copies is in artifact_removal_rooms_test.go. The helpers here serve all three files.
-
-// settleDocumentVersion versions a live document as settlement does: inside a transaction joined
-// with Docs.Join, the only way a document write runs (replaceDocumentText). Over a document
-// nobody typed in it writes nothing, and says so in the result it answers.
 func settleDocumentVersion(database *store.Store, documents docs.API, artifactID string, actor model.Actor) (docs.VersionResult, error) {
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -48,16 +39,11 @@ func settleDocumentVersion(database *store.Store, documents docs.API, artifactID
 	return version, ledger.Commit(ctx)
 }
 
-// removalAt sends DELETE /api/<version>/artifacts/{id} as alice, a person whose own credential
-// names no actor.
 func removalAt(t *testing.T, handler http.Handler, version, artifactID string) *httptest.ResponseRecorder {
 	t.Helper()
 	return dispatchRequest(t, handler, http.MethodDelete, "/api/"+version+"/artifacts/"+artifactID, nil, "alice")
 }
 
-// assertRemovalRefused drives a removal through both delete routes that each must refuse, and
-// reads the document still whole afterwards, with no delete mark: the same row, with the same
-// versions, as the read before the refusals gave.
 func assertRemovalRefused(t *testing.T, handler http.Handler, database *store.Store, what string, document model.Artifact, status int, code, sentence string) {
 	t.Helper()
 	before, err := json.Marshal(readDocument(t, handler, document.ID))
@@ -81,8 +67,6 @@ func assertRemovalRefused(t *testing.T, handler http.Handler, database *store.St
 	requireNoDeletionRow(t, database, document.ID)
 }
 
-// requireNoDeletionRow fails unless artifact_deletions holds no row for the document: no delete
-// mark, and no count of deletes, which a rollback to the release before the mark could not read.
 func requireNoDeletionRow(t *testing.T, database *store.Store, artifactID string) {
 	t.Helper()
 	var held bool
@@ -95,17 +79,11 @@ func requireNoDeletionRow(t *testing.T, database *store.Store, artifactID string
 	}
 }
 
-// notUntouchedSentence is the sentence a removal refused for reason answers.
 func notUntouchedSentence(document model.Artifact, reason string) string {
 	return fmt.Sprintf("artifact %s (%s) is not untouched: %s; a document is removed only while it holds nothing",
 		document.Slug, document.Name, reason)
 }
 
-// assertCitedFromAnAskPartAlone reads the citation of document as the tables hold it: one row of
-// ask_block_refs, where a link an ask's option or its answer holds stands, and no row of refs or
-// block_refs, which is where every other citation is. A citation in either of those two would
-// refuse the removal whatever ask_block_refs held, so this is what makes the case below a test
-// of an ask's parts.
 func assertCitedFromAnAskPartAlone(t *testing.T, database *store.Store, document model.Artifact) {
 	t.Helper()
 	var parts, others int
@@ -122,10 +100,6 @@ func assertCitedFromAnAskPartAlone(t *testing.T, database *store.Store, document
 	}
 }
 
-// everyArtifactIDColumn is every uuid column of the catalogue whose name ends in artifact_id.
-// Several of those carry no foreign key on purpose, so that a migration that adds the column
-// takes no lock on the large table a key would point at, and they are the reason this reading
-// stands beside the keys.
 func everyArtifactIDColumn(t *testing.T, database *store.Store) []artifactColumn {
 	t.Helper()
 	const where = `
@@ -139,20 +113,6 @@ func everyArtifactIDColumn(t *testing.T, database *store.Store) []artifactColumn
 		`select count(*)::int `+where)
 }
 
-// censusExempt are the uuid columns named artifact_id whose value is no record of the document it
-// names, so the census reads past them. document_search_backfill.artifact_id is the search fill's
-// keyset cursor (migration 20261101182501): a position in the fill, the highest document id the
-// pass has covered, and not a record of that document. A removal leaves it where it is, because
-// the boot's fill reads that one row every time and the keyset goes on from an id whether or not
-// a document still has it.
-//
-// The three revision tables of the question map hold the document's key as it stood:
-// question_document_revisions and question_version_revisions each carry the document, and
-// question_owner_revisions carries the document that owns the asks and comments of no issue. They
-// carry no foreign key and no row is deleted but by a fold, so a key's revision never falls and a
-// key taken again keeps rising from where it stood. The removal itself moves the document and its
-// versions' stamps, so each leaves a row for it by design, which no reader reads as a record of
-// the document.
 var censusExempt = []artifactColumn{
 	{table: "document_search_backfill", column: "artifact_id"},
 	{table: "question_document_revisions", column: "artifact_id"},
@@ -160,12 +120,6 @@ var censusExempt = []artifactColumn{
 	{table: "question_version_revisions", column: "artifact_id"},
 }
 
-// assertNoRowNamesTheDocument is the census: no row of the catalogue names the removed document.
-// It reads the catalogue twice - every foreign key to artifacts(id), and every uuid column whose
-// name ends in artifact_id but those censusExempt names - and then refs, where a row written from
-// the document holds its uuid in from_id under no key at all, and the re-index queues, which key
-// it as (kind, id). An exempt column the catalogue no longer holds fails the census, so the
-// exemption cannot outlive the column it is for.
 func assertNoRowNamesTheDocument(t *testing.T, database *store.Store, artifactID string) {
 	t.Helper()
 	ctx := context.Background()
@@ -201,8 +155,6 @@ func assertNoRowNamesTheDocument(t *testing.T, database *store.Store, artifactID
 	if cited {
 		t.Fatalf("refs still holds a row for the removed document %s", artifactID)
 	}
-	// The re-index queues key a source by (kind, id), the document under its uuid in id, with no
-	// column the catalogue reads above, so each is read by name (refs.ForgetDocument settles them).
 	for _, queue := range []string{
 		"refs_grammar_owed", "refs_forms_owed", "refs_store_forms_owed", "refs_result_forms_owed",
 		"refs_decisions_forms_owed", "refs_decisions_forms_seed_owed",
@@ -216,8 +168,6 @@ func assertNoRowNamesTheDocument(t *testing.T, database *store.Store, artifactID
 			t.Fatalf("%s still holds a row for the removed document %s", queue, artifactID)
 		}
 	}
-	// The embedding rows key the document by its id as text, and meaning_vectors copies a window's
-	// vector under the document as its owner, so each is read by name too.
 	var embedded string
 	if err := database.Pool.QueryRow(ctx, `
 		select concat_ws(',',
@@ -233,7 +183,6 @@ func assertNoRowNamesTheDocument(t *testing.T, database *store.Store, artifactID
 	}
 }
 
-// removedEvent is the payload an artifact.removed event carries: the document as it was.
 type removedEvent struct {
 	Artifact model.Artifact `json:"artifact"`
 }
@@ -251,9 +200,6 @@ type removedEvent struct {
 // release before the delete mark, which both builds give while a release rolls between them.
 func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) {
 	t.Parallel()
-	// The settlement is held back past the run (pastTheRun), so an edit written into a room is
-	// still unsettled when the removal reads it. The room case and the queue case below run
-	// servers of their own.
 	handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun})
 	spec := createInteractionIssue(t, handler, "TEST", "A spec of its own", "# Spec\n\nA passage.\n")
 	ctx := context.Background()
@@ -270,9 +216,6 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 					version, response.Code, response.Body.String())
 			}
 
-			// The issue's document list no longer holds it, nor does the list asked for its
-			// deleted documents, and its reference answers nothing: not the read by id, not the
-			// read by slug, and not the node the graph resolves.
 			for _, path := range []string{owner + "/artifacts", owner + "/artifacts?include_deleted=true"} {
 				list := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
 				if list.Code != http.StatusOK {
@@ -298,9 +241,6 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 				t.Fatalf("%s still answers a node: %s", reference, node.Body.String())
 			}
 
-			// The issue's log holds the removal, carrying the document's name and slug, beside the
-			// creation it still holds. Both are the issue's own rows, which carry no artifact id, so
-			// the feed reads them with no artifact row behind them.
 			var removals []removedEvent
 			types := map[string]int{}
 			for _, event := range issueEvents(t, handler, issue.Key) {
@@ -342,10 +282,6 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		owner := "/api/v1/issues/" + issue.Key
 
 		written := uploadDocument(t, handler, owner, "Written notes", "# Notes\n\nA passage.\n").Artifact
-		// A document somebody typed in: the write goes into its room, and nothing settles it
-		// into a version while this server's settlement is held back, so what it holds is a
-		// doc_updates row above the version's cursor - the durable terms the removal reads a
-		// room in.
 		typed := emptyDocument(t, handler, issue.Key, "Typed notes")
 		if _, err := replaceDocumentText(database, deps.Docs, typed.ID, "# Typed\n\nA passage.\n",
 			model.Actor{Kind: "user", ID: "alice"}); err != nil {
@@ -361,10 +297,6 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		plan := uploadDocument(t, handler, owner, "plan.md", "# Plan\n").Artifact
 		picture := uploadImage(t, handler, issue.Key, "diagram.png", "pixels").Artifact
 
-		// A comment and an ask of an issue name one of its documents through their anchor and,
-		// for an ask written back as a question block, through block_artifact_id: the artifact_id
-		// column of each is for a project's documents (comments_one_owner, asks_one_owner), which
-		// this route does not remove.
 		seedExec(t, database, "a comment anchored in a document", `
 			insert into comments (issue_key, author, body, anchor)
 			values ($1, '{"kind":"user","id":"alice"}', 'A remark on the notes.', jsonb_build_object('artifact_id', $2::text))
@@ -396,15 +328,10 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 			"body": "See dispatch://" + issue.Key + "/artifact/" + cited.Slug + " for the rest.",
 		}, "alice")
 
-		// A document whose block cites another document's, written through block_refs: the citing
-		// document's own markdown holds the reference, so the row is the one its indexing wrote.
 		blockCited := emptyDocument(t, handler, issue.Key, "Block cited notes")
 		uploadDocument(t, handler, owner, "Citing notes",
 			"# Citing\n\nSee dispatch://"+issue.Key+"/artifact/"+blockCited.Slug+".\n")
 
-		// A document an ask's option cites: an ask's own refs row holds the links of its question
-		// alone (refs/ask_blocks.go), so a link written in an option or in the answer is a row of
-		// ask_block_refs and of no other table.
 		askCited := emptyDocument(t, handler, issue.Key, "Ask cited notes")
 		opened := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 			"question": "Which way?",
@@ -418,20 +345,12 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		}
 		assertCitedFromAnAskPartAlone(t, database, askCited)
 
-		// A document that holds a second version, made through the route that names one: a
-		// named version of an empty document is a second empty row, so what refuses this
-		// removal is the count of versions and no version of it holds a word.
 		named := emptyDocument(t, handler, issue.Key, "Named notes")
 		if version := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+named.ID+"/versions",
 			map[string]any{"summary": "The notes as they stand"}, "alice"); version.Code != http.StatusCreated {
 			t.Fatalf("name a version of the empty document: status=%d body=%s", version.Code, version.Body.String())
 		}
 
-		// A document row that holds no version at all. No route of Dispatch makes one - every
-		// document is made with its first version in the same transaction - so this row is
-		// written rather than made. The refusal protects it all the same: a route whose words
-		// say it deletes a document holding exactly one empty version must not delete a row
-		// that holds none.
 		var versionlessID string
 		if err := database.Pool.QueryRow(ctx, `
 			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
@@ -476,11 +395,6 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		issue := titleIssue(t, handler, "A document written in mid-removal")
 		document := emptyDocument(t, handler, issue.Key, "Raced notes")
 
-		// What a room's batch of browser updates holds on any process while it appends: the
-		// document's lock, taken here as the transaction-level form of the session lock that
-		// batch's opening pipeline takes (docs/room_appends.go), and the doc_updates row it has
-		// written and not committed. Such a writer takes no owner lock, so the issue's owner lock the
-		// removal holds does not order it: the room's lock is what does.
 		appending, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the append in flight: %v", err)
@@ -489,9 +403,6 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		if _, err := appending.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1))`, document.ID); err != nil {
 			t.Fatalf("hold the document's room lock: %v", err)
 		}
-		// The update is the document's own first one over again, which decodes and adds nothing:
-		// what the removal reads of it is its version, above the one the document's version was
-		// stamped at (docs.Ledger.QueueVersion), which is an edit that has not settled.
 		appended, err := appending.Exec(ctx, `
 			insert into doc_updates (artifact_id, version, update, content_changed)
 			select $1::uuid, max(version) + 1, (array_agg(update order by version desc))[1], true
@@ -506,8 +417,6 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 
 		removals := make(chan *httptest.ResponseRecorder, 1)
 		go func() { removals <- removeDocument(t, handler, document.ID) }()
-		// The removal takes the issue's owner lock, reads the refusals the issue's row answers, and
-		// then waits for this room's lock.
 		waitForDatabaseLocks(t, appending, 1)
 		select {
 		case answered := <-removals:
@@ -550,8 +459,6 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 			if version == "v2" {
 				want = apicode.OAuthScopeRequired.Name()
 			}
-			// Only a person removes a document, so a session's removal is refused before anything
-			// is read: of a document that exists, and of an id that names nothing.
 			for _, id := range []string{scoped.ID, "00000000-0000-4000-8000-000000000000"} {
 				shared := sessionRequest(t, handler, http.MethodDelete, "/api/"+version+"/artifacts/"+id, nil)
 				if code, _ := refusalOf(t, shared); shared.Code != http.StatusForbidden || code != want {
@@ -574,9 +481,6 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 	})
 
 	t.Run("the removal closes the document's room", func(t *testing.T) {
-		// A server of its own, whose settlements run on roomClock, a fake clock the case moves, at
-		// production's settle delay, and whose document service writes to a log of its own (logs),
-		// the one the case reads.
 		roomClock, logs := clocktest.New(time.Now()), &storetest.LockedLog{}
 		roomHandler, roomDatabase, deps := newTestServer(t, testServerOptions{
 			documentClock: roomClock, documentLogger: slog.New(slog.NewTextHandler(logs, nil)),
@@ -588,8 +492,6 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		issue := createInteractionIssue(t, roomHandler, "ROOM", "A room of its own", "# Spec\n")
 		document := emptyDocument(t, roomHandler, issue.Key, "Room notes")
 
-		// The room loads, and a version pass over it writes nothing, because the document reads
-		// as it did: the settlement a typed document gets, over one nobody typed in.
 		if text, err := documents.Text(ctx, document.ID); err != nil || text != "" {
 			t.Fatalf("read the live document = %q, %v; want the empty document it was made as", text, err)
 		}
@@ -597,24 +499,16 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		if err != nil || version.Wrote {
 			t.Fatalf("the settlement pass over the untouched document wrote %#v (%v); want nothing written", version, err)
 		}
-		// The room is read live before the removal, so what is said of it after is said of a room
-		// that existed.
 		if rooms := documents.ResidentRooms(); !slices.Contains(rooms, document.ID) {
 			t.Fatalf("this process holds the rooms %v, and not %s, whose room the removal must close", rooms, document.ID)
 		}
 
 		removedDocument(t, roomHandler, document.ID)
-		// The service's log is read from here on, as it stands once the removal has answered.
 		from := logs.Len()
 
 		if rooms := documents.ResidentRooms(); slices.Contains(rooms, document.ID) {
 			t.Fatalf("this process still holds the room of the removed document %s: %v", document.ID, rooms)
 		}
-		// Nothing settles against the row that has gone: the eviction ended what the room had
-		// armed. Every settlement the service still had armed at the removal runs now, and each one
-		// those arm in their turn (settleArmed), so a timer the eviction left armed has fired, and
-		// its settlement returned, before the one read below: no room of the document is loaded
-		// again, and the service's log says nothing of the document after the removal.
 		settleArmed(t, "the settlements the room's service had armed at the removal to run", roomClock)
 		if said := loggedSince(logs, from, document.ID); slices.Contains(documents.ResidentRooms(), document.ID) || said != "" {
 			t.Fatalf("the service read the removed document %s again: rooms=%v log=%s",
@@ -624,9 +518,6 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 	})
 
 	t.Run("a settlement queued behind the removal finds the document gone and says nothing", func(t *testing.T) {
-		// A server of its own, whose settlement runs only when the case starts it (SettleNow),
-		// so the one settlement queued below is the case's, and whose rooms Quiesce closes. Its
-		// document service writes to a log of its own (logs), the one the case reads.
 		logs := &storetest.LockedLog{}
 		queueHandler, queueDatabase, queueDeps := newTestServer(t, testServerOptions{
 			settle: pastTheRun, documentLogger: slog.New(slog.NewTextHandler(logs, nil)),
@@ -641,12 +532,6 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 			t.Fatalf("read the live document = %q, %v; want the empty document it was made as", text, err)
 		}
 
-		// The issue's owner lock is held, so the two writers queue for it in this order: the
-		// removal first, then a settlement that has read the document's row and waits for its
-		// owner's lock (lockArtifactOwner). Both wait on the one statement that takes the lock
-		// (store.OwnerLockStatement), and each reads the issue's row plainly only in the statement
-		// after it. The settlement is under way before the removal deletes anything, and it reads
-		// on only after the removal has committed.
 		holder, err := queueDatabase.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the transaction holding the issue's owner lock: %v", err)
@@ -655,8 +540,6 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		if err := store.LockOwner(ctx, holder, store.IssueOwner(issue.Key)); err != nil {
 			t.Fatalf("hold the issue's owner lock: %v", err)
 		}
-		// The log is read from before the removal: the settlement reads on as soon as the
-		// removal commits, which can be before the removal's request has returned.
 		from := logs.Len()
 		removal := startRequest(func() *httptest.ResponseRecorder { return removeDocument(t, queueHandler, document.ID) })
 		awaitLockWaits(t, ctx, queueDatabase, "the removal never queued for the issue's owner lock", func(waiting func(string) int) bool {
@@ -673,8 +556,6 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		if removal.response.Code != http.StatusNoContent {
 			t.Fatalf("remove the document: %s, want 204 and no body", removal)
 		}
-		// Quiesce returns once every settlement under way has ended, so the log read below holds
-		// all that the queued one said.
 		if err := documents.Quiesce(ctx); err != nil {
 			t.Fatalf("wait for the settlements under way: %v", err)
 		}
@@ -719,9 +600,6 @@ func TestUntouchedRoleLessDecisionsDocumentIsRemoved(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun})
 	issue := createInteractionIssue(t, handler, "TEST", "An untouched decisions document", "# Spec\n")
-	// This build refuses a new document named decisions.md (DECISIONS_ARE_NODES), so the document
-	// an earlier build made under that name is made here by typing another title and taking the
-	// slug and the name an earlier build gave it.
 	made := emptyDocument(t, handler, issue.Key, "Scratch notes")
 	seedExec(t, database, "the role-less decisions.md an earlier build made", `
 		update artifacts set slug = 'decisions-md', name = 'decisions.md' where id = $1::uuid
@@ -815,8 +693,6 @@ func TestDeleteOfAMarkedDocumentOfAClosedIssueChangesNothing(t *testing.T) {
 	markDeleted(t, database, document.ID, 1)
 	requireDeletedBy(t, database, document.ID, "user", "alice")
 	closeIssue(t, handler, issue.Key)
-	// held is what the database holds of the document: its row, its row of artifact_deletions,
-	// which holds the mark and the count, and how many events name it.
 	held := func() string {
 		t.Helper()
 		var state string

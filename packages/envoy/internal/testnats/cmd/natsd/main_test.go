@@ -60,7 +60,6 @@ func TestNatsdProvisionsTheEnvoyStream(t *testing.T) {
 		t.Cleanup(conn.Close)
 		js, err := conn.JetStream(testnats.MaxWait(t))
 		require.NoError(t, err)
-		// Read once, with no wait for the stream to appear: the line promised it already exists.
 		info, err := js.StreamInfo(bus.Stream)
 		require.NoError(t, err)
 		got := info.Config

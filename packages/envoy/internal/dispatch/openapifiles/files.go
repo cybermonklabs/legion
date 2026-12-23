@@ -150,8 +150,6 @@ func Assemble(files map[string][]byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The emitter's root is a struct, not an alphabetically sorted JSON map.
-	// Raw entry values preserve the OpenAPI library's field order (default responses first).
 	return encode(struct {
 		OpenAPI    json.RawMessage `json:"openapi"`
 		Info       json.RawMessage `json:"info"`

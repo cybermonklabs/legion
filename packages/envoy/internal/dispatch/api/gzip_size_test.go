@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// gzipped is how many bytes body takes under gzip at its default level, which is the level a
-// proxy in front of this server compresses a response at.
 func gzipped(t *testing.T, body []byte) int {
 	t.Helper()
 	var packed bytes.Buffer

@@ -47,10 +47,7 @@ func TestADocumentWriteWritesNoWindowUnderTheIssueRow(t *testing.T) {
 	sent := &sentStatements{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, sent, nil)}
 	handler, _, _ := newTestServer(t, testServerOptions{
-		store: traced,
-		// The caller's identity is resolved on the untraced pool, and a settlement no test run
-		// reaches keeps its own statements out of the recording, as the approval request's
-		// count does (approval_request_batch_test.go).
+		store:    traced,
 		identity: headerIdentity(database),
 		settle:   time.Hour,
 	})
@@ -83,8 +80,6 @@ func TestADocumentWriteWritesNoWindowUnderTheIssueRow(t *testing.T) {
 	}
 }
 
-// documentWindowTexts is the text of each embedding window the document holds, in window id
-// order.
 func documentWindowTexts(t *testing.T, database *store.Store, artifactID string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -101,7 +96,6 @@ func documentWindowTexts(t *testing.T, database *store.Store, artifactID string)
 	return windows
 }
 
-// documentsOwedWindows is every document the block-index tick's window arm is owed.
 func documentsOwedWindows(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	owed, err := refs.DocumentsOwedWindows(context.Background(), database.Pool, "", 100)

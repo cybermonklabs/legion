@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// pullRequestTextsVersion is the migration that stores the texts a pull request's issue is read
-// from (pull_request_texts), with the guard on the database that reading needs.
 const pullRequestTextsVersion = 20261130131125
 
 func storeHeadAndTexts(t *testing.T, store *Store, number int) {
@@ -107,9 +105,6 @@ func TestARefusalStampLogsNoDeliveryChange(t *testing.T) {
 	}
 }
 
-// localeDatabase creates a database of the test's own on the test server from template0 with
-// options (an encoding and a locale), drops it when the test ends, and opens a store on it. A
-// server that cannot make the database fails the test: a locale test never skips.
 func localeDatabase(t *testing.T, options string) (*Store, string) {
 	t.Helper()
 	ctx := context.Background()
@@ -127,8 +122,6 @@ func localeDatabase(t *testing.T, options string) (*Store, string) {
 	if _, err := admin.Exec(ctx, "create database "+name+" template template0 strategy file_copy "+options); err != nil {
 		t.Fatalf("make a database of %s: %v", options, err)
 	}
-	// The database runs with JIT off, as production's does (docs/testing/a-database-a-go-test-creates.md, "A database a Go
-	// test creates").
 	if _, err := admin.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
 		t.Fatalf("turn JIT off in %s: %v", name, err)
 	}
@@ -165,8 +158,8 @@ func TestTheMigrationRefusesADatabaseItCannotRead(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name, options string
-		foldsI        bool   // whether lower('I') is 'i' in the database
-		refusal       string // a part of the guard's line, "" where the database is admitted
+		foldsI        bool
+		refusal       string
 	}{
 		{"libc C", `encoding 'UTF8' locale 'C'`, true, ""},
 		{"libc en_US.utf8", `encoding 'UTF8' locale 'en_US.utf8'`, true, ""},

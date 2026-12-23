@@ -63,15 +63,11 @@ func TestProfilesCheckRefusesWhatTheBootRefusesOfADPoPBlock(t *testing.T) {
 	if code, _, stderr := checkProfiles(t, right, "--private-upstream", "dispatch.test=http://u:pw@10.0.0.5:8766"); code != 2 || !strings.Contains(stderr, "carries a user") || strings.Contains(stderr, "pw") {
 		t.Fatalf("profiles check with a --private-upstream carrying a user = exit %d, stderr %q; want exit 2 naming the fault and quoting no credential", code, stderr)
 	}
-	// A destination the broker's start refuses because no dial reaches it is refused here too, as
-	// a value BROKER_PROXY_PRIVATE_UPSTREAM does not take: profiles check knows no dial allow.
 	for _, value := range []string{"dispatch.test=http://127.0.0.1:8766", "dispatch.test=http://localhost:8766"} {
 		if code, _, stderr := checkProfiles(t, right, "--private-upstream", value); code != 2 || !strings.Contains(stderr, "BROKER_PROXY_PRIVATE_UPSTREAM") || !strings.Contains(stderr, "loopback") {
 			t.Errorf("profiles check with --private-upstream %s = exit %d, stderr %q; want exit 2 naming the setting and loopback, as the broker's start refuses it", value, code, stderr)
 		}
 	}
-	// Two destinations, each bound by a dpop block of its own host, pass; a destination no block
-	// binds is refused, naming its host; and a host named twice is no value the setting takes.
 	const both = "dispatch.test=http://10.0.0.5:8766 results.test=http://10.0.0.6:8766"
 	eachOwn := `{"profiles": [` +
 		`{"name": "FIRST_TOKEN", "proxy": {"hosts": ["dispatch.test"], "headers": ["Authorization"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}]}}, ` +

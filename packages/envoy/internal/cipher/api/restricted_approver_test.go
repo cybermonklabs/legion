@@ -69,8 +69,6 @@ func (ts *testServer) listedGrantIDs(t *testing.T, person string) []string {
 func TestTheApproverRoutesGiveARestrictedMemberNothing(t *testing.T) {
 	t.Parallel()
 	ts, access := hiddenServer(t, sharedKeyJudged(t))
-	// The judge's grant asks Dispatch afresh whether a reader naming no person sees PRIV, which
-	// only a public PRIV allows (requests.Machine.ApplyJudgeDecision).
 	access.Serve(projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
 		"PRIV": {Visibility: "public", Owner: testApprover},
 	}, nil))
@@ -98,8 +96,6 @@ func TestTheApproverRoutesGiveARestrictedMemberNothing(t *testing.T) {
 		t.Fatalf("the expired request's approver = %v; want [%s]", got, record.AnyoneApprover)
 	}
 
-	// These personal approvals predate the member-kind read, as grants on an existing broker
-	// can. Neither reader operates the holding session.
 	ts.machine.Projects = nil
 	listGrants := map[string]string{}
 	for name, person := range map[string]string{"GUEST_LIST_KEY": restrictedGuest, "MEMBER_LIST_KEY": hiddenInsider} {
@@ -534,8 +530,6 @@ func TestARevokeWhoseCallerHungUpWritesNothingAndNoErrorLine(t *testing.T) {
 	grant := ts.approveAs(t, ts.requestAs(t, boxKey, box, "DEEL_API_KEY"), testApprover)
 	before := ts.writtenRows(t)
 	ctx, hangUp := context.WithCancel(t.Context())
-	// Dispatch has the broker's question when its own caller goes: the broker's read fails with
-	// the request's cancellation, as it does when Dispatch's server hangs up on the route.
 	hanging := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		hangUp()
 		<-r.Context().Done()

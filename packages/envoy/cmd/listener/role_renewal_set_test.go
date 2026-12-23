@@ -1,9 +1,3 @@
-// The registration's renewal takes its roles from the interest row its own write returned, beside
-// the role claim copy (store.Registry.RenewRoleClaims): a claim the copy lost is renewed at the
-// session's next POST /v1/interests/subscribe, with no whole read of the role claims in between,
-// and an interest cache that has not followed the bucket hides no role from it and costs it no
-// read of its own.
-
 package main
 
 import (
@@ -25,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// bucketInterestRow is sessionID's interest row as the interest bucket holds it, read through a
-// handle of client's own, so the read caches nothing in any registry.
 func bucketInterestRow(t *testing.T, client *bus.Client, sessionID string) store.Interest {
 	t.Helper()
 	interests, err := client.JS().KeyValue(bus.InterestBucket)
@@ -44,20 +36,12 @@ func bucketInterestRow(t *testing.T, client *bus.Client, sessionID string) store
 	return row
 }
 
-// holdInterestCache stops registry's interest watcher, reached through the field
-// breakInterestReads reaches it by, so its cache keeps the rows it holds while the bucket moves
-// on: what a listener's cache is between another listener's write and its delivery. The
-// registry's own reads and writes go on through the same handle, and each still caches what it
-// read or wrote.
 func holdInterestCache(t *testing.T, registry *store.Registry) {
 	t.Helper()
 	field := reflect.ValueOf(registry).Elem().FieldByName("watcher")
 	reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem().Interface().(*kvwatch.Watcher).Stop()
 }
 
-// renewalMarkKV is a role bucket whose first Get of role calls mark before it reads: the renewal's
-// read of that role's claim, the first a registration that names no controller notice lane makes,
-// so mark runs when the registration's own store work is done and the renewal's begins.
 type renewalMarkKV struct {
 	natsgo.KeyValue
 	role string
@@ -136,7 +120,6 @@ func TestTheSetReadFromTheStoreRenewsOnTheRegistrationsConflictPath(t *testing.T
 	rig.register(t, holder, holdingProcess)
 	holdInterestCache(t, registry)
 
-	// Another listener grants the role: the claim, and the lane topic on the bucket's row.
 	other, err := store.Open(t.Context(), rig.client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the other listener's registry: %v", err)
@@ -162,9 +145,6 @@ func TestTheSetReadFromTheStoreRenewsOnTheRegistrationsConflictPath(t *testing.T
 	}
 	claimed := rig.storedClaim(t, role)
 
-	// A read of the interest bucket is a direct get, or, for a write's re-read after the bucket
-	// refused it, a stream message get answered by the stream's leader (store's readLeader): both
-	// are watched, so a registration whose conflict path reads the leader is counted whole.
 	var watches []*natsgo.Subscription
 	for _, subject := range []string{
 		fmt.Sprintf("$JS.API.DIRECT.GET.KV_%s.>", bus.InterestBucket),
@@ -177,9 +157,6 @@ func TestTheSetReadFromTheStoreRenewsOnTheRegistrationsConflictPath(t *testing.T
 		t.Cleanup(func() { _ = watch.Unsubscribe() })
 		watches = append(watches, watch)
 	}
-	// count is how many reads of the interest bucket the server has handed the watches: each read
-	// the registry made was answered, so the server had already copied it to a watch, and the
-	// flush has the connection read those copies before it reads the flush's answer.
 	count := func() int {
 		if err := rig.client.Conn.Flush(); err != nil {
 			t.Errorf("flush the watches of the interest bucket's reads: %v", err)
@@ -195,7 +172,6 @@ func TestTheSetReadFromTheStoreRenewsOnTheRegistrationsConflictPath(t *testing.T
 		return total
 	}
 	start := count()
-	// The mark runs on the goroutine the renewal's bounded read runs on (bus.BoundedOn).
 	var atRenewal atomic.Int64
 	atRenewal.Store(-1)
 	setRegistryRoleKV(t, registry, renewalMarkKV{

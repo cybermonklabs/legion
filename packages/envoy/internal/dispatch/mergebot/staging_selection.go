@@ -12,7 +12,7 @@ type StagingSelection struct {
 	Matched     bool
 	Members     []Member
 	ReadHeads   []int
-	CoolingDown bool // only active cooldowns, not durable stored filters, empty this selection
+	CoolingDown bool
 }
 
 // SelectStagingCandidates owns stored admission, exclusions, stack closure and

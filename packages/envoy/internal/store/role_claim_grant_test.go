@@ -1,12 +1,3 @@
-// A role claim's grant: every grant writes an id of its own into the claim it makes
-// (RoleClaim.GrantID), drawn at random and from no clock, which the holder's renewals, the adoption
-// of a claim that names no process and the hand-back's mark carry over untouched. A hand-back
-// whose mark lost its write, and a release whose delete lost its write, read the claim again and
-// write again only while that id is the one they read, so a grant made since, in any millisecond,
-// keeps the role it was just given. A claim the release before grant ids stored carries none, and
-// it still renews, releases and is marked; a claim this release stored, which the release before
-// rewrites without the field, is still marked and freed by the release that read it.
-
 package store
 
 import (
@@ -20,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// earlierReleaseRoleClaim is the claim record as the release before grant ids reads and writes
-// it: RoleClaim's stored fields without GrantID. That release decodes a record with encoding/json
-// (DecodeRoleClaim), which skips a field it does not know, so it reads a record carrying a grant
-// id; its renewal and its mark write back the claim they decoded, so the grant id is gone from
-// any record it rewrites.
 type earlierReleaseRoleClaim struct {
 	HolderSessionID       string `json:"holder_session_id"`
 	ClaimedAt             int64  `json:"claimed_at"`
@@ -35,9 +21,6 @@ type earlierReleaseRoleClaim struct {
 	HandedBack            bool   `json:"handed_back,omitempty"`
 }
 
-// writeAsTheEarlierRelease writes role's claim the way the release before grant ids does, through
-// reg's role bucket and conditional on the revision it reads: change receives the record that
-// release decoded and leaves the record it writes back.
 func writeAsTheEarlierRelease(t *testing.T, reg *Registry, role string, change func(*earlierReleaseRoleClaim)) {
 	t.Helper()
 	kv := reg.roles().Legacy()
@@ -59,9 +42,6 @@ func writeAsTheEarlierRelease(t *testing.T, reg *Registry, role string, change f
 	}
 }
 
-// grantClock opens a registry over fresh buckets whose clock stands at noProcessClaimed until the
-// returned advance moves it on, with holder's interest record carrying role's lane topic, so every
-// registration of holder weighs role's claim and a release naming that topic hands it back.
 func grantClock(t *testing.T, holder, role string) (*Registry, func(time.Duration)) {
 	t.Helper()
 	conn, cleanup := connectNATS(t)
@@ -83,8 +63,6 @@ func TestEveryGrantWritesAnIDOfItsOwnThatRenewalsTheAdoptionAndTheMarkKeep(t *te
 		role   = "legion-controller"
 		holder = "ses_grant_identity"
 	)
-	// The clock never moves, so every write below is stamped in one millisecond and nothing but
-	// the grant id tells one grant from the next.
 	reg, _ := grantClock(t, holder, role)
 
 	claimRoleAs(t, reg, holder, "example-host", role, "")
@@ -149,8 +127,6 @@ func TestAClaimTheEarlierReleaseStoredRenewsReleasesAndIsMarked(t *testing.T) {
 		beat   = 20 * time.Second
 	)
 	lane := contracts.RoleTopicPrefix + role
-	// storeEarlierClaim stores the record the release before grant ids writes for holder's
-	// grant through the process instance names (none where empty), at noProcessClaimed.
 	storeEarlierClaim := func(t *testing.T, instance string) (*Registry, func(time.Duration), RoleClaim) {
 		t.Helper()
 		reg, advance := grantClock(t, holder, role)

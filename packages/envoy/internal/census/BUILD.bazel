@@ -53,8 +53,6 @@ go_test(
     ],
 )
 
-# The tests of census_test's //go:build natslive files, in its build with that tag. They start
-# their NATS server in the process, as census_test's own tests do.
 # keep
 go_tagged_test(
     name = "census_natslive_test",

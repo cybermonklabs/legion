@@ -18,12 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heldStatement is a tracer that holds the first statement containing match, once armed, after it
-// ran and before its caller reads on: the transaction that sent it keeps every lock the statement
-// took while the test starts the request it is to meet. reached closes when the statement is held;
-// release lets it go, and the test's end lets it go whatever happened: ended is t.Context's, which
-// is cancelled before the test's cleanups run, so a test that failed while the statement was held
-// never leaves the server's shutdown waiting on it.
 type heldStatement struct {
 	match   string
 	armed   atomic.Bool

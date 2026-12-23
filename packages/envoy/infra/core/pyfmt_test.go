@@ -13,7 +13,6 @@ import (
 // named, or shlex.quote and shlex.join.
 func TestPyJSON(t *testing.T) {
 	t.Parallel()
-	// Built out of sorted order, so the sort_keys rows show the sort at every depth.
 	nested := core.Object{
 		{Key: "b", Value: core.Object{{Key: "z", Value: 1}, {Key: "a", Value: []any{"x", true, nil, -7}}}},
 		{Key: "a", Value: "v"},
@@ -129,7 +128,6 @@ func TestPyJSONRefusesAnObjectWithARepeatedKey(t *testing.T) {
 	})
 }
 
-// requirePanicNaming requires f to panic with a value whose text contains want.
 func requirePanicNaming(t *testing.T, want string, f func()) {
 	t.Helper()
 	defer func() {

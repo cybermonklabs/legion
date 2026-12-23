@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// writeStoredVersion writes version number of the document as the version write stores it: its
-// markdown, under the database's clock at the statement (clock_timestamp, so two versions one
-// transaction writes read two times), and answers that time.
 func writeStoredVersion(t *testing.T, tx pgx.Tx, artifact string, number int, markdown string) time.Time {
 	t.Helper()
 	var at time.Time
@@ -27,8 +24,6 @@ func writeStoredVersion(t *testing.T, tx pgx.Tx, artifact string, number int, ma
 	return at
 }
 
-// blockChanges is every block row's changed_version and changed_at (blockChange), by block id,
-// read in the fixture's transaction.
 func blockChanges(t *testing.T, tx pgx.Tx, artifact string) map[string]blockChange {
 	t.Helper()
 	rows, err := tx.Query(context.Background(), `

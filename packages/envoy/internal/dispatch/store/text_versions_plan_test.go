@@ -12,17 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// textVersionsUnwrittenMainQuery is main's textVersionsUnwrittenQuery at 6fe28d84be, frozen
-// verbatim as the oracle for the statement's answers and as the control its plan check must
-// reject.
 const textVersionsUnwrittenMainQuery = `
 select n.near,
        case when n.near then (select min(e.created_at) from public.events e where e.id > $1 and e.id <= $1 + $2) end
   from (select coalesce(max(id), 0) between $1 and $1 + $2 as near from public.events) n`
 
-// textVersionsUnwrittenRow is one answer of textVersionsUnwrittenQuery or of main's statement:
-// whether the cursor is in the window, and the oldest created_at of the events above it, nil
-// where the statement answers null.
 type textVersionsUnwrittenRow struct {
 	near   bool
 	oldest *time.Time
@@ -35,7 +29,6 @@ func (r textVersionsUnwrittenRow) String() string {
 	return fmt.Sprintf("(near %v, oldest %s)", r.near, r.oldest.UTC().Format(textVersionsTestLayout))
 }
 
-// equal reports whether r and other answer the same in both columns.
 func (r textVersionsUnwrittenRow) equal(other textVersionsUnwrittenRow) bool {
 	if r.near != other.near || (r.oldest == nil) != (other.oldest == nil) {
 		return false
@@ -43,8 +36,6 @@ func (r textVersionsUnwrittenRow) equal(other textVersionsUnwrittenRow) bool {
 	return r.oldest == nil || r.oldest.Equal(*other.oldest)
 }
 
-// readTextVersionsUnwritten runs query, textVersionsUnwrittenQuery or main's statement, with the
-// arguments ComputeTextVersionsReach gives it: the cursor and textVersionsFillWindow.
 func readTextVersionsUnwritten(t *testing.T, ctx context.Context, store *Store, query string, cursor int64) textVersionsUnwrittenRow {
 	t.Helper()
 	var row textVersionsUnwrittenRow
@@ -54,10 +45,6 @@ func readTextVersionsUnwritten(t *testing.T, ctx context.Context, store *Store, 
 	return row
 }
 
-// seedTextVersionsEvents writes count project events of CORE, which the caller has seeded, each
-// published (as production's are, so the outbox's partial indexes hold none of them) at the
-// created_at that createdAt, an SQL expression of n, the event's place from 1 to count, gives it.
-// The ids rise with n.
 func seedTextVersionsEvents(t *testing.T, ctx context.Context, store *Store, count int, createdAt string) {
 	t.Helper()
 	if _, err := store.Pool.Exec(ctx, `
@@ -154,9 +141,6 @@ func TestTextVersionsUnwrittenQueryMatchesMain(t *testing.T) {
 	}
 }
 
-// textVersionsUnwrittenPlanEvents is how many events the plan test's fixture holds: enough that
-// main's statement's generic plan reads events_created_at, which its control proves, so that
-// read from the index's start costs hundreds of blocks rather than a handful.
 const textVersionsUnwrittenPlanEvents = 200000
 
 // TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey pins textVersionsUnwrittenQuery's
@@ -176,8 +160,6 @@ func TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey(t *testing.T)
 	seedCoreWithADefaultAssignee(t, store)
 	seedTextVersionsEvents(t, ctx, store, textVersionsUnwrittenPlanEvents,
 		`timestamptz '2026-11-01 00:00:00+00' + n * interval '1 second'`)
-	// A plan is chosen on the table's statistics, which a table just filled has none of until it
-	// is analyzed; the vacuum marks its pages all-visible, as autovacuum has production's.
 	if _, err := store.Pool.Exec(ctx, `vacuum analyze public.events`); err != nil {
 		t.Fatalf("vacuum the events: %v", err)
 	}
@@ -215,21 +197,6 @@ func TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey(t *testing.T)
 		})
 }
 
-// requireTextVersionsUnwrittenBounded holds plan, an analyzed plan of textVersionsUnwrittenQuery
-// or of main's statement, to reading events through its primary key alone: no node names
-// events_created_at; every read of events but the newest id's reads events_pkey under a condition
-// on its first key column, id (a bitmap heap scan through the bitmap index scans it reads), and no
-// scan but that one reads a relation without an index condition (explaintest.ScansWithoutIndexCond);
-// and the read of the ids above the cursor ran and answered at most textVersionsFillWindow rows.
-// Every failure is reported through t.Errorf, so explaintest.RequireControlFails can run the same
-// check over main's statement.
-//
-// The newest id, max(id), is planned as `order by id desc limit 1` (planagg.c): a Limit over a
-// scan of events_pkey from its end. planagg adds `id is not null` to that scan's conditions, and
-// Postgres 17 and later drop that clause, since id is declared not null, so the scan carries no
-// index condition (Postgres 18.7 plans it so). It reads the one entry at the index's end, which
-// readsTheNewestID tells by its shape, and it is the one scan held to that rather than to an index
-// condition.
 func requireTextVersionsUnwrittenBounded(t testing.TB, keys *explaintest.IndexKeys, plan json.RawMessage, subject string) {
 	t.Helper()
 	outline := explaintest.Outline(t, plan)
@@ -258,8 +225,6 @@ func requireTextVersionsUnwrittenBounded(t testing.TB, keys *explaintest.IndexKe
 		if node.Relation != "events" || readsTheNewestID(nodes, node) {
 			continue
 		}
-		// A bitmap heap scan names no index: it reads the rows its bitmap index scans found, and
-		// BitmapHeapScans answers those in the order the walk meets the heap scans.
 		reads := []explaintest.Node{node}
 		if node.Type == "Bitmap Heap Scan" {
 			reads, heaps = heaps[0].BitmapIndexScans, heaps[1:]
@@ -287,9 +252,6 @@ func requireTextVersionsUnwrittenBounded(t testing.TB, keys *explaintest.IndexKe
 	}
 }
 
-// readsTheNewestID reports whether node, one of nodes, is the read of max(id) as planagg.c plans
-// it: a scan of events_pkey under no index condition and no filter, directly under a Limit, that
-// answered at most one row each time it ran, and so read the one entry at the index's end.
 func readsTheNewestID(nodes []explaintest.Node, node explaintest.Node) bool {
 	return node.Relation == "events" && node.Index == "events_pkey" && node.IndexCond == "" && node.Filter == "" &&
 		node.Parent >= 0 && nodes[node.Parent].Type == "Limit" && node.Rows <= 1

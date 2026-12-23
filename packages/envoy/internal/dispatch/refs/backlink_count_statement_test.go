@@ -40,7 +40,6 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
 			select 'COST-2', 'COST', 'doc-' || n, 'doc-' || n, 'doc', '{"kind":"user","id":"alice"}'
 			from generate_series(1, 2500) n`},
-		// One block for each document and a second for 500 of them: 3,000 blocks.
 		{"list the citing blocks", `
 			create temporary table cost_blocks on commit drop as
 			select a.id as artifact_id, 'b' || b as block_id, a.ref_key || '#b' || b as node_id
@@ -62,7 +61,6 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 		{"mention the issue from each document", `
 			insert into refs (from_kind, from_id, to_kind, to_id)
 			select 'artifact', id::text, 'issue', 'COST-1' from artifacts where issue_key = 'COST-2'`},
-		// The other issues, each cited twice, in each relation the count reads.
 		{"state the other issues' tuples", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			select 'block', 'COST-2/noise#b' || n || '-' || k, 'mentions', 'issue', 'OTHER-' || n, now(), '{"kind":"user","id":"alice"}', 0, true
@@ -98,7 +96,6 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 		t.Fatal("no statement of main's at 16d6d3e2 for an issue's count")
 	}
 	seen, _ := VisibilityArg(reader).([]byte)
-	// The second of backlinkAddressShapes is the one address, which the statement binds as itself.
 	address := backlinkAddressShapes([]string{"COST-1"})[1]
 	types := []string{address.sqlType, "text[]", "jsonb"}
 	literals := []string{address.literal, textArrayLiteral(nodeKinds), `'` + string(seen) + `'::jsonb`}
@@ -152,20 +149,8 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 	}
 }
 
-// askCountBuffers is, for each plan, the most shared buffers the count of six asks may read on
-// TestAskBacklinkCountStaysKeyedUnderStaleStatistics's seed: 20,000 block nodes its statistics
-// predate, five of which cite the asks. Measured on that seed on the issue pod's test server
-// (Postgres 18.7), under the custom plan and the generic one: this statement read 67 buffers
-// under each; with the tuples' from-kind test written under the default collation, which
-// graph_tuples_as_of_out takes as its key (currentRelations), 58,019 under each; with the test of
-// a tuple's source node free to be pulled up into a join, which graph_nodes_pkey then reads on the
-// kind alone (liveVisibleNode without its offset 0), 769,340 under each; with both, no answer
-// inside 120 s. Each bound stands between this statement's read and the nearest of the others.
 var askCountBuffers = map[string]float64{"custom": 2_000, "generic": 2_000}
 
-// askCountTimeout is the statement timeout every read of that test runs under, on the one
-// connection it reads through. The count answers in milliseconds there; one that loses its keys
-// runs for minutes, and the timeout ends it as the test's failure rather than its hang.
 const askCountTimeout = "10s"
 
 // The count of an issue's asks stays keyed on the asks and their parts under statistics an
@@ -202,8 +187,6 @@ func TestAskBacklinkCountStaysKeyedUnderStaleStatistics(t *testing.T) {
 			select k.id, 'b' || p, 'ask/' || k.id || '#b' || p, p - 1, 'paragraph', 'sha', 'excerpt', now(), 1, now()
 			from asks k cross join generate_series(1, 2) p`},
 	})
-	// The statistics every read below is planned under, taken while the store holds no block, and
-	// kept: with autovacuum off on the tables the blocks land in, nothing analyzes them again.
 	for _, statement := range []string{
 		`analyze`,
 		`alter table graph_nodes set (autovacuum_enabled = false)`,
@@ -230,7 +213,6 @@ func TestAskBacklinkCountStaysKeyedUnderStaleStatistics(t *testing.T) {
 		{"state each block's membership of the document", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			select 'block', node_id, 'in_document', 'artifact', ref_key, now(), '{"kind":"user","id":"alice"}', 0, true from stat_blocks`},
-		// The first three blocks mention the first ask, and the next two the first part of the second.
 		{"list the blocks' mentions", `
 			create temporary table stat_mentions on commit drop as
 			select b.artifact_id, b.block_id, b.node_id, 'ask' as to_kind, k.id::text as to_id
@@ -279,7 +261,6 @@ func TestAskBacklinkCountStaysKeyedUnderStaleStatistics(t *testing.T) {
 		t.Fatalf("build the asks' count: %v", err)
 	}
 	seen, _ := VisibilityArg(reader).([]byte)
-	// The first of backlinkAddressShapes is every address, which six asks bind as an array.
 	address := backlinkAddressShapes(asks)[0]
 	types := []string{address.sqlType, "text[]", "jsonb", "text[]"}
 	literals := []string{address.literal, textArrayLiteral(nodeKinds), `'` + string(seen) + `'::jsonb`, textArrayLiteral(AskBacklinkExclusions)}
@@ -293,8 +274,6 @@ func TestAskBacklinkCountStaysKeyedUnderStaleStatistics(t *testing.T) {
 	}
 }
 
-// seedInOneTransaction runs steps on pool in one transaction and commits it. A step that fails
-// fails t with its own what; what names the seed in a failure to begin or commit.
 func seedInOneTransaction(t *testing.T, ctx context.Context, pool *store.Pool, what string, steps []struct{ what, statement string }) {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
@@ -312,10 +291,6 @@ func seedInOneTransaction(t *testing.T, ctx context.Context, pool *store.Pool, w
 	}
 }
 
-// planBuffers is what statement reads in shared buffers, hit and read, at the root of its plan
-// under mode, with that plan, whose outline a failure prints: the generic plan prepared as name
-// on connection with types and literals (explaintest.AnalyzedGenericPlan), or else the custom
-// plan for args, read on db (explaintest.AnalyzedPlanUnder).
 func planBuffers(
 	t *testing.T,
 	ctx context.Context,

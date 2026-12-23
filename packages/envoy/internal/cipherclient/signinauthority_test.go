@@ -1,14 +1,3 @@
-// packages/envoy/internal/cipherclient/signinauthority_test.go
-//
-// Which launcher credential a machine's sessions enrol under, and when the answer changes.
-//
-// These lock `agent-secrets-helper`'s rule — a session enrols under the person signed in on the
-// box as the helper's own user, and under the machine otherwise — in the package whose tests
-// run anywhere, because the helper's own suite needs a unix socket whose peer the kernel can
-// pin (SO_PEERPIDFD, Linux 6.5), which a pod under gVisor has not got. The helper's side of it
-// (the enrolment body, and the retry when the broker refuses a person's credential) is locked
-// in internal/cipher/helper, for CI to run at the head.
-
 package cipherclient
 
 import (
@@ -31,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// signInRig is a box: an issuer a person signs in at, a broker that mints their launcher
-// credential, and the store this machine keeps the sign-in in.
 type signInRig struct {
 	issuer    *oidctest.Issuer
 	flow      *DeviceFlow
@@ -42,11 +29,6 @@ type signInRig struct {
 	signIns   int
 }
 
-// newSignInRig is that box, with the broker answering credential ids in turn
-// (credential-1, credential-2, …) unless answer says otherwise. Its device flow and its authority
-// hold one client of the test's own transport (ownTransport) from before their first call, so every
-// request of the rig goes on it: the flow's to the issuer, and the broker trades of each client
-// Current builds, which takes the authority's HTTP.
 func newSignInRig(t *testing.T, answer func(n int, form url.Values) (int, map[string]any)) *signInRig {
 	t.Helper()
 	const clientID, clientSecret = "ex" + "ample-device-client", "example-device-secret"
@@ -72,8 +54,6 @@ func newSignInRig(t *testing.T, answer func(n int, form url.Values) (int, map[st
 	}
 }
 
-// mintedToken is the broker's answer to a trade: an access token bound to the caller's key and
-// the launcher credential that trade minted.
 func mintedToken(n int) map[string]any {
 	return map[string]any{
 		"access_token": fmt.Sprintf("access-token-%d", n), "token_type": "DPoP", "expires_in": 3600,
@@ -81,14 +61,6 @@ func mintedToken(n int) map[string]any {
 	}
 }
 
-// signIn is a person signing in on this box as `agent-secrets login` does: the device grant at
-// the rig's issuer, and the record it leaves, with a box key and a thumbprint of its own —
-// signing in again makes a key of its own, which is what makes it another sign-in. The person
-// approves the code before the rig asks for the token, so the rig redeems the approved code with
-// one token request, the device-code grant DeviceFlow.Wait's poll sends, and reads the answer as
-// Wait does (DeviceFlow.signIn). Wait sends its first poll only once the issuer's interval has
-// passed, LeastDeviceInterval at least, which here would only wait on a code already approved. A
-// test whose subject is DeviceFlow.Wait calls Wait itself.
 func (r *signInRig) signIn(t *testing.T, person string) SignInRecord {
 	t.Helper()
 	ctx := context.Background()
@@ -215,9 +187,6 @@ func TestASignInMadeWhileTheProcessRunsIsTakenAtTheNextEnrolment(t *testing.T) {
 	if got := form.Get("actor_token_type"); got != oauthwire.ActorTokenTypeMachine {
 		t.Errorf("the trade's actor is %q, want this machine's identity token", got)
 	}
-	// The exchange fixes no session for a sign-in and refuses a name belonging to another
-	// identity, so a person's trade asks under a name of their own rather than the one this
-	// machine trades its own identity under.
 	session := form.Get("session")
 	if !strings.Contains(session, person) || !strings.Contains(session, record.Thumbprint[:12]) {
 		t.Errorf("the trade asked under the session %q, want one naming the person and their box key", session)
@@ -341,7 +310,6 @@ func TestARefusedCredentialIsTradedAgain(t *testing.T) {
 		t.Fatalf("%d trades; want two: the first and the one the refusal asked for", n)
 	}
 
-	// A credential the authority no longer holds says nothing: the trade above replaced it.
 	if err := rig.authority.Refused(context.Background(), first.CredentialID); err != nil {
 		t.Fatal(err)
 	}
@@ -375,8 +343,6 @@ func TestAWaitBehindATradeEndsWithTheWaitersContext(t *testing.T) {
 	})
 	rig.signIn(t, "ada@example.com")
 	var letGo sync.Once
-	// Registered after the rig's own cleanups, so it runs before the stub broker closes, which
-	// waits for the trade it holds.
 	t.Cleanup(func() { letGo.Do(func() { close(release) }) })
 
 	traded := make(chan error, 1)
@@ -596,7 +562,6 @@ func TestASignInsCredentialIsTradedBeforeItLapsesWhateverTheAccessTokensLife(t *
 				defer mu.Unlock()
 				return now
 			}
-			// expires is the credential's expiry at the broker, moved by each trade that lands.
 			var expires time.Time
 			trades, tradesWhileLive := 0, 0
 			rig := newSignInRig(t, func(n int, _ url.Values) (int, map[string]any) {
@@ -622,7 +587,7 @@ func TestASignInsCredentialIsTradedBeforeItLapsesWhateverTheAccessTokensLife(t *
 			rig.signIn(t, "ada@example.com")
 
 			least := time.Duration(1<<63 - 1)
-			for range 36 { // three hours of asks
+			for range 36 {
 				mu.Lock()
 				left := expires.Sub(now)
 				lapsed := !expires.IsZero() && !now.Before(expires)

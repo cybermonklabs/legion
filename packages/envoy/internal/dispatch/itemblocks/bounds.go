@@ -138,9 +138,6 @@ func Check(field, body string) error {
 
 func decisionCard(body string, doc *pmdoc.Node) (pmdoc.DecisionCard, bool) {
 	if doc == nil {
-		// The parse refused the body, which says nothing about the card: the browser reader draws
-		// one for the `ask` its parser reads whether or not the server could store what stands
-		// beside it, so a refused body is read for that card rather than taken as holding none.
 		return pmdoc.FindDecisionCard(body)
 	}
 	for index, child := range doc.Children {
@@ -151,21 +148,8 @@ func decisionCard(body string, doc *pmdoc.Node) (pmdoc.DecisionCard, bool) {
 	return pmdoc.DecisionCard{}, false
 }
 
-// readerCopy is the body pmdoc.Parse reads as the browser's own reader reads it, and whether that
-// reading can differ from split's parse at all: every line ending written as a line feed
-// (pmdoc.LineFeeds) where the body holds a lone carriage return, since that reader ends a line at
-// every one and the parse can keep its legacy reading of them as text where the line-feed reading
-// refuses the body, so a body whose carriage returns all stand in CR LF pairs keeps them; and
-// every byte-order mark kept, since pmdoc.Parse drops one U+FEFF the body starts with, as that
-// reader does, and reads a second as text. A body that starts with the mark differs, since split's
-// parse reads the mark as text (Split). A body that starts with no mark and holds no lone carriage
-// return is read alike by both, and is answered as it came, unread and uncopied, so an ordinary
-// body pays one scan for its carriage returns and nothing more.
 func readerCopy(body string) (string, bool) {
 	marked := strings.HasPrefix(body, text.ByteOrderMark)
-	// pmdoc.LineFeeds writes a CR LF pair as one line feed, as both parsers end one line there,
-	// so a body whose every carriage return is half of a pair is left uncopied, and is parsed a
-	// second time only for the mark it may start with.
 	if firstLoneCarriageReturn(body) < 0 {
 		return body, marked
 	}

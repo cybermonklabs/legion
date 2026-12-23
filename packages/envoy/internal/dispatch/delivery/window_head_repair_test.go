@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// windowTestPullAt is GitHub's answer to the window's read of open pull request #number on base
-// at head, approved there by alice: windowTestPull's pull request at the head a push moved it to,
-// which no event reached.
 func windowTestPullAt(number int, base, head string) map[string]any {
 	pull := windowTestPull(number, base)
 	pull["headRefOid"] = head
@@ -32,9 +29,6 @@ func windowTestPullAt(number int, base, head string) map[string]any {
 	return pull
 }
 
-// windowRESTPullAt is GitHub's answer to the REST read of acme/widgets#number that a repair of
-// its head row makes (Attributor.RefreshPullRequestHead): linkTestPull's open pull request,
-// titled title, at the head and base GitHub holds now.
 func windowRESTPullAt(number int, title, base, head string) map[string]any {
 	pull := linkTestPull(number, title)
 	pull["head"] = map[string]any{"ref": fmt.Sprintf("branch-%d", number), "sha": head, "repo": map[string]any{"full_name": "acme/widgets"}}
@@ -42,10 +36,6 @@ func windowRESTPullAt(number int, title, base, head string) map[string]any {
 	return pull
 }
 
-// seedWindowSubject writes acme/widgets#number at head on base, with a read head row, window
-// facts at that head, alice's approval and a checks settlement there in which each check the
-// window's repository requires passed (recordGreenSettlement). With an issue it credits the pull
-// request to that issue by title. A test can then move GitHub past the row as a lost event would.
 func seedWindowSubject(t *testing.T, ctx context.Context, pool *store.Pool, number int, issue, base, head string) {
 	t.Helper()
 	read := time.Now()
@@ -63,9 +53,6 @@ func seedWindowSubject(t *testing.T, ctx context.Context, pool *store.Pool, numb
 	recordGreenSettlement(t, ctx, pool, number, head)
 }
 
-// seedRankedWindowPair seeds the window of two ready pull requests whose changes conflict: high,
-// of LINK-1, and low, of LINK-2, below it on the board, which the window holds behind it.
-// Both are read at head-<number>, high on base and low on main, as their last event left them.
 func seedRankedWindowPair(t *testing.T, ctx context.Context, pool *store.Pool, high, low int, base string) {
 	t.Helper()
 	seedWindowRepository(t, ctx, pool)
@@ -135,9 +122,6 @@ func TestAnIncompleteHeadRepairDoesNotFreeTheWindow(t *testing.T) {
 		mustEncode(t, w, map[string]any{"message": "commit messages unavailable"})
 	})
 
-	// GitHub answers each try of #40's commit messages 502, so the read asks again after a wait
-	// on the reconcile's clock, githubPageRetryWait times the try just made (githubPageBackoff),
-	// until its last try.
 	var retries []time.Duration
 	for try := 1; try < githubPageAttempts; try++ {
 		retries = append(retries, time.Duration(try)*githubPageRetryWait)
@@ -201,8 +185,6 @@ func TestAHeadRepairWakesTheWindowAfterItsNewHeadIsReadable(t *testing.T) {
 	if got := windowFactsOf(t, r, 40); got.Head.HeadSHA != "head-40" {
 		t.Fatalf("the window at its first wake reads head %s, want the old head-40", got.Head.HeadSHA)
 	}
-	// The marker's barrier: every notification the window's first write made comes before it, so
-	// what conn receives after it the repair notified.
 	notificationsBeforeMarker(t, ctx, r.pool, conn, mergewindow.MergeWindowChannel)
 	resume()
 	if err := testwait.Receive(t, "completed refresh", done); err != nil {
@@ -398,8 +380,6 @@ func TestAFencedReadRepairsNoHeadRow(t *testing.T) {
 	}
 }
 
-// windowSelection is the numbers of the pull requests ReadWindow answers for acme/widgets: the
-// subjects and every layer their chains step onto.
 func windowSelection(t *testing.T, ctx context.Context, pool *store.Pool) []int {
 	t.Helper()
 	read, err := ReadWindow(ctx, pool, "acme/widgets")
@@ -413,9 +393,6 @@ func windowSelection(t *testing.T, ctx context.Context, pool *store.Pool) []int 
 	return numbers
 }
 
-// seedStackedLayers is a window whose #51 is stacked on #50's branch, in GitHub stack 3 of trunk
-// main, both ready and read by a complete pass, which passes both. It answers the reconcile, its
-// fake GitHub, and GitHub's answer for #51, which GitHub keeps giving while #51 is not retargeted.
 func seedStackedLayers(t *testing.T) (*WindowReconcile, *windowTestGitHub, map[string]any) {
 	t.Helper()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -510,8 +487,6 @@ func TestALowerLayerGitHubAnswersClosedLeavesTheChain(t *testing.T) {
 			fake.pulls = []map[string]any{upper}
 			row.set(t, r, fake)
 			fake.mu.Unlock()
-			// Each pass reports the verdicts, the selection, the row and the reads together, so a
-			// failure shows the window's judgement beside the row that caused it.
 			for pass := range 2 {
 				step := fmt.Sprintf("pass %d after #50 closed", pass+1)
 				if err := r.Pass(ctx); err != nil {
@@ -578,8 +553,6 @@ func TestAClosedLayerWhoseRepairDoesNotSettleGivesNoNewSuccess(t *testing.T) {
 			fake.pulls, fake.direct[50], fake.rest[50] = []map[string]any{upper}, merged, rest
 			row.set(fake)
 			fake.mu.Unlock()
-			// Each step reports the verdicts, the selection, the row and the reads together, so a
-			// failure shows the window's judgement beside the row that caused it.
 			judge := func(step string, verdicts map[string]string, selection []int) {
 				t.Helper()
 				if got := windowVerdicts(t, ctx, r.pool); !maps.Equal(got, verdicts) {
@@ -629,12 +602,6 @@ func TestAClosedLayerWhoseRepairDoesNotSettleGivesNoNewSuccess(t *testing.T) {
 	}
 }
 
-// testWindowHeadRepairReasons is c-named-cause's rows of a repair of #44's head row that GitHub
-// refuses on every pass while the head row and the facts hold different heads. The state keeps
-// the refusal's reason in every version of the facts row a later pass commits, so a reader
-// between that pass's writes, the evaluator its writes wake, never sees the state without it. And
-// a pass that leaves the repair to the read an issue link owes the row, which GitHub refuses too,
-// keeps the reason the last repair gave.
 func testWindowHeadRepairReasons(t *testing.T) {
 	const refused = "the read of its head row failed: fetch acme/widgets PR #44: the GitHub App cannot read the repository: acme/widgets: status 403: {\"message\":\"Resource not accessible by integration\"}\n"
 	start := func(t *testing.T) *WindowReconcile {
@@ -699,7 +666,6 @@ func testWindowHeadRepairReasons(t *testing.T) {
 		case n == 0:
 			t.Fatal("the second pass committed no version of #44's facts, so the row saw none")
 		case n > 1:
-			// The pass's own write keeps the reason; the same refusal again writes nothing more.
 			t.Errorf("the second pass committed %d versions of #44's facts, want one: the same refusal wrote its mark again", n)
 		}
 	})
@@ -707,8 +673,6 @@ func testWindowHeadRepairReasons(t *testing.T) {
 		t.Parallel()
 		r := start(t)
 		ctx := t.Context()
-		// A refused repair of a row with no issue owes the row the read of an issue link
-		// (stampRefusedWindowHead), which the next pass makes in place of the repair.
 		if _, err := r.pool.Exec(ctx, `update pull_request_heads set issue_key = null where lower(repo) = 'acme/widgets' and number = 44`); err != nil {
 			t.Fatal(err)
 		}

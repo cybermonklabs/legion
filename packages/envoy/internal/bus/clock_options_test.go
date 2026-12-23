@@ -20,20 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The rows of this file hold WithReconnectWait and WithRequestWait to the values each option sets,
-// and the jetstream handles of a client built without WithJetStreamDefaultTimeout to its request
-// wait. For each timer WithClock moves, a client given a clocktest.Fake arms that timer on the
-// fake, and the wait the timer ends is still pending, read off the fake
-// (requireArmed) and off what the wait would do next, while the fake stands just before the timer's
-// deadline; it ends once the fake reaches it. Each wait for a fact is testwait's or the fake's
-// (AwaitArmedAt), so a timer that is not on the fake fails its row naming the deadline the row
-// waited to see armed. WithDialClock's one timer, the wait between a connect's tries, is held so in
-// connect_trailing_wait_test.go.
-
-// natsGosDefaultTimeout is nats.go's own default timeout of a jetstream handle opened with no
-// option (jetstream.New's defaultAPITimeout, nats.go v1.55.0 jetstream.go:481), which nats.go
-// does not export: the bound it would give a request on the handle whose context names no
-// deadline, and which the bus replaces with the client's request wait (jetStreamOptions).
 const natsGosDefaultTimeout = 5 * time.Second
 
 // A client built without WithJetStreamDefaultTimeout, and a connection no client owns, give their
@@ -43,8 +29,7 @@ func TestWithJetStreamDefaultTimeoutSetsTheDefaultOfEachHandlesJetStream(t *test
 	t.Parallel()
 	uri := testnats.URL(t)
 	for _, row := range []struct {
-		name string
-		// unowned opens the handle on a connection no client owns.
+		name    string
 		unowned bool
 	}{
 		{name: "without the option"},
@@ -246,8 +231,7 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 	for _, row := range []struct {
 		name  string
 		guard time.Duration
-		// step starts the step on js, on a client whose clock is fake, on a goroutine of its own.
-		step func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}]
+		step  func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}]
 	}{
 		{name: "the stream's ensure", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
 			cfg := parseConnectOptions[ConnectOption](nil).streamConfig()
@@ -255,7 +239,6 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 			return runCall(func() (struct{}, error) { return struct{}{}, client.ensureStream(t.Context(), js, true, atStart) })
 		}},
 		{name: "EnsureKeyValue", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
-			// The row asserts the bus's own guard (startHangGuard), so it sets that over answered's.
 			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
 			return runCall(func() (struct{}, error) {
 				_, err := EnsureKeyValue(t.Context(), client.Connection(), js, &nats.KeyValueConfig{Bucket: "clocked"})
@@ -263,7 +246,6 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 			})
 		}},
 		{name: "SetKeyValueMaxAge", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
-			// The row asserts the bus's own guard (startHangGuard), so it sets that over answered's.
 			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
 			return runCall(func() (struct{}, error) {
 				_, err := SetKeyValueMaxAge(t.Context(), client.Connection(), js, "clocked", time.Hour)
@@ -321,14 +303,9 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// freezes is whether the row holds its server's replies (FreezeReplies), which makes the
-		// server one of the row's own; every other row's client is on an account of its own on the
-		// package's shared server, and server is nil.
+		name    string
 		freezes bool
-		// call returns the bucket call, on conn, the connection of a client whose clock is the
-		// row's fake, whose request goes unanswered.
-		call func(t *testing.T, conn *nats.Conn, server *testnats.Server) func() error
+		call    func(t *testing.T, conn *nats.Conn, server *testnats.Server) func() error
 	}{
 		{name: "ReadStreamState", call: func(t *testing.T, conn *nats.Conn, _ *testnats.Server) func() error {
 			kv := NewKeyValue(namedBucket{name: "clocked"}, nil, newStuckStreams(conn))
@@ -344,8 +321,6 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 			go func() {
 				formatted <- kv.tooLarge("key", 1, &nats.APIError{ErrorCode: jsStreamMessageExceedsMaximum})
 			}()
-			// The diagnostic can stop waiting before Stream returns. Let the read start
-			// before the row moves the clock, then read the context's own deadline error.
 			readCtx := testwait.Receive(t, "the largest value's read to receive its request context", streams.started)
 			if _, ok := readCtx.Deadline(); !ok {
 				t.Fatal("the largest value's read received no deadline")
@@ -421,13 +396,6 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 				} else {
 					client = sharedServerClient(t, options...)
 				}
-				// Every request the client watches starts its connection's life check (lifeOf),
-				// whose ticker runs every lifeCheckEvery on the client's clock, the fake: its first
-				// tick is due at start+lifeCheckEvery, the moment RequestTimeout's deadline would be
-				// due at, so a wait for a timer due then could take the tick for the call's own and
-				// move the fake before the call armed it. The row starts the check itself, waits for
-				// that tick, and moves the fake on a second before the call, so the call's deadline
-				// is armed at now+bound.ends, apart from every tick.
 				lifeOf(client.Connection())
 				fake.AwaitArmedAt(t, "the connection's life check", start.Add(lifeCheckEvery))
 				now := start.Add(time.Second)
@@ -592,9 +560,7 @@ func TestADrainsDeadlineRunsOnItsClientsClock(t *testing.T) {
 	t.Parallel()
 	const timeout = 10 * time.Second
 	for _, row := range []struct {
-		name string
-		// subscribe subscribes handler on client to subject, as the delivery or the subscription the
-		// row holds.
+		name      string
 		subscribe func(client *Client, subject string, handler nats.MsgHandler) error
 		end       time.Duration
 	}{
@@ -633,13 +599,6 @@ func TestADrainsDeadlineRunsOnItsClientsClock(t *testing.T) {
 				t.Fatalf("flush: %v", err)
 			}
 			testwait.Receive(t, "the message to reach the handler the row holds", held)
-			// Every request the client watches starts its connection's life check (lifeOf), whose
-			// ticker runs every lifeCheckEvery on the client's clock, the fake: its first tick is due
-			// at start+lifeCheckEvery, the moment the drain's own end is due at, so a wait for a
-			// timer due then could take the tick for the drain's and move the fake before the drain
-			// read its deadline off it. The row starts the check itself, waits for that tick, and
-			// moves the fake on a second before the drain, so the drain's ends are armed at
-			// now+row.end, apart from every tick.
 			lifeOf(client.Connection())
 			fake.AwaitArmedAt(t, "the connection's life check", start.Add(lifeCheckEvery))
 			now := start.Add(time.Second)
@@ -661,8 +620,6 @@ func TestAConnectionsLifeCheckRunsOnItsClientsClock(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
 	fake := clocktest.New(start)
-	// Once the client has closed, a last period ends the check, which then finds the connection
-	// closed and stops following it.
 	t.Cleanup(func() { fake.Advance(2 * lifeCheckEvery) })
 	client := sharedServerClient(t, WithClock(fake))
 	life := lifeOf(client.Connection())
@@ -697,24 +654,17 @@ func TestAShortRequestWaitGivesUpAnUnansweredRequestWithNatsGosTimeout(t *testin
 	}
 }
 
-// ownServerClient is a client (serverClient) of a server of the row's own, for a row that stops its
-// server or holds its replies.
 func ownServerClient(t *testing.T, options ...ConnectOption) (*Client, *testnats.Server) {
 	t.Helper()
 	server, uri := testnats.Start(t)
 	return serverClient(t, uri, options...), server
 }
 
-// sharedServerClient is a client (serverClient) of an account of the row's own on the package's
-// shared server (testnats.URL), for a row that never stops, freezes or relays its server.
 func sharedServerClient(t *testing.T, options ...ConnectOption) *Client {
 	t.Helper()
 	return serverClient(t, testnats.URL(t), options...)
 }
 
-// serverClient is a client (Connect) of the server at uri, named after the row and closed when it
-// ends, with options, whose JetStream requests wait to the test's give-up (answered) unless options
-// set a wait of their own.
 func serverClient(t *testing.T, uri string, options ...ConnectOption) *Client {
 	t.Helper()
 	client, err := Connect([]string{uri}, answered(t, append([]ConnectOption{WithName(t.Name())}, options...)...)...)
@@ -725,29 +675,6 @@ func serverClient(t *testing.T, uri string, options ...ConnectOption) *Client {
 	return client
 }
 
-// answered is options with a request wait (WithRequestWait) and a start's hang guard
-// (WithStartHangGuard), each of the time left to the test's give-up (testwait.GiveUpAt), put
-// first, for a client whose JetStream requests and start the row needs answered. The bus's own
-// wait, RequestTimeout's ten seconds, which a client that sets none takes (jetStreamWait), is a
-// margin a loaded runner can pass: a request answered after it would end as one nobody answered
-// and fail the row on a timeout of no one's making. The bus's own guard, startHangGuard's 36 s,
-// which a client that sets none takes (ownStartGuard), is such a margin too: a step of a start
-// that waits on the cluster and is answered after it would fail the row the same way. The time left
-// to the give-up is past every guard of the row, so a request left unanswered ends at the shared
-// give-up, where the row's own wait fails naming what it waited for, and a start whose server never
-// answers ends there too, with the guard's error naming what it waited for, on the real clock or on
-// a fake that movedAtTheGiveUp wraps: on a fake or held client clock (WithClock) the guard fires
-// only when that clock moves, so such a client also takes movedAtTheGiveUp, and other rows of the
-// package that pass a raw fake still run such a start to the binary's -timeout. The span is read
-// once, here: nats.go gives it to every request of the client, and each step a start makes on the
-// client's connection, or its keeper's passes make, arms it on the client's clock (WithClock) as
-// the step begins, so a request or a step made later can run past the give-up by that much, where
-// the test binary's -timeout still ends it. Under -timeout 0, whose waits have no end, it puts
-// neither first and the client keeps the bus's wait and guard. An option the row names in options
-// wins over it, a WithRequestWait of its own among them, such as the short wait of a client whose
-// requests the row expects to go unanswered, or the WithStartHangGuard(startHangGuard) of a row
-// that asserts the bus's own guard: parseConnectOptions applies the options in order, each over
-// what the ones before it set.
 func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
@@ -757,32 +684,11 @@ func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 	return append([]ConnectOption{WithStartHangGuard(left), WithRequestWait(left)}, options...)
 }
 
-// movedAtTheGiveUp is fake, for a client whose own clock (WithClock) a row holds or moves itself,
-// moved once the test's give-up (testwait.GiveUpAt) has come. A function on the real clock runs
-// then: it reads what is armed on fake, a reading that moves nothing, first fails the test, naming
-// the move and those deadlines, and only then moves fake, on a goroutine of its own (StartMove),
-// to the last of those deadlines, so every bound armed on it fires; with nothing armed it fails
-// the test all the same, saying so, and moves nothing. A fake fires no timer by itself, so without
-// the move a start's hang guard armed on it, the time left to the give-up that answered gives it,
-// would never fire. The clock stays exactly as the row holds it until the give-up, so the verdict
-// of a row that ends before then does not change, and a row still running then fails. The failure
-// comes before the move so that nothing the move makes happen can turn into a pass: a row's own
-// waits (testwait) give up at the same moment and read their condition once more, and a bound that
-// the move fires must not be read as the answer the row waited for. The move only ends a call that
-// would otherwise hold the test until the binary's -timeout, such as a start whose server never
-// answers, which then ends with the guard's error naming what it waited for. The moment is read
-// once, here, and a cleanup stops the function, so a row that ends before it is neither failed nor
-// moved by it: the function runs under a lock it shares with the cleanup and does nothing once the
-// cleanup has run, so it never calls t after the row has ended, and it fails the test with Errorf,
-// since it runs off the test goroutine. Nobody joins the move: a timer's function that never
-// returns holds only the move's own goroutine. Under -timeout 0, whose waits have no end, it arms
-// nothing.
 func movedAtTheGiveUp(t testing.TB, fake *clocktest.Fake) *clocktest.Fake {
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
 		return fake
 	}
-	// mu orders the function against the cleanup, and done is whether the cleanup has run.
 	var mu sync.Mutex
 	done := false
 	move := time.AfterFunc(time.Until(end), func() {
@@ -812,8 +718,6 @@ func movedAtTheGiveUp(t testing.TB, fake *clocktest.Fake) *clocktest.Fake {
 	return fake
 }
 
-// cutUntilDisconnected stops server and waits until client's disconnect hook has run, so the
-// disconnect's connection event is behind the row before it waits on the reconnect.
 func cutUntilDisconnected(t *testing.T, client *Client, server *testnats.Server) {
 	t.Helper()
 	disconnected := make(chan struct{}, 1)
@@ -827,8 +731,6 @@ func cutUntilDisconnected(t *testing.T, client *Client, server *testnats.Server)
 	testwait.Receive(t, "the client's disconnect hook once its server stopped", disconnected)
 }
 
-// standJustBefore waits until a timer due at end is armed on fake, moves fake to just before end and
-// requires that timer still pending there.
 func standJustBefore(t *testing.T, fake *clocktest.Fake, end time.Time, what string) {
 	t.Helper()
 	fake.AwaitArmedAt(t, what, end)
@@ -836,8 +738,6 @@ func standJustBefore(t *testing.T, fake *clocktest.Fake, end time.Time, what str
 	requireArmed(t, fake, end, what)
 }
 
-// requireArmed fails t unless a timer due at end is pending on fake, read at once: the wait it ends
-// has not ended.
 func requireArmed(t *testing.T, fake *clocktest.Fake, end time.Time, what string) {
 	t.Helper()
 	if armed := fake.Armed(); !slices.ContainsFunc(armed, end.Equal) {
@@ -845,7 +745,6 @@ func requireArmed(t *testing.T, fake *clocktest.Fake, end time.Time, what string
 	}
 }
 
-// requireNothingYet fails t when ch holds a value, read at once: what would send it has not.
 func requireNothingYet[T any](t *testing.T, ch <-chan T, what string) {
 	t.Helper()
 	select {
@@ -855,9 +754,6 @@ func requireNothingYet[T any](t *testing.T, ch <-chan T, what string) {
 	}
 }
 
-// endsOnlyAt stands fake just before end, where the wait the row watches must still be pending (a
-// timer due at end armed, and nothing on ended), then moves fake to end and returns what ended then
-// received.
 func endsOnlyAt[T any](t *testing.T, fake *clocktest.Fake, end time.Time, what string, ended <-chan T) T {
 	t.Helper()
 	standJustBefore(t, fake, end, what)
@@ -866,9 +762,6 @@ func endsOnlyAt[T any](t *testing.T, fake *clocktest.Fake, end time.Time, what s
 	return testwait.Receive(t, what+" to end once the fake reached it", ended)
 }
 
-// stuckJetStream is a JetStream context that answers no bucket lookup and no read of a stream: each
-// such call reports itself on sent and returns only once the row ends, so a start's waits on it end
-// only at a read limit or a hang guard of the start's own.
 type stuckJetStream struct {
 	nats.JetStreamContext
 	sent     chan string
@@ -899,8 +792,6 @@ func (js *stuckJetStream) KeyValue(bucket string) (nats.KeyValue, error) {
 	return nil, errors.New("the row ended")
 }
 
-// stuckStreams is a jetstream context on conn that answers no read of a stream: it reports the
-// read's context on started and returns its error once that context ends.
 type stuckStreams struct {
 	jetstream.JetStream
 	conn    *nats.Conn
@@ -919,10 +810,6 @@ func (s *stuckStreams) Stream(ctx context.Context, _ string) (jetstream.Stream, 
 	return nil, ctx.Err()
 }
 
-// answeredStateStreams is a jetstream context on conn that answers Stream at once with an empty
-// cached state so ReadStreamState returns and releases its own deadline, leaving the bound
-// HeldEntries arms itself (RequestTimeout, or WithBucketReadTimeout's) as the one deadline on the
-// StoredKeys request that follows over conn.
 type answeredStateStreams struct {
 	jetstream.JetStream
 	conn *nats.Conn
@@ -943,7 +830,6 @@ func (s cachedStateStream) CachedInfo() *jetstream.StreamInfo {
 	return &jetstream.StreamInfo{Config: jetstream.StreamConfig{Name: s.name}}
 }
 
-// namedBucket is a legacy bucket handle that names its bucket and does nothing else.
 type namedBucket struct {
 	nats.KeyValue
 	name string

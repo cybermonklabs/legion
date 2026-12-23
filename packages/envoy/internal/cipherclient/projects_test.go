@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipherclient/projects_test.go
-
 package cipherclient
 
 import (
@@ -20,8 +18,6 @@ import (
 // quietly names fewer projects than its session asked for.
 func TestTradeProjectsReadsAgentSecretsProjects(t *testing.T) {
 	t.Parallel()
-	// The spelling a deployment sets, written out rather than read off ProjectsVar, so a renamed
-	// constant fails here instead of reading a variable nobody sets.
 	const variable = "AGENT_SECRETS_PROJECTS"
 	read := func(value string) ([]string, error) {
 		return TradeProjects(func(name string) string {

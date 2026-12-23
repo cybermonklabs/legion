@@ -169,8 +169,6 @@ func TestAskingAgainWithTheSameNamesEndsARequestSignedForAnotherBroker(t *testin
 	}
 	requireEndedAsBrokerMoved(t, m, stale)
 	requireJudgedAlone(t, watched, again.ID)
-	// The judge holds the new request, and no person's list shows a request the judge holds. End
-	// the hold as one that runs out does, and the list shows the new request's record alone.
 	endHold(t, m, again.ID)
 	listed, err := m.PendingForApprover(ctx, approver, PendingStates{})
 	if err != nil || len(listed) != 1 || listed[0].RecordID != *again.RecordID {

@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Most rows below run inside a synctest bubble, so the loop's timers run on a fake clock: an hour
-// of idleness costs nothing, and a pass's start time is exact. The lease in those rows is a fake
-// of Exclusive's shape (fakeLease); the last row takes a real one from Postgres.
-
-// signal wakes the loop the way a pglisten.Hub does: a non-blocking send into a buffer of one.
 func signal(wake chan struct{}) {
 	select {
 	case wake <- struct{}{}:
@@ -29,8 +24,6 @@ func signal(wake chan struct{}) {
 	}
 }
 
-// runLoop runs loop with exclusive in place of Exclusive until the returned cancel is called, and
-// done closes once it has returned.
 func runLoop(loop duty.WokenLoop, exclusive duty.ExclusiveFunc) (cancel context.CancelFunc, done <-chan struct{}) {
 	ctx, cancel := context.WithCancel(context.Background())
 	finished := make(chan struct{})
@@ -41,8 +34,6 @@ func runLoop(loop duty.WokenLoop, exclusive duty.ExclusiveFunc) (cancel context.
 	return cancel, finished
 }
 
-// stop checks that the loop returns after cancellation without another wake or tick.
-// A blocking receive would let a loop that ignored its cancel keep ticking until go test's alarm.
 func stop(t *testing.T, loop string, cancel context.CancelFunc, done <-chan struct{}) {
 	t.Helper()
 	cancel()
@@ -54,7 +45,6 @@ func stop(t *testing.T, loop string, cancel context.CancelFunc, done <-chan stru
 	}
 }
 
-// wantPassesAt fails unless the passes started exactly offsets after start, and no other pass did.
 func wantPassesAt(t *testing.T, passes *passClock, start time.Time, offsets ...time.Duration) {
 	t.Helper()
 	at := passes.times()
@@ -72,7 +62,6 @@ func wantPassesAt(t *testing.T, passes *passClock, start time.Time, offsets ...t
 	}
 }
 
-// noLease is an exclusive the rows without a lease never call.
 func noLease(t *testing.T) duty.ExclusiveFunc {
 	return func(context.Context, *slog.Logger, duty.Leases, string, time.Time, time.Duration, func(context.Context)) bool {
 		t.Error("a loop with no lease asked for one")
@@ -211,7 +200,6 @@ func TestAWakeWaitingAtBootEarnsAPassAfterTheBootPass(t *testing.T) {
 		var passes passClock
 		wake := make(chan struct{}, 1)
 		signal(wake)
-		// rests holds, for each time the loop reported a rest, how many passes it had run.
 		var rests []int
 		booted := time.Now()
 		cancel, done := runLoop(duty.WokenLoop{
@@ -330,7 +318,6 @@ func TestWakesDuringAPassMakeOneOwedPassAtItsEnd(t *testing.T) {
 			Retry: 10 * time.Second,
 			Pass: func(ctx context.Context) time.Time {
 				passes.record()
-				// The pass's own time on the bubble's clock, the row's subject, not a wait.
 				_ = clock.Real().Sleep(ctx, time.Second)
 				return time.Time{}
 			},
@@ -367,9 +354,6 @@ func TestABackoffDoublesFromItsFirstWaitToItsMaxUntilReset(t *testing.T) {
 	}
 }
 
-// fakeLease is Exclusive's shape over a lease the test controls: it refuses the first refusals
-// attempts, as a lease held by another process (or one that could not be taken) does, and runs the
-// pass on every attempt after. It records each attempt's time, name, due time and period.
 type fakeLease struct {
 	mu       sync.Mutex
 	refusals int

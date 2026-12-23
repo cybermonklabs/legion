@@ -44,8 +44,6 @@ func TestASlowReplyStreamsItsTextInPiecesThatFarApart(t *testing.T) {
 	}
 }
 
-// streamedPieces posts a streamed request for model and answers the text of each delta of the
-// reply, in either protocol, and how long after the request each one arrived.
 func streamedPieces(t *testing.T, url, model string) ([]string, []time.Duration) {
 	t.Helper()
 	encoded, err := json.Marshal(map[string]any{

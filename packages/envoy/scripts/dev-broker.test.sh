@@ -1,72 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/dev-broker.test.sh
-#
-# Proves dev-broker.sh's per-instance database and port isolation without a real Postgres, real
-# network binds, or a real broker binary: fakes `docker`, `go`, and `curl` on PATH — recording
-# every docker/curl invocation to a call-log file and answering it without touching anything real
-# — plus a fake `go build -o <path> ...` that installs
-# a tiny stub script at <path> instead of compiling (dev-broker.sh's own isolation logic lives
-# entirely in the shell driver, never in the Go binaries it starts, so a stub proves the driver's
-# behavior without depending on cmd/cipher-devrelay or cmd/cipherd compiling or running for
-# real). The broker stub logs the JSON "broker listening" line, addr 127.0.0.1:<its own PID>,
-# exactly like the real cmd/cipherd does once it binds — using its own PID as a stand-in for the
-# kernel-assigned port a real Listen would report, since two concurrently running stub processes
-# always have distinct PIDs — and then its "broker metrics listening" line, addr
-# 127.0.0.1:2<its own PID>, for the metrics port bound beside it.
-#
-# Runs two instances of dev-broker.sh concurrently — the actual scenario
-# BROKER_LISTEN_ADDR=127.0.0.1:0 exists to make safe — each with its own docker/curl call-log
-# files, and asserts that: (a) each instance issues its own "create database dev_broker_<suffix>"
-# call, never the literal "dispatch"; (b) the two instances mint different database names; (c)
-# each instance's own EXIT-trap cleanup drops exactly the database it created, before its process
-# ever exits; (d) each instance's exported AGENT_SECRETS_URL, and the address it curls for its own
-# readiness check, both name the exact port its own broker logged as bound — never a different,
-# stale, or script-precomputed value, the exact property that closes the race where a
-# port collision let a losing instance report "ready" while a different, already-running
-# instance's broker actually answered; (e) the two concurrent instances bind two different
-# ports; (f) each instance's broker trusts the dev-oidc-issuer that instance started, lists
-# its dev caller, its exchange account and its read entry (BROKER_EXCHANGE_READ_ACCOUNTS),
-# exports the caller token that issuer wrote, has that issuer write the read entry's pod token
-# at the exchange's audience, names that token's file in its banner, gives its broker the two job
-# entries (BROKER_EXCHANGE_JOB_ACCOUNTS and BROKER_EXCHANGE_JOB_WORKFLOWS) with that issuer as
-# the GitHub issuer, has the issuer write the job pod's token and the workflow run's request
-# token, names both files and the request URL in its banner, and stops the
-# issuer on exit; (g) that same issuer serves the code flow for the broker's own sign-in
-# client and signs the approver in, the broker's BROKER_SIGNIN_* naming that issuer, client,
-# domain and a 0600 secret file in the run's workdir, and the banner names the broker's own
-# approval page; (h) each instance registers its one service under both halves a service
-# needs - BROKER_SERVICE_LOGINS for the account that logs in as it and BROKER_SERVICES for the
-# account its pods run as - and its banner says how to take the secret that service owns, with
-# the pod uid its own issuer bound, exports that uid and that service name for a check script
-# to enrol the same session by, and runs each of its github-app examples in a shell of its
-# own, so the child expands the name the grant gave it; (i) each instance's broker binds its
-# metrics on a port the kernel picks (BROKER_METRICS_LISTEN_ADDR=127.0.0.1:0), and its banner
-# prints the metrics address that broker logged; (j) each instance's broker lists that
-# service login's account as the registrar of its pod's account and of no other
-# (BROKER_POD_REGISTRARS), without which the broker refuses the one registration the script
-# makes, and exits on, 403 POD_REGISTRAR_NOT_LISTED; (k) each instance writes a profiles file
-# that declares the one kind github, api.github.test for GET and HEAD with the token in
-# Authorization by the way mint, and the namespace demo, and names every uppercase github-app
-# secret of its store, the copy of DEMO_GITHUB_APP its store tags proxy=github the source of the
-# two proxied profiles, which are behind that kind by that tag alone, and DEMO_GITHUB_APP itself
-# untagged, so its own profile is released as its value. The file also names the one profile
-# github.demo.app (value: app) of github.demo, a dotted App the service owns, which its store tags
-# proxy=github. The instance tells its broker api.github.test as the GitHub API host, where the
-# App's own token may go. It starts its broker with that file and with a proxy named by a front
-# it bound first, pointed at the port the broker logged, signing with the stands' authority and
-# outside any cluster although the run was started as a pod's, and stops that front on exit; (l)
-# DEV_BROKER_PROXIED_GITHUB_IP puts the proxied GitHub on that address's port 443 and points the
-# proxy at it, and DEV_BROKER_GITHUB_PERMISSIONS reaches the stands one owner at a time; (m)
-# DEV_BROKER_BROKER_BIN is the broker started, and no broker is built, and
-# DEV_BROKER_PROFILES_WITHOUT_NAMESPACES writes the profiles file without the namespaces list and
-# without github.demo.app; (n) a DEV_BROKER_PROXIED_GITHUB_IP outside loopback and a
-# DEV_BROKER_BROKER_BIN that is no executable file are each refused with exit 2 before anything is
-# created; (o) lib/pg-url.sh
-# gives psql a URL without its password and the password, decoded, in PGPASSWORD, so a
-# DEV_BROKER_POSTGRES_URL run's password is in no argument of any call it makes and no line it
-# prints; and (p) on a dispatch-pg that dev-postgres.sh has just created, the run's create
-# database comes only once the server answers over TCP, never on the answer of the first start's
-# setup server, which listens on the Unix socket alone.
 set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -81,8 +13,6 @@ mkdir -p "$fake_bin_dir"
 
 declare -a instance_pid=()
 cleanup() {
-  # Best-effort: if an assertion fails mid-test, don't leave a dev-broker.sh instance (and its
-  # backgrounded fake broker) running.
   for pid in "${instance_pid[@]}"; do
     if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
       kill -TERM "$pid" 2>/dev/null || true
@@ -93,15 +23,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# --- Fake docker: reports dispatch-pg already running on dev-postgres.sh's pinned image with
-# 1 GiB of /dev/shm (or on DEV_BROKER_TEST_PG_IMAGE_ID for the wrong-image case). It reports
-# both preloaded libraries, compression off, and capacity for 10 prepared transactions.
-# It records each invocation in the instance's own DEV_BROKER_TEST_DOCKER_CALL_FILE, so calls
-# from concurrent instances do not interleave.
-# With DEV_BROKER_TEST_PG_FRESH=<n> there is no dispatch-pg, so dev-postgres.sh runs one, and the
-# new container's first start serves its setup server for the first <n> probes over TCP: the probe
-# over the socket answers at once, and the one over TCP exits 2 (no response, as pg_isready does
-# while the port is closed) until its call <n>+1, counted in that call file. ---
 cat >"${fake_bin_dir}/docker" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${DEV_BROKER_TEST_DOCKER_CALL_FILE:?}"
@@ -142,12 +63,6 @@ exit 0
 EOF
 chmod +x "${fake_bin_dir}/docker"
 
-# --- Fake psql, for the DEV_BROKER_POSTGRES_URL runs: records every call to the instance's own
-# call file (the one the fake docker writes), and the PGPASSWORD each call was given, one line per
-# call, to DEV_BROKER_TEST_PSQL_PASSWORD_FILE when that is set; fails `create database` when
-# DEV_BROKER_TEST_CREATE_FAILS is set (the name already taken by another run), and answers
-# `select current_database()` with the database the URL in its first argument connects to, as
-# libpq does: a dbname= in the query string wins over the URL's path. ---
 cat >"${fake_bin_dir}/psql" <<'EOF'
 #!/usr/bin/env bash
 printf 'psql %s\n' "$*" >>"${DEV_BROKER_TEST_DOCKER_CALL_FILE:?}"
@@ -178,27 +93,6 @@ exit 0
 EOF
 chmod +x "${fake_bin_dir}/psql"
 
-# --- Fake go: "go build -o <path> ./cmd/<pkg>" installs a stub executable at <path> instead of
-# compiling. The client stubs are never run by dev-broker.sh (it only prints their directory); the
-# broker stub logs the issuer, the callers, the exchange's account, read and job entries, the
-# GitHub issuer, the service logins, the services, the pod registrars, the sign-in client and the
-# metrics address it was
-# configured with, then the JSON "broker listening" line with its addr field, exactly like the
-# real cmd/cipherd does once it binds — using its own PID as a stand-in for the kernel-assigned
-# port a real Listen would report, since two concurrently running stub processes always have
-# distinct PIDs — and the "broker metrics listening" line after it, 2<PID> standing in for that
-# port, with the "airlock proxy listening" line between the two for a broker given a profiles file
-# that declares a kind or holds a dpop block, 1<PID> standing in for its proxy's port, as the real
-# broker binds a proxy only for such a file (config.AirlockSubjects), and then stays alive as the
-# backgrounded "server" process dev-broker.sh waits on and kills during cleanup. The
-# dev-oidc-issuer stub writes each --token's file, logs the --code-flow client, the mode of the
-# secret file it would read, its callback and the --sign-in-as person, writes each
-# --actions-token's request token file and logs the line the real one logs for it, its request
-# URL on the issuer's own address, then logs
-# "issuer listening url=..." as the real one does, its own PID standing in for its port the
-# same way, and stays alive until cleanup kills it. The dev-airlock-stands stub serves its stands
-# and its front mode alike (below). Each build names its package in the caller's own
-# DEV_BROKER_TEST_GO_CALL_FILE, so a run that builds no broker of its own says so. ---
 cat >"${fake_bin_dir}/go" <<'EOF'
 #!/usr/bin/env bash
 out=""
@@ -372,10 +266,6 @@ chmod +x "$out"
 EOF
 chmod +x "${fake_bin_dir}/go"
 
-# --- Fake curl: dev-broker.sh only ever curls its own broker's /healthz; record the exact URL
-# (which names the port dev-broker.sh read from its own broker's log) to the caller's own
-# DEV_BROKER_TEST_CURL_CALL_FILE and answer success at once, so the readiness loop never actually
-# waits on or opens a socket. ---
 cat >"${fake_bin_dir}/curl" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${DEV_BROKER_TEST_CURL_CALL_FILE:?}"
@@ -383,15 +273,11 @@ exit 0
 EOF
 chmod +x "${fake_bin_dir}/curl"
 
-# --- lib/pg-url.sh, the one split every psql call of dev-broker.sh (and of the scripts beside
-# it) goes through. Each case runs the fake psql above through pg_url_run, in a caller whose own
-# PGPASSWORD is a sentinel, and holds it to the arguments and the PGPASSWORD the fake was given,
-# and pg_url_without_password to the URL a banner would print. ---
 # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
 . "${project_root}/packages/envoy/scripts/lib/pg-url.sh"
 readonly helper_calls="${temporary_dir}/helper-calls"
 readonly callers_own=the-callers-own-not-a-secret
-helper_case() { # <label> <url> <want URL argument> <want PGPASSWORD line>
+helper_case() {
   local label="$1" url="$2" want_url="$3" want_password="$4" got_call got_password shown
   : >"$helper_calls"
   : >"${helper_calls}.passwords"
@@ -418,7 +304,6 @@ helper_case 'a password= in the query string, however its name is encoded: each 
 helper_case 'a URL whose user has no password: psql gets it whole, and the caller'"'"'s own PGPASSWORD' \
   'postgres://tester@127.0.0.1:5999/postgres?sslmode=disable' \
   'postgres://tester@127.0.0.1:5999/postgres?sslmode=disable' "PGPASSWORD=$callers_own"
-# A password libpq cannot decode is refused before psql runs: libpq would quote it in its error.
 : >"$helper_calls"
 helper_status=0
 PATH="${fake_bin_dir}:${PATH}" DEV_BROKER_TEST_DOCKER_CALL_FILE="$helper_calls" \
@@ -430,11 +315,6 @@ if [[ "$helper_status" -ne 2 || -s "$helper_calls" ]] || grep -qF 'not-a-secret'
   exit 1
 fi
 printf 'PASS: pg_url_run, a password with a %% that starts no escape: refused with 2 before psql runs, printing nothing of the URL\n'
-# The shared corpus, fixtures/pg-url.json, which scripts/search-measure/pg_test.py and
-# packages/dispatch/e2e/__tests__/psql-password.test.ts read too, so the three splits are held to
-# one table, each case of which was checked against libpq's own PQconninfoParse. Each accepted
-# case goes through helper_case; each refused one must exit 2 before psql runs, naming its fault
-# and printing nothing of the URL.
 readonly corpus="${project_root}/packages/envoy/scripts/fixtures/pg-url.json"
 corpus_cases=0
 while IFS= read -r -d '' url && IFS= read -r -d '' bare && IFS= read -r -d '' password; do
@@ -461,12 +341,6 @@ if [[ "$corpus_cases" -eq 0 ]]; then
   exit 1
 fi
 
-# Under xtrace, pg-url.sh traces neither the password nor the URL that holds it. A caller run
-# under bash -x hands pg_url_run and pg_url_without_password a URL whose password is
-# percent-encoded, from its environment; the trace may hold neither the decoded password nor
-# its encoded form, but in the caller's own call lines, which bash traces with their arguments
-# before any function runs. The caller also shows that pg_url_run returned COMMAND's status and
-# that tracing was back on after it.
 readonly trace_dir="${temporary_dir}/xtrace"
 mkdir -p "$trace_dir"
 cat >"${trace_dir}/caller" <<'EOF'
@@ -492,13 +366,6 @@ if [[ "$trace_said" != "status=3 traced=again" || -n "$traced_secret" ]]; then
 fi
 printf 'PASS: pg-url.sh under xtrace traces neither the password nor its encoded form, returns COMMAND'"'"'s status and turns tracing back on\n'
 
-# Sets the global instance_pid array (never wrapped in a subshell: the EXIT trap's safety-net
-# kill must see the same variable this assignment updates). The log is emptied here, before the
-# fork, not only by the background job's own redirect: a reused log still holds the previous
-# run's "dev-broker: ready." line until that job runs, and wait_for_ready would read it. Each
-# instance makes its workdir under TMPDIR, and dev-broker.sh keeps that workdir when it exits, so
-# TMPDIR names this test's own directory and the EXIT trap's rm -rf takes every instance's workdir
-# with it.
 run_instance() {
   local which="$1" log_file="$2" docker_call_file="$3" curl_call_file="$4" postgres_url="${5:-}" temp_base="${6:-$temporary_dir}"
   : >"$log_file"
@@ -506,8 +373,6 @@ run_instance() {
   : >"${docker_call_file}.passwords"
   : >"$curl_call_file"
   : >"${docker_call_file}.go"
-  # KUBERNETES_SERVICE_HOST is set as Kubernetes sets it in every container of a pod, which the
-  # broker, a local process with a proxy, must not inherit.
   PATH="${fake_bin_dir}:${PATH}" DEV_BROKER_POSTGRES_URL="$postgres_url" TMPDIR="$temp_base" \
     DEV_BROKER_TEST_DOCKER_CALL_FILE="$docker_call_file" DEV_BROKER_TEST_CURL_CALL_FILE="$curl_call_file" \
     DEV_BROKER_TEST_GO_CALL_FILE="${docker_call_file}.go" KUBERNETES_SERVICE_HOST=34.118.224.1 \
@@ -516,10 +381,6 @@ run_instance() {
   instance_pid[which]=$!
 }
 
-# Waits up to 30 s for an instance to print its ready line: the stack's own waits poll every half
-# second (the stands, the proxy's front and each of the broker's three listening lines), so on a
-# loaded machine the fakes take seconds to get through them, and dev-airlock.test.sh's wait for
-# that same stack has the same bound.
 wait_for_ready() {
   local log_file="$1"
   for _ in $(seq 1 300); do
@@ -529,10 +390,6 @@ wait_for_ready() {
   return 1
 }
 
-# Waits up to 5 s for instance <n> to exit by itself and sets the global "exited_status" to its
-# exit status. A run meant to refuse that is still running then went on to serve: it is killed
-# and "exited_status" stays 0, which each caller reads as the failure, so the wait is bounded and
-# reports that case rather than hanging.
 exited_status=0
 wait_for_exit() {
   local n="$1"
@@ -553,44 +410,27 @@ wait_for_exit() {
 
 created_database() {
   local docker_call_file="$1"
-  # `|| true`: under this script's own set -o pipefail, grep -o finding nothing (the exact
-  # regression this function exists to detect, e.g. dev-broker.sh reverted to the shared literal
-  # "dispatch" database) exits 1, and since head/awk on empty input both exit 0, that 1 becomes
-  # the whole pipeline's status. Force success here so an absent match reaches the caller as an
-  # empty string, which it already checks for explicitly.
   grep -o 'create database dev_broker_[a-z0-9]\+' "$docker_call_file" | head -n1 | awk '{print $3}' || true
 }
 
 logged_port() {
-  # The fake broker's own JSON "broker listening" line, its addr 127.0.0.1:<port>, landing in the
-  # instance's combined stdout/stderr log exactly as dev-broker.sh's own tee writes it.
   local log_file="$1"
   grep -o '"message":"broker listening","addr":"127\.0\.0\.1:[0-9]\+"' "$log_file" | head -n1 | sed -E 's/.*:([0-9]+)"$/\1/' || true
 }
 
 curled_port() {
-  # See created_database's own comment: `|| true` keeps a no-match here from tripping this
-  # script's own errexit before the caller's own emptiness check can print its diagnostic.
   local curl_call_file="$1"
   grep -o 'http://127\.0\.0\.1:[0-9]\+/healthz' "$curl_call_file" | head -n1 | sed -E 's#.*:([0-9]+)/healthz#\1#' || true
 }
 
 exported_port() {
-  # dev-broker.sh's own printed "export AGENT_SECRETS_URL=http://127.0.0.1:<port>" line, from its
-  # banner's own block (lib/rig-banner.sh): the value a human or agent-secrets would actually be told
-  # to use.
   exported "$1" AGENT_SECRETS_URL | sed -nE 's|^http://127\.0\.0\.1:([0-9]+)$|\1|p'
 }
 
 exported() {
-  # The value of one "export NAME=..." line of dev-broker.sh's banner, from the banner's own block
-  # of the log alone (lib/rig-banner.sh): the banner prints each path with printf %q, so the reader
-  # decodes each value without eval rather than cutting at its "=".
   rig_banner_value "$1" "${DEV_BROKER_BANNER[@]}" "$2"
 }
 
-# A process's line ahead of the banner that names an export of the same name, and would run a
-# command if evaluated, is not the banner's: exported reads the banner's value and runs nothing.
 decoy_dir="${temporary_dir}/exported-decoy"
 mkdir -p "$decoy_dir"
 {
@@ -607,14 +447,10 @@ if [[ -e "${decoy_dir}/ran" || "$decoy_value" != "${decoy_dir}/the banner's" ]];
 fi
 echo "PASS: exported reads the banner's own value and runs no line of the log ahead of it"
 
-# Sets the global "db"/"port" variables to the database and port this instance used; exits the
-# whole test on any assertion failure.
 db=""
 port=""
 assert_instance_isolated() {
   local n="$1" label="$2" log_file="$3" docker_call_file="$4" curl_call_file="$5"
-  # How this instance's cleanup drops a database: through docker by default, or through psql on
-  # the admin URL in a DEV_BROKER_POSTGRES_URL run.
   local drop_prefix="${6:-exec dispatch-pg psql -U postgres -v ON_ERROR_STOP=1 -q}"
   if ! wait_for_ready "$log_file"; then
     cat "$log_file" >&2
@@ -662,9 +498,6 @@ assert_instance_isolated() {
     exit 1
   fi
   printf 'PASS: %s exports the exact port its own broker logged as bound (%s)\n' "$label" "$bound"
-  # The metrics port: bound on a port the kernel picks, since a fixed 13382 is a port only one of
-  # the two concurrent instances could hold, and named in the banner as the address the broker
-  # logged for it, which is the one a reader scrapes.
   local metrics
   metrics="$(grep -o '"message":"broker metrics listening","addr":"127\.0\.0\.1:[0-9]\+"' "$log_file" | head -n1 | sed -E 's/.*"addr":"([^"]+)"$/\1/' || true)"
   if [[ -z "$metrics" ]] || ! grep -qF "fake broker: metrics-listen=127.0.0.1:0" "$log_file" \
@@ -681,10 +514,7 @@ assert_instance_isolated() {
     exit 1
   fi
   printf 'PASS: %s points its broker at its own database\n' "$label"
-  # With no DEV_BROKER_GCP_* the store is the memory one over the file this run wrote, and no
-  # AWS key is set: the memory store refuses a variable of another store.
   local workdir signin_file
-  # Every field after the second, so a TMPDIR with a space in its name is read whole.
   workdir="$(grep -o 'dev-broker: workdir .*' "$log_file" | head -n1 | cut -d' ' -f3- || true)"
   if ! grep -qF "fake broker: store=memory prefix=example/agent-secrets/ key-arn= key-name= memory-secrets=${workdir}/memory-secrets.json" "$log_file" \
     || ! grep -qxF "fake broker onepassword: vault= token-file= daily-requests=" "$log_file"; then
@@ -693,10 +523,6 @@ assert_instance_isolated() {
     exit 1
   fi
   printf 'PASS: %s starts its broker on the memory store over its own file\n' "$label"
-  # Its broker trusts the issuer this instance started, lists the dev account as the caller
-  # "dispatch" and the listener account as the caller "listener" (introspection alone), the
-  # worker account at the exchange and the reader account as the exchange's read entry, and the
-  # caller token devrelay is told to read is the one that issuer wrote for the listed account.
   local issuer token_file
   issuer="$(grep -o 'issuer listening url=http://127\.0\.0\.1:[0-9]\+' "$log_file" | head -n1 | cut -d= -f2- || true)"
   if [[ -z "$issuer" ]] || ! grep -qF "fake broker: issuer=${issuer} callers=dispatch=system:serviceaccount:example-ns:example-dispatch listener=system:serviceaccount:example-ns:example-listener exchange=system:serviceaccount:example-ns:example-worker=EXAMPLE=ada@example.com read-exchange=system:serviceaccount:example-ns:example-reader=example-reader=example-reader-session" "$log_file"; then
@@ -710,13 +536,6 @@ assert_instance_isolated() {
     exit 1
   fi
   printf 'PASS: %s trusts its own issuer (%s), lists its caller, and exports the caller token that issuer wrote\n' "$label" "$issuer"
-  # The same issuer process signs people in for the broker's own client: the issuer serves the
-  # code flow for the client and secret file the broker names, a file in this run's own workdir
-  # that was there, non-empty and readable by its owner alone, before the issuer started, and
-  # signs in the approver whose own domain the broker holds a signed-in person to; the secret
-  # itself is never printed; and the banner tells a person to approve a secret on this broker's
-  # own page.
-  # The sign-in settings and the files this run wrote (the workdir above).
   signin_file="${workdir}/signin-client-secret"
   if [[ -z "$workdir" ]] \
     || ! grep -qF "fake issuer: code-flow client=dev-broker secret-file=${signin_file} secret-mode=600 redirect-uri=http://127.0.0.1/signin/callback sign-in-as=ada@example.com" "$log_file" \
@@ -736,10 +555,6 @@ assert_instance_isolated() {
   fi
   printf 'PASS: %s signs people in to its broker at that same issuer, with a 0600 secret it never prints, and names its broker'"'"'s approval page\n' "$label"
 
-  # The banner's exports, from its own block of the log alone (rig_banner_exports), name this run's
-  # own sign-in store and no machine identity, whatever the shell they are pasted into carried
-  # before (dev-broker.sh's header says what each of a person's own would do to a session here).
-  # Pasted into a shell that carries a person's own of both, they leave the run's.
   local exports pasted
   exports="$(rig_banner_exports "$log_file" "${DEV_BROKER_BANNER[@]}")"
   # shellcheck disable=SC2016 # the pasted shell expands both variables, after the exports ran
@@ -752,11 +567,6 @@ assert_instance_isolated() {
   fi
   printf 'PASS: %s exports a sign-in store of its own and no machine identity, so a pasted shell takes neither from the person\n' "$label"
 
-  # The read entry's pod token. The issuer mints it for the reader account at the exchange's own
-  # audience, the one the exchange token carries, into the workdir's read-token, and binds it to a
-  # pod of its own; the banner names that file and says what the token it exchanges for may do.
-  # A token minted for the broker's audience instead would be refused at the exchange, which takes
-  # only the exchange's audience.
   local reader="system:serviceaccount:example-ns:example-reader"
   local read_token="${workdir}/read-token"
   if [[ "$(cat "$read_token" 2>/dev/null)" != "fake-token-for-${reader}" ]] \
@@ -768,12 +578,6 @@ assert_instance_isolated() {
   fi
   printf 'PASS: %s has its issuer write the read entry'"'"'s pod token for the exchange and names that file in its banner\n' "$label"
 
-  # The two job entries. The job pod's account is a pod account of its own, whose token the
-  # issuer mints at the exchange's audience into the workdir's job-token; the workflow's run asks
-  # the issuer, standing in for GitHub, for its token with the request token the issuer wrote into
-  # actions-request-token, at the request URL the issuer logged. The broker is given both entries,
-  # each with the session it fixes, and that same issuer as GitHub's, with the audience the run
-  # asks for; the banner names both files and the request URL the issuer logged.
   local job_account="system:serviceaccount:example-ns:example-job"
   local job_token="${workdir}/job-token"
   local request_token="${workdir}/actions-request-token"
@@ -802,13 +606,6 @@ assert_instance_isolated() {
   fi
   printf 'PASS: %s gives its broker both job entries with its own issuer as GitHub'"'"'s, has that issuer write the job pod'"'"'s token and the run'"'"'s request token, and names both files and the request URL in its banner\n' "$label"
 
-  # The registered service's two halves. A stack that logs the daemon account in
-  # (BROKER_SERVICE_LOGINS) and binds no pod account to that service (BROKER_SERVICES) serves no
-  # secret the service owns - the policy refuses the owner tag as malformed on every reread -
-  # and enrols no pod of that account (403 POD_NOT_LAUNCHED), so the two are asserted together,
-  # with the pod account the issuer minted the pod token for. The banner's enrolment command
-  # names that pod by the uid the issuer bound it to, so a reader takes the service-owned secret
-  # by pasting it.
   local service="legion-daemon"
   local registrar="system:serviceaccount:example-ns:example-daemon"
   local pod_account="system:serviceaccount:example-ns:example-worker"
@@ -817,8 +614,6 @@ assert_instance_isolated() {
     echo "FAIL: $label's broker does not register ${service} with both halves (the login's account and its pods')" >&2
     exit 1
   fi
-  # `--` before each pattern: these start with a dash, which grep would otherwise read as its
-  # own option.
   if ! grep -qF -- "--pod-uid pod-uid-of-${pod_account##*:}" "$log_file" \
     || ! grep -qF -- "--service ${service}" "$log_file" \
     || ! grep -qF -- "DEMO_SERVICE_TOKEN" "$log_file" \
@@ -829,24 +624,12 @@ assert_instance_isolated() {
     exit 1
   fi
   printf 'PASS: %s registers %s under both halves, tells a reader how to take the secret it owns, and exports that pod uid and service name\n' "$label" "$service"
-  # The registration's authority. A login alone registers no pod: the broker admits a
-  # registration only from a registrar an entry of BROKER_POD_REGISTRARS pairs with the pod's
-  # account, and with the list unset it admits none, so a stack that logged the daemon account
-  # in and listed it nowhere would be refused the one registration it makes (403
-  # POD_REGISTRAR_NOT_LISTED) and exit there. The value is matched whole, up to the field after
-  # it, so a list holding any other entry beside this pair fails too.
   if ! grep -qF " pod-registrars=${registrar}=${pod_account} github=" "$log_file"; then
     cat "$log_file" >&2
     echo "FAIL: $label's broker does not list ${registrar} as the one registrar of ${pod_account}'s pods (want BROKER_POD_REGISTRARS=${registrar}=${pod_account})" >&2
     exit 1
   fi
   printf 'PASS: %s lists %s as the one registrar of %s'"'"'s pods (BROKER_POD_REGISTRARS)\n' "$label" "$registrar" "$pod_account"
-  # The stand-in GitHub and the five github-app secrets it mints, including the service's
-  # github.demo and the uppercase App copy, both tagged proxy=github. The broker mints at the
-  # plain stand and uses the TLS stand's host for the App's own token. The human-tier App is
-  # the only one the approver owns. The other four are owned by the registered service.
-  # No secret is tagged proxy-narrowed. The App key is the file the stands reported, so a report
-  # that named another file would leave the store holding something else.
   local stands_url stands_owners
   stands_url="$(grep -o 'github stand: *http://127\.0\.0\.1:[0-9]\+' "$log_file" | head -n1 | grep -o 'http://.*' || true)"
   stands_owners="$(grep -o 'fake stands: dir=.* owners=\[[^]]*\]' "$log_file" | head -n1 | sed -E 's/.*owners=\[(.*)\]$/\1/' || true)"
@@ -878,8 +661,6 @@ assert_instance_isolated() {
     echo "FAIL: $label's DEMO_GITHUB_APP, its copy and github.demo must each hold an App key from the stand (${keyed:-none} do)" >&2
     exit 1
   fi
-  # The banner exports the name of each github-app secret, the approver's own beside the two the
-  # service owns, since a check drives each of them by the name this export names.
   if ! grep -qF "export DEV_BROKER_GITHUB_SECRET=DEMO_GITHUB_APP" "$log_file" \
     || ! grep -qF "export DEV_BROKER_GITHUB_CASE_SECRET=DEMO_GITHUB_APP_CASE_PAIR" "$log_file" \
     || ! grep -qF "export DEV_BROKER_GITHUB_HUMAN_SECRET=DEMO_GITHUB_APP_HUMAN" "$log_file"; then
@@ -888,17 +669,6 @@ assert_instance_isolated() {
     exit 1
   fi
   printf 'PASS: %s starts a GitHub stand for three installations, points the broker at it and stores five Apps with the expected tags\n' "$label"
-  # The profiles file the broker is given, each profile read as the broker reads it: the kind its
-  # source's proxy tag names in the store (or, for a source with no tag, its own proxy string), and
-  # that kind's hosts, headers, ways and allow. It declares one kind, github, the github-tls
-  # stand's name for GET and HEAD alone with the token in Authorization, by the way mint a
-  # github-app source's credential takes. It also declares the demo namespace. DEMO_GITHUB_APP
-  # is released as its value. Its tagged copy supplies two installation-token profiles.
-  # github.demo supplies an App token profile. Each takes the kind's allow. An uppercase App
-  # needs a profile (github-app-by-name). With no DEV_BROKER_PROXIED_GITHUB_IP the github-tls
-  # stand keeps a port the system picks and the broker is told of no address for that name, and
-  # with no DEV_BROKER_GITHUB_PERMISSIONS the stands are given no map, so each installation holds
-  # the stand's own.
   local kinds namespaces profiles want_profiles unnamed
   kinds="$(jq -r '[(.kinds // [])[].name] | join(",")' "${workdir}/profiles.json" 2>/dev/null || true)"
   namespaces="$(jq -r '.namespaces | join(",")' "${workdir}/profiles.json" 2>/dev/null || true)"
@@ -945,11 +715,6 @@ assert_instance_isolated() {
     exit 1
   fi
   printf 'PASS: %s writes a profiles file with kind github, namespace demo, two proxied installation-token profiles and one App token profile\n' "$label"
-  # The broker's proxy, which a profiles file that declares a kind needs: the file, a port the
-  # kernel picks, the URL of the front this run bound before the broker, the stands' authority to
-  # sign with and trust upstream, no address for the proxied GitHub (none was asked for), and
-  # KUBERNETES_SERVICE_HOST empty although the run was started with it set, as in a pod. The front
-  # is pointed at the proxy port the broker logged, by its backends file.
   local front_pid front_backends broker_pid
   front_pid="$(grep -o 'fake front: pid=[0-9]\+' "$log_file" | head -n1 | cut -d= -f2 || true)"
   front_backends="$(grep -o 'fake front: pid=[0-9]* backends-file=.*' "$log_file" | head -n1 | sed -E 's/.*backends-file=//' || true)"
@@ -964,13 +729,6 @@ assert_instance_isolated() {
     exit 1
   fi
   printf 'PASS: %s starts its broker with the profiles file and a proxy named by the front it bound first, pointed at the proxy port the broker logged, outside any cluster\n' "$label"
-  # The two examples that take a github-app profile run a shell of their own, so that shell
-  # expands the name the grant put in the child's environment. An example that printed the name
-  # with a backslash before it, outside any shell, would hand curl or jq those characters, and
-  # the stand would answer 401 to a token it never minted. The proxied one's header reaches curl
-  # on standard input, so not even its placeholder is in a command line, and the other prints the
-  # installation ids alone, never a token. grep -F reads a newline as another pattern, so the one
-  # line that carries the shell is the pattern here.
   local github_example proxied_example
   github_example=$'sh -c \'printf %s "$DEMO_GITHUB_APP" | jq ".installations | map_values(.installation_id)"\''
   proxied_example=$'sh -c \'printf "Authorization: Bearer %s" "$DEMO_GITHUB_READ" | curl -fsS -H @- https://api.github.test/repos/acme-org/proofs\''
@@ -1013,9 +771,6 @@ docker_calls2="${temporary_dir}/docker-calls-2"
 curl_calls1="${temporary_dir}/curl-calls-1"
 curl_calls2="${temporary_dir}/curl-calls-2"
 
-# Both instances start before either is waited on: this is the actual scenario
-# BROKER_LISTEN_ADDR=127.0.0.1:0 exists to make safe, not two sequential runs that
-# never actually contend for anything.
 run_instance 1 "$log1" "$docker_calls1" "$curl_calls1"
 run_instance 2 "$log2" "$docker_calls2" "$curl_calls2"
 
@@ -1039,11 +794,6 @@ if [[ "$port1" == "$port2" ]]; then
 fi
 printf 'PASS: two concurrent instances of dev-broker.sh bind two different ports (%s, %s)\n' "$port1" "$port2"
 
-# --- A password DEV_BROKER_POSTGRES_URL carries, here in its query string, reaches psql in
-# PGPASSWORD alone: each of the run's three psql calls (create, the current_database() check,
-# drop) names the server without it, and the fake psql was given it in PGPASSWORD each time. No
-# argument of any call the run made, docker, psql or curl, holds it in either spelling, and no line
-# the run printed does: the banner names the database without it. ---
 password_url='postgres://tester@127.0.0.1:5999/postgres?sslmode=disable&password=not-a-secret%40canary'
 run_instance 1 "$log1" "$docker_calls1" "$curl_calls1" "$password_url"
 if ! wait_for_ready "$log1"; then
@@ -1070,10 +820,6 @@ if grep -q 'not-a-secret' "$log1"; then
 fi
 printf 'PASS: a DEV_BROKER_POSTGRES_URL run prints no line holding the password its URL'"'"'s query string carries\n'
 
-# --- The same two concurrent instances against a Postgres server named by
-# DEV_BROKER_POSTGRES_URL, through the fake psql: each creates, points its broker at, checks and
-# drops only its own database on that server, and every psql call names the server without the
-# URL's password. ---
 admin_url='postgres://tester:not-a-secret%40canary@127.0.0.1:5999/postgres?sslmode=disable'
 admin_url_bare='postgres://tester@127.0.0.1:5999/postgres?sslmode=disable'
 run_instance 1 "$log1" "$docker_calls1" "$curl_calls1" "$admin_url"
@@ -1093,8 +839,6 @@ for log in "$log1" "$log2"; do
 done
 printf 'PASS: two concurrent DEV_BROKER_POSTGRES_URL instances use two databases of their own (%s, %s), and print no password\n' "$url_db1" "$db"
 
-# --- A dbname= in DEV_BROKER_POSTGRES_URL's query string would point the broker at another
-# database: the run refuses before the broker starts, and drops only the database it created. ---
 run_instance 1 "$log1" "$docker_calls1" "$curl_calls1" "${admin_url}&dbname=victim"
 wait_for_exit 1
 refused_status="$exited_status"
@@ -1111,8 +855,6 @@ if [[ -z "$refused_db" ]] || ! grep -qxF "psql ${admin_url_bare}&dbname=victim -
 fi
 printf 'PASS: a DEV_BROKER_POSTGRES_URL whose dbname= names another database is refused, and only %s is dropped\n' "$refused_db"
 
-# --- A run whose create database fails (the name taken by another run) drops nothing: the
-# database it would drop is that other run's. ---
 : >"$docker_calls1"
 create_status=0
 PATH="${fake_bin_dir}:${PATH}" DEV_BROKER_POSTGRES_URL="$admin_url" DEV_BROKER_TEST_CREATE_FAILS=1 TMPDIR="$temporary_dir" \
@@ -1125,8 +867,6 @@ if [[ "$create_status" -eq 0 ]] || ! grep -q 'create database dev_broker_' "$doc
 fi
 printf 'PASS: a run whose create database fails drops no database\n'
 
-# --- A run whose drop database fails (the server gone before its cleanup ran) says so, and
-# never claims a drop that did not happen: the database is still there for someone to drop. ---
 export DEV_BROKER_TEST_DROP_FAILS=1
 run_instance 1 "$log1" "$docker_calls1" "$curl_calls1" "$admin_url"
 unset DEV_BROKER_TEST_DROP_FAILS
@@ -1147,9 +887,6 @@ if [[ -z "$drop_db" ]] || grep -q "dropped this instance's database" "$log1" \
 fi
 printf 'PASS: a run whose drop database fails says so and names the database left behind\n'
 
-# --- A dispatch-pg on another image than dev-postgres.sh's pinned one (an older script's
-# postgres:16) is refused through dev-postgres.sh before this run creates a database or starts a
-# broker, and the refusal prints the dump that moves its databases. ---
 DEV_BROKER_TEST_PG_IMAGE_ID="sha256:eb4759788a2182f08257135e61a34f2cfc3c2914079f3465d64ee62350f4d081" \
   run_instance 1 "$log1" "$docker_calls1" "$curl_calls1"
 wait_for_exit 1
@@ -1165,11 +902,6 @@ if [[ "$stale_status" -eq 0 ]] || ! grep -qF "dev-postgres: dispatch-pg runs pos
 fi
 printf 'PASS: a dispatch-pg on another image than the pinned one is refused through dev-postgres.sh, before any database or broker\n'
 
-# --- A fresh dispatch-pg: dev-postgres.sh runs it and returns at once, and its first start's setup
-# server answers on the socket while its TCP port is still closed (the fake's
-# DEV_BROKER_TEST_PG_FRESH). The run's create database comes after the first probe over TCP that
-# answered, the one after the refused ones, read by line in the call file as dev-postgres.test.sh
-# reads its call order. ---
 readonly fresh_case="a fresh dispatch-pg: the create waits for TCP, not the setup server's socket"
 readonly fresh_refusals=3
 DEV_BROKER_TEST_PG_FRESH="$fresh_refusals" run_instance 1 "$log1" "$docker_calls1" "$curl_calls1"
@@ -1193,9 +925,6 @@ if [[ -z "$fresh_run" || -z "$tcp_answered" || -z "$fresh_create" ]] || ((fresh_
 fi
 printf 'PASS: %s\n' "$fresh_case"
 
-# --- DEV_BROKER_GCP_PREFIX and DEV_BROKER_GCP_KMS_KEY_NAME give the broker Google Cloud Secret
-# Manager as its store under that prefix and key, with no memory secrets file and no AWS key,
-# and the banner says so; either one alone is refused before anything is created. ---
 gcp_prefix="projects/100000000001/secrets/agent-secrets-"
 gcp_key="projects/acme-deployment/locations/global/keyRings/agent-secrets/cryptoKeys/agent-secrets"
 DEV_BROKER_GCP_PREFIX="$gcp_prefix" DEV_BROKER_GCP_KMS_KEY_NAME="$gcp_key" \
@@ -1220,11 +949,6 @@ if ! grep -qF "fake broker: store=gcp-secret-manager prefix=${gcp_prefix} key-ar
 fi
 printf 'PASS: DEV_BROKER_GCP_PREFIX and DEV_BROKER_GCP_KMS_KEY_NAME start the broker on Secret Manager under them, with no memory secrets file and a profiles file naming no profile\n'
 
-# --- A profiles file that declares no kind and holds no dpop block, as the one under
-# DEV_BROKER_GCP_* is: the broker binds no proxy port for it and logs no line for one (the fake
-# broker does as the real one does), so the stack starts without waiting for that line, points the
-# proxy's front at nothing, and its banner says there is no proxy port. A stack that waited for the
-# line would stop 15 seconds in, never ready. ---
 if grep -qF "dev-broker: broker never logged its proxy's address" "$log1" \
   || grep -qF '"message":"airlock proxy listening"' "$log1" \
   || [[ -s "${gcp_workdir}/proxy-backends" ]] \
@@ -1252,10 +976,6 @@ for half in DEV_BROKER_GCP_PREFIX DEV_BROKER_GCP_KMS_KEY_NAME; do
 done
 printf 'PASS: either DEV_BROKER_GCP_* setting alone is refused with exit 2 before anything is created\n'
 
-# --- DEV_BROKER_PROXIED_GITHUB_IP puts the github-tls stand on that address's port 443 and tells
-# the broker's proxy where api.github.test is and that it may dial it there, and the banner says
-# where it is; DEV_BROKER_GITHUB_PERMISSIONS reaches the stands as one --installation-permissions
-# per owner it names, an owner followed by nothing among them. ---
 DEV_BROKER_PROXIED_GITHUB_IP=127.0.0.9 DEV_BROKER_GITHUB_PERMISSIONS="acme-org=contents:read,administration:read ada=" \
   run_instance 1 "$log1" "$docker_calls1" "$curl_calls1"
 if ! wait_for_ready "$log1"; then
@@ -1276,8 +996,6 @@ wait "${instance_pid[1]}" 2>/dev/null || true
 instance_pid[1]=""
 printf 'PASS: DEV_BROKER_PROXIED_GITHUB_IP serves the proxied GitHub on that address'"'"'s port 443 and points the proxy at it, and DEV_BROKER_GITHUB_PERMISSIONS reaches the stands one owner at a time\n'
 
-# --- DEV_BROKER_BROKER_BIN is the broker the stack starts, and no broker is built: every other
-# binary is, and the stack comes up on that one as on its own. ---
 override_broker="${temporary_dir}/override-broker"
 cat >"$override_broker" <<'OVERRIDE'
 #!/usr/bin/env bash
@@ -1309,17 +1027,12 @@ wait "${instance_pid[1]}" 2>/dev/null || true
 instance_pid[1]=""
 printf 'PASS: DEV_BROKER_BROKER_BIN is the broker the stack starts, and the other five are built as before\n'
 
-# --- DEV_BROKER_PROFILES_WITHOUT_NAMESPACES writes the profiles file without the namespaces list and
-# without github.demo.app, the two things a broker from before the namespaces list cannot read,
-# and with every other profile as every run above writes it. The banner names that file, as it
-# names the one of a run without the switch. ---
 DEV_BROKER_PROFILES_WITHOUT_NAMESPACES=1 run_instance 1 "$log1" "$docker_calls1" "$curl_calls1"
 if ! wait_for_ready "$log1"; then
   cat "$log1" >&2
   echo "FAIL: a DEV_BROKER_PROFILES_WITHOUT_NAMESPACES run never reached ready" >&2
   exit 1
 fi
-# Every field after the second, so a TMPDIR with a space in its name is read whole.
 without_workdir="$(grep -o 'dev-broker: workdir .*' "$log1" | head -n1 | cut -d' ' -f3- || true)"
 without_file="${without_workdir}/profiles.json"
 without_names="$(jq -r '[.profiles[].name] | join(" ")' "$without_file" 2>/dev/null || true)"
@@ -1335,8 +1048,6 @@ wait "${instance_pid[1]}" 2>/dev/null || true
 instance_pid[1]=""
 printf 'PASS: DEV_BROKER_PROFILES_WITHOUT_NAMESPACES writes a profiles file without the namespaces list and without github.demo.app\n'
 
-# --- A DEV_BROKER_PROXIED_GITHUB_IP outside loopback, and a DEV_BROKER_BROKER_BIN that is no
-# executable file, are each refused with exit 2 before anything is created. ---
 for refused in "DEV_BROKER_PROXIED_GITHUB_IP=10.0.0.9" "DEV_BROKER_BROKER_BIN=${temporary_dir}/no-such-broker"; do
   : >"$docker_calls1"
   refused_status=0
@@ -1351,14 +1062,7 @@ for refused in "DEV_BROKER_PROXIED_GITHUB_IP=10.0.0.9" "DEV_BROKER_BROKER_BIN=${
 done
 printf 'PASS: a DEV_BROKER_PROXIED_GITHUB_IP outside loopback and a DEV_BROKER_BROKER_BIN that is no executable file are refused with exit 2 before anything is created\n'
 
-# --- DEV_BROKER_ONEPASSWORD_VAULT and DEV_BROKER_ONEPASSWORD_TOKEN_FILE give the broker that
-# 1Password vault as its store, read with the token file's service account under the title prefix
-# agent-secrets-, at a daily budget of 900 requests or DEV_BROKER_ONEPASSWORD_DAILY_REQUESTS,
-# with no memory secrets file, a profiles file naming none, a real public URL and none of the
-# airlock's test settings, and the banner says so. ---
 onepassword_vault="vault0000000000000000000aa"
-# Exercise the 1Password workdir and token file with characters that need shell quoting and
-# regex-safe issuer log matching, even when this harness's own TMPDIR has none of them.
 quoted_temp="${temporary_dir}/a dir's [q]"
 mkdir -p "$quoted_temp"
 onepassword_token="${quoted_temp}/onepassword-token"
@@ -1393,8 +1097,6 @@ for budget in "" 500; do
 done
 printf 'PASS: DEV_BROKER_ONEPASSWORD_VAULT and DEV_BROKER_ONEPASSWORD_TOKEN_FILE start the broker on that vault, at 900 requests a day or DEV_BROKER_ONEPASSWORD_DAILY_REQUESTS, with no memory secrets file and a profiles file naming no profile\n'
 
-# --- Either of the vault and the token file alone, a budget with no vault, and a 1Password vault
-# beside the GCP settings are each refused with exit 2 before anything is created. ---
 for refused in "DEV_BROKER_ONEPASSWORD_VAULT=${onepassword_vault}|DEV_BROKER_ONEPASSWORD_VAULT and DEV_BROKER_ONEPASSWORD_TOKEN_FILE are set together or not at all" \
   "DEV_BROKER_ONEPASSWORD_TOKEN_FILE=${onepassword_token}|DEV_BROKER_ONEPASSWORD_VAULT and DEV_BROKER_ONEPASSWORD_TOKEN_FILE are set together or not at all" \
   "DEV_BROKER_ONEPASSWORD_DAILY_REQUESTS=500|DEV_BROKER_ONEPASSWORD_DAILY_REQUESTS is the budget of a broker on a 1Password vault, and DEV_BROKER_ONEPASSWORD_VAULT is not set"; do

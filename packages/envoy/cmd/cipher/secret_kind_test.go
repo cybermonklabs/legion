@@ -126,7 +126,6 @@ func TestSecretTypeAndMaxGrantThroughEveryType(t *testing.T) {
 			t.Fatalf("list: exit %d stdout %q stderr %q; want type and max-grant", code, stdout, stderr)
 		}
 		for _, secretType := range policy.Types {
-			// The type's value as a new version, added as a writer other than this client adds one.
 			store.setValue(t, "LOGIN_KEY", policytest.TypeValue(secretType))
 			args := []string{"retag", "LOGIN_KEY", "--type", secretType}
 			if policy.TypeNeedsGitHubOwners(secretType) {
@@ -135,21 +134,13 @@ func TestSecretTypeAndMaxGrantThroughEveryType(t *testing.T) {
 			wantTier := policy.TierAgent
 			switch secretType {
 			case policy.TypeGoogleServiceAccount:
-				// The type is served to the one person who owns the secret, and such a secret bounds
-				// its grants to an hour (policy.TagRules), so the retag names both, the max grant as
-				// the secret already holds it.
 				args = append(args, "--requesters", "ada@example.com", "--max-grant", "30m")
 			case policy.TypeAnthropicFederation:
-				// The same, and the type is human tier alone (policy.ReasonTypeHumanTier).
 				args = append(args, "--requesters", "ada@example.com", "--max-grant", "30m", "--tier", policy.TierHuman)
 				wantTier = policy.TierHuman
 			case policy.TypeSlackLogin:
-				// The type takes either tier; the retag takes the tier back to agent from the human
-				// tier the type before it set.
 				args = append(args, "--tier", policy.TierAgent)
 			case policy.TypeUserData:
-				// The type names its requesters, people and groups alone, at either tier; the retag
-				// names agent, so the test holds whichever type comes before it.
 				args = append(args, "--requesters", "ada@example.com", "--tier", policy.TierAgent)
 			}
 			if _, stderr, code = runSecretOn(t, store.stores(), args...); code != 0 {
@@ -197,15 +188,6 @@ func TestSecretTypeFlagsRejectInvalidValues(t *testing.T) {
 				t.Fatalf("%v: exit %d stderr %q; want usage error", args, code, stderr)
 			}
 		}
-		// The requesters list and the rules it brings with it, each refused before anything is
-		// written: the broker's own reading of the list (policy.ParseRequesters), and its cross-tag
-		// rules (policy.TagRules), named as the broker names them. The rows below the first three
-		// pin that the client's refusal names the rule that refused the write and not another that
-		// happens to be true beside it: the check reads the tags the write leaves, so --type none
-		// leaves a stored secret, and its arms follow policy.RequesterRule's fault, which weighs
-		// the requesters conditions most fundamental first, so a secret owned by shared is answered
-		// for its owner however its list and tier read, a list naming a service at agent tier is
-		// answered for the tier, and the same list at human tier for the person it leaves out.
 		const other = "jason@example.com"
 		for _, tc := range []struct {
 			want, absent string
@@ -216,22 +198,11 @@ func TestSecretTypeFlagsRejectInvalidValues(t *testing.T) {
 			{want: "lowercase sign-in email", args: []string{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent", "--requesters", "Ada@Example.com", "--max-grant", "1h"}},
 			{want: policy.ReasonRequestersNotOwner, args: []string{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent", "--type", policy.TypeGoogleServiceAccount, "--max-grant", "1h", "--requesters", "builder"}},
 			{want: policy.ReasonRequestersNotOwner, args: []string{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent", "--type", policy.TypeGoogleServiceAccount, "--max-grant", "1h"}},
-			// none removes the type tag, so what the write leaves is a stored secret, which is what
-			// the refusal says.
 			{want: "a stored secret holds none", absent: "a " + tagNone + " secret", args: []string{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent", "--type", tagNone, "--scopes", "bigquery"}},
-			// One list, two tiers. At agent tier the service is what TagRules refuses, so the client
-			// names the tier and not the person; at human tier the service is allowed and the person
-			// who is not the owner is what refuses, so the client names them and not the tier.
 			{want: "only at " + policy.TierHuman + " tier", absent: "once, not", args: []string{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent", "--type", policy.TypeGoogleServiceAccount, "--max-grant", "1h", "--requesters", other + " builder"}},
 			{want: "name ada@example.com once, not", absent: "only at " + policy.TierHuman + " tier", args: []string{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", policy.TierHuman, "--type", policy.TypeGoogleServiceAccount, "--max-grant", "1h", "--requesters", other + " builder"}},
-			// The same list, pinned on the advice: a human-tier secret of this type may keep the
-			// registered services its list names, so the write offered puts the owner beside
-			// builder rather than dropping it.
 			{want: `--requesters "ada@example.com builder"`, args: []string{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", policy.TierHuman, "--type", policy.TypeGoogleServiceAccount, "--max-grant", "1h", "--requesters", other + " builder"}},
-			// A secret owned by shared can carry this type under no list and no tier, so that is
-			// what the refusal names, and not the service beside it.
 			{want: "is neither a person nor a group", absent: "only at " + policy.TierHuman + " tier", args: []string{"create", "NEW_KEY", "--owner", "shared", "--tier", "agent", "--type", policy.TypeGoogleServiceAccount, "--max-grant", "1h", "--requesters", "builder"}},
-			// A human-tier list of services alone: the owner goes beside them, never in their place.
 			{want: `--requesters "ada@example.com builder"`, args: []string{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", policy.TierHuman, "--type", policy.TypeGoogleServiceAccount, "--max-grant", "1h", "--requesters", "builder"}},
 		} {
 			_, stderr, code := runSecretOn(t, store.stores(), tc.args...)
@@ -262,8 +233,6 @@ func TestSecretCreateRefusesBadAdminAndScopes(t *testing.T) {
 		for _, tc := range []struct {
 			flag, value, want string
 		}{
-			// The refused value is not printed (valueNotPrinted): a flag's value is where a pasted
-			// credential lands.
 			{"--admin", "yes", "--admin is true (the value is not printed)"},
 			{"--admin", "none", "--admin is true (the value is not printed)"},
 			{"--scopes", "cloud-platform,bigquery", "--scopes: scopes separates its names with spaces, not commas"},
@@ -349,7 +318,6 @@ func TestARetagOfASecretWhoseStoredOwnersAreMalformedNamesTheMalformedTag(t *tes
 //nolint:paralleltest // it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 func TestARetagThatLeavesAGitHubAppSecretWithoutOwnersWritesNothing(t *testing.T) {
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
-		// PLAIN_KEY holds an App's value, which the retag to github-app below decodes.
 		putSecret(t, store, policytest.Secret("PLAIN_KEY", "ada@example.com", policy.TierAgent, policytest.TypeValue(policy.TypeGitHubApp)))
 		putSecret(t, store, typeTaggedSecret("APP_KEY"))
 		before := map[string]map[string]string{"PLAIN_KEY": store.tags(t, "PLAIN_KEY"), "APP_KEY": store.tags(t, "APP_KEY")}
@@ -394,7 +362,6 @@ func TestARetagThatLeavesAGitHubAppSecretWithoutOwnersWritesNothing(t *testing.T
 //nolint:paralleltest // it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 func TestARetagThatLeavesASecretUnservableToItsRequestersWritesNothing(t *testing.T) {
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
-		// LISTED_KEY holds a service account, which the retag to that type below decodes.
 		listed := policytest.Secret("LISTED_KEY", "ada@example.com", policy.TierAgent, policytest.TypeValue(policy.TypeGoogleServiceAccount))
 		listed.Tags[policy.TagRequesters] = "ada@example.com"
 		listed.Tags[policy.TagMaxGrant] = "1h"
@@ -940,8 +907,6 @@ func TestSecretCreateSetAndRetagRefuseEveryValueTheTypesMinterRefuses(t *testing
 				store.put(t, "HELD_KEY", awstest.TypeSecret("HELD_KEY", "ada@example.com", policy.TierAgent, row.secretType, "").Tags, policytest.TypeValue(row.secretType))
 				plain := awstest.Secret("PLAIN_KEY", "ada@example.com", policy.TierAgent, "").Tags
 				store.put(t, "PLAIN_KEY", plain, row.value)
-				// The refusal names the type after the article it takes, written out here rather
-				// than derived by the rule that writes it: "an azure-login", never "a azure-login".
 				named := "the broker refuses this value as a " + row.secretType + " secret's"
 				if row.secretType == policy.TypeAzureLogin {
 					named = "the broker refuses this value as an " + row.secretType + " secret's"
@@ -1024,7 +989,6 @@ func TestSecretRetagReadsTheValueOnlyWhenItChangesTheType(t *testing.T) {
 			t.Fatalf("retags that change no type read %d values; want none", n)
 		}
 
-		// The value reads, and the decoder refuses it.
 		before, asked := store.tags(t, "PLAIN_KEY"), rereads()
 		_, stderr, code := runSecretOn(t, store.stores(), toApp...)
 		if code != exitUsageError || !strings.Contains(stderr, says) {
@@ -1037,7 +1001,6 @@ func TestSecretRetagReadsTheValueOnlyWhenItChangesTheType(t *testing.T) {
 			t.Fatalf("the retag that changes the type read %d values; want 1", n)
 		}
 
-		// Any other read error.
 		store.refuseValueReads(false)
 		before, asked = store.tags(t, "PLAIN_KEY"), rereads()
 		_, stderr, code = runSecretOn(t, store.stores(), toApp...)
@@ -1048,7 +1011,6 @@ func TestSecretRetagReadsTheValueOnlyWhenItChangesTheType(t *testing.T) {
 			t.Fatalf("a retag whose value read fails left tags %v (were %v) and asked for %d rereads", got, before, rereads()-asked)
 		}
 
-		// Access denied, and only that.
 		store.refuseValueReads(true)
 		stdout, stderr, code := runSecretOn(t, store.stores(), toApp...)
 		if code != 0 || !strings.Contains(stdout, "broker: serving PLAIN_KEY") {

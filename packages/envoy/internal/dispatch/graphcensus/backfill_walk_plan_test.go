@@ -16,13 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// walkPlanBlocksPerDocument is how many block rows naming no node seedWalkPlan writes into each
-// document it seeds, with one block reference naming no node out of each block. Each test that
-// seeds it names its number of documents, and the measurement that set it.
 const walkPlanBlocksPerDocument = 500
 
-// walkPlanRead is one of the backfill's walks over a projected table, the index each batch must
-// read from its cursor on, and the batch's statement from the walk's start.
 type walkPlanRead struct {
 	name, table, index string
 	statement          explaintest.Statement
@@ -94,9 +89,6 @@ func TestTheBackfillsWalksReadOnlyTheirBatch(t *testing.T) {
 		statement: explaintest.Statement{SQL: BlockRefRowsStatement, Args: []any{"", "", "", "", backfillBatch, graphstore.NoEvent}},
 	}} {
 		t.Run(walk.index, func(t *testing.T) {
-			// Every transaction a plan is read in runs under the shared wait's bound: the control's
-			// drop index waits for every lock on the walk's table, and one held for ever fails it
-			// there.
 			ctx := testwait.Context(t)
 			dropped := []explaintest.Statement{{SQL: "drop index " + walk.index}}
 			for _, mode := range explaintest.PlanCacheModes {
@@ -125,8 +117,6 @@ func TestTheBackfillsWalksReadOnlyTheirBatch(t *testing.T) {
 	}
 }
 
-// heldBlockRefGuardAsItStood is blockNodeStands over r as it stood before it was a scalar subquery:
-// an exists, which the planner pulls up into a semi-join.
 const heldBlockRefGuardAsItStood = `exists (select 1 from graph_nodes block
 		where block.kind = 'block' and block.id = r.from_node
 			and block.state <> 'gone')`
@@ -254,9 +244,6 @@ func TestTheBackfillAnalyzesTheColumnsItsWalksReadBy(t *testing.T) {
 	}
 }
 
-// seedWalkPlan writes documents issues of project BWK, each with one document of
-// walkPlanBlocksPerDocument block rows naming no node and a block reference naming no node out of
-// each block, and analyzes the tables the backfill's walks plan over.
 func seedWalkPlan(t *testing.T, pool *store.Pool, documents int) {
 	t.Helper()
 	ctx := context.Background()
@@ -291,7 +278,6 @@ func seedWalkPlan(t *testing.T, pool *store.Pool, documents int) {
 	}
 }
 
-// walkKeys reads query, a select of one text column limited to $1, with backfillBatch for $1.
 func walkKeys(t *testing.T, pool *store.Pool, query string) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), query, backfillBatch)
@@ -305,9 +291,6 @@ func walkKeys(t *testing.T, pool *store.Pool, query string) []string {
 	return keys
 }
 
-// requireFirstBatch fails unless got, what batch answered from the walk's start, is want, the first
-// backfillBatch rows in the walk's order, and want is a whole batch: a seed of fewer rows would
-// leave the plans below about a walk with nothing past its first batch.
 func requireFirstBatch(t *testing.T, batch string, got, want []string) {
 	t.Helper()
 	if len(want) != backfillBatch {

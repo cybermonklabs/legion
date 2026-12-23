@@ -213,9 +213,6 @@ func TestGcloudSettingsReadIsBestEffort(t *testing.T) {
 			opts.GcloudSettingsDeadline = settingsDeadline
 			clk := clocktest.New(start)
 			opts.Clock = clk
-			// runs holds, for each gcloud run, its arguments and how it ended: a nil State where it
-			// never started. Its fields are exported so that %+v prints State through its String
-			// method.
 			var mu sync.Mutex
 			type run struct {
 				Args  string
@@ -237,9 +234,6 @@ func TestGcloudSettingsReadIsBestEffort(t *testing.T) {
 				w, err = gcp.Backend{}.OpenWriter(context.Background(), gcptest.Settings(), secretstore.WriterOptions{Run: runner, Stores: []secretstore.StoreOptions{opts}})
 				close(done)
 			}()
-			// A row that ends before the sign-in returned moves the clock to every bound armed on
-			// it, which kills the held gcloud, so the sign-in returns before the stub and the
-			// settings it reads are taken back.
 			t.Cleanup(func() {
 				clk.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
 					if len(armed) == 0 {
@@ -257,7 +251,6 @@ func TestGcloudSettingsReadIsBestEffort(t *testing.T) {
 					commands := gcloud.Commands(t)
 					return commands, slices.Contains(commands, "config list --format=json")
 				})
-				// The code arms the read's bound before it starts gcloud, so the bound is armed now.
 				if armed, want := clk.Armed(), start.Add(settingsDeadline); len(armed) != 1 || !armed[0].Equal(want) {
 					t.Fatalf("while `gcloud config list` hangs the settings read has armed %v on its clock, want only %s (%s after %s)", armed, want, settingsDeadline, start)
 				}

@@ -6,11 +6,6 @@ import (
 	"testing"
 )
 
-// The pair that puts an issue's primary document in the issue's own keyword vector:
-// 20261105145242 redefines the issues trigger's function and re-indexes the issues stored before
-// it, and 20261105145243 adds the trigger on artifact_versions that keeps the vector current.
-// 20261124034909 makes that trigger re-vector an issue once for a statement's versions, and
-// 20261128062654 makes 0140's trigger beside it enqueue the issue's embedding text once.
 const (
 	beforeIssuesSearchSpec  = 20261103070013
 	issuesSearchSpec        = 20261105145242
@@ -18,8 +13,6 @@ const (
 	embeddingsEnqueueLatest = 20261128062654
 )
 
-// seedIssueWithSpec writes one issue, its primary document and one version of it, at whatever
-// schema the caller has migrated to, and returns the issue's key.
 func seedIssueWithSpec(t *testing.T, ctx context.Context, store *Store, number int, title, spec string) string {
 	t.Helper()
 	if _, err := store.Pool.Exec(ctx, `
@@ -45,7 +38,6 @@ func seedIssueWithSpec(t *testing.T, ctx context.Context, store *Store, number i
 	return key
 }
 
-// matchesIssue reads whether one issue's keyword vector matches query.
 func matchesIssue(t *testing.T, ctx context.Context, store *Store, key, query string) bool {
 	t.Helper()
 	var matches bool
@@ -57,8 +49,6 @@ func matchesIssue(t *testing.T, ctx context.Context, store *Store, key, query st
 	return matches
 }
 
-// rankIssue reads ts_rank_cd of one issue's keyword vector against query, the rank api/search.go
-// orders the issue arm by.
 func rankIssue(t *testing.T, ctx context.Context, store *Store, key, query string) float32 {
 	t.Helper()
 	var rank float32
@@ -219,12 +209,6 @@ func TestAMultiVersionInsertReVectorsItsIssueOnce(t *testing.T) {
 	}
 }
 
-// countEmbeddingsEnqueues makes every later call of embeddings_enqueue in store's database leave a
-// row in embedding_enqueues and then do what it did before: the function the triggers call by name
-// is renamed, and a function of its old name records the call and calls the renamed one. The table
-// is an ordinary one of the test's own database, not a temporary one, which would belong to the
-// one connection that made it, where the triggers run on whichever connection of the pool the
-// insert takes.
 func countEmbeddingsEnqueues(t *testing.T, ctx context.Context, store *Store) {
 	t.Helper()
 	if _, err := store.Pool.Exec(ctx, `
@@ -292,8 +276,6 @@ func TestTheEnqueueOnceMigrationEnqueuesAMultiVersionInsertOnce(t *testing.T) {
 						t.Fatalf("write the version the insert lands below: %v", err)
 					}
 				}
-				// The seed and the setup call embeddings_enqueue too, so the count is the difference
-				// across the insert.
 				count := `select count(*) from embedding_enqueues where kind = 'issue' and id = $1`
 				var queued int
 				if err := store.Pool.QueryRow(ctx, count, key).Scan(&queued); err != nil {

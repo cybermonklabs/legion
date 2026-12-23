@@ -42,7 +42,6 @@ func TestACallerLogAtItsBoundRemembersNoNewCaller(t *testing.T) {
 		t.Errorf("a held caller within its window: due %t, remembered %t, want not due and remembered", due, remembered)
 	}
 
-	// A window on, the sweep clears every caller whose window has passed, which makes room.
 	later := start.Add(callerLogWindow)
 	if due, remembered := due("one-past-the-bound", later); !due || !remembered {
 		t.Errorf("the caller past the bound a window on: due %t, remembered %t, want both true", due, remembered)

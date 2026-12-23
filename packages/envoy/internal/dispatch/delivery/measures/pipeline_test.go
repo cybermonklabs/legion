@@ -11,29 +11,16 @@ import (
 	"github.com/sjawhar/envoy/internal/ordertest"
 )
 
-// The rows below are the ones the prototype's collector/tests/test_pipeline.py builds in code
-// (`_ci`, `_job`, `_deploy`, GENERATED = 2026-10-02T12:00:00Z), with every job name replaced by a
-// placeholder: a name is a label in every formula, so the numbers do not change. The expected
-// values are the prototype's own pipeline.build output on those rows:
-//
-//	~/proto/delivery-timeline/collector/.venv/bin/python /tmp/plan567s23/dump-pipeline.py
-//	~/proto/delivery-timeline/collector/.venv/bin/python /tmp/plan567s23/dump-failing.py
-//
-// and `cd collector && .venv/bin/python -m pytest tests/test_pipeline.py -q` passes the same
-// assertions. The lead-time rows are the prototype's web/src/lib/pipeline.test.ts.
-
 var (
 	pipelineNow  = time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC)
 	pipelineDays = []string{"2026-09-26", "2026-09-27", "2026-09-28", "2026-09-29", "2026-09-30", "2026-10-01", "2026-10-02"}
 )
 
-// at is the prototype test's _ts: a time on 2026-09-<day> (a day past 30 rolls into October).
 func at(dayOfMonth, hour int, minute float64) time.Time {
 	return time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC).
 		Add(time.Duration(dayOfMonth-1)*day + time.Duration(hour)*time.Hour + time.Duration(minute*float64(time.Minute)))
 }
 
-// ciJob is the prototype test's _job: a job of a PR-checks run that took minutes.
 type ciJob struct {
 	name       string
 	minutes    float64
@@ -48,7 +35,6 @@ func job(name string, minutes float64, conclusion ...string) ciJob {
 	return ciJob{name: name, minutes: minutes, conclusion: result}
 }
 
-// ciRuns accumulates PR-checks runs and their job rows, as the prototype test's _ci builds them.
 type ciRuns struct {
 	runs []delivery.DeliveryRun
 	jobs map[int64][]delivery.DeliveryRunJob
@@ -58,9 +44,6 @@ func runURL(id int64) string {
 	return "https://github.com/acme/widgets/actions/runs/" + strconv.FormatInt(id, 10)
 }
 
-// add is _ci(run_id, day, minutes, conclusion, jobs, hour): a run started at hour on dayOfMonth
-// that completed minutes later, each job starting with the run and lasting its minutes rounded to
-// the second, as the prototype stores a job's seconds. No jobs is a run with no stored job rows.
 func (c *ciRuns) add(id int64, dayOfMonth int, minutes float64, conclusion string, hour int, jobs ...ciJob) {
 	if c.jobs == nil {
 		c.jobs = map[int64][]delivery.DeliveryRunJob{}
@@ -164,7 +147,6 @@ func TestATimingFoldsEachDayAloneAndTheWeekTogether(t *testing.T) {
 			{outcome: OutcomeSuccess, minutes: new(15.0)},
 			{outcome: OutcomeSuccess, minutes: new(25.0)},
 		}),
-		// Before the first shown day.
 		timingPart(at(25, 0, 0), SeriesMinutes, []sample{{outcome: OutcomeFailure, minutes: new(500.0)}}),
 	}
 	timing := timingByDay(parts, pipelineDays, FoldTiming)
@@ -178,7 +160,6 @@ func TestATimingFoldsEachDayAloneAndTheWeekTogether(t *testing.T) {
 		}
 	}
 	assertCell(t, "days[0]", timing.Days[0].Cell, 0, nil, nil, 0, 0, 0, nil)
-	// p90 lies between the two nearest ranks, as d3's quantileSorted puts it: (5 - 1) * 0.9 = 3.6.
 	assertCell(t, "days[6]", timing.Days[6].Cell, 5, new(30.0), new(52.0), 4, 1, 1, new(0.8))
 	assertCell(t, "days[5]", timing.Days[5].Cell, 2, new(20.0), new(24.0), 2, 0, 0, new(1.0))
 	assertCell(t, "total", timing.Total, 7, new(25.0), new(48.0), 6, 1, 1, new(0.8571))
@@ -213,7 +194,6 @@ func TestSlowestJobsRankBySevenDayMedianOnceAJobHasEnoughResults(t *testing.T) {
 		c.add(int64(100+i), 27+i%6, 95, "success", 8,
 			job("build / unit", float64(90+i)), job("lint", 5), job("infra / plan", 17, infra))
 	}
-	// Slow but rare: one result short of enough to rank.
 	for i := range SlowestMinResults - 1 {
 		c.add(int64(1000+i), 30, 130, "success", 8, job("tasks / run (one task)", 120))
 	}
@@ -268,15 +248,11 @@ func TestTheSlowestJobsTableIsTheHeadOfTheRankingByTheMinNItIsGiven(t *testing.T
 	}
 }
 
-// failingFixture is test_pipeline.py:114-137's runs with the roll-up checks-complete, plus the two
-// rows the prototype never stores and Dispatch does (/tmp/plan567s23/dump-failing.py): a skipped
-// docs job on run 3, and a fifth run cancelled at 11:10 on Oct 2 with a failed build / unit job.
 func failingFixture() ciRuns {
 	var c ciRuns
 	c.add(1, 32, 30, "failure", 8, job("build / unit", 29, "failure"), job("checks-complete", 0.5, "failure"), job("lint", 5))
 	c.add(2, 32, 30, "failure", 10, job("build / unit", 29, "failure"), job("lint", 5, "failure"))
 	c.add(3, 31, 30, "success", 13, job("build / unit", 29), job("lint", 5), job("docs", 0, "skipped"))
-	// Ended before the last 24 hours.
 	c.add(4, 31, 30, "failure", 6, job("typecheck", 4, "failure"))
 	c.add(5, 32, 10, "cancelled", 11, job("build / unit", 9, "failure"))
 	return c
@@ -325,7 +301,6 @@ func TestFailingJobsWithoutARollupLeaveNothingOut(t *testing.T) {
 // after it, so a pinned `at` in the past never counts a run that completed later that day.
 func TestFailingJobsStopAtNow(t *testing.T) {
 	c := failingFixture()
-	// Completed at 12:30 on Oct 2, half an hour after pipelineNow.
 	c.add(6, 32, 20, "failure", 12, job("build / unit", 19, "failure"), job("lint", 5, "failure"), job("typecheck", 3, "failure"))
 	_, _, failing := PRChecks(c.runs, c.jobs, pipelineDays, pipelineNow, "checks-complete", SlowestMinResults)
 
@@ -347,7 +322,6 @@ func TestFailingJobsStopAtNow(t *testing.T) {
 // completed together can have started apart).
 func TestAFailingJobsLastRunIsTheSameInEveryRunOrder(t *testing.T) {
 	var c ciRuns
-	// Runs 8 and 9 both complete at 10:30 on Oct 2; run 9 started earlier. Run 7 completes first.
 	c.add(7, 32, 10, "failure", 9, job("build / unit", 9, "failure"))
 	c.add(8, 32, 30, "failure", 10, job("build / unit", 29, "failure"))
 	c.add(9, 32, 90, "failure", 9, job("build / unit", 89, "failure"))
@@ -381,15 +355,11 @@ func TestPRChecksJobCellsCountOnlyTimedJobsOfTimedRuns(t *testing.T) {
 	}
 }
 
-// deployResult is one named job of a deploy run: its conclusion ("" while it runs) and minutes.
 type deployResult struct {
 	conclusion string
 	minutes    float64
 }
 
-// deployRun is the prototype test's _deploy: a push run on main started at 08:00 on dayOfMonth
-// whose named jobs started at 09:00 and took the given minutes, beside a skipped job no card
-// follows.
 func deployRun(id int64, dayOfMonth int, jobs map[string]deployResult) (delivery.DeliveryRun, []delivery.DeliveryRunJob) {
 	run := delivery.DeliveryRun{
 		Repo: "acme/widgets", RunID: id, Kind: delivery.DeliveryRunKindDeploy,
@@ -430,7 +400,7 @@ func TestDeployJobTimingsFollowEachNamedJob(t *testing.T) {
 		1: {stagingApplyJob: {"success", 7}, stagingE2EJob: {"success", 40}, productionApplyJob: {"success", 9}},
 		2: {stagingApplyJob: {"success", 8}, stagingE2EJob: {"failure", 70}, productionApplyJob: {"skipped", 0}},
 		3: {stagingApplyJob: {"success", 9}, stagingE2EJob: {"cancelled", 3}},
-		4: {stagingApplyJob: {"", 0}}, // still running: not counted
+		4: {stagingApplyJob: {"", 0}},
 	} {
 		run, rows := deployRun(id, 32, jobs)
 		runs = append(runs, run)
@@ -538,11 +508,11 @@ func TestLeadTimesBucketByMergeDay(t *testing.T) {
 		return PR{CreatedAt: ts(t, merged), MergedAt: ts(t, merged)}
 	}
 	merge, _ := LeadTimes([]PR{
-		deployed("2026-10-02T10:00:00Z", "2026-10-02T10:30:00Z"), // 30m today
-		deployed("2026-10-02T11:00:00Z", "2026-10-02T11:50:00Z"), // 50m today
-		waiting("2026-10-02T11:30:00Z"),                          // no lead time yet
-		deployed("2026-10-01T23:50:00Z", "2026-10-02T00:30:00Z"), // 40m, merged Oct 1
-		deployed("2026-09-25T12:00:00Z", "2026-09-25T13:00:00Z"), // before the shown days
+		deployed("2026-10-02T10:00:00Z", "2026-10-02T10:30:00Z"),
+		deployed("2026-10-02T11:00:00Z", "2026-10-02T11:50:00Z"),
+		waiting("2026-10-02T11:30:00Z"),
+		deployed("2026-10-01T23:50:00Z", "2026-10-02T00:30:00Z"),
+		deployed("2026-09-25T12:00:00Z", "2026-09-25T13:00:00Z"),
 	}, pipelineDays)
 	for i, d := range merge.Days {
 		if d.Day != pipelineDays[i] || d.Partial != (i == 6) {
@@ -558,10 +528,10 @@ func TestLeadTimesBucketByMergeDay(t *testing.T) {
 		return PR{CreatedAt: ts(t, created), MergedAt: ts(t, merged)}
 	}
 	_, openedToMerge := LeadTimes([]PR{
-		opened("2026-10-02T09:00:00Z", "2026-10-02T10:00:00Z"), // 60m today, waiting
-		opened("2026-10-02T10:00:00Z", "2026-10-02T10:30:00Z"), // 30m today
-		opened("2026-10-01T23:00:00Z", "2026-10-02T00:30:00Z"), // 90m, merged Oct 2
-		opened("2026-09-25T11:00:00Z", "2026-09-25T12:00:00Z"), // before the shown days
+		opened("2026-10-02T09:00:00Z", "2026-10-02T10:00:00Z"),
+		opened("2026-10-02T10:00:00Z", "2026-10-02T10:30:00Z"),
+		opened("2026-10-01T23:00:00Z", "2026-10-02T00:30:00Z"),
+		opened("2026-09-25T11:00:00Z", "2026-09-25T12:00:00Z"),
 	}, pipelineDays)
 	assertLeadTimeCell(t, "opened.days[6]", openedToMerge.Days[6].LeadTimeCell, 3, new(60.0), new(84.0), new(90.0))
 	assertLeadTimeCell(t, "opened.days[0]", openedToMerge.Days[0].LeadTimeCell, 0, nil, nil, nil)
@@ -577,7 +547,6 @@ func TestShownDaysAndWindowStart(t *testing.T) {
 	if got, want := WindowStart(pipelineNow), time.Date(2026, 9, 26, 0, 0, 0, 0, time.UTC); !got.Equal(want) {
 		t.Errorf("WindowStart = %v, want %v", got, want)
 	}
-	// A clock in another zone names the same UTC days.
 	eastern := pipelineNow.In(time.FixedZone("UTC+14", 14*3600))
 	if got := ShownDays(eastern); !slices.Equal(got, pipelineDays) {
 		t.Errorf("ShownDays(UTC+14) = %v, want %v", got, pipelineDays)

@@ -1,14 +1,3 @@
-// packages/envoy/internal/cipherclient/renewal_test.go
-//
-// What the renewal loop does when a trade does not land, which is the half of the contract a
-// corpus cannot hold: a broker that is down is waited out, because this grant has no rotation
-// window to miss and an outage past one token's life is the same event as a short one; a broker
-// that refuses the identity stops the loop with a plain error, because no retry cures that; and
-// a caller is handed no identity it cannot use, so nothing of its writes lands unauthenticated.
-// When it trades again once a trade lands is the other half, held by testdata/renewal.json
-// (TestRenewalCorpus, and TestTokenTradesAgainAtTheCorpusMoment through Token itself), which the
-// TypeScript client's suite replays too.
-
 package cipherclient
 
 import (
@@ -82,8 +71,6 @@ func TestABrokerThatIsDownIsWaitedOut(t *testing.T) {
 		t.Fatalf("Token: %v", err)
 	}
 
-	// The held token is due for renewal and still live, so the caller keeps writing while the
-	// broker is down.
 	inHand := client.held.Load()
 	inHand.Expiry, inHand.renewsAt = time.Now().Add(30*time.Second), time.Now()
 	held, err := client.Token(ctx)
@@ -94,8 +81,6 @@ func TestABrokerThatIsDownIsWaitedOut(t *testing.T) {
 		t.Fatalf("the broker saw %d trades by Token's renewal, want 2: the first, and the renewal it answered 503", trades)
 	}
 
-	// Once it has run out there is no identity to write with, and the client says so rather
-	// than handing its caller a token the broker will refuse.
 	inHand = client.held.Load()
 	inHand.Expiry, inHand.renewsAt = time.Now().Add(-time.Second), time.Now()
 	if token, err := client.Token(ctx); err == nil {
@@ -116,7 +101,6 @@ func TestABrokerThatIsDownIsWaitedOut(t *testing.T) {
 // address.
 func TestABusyBrokerIsAskedAgainRatherThanEndingTheLoop(t *testing.T) {
 	t.Parallel()
-	// The first trade lands; the three after it find the bucket empty; then it has refilled.
 	const refusals = 3
 	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
 		if n > 0 && n <= refusals {
@@ -134,8 +118,6 @@ func TestABusyBrokerIsAskedAgainRatherThanEndingTheLoop(t *testing.T) {
 		t.Fatalf("Token: %v", err)
 	}
 
-	// A 429 while the token in hand is due for renewal and still live is no reason to stop
-	// writing with it.
 	inHand := client.held.Load()
 	inHand.Expiry, inHand.renewsAt = time.Now().Add(30*time.Second), time.Now()
 	held, err := client.Token(ctx)
@@ -146,8 +128,6 @@ func TestABusyBrokerIsAskedAgainRatherThanEndingTheLoop(t *testing.T) {
 		t.Fatalf("the broker saw %d trades by Token's renewal, want 2: the first, and the renewal it refused 429", trades)
 	}
 
-	// And the renewal loop waits the bucket out rather than ending: every wait fires at once,
-	// so the two refusals left and the trade that follows them run at the test's speed.
 	client.after = func(time.Duration) <-chan time.Time {
 		fired := make(chan time.Time, 1)
 		fired <- time.Now()
@@ -173,12 +153,8 @@ func TestABusyBrokerIsAskedAgainRatherThanEndingTheLoop(t *testing.T) {
 	}
 }
 
-// renewalCorpusPath is the file both clients' suites replay their renewal rule against; the
-// TypeScript suite reads it by relative path.
 const renewalCorpusPath = "testdata/renewal.json"
 
-// renewalCorpus is testdata/renewal.json: each row a token's life when it lands and how long after
-// it lands the rule trades again, both in seconds.
 type renewalCorpus struct {
 	Version int `json:"version"`
 	Rows    []struct {
@@ -229,7 +205,7 @@ func TestALaunchersCredentialThatLapsesFirstDecidesTheRenewal(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name              string
-		token, credential time.Duration // 0: the answer names no credential expiry
+		token, credential time.Duration
 		want              time.Duration
 	}{
 		{name: "an hour's token and an hour's credential", token: time.Hour, credential: time.Hour, want: 30 * time.Minute},
@@ -262,9 +238,6 @@ func TestTokenTradesAgainAtTheCorpusMoment(t *testing.T) {
 	const step = 500 * time.Millisecond
 	ran := 0
 	for _, row := range readRenewalCorpus(t).Rows {
-		// The broker writes a token's life in whole seconds, and read refuses an answer with none
-		// left, so only a row of a whole, positive life can land through Token: the rows of a life
-		// of 0 s and -1 s cannot, and are left out.
 		if row.LifeSeconds <= 0 || row.LifeSeconds != math.Trunc(row.LifeSeconds) {
 			continue
 		}
@@ -321,9 +294,8 @@ func TestTokenTradesAgainAtTheCorpusMoment(t *testing.T) {
 func TestRunRenewsAtTheMomentWorkedOutAsTheTokenLanded(t *testing.T) {
 	t.Parallel()
 	const (
-		life = 400 * time.Second
-		took = 40 * time.Second
-		// renews is half of life.
+		life   = 400 * time.Second
+		took   = 40 * time.Second
 		renews = 200 * time.Second
 	)
 	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
@@ -337,7 +309,6 @@ func TestRunRenewsAtTheMomentWorkedOutAsTheTokenLanded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	// arrivals is the loop's clock as each token reached onToken.
 	var arrivals []time.Time
 	err = client.Run(ctx, func(_ context.Context, token *Token) error {
 		arrivals = append(arrivals, clock.now)
@@ -381,9 +352,7 @@ func TestRunTradesAgainThroughTheSecondHalfOfTheTokenInHand(t *testing.T) {
 	const life = 120 * time.Second
 	outage := keySetOutage(t)
 	for _, row := range []struct {
-		name string
-		// lands is whether the first trade lands a token of life; every other trade is answered
-		// answer, and the trade after the last of want ends the loop.
+		name   string
 		lands  bool
 		answer unreadablekeysettest.Answer
 		want   []time.Duration
@@ -468,7 +437,6 @@ func TestTokenReusesAShortTokenUntilHalfwayThroughItsLife(t *testing.T) {
 	}
 }
 
-// readRenewalCorpus is testdata/renewal.json, refused where it is not version 2 with rows.
 func readRenewalCorpus(t *testing.T) renewalCorpus {
 	t.Helper()
 	data, err := os.ReadFile(renewalCorpusPath)
@@ -485,7 +453,6 @@ func readRenewalCorpus(t *testing.T) renewalCorpus {
 	return corpus
 }
 
-// corpusSeconds is one of the corpus's times, written in seconds, as a duration.
 func corpusSeconds(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
 
 // TestADPoPRefusalKeepsTheRenewalLoopTrading: a proof the broker refuses for its own clock, or
@@ -574,9 +541,6 @@ func TestARetriedTradeIsLoggedAsWhatHappened(t *testing.T) {
 		{name: "a proof with no nonce", status: 400, code: "use_dpop_nonce",
 			body: map[string]any{"error": "use_dpop_nonce", "error_description": "the broker wants a nonce in the proof"}},
 		{name: "a broker answering 503", status: 503, body: map[string]any{"error": "unavailable"}},
-		// The broker's answer to a machine login's trade while Dispatch cannot be asked what kind
-		// of member the login's approver is, as through a restart of Dispatch: no person acts, and
-		// the loop trades again on its schedule until Dispatch answers.
 		{name: "a broker that cannot ask Dispatch a member kind", status: 503, body: map[string]any{"error": "temporarily_unavailable",
 			"error_description": "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again."}},
 		{name: "a broker answering nothing", noAnswer: true},
@@ -587,8 +551,6 @@ func TestARetriedTradeIsLoggedAsWhatHappened(t *testing.T) {
 					return 200, mintedToken(1)
 				}
 				if tc.noAnswer {
-					// The stub reads the request before calling this function. End it without
-					// a response instead of racing a new connection against listener shutdown.
 					panic(http.ErrAbortHandler)
 				}
 				return tc.status, tc.body

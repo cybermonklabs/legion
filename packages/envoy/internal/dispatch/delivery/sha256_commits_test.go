@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// sha256Commit is a commit of a SHA-256 repository: 64 lowercase hex digits.
 var sha256Commit = strings.Repeat("c7", 32)
 
 // TestASynchronizeOfASHA256RepositoryNamesTheHeadItReplaced: the `before` of a `synchronize` push

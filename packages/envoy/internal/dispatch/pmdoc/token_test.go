@@ -13,12 +13,10 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// tokenTestDocument is one markdown document a token test encodes, by name.
 type tokenTestDocument struct {
 	name, markdown string
 }
 
-// tokenTestDocuments is every corpus document and every fixture's markdown.
 func tokenTestDocuments(t *testing.T) []tokenTestDocument {
 	t.Helper()
 	paths, err := filepath.Glob("testdata/corpus/*.md")
@@ -39,9 +37,6 @@ func tokenTestDocuments(t *testing.T) []tokenTestDocument {
 	return documents
 }
 
-// markTokenTestTree gives tree a block id on every block, the marks a document read meets on every
-// fifth text node (a comment, with its integer timestamp, and an authorship mark), and a block id
-// on every third inline node that is not text, so the encoder meets marks and inline spans.
 func markTokenTestTree(tree *Node) {
 	EnsureBlockIDs(tree)
 	texts, inlines := 0, 0
@@ -65,7 +60,6 @@ func markTokenTestTree(tree *Node) {
 	})
 }
 
-// wantTokenJSON is what encoding/json makes of node's token representation built whole.
 func wantTokenJSON(t *testing.T, node *Node) []byte {
 	t.Helper()
 	want, err := json.Marshal(tokenRepresentation(node))
@@ -75,8 +69,6 @@ func wantTokenJSON(t *testing.T, node *Node) []byte {
 	return want
 }
 
-// assertTokenSpans checks that the spans EncodeTokenJSON recorded into encoded are tree's block-id
-// nodes in pre-order, each over its own representation.
 func assertTokenSpans(t *testing.T, name string, tree *Node, encoded []byte, spans []TokenSpan) {
 	t.Helper()
 	var nodes []*Node
@@ -103,8 +95,6 @@ func assertTokenSpans(t *testing.T, name string, tree *Node, encoded []byte, spa
 	}
 }
 
-// largeTokenTestTree is one document standing for at least 600 KB of markdown, more than Parse
-// reads: the corpus documents' blocks, frontmatter aside, joined over and over.
 func largeTokenTestTree(t *testing.T, documents []tokenTestDocument, trees []namedTree) *Node {
 	t.Helper()
 	const size = 600 << 10
@@ -171,7 +161,6 @@ func TestEncodeTokenJSONIsWhatEncodingJSONMakesOfEveryDocument(t *testing.T) {
 	}
 }
 
-// tokenValueCase is one attribute a token encodes, named.
 type tokenValueCase struct {
 	name, key string
 	value     any
@@ -182,7 +171,6 @@ type tokenTestStruct struct {
 	B string
 }
 
-// tokenValueCases is every kind of value a token test encodes as an attribute.
 func tokenValueCases() []tokenValueCase {
 	var ascii strings.Builder
 	for c := range 0x80 {
@@ -225,16 +213,12 @@ func tokenValueCases() []tokenValueCase {
 		{name: "-Inf", key: "k", value: math.Inf(-1)},
 		{name: "a chan", key: "k", value: make(chan int)},
 	}
-	// crdt.Attributes is a named map the canonical form leaves to encoding/json, so a value inside
-	// it keeps its own type.
 	for _, base := range cases[:len(cases):len(cases)] {
 		cases = append(cases, tokenValueCase{name: base.name + " inside crdt.Attributes inside an array", key: base.key, value: []any{crdt.Attributes{"v": base.value, "w": "<x>"}}})
 	}
 	return cases
 }
 
-// tokenValueTrees is a document holding attribute key: value on a node, and one holding it on a
-// mark.
 func tokenValueTrees(key string, value any) (onNode, onMark *Node) {
 	onNode = &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Attrs: Attrs{BlockID: Some("p1"), carried: carriedAttrs{key: value}}, Children: []*Node{{Type: "text", Text: "x"}}}}}
 	onMark = &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Attrs: Attrs{BlockID: Some("p1")}, Children: []*Node{{Type: "text", Text: "x", Marks: []Mark{
@@ -244,8 +228,6 @@ func tokenValueTrees(key string, value any) (onNode, onMark *Node) {
 	return onNode, onMark
 }
 
-// assertTokenJSONAsEncodingJSON compares the token with encoding/json of its
-// representation, including JSON nulls for non-finite numbers.
 func assertTokenJSONAsEncodingJSON(t *testing.T, name string, tree *Node) {
 	t.Helper()
 	if err := tree.Validate(); err != nil {
@@ -272,7 +254,6 @@ func assertTokenJSONAsEncodingJSON(t *testing.T, name string, tree *Node) {
 	assertTokenSpans(t, name, tree, got, spans)
 }
 
-// tokenErrorClass names which of encoding/json's marshal errors err is.
 func tokenErrorClass(err error) string {
 	var value *json.UnsupportedValueError
 	var typ *json.UnsupportedTypeError

@@ -362,8 +362,6 @@ func TestAnEndedMintedGrantsValuesAreDropped(t *testing.T) {
 	}
 	fake := fakeClock()
 	r := newRuledRig(t, dpopRules(), Options{DPoPKey: key, Clock: fake})
-	// Three grants of the one minted name, each with a placeholder and an end of its own: the
-	// first ends a quarter of an hour in, the other two an hour after it.
 	type mintedGrant struct {
 		id, placeholder string
 		ends            time.Time
@@ -399,14 +397,11 @@ func TestAnEndedMintedGrantsValuesAreDropped(t *testing.T) {
 	if !holds(first) {
 		t.Fatalf("the pod holds no values of grant %s after its write; the row cannot see a drop", first.id)
 	}
-	// Before the first grant's end, a new grant's read leaves the first grant's values held.
 	fake.Set(first.ends.Add(-time.Minute))
 	write(second)
 	if !holds(first) || !holds(second) {
 		t.Fatalf("held: first %v, second %v; want both, since neither grant has ended", holds(first), holds(second))
 	}
-	// At its end the broker answers the first grant's placeholder as no live grant, and the next
-	// new grant's read drops the first grant's values and keeps the live ones.
 	fake.Set(first.ends)
 	r.grants.refuseConnection(first.placeholder, requests.ErrGrantNotLive)
 	write(third)
@@ -560,8 +555,6 @@ func TestAMintedGrantReachesNoHostItsGrantDoesNotBind(t *testing.T) {
 	}
 	for _, target := range []string{net.JoinHostPort(echoHost, "443"), net.JoinHostPort(boundHost, "8443")} {
 		before := r.dials.Load()
-		// connectRaw reads the answer's head alone, and a refusal's body is read whole; the body
-		// of a tunnel that opened never ends, so its 200 is judged by its head.
 		answer, _, _ := r.connectRaw(target, basic(mintedPlaceholder))
 		body := ""
 		if answer.StatusCode != http.StatusOK {
@@ -573,8 +566,6 @@ func TestAMintedGrantReachesNoHostItsGrantDoesNotBind(t *testing.T) {
 	answer, body := r.plainRaw("plain.example.net", "/anything", basic(mintedPlaceholder))
 	refused("a plain-HTTP request to plain.example.net", answer, body, before)
 
-	// The control: the same tunnel under a secret grant opens, as the airlock blocks nothing it
-	// does not bind for one.
 	answer, _, _ = r.connectRaw(net.JoinHostPort(echoHost, "443"), basic(workerPlaceholder))
 	if answer.StatusCode != http.StatusOK {
 		t.Errorf("a secret grant's CONNECT to %s:443 = %d, want its tunnel (200)", echoHost, answer.StatusCode)

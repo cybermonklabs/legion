@@ -19,32 +19,19 @@ const (
 	// the first carries in front of it, so a sentence a piece boundary cuts stands whole in one
 	// of the two pieces.
 	WindowOverlapChars = 200
-	// headingType is the node type of a heading, which always starts a window: a heading opens a
-	// section, and a window that began under the heading before it would carry text from two.
-	headingType = "heading"
+	headingType        = "heading"
 )
 
 type WindowBlock struct {
-	// ID is the block's id, stable across edits, which is what a window's id is anchored on.
-	ID string
-	// Type is the block's node type, as the document parser names it ("heading", "paragraph",
-	// "bullet_list", a table): Windows reads it only to find a heading.
+	ID   string
 	Type string
 	Text string
 }
 
 type Window struct {
-	// IDSuffix is what follows the owner key in the window's embeddings id, which the indexer
-	// writes as "<owner key>#<IDSuffix>": the id of the first block the window covers, and
-	// "<block id>/p<n>", n from 1, for each piece of a block too long to hold in one window. An
-	// id anchored on a block rather than on a position is why inserting a paragraph re-embeds
-	// its own window alone, where "window 7" would rename every window after it.
 	IDSuffix string
-	// Covers is the ids of the blocks whose text this window holds, in the order it holds them;
-	// one id for each piece of a long block. A meaning hit on the window names one of them.
-	Covers []string
-	// Text is what is embedded: the context, then the blocks' text.
-	Text string
+	Covers   []string
+	Text     string
 }
 
 // Windows builds the windows one owner's blocks are embedded in, in the order the blocks are
@@ -136,10 +123,6 @@ func wholeBlocks(context string, run []WindowBlock) Window {
 	return Window{IDSuffix: run[0].ID, Covers: covers, Text: windowText(context, texts...)}
 }
 
-// pieces cuts a block longer than one window's budget into the windows that cover it: each
-// piece holds the next WindowTextChars characters of the block and repeats the
-// WindowOverlapChars before them, so the pieces together hold every character of the block and
-// a sentence a boundary cuts is whole in the piece after it.
 func pieces(context string, block WindowBlock) []Window {
 	runes := []rune(block.Text)
 	windows := make([]Window, 0, (len(runes)+WindowTextChars-1)/WindowTextChars)

@@ -25,32 +25,15 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// The schema's files, <version>_<name>.up.sql, read by pgmigrate's loader. The directory is not
-// named migrations: the repository's Postgres lints and edit checks read every
-// packages/envoy/**/migrations/*.up.sql as Postgres.
-//
 //go:embed schema/*.up.sql
 var schemaFiles embed.FS
 
-// schemaDir is the directory of schemaFiles that holds the set.
 const schemaDir = "schema"
 
-// embeddedSchema is the embedded set as pgmigrate.LoadBuilt reads it, loaded once per process.
 var embeddedSchema = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
 	return pgmigrate.LoadBuilt(schemaFiles, schemaDir)
 })
 
-// versionTable is where the store records each applied migration: its version, the identity
-// pgmigrate records of its file, the checksum of the text applied and when it was recorded, as
-// Dispatch's schema_migrations does. The runner makes it before it reads it, so a store that never
-// ran a migration reads none applied. applied_at takes the server's clock at the insert, which
-// names no time of its own: the runner makes the table with CREATE TABLE IF NOT EXISTS, so a column
-// it left with no default would read the epoch in every row of a store that already had the table.
-//
-// It keeps ClickHouse's block dedup, which the migration's tables turn off
-// (replicated_deduplication_window = 0) because they keep every delivery of the bus: its rows are
-// the runner's record, one insert of each version under the key, read with FINAL, so no count
-// rests on how many of its inserts were kept.
 const versionTable = "events.legion_schema_versions"
 
 const versionTableDDL = `CREATE TABLE IF NOT EXISTS events.legion_schema_versions (
@@ -63,7 +46,6 @@ const versionTableDDL = `CREATE TABLE IF NOT EXISTS events.legion_schema_version
 ORDER BY version
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1`
 
-// readRecordedStatement reads every version the store records, each once (FINAL).
 const readRecordedStatement = "SELECT version, name, checksum, applied_checksum FROM events.legion_schema_versions FINAL ORDER BY version FORMAT JSONEachRow"
 
 // Lock runs fn while the caller's process holds the runner's key, so two runners never apply at
@@ -123,11 +105,6 @@ func migrate(ctx context.Context, client *Client, lock Lock, migrations []pgmigr
 	return applied, err
 }
 
-// refusal is Reconcile's refusal of the store's recorded versions, in this runner's words.
-// pgmigrate's own message offers a reset, which drops the database and migrates it from empty:
-// that fits Dispatch's Postgres, whose rows Dispatch writes again, and not this store, which holds
-// the bus's history and nothing writes again. It unwraps to the refusals, so pgmigrate.IsRefusal
-// still finds them.
 type refusal struct {
 	message string
 	err     error
@@ -136,8 +113,6 @@ type refusal struct {
 func (r *refusal) Error() string { return r.message }
 func (r *refusal) Unwrap() error { return r.err }
 
-// refused is err, Reconcile's joined refusals, as a refusal naming each version and what the store
-// and this build hold, and the remedy that keeps the store's rows.
 func refused(err error) error {
 	errs := []error{err}
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
@@ -163,7 +138,6 @@ func refused(err error) error {
 	}
 }
 
-// recordedRow is one row of versionTable as JSONEachRow answers it.
 type recordedRow struct {
 	Version         int    `json:"version"`
 	Name            string `json:"name"`
@@ -171,7 +145,6 @@ type recordedRow struct {
 	AppliedChecksum string `json:"applied_checksum"`
 }
 
-// readRecorded reads every version the store records, each once (FINAL).
 func readRecorded(ctx context.Context, client *Client) ([]pgmigrate.Recorded, error) {
 	answer, err := client.Query(ctx, readRecordedStatement)
 	if err != nil {
@@ -195,10 +168,6 @@ func readRecorded(ctx context.Context, client *Client) ([]pgmigrate.Recorded, er
 	return recorded, nil
 }
 
-// apply runs each statement of migration, then records it. ClickHouse has no transaction around
-// DDL, so a migration that fails part way leaves the statements before the failed one applied;
-// each statement of the set is written to run again over what it made, and the next run applies
-// the whole file again.
 func apply(ctx context.Context, client *Client, migration pgmigrate.Migration) error {
 	statements, err := Statements(migration.SQL)
 	if err != nil {
@@ -214,8 +183,6 @@ func apply(ctx context.Context, client *Client, migration pgmigrate.Migration) e
 	if err != nil {
 		return err
 	}
-	// The statement names its table in its own literal, not through versionTable, so a scan of the
-	// module's SQL reads which table it writes.
 	if err := client.Exec(ctx, "INSERT INTO events.legion_schema_versions (version, name, checksum, applied_checksum) FORMAT JSONEachRow\n"+string(row)); err != nil {
 		return fmt.Errorf("record clickhouse migration %s: %w", migration.Name, err)
 	}
@@ -266,8 +233,6 @@ func Statements(text string) ([]string, error) {
 	return statements, nil
 }
 
-// closing is the index of the quote that closes the one at open, ClickHouse's way: a backslash
-// escapes the byte after it, and the quote written twice stands for itself.
 func closing(text string, open int) (int, bool) {
 	quote := text[open]
 	for i := open + 1; i < len(text); i++ {

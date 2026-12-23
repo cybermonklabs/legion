@@ -34,7 +34,6 @@ func TestTheReapGraceCountsFromTheSessionsLastHeartbeat(t *testing.T) {
 	clk := &manualClock{at: start.Add(-3 * 24 * time.Hour)}
 	reg, _ := clockedRegistry(t, clk)
 	upsertOrFail(t, reg, "ses_heartbeat_grace", stoppedTestTopic)
-	// The session record disappeared at start; its last heartbeat remains known.
 	clk.Set(start.Add(InterestReapAllowance(InterestReapGrace)))
 	reapWithHeartbeat(t, reg, start.UnixMilli(), InterestSweep{})
 	if row, _ := reg.Cached("ses_heartbeat_grace"); row.Stopped {
@@ -131,8 +130,6 @@ func TestALiveSessionsUnrefreshedRowIsNeverStopped(t *testing.T) {
 	ctx := testwait.Context(t)
 	for elapsed := 5 * time.Minute; elapsed <= 31*24*time.Hour; elapsed += 5 * time.Minute {
 		clk.Set(start.Add(elapsed))
-		// The session heartbeats every 90 seconds from its registration at start; the pass reads
-		// the latest of those heartbeats, never one later than the pass.
 		heartbeat := start.Add(elapsed.Truncate(90 * time.Second)).UnixMilli()
 		sweep, err := reg.Reap(ctx, func(string) (bool, error) { calls++; return true, nil }, func(string) int64 { return heartbeat }, InterestReapGrace)
 		if err != nil || sweep != (InterestSweep{}) {

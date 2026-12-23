@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// markerSubscriber subscribes to subject on a connection of its own to the test's server, straight
-// rather than through any relay.
 func markerSubscriber(t *testing.T, subject string) (*nats.Conn, chan *nats.Msg) {
 	t.Helper()
 	subscriber := testnats.Connect(t, testnats.URL(t))
@@ -31,8 +29,6 @@ func markerSubscriber(t *testing.T, subject string) (*nats.Conn, chan *nats.Msg)
 	return subscriber, received
 }
 
-// awaitWritten waits until nats.go has written everything conn had buffered into its socket,
-// bounded only by the test binary's deadline (testwait.Until).
 func awaitWritten(t *testing.T, conn *nats.Conn, what string) {
 	t.Helper()
 	testwait.Until(t, what+" written into the socket", func() (int, bool) {
@@ -44,9 +40,6 @@ func awaitWritten(t *testing.T, conn *nats.Conn, what string) {
 	})
 }
 
-// stallWithMarker stalls relay with conn's connection through it, fills the relay's window with a
-// 64 KiB filler, and writes marker to subject on conn, so the marker's bytes wait in the socket's own
-// kernel send queue, where nothing in user space has read them.
 func stallWithMarker(t *testing.T, relay *testnats.StallRelay, conn *nats.Conn, subject string, marker []byte) {
 	t.Helper()
 	relay.Stall()
@@ -64,9 +57,6 @@ func stallWithMarker(t *testing.T, relay *testnats.StallRelay, conn *nats.Conn, 
 	}
 }
 
-// receivedOnceSettled lets the stalled link move, waits until the server has handled everything the
-// stalled socket still sent and the subscriber has had everything the server sent it by then, and
-// reports whether the marker reached the subscriber.
 func receivedOnceSettled(t *testing.T, relay *testnats.StallRelay, subscriber *nats.Conn, received chan *nats.Msg, marker []byte) bool {
 	t.Helper()
 	relay.Move()
@@ -193,7 +183,6 @@ func TestASocketWhoseWriteFailedSendsNothingMoreOnceTheLinkMoves(t *testing.T) {
 	}
 }
 
-// writeFailedOn reports whether a socket dialer handed out noted a failed write.
 func writeFailedOn(dialer *severableDialer) bool {
 	dialer.mu.Lock()
 	defer dialer.mu.Unlock()
@@ -210,10 +199,6 @@ func writeFailedOn(dialer *severableDialer) bool {
 	return false
 }
 
-// stalledPeer listens on loopback through a socket whose receive buffer is the smallest the kernel
-// allows, and returns the address and a func that accepts one connection, which the row reads only
-// once the socket under test has closed: until then the peer's window stays full after about a
-// kilobyte, so what the dialer's socket writes after that stays in its own kernel send queue.
 func stalledPeer(t *testing.T) (address string, accept func() net.Conn) {
 	t.Helper()
 	config := net.ListenConfig{Control: func(_, _ string, raw syscall.RawConn) error {
@@ -241,9 +226,6 @@ func stalledPeer(t *testing.T) (address string, accept func() net.Conn) {
 	}
 }
 
-// queueMarker writes a 64 KiB filler and then marker on conn, each write into the kernel's send queue,
-// so the marker waits there behind the stalled peer's full window. The writes' deadline is
-// testwait.Context's, the test binary's deadline less testwait's margin.
 func queueMarker(t *testing.T, conn net.Conn, marker []byte) {
 	t.Helper()
 	deadline, _ := testwait.Context(t).Deadline()
@@ -257,19 +239,13 @@ func queueMarker(t *testing.T, conn net.Conn, marker []byte) {
 	}
 }
 
-// closeSendsMarker closes conn and reports whether the peer then reads marker: a normal close sends
-// what the kernel still held, and a reset discards it. The peer's read deadline is
-// testwait.Context's, the test binary's deadline less testwait's margin.
 func closeSendsMarker(t *testing.T, conn, peer net.Conn, marker []byte) bool {
 	t.Helper()
-	// A reset closes the socket before severableConn closes it again, which answers that it is closed.
 	_ = conn.Close()
 	deadline, _ := testwait.Context(t).Deadline()
 	if err := peer.SetReadDeadline(deadline); err != nil {
 		t.Fatalf("set the peer's read deadline: %v", err)
 	}
-	// A reset ends the read with an error once the peer has read what it had queued; a read that
-	// runs into the deadline means neither came.
 	read, err := io.ReadAll(peer)
 	if err != nil && !errors.Is(err, syscall.ECONNRESET) {
 		t.Fatalf("read the peer: %v", err)

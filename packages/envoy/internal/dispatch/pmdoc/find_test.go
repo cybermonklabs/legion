@@ -227,13 +227,9 @@ func TestFindQuoteHeadingMarkerMatchesWholeTitlesOnly(t *testing.T) {
 		return &Node{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(float64(level))}}, Children: []*Node{{Type: "text", Text: value}}}
 	}
 	for _, test := range []struct {
-		name, markdown string
-		// doc is the document when no markdown writes it.
-		doc   *Node
-		quote string
-		// heading is the zero-based index, among the document's headings, of the one heading the
-		// quote matches, or -1 for none. matches is how many headings it matches when that is more
-		// than one: they are the document's first headings, in order.
+		name, markdown   string
+		doc              *Node
+		quote            string
 		heading, matches int
 	}{
 		{name: "the whole title of the shorter heading", markdown: backLinks, quote: "## Back-link", heading: 1},
@@ -287,8 +283,6 @@ func TestFindQuoteHeadingMarkerMatchesWholeTitlesOnly(t *testing.T) {
 	}
 }
 
-// headingTitles is the range of each top-level heading's text in doc, in document order, without
-// the whitespace at its edges. Each heading holds text alone.
 func headingTitles(doc *Node) []Range {
 	var titles []Range
 	pos := 0
@@ -319,7 +313,6 @@ func TestFindHeadingMatchesTitleAcrossLevels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// doc = h1("A")[0,3) p("text")[3,9) h2("A")[9,12) h1("B")[12,15)
 	if r != (Range{From: 9, To: 12}) {
 		t.Fatalf("second A = %v, want [9,12)", r)
 	}

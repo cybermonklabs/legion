@@ -28,15 +28,6 @@ import (
 	"testing"
 )
 
-// maxSocketPath is the longest unix socket path this helper holds a test to on goos. A unix
-// socket path must fit its sockaddr_un's sun_path less the terminating zero, or Go answers
-// `invalid argument` at bind, listen or dial (SockaddrUnix.sockaddr in the syscall package's
-// syscall_linux.go and syscall_bsd.go), and a tmux server socket `Filename too long`
-// (docs/testing/unix-sockets-in-go-tests.md). Linux's sun_path holds 108 bytes (UNIX_PATH_MAX in the kernel's
-// include/uapi/linux/un.h), so linux gets 107; macOS's holds 104 (xnu's bsd/sys/un.h), so macOS
-// gets 103. Any other system also gets 103: a cap that is safe wherever sun_path holds at least
-// 104 bytes, not that system's measured maximum. Place, and Dir through it, holds a path to
-// runtime.GOOS's, as MaxSocketPath.
 func maxSocketPath(goos string) int {
 	if goos == "linux" {
 		return 107
@@ -48,15 +39,8 @@ func maxSocketPath(goos string) int {
 // that holds a path of its own to the limit Dir holds its directories to.
 var MaxSocketPath = maxSocketPath(runtime.GOOS)
 
-// prefix names every directory this package makes. It is two bytes because each byte it spends is
-// one the caller's own path under the directory cannot have, and nothing has to recognise the
-// directory later: Dir removes its directory itself when the test ends, and Place's caller removes
-// the one Place answered.
 const prefix = "lg"
 
-// fallbackBase is the shortest base a Linux machine has, where Place, and Dir through it, makes
-// its directory when the machine's own temporary directory is too long for the caller's path or
-// holds no directory at all.
 const fallbackBase = "/tmp"
 
 // Dir is a fresh directory of the test's own, removed when the test ends, with room under it for
@@ -114,12 +98,7 @@ func Socket(t testing.TB, name string) string {
 // Placement is a directory Place made, with room under it for the caller's path, and why it stands
 // where it does.
 type Placement struct {
-	// Dir is the directory made, which the caller of Place owns and removes.
-	Dir string
-	// Fallback is the line saying why Place went past the machine's temporary directory to /tmp:
-	// that one made no directory, or made one too long for the caller's path. It is empty when Dir
-	// is under the machine's temporary directory, and Place answers it beside an error from /tmp
-	// too.
+	Dir      string
 	Fallback string
 }
 
@@ -135,10 +114,6 @@ func Place(longest string) (Placement, error) {
 	return place(os.TempDir(), fallbackBase, longest)
 }
 
-// place is Place with its two bases named, so this package's tests can name bases of their own:
-// a directory under first, or under fallback where first makes none or one too long for longest.
-// It answers Fallback whenever it fell back, beside an error from fallback too, so that Dir logs
-// the line before it fails the test.
 func place(first, fallback, longest string) (Placement, error) {
 	dir, size, err := attempt(first, longest)
 	if err == nil && size <= MaxSocketPath {
@@ -205,8 +180,6 @@ func WithoutAccepting(t testing.TB, longest, chars string, accept func(dir strin
 	return without(t, longest, chars, accept, noted, append(bases, fallbackBase)...)
 }
 
-// cleanAncestor is the closest directory above dir, below the root, whose path holds none of
-// chars; "" when dir holds none itself, or when only the root would.
 func cleanAncestor(dir, chars string) string {
 	if !strings.ContainsAny(dir, chars) {
 		return ""
@@ -219,8 +192,6 @@ func cleanAncestor(dir, chars string) string {
 	return ""
 }
 
-// without is WithoutAccepting over the bases it is given, in order, after the answers already
-// noted.
 func without(t testing.TB, longest, chars string, accept func(string) error, noted []string, bases ...string) string {
 	t.Helper()
 	limit := maxSocketPath(runtime.GOOS)
@@ -257,8 +228,6 @@ func without(t testing.TB, longest, chars string, accept func(string) error, not
 	return ""
 }
 
-// moduleScratch is .cache/testtmp under the module the test runs in: the closest directory above
-// the test's working directory, its package directory, that holds a go.mod.
 func moduleScratch() (string, error) {
 	start, err := os.Getwd()
 	if err != nil {
@@ -274,9 +243,6 @@ func moduleScratch() (string, error) {
 	}
 }
 
-// attempt makes a fresh directory under base, for its caller to keep or remove, and answers it
-// with the length of longest's path under it. A base that holds no such directory gives the error
-// instead.
 func attempt(base, longest string) (string, int, error) {
 	dir, err := os.MkdirTemp(base, prefix)
 	if err != nil {
@@ -285,7 +251,6 @@ func attempt(base, longest string) (string, int, error) {
 	return dir, len(filepath.Join(dir, longest)), nil
 }
 
-// reject removes dir, a directory attempt made that leaves longest's path past MaxSocketPath.
 func reject(dir, longest string) error {
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("testtmp: remove %s, too long for %q: %w", dir, longest, err)
@@ -293,8 +258,6 @@ func reject(dir, longest string) error {
 	return nil
 }
 
-// outcome is what a base answered, for the failure a person reads: the length of the caller's path
-// under the directory it made, or why it made none.
 func outcome(base string, size int, err error) string {
 	if err != nil {
 		return fmt.Sprintf("%s made no directory (%v)", base, err)

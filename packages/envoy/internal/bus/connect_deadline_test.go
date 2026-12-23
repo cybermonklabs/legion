@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// deadlinePassedContext is a context whose deadline has passed while its Err is still nil: the
-// instant between a context.WithDeadline deadline and the timer that marks it done, which a loaded
-// process can stretch.
 type deadlinePassedContext struct{ context.Context }
 
 func (deadlinePassedContext) Deadline() (time.Time, bool) { return time.Now().Add(-time.Second), true }

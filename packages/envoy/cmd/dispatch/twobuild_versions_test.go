@@ -1,12 +1,5 @@
 //go:build twobuild
 
-// The stored-version half of the two-build suite. Every version the previous build wrote on a
-// database it alone migrated reads back through this build, once this build's migrations have
-// run, as the previous build answered it before they ran; and each build reads every version the
-// other writes as its writer reads it, the CLI of each build among the readers.
-// twobuild_harness_test.go holds the harness both tests start their builds with, and
-// version_read_back_test.go the comparison they hold each answer to, with its control.
-
 package main
 
 import (
@@ -40,38 +33,22 @@ import (
 )
 
 const (
-	// readBackEarlierWord is a word only the chain's versions before the cut hold, and
-	// readBackLaterWord one only its versions after the cut hold, so a search at the cut and one at
-	// the present find different versions.
-	readBackEarlierWord = "lighthouse"
-	readBackLaterWord   = "zeppelin"
-	// readBackChainAtTheCut is the chain's version visible at the cut: the cut falls between it and
-	// the version after it.
+	readBackEarlierWord   = "lighthouse"
+	readBackLaterWord     = "zeppelin"
 	readBackChainAtTheCut = 3
-	// readBackOpening is the chain's opening paragraph, which every version keeps and a comment
-	// cites pinned to the version at the cut.
-	readBackOpening = "The chain's opening paragraph stays as it was."
-	// readBackReviewer is the person who approves, through this build, each version the previous
-	// build's approval pinned.
-	readBackReviewer = "bob"
-	// readBackSession is the agent session whose conversation holds a file.
-	readBackSession = "session-0123456789abcdef"
-	// readBackChecks is the Verification document's first version: two checks.
-	readBackChecks = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" negative_control=\"Break it and watch it fail.\"}\n" +
+	readBackOpening       = "The chain's opening paragraph stays as it was."
+	readBackReviewer      = "bob"
+	readBackSession       = "session-0123456789abcdef"
+	readBackChecks        = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" negative_control=\"Break it and watch it fail.\"}\n" +
 		"The server records a result against a check.\n" +
 		":::\n\n" +
 		":::check{#k2 when=\"after_merge\"}\n" +
 		"Production answers at the merged commit.\n" +
 		":::\n"
-	// readBackPlanFile is the plan as an older upload stored it, a file under the plan's name, and
-	// readBackPlanType its type.
 	readBackPlanFile = "The plan, typed in an editor and saved as plan.txt.\n"
 	readBackPlanType = "text/plain; charset=utf-8"
 )
 
-// readBackChainText is an uploaded version of the chain document: its heading and opening
-// paragraph, which every version keeps, a line naming word and the version's number, and number
-// steps.
 func readBackChainText(number int, word string) string {
 	var text strings.Builder
 	fmt.Fprintf(&text, "# Chain\n\n%s\n\nThe %s of version %d.\n\n", readBackOpening, word, number)
@@ -81,13 +58,6 @@ func readBackChainText(number int, word string) string {
 	return text.String()
 }
 
-// ───── writes ───────────────────────────────────────────────────────────────
-
-// uploadText stores content under name on the owner whose artifacts path is ownerPath, through p's
-// JSON upload: a new document where base is nil, or the next version of the document the owner
-// holds under name, whose token base names (dispatchProcess.uploadBase). A Markdown upload under a
-// role's name onto a file stored under that name names no token either: it makes the file that
-// role's document. It answers the document's id and the version the upload wrote.
 func uploadText(t *testing.T, p *dispatchProcess, ownerPath, name, content string, base map[string]string) (string, int) {
 	t.Helper()
 	body := map[string]any{"name": name, "content": content}
@@ -97,9 +67,6 @@ func uploadText(t *testing.T, p *dispatchProcess, ownerPath, name, content strin
 	return uploadAnswer(t, ownerPath, name, p.call(t, http.MethodPost, ownerPath, jsonBody(t, body), http.StatusCreated))
 }
 
-// uploadFile stores content under name on the owner whose artifacts path is ownerPath, through p's
-// multipart upload, as a file of contentType: a new file, or the next version of the file the
-// owner holds under name. It answers the file's id and the version the upload wrote.
 func uploadFile(t *testing.T, p *dispatchProcess, ownerPath, name, contentType string, content []byte) (string, int) {
 	t.Helper()
 	body, bodyType, err := apitest.MultipartUpload(map[string]string{"name": name}, name, contentType, content)
@@ -115,7 +82,6 @@ func uploadFile(t *testing.T, p *dispatchProcess, ownerPath, name, contentType s
 	return uploadAnswer(t, ownerPath, name, answer.body)
 }
 
-// uploadAnswer is the artifact's id and the version number an upload's answer names.
 func uploadAnswer(t *testing.T, ownerPath, name string, answer []byte) (string, int) {
 	t.Helper()
 	var uploaded struct {
@@ -132,8 +98,6 @@ func uploadAnswer(t *testing.T, ownerPath, name string, answer []byte) (string, 
 	return uploaded.Artifact.ID, uploaded.Version.Number
 }
 
-// nameVersion names the document's live text as a version with summary through p (POST
-// /api/v1/artifacts/{id}/versions) and answers the version it wrote.
 func nameVersion(t *testing.T, p *dispatchProcess, artifactID, summary string) int {
 	t.Helper()
 	answer := p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/versions", jsonBody(t, map[string]string{"summary": summary}), http.StatusCreated)
@@ -146,8 +110,6 @@ func nameVersion(t *testing.T, p *dispatchProcess, artifactID, summary string) i
 	return named.Number
 }
 
-// approveVersion approves version number of the document as login through p (POST
-// /api/v1/artifacts/{id}/versions/{n}/reviews).
 func approveVersion(t *testing.T, p *dispatchProcess, login, artifactID string, number int) {
 	t.Helper()
 	path := "/api/v1/artifacts/" + artifactID + "/versions/" + strconv.Itoa(number) + "/reviews"
@@ -156,12 +118,6 @@ func approveVersion(t *testing.T, p *dispatchProcess, login, artifactID string, 
 	}
 }
 
-// seedFileUnderRoleName stores, by SQL, the artifact name gives on issueKey as a file with no role,
-// its version 1 holding content under contentType: the row an upload of a file under a role's name
-// left before a release refused one (the API's own tests seed it so, seedRoleDocumentAsFile), and
-// which no route of either build writes now. A Markdown upload under name then makes the artifact
-// that role's document, and its version 1 a former file version of a document artifact. It
-// answers the artifact's id.
 func seedFileUnderRoleName(t *testing.T, database *store.Store, issueKey, name, contentType string, content []byte) string {
 	t.Helper()
 	ctx := context.Background()
@@ -182,8 +138,6 @@ func seedFileUnderRoleName(t *testing.T, database *store.Store, issueKey, name, 
 	return id
 }
 
-// blockIDOf is the id of the block of the document whose text, in its live markdown as p serves it
-// (GET /api/v1/artifacts/{id}/text), is text.
 func blockIDOf(t *testing.T, p *dispatchProcess, artifactID, text string) string {
 	t.Helper()
 	var live struct {
@@ -205,8 +159,6 @@ func blockIDOf(t *testing.T, p *dispatchProcess, artifactID, text string) string
 	return ""
 }
 
-// databaseCutNow is the cut at the database's clock_timestamp(), rounded down to the microsecond as
-// a route rounds an as_of (asof.CutAt).
 func databaseCutNow(t *testing.T, database *store.Store) asof.Cut {
 	t.Helper()
 	var now time.Time
@@ -216,8 +168,6 @@ func databaseCutNow(t *testing.T, database *store.Store) asof.Cut {
 	return asof.CutAt(now)
 }
 
-// awaitDatabaseClockPast waits until the database's clock is past at, so every write that starts
-// once it returns is stamped after at.
 func awaitDatabaseClockPast(t *testing.T, database *store.Store, at time.Time) {
 	t.Helper()
 	testwait.Until(t, "the database's clock to pass "+at.Format(time.RFC3339Nano)+" (the clock it read)", func() (time.Time, bool) {
@@ -230,9 +180,6 @@ func awaitDatabaseClockPast(t *testing.T, database *store.Store, at time.Time) {
 	})
 }
 
-// awaitKeywordFillPast waits until the keyword table's fill has stored a reach at or past cut, of
-// rules no earlier than rules (0 for any), so a search at cut reads the stored reach and is neither
-// refused nor made to compute it again (store.TextVersionsAt).
 func awaitKeywordFillPast(t *testing.T, database *store.Store, cut asof.Cut, rules int) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the keyword table's fill to store a reach at or past the cut %s, of rules %d or later (the reach it stored)", cut, rules), func() (string, bool) {
@@ -248,13 +195,6 @@ func awaitKeywordFillPast(t *testing.T, database *store.Store, cut asof.Cut, rul
 	})
 }
 
-// owedWork counts what the writes leave for a background pass, which changes what a read answers
-// once that pass runs: the settlements owed; the counts a seed must leave at zero to be settled
-// (cmd/dispatch-seed's owedWorkCounts and searchItemsOwed: the documents owed a block index, the
-// bodies owed a grammar pass, the items owed a block index, the mentions owed an excerpt or holding
-// one older than their document's latest version, the document_search fills not done, the items
-// owed a search table row); the documents owed their reference forms; and the edit notices due,
-// each of which appends an event once its quiet window ends.
 const owedWork = `
 	select (select count(*) from doc_settlements_pending),
 	       (select count(*) from document_block_versions where version is null),
@@ -272,10 +212,6 @@ const owedWork = `
 	       (select count(*) from refs_forms_owed),
 	       (select count(*) from document_edit_notices where due_at is not null)`
 
-// awaitNothingOwed waits until nothing owedWork counts is owed, and no document or item is owed
-// the embedding windows the block-index tick's window arm writes (refs.DocumentsOwedWindows,
-// refs.ItemsOwedWindows, as cmd/dispatch-seed's checkNoOwedWindows asks): every pass a write
-// starts has run, so a read answers what it answers from then on.
 func awaitNothingOwed(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -305,15 +241,6 @@ func awaitNothingOwed(t *testing.T, database *store.Store) {
 	})
 }
 
-// ───── reads ────────────────────────────────────────────────────────────────
-
-// servedDocument is one artifact a test reads back: its id, name and slug, the artifacts path of
-// its owner that its slug routes read under (twin) and that path as the route table writes it
-// (twinRoute), whether it is a file, the number of each of its versions, and, of a document, the
-// number of each version that stores document text (textNumbers): each the artifact's list of
-// versions gives no sha256, the hash a version stored as bytes carries (model.Version.SHA256), so
-// a former file version of a document, one an older upload stored as a file
-// (seedFileUnderRoleName), is not among them.
 type servedDocument struct {
 	id, name, slug  string
 	twin, twinRoute string
@@ -322,8 +249,6 @@ type servedDocument struct {
 	textNumbers     []int
 }
 
-// readServedDocument is the artifact as p serves it (GET /api/v1/artifacts/{id}), read under the
-// owner path twin, whose route is twinRoute.
 func readServedDocument(t *testing.T, p *dispatchProcess, artifactID, twin, twinRoute string) *servedDocument {
 	t.Helper()
 	var artifact struct {
@@ -354,20 +279,12 @@ func readServedDocument(t *testing.T, p *dispatchProcess, artifactID, twin, twin
 	return document
 }
 
-// downloadRead is the read of version number's raw bytes (?download=true), whose answer's SHA-256 is
-// the version's raw SHA-256.
 func (d *servedDocument) downloadRead(number int) versionRead {
 	n := strconv.Itoa(number)
 	return versionRead{subject: d.name + " version " + n, route: "GET /api/v1/artifacts/{id}/versions/{number}",
 		target: "/api/v1/artifacts/" + d.id + "/versions/" + n + "?download=true"}
 }
 
-// reads is every read of the routes that return version text that names the document: its reads
-// with their version lists; its text now; its changes from its first version that stores document
-// text to its last (a change set compares two such versions, so a former file version is no
-// endpoint of one); its events, a named version's diff among them; and of each version, the JSON,
-// the raw bytes, the blocks and the display trees by id and under its owner's slug, and the
-// /api/v2 version with and without its blocks. A file has no text, changes or events of a document.
 func (d *servedDocument) reads() []versionRead {
 	var reads []versionRead
 	add := func(subject, route, target string, trees bool) {
@@ -406,19 +323,12 @@ func (d *servedDocument) reads() []versionRead {
 	return reads
 }
 
-// readBackClient sends the read-back's reads. Its transport asks for no compression, so the test
-// sends Accept-Encoding itself: a transport that asks for gzip decodes the answer and drops its
-// Content-Encoding and Content-Length, which the comparison holds. Its transport is a clone of the
-// default made before TestMain runs, as dispatchTestClient's is.
 var readBackClient = &http.Client{Transport: func() *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DisableCompression = true
 	return transport
 }()}
 
-// readThrough reads a versionRead through p as the test's login, asking for gzip as a client does,
-// with Dispatch-Trees: 1 where the read asks for the trees. It keeps the status and headers as
-// sent, and the body decoded from its Content-Encoding.
 func readThrough(t *testing.T, p *dispatchProcess) func(versionRead) versionAnswer {
 	return func(read versionRead) versionAnswer {
 		t.Helper()
@@ -461,7 +371,6 @@ func readThrough(t *testing.T, p *dispatchProcess) func(versionRead) versionAnsw
 	}
 }
 
-// atTheCut is target with as_of set to cut.
 func atTheCut(t *testing.T, target string, cut asof.Cut) string {
 	t.Helper()
 	parsed, err := url.Parse(target)
@@ -474,8 +383,6 @@ func atTheCut(t *testing.T, target string, cut asof.Cut) string {
 	return parsed.RequestURI()
 }
 
-// versionMarkdownIn is the markdown member of a JSON answer of a version or text read, and whether
-// the answer is one.
 func versionMarkdownIn(answer versionAnswer) (string, bool) {
 	var read struct {
 		Markdown *string `json:"markdown"`
@@ -486,11 +393,6 @@ func versionMarkdownIn(answer versionAnswer) (string, bool) {
 	return *read.Markdown, true
 }
 
-// ───── every version the previous build wrote reads back the same ──────────
-
-// previousWorld is what the previous build wrote on the database it alone migrated: the project,
-// the issue and its spec, the agent session and its file, the cut, every artifact, the references
-// the reference reads name, and each version the previous build approved.
 type previousWorld struct {
 	project, issue, session string
 	cut                     asof.Cut
@@ -501,16 +403,12 @@ type previousWorld struct {
 	approvals               []*servedApproval
 }
 
-// servedApproval is an approval of version number of a document: its content hash as the previous
-// build stored it (artifact_reviews.content_sha256).
 type servedApproval struct {
 	document *servedDocument
 	number   int
 	hash     string
 }
 
-// approvalHash is the content hash of login's approval of version number of the document, the
-// newest where login made more than one, or "" where login made none.
 func approvalHash(t *testing.T, builds *twoBuilds, artifactID string, number int, login string) string {
 	t.Helper()
 	hashes := queryRows(t, builds, "read the approval's content hash", `
@@ -524,16 +422,6 @@ func approvalHash(t *testing.T, builds *twoBuilds, artifactID string, number int
 	return hashes[0]
 }
 
-// writePreviousWorld writes, through the previous build alone, the documents the read-back reads:
-// the issue's spec, with a task, and its second version after the cut, citing the chain; the chain,
-// two uploads and an edit before the cut and an upload, an edit and a named version after it; a
-// project document with a version on each side of the cut; the notes document, with a named
-// version equal to the version before it; the Verification document, with a version on each side
-// of the cut; the plan, whose first version an older upload stored as a file (seedFileUnderRoleName)
-// and which a Markdown upload made a document, with a version after the cut; a file in two
-// versions; and a file in an agent session's conversation. After the cut it writes a comment that
-// cites the chain and its opening paragraph pinned to the version at the cut, and approves the
-// chain's newest version and the project document's.
 func writePreviousWorld(t *testing.T, builds *twoBuilds) *previousWorld {
 	t.Helper()
 	p := builds.previous()
@@ -546,7 +434,6 @@ func writePreviousWorld(t *testing.T, builds *twoBuilds) *previousWorld {
 	projectArtifacts := "/api/v1/projects/" + w.project + "/artifacts"
 	agentArtifacts := "/api/v1/agents/" + w.session + "/artifacts"
 
-	// Before the cut.
 	chainID, _ := uploadText(t, p, issueArtifacts, "chain.md", readBackChainText(1, readBackEarlierWord), nil)
 	uploadText(t, p, issueArtifacts, "chain.md", readBackChainText(2, readBackEarlierWord), p.uploadBase(t, issueArtifacts, "chain.md"))
 	appendParagraph(t, p, chainID, "The edit that writes the chain's version 3.")
@@ -564,11 +451,9 @@ func writePreviousWorld(t *testing.T, builds *twoBuilds) *previousWorld {
 	diagramID, _ := uploadFile(t, p, issueArtifacts, "diagram.txt", "text/plain", []byte("The diagram as drawn again."))
 	briefID, _ := uploadFile(t, p, agentArtifacts, "brief.txt", "text/plain", []byte("The brief as first sent."))
 
-	// The cut, strictly between the chain's version 3 and its version 4.
 	w.cut = databaseCutNow(t, builds.database)
 	awaitDatabaseClockPast(t, builds.database, w.cut.Time())
 
-	// After the cut.
 	uploadText(t, p, issueArtifacts, "chain.md", readBackChainText(4, readBackLaterWord), p.uploadBase(t, issueArtifacts, "chain.md"))
 	appendParagraph(t, p, chainID, "The edit that writes the chain's version 5.")
 	nameVersion(t, p, chainID, "The chain as edited after the cut")
@@ -609,9 +494,6 @@ func writePreviousWorld(t *testing.T, builds *twoBuilds) *previousWorld {
 	return w
 }
 
-// reads is every read the read-back makes, each read again at the cut: a route that answers as_of
-// answers the version visible then, or 404 for one written after it, and one that does not
-// refuses it, which the manifest records alike.
 func (w *previousWorld) reads(t *testing.T) []versionRead {
 	t.Helper()
 	var present []versionRead
@@ -685,12 +567,6 @@ func (w *previousWorld) reads(t *testing.T) []versionRead {
 	return reads
 }
 
-// recordManifest reads every read through p until two readings in a row answer alike, and answers
-// the last: the previous build's answers once what its writes left running has finished. Two
-// readings of one build compare as answerDifference holds them, where a member one answer holds and
-// the other lacks differs. A read whose answer changes on every reading never settles, and the wait
-// gives up naming it: a member or a header a server makes again on each read belongs in
-// unreadMembers or unreadHeaders, with its reason.
 func recordManifest(t *testing.T, p *dispatchProcess, reads []versionRead) versionManifest {
 	t.Helper()
 	var manifest versionManifest
@@ -861,11 +737,6 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 			len(problems), builds.build.commit, strings.Join(problems, "\n"))
 	}
 
-	// A change set compares two versions that store document text, so one from a former file
-	// version of a document is the refusal this build answers on purpose, 400 NOT_DOCUMENT naming
-	// that version. The comparison above does not hold it, since the previous release can answer it
-	// otherwise: the plan's version 1, stored as a file before a Markdown upload made the plan a
-	// document (seedFileUnderRoleName), is such a version.
 	formerFiles := 0
 	for _, document := range world.documents {
 		if document.file {
@@ -997,11 +868,6 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 		builds.build.commit, len(reads), present, atCut, world.cut, gzipped, len(facts), builds.currentName(), len(routes), strings.Join(slices.Sorted(maps.Keys(routes)), "\n"))
 }
 
-// ───── each build reads every version the other writes ──────────────────────
-
-// writtenVersion is one version a build wrote, the test's record of which: its document, its
-// number, the build that wrote it (nil for the row seedFileUnderRoleName stores), how, and a text it
-// must hold ("" where the test checks none).
 type writtenVersion struct {
 	document *servedDocument
 	number   int
@@ -1010,19 +876,6 @@ type writtenVersion struct {
 	holds    string
 }
 
-// settleThroughTheSocket types paragraph at the end of the document through a document socket of
-// writer's process, opened with the page parameters writer's own page presents and authenticated
-// with that page's token, as a person typing in that build's page does, once the socket's copy
-// holds held. A socket joins its room read-only, and the answer to its token is what makes it
-// writable (docs' Service.authorizeSchemaVersion), so the socket must answer writable before
-// anything is typed. The room's settlement then writes the next version; it answers that
-// version's number and true.
-//
-// Where the page admission's rule (admittedScope) admits writer's own page read-only while both
-// builds serve - as it does on both builds once the newer one creates elements of a manifest
-// version the older one cannot read, until the older build is gone - no person can type in that
-// page, so no settlement writes a version. Then it opens the socket, requires the server to admit
-// it read-only, as the rule says, and answers false.
 func settleThroughTheSocket(t *testing.T, builds *twoBuilds, writer documentSide, artifactID, held, paragraph string) (int, bool) {
 	t.Helper()
 	if scope := admittedScope(writer, writer, builds.fleet(t)); scope != writableScope {
@@ -1073,8 +926,6 @@ func settleThroughTheSocket(t *testing.T, builds *twoBuilds, writer documentSide
 	return settled, true
 }
 
-// versionMarkdownThrough is the markdown of version number of the document as p serves it (GET
-// /api/v1/artifacts/{id}/versions/{n}).
 func versionMarkdownThrough(t *testing.T, p *dispatchProcess, artifactID string, number int) string {
 	t.Helper()
 	var version struct {
@@ -1084,8 +935,6 @@ func versionMarkdownThrough(t *testing.T, p *dispatchProcess, artifactID string,
 	return version.Markdown
 }
 
-// registeredVersionForms is processes.VersionForms's value. It is a literal so that this file also
-// compiles on a tree without that constant, as the read-back's control at the base runs it.
 const registeredVersionForms = 2
 
 // Both builds serve one database, which the previous build alone migrated before this build's
@@ -1144,7 +993,6 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 
 	own := map[*documentSide]*servedDocument{}
 	for _, writer := range []*documentSide{previousSide, currentSide} {
-		// The texts name the build by a plain word, so its markdown renders as written.
 		label := strings.Fields(writer.name)[0] + " build"
 		p, name := writer.process, "written-by-the-"+strings.Fields(writer.name)[0]+".md"
 		id, first := uploadText(t, p, issueArtifacts, name, "# Written by the "+label+"\n\nThe first upload of the "+label+".\n", nil)
@@ -1170,8 +1018,6 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 		}
 	}
 
-	// Each read below is made through both builds, one after the other, so every pass the writes
-	// started has run first: an edit notice that went between the two would differ them.
 	awaitNothingOwed(t, builds.database)
 
 	var deltas int
@@ -1208,8 +1054,6 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 		}
 	}
 
-	// Each process's version forms as its row in server_process_version_forms holds them, or "no
-	// row" for a process that has none there.
 	forms := map[string][]string{}
 	rows, err := builds.database.Pool.Query(ctx, `
 		select coalesce(p.commit, ''), coalesce(f.version_forms::text, 'no row')
@@ -1257,8 +1101,6 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 				versionRead{subject: "the issue's documents with their text", route: "GET /api/v2/issues/{key}/artifacts", target: "/api/v2/issues/" + issue + "/artifacts?include=text"},
 			)
 		}
-		// The previous build's answer is the base of each comparison, whichever build wrote, so a
-		// member only the current build sends is an addition.
 		writerReading := readEvery(reads, readThrough(t, group.writer.process))
 		readerReading := readEvery(reads, readThrough(t, group.reader.process))
 		previousReading, currentReading := writerReading, readerReading
@@ -1317,8 +1159,6 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 	t.Logf("the %s and the %s each read every version the other wrote:\n%s", builds.previousName(), builds.currentName(), writtenText(written))
 }
 
-// writerName is what a failure calls the build that wrote the version: "the <build>", or "no
-// build" for the row seedFileUnderRoleName stores.
 func (v writtenVersion) writerName() string {
 	if v.writer == nil {
 		return "no build"
@@ -1326,8 +1166,6 @@ func (v writtenVersion) writerName() string {
 	return "the " + v.writer.name
 }
 
-// writtenText is one line for each written version: its document and number, the build that wrote
-// it and how.
 func writtenText(written []writtenVersion) string {
 	var text strings.Builder
 	for _, version := range written {
@@ -1336,7 +1174,6 @@ func writtenText(written []writtenVersion) string {
 	return text.String()
 }
 
-// schemaVersionText is a version row's schema_version as a failure says it: its number, or "none".
 func schemaVersionText(recorded *int) string {
 	if recorded == nil {
 		return "none"

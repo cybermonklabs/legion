@@ -195,9 +195,6 @@ func TestGithubEnvelopesWithMention(t *testing.T) {
 	if len(items) != 2 {
 		t.Fatalf("expected 2 envelopes, got %d", len(items))
 	}
-	// Most-specific copy first: the shared dedupe key means whichever copy is
-	// delivered first wins per (key, session); publish order puts the mention
-	// copy ahead so mention subscribers see the mention-labeled copy.
 	if items[0].Topic != "notifications.github.sjawhar.envoy.mention" {
 		t.Fatalf("unexpected mention topic: %s", items[0].Topic)
 	}
@@ -414,7 +411,6 @@ func TestGithubEnvelopesIssueCommentNumber(t *testing.T) {
 			},
 		},
 	}, "@legion")
-	// issue_comment with no pull_request field → issue.7.comment
 	if len(items) != 1 {
 		t.Fatalf("expected 1 envelope, got %d", len(items))
 	}
@@ -561,12 +557,9 @@ func TestGithubEnvelopesMentionWithNumber(t *testing.T) {
 			},
 		},
 	}, "@legion")
-	// issue_comment with mention: issue.99.comment + issue.99.mention + repo mention
 	if len(items) != 3 {
 		t.Fatalf("expected 3 envelopes, got %d", len(items))
 	}
-	// Order: scoped mention, repo-wide mention, then the base comment copy.
-	// Shared dedupe key + publish order = most-specific copy wins per session.
 	if items[0].Topic != "notifications.github.sjawhar.envoy.issue.99.mention" {
 		t.Fatalf("unexpected topic[0]: %s", items[0].Topic)
 	}
@@ -601,11 +594,6 @@ func TestSlackEnvelopesThread(t *testing.T) {
 	if len(items) != 2 {
 		t.Fatalf("expected 2 envelopes, got %d", len(items))
 	}
-	// Thread copy first: the shared dedupe key means whichever copy is delivered
-	// first wins per (key, session). Publishing the thread copy ahead of the
-	// channel copy gives dual-subscribed sessions ONE push labeled with the most
-	// specific topic — instead of the channel copy silently starving the thread
-	// subscription.
 	if items[0].Topic != "notifications.slack.T01234567.C01234567.thread.1234567890_123456.message" {
 		t.Fatalf("unexpected thread topic: %s", items[0].Topic)
 	}
@@ -665,7 +653,6 @@ func TestSlackEnvelopesNoThread(t *testing.T) {
 			},
 		},
 	})
-	// No thread_ts present — only channel-level envelope, NO ts fallback
 	if len(items) != 1 {
 		t.Fatalf("expected 1 envelope (no thread fallback), got %d", len(items))
 	}
@@ -762,8 +749,6 @@ func TestGithubSubjectsWriteADottedOwnerOrNameAsOneSegment(t *testing.T) {
 		{GithubResourceSubject("acme", "a.b", "pr", "7"), "notifications.github.acme.a_b.pr.7"},
 		{GithubPushSubject("my-org", "a_b.c", "branch", "legion/X-1"), "notifications.github.my-org.a_b_c.push.branch.legion/X-1"},
 		{GithubWorkflowSubject("acme", "site.io", "ci.yml", "completed"), "notifications.github.acme.site_io.workflow.ci_yml.completed"},
-		// The TypeScript row of githubDefaultBranchWorkflowSubject (envelope.test.ts) names the same
-		// subject from the same values.
 		{GithubDefaultBranchWorkflowSubject("acme.co", "site.io", "ci.yml", "completed", "workflow_dispatch"), "notifications.github.acme_co.site_io.default_branch.workflow.ci_yml.completed.workflow_dispatch"},
 		{GithubJobSubject("acme", "site.io", "500", "completed"), "notifications.github.acme.site_io.job.500.completed"},
 		{GithubSubject("acme", "widgets", "pr.7.checks"), "notifications.github.acme.widgets.pr.7.checks"},
@@ -891,10 +876,6 @@ func TestGithubEnvelopesCheckSuiteNotPublished(t *testing.T) {
 	}
 }
 
-// actionsJob is the check_run webhook GitHub sends when a GitHub Actions job finishes, of a run on
-// the repository's default branch with no pull request: its App is GitHub Actions, its details_url
-// names the run and the job, its check suite's head_branch is the repository's default_branch, and
-// it lists no pull request. change edits the body and its check run before it is returned.
 func actionsJob(change func(body, checkRun map[string]any)) map[string]any {
 	checkRun := map[string]any{
 		"id":            float64(9001),
@@ -1148,9 +1129,6 @@ func TestGithubCIObservations(t *testing.T) {
 		}
 	})
 
-	// GitHub leaves a check suite's pull_requests list empty whenever it cannot resolve the pull
-	// request itself; the suite's head branch still carries the ref the pull request's head is
-	// fetched by, and attributes the observation.
 	suiteBody := func(suite map[string]any) map[string]any {
 		body := checkRunBody([]any{})
 		if suite != nil {
@@ -1224,9 +1202,6 @@ func TestGithubCIObservations(t *testing.T) {
 		if len(obs) != 1 {
 			t.Fatalf("expected 1 observation, got %d", len(obs))
 		}
-		// GitHub listed no pull request on the suite, which the observation keeps beside the
-		// number the head ref gave it: a workflow run waiting for approval holds only on such a
-		// suite (cistore's suiteHolds).
 		if want := (CIObservation{
 			Owner:                   "sjawhar",
 			Repo:                    "legion",
@@ -1243,9 +1218,6 @@ func TestGithubCIObservations(t *testing.T) {
 		}
 	})
 
-	// Only a suite whose App can hold a head is recorded (GithubSuiteCanHold): GitHub Actions' or
-	// one naming no App. Another App's completed suite maps to nothing even with no verdict App
-	// set, while that App's check runs, the merge window's `merge-window` among them, still map.
 	suite := func(app map[string]any) map[string]any {
 		object := map[string]any{
 			"id":            float64(901),
@@ -1750,10 +1722,6 @@ func TestGithubEnvelopesWorkflowRunCompleted(t *testing.T) {
 
 func TestGithubEnvelopesWorkflowRunLargeRunIDNotScientific(t *testing.T) {
 	t.Parallel()
-	// Real GitHub run_ids are 11+ digit integers. JSON unmarshals them as
-	// float64, and fmt.Sprintf("%v", ...) renders those in scientific notation
-	// (e.g. "2.5964358269e+10"). The payload must carry the integer form so
-	// downstream consumers can parse it as an ID.
 	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "workflow_run",
 		Delivery: "d-wf-bigid",
@@ -1767,7 +1735,7 @@ func TestGithubEnvelopesWorkflowRunLargeRunIDNotScientific(t *testing.T) {
 				"owner":     map[string]any{"login": "sjawhar"},
 			},
 			"workflow_run": map[string]any{
-				"id":          float64(25964358269), // 11-digit integer arriving via JSON
+				"id":          float64(25964358269),
 				"name":        "Legion Envoy and Contracts",
 				"path":        ".github/workflows/envoy-and-contracts.yaml",
 				"head_branch": "main",
@@ -1814,10 +1782,6 @@ func TestGithubEnvelopesWorkflowRunMissingPathDropsEnvelope(t *testing.T) {
 	}
 }
 
-// githubFixture is a GitHub webhook body captured from GitHub (scripts/fixtures/github/<name>.json:
-// the run of `gh api repos/<owner>/<repo>/actions/runs/<id>` and the repository of
-// `gh api repos/<owner>/<repo>`, cut to the fields the normalizer reads), decoded as the listener
-// decodes a delivery. Each call reads the file again, so a test may change the body it is given.
 func githubFixture(t *testing.T, name string) map[string]any {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "fixtures", "github", name+".json"))
@@ -1831,8 +1795,6 @@ func githubFixture(t *testing.T, name string) map[string]any {
 	return body
 }
 
-// workflowRunEnvelopes is what the listener publishes for a workflow_run webhook body, in the order
-// it publishes them.
 func workflowRunEnvelopes(body map[string]any) []Envelope {
 	return GithubEnvelopes(GithubEnvelopeInput{Event: "workflow_run", Delivery: "d-run", EventID: "e-run", TraceID: "t-run", Body: body}, "@legion")
 }
@@ -2063,8 +2025,6 @@ func TestGithubEnvelopesDefaultBranchWorkflowCopyPastTheSubjectBoundIsLoggedAndD
 	}
 }
 
-// topicLengths is each topic's length in bytes, for a failure that would otherwise print topics of
-// thousands of bytes.
 func topicLengths(topics []string) []int {
 	lengths := make([]int, 0, len(topics))
 	for _, topic := range topics {
@@ -2085,11 +2045,10 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunMissingAFieldHasNoCopy(t *testin
 		t.Fatalf("the whole body published on %q, want its copy and its workflow envelope", envelopeTopics(items))
 	}
 	for name, change := range map[string]func(run, repository map[string]any){
-		"no event":           func(run, _ map[string]any) { delete(run, "event") },
-		"no default_branch":  func(_, repository map[string]any) { delete(repository, "default_branch") },
-		"no head_branch":     func(run, _ map[string]any) { delete(run, "head_branch") },
-		"no head_repository": func(run, _ map[string]any) { delete(run, "head_repository") },
-		// GitHub sends a null head repository once a fork is deleted.
+		"no event":               func(run, _ map[string]any) { delete(run, "event") },
+		"no default_branch":      func(_, repository map[string]any) { delete(repository, "default_branch") },
+		"no head_branch":         func(run, _ map[string]any) { delete(run, "head_branch") },
+		"no head_repository":     func(run, _ map[string]any) { delete(run, "head_repository") },
 		"a null head_repository": func(run, _ map[string]any) { run["head_repository"] = nil },
 		"an empty head_branch and default_branch": func(run, repository map[string]any) {
 			run["head_branch"], repository["default_branch"] = "", ""
@@ -2109,8 +2068,6 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunMissingAFieldHasNoCopy(t *testin
 	}
 }
 
-// githubBodyFixture is a webhook of event (a review submitted, a comment on a pull request or on a
-// line of its diff, a pull request edited, an issue opened) whose body is text.
 func githubBodyFixture(event, text string) map[string]any {
 	user := map[string]any{"login": "author"}
 	pullRequest := map[string]any{"number": float64(42), "title": "A change", "head": map[string]any{"sha": "head-sha"},
@@ -2141,7 +2098,6 @@ func githubBodyFixture(event, text string) map[string]any {
 	return body
 }
 
-// runesOf is n runes of text that ends in a line a cut would drop.
 func runesOf(n int) string {
 	return strings.Repeat("界", n-len("last line")) + "last line"
 }
@@ -2282,10 +2238,6 @@ func TestGithubPayloadAllEventTypes(t *testing.T) {
 	}
 }
 
-// githubEventsNotNormalized are webhook events GitHub delivers that the two tables do not name, a
-// sample of GitHub's own list: a repository's or an App's webhook subscribed to them sends each.
-// The repository, installation and installation_repositories events are authority events, which
-// the listener publishes (github_authority_event.go), so they are not in the sample.
 var githubEventsNotNormalized = []string{
 	"branch_protection_rule", "code_scanning_alert", "commit_comment", "create", "delete",
 	"dependabot_alert", "deployment", "deployment_status", "discussion", "discussion_comment",
@@ -2324,7 +2276,6 @@ func TestGithubEnvelopesPublishNoEventTheListenerDoesNotNormalize(t *testing.T) 
 			if len(items) != 0 {
 				t.Fatalf("%s published %d envelopes, the first on %s with payload %q; want none", event, len(items), items[0].Topic, items[0].Payload)
 			}
-			// No topic either: no event is a comment, or any other kind, by default.
 			if topic := githubTopic("example-org", "example-repo", event, body); topic != "" {
 				t.Fatalf("%s has topic %s, want none", event, topic)
 			}
@@ -2387,7 +2338,6 @@ func TestEveryPublishedGithubEnvelopeCarriesAJSONObjectPayload(t *testing.T) {
 		body["action"] = action
 		return body
 	}
-	// GitHub allows a comment 65,536 characters; a mention after all of them still fans out.
 	long := strings.Repeat("🔥", 70_000) + " @legion"
 	notUTF8 := "a \xff\xfe b \xed\xa0\x80 c @legion"
 	issue := map[string]any{
@@ -2403,14 +2353,10 @@ func TestEveryPublishedGithubEnvelopeCarriesAJSONObjectPayload(t *testing.T) {
 		},
 	}
 	cases := []struct {
-		name  string
-		event string
-		body  map[string]any
-		// none is an event the two tables name that is published nowhere: a pull request's CI
-		// folds into the CI store, which publishes the settlement.
-		none bool
-		// mentions is a body that mentions the trigger, so it is published three times: on its
-		// resource's mention topic, on the repository's, and on its own.
+		name     string
+		event    string
+		body     map[string]any
+		none     bool
 		mentions bool
 	}{
 		{name: "pull_request", event: "pull_request", body: fixture("pull-request-opened")},
@@ -2691,8 +2637,6 @@ func TestGithubPayloadFields(t *testing.T) {
 	t.Parallel()
 	longBody := strings.Repeat("a", maxEnvelopeBodyRunes+1)
 	longBodyWithFooter := strings.Repeat("a", maxEnvelopeBodyRunes+1) + `<!-- legion:{"session":"worker-1"} -->`
-	// A real subject line from this repository, its issue reference dropped, well past the 70-rune
-	// push summary, which head_subject must carry whole.
 	realLongSubject := "fix(agent-secrets): keep the session identity in the exec child, wait for enrollment," +
 		" and stop login-status reporting a refused credential (#1589)"
 	tests := []struct {
@@ -2722,8 +2666,6 @@ func TestGithubPayloadFields(t *testing.T) {
 			},
 		},
 		{
-			// The envelope must fit NATS's payload limit, so a head commit's first line is capped
-			// like the envelope's other text fields, however long a single-line message is.
 			name:  "push caps a head commit's first line at the envelope's text cap",
 			event: "push",
 			body: map[string]any{
@@ -2769,8 +2711,6 @@ func TestGithubPayloadFields(t *testing.T) {
 			},
 		},
 		{
-			// A fork's pull request names its own repository as the head's; Dispatch compares no
-			// check's results with such a head (delivery's headAttribution).
 			name:  "a fork's pull request names the fork as its head repository",
 			event: "pull_request",
 			body: map[string]any{
@@ -2788,9 +2728,6 @@ func TestGithubPayloadFields(t *testing.T) {
 			want: map[string]string{"head_repo": "stranger/example-repo", "head_sha": "fork-sha"},
 		},
 		{
-			// GitHub sends every action with the pull request as it stands, so a label after an
-			// unmerged close carries `closed`: the action alone says nothing of the state, and
-			// Dispatch stores the state from this field (delivery's recordPullRequestHead).
 			name:  "a pull request labeled after it closed unmerged carries its closed state",
 			event: "pull_request",
 			body: map[string]any{
@@ -3078,8 +3015,6 @@ func TestAGithubEnvelopeStaysUnderNATSMaxPayloadWhateverItsFieldsHold(t *testing
 				if err != nil {
 					t.Fatalf("encode envelope: %v", err)
 				}
-				// Half the server's default: the other half is more than the topic and the MsgId
-				// header that repeats it need.
 				if len(data) > natsDefaultMaxPayload/2 {
 					t.Fatalf("the envelope is %d bytes without its topic, past half NATS's default max payload (%d)",
 						len(data), natsDefaultMaxPayload/2)
@@ -3122,8 +3057,6 @@ func TestACheckRunIsCappedAtTheEnvelopeTextCap(t *testing.T) {
 			t.Fatalf("check name = %q, want it whole", got)
 		}
 	})
-	// The CI record is keyed by check name, so two names that share the text the cap keeps must
-	// stay two checks, and one name must key the same entry on every observation.
 	t.Run("a name past the cap is cut and stays its own", func(t *testing.T) {
 		shared := strings.Repeat("c", 3000)
 		first, second := name(t, shared+" / lint"), name(t, shared+" / test")
@@ -3196,18 +3129,17 @@ func TestGithubPayloadPushCarriesExactlyTheKeysTheListenerPublishes(t *testing.T
 	}
 	payload := decodePayload(t, envelope.Payload)
 	want := map[string]string{
-		"kind":         "push",
-		"repo":         "sjawhar/legion",
-		"ref":          "refs/heads/legion/LEGION-23",
-		"after":        "538bbf1ab6b933e2b0aaf1cbe83106c387a70035",
-		"before":       "da6d40f735b36fdda8f6980cd7550b872d5ceeba",
-		"pusher":       "legion-implementer[bot]",
-		"sender":       "legion-implementer[bot]",
-		"head_subject": "implement: record handoff",
-		"commit_count": "1",
-		"forced":       "true",
-		"compare_url":  "https://github.com/sjawhar/legion/compare/da6d40f735b3...538bbf1ab6b9",
-		// The repository's ids, as GitHub sent them in the capture (INFRA-979 row 76).
+		"kind":               "push",
+		"repo":               "sjawhar/legion",
+		"ref":                "refs/heads/legion/LEGION-23",
+		"after":              "538bbf1ab6b933e2b0aaf1cbe83106c387a70035",
+		"before":             "da6d40f735b36fdda8f6980cd7550b872d5ceeba",
+		"pusher":             "legion-implementer[bot]",
+		"sender":             "legion-implementer[bot]",
+		"head_subject":       "implement: record handoff",
+		"commit_count":       "1",
+		"forced":             "true",
+		"compare_url":        "https://github.com/sjawhar/legion/compare/da6d40f735b3...538bbf1ab6b9",
 		"repository_id":      "1146927990",
 		"repository_node_id": "R_kgDORFy7dg",
 	}
@@ -3699,13 +3631,6 @@ func TestSlackDeliveredText(t *testing.T) {
 			wantText:    "Deploy failed on web-1",
 		},
 		{
-			// An app that follows Slack's own two recommendations — the top-level text field
-			// carries the content a screen reader reads (docs.slack.dev/block-kit,
-			// "Accessibility considerations") and the content itself goes in a rich_text block
-			// ("Block Kit and AI", best practice 1, "Use rich text for formatted output") —
-			// posts words in a rich_text block that are not a copy of its own text. Those words
-			// are the message's content and must be delivered: the exception for the Slack
-			// client's structured copy must not swallow an app's own rich text.
 			name: "an app's rich-text words beside a short text of its own",
 			body: map[string]any{
 				"team_id": "T01234567",

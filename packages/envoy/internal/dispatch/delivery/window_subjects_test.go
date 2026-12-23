@@ -38,8 +38,6 @@ func TestWindowReconcileFindsEveryOpenPullRequest(t *testing.T) {
 	head3 := h.Commit(base, "head 3", map[string]string{"w.txt": "three\n"})
 	earlier := h.Commit(base, "head 102, approved", map[string]string{"x.txt": "one hundred and two\n"})
 	head102 := h.Commit(earlier, "head 102, after its approval", map[string]string{"u.txt": "one hundred and two\n"})
-	// approve is alice's approval of pull request n at commit as GitHub holds it, alice an account
-	// that can write to the repository; no review event reaches Dispatch.
 	approve := func(n int, commit string) {
 		h.GitHub.Edit(n, func(p *mergewindowtest.Pull) {
 			p.Approvals = []mergewindowtest.Review{{Reviewer: "alice", Commit: commit, WriteAccess: true}}
@@ -68,8 +66,6 @@ func TestWindowReconcileFindsEveryOpenPullRequest(t *testing.T) {
 	}
 	h.Pass()
 
-	// verdict is the run the window posted at head, of the pull request name, which must be a
-	// verdict: a run, and no "Not judged: " one.
 	verdict := func(t *testing.T, name, head string) mergewindowtest.PostedCheckRun {
 		t.Helper()
 		run, ok := h.GitHub.LatestCheckRun(head)
@@ -81,7 +77,6 @@ func TestWindowReconcileFindsEveryOpenPullRequest(t *testing.T) {
 		}
 		return run
 	}
-	// lineOf is pull request n's line of run's summary, or "" where the summary has none.
 	lineOf := func(run mergewindowtest.PostedCheckRun, n int) string {
 		for line := range strings.SplitSeq(run.Summary, "\n\n") {
 			if strings.HasPrefix(line, fmt.Sprintf("#%d (", n)) {
@@ -90,7 +85,6 @@ func TestWindowReconcileFindsEveryOpenPullRequest(t *testing.T) {
 		}
 		return ""
 	}
-	// heldBy is the holders run's title names, none where it is no hold.
 	heldBy := func(run mergewindowtest.PostedCheckRun) []string {
 		names, held := strings.CutPrefix(run.Title, "Held by ")
 		if !held {

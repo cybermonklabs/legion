@@ -149,7 +149,6 @@ func TestTheMixBuilderRefusesAReadWithNoActionLabel(t *testing.T) {
 	if mix.Provisional || mix.Reading != "a test read" {
 		t.Errorf("the built mix is provisional %v and names the reading %q", mix.Provisional, mix.Reading)
 	}
-	// Every positive counter in this capture is retained.
 	key := pairKey{missing["route"], missing["event"], missing["action"]}
 	for _, pair := range mix.Pairs {
 		if (pairKey{pair.Route, pair.Event, pair.Action}) != key {
@@ -353,7 +352,6 @@ func TestTheMixBuilderRefusesInvalidReadings(t *testing.T) {
 	if mix, err := buildMix([]byte("{"), "not-json", "a refusal test"); err == nil || mix != nil {
 		t.Errorf("non-JSON answer: mix %+v, error %v, want refusal", mix, err)
 	}
-	// The listener's zero cells include Slack's other, which counts no delivery and makes no pair.
 	zero := `{"metric":{"route":"github","event":"check_run","action":"other","hook":"2"},"value":[1796601600,"0"]},` +
 		`{"metric":{"route":"slack","event":"message","action":"other","hook":"none"},"value":[1796601600,"0"]}`
 	read := fmt.Sprintf(`{"status":"success","data":{"resultType":"vector","result":[%s,%s]}}`, valid, zero)

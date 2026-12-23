@@ -1,11 +1,3 @@
-// The Go that the block schema's shape alone does not say: BlockAttributes, the ordered
-// attribute list a typed block's `attributes` object decodes into, which
-// schemas/block-schema.schema.json names through `x-go-type` and schema_generated.go holds the
-// field of. encoding/json reads an object into a map, which holds no order, so this reads its
-// keys through json.Decoder tokens and writes them back in the order it read them. It is written
-// here, beside the generated file, rather than inside the generator: the generator emits what the
-// schema shapes and nothing else.
-
 package pmdoc
 
 import (

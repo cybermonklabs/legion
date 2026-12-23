@@ -1,8 +1,3 @@
-// A write planned on a key that held no entry lands only while the key still holds none: a write
-// that comes late, after another writer created the key and deleted it again, is refused over that
-// delete's marker, and the caller plans again over what the bucket holds now (putInterestAt,
-// SetRoleWithPrevious).
-
 package store
 
 import (
@@ -18,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// lateKeyWrite runs late, once, before the first write through it of key (Put, Create or Update)
-// reaches the bucket: what another writer does between a plan's read and its write. late's own
-// writes go through the raw handle and are not hooked again. Create is hooked whole: nats.go's
-// Create updates through its own handle, not through this one.
 type lateKeyWrite struct {
 	natsgo.KeyValue
 
@@ -55,8 +46,6 @@ func (kv *lateKeyWrite) before(key string) {
 	}
 }
 
-// createdAndDeleted plays the other writer: it stores value under key and deletes it again,
-// through raw, leaving a delete marker as the key's newest entry.
 func createdAndDeleted(t *testing.T, raw natsgo.KeyValue, key string, value []byte) {
 	t.Helper()
 	if _, err := raw.Put(key, value); err != nil {
@@ -163,9 +152,6 @@ func TestALateSoftClaimIsRefusedOverAReleaseMadeAfterItsRead(t *testing.T) {
 	}
 }
 
-// returnedKeyWrite is lateKeyWrite that also closes returned once the first write through it of
-// its key has come back from the bucket: a row whose claim abandons that write waits for it there,
-// since an abandoned write runs on after its caller has answered (bus.BoundedOn).
 type returnedKeyWrite struct {
 	*lateKeyWrite
 	returned chan struct{}

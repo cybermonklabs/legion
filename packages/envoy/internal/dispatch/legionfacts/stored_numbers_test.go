@@ -71,8 +71,7 @@ func TestAStoredObjectOfNumbersDecodesAsEncodingJSONDecodesIt(t *testing.T) {
 
 	refused := []struct {
 		name, stored string
-		// taken is whether encoding/json decodes the input all the same.
-		taken bool
+		taken        bool
 	}{
 		{"no input", ``, false},
 		{"whitespace alone", ` `, false},

@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 )
 
-// forwardedRequest is a request whose connection comes from peer, carrying each of forwarded as
-// one X-Forwarded-For line.
 func forwardedRequest(peer string, forwarded []string) *http.Request {
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
 	request.RemoteAddr = peer

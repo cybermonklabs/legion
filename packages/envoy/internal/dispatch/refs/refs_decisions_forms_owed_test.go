@@ -128,7 +128,6 @@ func TestACompleteIndexOfASourceOwedInBothDecisionsQueuesClearsBothDebts(t *test
 	const body = "The decisions: dispatch://CORE-2/decisions."
 	comment := insertIndexedItem(t, tx, ItemComment, "CORE-1", body)
 	blocks := blockEdgesOf(t, tx, "comment_block_refs", "comment_id", comment)
-	// The index an older build left: no edge for the link, and the source owed in both queues.
 	oweAsOlderBuildsLeaveIt := func() {
 		t.Helper()
 		execAll(t, tx, []any{comment},

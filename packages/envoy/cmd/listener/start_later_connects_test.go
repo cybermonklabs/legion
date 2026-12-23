@@ -23,14 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// laterStepWatchdog bounds, on the start's clock (heldFinish), each connect of the held tests
-// below after the server admits it.
 const laterStepWatchdog = time.Minute
 
-// mainsTenTries is when main's connect ends, counted from its first dial, on ten dials that all
-// fail for another reason than a refusal: each dial is followed by a wait of a second, the tenth
-// too (connectTrying). A start on a held clock (heldStart) makes those ten waits there, and ends
-// at this reading of its clock, neither sooner nor later.
 const mainsTenTries = 10 * time.Second
 
 // TestALaterConnectBegunNearTheCredentialBoundKeepsMainsTenTries: a connect of the start begun
@@ -109,8 +103,6 @@ func TestALaterStepThatFailsAfterItsConnectGotInNamesNoCredential(t *testing.T) 
 		t.Fatalf("reload the server with the nkey admitted and its role-lane subscription refused: %v", err)
 	}
 	w.end()
-	// The server admitted the nkey while the lane's connect held its first wait, so the step returns
-	// within laterStepWatchdog of that wait's start on the start's clock.
 	got, _ := heldFinish(t, clock, returned, "the role lane's step", w.at+laterStepWatchdog)
 	if got.err == nil {
 		got.lane.stopWatch()
@@ -118,8 +110,6 @@ func TestALaterStepThatFailsAfterItsConnectGotInNamesNoCredential(t *testing.T) 
 		t.Fatalf("the role lane subscribed where the server refuses its subscription")
 	}
 	t.Logf("the role lane's step failed after its connect got in: %v", got.err)
-	// Both checks below report, so a run shows each of the two places the refusal outlived its
-	// connect.
 	if status, fields := probe(t, base, "/healthz"); status != http.StatusOK || fields["status"] != "starting" {
 		t.Errorf("/healthz after the role lane's connect got in and its subscription failed = %d %v, want main's 200 starting", status, fields)
 	}
@@ -133,11 +123,6 @@ func TestALaterStepThatFailsAfterItsConnectGotInNamesNoCredential(t *testing.T) 
 	}
 }
 
-// laterConnectRefusedFor is how long TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects
-// has the server refuse the nkey while a later connect of the start runs, on the start's clock
-// (heldStart): past the ten tries a second apart that a connect without the wait makes. Such a
-// connect makes them on the wall clock and returns the refusal before it asks the start's clock for
-// any wait, so the test sees it return while the server still refuses the nkey.
 const laterConnectRefusedFor = 15 * time.Second
 
 // TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects: the listener's start does not
@@ -157,8 +142,7 @@ func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing
 	t.Parallel()
 	logger := logging.NewWithWriter("test", io.Discard)
 	for _, row := range []struct {
-		name string
-		// connect is the later connect under test, as main makes it, answering what closes it.
+		name    string
 		connect func(cfg config.Service, client *bus.Client, start *natsStart) (func(), error)
 	}{
 		{
@@ -184,11 +168,6 @@ func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			// The main client connects on a goroutine of its own (goStart): were it to ask the held
-			// clock for a wait, nothing on the test's goroutine would end it. Its drain is registered
-			// first, so it runs once the clock's release has let it return (heldStart) and the server
-			// has stopped, and it closes a client that connected after the test stopped waiting for
-			// it.
 			type connected struct {
 				client *bus.Client
 				err    error
@@ -260,8 +239,6 @@ func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing
 				w.end()
 				break
 			}
-			// The server admitted the nkey again at laterConnectRefusedFor after the connect began
-			// on the start's clock, so the connect returns within laterStepWatchdog of that mark.
 			got, _ := heldFinish(t, clock, returned, what, began+laterConnectRefusedFor+laterStepWatchdog)
 			if got.err != nil {
 				t.Fatalf("%s returned %v %s after it began on the start's clock, want it to connect once the server admits the nkey again", what, got.err, clock.since()-began)

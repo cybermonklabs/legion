@@ -16,15 +16,9 @@ import (
 // Runner and NotNeeded is set: Runner reads the runner's outcome for the check from its evidence,
 // and NotNeeded says why the runner owes nothing for it.
 type Check struct {
-	// ID names the check as the runner's verdict and CompareGroup name it; steps of one kind share
-	// it (each job's checkout is `setup`).
-	ID string
-	// Job is the job's key under ci.yaml's jobs.
-	Job string
-	// Step is the step's label (stepLabel): its name, or for a step with none, its action.
-	Step string
-	// FailsGroup says a failure of the step fails a group run. Evidence steps (failed-targets,
-	// untouched) run only on a run already failed, and say false.
+	ID         string
+	Job        string
+	Step       string
 	FailsGroup bool
 	Runner     func(RunnerEvidence) Outcome
 	NotNeeded  string
@@ -38,14 +32,12 @@ const DockerCanary = "//packages/envoy/internal/dockercanary:dockercanary_test"
 // ci.yaml's services.postgres settings and the connection ceiling on the postgres pool.
 const PostgresContract = "//bazel/remote:postgres_contract_test"
 
-// The reasons a step needs no runner equivalent, one sentence each, which RequiredChecks repeats.
 const (
 	setupReason = "Not needed as a check: the runner's image and warm checkout hold what this step " +
 		"installs or keeps, and a failure of the runner's own setup is `unavailable`, never green."
 	heldReason = "Not needed: the bot cancels its own staging's runner run (Cancel), so no runner " +
 		"run outlives the queue's hold."
-	rerunReason = "Not needed: a runner run has one attempt, and the bot reads only it."
-	// R8 (spec v88) deletes the whole-repository private-names job.
+	rerunReason        = "Not needed: a runner run has one attempt, and the bot reads only it."
 	privateNamesReason = "Not needed: R8 (INFRA-6469 spec v88) deletes the whole-repository " +
 		"private-names job, so the runner owes nothing for it; this entry stays until that " +
 		"deletion lands on main."
@@ -66,8 +58,6 @@ const (
 		"builds and checks the same worker image from source."
 )
 
-// recorded is the runner's own record of a check it runs as a script or as part of its run: a
-// check it did not record is missing, never passed.
 func recorded(id string) func(RunnerEvidence) Outcome {
 	return func(r RunnerEvidence) Outcome {
 		if outcome, ok := r.Checks[id]; ok {
@@ -89,12 +79,6 @@ func owed(id, job, step string, failsGroup bool, runner func(RunnerEvidence) Out
 	return Check{ID: id, Job: job, Step: step, FailsGroup: failsGroup, Runner: runner}
 }
 
-// legChecks are the steps every test leg runs once Bazel is set up, in ci.yaml's order. The build
-// graph that a graph-reading test reads (bazel/staged_graph.bzl) is of the staging's commit, so no
-// image holds it: the runner owes it as it owes each preparation. A host leg (test-arm64,
-// test-x86_64) also runs the test Docker's canary and the Postgres service's two checks before its
-// tests, and its evidence upload continues on error, so a failed upload warns in the step after it
-// and fails no group; test-browser's upload fails its leg.
 func legChecks(job string, host bool) []Check {
 	checks := []Check{
 		setup(job, "Read whether this leg runs a test that reads the build graph"),
@@ -125,8 +109,6 @@ func legChecks(job string, host bool) []Check {
 		owed("failed-targets", job, "Keep the failed targets", false, recorded("failed-targets")))
 }
 
-// legSetup is the head of every test leg: checkout, the hold, the history, the selection and
-// what the part needs.
 func legSetup(job string) []Check {
 	return []Check{
 		setup(job, "uses actions/checkout"),
@@ -249,9 +231,6 @@ var RequiredChecks = func() []Check {
 		notNeeded("rerun", "ci-ok", "Refuse a re-run attempt of a merge-bot staging run", rerunReason, true),
 		setup("ci-ok", "uses actions/checkout"),
 		setup("ci-ok", "uses ./.github/actions/setup-bun"),
-		// The runner runs packages/dispatch/e2e/tools/dispatch-browser-target-rows.ts over its
-		// browser-expected.json and its browser legs' evidence, as ci-ok-browser-rows.sh does, and
-		// records exit 0 as passed and exit 1 as failed; any other exit, or no record, is missing.
 		owed("browser-rows", "ci-ok", "Account for every browser target's rows", true, recorded("browser-rows")),
 		owed("untouched", "ci-ok", "Judge the failed test legs against the group's change", false, recorded("untouched")),
 		notNeeded("held", "ci-ok", "Withhold the verdict of a group the queue no longer holds", heldReason, true),
@@ -296,10 +275,6 @@ type rawJob struct {
 	Steps []rawStep `yaml:"steps"`
 }
 
-// stepLabel names a step as RequiredChecks does: its name; for a step with none, `uses <action>`
-// without the action's ref, then for a cache step the literal head of its key, then ` #<id>` where
-// it has an id; for an unnamed run step, `run <first line>`. A run's steps are labelled by their
-// place in its own ci.yaml (LoadNative), since GitHub names an unnamed step by its action alone.
 func stepLabel(s rawStep) string {
 	if s.Name != "" {
 		return s.Name
@@ -398,8 +373,6 @@ func expressionText(v any) string {
 	}
 }
 
-// continuesOnGroupRoute says the step's continue-on-error holds on both group events: true, or an
-// expression true for each.
 func continuesOnGroupRoute(v any) bool {
 	switch t := v.(type) {
 	case bool:

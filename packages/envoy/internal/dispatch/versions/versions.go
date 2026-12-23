@@ -124,8 +124,6 @@ type Form struct {
 	schema formSchema
 }
 
-// formSchema is the schema a Form names. Its zero value, noSchema, is the zero Form's, which names
-// none.
 type formSchema uint8
 
 const (
@@ -134,7 +132,6 @@ const (
 	headSchema
 )
 
-// errUnsetForm is how every operation of the zero Form refuses it.
 var errUnsetForm = errors.New("versions: the zero Form names no schema. Use HeadForm, BaseForm or the Form ReadForm answers")
 
 // HeadForm is the Form of a database carrying the version-form migrations. It requires no
@@ -145,8 +142,6 @@ var HeadForm = Form{schema: headSchema}
 // version is stored whole in markdown and no artifact_version_forms table exists.
 var BaseForm = Form{schema: baseSchema}
 
-// head reports whether f is HeadForm rather than BaseForm, and panics with errUnsetForm for the
-// zero Form.
 func (f Form) head() bool {
 	switch f.schema {
 	case headSchema:
@@ -174,7 +169,6 @@ func ReadFormIn(ctx context.Context, q Querier, schema string) (Form, error) {
 	return readForm(ctx, q, pgx.Identifier{schema, "artifact_version_forms"}.Sanitize())
 }
 
-// readForm is HeadForm where relation names a table, BaseForm where no such table is.
 func readForm(ctx context.Context, q Querier, relation string) (Form, error) {
 	var has bool
 	err := q.QueryRow(ctx, `
@@ -200,10 +194,6 @@ func colPrefix(alias string) string {
 	return alias + "."
 }
 
-// formRowOf is the from and where of a correlated subquery that reads the form row of the
-// artifact_versions row aliased alias (or unqualified when alias is empty), aliased version_form,
-// by the version row's id. It names public's table, so a read at a past time, whose WITH list
-// binds each shadowed table's name (asof.Shadows), still reads the present table.
 func formRowOf(alias string) string {
 	return "from public.artifact_version_forms version_form where version_form.version_id = " + colPrefix(alias) + "id"
 }
@@ -365,19 +355,12 @@ type Copier interface {
 	CopyFrom(ctx context.Context, tableName pgx.Identifier, columnNames []string, rowSrc pgx.CopyFromSource) (int64, error)
 }
 
-// makeCopiedVersions makes the temporary table artifact_versions_copied, which a bulk write on the
-// head schema copies its rows into, with CopyColumns' columns. The table is dropped at the commit
-// of the transaction that made it, and each bulk write empties it as it writes its rows
-// (writeCopiedVersions), so one transaction runs as many bulk writes as it needs.
 const makeCopiedVersions = `
 	create temporary table if not exists artifact_versions_copied (
 		id uuid, artifact_id uuid, number integer, markdown text, authors jsonb, named boolean,
 		created_at timestamptz, schema_version integer
 	) on commit drop`
 
-// writeCopiedVersions moves the rows of artifact_versions_copied into artifact_versions with the
-// form row of each, in one statement: the version rows' insert and their form rows' insert, which
-// reads the version rows the first wrote.
 const writeCopiedVersions = `
 	with copied as (
 		delete from pg_temp.artifact_versions_copied returning *
@@ -455,20 +438,12 @@ func (s Stored) Tree() (*pmdoc.Node, error) {
 	return pmdoc.ParseRendering(s.Text)
 }
 
-// storedColumns is the select list of a Stored row of artifact_versions aliased v on the head
-// schema (HeadForm.storedColumns), in the order scanStored reads it.
 var storedColumns = HeadForm.storedColumns()
 
-// storedColumns is the select list of a Stored row of artifact_versions aliased v on f's schema, in
-// the order scanStored reads it: the number, the text (Form.TextOf), whether the row holds a file,
-// which is a row that holds no document text (not Form.IsDocument), the schema version it
-// declares, 0 for none (Form.SchemaVersionOf), and the renderer version.
 func (f Form) storedColumns() string {
 	return `v.number, ` + f.TextOf("v") + `, not ` + f.IsDocument("v") + `, coalesce(` + f.SchemaVersionOf("v") + `, 0), v.renderer_version`
 }
 
-// versionColumns is the select list of a version row: storedColumns and then the metadata a read
-// of the version answers beside its text, in the order scanVersion reads it.
 var versionColumns = storedColumns + `, v.named, v.summary, v.authors, v.created_at, v.mime, v.sha256`
 
 // Metadata is what a read of a version row answers beside its text: its number, whether it is
@@ -485,7 +460,6 @@ type Metadata struct {
 	Size      *int
 }
 
-// scanStored reads storedColumns from row; extra receives the columns after them.
 func scanStored(row pgx.Row, extra ...any) (Stored, error) {
 	var stored Stored
 	var text *string
@@ -501,8 +475,6 @@ func scanStored(row pgx.Row, extra ...any) (Stored, error) {
 	return stored, nil
 }
 
-// scanVersion reads versionColumns from row: the version's Metadata, its authors undecoded and its
-// Size left nil, and its Stored. extra receives the columns after them.
 func scanVersion(row pgx.Row, extra ...any) (Metadata, Stored, error) {
 	var metadata Metadata
 	targets := make([]any, 0, 6+len(extra))
@@ -557,16 +529,11 @@ func Version(ctx context.Context, q Querier, artifactID string, number int) (Met
 	return metadata, stored, nil
 }
 
-// headTextsQuery and baseTextsQuery are the statement of Form.Texts on the head schema and on the
-// schema before the version-form migrations (Form.textsQuery), each built once at package
-// initialization, so a read builds no SQL.
 var (
 	headTextsQuery = HeadForm.textsQuery()
 	baseTextsQuery = BaseForm.textsQuery()
 )
 
-// textsQuery is the statement of Form.Texts on f's schema: the select list of f's schema
-// (Form.storedColumns) of the requested version numbers ($2) of one artifact ($1).
 func (f Form) textsQuery() string {
 	return `
 		select ` + f.storedColumns() + `
@@ -667,29 +634,16 @@ const MatchStatement = `
 // schema version that reads it (the form row's schema_version), as the two parameters after the
 // caller's, $n+1 and $n+2.
 type InsertParams struct {
-	// With is the `with` clause the statement opens with, which starts `with `, "" for none.
-	With string
-	// Columns are the columns the caller writes, comma separated, and Values the SQL of each one's
-	// value, in the same order.
-	Columns string
-	Values  string
-	// From makes the version row's insert an `insert ... select`: Values is its select list and
-	// From what follows `from`. "" writes `values (...)`.
-	From string
-	// Returning is the select list the statement answers of the inserted version row, "" for none.
-	// Where it is "", the version row's insert returns its id alone, which the form row's insert
-	// reads; else it returns the whole row, which Returning is written over.
-	Returning string
-	// Args are the caller's arguments, $1 to $n.
-	Args []any
-	// Markdown is the version's whole text.
-	Markdown string
-	// SchemaVersion is pmdoc.DocumentSince of the tree Markdown is the rendering of.
+	With          string
+	Columns       string
+	Values        string
+	From          string
+	Returning     string
+	Args          []any
+	Markdown      string
 	SchemaVersion int
 }
 
-// insertedVersion is the name Insert's statement gives the query that inserts the version row, and
-// insertedVersionForm the one that inserts its form row where the statement answers Returning.
 const (
 	insertedVersion     = "inserted_version"
 	insertedVersionForm = "inserted_version_form"

@@ -1,7 +1,3 @@
-// What a caller learns by repeating another sender's key: that the key is taken, or, for a client
-// that does not read that answer, its own request's envelope, and never what the other sender
-// wrote.
-
 package main
 
 import (
@@ -48,20 +44,13 @@ func TestARepeatByAnotherSenderLearnsTheKeyIsTakenAndNotTheText(t *testing.T) {
 	const alice, bob = "ses_other_sender_alice", "ses_other_sender_bob"
 
 	type route struct {
-		name string
-		// path and fields are the request's route and the body fields that name where it goes.
-		path   string
-		fields map[string]any
-		// status is the route's answer to a request it stored: 200, or 202 for a role nobody
-		// claims, whose copy the role's kept lane holds.
-		status int
-		// stored is the one copy the stream holds for the request, as the route answers it.
-		stored func(t *testing.T) contracts.Envelope
-		// keptRole is the role whose kept lane holds the copy of a route that keeps one, and empty
-		// for every other route.
+		name     string
+		path     string
+		fields   map[string]any
+		status   int
+		stored   func(t *testing.T) contracts.Envelope
 		keptRole string
 	}
-	// routes is the four routes, each to a topic, a target or a role of its own.
 	routes := func(t *testing.T) []route {
 		topic := "notifications.team.other-sender-" + id.New()
 		target := "ses_other_sender_target_" + id.New()
@@ -85,15 +74,10 @@ func TestARepeatByAnotherSenderLearnsTheKeyIsTakenAndNotTheText(t *testing.T) {
 			}, unclaimed},
 		}
 	}
-	// caller is who a request comes from: the session it names (none when empty), the session a
-	// broker token it presents proves (no token when empty), and whether it names the key-taken
-	// answer as one it reads (readingKeyTaken).
 	type caller struct {
 		session, token string
 		reads          bool
 	}
-	// request is r's request under key from from, with words, asking for reply where it is not
-	// empty.
 	request := func(t *testing.T, r route, key string, from caller, words, reply string) heldAnswer {
 		t.Helper()
 		body := map[string]any{"message": words, "idempotency_key": key}
@@ -115,10 +99,6 @@ func TestARepeatByAnotherSenderLearnsTheKeyIsTakenAndNotTheText(t *testing.T) {
 		}
 		return held(t, serveLimited(t, rig.mux, rig.harness.logs.String, req))
 	}
-	// learnsOnlyTheKey fails unless answer is r's status with duplicate, kept's event_id, times and
-	// expects_reply (the copy's own, A's "optional", whatever B asked for), and none of what kept's
-	// sender wrote or who it is, and unless the request's record line names the copy's event_id and
-	// who asked, without message text.
 	learnsOnlyTheKey := func(t *testing.T, what string, r route, answer heldAnswer, kept contracts.Envelope, words, session, asked string) {
 		t.Helper()
 		answer.requireKeyTaken(t, what, r.status, kept, words)
@@ -155,9 +135,6 @@ func TestARepeatByAnotherSenderLearnsTheKeyIsTakenAndNotTheText(t *testing.T) {
 		}
 	})
 
-	// Each row: A, naming first (none when empty), stores a copy; B, as second, repeats its key.
-	// A client that reads the key-taken answer learns only that the key is taken; any other gets
-	// the envelope its own request built.
 	for _, row := range []struct {
 		name   string
 		first  string
@@ -176,9 +153,6 @@ func TestARepeatByAnotherSenderLearnsTheKeyIsTakenAndNotTheText(t *testing.T) {
 					key := uuid.NewString()
 					words := "the first sender's own words " + id.New()
 					if row.first == "" && r.keptRole != "" {
-						// A role publish that names no session is kept for nobody: no dead letter
-						// could reach its sender (roleSend.noHolder). So the first and the repeat
-						// are each refused 404, and the lane holds no copy for the repeat to read.
 						request(t, r, key, caller{}, words, "optional").requireStatus(t, "the first "+r.name, http.StatusNotFound)
 						request(t, r, key, row.second, "the second sender's words", "required").requireStatus(t, "the repeat of the first "+r.name, http.StatusNotFound)
 						assertNothingKept(t, rig.harness.client, r.keptRole)
@@ -199,9 +173,6 @@ func TestARepeatByAnotherSenderLearnsTheKeyIsTakenAndNotTheText(t *testing.T) {
 		})
 	}
 
-	// A request with a token and no session names no session a dead letter could reach, whoever its
-	// token proves, so a role publish to a role nobody holds keeps nothing for it and is refused 404
-	// (roleSend.noHolder).
 	t.Run("control: a request with a token and no session is refused, and nothing is kept for it", func(t *testing.T) {
 		r := routes(t)[3]
 		first := request(t, r, uuid.NewString(), caller{token: bob, reads: true}, "my own words", "")
@@ -222,7 +193,6 @@ func TestAKeptAnswerOfAnotherSendersCopyIsDuplicateOutsideARepeat(t *testing.T) 
 	key := bus.PublishDedupePrefix + uuid.NewString()
 	aliceCopy := contracts.MessageEnvelope(contracts.Message{SourceSession: "ses_kept_outside_alice", Text: "alice's kept words"}, topic, key)
 	bobItem := contracts.MessageEnvelope(contracts.Message{SourceSession: "ses_kept_outside_bob", Text: "bob's words"}, topic, key)
-	// keep is the 202 a send of item answers when the keep, reading no repeat, hands it kept.
 	keep := func(t *testing.T, item, kept contracts.Envelope) heldAnswer {
 		t.Helper()
 		var logs strings.Builder

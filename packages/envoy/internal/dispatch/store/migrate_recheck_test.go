@@ -82,16 +82,10 @@ func TestARunJudgesTheVersionsAnotherBootRecordsBetweenTwoOfItsMigrations(t *tes
 						t.Fatalf("load the set: %v", err)
 					}
 					third := migrations[2]
-					// What the other session records of version 3, and what the run leaves: a refusal
-					// that leaves 0002 and 0003 unapplied, or 0002 applied beside the other session's
-					// 0003.
 					recorded, wantVersions, wantThirdSteps := otherFile, []int{1, 3}, 0
 					if ownIdentity {
 						recorded, wantVersions, wantThirdSteps = third.RecordedIdentity(), []int{1, 2, 3}, 1
 					}
-					// The hook runs after each concurrent build's statement: 0001's, and 0002's where
-					// it is one. The other session writes once, after 0001's, on another pooled
-					// connection than the runner's own.
 					builds := 0
 					store.afterNonTransactionalStatement = func(context.Context, *pgx.Conn) error {
 						builds++

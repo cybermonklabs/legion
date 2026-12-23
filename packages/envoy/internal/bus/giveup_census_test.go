@@ -17,24 +17,15 @@ import (
 	"testing"
 )
 
-// censusGiveUps are the calls a caller can give up on, each of which leaves its function running
-// when its context, its first argument, ends: by the directory of the package that declares them,
-// under the module's root, and their names. A call names one by its bare name inside that package
-// and by the package's import name elsewhere (bus.BoundedOn), an instance of its type parameter
-// (BoundedOn[uint64]) included; cistore's kvCall is unexported, so only cistore names it.
 var censusGiveUps = map[string]map[string]bool{
 	"internal/bus":     {"Bounded": true, "BoundedOn": true, "BoundedOnConnection": true},
 	"internal/cistore": {"kvCall": true},
 }
 
-// censusLegacyWrites are the bucket writes of a handle given no context: bus.KeyValue's legacy
-// writes, which take none and wait out their own JetStream MaxWait whatever their caller does.
 var censusLegacyWrites = map[string]bool{
 	"Put": true, "PutString": true, "Create": true, "Update": true, "Delete": true, "Purge": true,
 }
 
-// censusContextWrites are the writes of bus.KeyValue that take a context as their first argument
-// and send under it.
 var censusContextWrites = map[string]bool{
 	"CreateWithin": true, "UpdateWithin": true, "PutWithin": true, "DeleteWithin": true,
 	"DeleteAt": true, "DeleteAtRead": true,
@@ -180,22 +171,18 @@ func TestEveryGivenUpBucketWritePassesItsCallersContext(t *testing.T) {
 	}
 }
 
-// censusModule is what the census read of the module under root.
 type censusModule struct {
-	root      string // the module's directory
-	path      string // its module path, from its go.mod
+	root      string
+	path      string
 	fset      *token.FileSet
-	packages  map[string]*censusPackage // by directory under root, slash-separated
-	importers map[string][]string       // the non-test files that import each package of the module, by its import path
-	parsed    map[string]*ast.File      // files read again with their names resolved, by path
+	packages  map[string]*censusPackage
+	importers map[string][]string
+	parsed    map[string]*ast.File
 
 	files, literals, contextFunctions    int
 	bound, detached, unbound, unfollowed []string
 }
 
-// censusPackage is one directory's declarations: its non-test files, the files that declare each
-// function and each method by its name, the names of its types, and the fields of function type
-// of each of its struct types, by the type's name.
 type censusPackage struct {
 	name           string
 	files          []string
@@ -204,44 +191,33 @@ type censusPackage struct {
 	fields         map[string]map[string]bool
 }
 
-// censusScope is where a call the census reads stands: the function declaration it is in (nil at
-// a package's top level), its package's directory under the module's root, and its file's import
-// names, to their paths.
 type censusScope struct {
 	fn      *ast.FuncDecl
 	dir     string
 	imports map[string]string
 }
 
-// censusSite is a give-up call whose literal the census reads.
 type censusSite struct {
-	censusScope                     // where the call stands
-	giveUp      string              // the call as written: BoundedOn, bus.BoundedOn
-	context     ast.Expr            // its first argument
-	origin      censusContextOrigin // how that argument is made (contextOrigin)
+	censusScope
+	giveUp  string
+	context ast.Expr
+	origin  censusContextOrigin
 }
 
-// censusValue is a call of a function value, a parameter or a function field, inside site's
-// literal or inside a callee of it, and what the census has read for it.
 type censusValue struct {
 	site    censusSite
-	via     string // the callee the call is in, as judge names it; "" in the literal
+	via     string
 	call    *ast.CallExpr
-	callers func(ast.Expr) bool  // whether an argument of call is its caller's context
-	read    map[ast.Node]bool    // the bodies of the functions read for it, each read once
-	passed  map[censusParam]bool // the parameters followed to their function's calls, each once
+	callers func(ast.Expr) bool
+	read    map[ast.Node]bool
+	passed  map[censusParam]bool
 }
 
-// censusParam is a parameter of a function declaration: the declaration's position, and the
-// parameter's among its parameters.
 type censusParam struct {
 	fn token.Pos
 	at int
 }
 
-// readCensus indexes every non-test Go file under root, from a parse the walk does not keep, then
-// reads give-up closures (readSites) and direct context-bearing entry points (readContextWrites),
-// which share one later parse of each file with its names resolved (file).
 func readCensus(root string) (*censusModule, error) {
 	c := &censusModule{root: root, fset: token.NewFileSet(), packages: map[string]*censusPackage{}, importers: map[string][]string{}, parsed: map[string]*ast.File{}}
 	mod, err := os.ReadFile(filepath.Join(root, "go.mod"))
@@ -308,8 +284,6 @@ func readCensus(root string) (*censusModule, error) {
 	return c, nil
 }
 
-// index adds file's declarations to its directory's, and file to the importers of each package of
-// the module it imports.
 func (c *censusModule) index(path string, file *ast.File) {
 	dir := c.dirOf(path)
 	p := c.packages[dir]
@@ -318,7 +292,6 @@ func (c *censusModule) index(path string, file *ast.File) {
 		c.packages[dir] = p
 	}
 	if p.name == "main" {
-		// A program kept beside a package behind a build tag does not name the package.
 		p.name = file.Name.Name
 	}
 	p.files = append(p.files, path)
@@ -364,7 +337,6 @@ func (c *censusModule) index(path string, file *ast.File) {
 	}
 }
 
-// censusMayGiveUp reports whether file calls anything named as a give-up call is.
 func censusMayGiveUp(file *ast.File) bool {
 	found := false
 	ast.Inspect(file, func(n ast.Node) bool {
@@ -385,7 +357,6 @@ func censusMayGiveUp(file *ast.File) bool {
 	return found
 }
 
-// readSites reads each give-up call of the file at path.
 func (c *censusModule) readSites(path string) error {
 	file, err := c.file(path)
 	if err != nil {
@@ -410,8 +381,6 @@ func (c *censusModule) readSites(path string) error {
 			c.unfollow(site, "", call, given, "its function is no literal")
 			return true
 		}
-		// The literal runs on after its caller gave up, so every write under it reads the context
-		// as any later definition of it leaves it, as a variable the literal captured is read.
 		if inside := c.contextOrigin(site.censusScope, call.Args[0], lit.Body.Lbrace); censusOriginRank[inside.kind] > censusOriginRank[site.origin.kind] {
 			site.origin = inside
 		}
@@ -422,9 +391,6 @@ func (c *censusModule) readSites(path string) error {
 	return nil
 }
 
-// readContextWrites rejects legacy writes on a bus.KeyValue in every context-bearing function.
-// Receiver types are resolved from parameters, locals, struct fields and declared call results,
-// so unrelated Put/Delete methods (caches, sync.Map and other stores) are not bucket writes.
 func (c *censusModule) readContextWrites(path string, file *ast.File) {
 	in := censusScope{dir: c.dirOf(path), imports: c.importsOf(file)}
 	for _, decl := range file.Decls {
@@ -460,7 +426,6 @@ func (c *censusModule) readContextWrites(path string, file *ast.File) {
 	}
 }
 
-// giveUpName is call as written when it is a give-up call (censusGiveUps), and "" otherwise.
 func (c *censusModule) giveUpName(dir string, imports map[string]string, call *ast.CallExpr) string {
 	switch f := censusCallee(call.Fun).(type) {
 	case *ast.Ident:
@@ -477,8 +442,6 @@ func (c *censusModule) giveUpName(dir string, imports map[string]string, call *a
 	return ""
 }
 
-// readLiteral judges each write inside lit, and follows each other call that passes an argument.
-// A give-up call inside it is a site of its own, read with its own context.
 func (c *censusModule) readLiteral(site censusSite, lit *ast.FuncLit) {
 	callers := c.siteContext(site)
 	ast.Inspect(lit.Body, func(n ast.Node) bool {
@@ -498,9 +461,6 @@ func (c *censusModule) readLiteral(site censusSite, lit *ast.FuncLit) {
 	})
 }
 
-// siteContext reports whether an argument, standing inside site's literal, is the give-up call's
-// context: the variable it names, not another of that name declared inside the literal, or, where
-// the call is given no variable, the same expression naming the same variables.
 func (c *censusModule) siteContext(site censusSite) func(ast.Expr) bool {
 	names := func(x ast.Expr) []*ast.Object {
 		var objects []*ast.Object
@@ -516,11 +476,6 @@ func (c *censusModule) siteContext(site censusSite) func(ast.Expr) bool {
 	return func(arg ast.Expr) bool { return c.text(arg) == text && slices.Equal(names(arg), given) }
 }
 
-// judge names the write call, through sel, bound when callers reports its first argument to be
-// the give-up call's context and that context is its caller's (site.origin), and unbound
-// otherwise; one given a context its caller's made detached on purpose and bounded after is
-// counted apart from both. via names the callee a literal called that holds it, and is "" for a
-// write in the literal itself.
 func (c *censusModule) judge(site censusSite, via string, call *ast.CallExpr, sel *ast.SelectorExpr, callers func(ast.Expr) bool) {
 	where := c.at(call) + ": " + c.text(sel.X) + "." + sel.Sel.Name + " inside " + via + site.giveUp
 	switch {
@@ -540,10 +495,6 @@ func (c *censusModule) judge(site censusSite, via string, call *ast.CallExpr, se
 	}
 }
 
-// follow reads the callee of call, a call in site's literal that is no write, for the writes on
-// its parameters, where the callee is declared in the module, and logs it where it cannot. A call
-// of a parameter or of a function field is read as followValue reads it. callers reports an
-// argument of call to be its caller's context.
 func (c *censusModule) follow(site censusSite, call *ast.CallExpr, callers func(ast.Expr) bool) {
 	fun := censusCallee(call.Fun)
 	switch f := fun.(type) {
@@ -562,7 +513,6 @@ func (c *censusModule) follow(site censusSite, call *ast.CallExpr, callers func(
 		case len(p.funcs[f.Name]) > 0:
 			c.readCallees(site, call, p.funcs[f.Name], f.Name, false)
 		case p.types[f.Name], f.Obj == nil && types.Universe.Lookup(f.Name) != nil:
-			// A conversion, or a predeclared function: neither writes a bucket.
 		default:
 			c.unfollow(site, "", call, fun, "no function "+f.Name+" is declared in package "+site.dir+": a function value")
 		}
@@ -581,7 +531,6 @@ func (c *censusModule) follow(site censusSite, call *ast.CallExpr, callers func(
 			case len(p.funcs[f.Sel.Name]) > 0:
 				c.readCallees(site, call, p.funcs[f.Sel.Name], f.Sel.Name, false)
 			case p.types[f.Sel.Name]:
-				// A conversion, which writes no bucket.
 			default:
 				c.unfollow(site, "", call, fun, "no function "+f.Sel.Name+" is declared in package "+dir+": a function value")
 			}
@@ -593,7 +542,6 @@ func (c *censusModule) follow(site censusSite, call *ast.CallExpr, callers func(
 		}
 		c.unfollow(site, "", call, fun, "no method "+f.Sel.Name+" is declared in package "+site.dir+": an interface method, a function value or another package's method")
 	case *ast.FuncLit, *ast.ArrayType, *ast.MapType, *ast.ChanType, *ast.FuncType, *ast.InterfaceType, *ast.StructType, *ast.StarExpr:
-		// A literal is read where it stands, inside the one it is in; the rest are conversions.
 	default:
 		if len(call.Args) > 0 {
 			c.unfollow(site, "", call, fun, "a function value")
@@ -601,9 +549,6 @@ func (c *censusModule) follow(site censusSite, call *ast.CallExpr, callers func(
 	}
 }
 
-// readCallees reads each function or method named name declared in files, the callees of call,
-// for the writes on its parameters, judged against the parameters call passes site's context to,
-// and for the calls of its parameters and function fields (followValue).
 func (c *censusModule) readCallees(site censusSite, call *ast.CallExpr, files []string, name string, method bool) {
 	via := c.text(censusCallee(call.Fun)) + " (called at " + c.at(call) + ") inside "
 	for _, path := range files {
@@ -648,11 +593,6 @@ func (c *censusModule) readCallees(site censusSite, call *ast.CallExpr, files []
 	}
 }
 
-// followValue reads the functions call may call, where call, standing in scope in, calls a
-// parameter of in's function (head(ctx, value) in kvchunk.Write) or a function field of a struct
-// type of the module (w.send(ctx, at), w a roleClaimWrite), and reports false for any other call.
-// via names the callee call is in, and is "" in site's literal; callers reports an argument of
-// call to be its caller's context.
 func (c *censusModule) followValue(site censusSite, in censusScope, via string, call *ast.CallExpr, callers func(ast.Expr) bool) bool {
 	value := func() *censusValue {
 		return &censusValue{site: site, via: via, call: call, callers: callers, read: map[ast.Node]bool{}, passed: map[censusParam]bool{}}
@@ -680,9 +620,6 @@ func (c *censusModule) followValue(site censusSite, in censusScope, via string, 
 	return false
 }
 
-// passedTo reads, as the function v calls, the argument each call of fn, declared in package dir,
-// in the module's non-test files hands its parameter at (callsOf). Each parameter is followed
-// once for v.
 func (c *censusModule) passedTo(v *censusValue, fn *ast.FuncDecl, dir string, at int) {
 	param := censusParam{fn: fn.Pos(), at: at}
 	if v.passed[param] {
@@ -706,9 +643,6 @@ func (c *censusModule) passedTo(v *censusValue, fn *ast.FuncDecl, dir string, at
 	}
 }
 
-// setIn reads, as the function v calls, the value of field that each composite literal of the
-// struct type name, declared in package dir, sets by its key: in dir's non-test files and, where
-// name is exported, in those of each package that imports dir's.
 func (c *censusModule) setIn(v *censusValue, dir, name, field string) {
 	set := 0
 	err := c.eachFile(dir, name, token.IsExported(name), func(path string, file *ast.File) {
@@ -741,10 +675,6 @@ func (c *censusModule) setIn(v *censusValue, dir, name, field string) {
 	}
 }
 
-// given reads value, handed at at (a call, or a literal's key) standing in scope in, as the
-// function v calls: a function literal, a local declared with one, a function of the module it
-// names, or a parameter of in's function, read at that function's calls (passedTo).
-// It logs any other value as one it cannot follow.
 func (c *censusModule) given(v *censusValue, in censusScope, value ast.Expr, at ast.Node) {
 	what := "no function literal or function of the module"
 	switch x := censusCallee(value).(type) {
@@ -766,7 +696,6 @@ func (c *censusModule) given(v *censusValue, in censusScope, value ast.Expr, at 
 			}
 			what = "a variable neither a parameter of its function declaration nor declared with a function literal"
 		case x.Obj == nil && x.Name == "nil":
-			// A nil function writes nothing.
 			return
 		case x.Obj == nil || x.Obj.Kind == ast.Fun:
 			c.givenFunc(v, at, in.dir, x.Name)
@@ -787,8 +716,6 @@ func (c *censusModule) given(v *censusValue, in censusScope, value ast.Expr, at 
 	c.unfollowValue(v, "the value given at "+c.at(at)+", "+c.text(value)+", is "+what)
 }
 
-// givenFunc reads each function named name declared in package dir, handed at at, as the
-// function v calls.
 func (c *censusModule) givenFunc(v *censusValue, at ast.Node, dir, name string) {
 	p := c.packages[dir]
 	if p == nil || len(p.funcs[name]) == 0 {
@@ -810,10 +737,6 @@ func (c *censusModule) givenFunc(v *censusValue, at ast.Node, dir, name string) 
 	}
 }
 
-// readValue judges each write in body, the body of a function of type typ that v calls, handed at
-// at, in package dir: a write that takes a context is bound when that context is typ's parameter
-// at a position v's call passes its caller's context to. A give-up call in it is a site of its
-// own, and no other call in it is followed.
 func (c *censusModule) readValue(v *censusValue, at ast.Node, typ *ast.FuncType, body *ast.BlockStmt, dir string, imports map[string]string) {
 	if body == nil {
 		c.unfollowValue(v, "the function given at "+c.at(at)+" is declared with no body")
@@ -843,10 +766,6 @@ func (c *censusModule) readValue(v *censusValue, at ast.Node, typ *ast.FuncType,
 	})
 }
 
-// callsOf calls each with each call of fn, declared in package dir, in the module's non-test
-// files, and the scope it stands in: a function by its name in dir and by pkg.Name in a package
-// that imports dir's, and a method by its name, called on anything but a package, in dir alone,
-// as follow resolves a callee.
 func (c *censusModule) callsOf(fn *ast.FuncDecl, dir string, each func(censusScope, *ast.CallExpr)) error {
 	name := fn.Name.Name
 	return c.eachFile(dir, name, fn.Recv == nil && token.IsExported(name), func(path string, file *ast.File) {
@@ -874,8 +793,6 @@ func (c *censusModule) callsOf(fn *ast.FuncDecl, dir string, each func(censusSco
 	})
 }
 
-// eachFile calls each with each non-test file of package dir, and where wide of each package that
-// imports dir's, whose text holds name, parsed with its names resolved.
 func (c *censusModule) eachFile(dir, name string, wide bool, each func(path string, file *ast.File)) error {
 	p := c.packages[dir]
 	if p == nil {
@@ -897,9 +814,6 @@ func (c *censusModule) eachFile(dir, name string, wide bool, each func(path stri
 	return nil
 }
 
-// structOf is the package directory and the name of the struct type x, a parameter or a local, is
-// declared with (T or *T, the type it is given or of the composite literal := declares it with),
-// where that type is declared in the module and has a field of function type.
 func (c *censusModule) structOf(in censusScope, x *ast.Ident) (string, string, bool) {
 	typ, value := censusDeclared(x)
 	if typ == nil {
@@ -928,8 +842,6 @@ func (c *censusModule) structOf(in censusScope, x *ast.Ident) (string, string, b
 	return dir, name, p != nil && p.fields[name] != nil
 }
 
-// namesType reports whether t, a composite literal's type standing in scope in, names the type
-// name declared in package dir: by its name in dir, by pkg.Name elsewhere.
 func (c *censusModule) namesType(in censusScope, t ast.Expr, dir, name string) bool {
 	switch t := censusCallee(t).(type) {
 	case *ast.Ident:
@@ -942,19 +854,14 @@ func (c *censusModule) namesType(in censusScope, t ast.Expr, dir, name string) b
 	return false
 }
 
-// unfollow logs call, inside site's literal or inside the callee via names ("" in the literal), as
-// one the census cannot follow, and why.
 func (c *censusModule) unfollow(site censusSite, via string, call *ast.CallExpr, fun ast.Expr, why string) {
 	c.unfollowed = append(c.unfollowed, c.at(call)+": cannot follow "+c.text(fun)+" inside "+via+site.giveUp+": "+why)
 }
 
-// unfollowValue logs v's call as one the census cannot follow, and why.
 func (c *censusModule) unfollowValue(v *censusValue, why string) {
 	c.unfollow(v.site, v.via, v.call, censusCallee(v.call.Fun), why)
 }
 
-// censusParams are the parameters of a function of type typ, and those of them call passes its
-// caller's context to, which callers reports of an argument.
 func censusParams(typ *ast.FuncType, call *ast.CallExpr, callers func(ast.Expr) bool) (params, contexts map[*ast.Object]bool) {
 	var names []*ast.Ident
 	variadic := false
@@ -986,8 +893,6 @@ func censusParams(typ *ast.FuncType, call *ast.CallExpr, callers func(ast.Expr) 
 	return params, contexts
 }
 
-// censusWrite is call's selector when call is a write of a handle (censusLegacyWrites,
-// censusContextWrites): a method call by one of those names, not a function of an imported package.
 func censusWrite(call *ast.CallExpr, imports map[string]string) (*ast.SelectorExpr, bool) {
 	sel, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok || !censusLegacyWrites[sel.Sel.Name] && !censusContextWrites[sel.Sel.Name] {
@@ -999,7 +904,6 @@ func censusWrite(call *ast.CallExpr, imports map[string]string) (*ast.SelectorEx
 	return sel, true
 }
 
-// censusPackagePath is the import path x names, when x is the name of one of its file's imports.
 func censusPackagePath(x ast.Expr, imports map[string]string) (string, bool) {
 	ident, ok := x.(*ast.Ident)
 	if !ok || ident.Obj != nil {
@@ -1009,7 +913,6 @@ func censusPackagePath(x ast.Expr, imports map[string]string) (string, bool) {
 	return path, ok
 }
 
-// censusCallee is fun without its parentheses and type arguments.
 func censusCallee(fun ast.Expr) ast.Expr {
 	for {
 		switch f := fun.(type) {
@@ -1025,7 +928,6 @@ func censusCallee(fun ast.Expr) ast.Expr {
 	}
 }
 
-// censusRoot is the name x is read through: kv in kv, s in s.kv and r in r.roles().
 func censusRoot(x ast.Expr) *ast.Ident {
 	for {
 		switch e := x.(type) {
@@ -1049,8 +951,6 @@ func censusRoot(x ast.Expr) *ast.Ident {
 	}
 }
 
-// censusInspect calls each, as ast.Inspect calls its function, with each node of file's
-// declarations and the function declaration it is in, nil at the package's top level.
 func censusInspect(file *ast.File, each func(n ast.Node, fn *ast.FuncDecl) bool) {
 	for _, decl := range file.Decls {
 		fn, _ := decl.(*ast.FuncDecl)
@@ -1058,8 +958,6 @@ func censusInspect(file *ast.File, each func(n ast.Node, fn *ast.FuncDecl) bool)
 	}
 }
 
-// censusParamAt is the position among fn's parameters of the one x names, where x names one of
-// them and it is not variadic.
 func censusParamAt(fn *ast.FuncDecl, x *ast.Ident) (int, bool) {
 	if fn == nil || x.Obj == nil {
 		return 0, false
@@ -1081,9 +979,6 @@ func censusParamAt(fn *ast.FuncDecl, x *ast.Ident) (int, bool) {
 	return 0, false
 }
 
-// censusDeclared is the type and the value x is declared with, where x names a parameter or a
-// local: a parameter's type, a var's type and value, or the value := declares it with. Either is
-// nil where the declaration gives none.
 func censusDeclared(x *ast.Ident) (typ, value ast.Expr) {
 	if x.Obj == nil || x.Obj.Kind != ast.Var {
 		return nil, nil
@@ -1110,7 +1005,6 @@ func censusDeclared(x *ast.Ident) (typ, value ast.Expr) {
 	return nil, nil
 }
 
-// censusLiteralType is the type of the composite literal value is, or points to.
 func censusLiteralType(value ast.Expr) ast.Expr {
 	if ref, ok := value.(*ast.UnaryExpr); ok && ref.Op == token.AND {
 		value = ref.X
@@ -1121,9 +1015,6 @@ func censusLiteralType(value ast.Expr) ast.Expr {
 	return nil
 }
 
-// importsOf is file's import names, to their paths: the name an import gives, a package of the
-// module's own name, or the name its path ends in (nats for github.com/nats-io/nats.go, pgx for
-// github.com/jackc/pgx/v5).
 func (c *censusModule) importsOf(file *ast.File) map[string]string {
 	names := map[string]string{}
 	for _, spec := range file.Imports {
@@ -1152,7 +1043,6 @@ func (c *censusModule) importsOf(file *ast.File) map[string]string {
 	return names
 }
 
-// file is the file at path parsed with its names resolved, parsed once.
 func (c *censusModule) file(path string) (*ast.File, error) {
 	if file, ok := c.parsed[path]; ok {
 		return file, nil
@@ -1165,7 +1055,6 @@ func (c *censusModule) file(path string) (*ast.File, error) {
 	return file, nil
 }
 
-// mentioning is the file at path as file reads it, where its text holds name, and nil otherwise.
 func (c *censusModule) mentioning(path, name string) (*ast.File, error) {
 	if file, ok := c.parsed[path]; ok {
 		return file, nil
@@ -1177,8 +1066,6 @@ func (c *censusModule) mentioning(path, name string) (*ast.File, error) {
 	return c.file(path)
 }
 
-// moduleDir is the directory under the module's root of the package at the import path path,
-// when it is one of the module's.
 func (c *censusModule) moduleDir(path string) (string, bool) {
 	if path == c.path {
 		return ".", true
@@ -1186,7 +1073,6 @@ func (c *censusModule) moduleDir(path string) (string, bool) {
 	return strings.CutPrefix(path, c.path+"/")
 }
 
-// importPath is the import path of the module's package in the directory dir under its root.
 func (c *censusModule) importPath(dir string) string {
 	if dir == "." {
 		return c.path
@@ -1194,7 +1080,6 @@ func (c *censusModule) importPath(dir string) string {
 	return c.path + "/" + dir
 }
 
-// dirOf is the directory under the module's root of the file at path, slash-separated.
 func (c *censusModule) dirOf(path string) string {
 	dir, err := filepath.Rel(c.root, filepath.Dir(path))
 	if err != nil {
@@ -1203,7 +1088,6 @@ func (c *censusModule) dirOf(path string) string {
 	return filepath.ToSlash(dir)
 }
 
-// at is the file, under the module's root, and the line of n.
 func (c *censusModule) at(n ast.Node) string {
 	position := c.fset.Position(n.Pos())
 	name := position.Filename
@@ -1213,7 +1097,6 @@ func (c *censusModule) at(n ast.Node) string {
 	return name + ":" + strconv.Itoa(position.Line)
 }
 
-// text is x as source.
 func (c *censusModule) text(x ast.Expr) string {
 	var text strings.Builder
 	if err := printer.Fprint(&text, c.fset, x); err != nil {

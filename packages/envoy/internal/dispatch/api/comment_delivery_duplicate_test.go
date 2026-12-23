@@ -61,8 +61,6 @@ func TestCommentMentionThatLandedThenMissedTheReceiptIsNotDeliveredTwiceOnRetry(
 			listenerState.delivered[key] = struct{}{}
 			listenerState.Unlock()
 			if missing {
-				// The send lands; the answer misses the client's window, which ends on the
-				// server's clock where the test moves it (stepListenerWaits).
 				done := calls.holding()
 				<-r.Context().Done()
 				done()
@@ -137,9 +135,6 @@ func TestResolutionTimeoutDoesNotClaimTheMessageMayHaveLanded(t *testing.T) {
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer calls.took()()
 		if r.Method == http.MethodGet && (r.URL.Path == "/v1/registry/s1" || r.URL.Path == "/v1/sessions") {
-			// The lookup is never answered: what ends it is the window the client gives the
-			// call, on the server's clock, which the test moves to the window's end once the
-			// lookup is held here (answerWhileCallsAreHeld).
 			defer calls.holding()()
 			select {
 			case <-held:

@@ -145,8 +145,7 @@ func newDispatchStandIn(t *testing.T, key *ecdsa.PrivateKey) *dispatchStandIn {
 		Origins:   []string{"https://" + privateHost},
 		Replay:    &spentProofs{spent: map[string]bool{}},
 		Address:   func(r *http.Request) string { return r.RemoteAddr },
-		// The proxy's tests read what the broker answers, not its five-second bound.
-		WaitArm: testwait.BoundArm(t),
+		WaitArm:   testwait.BoundArm(t),
 	})
 	if err != nil {
 		t.Fatalf("Dispatch's verifier: %v", err)
@@ -259,7 +258,6 @@ func connectRefused(t *testing.T, r *rig, target, password string) (string, stri
 	t.Helper()
 	before := r.dials.Load()
 	answer, _, _ := r.connectRaw(target, basic(password))
-	// The status first: a CONNECT answered 200 is an open tunnel, whose body never ends.
 	if answer.StatusCode != http.StatusForbidden {
 		t.Fatalf("CONNECT %s = %d after %d dial(s) to %v; want 403 and none", target, answer.StatusCode, r.dials.Load()-before, r.dialedAddresses())
 	}
@@ -336,9 +334,6 @@ func TestThePrivateUpstreamTakesTheBoundRouteAlone(t *testing.T) {
 		}
 	}
 
-	// The rig's own grant, whose one name binds example.com: dispatch.test is no host of it, so
-	// its CONNECT is read as any other host's, by dispatch.test's own address, which the proxy
-	// never dials.
 	before = r.dials.Load()
 	other, _, _ := r.connectRaw(net.JoinHostPort(privateHost, "443"), basic(workerPlaceholder))
 	if other.StatusCode != http.StatusForbidden {
@@ -556,9 +551,6 @@ func TestAnUnreachableUpstreamIsNotNamedToTheCommand(t *testing.T) {
 		t.Fatalf("control: the write to an answering destination = %v %v %q; want 201", answer, err, body)
 	}
 	r, _ = newPrivateRig(t, privateAddress, []netip.Prefix{serviceRange})
-	// The destination's address now dials a loopback port the test holds bound and never
-	// listening (testport.Refused), which the transport's error names. It refuses every dial:
-	// this is not a closed listener's port, which any process can take and answer.
 	destination := net.JoinHostPort(privateAddress.String(), privatePort)
 	dialled := testport.Refused(t)
 	_, dialledPort, err := net.SplitHostPort(dialled)

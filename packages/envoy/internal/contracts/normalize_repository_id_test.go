@@ -7,9 +7,6 @@ import (
 	"testing"
 )
 
-// recordedGitHubBody is GitHub's documented example of a delivery,
-// scripts/fixtures/github/recorded/<name>.json (SOURCES.md), decoded as the webhook route decodes
-// it.
 func recordedGitHubBody(t *testing.T, name string) map[string]any {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "fixtures", "github", "recorded", name+".json"))
@@ -48,16 +45,13 @@ func TestEveryPublishedGitHubDeliveryCarriesItsRepositorysIDs(t *testing.T) {
 		name, event string
 		body        func(*testing.T) map[string]any
 		id, node    string
-		// envelopes is how many envelopes the listener publishes of the body.
-		envelopes int
+		envelopes   int
 	}{
 		{"pull_request opened", "pull_request", recorded("pull_request-opened"), "1000005", "SCRUBBED_NODE_ID_4", 1},
 		{"pull_request synchronize", "pull_request", recorded("pull_request-synchronize"), "1000005", "SCRUBBED_NODE_ID_4", 1},
 		{"pull_request closed", "pull_request", recorded("pull_request-closed"), "1000005", "SCRUBBED_NODE_ID_4", 1},
 		{"pull_request_review submitted", "pull_request_review", recorded("pull_request_review-submitted"), "1000006", "SCRUBBED_NODE_ID_5", 1},
 		{"pull_request_review_comment created", "pull_request_review_comment", recorded("pull_request_review_comment-created"), "1000007", "SCRUBBED_NODE_ID_5", 1},
-		// A comment that mentions the trigger is published three times: its two mention copies and
-		// itself.
 		{"issue_comment on a pull request", "issue_comment", func(t *testing.T) map[string]any {
 			t.Helper()
 			body := githubFixture(t, "issue-comment-pr-created")
@@ -67,7 +61,6 @@ func TestEveryPublishedGitHubDeliveryCarriesItsRepositorysIDs(t *testing.T) {
 		{"issue_comment on an issue", "issue_comment", recorded("issue_comment-created"), "1000006", "SCRUBBED_NODE_ID_6", 1},
 		{"merge_group checks_requested", "merge_group", recorded("merge_group-checks_requested"), "1000001", "SCRUBBED_NODE_ID_1", 1},
 		{"check_run of a finished Actions job", "check_run", fixture("check-run-actions-job-without-pr"), "1296269", exampleNode, 1},
-		// GitHub's example is a run of the default branch, published on its default-branch topic too.
 		{"workflow_run completed on the default branch", "workflow_run", recorded("workflow_run-completed"), "1000002", "SCRUBBED_NODE_ID_3", 2},
 		{"workflow_run completed", "workflow_run", fixture("workflow-run-completed"), "1146927990", "R_kgDORFy7dg", 1},
 		{"issues opened", "issues", recorded("issues-opened"), "1000005", "SCRUBBED_NODE_ID_5", 1},
@@ -170,7 +163,6 @@ func TestEveryCIMarkerCarriesItsRepositorysIDs(t *testing.T) {
 					t.Fatalf("the payload on %s is no marker (%v): %s", marker.Topic, err, marker.Payload)
 				}
 				for key, want := range map[string]string{"repository_id": tc.id, "repository_node_id": tc.node} {
-					// A key whose want is "" is one GitHub sent no value of, which the marker leaves out.
 					if value, ok := fields[key]; (want == "" && ok) || (want != "" && value != want) {
 						t.Errorf("the marker on %s carries %s %v, want %q: %s", marker.Topic, key, value, want, marker.Payload)
 					}

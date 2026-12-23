@@ -33,15 +33,11 @@ const (
 // Store is one store of the declaration: a stream with its durables, a key-value bucket or an
 // object store, exactly one of the three set.
 type Store struct {
-	// Name is the store's name as an operator reads it: the stream's or the bucket's.
-	Name string
-	// Stream is a stream's configuration, and Consumers its durables.
+	Name      string
 	Stream    *nats.StreamConfig
 	Consumers []nats.ConsumerConfig
-	// KeyValue is a key-value bucket's configuration.
-	KeyValue *nats.KeyValueConfig
-	// Object is an object store's configuration.
-	Object *nats.ObjectStoreConfig
+	KeyValue  *nats.KeyValueConfig
+	Object    *nats.ObjectStoreConfig
 }
 
 // Declared adapts the canonical intake rows for receiver startup and test provisioning.
@@ -94,10 +90,6 @@ const (
 	DifferenceLine = "intake store setting differs"
 )
 
-// storeFailed is nats-server's code for a write the stream did not store (JSStreamStoreFailedF),
-// and maxBytesExceeded and maxMsgsExceeded its descriptions when the stream, of discard new, holds
-// its byte limit or its message limit (nats-server v2.15.1 server/store.go, ErrMaxBytes and
-// ErrMaxMsgs). nats.go v1.55.0 names none of the three.
 const (
 	storeFailed      = 10077
 	maxBytesExceeded = "maximum bytes exceeded"
@@ -146,9 +138,6 @@ func Check(ctx context.Context, js nats.JetStreamContext, program Program, logge
 	return nil
 }
 
-// unread is the refusal of a start for want of the store or the durable name, whose read answered
-// err: ErrAbsent where the account holds no such stream or consumer, and the read's error where
-// the read failed.
 func unread(name string, err error) error {
 	if errors.Is(err, nats.ErrStreamNotFound) || errors.Is(err, nats.ErrConsumerNotFound) {
 		return fmt.Errorf("%s is %w", name, ErrAbsent)
@@ -156,8 +145,6 @@ func unread(name string, err error) error {
 	return fmt.Errorf("read %s: %w", name, err)
 }
 
-// stream is the name of the stream s keeps its messages in: a stream's own, or nats.go's KV_ or
-// OBJ_ stream of a bucket or an object store.
 func (s Store) stream() string {
 	switch {
 	case s.KeyValue != nil:
@@ -168,22 +155,16 @@ func (s Store) stream() string {
 	return s.Stream.Name
 }
 
-// difference is one setting of a store or a durable that differs from the declaration: its name as
-// the JetStream API names it in JSON, and its declared value and the value the store holds, each
-// as that API writes it but for a limit or a span that holds none, which reads "none".
 type difference struct{ name, declared, actual string }
 
-// differences gathers the differences a check finds.
 type differences []difference
 
-// compare adds the setting name where its declared and its actual value differ.
 func (d *differences) compare(name, declared, actual string) {
 	if declared != actual {
 		*d = append(*d, difference{name: name, declared: declared, actual: actual})
 	}
 }
 
-// differences compares each declared limit, retention, storage and replica setting.
 func (s Store) differences(held nats.StreamConfig) []difference {
 	var d differences
 	switch {
@@ -227,10 +208,6 @@ func (s Store) differences(held nats.StreamConfig) []difference {
 	return d
 }
 
-// durableDifferences is each setting of held, a durable's configuration as the server holds it on
-// stream, that differs from want, its declaration: each setting the spec's table gives it, and no
-// inactivity limit, past which the server would remove it. A copy count of 0 is the stream's, as
-// nats-server reads it.
 func durableDifferences(want, held nats.ConsumerConfig, stream nats.StreamConfig) []difference {
 	copies := held.Replicas
 	if copies == 0 {
@@ -248,7 +225,6 @@ func durableDifferences(want, held nats.ConsumerConfig, stream nats.StreamConfig
 	return d
 }
 
-// filters is each subject c filters on, in FilterSubject or FilterSubjects.
 func filters(c nats.ConsumerConfig) []string {
 	if len(c.FilterSubjects) > 0 {
 		return c.FilterSubjects
@@ -259,12 +235,10 @@ func filters(c nats.ConsumerConfig) []string {
 	return []string{c.FilterSubject}
 }
 
-// subjects is a list of subjects in order, separated by commas.
 func subjects(list []string) string {
 	return strings.Join(slices.Sorted(slices.Values(list)), ",")
 }
 
-// named is v as the JetStream API writes it in JSON: "interest", "file", "new", "explicit", "all".
 func named(v json.Marshaler) string {
 	data, err := v.MarshalJSON()
 	var name string
@@ -274,7 +248,6 @@ func named(v json.Marshaler) string {
 	return name
 }
 
-// limit is a count or a size limit, "none" where it holds none (0 or -1).
 func limit(n int64) string {
 	if n <= 0 {
 		return "none"
@@ -282,7 +255,6 @@ func limit(n int64) string {
 	return strconv.FormatInt(n, 10)
 }
 
-// span is a span, "none" where it holds none.
 func span(d time.Duration) string {
 	if d <= 0 {
 		return "none"

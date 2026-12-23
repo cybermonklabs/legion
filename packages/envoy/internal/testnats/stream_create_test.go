@@ -27,8 +27,6 @@ func TestARefusedBucketCreateFailsNamingTheRefusalAfterItsOneSend(t *testing.T) 
 		defer close(done)
 		(&Cluster{}).CreateKeyValue(recorder, conn, &natsgo.KeyValueConfig{Bucket: "DENIED"})
 	}()
-	// A refusal read as no answer is sent again until the shared wait gives up, and the create then
-	// fails naming that give-up; the refusal read as the answer ends the create after its one send.
 	receive(t, boundOf(t), "the refused create to fail", done)
 	for _, want := range []string{"create KV bucket DENIED: ", `Permissions Violation for Publish to "$JS.API.STREAM.CREATE.KV_DENIED"`} {
 		if !strings.Contains(recorder.message, want) {

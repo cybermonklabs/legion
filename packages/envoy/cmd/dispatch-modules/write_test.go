@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// realEnvoy is packages/envoy of this checkout, the checkout's own directory (testcheckout): under
-// Bazel the runfiles tree holds only the files the target declares, each a link, and the notes'
-// reader refuses a link. Of this package's targets only dispatch-modules_real_test holds the
-// module's files, so a test that reads it is named in BUILD.bazel's REAL.
 func realEnvoy(t testing.TB) string {
 	t.Helper()
 	return testcheckout.In(t, "../..")
@@ -126,7 +122,6 @@ func TestAStandardLibraryEntryMatchesNoDottedImport(t *testing.T) {
 // one.
 func TestARuleWithNoAllowEntryAllowsAsDepguardDoes(t *testing.T) {
 	t.Parallel()
-	// Each import, and whether a deny entry matches it.
 	imports := map[string]bool{"fmt": false, "net/http": true, "github.com/other/kit": false, "github.com/jackc/pgx/v5": true}
 	for _, mode := range []string{"strict", "original", "", "lax"} {
 		r := compiled(t, rule{Name: "empty-allow", ListMode: mode, Files: []string{"**/*.go"}, Deny: []string{"github.com/jackc/pgx/", "net/http$"}})
@@ -167,7 +162,7 @@ func TestAModuleOwnsOnlyItsEventsFile(t *testing.T) {
 	if !slices.Contains(asks.Files, entry) || !slices.Contains(lib.Files, "!"+entry) || !slices.Contains(wire.Files, entry) {
 		t.Errorf("files: asks %v, lib %v, wire %v; want %s in asks' and the wire rule's, and !%s in lib's", asks.Files, lib.Files, wire.Files, entry, entry)
 	}
-	for name, want := range map[string][3]bool{ // asks', lib's and the wire rule's
+	for name, want := range map[string][3]bool{
 		"asks.go":                    {true, false, true},
 		"issues.go":                  {false, true, false},
 		"zz_closed_set_generated.go": {false, true, false},
@@ -196,8 +191,6 @@ func TestAModuleOwnsOnlyItsEventsFile(t *testing.T) {
 	}
 
 	t.Run("a package directly under dispatchwire that no module claims", func(t *testing.T) {
-		// lib's claim of the root holds the root's own package, and a package below it only where lib
-		// or the module of that name claims its directory.
 		rootPath, zzother := fixtureMod+"/dispatchwire$", fixtureMod+"/dispatchwire/zzother$"
 		if got := entriesNaming(rules, rootPath); !slices.Equal(got, []string{libEnvoyRule, orderPrefix + "solo", wireRule}) {
 			t.Errorf("the rules that name %s are %v, want lib's allow list, solo's deny list and the wire rule's fixed allow entry: lib's claim of the root holds the root's package", rootPath, got)
@@ -284,8 +277,6 @@ func TestNoRuleIsWrittenWithoutAFile(t *testing.T) {
 			names = append(names, r.Name)
 		}
 		slices.Sort(names)
-		// asks' closure holds lib, the one other module that holds a package, so its order rule would
-		// deny nothing; and no package of test support exists to deny.
 		if !slices.Contains(names, orderPrefix+"lib") || slices.Contains(names, orderPrefix+"asks") || slices.Contains(names, testSupportRule) {
 			t.Errorf("write makes the rules %v; want %slib, and neither %sasks nor %s, which would deny nothing", names, orderPrefix, orderPrefix, testSupportRule)
 		}
@@ -451,8 +442,6 @@ func TestNoRuleOfTheRealNotesIsWrittenWithoutAFile(t *testing.T) {
 			t.Errorf("%s holds the entries %v outside %s, want %v", r.Name, others, own, want)
 		}
 	}
-	// The wire rule allows the root kit by a fixed entry, dispatchwire$; every other rule names a
-	// package of this Go module only where it is importable.
 	for _, absent := range []string{"dispatchwire$", "dispatchwire/blocks$", "dispatchwire/doctree$", "internal/dispatch/cmd/seed-issue-shape$"} {
 		for _, r := range m.Rules {
 			if r.Name != wireRule && (slices.Contains(r.Deny, own+absent) || slices.Contains(r.Allow, own+absent)) {
@@ -462,11 +451,6 @@ func TestNoRuleOfTheRealNotesIsWrittenWithoutAFile(t *testing.T) {
 	}
 }
 
-// theFillKeepsEveryLineOutsideItsMarkers holds, over a fixture tree whose lint file is lint, that
-// lint's copy of the lint file, made by lintConfigOf, is the committed file with both sections
-// filled, each line outside the markers as committed, that write leaves the committed file as it
-// is, and that a second write changes nothing. byHand says that lint holds the rule written by
-// hand, hand-written-before.
 func theFillKeepsEveryLineOutsideItsMarkers(t *testing.T, lint string, byHand bool) {
 	t.Helper()
 	root := writeRepo(t, moduleRepo(map[string]*moduleSpec{
@@ -656,7 +640,6 @@ func TestTheCommandsRefuseBadUsageAndARunOutsidePackagesEnvoy(t *testing.T) {
 	}
 }
 
-// outsideMarkers gives a lint file with the lines between each pair of markers left out.
 func outsideMarkers(text string) string {
 	var b strings.Builder
 	inside := false
@@ -676,7 +659,6 @@ func outsideMarkers(text string) string {
 	return b.String()
 }
 
-// importable says whether dir holds a non-test .go file, so that Go can import it.
 func importable(dir string) bool {
 	entries, err := os.ReadDir(dir)
 	if err != nil {

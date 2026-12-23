@@ -17,7 +17,6 @@ import (
 // sent back to all:. Each row is the entry that tells one branch of the advice from its absence.
 func TestCheckEmbedsEveryFileNamesWhyAnEntryIsMissing(t *testing.T) {
 	// Not parallel: each subtest changes the process's working directory (t.Chdir), the directory
-	// CheckEmbedsEveryFile reads the migrations directory from.
 	for _, tc := range []struct {
 		name  string
 		place func(t *testing.T, dir string)

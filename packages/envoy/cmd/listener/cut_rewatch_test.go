@@ -15,17 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// cutRewatchCaches are the warm-up lines of the three caches the listener keeps. The reconnect
-// after a cut rewatches every one of them (rewatchListenerKVWatchers), and each replacement writes
-// one warm-up line, so all three say the caches came back.
 var cutRewatchCaches = []string{
 	"interest registry cache warm-up",
 	"role claims cache warm-up",
 	"session registry cache warm-up",
 }
 
-// cutRewatchTimerReplies is silentCutMaxPingsOut + 1 (internal/bus/connect.go), the
-// first timer tick on which nats.go can declare a connection stale.
 const cutRewatchTimerReplies = 3
 
 // A hub that stops answering runs every KV cache of the listener through kvwatch's replacement
@@ -53,13 +48,11 @@ const cutRewatchTimerReplies = 3
 func TestASilentCutRewatchesTheCachesWithNoErrorLine(t *testing.T) {
 	t.Parallel()
 	const instance = "cut-rewatch-pod"
-	// The main client is named `envoy-listener <instance>` (connectListenerBus).
 	const mainClient = "envoy-listener " + instance
 	server, uri := testnats.StartConfig(t, "", []string{"-DV", "-js"}, true)
 	listener := startListenerProcess(t, silentCutListenerBinary(t), uri, "cut-rewatch", "ENVOY_INSTANCE_ID="+instance)
 	listener.waitHealthy(t)
 
-	// This check covers startup through the first healthy response, not a full ping cycle.
 	if line := disconnectLine(listener.Output.String(), mainClient); line != "" {
 		t.Fatalf("the listener's main NATS client reported a disconnect before the freeze: %s", line)
 	}
@@ -69,7 +62,6 @@ func TestASilentCutRewatchesTheCachesWithNoErrorLine(t *testing.T) {
 	beforeThawTrace := len(server.Log())
 	thaw()
 
-	// Every cache is rewatched on the reconnect, and each replacement's warm-up line says so.
 	for _, warmUp := range cutRewatchCaches {
 		testwait.Until(t, fmt.Sprintf("the listener to log %q after the thaw", warmUp), func() (string, bool) {
 			logged := output()[beforeThaw:]
@@ -77,8 +69,6 @@ func TestASilentCutRewatchesTheCachesWithNoErrorLine(t *testing.T) {
 		})
 	}
 
-	// The listener's cache follows the bucket again. Write a marker through a separate NATS
-	// connection so only its watcher, not a local write-through, can make it visible to /v1.
 	ctx := testwait.Context(t)
 	writer := testnats.Connect(t, uri)
 	t.Cleanup(writer.Close)
@@ -131,7 +121,6 @@ func TestASilentCutRewatchesTheCachesWithNoErrorLine(t *testing.T) {
 	})
 
 	testwait.Until(t, "the hub to answer three timer PINGs on the reconnected main client", func() (int, bool) {
-		// A false cut can stop the timer before the required replies arrive.
 		if disconnectLine(output()[beforeThaw:], mainClient) != "" {
 			return 0, true
 		}
@@ -142,7 +131,6 @@ func TestASilentCutRewatchesTheCachesWithNoErrorLine(t *testing.T) {
 		t.Fatalf("the listener's main NATS client reported a disconnect while the hub was answering: %s", line)
 	}
 
-	// Check the log through the marker read and the answered timer PINGs.
 	for line := range strings.SplitSeq(output(), "\n") {
 		if errorLine.MatchString(line) {
 			t.Fatalf("a silent cut and its rewatch logged an error: %s", line)
@@ -150,8 +138,6 @@ func TestASilentCutRewatchesTheCachesWithNoErrorLine(t *testing.T) {
 	}
 }
 
-// cutRewatchAnsweredTimerPings reads the hub's -DV trace after the thaw. Count only
-// request/reply pairs on the same connection of the main client, which CONNECTs as name.
 func cutRewatchAnsweredTimerPings(trace, name string) int {
 	var mainCID string
 	var pending, replies int
@@ -178,7 +164,6 @@ func cutRewatchAnsweredTimerPings(trace, name string) int {
 		if mainCID == "" || cid != mainCID {
 			continue
 		}
-		// After CONNECT, the trace inserts a quoted client label before the operation.
 		_, op, _ = strings.Cut(op, " - ")
 		switch op {
 		case "<<- [PING]":
@@ -190,7 +175,5 @@ func cutRewatchAnsweredTimerPings(trace, name string) int {
 			}
 		}
 	}
-	// The trace cannot distinguish timer PINGs from the handshake PING or the
-	// Flush PING in nats.go's doReconnect. Exclude both from the count.
 	return max(0, replies-2)
 }

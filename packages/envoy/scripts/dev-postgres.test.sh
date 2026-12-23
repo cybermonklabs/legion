@@ -1,21 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/dev-postgres.test.sh
-#
-# Proves dev-postgres.sh's reuse rule without Docker: a fake `docker` on PATH answers the inspects
-# the script makes from the scenario its environment describes, and records every invocation, so
-# each case asserts both what the script printed and every docker command it ran. A stale
-# `dispatch-pg` (any image but the pinned one) is refused naming the
-# container, both images and, in order, the commands that list its databases, count the tables in
-# its dispatch database and their rows, dump them, check the dump's last comment, restore them into
-# a new container on the pinned image, list and count them again there, and remove the dump, while
-# the old container stays, stopped and renamed, its removal left to the person as the refusal's
-# last line of text; the script itself never stops, renames, removes, starts or creates anything
-# for it. A `dispatch-pg` on the pinned image is reused only with at least 1 GiB of /dev/shm
-# and a server that preloads both libraries, allows at least 10 prepared transactions, and runs
-# with pg_textsearch.compress_segments off. A refusal prints the same recovery commands, whose
-# listing, dump, dump check, run and restore lines are replayed through bash.
-# Its `quote`, which prints those commands, is held to fixtures/shell-quote.json, the table
-# packages/dispatch's shellQuote test reads too, so the two copies of the rule cannot drift apart.
 set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -27,17 +10,11 @@ mkdir -p "${temporary_dir}/bin"
 
 readonly pinned="ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442"
 readonly pinned_id="sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442"
-# The image an older version of dev-postgres.sh pinned: pgvector on PostgreSQL 16.
 readonly old_pin="pgvector/pgvector@sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a"
 readonly old_pin_id="sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a"
 readonly stale_id="sha256:eb4759788a2182f08257135e61a34f2cfc3c2914079f3465d64ee62350f4d081"
 readonly url="DATABASE_URL=postgres://postgres:dispatch@127.0.0.1:55432/dispatch?sslmode=disable"
 
-# The fake docker. FAKE_CONTAINER=absent makes `container inspect` fail; otherwise the container
-# runs image FAKE_IMAGE_ID (created as FAKE_CONFIG_IMAGE), has FAKE_SHM bytes of /dev/shm, and
-# is running when FAKE_RUNNING=true. Its server accepts connections, preloads FAKE_PRELOAD,
-# allows FAKE_MAX_PREPARED prepared transactions and reports compression as FAKE_COMPRESSION.
-# The pinned image is present when FAKE_PINNED_PRESENT=true.
 cat >"${temporary_dir}/bin/docker" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${FAKE_CALLS:?}"
@@ -86,7 +63,6 @@ out="${temporary_dir}/out"
 err="${temporary_dir}/err"
 calls="${temporary_dir}/calls"
 status=0
-# Runs dev-postgres.sh with the scenario `env` describes; sets $status.
 run_case() {
   : >"$out"
   : >"$err"
@@ -97,7 +73,6 @@ run_case() {
     FAKE_COMMAND='["-c","shared_preload_libraries=pg_stat_statements,pg_textsearch","-c","pg_textsearch.compress_segments=off","-c","max_prepared_transactions=10"]' FAKE_IMAGE_ID="$pinned_id" FAKE_CONFIG_IMAGE="$pinned" \
     "$@" bash "$script" >"$out" 2>"$err" || status=$?
 }
-# Fails the case unless the script ran no docker command that changes anything.
 read_only() {
   ! grep -qE '^(run|start|stop|rm|rename|create) ' "$calls"
 }
@@ -130,8 +105,6 @@ else
   printf 'PASS: a stopped dispatch-pg on the pinned image: started, not recreated\n'
 fi
 
-# A stopped container on the pinned image whose command lacks the compression-off flag
-# must not be started on the image's compression-on default.
 run_case FAKE_RUNNING=false FAKE_COMMAND='["postgres"]'
 if [ "$status" -eq 0 ] || grep -q '^start ' "$calls" || ! grep -q 'created without pg_textsearch.compress_segments=off' "$err"; then
   fail "a stopped dispatch-pg without the compression flag: refused without starting"
@@ -146,7 +119,6 @@ else
   printf 'PASS: a stopped dispatch-pg with only a flag substring is refused without starting\n'
 fi
 
-# Docker sets /dev/shm at creation: refuse a 64 MiB container before starting or reusing it.
 for running in true false; do
   run_case FAKE_SHM=67108864 FAKE_RUNNING="$running"
   if [ "$status" -ne 1 ] || [ -s "$out" ] || ! read_only \
@@ -158,8 +130,6 @@ for running in true false; do
   fi
 done
 
-# A stopped dispatch-pg on the pinned image with both libraries and an extra one: start it,
-# wait for it, read its shared_preload_libraries and max_prepared_transactions, then reuse it.
 readonly preload_read="exec dispatch-pg psql -h 127.0.0.1 -U postgres -Atc show shared_preload_libraries"
 readonly prepared_read="exec dispatch-pg psql -h 127.0.0.1 -U postgres -Atc show max_prepared_transactions"
 run_case FAKE_RUNNING=false FAKE_PRELOAD='pg_textsearch, auto_explain, pg_stat_statements'
@@ -175,8 +145,6 @@ else
   printf 'PASS: a stopped dispatch-pg on the pinned image with both libraries: started, waited for, shared_preload_libraries and max_prepared_transactions read, reused\n'
 fi
 
-# A stale container from an earlier pin: pgvector on PostgreSQL 16. Its dump goes
-# under a TMPDIR with a space in it, so the printed redirects must quote their targets to paste.
 readonly backup="dispatch-pg-${old_pin_id:7:12}"
 readonly spaced_tmp="${temporary_dir}/tmp dir"
 mkdir -p "$spaced_tmp"
@@ -186,9 +154,6 @@ readonly count_dispatch="docker exec dispatch-pg psql -U postgres -d dispatch -A
 readonly dump_command="docker exec dispatch-pg pg_dumpall -U postgres --clean --if-exists > '$dump'"
 readonly trailer_command="grep -c -x -- '-- PostgreSQL database cluster dump complete' '$dump'"
 readonly wait_ready="docker exec dispatch-pg pg_isready -h 127.0.0.1 -U postgres"
-# The dump-and-restore sequence the refusal prints, every line in this order. The listing and the
-# count of tables and rows run twice, against the old container before the dump and the new one
-# after the restore; the dump's last comment is checked before the old container stops.
 readonly sequence=(
   "$list_databases"
   "$count_dispatch"
@@ -205,12 +170,9 @@ readonly sequence=(
   "docker exec dispatch-pg psql -U postgres -Atc 'show server_version_num'"
   "rm '$dump'"
 )
-# The line number of the refusal's first command line "dev-postgres:   <$1>" after line $2 (0 when
-# omitted), or nothing: a command the sequence prints twice is found after the line before it.
 line_of() {
   grep -nxF -- "dev-postgres:   $1" "$err" | cut -d: -f1 | awk -v after="${2:-0}" '$1 > after { print; exit }' || true
 }
-# Fails unless every line given is printed, each after the one before it.
 in_order() {
   local previous=0 line want
   for want in "$@"; do
@@ -254,8 +216,6 @@ else
   printf 'PASS: a running dispatch-pg on the old pin: refused naming both images and the dump-and-restore sequence in order, nothing changed\n'
 fi
 
-# No printed command removes the old container: it stays, stopped, as $backup, and the refusal's
-# last line leaves its removal to the person, as text, for once Dispatch works on the new container.
 if grep -qE "^dev-postgres:   docker rm .*${backup}" "$err" \
   || [ "$(tail -n1 "$err")" != "dev-postgres: The old container stays, stopped, as $backup; once Dispatch works on the new container, \`docker rm -v $backup\` deletes it and its data." ]; then
   fail "a running dispatch-pg on the old pin: no printed command removes $backup, and the last line leaves its removal to the person as text"
@@ -263,17 +223,9 @@ else
   printf 'PASS: a running dispatch-pg on the old pin: no printed command removes the old container, the last line leaves its removal to the person as text\n'
 fi
 
-# The listing, dump, dump check, run and restore lines replayed as printed, in a directory of their
-# own, with `docker` a function that prints its arguments one per line and then its stdin: the
-# listing's query must arrive as one word, the dump's `>` must create the file at $dump, the dump
-# check must read that file for its whole pattern (a dump holding no such comment, so 0), the run
-# must pass the pinned image's flags word for word, and the restore's `<` must feed that same file
-# back.
 printed() {
   grep -F -- "dev-postgres:   $1" "$err" | head -n1 | cut -c17- || true
 }
-# A line that fails to replay prints its error, which no expected answer holds. `docker` is called
-# only through the eval, which shellcheck cannot see.
 replay() {
   # shellcheck disable=SC2317
   (cd "${temporary_dir}/replay" && docker() { printf '%s\n' "$@"; cat; } && eval "$1") 2>&1 || true
@@ -308,10 +260,6 @@ else
   printf 'PASS: the printed listing, dump, dump check, run and restore lines paste as they read: the query is one word, the dump lands at its quoted path, the check reads it, the restore reads it back\n'
 fi
 
-# A stopped stale container: the sequence starts it first, since pg_dumpall needs a running
-# server, then waits for it to accept connections before the listing and the dump, since a server
-# still starting refuses them and the dump's redirect would leave an empty file; the script itself
-# still starts nothing.
 run_case TMPDIR="$spaced_tmp" FAKE_IMAGE_ID="$old_pin_id" FAKE_CONFIG_IMAGE="$old_pin" FAKE_RUNNING=false
 start_line="$(line_of "docker start dispatch-pg")"
 ready_line="$(line_of "$wait_ready" "${start_line:-0}")"
@@ -325,7 +273,6 @@ else
   printf 'PASS: a stopped dispatch-pg on the old pin: refused, the sequence starts it, waits for it, then lists and dumps, nothing changed\n'
 fi
 
-# A container from the previous pin also needs replacement, even though it already runs PostgreSQL 18.
 readonly previous_pin="mirror.gcr.io/pgvector/pgvector@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11"
 run_case FAKE_IMAGE_ID="${previous_pin##*@}" FAKE_CONFIG_IMAGE="$previous_pin"
 if [ "$status" -ne 1 ] || [ -s "$out" ] || ! read_only \
@@ -336,8 +283,6 @@ else
   printf 'PASS: a dispatch-pg on the previous PostgreSQL 18 image: refused naming both images, nothing changed\n'
 fi
 
-# The container an older version made from postgres:16, when the pinned image has never been
-# pulled here: still refused, with the same sequence.
 run_case FAKE_IMAGE_ID="$stale_id" FAKE_CONFIG_IMAGE=postgres:16 FAKE_PINNED_PRESENT=false
 if [ "$status" -ne 1 ] || [ -s "$out" ] || ! read_only \
   || ! grep -qF "dispatch-pg runs postgres:16 (image $stale_id), not the pinned $pinned" "$err" \
@@ -347,8 +292,6 @@ else
   printf 'PASS: a postgres:16 dispatch-pg with the pinned image never pulled: refused with the dump-and-restore sequence, nothing changed\n'
 fi
 
-# Refuse reuse on the pinned image when either library is absent, without changing the container.
-# The dump-and-restore sequence starts a replacement with both libraries and keeps the old backup.
 readonly pinned_backup="dispatch-pg-${pinned_id:7:12}"
 readonly pinned_sequence=("${sequence[@]//"$backup"/"$pinned_backup"}")
 for preload in '' pg_stat_statements pg_textsearch; do
@@ -364,8 +307,6 @@ for preload in '' pg_stat_statements pg_textsearch; do
   fi
 done
 
-# Refuse reuse on the pinned image whose server runs with pg_textsearch's segment compression on,
-# which a container created before the script passed the setting does, with the same sequence.
 readonly compression_read="exec dispatch-pg psql -h 127.0.0.1 -U postgres -Atc show pg_textsearch.compress_segments"
 run_case TMPDIR="$spaced_tmp" FAKE_COMPRESSION=on
 if [ "$status" -ne 1 ] || [ -s "$out" ] || ! read_only || ! grep -qxF "$compression_read" "$calls" \
@@ -376,8 +317,6 @@ else
   printf 'PASS: a running dispatch-pg on the pinned image with compression on: refused with the dump-and-restore sequence in order, nothing changed\n'
 fi
 
-# The same, stopped, with another module preloaded: the script starts it, as it starts any
-# dispatch-pg on the pinned image, to read its server, so the printed sequence starts nothing.
 run_case TMPDIR="$spaced_tmp" FAKE_RUNNING=false FAKE_PRELOAD=auto_explain
 if [ "$status" -ne 1 ] || [ -s "$out" ] || ! grep -qxF "start dispatch-pg" "$calls" || grep -qE '^(run|stop|rm|rename|create) ' "$calls" \
   || ! grep -qF "dev-postgres: dispatch-pg runs the pinned $pinned, but its server does not preload both pg_stat_statements and pg_textsearch (shared_preload_libraries is 'auto_explain')" "$err" \
@@ -387,9 +326,6 @@ else
   printf 'PASS: a stopped dispatch-pg on the pinned image preloading another module: started to be read, refused with the dump-and-restore sequence in order, which starts nothing\n'
 fi
 
-# A server on the pinned image that allows fewer than 10 prepared transactions is refused naming
-# that capacity, whichever its preloads: the refusal only reads the running container, offers the
-# in-place change and its restart, and prints the same move, whose replacement allows 10.
 in_place="\`docker exec dispatch-pg psql -h 127.0.0.1 -U postgres -c 'alter system set max_prepared_transactions = 10'\`, then \`docker restart dispatch-pg\`"
 for max_prepared in 0 9 '' invalid -1; do
   for preload in pg_stat_statements,pg_textsearch pg_stat_statements; do
@@ -405,8 +341,6 @@ for max_prepared in 0 9 '' invalid -1; do
   done
 done
 
-# The same, stopped: the script starts it to read its capacity, so the printed sequence starts
-# nothing.
 run_case TMPDIR="$spaced_tmp" FAKE_RUNNING=false FAKE_MAX_PREPARED=0
 if [ "$status" -ne 1 ] || [ -s "$out" ] || ! grep -qxF "start dispatch-pg" "$calls" || grep -qE '^(run|stop|rm|rename|create) ' "$calls" \
   || ! grep -qF "dev-postgres: dispatch-pg runs the pinned $pinned, but its server reports max_prepared_transactions as '0'; at least 10 is required." "$err" \
@@ -416,9 +350,6 @@ else
   printf 'PASS: a stopped dispatch-pg with max_prepared_transactions=0: started to be read, refused with the dump-and-restore sequence in order, which starts nothing\n'
 fi
 
-# dev-postgres.sh's own `quote`, taken from the script as it ships (it runs on load, so it is not
-# sourced), against the shared table: each word quotes to the table's value, and that value reads
-# back in bash as exactly the one word.
 eval "$(sed -n '/^quote() {$/,/^}$/p' "$script")"
 if ! declare -F quote >/dev/null; then
   printf 'FAIL: no quote() function in %s\n' "$script"
@@ -445,21 +376,6 @@ else
   fi
 fi
 
-# The checks the refusal prints are what a person reads to decide the move worked before they remove
-# the old container, the only other copy of the data, once the printed move ends. A dump that fails
-# (the printed redirect then leaves an empty file) restores nothing and psql reports no error, and
-# one that stops once its schema is written restores every table and no row, so the dump check must
-# print 0 for both before the old container stops, and the listing and count after the restore must
-# print something different after either than after a whole one, where they print what they
-# printed before the dump; otherwise the checks pass a move that lost every row, or fail a good
-# one. Every printed line is replayed as printed on two real PostgreSQL clusters, a fake docker
-# mapping `dispatch-pg` to the old cluster until the rename and to the new one, which holds the
-# database POSTGRES_DB names, from `docker run` on. The clusters run the server the target declares:
-# DEV_POSTGRES_SERVER is the runfiles path of bin/postgres of //bazel/postgres's checksum-pinned
-# PostgreSQL 18 (BUILD.bazel), and initdb, pg_ctl and psql are the files beside it. Under GitHub
-# Actions that declared server is required, so the replay never runs on a server the target's key
-# does not hold. Run by hand with no DEV_POSTGRES_SERVER, it takes initdb from PATH or the newest
-# /usr/lib/postgresql/*/bin, and is skipped, saying so, where there is none.
 pg_bindir=""
 if [ -n "${DEV_POSTGRES_SERVER:-}" ]; then
   declared="${TEST_SRCDIR:-}/${DEV_POSTGRES_SERVER}"
@@ -556,13 +472,6 @@ esac
 EOF
   chmod +x "${temporary_dir}/bin-pg/docker"
 
-  # Builds the old cluster (a dispatch database holding 25 rows, and a database that refuses
-  # connections, as each template Dispatch's Go tests keep on the server does), prints the refusal
-  # and replays every line it prints, in order, with the dump $1 (whole, empty or cut) makes.
-  # Writes what the dump check printed to move-$1.trailer, what the listing and the count printed
-  # against the old container before the dump to move-$1.before and against the new one after the
-  # restore to move-$1.after, and the rows the new container's issues table holds (none: no such
-  # table) to move-$1.rows.
   replay_move() {
     local rig="${temporary_dir}/move-$1" line output restored=false cluster
     mkdir -p "${rig}/old" "${rig}/new" "${rig}/names"
@@ -574,8 +483,6 @@ EOF
     "${pg_bindir}/psql" -h "${rig}/old" -U postgres -qc "create database dispatch"
     "${pg_bindir}/psql" -h "${rig}/old" -U postgres -d dispatch -qc \
       "create table issues (key text primary key); insert into issues select 'DEV-' || g from generate_series(1, 25) g"
-    # pg_dumpall dumps no database that refuses connections, so a listing that named this one
-    # before the dump would miss it after the restore of a whole dump.
     "${pg_bindir}/psql" -h "${rig}/old" -U postgres -q -c "create database kept_test_template" \
       -c "alter database kept_test_template with allow_connections false"
     echo old >"${rig}/names/dispatch-pg"
@@ -583,8 +490,6 @@ EOF
     while IFS= read -r line; do
       output="$(env PATH="${temporary_dir}/bin-pg:${PATH}" RIG="$rig" PG_BINDIR="$pg_bindir" \
         FAKE_DUMP="$1" bash -c "$line" 2>&1 </dev/null || true)"
-      # The listing and the count are found by their command, not their query, so the replay judges
-      # whatever query the script prints.
       case "$line" in
         "docker exec dispatch-pg psql -U postgres -Atc 'select datname "* | "docker exec dispatch-pg psql -U postgres -d dispatch -Atc "*)
           if "$restored"; then
@@ -603,7 +508,6 @@ EOF
       "${pg_bindir}/pg_ctl" -D "${rig}/${cluster}/data" -m immediate -w stop >/dev/null 2>&1 || true
     done
   }
-  # What a replay wrote, for a failure's report.
   show_move() {
     printf '  rows: %s\n  dump check: %s\n' "$(cat "$1.rows")" "$(tr '\n' '|' <"$1.trailer")"
     printf '  before the dump: %s\n  after the restore: %s\n' "$(tr '\n' '|' <"$1.before")" "$(tr '\n' '|' <"$1.after")"
@@ -620,10 +524,6 @@ EOF
     printf 'PASS: a whole dump: the move replay restores its 25 rows, the dump check prints 1, and the listing and count after the restore print what they printed before the dump\n'
   fi
 
-  # A dump that lost every row, made as mode $1 (described as $2), whose restore leaves $3 in the
-  # new container's issues table: the dump check prints 0 before the old container stops, and the
-  # listing and count after the restore print something other than what they printed against the
-  # old container before the dump.
   lost_move() {
     local result="${temporary_dir}/move-$1"
     replay_move "$1"

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// deployEventsOf counts the deploy.recorded events of each issue.
 func deployEventsOf(t *testing.T, ctx context.Context, q store.Queryer) map[string]int {
 	t.Helper()
 	rows, err := q.Query(ctx, `select issue_key, count(*) from events where type = 'deploy.recorded' group by issue_key`)
@@ -36,7 +35,6 @@ func deployEventsOf(t *testing.T, ctx context.Context, q store.Queryer) map[stri
 	return counts
 }
 
-// statementLog records the text of every statement started on the pool it traces.
 type statementLog struct {
 	mu   sync.Mutex
 	sent []string
@@ -51,7 +49,6 @@ func (l *statementLog) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pg
 
 func (l *statementLog) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// count is how many statements sent hold every one of parts.
 func (l *statementLog) count(parts ...string) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()

@@ -59,58 +59,25 @@ import (
 type VerifyWatch struct {
 	logger *logging.Logger
 
-	mu sync.Mutex
-	// watcher feeds requests, and is nil until the first listing makes it (watcherOn). ended says
-	// End has run, after which no listing makes one.
-	watcher *kvwatch.Watcher
-	ended   bool
-	// requests is the copy of the verify keys: each request the bucket holds, at the revision it
-	// holds it at, with when the bucket stored it (decodeVerifyRequest). stream is the identity of
-	// the stream the last read that completed read, which every request a listing answers carries:
-	// a listing answers only while the copy follows its bucket, and the copy then holds that
-	// stream's requests alone, since the read swept every request it did not deliver. maxAge is
-	// that stream's MaxAge, past which list forgets a request.
+	mu       sync.Mutex
+	watcher  *kvwatch.Watcher
+	ended    bool
 	requests kvwatch.Copy[verifyEntry]
 	stream   time.Time
 	maxAge   time.Duration
 	repairs  int
 	repairAt time.Time
-	// now is the clock repair times its attempts by and list ages requests by, time.Now when nil
-	// (clock): a test moves its own.
-	now func() time.Time
-	// options are kvwatch options a test adds after the watch's own, so its watcher's waits run on
-	// the test's clock (kvwatch.WithAfterFunc, kvwatch.WithNow): none in production.
-	options []kvwatch.Option
+	now      func() time.Time
+	options  []kvwatch.Option
 }
 
-// verifyEntry is one request the copy holds, and when the bucket stored it (kvwatch.Entry.Created,
-// on the server's clock).
 type verifyEntry struct {
 	request contracts.CIVerifyRequest
 	created time.Time
 }
 
-// verifyRereads is the backoff of every walk of the bucket whole the watch makes again. Each re-read
-// the watcher arms (kvwatch.WithRereadBackoff) waits verifyRereads.Wait(n), the n-th counted from 0
-// since the last read that completed. A listing's attempts to make the watcher again (repair) are
-// spaced by it: the first is made at once, and each later one waits the backoff's next wait after
-// the attempt before it, Wait(0) after the first, Wait(1) after the second, and so on, until a
-// listing finds the copy following. Its waits are 5 s, doubled at each, never more than 2 minutes.
 var verifyRereads = kvwatch.Backoff{First: 5 * time.Second, Max: 2 * time.Minute}
 
-// verifyStaleBound is how long reads of the bucket's stream may fail without a break before the
-// copy stops following and is read whole again (kvwatch.WithStaleBound), in place of kvwatch's 2
-// minutes. A walk after the outage would cost more than the resume nats.go makes of its ordered
-// consumer, which starts later in the stream, so an outage shorter than this bound costs no walk
-// from the stale bound. The cost: while those reads fail, for up to this bound, listings are served
-// from a copy nothing can confirm. It can list a request already answered, which costs a GitHub
-// read whose MarkVerified changes nothing, and miss one written since its last delivery: that
-// request, and every later one the listener writes, is listed only once a delivery brings it. A
-// bucket created again in that time is found only once a read answers; meanwhile a request the copy
-// lists carries the identity of the stream its last complete read read, and MarkVerified refuses an
-// answer of any other stream. An answer whose write lands in a bucket created again after
-// MarkVerified read its stream carries the old stream's identity there, which the listener's
-// ClaimStillHeld refuses, so no answer authorizes a settlement in a stream it was not read in.
 const verifyStaleBound = 30 * time.Minute
 
 var errVerifyWatchEnded = errors.New("cistore: the watch of the verify requests has ended")
@@ -129,9 +96,6 @@ func NewVerifyWatch(logger *logging.Logger, options ...kvwatch.Option) *VerifyWa
 	}
 }
 
-// decodeVerifyRequest is the request a verify key's put holds, at the revision the put got, with
-// when the bucket stored it. A value that does not name the head of its own key asks for no read,
-// and the copy keeps nothing for it.
 func decodeVerifyRequest(entry kvwatch.Entry) (verifyEntry, bool, error) {
 	var request verifyRequest
 	if err := json.Unmarshal(entry.Value, &request); err != nil ||
@@ -149,22 +113,6 @@ func decodeVerifyRequest(entry kvwatch.Entry) (verifyEntry, bool, error) {
 	}, true, nil
 }
 
-// list answers every request the copy holds, oldest first, each carrying the identity of the stream
-// it was read in, within ctx. kv is the writer's handle, on the connection its process holds now:
-// the first listing makes the watcher on it, and a listing that finds the watcher ended, or its
-// copy in need of a read that nothing will complete (kvwatch.Watcher.NeedsRead: no read under way
-// or armed, or a re-read armed that would only meet a closed connection), makes it again on kv's
-// connection (repair). A listing then waits, within ctx, until the copy follows its bucket
-// (kvwatch.Watcher.WaitFollowing): the watcher's first read, or the read a repair or a re-read
-// began, so a listing right after one answers once that read completes rather than at once with an
-// error. It answers an error when ctx ends first, when the backoff holds a repair back, when the
-// watcher has ended, and when the copy stopped following again before the listing read it under
-// v.mu, the lock every cache hook takes.
-//
-// It forgets each request the bucket stored longer ago than its stream's MaxAge: the bucket expires
-// such a record with no delete marker, so no record would take it out of the copy, and every listing
-// would answer it again until a read of the whole set. The age is read on this process's clock
-// against the server's record time.
 func (v *VerifyWatch) list(ctx context.Context, kv bus.KeyValue) ([]contracts.CIVerifyRequest, error) {
 	watcher, err := v.watcherOn(kv)
 	if err != nil {
@@ -200,7 +148,6 @@ func (v *VerifyWatch) list(ctx context.Context, kv bus.KeyValue) ([]contracts.CI
 	return requests, nil
 }
 
-// clock is the time repair and list read: v.now, or time.Now when a test set none.
 func (v *VerifyWatch) clock() time.Time {
 	if v.now != nil {
 		return v.now()
@@ -208,9 +155,6 @@ func (v *VerifyWatch) clock() time.Time {
 	return time.Now()
 }
 
-// repair makes watcher again on kv's connection (kvwatch.Watcher.Rewatch), a walk of the bucket
-// whole, unless verifyRereads holds it back: the first attempt is made at once, and each later one
-// waits the backoff's next wait, until a listing finds the copy following.
 func (v *VerifyWatch) repair(ctx context.Context, watcher *kvwatch.Watcher, kv bus.KeyValue) error {
 	v.mu.Lock()
 	now := v.clock()
@@ -247,11 +191,6 @@ func (v *VerifyWatch) watcherOn(kv bus.KeyValue) (*kvwatch.Watcher, error) {
 	return v.watcher, nil
 }
 
-// drop takes the request of key out of the copy where the copy holds it at exactly revision:
-// DoneVerifying has deleted it there, or found it gone. A request gone with no delete marker -- a
-// purge of its key -- brings the watcher no record that would take it out, and every listing would
-// answer it again until a read of the whole set. A newer request the copy already holds stays; one
-// the watcher has still to deliver comes after this.
 func (v *VerifyWatch) drop(key string, revision uint64) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -273,8 +212,6 @@ func (v *VerifyWatch) End(ctx context.Context) {
 	}
 }
 
-// verifyCache is the watch as the cache its watcher feeds (kvwatch.Cache). The hooks are its own
-// type's, so nothing but the watcher calls them.
 type verifyCache struct{ v *VerifyWatch }
 
 func (c verifyCache) BeginRead(read kvwatch.Read) {
@@ -291,7 +228,7 @@ func (c verifyCache) BeginRead(read kvwatch.Read) {
 func (c verifyCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	c.v.mu.Lock()
 	defer c.v.mu.Unlock()
-	_ = c.v.requests.Delivered(entry) // decodeVerifyRequest answers no error
+	_ = c.v.requests.Delivered(entry)
 	if _, kept := c.v.requests.Get(entry.Key); !kept {
 		c.v.requests.Forget(entry.Key)
 	}

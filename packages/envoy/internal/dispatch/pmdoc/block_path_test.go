@@ -110,7 +110,6 @@ func TestBlockPathOfNamesTheHeaderAboveTheColumnASpannedCellIsDrawnIn(t *testing
 		header string
 	}{
 		{
-			// | Owner |  | Due | over | Sami | Lucas | Today |
 			name: "a header cell spanning two columns",
 			rows: []*Node{
 				{Type: "table_header_row", Children: []*Node{cell("table_header", "Owner", 2, 1), cell("table_header", "Due", 1, 1)}},
@@ -119,7 +118,6 @@ func TestBlockPathOfNamesTheHeaderAboveTheColumnASpannedCellIsDrawnIn(t *testing
 			row: 1, column: 1, header: "Owner",
 		},
 		{
-			// | Line | Owner | Due | over | Backfill | Sami | Oct 1 | and |  | Lucas | Oct 2 |
 			name: "a body cell spanning two rows",
 			rows: []*Node{
 				{Type: "table_header_row", Children: []*Node{cell("table_header", "Line", 1, 1), cell("table_header", "Owner", 1, 1), cell("table_header", "Due", 1, 1)}},
@@ -203,8 +201,6 @@ func TestBlockPathsPlacesEveryBlockAsBlockPathOfDoes(t *testing.T) {
 			if len(ids) == 0 {
 				t.Fatal("the document carries no block id")
 			}
-			// Each lookup walks the document. Group the IDs so the wide table can
-			// share the work across test workers without a subtest per block.
 			batch := 0
 			for group := range slices.Chunk(slices.Sorted(maps.Keys(ids)), 64) {
 				batch++
@@ -233,9 +229,6 @@ func TestBlockPathsPlacesEveryBlockAsBlockPathOfDoes(t *testing.T) {
 	}
 }
 
-// placementDocuments are the documents the placement tests read: the pmdoc fixtures, a list whose
-// ancestors carry no block id, an id two blocks carry (the first in document order keeps it, as
-// BlockPathOf finds it), tables with column and row spans, and a body row of more than 1,000 cells.
 func placementDocuments(t *testing.T) map[string]*Node {
 	t.Helper()
 	documents := map[string]*Node{}
@@ -296,7 +289,6 @@ func TestTableRowsPlacesEveryRowAndCellAsBlockPathOfDoes(t *testing.T) {
 	t.Parallel()
 	documents := placementDocuments(t)
 	counts := make([]int, len(documents))
-	// The group waits for all the document checks before we read their counts.
 	t.Run("documents", func(t *testing.T) {
 		for index, name := range slices.Sorted(maps.Keys(documents)) {
 			doc := documents[name]
@@ -306,8 +298,6 @@ func TestTableRowsPlacesEveryRowAndCellAsBlockPathOfDoes(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: %v", name, err)
 				}
-				// The cached read takes the rows from the walk that places blocks, which must list what
-				// TableRows lists alone.
 				_, rows, err := BlockPathsAndTableRows(doc)
 				if err != nil || !reflect.DeepEqual(rows, listed) {
 					t.Fatalf("%s: BlockPathsAndTableRows lists other rows than TableRows (err=%v)", name, err)
@@ -338,7 +328,6 @@ func TestTableRowsPlacesEveryRowAndCellAsBlockPathOfDoes(t *testing.T) {
 								}
 								entry.Row, entry.Column, entry.Header = *place.Table.Row, *place.Table.Column, openingWords(*place.Table.Header)
 							} else {
-								// Cells without IDs still have positions but cannot use BlockPathOf.
 								entry.Header = openingWords(*tablePosition(doc, node, tableID, []int{rowIndex, column}).Header)
 							}
 							want[rowIndex].Cells[column] = entry
@@ -429,7 +418,6 @@ func TestTablesShareOneSpanBudgetInDocumentOrder(t *testing.T) {
 			{Type: "table_row", Children: []*Node{cell("table_cell", "Sami", 1, 1), cell("table_cell", "Oct 1", 1, 1), cell("table_cell", "late", 1, 1)}},
 		}}
 	}
-	// spending covers 1,000 columns of each of its 100 body rows, past what the budget holds.
 	spending := func() *Node {
 		table := &Node{Type: "table", Children: []*Node{{Type: "table_header_row", Children: []*Node{cell("table_header", "Wide", 1_000, 101)}}}}
 		for row := range 100 {
@@ -438,8 +426,7 @@ func TestTablesShareOneSpanBudgetInDocumentOrder(t *testing.T) {
 		return table
 	}
 	for _, test := range []struct {
-		name string
-		// unlisted marks the spending table the listing skips: its id removed, or set to before's.
+		name     string
 		unlisted func(before, spent *Node)
 	}{
 		{name: "every table listed"},
@@ -527,8 +514,6 @@ func TestBlockPathOfHeadersOfTheFixturesAreThoseOfTheRowsAboveThem(t *testing.T)
 	}
 }
 
-// prefixColumnHeader is the header BlockPathOf named before it laid tables out whole: the grid of
-// the rows through the cell's, and the header row's grid laid out alone.
 func prefixColumnHeader(table *Node, row, column int) string {
 	rows, _ := (&renderer{spanBudget: maxSpanCells}).tableGrid(&Node{Type: table.Type, Children: table.Children[:row+1]})
 	at := slices.Index(rows[row], table.Children[row].Children[column])

@@ -10,25 +10,19 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// clusteredListenerName is clusteredArgs' session listener's name, <name>-listener: its
-// ServiceAccount's, Deployment's, Service's, NetworkPolicy's and budget's.
 const clusteredListenerName = "envoy-nats-listener"
 
-// listenerPodLabels are the session listener pod's labels: what its Deployment selects, what its
-// Service sends to, what its NetworkPolicy fences and what its budget counts.
 var listenerPodLabels = map[string]any{
 	"app.kubernetes.io/name":      "nats-listener",
 	"app.kubernetes.io/instance":  "envoy-nats",
 	"app.kubernetes.io/component": "listener",
 }
 
-// clusteredListenerSpec is the session listener's Deployment spec, as the mocks recorded it.
 func clusteredListenerSpec(t *testing.T, m *pulumitest.Mocks) map[string]any {
 	t.Helper()
 	return m.Named(t, deploymentType, clusteredListenerName).Inputs.Mappable()["spec"].(map[string]any)
 }
 
-// clusteredListenerPodSpec is the session listener's pod spec.
 func clusteredListenerPodSpec(t *testing.T, m *pulumitest.Mocks) map[string]any {
 	t.Helper()
 	return deploymentPodTemplate(t, m, clusteredListenerName)["spec"].(map[string]any)

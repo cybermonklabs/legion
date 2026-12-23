@@ -24,11 +24,9 @@ func TestGithubEnvelopeGoldens(t *testing.T) {
 		event string
 	}{
 		{name: "pull-request-opened", event: "pull_request"},
-		// A dot in a repository's name is one subject segment's `_`, so the name stays one segment.
 		{name: "pull-request-opened-dotted-repository", event: "pull_request"},
 		{name: "pull-request-synchronize", event: "pull_request"},
 		{name: "pull-request-closed-merged", event: "pull_request"},
-		// A pull request that left the merge queue, with GitHub's reason for it.
 		{name: "pull-request-dequeued", event: "pull_request"},
 		{name: "issue-comment-created", event: "issue_comment"},
 		{name: "issue-comment-pr-created", event: "issue_comment"},
@@ -36,14 +34,8 @@ func TestGithubEnvelopeGoldens(t *testing.T) {
 		{name: "pull-request-review-submitted", event: "pull_request_review"},
 		{name: "pull-request-review-comment-created", event: "pull_request_review_comment"},
 		{name: "push", event: "push"},
-		// A finished Actions job on the default branch, of a run with no pull request, on its run's
-		// job topic.
 		{name: "check-run-actions-job-without-pr", event: "check_run"},
-		// A completed run of a workflow on the default branch, of a run with no pull request (a real
-		// sjawhar/legion release.yaml push run on main), on its workflow's topic: the Legion daemon
-		// wakes a production check from it when the project names the workflow a deploy.
 		{name: "workflow-run-completed", event: "workflow_run"},
-		// A sub-issue added to an issue, on its parent's topic.
 		{name: "sub-issues-added", event: "sub_issues"},
 	}
 
@@ -74,10 +66,6 @@ func TestGithubEnvelopeGoldens(t *testing.T) {
 				Payload:        payload,
 			}
 
-			// The golden is json.MarshalIndent's output and a newline, byte for byte: biome.json's
-			// formatter excludes the directory, as it does the other generated JSON, and the bytes
-			// check below holds the file to what -update writes, so neither a formatter nor a hand
-			// edit moves it.
 			goldenPath := filepath.Join("..", "..", "..", "contracts", "fixtures", "github-envelopes", fixture.name+".json")
 			encoded, err := json.MarshalIndent(got, "", "  ")
 			if err != nil {
@@ -110,10 +98,6 @@ func TestGithubEnvelopeGoldens(t *testing.T) {
 		})
 	}
 
-	// The directory holds the goldens this list writes and nothing else, at any depth and of any
-	// name or kind. biome.json's formatter excludes the whole directory, and two other tests read
-	// its .json files as goldens (packages/daemon/internal/intake/intake_test.go and normalize_test.go
-	// here), so anything this test does not write would sit there with no formatter and no check.
 	written := map[string]bool{}
 	for _, fixture := range fixtures {
 		written[fixture.name+".json"] = true

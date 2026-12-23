@@ -24,21 +24,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// bootProbeDialDelay is the delay the proxy adds to each chosen dial. Three seconds exceeds the
-// warm probe's two-second bound (store.HealthProbeTimeout), so the health pool's cold dial needs
-// the boot probe's own bound.
 const bootProbeDialDelay = 3 * time.Second
 
-// bootProbeDeadline is the failure CI showed when the boot's probe ran out of the warm probe's
-// bound - "register this server process: probe the database: context deadline exceeded"
-// (dispatch://INFRA-985, 1 run in 13 at a Postgres with max_connections 400 and 4 in 16 at 100)
-// - written as the binary writes it, which is slog's message and the error it wraps as two
-// fields rather than one joined string.
 const bootProbeDeadline = `msg="dispatch: register this server process" ` +
 	`error="probe the database: context deadline exceeded"`
 
-// registryRefusalLine is what a process logs when a live server process refuses its signing keys
-// and it waits for that process's heartbeat to lapse (processes.Register).
 const registryRefusalLine = "a live server process refuses this one's signing keys; waiting for its heartbeat to lapse"
 
 // The boot's first probe of the database outlasts the bound /healthz's probe reads within, and it
@@ -72,15 +62,11 @@ func TestBootRegistersAndServesWithEveryPostgresDialDelayed(t *testing.T) {
 	checkBootWithSlowPostgres(t, true)
 }
 
-// checkBootWithSlowPostgres checks the proxy's dial counts at the listening line for the chosen
-// delay mode. It also checks that Dispatch registers and answers the first /healthz from its warm
-// pool.
 func checkBootWithSlowPostgres(t *testing.T, delayEveryDial bool) {
 	t.Helper()
 	migrated := storetest.Open(t)
 	dsn, err := url.Parse(migrated.Pool.Config().ConnString())
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("the test database URL does not parse")
 	}
 	host, dials := slowPostgres(t, dsn.Host, bootProbeDialDelay, delayEveryDial)
@@ -95,9 +81,6 @@ func checkBootWithSlowPostgres(t *testing.T, delayEveryDial bool) {
 	}()
 
 	process := startDispatchProcessWith(t, dsn.String(), dispatchOptions{})
-	// A probe that ran out of its bound exits the process with 1 before it serves anything, so
-	// the wait below fails with an output holding bootProbeDeadline: this names that failure,
-	// rather than leaving the reader to find the line.
 	defer func() {
 		if t.Failed() && strings.Contains(process.Output.String(), bootProbeDeadline) {
 			t.Logf("the boot probe ran out of its bound at a dial of %s", bootProbeDialDelay)
@@ -144,8 +127,6 @@ func TestAStepOnProcessWhoseBootProbeTimesOutRegistersOnceTheDatabaseAnswers(t *
 	dsn.Host = address
 	query := dsn.Query()
 	query.Set("sslmode", "disable")
-	// Keep pgxpool's two-minute connect bound, not a shorter constructor timeout:
-	// Acquire must reach the caller's real thirty-second bootProbeTimeout first.
 	query.Del("connect_timeout")
 	dsn.RawQuery = query.Encode()
 	env["DATABASE_URL"] = dsn.String()
@@ -171,8 +152,6 @@ func TestAStepOnProcessWhoseBootProbeTimesOutRegistersOnceTheDatabaseAnswers(t *
 	}
 	requireStartingRoutes(t, p)
 
-	// Puddle may finish this same constructor after Acquire's caller times out.
-	// Recovery therefore requires neither another dial nor another process.
 	resume()
 	waitReadyz(t, p)
 	p.waitHealthy(t)
@@ -190,8 +169,6 @@ func TestAStepOnProcessWhoseBootProbeTimesOutRegistersOnceTheDatabaseAnswers(t *
 	}
 }
 
-// holdFirstPostgresHealthStartup forwards ordinary startups so release prerequisites can pass,
-// but keeps the health pool's first startup unanswered until resume. Its connection remains open.
 func holdFirstPostgresHealthStartup(t *testing.T, upstream string) (string, <-chan struct{}, func()) {
 	t.Helper()
 	holding, release := make(chan struct{}), make(chan struct{})
@@ -229,7 +206,6 @@ func holdFirstPostgresHealthStartup(t *testing.T, upstream string) (string, <-ch
 // its own before the signal.
 func TestAProcessStoppedWhileWaitingForAdmissionExitsCleanly(t *testing.T) {
 	t.Parallel()
-	// Two Dispatch processes at once: the live peer, and the one waiting for admission beside it.
 	dispatchSlots.reserve(t, 2)
 	database := storetest.Open(t)
 	peer := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{SigningKey: "the-live-peers-key"})
@@ -320,8 +296,6 @@ func TestIsConnectionError(t *testing.T) {
 	}
 }
 
-// registrationRefusal obtains the driver's real startup-error chain, rather than manufacturing
-// a ConnectError, whose enclosed error is private to pgconn.
 func registrationRefusal(t *testing.T, code string) error {
 	t.Helper()
 	address := listenPostgresProxy(t, func(client net.Conn) {

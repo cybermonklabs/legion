@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 )
 
-// clock drives a pacer on a time of its own: the test sets it, and Sleep moves it on by the wait
-// the pacer asked for rather than waiting it, so a run of minutes takes no time.
 type clock struct {
 	now time.Time
 }
@@ -40,29 +38,18 @@ func (c *clock) config(quotas map[string]int) Config {
 }
 
 const (
-	// sharedDeployment is the one stand-in deployment both callers call.
 	sharedDeployment = "shared-deployment"
-	// quota is sharedDeployment's tokens a minute (DISPATCH_MODEL_DEPLOYMENT_QUOTAS).
-	quota = 6000
-	// ceiling is each caller's own tokens a minute: under the quota, so either caller alone
-	// stays inside it, and together over it, so only a shared limiter keeps the two inside.
-	ceiling = 4800
-	// callTokens is what one call is charged.
-	callTokens = 300
-	// span is how long the callers run, on the clock.
-	span = 10 * time.Minute
+	quota            = 6000
+	ceiling          = 4800
+	callTokens       = 300
+	span             = 10 * time.Minute
 )
 
-// callerHeader and atHeader carry, on each call to the stand-in, the caller that made it and the
-// time on the clock it was made at, so the stand-in's record is the measure.
 const (
 	callerHeader = "X-Test-Caller"
 	atHeader     = "X-Test-At"
 )
 
-// drive runs each caller for span on c, every one asking for its next call as soon as its last
-// was made, as a caller with more to do than its share does, and makes each call to the
-// stand-in's deployment once the pacer lets it go. Each caller is named by its index in callers.
 func drive(t *testing.T, c *clock, stand *modeltest.Model, deployment string, callers ...*Caller) {
 	t.Helper()
 	start := c.now
@@ -73,8 +60,6 @@ func drive(t *testing.T, c *clock, stand *modeltest.Model, deployment string, ca
 	}
 	words := strings.Repeat("w", callTokens*4)
 	for {
-		// The caller that asks next on the clock, the lowest index first, so the clock only
-		// goes forward and the run is the same every time.
 		i := slices.IndexFunc(next, func(at time.Time) bool { return !at.IsZero() })
 		if i < 0 {
 			return
@@ -98,7 +83,6 @@ func drive(t *testing.T, c *clock, stand *modeltest.Model, deployment string, ca
 	}
 }
 
-// call makes one Chat Completions call to the stand-in, as a caller of deployment would.
 func call(t *testing.T, stand *modeltest.Model, deployment string, caller int, at time.Time, words string) {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{
@@ -124,11 +108,6 @@ func call(t *testing.T, stand *modeltest.Model, deployment string, caller int, a
 	}
 }
 
-// overspends reads what the stand-in's deployment received and names each bound it broke: the
-// callers' tokens together past the deployment's quota, and one caller's past its own ceiling,
-// each over span plus the minute's tokens a limiter holds as its burst. It also names a caller
-// that made no call, and a run that spent less than the quota allows, since either would make a
-// pass prove nothing about the bound.
 func overspends(t *testing.T, stand *modeltest.Model, deployment string, callers int) []string {
 	t.Helper()
 	minutes := int(span / time.Minute)
@@ -351,14 +330,10 @@ func TestAReservationIsWeighedAgainstTheEarlierOfItsDeadlines(t *testing.T) {
 	}
 }
 
-// chatCaller is a caller of the deployment "chat", whose quota is quota tokens a minute, with a
-// ceiling of its own of ceiling tokens a minute where ceiling is above zero, on the pacer's
-// default clock: inside a synctest bubble, the bubble's.
 func chatCaller(quota, ceiling int) *Caller {
 	return New(Config{Quotas: map[string]int{"chat": quota}}).Join(Share{Deployment: Deployment{Name: "chat"}, TokensPerMinute: ceiling})
 }
 
-// reserve is a reservation of tokens that must be served.
 func reserve(t *testing.T, c *Caller, tokens int) *Reservation {
 	t.Helper()
 	reservation, err := c.Reserve(t.Context(), 0, tokens)
@@ -368,8 +343,6 @@ func reserve(t *testing.T, c *Caller, tokens int) *Reservation {
 	return reservation
 }
 
-// later is a reservation made on a goroutine of its own: done closes once Reserve has returned,
-// at the time at.
 type later struct {
 	done chan struct{}
 	at   time.Time
@@ -395,12 +368,10 @@ func (l *later) returned() bool {
 	}
 }
 
-// servedAt says the reservation returned with no error at want.
 func (l *later) servedAt(want time.Time) bool {
 	return l.returned() && l.err == nil && l.at.Equal(want)
 }
 
-// since says what the reservation has done so far, its wait measured from start.
 func (l *later) since(start time.Time) string {
 	if !l.returned() {
 		return "still waits"
@@ -408,7 +379,6 @@ func (l *later) since(start time.Time) string {
 	return fmt.Sprintf("returned %v after %s", l.err, l.at.Sub(start))
 }
 
-// tokensTime is how long a deployment of perMinute tokens a minute takes to refill tokens.
 func tokensTime(tokens, perMinute int) time.Duration {
 	return time.Duration(tokens) * time.Minute / time.Duration(perMinute)
 }
@@ -425,11 +395,8 @@ func TestARefundServesAWaitingCall(t *testing.T) {
 		after          time.Duration
 		settledTo      int
 	}{
-		// Two calls of 45,000 fill the quota; the third goes only once both refunds count.
 		{name: "ASettledCallRefundsWhatItDidNotUse", quota: 100_000, reserved: []int{45_000, 45_000}, waiting: 45_000, settledTo: 20_000},
-		// The call waits on its caller's ceiling, with the deployment's quota to spare.
 		{name: "ARefundReachesTheCallersCeilingToo", quota: 200_000, ceiling: 50_000, reserved: []int{45_000}, waiting: 45_000, settledTo: 2_000},
-		// The call has waited 5 s of the 24 s the refill would take.
 		{name: "AWaitingCallGoesWhenARefundComes", quota: 100_000, reserved: []int{90_000}, waiting: 50_000, after: 5 * time.Second, settledTo: 10_000},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -649,9 +616,7 @@ func TestACallHeldByItsCeilingKeepsNoPlaceInItsDeploymentsLine(t *testing.T) {
 		{name: "group calls bounded at 120 s", quota: 100_000, ceiling: 46_000, calls: 4, groupBound: 120 * time.Second, answerBound: 30 * time.Second, served: tokensTime(4*groupCall+answererCall-100_000, 100_000)},
 		{name: "a higher ceiling", quota: 100_000, ceiling: 50_000, calls: 4, groupBound: 120 * time.Second, answerBound: 30 * time.Second, served: tokensTime(4*groupCall+answererCall-100_000, 100_000)},
 		{name: "a deadline the deployment cannot meet", quota: 100_000, ceiling: 40_000, calls: 4, answerBound: 20 * time.Second, refused: true},
-		// Each waiting call wakes when its next limiter serves it, not its last.
 		{name: "a line past a minute's worth", quota: 100_000, ceiling: 40_000, calls: 5, served: tokensTime(5*groupCall+answererCall-100_000, 100_000)},
-		// The fourth group call needs 144 s on the ceiling, so it is refused when it asks.
 		{name: "a group call refused on its ceiling leaves the line", quota: 100_000, ceiling: 40_000, calls: 4, groupBound: 120 * time.Second, served: tokensTime(3*groupCall+answererCall-100_000, 100_000)},
 	} {
 		t.Run(row.name, func(t *testing.T) {

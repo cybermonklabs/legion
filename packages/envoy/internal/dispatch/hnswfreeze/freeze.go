@@ -88,8 +88,6 @@ const Population = `c.relkind in ('r', 'm') and c.relpersistence <> 't' and exis
 		where i.indrelid = c.oid and am.amname = 'hnsw'
 	)`
 
-// catalog is deliberately executed every pass. EXISTS deduplicates heaps with several indexes,
-// without assuming that any particular embeddings table exists.
 const catalog = `select c.oid, n.nspname, c.relname,
 	pg_catalog.format('%I.%I', n.nspname, c.relname), pg_catalog.age(c.relfrozenxid)::bigint
 	from pg_catalog.pg_class c
@@ -101,12 +99,9 @@ const catalog = `select c.oid, n.nspname, c.relname,
 func (w *Worker) Pass(ctx context.Context) {
 	var report string
 	var target string
-	// Pool.Config already returns a deep copy, including this connection configuration.
 	config := w.Pool.Config().ConnConfig
 	config.RuntimeParams["application_name"] = ApplicationName
 	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
-		// PostgreSQL reports the heap and TOAST separately. Keep only this exact heap's
-		// summary, not the last notice, nor a relation that merely shares a suffix.
 		if target != "" && strings.HasPrefix(notice.Message, "finished vacuuming \""+target+"\": index scans: ") {
 			report = notice.Message
 		}
@@ -122,9 +117,6 @@ func (w *Worker) Pass(ctx context.Context) {
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), connectionTimeout)
 		defer cancel()
-		// Never send an unlock after cancellation or an error. A cancelled statement makes pgx
-		// send a CancelRequest for this backend, but a VACUUM that took its lock before that
-		// cancel arrived goes on working, and it must keep the work lock until its backend exits.
 		if ordinary && ctx.Err() == nil {
 			var unlocked bool
 			if err := conn.QueryRow(cleanup, `select pg_advisory_unlock($1, 0)`, WorkNamespace).Scan(&unlocked); err != nil {
@@ -192,9 +184,6 @@ func (w *Worker) Pass(ctx context.Context) {
 				outcome = "lock_not_taken"
 			}
 			w.log().Warn("dispatch: HNSW freeze", append(fields, "outcome", outcome, "error", err)...)
-			// Server refusals leave this session usable. If it was lost, each later
-			// candidate still gets its connection error rather than disappearing from
-			// the pass's account, and after cancellation each gets the context's error.
 			continue
 		}
 		heap, err := parseReport(report)
@@ -215,7 +204,7 @@ func (w *Worker) Pass(ctx context.Context) {
 		encoded, err := json.Marshal(tables)
 		if err != nil {
 			panic(err)
-		} // table contains only strings and integers.
+		}
 		w.log().Info("dispatch: HNSW freeze inventory", "threshold", threshold, "tables", string(encoded))
 		w.inventoried = true
 	}
@@ -226,15 +215,7 @@ type frozen struct {
 	age int64
 }
 
-// vacuum scopes the session's three timeouts to the one VACUUM, outside an explicit transaction.
-// From PostgreSQL 17, transaction_timeout also bounds a single statement's implicit transaction
-// and ends the session when it fires, so a role or database default shorter than a VACUUM would
-// end every long freeze; PostgreSQL 16 has no such setting to clear or give back (pgmigrate's
-// indexBuildSettings clears it the same way). Catalog reads before and after the VACUUM keep the
-// connection's original timeouts.
 func vacuum(ctx context.Context, conn *pgx.Conn, t table) (result frozen, err error) {
-	// After a shutdown cut an earlier VACUUM short, pgx has closed the connection. A table
-	// reached after that reports the shutdown's own error rather than the closed connection's.
 	if err = ctx.Err(); err != nil {
 		return
 	}
@@ -264,8 +245,6 @@ func vacuum(ctx context.Context, conn *pgx.Conn, t table) (result frozen, err er
 	cancel()
 	if restored != nil {
 		err = errors.Join(err, fmt.Errorf("restore VACUUM timeouts: %w", restored))
-		// No following read may inherit the VACUUM's unlimited statement and transaction timeouts.
-		// This connection can no longer serve the pass; close without unlocking.
 		cleanup, cancel := context.WithTimeout(context.Background(), connectionTimeout)
 		err = errors.Join(err, conn.Close(cleanup))
 		cancel()
@@ -298,8 +277,6 @@ func parseReport(raw string) (heapReport, error) {
 	report.cutoff = cutoff[1]
 	report.cutoffAge, _ = strconv.ParseInt(cutoff[2], 10, 64)
 	report.scans, _ = strconv.ParseInt(scans[1], 10, 64)
-	// A successful second freeze under the same old snapshot need not advance
-	// relfrozenxid and PostgreSQL then omits this line. The catalog is authoritative.
 	if value := reportedPattern.FindStringSubmatch(raw); value != nil {
 		report.reported = value[1]
 	}

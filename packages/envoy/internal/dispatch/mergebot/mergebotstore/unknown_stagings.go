@@ -13,8 +13,6 @@ type stagingQuerier interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }
 
-// These expressions match the exact-head partial indexes. Each authority lookup
-// reads at most three rows, independent of the repository's retained history.
 const stagingHoldMatch = `select base_sha from merge_bot_stagings
  where repo=$1 and verdict='unknown'
  and jsonb_path_query_array(members,'$[*].number')=to_jsonb($2::int[])
@@ -51,7 +49,6 @@ func stagingHeadKeys(members []mergebot.Member) ([]int, []string) {
 	return numbers, heads
 }
 
-// storedStagingHeadKeys are the numbers and heads of staging id's members, as its row keeps them.
 func storedStagingHeadKeys(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID) ([]int, []string, error) {
 	var numbers []int
 	var heads []string

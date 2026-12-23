@@ -10,28 +10,17 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// beforeAskBlocks is the last migration before an ask's parts are blocks, the highest numbered
-// one the set holds (0161_delivery_run_warnings): 20261101143211_ask_blocks and
-// 20261101143212_asks_block_parts_trigger are timestamped, so they sort after every number and
-// apply after it. askBlockTables is 20261101143211, which creates the tables 20261101143212
-// attaches its trigger to and seeds. No numbered migration can move beforeAskBlocks, since
-// migrationid closed Dispatch's numbered series at 161 and every migration written since takes a
-// timestamp. What moves it is a timestamped migration whose version sorts between 161 and
-// 20261101143211 merging later: beforeAskBlocks must name the version this pair applies
-// directly after, so these tests see the schema as it stands just before the pair.
 const (
 	beforeAskBlocks = 161
 	askBlockTables  = 20261101143211
 )
 
-// askBlockState is an ask's row of ask_block_state.
 type askBlockState struct {
 	found               bool
 	owedAt              *time.Time
 	revision, nextBlock int
 }
 
-// readAskBlockState reads an ask's state row: its owed_at, revision and next block id.
 func readAskBlockState(t *testing.T, store *Store, id string) askBlockState {
 	t.Helper()
 	var state askBlockState
@@ -77,8 +66,6 @@ func TestAnOlderBuildsWriteLeavesTheAskBlocksOwed(t *testing.T) {
 		t.Fatalf("an inserted ask: revision %d, next_block %d; want 0 and 1", state.revision, state.nextBlock)
 	}
 
-	// The index of a block-aware build settles it at revision 1 with the question and two option
-	// blocks minted, so next_block is 4.
 	indexed := func() {
 		t.Helper()
 		if _, err := store.Pool.Exec(ctx, `
@@ -87,8 +74,6 @@ func TestAnOlderBuildsWriteLeavesTheAskBlocksOwed(t *testing.T) {
 			t.Fatalf("index ask: %v", err)
 		}
 	}
-	// The trigger names three columns, so each is written on its own: the question, the options
-	// an answerer picks from, and the answer, whose part the answerer made.
 	for _, write := range []struct{ what, statement string }{
 		{"an edited question", `update asks set question = 'Which transport ships first?' where id = $1`},
 		{"edited options", `update asks set options = '[{"label":"REST"},{"label":"gRPC"}]'::jsonb where id = $1`},
@@ -111,8 +96,6 @@ func TestAnOlderBuildsWriteLeavesTheAskBlocksOwed(t *testing.T) {
 		t.Fatalf("raising an ask's urgency owed it again at %v, want only its question, options or answer to", *state.owedAt)
 	}
 
-	// A write to an ask already owed moves its owed_at, so a drain that read the earlier time
-	// leaves the row owed.
 	past := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	if _, err := store.Pool.Exec(ctx, `update ask_block_state set owed_at = $2 where ask_id = $1`, ask, past); err != nil {
 		t.Fatalf("age the owed ask: %v", err)
@@ -124,7 +107,6 @@ func TestAnOlderBuildsWriteLeavesTheAskBlocksOwed(t *testing.T) {
 		t.Fatalf("an owed ask edited again kept owed_at %v, want it moved past %v", *state.owedAt, past)
 	}
 
-	// A block-aware build opens the ask and indexes it in one transaction.
 	tx, err := store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)

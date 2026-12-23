@@ -83,7 +83,6 @@ func TestAConditionThatNegatesReadsTheOrderedScans(t *testing.T) {
 	if got := bm25ConditionCandidatesRead(t, plan); got != 0 {
 		t.Errorf("the read of a negation reads %v candidates of its words, want none", got)
 	}
-	// requireNoWords fails tb where plan ran the words function.
 	requireNoWords := func(tb testing.TB, name string, plan json.RawMessage) {
 		tb.Helper()
 		for _, node := range explaintest.Nodes(tb, plan) {
@@ -103,7 +102,6 @@ func TestAConditionThatNegatesReadsTheOrderedScans(t *testing.T) {
 	if drifted == read {
 		t.Fatalf("the read's gate holds no %q to drop the negation from:\n%s", bound, read)
 	}
-	// The control's gate and words both drop the negation's bound, so its gate reads the words.
 	unbounded := strings.Replace(drifted, "   where "+searchBM25ConditionBounded(must)+")", "   where true)", 1)
 	if unbounded == drifted {
 		t.Fatal("the read's candidates hold no bound the control knows, so the control plants nothing")
@@ -121,10 +119,6 @@ func TestAConditionThatNegatesReadsTheOrderedScans(t *testing.T) {
 		})
 }
 
-// requireTheReadsDepths holds read, a bm25 read on path, to depths: on the narrow path its words
-// function reads the condition's candidates to one past depths.candidates, its gate compares with
-// depths.candidates, and each kind's condition-first CTE ends at one past depths.cutoff and is
-// answered at depths.cutoff; on the wide path each kind's first depths.rescore rows are rescored.
 func requireTheReadsDepths(tb testing.TB, name, read string, path searchBM25Path, depths searchBM25Depths) {
 	tb.Helper()
 	if path == searchBM25Wide {
@@ -134,7 +128,6 @@ func requireTheReadsDepths(tb testing.TB, name, read string, path searchBM25Path
 		}
 		return
 	}
-	// limit is the limit that ends the CTE name, the first `limit N)` line after its header.
 	limit := func(name string) string {
 		got := regexp.MustCompile(`(?s)` + regexp.QuoteMeta(name) + ` as materialized \(.*?\n   limit (\d+)\)`).FindStringSubmatch(read)
 		if got == nil {

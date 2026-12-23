@@ -31,7 +31,6 @@ import (
 func TestTheSweepWaitsAtMostTwoMinutesBetweenSweeps(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		// draw fixes the jitter's draw for its bound; nil keeps the loop's own.
 		draw func(n time.Duration) time.Duration
 	}{
 		{"control_no_jitter", func(time.Duration) time.Duration { return 0 }},
@@ -57,7 +56,6 @@ func TestTheSweepWaitsAtMostTwoMinutesBetweenSweeps(t *testing.T) {
 					defer close(done)
 					(&redeliver.Sweeper{}).RunUnderLease(ctx, redeliver.Interval, gate)
 				}()
-				// Advance the bubble's clock to exercise the loop for twenty intervals.
 				synctest.Sleep(20 * redeliver.Interval)
 				cancel()
 				synctest.Wait()

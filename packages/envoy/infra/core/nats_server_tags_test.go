@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// privateProjectsTagLines are the two lines core renders after the callout's ping lines with
-// privateProjects: the server tag nats-server copies into each authorization request, which shows
-// that the hub was rendered private.
 const privateProjectsTagLines = "# this hub is rendered with privateProjects: nats-server names this tag in each authorization request it sends the auth service\n" +
 	`server_tags: ["envoy-private-projects"]` + "\n"
 
@@ -98,10 +95,6 @@ func TestTheServerTagReachesTheAuthorizationRequest(t *testing.T) {
 	}
 }
 
-// authorizationRequestTags starts nats-server in this process on the rendered text of an
-// authorization whose only user is the auth service's, with privateProjects as private, connects
-// a stub auth service (refuseEachClient) as that user, connects one client with a token, and
-// returns the server tags of the authorization request the server sent the service for it.
 func authorizationRequestTags(t *testing.T, private bool) jwt.TagList {
 	t.Helper()
 	serviceSeed, serviceKey := testnats.User(t)
@@ -159,13 +152,6 @@ func authorizationRequestTags(t *testing.T, private bool) jwt.TagList {
 	}
 }
 
-// refuseEachClient is the stub auth service: it opens each sealed authorization request, answers
-// it with a refusal signed by issuer and sealed to the server's xkey, and only once the answer is
-// sent hands the request's claims to requests, if it has room. Each failure goes to report, and no
-// claims follow it. So a test that has read the claims has also seen the stub's last report, and
-// the stub cannot report after the test has ended, which panics the test binary ("Log in goroutine
-// after … has completed"): the server's authorization timeout can end Connect before the stub
-// answers, and nats.go's Close does not wait for a running handler.
 func refuseEachClient(curve, issuer nkeys.KeyPair, requests chan<- *jwt.AuthorizationRequestClaims, report func(format string, args ...any)) natsgo.MsgHandler {
 	return func(m *natsgo.Msg) {
 		opened, err := curve.Open(m.Data, m.Header.Get("Nats-Server-Xkey"))
@@ -225,7 +211,6 @@ func TestTheStubHandsOverTheClaimsOnlyAfterItsAnswer(t *testing.T) {
 	require.Empty(t, requests, "the stub handed over the claims of a request it did not answer")
 }
 
-// newKeyPair is a key pair that create makes, and its public key.
 func newKeyPair(t *testing.T, create func() (nkeys.KeyPair, error)) (nkeys.KeyPair, string) {
 	t.Helper()
 	pair, err := create()
@@ -235,10 +220,6 @@ func newKeyPair(t *testing.T, create func() (nkeys.KeyPair, error)) (nkeys.KeyPa
 	return pair, key
 }
 
-// unboundAuthorizationRequest is an authorization request as nats-server sends it for a client
-// presenting token, signed by a server key of its own and sealed to the callout's xkey curveKey,
-// in a message bound to no subscription: a handler opens, decodes and answers it as a live one,
-// but nats.go's Msg.Respond refuses its answer with ErrMsgNotBound.
 func unboundAuthorizationRequest(t *testing.T, issuerKey, curveKey, token string) *natsgo.Msg {
 	t.Helper()
 	server, serverKey := newKeyPair(t, nkeys.CreateServer)

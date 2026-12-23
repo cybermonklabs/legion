@@ -21,9 +21,6 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
-// newFixture writes two projects, OPEN (public) and SHUT (private), each with issues: OPEN-1 with a
-// stage comment and a hand-off that names what it waits for, OPEN-2 with only its filing and its
-// move into done, and SHUT-1 with a hand-off; and a run of a Legion step of OPEN-1.
 func newFixture(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
@@ -71,10 +68,8 @@ func newFixture(t *testing.T) *store.Store {
 	return database
 }
 
-// openHandoff is the id of OPEN-1's hand-off, which its handoff.recorded event names.
 const openHandoff = "3f1d6a52-8f6e-4b39-a1c3-5b2d7e0c9a41"
 
-// The ids of the rows tests add to the fixture.
 const (
 	daemonHandoff   = "9c2e4f60-1a3b-4c5d-8e7f-0a1b2c3d4e5f"
 	lateHandoff     = "4b5c6d7e-8f90-4a1b-9c2d-3e4f5a6b7c8d"
@@ -85,7 +80,6 @@ const (
 	editedMessage   = "3c4d5e6f-7081-4b92-8c3d-4e5f60718293"
 )
 
-// seed runs each statement on database, to add rows to the fixture.
 func seed(t *testing.T, database *store.Store, statements ...string) {
 	t.Helper()
 	for _, statement := range statements {
@@ -95,8 +89,6 @@ func seed(t *testing.T, database *store.Store, statements ...string) {
 	}
 }
 
-// putStep writes a run of a planner step of issue, of session, started at started, the write made
-// at written.
 func putStep(t *testing.T, database *store.Store, issue, session string, started, written time.Time) {
 	t.Helper()
 	ctx := context.Background()
@@ -117,7 +109,6 @@ func putStep(t *testing.T, database *store.Store, issue, session string, started
 	}
 }
 
-// line is one line Write wrote, with the members the tests read.
 type line struct {
 	Record     string `json:"record"`
 	ID         any    `json:"id"`

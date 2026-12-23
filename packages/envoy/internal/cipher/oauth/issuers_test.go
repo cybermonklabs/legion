@@ -52,8 +52,6 @@ func podTokenOfIssuer(t *testing.T, issuer *oidctest.Issuer, signer *oidctest.Ke
 func TestTheExchangeChecksEachPodTokenByTheClusterItNames(t *testing.T) {
 	t.Parallel()
 	away, down, keyless, stranger := oidctest.New(t), oidctest.New(t), oidctest.New(t), oidctest.New(t)
-	// One key id across away and stranger, so the forged token below names a key away publishes
-	// and only the key itself is wrong.
 	awayKey, downKey, keylessKey, strangerKey := away.PublishKey(t, "cluster-key"), down.PublishKey(t, "down-key"), keyless.PublishKey(t, "keyless-key"), stranger.PublishKey(t, "cluster-key")
 	down.FailDiscovery(http.StatusServiceUnavailable)
 	keyless.FailKeys(http.StatusServiceUnavailable)
@@ -98,9 +96,6 @@ func TestTheExchangeChecksEachPodTokenByTheClusterItNames(t *testing.T) {
 		refused(t, status, body, readAccount)
 	})
 	t.Run("a token naming the second issuer and signed with another issuer's key is refused", func(t *testing.T) {
-		// Refused in the library's words for a token it could not verify, not as a token of an
-		// issuer the exchange does not take: the key it was checked against is the second
-		// issuer's.
 		status, body := f.exchange(t, exchangeForm(podTokenOfIssuer(t, away, strangerKey, account, "pod-uid-away"), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key)
 		refused(t, status, body, "Unable to parse the JSON web token")
 	})

@@ -1,8 +1,5 @@
 package delivery
 
-// The merge window's refresh between complete passes (WindowReconcile.Refresh): what a failed,
-// fenced or differently spelled read leaves, and that one lane's failure leaves the other to run.
-
 import (
 	"context"
 	"errors"
@@ -25,8 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// windowKeyedCI is a fake of the listener's CI record bucket that keys each record as the bucket
-// does (cistore.Key), so a read under another spelling of the repository finds nothing.
 type windowKeyedCI map[string]cistore.State
 
 func (c windowKeyedCI) Head(_ context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
@@ -232,7 +227,6 @@ func TestARefusedQueueReadLeavesTheApprovalReadToRun(t *testing.T) {
 	}
 }
 
-// windowReviewsUnread is whether repo#number's facts row names its reviews unread.
 func windowReviewsUnread(t *testing.T, r *WindowReconcile, repo string, number int) bool {
 	t.Helper()
 	var unread bool
@@ -390,7 +384,6 @@ func TestAFencedNullDirectReadAsksForAnotherRefresh(t *testing.T) {
 	}
 }
 
-// windowReconcileLeaseOf is the reconcile lease's own pool, as the server reserves it.
 func windowReconcileLeaseOf(t *testing.T, r *WindowReconcile) duty.Leases {
 	t.Helper()
 	leases, err := r.pool.Leases()
@@ -404,7 +397,6 @@ func windowReconcileLeaseOf(t *testing.T, r *WindowReconcile) duty.Leases {
 	return lease
 }
 
-// windowPassesRead is how many repositories a complete pass has recorded.
 func windowPassesRead(t *testing.T, r *WindowReconcile) int {
 	t.Helper()
 	var n int
@@ -414,20 +406,11 @@ func windowPassesRead(t *testing.T, r *WindowReconcile) int {
 	return n
 }
 
-// windowRunLoop is a Run of a window reconcile on a fake clock only the row moves
-// (WindowReconcile.clock), which stands at windowTestStart as Run begins, so Run's first due is
-// that moment. It keeps, in order, each wait Run's woken loop reports it is about to make
-// (WindowReconcile.waiting, duty.WokenLoop.Waiting): the moment the loop's one timer is armed for,
-// which the loop arms before it reports, so a move of the fake to that moment fires it. A report
-// comes once the attempt before it has returned, so what that attempt wrote is in place when the
-// row reads the report.
 type windowRunLoop struct {
 	clock *clocktest.Fake
 	waits testwait.Stream[time.Time]
 }
 
-// startWindowRun runs r's Run on the reconcile lease's own pool (windowReconcileLeaseOf) and wake,
-// on a fake clock at windowTestStart, until the row ends, and returns the run.
 func startWindowRun(t *testing.T, r *WindowReconcile, wake <-chan struct{}) *windowRunLoop {
 	t.Helper()
 	leases := windowReconcileLeaseOf(t, r)
@@ -447,21 +430,6 @@ func startWindowRun(t *testing.T, r *WindowReconcile, wake <-chan struct{}) *win
 	return run
 }
 
-// startWokenWindowRun is startWindowRun woken by a pglisten.Hub on MergeWindowRefreshChannel over
-// r's pool, both run until the row ends, for a row whose change notifies that channel. The hub
-// signals its wake once its LISTEN succeeds, and nothing notifies the channel before Run starts,
-// so the helper takes that signal itself before it starts Run: left to the loop, it would ask for
-// a refresh of its own, whose gap a row would take for its change's. It returns once the boot
-// pass's complete read is recorded (ReadWindow's Repository.ReadAt) and the loop, its boot
-// attempt returned, reports its wait for the next period (windowTestSecondDue); any other wait
-// there fails the row. That report alone does not show that no wake is owed, since the loop
-// reports a timed wait before it takes a wake already sent (duty.WokenLoop.Waiting). None is:
-// the hub's own was taken, and the boot pass of a row that uses this notifies the channel nowhere:
-// no queued pull request or queue request, no due link read and no unconfirmed approval stands at
-// its start (writePull, headRow, readLinkedHeads, notifyFencedReviewRead). So each
-// gap the loop waits after that is one a notification sent after that asks for. It returns the
-// run, the boot pass's ReadAt, and a reader of the repository's ReadAt, false while none is
-// recorded.
 func startWokenWindowRun(t *testing.T, r *WindowReconcile) (*windowRunLoop, time.Time, func() (time.Time, bool)) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -492,16 +460,11 @@ func startWokenWindowRun(t *testing.T, r *WindowReconcile) (*windowRunLoop, time
 	return run, boot, readAt
 }
 
-// next waits for the loop's next wait for a moment ahead of the fake's present, and returns that
-// moment. A wait for a moment the fake has already reached is passed over: its timer fired as it
-// was armed, as the boot attempt's does.
 func (run *windowRunLoop) next(t *testing.T, what string) time.Time {
 	t.Helper()
 	return testwait.Next(t, what, &run.waits, func(at time.Time) bool { return at.After(run.clock.Now()) })
 }
 
-// nextGap is next for a wait before Run's second due (windowTestSecondDue), a wake's gap or a
-// retry: the waits for that due, which the loop reports while no wake is owed, are passed over.
 func (run *windowRunLoop) nextGap(t *testing.T, what string) time.Time {
 	t.Helper()
 	return testwait.Next(t, what, &run.waits, func(at time.Time) bool { return at.After(run.clock.Now()) && at.Before(windowTestSecondDue) })
@@ -572,8 +535,6 @@ func TestAPeriodAnotherProcessServedRunsThePendingRefreshWithoutAPass(t *testing
 	}
 }
 
-// windowFirstBackend hands on pids, once, the backend of the first statement naming table on the
-// pool it traces (storetest.Traced): the one connection the call under test waits on.
 type windowFirstBackend struct {
 	table string
 	pids  chan uint32
@@ -714,14 +675,13 @@ func TestAMarkAnEventFencesWhileItWaitsOnTheRowAsksForOneRefresh(t *testing.T) {
 	confirmed := func(t *testing.T, r *WindowReconcile) {
 		t.Helper()
 		recordWindowPayload(t, t.Context(), r.pool, map[string]any{"kind": "pr", "action": "opened", "number": "7", "head_sha": "head-7", "base_ref": "main", "draft": "false"})
-		// The writers-only read's standing approval.
 		seedWriterApproval(t, t.Context(), r.pool, 7, "alice", "head-7")
 	}
 	for _, row := range []struct {
 		name                    string
 		seed                    func(t *testing.T, r *WindowReconcile)
-		held                    bool // an event holds a newer version of #7's row while the mark runs
-		touch                   bool // the held event moves updated_at through writeWindowFacts's touch arm
+		held                    bool
+		touch                   bool
 		wakes                   int
 		factsRow, reviewsUnread bool
 	}{
@@ -788,8 +748,6 @@ func TestAMarkAnEventFencesWhileItWaitsOnTheRowAsksForOneRefresh(t *testing.T) {
 				go func() {
 					_, err := writeWindowFacts(t.Context(), events, "acme/widgets", 7, "head-7", row.touch, func(tx pgx.Tx) (bool, error) {
 						if !row.touch {
-							// Stamp after the row lock, as a pull request event or submitted
-							// review does.
 							if _, err := tx.Exec(t.Context(), `
 								with stamp as materialized (select clock_timestamp() as written_at)
 								update pull_request_window_facts f
@@ -841,10 +799,6 @@ func TestAMarkAnEventFencesWhileItWaitsOnTheRowAsksForOneRefresh(t *testing.T) {
 	}
 }
 
-// windowDueQueryFault is a pgx tracer on a reconcile's real store (storetest.Traced) that sees each
-// due query of a refresh, the statement that selects a repository's queue move and unconfirmed
-// approvals (Refresh), keeps the repository each names in order, and runs repo's on the context
-// fault answers.
 type windowDueQueryFault struct {
 	repo  string
 	fault func(context.Context) context.Context
@@ -868,16 +822,12 @@ func (f *windowDueQueryFault) TraceQueryStart(ctx context.Context, _ *pgx.Conn, 
 
 func (*windowDueQueryFault) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// repositories is every repository whose due query f saw, in order.
 func (f *windowDueQueryFault) repositories() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.asked)
 }
 
-// windowTwoRepositoryApprovals is a reconcile of acme/widgets and acme/gadgets, each with an
-// approval of alice's no writers-only read has answered, #7 and #8, which GitHub's direct read
-// answers.
 func windowTwoRepositoryApprovals(t *testing.T) (*WindowReconcile, *windowTestGitHub) {
 	t.Helper()
 	repos := []string{"acme/widgets", "acme/gadgets"}
@@ -893,8 +843,6 @@ func windowTwoRepositoryApprovals(t *testing.T) (*WindowReconcile, *windowTestGi
 	return r, fake
 }
 
-// windowWriterApproved is whether repo#number holds reviewer's approval as a writers-only read
-// returned it.
 func windowWriterApproved(t *testing.T, r *WindowReconcile, repo string, number int, reviewer string) bool {
 	t.Helper()
 	var approved bool

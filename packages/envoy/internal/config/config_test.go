@@ -110,8 +110,6 @@ func TestLoadReadsTheListenerRole(t *testing.T) {
 		{role: "", maxAge: "24h", host: false},
 		{role: "Host", refused: []string{"ENVOY_LISTENER_ROLE", `"Host"`}},
 		{role: "hub", refused: []string{"ENVOY_LISTENER_ROLE", `"hub"`}},
-		// The role is read as exactly as the mode: a padded value, or one of spaces alone, is no role
-		// a deployment wrote on purpose.
 		{role: " host", refused: []string{"ENVOY_LISTENER_ROLE", `" host"`}},
 		{role: "host\n", refused: []string{"ENVOY_LISTENER_ROLE", `"host\n"`}},
 		{role: " ", refused: []string{"ENVOY_LISTENER_ROLE", `" "`}},
@@ -143,8 +141,6 @@ func TestLoadReadsTheListenerRole(t *testing.T) {
 	}
 }
 
-// listeningDescriptor opens a listening loopback socket and returns its descriptor number and
-// address, for ENVOY_LISTEN_FD to name in this process.
 func listeningDescriptor(t *testing.T) (string, *net.TCPAddr) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -257,8 +253,6 @@ func TestLoadRefusesAllowedHostsWithAPortSchemeOrPath(t *testing.T) {
 	}
 }
 
-// loadWith runs Load with ENVOY_NATS_REPLICAS, ENVOY_STREAM_MAX_BYTES and ENVOY_SESSION_MAX_AGE
-// as values says: a variable values lacks is unset.
 func loadWith(t *testing.T, values map[string]string) (Service, error) {
 	t.Helper()
 	t.Setenv("ENVOY_MACHINE_ID", "test-machine")
@@ -267,8 +261,6 @@ func loadWith(t *testing.T, values map[string]string) (Service, error) {
 		if value, ok := values[name]; ok {
 			t.Setenv(name, value)
 		} else {
-			// fixtureenv.Unset leaves the variable unset for this test and has Go put the value
-			// the process held back after it.
 			fixtureenv.Unset(t, name)
 		}
 	}

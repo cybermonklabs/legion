@@ -22,12 +22,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// testPrint runs print over the fixtures of testdata/compare: it writes the current approved
-// document of each node it is named, and of each check of a statement it is named, into the files
-// of a directory, byte for byte as the files of the fixture hold them. A print of each current
-// node passes the comparison, and the same files with one word more fail it on that statement
-// (v-two-specs: "A change copies the text that Dispatch prints for an approved statement and its
-// checks, and it passes the comparison. The same text with one word changed fails it").
 func testPrint(t *testing.T, binary string) {
 	t.Run("print writes a statement and its two checks as the files hold them", func(t *testing.T) {
 		t.Parallel()
@@ -169,7 +163,6 @@ func TestPrintedFilesPassTheComparison(t *testing.T) {
 	})
 	expect(t, runBinary(t, binary, "", "compare", "--dir", dir, "--approved", approved), result{stdout: passLine(dir, "3 of 3")})
 
-	// The first control: the statements only.
 	only := t.TempDir()
 	args := []string{"print", "--approved", approved, "--dir", only}
 	for _, id := range statements {
@@ -196,7 +189,6 @@ func TestPrintedFilesPassTheComparison(t *testing.T) {
 		stderr: "spec-check: " + only + noList + "spec-check: " + filepath.Join(only, "acme-keeps-each-order.yaml") + ":30: " + missing + "\n",
 	})
 
-	// The second control: one word more in the text of a statement.
 	file := filepath.Join(dir, "acme-keeps-each-order.yaml")
 	replaceIn(t, file, "  - ACME keeps each stored order after the order service starts again.\n", "  - ACME keeps each stored paid order after the order service starts again.\n")
 	expect(t, runBinary(t, binary, "", "compare", "--dir", dir, "--approved", approved), result{
@@ -459,7 +451,6 @@ func TestPrintWritesNothingWhenOneFileCannotBeWritten(t *testing.T) {
 	if err := os.Mkdir(components, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// entries is each entry of dir by name: a file's text, or "directory".
 	entries := func() map[string]string {
 		all := map[string]string{}
 		list, err := os.ReadDir(dir)
@@ -512,7 +503,6 @@ func TestPrintWritesNothingWhenOneFileCannotBeWritten(t *testing.T) {
 // the binary's own print.
 func TestPrintRunsOneAtATimeOnADirectory(t *testing.T) {
 	t.Parallel()
-	// term is the document of the term id: 500 lines, about 12 KB.
 	term := func(id string) string {
 		var b strings.Builder
 		b.WriteString("---\ntype: term\nid: " + id + "\nname: term " + id + "\ndefinition:\n")
@@ -588,7 +578,6 @@ func TestPrintRunsOneAtATimeOnADirectory(t *testing.T) {
 	})
 }
 
-// readApprovedFile reads the approved spec at path.
 func readApprovedFile(t *testing.T, path string) specgraph.Approved {
 	t.Helper()
 	f, err := os.Open(path)
@@ -603,7 +592,6 @@ func readApprovedFile(t *testing.T, path string) specgraph.Approved {
 	return a
 }
 
-// readTexts is the text of each file directly in dir, by name.
 func readTexts(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	texts := map[string]string{}
@@ -613,8 +601,6 @@ func readTexts(t *testing.T, dir string) map[string]string {
 	return texts
 }
 
-// splitDocuments is each document of text, a spec file: the text from each line that is exactly
-// "---" to the next.
 func splitDocuments(text string) []string {
 	var documents []string
 	for line := range strings.Lines(text) {
@@ -626,7 +612,6 @@ func splitDocuments(text string) []string {
 	return documents
 }
 
-// printed is the spec file of nodes: the document that Print writes for each, in order.
 func printed(t *testing.T, nodes ...specgraph.Node) []byte {
 	t.Helper()
 	var b strings.Builder
@@ -640,9 +625,6 @@ func printed(t *testing.T, nodes ...specgraph.Node) []byte {
 	return []byte(b.String())
 }
 
-// yamlNodes is the data of each document of files, in name order, as yaml.v3 reads it and as JSON
-// writes it, by the id that it holds: the nodes of a directory as the YAML library counts them,
-// with no reader of specgraph. A file whose reading stops at a fault gives the documents before it.
 func yamlNodes(t *testing.T, files map[string][]byte) map[string][]string {
 	t.Helper()
 	nodes := map[string][]string{}
@@ -651,7 +633,7 @@ func yamlNodes(t *testing.T, files map[string][]byte) map[string][]string {
 		for {
 			var data any
 			if decoder.Decode(&data) != nil {
-				break // the end of the file, or a fault that stops the reading
+				break
 			}
 			js, err := json.Marshal(data)
 			if err != nil {

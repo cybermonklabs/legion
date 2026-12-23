@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
-// leaseBoundWrites is the stand-in's writes refusing a call whose context ended, as GitHub's client
-// and pgx do: the window lease's context (LeasedPass, one minute) ends whatever the step is doing.
 type leaseBoundWrites struct{ *landingGitHub }
 
 func (w leaseBoundWrites) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error) {
@@ -34,8 +32,6 @@ func (w leaseBoundWrites) SquashMerge(ctx context.Context, repo string, number i
 // success on runs to its merge or its reset on a context of its own, and the bot starts no unit
 // with less than a unit's time of the lease left.
 func TestMergeBotJustInTimeCheckLeavesNoSuccessWhenTheLeaseEnds(t *testing.T) {
-	// cutAfterSuccess runs each landing step under a lease whose context ends right after the
-	// bot's first merge-bot success of the step went out.
 	cutAfterSuccess := func(r *stagingRig, g *landingGitHub) {
 		lease := r.b.WindowLease
 		r.b.WindowLease = func(ctx context.Context, fn func(context.Context) error) (bool, error) {

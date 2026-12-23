@@ -115,9 +115,6 @@ func TestGraphEdgesUnionsMentionsWithEveryStructuralRelation(t *testing.T) {
 		t.Fatalf("graph_edges = %#v\nwant %#v", got, want)
 	}
 
-	// With sequential scans disabled the planner still falls back to one when no index can
-	// serve an arm, so a plan free of them proves every arm of the view has the index 0032
-	// gives it for the predicates the read API pushes down.
 	for name, query := range map[string]string{
 		"to artifact":            `select * from graph_edges where to_kind = 'artifact' and to_id = 'CORE-1/spec'`,
 		"to issue":               `select * from graph_edges where to_kind = 'issue' and to_id = 'CORE-1'`,
@@ -317,8 +314,6 @@ func TestBlockRefListedFindsItsTargetByTheNodeIDIndex(t *testing.T) {
 	}
 }
 
-// explainWithoutSeqScan explains query with sequential scans off, after running each setup
-// statement in the same transaction.
 func explainWithoutSeqScan(t *testing.T, store *Store, query string, setup ...string) string {
 	t.Helper()
 	ctx := context.Background()

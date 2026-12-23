@@ -332,7 +332,6 @@ func TestRepositoryLookupRequiresMatchingAuthority(t *testing.T) {
 	wrongSNI := rr.client(rr.password)
 	tlsConfig := wrongSNI.Transport.(*http.Transport).TLSClientConfig
 	tlsConfig.ServerName = "other.example.org"
-	// The fixture must reach the proxy's HTTP decision even with the deliberately wrong TLS name.
 	tlsConfig.InsecureSkipVerify = true
 	answer, body = rr.do(wrongSNI, http.MethodGet, "https://"+boundHost+path, "", "Authorization", "token "+held)
 	checkRefused(t, rr.rig, "bad SNI", answer, body, http.StatusForbidden, codeNotAllowed, "sni mismatch")

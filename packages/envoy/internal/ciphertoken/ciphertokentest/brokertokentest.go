@@ -41,8 +41,6 @@ import (
 // token is, counts the introspections so a test can prove how many reached it, and keeps every
 // Authorization it was presented so a test can prove Dispatch authenticated as itself.
 type StubBroker struct {
-	// Server is the stub's own server. Its URL is the broker URL a verifier is built on, and a
-	// test closes it to prove what a broker that answers nothing is answered with.
 	Server *httptest.Server
 
 	mu      sync.Mutex
@@ -126,9 +124,6 @@ func (b *StubBroker) Bearers() []string {
 	return slices.Clone(b.bearers)
 }
 
-// capturedRequest answers the request the helper's DPoP transport signed instead of sending it:
-// its response carries that request, which http.Client.Do hands back unchanged, so each call's
-// answer holds its own request and calls made at once never share one.
 type capturedRequest struct{}
 
 func (capturedRequest) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -191,9 +186,6 @@ func (c *Caller) Signed(t testing.TB, method, url, token string) *http.Request {
 	return response.Request
 }
 
-// narrowedAnswersFile is internal/ciphertoken/testdata/narrowed-answers.json, read once for the
-// test binary. It is found from this file's own path rather than from the process's working
-// directory, so the test of every package reads the one file, wherever its binary runs.
 var narrowedAnswersFile = sync.OnceValues(func() ([]byte, error) {
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
@@ -256,7 +248,6 @@ const (
 // reader asked. Every answer carries Metadata-Flavor: Google, without which
 // internal/googleidentity's access-token read takes what answered for no metadata server at all.
 type MetadataStand struct {
-	// Server is the stand's own server, whose host GCE_METADATA_HOST names.
 	Server *httptest.Server
 
 	mu    sync.Mutex
@@ -318,8 +309,6 @@ type IAMRequest struct {
 // mint; a status with a body, as Google answers a refusal; or a redirect — holds that answer back
 // while the test says to, and keeps every request it got.
 type IAMStand struct {
-	// Server is the stand's own server, whose URL is the origin a GoogleAccount's
-	// IAMCredentialsURL names.
 	Server *httptest.Server
 
 	mu       sync.Mutex
@@ -327,10 +316,8 @@ type IAMStand struct {
 	status   int
 	body     string
 	location string
-	// held, when it is not nil, holds each answer back until it is closed, holdFor has passed
-	// or the caller has gone, whichever comes first.
-	held    chan struct{}
-	holdFor time.Duration
+	held     chan struct{}
+	holdFor  time.Duration
 }
 
 // NewIAMStand serves the stand until the test ends, answering IAMIdentityToken.

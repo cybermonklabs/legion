@@ -106,8 +106,6 @@ func TestOnlyDispatchAndTheWebhookListenerHostPublishOnTheCILane(t *testing.T) {
 	requireSubscribeRefused(t, refusals["example-host-a"], contracts.CITopicPrefix+">")
 }
 
-// makeCIEventsStream makes, through js, the CI events stream as its row of topology.Declared()
-// declares it, on one replica and with a byte limit of 1 MiB, which a single test server takes.
 func makeCIEventsStream(t *testing.T, js natsgo.JetStreamContext) {
 	t.Helper()
 	for _, store := range topology.Declared() {
@@ -122,8 +120,6 @@ func makeCIEventsStream(t *testing.T, js natsgo.JetStreamContext) {
 	t.Fatalf("topology.Declared() holds no row of %s", topology.CIEventsStream)
 }
 
-// ciEventsBodies are the bodies the CI events stream holds, oldest first, as js reads them
-// (testnats.StoredMessages), and whether the read answered.
 func ciEventsBodies(js natsgo.JetStreamContext) ([]string, bool) {
 	stored, err := testnats.StoredMessages(js, topology.CIEventsStream)
 	if err != nil {
@@ -176,7 +172,6 @@ func TestTheRenderedHostUserCannotRepublishOntoTheCILane(t *testing.T) {
 	requirePublishRefused(t, hostRefusals, update)
 	require.NoError(t, hostConn.Publish(keys+"host", []byte("written-by-host")))
 	require.NoError(t, hostConn.Flush())
-	// A core publish is stored after Flush returns, so the read waits for it.
 	testwait.Until(t, interests+" to hold the host's write, without which a republish would carry nothing", func() (struct{}, bool) {
 		_, err := admin.GetLastMsg(interests, keys+"host")
 		return struct{}{}, err == nil

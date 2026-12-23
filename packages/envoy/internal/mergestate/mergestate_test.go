@@ -15,7 +15,6 @@ import (
 
 var testPR = PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "6058"}
 
-// staticSubscribers answers one pull request's sessions.
 type staticSubscribers map[PullRequest][]string
 
 func (s staticSubscribers) Sessions(p PullRequest) []string { return s[p] }

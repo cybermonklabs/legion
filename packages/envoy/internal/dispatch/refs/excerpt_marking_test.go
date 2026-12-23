@@ -19,24 +19,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The tests of this file hold the writers that owe a mention's excerpt (MarkStaleExcerpts,
-// ClearExcerpts) to what main's statements (excerpt_oracle_test.go) owe: the marking owes a
-// document's stale rows only where its freshness is behind too, and owes them as main's single
-// update does, without reading refs whole; a version too large to cut owes its rows without writing
-// a row owed already, and still wakes the reconciliation; and that owe waits for a reconciliation
-// of the previous build writing one of its rows, as main's does.
-
-// markedDocument is a document of the marking's fixture, written straight into the tables under a
-// fixed id, so that two databases hold it under one id and in one id order: the issue it belongs
-// to ("" for a project document), whether its artifact is gone with its versions and its mention
-// rows are left behind, as a removal by the previous build leaves them, and its state.
 type markedDocument struct {
 	id, issue string
 	gone      bool
 	state     excerptState
 }
 
-// owner is the document's owner, as docs' lockArtifactOwner takes it: its issue where it has one.
 func (d markedDocument) owner() store.Owner {
 	if d.issue != "" {
 		return store.IssueOwner(d.issue)
@@ -44,19 +32,14 @@ func (d markedDocument) owner() store.Owner {
 	return store.ArtifactOwner(d.id)
 }
 
-// markedID is the fixed id of the fixture's n-th document; ids order as n does.
 func markedID(n int) string {
 	return fmt.Sprintf("00000000-0000-4000-8000-%012x", n)
 }
 
-// cutRow is the mention row of target a fixture writes stamped at version: its block b-target and
-// the text "the cut of target".
 func cutRow(version int, target string) excerptRow {
 	return excerptRow{target, stampedExcerpt{version: version, block: "b-" + target, text: "the cut of " + target}}
 }
 
-// createMarkingProject commits project CORE and its issue CORE-50, which the fixture's issue
-// documents belong to.
 func createMarkingProject(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -71,7 +54,6 @@ func createMarkingProject(t *testing.T, database *store.Store) {
 	})
 }
 
-// writeMarkedDocuments commits documents into database, in one transaction.
 func writeMarkedDocuments(t *testing.T, database *store.Store, documents ...markedDocument) {
 	t.Helper()
 	ctx := context.Background()
@@ -90,7 +72,6 @@ func writeMarkedDocuments(t *testing.T, database *store.Store, documents ...mark
 	})
 }
 
-// owedMentions is every mention row of refs owed an excerpt, as "document -> target", sorted.
 func owedMentions(t *testing.T, q store.Queryer) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
@@ -106,8 +87,6 @@ func owedMentions(t *testing.T, q store.Queryer) []string {
 	return owed
 }
 
-// freshnessRows is every row of reference_excerpt_freshness, by document, as its version and its
-// xmin, which every write of the row moves.
 func freshnessRows(t *testing.T, q store.Queryer) map[string]string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
@@ -130,8 +109,6 @@ func freshnessRows(t *testing.T, q store.Queryer) map[string]string {
 	return read
 }
 
-// storedExcerptsOf is what StoredExcerpts, or main's where mains is set, serves of target for a
-// reader who sees all.
 func storedExcerptsOf(t *testing.T, q store.Queryer, mains bool, target string) map[string]model.GraphExcerpt {
 	t.Helper()
 	read := StoredExcerpts
@@ -145,11 +122,6 @@ func storedExcerptsOf(t *testing.T, q store.Queryer, mains bool, target string) 
 	return stored
 }
 
-// requireRefsReadThroughItsKey fails the test for each read of plan that no index condition keys,
-// a sequential scan among them, and for each read of refs through another index than refs_pkey or
-// through refs_pkey keyed by less than (from_kind, from_id): the marking's statements read refs
-// only through its key, one document's mentions at a time, never every mention. A plan that reads
-// refs through no index proves nothing, and fails too.
 func requireRefsReadThroughItsKey(t *testing.T, subject string, plan json.RawMessage) {
 	t.Helper()
 	for _, unkeyed := range explaintest.ScansWithoutIndexCond(t, plan) {
@@ -225,7 +197,6 @@ func TestTheMarkingOwesWhatMainOwesAndReadsNoRefsScan(t *testing.T) {
 		writeMarkedDocuments(t, database, documents...)
 	}
 
-	// The plans, read before the marking, while the documents are stale.
 	tx, err := ours.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the plans' transaction: %v", err)
@@ -245,7 +216,6 @@ func TestTheMarkingOwesWhatMainOwesAndReadsNoRefsScan(t *testing.T) {
 	requireRefsReadThroughItsKey(t, "a document's marking, under bound values", explaintest.AnalyzedPlanUnder(t, ctx, ours.Pool,
 		markStaleDocumentStatement, []string{seqScansOff}, behind.id))
 
-	// Main's statement on the twin, read before and after it.
 	mainsBefore := storedExcerptsOf(t, twin.Pool, true, cited)
 	mainsCount, err := mainMarkStaleExcerpts(ctx, twin.Pool)
 	if err != nil {
@@ -321,15 +291,12 @@ func TestTheMarkingOwesWhatMainOwesAndReadsNoRefsScan(t *testing.T) {
 	if got, want := owedMentions(t, ours.Pool), owedMentions(t, twin.Pool); !slices.Equal(got, want) {
 		t.Errorf("after the marking the owed mentions are %v; main's statement leaves %v owed on the twin", got, want)
 	}
-	// Nine documents are stale at batch size 2: five batches.
 	if batches != 5 || !mixed {
 		t.Errorf("the marking ran %d batches, and a read between two of them found some of %s's citing documents owed and others served: %t; want 5 batches and such a read", batches, cited, mixed)
 	}
 	if got := storedExcerptsOf(t, ours.Pool, false, cited); !maps.Equal(got, mainsAfter) {
 		t.Errorf("after the marking %s is answered with %v; main's answer after its update is %v", cited, got, mainsAfter)
 	}
-	// A document with a row owed or stamped below its latest version holds an owed row after the
-	// marking, and keeps the freshness it had; a later call lists it again.
 	var leftOwed []string
 	for _, document := range documents {
 		want := document.state.latest
@@ -347,7 +314,6 @@ func TestTheMarkingOwesWhatMainOwesAndReadsNoRefsScan(t *testing.T) {
 		requireFreshness(t, ours.Pool, "the marking", document.id, want)
 	}
 
-	// A document this build recorded, whose unchanged row keeps an older stamp, then a second call.
 	recorded := markedDocument{id: markedID(11), state: excerptState{latest: 3, freshness: 3, rows: []excerptRow{cutRow(1, "CORE-1"), cutRow(3, "CORE-2")}}}
 	for _, database := range []*store.Store{ours, twin} {
 		writeMarkedDocuments(t, database, recorded)
@@ -367,7 +333,6 @@ func TestTheMarkingOwesWhatMainOwesAndReadsNoRefsScan(t *testing.T) {
 		t.Errorf("main's statement over the recorded document owed %d mentions, %v; want its row stamped below its latest version, the cost after a rollback", mains, err)
 	}
 
-	// Version writes between two batches.
 	a := markedDocument{id: markedID(12), state: excerptState{latest: 2}}
 	b := markedDocument{id: markedID(13), state: excerptState{latest: 2}}
 	aText := cutOf(citingParts(1, nil, "A paragraph that cites nothing."), "")
@@ -607,7 +572,6 @@ func TestClearExcerptsWaitsForARecordInFlight(t *testing.T) {
 					t.Fatalf("begin main's reconciliation: %v", err)
 				}
 				defer func() { _ = reconciliation.Rollback(ctx) }()
-				// One row of main's single update at a time, in its order and under its guard.
 				reconcile := func(target Target) error {
 					_, err := reconciliation.Exec(ctx, `
 						update refs set excerpt_version = 2, excerpt_block_id = $4, excerpt_text = $5

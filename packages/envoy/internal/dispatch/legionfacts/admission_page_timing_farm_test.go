@@ -48,8 +48,6 @@ func TestAnAdmissionPagePassEndsWithin24Seconds(t *testing.T) {
 		if after := m.run.computedAt(t); !after.Equal(computed) {
 			failures = append(failures, fmt.Sprintf("%s: computed_at moved %s -> %s: this was a whole-project rebuild, not a narrow admission pass", name, computed, after))
 		}
-		// Each count uses that read's own traced arguments, never the stored open-row
-		// list or a guessed expansion of it. Both workflow counts are actual nodes.
 		counts := map[string]float64{}
 		for _, read := range reads {
 			if !slices.Contains([]string{"observations", "plans", "runs"}, read.name) {
@@ -101,8 +99,6 @@ func TestAnAdmissionPagePassEndsWithin24Seconds(t *testing.T) {
 			failures = append(failures, fmt.Sprintf("longest complete admission pass %s exceeds 24s", longest))
 		}
 	}
-	// EXPLAIN runs only after all five pass measurements, including on a small seed
-	// whose mandatory production-count gate is expected to fail.
 	m.filedFarmPlans(t, first)
 	for _, failure := range failures {
 		t.Error(failure)

@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// oracleInput is one string input of one child in the oracle.
 func oracleInput(t *testing.T, child, input string) string {
 	t.Helper()
 	data, err := os.ReadFile("testdata/oracle/dispatch.registrations.json")

@@ -29,9 +29,6 @@ func TestWriteTheListCorpusForABrowser(t *testing.T) {
 	corpus := listCorpusBuilt
 	corpus.hold(t)
 
-	// The fill recorded itself done in the database the server reads, so the server's listings
-	// take the stored membership from its first request (priorityMembersFilled), as a filled
-	// deployment's do.
 	ctx := context.Background()
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {

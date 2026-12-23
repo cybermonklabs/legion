@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// pathWorld is a fixture of three projects whose shares of search_items differ: BIG holds most of
-// them, MID about a fifth, and SMALL one issue, about a twentieth.
 func pathWorld(t *testing.T) *store.Store {
 	t.Helper()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -35,13 +33,10 @@ func pathWorld(t *testing.T) *store.Store {
 	return database
 }
 
-// pathSearch is a search of sextant of project, or of projects where it names them.
 func pathSearch(project string, projects ...string) searchParameters {
 	return searchParameters{text: "sextant", project: project, projects: projects, viewer: model.Viewer{All: true}}
 }
 
-// projectShares is each project's share of search_items as the statistics hold it
-// (searchBM25ProjectShares), which a failure prints.
 func projectShares(t *testing.T, database *store.Store) map[string]float64 {
 	t.Helper()
 	shares := map[string]float64{}

@@ -12,14 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// stampedLine is the INFO line a pass writes for each head it stamps from what its read of GitHub
-// answered (takeUpHead, stampAnswered), as an operator reads it.
 const stampedLine = "ci reconcile stamped a head from its read"
 
-// wantStampLines fails the test unless the passes logged exactly one stamp line (stampedLine) for
-// each pull request of the harness's repository that want names, with the answer want gives it,
-// and none for any other pull request. Each line is at INFO and names the head's repository, its
-// commit as its row holds it, and the deadline its row now holds, in RFC 3339 or `infinity`.
 func wantStampLines(t *testing.T, h *harness, want map[int64]string) {
 	t.Helper()
 	lines := h.lines(stampedLine)
@@ -172,8 +166,6 @@ func TestOnlyAHeadWhoseReadNamesItsPullRequestIsStamped(t *testing.T) {
 	h.github.setCheckSuites(gitHubRepository, fork.sha, forkSuite)
 	h.github.setCheckRuns(gitHubRepository, other.sha,
 		listsPulls(runAt(other, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"), gitHubRepository, 41))
-	// onRef is the head of pull's one suite, id, on ref and listing no pull request, and its one
-	// run in it, which GitHub's listing names by the suite's id alone.
 	onRef := func(pull fakePull, id int64, ref string) {
 		suite := atHead(gitHubRepository, pull.sha, checkSuite(id, "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z"))
 		suite["pull_requests"] = []any{}
@@ -382,9 +374,6 @@ func TestAHeadStampedFromItsReadIsNotReadAgainAfterARestart(t *testing.T) {
 	}
 }
 
-// markAnotherHead has the listener's webhook route write a marked record of a head no row holds
-// (head 990), so a pass runs beside a listener that marks records (readMarks, besideMarks) while
-// the test's own head keeps a record no webhook marked. No pass takes the marking head up.
 func (h *harness) markAnotherHead() {
 	h.t.Helper()
 	marking := head(990)
@@ -407,13 +396,11 @@ func TestAHeadWithAVerifyStopBeforeItsReadIsNotStampedFromIt(t *testing.T) {
 	h.github.setCheckSuites(gitHubRepository, headSHA)
 	h.github.setCheckRuns(gitHubRepository, headSHA,
 		listsPulls(checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z"), gitHubRepository, 7))
-	// The stop on a record no webhook marked, so a cleared stop leaves records that carry nothing.
 	unmarked := stopped
 	unmarked.Webhook = false
 	h.putProofRecord(unmarked)
 	h.markAnotherHead()
 	writer := h.interposeProofWriter()
-	// The passes run as later passes of the process, after its start read (readStart).
 	h.reconciler.startRead = true
 	var clears []bool
 	writer.afterClear = func(cleared bool) { clears = append(clears, cleared) }
@@ -454,8 +441,6 @@ func TestAHeadAVerifyStopReachesDuringItsReadIsNotStampedFromIt(t *testing.T) {
 	h.github.setCheckSuites(gitHubRepository, headSHA)
 	h.github.setCheckRuns(gitHubRepository, headSHA,
 		listsPulls(checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z"), gitHubRepository, 7))
-	// The record before the read: the same runs with no stop and no webhook mark, so the pass reads
-	// the head; and the stop the verify loop writes during the read, on that unmarked record.
 	unstopped, stoppedUnmarked := stopped, stopped
 	unstopped.VerifyStopped, unstopped.VerifyStops, unstopped.VerifyRetryAt = "", 0, 0
 	unstopped.Webhook, stoppedUnmarked.Webhook = false, false
@@ -800,8 +785,6 @@ func TestAStampFromItsReadTakesTheRecordsExpiryAndKeepsALaterDeadline(t *testing
 // record after the writes though its read failed.
 func TestAStampFromItsReadThatCannotBeWrittenLeavesTheHeadToItsWait(t *testing.T) {
 	t.Parallel()
-	// start is a harness beside a marking listener whose #7 GitHub answers with a run that names
-	// its pull request, or answers nothing where empty is true, past the process's start read.
 	start := func(t *testing.T, empty bool) (*harness, func(time.Duration), *answerWriter) {
 		t.Helper()
 		h := newHarness(t, verdictAppID)
@@ -815,7 +798,6 @@ func TestAStampFromItsReadThatCannotBeWrittenLeavesTheHeadToItsWait(t *testing.T
 		h.reconciler.startRead = true
 		return h, advance, h.bindAnswerWriter()
 	}
-	// unstamped fails the test unless the last pass left #7 unstamped, waiting, with no stamp line.
 	unstamped := func(t *testing.T, h *harness) {
 		t.Helper()
 		if read := h.ciReadSHA(gitHubRepository, 7); read != "" {
@@ -828,7 +810,6 @@ func TestAStampFromItsReadThatCannotBeWrittenLeavesTheHeadToItsWait(t *testing.T
 			t.Errorf("the pass line is %v, want no head answered and the head waiting", line)
 		}
 	}
-	// stampedAfterTheWait fails the test unless the pass after the wait stamps #7 from its read.
 	stampedAfterTheWait := func(t *testing.T, h *harness, advance func(time.Duration), answer string) {
 		t.Helper()
 		advance(UnrecordedRetry)

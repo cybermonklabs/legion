@@ -6,15 +6,12 @@ alias(
     actual = select({
         "@rules_go//go/platform:linux_amd64": "@nats_server_linux_amd64//:nats-server",
         "@rules_go//go/platform:linux_arm64": "@nats_server_linux_arm64//:nats-server",
-        # A host other than Linux resolves the alias only for analysis: the test is incompatible
-        # there and never runs this binary.
         "//conditions:default": "@nats_server_linux_amd64//:nats-server",
     }),
 )
 
 go_test(
     name = "realhub_test",
-    # The timed admission cases need more than the medium timeout's five minutes in a slow run.
     timeout = "long",  # keep
     srcs = [
         "commands_test.go",
@@ -35,13 +32,10 @@ go_test(
         "//packages/envoy/internal/testnats/cmd/calloutd",
     ],  # keep
     deadline = 600,  # keep
-    # Three servers and calloutd listen on the sandbox's own loopback (testport.LoopbackPorts).
-    # Admission timing is measured alone (exclusive-if-local), with no other test target running beside it.
     tags = [
         "cpu:16",
         "exclusive-if-local",
     ],  # keep
-    # The test runs Linux release binaries of nats-server, so Bazel skips it on any other host.
     target_compatible_with = ["@platforms//os:linux"],  # keep
     deps = [
         "//packages/envoy/internal/bus",

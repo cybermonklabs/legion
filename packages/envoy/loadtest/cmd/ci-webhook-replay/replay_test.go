@@ -22,15 +22,12 @@ import (
 	"github.com/google/uuid"
 )
 
-// received is one request the fake listener took.
 type received struct {
 	guid, event, sum string
 	at               time.Time
 	signed           bool
 }
 
-// fakeListener answers 202 to a request signed with secret over the bytes it carries and 401 to
-// any other, and keeps each request it took.
 type fakeListener struct {
 	secret string
 	mu     sync.Mutex
@@ -118,9 +115,6 @@ func TestTheReplaySendsEachKindAtItsRateAndSignsEachDelivery(t *testing.T) {
 	for kind := range rates {
 		windows[kind] = &[6]int{}
 	}
-	// The windows start at the replay's first send, not at the call: the call also reads the rates
-	// and the bodies, and a loaded machine delays that by up to a second, which the duration check
-	// above bounds. The windows judge the pacing from there.
 	first := listener.got[0].at
 	for _, r := range listener.got {
 		if r.at.Before(first) {
@@ -190,7 +184,7 @@ func TestAStalledReplaySendsWhatItHeldUpAndRecordsHowLate(t *testing.T) {
 		r.enc = json.NewEncoder(out)
 		s := stream{name: "check_run", rate: 20, pick: func(n int) delivery {
 			if n == 3 {
-				time.Sleep(stall) // the process stalls while send 3 comes due
+				time.Sleep(stall)
 			}
 			return delivery{Event: "check_run", Action: "completed", Body: []byte(`{"action": "completed", "check_run": {"id": 7}}`)}
 		}}
@@ -362,8 +356,6 @@ func TestVaryGivesCheckRunsPairsAndHeads(t *testing.T) {
 	}
 }
 
-// jsonField is the value at path in the JSON body b, numbers as written, printed; a path step is a
-// member name or an array index.
 func jsonField(t *testing.T, b []byte, path ...any) string {
 	t.Helper()
 	dec := json.NewDecoder(bytes.NewReader(b))

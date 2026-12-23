@@ -247,8 +247,6 @@ func TestAVerdictThatDecidesNothingWritesOnlyItself(t *testing.T) {
 		t.Fatalf("after a verdict that hands the request over = %+v; want the request untouched and pending", got)
 	}
 
-	// A verdict a caller left nil is a row all the same: audit.detail is NOT NULL, so it is
-	// written with the outcome alone rather than refused.
 	bare := pendingJudgeable(t, m, enr, key, "INFRA-1353 wants the key too", 600, "SHARED_KEY")
 	if _, err := m.LogJudged(t.Context(), *bare.RecordID, judgeModel, nil); err != nil {
 		t.Fatalf("LogJudged(no detail): %v", err)
@@ -257,9 +255,6 @@ func TestAVerdictThatDecidesNothingWritesOnlyItself(t *testing.T) {
 		t.Fatalf("request.judged rows of a verdict with no detail = %+v; want one by %q, verdict %q", judged, judge, JudgedHandedOver)
 	}
 
-	// A request its person decided before the judge's row says not pending. handOver writes the
-	// hand-over's own row while the request is still pending, which says handed to the person; the
-	// row written after the person's decision is the last.
 	decided := pendingJudgeable(t, m, enr, key, "ACME-1353 wants it decided", 600, "DEEL_API_KEY")
 	handOver(t, m, *decided.RecordID)
 	if _, err := m.ApplyDecision(t.Context(), *decided.RecordID, false, fixtureOperator); err != nil {
@@ -306,9 +301,6 @@ func TestApplyJudgeDecisionRefusesARecordTheTagsDoNotAdmit(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			m, enr, key := newJudgeFixture(t)
-			// DEEL_OTHER_KEY is the operator's second human-tier secret, so a request for both
-			// of its names waits on one approver and is refused for its two names rather than
-			// for ErrMixedApprovers.
 			retag(t, m, policytest.Secret("DEEL_OTHER_KEY", fixtureOperator, policy.TierHuman, "other-v1"))
 			req := pendingJudgeable(t, m, enr, key, "ACME-1353 wants the key", 600, c.names...)
 			if c.tagsAfter != nil {
@@ -376,8 +368,6 @@ func TestOneDecisionBetweenThePersonAndTheJudge(t *testing.T) {
 			case (got.login == nil) != (wantLogin == nil) || got.login != nil && *got.login != *wantLogin:
 				t.Errorf("the decision event's login = %v; want %v", got.login, wantLogin)
 			}
-			// The judge's verdict is written with its own approval, or with its hand-over, and
-			// with nothing else: the attempt the terminal request refused wrote no row at all.
 			if judged := readJudged(t, m, *req.RecordID); len(judged) != 1 {
 				t.Errorf("request.judged rows = %+v; want 1", judged)
 			}
@@ -481,8 +471,6 @@ func TestTheJudgeSettlesNoWithheldName(t *testing.T) {
 		t.Errorf("request.judged rows = %+v; want none: the transaction wrote nothing", judged)
 	}
 
-	// The run that met the refusal hands the request to its person, who may grant it, as they
-	// always could.
 	if _, err := m.LogJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant", "not_applied": "withheld"}); err != nil {
 		t.Fatalf("the hand-over: %v", err)
 	}

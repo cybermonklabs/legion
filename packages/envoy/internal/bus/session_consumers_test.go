@@ -70,10 +70,6 @@ func TestReduceFilterSubjects(t *testing.T) {
 			want:     []string{"a.>"},
 		},
 		{
-			// A digit sorts before `>`, so a subject can sort before the subject that contains it
-			// (`a.1` before `a.>`), and the first subject of a pair is then the one dropped. The
-			// subject after it takes its place, and must still be weighed against every subject
-			// after it: `a.2.*` contains `a.2.x`, which lies between them.
 			name:     "a subject dropped for a later one that contains it leaves the next weighed against every later subject",
 			subjects: []string{"a.>", "a.2.x", "a.1", "a.2.*"},
 			want:     []string{"a.>"},
@@ -241,13 +237,6 @@ func TestARelayReceiptIsNotStored(t *testing.T) {
 	}
 }
 
-// sessionConsumersOnStream connects a client that owns the stream, on a JetStream account of the
-// test's own, and SessionConsumers beside it. Both are built through answered, so their JetStream
-// requests wait to the test's give-up and not the bus's ten seconds.
-// Its consumers carry an ack wait past the test binary's deadline (pastTheDeadline): no delivery
-// comes again on the ack wait while the test runs, so a row that holds a delivery unacked while it
-// waits for a later one, or reads a delivery count, holds it out of reach on every machine. A row
-// that needs another ack wait sets its own before its consumer is made.
 func sessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers) {
 	t.Helper()
 	uri := testnats.URL(t)
@@ -265,7 +254,6 @@ func sessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers) {
 	return owner, consumers
 }
 
-// publishStored publishes body on subject through JetStream and returns its stream sequence.
 func publishStored(t *testing.T, owner *Client, subject, body string) uint64 {
 	t.Helper()
 	ack, err := owner.JS().Publish(subject, []byte(body))
@@ -275,12 +263,6 @@ func publishStored(t *testing.T, owner *Client, subject, body string) uint64 {
 	return ack.Sequence
 }
 
-// streamIDOf is the stream's identity, which a call that creates a consumer reports. The read is
-// made under the shared wait's context (testwait.Context), not under the bound the code under it
-// arms for a caller with no deadline, and a read that sent nothing because the session consumers'
-// client read its connection down (connForRequest), which a loaded runner can read for a
-// connection that is up, is made again once the connection is back (madeAgainOnceBack), as the
-// listener makes it.
 func streamIDOf(t *testing.T, consumers *SessionConsumers) string {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -306,11 +288,6 @@ func consumerCreatedAt(t *testing.T, consumers *SessionConsumers, sessionID stri
 	return info.Created
 }
 
-// pullSession starts a pull of sessionID's consumer, s-<sessionID> in the fixed mode these tests
-// run in, stopped when the test ends. A pull started while the session consumers' client reads its
-// connection down sends nothing and answers the loss at once (Pull), which a loaded runner can read
-// for a connection that is up (connForRequest), so the pull is started again once the connection
-// is back (madeAgainOnceBack), under the shared wait's context (testwait.Context).
 func pullSession(t *testing.T, consumers *SessionConsumers, sessionID string) *SessionPull {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -325,7 +302,6 @@ func pullSession(t *testing.T, consumers *SessionConsumers, sessionID string) *S
 	return pull
 }
 
-// fixedName is sessionID's consumer name in the fixed mode (SessionConsumerName).
 func fixedName(t *testing.T, sessionID string) string {
 	t.Helper()
 	name, ok := SessionConsumerName(sessionID)
@@ -335,8 +311,6 @@ func fixedName(t *testing.T, sessionID string) string {
 	return name
 }
 
-// next returns the next message pull holds, waiting for it until the shared wait gives up
-// (testwait.Context).
 func next(t *testing.T, pull *SessionPull) SessionMessage {
 	t.Helper()
 	msg, err := pull.Next(testwait.Context(t))
@@ -346,24 +320,6 @@ func next(t *testing.T, pull *SessionPull) SessionMessage {
 	return msg
 }
 
-// pastTheDeadline is a span that ends after the test binary's deadline: the time left to that
-// deadline plus an hour, or a year when the binary has none (-timeout 0). The helpers that build
-// the session consumers of these rows (sessionConsumersOnStream, cutClients,
-// sessionConsumersLogging) set it as the consumers' ack wait before any consumer is made, and a
-// row that builds its own consumers and takes deliveries on them sets it itself
-// (TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream): the server sends a message
-// nobody answered again once its ack wait has passed since it delivered it, as delivery 2, the
-// same count a nak gives, and on these consumers that cannot happen while the test runs. The
-// server's own 60 s is a timer a correct row needs never to fire, between a delivery and its ack,
-// or while the row holds a delivery unacked and waits for a later one or reads a delivery count;
-// a value that only far exceeds the row's work does not put it out of reach. So a delivery again
-// read within the shared wait (next) came by the row's own cause -- a nak, a Release, a restart --
-// and a cause that returned nothing fails the row at the shared wait's give-up. A row whose doc
-// names its reliance on the ack wait checks that the server holds it (requireAckWait); the others,
-// the cut rows among them, take it from their helper. A row that needs each pull's one request to
-// wait at the server while it runs sets it as the consumers' pullExpires
-// (TestInProgressExtendsTheAckWait). The time left is read only to set a configuration; no
-// verdict reads a clock.
 func pastTheDeadline(t *testing.T) time.Duration {
 	t.Helper()
 	deadline, bounded := t.Deadline()
@@ -373,12 +329,6 @@ func pastTheDeadline(t *testing.T) time.Duration {
 	return time.Until(deadline) + time.Hour
 }
 
-// consumerInfo reads the info of sessionID's consumer. Its read waits until the test's deadline
-// (rowWait), whatever request wait the client was built with: a read with no deadline of its
-// own waits the client's confirmedWait, which is the bus's 10 s on a client built without one. A
-// read that sent nothing because the session consumers' client read its connection down
-// (connForRequest), which a loaded runner can read for a connection that is up, is made again
-// once the connection is back (madeAgainOnceBack), as the listener makes it.
 func consumerInfo(t *testing.T, consumers *SessionConsumers, sessionID string) *jetstream.ConsumerInfo {
 	t.Helper()
 	ctx := rowWait(t)
@@ -392,9 +342,6 @@ func consumerInfo(t *testing.T, consumers *SessionConsumers, sessionID string) *
 	return info
 }
 
-// requireAckWait requires the consumer of sessionID to carry want as its ack wait, for a row
-// that set the consumers' ack wait: a shortened one its redelivery is meant to come on, or one
-// past the test binary's deadline (pastTheDeadline). It reads through consumerInfo.
 func requireAckWait(t *testing.T, consumers *SessionConsumers, sessionID string, want time.Duration) {
 	t.Helper()
 	info := consumerInfo(t, consumers, sessionID)
@@ -403,16 +350,11 @@ func requireAckWait(t *testing.T, consumers *SessionConsumers, sessionID string,
 	}
 }
 
-// nextAnswer is what one Next of a pull answered.
 type nextAnswer struct {
 	msg SessionMessage
 	err error
 }
 
-// nextUntilCancelled runs pull's Next on a goroutine of its own while during runs, handed the
-// channel the Next's answer comes in, then cancels the Next's context and waits for that answer. It
-// returns the message the Next was handed and true, or false when the Next answered the cancel; any
-// other answer fails the test.
 func nextUntilCancelled(t *testing.T, pull *SessionPull, during func(answered <-chan nextAnswer)) (SessionMessage, bool) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -434,10 +376,6 @@ func nextUntilCancelled(t *testing.T, pull *SessionPull, during func(answered <-
 	return SessionMessage{}, false
 }
 
-// requireNoMessage requires pull's Next to answer nothing for window, neither a message nor an
-// error, and to end once its context is cancelled after it (nextUntilCancelled): the span
-// testwait.Quiet holds, whose why says why neither a state the server reports nor a later message
-// proves the absence.
 func requireNoMessage(t *testing.T, pull *SessionPull, window time.Duration) {
 	t.Helper()
 	msg, handed := nextUntilCancelled(t, pull, func(answered <-chan nextAnswer) {
@@ -449,19 +387,6 @@ func requireNoMessage(t *testing.T, pull *SessionPull, window time.Duration) {
 	}
 }
 
-// requireMarkerNext publishes one marker on subject, a subject pull's consumer filters (normally
-// the session's own agent subject), and requires the pull's next message to be that marker on its
-// first delivery, failing by name with what was handed over ahead of it; it returns the marker.
-// That proves an absence by order, with a later action rather than a quiet span: the consumer
-// delivers in stream order, the next stored message its filters match from the sequence it
-// examines next, and serves every message it is to deliver again before any new one (nats-server
-// v2.15.1 server/consumer.go getNextMsg: the redelivery queue at 4975-5016, then the next stream
-// message at 5045-5061). So anything a row says must not come by then -- a message the stream
-// held before the consumer's start, a second delivery of a message the pull already took, a
-// message the consumer should not filter -- would be handed over ahead of the marker. A delivery
-// again that only the consumer's ack wait schedules cannot come while the row runs: the helpers
-// give the consumers an ack wait past the test binary's deadline (pastTheDeadline), and a row that
-// shortens it is a row that waits for that delivery.
 func requireMarkerNext(t *testing.T, owner *Client, pull *SessionPull, subject string) SessionMessage {
 	t.Helper()
 	marker := publishStored(t, owner, subject, "marker")
@@ -473,14 +398,6 @@ func requireMarkerNext(t *testing.T, owner *Client, pull *SessionPull, subject s
 	return got
 }
 
-// requireDeliveredOnce requires sessionID's consumer to have made want deliveries and to have
-// delivered no message again (NumRedelivered 0), for a row whose claim is that each message it
-// took was delivered once. The row reads it once its pull has taken the marker that ends it
-// (requireMarkerNext): the consumer takes each delivery's consumer sequence before it sends it
-// (nats-server v2.15.1 server/consumer.go deliverMsg, 5808-5809) and reports the last it took as
-// Delivered.Consumer, with the count of messages it delivered again (infoWithSnapAndReply,
-// 3592-3601), so by then every delivery up to the marker is counted, a second delivery of a
-// message among them. want counts the marker's. It reads through consumerInfo.
 func requireDeliveredOnce(t *testing.T, consumers *SessionConsumers, sessionID string, want uint64) {
 	t.Helper()
 	info := consumerInfo(t, consumers, sessionID)
@@ -530,8 +447,6 @@ func TestEnsureCreatesTheConsumerWithTheSessionSettings(t *testing.T) {
 	if config.AckPolicy != jetstream.AckExplicitPolicy {
 		t.Errorf("ack policy = %v, want explicit", config.AckPolicy)
 	}
-	// What DeliverNew delivers, from the sequence after the stream's last, with a start sequence the
-	// ack floor reads from (ackFloor).
 	if config.DeliverPolicy != jetstream.DeliverByStartSequencePolicy || config.OptStartSeq != 1 {
 		t.Errorf("deliver policy = %v from %d, want by start sequence from 1", config.DeliverPolicy, config.OptStartSeq)
 	}
@@ -554,8 +469,6 @@ func TestEnsureCreatesTheConsumerWithTheSessionSettings(t *testing.T) {
 		t.Errorf("filters = %q, want %q", config.FilterSubjects, want)
 	}
 
-	// The same settings again create nothing and change nothing, and report the start the
-	// consumer already has, which its session's entry records (SessionConsumerStart).
 	var again SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
 		again, err = consumers.Ensure(ctx, "ses_settings", []string{contracts.LegacyAgentSubject("ses_settings"), "notifications.github.o.r.>"}, 0)
@@ -660,8 +573,6 @@ func TestRestartAtFloorNeverDeliversWhatTheStreamHeldBeforeTheConsumer(t *testin
 	if redelivered.StreamSeq != held {
 		t.Fatalf("after the restart got %d %q, want %d \"held\"", redelivered.StreamSeq, redelivered.Data, held)
 	}
-	// The marker comes next: nothing the stream held before the consumer, and no second delivery of
-	// held, came ahead of it.
 	marker := requireMarkerNext(t, owner, again, agent)
 	for _, msg := range []SessionMessage{redelivered, marker} {
 		if err := msg.Ack(); err != nil {
@@ -703,14 +614,12 @@ func TestRestartAtFloorRedeliversTheUnackedInStreamOrder(t *testing.T) {
 	for _, subject := range []string{agent, "notifications.github.o.r.push", agent, "notifications.slack.c.message", agent} {
 		seqs = append(seqs, publishStored(t, owner, subject, subject))
 	}
-	// The slack message is outside the filters, so the consumer delivers four.
 	delivered := []uint64{seqs[0], seqs[1], seqs[2], seqs[4]}
 	pull := pullSession(t, consumers, session)
 	var first []SessionMessage
 	for range delivered {
 		first = append(first, next(t, pull))
 	}
-	// Each stream read waits until the test's deadline (rowWait), as consumerInfo's does.
 	wait := rowWait(t)
 	for i, msg := range first {
 		if msg.StreamSeq != delivered[i] || msg.Delivered != 1 {
@@ -727,7 +636,6 @@ func TestRestartAtFloorRedeliversTheUnackedInStreamOrder(t *testing.T) {
 			t.Fatalf("delivery %d stored at %s, want %s, the time the stream records for sequence %d", i, msg.StoredAt, stored.Time, msg.StreamSeq)
 		}
 	}
-	// The first and third are acked; the second and fourth are not.
 	for _, index := range []int{0, 2} {
 		if err := first[index].Ack(); err != nil {
 			t.Fatalf("ack: %v", err)
@@ -820,8 +728,6 @@ func TestRestartAtFloorWithNothingAwaitingAnAckKeepsTheConsumer(t *testing.T) {
 	if !after.Created.Equal(before.Created) {
 		t.Fatalf("the consumer was created again at %s, want the one created at %s kept", after.Created, before.Created)
 	}
-	// The filters every form of the followed topics reduces to (sessionConsumerTarget): the
-	// session's own agent subject in the old form and under any project, and the GitHub topic.
 	_, want, err := sessionConsumerTarget(session, followed)
 	if err != nil {
 		t.Fatalf("target: %v", err)
@@ -949,9 +855,6 @@ func TestAMessageWhoseAckWaitPassedStillAwaitsAnAck(t *testing.T) {
 	const session = "ses_ack_wait_passed"
 	agent := contracts.LegacyAgentSubject(session)
 	filters := []string{agent}
-	// A message the consumer does not filter is stored first, so the consumer starts at the
-	// sequence after it, past the stream's last, and the floor below the unanswered message is a
-	// sequence of the row's own, never the 0 of an empty stream.
 	publishStored(t, owner, "notifications.github.o.r.push", "before the consumer")
 	if err := madeAgainOnceBack(ctx, func() error {
 		_, err := consumers.Ensure(ctx, session, filters, 0)
@@ -959,22 +862,12 @@ func TestAMessageWhoseAckWaitPassedStillAwaitsAnAck(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
-	// The redelivery the row reads below as the ack wait's own comes an ack wait after the
-	// delivery only on the ack wait the row set; on the helpers' default, past the test binary's
-	// deadline, it would never come, and that read, bounded only by the test's deadline, would fail.
 	requireAckWait(t, consumers, session, consumers.ackWait)
 	unanswered := publishStored(t, owner, agent, "never answered")
 	pull := pullSession(t, consumers, session)
 	if msg := next(t, pull); msg.StreamSeq != unanswered || msg.Delivered != 1 {
 		t.Fatalf("got seq %d delivery %d, want %d delivery 1", msg.StreamSeq, msg.Delivered, unanswered)
 	}
-	// stop stops p and returns once the server has taken its unsubscribe: the flush of p's
-	// connection ends with the server's PONG, which the server sends only once it has taken
-	// everything the connection sent before the PING, the unsubscribe among it (requireSubscribed
-	// says the same of a subscribe). From then on no pull request of p's has interest.
-	// SessionPull.Stop flushes with sessionPullStopFlush (2 s) and discards its error, so this
-	// helper flushes again under rowWait(t) and fails the row if the server still has not
-	// answered.
 	stop := func(p *SessionPull) {
 		t.Helper()
 		p.Stop()
@@ -982,8 +875,6 @@ func TestAMessageWhoseAckWaitPassedStillAwaitsAnAck(t *testing.T) {
 			t.Fatalf("flush the pull's connection, so the server has taken its unsubscribe: %v", err)
 		}
 	}
-	// afterAckWaits waits out three ack waits and reads the consumer's info, which must still name
-	// delivered, the consumer sequence of the last delivery read once the pull had stopped.
 	afterAckWaits := func(when string, delivered uint64) *jetstream.ConsumerInfo {
 		t.Helper()
 		testwait.Span(t, 3*consumers.ackWait, "nothing the server reports moves when the ack wait of a message no pull is reading passes: the message goes onto the redelivery queue, which the info does not show, so there is no state to poll for and the row waits out three ack waits")
@@ -997,9 +888,6 @@ func TestAMessageWhoseAckWaitPassedStillAwaitsAnAck(t *testing.T) {
 	}
 
 	stop(pull)
-	// Every delivery of the message nobody answered so far, the redeliveries its ack wait made to
-	// the first pull before the server took the unsubscribe included: it is the only message this
-	// consumer delivered.
 	d0 := consumerInfo(t, consumers, session).Delivered.Consumer
 	read := afterAckWaits(fmt.Sprintf("sequence %d delivered and never answered", unanswered), d0)
 	if read.NumAckPending != 1 || read.Delivered.Stream != unanswered {
@@ -1009,9 +897,6 @@ func TestAMessageWhoseAckWaitPassedStillAwaitsAnAck(t *testing.T) {
 		t.Fatalf("ackFloor reads %d, want %d, the sequence before the message nobody answered", floor, unanswered-1)
 	}
 
-	// The ack wait did pass: the next pull is delivered the message again with no restart, as
-	// exactly one delivery more than the consumer had made. Then the ordinary case, a later
-	// message the session takes and acks.
 	again := pullSession(t, consumers, session)
 	if first := next(t, again); first.StreamSeq != unanswered || first.Delivered != d0+1 {
 		t.Fatalf("the next pull got seq %d delivery %d, want %d delivery %d, one more than the %d deliveries the consumer had made: the ack wait's own redelivery", first.StreamSeq, first.Delivered, unanswered, d0+1, d0)
@@ -1020,7 +905,6 @@ func TestAMessageWhoseAckWaitPassedStillAwaitsAnAck(t *testing.T) {
 	for {
 		msg := next(t, again)
 		if msg.StreamSeq == unanswered {
-			// Its ack wait passed once more while this pull ran; it stays unanswered.
 			continue
 		}
 		if msg.StreamSeq != later {
@@ -1032,9 +916,6 @@ func TestAMessageWhoseAckWaitPassedStillAwaitsAnAck(t *testing.T) {
 		break
 	}
 	stop(again)
-	// The server takes the ack after the flush may have returned, so the row waits for it; the
-	// info that saw it was read after the flush, so its last delivery counts every one this pull
-	// was made.
 	d1 := waitForAckPending(t, consumers, session, 1).Delivered.Consumer
 	read = afterAckWaits(fmt.Sprintf("sequence %d unanswered and sequence %d acked", unanswered, later), d1)
 	if read.NumAckPending != 1 || read.Delivered.Stream != later {
@@ -1062,8 +943,6 @@ func TestAMessageWhoseAckWaitPassedStillAwaitsAnAck(t *testing.T) {
 	for {
 		msg := next(t, restarted)
 		if msg.StreamSeq == unanswered && msg.Delivered > 1 {
-			// The consumer created again delivered it once more on its own ack wait before it
-			// delivered the acked one; no product defect makes that.
 			continue
 		}
 		if msg.StreamSeq != later || msg.Delivered != 1 {
@@ -1073,10 +952,6 @@ func TestAMessageWhoseAckWaitPassedStillAwaitsAnAck(t *testing.T) {
 	}
 }
 
-// waitUntil waits through the shared wait until ready reports true, naming want, which is what the
-// caller waits for, and the reading ready last took. Each caller waits on a state that follows a
-// publish the server answers nothing to -- an ack, a nak, a delivery -- or a timer of the server's
-// own, so the state arrives a moment after the call that caused it rather than with it.
 func waitUntil(t *testing.T, want string, ready func() (bool, string)) {
 	t.Helper()
 	testwait.Until(t, want, func() (string, bool) {
@@ -1085,12 +960,6 @@ func waitUntil(t *testing.T, want string, ready func() (bool, string)) {
 	})
 }
 
-// untilAnAttemptDecides runs attempt through the shared wait until an attempt decides, naming
-// want, which is what the row waits for. Each attempt runs on a session of its own, named prefix,
-// an underscore and the attempt's number, and answers why it decided nothing, or "" once it
-// decided. The row logs each attempt that decided nothing by its number and why, the failure at
-// the give-up prints that log, and a give-up that falls between two attempts names the last of
-// them as its last reading.
 func untilAnAttemptDecides(t *testing.T, want, prefix string, attempt func(session string) string) {
 	t.Helper()
 	attempts := 0
@@ -1105,13 +974,6 @@ func untilAnAttemptDecides(t *testing.T, want, prefix string, attempt func(sessi
 	})
 }
 
-// waitForAckFloor waits for the server to have taken the acks that bring sessionID's ack floor to
-// floor. Each read is made under the shared wait's context (testwait.Context): with no deadline of
-// its own a read takes the bound the code under it arms for such a caller, five seconds for the
-// fresh mode's selection store (consumernames.KVStore) and RequestTimeout for a client that set no
-// request wait, which a loaded runner can outlast with nothing wrong. A read that sent nothing,
-// its connection read down (connForRequest), is made again once the connection is back
-// (madeAgainOnceBack), as the listener makes it.
 func waitForAckFloor(t *testing.T, consumers *SessionConsumers, sessionID string, floor uint64) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -1127,11 +989,6 @@ func waitForAckFloor(t *testing.T, consumers *SessionConsumers, sessionID string
 	})
 }
 
-// waitForStoredState waits for the state file of sessionID's consumer to hold the position the
-// server reports for it (testnats.AwaitConsumerStored, which says why a delete of a one-copy
-// consumer followed by a create of its name waits for that). A test calls it right before a step
-// that deletes the consumer after it delivered or was acked, once the server has taken every ack
-// the test sent: the wait sees only the state the server already holds.
 func waitForStoredState(t *testing.T, owner *Client, sessionID string) {
 	t.Helper()
 	name, ok := SessionConsumerName(sessionID)
@@ -1141,11 +998,6 @@ func waitForStoredState(t *testing.T, owner *Client, sessionID string) {
 	testnats.AwaitConsumerStored(t, owner.Connection(), Stream, name)
 }
 
-// streamStateAfterCut is the stream's state as the server a row's cut restarted reports it once
-// it answers the read: the restarted server rebuilds the stream from what its store holds before it
-// answers, so the read is asked again through the shared wait while it fails. Each read is made
-// under the shared wait's context (testwait.Context), so a read still unanswered when that wait
-// gives up ends with it, not at a bound of the client's own.
 func streamStateAfterCut(t *testing.T, consumers *SessionConsumers) sessionStreamState {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -1300,9 +1152,6 @@ func TestAPullRequestsAgainAfterABatchAndAnExpiry(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("a pull across two batches delivered %d messages out of order or not each once", len(got))
 	}
-	// The request in flight expires while nothing waits; the next request takes the next message.
-	// The server answers the expiry on the pull's inbox (408), which the pull holds until Next
-	// reads it, so the row waits for that answer before it stores the next message.
 	testwait.Until(t, "the server to answer the pull request in flight expired", func() (string, bool) {
 		pull.mu.Lock()
 		defer pull.mu.Unlock()
@@ -1319,13 +1168,6 @@ func TestAPullRequestsAgainAfterABatchAndAnExpiry(t *testing.T) {
 	}
 	pull.Stop()
 
-	// A request that outlives two heartbeats is kept alive by them: four heartbeats' worth, twice
-	// the stall, passes on the pull's clock, one heartbeat per move, and each move comes only once
-	// the pull has heard the server at the clock's present, which only a heartbeat marks after the
-	// first move. A pull that marked no heartbeat heard would leave the wait before the second move
-	// to give up naming when it last heard the server. After the last move, one more heartbeat heard
-	// leaves a stall time to answer before the Next is ended, and the Next must have answered
-	// nothing: neither a message, since none is stored, nor the stall.
 	consumers.pullExpires, consumers.pullHeartbeat = 5*time.Second, 500*time.Millisecond
 	beats := clocktest.New(time.Now())
 	consumers.pullClock = beats
@@ -1468,15 +1310,8 @@ func TestAPullEndsAtOnceWhenItsConnectionReconnects(t *testing.T) {
 		t.Fatalf("the pull's loss %v named no client whose connection came back", err)
 	}
 	pull.Stop()
-	// The old request can still take a message while its inbox has interest (nextWaiting,
-	// nats-server v2.15.1 server/consumer.go:4520). Stop removes the new connection's interest,
-	// but the old socket's stays until the server reads its close. No client reads that delivery,
-	// and the helpers' ack wait keeps it from the next pull past the test binary's deadline.
-	// Wait for the server to hold no subscription on the old inbox before publishing.
 	testnats.AwaitNoSubscription(t, pull.watch.conn, pull.inbox)
 
-	// The caller pulls again, on the connection that came back, and takes what was published
-	// once the old request had no subscriber left.
 	after := publishStored(t, owner, agent, "after the reconnect")
 	if msg := next(t, pullSession(t, consumers, session)); msg.StreamSeq != after {
 		t.Fatalf("after the reconnect got %d, want %d", msg.StreamSeq, after)
@@ -1524,8 +1359,6 @@ func TestOverlappingFiltersAreReducedAndAMatchIsDeliveredOnce(t *testing.T) {
 		t.Fatalf("filters = %q, want %q", info.Config.FilterSubjects, want)
 	}
 
-	// A consumer whose two filters both match one subject is delivered that message once: a
-	// second delivery would come ahead of the marker, and would count among its deliveries.
 	if err := madeAgainOnceBack(ctx, func() error {
 		_, err := consumers.create(ctx, "ses_collide", "s-ses_collide", overlapping, consumerStart{caller: true})
 		return err
@@ -1645,31 +1478,10 @@ func TestInProgressExtendsTheAckWait(t *testing.T) {
 	})
 }
 
-// controlDeliveries is the delivery of the control that ends an attempt's rounds: its third, the
-// second the server made once the control's ack wait passed, so the message was kept in progress
-// past two ack waits.
 const controlDeliveries = 3
 
-// inProgressRounds is the most rounds an attempt runs: six ack waits of quarter-spans, three times
-// the two the control needs, so only a server timer that runs that late leaves an attempt with no
-// result.
 const inProgressRounds = 24
 
-// keepInProgress is one attempt of TestInProgressExtendsTheAckWait on session's consumer. It stores
-// the message and then the control, takes each on its first delivery, and runs rounds of an
-// InProgress of the message and a span of a quarter of the ack wait, until the control has been
-// handed over for the controlDeliveries-th time with the message not handed over again. Then it
-// sends no more InProgress and requires the message delivered again, as delivery 2, skipping any
-// later delivery of the control, which stays unanswered. It reads no clock.
-//
-// It answers why the attempt decided nothing, or "" once it decided. An attempt decides nothing
-// when the message is handed over again ahead of the control's first delivery, which a machine that
-// holds the server past the ack wait between their first deliveries may cause; when the message is
-// handed over again during the rounds, which an InProgress that does not keep it always causes and
-// a machine that holds a round past the ack wait may; and when the control was not handed over
-// again twice in inProgressRounds rounds. A delivery of any other sequence fails the row. Its
-// registration is made under the shared wait's context (testwait.Context), and made again once
-// the connection is back where it sent nothing (madeAgainOnceBack).
 func keepInProgress(t *testing.T, owner *Client, consumers *SessionConsumers, session string) string {
 	t.Helper()
 	agent := contracts.LegacyAgentSubject(session)
@@ -1727,7 +1539,6 @@ func keepInProgress(t *testing.T, owner *Client, consumers *SessionConsumers, se
 		last := next(t, pull)
 		switch {
 		case last.StreamSeq == control:
-			// The control's ack wait passed again; it stays unanswered.
 			continue
 		case last.StreamSeq != held:
 			t.Fatalf("after InProgress stopped consumer %s handed over sequence %d (delivery %d), which is neither the message at %d nor the control at %d",
@@ -1838,13 +1649,6 @@ func TestAConsumerCreatedAgainAtTheRecordedFloorHandsBackNothingTheSessionAcked(
 	requireMarkerNext(t, owner, pullSession(t, consumers, session), agent)
 }
 
-// waitForAckPending waits for sessionID's consumer to hold want messages awaiting an ack and
-// answers the info that read it. Each read is made under the shared wait's context
-// (testwait.Context): with no deadline of its own a read takes the bound the code under it arms
-// for such a caller, five seconds for the fresh mode's selection store (consumernames.KVStore)
-// and RequestTimeout for a client that set no request wait, which a loaded runner can outlast
-// with nothing wrong. A read that sent nothing, its connection read down (connForRequest), is made
-// again once the connection is back (madeAgainOnceBack), as the listener makes it.
 func waitForAckPending(t *testing.T, consumers *SessionConsumers, sessionID string, want int) *jetstream.ConsumerInfo {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -1902,12 +1706,6 @@ func TestReleaseReturnsTheMessagesThePullHoldsUnread(t *testing.T) {
 	if err := first.Ack(); err != nil {
 		t.Fatalf("ack %d: %v", first.StreamSeq, err)
 	}
-	// One pull request asks for a whole batch, so the server delivered all three: the two this
-	// row never read are what the consumer awaits, and Release returns them once the pull holds
-	// them. The row waits for the pull to hold both (waitForQueued), which is the state Release
-	// gives back from. The server's count of the two awaiting an ack is no wait for that: the
-	// server counts a message delivered before the message reaches the pull, and a Release run in
-	// between returned the one the pull held.
 	waitForQueued(t, pull, 2)
 	held := waitForAckPending(t, consumers, session, 2)
 	t.Logf("before Release the consumer has NumWaiting %d and NumAckPending %d", held.NumWaiting, held.NumAckPending)
@@ -1930,9 +1728,6 @@ func TestReleaseReturnsTheMessagesThePullHoldsUnread(t *testing.T) {
 	t.Logf("once the next pull has acked both, the consumer has NumWaiting %d (that pull's own request) and NumAckPending %d", released.NumWaiting, released.NumAckPending)
 }
 
-// waitForQueued waits for pull to hold want messages its caller has not read, which is the state
-// Release gives them back from. The server reporting them delivered is a moment ahead of it: the
-// pull's inbox subscription queues each message when nats.go hands it over.
 func waitForQueued(t *testing.T, pull *SessionPull, want int) {
 	t.Helper()
 	waitUntil(t, fmt.Sprintf("the pull of consumer %s to hold %d messages unread", pull.name, want), func() (bool, string) {
@@ -1965,8 +1760,6 @@ func TestAHandOverOnAClosedConnectionReportsTheDrainAndTheNaksThatFailed(t *test
 	for i := range 3 {
 		publishStored(t, owner, agent, strconv.Itoa(i))
 	}
-	// A connection of this row's own, on the test's account: closing it ends no other row's
-	// pull and no cleanup of the connection sessionConsumersOnStream hands out.
 	mine, err := ConnectSessionConsumers([]string{testnats.URL(t)}, 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect a session consumers connection of this row's own: %v", err)
@@ -1979,9 +1772,6 @@ func TestAHandOverOnAClosedConnectionReportsTheDrainAndTheNaksThatFailed(t *test
 	}); err != nil {
 		t.Fatalf("pull %s: %v", session, err)
 	}
-	// The first Next sends the pull request, which asks for a whole batch, and reads the first
-	// of the three messages the server delivers for it; the other two are queued in the pull,
-	// which is what Release has to return.
 	next(t, pull)
 	waitForQueued(t, pull, 2)
 	mine.Close()
@@ -2065,12 +1855,8 @@ func TestAReleaseOnALinkThatStopsAnsweringEndsAtTheDrainsOwnBound(t *testing.T) 
 	}
 }
 
-// errTestCallerStopped is the cause a row ends the context of a pull's first Detach with, so the
-// row tells that call's own answer from any other.
 var errTestCallerStopped = errors.New("the row's first caller stopped waiting")
 
-// detachFlushes records how each flush the Detach calls of a row's pulls sent ended, as their flush
-// observer (SetFlushObserver) is told.
 type detachFlushes struct {
 	mu   sync.Mutex
 	ends []SessionPullFlushEnd
@@ -2082,7 +1868,6 @@ func (f *detachFlushes) add(end SessionPullFlushEnd) {
 	f.ends = append(f.ends, end)
 }
 
-// seen is every end recorded so far, in the order the flushes ended.
 func (f *detachFlushes) seen() []SessionPullFlushEnd {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -2304,9 +2089,7 @@ func TestSessionsWithoutAConsumer(t *testing.T) {
 	}); !errors.Is(err, ErrSessionConsumerNotFound) {
 		t.Fatalf("RestartAtFloor of a missing consumer = %v, want ErrSessionConsumerNotFound", err)
 	}
-	// A pull reads nothing before it starts: its first Next reports the consumer missing.
 	pull := pullSession(t, consumers, "ses_absent")
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	if msg, err := pull.Next(testwait.Context(t)); !errors.Is(err, ErrSessionConsumerNotFound) {
 		t.Fatalf("Next of a pull of a missing consumer = %+v, %v, want ErrSessionConsumerNotFound", msg, err)
 	}
@@ -2347,8 +2130,6 @@ func TestEnsureWithoutTheCreateGrantIsErrConsumerNotGranted(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyGranted(t, public, "$JS.API.INFO", "$JS.API.STREAM.>", "$JS.API.CONSUMER.INFO.>", "_INBOX.>").URL
-	// Both clients read the user's seed from an environment of their own (testnats.SeedOnly), not
-	// the process's, so the test runs beside the others.
 	environment := WithEnvironment(testnats.SeedOnly(seed))
 	owner, err := ConnectOwningStream([]string{uri}, answered(t, environment)...)
 	if err != nil {
@@ -2361,10 +2142,6 @@ func TestEnsureWithoutTheCreateGrantIsErrConsumerNotGranted(t *testing.T) {
 	}
 	t.Cleanup(consumers.Close)
 
-	// The refusal is the answer the moment the server sends it. Each call's context has a day to
-	// its deadline, so a call that waited out a request timeout for an answer the refused request
-	// never gets would still be waiting when the shared wait gives up, which fails the row naming
-	// the call.
 	day, cancel := context.WithTimeout(context.Background(), 24*time.Hour)
 	defer cancel()
 	testwait.Returns(t, "Ensure without the create grant to return the server's refusal", func() {
@@ -2393,7 +2170,6 @@ func TestEnsureWithoutTheCreateGrantIsErrConsumerNotGranted(t *testing.T) {
 // read under a grant that allows it, which the server answers itself: no such candidate.
 func TestAnAdoptionReadWithoutTheInfoGrantIsErrConsumerNotGranted(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv
-	// (NATS_NKEY_SEED, in each row).
 	for _, tc := range []struct {
 		name    string
 		granted bool
@@ -2446,7 +2222,7 @@ func TestListedConsumersAreKeptWhenARestartWouldChangeNothing(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
 	ctx := testwait.Context(t)
-	const sessions = 300 // more than one page of 256
+	const sessions = 300
 	ids := make([]string, sessions)
 	for i := range ids {
 		ids[i] = fmt.Sprintf("ses_listed_%03d", i)
@@ -2460,18 +2236,6 @@ func TestListedConsumersAreKeptWhenARestartWouldChangeNothing(t *testing.T) {
 			t.Fatalf("ensure %s: %v", id, err)
 		}
 	}
-	// The others only fill the list past its first page (300 > 256): they are session consumers,
-	// named as Ensure names them, which the list must read across its pages, and the row reads
-	// nothing else of them. So each is made with the one request Ensure's create ends on (create)
-	// -- the name and filters Ensure gives the session (sessionConsumerTarget, whose name is
-	// SessionConsumerName's), the session consumer settings (applySettings) and a start at
-	// sequence 1 -- without the reads Ensure makes before it (the consumer's info, the stream's
-	// state, the resume record, the first message on the session's own agent subject), still 16
-	// at a time. Each is also kept in memory (MemoryStorage): on the file-stored stream,
-	// nats-server gives a consumer kept on file a directory and metadata files of its own
-	// (v2.15.1 server/filestore.go ConsumerStore, 13523-13588) and one kept in memory none
-	// (13514-13521), and on the test's server those files, not the requests, are most of what 298
-	// creates cost. The list reads a consumer kept in memory as it reads one kept on file.
 	var wg sync.WaitGroup
 	turns := make(chan struct{}, 16)
 	for _, id := range ids[2:] {
@@ -2522,7 +2286,6 @@ func TestListedConsumersAreKeptWhenARestartWouldChangeNothing(t *testing.T) {
 			t.Fatalf("the list holds no consumer for %s (%d listed)", id, len(listed))
 		}
 	}
-	// The start carries the floor it kept the consumer at, StartSeq-1, as every other start does.
 	var start SessionConsumerStart
 	var ok bool
 	err := madeAgainOnceBack(ctx, func() (err error) {
@@ -2567,138 +2330,60 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 		t.Fatalf("the fixtures' page limit is %d; the rows below lay out pages of 256", shapes.limit)
 	}
 	for _, tc := range []struct {
-		name string
-		// total is the list's total, which every page reports, and held the number of positions
-		// the list holds, total unless the row says otherwise.
+		name        string
 		total, held int
-		// at is position i of the list.
-		at func(t *testing.T, i int) listPosition
-		// offsets are the offsets of the pages the read must ask for, in order.
-		offsets []int
-		// unsettled says the list must fail, since none of its reads adds up.
-		unsettled bool
+		at          func(t *testing.T, i int) listPosition
+		offsets     []int
+		unsettled   bool
 	}{
-		// Positions 256-511 are missing: the page at 255 answers one record, ses_255, the one it
-		// shares with the first page, and names the 255 after it in `missing`, so the read goes on
-		// to the page at 510 and lists 512-599. A read that counted a page's records alone would
-		// find the page at 255 naming no consumer past the one it shares, and never list 512-599.
 		{name: "missing_page", total: 600, held: 600, offsets: []int{0, 255, 510}, at: func(t *testing.T, i int) listPosition {
 			if i >= 256 && i < 512 {
 				return shapes.missing(t, i)
 			}
 			return shapes.session(t, i)
 		}},
-		// Position 100 is a stand-in: its record, with an empty name, and its name in `missing`
-		// are one position, so the first page holds 256 positions and the read asks for the page
-		// at 255 next, which shares ses_255 with it, and position 100's session is not listed. A
-		// read that counted the stand-in's empty name as a position beside its name in `missing`
-		// would ask for the page at 256 next, which shares no name with the first page, so none of
-		// its reads would add up. A read that counted a page's records alone asks for the same pages
-		// as this one here, since it counts the stand-in's record among the 256: this row does not
-		// tell that read apart, and missing_page does.
 		{name: "unnamed_standin_boundary", total: 260, held: 260, offsets: []int{0, 255}, at: func(t *testing.T, i int) listPosition {
 			if i == 100 {
 				return shapes.standIn(t, i)
 			}
 			return shapes.session(t, i)
 		}},
-		// Positions 10-15 are offline, each named in `offline` and in `missing` with no record:
-		// each is one position, not one for each field that names it, so the second page is asked
-		// at 255, and none of them is listed.
 		{name: "offline_missing_overlap", total: 300, held: 300, offsets: []int{0, 255}, at: func(t *testing.T, i int) listPosition {
 			if i >= 10 && i <= 15 {
 				return shapes.offline(t, i)
 			}
 			return shapes.session(t, i)
 		}},
-		// Position 0 is a listener's durable, no session consumer: it is a position of its page,
-		// so the second page is asked at 255, and it is not listed.
 		{name: "non_session_position", total: 258, held: 258, offsets: []int{0, 255}, at: func(t *testing.T, i int) listPosition {
 			if i == 0 {
 				return shapes.listener(t, i)
 			}
 			return shapes.session(t, i)
 		}},
-		// Position 100 is ses_100's answered session record, whose name the page also names in
-		// `missing` and not in `offline`. A consumer its page names missing is not listed, whatever
-		// record names it, so ses_100 is not; its record and its name are one position, so the
-		// first page holds 256 positions and the read asks for the page at 255 next, which lists
-		// ses_256 and ses_257. A read that handed on every named record would list ses_100, and one
-		// that counted the record and the name apart would ask for the page at 256, which shares no
-		// name with the first page, so none of its reads would add up. nats-server v2.15.1
-		// names an answered consumer in `missing` only with an offline reason beside it, as
-		// answered_and_offline holds: it puts each info reply it reads either in `consumers` or,
-		// with an offline reason, in `offline` and `missing`
-		// (server/jetstream_cluster.go:12125-12135), and it names a consumer in `missing` alone only
-		// as a stand-in, whose record has an empty name (12091-12100), or once its info reply has
-		// not come by its 4 s timeout, with no record (12119-12124). So this row holds the `missing`
-		// half of the rule apart from `offline`: a read that left out only the names in `offline`
-		// lists ses_100 here, and passes answered_and_offline, whose name is in both fields.
 		{name: "answered_and_missing", total: 258, held: 258, offsets: []int{0, 255}, at: func(t *testing.T, i int) listPosition {
 			if i == 100 {
 				return shapes.answeredMissing(t, i)
 			}
 			return shapes.session(t, i)
 		}},
-		// Position 100 is ses_100's answered session record, whose name the page also names in
-		// `offline`, with offline-reason.json's reason, and in `missing`. The clustered server
-		// sends such a page: it puts each info reply it reads either in `consumers` or, with an
-		// offline reason, in `offline` and `missing`, and it goes on reading replies while other
-		// names are still pending (nats-server v2.15.1 server/jetstream_cluster.go:12115 and
-		// 12125-12135), and a server that holds the consumer's assignment without supporting it
-		// answers the same info request with an offline reason 500 ms after it
-		// (server/jetstream_cluster.go:722-725, errRespDelay), beside the record the consumer's
-		// leader answers. ses_100 is not listed, and its record and its names are one position, so
-		// the first page holds 256 positions and the read asks for the page at 255 next.
 		{name: "answered_and_offline", total: 258, held: 258, offsets: []int{0, 255}, at: func(t *testing.T, i int) listPosition {
 			if i == 100 {
 				return shapes.answeredOffline(t, i)
 			}
 			return shapes.session(t, i)
 		}},
-		// Position 100 is ses_100's session consumer, answered by two records of its name on one
-		// page. The clustered server puts each info reply it reads with no offline reason in
-		// `consumers` without looking for a record of that name already there, and goes on reading
-		// replies while other names are still pending (nats-server v2.15.1
-		// server/jetstream_cluster.go:12115 and 12125-12128), so two replies to one consumer's info
-		// request that both carry a record are two records of one name. ses_100 is listed once, and
-		// its two records are one position, so the first page holds 256 positions and the read asks
-		// for the page at 255 next; a read that counted every record would ask for the page at
-		// 256, which shares no name with the first page, so none of its reads would add up.
 		{name: "repeated_record", total: 258, held: 258, offsets: []int{0, 255}, at: func(t *testing.T, i int) listPosition {
 			if i == 100 {
 				return shapes.answeredTwice(t, i)
 			}
 			return shapes.session(t, i)
 		}},
-		// Position 0 is the consumer the server sorts first, whose name, ses_999, sorts after every
-		// other: a clustered server sorts its consumers by the configured name and reports the
-		// assigned one, and a consumer made on the bare create subject keeps an empty configured name
-		// beside the name it is given (nats-server v2.15.1 server/jetstream_cluster.go:12022-12025,
-		// 12608-12621), so it sorts first. The first page's names thus run from ses_001 to ses_999
-		// and the page at 255 begins with ses_255; it shares ses_255 alone with the first page, as a
-		// list that did not move, so the read adds up and lists all 301. A read that held each page
-		// to begin with the greatest name of the page before it would wait for ses_999 there, and
-		// none of its reads would add up while such a consumer stands.
 		{name: "unnamed_create_sorted_first", total: 301, held: 301, offsets: []int{0, 255}, at: func(t *testing.T, i int) listPosition {
 			if i == 0 {
 				return shapes.session(t, 999)
 			}
 			return shapes.session(t, i)
 		}},
-		// The list names 256 consumers and reports a total of 300: the page at 255 names ses_255,
-		// the one it shares with the first page, and no consumer past it, so the read does not add
-		// up, and the list, which never changes, fails after its third read. A page past a list's
-		// end never answers so, since the offset reaches the total first: a clustered server's page
-		// past the end reports a total of 0 (nats-server v2.15.1
-		// server/jetstream_cluster.go:12049-12053), and a single server clamps the offset to the
-		// total it reports (server/jetstream_api.go:5517-5520). A single server's page does when the
-		// consumers it listed closed between its listing and their info: it reports such a consumer
-		// in no field, its info being nil (server/jetstream_api.go:5532 and
-		// server/consumer.go:3546-3548), and still counts it in its total. Such a consumer leaves the
-		// stream's consumers in the call that closed it (server/consumer.go:6750-6856,
-		// stopWithFlags), so a read after it adds up, where one that ended at this page with the 256
-		// named would list a list the server's total says is short.
 		{name: "empty_terminal", total: 300, held: 256, offsets: []int{0, 255, 0, 255, 0, 255}, at: shapes.session, unsettled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2774,7 +2459,6 @@ func TestTheConsumerListIsReadAgainFromItsStartUntilItsPagesAddUp(t *testing.T) 
 	if shapes.limit != 256 {
 		t.Fatalf("the fixtures' page limit is %d; the rows below lay out pages of 256", shapes.limit)
 	}
-	// sessions is from to to, each of them but except.
 	sessions := func(from, to int, except ...int) []int {
 		var ids []int
 		for i := from; i <= to; i++ {
@@ -2785,93 +2469,48 @@ func TestTheConsumerListIsReadAgainFromItsStartUntilItsPagesAddUp(t *testing.T) 
 		return ids
 	}
 	for _, tc := range []struct {
-		name string
-		// held is the list at the stand-in's request-th request: the sessions whose consumers the
-		// stream holds, in the order of their names, and closed, the one of them whose consumer
-		// closed between the server's listing and its info, which its page names in no field, or
-		// -1 for none.
-		held func(request int) (ids []int, closed int)
-		// offsets are the offsets of the pages the read must ask for, in order.
-		offsets []int
-		// single pages the list as a single server does (serveConsumerList) rather than as the
-		// clustered server does.
-		single bool
-		// listed are the sessions whose consumers the read must hand on, in order; unsettled says
-		// the list must fail instead, since none of its reads adds up.
+		name      string
+		held      func(request int) (ids []int, closed int)
+		offsets   []int
+		single    bool
 		listed    []int
 		unsettled bool
 	}{
-		// ses_100's consumer closed between the server's listing and its info at the first two
-		// requests, and is gone from the third on. The stand-in pages the clustered way, 256
-		// positions a page, and names the closed consumer in no field: a page no server sends,
-		// since a clustered server names every position of its page and a single server pages past
-		// a closed consumer to 256 records (closed_on_a_single_server). It stands for any page whose
-		// names fall short of its positions. The first page counts ses_100 in its total of 300 and
-		// names the 255 others of positions 0-255, to ses_255. The page after it is asked at 254,
-		// the last position the first page named, so it shares ses_254 and ses_255 with it, not one
-		// name, and the read is made again. The second read, of 299 consumers, adds up. A read that
-		// took the second page at 255, past the 255 positions named, would be answered ses_255 again
-		// and hand it on twice.
 		{name: "closed_then_gone", held: func(request int) ([]int, int) {
 			if request <= 2 {
 				return sessions(0, 299), 100
 			}
 			return sessions(0, 299, 100), -1
 		}, offsets: []int{0, 254, 0, 255}, listed: sessions(0, 299, 100)},
-		// The same closed consumer on a single server's pages: the server walks past it, still
-		// counting it in its total, and answers 256 records, ses_000 to ses_256 but ses_100
-		// (nats-server v2.15.1 server/jetstream_api.go:5523-5538). The page at 255 shares ses_255
-		// and ses_256 with it, not one name, so the read is made again, and the second read, of 299
-		// consumers, adds up. A read that took the second page at 256, past the 256 names, would be
-		// answered ses_256 again and hand it on twice.
 		{name: "closed_on_a_single_server", single: true, held: func(request int) ([]int, int) {
 			if request <= 2 {
 				return sessions(0, 299), 100
 			}
 			return sessions(0, 299, 100), -1
 		}, offsets: []int{0, 255, 0, 255}, listed: sessions(0, 299, 100)},
-		// ses_010's consumer is deleted after the first page. The second page reports a total of
-		// 299, not the first page's 300, so the read is made again. A read that took the second
-		// page at 256 would begin it with ses_257, which the delete moved to position 256, and
-		// never list ses_256, which the stream held all through.
 		{name: "deleted_between_pages", held: func(request int) ([]int, int) {
 			if request == 1 {
 				return sessions(0, 299), -1
 			}
 			return sessions(0, 299, 10), -1
 		}, offsets: []int{0, 255, 0, 255}, listed: sessions(0, 299, 10)},
-		// ses_005's consumer is created after the first page, before the first page's last
-		// position. The second page reports a total of 301, so the read is made again. A read
-		// that took the second page at 256 would begin it with ses_256, which the create moved to
-		// position 256, and hand ses_256 on twice.
 		{name: "created_before_the_offset", held: func(request int) ([]int, int) {
 			if request == 1 {
 				return sessions(0, 300, 5), -1
 			}
 			return sessions(0, 300), -1
 		}, offsets: []int{0, 255, 0, 255}, listed: sessions(0, 300)},
-		// ses_010's consumer is deleted after the first page and ses_300's created, past the
-		// first page's positions, so the total stays 300. The second page, asked at 255, begins
-		// with ses_256 and shares no name with the first page, so the read is made again. A read
-		// that held only each page to the first page's total, and the pages' names to that total,
-		// would take the second page at 256, whose 44 names make the 300 the total counts, and
-		// never list ses_256, which the stream held all through.
 		{name: "deleted_and_created_between_pages", held: func(request int) ([]int, int) {
 			if request == 1 {
 				return sessions(0, 299), -1
 			}
 			return sessions(0, 300, 10), -1
 		}, offsets: []int{0, 255, 0, 255}, listed: sessions(0, 300, 10)},
-		// ses_100's consumer stays closed and never goes, so no read adds up: each asks for the
-		// pages at 0 and 254, and the list fails after its third read, naming the stream and each
-		// read, and hands on nothing.
 		{name: "never_adds_up", held: func(int) ([]int, int) { return sessions(0, 299), 100 },
 			offsets: []int{0, 254, 0, 254, 0, 254}, unsettled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			// Every position a row's list can hold, made before the stand-in serves, since the
-			// stand-in answers on a goroutine of its connection's.
 			const most = 300
 			records, closed := make([]listPosition, most+1), make([]listPosition, most+1)
 			for i := range records {
@@ -2960,36 +2599,18 @@ func TestEachCheckOfAConsumerListReadRefusesAReadOnItsOwn(t *testing.T) {
 		return p
 	}
 	for _, tc := range []struct {
-		name string
-		// pages are the pages the list answers, by the offset asked.
-		pages map[int]consumerListPage
-		// offsets are the offsets the read must ask for, in order.
+		name    string
+		pages   map[int]consumerListPage
 		offsets []int
-		// listed are the consumers the read must answer, in order, where change is empty; change is
-		// the reason it must refuse the read otherwise.
-		listed []string
-		change string
+		listed  []string
+		change  string
 	}{
-		// The list a-e, unchanged: the page at 2 shares c with the first page, and the two name
-		// the five consumers the total counts.
 		{name: "adds_up", pages: map[int]consumerListPage{0: page(5, "a", "b", "c"), 2: page(5, "c", "d", "e")},
 			offsets: []int{0, 2}, listed: []string{"a", "b", "c", "d", "e"}},
-		// The list a-g. After the first page a and b are deleted and h and i created, so the page
-		// at 2 is e-g and shares no name with it. A read without this check would go on to the
-		// page at 4; with aa created and i deleted by then, that page is f-h, which shares f and g
-		// with the page before it, and its seven names make the seven the total counts, though d,
-		// which the stream held all through, was never named.
 		{name: "shares_none", pages: map[int]consumerListPage{0: page(7, "a", "b", "c"), 2: page(7, "e", "f", "g"), 4: page(7, "f", "g", "h")},
 			offsets: []int{0, 2}, change: "the page at offset 2 shared 0 names with the page before it, not one"},
-		// The list a-e. After the first page aa is created and e deleted, so the page at 2 is b-d
-		// and shares b and c with it. A read without this check would refuse the read too, but
-		// only at its end and for another reason: its pages name four consumers of five.
 		{name: "shares_two", pages: map[int]consumerListPage{0: page(5, "a", "b", "c"), 2: page(5, "b", "c", "d")},
 			offsets: []int{0, 2}, change: "the page at offset 2 shared 2 names with the page before it, not one"},
-		// The page at 4 names a again, a consumer of the first page and not of the page at 2, so
-		// each page shares one name with the page before it while the three name six consumers of
-		// the seven the total counts, as a list whose order is not its names' order can
-		// (readConsumerList).
 		{name: "names_again_a_page_two_back", pages: map[int]consumerListPage{0: page(7, "a", "b", "c"), 2: page(7, "c", "d", "e"), 4: page(7, "a", "e", "f")},
 			offsets: []int{0, 2, 4}, change: "its pages named 6 distinct consumers, of a total of 7"},
 	} {
@@ -3024,10 +2645,6 @@ func TestEachCheckOfAConsumerListReadRefusesAReadOnItsOwn(t *testing.T) {
 	}
 }
 
-// consumerListShapes are the parts of the committed consumer list fixtures (testdata/consumer-list,
-// loadConsumerListFixture) a stand-in list (serveConsumerList) builds its pages from: an answer's
-// type and page limit, the records answered.json holds for a session consumer and for a listener's
-// durable, all-offline.json's stand-in record, and offline-reason.json's reason.
 type consumerListShapes struct {
 	typ            string
 	limit          int
@@ -3037,10 +2654,6 @@ type consumerListShapes struct {
 	reason         string
 }
 
-// listPosition is one position of a stand-in list: the record its page answers for it, if any,
-// placed among the page's records by recordName as the server sorts them, and answered a second
-// time beside itself where twice holds; whether the page names it in `missing` and in `offline`;
-// and the session id ListSessionConsumers must list for it, or "" where it must list none.
 type listPosition struct {
 	name       string
 	record     json.RawMessage
@@ -3051,8 +2664,6 @@ type listPosition struct {
 	listed     string
 }
 
-// loadConsumerListShapes reads the shapes a stand-in list builds its pages from out of the
-// committed fixtures, failing t where a fixture lacks one.
 func loadConsumerListShapes(t *testing.T) consumerListShapes {
 	t.Helper()
 	var shapes consumerListShapes
@@ -3094,8 +2705,6 @@ func loadConsumerListShapes(t *testing.T) consumerListShapes {
 	return shapes
 }
 
-// consumerListFixtureAnswer is the answer the fixture name holds (loadConsumerListFixture): its
-// top-level fields as sent, and its records, each as its fields as sent.
 func consumerListFixtureAnswer(t *testing.T, name string) (map[string]json.RawMessage, []map[string]json.RawMessage) {
 	t.Helper()
 	answer := loadConsumerListFixture(t, name).Answer
@@ -3110,13 +2719,8 @@ func consumerListFixtureAnswer(t *testing.T, name string) (map[string]json.RawMe
 	return fields, records
 }
 
-// listedSessionID is the session whose consumer position i of a stand-in list holds: the ids are
-// zero-padded, so the list sorts them, as the server sorts its consumers by name, in the order of
-// their positions.
 func listedSessionID(i int) string { return fmt.Sprintf("ses_%03d", i) }
 
-// session is position i answered as ses_<i>'s session consumer: answered.json's session record,
-// renamed for it.
 func (s consumerListShapes) session(t *testing.T, i int) listPosition {
 	t.Helper()
 	id := listedSessionID(i)
@@ -3124,49 +2728,33 @@ func (s consumerListShapes) session(t *testing.T, i int) listPosition {
 	return listPosition{name: name, record: renamedRecord(t, s.sessionRecord, name, false), recordName: name, listed: id}
 }
 
-// listener is position i answered as the durable of machine-<i>'s listener, no session consumer:
-// answered.json's listener record, renamed for it. Its name sorts before every session consumer's,
-// listener- before s-.
 func (s consumerListShapes) listener(t *testing.T, i int) listPosition {
 	t.Helper()
 	name := ListenerDurable(fmt.Sprintf("machine-%03d", i))
 	return listPosition{name: name, record: renamedRecord(t, s.listenerRecord, name, false), recordName: name}
 }
 
-// standIn is position i, ses_<i>'s consumer, as the clustered server answers a consumer all of
-// whose peers are offline: all-offline.json's stand-in record with its config renamed for the
-// consumer and its own name left the empty string it was captured with, and the consumer's name
-// in `missing`.
 func (s consumerListShapes) standIn(t *testing.T, i int) listPosition {
 	t.Helper()
 	name := fixedName(t, listedSessionID(i))
 	return listPosition{name: name, record: renamedRecord(t, s.standInRecord, name, true), missing: true}
 }
 
-// missing is position i, ses_<i>'s consumer, as a server answers one whose info did not come:
-// its name in `missing` and no record, as in missing-only.json.
 func (s consumerListShapes) missing(t *testing.T, i int) listPosition {
 	t.Helper()
 	return listPosition{name: fixedName(t, listedSessionID(i)), missing: true}
 }
 
-// closed is position i, ses_<i>'s consumer, as a single server answers one that closed between
-// its listing and its info: in no field, while the page's total still counts it (nats-server
-// v2.15.1 server/jetstream_api.go:5530-5538, server/consumer.go:3546-3548).
 func (s consumerListShapes) closed(t *testing.T, i int) listPosition {
 	t.Helper()
 	return listPosition{name: fixedName(t, listedSessionID(i))}
 }
 
-// offline is position i, ses_<i>'s consumer, as a server answers one it reports offline: its name
-// in `offline`, with offline-reason.json's reason, and in `missing`, and no record.
 func (s consumerListShapes) offline(t *testing.T, i int) listPosition {
 	t.Helper()
 	return listPosition{name: fixedName(t, listedSessionID(i)), missing: true, offline: true}
 }
 
-// answeredMissing is position i answered as ses_<i>'s session consumer (session) whose name the
-// page also names in `missing`, so ListSessionConsumers must list none for it.
 func (s consumerListShapes) answeredMissing(t *testing.T, i int) listPosition {
 	t.Helper()
 	p := s.session(t, i)
@@ -3174,9 +2762,6 @@ func (s consumerListShapes) answeredMissing(t *testing.T, i int) listPosition {
 	return p
 }
 
-// answeredOffline is position i answered as ses_<i>'s session consumer (session) whose name the
-// page also names in `offline`, with offline-reason.json's reason, and in `missing`, so
-// ListSessionConsumers must list none for it.
 func (s consumerListShapes) answeredOffline(t *testing.T, i int) listPosition {
 	t.Helper()
 	p := s.answeredMissing(t, i)
@@ -3184,8 +2769,6 @@ func (s consumerListShapes) answeredOffline(t *testing.T, i int) listPosition {
 	return p
 }
 
-// answeredTwice is position i answered as ses_<i>'s session consumer (session) by two records of
-// its name on its page, which ListSessionConsumers must list once.
 func (s consumerListShapes) answeredTwice(t *testing.T, i int) listPosition {
 	t.Helper()
 	p := s.session(t, i)
@@ -3193,8 +2776,6 @@ func (s consumerListShapes) answeredTwice(t *testing.T, i int) listPosition {
 	return p
 }
 
-// renamedRecord is record, a consumer record of a fixture, with its config's durable_name and name
-// set to name, and its own name too unless keepName holds.
 func renamedRecord(t *testing.T, record map[string]json.RawMessage, name string, keepName bool) json.RawMessage {
 	t.Helper()
 	var config map[string]json.RawMessage
@@ -3220,9 +2801,6 @@ func renamedRecord(t *testing.T, record map[string]json.RawMessage, name string,
 	return encoded
 }
 
-// consumerListAnswer is a page of the consumer list as nats-server v2.15.1 encodes one, its fields
-// in the order of JSApiConsumerListResponse with its ApiResponse and ApiPaged
-// (server/jetstream_api.go:905-911, 432-435 and 458-462), each record the bytes renamedRecord made.
 type consumerListAnswer struct {
 	Type      string              `json:"type"`
 	Error     *jetstream.APIError `json:"error,omitempty"`
@@ -3234,20 +2812,6 @@ type consumerListAnswer struct {
 	Offline   map[string]string   `json:"offline,omitempty"`
 }
 
-// serveConsumerList answers the consumer list of Stream on the core server at uri, which has no
-// JetStream, so these are the only answers a list request gets. It pages as the clustered server
-// does (nats-server v2.15.1 server/jetstream_cluster.go:12022-12039 and 12139-12147): each page is
-// at the offset asked, clamped to [0, total], and holds the positions of the list from there, the
-// page limit of them, as records sorted by name (a position's record twice where its twice holds),
-// names in `missing` and names in `offline`, and it reports total, which may count more positions
-// than the list holds. With single it pages as a single server does
-// (server/jetstream_api.go:5523-5538): from the offset it walks the list, names each position
-// `missing` or `offline` names without counting it, passes over a position with no record and no
-// such name (a consumer that closed between the listing and its info), and stops at the page
-// limit of records. list is the list as it stands at each request, numbered from 1: its total and
-// its positions, so a row can change the list between two pages or between two reads. It returns
-// a reading of the offsets asked so far. A request past the 32nd is answered with an error page,
-// so a read that never ends fails, naming the offsets it asked for, rather than holding the test.
 func serveConsumerList(t *testing.T, uri string, shapes consumerListShapes, single bool, list func(request int) (total int, positions []listPosition)) func() []int {
 	t.Helper()
 	const maxRequests = 32
@@ -3470,14 +3034,6 @@ func TestOnlyAConsumerRequestTheServerAnsweredIsRecorded(t *testing.T) {
 	})
 }
 
-// deleteAnsweredOnceBack is DeleteAnswered of sessionID under ctx, made again each time it answers
-// a loss that sent nothing and the connection is back (madeAgainOnceBack): the session consumers'
-// client reads its connection's status within ConnLockWait (connForRequest), and a loaded runner
-// can read a connection that is up as down, for a fresh cleanup's selection-store read too. It
-// answers the floor, the answered flag and the error of one invocation alone, the last, so a row
-// judges a single call's reply accounting. earlier reports whether any invocation before it, made
-// again for its unsent loss, still answered a floor other than 0 or a reply: such a call reached
-// the server, and a row that wants nothing answered fails on it too.
 func deleteAnsweredOnceBack(ctx context.Context, consumers *SessionConsumers, sessionID string, listed *jetstream.ConsumerInfo) (floor uint64, answered, earlier bool, err error) {
 	err = madeAgainOnceBack(ctx, func() error {
 		earlier = earlier || answered || floor != 0
@@ -3583,10 +3139,6 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("ensure the consumer read concurrently: %v", err)
 		}
-		// The Info calls go on until every DeleteAnswered below has returned, so the deletes run
-		// while answered requests are made on the same client. An Info that sent nothing, its
-		// connection read down within ConnLockWait, is made again once the connection is back
-		// (madeAgainOnceBack), so the loop goes on past such a loss rather than ending on it.
 		firstReply := make(chan error, 1)
 		infoErr := make(chan error, 1)
 		var requests sync.WaitGroup
@@ -3828,10 +3380,6 @@ func TestAResumeRecordOfAnotherStreamIsIgnored(t *testing.T) {
 	ctx := testwait.Context(t)
 	const session = "ses_other_stream"
 	agent := contracts.LegacyAgentSubject(session)
-	// Floor 7 is no sequence this fixture's start could be by accident: a trusted record would
-	// start the consumer at 8, while the agent-subject start is the second sequence the stream
-	// holds. With a floor of 1 the two were the same number, so the case passed whether the
-	// record was ignored or trusted (dispatch://INFRA-771, the tester's reading of this round).
 	record, err := json.Marshal(SessionResumeRecord{Floor: 7, StreamID: "a stream this is not"})
 	if err != nil {
 		t.Fatalf("marshal the resume record: %v", err)
@@ -4006,8 +3554,6 @@ func TestADeleteThatFindsNoConsumerRecordsThePendingStartItDrops(t *testing.T) {
 	waitForAckFloor(t, consumers, session, acked)
 	waitForStoredState(t, owner, session)
 
-	// A restart whose create faults leaves the consumer deleted and its start pending, which is
-	// the state a listener killed between the two is in when the sweep reaches that session.
 	consumers.SetCreateFault(func(string) error { return errors.New("the create faulted") })
 	if err := madeAgainOnceBack(ctx, func() error {
 		_, err := consumers.RestartAtFloor(ctx, session, []string{agent})
@@ -4242,9 +3788,6 @@ func TestAPassedOverCountKeepsAnUnsentConnectionLoss(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			url := testnats.URL(t)
-			// No other read of the stream's info runs in the row's account: the restart rows arm
-			// their cut at the first STREAM.INFO they see, which must be the restart's own, so the
-			// owner's keeper runs on a held clock and neither client refreshes its subjects.
 			owner, err := ConnectOwningStream([]string{url}, answered(t, WithReplicas(1), WithKeepClock(clocktest.Held()), WithStreamSubjectsRefresh(time.Hour))...)
 			if err != nil {
 				t.Fatal(err)
@@ -4262,15 +3805,11 @@ func TestAPassedOverCountKeepsAnUnsentConnectionLoss(t *testing.T) {
 			hold := testnats.StartReplyHold(t, url)
 			var consumers *SessionConsumers
 			var sendsUntilCut atomic.Int32
-			// The restart rows' pulls run on a held clock (WithPullClock), so no stall judged on the
-			// machine's clock ends them.
 			options := answered(t, WithStreamSubjectsRefresh(time.Hour), WithPullClock(clocktest.Held()), withBeforeRequestSend(func() {
 				if sendsUntilCut.Add(-1) != 0 {
 					return
 				}
 				hold.Cut()
-				// Closing after admission names this create in the loss. A swallowed loss
-				// followed by a different request on the down connection must not pass.
 				consumers.CloseConnection()
 				testwait.Until(t, "the counting consumer's connection to read down before its send", func() (bool, bool) {
 					up := consumers.client.Connected()
@@ -4337,8 +3876,6 @@ func TestAPassedOverCountKeepsAnUnsentConnectionLoss(t *testing.T) {
 					t.Fatal(err)
 				}
 				consumers.SetInfoFault(func(string) error {
-					// The restart starts its stream read beside the info read. Wait until that
-					// request has sent, so only the info and the count remain before the cut.
 					testwait.Receive(t, "the restart's stream info request", streamRequests)
 					sendsUntilCut.Store(2)
 					return nil

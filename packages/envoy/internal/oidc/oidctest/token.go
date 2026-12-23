@@ -15,20 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// handleToken answers the three grants a confidential client makes, as
-// Cognito's token endpoint does for the first two and Google's does for the
-// third: a code exchange returns an ID token, an access token and a refresh
-// token (none once OmitRefreshTokens is set); a refresh returns a fresh ID
-// token and access token and no new refresh token; and a device code grant
-// (RFC 8628 section 3.4) returns what a code exchange does, once a person has
-// approved its user code, answering authorization_pending until they have and
-// expired_token once the code's life has run out. Each grant is the client's
-// own, and authenticates as the client, device code included, as Google's
-// device grant does: a code, a refresh token or a device code another client
-// was issued is invalid_grant. A code whose authorization request carried a
-// PKCE challenge is exchanged only with the code_verifier whose S256 is that
-// challenge (RFC 7636 section 4.6); a missing or wrong verifier is
-// invalid_grant, and spends the code like any refusal.
 func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		tokenError(w, http.StatusBadRequest, "invalid_request")
@@ -49,8 +35,6 @@ func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
 	}
 	i.mu.Lock()
 	if failure := flow.token; failure.status != 0 || failure.drop {
-		// The failure and the refresh count are read and kept under the lock; the answer is written
-		// without it, as the delay above and handleRevoke's failure answer are.
 		if r.PostForm.Get("grant_type") == "refresh_token" {
 			flow.refreshes++
 		}
@@ -99,8 +83,6 @@ func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// tokenGrant computes the answer and updates the grants. The caller holds i.mu.
-// On failure, message is the OAuth error code or the signing error for a 500.
 func (i *Issuer) tokenGrant(flow *codeFlow, r *http.Request) (map[string]any, int, string) {
 	clientID, clientSecret, basic, err := basicCredentials(r)
 	if err != nil {
@@ -124,8 +106,6 @@ func (i *Issuer) tokenGrant(flow *codeFlow, r *http.Request) (map[string]any, in
 		if !ok || grant.clientID != clientID || grant.redirectURI != r.PostForm.Get("redirect_uri") {
 			return nil, http.StatusBadRequest, "invalid_grant"
 		}
-		// A missing verifier is refused outright rather than hashed, so it can
-		// never match a recorded challenge.
 		verifier := r.PostForm.Get("code_verifier")
 		if grant.challenge != "" && (verifier == "" || oauth2.S256ChallengeFromVerifier(verifier) != grant.challenge) {
 			return nil, http.StatusBadRequest, "invalid_grant"
@@ -157,9 +137,6 @@ func (i *Issuer) tokenGrant(flow *codeFlow, r *http.Request) (map[string]any, in
 		case grant.claims == nil:
 			return nil, http.StatusBadRequest, "authorization_pending"
 		}
-		// The poll that redeems a device code spends it, as the exchange
-		// spends an authorization code; a poll that is answered
-		// authorization_pending spends nothing.
 		delete(flow.deviceCodes, code)
 		claims = maps.Clone(grant.claims)
 		if !flow.omitRefresh {
@@ -193,9 +170,6 @@ func (i *Issuer) tokenGrant(flow *codeFlow, r *http.Request) (map[string]any, in
 	return body, http.StatusOK, ""
 }
 
-// writeTokenGrant writes a granted answer. With a delay (SlowTokenBodyOn) it sends the headers,
-// with the whole body's Content-Length, and the first half of the body, then waits delay on c, or
-// until the client hangs up, before it sends the rest.
 func writeTokenGrant(w http.ResponseWriter, r *http.Request, body map[string]any, c clock.Clock, delay time.Duration) {
 	w.Header().Set("Content-Type", "application/json")
 	if delay <= 0 {
@@ -217,9 +191,6 @@ func writeTokenGrant(w http.ResponseWriter, r *http.Request, body map[string]any
 	_, _ = w.Write(payload[first:])
 }
 
-// clientAuthentication is how a token request authenticates its client, named as
-// token_endpoint_auth_methods_supported names it: client_secret_basic for HTTP Basic,
-// client_secret_post for the client's secret in the form, and none for neither.
 func clientAuthentication(r *http.Request) string {
 	if _, _, basic := r.BasicAuth(); basic {
 		return "client_secret_basic"
@@ -230,10 +201,6 @@ func clientAuthentication(r *http.Request) string {
 	return "none"
 }
 
-// basicCredentials is the client a request names by HTTP Basic, each part form-decoded, since RFC
-// 6749 section 2.3.1 has a client form-encode its id and secret before it joins them (x/oauth2's
-// AuthStyleInHeader does): basic is false for a request with no Basic credentials, and err is set
-// for one whose id or secret does not decode.
 func basicCredentials(r *http.Request) (clientID, clientSecret string, basic bool, err error) {
 	rawID, rawSecret, basic := r.BasicAuth()
 	if !basic {
@@ -248,11 +215,6 @@ func basicCredentials(r *http.Request) (clientID, clientSecret string, basic boo
 	return clientID, clientSecret, true, nil
 }
 
-// handleRevoke answers a revocation as Cognito's /oauth2/revoke does for a
-// client with a secret: the client authenticates with HTTP Basic, the body
-// carries the token, and a token the pool does not know, or has revoked
-// already, is answered 200 like one it revokes now. A revoked refresh token's
-// next refresh answers invalid_grant.
 func (i *Issuer) handleRevoke(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		tokenError(w, http.StatusBadRequest, "invalid_request")
@@ -304,11 +266,6 @@ func (i *Issuer) handleRevoke(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-// breakOff ends an answer whose body the token endpoint promised and did not send, as how says:
-// cutClose aborts the response, so the server closes the connection; cutReset takes the
-// connection and resets it (a TCP RST: SO_LINGER of zero, then close); cutStall sends nothing
-// more until the client hangs up, so the client's own timeout ends its read. The caller holds no
-// lock of the issuer's.
 func breakOff(w http.ResponseWriter, r *http.Request, how cutAnswer) {
 	switch how {
 	case cutReset:

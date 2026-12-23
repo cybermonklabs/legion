@@ -27,8 +27,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// laterEvent appends another human message on an issue routedEvent already seeded, so that an
-// owner's second event commits while its first is still being sent.
 func (r *roleRig) laterEvent(t *testing.T, key string, actor model.Actor) model.Event {
 	t.Helper()
 	return appendEvent(t, r.database, r.broker, model.Event{
@@ -60,8 +58,6 @@ func TestAnOwnerOfTheStalledHoldersBatchIsReleasedBeforeTheBatchEnds(t *testing.
 	rig := newRoleRigWithAckClock(t, clocktest.New(time.Time{}))
 	rig.claim(t, stalledRole, stalledHolder, session.SessionEntry{SelfSubscribed: true})
 	rig.claim(t, liveRole, liveHolder, session.SessionEntry{SelfSubscribed: true})
-	// The stream stores and acknowledges the live holder's forwards alone, so the stalled
-	// holder's wait out their whole acknowledgement wait.
 	rig.narrowAgentCapture(t, liveHolder)
 	stalled := rig.receiver(t, stalledHolder)
 	live := rig.receiver(t, liveHolder)
@@ -76,8 +72,6 @@ func TestAnOwnerOfTheStalledHoldersBatchIsReleasedBeforeTheBatchEnds(t *testing.
 	testwait.Receive(t, "the stalled holder's forward", stalled.arrived)
 	testwait.Receive(t, "the live holder's first forward of its issue", live.arrived)
 
-	// The stalled holder's forward is still waiting for an acknowledgement, and every send of the
-	// other owner of its batch has been answered. That owner's next event is committed in it.
 	waitFor(t, "the live owner's first event published while the stalled forward still waits", func() bool {
 		return publishedAt(t, rig.database, first.ID) != nil
 	})
@@ -101,7 +95,6 @@ func TestAnOwnersSecondEventDoesNotOvertakeItsFirstWhileItsForwardIsUnacknowledg
 	ack := clocktest.New(time.Time{})
 	rig := newRoleRigWithAckClock(t, ack)
 	rig.claim(t, stalledRole, stalledHolder, session.SessionEntry{SelfSubscribed: true})
-	// The stream captures no agent subject, so no forward of this holder is ever acknowledged.
 	rig.narrowAgentCapture(t)
 	silent := rig.receiver(t, stalledHolder)
 	topic := subscribe(t, rig.conn, "notifications.dispatch.issue.*.message.created")
@@ -118,8 +111,6 @@ func TestAnOwnersSecondEventDoesNotOvertakeItsFirstWhileItsForwardIsUnacknowledg
 	}
 
 	ack.AwaitArmedAt(t, "the stalled forward waiting for the stream's acknowledgement", ack.Now().Add(roleForwardAckTimeout))
-	// The other owner's topic copy and the second event would use the same connection. If the
-	// scan mistakenly reads both, it sends the second event's topic copy first.
 	seedSecondIssue(t, rig.database, "T-2")
 	message := func(key string) model.Event {
 		return model.Event{IssueKey: new(key), Type: "message.created", Actor: alice,
@@ -144,9 +135,6 @@ func TestAnOwnersSecondEventDoesNotOvertakeItsFirstWhileItsForwardIsUnacknowledg
 	}
 }
 
-// backOffIn backs event id off as a failed attempt leaves it: attempts counted, and due again
-// wait from now on the database's clock. attempts is what decides how long its next failure
-// holds it (retry.Delay), so a test that must not read a prompt retry as its fix counts a few.
 func backOffIn(t *testing.T, database *store.Store, id int64, attempts int, wait time.Duration) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -171,22 +159,17 @@ func TestAnEventCommittedWhileItsOwnerIsInFlightIsReadWhenThatOwnerIsBack(t *tes
 	t.Parallel()
 	const (
 		stalledRole, stalledHolder = "stalled-reviewer", "ses_never_acknowledged"
-		// Long back-offs after failure; neither timer is fired after the two forwards time out.
-		attempts   = 6
-		issueTopic = "notifications.dispatch.issue.T-1.message.created"
+		attempts                   = 6
+		issueTopic                 = "notifications.dispatch.issue.T-1.message.created"
 	)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	ack, timers := clocktest.New(time.Time{}), clocktest.New(time.Time{})
 	rig := newRoleRigWithAckClock(t, ack)
 	rig.claim(t, stalledRole, stalledHolder, session.SessionEntry{SelfSubscribed: true})
-	// The stream captures no agent subject, so no forward of this holder is ever acknowledged.
 	rig.narrowAgentCapture(t)
 	silent := rig.receiver(t, stalledHolder)
 	topic := subscribe(t, rig.conn, issueTopic)
 
-	// Neither event is due when the outbox starts, so the batch that reads the first issue is the
-	// one its retry timer starts, with the LISTEN connection's catch-up wake long spent and no
-	// batch beside it. The second issue waits until that batch is on its forward.
 	first := rig.routedEvent(t, "T-1", stalledRole, alice)
 	other := rig.routedEvent(t, "T-2", stalledRole, alice)
 	backOffIn(t, rig.database, first.ID, attempts, stagedAhead)
@@ -204,10 +187,6 @@ func TestAnEventCommittedWhileItsOwnerIsInFlightIsReadWhenThatOwnerIsBack(t *tes
 
 	testwait.Receive(t, "the stalled holder's forward of the first issue", silent.arrived)
 	awaitTopicAck(t, topicAck, contracts.DispatchIssueSubject("TT", "T-1", first.Type))
-	// The first issue is in flight on its wait for an acknowledgement. The second issue falls
-	// due, which wakes nothing - an update notifies no listener - and the first issue's second
-	// event commits: its one wake is spent on the batch that reads the second issue and skips the
-	// owner in flight.
 	dueNow(t, rig.database, other.ID)
 	firstForward := ack.Now().Add(roleForwardAckTimeout)
 	second := rig.laterEvent(t, "T-1", alice)
@@ -216,8 +195,6 @@ func TestAnEventCommittedWhileItsOwnerIsInFlightIsReadWhenThatOwnerIsBack(t *tes
 	if otherForward.SourceEventID != fmt.Sprint(other.ID) {
 		t.Fatalf("the scan read event %s while its owner was in flight; want only event %d", otherForward.SourceEventID, other.ID)
 	}
-	// The ordinary topic sends use the same fake and arm at the same deadline as the forwards.
-	// Wait for their real acknowledgements so the timer count can only name the two forwards.
 	awaitTopicAck(t, topicAck, contracts.DispatchIssueSubject("TT", "T-2", other.Type))
 	ack.AwaitArmedCountAt(t, "both forward acknowledgement deadlines", firstForward, 2)
 	crossDeadline(ack, firstForward, func() {
@@ -239,9 +216,6 @@ func TestAnEventCommittedWhileItsOwnerIsInFlightIsReadWhenThatOwnerIsBack(t *tes
 	}
 }
 
-// answeringTopics is a test publisher that answers each topic with the error answers holds for
-// it, and every other topic with nothing. The map is written before the batch runs and only read
-// while it does. It serves no Request: these batches route to no role.
 type answeringTopics struct {
 	publishOnly
 	answers map[string]error
@@ -277,10 +251,6 @@ func TestAnOwnerLeftForTheBatchsEndIsSettledOnce(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("create the second issue: %v", err)
 	}
-	// The owner whose unreachable send stops the batch is read first, so its chain's answers are
-	// taken first. Its legacy issue send reaches NATS and its project issue send, made only once
-	// that answer is in, meets the lost connection, so the batch stops after the denied event has
-	// made both of its own issue sends.
 	unreachable := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: alice,
 		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Unreachable"},
@@ -292,8 +262,6 @@ func TestAnOwnerLeftForTheBatchsEndIsSettledOnce(t *testing.T) {
 			ID: "reply", IssueKey: new("T-2"), Body: "Reviewed", ReplyTo: &root,
 		}},
 	})
-	// T-2's issue subjects are owed this event once the denied event's copies of them are
-	// answered, and that is the send the batch's stop leaves unmade.
 	next := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-2"), Type: "message.created", Actor: alice,
 		Payload: model.Message{ID: "c6f1bd4b-6d0e-4a53-9a2e-0c3d4fbb1b4a", IssueKey: new("T-2"), Body: "Next"},
@@ -310,7 +278,6 @@ func TestAnOwnerLeftForTheBatchsEndIsSettledOnce(t *testing.T) {
 		t.Fatalf("scan the batch: %v", err)
 	}
 
-	// An owner settled early and again at the batch's end would have its events written twice.
 	if written := eventUpdates(t, database) - before; written != 3 {
 		t.Fatalf("the batch updated events %d times for its 3 events, want one write each; the outbox logged:\n%s", written, logged.String())
 	}
@@ -328,8 +295,6 @@ func TestAnOwnerLeftForTheBatchsEndIsSettledOnce(t *testing.T) {
 		t.Fatalf("event %d has attempt_count %d, publish_error %s, published_at %v and next_attempt_at %v, want it released with no attempt counted: 0, none, none and none",
 			unreachable.ID, attempts, publishFailure(failure), row.publishedAt, row.nextAttempt)
 	}
-	// The send the stop left unmade leaves Next as the batch read it: nothing sent, no attempt
-	// counted and due again at once. A Next that was sent, or backed off behind the denial, fails.
 	attempts, failure, destinations = eventState(t, database, next.ID)
 	if row := readEventRow(t, database, next.ID); attempts != 0 || failure != nil || len(destinations) != 0 || row.publishedAt != nil || row.nextAttempt != nil {
 		t.Fatalf("event %d has attempt_count %d, publish_error %s, published_destinations %v, published_at %v and next_attempt_at %v, want it released unsent with no attempt counted: 0, none, none, none and none",
@@ -372,8 +337,6 @@ func TestASettleWaitingOnTheOwnerLockDoesNotFailTheBatchBesideIt(t *testing.T) {
 	})
 	seedMentionDelivery(t, database, commentID, "s1", "abandoned")
 
-	// The comment owner's lock, held as the API's own claim of that attempt holds it, so the
-	// outbox's settle of the abandoned attempt waits on it.
 	claim, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatalf("begin the transaction holding the owner's lock: %v", err)
@@ -398,7 +361,6 @@ func TestASettleWaitingOnTheOwnerLockDoesNotFailTheBatchBesideIt(t *testing.T) {
 	})
 	storetest.WaitForQueuedBehind[scanEnd](t, claim, settlePID, nil)
 
-	// Another owner's event, which a second batch of the same scan reads while the settle waits.
 	otherComment := seedComment(t, database, "T-2", alice, "a comment of another owner", nil)
 	other := appendEvent(t, database, deps.Broker, model.Event{
 		IssueKey: new("T-2"), Type: "comment.created", Actor: alice,
@@ -437,7 +399,6 @@ func TestASettleWaitingOnTheOwnerLockDoesNotFailTheBatchBesideIt(t *testing.T) {
 	}
 }
 
-// backendPID records the backend that starts a matching statement, including one in a batch.
 type backendPID struct {
 	matches func(string) bool
 	pid     atomic.Uint32
@@ -502,20 +463,12 @@ func TestAnOwnerSettledEarlyOnAReleasedOutcomeBlocksItsBatch(t *testing.T) {
 	seedIssue(t, database, "T-1", nil)
 	earlier := appendIssueMessage(t, database, broker)
 	later := appendIssueMessage(t, database, broker)
-	// The earlier event waits out a back-off far past this test, so every batch reads it as the
-	// later event's blocker on their one shared destination key, the issue's topic family, and
-	// sends nothing of it.
 	backOffIn(t, database, earlier.ID, 3, time.Hour)
 
 	wakes := 0
 	deps := Deps{Store: database, Publisher: &recordingPublisher{}}
-	// The lanes of a scan of one batch. Their wake is the scan's own, which a batch that came
-	// back blocked must have left ungiven: the scan starts no batch of its own after one, and
-	// the loop around it scans again at once on a wake (Outbox.scan, Outbox.serve).
 	deps.lanes = newLanes(func() { wakes++ })
 	holder := holding(t, deps).instance
-	// stage reads the batch as the scan does and leaves its blocker naming no retry, which is
-	// what has the later event settle released rather than blocked (holdBack).
 	stage := func() []pendingEvent {
 		t.Helper()
 		pending, stopped, _, err := readBatch(ctx, deps)
@@ -548,14 +501,11 @@ func TestAnOwnerSettledEarlyOnAReleasedOutcomeBlocksItsBatch(t *testing.T) {
 		if result.blocked && blockedAt == 0 {
 			blockedAt, woke = batches, wakes-before
 		}
-		// A batch that blocked the scan without waking it is where the scan stops.
 		if result.blocked && wakes == before {
 			break
 		}
 	}
 
-	// The staging settled the later event released and nothing else: no attempt counted, no
-	// retry written, nothing sent, so it is due again at once.
 	if row := readEventRow(t, database, later.ID); row.publishedAt != nil || row.attempts != 0 || row.nextAttempt != nil || len(row.destinations) != 0 {
 		t.Fatalf("event %d has published_at %v, attempt_count %d, next_attempt_at %v and published_destinations %v, want it released: none, 0, none and none",
 			later.ID, row.publishedAt, row.attempts, row.nextAttempt, row.destinations)

@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// countingPublisher records every topic it is asked to publish, answering each with its entry in
-// failTopics, or else with fail (nil publishes).
 type countingPublisher struct {
 	publishOnly
 	mu         sync.Mutex
@@ -58,8 +56,6 @@ func (p *countingPublisher) attempted() []string {
 	return append([]string(nil), p.topics...)
 }
 
-// seedRoutedCommentReply appends a human reply to a session's comment on an issue routed to a
-// role. It goes to both issue subjects, the role route and the comment author's subject.
 func seedRoutedCommentReply(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
 	t.Helper()
 	route := "role:reviewer"
@@ -94,7 +90,6 @@ func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
 	defer stop()
 
 	waitFor(t, "the first event's three chain heads tried", func() bool { return len(publisher.attempted()) >= 3 })
-	// Read after both the hold's scan and the LISTEN connection's catch-up scan have returned.
 	atRest("the outbox resting after the hold's first scan and the LISTEN connection's catch-up")
 	if armed := timers.Armed(); len(armed) != 0 {
 		t.Fatalf("the released batch armed %v while NATS was unreachable, want only a wake to scan again", armed)
@@ -164,8 +159,6 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	}
 }
 
-// publishOnce runs one publish of event, routed to role:reviewer, as the scan would: with its
-// payload decoded from JSON, as the scan decodes it from the row.
 func publishOnce(t *testing.T, database *store.Store, publisher Publisher, event model.Event) error {
 	t.Helper()
 	raw, err := json.Marshal(event.Payload)

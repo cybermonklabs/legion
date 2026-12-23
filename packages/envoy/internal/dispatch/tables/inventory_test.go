@@ -23,20 +23,13 @@ import (
 
 const sharedPackagesFile = PackageDir + "/shared-packages.txt"
 
-// dispatchRoot is the repository whose notes and source tree the tests read. go test -args
-// -dispatch-root=<checkout> points them at another checkout.
 var dispatchRoot = flag.String("dispatch-root", "../../../../..", "the repository whose architecture notes and source tree the tests read")
 
-// repositoryRoot is -dispatch-root as the tests read it, a relative one from the checkout's own
-// directory of this package (testcheckout): under Bazel the runfiles tree holds only the files the
-// target declares, each a link, and the notes' reader refuses a link.
 func repositoryRoot(t testing.TB) string {
 	t.Helper()
 	return testcheckout.In(t, *dispatchRoot)
 }
 
-// outsidePaths are the 19 paths outside internal/dispatch, under packages/envoy: each is held by a
-// module or is listed in shared-packages.txt, and not both.
 var outsidePaths = []string{
 	"going", "dispatchbody", "steprecord",
 	"cmd/dispatch-seed", "cmd/dispatch-route-adopt", "cmd/spec-check", "cmd/architecture-check",
@@ -45,10 +38,6 @@ var outsidePaths = []string{
 	"internal/tests3", "internal/explaintest", "cievidence",
 }
 
-// sharedFiles are the Go files of internal/cistore and internal/contracts, under packages/envoy,
-// that no module claims. A non-test file is a module's file claim where only that module's
-// packages use its exported names, and a test file goes with the file it is named for; each other
-// Go file of the two packages is a module's file claim.
 var sharedFiles = []string{
 	"internal/cistore/cached.go", "internal/cistore/cistore.go", "internal/cistore/combine.go",
 	"internal/cistore/loop.go", "internal/cistore/read_requests.go", "internal/cistore/render.go",
@@ -115,8 +104,6 @@ func TestTheLintCoversEveryDispatchPackageOfTheRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// go list takes most of this test's time, so it runs beside the reads below, which change
-	// nothing in the checkout; its assertions wait for the test's end.
 	eachPatternLoads := startEachPatternLoads(t, filepath.Join(root, EnvoyTree), generated)
 	lint := readLintLists(t, root)
 	for _, list := range []struct {
@@ -176,7 +163,7 @@ func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 		if want := []string{"./cmd/dispatch/...", "./internal/dispatch/...", "./internal/dispatch/api/...", "./internal/dispatch/api/apicode/..."}; !slices.Equal(patterns, want) {
 			t.Fatalf("LintPackages() for the mixed note = %v, want %v", patterns, want)
 		}
-		t.Setenv("GOWORK", "off") // This temporary module is not a member of the repository workspace.
+		t.Setenv("GOWORK", "off")
 		requireEachPatternLoads(t, filepath.Join(root, EnvoyTree), patterns)
 	})
 
@@ -290,7 +277,7 @@ func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 		t.Run(tc.name+" is covered as go list loads it", func(t *testing.T) {
 			pattern := "./" + tc.dir + "/..."
 			root := writeTree(t, claimed(tc.dir, tc.files))
-			t.Setenv("GOWORK", "off") // This temporary module is not a member of the repository workspace.
+			t.Setenv("GOWORK", "off")
 			listed := goListDirs(t, root, pattern)
 			if !slices.Equal(listed, tc.want) {
 				t.Fatalf("go list %s = %v, want %v", pattern, listed, tc.want)
@@ -329,16 +316,10 @@ func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 	})
 }
 
-// lintLists is what problems judges each lint list of one tree by, read from the tree once so that
-// a test with several lists reads it once: the directories of the packages that the lint must load,
-// the literal pattern of each, and the patterns that a list may hold, each claim's pattern and the
-// lint's fixed roots.
 type lintLists struct {
 	targets, literal, allowed []string
 }
 
-// readLintLists reads the module notes and the tree in the repository at root, as SameCoverage
-// does, for problems.
 func readLintLists(t *testing.T, root string) lintLists {
 	t.Helper()
 	set, tree, err := readLintTree(root)
@@ -357,10 +338,6 @@ func readLintLists(t *testing.T, root string) lintLists {
 	return lintLists{targets: targets, literal: literal, allowed: append(set.claimCandidates(), lintRoots...)}
 }
 
-// problems names each package that the lint must load and the list does not cover, by
-// SameCoverage's rule against the packages themselves, and each pattern of the list that is
-// neither a claim's pattern nor one of the lint's fixed roots. A pattern that covers no package is
-// no problem: check warns of it.
 func (l lintLists) problems(list []string) []string {
 	problems := sameCoverage(l.targets, list, l.literal)
 	for _, pattern := range list {
@@ -371,8 +348,6 @@ func (l lintLists) problems(list []string) []string {
 	return problems
 }
 
-// lintFixture is a fixture repository with dispatch-server.md, packages/envoy/go.mod and a package
-// under each of the lint's fixed roots, with files added.
 func lintFixture(files map[string]string) map[string]string {
 	fixture := map[string]string{
 		ArchitectureDir + "/dispatch-server.md":    "---\ntitle: Dispatch server\n---\nDispatch.\n",
@@ -404,8 +379,6 @@ func lintPackages(t *testing.T, root string) []string {
 	return patterns
 }
 
-// coveredDirs gives the directories of the packages under pattern that the coverage rule credits:
-// the packages that go's ... wildcard loads, by the walk and the claimed files.
 func coveredDirs(t *testing.T, root, pattern string) []string {
 	t.Helper()
 	set, tree, err := readLintTree(root)
@@ -425,8 +398,6 @@ func coveredDirs(t *testing.T, root, pattern string) []string {
 	return dirs
 }
 
-// goListDirs gives the directories, from the repository's root, of the packages that go list
-// loads for pattern in a fixture whose module is example.com/fixture.
 func goListDirs(t *testing.T, root, pattern string) []string {
 	t.Helper()
 	pkgs, err := goList(t.Context(), filepath.Join(root, EnvoyTree), "ImportPath", []string{pattern})
@@ -444,29 +415,11 @@ func goListDirs(t *testing.T, root, pattern string) []string {
 	return dirs
 }
 
-// requireEachPatternLoads holds that go list finds at least one package for each pattern.
 func requireEachPatternLoads(t *testing.T, dir string, patterns []string) {
 	t.Helper()
 	startEachPatternLoads(t, dir, patterns)()
 }
 
-// startEachPatternLoads starts go list over patterns in dir and returns a function that waits for
-// it and holds that go list finds at least one package for each pattern. The test's goroutine calls
-// that function, since only it may stop the test; the goroutine that runs go list only sends what
-// go list gave, or the error that stopped it.
-//
-// That goroutine gives go list each local pattern, "." or one that starts with "./", as the same
-// pattern under the path of dir's module, and gives each Match back as the pattern was written.
-// dir's module is the one that go list -m prints with dir as its directory, since in a workspace
-// go list -m prints each module of the workspace. On each pass of its loader, go turns each
-// directory that a local pattern matches into an import path by reading the directory with
-// go/build's ImportDir, once for each local pattern that matches it, so the lint's overlapping
-// patterns read the same directories again and again; it matches an import path pattern against
-// the module's directories, and takes a literal one as written, with no such reading (Go 1.27.3's
-// cmd/go/internal/modload LoadPackages, whose updateMatches calls resolveLocalPackage for each
-// directory of a local pattern). A local wildcard whose directory does not exist still fails, as go
-// fails it when it walks that directory, where an import path pattern that matches no directory
-// only draws a warning (cmd/go/internal/search (*Match).MatchDirs).
 func startEachPatternLoads(t *testing.T, dir string, patterns []string) func() {
 	t.Helper()
 	type listed struct {
@@ -556,24 +509,11 @@ func startsWith(prefix string) func(string) bool {
 	return func(s string) bool { return strings.HasPrefix(s, prefix) }
 }
 
-// listedPackage holds the fields of a package that goList's callers name: go list prints only the
-// fields that -json names, so a field that the call does not name stays empty.
 type listedPackage struct {
 	ImportPath string
 	Match      []string
 }
 
-// goList runs go list -json=<field>,EmbedFiles with args in dir and gives each package that go list
-// prints, with field, ImportPath or Match, filled in, and empty where the package has none. It
-// names the fields because, with -f or with a -json that names no field, go list fills every field
-// of each package, the build info of each main package among them, for which it runs git status
-// --porcelain and git log -1 on the checkout; where -json names neither Stale nor StaleReason it
-// reads no build info (Go 1.27.3's cmd/go/internal/list runList, SuppressBuildInfo in its load
-// options; cmd/go/internal/load (*Package).setBuildInfo; cmd/go/internal/vcs gitStatus). It names
-// EmbedFiles, which no caller reads, because go list resolves a package's //go:embed patterns only
-// where -json names EmbedFiles or names no field: there a pattern that matches no file is the
-// package's error, and it fails the listing as it does under -f (cmd/go/internal/list runList,
-// SuppressEmbedFiles, and cmd/go/internal/load (*Package).load, which calls resolveEmbed).
 func goList(ctx context.Context, dir, field string, args []string) ([]listedPackage, error) {
 	out, err := goOutput(ctx, dir, "go list", append([]string{"list", "-json=" + field + ",EmbedFiles"}, args...)...)
 	if err != nil {
@@ -591,8 +531,6 @@ func goList(ctx context.Context, dir, field string, args []string) ([]listedPack
 	}
 }
 
-// goOutput runs go with args in dir and gives its standard output. Its error starts with name,
-// and holds the standard error of a go command that exits with an error.
 func goOutput(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = dir
@@ -639,12 +577,12 @@ func TestEveryDispatchPackageBelongsToOneModule(t *testing.T) {
 		name      string
 		files     map[string]string
 		outside   []string
-		inventory []named  // each is named by the inventory
-		order     []named  // each is named by OrderProblems
-		notOrder  []string // OrderProblems names none of these paths
-		walked    []string // Packages walks each
-		notWalked []string // Packages walks none
-		exact     bool     // the inventory and OrderProblems name nothing else
+		inventory []named
+		order     []named
+		notOrder  []string
+		walked    []string
+		notWalked []string
+		exact     bool
 	}{
 		{name: "the fixture alone", exact: true, walked: []string{D + "/asks", EnvoyTree + "/zzclaimed"}},
 		{name: "a package with no claim", files: map[string]string{D + "/zzorphan/orphan.go": "package zzorphan\n"},
@@ -802,9 +740,6 @@ func TestEveryDispatchPackageBelongsToOneModule(t *testing.T) {
 	}
 }
 
-// inventoryFixture is a fixture repository whose inventory names nothing: a module that holds a
-// package of internal/dispatch, one that holds a claimed directory outside the fixed roots, one
-// that holds the wire root, one that claims a file of internal/cistore, and shared packages.
 func inventoryFixture() map[string]string {
 	return map[string]string{
 		ArchitectureDir + "/dispatch-server.md":        "---\ntitle: Dispatch server\n---\n",
@@ -823,7 +758,6 @@ func inventoryFixture() map[string]string {
 	}
 }
 
-// sharedPackagesText is a shared-packages.txt holding one path and reason per line.
 func sharedPackagesText(shared ...string) string {
 	var b strings.Builder
 	for _, name := range shared {
@@ -834,19 +768,10 @@ func sharedPackagesText(shared ...string) string {
 }
 
 type inventoryLists struct {
-	outside []string // Paths under packages/envoy, each held by a module or shared, and not both.
-	shared  []string // The shared Go files of internal/cistore and internal/contracts, under packages/envoy.
+	outside []string
+	shared  []string
 }
 
-// inventoryProblems reads the notes of repo with the reader, keeping every claim that does not
-// conflict, and names every problem of the inventory, each once: each claim conflict with both of
-// its notes; each package of the walk that no module holds; each package of a wire family that
-// neither its own module nor dispatch-lib claims; each directory and Go file that the lint cannot
-// read, test files among them; a shared-packages.txt that cannot be read, and each of its lines
-// that has no tab and reason, an empty path or no reason, or a path that is listed more than once,
-// does not exist or cannot be read; each outside path that is held and shared, or neither; and
-// each Go file of internal/cistore and internal/contracts that is a module's file claim and in the
-// shared list, or neither. It returns the set for its caller's OrderProblems.
 func inventoryProblems(t *testing.T, repo fs.FS, lists inventoryLists) (*Set, []Problem) {
 	t.Helper()
 	model, err := readArchitectureNotes(repo)
@@ -872,8 +797,6 @@ func inventoryProblems(t *testing.T, repo fs.FS, lists inventoryLists) (*Set, []
 		if set.PackageModule(pkg.Dir) == "" {
 			problems = append(problems, Problem{pkg.Dir, pkg.Dir + " has no Dispatch module claim"})
 		}
-		// A package below the wire root is held only where dispatch-lib or the module of its
-		// family's name claims the family's directory.
 		if rest, ok := strings.CutPrefix(pkg.Dir, WireRoot+"/"); ok {
 			family, _, _ := strings.Cut(rest, "/")
 			root := WireRoot + "/" + family
@@ -928,9 +851,6 @@ func inventoryProblems(t *testing.T, repo fs.FS, lists inventoryLists) (*Set, []
 	return set, problems
 }
 
-// sharedPackages reads packages/envoy/internal/dispatch/tables/shared-packages.txt (one
-// "path\treason" per line) from repo and reports any unreadable file, malformed line, duplicate
-// path, or path that does not exist in repo.
 func sharedPackages(repo fs.FS) (map[string]bool, []Problem) {
 	shared := map[string]bool{}
 	data, err := fs.ReadFile(repo, sharedPackagesFile)

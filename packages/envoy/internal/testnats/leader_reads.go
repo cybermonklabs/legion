@@ -37,7 +37,6 @@ func LeaderReadsBefore(t testing.TB, conn *natsgo.Conn, leaderReads *natsgo.Subs
 	prefix := KVSubject(bucket, "")
 	keys := make([]string, 0, pending)
 	for range pending {
-		// Each is held already (Pending), so the read takes it at once.
 		request, err := leaderReads.NextMsg(0)
 		if err != nil {
 			t.Fatalf("read a stream message get the subscription holds: %v", err)

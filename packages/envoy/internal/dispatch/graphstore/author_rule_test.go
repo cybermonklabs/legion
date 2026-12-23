@@ -35,7 +35,6 @@ func TestTheAuthorIsThePersonACredentialProvedAndNothingElseJoinsTwo(t *testing.
 	named := func(name string) *string { return &name }
 
 	cookie := model.Actor{Kind: "user", ID: "Alice"}
-	// A personal token records the session its body names beside the person the token proves.
 	token := model.Actor{Kind: "session", ID: "ses_typed_in_the_body", Owner: named("alice")}
 	tokenRead := model.Actor{Kind: "session", ID: "", Owner: named("alice")}
 	verified := model.Actor{Kind: "session", ID: "ses_verified_for_alice", Owner: named(" ALICE ")}
@@ -43,15 +42,11 @@ func TestTheAuthorIsThePersonACredentialProvedAndNothingElseJoinsTwo(t *testing.
 	workload := "system:serviceaccount:legion:legion-worker"
 	podToken := model.Actor{Service: named(workload)}
 	otherPodToken := model.Actor{Service: named("system:serviceaccount:legion:legion-reviewer")}
-	// Two session ids a pod's body named beside the workload its token proved, not proven.
 	workloadSession := model.Actor{Kind: "session", ID: "ses_of_the_workload_1", Service: named(workload)}
 	otherWorkloadSession := model.Actor{Kind: "session", ID: "ses_of_the_workload_2", Service: named(workload)}
-	// Two sessions of that workload the broker proved, and the first one's id named by a body.
 	brokerSession := model.Actor{Kind: "session", ID: "ses_proved_1", Service: named(workload), Proven: true}
 	otherBrokerSession := model.Actor{Kind: "session", ID: "ses_proved_2", Service: named(workload), Proven: true}
 	brokerIDNamed := model.Actor{Kind: "session", ID: "ses_proved_1", Service: named(workload)}
-	// A session the broker proved that names no person and no workload, and session ids only a
-	// body named, with neither.
 	brokerUnowned := model.Actor{Kind: "session", ID: "ses_nobody_owns_proved", Proven: true}
 	unowned := model.Actor{Kind: "session", ID: "ses_nobody_owns_1"}
 	otherUnowned := model.Actor{Kind: "session", ID: "ses_nobody_owns_2"}
@@ -145,11 +140,6 @@ func TestTheAuthorIsThePersonACredentialProvedAndNothingElseJoinsTwo(t *testing.
 		}
 	}
 
-	// The authored_by edge is attribution and the rule is visibility, and they part on a session
-	// that is not proven: a pod's write on a session its body named states its authored_by to that
-	// session (AuthorOf, as this change has it), while the rule counts the workload its
-	// author; a session only a body named, the shared bearer's writes, keeps its authored_by too,
-	// while the rule counts it as nobody. A session the broker proved is its own author under both.
 	for _, row := range []struct {
 		name               string
 		actor              model.Actor
@@ -241,8 +231,6 @@ func TestARunIsReadByTheCredentialThatAskedItWhateverItsRecordProves(t *testing.
 			if stored != want {
 				t.Errorf("%s, read by %s: AuthorCredentialIsSQL answers %t, want %t", writer.name, reader.name, stored, want)
 			}
-			// The Go twin a run's owner is held to (api's goingRunIsTheCallers), for every reader
-			// a request resolves: no credential resolves to a session that proves nobody.
 			if ProvesAuthor(reader.who) {
 				if inGo := NamesCredential(writer.actor) && writer.actor.SameCredential(reader.who); inGo != want {
 					t.Errorf("%s, read by %s: NamesCredential and SameCredential answer %t, want %t", writer.name, reader.name, inGo, want)

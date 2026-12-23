@@ -40,19 +40,11 @@ func TestARegistrationWriteLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 		return err
 	})
 
-	// The registration made again on the connection that came back is stored.
 	if _, _, err := sessions.PutWithin(context.Background(), sessionID, entry, nil); err != nil {
 		t.Fatalf("the registration again after the reconnect: %v", err)
 	}
 }
 
-// registeredBehindALeaderReadRelay connects through a relay that drops the next stream message get
-// on the session bucket (the leader read the row times) and cuts the link, opens the session
-// registry there, and registers sessionID, returning the relay, the client, the registry and the
-// entry. The registry's own first read sends such a get when a record is stored while it reads
-// (kvwatch's completeRead reads the newest record of its keys from the leader), and the relay would
-// drop that one in place of the row's, so the registry's first read completes before the write: a
-// copy that follows its bucket reads no record from the leader.
 func registeredBehindALeaderReadRelay(t *testing.T, sessionID string) (*testnats.UnansweredRelay, *bus.Client, *session.SessionRegistry, session.SessionEntry) {
 	t.Helper()
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket)
@@ -103,7 +95,6 @@ func TestARegistrationWritesLeaderReadLostWithItsConnectionFailsAtTheDrop(t *tes
 		return err
 	})
 
-	// The registration made again on the connection that came back is stored.
 	if _, _, err := sessions.PutWithin(context.Background(), sessionID, entry, nil); err != nil {
 		t.Fatalf("the registration again after the reconnect: %v", err)
 	}
@@ -126,7 +117,6 @@ func TestASessionRefreshFromTheLeaderLostWithItsConnectionFailsAtTheDrop(t *test
 		return err
 	})
 
-	// The refresh made again on the connection that came back reads the record.
 	if got, err := sessions.RefreshFromLeader(context.Background(), sessionID); err != nil || got.Title != sessionID {
 		t.Fatalf("the refresh again after the reconnect = %+v, %v; want %s's record", got, err, sessionID)
 	}

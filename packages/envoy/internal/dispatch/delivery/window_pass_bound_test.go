@@ -16,14 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Each file's confirming GitHub read costs 25 seconds on the fake clock, below windowFileReadTimeout.
 const windowSlowRead = 25 * time.Second
 
-// windowCodeOwnersRule is a base rule that requires one approval and a code owner's review.
 var windowCodeOwnersRule = codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})
 
-// windowReviewsRead reports, for each of repos, whether a complete read of this release recorded
-// its review rules (merge_window_repositories.reviews_read), false for one with no complete read.
 func windowReviewsRead(t *testing.T, r *WindowReconcile, repos ...string) map[string]bool {
 	t.Helper()
 	read := map[string]bool{}
@@ -49,9 +45,6 @@ func windowReviewsRead(t *testing.T, r *WindowReconcile, repos ...string) map[st
 	return read
 }
 
-// windowFilesRead is, by "owner/repo#number", the open pull requests of repos whose changed files a
-// read recorded at their head row's head and base, with the reason it left them unread, "" for a
-// list it read.
 func windowFilesRead(t *testing.T, r *WindowReconcile, repos ...string) map[string]string {
 	t.Helper()
 	rows, err := r.pool.Query(t.Context(), `
@@ -137,10 +130,6 @@ func TestAPassWhoseFilesOutlastItsDeadlineRecordsEveryRepositoryAndResumesTheFil
 	}
 }
 
-// newSlowFilesReconcile is the reconcile of repos with #7 to #last open on main in each, the base's
-// rules requiring a code owner's review: #7 and each pull request not in slow list one owned file
-// at once, and each of slow lists 30 pages, the owned file on the last, each page taking page on
-// the reconcile's clock.
 func newSlowFilesReconcile(t *testing.T, repos []string, last int, page time.Duration, slow ...int) (*WindowReconcile, *codeOwnersGitHub) {
 	t.Helper()
 	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"},
@@ -169,8 +158,6 @@ func newSlowFilesReconcile(t *testing.T, repos []string, last int, page time.Dur
 	return r, g
 }
 
-// requireSlowFilesRead fails t unless repo has a complete read and its window's snapshot holds the
-// owned file's owners for each pull request of read and none for each of unread.
 func requireSlowFilesRead(t *testing.T, r *WindowReconcile, step, repo string, read, unread []int) {
 	t.Helper()
 	if complete := windowReviewsRead(t, r, repo); !complete[repo] {
@@ -485,8 +472,6 @@ func TestAFileReadsBoundIsBelowTheFileReadsLeastTime(t *testing.T) {
 	}
 }
 
-// windowPerHeadCI answers every head green and moves the reconcile's clock by per on each read,
-// so a repository's read takes per for each open pull request whose checks it reads.
 type windowPerHeadCI struct {
 	clock *clocktest.Fake
 	per   time.Duration

@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// replicatedConflict is the code a write that loses to a write of its key still being replicated
-// carries on a stream of more than one copy (testnats.Cluster.HoldReplicatingWrite). The rows below
-// check it first: a write that met the 10071 a stream of one copy answers, which nats.ErrKeyExists
-// matches by code, proves nothing about a replicated bucket.
 var replicatedConflict = &nats.APIError{ErrorCode: nats.JSErrCodeStreamWrongLastSequenceConstant}
 
 // Each conditional write of a bucket of three copies that loses to a write of its key still being
@@ -35,9 +31,6 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
 	cluster.MoveStreamLeader(t, "KV_"+bucket, 0)
-	// A Create that lost reads the key back to tell a deleted key from one that is there, and
-	// under the hold that read can reach a copy only over a frozen route: a short wait ends it,
-	// and the Create answers its conflict all the same.
 	shortJS, err := conn.JetStream(nats.MaxWait(500 * time.Millisecond))
 	if err != nil {
 		t.Fatalf("open JetStream with a short wait: %v", err)
@@ -48,10 +41,9 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 	}
 	kv := NewKeyValue(legacy, opened.WatchHandle(), opened.Streams())
 	for _, row := range []struct {
-		name  string
-		key   string
-		write func(key string, revision uint64) error
-		// keyExists is what errors.Is(err, nats.ErrKeyExists) answers of the write's error.
+		name      string
+		key       string
+		write     func(key string, revision uint64) error
 		keyExists bool
 	}{
 		{"a create of the key", "create", func(key string, _ uint64) error {
@@ -70,10 +62,6 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 		}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			// The fixture put goes through the bucket's own jetstream handle, sent until a stream
-			// takes it (testnats.PutFixture), and not through kv, whose half-second wait is for the
-			// raced write's read-back alone: sent once with that wait just after the move of the
-			// leader, the put fails on an answer later than half a second, and on none.
 			revision := testnats.PutFixture(t, row.key, opened.WatchHandle(), row.key, []byte("v"))
 			release := cluster.HoldReplicatingWrite(t, "KV_"+bucket, "$KV."+bucket+"."+row.key)
 			err := row.write(row.key, revision)
@@ -125,7 +113,6 @@ func TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *t
 	undirected.AllowDirect = false
 	testnats.UpdateStream(t, js, undirected)
 	cluster.MoveStreamLeader(t, "KV_"+bucket, 0)
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	bucketJS, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream for the bucket: %v", err)
@@ -135,10 +122,6 @@ func TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *t
 		t.Fatalf("open the bucket with no direct gets: %v", err)
 	}
 	kv := NewKeyValue(legacy, opened.WatchHandle(), opened.Streams())
-	// The key's record and its delete marker are fixture writes, each sent until a stream takes it
-	// (testnats.AwaitWrite): sent once on the move of the leader just above, with a wait of the
-	// test's give-up, one that draws no answer would hold the row there. A delete sent again writes
-	// another delete marker, and the key stays deleted.
 	testnats.PutFixture(t, "the key", opened.WatchHandle(), "marked", []byte("v"))
 	if err := testnats.AwaitWrite(t, "the delete of the key", func(ctx context.Context) error {
 		return opened.WatchHandle().Delete(ctx, "marked")
@@ -153,16 +136,12 @@ func TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *t
 	if !errors.Is(err, replicatedConflict) {
 		t.Fatalf("the create = %v, want the replicated stream's wrong last sequence, 10164", err)
 	}
-	// The write again at the marker's revision is the one that answered: Create's own refusal
-	// wraps nats.ErrKeyExists, and this error carries neither class.
 	if errors.Is(err, nats.ErrKeyExists) || errors.Is(err, nats.ErrKeyRevisionMismatch) {
 		t.Fatalf("the create = %v, want the raw answer of the write over the delete marker, not one nats.go named", err)
 	}
 	if !IsCASConflict(err) {
 		t.Fatalf("IsCASConflict(%v) = false, want a conflict", err)
 	}
-	// The write the Create lost to rewrote the delete marker, so the key is still deleted: a read
-	// answers no key, and the record it stands at is a delete marker.
 	if entry, err := kv.Get("marked"); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Fatalf("read the key after the race = %v, %v; want nats.ErrKeyNotFound, the key still deleted", entry, err)
 	}
@@ -200,7 +179,6 @@ func TestACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	cluster.MoveStreamLeader(t, Stream, 0)
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	ctx := testwait.Context(t)
 	subject := KeptRoleCursorSubject("replicated-cursor")
 	data := []byte(`{"kept":1}`)
@@ -256,15 +234,6 @@ func TestATakeoverRecordWriteThatLosesToAReplicatingWriteIsMoved(t *testing.T) {
 	}
 }
 
-// firstWrite sends write, a fixture's write of data on subject while the subject holds no message,
-// until a stream takes it (testnats.AwaitWrite), and returns the sequence it stored. These rows
-// send it just after the move of the stream's leader, around which a write can draw no answer at
-// all. A send again after a first that landed unanswered finds the subject holding that first
-// write, or still writing it, and is refused as moved (moved): the newest message on subject is
-// then read back until a read answers, within the send's wait. A message that holds data is the
-// write this sent, and its sequence is returned; any other message leaves the refusal standing.
-// A read-back that answered nothing by the send's end ends the send as one with no answer, which
-// AwaitWrite sends again.
 func firstWrite(t *testing.T, client *Client, what, subject string, data []byte, write func(context.Context) (uint64, error), moved error) uint64 {
 	t.Helper()
 	var sequence uint64

@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// withinBucket opens a memory-backed KV bucket named bucket on uri with config adjustments in
-// cfg, and removes it when the test ends.
 func withinBucket(t *testing.T, uri, bucket string, cfg func(*nats.KeyValueConfig), opts ...ConnectOption) KeyValue {
 	t.Helper()
 	client, err := Connect([]string{uri}, opts...)
@@ -70,15 +68,12 @@ func TestKeyValueWithinMatchesLegacyAnswers(t *testing.T) {
 		t.Fatalf("GetWithin(k) = %#v, %v; want value %q at revision %d", entry, err, "one", rev)
 	}
 
-	// Create over a live value: nats.ErrKeyExists, IsCASConflict, *nats.APIError 10071.
 	_, err = kv.CreateWithin(ctx, "k", []byte("two"))
 	var apiErr *nats.APIError
 	if !errors.Is(err, nats.ErrKeyExists) || !IsCASConflict(err) || !errors.As(err, &apiErr) || apiErr.ErrorCode != nats.JSErrCodeStreamWrongLastSequence {
 		t.Fatalf("CreateWithin over live key = %v, want nats.ErrKeyExists, IsCASConflict and *nats.APIError 10071", err)
 	}
 
-	// Update at the current revision succeeds; Update at the stale one matches both legacy CAS
-	// errors and *nats.APIError 10071.
 	rev2, err := kv.UpdateWithin(ctx, "k", []byte("two"), rev)
 	if err != nil || rev2 <= rev {
 		t.Fatalf("UpdateWithin(k, %d) = %d, %v; want revision past %d", rev, rev2, err, rev)
@@ -89,7 +84,6 @@ func TestKeyValueWithinMatchesLegacyAnswers(t *testing.T) {
 		t.Fatalf("UpdateWithin at stale revision = %v, want nats.ErrKeyRevisionMismatch, nats.ErrKeyExists, IsCASConflict and *nats.APIError 10071", err)
 	}
 
-	// Put overwrites whatever revision is there.
 	rev3, err := kv.PutWithin(ctx, "k", []byte("three"))
 	if err != nil || rev3 <= rev2 {
 		t.Fatalf("PutWithin(k) = %d, %v; want revision past %d", rev3, err, rev2)
@@ -99,7 +93,6 @@ func TestKeyValueWithinMatchesLegacyAnswers(t *testing.T) {
 		t.Fatalf("GetWithin(k) after PutWithin = %v, %v; want %q at %d", entry, err, "three", rev3)
 	}
 
-	// Delete marker: GetWithin answers nats.ErrKeyNotFound, CreateWithin writes over it.
 	if err := kv.Delete("k"); err != nil {
 		t.Fatalf("delete k: %v", err)
 	}
@@ -110,7 +103,6 @@ func TestKeyValueWithinMatchesLegacyAnswers(t *testing.T) {
 		t.Fatalf("CreateWithin over delete marker: %v", err)
 	}
 
-	// Wrapper's own checks and tooLarge: invalid subject, invalid alphabet, oversize value.
 	for name, call := range map[string]func(key string, val []byte) error{
 		"GetWithin":    func(k string, _ []byte) error { _, err := kv.GetWithin(ctx, k); return err },
 		"CreateWithin": func(k string, v []byte) error { _, err := kv.CreateWithin(ctx, k, v); return err },
@@ -134,9 +126,6 @@ func TestKeyValueWithinMatchesLegacyAnswers(t *testing.T) {
 	}
 }
 
-// plantedAnswerKV is a jetstream.KeyValue whose get and write calls return err without sending
-// anything, so a row can test how each *Within method maps jetstream errors a single server does
-// not produce (such as a replicated stream's 10164 wrong-last-sequence refusal).
 type plantedAnswerKV struct {
 	jetstream.KeyValue
 	err error

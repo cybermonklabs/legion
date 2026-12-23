@@ -46,13 +46,10 @@ func TestForcedOrderEachReadOfTheRecordedEventsIsReported(t *testing.T) {
 		found int
 	}
 	var (
-		mu    sync.Mutex
-		reads []read
-		// onMiss is the hold a reported read that finds nothing releases, once the test arms it.
+		mu     sync.Mutex
+		reads  []read
 		onMiss atomic.Pointer[testnats.Hold]
 	)
-	// The function records each read, then points the last of its matches at Q, whose store is
-	// loaded, which a read would then find were the matches its caller's.
 	testnats.SetOnRead(hooks, func(point testnats.Point, match []testnats.Match, found int) {
 		names := make([]string, len(match))
 		for i, m := range match {
@@ -86,8 +83,6 @@ func TestForcedOrderEachReadOfTheRecordedEventsIsReported(t *testing.T) {
 		t.Fatalf("the reported function changed the caller's matches: %s", match[1])
 	}
 
-	// Arming a hold, the server's own events as the create of R comes to the held store, the
-	// hold's Reached and Mark read no recorded event.
 	hold := hooks.Hold(testnats.StoreCreate, testnats.OnServer(srv), testnats.Consumer("R"))
 	created := create("R")
 	t.Logf("held %s", hold.Reached(t))
@@ -96,8 +91,6 @@ func TestForcedOrderEachReadOfTheRecordedEventsIsReported(t *testing.T) {
 		t.Fatalf("a hold, the server's events, Reached and Mark reported reads: %+v", got)
 	}
 
-	// Await's first poll finds no store of R, and its report lets the held store go; a later poll
-	// finds the store, R's and not Q's.
 	onMiss.Store(hold)
 	if got := hooks.Await(t, loaded, match...); got.Consumer != "R" {
 		t.Fatalf("Await for R's store returned %s", got)

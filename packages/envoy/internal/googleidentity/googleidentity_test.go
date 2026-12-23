@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// stubMetadata stands up a metadata server at a host GCE_METADATA_HOST names, answering handler.
-// It returns the requests it was asked, so a test reads back the path and the query the reader
-// sent.
 func stubMetadata(t *testing.T, handler http.HandlerFunc) *[]*http.Request {
 	t.Helper()
 	var asked []*http.Request
@@ -170,8 +167,6 @@ func TestProbeAnswersTheEmailOfAGoogleMetadataServer(t *testing.T) {
 // timeout grew or shrank fails it.
 func TestProbeSaysNoMetadataServerWithinItsTimeout(t *testing.T) {
 	t.Run("a closed port", func(t *testing.T) {
-		// A port the test holds and nothing listens on, so no other process can take it and
-		// answer (testport.Refused).
 		t.Setenv(MetadataHostVar, testport.Refused(t))
 		email, err := Probe(context.Background())
 		if !errors.Is(err, ErrNoMetadataServer) || !strings.Contains(err.Error(), "connection refused") {
@@ -179,13 +174,9 @@ func TestProbeSaysNoMetadataServerWithinItsTimeout(t *testing.T) {
 		}
 	})
 	t.Run("a listener that never answers", func(t *testing.T) {
-		// The host the probe names; the transport below dials a pipe whatever it names.
 		t.Setenv(MetadataHostVar, "metadata.test")
 		original := client.Transport
 		t.Cleanup(func() { client.Transport = original })
-		// In a bubble the probe's deadline is a timer on the bubble's clock, which jumps to it once
-		// every goroutine of the bubble is blocked on the pipe nobody answers, so the row reads
-		// that deadline to the nanosecond and waits out no second of the wall clock.
 		testwait.Bubble(t, func(t testing.TB) {
 			answers, conn := net.Pipe()
 			transport := original.(*http.Transport).Clone()
@@ -197,8 +188,6 @@ func TestProbeSaysNoMetadataServerWithinItsTimeout(t *testing.T) {
 			took := time.Since(before)
 			transport.CloseIdleConnections()
 			_ = answers.Close()
-			// The error prints the failure's class, "timed out", and not the library's text, which
-			// quotes the request URL; the deadline it names is still the one errors.Is finds.
 			if !errors.Is(err, ErrNoMetadataServer) || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "timed out") || took != ProbeTimeout {
 				t.Fatalf("Probe = %q, %v after %s; want ErrNoMetadataServer ended by the probe's own deadline, %s", email, err, took, ProbeTimeout)
 			}
@@ -212,9 +201,6 @@ func TestProbeSaysNoMetadataServerWithinItsTimeout(t *testing.T) {
 	})
 }
 
-// deadlineRecorder is an http.RoundTripper that records when each request left and the deadline its
-// context carried, then sends it on next. http.Client calls it on the goroutine that called Do, so
-// a test reads what it recorded once that call has returned.
 type deadlineRecorder struct {
 	next        http.RoundTripper
 	calls       int
@@ -318,7 +304,6 @@ func TestAccessTokenSourceSaysNoMetadataServerWhenNoConnectionComesWithinTheProb
 	originalDial, originalTransport := dial, client.Transport
 	t.Cleanup(func() { dial, client.Transport = originalDial, originalTransport })
 	testwait.Bubble(t, func(t testing.TB) {
-		// The package's own transport, its dial under ProbeTimeout included, made in the bubble.
 		transport := originalTransport.(*http.Transport).Clone()
 		client.Transport = transport
 		dial = func(ctx context.Context, _, _ string) (net.Conn, error) {

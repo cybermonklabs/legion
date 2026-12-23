@@ -8,12 +8,6 @@ import (
 	"time"
 )
 
-// listenerPodGoldens are the two pods that envoy-infra's gcp components render for the
-// Deployments which run this command, recorded byte for byte: read is the path from this
-// package's directory, path names the same file from the repository root, for a failure read in
-// CI, and container is the container of that pod which runs this command. The components live in
-// packages/envoy/infra, which is a Go module of its own, so this test reads what they render
-// rather than calling them.
 var listenerPodGoldens = []struct {
 	read      string
 	path      string
@@ -31,9 +25,6 @@ var listenerPodGoldens = []struct {
 	},
 }
 
-// listenerPod is as much of a rendered pod as this package's pod tests read. Every pointer is nil
-// when the golden does not carry that field, which is a failure here rather than a zero: the shape
-// these tests read is the shape the components are required to render.
 type listenerPod struct {
 	Spec *struct {
 		TerminationGracePeriodSeconds *int `json:"terminationGracePeriodSeconds"`
@@ -55,9 +46,6 @@ type listenerPod struct {
 	} `json:"spec"`
 }
 
-// readListenerPod reads the golden at read and parses the pod it records, failing the test when
-// the golden cannot be read or parsed or carries no spec; path names the golden from the
-// repository root, for a failure read in CI.
 func readListenerPod(t *testing.T, read, path string) listenerPod {
 	t.Helper()
 	golden, err := os.ReadFile(read)
@@ -104,10 +92,6 @@ func TestListenerPodGracesCoverTheStopBudget(t *testing.T) {
 		})
 	}
 
-	// The count is held to the literal 2, never to len(listenerPodGoldens), which would compare
-	// the list with itself: an entry dropped from it would take its own assertion away and the
-	// run would pass having covered one pod less, and an emptied list would pass having covered
-	// none. Both were measured.
 	const listenerPods = 2
 	t.Logf("read %d listener pod goldens", read)
 	if read != listenerPods {
@@ -115,10 +99,6 @@ func TestListenerPodGracesCoverTheStopBudget(t *testing.T) {
 	}
 }
 
-// readListenerPodGrace reads out of the golden at read the termination grace period of the pod it
-// records and the seconds container's pre-stop hook spends before SIGTERM. Each field it reads is
-// one the component is required to render, so a missing one fails here; path names the golden
-// from the repository root, for a failure read in CI.
 func readListenerPodGrace(t *testing.T, read, path, container string) (grace, wait int) {
 	t.Helper()
 	pod := readListenerPod(t, read, path)

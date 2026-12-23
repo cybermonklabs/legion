@@ -22,9 +22,6 @@ func TestARetitledFilingSessionMovesItsFilingToTheProjectItsNewTitleNamesInOnePa
 	other := legiontest.Seed(t, run.database.Pool, legiontest.Spec{Project: "OTHER", Trees: 1, Now: run.now})
 	run.pass(t)
 
-	// Tree 0 of each project starts 60 hours before the end of the history: LEGION's reviewed
-	// child is reviewing from hour 26 to hour 28, and OTHER's root is accepting from hour 20 to
-	// hour 30.
 	treeStart := run.fixture.To.Add(-60 * time.Hour)
 	at := func(hours float64) time.Time { return treeStart.Add(time.Duration(hours * float64(time.Hour))) }
 	reviewed, otherRoot := run.fixture.Keys[2], other.Roots[0]

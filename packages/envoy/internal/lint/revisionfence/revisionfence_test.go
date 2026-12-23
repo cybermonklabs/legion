@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/revisionfence"
 )
 
-// refsPackage holds the fence and the writer outside it.
 const refsPackage = "github.com/sjawhar/envoy/internal/dispatch/refs"
 
 // A statement that writes a revision into document_block_versions outside the fence is reported

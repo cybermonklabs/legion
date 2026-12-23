@@ -93,7 +93,6 @@ func TestTheBackfillGivesEveryRoleTheCensusNamesItsNodeAndItsPage(t *testing.T) 
 	}
 }
 
-// backfilledRoles is the role kind's line of a backfill report.
 func backfilledRoles(t *testing.T, report BackfillReport) KindBackfill {
 	t.Helper()
 	for _, done := range report.Kinds {
@@ -105,8 +104,6 @@ func backfilledRoles(t *testing.T, report BackfillReport) KindBackfill {
 	return KindBackfill{}
 }
 
-// requireBackfilledRole fails unless role's node, its page and the page's one part_of the role
-// were written by the backfill and caused by cause.
 func requireBackfilledRole(t *testing.T, database *store.Store, role string, cause int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -131,7 +128,6 @@ func requireBackfilledRole(t *testing.T, database *store.Store, role string, cau
 	}
 }
 
-// storeSize counts every node and every tuple the store holds.
 func storeSize(t *testing.T, database *store.Store) (nodes, tuples int64) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `

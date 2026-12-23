@@ -47,8 +47,6 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 	settleOwedBy(t, rig.database, b)
 	ctx := poolguard.WithTransactionTracking(t.Context())
 	var k1 []checkStatesEvent
-	// computes counts A's computes; read holds the ids of the marks each of A's rounds read. The
-	// hooks run on A's goroutine, and the test reads both once A's settle has answered.
 	var computes atomic.Int32
 	var read [][]int64
 	var readErr error
@@ -57,11 +55,10 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 		if err != nil && readErr == nil {
 			readErr = err
 		}
-		slices.Sort(marks) // dueMarksOf aggregates in no order; the marks compared with are in id order
+		slices.Sort(marks)
 		read = append(read, marks)
 	}
 
-	// 1. B publishes the first state of k1 at H1.
 	if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, "k1"); held {
 		t.Fatalf("step 1: a state of k1 at H1 is published before #70 is at H1: %s/%s", row.state, row.reason)
 	}
@@ -69,8 +66,6 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 	wantEvents(t, "step 1", eventsOfCheck(settleBy(t, rig, b), "k1", eachHeadH1), stateWant{"k1", eachHeadH1, "no", "no_result"})
 	wantPublishedIsComputed(t, "step 1", rig, "k1", eachHeadH1)
 
-	// 2. Writer 1 records; A computes yes and is held; writer 2 retracts; B skips, since A holds
-	// the lease; A publishes yes, and its next round computes no and publishes it.
 	pass := eachHeadResult(t, rig.handler, rig.issue, "k1", "implementer", "pass", eachHeadH1)
 	hold := newHoldOnce(t)
 	a.hooks.afterCompute = func(issue string) {
@@ -101,8 +96,6 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 		t.Fatalf("A's settle answered ran, failed, owed = %v, want a settle that ran and left nothing", outcome)
 	}
 	a.hooks.afterCompute = nil
-	// The retraction committed before A was released, so the yes A publishes first is the state A
-	// computed before it was held, from writer 1's pass.
 	step := eventsOfCheck(checkStateEventsAfter(t, rig.database, after), "k1", eachHeadH1)
 	wantEvents(t, "step 2", step, stateWant{"k1", eachHeadH1, "yes", ""}, stateWant{"k1", eachHeadH1, "no", "no_result"})
 	k1 = append(k1, step...)
@@ -111,7 +104,6 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 		t.Fatalf("step 2: A computed %d times, want twice: yes before writer 2's retraction, and no after it", n)
 	}
 
-	// 3. Writer 1 records again and A settles it; writer 2 retracts and B settles it.
 	pass = eachHeadResult(t, rig.handler, rig.issue, "k1", "implementer", "pass", eachHeadH1)
 	step = eventsOfCheck(settleBy(t, rig, a), "k1", eachHeadH1)
 	wantEvents(t, "step 3, A", step, stateWant{"k1", eachHeadH1, "yes", ""})
@@ -124,8 +116,6 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 	k1 = append(k1, step...)
 	wantPublishedIsComputed(t, "step 3", rig, "k1", eachHeadH1)
 
-	// 4. Writers 1 and 2 record and retract before any settle: each write leaves its marks, and
-	// one compute reads them all and publishes no event.
 	pass = eachHeadResult(t, rig.handler, rig.issue, "k1", "implementer", "pass", eachHeadH1)
 	recorded := marksHeld(t, rig.database, rig.issue)
 	if retracted := retractAsPerson(t, rig.handler, pass, "Writer 2 retracts before a settle."); retracted.Code != http.StatusCreated {
@@ -152,10 +142,6 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 		t.Fatalf("step 4: A computed %d times over rounds that read the marks %v, want one compute over the marks of both writes, %v", n, read, markIDs(both))
 	}
 
-	// 5. Writer 3's fail of k1, inserted in a transaction held open, draws the lower mark id; the
-	// implementer's pass of k2 commits. A reads the mark of k2 alone, computes and is held while
-	// writer 3 commits, publishes k2, and its next round reads the mark of writer 3, which the
-	// first round left, and publishes k1, no for fail.
 	writer3, err := rig.database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatalf("begin writer 3: %v", err)
@@ -165,7 +151,6 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 		_, err := writer3.Exec(ctx, sql, args...)
 		return err
 	}, "k1", eachHeadH1)
-	// Step 4 left no mark of ACME-1, so the marks writer 3's own transaction sees are its own.
 	var writer3Marks []int64
 	if err := writer3.QueryRow(context.Background(),
 		`select coalesce(array_agg(id order by id), '{}') from check_states_owed where issue_key = $1`, rig.issue).Scan(&writer3Marks); err != nil {
@@ -221,26 +206,18 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 		stateWant{"k1", eachHeadH1, "no", "fail"})
 }
 
-// loopReport is one wait a settler's loop reported (duty.WokenLoop.Waiting): the moment its one
-// timer is armed for, with armed true; or a rest, armed false, in which it holds no timer and runs
-// no pass until a wake. made is when the loop reported it.
 type loopReport struct {
 	at, made time.Time
 	armed    bool
 }
 
-// loopWaits is every wait a settler's loop reported, in order, and how many.
 type loopWaits struct {
 	reports testwait.Stream[loopReport]
 	count   atomic.Int64
 }
 
-// anyLoopReport matches every report, for a Next that reads the reports one by one.
 func anyLoopReport(loopReport) bool { return true }
 
-// runServedCheckStatesLoop runs the loop of the rig's settler server as a serving process runs it
-// (Background.RunCheckStates, on checkStatesProduction), on wake and a lease connection of its own,
-// until the test ends, and answers the waits it reports.
 func runServedCheckStatesLoop(t *testing.T, rig *checkStatesRig, wake <-chan struct{}) *loopWaits {
 	t.Helper()
 	if rig.served.checkStatesSchedule != checkStatesProduction {
@@ -260,11 +237,6 @@ func runServedCheckStatesLoop(t *testing.T, rig *checkStatesRig, wake <-chan str
 	return waits
 }
 
-// checkStatesHub is a process's shared LISTEN connection (pglisten.Hub) on database, as
-// cmd/dispatch runs it (startup_wakes.go), with one wake, on CheckStatesOwedChannel, which the hub
-// signals on each notification there and after each LISTEN that succeeds. Every dial after the
-// first waits until reconnect lets it, so a test holds the hub with no connection, and so with no
-// LISTEN, for as long as it needs.
 type checkStatesHub struct {
 	wake                    <-chan struct{}
 	connected, disconnected chan struct{}
@@ -272,12 +244,10 @@ type checkStatesHub struct {
 	pid                     atomic.Uint32
 }
 
-// startCheckStatesHub starts a checkStatesHub on database until the test ends, and returns once
-// its first LISTEN has succeeded and the hub has signalled the wake for it.
 func startCheckStatesHub(t *testing.T, database *store.Store) *checkStatesHub {
 	t.Helper()
 	h := &checkStatesHub{connected: make(chan struct{}, 8), disconnected: make(chan struct{}, 8), gate: make(chan struct{})}
-	dials := 0 // Only the hub's goroutine dials.
+	dials := 0
 	hub := &pglisten.Hub{Owner: "check states test", Dial: func(ctx context.Context) (*pgx.Conn, error) {
 		dials++
 		if dials > 1 {
@@ -304,15 +274,10 @@ func startCheckStatesHub(t *testing.T, database *store.Store) *checkStatesHub {
 		testwait.Receive(t, "the check states hub to stop", done)
 	})
 	testwait.Receive(t, "the hub's first LISTEN", h.connected)
-	// The hub signals its wakes on its own goroutine just after the LISTEN's callbacks, and
-	// nothing reads this wake yet.
 	testwait.Until(t, "the hub's signal after its first LISTEN", func() (int, bool) { return len(h.wake), len(h.wake) == 1 })
 	return h
 }
 
-// disconnect ends the backend of the hub's connection and returns once the hub has closed that
-// connection (OnDisconnected), after which no notification reaches it and its next dial waits for
-// reconnect.
 func (h *checkStatesHub) disconnect(t *testing.T, database *store.Store) {
 	t.Helper()
 	pid := h.pid.Load()
@@ -323,18 +288,12 @@ func (h *checkStatesHub) disconnect(t *testing.T, database *store.Store) {
 	testwait.Receive(t, "the hub to close its connection", h.disconnected)
 }
 
-// reconnect lets the hub's waiting dial through and returns once its LISTEN on the new connection
-// has succeeded.
 func (h *checkStatesHub) reconnect(t *testing.T) {
 	t.Helper()
 	close(h.gate)
 	testwait.Receive(t, "the hub's LISTEN on its new connection", h.connected)
 }
 
-// startIdleHubbedLoop runs the loop of the rig's settler server, woken by a checkStatesHub of its
-// own, and returns once the loop rests: the hub's first LISTEN has signalled the wake before the
-// loop starts, so the loop reports its attempt at start, then the attempt that signal earned
-// (duty.RunWoken), and then, with nothing owed and no mark held for later, a rest with no timer.
 func startIdleHubbedLoop(t *testing.T, rig *checkStatesRig) (*checkStatesHub, *loopWaits) {
 	t.Helper()
 	hub := startCheckStatesHub(t, rig.database)
@@ -431,15 +390,6 @@ func TestAMarkWrittenWhileTheHubHasNoConnectionIsSettledByThePassAfterItsNextLIS
 // keeps its timer for the later mark.
 func TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater(t *testing.T) {
 	t.Parallel()
-	// deadline waits for the loop's first armed report that waits longer than the least gap, which
-	// no attempt a wake earns does (its moment is the last pass's start and the gap), and fails the
-	// test unless that wait is the one the mark's due time makes. The pass that armed it read the
-	// next due time (nextDue) on the database's clock after processBefore and dbBefore, and the
-	// loop reported it after that read; its timer is the process's clock then and the due time
-	// less the database's clock then. So the wait it reported is at most due less dbBefore, and at
-	// least due less the database's clock after the report, less the process's time from
-	// processBefore to the report: bounds that compare each clock with itself, so no offset
-	// between the two decides them.
 	deadline := func(t *testing.T, rig *checkStatesRig, loop *loopWaits, what string, due, processBefore, dbBefore time.Time) {
 		t.Helper()
 		armed := testwait.Next(t, what, &loop.reports, func(report loopReport) bool {
@@ -599,7 +549,6 @@ func TestAPassPublishesTheStateAWithholdingReleaseStoredWhileItHeldTheIssuesLeas
 	}
 }
 
-// countingCIRecords is the listener's CI record that counts each read of it.
 type countingCIRecords struct {
 	records interface {
 		Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error)

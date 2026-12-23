@@ -106,10 +106,6 @@ func TestAnObservationStampedAfterThePassHoldsNoOtherProjectsFeed(t *testing.T) 
 		ahead, held, stamped.UTC(), stamped.Add(-time.Hour).UTC(), changed, behind, read, heldAge, run.at.UTC(), later)
 }
 
-// passHolding is one pass as of the consumer's clock, with the safe horizon awaited first as the
-// rig's pass awaits it, and answers the keys whose stored rows it changed and whether it held an
-// input back: a check of a pass that ends holding an observation newer than the moment of the
-// page that read it reads the second.
 func passHolding(t *testing.T, run *consumer) ([]string, bool) {
 	t.Helper()
 	if _, err := run.deps.Horizon.Await(t.Context()); err != nil {
@@ -123,7 +119,6 @@ func passHolding(t *testing.T, run *consumer) ([]string, bool) {
 	return changed, heldBack
 }
 
-// observationID is the id of the newest observation of the key in the consumer's project.
 func observationID(t *testing.T, run *consumer, key string) int64 {
 	t.Helper()
 	var id int64
@@ -135,7 +130,6 @@ func observationID(t *testing.T, run *consumer, key string) int64 {
 	return id
 }
 
-// cursorAge is the cursors' age the board's header reads (CursorAge), at the consumer's clock.
 func cursorAge(t *testing.T, run *consumer) time.Duration {
 	t.Helper()
 	age, has, err := CursorAge(t.Context(), run.database.Pool, run.at)

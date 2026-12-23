@@ -199,8 +199,6 @@ func (a MarkAttrs) HeapBytes() int64 {
 	return coreAttrsWeight(a.Core) + attrsWeight(a.carried)
 }
 
-// coreAttrsWeight counts the attribute struct boxed by the Core interface and
-// the backing storage for its strings and slices.
 func coreAttrsWeight(value any) int64 {
 	switch core := value.(type) {
 	case HeadingAttrs:
@@ -241,9 +239,6 @@ func coreAttrsWeight(value any) int64 {
 	return 0
 }
 
-// An attribute map's header and each group of eight slots in its table, each
-// slot a string key and an interface value beside the group's control word;
-// and the header of a string or a list boxed by an interface value.
 const (
 	treeMapOverhead   = 48
 	treeGroupOverhead = 8 + 8*int64(unsafe.Sizeof("")+unsafe.Sizeof(any(nil)))
@@ -251,9 +246,6 @@ const (
 	treeListBoxed     = int64(unsafe.Sizeof([]any(nil)))
 )
 
-// attrsWeight is the heap an attribute map holds: its header and groups - one for up to eight
-// attributes, and past that a table of a power of two slots at most 7/8 full - each key's bytes,
-// and what each value boxes (boxedWeight).
 func attrsWeight[M ~map[string]any](attrs M) int64 {
 	if attrs == nil {
 		return 0
@@ -269,9 +261,6 @@ func attrsWeight[M ~map[string]any](attrs M) int64 {
 	return weight
 }
 
-// boxedWeight is what an attribute value holds beside its interface slot: a string's header
-// and bytes, a list's header, slots and what each holds, or a nested attribute map. The estimate
-// does not charge scalar boxes.
 func boxedWeight(value any) int64 {
 	switch value := value.(type) {
 	case string:
@@ -303,8 +292,6 @@ func attrsOf[T any](core any) T {
 	return v
 }
 
-// A struct with no held fields compares equal to a missing Core, as a map
-// holding nulls compared equal to a map with no corresponding keys.
 func comparableCore[T any](core any) (T, bool) {
 	if core == nil {
 		var zero T
@@ -398,7 +385,7 @@ type attrDecl struct {
 	editorDefault any
 	hasDefault    bool
 	omit          bool
-	liveNone      any // non-nil only where the browser writes a sentinel instead of a null
+	liveNone      any
 }
 
 type tokenScalar uint8
@@ -412,10 +399,10 @@ const (
 type attrEntry struct {
 	name   string
 	value  any
-	core   bool // declared core field, not a block value, block id or carried value
+	core   bool
 	kind   tokenScalar
-	text   string  // unboxed token string
-	number float64 // unboxed token number
+	text   string
+	number float64
 }
 
 func valueAs[T any](v any) (T, bool) { out, ok := v.(T); return out, ok }
@@ -487,9 +474,6 @@ const (
 	matchAttrs
 )
 
-// A codec walks its concrete fields directly. Only the result that belongs to
-// the tree is boxed; field access never sends the address of a core struct
-// through a function value.
 type attrVisit struct {
 	action       attrAction
 	live         bool
@@ -592,7 +576,6 @@ func visitAttr[T any](v *attrVisit, decl attrDecl, attr *Attr[T], decode func(an
 	}
 }
 
-// The codec has already decoded both sides to the same core type.
 func sameCoreAttrValue[T any](a, b T) bool {
 	if number, ok := any(a).(float64); ok {
 		return sameAttrNumber(number, any(b).(float64))
@@ -600,8 +583,6 @@ func sameCoreAttrValue[T any](a, b T) bool {
 	return any(a) == any(b)
 }
 
-// matchCoreWidths compares a raw list without constructing its []float64 form.
-// A list with a nonnumeric member is not a core value; it belongs to carried.
 func matchCoreWidths(want []float64, raw any) (equal, decoded bool) {
 	switch values := raw.(type) {
 	case []float64:
@@ -790,8 +771,6 @@ func (c attrCodec[I]) matches(raw map[string]any, core I, carried carriedAttrs, 
 	return !v.found && matchCarried(raw, carried, c.byName, skipID, v.matched)
 }
 
-// matchCarried matches raw attributes outside the codec. matched accounts for
-// malformed declared attributes the codec compared already.
 func matchCarried(raw map[string]any, carried carriedAttrs, declared map[string]struct{}, skipID bool, matched int) bool {
 	for name, value := range raw {
 		if _, known := declared[name]; known || skipID && name == BlockIDAttr {
@@ -876,8 +855,6 @@ func carryAll(raw map[string]any, own, node bool) carriedAttrs {
 	return carried
 }
 
-// A live read supplies the map returned by GetAttributeValues, which it owns;
-// the values must still be copied when the caller is not exclusive.
 func decodeNodeAttrs(nodeType string, raw map[string]any, live, own bool) Attrs {
 	v, present := raw[BlockIDAttr]
 	if live {
@@ -1110,8 +1087,6 @@ func sameCarriedValue(a, b any) bool {
 	}
 }
 
-// Inside a carried object, types, keys and nil containers remain significant.
-// Only float equality changes there: a NaN equals another NaN of the same type.
 func sameRawAttrValue(a, b any) bool {
 	switch av := a.(type) {
 	case float64:
@@ -1167,7 +1142,6 @@ func sameBlockValue(a, b any) bool {
 		bv, ok := b.([]string)
 		return ok && slices.Equal(av, bv)
 	default:
-		// A value of another kind is kept until validation can refuse it.
 		return sameCarriedValue(a, b)
 	}
 }

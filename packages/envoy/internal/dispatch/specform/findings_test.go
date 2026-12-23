@@ -105,9 +105,6 @@ func TestAFenceMarkerHidesNoSentenceFromTheRules(t *testing.T) {
 	if words := len(strings.Fields(claim)); words != 53 {
 		t.Fatalf("the claim has %d words, want the review's 53", words)
 	}
-	// The stated limit: code font that starts a line and holds two backticks in a row, which three
-	// backticks open, counts its words there, so a claim of 25 words after it has 26. The control:
-	// the same code font inside the line is code font, which counts as no word.
 	twentyFive := strings.Repeat("word ", 24) + "words."
 	for _, test := range []struct {
 		body string

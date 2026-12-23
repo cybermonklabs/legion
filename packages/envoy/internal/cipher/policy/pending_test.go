@@ -136,8 +136,6 @@ func TestAPendingSecretThatGetsItsValueIsServedWithNoMoreLines(t *testing.T) {
 		filled := policytest.Secret("FILLED_KEY", owner, policy.TierAgent, "v1")
 		filled.CreatedAt = &now
 		store.Put(filled)
-		// Scheduled for deletion, as `agent-secrets secret delete` leaves a secret in its recovery
-		// window.
 		dropped, _ := store.Get(policytest.ID("DROPPED_KEY"))
 		dropped.DeletedAt = &now
 		store.Put(dropped)

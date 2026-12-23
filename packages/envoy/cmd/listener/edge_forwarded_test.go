@@ -22,32 +22,19 @@ import (
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
-// The edge listener behind Google's global external Application Load Balancer. Every request
-// reaches it from a Google Front End proxy in 35.191.0.0/16 or 130.211.0.0/22, with the caller's
-// address as the second-to-last entry of the one X-Forwarded-For line the balancer writes, and
-// the balancer sends a body-less request that got a 502, 503 or 504 once more, with the same
-// headers, its DPoP proof included.
-
 const (
-	// edgeLBProject is the project the edge of these rows serves.
 	edgeLBProject = "PRIV"
-	// edgeLBAddress is the balancer's own address, the last entry Google appends.
 	edgeLBAddress = "34.120.0.1"
-	// edgeLBToken is the collaborator's live token, of edgeLBProject.
-	edgeLBToken = "access-token-of-the-collaborator"
+	edgeLBToken   = "access-token-of-the-collaborator"
 )
 
-// forwardedFor is the X-Forwarded-For line Google's balancer writes for a client at address.
 func forwardedFor(address string) string { return address + ", " + edgeLBAddress }
 
-// edgeLBPresentation is one request a caller signed: its Authorization and its DPoP proof, which a
-// retry of the request sends again unchanged.
 type edgeLBPresentation struct {
 	method, path, body   string
 	authorization, proof string
 }
 
-// presentEdgeLB is the request caller's client signs for method and path under token.
 func presentEdgeLB(t *testing.T, caller *ciphertokentest.Caller, method, path, token, body string) edgeLBPresentation {
 	t.Helper()
 	signed := caller.Signed(t, method, listenerBrokerOrigin+path, token)
@@ -55,8 +42,6 @@ func presentEdgeLB(t *testing.T, caller *ciphertokentest.Caller, method, path, t
 		authorization: signed.Header.Get("Authorization"), proof: signed.Header.Get("DPoP")}
 }
 
-// through is the presentation as it reaches the listener over a connection from peer, carrying
-// each of forwarded as one X-Forwarded-For line.
 func (p edgeLBPresentation) through(peer string, forwarded ...string) *http.Request {
 	request := httptest.NewRequest(p.method, p.path, strings.NewReader(p.body))
 	request.Host = "127.0.0.1:9020"
@@ -70,8 +55,6 @@ func (p edgeLBPresentation) through(peer string, forwarded ...string) *http.Requ
 	return request
 }
 
-// edgeLBBroker is a stub broker that calls edgeLBToken the collaborator's live token, of
-// edgeLBProject and bound to caller's key.
 func edgeLBBroker(t *testing.T, caller *ciphertokentest.Caller) *ciphertokentest.StubBroker {
 	t.Helper()
 	broker := ciphertokentest.NewStubBroker(t)
@@ -81,10 +64,6 @@ func edgeLBBroker(t *testing.T, caller *ciphertokentest.Caller) *ciphertokentest
 	return broker
 }
 
-// edgeLBTokens is the broker-token credential over the broker at brokerURL and replay
-// (listenerBrokerTokensOver), with two introspections an address and a clock that does not move:
-// no bucket refills between two requests however slowly the box runs them, so which request a
-// bucket refuses is decided by the requests alone.
 func edgeLBTokens(t *testing.T, brokerURL string, replay rfc9449.DPoPReplayStorage) *brokerTokens {
 	t.Helper()
 	frozen := time.Now()
@@ -94,16 +73,12 @@ func edgeLBTokens(t *testing.T, brokerURL string, replay rfc9449.DPoPReplayStora
 	})
 }
 
-// edgeLBAuth is the edge's admission of edgeLBProject over tokens.
 func edgeLBAuth(tokens *brokerTokens, logger *logging.Logger) listenerAPIAuth {
 	return listenerAPIAuth{brokers: tokens, edgeProjects: []string{edgeLBProject}, logger: logger}
 }
 
-// noContent is a route that serves every request it is handed.
 var noContent = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 
-// edgeLBSender sends GET /v1/sessions as caller through handler, the edge's admission over a
-// stub broker that knows edgeLBToken alone.
 type edgeLBSender struct {
 	t       *testing.T
 	caller  *ciphertokentest.Caller
@@ -112,8 +87,6 @@ type edgeLBSender struct {
 	junk    int
 }
 
-// newEdgeLBSender is an edge over edgeLBTokens and an in-memory spent-proof store, logging to
-// logged (nil discards the log).
 func newEdgeLBSender(t *testing.T, logged io.Writer) *edgeLBSender {
 	t.Helper()
 	if logged == nil {
@@ -125,9 +98,6 @@ func newEdgeLBSender(t *testing.T, logged io.Writer) *edgeLBSender {
 	return &edgeLBSender{t: t, caller: caller, broker: broker, handler: handler}
 }
 
-// send is one request under token, or under a token the broker never issued, a fresh one each
-// call, when token is empty, from peer with each of forwarded as one X-Forwarded-For line. It
-// answers the response.
 func (s *edgeLBSender) send(token, peer string, forwarded ...string) *httptest.ResponseRecorder {
 	s.t.Helper()
 	if token == "" {
@@ -243,8 +213,6 @@ func TestEdgeForwardedAddressRefusesWhatGoogleDidNotForward(t *testing.T) {
 				t.Errorf("%s, %s: the refusal logged no line saying why: %s", behind.name, tc.name, behind.logged.String())
 			}
 		}
-		// The control: the same request with the balancer's one line is served, in the form Google
-		// writes it, CLIENT_IP,FORWARDING_RULE_IP with no space.
 		if recorder := behind.sender.send(edgeLBToken, net.JoinHostPort(behind.peer, "40100"), "203.0.113.9,"+edgeLBAddress); recorder.Code != http.StatusNoContent {
 			t.Errorf("%s, the balancer's own line: status %d body %s, want 204", behind.name, recorder.Code, recorder.Body.String())
 		}
@@ -276,13 +244,8 @@ func TestEdgeForwardedAddressIsReadByTheEdgeAlone(t *testing.T) {
 	}
 }
 
-// trustedProxyRange is the proxies a listener that is no edge trusts in the rows below, as it would
-// an internal Application Load Balancer's proxy-only subnet.
 var trustedProxyRange = netip.MustParsePrefix("10.129.0.0/23")
 
-// newTrustedProxySender is newEdgeLBSender's sender with a listener that is no edge in its place:
-// it serves every caller, and reads its caller from the X-Forwarded-For of a peer in
-// trustedProxyRange alone (ENVOY_TRUSTED_PROXY_RANGES), logging to logged (nil discards the log).
 func newTrustedProxySender(t *testing.T, logged io.Writer) *edgeLBSender {
 	t.Helper()
 	if logged == nil {

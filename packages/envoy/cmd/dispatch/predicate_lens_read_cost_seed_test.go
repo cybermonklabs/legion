@@ -1,7 +1,5 @@
 //go:build basebuild
 
-// The basebuild tag, and how a test of it is run: store_census_test.go.
-
 package main
 
 import (
@@ -13,36 +11,18 @@ import (
 	"time"
 )
 
-// predicateCostShape is one shape on one build and what the nine reads address on it.
 type predicateCostShape struct {
-	// name is the shape as the check states it, at the size this run wrote it.
-	name string
-	// headOnly marks the fourth shape, which only this head writes: a lens is this child's kind.
-	headOnly bool
-	// issue is the issue the shape hangs under, document its main document (by artifact id) and
-	// documentRef that document's dispatch:// address.
+	name                         string
+	headOnly                     bool
 	issue, document, documentRef string
-	// linksTo is the document the main document's pointers reach, the far end of the list of
-	// its links, and the main document itself where it points at no other.
-	linksTo string
-	// into is the node the tuples-into read reads, and outOf the node the tuples-out read reads.
-	into, outOf string
-	// phrase is the word only this shape's main document carries, which its search asks for.
-	phrase string
-	// lenses are the fourth shape's lenses, in the order they were invoked.
-	lenses []string
-	// holds asserts the shape is the one its name states, on one build, and answers what the
-	// shape holds of its own beyond the rows every shape prints.
-	holds func(t *testing.T, arm *costArm, shape *predicateCostShape) []string
-	// rows is what the shape holds, printed before any reading is taken.
-	rows []string
+	linksTo                      string
+	into, outOf                  string
+	phrase                       string
+	lenses                       []string
+	holds                        func(t *testing.T, arm *costArm, shape *predicateCostShape) []string
+	rows                         []string
 }
 
-// ───── the four shapes ────────────────────────────────────────────────────
-
-// seedPredicateCost writes the three shapes both builds hold through the arm's own API, the same
-// requests on each build, and answers them in the order they are measured. No row here is written
-// by SQL: each build holds what its own code writes for these requests.
 func seedPredicateCost(t *testing.T, arm *costArm, sizes predicateCostSizes) []*predicateCostShape {
 	t.Helper()
 	started := time.Now()
@@ -57,12 +37,6 @@ func seedPredicateCost(t *testing.T, arm *costArm, sizes predicateCostSizes) []*
 	return shapes
 }
 
-// predicateCostIssue creates the issue one shape hangs under and answers its key and its spec's
-// artifact id. Its spec marks predicateCostRequirements requirements and carries phrase where the
-// shape's search reads the spec, a Verification document and a plan hold one check and one plan
-// task serving each requirement, and predicateCostChildren child issues stand under it, which the
-// issue tree lists. The spec and each child are forced past the near-copy gate, as
-// createCostIssue's spec is: the four specs differ only in their titles, and so do the children.
 func predicateCostIssue(t *testing.T, arm *costArm, title, phrase string) (string, string) {
 	t.Helper()
 	var spec strings.Builder
@@ -111,17 +85,12 @@ func predicateCostIssue(t *testing.T, arm *costArm, title, phrase string) (strin
 	return issue.Key, issue.PrimaryArtifactID
 }
 
-// seedPredicateCostHeavy is the first shape: an issue whose main document holds 8,001 blocks
-// nesting eight deep, with 40 pointers at blocks of another document of the issue for each 1,000
-// blocks of it.
 func seedPredicateCostHeavy(t *testing.T, arm *costArm, sizes predicateCostSizes) *predicateCostShape {
 	t.Helper()
 	phrase := predicateCostShapePhrase("heavy")
 	issue, _ := predicateCostIssue(t, arm, "The issue of "+predicateCostCount(sizes.heavyBlocks)+" blocks", "")
 	pointers := costPointerCount(sizes.heavyBlocks)
 	targets := costPointerTargets(t, arm, issue, "heavy-targets.md", pointers)
-	// costDocumentText writes one block fewer than the shape, and the paragraph carrying the
-	// shape's phrase is the last block of it.
 	document := costUploadDocument(t, arm, issue, "heavy.md",
 		costDocumentText(sizes.heavyBlocks-1, writeCostNesting, pointers, targets, 0, -1)+
 			"\n"+phrase+" is in this document and in no other of the corpus.\n")
@@ -146,8 +115,6 @@ func seedPredicateCostHeavy(t *testing.T, arm *costArm, sizes predicateCostSizes
 	}
 }
 
-// seedPredicateCostInbound is the second shape: one block with 5,000 tuples into it, which are the
-// pointers of a document of 5,000 items written at it.
 func seedPredicateCostInbound(t *testing.T, arm *costArm, sizes predicateCostSizes) *predicateCostShape {
 	t.Helper()
 	phrase := predicateCostShapePhrase("inbound")
@@ -198,10 +165,6 @@ func seedPredicateCostInbound(t *testing.T, arm *costArm, sizes predicateCostSiz
 	}
 }
 
-// seedPredicateCostHistory is the third shape: a person read while the store holds 50,000 rows of
-// history that are not theirs, seven documents of another person's, beside the person's own
-// document and 200 comments of their own, so that the reads of the shape answer rows out of that
-// pile rather than nothing.
 func seedPredicateCostHistory(t *testing.T, arm *costArm, sizes predicateCostSizes) *predicateCostShape {
 	t.Helper()
 	phrase := predicateCostShapePhrase("person")
@@ -250,11 +213,6 @@ func seedPredicateCostHistory(t *testing.T, arm *costArm, sizes predicateCostSiz
 	}
 }
 
-// seedPredicateCostLenses is the fourth shape, which only this head writes: a spec with a chain
-// of 50 lenses invoked on it, each after the first triggered by the one before it, and every
-// other one, from the second, reserved for its author, so half of them are and every step of the
-// chain crosses from one visibility to the other. Each lens carries a verdict and one finding, as
-// an analysis does. The spec is the shape's main document and carries its phrase.
 func seedPredicateCostLenses(t *testing.T, arm *costArm, sizes predicateCostSizes) *predicateCostShape {
 	t.Helper()
 	started := time.Now()
@@ -295,17 +253,13 @@ func seedPredicateCostLenses(t *testing.T, arm *costArm, sizes predicateCostSize
 		documentRef: specRef,
 		linksTo:     specRef,
 		into:        specRef,
-		// The lens in the middle of the chain, which is one of those reserved for its author:
-		// its tuples out are its part_of, its has_kind, its triggered_by and its authored_by.
-		outOf:  lenses[predicateCostChain/2],
-		phrase: phrase,
-		lenses: lenses,
-		holds:  predicateCostLensesHold,
+		outOf:       lenses[predicateCostChain/2],
+		phrase:      phrase,
+		lenses:      lenses,
+		holds:       predicateCostLensesHold,
 	}
 }
 
-// predicateCostVisibility is the visibility of the chain's lens at index: every other one, from
-// the second, is reserved for its author.
 func predicateCostVisibility(index int) string {
 	if index%2 == 1 {
 		return "author"

@@ -27,8 +27,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// growCounterRecords grows both records by the union of several registrations, not by sending
-// a request larger than the route accepts. The wildcard keeps the consumer's filter small.
 func growCounterRecords(t *testing.T, r *termWeightRig, id string) []string {
 	t.Helper()
 	topics := kvchunktest.Topics("merged_counter", 300)
@@ -221,12 +219,6 @@ func runRecordCounterRows(t *testing.T) {
 			const id, role = "ses_counter", "legion-counter-controller"
 			topics := growCounterRecords(t, r, id)
 			if strings.HasPrefix(row.name, "edge prune") {
-				// A fresh repository answer names none of acme/left. All of these interests
-				// leave in the empty-row case, including the wildcard that kept its filter small.
-				// The wildcard is the repository's, notifications.github.acme.left.>, and each
-				// literal topic is under a kind, pr, as every subject of GitHub's lane is: the
-				// consumer follows the wildcard as the filters of each kind but ci, and the
-				// kind's filter covers the literals, so the filter stays small.
 				github := make([]string, len(topics))
 				for index, topic := range topics {
 					under := "notifications.github.acme.left.pr"
@@ -404,15 +396,11 @@ func runAbsentRecordCounterRows(t *testing.T) {
 					if _, err := r.harness.registry.Remove(testwait.Context(t), id, nil, store.RoleReleaseAuthority{}, nil); err != nil {
 						t.Fatal(err)
 					}
-					// The absent interest follows no topics. Make the known record agree, so a
-					// fresh record skips its write and only the old-record rows refresh it.
 					recordFollowedTopics(testwait.Context(t), r.deps, id, nil, logging.NewWithWriter("test", io.Discard))
 					if state == "absent" {
 						if err := r.interests.Purge(id); err != nil {
 							t.Fatal(err)
 						}
-						// A purge is itself a marker. Delete the subject's messages at the stream
-						// so the leader genuinely finds no message for this key.
 						if err := r.client.JS().PurgeStream("KV_"+bus.InterestBucket, &nats.StreamPurgeRequest{Subject: "$KV." + bus.InterestBucket + "." + id}); err != nil {
 							t.Fatal(err)
 						}
@@ -657,7 +645,6 @@ func runCounterZeroRow(t *testing.T) {
 				}
 				_, gone := r.harness.sessions.Windows()
 				r.stamp.Advance(gone + time.Millisecond)
-				// The setup heartbeat has its own term, outside this measurement.
 				w = startCounterWindow(t, r)
 				r.harness.sessions.ReapSessions(testwait.Context(t), session.SessionReaper{Known: r.known, KnownWrites: r.counters.KnownSessionReapWrites})
 			case "consumer repair":

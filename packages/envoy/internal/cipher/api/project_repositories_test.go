@@ -289,7 +289,6 @@ func TestAnUnreadableDispatchAnswerIsUnknown(t *testing.T) {
 			} else {
 				ts = newRepositoriesServer(t, reader)
 			}
-			// An answer read first, so a broker that kept it would have one to give.
 			status, body := ts.repositories(t, edgeAccount, "PRIV")
 			if !row.none {
 				requireRepositories(t, status, body, "PRIV", []string{"acme/pub", "acme/two"})
@@ -482,8 +481,6 @@ func TestTheSeventeenthRepositoryCallInFlightIsBusy(t *testing.T) {
 		d.EdgeListeners = edges
 		d.ProjectRepositories = dispatch
 	})
-	// Registered after the server's own cleanup, so it runs first: a row that fails with calls
-	// still held lets them go, and the server's close does not wait on them.
 	t.Cleanup(dispatch.let)
 	bearer := ts.accountToken(t, edgeAccount, "", time.Hour)
 	type result struct {

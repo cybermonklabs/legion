@@ -5,7 +5,6 @@ import (
 	"testing"
 )
 
-// none is the list of a unit that serves, needs or waits on none.
 var none = []string{}
 
 // v-work 10: "Two units each wait on a statement that the other unit serves. Dispatch refuses the
@@ -63,7 +62,6 @@ func TestTheShortestCycleFromTheSmallestUnit(t *testing.T) {
 	expectCycle(t, units, want)
 }
 
-// expectCycle fails the test unless WaitCycle(units) is want, with no error.
 func expectCycle(t *testing.T, units []Unit, want []string) {
 	t.Helper()
 	if got, err := WaitCycle(units); err != nil || !slices.Equal(got, want) || (got == nil) != (want == nil) {

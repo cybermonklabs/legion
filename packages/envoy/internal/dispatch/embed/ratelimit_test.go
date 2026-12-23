@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// countingEmbedder answers errs in order (one per call, the last repeats once exhausted) and
-// records how many times Embed was called and when each call happened, so a test can assert on
-// both the limiter's pacing and its AIMD adjustment without a real model-service call.
 type countingEmbedder struct {
 	errs  []error
 	calls []time.Time
@@ -44,11 +41,8 @@ func (c *countingEmbedder) Embed(_ context.Context, texts []string, _ InputType)
 	return make([][]float32, len(texts)), nil
 }
 
-// paceStart is where the fake clock of a pacing test stands until the test moves it.
 var paceStart = time.Date(2026, time.November, 5, 3, 0, 0, 0, time.UTC)
 
-// embedOnGoroutine calls limiter.Embed with ctx on a goroutine of its own and answers the channel
-// its error comes on, so the test can read the pace's wait armed on the embedder's clock.
 func embedOnGoroutine(ctx context.Context, limiter *RateLimitedEmbedder) <-chan error {
 	done := make(chan error, 1)
 	go func() {
@@ -151,7 +145,7 @@ func TestRateLimitedEmbedderBacksOffImmediatelyOnThrottle(t *testing.T) {
 func TestRateLimitedEmbedderRecoversGraduallyAfterSuccess(t *testing.T) {
 	inner := &countingEmbedder{}
 	limiter := NewRateLimitedEmbedder(inner, clock.Real())
-	start := rateLimitFloor + time.Second // above rateLimitFloor, as if recovering from backoff
+	start := rateLimitFloor + time.Second
 	limiter.setInterval(start)
 
 	ctx := context.Background()
@@ -292,7 +286,7 @@ func TestRateLimitedEmbedderBackOffHalvesTheRate(t *testing.T) {
 func TestRateLimitedEmbedderNeverRecoversBelowTheFloor(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		inner := &countingEmbedder{}
-		limiter := NewRateLimitedEmbedder(inner, clock.Real()) // starts at rateLimitFloor already
+		limiter := NewRateLimitedEmbedder(inner, clock.Real())
 
 		ctx := context.Background()
 		for range 5 {
@@ -330,8 +324,6 @@ func TestRateLimitedEmbedderStopsWaitingWhenContextEnds(t *testing.T) {
 	inner := &countingEmbedder{}
 	fake := clocktest.New(paceStart)
 	limiter := NewRateLimitedEmbedder(inner, fake)
-	// The first call takes the bucket's one token, as if a previous call had just happened, so the
-	// next wait is forced to the full interval.
 	if _, err := limiter.Embed(context.Background(), []string{"x"}, InputDocument); err != nil {
 		t.Fatalf("first Embed: %v", err)
 	}

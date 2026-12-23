@@ -29,9 +29,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// publishedSender sends one message from source to target through the send route and returns the
-// sender the published envelope carries, as the target's own subscription reads it, after checking
-// the route's answer carries the same.
 func publishedSender(t *testing.T, state *listenerDeps, source, target string) *contracts.EnvelopeSender {
 	t.Helper()
 	probe, err := state.client.Conn.SubscribeSync(contracts.LegacyAgentSubject(target))
@@ -70,7 +67,6 @@ func publishedSender(t *testing.T, state *listenerDeps, source, target string) *
 	return published.Sender
 }
 
-// sessionRows is GET /v1/sessions by session id.
 func sessionRows(t *testing.T, registry *store.Registry, state *listenerDeps) map[string]listenerwire.SessionInfo {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -89,13 +85,6 @@ func sessionRows(t *testing.T, registry *store.Registry, state *listenerDeps) ma
 	return byID
 }
 
-// storedClaim is the record of a claim naming session, as these tests store it straight to the
-// role bucket, where another listener's claim lands. Its ClaimedAt is read from the wall clock, at
-// or ahead of the clock these tests' registries read (the still clock setupSessionsTest gives
-// both, or the wall clock of a registry a row opens itself), and nothing these tests run judges it:
-// a session's roles are read from a claim's holder alone (store.Registry.RolesHeldBy), and a
-// claim's age is weighed only by the claim route (store.Registry.ClaimRenewedWithin, from
-// roleOwnSessionVerdict), which they do not call.
 func storedClaim(t *testing.T, session string) []byte {
 	t.Helper()
 	value, err := json.Marshal(store.RoleClaim{HolderSessionID: session, ClaimedAt: time.Now().UnixMilli()})
@@ -105,12 +94,6 @@ func storedClaim(t *testing.T, session string) []byte {
 	return value
 }
 
-// roleViewUnanswered reports whether recorder carries the answer a session route gives when the
-// role claim view refuses it: the 503 with Retry-After: 1 whose body begins busUnansweredPrefix
-// and carries store.ErrRoleViewNotReady's reason. The reason is part of the check because a bus
-// that did not answer earns the same status, the same header and the same prefix, and these tests
-// are about the view: an assertion that took either answer would pass for a silent bus, which is
-// not what they set up.
 func roleViewUnanswered(recorder *httptest.ResponseRecorder) bool {
 	body := recorder.Body.String()
 	return recorder.Code == http.StatusServiceUnavailable &&
@@ -137,8 +120,6 @@ func TestARoleIsHeldByTheSessionItsClaimNamesWhateverTheRecordsTopics(t *testing
 	registry, sessions := setupSessionsTest(t,
 		map[string][]string{stale: {contracts.RoleTopicPrefix + "reviewer"}, holder: nil, target: nil},
 		[]string{stale, holder, bare, target})
-	// The claims go in as another listener's claim would, straight to the role bucket, so no record
-	// gains a topic on the way.
 	roles, err := client.JS().KeyValue(bus.RoleClaimBucket)
 	if err != nil {
 		t.Fatalf("open the role bucket: %v", err)
@@ -229,21 +210,6 @@ func TestAClaimsViewThatCannotAnswerIsTheBusNotAnsweringOnTheSessionRoutes(t *te
 	}
 }
 
-// refuseRoleClaimView puts registry's role claim view where a listener start leaves it before its
-// first complete read of the bucket: the watcher feeding the view is replaced by one that has read
-// nothing, so the copy cannot be served (kvwatch.Watcher.Servable) and RolesHeldBy refuses. The
-// holders the old watcher delivered stay in the view, which is the hard case: an answer read from
-// them would name the holder's role, so only the copy's own servability can refuse it. The
-// replacement feeds nothing, so it never touches those holders, which the stopped watcher may
-// still be applying under the registry's lock this goroutine does not hold. Package store's own
-// tests drive the registry's real watcher through the same state; from here the watcher field is
-// reached the way api_test.go reaches the session registry's (replaceRoleClaimWatcher).
-//
-// It returns the refill's end: calling it starts that replacement watcher, which reads the bucket
-// and makes the copy servable again, and waits until the view answers (store.Registry.RoleViewErr,
-// the state every read of the view is refused by). It feeds nothing while it reads, so the view
-// answers with the holders it already had - the listener's own refill is the state a caller that
-// does not want it simply leaves alone, as every caller before this one does.
 func refuseRoleClaimView(t *testing.T, registry *store.Registry) func() {
 	t.Helper()
 	refilling := replaceRoleClaimWatcher(t, registry, func(kv bus.KeyValue) bus.KeyValue { return kv })
@@ -256,9 +222,6 @@ func refuseRoleClaimView(t *testing.T, registry *store.Registry) func() {
 	}
 }
 
-// replaceRoleClaimWatcher stops registry's role claim watcher and puts in its place, not started,
-// one that feeds nothing (feedsNothing) from handle(kv), kv being the stopped watcher's bucket
-// handle, and returns it. The field is reached the way api_test.go reaches the session registry's.
 func replaceRoleClaimWatcher(t *testing.T, registry *store.Registry, handle func(bus.KeyValue) bus.KeyValue) *kvwatch.Watcher {
 	t.Helper()
 	field := reflect.ValueOf(registry).Elem().FieldByName("roleWatcher")
@@ -271,25 +234,6 @@ func replaceRoleClaimWatcher(t *testing.T, registry *store.Registry, handle func
 	return replacement
 }
 
-// endRoleClaimWatch ends the watch that feeds registry's role claim view as nats.go ends the watch
-// of a bucket that was deleted, so the view refuses from then on for the reason it refuses then:
-// its watcher ended and nothing replaced it.
-//
-// It puts in place of the registry's role claim watcher one whose watches are nats.go's own
-// watchers, the last kept as it is made (lastWatchKV), starts it, and waits until its read of the
-// bucket has completed and the view answers, so a refusal after that is the end and not a read
-// still under way. The replacement feeds nothing, as refuseRoleClaimView's does, so the view
-// answers with the holders the stopped watcher delivered. Then it stops nats.go's watcher: Stop
-// unsubscribes it, and the subscription's closed handler closes the watcher's updates, the one
-// place nats.go closes them (nats.go v1.55.0 jetstream/kv.go, WatchFiltered). A deleted bucket
-// reaches the same handler later: once a heartbeat check finds the ordered consumer silent,
-// nats.go creates the consumer again, the missing stream refuses it, and nats.go unsubscribes
-// (js.go, activityCheck and resetOrderedConsumer), which takes about 20 s, four of its 5 s
-// heartbeat intervals (orderedHeartbeatsInterval). From the close on the code is main's:
-// kvwatch.Watcher.consume reads the closed updates, Watcher.closed records the current watcher's
-// end as its terminal error, and store.Registry.RoleViewErr refuses on that error, as RolesHeldBy
-// and RolesBySession then do. Package store's TestRolesHeldByRefusesWhenItsViewCannotAnswer
-// deletes the bucket itself.
 func endRoleClaimWatch(t *testing.T, registry *store.Registry) {
 	t.Helper()
 	watches := &lastWatchKV{}
@@ -310,8 +254,6 @@ func endRoleClaimWatch(t *testing.T, registry *store.Registry) {
 	}
 }
 
-// lastWatchKV is a bucket's jetstream handle whose watches are nats.go's own watchers, the last of
-// which it keeps for the test to end (endRoleClaimWatch).
 type lastWatchKV struct {
 	jetstream.KeyValue
 
@@ -329,26 +271,18 @@ func (k *lastWatchKV) Watch(ctx context.Context, keys string, opts ...jetstream.
 	return watcher, err
 }
 
-// last is the last watcher Watch made, nil before the first.
 func (k *lastWatchKV) last() jetstream.KeyWatcher {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.watcher
 }
 
-// feedsNothing is a kvwatch.Cache that keeps nothing: the replacement watcher must leave the
-// registry's own view as the stopped watcher left it (refuseRoleClaimView).
 type feedsNothing struct{}
 
 func (feedsNothing) BeginRead(kvwatch.Read)            {}
 func (feedsNothing) Apply(kvwatch.Entry, kvwatch.Read) {}
 func (feedsNothing) CompleteRead(kvwatch.Read)         {}
 
-// requireRolesOrUnanswered fails the test unless recorder answers 200 with the session's rows
-// (rolesOf reads them) holding exactly want, or exactly kept, the copy the view had when the read
-// under way began, or the role claim view's own bus-unavailable 503 (roleViewUnanswered). It
-// reports whether the answer was the 200 holding want. Both lists name every role the session
-// holds in the bucket being read, so no answer it allows is that session short of one.
 func requireRolesOrUnanswered(t *testing.T, what string, recorder *httptest.ResponseRecorder, want, kept []string, rolesOf func([]byte) []string) bool {
 	t.Helper()
 	switch recorder.Code {
@@ -500,21 +434,13 @@ func TestARoleViewWhoseFirstScanTimedOutIsTheBusNotAnsweringOnTheSessionRoutes(t
 func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T) {
 	t.Parallel()
 	const (
-		holder = "ses_recreated_roles_holder"
-		filler = "ses_recreated_roles_filler"
-		target = "ses_recreated_roles_target"
-		claims = 3000
-		// entries is how many entries a read of the new bucket delivers: architect's claim, the
-		// filler claims and reviewer's claim, in the order they are stored.
+		holder  = "ses_recreated_roles_holder"
+		filler  = "ses_recreated_roles_filler"
+		target  = "ses_recreated_roles_target"
+		claims  = 3000
 		entries = claims + 2
 	)
 	client := setupPublishTestClient(t)
-	// The session rows and the interest rows are setupSessionsTest's. Its registry's watchers are
-	// ended at once (store.Registry.EndWatch), and nothing reads that registry again. The routes
-	// read a registry of the test's own on the same account, whose role claim watcher arms no
-	// stream probe, keeps its scheduled read on reads and its scans' idle waits on idleWaits, none
-	// of them fired, hands the read of each entry of a scan to applies before it applies the entry,
-	// and whose first read of the interest bucket takes both rows into its copy.
 	seeding, sessions := setupSessionsTest(t,
 		map[string][]string{holder: nil, target: nil},
 		[]string{holder, target})
@@ -546,17 +472,6 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 	if err != nil {
 		t.Fatalf("read architect's claim: %v", err)
 	}
-	// The old watcher's consumer is held lost from here (testnats.HoldConsumerLost), before the
-	// bucket is deleted, since the hold reads the consumer and deletes it on the live stream. The
-	// hold's idle heartbeats carry the sequences the consumer reports delivered, so the watcher's
-	// subscription must have taken every record the consumer delivered before the hold reads them,
-	// and the view does not show that: claimRoles applies each claim it writes to the view itself.
-	// So the row waits until the consumer reports every record of the stream delivered, then
-	// flushes the registry's connection, the one the watcher reads on: nats.go has read every record
-	// the server wrote to that connection before the flush's answer, and the server writes a record
-	// there as soon as its stream's send loop takes it from the consumer (nats-server consumer.go,
-	// deliverMsg, which counts it delivered as it queues it). The writes after the hold land on the
-	// recreated bucket's stream, which the deleted consumer does not read.
 	admin := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(admin.Close)
 	adminJS, err := jetstream.New(admin, testnats.RequestTimeout(t))
@@ -599,8 +514,6 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 	if revision := put("architect", target); revision >= oldArchitect.Revision() {
 		t.Fatalf("the new bucket's architect claim is at revision %d, the old one's at %d; the test needs the new one lower", revision, oldArchitect.Revision())
 	}
-	// The fillers go in as one pipelined burst of writes to the bucket's key subjects, and every
-	// acknowledgement is read before reviewer's claim goes in, so that claim is the bucket's last.
 	burst, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
@@ -618,8 +531,6 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 	put("reviewer", holder)
 
 	want := []string{"reviewer"}
-	// planner's claim is the old bucket's alone, so it is the copy the view keeps until the read
-	// of the new bucket completes and sweeps it.
 	kept := []string{"planner", "reviewer"}
 	entryRoles := func(body []byte) []string {
 		var info listenerwire.SessionInfo
@@ -641,7 +552,6 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 		t.Fatalf("GET /v1/sessions answered 200 without %s: %s", holder, body)
 		return nil
 	}
-	// ask asks both routes for the holder and reports whether both answered its roles.
 	ask := func() bool {
 		entry := sessionEntryRoute(t, state, holder)
 		entryAnswered := requireRolesOrUnanswered(t, "GET /v1/registry/"+holder, entry, want, kept, entryRoles)
@@ -651,10 +561,6 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 		return entryAnswered && listAnswered
 	}
 
-	// The Rewatch returns once its watch has installed the read of the new bucket, after the server
-	// has answered the watch's create. The read's scan then runs on the watcher's own consume
-	// goroutine, where the stand-in holds it. The row learns that the read has begun from the stand-in
-	// alone. The read's completion is the first completed read the registry records after the Rewatch.
 	completed := registry.RoleClaimRepair().Completed
 	creates := testnats.FollowConsumerCreates(t, admin, roleStream)
 	t.Cleanup(func() {
@@ -722,8 +628,6 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 	}
 }
 
-// heldRead is where the read of the new bucket stands, as the recreated bucket's row reads it while
-// it waits for the read's next hold.
 type heldRead struct {
 	held, completed bool
 }
@@ -732,33 +636,18 @@ func (r heldRead) String() string {
 	return fmt.Sprintf("held at the stand-in: %v, read completed: %v", r.held, r.completed)
 }
 
-// applyHolds stands in, for the recreated bucket's row, for the hook a KV watcher calls before it
-// applies each entry of a read's scan (kvwatch.WithBeforeApply). It counts the entries of the reads
-// of the new bucket, the reads past epoch 0: the watcher read the old bucket at its first epoch,
-// and its epoch moves only when a watch installs onto a recreated bucket (kvwatch.Read.Epoch). At
-// each entry the row chose, it waits until the row lets it go. The watcher calls it on the read's
-// consume goroutine, so a hold holds that read's apply and not the connection's reads.
 type applyHolds struct {
-	// holds are the entries it waits at, in the order the row takes them.
-	holds []*applyHold
-	// ended ends a wait the row never let go: the row's give-up, or its end (testwait.Context).
-	ended <-chan struct{}
-	// entries counts the entries of the reads of the new bucket it was called for.
+	holds   []*applyHold
+	ended   <-chan struct{}
 	entries atomic.Int64
 }
 
-// applyHold is one entry an applyHolds waits at.
 type applyHold struct {
-	// entry is the entry it waits at, counted from 1 among the entries of the reads of the new
-	// bucket.
-	entry int
-	// arrived is closed once the stand-in has come to entry and waits there, and released is
-	// closed by the row to let it go on.
+	entry             int
 	arrived, released chan struct{}
 	releaseOnce       sync.Once
 }
 
-// newApplyHolds returns the stand-in that waits at each of entries.
 func newApplyHolds(t *testing.T, entries ...int) *applyHolds {
 	h := &applyHolds{ended: testwait.Context(t).Done()}
 	for _, entry := range entries {
@@ -767,7 +656,6 @@ func newApplyHolds(t *testing.T, entries ...int) *applyHolds {
 	return h
 }
 
-// before is the hook the watcher calls with the read of each entry it is about to apply.
 func (h *applyHolds) before(read kvwatch.Read) {
 	if read.Epoch == 0 {
 		return
@@ -785,14 +673,12 @@ func (h *applyHolds) before(read kvwatch.Read) {
 	}
 }
 
-// releaseAll lets the stand-in go on from every entry it waits at or will come to.
 func (h *applyHolds) releaseAll() {
 	for _, hold := range h.holds {
 		hold.release()
 	}
 }
 
-// reached reports whether the stand-in has come to the hold's entry.
 func (h *applyHold) reached() bool {
 	select {
 	case <-h.arrived:
@@ -802,7 +688,6 @@ func (h *applyHold) reached() bool {
 	}
 }
 
-// release lets the stand-in go on from the hold's entry, or past it once it comes to it.
 func (h *applyHold) release() {
 	h.releaseOnce.Do(func() { close(h.released) })
 }

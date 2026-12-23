@@ -30,7 +30,6 @@ func TestTheIndexPassRetractsThePointersOfABlockItMarksGone(t *testing.T) {
 		constraint = "9a5e0000-0000-4000-8000-000000000002"
 	)
 
-	// version is a document of one block per line, each of the type it is named with.
 	version := func(blocks ...[2]string) blockDoc {
 		var doc blockDoc
 		var markdown strings.Builder
@@ -83,8 +82,6 @@ func TestTheIndexPassRetractsThePointersOfABlockItMarksGone(t *testing.T) {
 	requireBlockState(t, document, "c-dropped", graphstore.StateGone, graphstore.VisibilityProject, []string{graphstore.StateLive, graphstore.StateGone})
 	requireBlockState(t, document, "r-dropped", graphstore.StateGone, graphstore.VisibilityProject, []string{graphstore.StateLive, graphstore.StateGone})
 
-	// The pass retracted the two pointers at the blocks it dropped, dated by the version and
-	// signed by its writer, under the event that recorded it, and nothing else.
 	var retracted []string
 	for _, tuple := range stated {
 		if tuple.Asserted {

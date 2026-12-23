@@ -30,12 +30,7 @@ func TestEditNoticeRestart(t *testing.T) {
 	key, artifactID := first.createIssue(t)
 	editor := first.openEditor(t, artifactID, "before\n")
 	replaceText(t, editor, "before", "after")
-	// A close drops whatever the socket has not delivered - the read loop that would have taken
-	// the update breaks on the closed connection instead - so the room has to hold the edit before
-	// the browser leaves, and the process's own read of the document is where it shows.
 	waitForDocumentText(t, first, artifactID, "after\n")
-	// The last browser leaving settles the room at once (settleLastPeer), so the edit's version and
-	// its notice are written without waiting out the settle delay.
 	editor.Close()
 	waitForNotice(t, database, artifactID)
 	if err := first.Cmd.Process.Kill(); err != nil {
@@ -68,8 +63,6 @@ func TestEditNoticeRestart(t *testing.T) {
 	}
 }
 
-// waitForDocumentText waits for the process to render artifactID's document as want: the room
-// has taken the editor's update, which is what the settlement the editor's close runs settles.
 func waitForDocumentText(t *testing.T, process *dispatchProcess, artifactID, want string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the room to hold %q", want), func() (withOutput[string], bool) {
@@ -84,7 +77,6 @@ func waitForDocumentText(t *testing.T, process *dispatchProcess, artifactID, wan
 	})
 }
 
-// waitForNotice waits for artifactID's pending edit notice to be written.
 func waitForNotice(t *testing.T, database *store.Store, artifactID string) {
 	t.Helper()
 	testwait.Until(t, "the person's settled edit to write an edit notice", func() (int, bool) {
@@ -97,8 +89,6 @@ func waitForNotice(t *testing.T, database *store.Store, artifactID string) {
 	})
 }
 
-// humanEditedEvents counts the artifact.human_edited events in the issue's event log, read through
-// the process's API as any reader reads them.
 func humanEditedEvents(t *testing.T, process *dispatchProcess, key string) int {
 	t.Helper()
 	body := process.call(t, http.MethodGet, "/api/v1/issues/"+key+"/events?limit=200", "", http.StatusOK)

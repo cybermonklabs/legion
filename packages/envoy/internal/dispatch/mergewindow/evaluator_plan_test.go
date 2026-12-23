@@ -10,18 +10,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 )
 
-// ownRank is the known rank of issue key, of the project its key names, at board rank board and
-// made at made, which inherits no rank.
 func ownRank(key, board string, made time.Time) DeliveryRank {
 	project, _, _ := strings.Cut(key, "-")
 	own := deliveryrank.Base{Issue: key, Project: project, Board: board, CreatedAt: made}
 	return DeliveryRank{Known: true, HasIssue: true, IssueKey: key, Project: project, Ranked: deliveryrank.Ranked{Own: own, Effective: own}}
 }
 
-// plannedRank is the known rank of the issue of project at place on the board, which inherits no
-// rank, as rank_test.go's issueAt is: its key names the place (ACME-20), its board rank is the
-// place zero-padded, so the byte order of board ranks is the order of places, and it was made at
-// the zero time. Two at one place of one project are of one issue.
 func plannedRank(project string, place int) DeliveryRank {
 	return ownRank(fmt.Sprintf("%s-%d", project, place), fmt.Sprintf("%04d", place), time.Time{})
 }
@@ -233,7 +227,6 @@ func TestEvaluatorPlansThePostOrderOfAnInstallation(t *testing.T) {
 					var pubs []*publication
 					for _, g := range row.groups {
 						p := planOf(g.repo, nil, mergeGroupVerdict(g.head))
-						// An unrelated entry's smaller position never places this group.
 						p.snapshot.Queue = []QueueEntry{{Group: "another-group", Position: 1}}
 						for _, position := range g.positions {
 							p.snapshot.Queue = append(p.snapshot.Queue, QueueEntry{Group: g.head, Position: position})

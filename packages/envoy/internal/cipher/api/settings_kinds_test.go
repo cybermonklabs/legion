@@ -64,14 +64,10 @@ func TestTheSettingsNameEachDeclaredKind(t *testing.T) {
 			default:
 				profiles := policytest.Profiles(t, row.file)
 				if row.proxied != "" {
-					// The row shows the kinds of a set the policy applies no profile to, as a
-					// file that holds no profile gives.
 					if names := profiles.Names(); len(names) != 0 {
 						t.Fatalf("UNKNOWN: the file holds the profiles %v, so the row shows no file of kinds alone", names)
 					}
 				} else {
-					// The row shows a kind left out only where the file's rules hold more than
-					// its declared kinds: a dpop block's inline rule, or a proxy block's kind.
 					rules, inline := profiles.FileRules(), 0
 					for _, binding := range rules.Names {
 						if binding.Inline != nil {

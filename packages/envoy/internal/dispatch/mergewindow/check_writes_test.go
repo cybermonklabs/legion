@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// spendHourBut leaves left of the installation's hourly check writes, counting the attempts already
-// made, by spending the rest 59 minutes ago, so the hour frees them a minute from now, before any
-// read the window judges by grows stale (GitHubReadBound).
 func spendHourBut(t *testing.T, h *mergewindowtest.Harness, left int) {
 	t.Helper()
 	var made int
@@ -51,7 +48,6 @@ func TestEvaluatorPatchesNoGiveWaySummaryAlone(t *testing.T) {
 	before := givesWay(since, pull(1, issueAt("ACME", 30), atHead(one)), pull(2, issueAt("ACME", 20), atHead(two)))
 	after := before
 	after.PullRequests = append(slices.Clone(before.PullRequests), pull(3, issueAt("ACME", 10), atHead(three)))
-	// The premise: #3 changes #1's and #2's summaries, and neither their conclusion nor their title.
 	for _, n := range []int{1, 2} {
 		was, _ := verdictOf(t, mergewindow.Evaluate(before, nil).Heads, n)
 		is, _ := verdictOf(t, mergewindow.Evaluate(after, nil).Heads, n)
@@ -117,8 +113,6 @@ func TestEvaluatorPostsFreeingChangesFirst(t *testing.T) {
 	}
 }
 
-// unansweringWorker is a conflict worker that answers every request 503, so each question a pass
-// asks it stays unanswered.
 func unansweringWorker(t *testing.T) *conflicts.Client {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -145,15 +139,11 @@ func TestEvaluatorPostsARevokingHoldBeforeItsRepositorysFreeingChanges(t *testin
 	t.Parallel()
 	requireDatabaseInCI(t)
 	for _, row := range []struct {
-		name string
-		// pFile is the file P's change edits: s.txt, which Q's edits too, makes them conflict.
-		pFile string
-		// queueCap is o/r's queue cap, none at 0; unanswered is whether the worker answers no
-		// question once P passes; lostAnswer is whether the answer to P's first create is lost.
+		name                   string
+		pFile                  string
 		queueCap               int
 		unanswered, lostAnswer bool
-		// hold is the start of the title of P's hold.
-		hold string
+		hold                   string
 	}{
 		{name: "held_by_the_pull_request_it_frees", pFile: "s.txt", hold: "Held by #2"},
 		{name: "waiting_for_the_queue_cap_place_it_takes", pFile: "p.txt", queueCap: 1, hold: "Waiting for the queue cap: "},
@@ -165,7 +155,6 @@ func TestEvaluatorPostsARevokingHoldBeforeItsRepositorysFreeingChanges(t *testin
 			x := newPairWith(t, row.pFile, true)
 			h, w := x.h, x.w
 			if row.queueCap > 0 {
-				// A cap applies where the base branch requires the window's own check.
 				h.RequireChecks("ci-ok", checknames.MergeWindowCheck)
 				caps, err := mergewindow.ParseQueueCaps(fmt.Sprintf("%s=%d", mergewindowtest.Repo, row.queueCap), []string{mergewindowtest.Repo})
 				if err != nil {

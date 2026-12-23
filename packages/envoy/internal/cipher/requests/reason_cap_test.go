@@ -181,8 +181,6 @@ func TestARequestStoredOverTheCapOfNoPrivateProjectStaysVisible(t *testing.T) {
 func TestARequestStoredOverTheCapNamingAPrivateProjectIsHidden(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-	// A pod that names no person, so every signed-in person's list reads its request
-	// (everyonesPod).
 	pod, podKey := everyonesPod(t, m, "pod-c-stored-private", "")
 	stored := storedBeforeTheCap(t, m, pod, podKey, overTheCapNaming(privProject), "SHARED_KEY")
 	if stored.RecordID == nil {
@@ -214,8 +212,6 @@ func TestARequestStoredOverTheCapNamingAPrivateProjectIsHidden(t *testing.T) {
 func TestARequestStoredOverTheCapOfASecretSinceTaggedPrivateStaysHidden(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-	// A pod that names no person, so every signed-in person's list reads its request
-	// (everyonesPod).
 	pod, podKey := everyonesPod(t, m, "pod-c-stored", "")
 	stored := storedBeforeTheCap(t, m, pod, podKey, reasonNaming(record.MaxReasonProjects+1), "SHARED_KEY")
 	if stored.RecordID == nil {

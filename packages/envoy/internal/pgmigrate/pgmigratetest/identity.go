@@ -24,9 +24,6 @@ type Database interface {
 // Migrate runs a store's runner over fsys's migrations directory.
 type Migrate func(ctx context.Context, fsys fs.FS) error
 
-// The files of RunIdentityChecks's sets. secondEdited is second as an edit in place leaves it: the
-// same name, other text. Neither is applied again once its version is recorded, so the edit only
-// changes the file's checksum.
 const (
 	identityFirst        = "create table identity_first (id integer)"
 	identitySecond       = "create table identity_second (id integer)"
@@ -34,11 +31,8 @@ const (
 	identityThird        = "create table identity_third (id integer)"
 )
 
-// The log message of pgmigrate.LogFixes, which RunIdentityChecks counts.
 const backfillMessage = "pgmigrate: recorded the identity of a migration applied before the runners recorded identities"
 
-// identitySet is a migrations directory holding files, each name a file of it and each value its
-// text.
 func identitySet(files map[string]string) fstest.MapFS {
 	set := fstest.MapFS{}
 	for name, text := range files {
@@ -47,16 +41,12 @@ func identitySet(files map[string]string) fstest.MapFS {
 	return set
 }
 
-// sum is the sha256 of text in lower-case hex, as the runners record a file's checksum.
 func sum(text string) string { return pgmigrate.Checksum([]byte(text)) }
 
-// identity is the identity of the file name holding text.
 func identity(name, text string) pgmigrate.Identity {
 	return pgmigrate.Identity{Name: name, Checksum: sum(text)}
 }
 
-// earlierRunner leaves table on db as a runner from before identities left it: none of the
-// identity columns, every row's version and applied_at as they were.
 func earlierRunner(t *testing.T, db Database, table string) {
 	t.Helper()
 	drops := make([]string, len(pgmigrate.IdentityColumnNames))
@@ -81,7 +71,6 @@ func RunIdentityChecks(t *testing.T, table string, fresh func(t *testing.T) (Dat
 	withThird := func(second, text string) fs.FS {
 		return identitySet(map[string]string{"0001_first.up.sql": identityFirst, second: text, "0003_third.up.sql": identityThird})
 	}
-	// prepared is a fresh database the original set has been applied to, by this runner.
 	prepared := func(t *testing.T) (Database, Migrate) {
 		t.Helper()
 		db, migrate := fresh(t)
@@ -143,8 +132,6 @@ func RunIdentityChecks(t *testing.T, table string, fresh func(t *testing.T) (Dat
 			return n
 		}
 	}
-	// row is version's row as a runner records it: identity, and the text it applied, "" where
-	// the row records none.
 	row := func(version int, identity pgmigrate.Identity, applied string) pgmigrate.Recorded {
 		return pgmigrate.Recorded{Version: version, Identity: identity, Applied: applied}
 	}
@@ -190,8 +177,6 @@ func RunIdentityChecks(t *testing.T, table string, fresh func(t *testing.T) (Dat
 
 	t.Run("c: a row with no name is filled once and never refused, and a second boot changes nothing", func(t *testing.T) {
 		db, migrate := prepared(t)
-		// A version recorded with no file in the set, as one an image rollback leaves: the runner
-		// leaves it as it is, as it always has.
 		if _, err := db.Exec(ctx, "insert into "+table+" (version) values (99)"); err != nil {
 			t.Fatalf("record a version with no file: %v", err)
 		}
@@ -209,9 +194,6 @@ func RunIdentityChecks(t *testing.T, table string, fresh func(t *testing.T) (Dat
 		}
 	})
 
-	// The row keeps the identity and text it records, so the set it was recorded under, the
-	// release before, boots over the database again; a second edit carries a replaces line for the
-	// first identity and one for the first edit's text, the chain that covers both.
 	t.Run("d1: a file declaring the recorded identity boots and leaves the row as it is, and the set before boots again", func(t *testing.T) {
 		for name, file := range map[string]struct{ name, text string }{
 			"an edit in place": {"0002_second.up.sql", declaring},
@@ -244,10 +226,6 @@ func RunIdentityChecks(t *testing.T, table string, fresh func(t *testing.T) (Dat
 		}
 	})
 
-	// A runner fills a row that records no name with the version's first identity and no applied
-	// text, since nothing says which text ran, so the release before boots a database the edited
-	// set filled. The control records the edited file's own identity instead, as a runner that
-	// recorded each file's own did: the set before refuses it.
 	t.Run("d2: a database the edited set filled records the first identity, and the set before boots it", func(t *testing.T) {
 		db, migrate := prepared(t)
 		earlierRunner(t, db, table)
@@ -265,10 +243,6 @@ func RunIdentityChecks(t *testing.T, table string, fresh func(t *testing.T) (Dat
 			"version 2 is recorded as "+identity("0002_second.up.sql", declaring).String())
 	})
 
-	// A database the edited set created records the first identity and the edited text it applied.
-	// A build whose file names no such text refuses it: the original file, as the release before an
-	// edit is, and another branch's edit under the same first identity. The edited set itself, and
-	// a later edit that declares the edited text, boot it.
 	t.Run("d3: a database an edit created is refused by a file that names no text of it, the original included", func(t *testing.T) {
 		db, migrate := fresh(t)
 		if err := migrate(ctx, identitySet(map[string]string{"0001_first.up.sql": identityFirst, "0002_second.up.sql": declaring})); err != nil {
@@ -300,11 +274,6 @@ func RunIdentityChecks(t *testing.T, table string, fresh func(t *testing.T) (Dat
 		want(t, db, preparedRows...)
 	})
 
-	// An applied migration edited in place, a comment among it, before this runner first records
-	// identities: its null row is filled from the edited file and never refused. The release before
-	// that is a runner from before identities, which reads no identity and boots over any row; this
-	// runner boots the same set again, and a later edit that keeps the edited text as its first
-	// replaces line boots too, as the pre-merge check requires of it.
 	t.Run("f1: rows with no name, then an edited file, fill the edited identity and refuse nothing", func(t *testing.T) {
 		db, migrate := prepared(t)
 		earlierRunner(t, db, table)

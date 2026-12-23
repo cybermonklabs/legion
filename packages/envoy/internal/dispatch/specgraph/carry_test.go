@@ -33,7 +33,7 @@ func TestARunCountsOnlyAtTheCommitItRead(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		change func(c *checkCase)
-		want   CheckState // ID "" is C
+		want   CheckState
 	}{
 		{name: "a pass at c1", change: atC2(func(*checkCase) {}),
 			want: CheckState{State: "unknown", Reason: "subject_moved"}},
@@ -157,11 +157,6 @@ func TestAnUnplaceableFailingExampleCountsAtItsOwnCommitAlone(t *testing.T) {
 		{name: "no planted_on, and its own commit is not the subject's", change: func(r *Result) { r.PlantedOn = "" }, want: passed},
 		{name: "control: no planted_on, and its own commit is the subject's", change: func(r *Result) { r.PlantedOn, r.Commit = "", "c2" },
 			want: CheckState{State: "unknown", Reason: "no_planted_on"}},
-		// A planted_on added to that record moves no state toward true. One that names c9, which the
-		// history does not hold, leaves the record at c2, and the check still reads unknown there
-		// (the second row above). One that names c1, which the history holds, moves the record to c1,
-		// so the subject's own records decide: that move is the right that
-		// TestAddingAMemberMovesNoStateTowardTrue grants such a member (plantedOnElsewhere).
 		{name: "a planted_on that names c1, which the history holds, moves the record away from c2",
 			change: func(r *Result) { r.Commit, r.PlantedOn = "c2", "c1" }, want: passed},
 	} {
@@ -178,8 +173,6 @@ func TestAnUnplaceableFailingExampleCountsAtItsOwnCommitAlone(t *testing.T) {
 	}
 }
 
-// unplaceableCase is TestCheckState's base at the subject c2, with a pass of C and a caught
-// failing example planted on c2, and after them one more failing example, which change makes.
 func unplaceableCase(t *testing.T, change func(r *Result)) *checkCase {
 	t.Helper()
 	s := newCheckCase(t)

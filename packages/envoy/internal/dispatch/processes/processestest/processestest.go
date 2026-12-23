@@ -114,7 +114,6 @@ func MigrateUpgradedFromMain8e961beb(databaseURL string) error {
 // FinishUpgradedFromMain8e961beb. It closes its store's pool before it returns.
 func MigrateThrough20261202061244(ctx context.Context, databaseURL string) error {
 	return onStore(ctx, databaseURL, func(database *store.Store) error {
-		// MigrateThrough requires an existing version; this is the last one below 20261202072449.
 		if err := database.MigrateThrough(ctx, 20261202061244); err != nil {
 			return fmt.Errorf("migrate through 20261202061244: %w", err)
 		}
@@ -146,8 +145,6 @@ func FinishUpgradedFromMain8684184e(ctx context.Context, databaseURL string) err
 			return err
 		}
 
-		// These migrations' judgment of the recorded rows accepts the original 20261205112557
-		// identity.
 		if err := database.MigrateThrough(ctx, 20261206023337); err != nil {
 			return fmt.Errorf("migrate through main 8684184e tip (20261206023337): %w", err)
 		}
@@ -213,8 +210,6 @@ func FinishUpgradedFromMain8e961beb(ctx context.Context, databaseURL string) err
 	})
 }
 
-// onStore runs step on a store opened on the database databaseURL names, and closes the store's
-// pool before it returns.
 func onStore(ctx context.Context, databaseURL string, step func(database *store.Store) error) error {
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
@@ -224,9 +219,6 @@ func onStore(ctx context.Context, databaseURL string, step func(database *store.
 	return step(database)
 }
 
-// buildSearchIndexes builds the search indexes after migration, as a boot does on a small table,
-// and drops the indexes this release retires (store.Store.RetireIndexes), as a boot does once it
-// serves: migration 0072 built the all-kind graph on this database too.
 func buildSearchIndexes(ctx context.Context, database *store.Store) error {
 	if _, err := database.BuildSearchIndexes(ctx); err != nil {
 		return fmt.Errorf("build the search indexes on the upgraded database: %w", err)
@@ -237,8 +229,6 @@ func buildSearchIndexes(ctx context.Context, database *store.Store) error {
 	return nil
 }
 
-// applyOriginal checks the embedded text's checksum and applies it with its original identity in
-// one transaction, as main's runner did.
 func applyOriginal(ctx context.Context, database *store.Store, original pgmigrate.Migration) error {
 	if got := pgmigrate.Checksum([]byte(original.SQL)); got != original.Checksum {
 		return fmt.Errorf("embedded original %s has sha256 %s, want %s", original.Name, got, original.Checksum)

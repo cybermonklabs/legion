@@ -18,14 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// createdThenWritten is a watch that creates its watcher on the bucket and holds it until the test
-// lets it go, as heldCreate does, once the watcher has received its whole scan, its nil included:
-// a record the test writes while it holds is one the watcher's snapshot does not hold, which the
-// watcher delivers only after its nil. It holds those later records back until the test delivers
-// them (deliverLater), as when such an update has not arrived by the scan's end; the read waits for
-// them before it completes (completeRead). scanned closes once the scan's nil has arrived, and
-// holding once the watch has taken the first record after it and holds it. A record the test sends
-// on inject is delivered after those, in the order the watcher's goroutine takes it.
 type createdThenWritten struct {
 	scanned, holding, release, deliver chan struct{}
 	inject                             chan jetstream.KeyValueEntry
@@ -40,21 +32,16 @@ func newCreatedThenWritten(t *testing.T) *createdThenWritten {
 	return h
 }
 
-// let hands the created watcher to the watch.
 func (h *createdThenWritten) let() { h.letOnce.Do(func() { close(h.release) }) }
 
-// deliverLater forwards the records the watcher delivered after its scan.
 func (h *createdThenWritten) deliverLater() { h.deliverOnce.Do(func() { close(h.deliver) }) }
 
-// step is the watch that holds its create on h.
 func (h *createdThenWritten) step() watchStep {
 	return func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
 		watcher, err := kv.WatchAll(ctx)
 		if err != nil {
 			return nil, err
 		}
-		// The scan is forwarded while the watch is held, so its buffer holds the bucket's few
-		// records and the nil.
 		updates := make(chan jetstream.KeyValueEntry, 16)
 		go func() {
 			defer close(updates)
@@ -88,17 +75,12 @@ func (h *createdThenWritten) step() watchStep {
 	}
 }
 
-// holdAt puts key in the copy at revision as if an earlier read had left it there, before any read
-// begins.
 func (s *seen) holdAt(key string, revision uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_ = s.keys.Delivered(kvwatch.Entry{Key: key, Op: kvwatch.OpPut, Revision: revision})
 }
 
-// heldRead is a watcher whose read waits past its scan's end for written-through, a record stored
-// after its watch made its consumer, which the watch holds (createdThenWritten) until the test
-// delivers it (held.deliverLater).
 type heldRead struct {
 	w        *kvwatch.Watcher
 	held     *createdThenWritten
@@ -107,10 +89,6 @@ type heldRead struct {
 	revision uint64
 }
 
-// heldReadSetup shapes startHeldRead: the seen the copy is (nil: a new one), the cache the watcher
-// feeds (nil: that seen), what the row does once written-through is stored, with its revision, the
-// watcher's options beside the timers', and the JetStream its reads of the bucket's stream go
-// through (nil: the bucket's own).
 type heldReadSetup struct {
 	into    *seen
 	cache   kvwatch.Cache
@@ -119,10 +97,6 @@ type heldReadSetup struct {
 	streams jetstream.JetStream
 }
 
-// startHeldRead starts, on kv's bucket holding "one", a watcher whose read is held as heldRead says,
-// its waits kept on pending timers (WithAfterFunc, WithScanIdleAfterFunc), and returns once the
-// watch holds written-through and the read has either completed or armed its second idle wait,
-// the one a read waiting past its scan's end arms.
 func startHeldRead(t *testing.T, kv bus.KeyValue, setup heldReadSetup) *heldRead {
 	t.Helper()
 	putKeys(t, kv, "one")
@@ -154,8 +128,6 @@ func startHeldRead(t *testing.T, kv bus.KeyValue, setup heldReadSetup) *heldRead
 	}
 	r.held.let()
 	testwait.Receive(t, "the watch to hold the record stored after its create", r.held.holding)
-	// The scan arms one idle wait as the read installs; a read that waits past its scan's end for
-	// the held record arms a second, and one that completed at that end follows its bucket.
 	eventually(t, "the read to wait for the held record, or to complete", func() bool {
 		return r.w.Following() || len(r.timers.idleWaits()) >= 2
 	})
@@ -215,9 +187,7 @@ func TestAKeyWrittenThroughBetweenAReadsCreateAndItsBeginSurvivesTheRead(t *test
 func TestAReadWaitingForItsNewestRecordCompletesNothingOnceItsBucketWasRecreated(t *testing.T) {
 	t.Parallel()
 	for _, found := range []struct {
-		name string
-		// probe fires the probe once the bucket is recreated, before the record arrives; inside
-		// lands its finding inside the read's own stream read instead.
+		name          string
 		probe, inside bool
 	}{
 		{name: "the probe found the recreate", probe: true},
@@ -273,25 +243,16 @@ func TestAReadWaitingForItsNewestRecordCompletesNothingOnceItsBucketWasRecreated
 	}
 }
 
-// probeBesideRead lands the probe's finding inside the read's own stream read. Its held read
-// (kvwatchtest.HeldStreamRead's Hold) is the probe's. The read after it, once answerStale arms it
-// (the read's own, before its completion), lets the held one go, waits until the probe has
-// recorded what it found (probed), and is answered with installedOn, the stream the read was
-// installed on, as a read the server answered before the recreate reached it would be. Every other
-// read is the server's.
 type probeBesideRead struct {
 	*kvwatchtest.HeldStreamRead
 	stale atomic.Pointer[staleAnswer]
 }
 
-// staleAnswer is the stream probeBesideRead answers the read's own stream read with, once the
-// probe has recorded its finding.
 type staleAnswer struct {
 	installedOn *jetstream.StreamInfo
 	probed      <-chan struct{}
 }
 
-// answerStale arms k's next read to answer with installedOn once probed closes.
 func (k *probeBesideRead) answerStale(installedOn *jetstream.StreamInfo, probed <-chan struct{}) {
 	k.stale.Store(&staleAnswer{installedOn: installedOn, probed: probed})
 }
@@ -314,7 +275,6 @@ func (k *probeBesideRead) Stream(ctx context.Context, name string) (jetstream.St
 	return staleStream{Stream: stream, info: answer.installedOn}, nil
 }
 
-// streamInfo is kv's bucket's stream as the server answers it now.
 func streamInfo(t *testing.T, kv bus.KeyValue) *jetstream.StreamInfo {
 	t.Helper()
 	stream, err := kv.Streams().Stream(testwait.Context(t), "KV_"+kv.Bucket())
@@ -379,8 +339,6 @@ func TestAWriteInTheLaterOfTwoOverlappingWatchesGapSurvivesWhenTheyInstallInOrde
 	kvwatch.SetStreamReads(w, 1)
 	copied.BeginRead(kvwatch.Read{LastSeq: 10, StreamRead: 1})
 	copied.CompleteRead()
-	// Two watches read the stream, the earlier at 20 (stream read 2) and the later at 30 (stream
-	// read 3), and the write lands after both, at 40.
 	kvwatch.SetStreamReads(w, 3)
 	if outcome := copied.Put(w, w.Epoch(), "K", true, 40); outcome != kvwatch.Applied {
 		t.Fatalf("the write at 40 came to outcome %d, want Applied (%d)", outcome, kvwatch.Applied)
@@ -494,8 +452,6 @@ func TestAWriteTheFenceDropsIsNoEvidenceForARead(t *testing.T) {
 			if outcome := copied.Put(w, w.Epoch(), "K", "pre-restore", 40); outcome != kvwatch.Applied {
 				t.Fatalf("the write at 40 came to outcome %d, want Applied (%d)", outcome, kvwatch.Applied)
 			}
-			// The restore moves the stream back to 33; the next read's stream read begins, and the
-			// write at 34 lands in its gap.
 			kvwatch.SetStreamReads(w, 2)
 			if outcome := tc.write(t, &copied, w); outcome != kvwatch.Fenced {
 				t.Fatalf("the %s at 34 came to outcome %d, want Fenced (%d)", tc.name, outcome, kvwatch.Fenced)

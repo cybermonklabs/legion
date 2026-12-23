@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-// verifyCase is the sent lines, copies, record and check runs of one judged run.
 type verifyCase struct {
 	sent   []sentLine
 	copies []copyLine
@@ -16,9 +15,6 @@ type verifyCase struct {
 	runs   map[int64]bool
 }
 
-// goodRun is a run in which every delivery has its one outcome: a check run applied with its run's
-// row, a workflow job acknowledged, a workflow run parked at its copy's place, and a push, which
-// no CI copy stands for, ignored.
 func goodRun() verifyCase {
 	at := time.Date(2026, 12, 18, 20, 0, 0, 0, time.UTC)
 	const epoch = 1_766_088_000_000_000

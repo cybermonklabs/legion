@@ -28,50 +28,29 @@ import (
 // identity is empty or the triggers are not this build's, says so once, and then runs a unit only
 // at a wake or after keptCountRetry.
 type KeptCounts struct {
-	Pool *store.Pool
-	// Clock is the clock its waits run on; nil is clock.Real().
-	Clock clock.Clock
-	// BeforeCommit, when set, runs inside a unit that counted asks, after it wrote their counts
-	// and deleted their marks and before it commits. Production leaves it nil: a test holds a
-	// count there to write or read beside it.
+	Pool         *store.Pool
+	Clock        clock.Clock
 	BeforeCommit func(asks []string)
 
-	// manifest is the manifest the worker trusts the triggers under; empty is this build's
-	// (keptCountManifest), and only a test sets another.
-	manifest  string
-	fill      []string
-	fillAfter time.Time
-	warned    bool
-	// unstored is the last unit's: it stored nothing, since the storage was not trusted.
-	unstored bool
-	// countTransactionSettings lets a test arm a short PostgreSQL timer at transaction entry.
+	manifest                 string
+	fill                     []string
+	fillAfter                time.Time
+	warned                   bool
+	unstored                 bool
 	countTransactionSettings string
-	// Isolate counts after a timeout so one large ask cannot roll back other asks' counts.
-	singleCount bool
-	// Leave a timed-out ask marked, but resume the sweep after it.
-	recountAfter string
+	singleCount              bool
+	recountAfter             string
 }
 
 const (
-	// keptCountBatch is the most asks one unit counts.
-	keptCountBatch = 10
-	// keptCountFillList is the most asks one read of what is left to fill names.
+	keptCountBatch    = 10
 	keptCountFillList = 1000
-	// keptCountRoll is how long a count stored under another definition stands before this
-	// build counts the ask again: the builds of a roll run at once, and each would otherwise
-	// count again every ask the other had just counted.
-	keptCountRoll = 10 * time.Minute
-	// keptCountRetry is the minimum rest after a failed unit or untrusted storage.
-	keptCountRetry = 5 * time.Second
+	keptCountRoll     = 10 * time.Minute
+	keptCountRetry    = 5 * time.Second
 )
 
-// errUnstored is a unit that found the storage identity empty, a marking trigger or a guard
-// missing or not in mode A, or the triggers and functions not this build's (keptCountManifest):
-// no count it stored could be relied on, and it stores none.
 var errUnstored = errors.New("the kept backlink counts' storage identity is empty or its triggers are not this build's")
 
-// trustedStorage is the storage identity q's snapshot reads, or errUnstored where it is empty or
-// the triggers and functions are not the ones the worker trusts (keptCountManifest).
 func (w *KeptCounts) trustedStorage(ctx context.Context, q store.Queryer) (string, error) {
 	var storage, manifest string
 	if err := q.QueryRow(ctx, `select `+keptCountStorage+`, (`+keptCountManifestSQL+`)`).Scan(&storage, &manifest); err != nil {
@@ -117,10 +96,6 @@ func (w *KeptCounts) Run(ctx context.Context, wake <-chan struct{}) {
 	}
 }
 
-// wait holds the worker until a wake, the end of ctx, or its timer: keptCountRetry after a unit
-// that stored nothing because the storage was not trusted, which reaches no read of what is left
-// to fill and so would otherwise find that read due at once and run unit after unit; else the
-// next read of what is left to fill.
 func (w *KeptCounts) wait(ctx context.Context, clk clock.Clock, wake <-chan struct{}) {
 	after, timed := keptCountRetry, w.unstored
 	if !timed && !w.fillAfter.IsZero() {
@@ -168,7 +143,6 @@ func (w *KeptCounts) Pass(ctx context.Context) (worked bool, err error) {
 	return false, nil
 }
 
-// clock is Clock, or clock.Real() where that is nil.
 func (w *KeptCounts) clock() clock.Clock {
 	if w.Clock == nil {
 		return clock.Real()
@@ -178,8 +152,6 @@ func (w *KeptCounts) clock() clock.Clock {
 
 const keptCountWorkerSetting = `set local dispatch.backlink_counts_worker = 'on'`
 
-// begin bounds a counting transaction, including the locks it takes and its
-// writes. A single ask can run several statements under the same snapshot.
 func (w *KeptCounts) begin(ctx context.Context) (pgx.Tx, error) {
 	settings := keptCountWorkerSetting + `; set local transaction_timeout = '60s'`
 	if w.countTransactionSettings != "" {
@@ -200,9 +172,6 @@ func (w *KeptCounts) beginWithSettings(ctx context.Context, settings string) (pg
 	return tx, nil
 }
 
-// expand turns up to keptCountFillList pending rows into marks of the asks each reaches in the
-// unit's snapshot (keptCountExpandSQL), raises the epoch where one is everything, and deletes
-// them. One process expands at a time.
 func (w *KeptCounts) expand(ctx context.Context) (bool, error) {
 	tx, err := w.beginWithSettings(ctx, keptCountWorkerSetting)
 	if err != nil {
@@ -256,7 +225,6 @@ func (w *KeptCounts) expand(ctx context.Context) (bool, error) {
 	return true, tx.Commit(ctx)
 }
 
-// recount counts again up to keptCountBatch marked asks no other process is counting.
 func (w *KeptCounts) recount(ctx context.Context) (bool, error) {
 	tx, err := w.begin(ctx)
 	if err != nil {
@@ -287,9 +255,6 @@ func (w *KeptCounts) recount(ctx context.Context) (bool, error) {
 	return err == nil, err
 }
 
-// fillNext counts up to keptCountBatch asks that have no count under this build's definition and
-// the current storage, from the list one read of them gave, the newest first. With none left it
-// reads that list again after keptCountRoll.
 func (w *KeptCounts) fillNext(ctx context.Context) (bool, error) {
 	now := w.clock().Now()
 	if len(w.fill) == 0 {
@@ -327,7 +292,6 @@ func (w *KeptCounts) fillNext(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// Another process can have filled an ask of the batch since the list was read.
 	rows, err := tx.Query(ctx, `
 		select a from unnest($1::text[]) a
 		where not exists (
@@ -372,8 +336,6 @@ func keptCountTimedOut(err error) bool {
 		pgErr.Code == "57014" && strings.Contains(pgErr.Message, "statement timeout"))
 }
 
-// count counts each of asks in tx's snapshot under the storage identity that snapshot reads,
-// writes each ask's row, and deletes the marks of those asks the snapshot holds.
 func (w *KeptCounts) count(ctx context.Context, tx pgx.Tx, asks []string) error {
 	storage, err := w.trustedStorage(ctx, tx)
 	if err != nil {
@@ -404,9 +366,6 @@ func (w *KeptCounts) count(ctx context.Context, tx pgx.Tx, asks []string) error 
 	return nil
 }
 
-// keptAskParts is ask's parts in q's snapshot, each by the read's own statement: the count for a
-// reader bound as null, and for each reader key keptCountKeysSQL names, that reader's count less
-// it where it differs, keys sorted.
 func keptAskParts(ctx context.Context, q store.Queryer, statement, ask string) (count int64, keys []string, deltas []int64, err error) {
 	rows, err := q.Query(ctx, keptCountKeysSQL, ask, credentialComparedKinds)
 	if err != nil {
@@ -432,10 +391,6 @@ func keptAskParts(ctx context.Context, q store.Queryer, statement, ask string) (
 	return count, keys, deltas, nil
 }
 
-// keptKeyCredential is the credential a reader key is counted as: an author key ('a' and the
-// author) as a credential that proved that author and names no credential an interaction's
-// comparison matches, and a credential key ('c' and the four fields) as that credential, which
-// proves no author.
 func keptKeyCredential(key string) []byte {
 	if rest, ok := strings.CutPrefix(key, "a"); ok {
 		return []byte(`{"author":` + rest + `}`)
@@ -443,7 +398,6 @@ func keptKeyCredential(key string) []byte {
 	return []byte(strings.TrimPrefix(key, "c"))
 }
 
-// keptAskCountAs is ask's count by statement for a reader bound as credential.
 func keptAskCountAs(ctx context.Context, q store.Queryer, statement, ask string, credential []byte) (int64, error) {
 	var bound any
 	if credential != nil {
@@ -457,12 +411,6 @@ func keptAskCountAs(ctx context.Context, q store.Queryer, statement, ask string,
 	return count, nil
 }
 
-// keptCountKeysSQL is the reader keys whose count of ask $1 can differ from the first part, the
-// kinds whose predicate compares the whole credential bound as $2: the key (graphstore.AuthorKeySQL,
-// or graphstore.CredentialKeySQL for those kinds) of each node reserved for its author that a row
-// of an arm names as its source, at the ask or at a part of it, whatever else the arm asks of the
-// row. Each arm gates a row on its one source's visibility, so the count of a reader is the first
-// part plus what that reader's author key adds and what its credential key adds.
 var keptCountKeysSQL = func() string {
 	sources := []string{
 		`select case r.from_kind when 'lens_block' then 'block' else r.from_kind end,
@@ -493,16 +441,6 @@ var keptCountKeysSQL = func() string {
 		order by 1`
 }()
 
-// keptPendingReach is the common table expressions that name, as pending_reached (ask), each ask
-// the pending rows taken selects (kind, key) reach in the snapshot of the statement they are part
-// of: a graph node by every link whose source it is, a block row of an item by its links, a
-// document block by its tuples, by each tuple whose target it is and by each block_refs row whose
-// target it is and whose types block_ref_listed reads, an artifact by its links, and a link to a
-// part by the part's ask. The worker marks what they name (keptCountExpandSQL), and a read takes
-// an ask they name for marked (keptAskCountStatement), so the two reach the same asks. With no
-// pending row taken, the joins run under a one-time filter that is false, so a read of exact stored
-// counts reads no row of the counted tables whatever join the planner picks: a join can read its
-// other side before it finds the taken side empty.
 func keptPendingReach(taken string) string {
 	linked := []string{
 		`select r.to_kind, r.to_id from pending_node n join refs r on r.from_kind = n.kind and r.from_id = n.id`,
@@ -547,8 +485,6 @@ func keptPendingReach(taken string) string {
 		)`
 }
 
-// keptCountExpandSQL marks each ask the pending rows ($1 kinds, $2 keys) reach in the snapshot it
-// runs in, after their writes committed (keptPendingReach).
 var keptCountExpandSQL = `
 		with ` + keptPendingReach(`select * from unnest($1::text[], $2::text[])`) + `
 		insert into backlink_marks (target_kind, target_id)

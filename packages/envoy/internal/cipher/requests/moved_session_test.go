@@ -84,8 +84,6 @@ func TestAnApprovalAfterTheMoveGrantsToTheEnrollmentTheRequestNamesNow(t *testin
 		t.Fatalf("Create = %+v, %v; want it pending on a record %s decides", req, err, approver)
 	}
 
-	// The move, as enroll.Create makes it: the request hangs off the enrollment the second box
-	// made, and the first box's enrollment has ended holding nothing.
 	second, _ := newEnrollment(t, m.Store, "session", "box-b-"+t.Name(), new(fixtureOperator), nil)
 	if _, err := m.Store.Pool.Exec(ctx, `update requests set enrollment_id=$2 where id=$1`, req.ID, second); err != nil {
 		t.Fatalf("move the request to the second box: %v", err)

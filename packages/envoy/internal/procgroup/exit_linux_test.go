@@ -30,7 +30,6 @@ func TestHoldExitLeavesTheExitedChildUnreaped(t *testing.T) {
 		_ = cmd.Wait()
 		t.Fatalf("the held child %d has no /proc entry, so it was reaped: %v", pid, err)
 	}
-	// The state follows the command name's closing parenthesis and a space.
 	text := string(stat)
 	if i := strings.LastIndexByte(text, ')'); i < 0 || i+2 >= len(text) || text[i+2] != 'Z' {
 		_ = cmd.Wait()

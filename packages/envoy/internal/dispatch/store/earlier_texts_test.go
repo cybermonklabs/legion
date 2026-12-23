@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// releasedArtifacts is the checksum of 0009_project_artifacts.up.sql as legion-envoy-v40.30.0
-// holds it, the version's first text, which #7055's comment edit names in its replaces line.
 const releasedArtifacts = "d518e82f7a8e38dec26be79b4f7b3785f207cfd2225f6d704ab0f9a104a1ba25"
 
 // The embedded set records, as the text it applied, the earliest text of each edited file's chain

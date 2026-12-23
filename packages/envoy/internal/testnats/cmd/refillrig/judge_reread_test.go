@@ -11,14 +11,10 @@ import (
 	"time"
 )
 
-// rereadInstall is the install line's time in every case, fixed so that no case reads a clock. Its
-// second is not whole, so a bus text line timed to that second falls before it.
 var rereadInstall = time.Date(2026, time.December, 20, 10, 0, 0, 500_000_000, time.Local).UnixNano()
 
-// rereadAt is the time ms milliseconds after the install line.
 func rereadAt(ms int64) int64 { return rereadInstall + ms*int64(time.Millisecond) }
 
-// rereadLogLine is one JSON line of the listener's log.
 func rereadLogLine(t *testing.T, at int64, msg string, attrs map[string]any) string {
 	t.Helper()
 	record := map[string]any{"time": time.Unix(0, at).Format(time.RFC3339Nano), "level": "INFO", "msg": msg, "bucket": "envoy_sessions"}
@@ -32,8 +28,6 @@ func rereadLogLine(t *testing.T, at int64, msg string, attrs map[string]any) str
 	return string(line)
 }
 
-// rereadDisconnected is the bus's text line for a lost connection, timed to the second of the
-// install line, which is before it.
 func rereadDisconnected() string {
 	return time.Unix(0, rereadInstall).Format("2006/01/02 15:04:05") + ` INFO envoy nats disconnected name="envoy-listener test" error="nats: stale connection"`
 }
@@ -42,13 +36,10 @@ func rereadInstallLine(t *testing.T, at int64) string {
 	return rereadLogLine(t, at, "session registry bucket was recreated; its cache is re-read from the new bucket and kept until the read completes", nil)
 }
 
-// rereadAnswer is a 200 of the session list that lists every record of a=2:1,b=2:1.
 func rereadAnswer(start, end int64) observation {
 	return observation{List: "sessions", Start: start, End: end, Status: http.StatusOK, Rows: 4, Sets: map[string]string{"a": encodeRuns([]byte("11")), "b": encodeRuns([]byte("11"))}}
 }
 
-// rereadPhase is one phase's inputs to judgeReread: the listener's log, the recreated list's
-// answers, and the relay's log, whose earlier lines come before the phase's offset.
 type rereadPhase struct {
 	log     []string
 	obs     []observation
@@ -56,11 +47,6 @@ type rereadPhase struct {
 	holds   []holdEntry
 }
 
-// heldRereadPhase is a phase that passes: the read runs from the install line to the completed
-// line 200 ms later; one answer falls inside it and ends at +30 ms, and one begins after the
-// settle; the relay saw the read's watch made, held it at +5 ms with records still pending, and
-// released it 4 ms after the answer inside ended. The relay's log begins with the interests
-// phase's lines, before the offset.
 func heldRereadPhase(t *testing.T) rereadPhase {
 	const stream = "KV_envoy_sessions"
 	return rereadPhase{
@@ -88,7 +74,6 @@ func heldRereadPhase(t *testing.T) rereadPhase {
 	}
 }
 
-// entry is p's relay line of event, for a case to change.
 func (p rereadPhase) entry(t *testing.T, event string) *holdEntry {
 	t.Helper()
 	for i := range p.holds {
@@ -100,7 +85,6 @@ func (p rereadPhase) entry(t *testing.T, event string) *holdEntry {
 	return nil
 }
 
-// without is p with no relay line of event.
 func (p rereadPhase) without(event string) rereadPhase {
 	var kept []holdEntry
 	for _, h := range p.holds {
@@ -112,8 +96,6 @@ func (p rereadPhase) without(event string) rereadPhase {
 	return p
 }
 
-// judge writes p's files into a directory of t's and judges them, with the relay's three flags
-// when holds is true.
 func (p rereadPhase) judge(t *testing.T, holds bool) verdict {
 	t.Helper()
 	dir := t.TempDir()
@@ -140,8 +122,6 @@ func writeRereadFile(t *testing.T, path, text string) {
 	}
 }
 
-// wantReread fails t unless v found no problem and its invalid reason says invalid, or is empty
-// when invalid is.
 func wantReread(t *testing.T, v verdict, invalid string) {
 	t.Helper()
 	if len(v.problems) > 0 {
@@ -155,7 +135,6 @@ func wantReread(t *testing.T, v verdict, invalid string) {
 	}
 }
 
-// wantNote fails t unless one of v's notes says each of texts.
 func wantNote(t *testing.T, v verdict, texts ...string) {
 	t.Helper()
 	for _, note := range v.notes {

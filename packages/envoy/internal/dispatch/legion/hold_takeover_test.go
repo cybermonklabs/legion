@@ -42,9 +42,7 @@ import (
 func TestATakeOverDuringAHeldReadThatTimesOutKeepsTheFloorAboutElevenMinutes(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name string
-		// takeOvers lists, for each take-over, how many hand-backs the intakes have made in all
-		// at the least before it.
+		name      string
 		takeOvers []int
 	}{
 		{"one take-over", []int{4}},
@@ -131,11 +129,8 @@ func TestATakeOverDuringAHeldReadThatTimesOutKeepsTheFloorAboutElevenMinutes(t *
 func TestASettingWrittenDuringAHeldReadThatTimesOutKeepsTheFloorAboutElevenMinutes(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name string
-		// writes lists, for each write of the setting, how many hand-backs the message has made
-		// at the least before it.
-		writes []int
-		// another names another daemon, which stalls as INFRA's does, in the setting written.
+		name    string
+		writes  []int
 		another bool
 	}{
 		{"the same daemon", []int{4}, false},
@@ -145,8 +140,6 @@ func TestASettingWrittenDuringAHeldReadThatTimesOutKeepsTheFloorAboutElevenMinut
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			const failures = stateMaxHolds + 1
-			// within is the bound in real time on the finish of the message of the daemon the
-			// setting named before, from the wake of the write that names another daemon.
 			const within = 10 * time.Second
 			rig := newIntakeRig(t)
 			daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
@@ -177,9 +170,6 @@ func TestASettingWrittenDuringAHeldReadThatTimesOutKeepsTheFloorAboutElevenMinut
 				}
 				rig.wakeUp()
 				end = time.Now().Add(within)
-				// The write has landed once its wake is handled and the starting point the wake
-				// queued on INFRA's runner has run (a barrier on INFRA): that starting point joins
-				// the held read, or reads the daemon the write names.
 				rig.wakeLanded("INFRA")
 				withheld.release()
 			}
@@ -190,21 +180,12 @@ func TestASettingWrittenDuringAHeldReadThatTimesOutKeepsTheFloorAboutElevenMinut
 				return info.AckFloor.Stream >= holder && info.NumAckPending == 0 && info.NumPending == 0
 			}
 			if test.another {
-				// The hand-back the write came at, which the rig withheld until the write had landed,
-				// is armed for holdAtLeast, as every hand-back after a stalled read: the read is due
-				// again at once. The new daemon's stall moved the clock RequestTimeout on before the
-				// test let it go, which brings it back whatever its length, so its length is checked
-				// on the line that logged it.
 				last := test.writes[len(test.writes)-1]
 				line := rig.logRecords(heldLine)[last-1]
 				if delay, _ := line["delay"].(float64); time.Duration(delay) != holdAtLeast {
 					t.Errorf("hand-back %d of the message, which the write that named another daemon came at, is %s long, want holdAtLeast (%s), as every hand-back after a stalled read: %v",
 						last, time.Duration(delay), holdAtLeast, line)
 				}
-				// end is within after the write's wake, where the merge base's bound began. The wait
-				// for the wake to land (wakeLanded) and the hand-back's release have run since then:
-				// the test fails where they ended at end or later, and the rig runs until the message
-				// is finished by end, its moves of the clock within within.
 				late := !time.Now().Before(end)
 				if finished := rig.runUntil(acknowledged, within, time.Until(end)); late || !finished {
 					t.Fatalf("the message of the daemon the setting named before was not finished within %s of the write that named another daemon, %d hand-backs in all, %d at the write: %+v",
@@ -238,23 +219,6 @@ func TestASettingWrittenDuringAHeldReadThatTimesOutKeepsTheFloorAboutElevenMinut
 	}
 }
 
-// startingReadHeld brings INFRA to a cursor that follows no daemon yet and whose starting read a
-// message holds (read-rule-cases state S0h), with the client's production window, and answers the
-// rig, INFRA's daemon, the holder's stream sequence, the intake's clock as the holder was published,
-// the moment the starting read is due on that clock, and the rig's hold of the holder's first
-// hand-back (first). INFRA's take-over read is good at 10. A write of INFRA's own URL a moment
-// later finds no message holding a read, so it resets the cursor (row 6.2), and its wake finds the
-// starting read not due, since the good read began less than a minute before, and held by no
-// message: it defers one call for the end of that minute (Intake.startLater). From then on the
-// daemon stalls every read, which fails at its stall and moves the intake's clock RequestTimeout
-// on, as in TestAHeldReadThatTimesOutHoldsTheFloorAboutElevenMinutes. With left of that minute to
-// go, INFRA's message at 12 calls for the starting read, which is not due (row 3.2): it holds the
-// read and goes back to the stream for what is left of the minute. The rig withholds that
-// hand-back (withholdOf), so no move of its clock brings the message back until the caller lets it
-// go (release): a stop drops it, and the take-over delivers the message again. startingReadHeld
-// fails unless the intake deferred that one call (intakeClock.deferrals), the message went back so,
-// once, and the cursor then follows no daemon, owes the starting read alone and names that message
-// as the holder, gone back once.
 func startingReadHeld(t *testing.T, left time.Duration) (rig *intakeRig, daemon *fakeDaemon, holder uint64, from, due time.Time, first *withheldHandBack) {
 	t.Helper()
 	rig = newIntakeRig(t)
@@ -294,10 +258,6 @@ func startingReadHeld(t *testing.T, left time.Duration) (rig *intakeRig, daemon 
 	return rig, daemon, holder, from, due, first
 }
 
-// requireStartingReadHeld fails the test unless INFRA's cursor follows no daemon yet, owes the
-// starting read alone and names the message at stream sequence holder as its holder, gone back
-// holds times, as a message that holds the starting read leaves it (read-rule-cases state S0h), and
-// reports whether it did. after names the step the cursor is read after.
 func requireStartingReadHeld(t *testing.T, rig *intakeRig, holder uint64, holds int, after string) bool {
 	t.Helper()
 	c := cursorOf(t, rig.database, "INFRA")
@@ -359,11 +319,8 @@ func requireStartingReadHeld(t *testing.T, rig *intakeRig, holder uint64, holds 
 func TestASettingWrittenWhileAMessageHoldsTheStartingReadKeepsTheFloorAboutElevenMinutes(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name string
-		// early writes the setting once more before the starting read is due.
+		name  string
 		early bool
-		// later lists, for each write after the message first made the read, how many hand-backs
-		// it has made at the least before it.
 		later []int
 	}{
 		{"once while the starting read is held", false, nil},
@@ -383,7 +340,6 @@ func TestASettingWrittenWhileAMessageHoldsTheStartingReadKeepsTheFloorAboutEleve
 				write()
 				requireStartingReadHeld(t, rig, holder, 1, "a write of its own URL before the starting read was due")
 				rig.wakeUp()
-				// The wake runs before the clock moves on, so it finds the starting read not due.
 				rig.wakeLanded("INFRA")
 				if deferred := rig.clock.deferredCalls(); deferred != 1 {
 					t.Errorf("the intake deferred %d calls by the write before the starting read was due, want the one of startingReadHeld's write: the write's wake deferred a call while the message held the starting read", deferred)
@@ -519,9 +475,6 @@ func TestATakeOverWhileAMessageHoldsTheStartingReadKeepsTheFloorAboutElevenMinut
 		time.Duration(delay) != clamp {
 		t.Fatalf("the take-over's redelivery went back as %v, want the message at stream sequence %d holding the starting read for its second hand-back, for %s", held, holder, clamp)
 	}
-	// The settings read has run once a barrier on settingsKey has, and it queued INFRA's starting
-	// point on INFRA's runner behind the redelivery; a barrier on INFRA's runner then runs after
-	// that starting point.
 	rig.drained(settingsKey)
 	rig.drained("INFRA")
 	if served := daemon.served(); served != before {
@@ -562,16 +515,11 @@ func TestATakeOverWhileAMessageHoldsTheStartingReadBeforeItIsDueDefersNoCall(t *
 
 	rig.stop()
 	away := len(rig.logRecords(heldLine))
-	// start returns once the take-over's callback has run its body and the settings read it queued
-	// has run (the take-over hook, then a barrier on settingsKey): the take-over's starting point is
-	// queued on INFRA's runner by then.
 	rig.start()
 	held := rig.awaitLogRecords(heldLine, away+1)[away]
 	if held["streamSeq"] != float64(holder) || held["reason"] != ReadReasonStart || held["handBack"] != float64(2) {
 		t.Fatalf("the take-over's redelivery went back as %v, want the message at stream sequence %d holding the starting read for its second hand-back", held, holder)
 	}
-	// A barrier on INFRA's runner runs after the take-over's starting point: a call it deferred is
-	// counted by then.
 	rig.drained("INFRA")
 	if deferred := rig.clock.deferredCalls(); deferred != 1 {
 		t.Errorf("the intake deferred %d calls, want the one of startingReadHeld's write: the take-over's starting point deferred a call while the message held the starting read", deferred)
@@ -579,13 +527,6 @@ func TestATakeOverWhileAMessageHoldsTheStartingReadBeforeItIsDueDefersNoCall(t *
 	requireStartingReadHeld(t, rig, holder, 2, "the take-over")
 }
 
-// requireHoldEndedWithinElevenMinutes waits up to two minutes for the intake to acknowledge the
-// message at stream sequence holder and to hold no message, moving the rig's clock on to the end
-// of each hand-back once the rig is quiet (runUntil), two minutes of such moves at the most, then
-// fails the test unless the cursor counted the message's hand-backs 1 to stateMaxHolds with no
-// restart and, on the intake's clock from from, the message held the durable's ack floor for less
-// than stateMaxHolds+1 times RequestTimeout and a minute. why names what may not start the count
-// again.
 func requireHoldEndedWithinElevenMinutes(t *testing.T, rig *intakeRig, holder uint64, from time.Time, why string) {
 	t.Helper()
 	var info *natsgo.ConsumerInfo
@@ -632,13 +573,8 @@ func requireHoldEndedWithinElevenMinutes(t *testing.T, rig *intakeRig, holder ui
 // redelivery after the take-over read INFRA at once, inside the minute after the read before.
 func TestAReadCutShortByAStopKeepsItsStart(t *testing.T) {
 	t.Parallel()
-	// left is what is left of the minute after the read the stop cut short when the second intake
-	// takes the durable over.
 	const left = 5 * time.Second
 	rig := newIntakeRig(t)
-	// The stop's budget, well below the daemon's held answer, which the test lets go only after the
-	// stop: the stop gives the read up once the budget has passed, as production's 15 s gives up a
-	// read the daemon holds longer.
 	rig.stopBudget = 200 * time.Millisecond
 	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
 	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
@@ -671,17 +607,10 @@ func TestAReadCutShortByAStopKeepsItsStart(t *testing.T) {
 	due := cut.Add(ReadRetryAfter)
 	rig.clock.advance(due.Add(-left).Sub(rig.clock.Now()))
 	rig.start()
-	// end is the deadline of the wait for INFRA's next read in real time, left and 15 s after the
-	// take-over, as at the merge base: the wait for the hand-back to be parked and runUntil's run
-	// after it both end by it.
 	end := time.Now().Add(left + 15*time.Second)
 	notReadAgain := func() string {
 		return fmt.Sprintf("INFRA was not read again once the minute after the read the stop cut short ended: its cursor is %s", cursorOf(t, rig.database, "INFRA"))
 	}
-	// The take-over delivers the message again, which holds the gap read for what is left of the
-	// minute: the rig parks its hand-back on its clock. A redelivery that reads INFRA at once parks
-	// nothing and records its read, so the wait ends at that read too, and the clock moves only
-	// where the hand-back is parked.
 	readAgain := func() bool { return len(wholeReadsOf(t, rig.database, "INFRA")) >= 2 }
 	var parked bool
 	rig.waitFor(time.Until(end), func() bool {
@@ -696,9 +625,6 @@ func TestAReadCutShortByAStopKeepsItsStart(t *testing.T) {
 		t.Errorf("the read after the take-over began %s after the read the stop cut short, on the intake's clock, want at least %s",
 			started.Sub(cut), ReadRetryAfter)
 	}
-	// The message is acknowledged once its read has landed (settled). Nothing is deferred that could
-	// read INFRA later, and a barrier on INFRA's runner runs after whatever was queued there: the
-	// count of reads is final.
 	rig.settled()
 	if deferred := rig.clock.deferredCalls(); deferred != 0 {
 		t.Errorf("the intake deferred %d calls, want none: the take-over owes no read", deferred)
@@ -757,13 +683,9 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 	daemon.stalls(stall)
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "merging")))
 	holder := rig.lastStreamSeq()
-	// Each hand-back is armed on the rig's clock for holdAtLeast: runUntil moves the clock to it once
-	// the rig is quiet.
 	if !rig.runUntil(func() bool { return len(rig.logRecords(heldLine)) >= 2 }, 2*time.Minute, 2*time.Minute) {
 		t.Fatalf("the message went back %d times, want 2 before the write", len(rig.logRecords(heldLine)))
 	}
-	// The write's starting read below moves the clock RequestTimeout on, which brings the second
-	// hand-back back whatever its length, so its length is checked on the line that logged it.
 	if delay, _ := rig.logRecords(heldLine)[1]["delay"].(float64); time.Duration(delay) != holdAtLeast {
 		t.Errorf("the message's second hand-back, which the write naming another daemon comes at, is %s long, want holdAtLeast (%s): the read before it lasted RequestTimeout on the intake's clock, so the read is due again at once",
 			time.Duration(delay), holdAtLeast)
@@ -782,8 +704,6 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 		t.Fatalf("point INFRA at another daemon: %v", err)
 	}
 	rig.wakeUp()
-	// The write's starting read reaches the new daemon and is held at its gate; its move of the
-	// clock brings the old daemon's message back, which waits on INFRA's runner behind that read.
 	testwait.Until(t, "the old daemon's held message to wait on INFRA's runner behind the write's starting read, held at the new daemon's gate", func() (string, bool) {
 		served, waiting := named.served(), rig.waitingOn("INFRA")
 		return fmt.Sprintf("the new daemon served %d reads, %d messages wait on INFRA's runner", served, waiting), served == 1 && waiting == 1
@@ -806,9 +726,6 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 		t.Errorf("the daemon the setting names served %d reads by the time the old daemon's message was finished, want 1, the write's own starting read: the old daemon's message made a read", served)
 	}
 
-	// The new daemon's failed starting read is due again a minute on. A later message of the old
-	// daemon's store is acknowledged unapplied within finishedWithin of its publish, and the one
-	// owed read of the new daemon follows it while the new URL is unverified.
 	rig.waitFor(time.Minute, func() bool { return cursorOf(t, rig.database, "INFRA").readOwed }, func() string {
 		return fmt.Sprintf("the new daemon's starting read has not failed a minute after the write: INFRA's cursor is %s", cursorOf(t, rig.database, "INFRA"))
 	})
@@ -818,10 +735,6 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 	rig.clock.advance(ReadRetryAfter + time.Second)
 	before := named.served()
 	reads := len(wholeReadsOf(t, rig.database, "INFRA"))
-	// The read the later message calls for is held at the new daemon's gate until the test lets it
-	// go, so it is recorded only after that: the message is acknowledged while no read of INFRA has
-	// ended since its publish, and the read then reaches the gate. It waits for no read and makes
-	// none.
 	owed := named.holds(t)
 	published := time.Now()
 	rig.publish("INFRA", change(13, "INFRA-1", moved("phase", "testing")))
@@ -839,8 +752,6 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 	}
 	named.awaitServed(t, "the read the later message calls for to reach the new daemon, held at its gate", before+1)
 	owed()
-	// The owed read is recorded, and a barrier on INFRA's runner then runs after whatever the later
-	// message queued there: the count of the new daemon's reads is final.
 	testwait.Until(t, "the owed read the later message called for to be recorded", func() (int, bool) {
 		recorded := len(wholeReadsOf(t, rig.database, "INFRA"))
 		return recorded, recorded > reads
@@ -890,13 +801,10 @@ func TestAnEventOfTheSameStoreDuringTheReadThatVerifiesANewURLIsApplied(t *testi
 		return "the write's starting read of the URL the daemon moved to never began"
 	})
 
-	// The event past the read's snapshot reaches the intake while the read is held.
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "testing")))
 	rig.waitFor(20*time.Second, func() bool { return rig.consumerInfo().NumPending == 0 }, func() string {
 		return fmt.Sprintf("the message at 12 was not delivered while the read was held: %+v", rig.consumerInfo())
 	})
-	// The message at 12 is in the intake's hands once each message delivered waits on INFRA's
-	// runner or has been judged (judgedOrWaiting): it waits behind the held read.
 	testwait.Until(t, "the message at 12 to wait on INFRA's runner behind the held read, or to be judged", func() (string, bool) {
 		return rig.judgedOrWaiting("INFRA")
 	})
@@ -910,9 +818,6 @@ func TestAnEventOfTheSameStoreDuringTheReadThatVerifiesANewURLIsApplied(t *testi
 	}
 
 	rig.clock.advance(ReadRetryAfter + time.Second)
-	// A message that goes back to the stream holding a read from here on is armed on the rig's
-	// clock, for ReadRetryAfter at the most (cursor.readFor): runUntil moves the clock on to it once
-	// the rig is quiet, a minute of such moves at the most.
 	if !rig.runUntil(func() bool {
 		return slices.Contains(history(t, rig.database, "INFRA", "INFRA-1", FieldPhase), `"testing"`)
 	}, ReadRetryAfter, 75*time.Second) {
@@ -958,14 +863,10 @@ func TestAStoreMarkedAsNoDaemonOfTheProjectIsFoundAgainWhenTheSettingsURLServesI
 		return fmt.Sprintf("control: B's store is not marked as no daemon of INFRA after B's message: INFRA's cursor is %s", cursorOf(t, rig.database, "INFRA"))
 	})
 
-	// B takes C's place behind C's URL, with no write of the setting, and boots there.
 	c.serves(daemonStateIn("INFRA", 40, inPhase("reviewing"), bStore, bootRun))
 	rig.clock.advance(ReadRetryAfter + time.Second)
 	rig.publishIn("INFRA", bootRun, bStore, time.Now().UTC().Truncate(time.Microsecond), false, booted(41, stateSchema, 2))
 	rig.publishIn("INFRA", bootRun, bStore, time.Now().UTC().Truncate(time.Microsecond), false, change(42, "INFRA-1", moved("phase", "testing")))
-	// A message that goes back to the stream holding the store read is armed on the rig's clock,
-	// for ReadRetryAfter at the most (cursor.readFor): runUntil moves the clock on to it once the
-	// rig is quiet, a minute of such moves at the most.
 	if !rig.runUntil(func() bool {
 		c := cursorOf(t, rig.database, "INFRA")
 		return c.stateID != nil && *c.stateID == bStore && slices.Contains(history(t, rig.database, "INFRA", "INFRA-1", FieldPhase), `"testing"`)
@@ -1008,14 +909,10 @@ func TestTheRecordedOldStoreIsFoundAgainWhenTheSettingsURLServesIt(t *testing.T)
 		t.Fatalf("control: INFRA's cursor after C's starting read is %s, want C's store %s and A's store %s recorded", cur, cStore, rigStateID)
 	}
 
-	// A takes C's place behind C's URL, with no write of the setting, and boots there.
 	c.serves(daemonStateIn("INFRA", 40, inPhase("reviewing"), rigStateID, bootRun))
 	rig.clock.advance(ReadRetryAfter + time.Second)
 	rig.publishIn("INFRA", bootRun, rigStateID, time.Now().UTC().Truncate(time.Microsecond), false, booted(41, stateSchema, 2))
 	rig.publishIn("INFRA", bootRun, rigStateID, time.Now().UTC().Truncate(time.Microsecond), false, change(42, "INFRA-1", moved("phase", "testing")))
-	// A message that goes back to the stream holding the store read is armed on the rig's clock,
-	// for ReadRetryAfter at the most (cursor.readFor): runUntil moves the clock on to it once the
-	// rig is quiet, a minute of such moves at the most.
 	if !rig.runUntil(func() bool {
 		c := cursorOf(t, rig.database, "INFRA")
 		return c.stateID != nil && *c.stateID == rigStateID && c.previousStateID == nil &&
@@ -1041,7 +938,7 @@ func TestABootOfAMarkedOrOldStoreWhoseReadFindsTheCursorsStoreUnchangedAppliesNo
 	const bootRun = "2c7a9e41-6d3b-4f85-a0e2-8b1d5c4f7a63"
 	for _, tc := range []struct {
 		name  string
-		store string // the store that boots
+		store string
 		marks []string
 	}{
 		{name: "a store marked as no daemon of the project", store: bStore, marks: []string{bStore}},
@@ -1126,10 +1023,6 @@ func TestABootOfAMarkedOrOldStoreWhoseReadFindsTheCursorsStoreUnchangedAppliesNo
 func TestEventsPastTheCapDuringTheReadThatFindsAForgottenStoreAreApplied(t *testing.T) {
 	t.Parallel()
 	const bootRun = "7e1c4a92-3b5d-4f68-9c0a-5d2e8b1f6a47"
-	// heldRead is where a case leaves INFRA: the daemon whose answer to the verifying read is held,
-	// the release of that answer, the store and run of the daemon's messages, the sequence the
-	// test's messages start at, above the read's snapshot and above the boot's where a boot makes
-	// the read, and how many of INFRA's messages already wait on its runner.
 	type heldRead struct {
 		daemon     *fakeDaemon
 		release    func()
@@ -1164,8 +1057,6 @@ func TestEventsPastTheCapDuringTheReadThatFindsAForgottenStoreAreApplied(t *test
 			rig.waitFor(20*time.Second, func() bool { return slices.Equal(cursorOf(t, rig.database, "INFRA").foreignStateIDs, []string{bStore}) }, func() string {
 				return fmt.Sprintf("control: B's store is not marked: INFRA's cursor is %s", cursorOf(t, rig.database, "INFRA"))
 			})
-			// B takes C's place behind C's URL and boots there; the boot's store read is held, and
-			// the boot, which makes it, holds a place on the runner.
 			c.serves(daemonStateIn("INFRA", 40, inPhase("implementing"), bStore, bootRun))
 			release := c.holds(t)
 			before := c.served()
@@ -1186,8 +1077,6 @@ func TestEventsPastTheCapDuringTheReadThatFindsAForgottenStoreAreApplied(t *test
 			rig.awaitStartingRead("INFRA")
 			h := tc.setup(t, rig)
 
-			// The messages that wait on the runner fill it, and three more arrive past the cap;
-			// every one is past the read's snapshot.
 			at := time.Now().UTC().Truncate(time.Microsecond)
 			seq := h.first
 			for range stateMaxWaiting - h.waiting {
@@ -1200,9 +1089,6 @@ func TestEventsPastTheCapDuringTheReadThatFindsAForgottenStoreAreApplied(t *test
 			}, func() string {
 				return fmt.Sprintf("control: INFRA holds %+v, want %d messages waiting on its runner", rig.consumerInfo(), stateMaxWaiting)
 			})
-			// Near the end of the read's minute on the intake's clock, as in
-			// TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute, so that a
-			// message past the cap that holds a read goes back for the few seconds left.
 			rig.clock.advance(ReadRetryAfter - 5*time.Second)
 			last := seq + 2
 			var first uint64
@@ -1215,8 +1101,6 @@ func TestEventsPastTheCapDuringTheReadThatFindsAForgottenStoreAreApplied(t *test
 			rig.waitFor(20*time.Second, func() bool { return rig.consumerInfo().NumPending == 0 }, func() string {
 				return fmt.Sprintf("control: the messages past the cap were not delivered: %+v", rig.consumerInfo())
 			})
-			// The messages past the cap are judged beside the runner while the read is held: the
-			// first goes back to the stream holding the read after it, and the other two join it.
 			testwait.Until(t, "every message past the cap to be judged beside INFRA's runner while the read is held", func() (string, bool) {
 				return rig.judgedOrWaiting("INFRA")
 			})
@@ -1224,7 +1108,6 @@ func TestEventsPastTheCapDuringTheReadThatFindsAForgottenStoreAreApplied(t *test
 				t.Errorf("while the read that verifies the store %s is in flight, INFRA holds %d messages and the hand-backs by stream sequence are %v, want %d held, %d waiting on the runner and the first message past the cap (%d), gone back once holding the read after it: the messages past the cap were dropped as a store's that is no daemon of INFRA",
 					h.store, held, handBacks, stateMaxWaiting+1, stateMaxWaiting, first)
 			}
-			// Any read after the one held serves the daemon's newest state.
 			h.daemon.serves(daemonStateIn("INFRA", last, inPhase("reviewing"), h.store, h.run))
 			h.release()
 			rig.waitFor(20*time.Second, func() bool {
@@ -1234,11 +1117,6 @@ func TestEventsPastTheCapDuringTheReadThatFindsAForgottenStoreAreApplied(t *test
 				return fmt.Sprintf("control: the held read did not verify the store %s: INFRA's cursor is %s", h.store, cursorOf(t, rig.database, "INFRA"))
 			})
 			rig.clock.advance(6 * time.Second)
-			// The first message past the cap is armed on the rig's clock for the seconds left of the
-			// read's minute, and the move above brings it back. Where it comes back while the
-			// messages that waited still wait on INFRA's runner, it goes back once more, armed on
-			// the rig's clock too: runUntil moves the clock on to it once the rig is quiet, a minute
-			// of such moves at the most.
 			if !rig.runUntil(func() bool {
 				return currentValues(t, rig.database, "INFRA")["INFRA-1/phase"] == `"reviewing"`
 			}, ReadRetryAfter, 75*time.Second) {
@@ -1260,10 +1138,8 @@ func TestEventsPastTheCapDuringTheReadThatFindsAForgottenStoreAreApplied(t *test
 func TestABootOfTheOldStoreWhileTheNewURLIsUnverifiedHoldsNoRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		due  bool
-		// served is how many reads the URL the write named serves at the most: the write's failed
-		// starting read, and the owed read where it is due.
+		name   string
+		due    bool
 		served int
 	}{
 		{"before the owed read is due", false, 1},
@@ -1290,9 +1166,6 @@ func TestABootOfTheOldStoreWhileTheNewURLIsUnverifiedHoldsNoRead(t *testing.T) {
 			if drops := rig.awaitLogRecords(forgottenLine, 1); len(drops) != 1 || drops[0]["stateId"] != rigStateID {
 				t.Errorf("the drops logged = %v, want one, of the boot of the store %s the setting named before", drops, rigStateID)
 			}
-			// The boot queued the call for the owed read, where it queued one, on INFRA's runner
-			// before it was acknowledged and its drop logged: a barrier on INFRA's runner runs after
-			// that call.
 			rig.drained("INFRA")
 			if served := unverified.served(); served > tc.served {
 				t.Errorf("the URL the write named served %d reads, want %d: the boot of the store the setting named before made a read of its own", served, tc.served)
@@ -1347,8 +1220,6 @@ func TestEventsPastTheCapBehindAHeldMessageOfADroppedStoreAreAppliedWhenTheReadF
 		return "the write's starting read of the daemon it names never began"
 	})
 
-	// The daemon named before fills the runner behind the held read, and one more of its messages
-	// arrives past the cap, near the end of the read's minute on the intake's clock.
 	for seq := 11; seq < 11+stateMaxWaiting; seq++ {
 		rig.publish("INFRA", change(seq, "INFRA-1", moved("phase", "testing")))
 	}
@@ -1365,14 +1236,10 @@ func TestEventsPastTheCapBehindAHeldMessageOfADroppedStoreAreAppliedWhenTheReadF
 		return fmt.Sprintf("control: the old daemon's message past the cap was not delivered: %+v", rig.consumerInfo())
 	})
 
-	// The daemon the setting names commits INFRA-1's move to reviewing after the held read's
-	// snapshot, and publishes it past the cap.
 	rig.publishIn("INFRA", bRun, bStore, time.Now().UTC().Truncate(time.Microsecond), false, change(6, "INFRA-1", moved("phase", "reviewing")))
 	rig.waitFor(20*time.Second, func() bool { return rig.consumerInfo().NumPending == 0 }, func() string {
 		return fmt.Sprintf("control: the new daemon's message past the cap was not delivered: %+v", rig.consumerInfo())
 	})
-	// Both messages past the cap are judged beside the runner while the read is held: the old
-	// daemon's goes back to the stream holding the read after it, and the new daemon's joins it.
 	testwait.Until(t, "both messages past the cap to be judged beside INFRA's runner while the read is held", func() (string, bool) {
 		return rig.judgedOrWaiting("INFRA")
 	})
@@ -1389,10 +1256,6 @@ func TestEventsPastTheCapBehindAHeldMessageOfADroppedStoreAreAppliedWhenTheReadF
 		return fmt.Sprintf("control: the held read did not verify the store %s: INFRA's cursor is %s", bStore, cursorOf(t, rig.database, "INFRA"))
 	})
 	rig.clock.advance(6 * time.Second)
-	// The old daemon's message past the cap is armed on the rig's clock for the seconds left of the
-	// read's minute, and the move above brings it back. Where it comes back while the messages that
-	// waited still wait on INFRA's runner, it goes back once more, armed on the rig's clock too:
-	// runUntil moves the clock on to it once the rig is quiet, a minute of such moves at the most.
 	if !rig.runUntil(func() bool {
 		return currentValues(t, rig.database, "INFRA")["INFRA-1/phase"] == `"reviewing"`
 	}, ReadRetryAfter, 75*time.Second) {
@@ -1430,7 +1293,6 @@ func TestEventsPastTheCapDuringAnOwedGapReadAreAppliedOnceTheProjectGoesQuiet(t 
 	rig.start()
 	rig.awaitStartingRead("INFRA")
 
-	// A gap read made at once, which starts the minute the next one waits after.
 	daemon.serves(daemonState("INFRA", 15, inPhase("implementing")))
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "implementing")))
 	rig.waitFor(20*time.Second, func() bool {
@@ -1440,7 +1302,6 @@ func TestEventsPastTheCapDuringAnOwedGapReadAreAppliedOnceTheProjectGoesQuiet(t 
 		return fmt.Sprintf("control: the gap read at 12 did not land at 15: INFRA's cursor is %s", cursorOf(t, rig.database, "INFRA"))
 	})
 
-	// Near the end of that minute, a gap the cursor owes and the message at 17 holds.
 	rig.clock.advance(ReadRetryAfter - 3*time.Second)
 	release := daemon.holds(t)
 	daemon.serves(daemonState("INFRA", 40, inPhase("testing")))
@@ -1451,10 +1312,6 @@ func TestEventsPastTheCapDuringAnOwedGapReadAreAppliedOnceTheProjectGoesQuiet(t 
 		return fmt.Sprintf("control: INFRA's cursor does not owe the gap read: %s", cursorOf(t, rig.database, "INFRA"))
 	})
 	rig.clock.advance(5 * time.Second)
-	// 17's hand-back is armed on the rig's clock for the 3 s left of the minute, and the move above
-	// passes it. The cursor is written before the hand-back is armed (deliver), so the move can come
-	// first: runUntil then moves the clock on to the hand-back once the rig is quiet, by those 3 s at
-	// the most.
 	if !rig.runUntil(func() bool { return daemon.served() >= 3 }, 3*time.Second, 30*time.Second) {
 		t.Fatalf("control: the held message at 17 never made the gap read it owed: INFRA's cursor is %s", cursorOf(t, rig.database, "INFRA"))
 	}
@@ -1462,8 +1319,6 @@ func TestEventsPastTheCapDuringAnOwedGapReadAreAppliedOnceTheProjectGoesQuiet(t 
 		t.Fatalf("control: INFRA's cursor is %s while the owed gap read is in flight, want gap owed", c)
 	}
 
-	// Behind the read in flight: messages at or below its snapshot fill the runner, and three more
-	// arrive past the cap and past the snapshot, near the end of the read's minute.
 	daemon.serves(daemonState("INFRA", 43, inPhase("reviewing")))
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	for seq := 18; seq < 18+stateMaxWaiting-1; seq++ {
@@ -1486,8 +1341,6 @@ func TestEventsPastTheCapDuringAnOwedGapReadAreAppliedOnceTheProjectGoesQuiet(t 
 	rig.waitFor(20*time.Second, func() bool { return rig.consumerInfo().NumPending == 0 }, func() string {
 		return fmt.Sprintf("control: the messages past the cap were not delivered: %+v", rig.consumerInfo())
 	})
-	// The messages past the cap are judged beside the runner while the read is in flight: 41 goes
-	// back to the stream holding the read after it, and 42 and 43 join it.
 	testwait.Until(t, "every message past the cap to be judged beside INFRA's runner while the read is in flight", func() (string, bool) {
 		return rig.judgedOrWaiting("INFRA")
 	})
@@ -1503,10 +1356,6 @@ func TestEventsPastTheCapDuringAnOwedGapReadAreAppliedOnceTheProjectGoesQuiet(t 
 		return fmt.Sprintf("control: the owed gap read did not land at 40: INFRA's cursor is %s", cursorOf(t, rig.database, "INFRA"))
 	})
 	rig.clock.advance(6 * time.Second)
-	// 41 is armed on the rig's clock for the seconds left of the read's minute, and the move above
-	// brings it back. Where it comes back while the messages that waited still wait on INFRA's
-	// runner, it goes back once more, armed on the rig's clock too: runUntil moves the clock on to
-	// it once the rig is quiet, a minute of such moves at the most.
 	if !rig.runUntil(func() bool {
 		return currentValues(t, rig.database, "INFRA")["INFRA-1/phase"] == `"reviewing"`
 	}, ReadRetryAfter, 75*time.Second) {
@@ -1539,8 +1388,6 @@ func TestMessagesPastTheCapDuringAnOwedGapReadHoldOneMessageOfTheWindow(t *testi
 	rig.start()
 	rig.awaitStartingRead("INFRA")
 
-	// A gap read at 12 starts the minute; near its end the message at 17 owes and holds a gap read,
-	// and its redelivery makes that read, which the daemon holds at 40.
 	daemon.serves(daemonState("INFRA", 15, inPhase("implementing")))
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "implementing")))
 	rig.waitFor(20*time.Second, func() bool {
@@ -1561,15 +1408,10 @@ func TestMessagesPastTheCapDuringAnOwedGapReadHoldOneMessageOfTheWindow(t *testi
 		return fmt.Sprintf("control: the message at 17 does not hold the owed gap read: INFRA's cursor is %s", cursorOf(t, rig.database, "INFRA"))
 	})
 	rig.clock.advance(5 * time.Second)
-	// 17's hand-back is armed on the rig's clock for the 3 s left of the minute, and the move above
-	// passes it. The cursor is written before the hand-back is armed (deliver), so the move can come
-	// first: runUntil then moves the clock on to the hand-back once the rig is quiet, by those 3 s at
-	// the most.
 	if !rig.runUntil(func() bool { return daemon.served() >= 3 }, 3*time.Second, 30*time.Second) {
 		t.Fatalf("control: the held message at 17 never made the gap read it owed: INFRA's cursor is %s", cursorOf(t, rig.database, "INFRA"))
 	}
 
-	// Messages at or below 40 fill the runner, and 41 to 43 arrive past the cap.
 	daemon.serves(daemonState("INFRA", 43, inPhase("reviewing")))
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	for seq := 18; seq < 18+stateMaxWaiting-1; seq++ {
@@ -1592,8 +1434,6 @@ func TestMessagesPastTheCapDuringAnOwedGapReadHoldOneMessageOfTheWindow(t *testi
 	rig.waitFor(20*time.Second, func() bool { return rig.consumerInfo().NumPending == 0 }, func() string {
 		return fmt.Sprintf("control: the messages past the cap were not delivered: %+v", rig.consumerInfo())
 	})
-	// The messages past the cap are judged beside the runner while the read is in flight: each
-	// goes back to the stream or is acknowledged.
 	testwait.Until(t, "every message past the cap to be judged beside INFRA's runner while the read is in flight", func() (string, bool) {
 		return rig.judgedOrWaiting("INFRA")
 	})
@@ -1654,7 +1494,6 @@ func TestAMessageOfANewStorePastTheCapDuringAReadOfTheOldStoreIsFound(t *testing
 	rig.waitFor(20*time.Second, func() bool { return daemon.served() >= 2 }, func() string {
 		return "INFRA's gap read never began"
 	})
-	// The redeploy: every later read serves the new store.
 	daemon.serves(daemonStateIn("INFRA", 41, inPhase("reviewing"), newStore, newRun))
 	rig.clock.advance(ReadRetryAfter - 5*time.Second)
 	for seq := 13; seq < 13+stateMaxWaiting-1; seq++ {
@@ -1675,8 +1514,6 @@ func TestAMessageOfANewStorePastTheCapDuringAReadOfTheOldStoreIsFound(t *testing
 	rig.waitFor(20*time.Second, func() bool { return rig.consumerInfo().NumPending == 0 }, func() string {
 		return fmt.Sprintf("control: the new store's boot was not delivered: %+v", rig.consumerInfo())
 	})
-	// Both messages past the cap are judged beside the runner while the read is held: 29 goes back
-	// to the stream holding the read after it, and the boot joins it and is acknowledged.
 	testwait.Until(t, "both messages past the cap to be judged beside INFRA's runner while the read is held", func() (string, bool) {
 		return rig.judgedOrWaiting("INFRA")
 	})
@@ -1693,10 +1530,6 @@ func TestAMessageOfANewStorePastTheCapDuringAReadOfTheOldStoreIsFound(t *testing
 	})
 	t.Logf("after the read: INFRA's cursor is %s", cursorOf(t, rig.database, "INFRA"))
 	rig.clock.advance(6 * time.Second)
-	// 29 is armed on the rig's clock for the seconds left of the read's minute, and the move above
-	// brings it back. Where it comes back while the messages that waited still wait on INFRA's
-	// runner, it goes back once more, armed on the rig's clock too: runUntil moves the clock on to
-	// it once the rig is quiet, a minute of such moves at the most.
 	if !rig.runUntil(func() bool {
 		c := cursorOf(t, rig.database, "INFRA")
 		return c.stateID != nil && *c.stateID == newStore

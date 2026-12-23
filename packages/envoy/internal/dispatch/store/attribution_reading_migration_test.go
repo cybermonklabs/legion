@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// attributionReadingVersion is the migration that reads the keys of a pull request from its
-// stored texts (attribution_keys), in the trigger pull_request_texts_keys, and names the reading
-// (attribution_reading).
 const attributionReadingVersion = 20261130131127
 
 // TestTheTextsTriggerReadsTheKeysFromTheTexts: from attributionReadingVersion on, an insert and an
@@ -64,7 +61,6 @@ func TestTheTextsTriggerReadsTheKeysFromTheTexts(t *testing.T) {
 	}
 	check("insert")
 
-	// A write of cited_issues alone does not hold: the trigger reads the list from the body again.
 	if _, err := store.Pool.Exec(ctx, `
 		update pull_request_texts set cited_issues = '{https://github.com/acme/old/issues/1}', reading = ''
 		where repo = 'acme/widgets' and number = 7

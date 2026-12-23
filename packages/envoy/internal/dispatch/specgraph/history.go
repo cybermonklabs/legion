@@ -61,15 +61,6 @@ func ReadFixtureHistory(r io.Reader) (FixtureHistory, error) {
 	return h, nil
 }
 
-// check is the first fault of h that ReadFixtureHistory and the entry of the derivation refuse,
-// or nil: no list of commits, a commit with no id, or with an id or a parent of no letter and no
-// digit (hasWord), which names no commit, an id on two commits, and then a commit that sets no
-// files, whose tree holds no path, or whose tree has a path that is no repository path
-// (isRepoPath) or a content label of no letter and no digit (hasWord), which names no content,
-// the least such path by its order being the one named. Each would read as a tree or a content
-// that another such commit shares, or as a change that no tie covers, so a failing example would
-// count across them (deriveChecks, step 7); and a history that does not set its commits is not one
-// that knows that it has none.
 func (h FixtureHistory) check() error {
 	if h.Commits == nil {
 		return errors.New("specgraph: history: it sets no commits; a history of no commit sets an empty list")
@@ -113,13 +104,6 @@ func (h FixtureHistory) check() error {
 	return nil
 }
 
-// historyFault is the fault of h that the entry of the derivation refuses, or nil: no History, since
-// a caller that gives none is not one that knows that it has none, and a nil value of any type that
-// implements History, whose Changed could panic where a result carries, checked once for the value
-// whatever its type; a FixtureHistory that FixtureHistory.check refuses; and a GitHistory with no
-// Dir, with which git would read the clone of the working directory of the process. A caller with no
-// history gives FixtureHistory{Commits: []FixtureCommit{}}, which holds neither commit of a carry,
-// so no result carries.
 func historyFault(h History) error {
 	const none = "an Input with no history sets FixtureHistory{Commits: []FixtureCommit{}}"
 	if h == nil {
@@ -200,21 +184,6 @@ func (g GitHistory) dirFault() error {
 	return nil
 }
 
-// gitDiffArgs are the arguments of git that Changed runs before its two commits, each one there so
-// that no setting of the clone or of the machine changes the answer (TestGitHistoryIsTheSameUnderEachSetting):
-//
-//   - --no-renames: with diff.renames, a move would give its new path alone;
-//   - --ignore-submodules=none: ignore = all for a submodule in .gitmodules or in the config, or
-//     diff.ignoreSubmodules, would leave out a moved submodule;
-//   - --no-relative: with diff.relative, a Dir under the top of the clone would give only its own
-//     paths, relative to it;
-//   - --name-only -z: each path as the tree writes it, whatever core.quotePath, with no quote of a
-//     letter that is not ASCII, a blank, a quote or a line feed;
-//   - --end-of-options: an id that starts with "-" is a revision, never an option.
-//
-// It passes no flag for diff.external, a textconv of .gitattributes or color: git runs none of them
-// for a list of names, which a row of the test holds. Changed runs git through command, which adds
-// --no-replace-objects and runs git with no variable GIT_* of the environment.
 var gitDiffArgs = []string{"diff", "--no-renames", "--ignore-submodules=none", "--no-relative",
 	"--name-only", "-z", "--end-of-options"}
 
@@ -248,10 +217,6 @@ func (g GitHistory) Changed(from, to string) ([]string, bool, error) {
 	return changed, true, nil
 }
 
-// holds is whether the clone at Dir holds a commit of each of ids, as `git cat-file --batch-check`
-// answers for each "<id>^{commit}" on its input: "<object> <type> <size>" for one that it holds,
-// and "<id>^{commit} missing" for one that it does not. An id with a line feed is the name of no
-// object. git's own error, such as for a directory that is no clone, is err.
 func (g GitHistory) holds(ids ...string) (bool, error) {
 	var input strings.Builder
 	for _, id := range ids {
@@ -277,15 +242,6 @@ func (g GitHistory) holds(ids ...string) (bool, error) {
 	return true, nil
 }
 
-// command is `git -C <Dir> --no-replace-objects <args>`, run with the environment that it would
-// inherit (exec.Cmd.Environ) less each variable GIT_*. Each git command of this package runs
-// through it, so no setting of the process changes which objects git reads:
-//
-//   - --no-replace-objects: a replace ref would put another commit, and its tree, in the place of
-//     one, in what git diff, cat-file, ls-tree and read-tree read;
-//   - no variable GIT_*: a variable such as GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE or
-//     GIT_OBJECT_DIRECTORY would make git read another clone, another tree or another index than
-//     the one that its command names, and GIT_CONFIG_* other settings.
 func (g GitHistory) command(args ...string) *exec.Cmd {
 	cmd := exec.Command("git", append([]string{"-C", g.Dir, "--no-replace-objects"}, args...)...)
 	cmd.Env = slices.DeleteFunc(cmd.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GIT_") })

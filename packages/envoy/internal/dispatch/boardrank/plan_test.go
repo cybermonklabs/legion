@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// seedBoard writes projects and issues straight into database: each card its key, rank and
-// creation time, the second ordinal of 2026.
 func seedBoard(t *testing.T, database *store.Store, cards ...[3]any) {
 	t.Helper()
 	ctx := context.Background()

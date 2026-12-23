@@ -25,8 +25,6 @@ func TestReadInViewReadsWhatTheRemoteApplyLeavesInsideTheApplyCheck(t *testing.T
 	base, _ := writeTree(t, tree, crdt.WithClientID(1))
 	state := crdt.EncodeStateAsUpdateV1(base, nil)
 
-	// The edit is another client's, typed into both paragraphs' texts as a browser types: plain
-	// text at the end of the first, and text under a mark at the start of the second.
 	writer := crdt.New(crdt.WithClientID(2))
 	if err := crdt.ApplyUpdateV1(writer, state, nil); err != nil {
 		t.Fatalf("the writer refused the document: %v", err)
@@ -40,15 +38,11 @@ func TestReadInViewReadsWhatTheRemoteApplyLeavesInsideTheApplyCheck(t *testing.T
 	})
 	edit := crdt.EncodeStateAsUpdateV1(writer, since)
 
-	// The reader resolves its fragment's handle before the check, since a view resolves no name,
-	// and sets the check once it holds the document, so only the edit is checked.
 	reader := crdt.New(crdt.WithClientID(3))
 	if err := crdt.ApplyUpdateV1(reader, state, nil); err != nil {
 		t.Fatalf("the reader refused the document: %v", err)
 	}
 	frag := reader.GetXmlFragment("prosemirror")
-	// The check renders each tree it reads and drops it, as ReadInView's caller must, and keeps
-	// what it read; the apply's return orders these writes before the test reads them.
 	var inView []string
 	var inViewErr error
 	reader.SetApplyCheck(func(_ any, view *crdt.ApplyView) error {
@@ -85,8 +79,6 @@ func TestReadInViewReadsWhatTheRemoteApplyLeavesInsideTheApplyCheck(t *testing.T
 	}
 }
 
-// paragraphText is the text of the paragraph at index in frag, a document Update wrote, whose
-// paragraphs each hold one Y text.
 func paragraphText(t *testing.T, frag *crdt.YXmlFragment, index int) *crdt.YXmlText {
 	t.Helper()
 	paragraph, ok := frag.Children()[index].(*crdt.YXmlElement)
@@ -100,9 +92,6 @@ func paragraphText(t *testing.T, frag *crdt.YXmlFragment, index int) *crdt.YXmlT
 	return text
 }
 
-// viewReads is what the reads inside a view made of a document's fragment: each top-level block
-// as ReadBlockForRenderingInView read it, with its refusal, and the whole tree as ReadOwnedInView
-// read it, not validated.
 type viewReads struct {
 	blocks    []*Node
 	blockErrs []error
@@ -110,11 +99,6 @@ type viewReads struct {
 	ownedErr  error
 }
 
-// readInACommitNote is what the reads inside a view make of frag, doc's fragment, read by doc's
-// commit note on a commit that writes commit into probe, a map of doc outside the fragment. The note
-// runs under the document's write lock, where a read that takes the lock deadlocks, so the commit
-// runs on a goroutine of its own and the test waits for it through the shared wait
-// (testwait.Receive): a read that takes the lock fails the test by name rather than hanging it.
 func readInACommitNote(t *testing.T, doc *crdt.Doc, frag *crdt.YXmlFragment, probe *crdt.YMap, commit int) viewReads {
 	t.Helper()
 	var reads viewReads
@@ -148,9 +132,6 @@ func readInACommitNote(t *testing.T, doc *crdt.Doc, frag *crdt.YXmlFragment, pro
 	return reads
 }
 
-// refusalsDiffer is how got differs from want, the refusals of a read inside a view and of the
-// locking read it stands for, or "" where it does not: both none, or both ErrSchema alike and
-// ErrUnknownElement alike, with one message.
 func refusalsDiffer(got, want error) string {
 	switch {
 	case got == nil && want == nil:
@@ -166,12 +147,6 @@ func refusalsDiffer(got, want error) string {
 	return ""
 }
 
-// scribble writes into every map and slice tree holds in its nodes' and its marks' attributes -
-// the values each carries (Attrs.carried, MarkAttrs.carried), a typed block's values (Attrs.Block)
-// and a table cell's column widths - and into its texts, and reports how many maps and slices it
-// wrote that a read without ownedValue's copy can share with the document: those in an attribute's
-// value. A node's own carried and block value maps are the read's (GetAttributeValues makes them,
-// and a mark's are made by the decode), so their entries are written too.
 func scribble(tree *Node) int {
 	shared := 0
 	var value func(v any)
@@ -244,11 +219,9 @@ func scribble(tree *Node) int {
 func TestReadsInAViewEqualTheLockingReads(t *testing.T) {
 	t.Parallel()
 	type document struct {
-		name string
-		doc  *crdt.Doc
-		frag *crdt.YXmlFragment
-		// refused is what Read must refuse the document with: "" for nothing, "schema" for
-		// ErrSchema alone, "unknown" for ErrUnknownElement.
+		name    string
+		doc     *crdt.Doc
+		frag    *crdt.YXmlFragment
 		refused string
 	}
 	var documents []document
@@ -347,8 +320,6 @@ func TestReadsInAViewEqualTheLockingReads(t *testing.T) {
 		t.Fatal("no owned tree held a map or a slice a read without a copy shares with its document, so no write tested the copy")
 	}
 
-	// This document has no update observer or log, so its commits need not encode its values.
-	// It can retain a native []string, which ygo's update encoder does not support.
 	doc := crdt.New(crdt.WithClientID(1))
 	frag := doc.GetXmlFragment("prosemirror")
 	paragraph := crdt.NewYXmlElement("paragraph")
@@ -374,8 +345,6 @@ func TestReadsInAViewEqualTheLockingReads(t *testing.T) {
 	if !ok || len(snapshotList) != 1 || snapshotList[0] != "native before" {
 		t.Fatalf("the owned read holds futureStrings %v (%T), want the native []string it read", snapshotList, owned.Children[0].Attrs.carried["futureStrings"])
 	}
-	// Mutate the retained native list, not a value converted from []any by a read. Check that
-	// the document really changed while the owned snapshot kept its earlier value.
 	doc.Transact(func(*crdt.Transaction) { nativeList[0] = "native after" })
 	if held, ok := element.GetAttributeValues()["futureStrings"].([]string); !ok || len(held) != 1 || held[0] != "native after" {
 		t.Fatalf("the document holds futureStrings %v, want the native list changed in place", held)
@@ -384,10 +353,6 @@ func TestReadsInAViewEqualTheLockingReads(t *testing.T) {
 		t.Errorf("the earlier owned read holds futureStrings %v after the document's native list changed, want [native before]", snapshotList)
 	}
 
-	// Control: the same writes into a block read without ownedValue's copy reach the document,
-	// so a read inside a view that shared the document's values fails the rows above. The block
-	// holds lists under attributes pmdoc does not declare, and a link whose mark carries a map,
-	// the values a read carries as the document holds them.
 	unowned, err := ReadBlockForRendering(element)
 	if err != nil {
 		t.Fatal(err)

@@ -14,15 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// generationKey is the stream metadata key that holds the generation of the stream's settings,
-// spelled out rather than read from streamGenerationKey: every build reads the one key, so a build
-// that renamed it would not see the generation another build stamped.
 const generationKey = "dispatch.stream-generation"
 
-// rawJetStream is a JetStream context on a plain connection to url, which ensures nothing: the
-// test plays another build's process with it. Its requests have no span of their own, since an
-// answer can come late on a loaded machine with nothing wrong: they end at the test binary's
-// deadline (testnats.MaxWait).
 func rawJetStream(t *testing.T, url string) nats.JetStreamContext {
 	t.Helper()
 	conn, err := nats.Connect(url, nats.Timeout(5*time.Second))
@@ -97,8 +90,6 @@ func TestAnOwningClientLeavesAStreamANewerGenerationStampedUntouched(t *testing.
 func TestTheResumeLaneSurvivesTheBuildOfTheGenerationBefore(t *testing.T) {
 	t.Parallel()
 	resumeLane := SessionResumeSubjectPrefix + ">"
-	// Generation 2, named rather than derived from streamConfigGeneration: generation 3 is the
-	// one that added this lane, so the build without it is that row whatever the next bump does.
 	row, ok := streamGenerations[2]
 	if !ok {
 		t.Fatal("generation 2 has no pinned row to play the build before the resume lane with")

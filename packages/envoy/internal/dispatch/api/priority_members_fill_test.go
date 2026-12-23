@@ -46,9 +46,6 @@ func TestRunPriorityMembersFieldsFillStopsWhenItsProgressTableIsGone(t *testing.
 	fillStopsWhenProgressGone(t, "drop table priority_members_fields_fill", "RunPriorityMembersFieldsFill", &store.PriorityMembersFieldsFill)
 }
 
-// fillStopsWhenProgressGone removes a fill's progress with gone, runs the boot loop of pass, named
-// name (runUnleasedFill), on a fake clock, and fails the test unless the loop returns rather than
-// arming a retry, having logged exactly one error.
 func fillStopsWhenProgressGone(t *testing.T, gone, name string, pass *store.CursorFill) {
 	t.Helper()
 	ctx := context.Background()

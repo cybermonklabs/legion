@@ -1,39 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/project-secrets-check.test.sh
-#
-# Proves project-secrets-check.sh's own decisions, without a stack: what it asks of each caller,
-# what answer passes each row, what answer fails it and which caller and secret the failure names,
-# that its negative control fails, that a run whose rows matched nothing fails, and that live mode
-# refuses half its options. It does not prove the broker's rule; the driver does that on a real
-# stack.
-#
-# It copies the real driver, and lib/rig-banner.sh and lib/pg-url.sh it sources, into a directory
-# of its own beside a fake dev-stack.sh, which prints the banner the real one prints (one export
-# per line, from "dev-stack: ready." to its last line, the databases line among them), with a
-# line that looks like an export and runs a command ahead of it and after it, as a process of the
-# stack's could print, and puts a fake agent-secrets and agent-secrets-helper in the stack's bin
-# directory, as the real one puts the built binaries there. Fakes of bun (print-trade.ts), psql,
-# curl, python3 (the metadata stand-in) and sleep go first on PATH, with a wrapper of the real jq
-# (below). The driver starts every caller with env -i, so the fakes find this run's state through
-# a path written into each of them, never through the environment. Each fake answers as the real
-# program answers on the right stack, and one word in the state directory (the scenario) turns one
-# answer wrong, as a broker or Dispatch with a bug would.
-#
-# The fakes hold what the real programs hold to the driver: the trade's answer depends on the
-# sign-in the driver's login wrote and on AGENT_SECRETS_PROJECTS; a session's projects come from
-# register --projects or AGENT_SECRETS_PROJECTS; a request's answer reads the memory secrets file the
-# driver rewrote, so an untagged PRIV_KEY goes to every caller as it would; the issuer approves a
-# device code only after the person was queued; psql answers only for the Dispatch database; the
-# proxy serves PRIV_KEY only when its proxy tag names the kind the banner exports, as the real
-# proxy serves only a secret behind a kind, and refuses only once the driver's own write took
-# carol off PRIV.
-#
-#   bash scripts/project-secrets-check.test.sh
-#
-# It prints one PASS or FAIL line per assertion and "project-secrets-check.test: <n> passed, <m>
-# failed" last, and exits 0 only when none failed. Its directory is kept and named on the last line.
-# No process of a run outlives it: each run's check fails when the driver's own cleanup left one
-# running, and the test then stops it itself, before the next run and again when it exits.
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -56,9 +21,7 @@ cp "$script_dir/lib/pg-url.sh" "$repo/packages/envoy/scripts/lib/pg-url.sh"
 cp "$script_dir/../../../scripts/e2e/lib/host-tools.sh" "$repo/scripts/e2e/lib/host-tools.sh"
 : >"$repo/packages/cipher-client/scripts/print-trade.ts"
 
-# fake writes an executable whose first lines name this run's state, the real sleep and the
-# scripts directory, and whose body is the quoted text on standard input.
-fake() { # <path>
+fake() {
   {
     printf '#!/usr/bin/env bash\nstate=%q\nreal_sleep=%q\n' "$state" "$real_sleep"
     cat
@@ -66,10 +29,6 @@ fake() { # <path>
   chmod +x "$1"
 }
 
-# --- dev-stack.sh: refuses a start without --project-access, makes a work directory of its own
-# holding what the real one's holds (the bin directory, the token files, the memory secrets file),
-# prints the banner, and stays up until it is signalled. In the scenario empty-banner it prints a
-# banner from before --project-access, with none of PRIV's exports. ---
 fake "$repo/packages/envoy/scripts/dev-stack.sh" <<'EOF'
 set -euo pipefail
 scenario="$(cat "$state/scenario")"
@@ -162,9 +121,6 @@ while :; do
 done
 EOF
 
-# --- The stack's agent-secrets: login, enroll --pod, register, request and sign, each answering
-# as the real client answers on a stack whose broker holds the rule, and one answer turned wrong
-# per scenario. ---
 fake "$stackbin/agent-secrets" <<'EOF'
 set -euo pipefail
 scenario="$(cat "$state/scenario")"
@@ -324,8 +280,6 @@ case "$command" in
 esac
 EOF
 
-# --- The stack's agent-secrets-helper: serve writes its socket path with the sign-in directory it
-# reads, so a register through it acts for whoever signed in there, and stays up until signalled. ---
 fake "$stackbin/agent-secrets-helper" <<'EOF'
 [ "${1:-}" = serve ] || { echo "fake helper: unexpected $*" >&2; exit 2; }
 [ -n "${AGENT_SECRETS_HELPER_SOCK:-}" ] && [ -n "${AGENT_SECRETS_SIGNIN_DIR:-}" ] || { echo "fake helper: no socket or sign-in dir" >&2; exit 2; }
@@ -338,10 +292,6 @@ while :; do
 done
 EOF
 
-# --- bun print-trade.ts: the introspection of one trade, as print-trade.ts prints it. A pod's
-# exchange token is named [PRIV]; a person signed in is answered under the person scope with the
-# projects AGENT_SECRETS_PROJECTS lists, or refused when the person cannot see one; a machine with
-# no sign-in names no project. ---
 fake "$fakes/bun" <<'EOF'
 set -euo pipefail
 scenario="$(cat "$state/scenario")"
@@ -391,9 +341,6 @@ case "${AGENT_SECRETS_MACHINE_IDENTITY:-}" in
 esac
 EOF
 
-# --- psql: answers only for the Dispatch database, records the stand-in writes (PRIV private,
-# carol off PRIV) and reads PRIV's row back as Dispatch holds it. In the scenario
-# no-access-schema it is a Dispatch without avenue A's columns. ---
 fake "$fakes/psql" <<'EOF'
 printf 'psql %s\n' "$*" >>"$state/psql.log"
 scenario="$(cat "$state/scenario")"
@@ -421,10 +368,6 @@ esac
 exit 0
 EOF
 
-# --- curl: the issuer's two control routes (a device code is approved only for a person queued
-# first), the metadata stand-in, the broker's reread and values routes, and the airlock's proxy,
-# which serves a request carrying the grant's placeholder until carol is off PRIV and refuses the
-# CONNECT 407 after. ---
 fake "$fakes/curl" <<'EOF'
 printf 'curl %s\n' "$*" >>"$state/curl.log"
 scenario="$(cat "$state/scenario")"
@@ -507,8 +450,6 @@ case "$url" in
 esac
 EOF
 
-# --- python3, as the metadata stand-in the banner names: writes its port where it is told to and
-# stays up until signalled. ---
 fake "$fakes/python3" <<'EOF'
 case "${1:-}" in */dev-metadata.py) ;; *) echo "fake python3: unexpected $*" >&2; exit 2 ;; esac
 [ -n "${DEV_STACK_METADATA_PORT_FILE:-}" ] || { echo "fake metadata: no port file named" >&2; exit 2; }
@@ -520,47 +461,30 @@ while :; do
 done
 EOF
 
-# --- sleep: records each wait, so the run takes no real time and a test can read how long the
-# driver waited before a step. ---
 fake "$fakes/sleep" <<'EOF'
 printf '%s\n' "$*" >>"$state/sleeps"
 "$real_sleep" 0.01
 EOF
 
-# --- jq, the real one, which the driver and the fakes above read JSON with. Each of them runs
-# under env -i with HOME set to this test's directory, and a version manager's jq shim (mise's)
-# reads whether the user trusts their configuration under HOME, so under this HOME it refuses to
-# run at all and every row fails. The wrapper runs the jq this test found on its own PATH with the
-# HOME this test was started with; a jq that is no shim ignores HOME. ---
 real_jq="$(command -v jq)"
 printf '#!/usr/bin/env bash\nHOME=%q exec %q "$@"\n' "$HOME" "$real_jq" >"$fakes/jq"
 chmod +x "$fakes/jq"
 
-# --- Running the driver, and the assertions. ---
 passed=0
 failed=0
 RUN_RC=0
 RUN_OUT=""
 RUN_LEFT=0
 
-# Every process a run starts — the fake stack, the two helpers, the metadata stand-in and each
-# fake the driver calls — runs from a path under this test's directory, and nothing else does, so
-# the processes of the run are the ones whose command line names it.
 run_processes() { pgrep -f -- "$temporary_dir/"; }
 
-# gone_by waits until no process of the run is left or the clock reaches the second deadline (of
-# $SECONDS), and answers whether none is left. The deadline is the clock's, not a count of polls,
-# since one pgrep over a busy box's process table can take a second by itself.
-gone_by() { # <deadline>
+gone_by() {
   while run_processes >/dev/null; do
     [ "$SECONDS" -lt "$1" ] || return 1
     "$real_sleep" 0.2
   done
 }
 
-# reap stops every process of the run still up and prints how many there were: the test's own
-# cleanup, whatever the driver under test did, so a driver whose cleanup kills nothing (the
-# control that shows no_process_left can fail) leaves nothing running behind the test either.
 reap() {
   local pids
   pids="$(run_processes || true)"
@@ -575,8 +499,6 @@ reap() {
 }
 trap 'reap >/dev/null' EXIT
 
-# outlived gives the processes of the run five seconds to end once the driver has returned, as
-# its own cleanup TERMs them and waits, then reaps the ones still up and prints how many.
 outlived() {
   if gone_by $((SECONDS + 5)); then
     echo 0
@@ -585,7 +507,7 @@ outlived() {
   fi
 }
 
-check() { # <description> <command...>
+check() {
   if "${@:2}"; then
     printf 'PASS: %s\n' "$1"
     passed=$((passed + 1))
@@ -598,18 +520,13 @@ exits() { [ "$RUN_RC" = "$1" ]; }
 says() { grep -qF -- "$1" "$RUN_OUT"; }
 says_not() { ! grep -qF -- "$1" "$RUN_OUT"; }
 fails() { [ "$(grep -c '^FAIL: ' "$RUN_OUT")" = "$1" ]; }
-# not_in_curl_args: no curl command line of the run (the fake's log of its arguments) holds text.
 not_in_curl_args() { ! grep -qF -- "$1" "$state/curl.log"; }
-# stack_url_in_env: the run's dev-stack.sh got the --database-url as LEGION_TEST_PG_DSN, and no
-# argument of it holds the URL's password.
 stack_url_in_env() {
   [ "$(cat "$state/dev-stack.dsn")" = "$admin_url" ] && ! grep -qF -- not-a-secret "$state/dev-stack.args"
 }
-# no_process_left: every process the run started was gone once the driver returned, its own
-# cleanup's doing; what outlived it the test has already reaped (outlived).
 no_process_left() { [ "$RUN_LEFT" = 0 ]; }
 
-run_driver() { # <name> <scenario> [driver arguments...]
+run_driver() {
   local name="$1"
   printf '%s\n' "$2" >"$state/scenario"
   shift 2
@@ -618,8 +535,6 @@ run_driver() { # <name> <scenario> [driver arguments...]
     "$state/agent-secrets.log" "$state/an export ahead of the banner ran" "$state/an export after the banner ran"
   RUN_OUT="$temporary_dir/$name.out"
   RUN_RC=0
-  # env -i: the variables of whoever runs this test (a real AGENT_SECRETS_HELPER_SOCK, a real
-  # LEGION_TEST_PG_DSN) must not reach the driver.
   env -i PATH="$fakes:$PATH" HOME="$temporary_dir" TMPDIR="$temporary_dir" bash "$driver" "$@" >"$RUN_OUT" 2>&1 || RUN_RC=$?
   RUN_LEFT="$(outlived)"
   check "$name: no process of the run outlived the driver ($RUN_LEFT reaped)" no_process_left
@@ -629,8 +544,6 @@ run_driver() { # <name> <scenario> [driver arguments...]
 
 readonly all_rows="project-secrets-check: 16 rows ran, 16 passed"
 
-# The right answers, before avenue F's machine check: every row passes and says which branch the
-# dev-box row took.
 run_driver before-f before-f --database-url "$admin_url"
 check "before F: the run exits 0" exits 0
 check "before F: the last line counts 16 rows, all passed" says "$all_rows"
@@ -665,7 +578,6 @@ check "before F: no curl command line carried the grant's proxy password" not_in
 check "before F: no curl command line carried the grant's placeholder" not_in_curl_args agent-secrets-placeholder-not-a-secret
 check "before F: dev-stack.sh is given the --database-url in LEGION_TEST_PG_DSN and in none of its arguments" stack_url_in_env
 
-# F's machine check present: the dev-box row passes on F's refusal alone, and says so.
 run_driver f f --database-url "$admin_url"
 check "F: the run exits 0" exits 0
 check "F: the last line counts 16 rows, all passed" says "$all_rows"
@@ -673,9 +585,6 @@ check "F: carol's trade passes as refused by F's check" says "PASS: carol's sess
 check "F: carol's PRIV_KEY passes as refused at enrollment by F's check" says "PASS: carol's session listing PRIV: PRIV_KEY: refused at enrollment by F's check (MACHINE_NOT_REGISTERED)"
 check "F: no before-F line is printed" says_not "before F's check"
 
-# One answer wrong at a time: each fails its own row, naming its caller and its secret, and no
-# other row fails but the ones that row's answer feeds (a pod denied PRIV_KEY has no grant to
-# spend behind the airlock either, so its two airlock rows fail with it).
 while IFS='|' read -r scenario failing line; do
   run_driver "$scenario" "$scenario" --database-url "$admin_url"
   check "$scenario: the run exits 1" exits 1
@@ -697,8 +606,6 @@ airlock-still-served|1|FAIL: PRIV's pod behind the airlock: PRIV_KEY: the next p
 f-trade-only|2|FAIL: carol's session listing PRIV: PRIV_KEY:
 ROWS
 
-# The negative control: PRIV_KEY written with no tag reaches every caller, and the run fails
-# naming the first one that should have been refused.
 run_driver control before-f --database-url "$admin_url" --control untagged
 check "control: the run exits 1" exits 1
 check "control: PRIV_KEY was written with no project" \
@@ -708,22 +615,16 @@ check "control: PRIV_KEY was still written behind the kind, proxy=priv" \
 check "control: the first caller that got PRIV_KEY is named" says "control: the first caller that got PRIV_KEY although it should have been refused: carol's session naming nothing"
 check "control: that caller's row fails on PRIV_KEY" says "FAIL: carol's session naming nothing: PRIV_KEY:"
 
-# A run whose rows matched nothing fails: a stack from before --project-access names none of
-# PRIV's exports.
 run_driver empty-banner empty-banner --database-url "$admin_url"
 check "no rows: the run exits 1" exits 1
 check "no rows: it says what it could not read" says "UNKNOWN: the stack's banner names no DEV_STACK_PRIV_PROJECT"
 check "no rows: the last line says no row ran" says "project-secrets-check: 0 rows ran, 0 passed"
 
-# A Dispatch without avenue A's columns: the stand-in fails, naming the route it stands in for,
-# and no row runs.
 run_driver no-access-schema no-access-schema --database-url "$admin_url"
 check "no access schema: the run exits 1" exits 1
 check "no access schema: the failure names avenue A's route the write stands in for" says "PATCH /api/v1/projects/PRIV/access"
 check "no access schema: no row ran" says "project-secrets-check: 0 rows ran, 0 passed"
 
-# Live mode refuses half its options, and every option of the stack. It takes no Dispatch URL:
-# nothing of the session half it drives reads one.
 run_driver live-broker-only before-f --broker-url https://broker.example
 check "live: --broker-url alone exits 2" exits 2
 check "live: --broker-url alone names the two options" says "live mode needs --broker-url and --secret together"
@@ -744,9 +645,6 @@ check "live: it names the pod's exchange token variable" says "AGENT_SECRETS_MAC
 check "live: it names the pod's key dir variable" says "AGENT_SECRETS_KEY_DIR"
 check "live: it names the operator's helper socket variable" says "AGENT_SECRETS_HELPER_SOCK"
 
-# Live mode on a deployment with F's check, from an environment holding the pod's token and key
-# dir, an account token and the operator's helper: the pod's half passes, and the operator's
-# session listing the project the pod's introspection named is refused by F.
 live="$temporary_dir/live"
 mkdir -p "$live/pod-keys" "$live/signins"
 printf 'token\n' >"$live/priv-exchange-token"
@@ -759,7 +657,7 @@ cat >"$temporary_dir/memory-secrets.json" <<'JSON'
 {"secrets": [{"name": "example/agent-secrets/priv-key", "tags": {"dispatch-project": "PRIV", "owner": "shared", "tier": "agent"}}]}
 JSON
 printf '%s\n' "$temporary_dir" >"$state/current-stack"
-run_live() { # <name> <account token file>
+run_live() {
   printf 'f\n' >"$state/scenario"
   rm -f "$state/register.log"
   RUN_OUT="$temporary_dir/$1.out"

@@ -4,7 +4,6 @@ import (
 	"testing"
 )
 
-// twoOrigins is a Dispatch that answers at a canonical origin and at a second served address.
 var twoOrigins = NewOrigins("https://a.example.test", "https://b.example.test")
 
 // A URL of a host that is no origin of this Dispatch is an ordinary link, kept as a URL reference,

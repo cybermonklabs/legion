@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// consumerRegistrationIn is consumerRegistration with a directory: the body a session in consumer
-// mode at epoch, running in dir and following topics, sends to the listener it registers through.
-// It names no port, as every shipped plugin's registration does. The directory and the handling
-// listener's own machine id are what the interest row records, and the sender stamp of every
-// message the session sends reads them from that row wherever it can read the row (senderStamp),
-// so a session that registers again through another listener, from another directory, is stamped
-// with the registration it has now only if the row moved with it.
 func consumerRegistrationIn(t *testing.T, sessionID, epoch, dir string, topics ...string) string {
 	t.Helper()
 	body, err := json.Marshal(listenerwire.SubscribeRequest{
@@ -36,9 +29,6 @@ func consumerRegistrationIn(t *testing.T, sessionID, epoch, dir string, topics .
 	return string(body)
 }
 
-// captureAgentLane reads the same subject the plugin holds alongside its relay subscription.
-// A role forward carries the role topic in its envelope. A later message whose envelope names
-// the agent subject itself marks the end of the check for duplicate forwards.
 func captureAgentLane(t *testing.T, url, sessionID string) <-chan contracts.Envelope {
 	t.Helper()
 	conn := testnats.Connect(t, url)
@@ -61,8 +51,6 @@ func captureAgentLane(t *testing.T, url, sessionID string) <-chan contracts.Enve
 	return items
 }
 
-// subscribeCore subscribes to subject on a connection of the test's own, apart from any listener's,
-// so a message published there is read where any session holding its own connection reads it.
 func subscribeCore(t *testing.T, url, subject string) *natsgo.Subscription {
 	t.Helper()
 	conn := testnats.Connect(t, url)
@@ -127,8 +115,6 @@ func TestASessionRegisteredAgainThroughAnotherListenerIsReachedAndStampedThrough
 	}
 	frames := standIn.receive(t, 1)
 	requireFrames(t, frames, through)
-	// The session wrote it, so the relay the second listener starts, at the ack floor, sends it no
-	// second time.
 	awaitAcked(t, consumers, sessionID, frames[0].seq)
 
 	postListener(t, second.port, "/v1/interests/subscribe", consumerRegistrationIn(t, sessionID, "epoch-1", secondDir, followed))
@@ -136,7 +122,6 @@ func TestASessionRegisteredAgainThroughAnotherListenerIsReachedAndStampedThrough
 	first.awaitSessionMachine(t, sessionID, "relay-second")
 	postListener(t, second.port, "/v1/roles/set", `{"session_id":"`+sessionID+`","role":"`+role+`"}`)
 
-	// The listener the session registered through first stops, as the task that held it is replaced.
 	first.Terminate(t)
 	first.WaitExit(t, "SIGTERM")
 
@@ -150,11 +135,6 @@ func TestASessionRegisteredAgainThroughAnotherListenerIsReachedAndStampedThrough
 	if forwarded.Topic != roleTopic {
 		t.Fatalf("the forward carries topic %s, want %s", forwarded.Topic, roleTopic)
 	}
-	// The inbox message marks the end of the forward check on the same NATS subscription. The
-	// publish route forwards the role message to its holder's agent subject itself and answers only
-	// once each forward it makes has ended (sendToRole, forwardAndWait), so a second forward of
-	// that route reaches this subscription before the marker, published after the answer. The
-	// role lane takes no part: it reads the role subject, on which the route publishes nothing.
 	inbox := newEnvelope("agent", agent, "a message for this session alone")
 	publish(t, publisher, inbox)
 	if next := testwait.Receive(t, "the agent-lane marker "+inbox.EventID, agentLane); next.EventID != inbox.EventID {

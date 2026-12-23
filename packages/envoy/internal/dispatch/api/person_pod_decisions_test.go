@@ -54,7 +54,6 @@ func TestPersonPodCannotMakeItsPersonsDecision(t *testing.T) {
 			rig.broker.Says("pod-token", pod)
 			rig.broker.Says("person-token", own)
 			issue := createInteractionIssue(t, rig.handler, "BRK", "A decision of the person's", "A spec")
-			// The hand-on rows hand the ask to bob, who must have signed in.
 			dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/me/state", nil, "bob")
 			ask := ""
 			if c.approval {

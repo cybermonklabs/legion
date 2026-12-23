@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// readerRig is one NATS server whose CI bucket the listener's own store opened (openListener, a
-// bucket of an hour's MaxAge), with that store, which writes records as a webhook does
-// (Store.Record), a writer, which writes them as Dispatch's reads of GitHub do (Writer), and the
-// readers a test opens on it. Nothing in it holds a GitHub client: no read below can reach GitHub.
 type readerRig struct {
 	t      *testing.T
 	conn   *natsgo.Conn
@@ -41,7 +37,6 @@ func newReaderRig(t *testing.T) *readerRig {
 	return &readerRig{t: t, conn: conn, store: store, writer: writer}
 }
 
-// reader opens a reader of the bucket with opts.
 func (r *readerRig) reader(opts ...cistore.ReaderOption) *cistore.Reader {
 	r.t.Helper()
 	reader, err := cistore.OpenReader(r.conn, writerJS(r.t, r.conn), opts...)
@@ -51,8 +46,6 @@ func (r *readerRig) reader(opts ...cistore.ReaderOption) *cistore.Reader {
 	return reader
 }
 
-// readerHead is one pull request head a row writes and reads, under the owner and repository its
-// record is keyed by.
 type readerHead struct {
 	owner, repo, number string
 }
@@ -65,14 +58,12 @@ func (h readerHead) key() string {
 	return cistore.Key(h.owner, h.repo, h.number, h.sha())
 }
 
-// run is a check run of h as an observation carries it.
 func (h readerHead) run(name string, id uint64, status, conclusion, observedAt string) contracts.CIObservation {
 	return contracts.CIObservation{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha(), CheckName: name,
 		CheckRunID: id, URL: fmt.Sprintf("https://github.com/%s/%s/runs/%d", h.owner, h.repo, id),
 		Status: status, Conclusion: conclusion, ObservedAt: observedAt}
 }
 
-// webhook records run as the listener's webhook route does, which marks the record.
 func (r *readerRig) webhook(run contracts.CIObservation) {
 	r.t.Helper()
 	if err := r.store.Record(testnats.Context(r.t), run); err != nil {
@@ -80,7 +71,6 @@ func (r *readerRig) webhook(run contracts.CIObservation) {
 	}
 }
 
-// read records runs as Dispatch's read of the head does, which leaves the record unmarked.
 func (r *readerRig) read(runs ...contracts.CIObservation) {
 	r.t.Helper()
 	if _, err := r.writer.RecordRuns(testnats.Context(r.t), runs); err != nil {
@@ -88,8 +78,6 @@ func (r *readerRig) read(runs ...contracts.CIObservation) {
 	}
 }
 
-// status records a commit status of h alone as Dispatch's read does, which leaves the record
-// unmarked.
 func (r *readerRig) status(h readerHead) {
 	r.t.Helper()
 	if _, err := r.writer.RecordStatus(testnats.Context(r.t), contracts.StatusObservation{Owner: h.owner, Repo: h.repo, Number: h.number,
@@ -98,8 +86,6 @@ func (r *readerRig) status(h readerHead) {
 	}
 }
 
-// overflow writes check runs of h through the listener's store until the store refuses one past
-// the record's bound, which writes the record marked overflowed (as record_bound_test.go does).
 func (r *readerRig) overflow(h readerHead) {
 	r.t.Helper()
 	for i := range 200 {
@@ -114,7 +100,6 @@ func (r *readerRig) overflow(h readerHead) {
 	r.t.Fatalf("200 runs of %s/%s#%s fit the record, want one refused past its bound", h.owner, h.repo, h.number)
 }
 
-// put writes value under h's key itself, a record no writer of this module writes.
 func (r *readerRig) put(h readerHead, value string) {
 	r.t.Helper()
 	if _, err := ciBucket(r.t, r.conn).Put(testnats.Context(r.t), h.key(), []byte(value)); err != nil {
@@ -122,7 +107,6 @@ func (r *readerRig) put(h readerHead, value string) {
 	}
 }
 
-// stored is h's key's newest entry: its revision and when it was put.
 func (r *readerRig) stored(h readerHead) (revision uint64, created time.Time) {
 	r.t.Helper()
 	entry, err := ciBucket(r.t, r.conn).Get(testnats.Context(r.t), h.key())
@@ -132,9 +116,6 @@ func (r *readerRig) stored(h readerHead) (revision uint64, created time.Time) {
 	return entry.Revision(), entry.Created()
 }
 
-// settle claims and marks settled h's record, as the listener's summary loop does once it has
-// published it (Store.ClaimSettlement, Store.MarkSettled): two writes of the record that change
-// none of its runs and move its revision past every write before them.
 func (r *readerRig) settle(h readerHead) {
 	r.t.Helper()
 	entry, err := ciBucket(r.t, r.conn).Get(testnats.Context(r.t), h.key())
@@ -154,12 +135,10 @@ func (r *readerRig) settle(h readerHead) {
 	}
 }
 
-// head reads h through reader, asked under owner/repo.
 func (r *readerRig) head(reader *cistore.Reader, owner, repo string, h readerHead) (cistore.State, bool, error) {
 	return reader.Head(testnats.Context(r.t), owner, repo, h.number, h.sha())
 }
 
-// runOf describes the run name a state holds, or says it holds none.
 func runOf(st cistore.State, name string) string {
 	check, held := st.Checks[name]
 	if !held {
@@ -168,8 +147,6 @@ func runOf(st cistore.State, name string) string {
 	return fmt.Sprintf("run %d %s/%s", check.CheckRunID, check.Status, check.Conclusion)
 }
 
-// spellings are the two ways a row asks for acme/widgets: as Dispatch stores the repository,
-// lower-cased, and as GitHub spells it.
 var spellings = [][2]string{{"acme", "widgets"}, {"Acme", "Widgets"}}
 
 // A reader opened for the check states settler (WithSettlerLookup) finds a head's record under any

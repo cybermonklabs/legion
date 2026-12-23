@@ -45,7 +45,6 @@ func TestRecordEarlierTextsRecordsTheTextAStoreNamesForAnEditedFile(t *testing.T
 		}
 	}
 
-	// The releases before each edit, judging the rows the edit's runner writes on an empty database.
 	recorded := func(m Migration) Recorded {
 		return Recorded{Version: m.Version, Identity: m.RecordedIdentity(), Applied: m.AppliedChecksum()}
 	}
@@ -65,7 +64,6 @@ func TestRecordEarlierTextsRecordsTheTextAStoreNamesForAnEditedFile(t *testing.T
 	if _, err := Reconcile(releaseOfFourth, []Recorded{recorded(set[3])}); err != nil {
 		t.Errorf("the release of the chain's second text refuses the row the comment edit's runner records: %v", err)
 	}
-	// Each file still accepts each row the others record of it: its own text and each it names.
 	for _, m := range set {
 		if _, err := Reconcile(set, []Recorded{recorded(m), {Version: m.Version, Identity: m.RecordedIdentity(), Applied: m.Checksum}}); err != nil {
 			t.Errorf("version %d refuses a row of its own set: %v", m.Version, err)

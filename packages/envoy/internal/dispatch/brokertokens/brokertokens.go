@@ -66,29 +66,18 @@ const (
 	WriterInstallationID int64 = 177587268
 )
 
-// requestReason is the reason each request signs, which the broker records beside the grant.
 const requestReason = "Dispatch's merge bot writes to GitHub with this profile"
 
-// grantReuse is how long a released grant answers again without asking the broker: a grant the
-// broker ended, or one whose session lapsed, is asked for again within this window.
 const grantReuse = time.Minute
 
 // Config is one Client.
 type Config struct {
-	// BrokerURL is DISPATCH_BROKER_URL, the broker's base URL.
-	BrokerURL string
-	// ProxyURL is DISPATCH_BROKER_PROXY_URL, the airlock proxy every GitHub call and git push goes
-	// through.
-	ProxyURL string
-	// CAFile is DISPATCH_BROKER_CA_FILE: the airlock authority's certificate, which the proxy's
-	// certificate for each GitHub host chains to.
-	CAFile string
-	// IAMCredentialsURL is where Account's identity token is minted: Google's own when empty.
+	BrokerURL         string
+	ProxyURL          string
+	CAFile            string
 	IAMCredentialsURL string
-	// HTTP is the client the broker and IAM calls go out on; nil is http.DefaultClient.
-	HTTP *http.Client
-	// Log reports registration, failed renewal, and stale-policy retries. Nil is slog.Default().
-	Log *slog.Logger
+	HTTP              *http.Client
+	Log               *slog.Logger
 }
 
 // Client holds Dispatch's session at the broker and the grants released on it.
@@ -101,8 +90,6 @@ type Client struct {
 	now     func() time.Time
 	log     *slog.Logger
 
-	// held is a lock of one slot, taken across a Grant's request and release at the broker, so a
-	// Grant waits for it only while its own context lives.
 	held   chan struct{}
 	grants map[string]Grant
 }
@@ -193,9 +180,6 @@ func (c *Client) Grant(ctx context.Context, profile string) (Grant, error) {
 	return grant, nil
 }
 
-// grantOf is profile's release as a Grant: the airlock proxy of Dispatch's own settings with the
-// release's password, and the authority of Dispatch's own certificate file. It answers again until
-// grantReuse has passed or the grant ends, whichever comes first.
 func (c *Client) grantOf(profile string, release cipherclient.AirlockRelease) Grant {
 	proxy := *c.proxy
 	proxy.User = url.UserPassword(cipheraddr.AirlockProxyUser, release.ProxyPassword)

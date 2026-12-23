@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/routing"
 )
 
-// githubFixtureBody is the fixture of scripts/fixtures/github named name, as the file holds it, and
-// the same body decoded as the webhook route decodes it.
 func githubFixtureBody(t *testing.T, name string) ([]byte, map[string]any) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "fixtures", "github", name))
@@ -93,7 +91,6 @@ func TestEachCIDeliveryHasOneCopyOnItsGitHubLaneSubject(t *testing.T) {
 	}
 }
 
-// copyMarkerOf is the marker that stands for the copy of input's delivery (GithubCICopyMarker).
 func copyMarkerOf(t *testing.T, input GithubEnvelopeInput, bodyBytes int, reason string) Envelope {
 	t.Helper()
 	copied, ok := GithubCICopy(input, nil)

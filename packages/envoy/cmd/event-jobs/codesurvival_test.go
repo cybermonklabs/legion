@@ -68,10 +68,6 @@ func TestCodeSurvivalStoreSendsJSONRowsWithTheJobLogin(t *testing.T) {
 	}
 }
 
-// fakeReplica answers the statements settle sends one replica: which replica it is and which Keeper
-// registers, the job's running statements, each read once per answer in running until it is empty,
-// the kill, and the syncs. A read of system.replicas answers the replica's name, the registered
-// replicas and, for a read of their count, how many they are.
 type fakeReplica struct {
 	t          *testing.T
 	name       string
@@ -117,8 +113,6 @@ func (r *fakeReplica) client() replicaClient {
 	return replicaClient{address: r.server.URL, client: telemetry.NewClient(r.server.URL, telemetry.Login{User: "job"})}
 }
 
-// settleStore is a store whose host resolves to replicas, the first pinned. Each replica with no
-// registered replicas of its own has Keeper register those replicas' names.
 func settleStore(replicas ...*fakeReplica) *clickhouseCodeStore {
 	store := &clickhouseCodeStore{}
 	var names []string
@@ -243,7 +237,6 @@ func TestCodeSurvivalStopsBeforeAnyInsertWhenTheStoreDoesNotSettle(t *testing.T)
 	}
 }
 
-// historyStore lists the repository from survivalT0 and holds its received pull request messages.
 func historyStore(t *testing.T, h *survivalHistory) *fakeCodeStore {
 	return &fakeCodeStore{t: t, listed: []listedRepository{listedAt(survivalT0)}, messages: h.storedMessages(survivalRepo)}
 }
@@ -272,8 +265,6 @@ func TestCodeSurvivalWritesEachPullRequestOnceItIsDue(t *testing.T) {
 	h := buildSurvivalHistory(t)
 	store, github := historyStore(t, h), historyGitHub(t, h, "")
 
-	// Day 35: #1 (mark day 31) and #2 (mark day 32) are two days past their marks; #3 (mark day
-	// 34) waits until day 36 and #4 until day 72.
 	runJob(t, survivalJobAt(t, store, h.remote, github, at(35)))
 	full := h.historyView()
 	requireView(t, "day 35", store.view(), full.without(3, 4))
@@ -287,13 +278,11 @@ func TestCodeSurvivalWritesEachPullRequestOnceItIsDue(t *testing.T) {
 		t.Fatalf("a run with nothing new wrote %+v", extra)
 	}
 
-	// A second before #3 is two days past its mark, it is still not written.
 	runJob(t, survivalJobAt(t, store, h.remote, github, at(36).Add(-time.Second)))
 	if extra := store.inserts[written:]; len(extra) > 0 {
 		t.Fatalf("a run a second before #3 came due wrote %+v", extra)
 	}
 
-	// #3's row and then the tip again, under the same tip: the kept tip's read covers the new row.
 	runJob(t, survivalJobAt(t, store, h.remote, github, at(36)))
 	extra := store.inserts[written:]
 	if len(extra) != 2 || extra[0].table != "code_line_versions" || strings.Count(extra[0].body, "\n") != 1 || extra[1].table != "code_tips" {
@@ -318,9 +307,6 @@ func TestCodeSurvivalTakesPullRequestFactsFromTheStoreThenGitHub(t *testing.T) {
 		}
 	}
 
-	// #1 and #4 from their messages (GitHub's #1 has a later title), #2 from GitHub's list, read
-	// to the page that ends before the start (fakeGitHub fails a later read), and #3 from its
-	// message with the body GitHub serves for it, since the message carries only its first part.
 	requireView(t, "day 80", store.view(), h.historyView())
 	if !slices.Equal(github.bodyReads, []string{"3"}) {
 		t.Fatalf("read the bodies of %v from GitHub, want #3's alone", github.bodyReads)
@@ -341,8 +327,6 @@ func TestCodeSurvivalFollowsTheFirstParentHistory(t *testing.T) {
 	runJob(t, survivalJobAt(t, store, h.remote, github, at(80)))
 	requireView(t, "before any push", store.view(), full)
 
-	// Back to #2's merge: #3 and #4 leave the branch, and with #3 its removals of #1's and #2's
-	// lines, as does the direct commit's of #2's.
 	h.remote.push(h.m2)
 	runJob(t, survivalJobAt(t, store, h.remote, github, at(81)))
 	lines := h.historyLines()
@@ -357,8 +341,6 @@ func TestCodeSurvivalFollowsTheFirstParentHistory(t *testing.T) {
 		t.Fatalf("tips = %v, want [%s %s]", tips, h.m4, h.m2)
 	}
 
-	// The old tip again, a fast-forward: the kept tip is still on the chain, and the commits the
-	// chain gains fall within stored pull requests' marks.
 	h.remote.push(h.m4)
 	runJob(t, survivalJobAt(t, store, h.remote, github, at(82)))
 	requireView(t, "after the old tip came back", store.view(), full)
@@ -367,8 +349,6 @@ func TestCodeSurvivalFollowsTheFirstParentHistory(t *testing.T) {
 		t.Fatalf("tips = %v, want [%s %s %s]: the tip differs from the newest kept one", tips, h.m4, h.m2, h.m4)
 	}
 
-	// A commit whose first parent is #2's merge's parent and whose second is the kept tip: every
-	// stored merge from #2 on is still an ancestor, but on the first-parent chain only #1 is.
 	x := h.remote.merge(at(100), h.m1, h.m4)
 	h.remote.push(x)
 	runJob(t, survivalJobAt(t, store, h.remote, github, at(101)))
@@ -398,8 +378,6 @@ func TestCodeSurvivalMeasuresAgainWhenALateCommitLandsBeforeAMark(t *testing.T) 
 	github := newFakeGitHub(t, "", [][]map[string]any{{}}, 1, nil)
 	runJob(t, survivalJobAt(t, store, r, github, at(40)))
 
-	// A commit with no pull request lands after the run, its committer time day 10, before #1's
-	// mark: it removes two of #1's lines, and the kept tip is still on the chain.
 	late := r.commit(at(10), "late", map[string]string{"f1.txt": lines("f1", 3, 10)})
 	r.push(late)
 	runJob(t, survivalJobAt(t, store, r, github, at(41)))
@@ -409,9 +387,6 @@ func TestCodeSurvivalMeasuresAgainWhenALateCommitLandsBeforeAMark(t *testing.T) 
 	}
 }
 
-// stoppedRunHistory is #1 measured by a run on day 40 that committed (10 lines standing), and then
-// #2, merged on day 10, before #1's mark, removing two of #1's lines, pushed on top: the next run
-// measures #1 again, 8 lines standing and a removal row by #2.
 type stoppedRunHistory struct {
 	remote    *survivalRemote
 	m1, m2    string
@@ -442,7 +417,6 @@ func newStoppedRunHistory(t *testing.T) *stoppedRunHistory {
 	return &stoppedRunHistory{remote: r, m1: m1, m2: m2, store: store, github: github, committed: committed}
 }
 
-// fresh is the committed view a run at now writes over the remote's branch into an empty store.
 func (h *stoppedRunHistory) fresh(t *testing.T, now time.Time) survivalView {
 	t.Helper()
 	empty := &fakeCodeStore{t: t, listed: h.store.listed, messages: h.store.messages}
@@ -450,8 +424,6 @@ func (h *stoppedRunHistory) fresh(t *testing.T, now time.Time) survivalView {
 	return empty.view()
 }
 
-// requireStampsAbove fails the test unless every row of a table a run writes that was inserted
-// from index written on is stamped after stamp.
 func requireStampsAbove(t *testing.T, store *fakeCodeStore, written int, stamp string) {
 	t.Helper()
 	for _, insert := range store.inserts[written:] {
@@ -567,7 +539,6 @@ func TestCodeSurvivalStampsARunAboveAnEarlierInsertThatLandsLate(t *testing.T) {
 				if err := survivalJobAt(t, h.store, h.remote, h.github, at(41)).run(context.Background()); err == nil {
 					t.Fatal("the stopped run succeeded")
 				}
-				// The removals' part is not there yet: it lands late.
 				for _, insert := range h.store.inserts {
 					if insert.table == "code_removals" {
 						h.store.late = append(h.store.late, insert)
@@ -635,8 +606,6 @@ func TestCodeSurvivalMeasuresAGonePullRequestBackOnTheChain(t *testing.T) {
 		{repo: survivalRepo, published: at(1), pull: pullMessage{Number: 1, MergeCommit: m1, HeadRef: "feature/one", Author: "octocat", Title: "One"}},
 		{repo: survivalRepo, published: at(50), pull: pullMessage{Number: 5, MergeCommit: m5, HeadRef: "feature/five", Author: "octocat", Title: "Five"}},
 	}}
-	// The store names every commit, the root among them, so GitHub is never read: stopPage 0 fails
-	// any list read.
 	github := newFakeGitHub(t, "", nil, 0, nil)
 	runJob(t, survivalJobAt(t, store, r, github, at(90)))
 	if row := store.view().lines[1]; row.LinesAdded != 10 || row.LinesSurvived != 10 {
@@ -648,8 +617,6 @@ func TestCodeSurvivalMeasuresAGonePullRequestBackOnTheChain(t *testing.T) {
 		t.Fatalf("#5 after the push back to #1 = %+v, want gone", row)
 	}
 
-	// #5 comes back. Its merge, day 50, is after #1's mark, the only stored pull request that is
-	// not gone, so only #5's own gone row says the history changed.
 	r.push(m5)
 	runJob(t, survivalJobAt(t, store, r, github, at(92)))
 	if row := store.view().lines[5]; row.Gone != 0 || row.LinesAdded != 3 || row.LinesSurvived != 3 {
@@ -763,8 +730,6 @@ func TestCodeSurvivalKeepsTheRemovalsOfPullRequestsBeforeARaisedStart(t *testing
 	requireCountedAt(t, store, at(82), 1, 2, 3, 4)
 }
 
-// requireCountedAt fails the test unless each of numbers' newest committed code_line_versions row
-// was counted at when.
 func requireCountedAt(t *testing.T, store *fakeCodeStore, when time.Time, numbers ...uint64) {
 	t.Helper()
 	newest := newestLines(store.lines, store.tips, survivalRepo)
@@ -840,8 +805,6 @@ func TestCodeSurvivalMeasuresAPullRequestPushedOnTopOfTheKeptTip(t *testing.T) {
 	github := newFakeGitHub(t, "", nil, 0, nil)
 	runJob(t, survivalJobAt(t, store, h.remote, github, at(200)))
 
-	// #3's merge, day 50, is after #2's mark, day 37: the commit the chain gains can count against
-	// no stored pull request, so the history did not change.
 	m3 := h.remote.commit(at(50), "three", map[string]string{"c.txt": lines("c", 1, 3)})
 	h.remote.push(m3)
 	store.messages = append(store.messages, fakeBusMessage{repo: survivalRepo, published: at(50),
@@ -860,8 +823,6 @@ func TestCodeSurvivalAsksGitHubNothingWhenNothingCameDue(t *testing.T) {
 	runJob(t, survivalJobAt(t, store, h.remote, github, at(40)))
 	asked, written := github.requests, len(store.inserts)
 
-	// A direct push the next day: nothing came due since the run, and the direct commit of day 6,
-	// which predates the oldest message, came due before it.
 	y := h.remote.commit(at(41), "direct again", map[string]string{"c.txt": lines("c", 1, 2)})
 	h.remote.push(y)
 	runJob(t, survivalJobAt(t, store, h.remote, github, at(42)))
@@ -876,9 +837,6 @@ func TestCodeSurvivalAsksGitHubNothingWhenNothingCameDue(t *testing.T) {
 
 func TestCodeSurvivalRunsEveryListedRepository(t *testing.T) {
 	h := buildSurvivalHistory(t)
-	// The repository is listed by two projects, the later start first, and was renamed: #1's message
-	// names it by its former name, cased as GitHub cases it. A second listed repository has no
-	// remote.
 	store := &fakeCodeStore{t: t, messages: h.storedMessages("Example-Org/Old-Name"), listed: []listedRepository{
 		{Project: "ALPHA", Repository: survivalRepo, StartMillis: at(3).UnixMilli()},
 		{Project: "BETA", Repository: survivalRepo, FormerNames: []string{"example-org/old-name"}, StartMillis: survivalT0.UnixMilli()},
@@ -1081,13 +1039,10 @@ func TestCodeSurvivalCommitsWhatAStoppedFirstRunWrote(t *testing.T) {
 	requireView(t, "committed: after the next run", store.view(), h.historyView())
 }
 
-// captureLog sends the default slog logger's records to the buffer it answers until the test ends.
 func captureLog(t *testing.T) *bytes.Buffer {
 	var logged bytes.Buffer
 	previous, writer, flags := slog.Default(), log.Writer(), log.Flags()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
-	// slog.SetDefault also routes the log package to the new handler, and setting the previous
-	// logger back does not undo that.
 	t.Cleanup(func() {
 		slog.SetDefault(previous)
 		log.SetOutput(writer)
@@ -1143,7 +1098,6 @@ func TestCodeSurvivalReadsAStoredAnswerForACommitNotYetDue(t *testing.T) {
 	github.answer(h.m1, h.pullJSON(1))
 	github.answer(h.m2, h.pullJSON(2))
 
-	// Day 37.5: #1 (mark day 35) is due; #2 (mark day 37) waits until day 39.
 	runJob(t, survivalJobAt(t, store, h.remote, github, at(37.5)))
 	if !slices.Equal(github.commitReads, []string{h.m1, h.z, h.m2}) {
 		t.Fatalf("asked GitHub about %v, want %s, %s and %s: #1, the direct commit and #2", github.commitReads, h.m1, h.z, h.m2)
@@ -1194,7 +1148,6 @@ func TestCodeSurvivalAsksGitHubNothingAboutACommitTooYoungToUse(t *testing.T) {
 		t.Fatalf("an hour after #9 merged, asked GitHub about %v and stored %+v, %v; want nothing of %s", github.commitReads, stored, err, m9)
 	}
 
-	// #9's mark, 30 days after it merged, and the two-day wait.
 	runJob(t, survivalJobAt(t, store, h.remote, github, merged.Add(30*24*time.Hour+dueWait)))
 	if !slices.Equal(github.commitReads, []string{h.z, m9}) {
 		t.Fatalf("asked GitHub about %v, want %s, then #9's merge commit %s once", github.commitReads, h.z, m9)
@@ -1377,7 +1330,6 @@ func TestCodeSurvivalTestSchemaHoldsWhatTheJobReadsAndWrites(t *testing.T) {
 		t.Errorf("settle syncs %v; a run writes %v, and the test schema lets events_code_survival sync %v", got, runTables, schema.syncs)
 	}
 
-	// A run that writes each of the job's tables: #1's message is lost after the trusted point.
 	h := buildSmallHistory(t)
 	written := &fakeCodeStore{t: t, listed: []listedRepository{listedAt(survivalT0)}, messages: h.messages(6, 2)}
 	github := newFakeGitHub(t, "", nil, 0, nil)

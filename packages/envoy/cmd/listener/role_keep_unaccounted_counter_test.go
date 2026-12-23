@@ -1,15 +1,9 @@
-// How many kept role copies ended telling no one: envoy_role_kept_expired_unaccounted_total.
-
 package main
 
 import "testing"
 
-// hourExpiredUnaccounted is the harness's name for the listener's
-// envoy_role_kept_expired_unaccounted_total (unaccountedRig).
 const hourExpiredUnaccounted = "test_role_kept_expired_unaccounted"
 
-// unaccountedRig is an hourRig whose listeners count the copies that end telling no one on
-// hourExpiredUnaccounted, as main.go registers envoy_role_kept_expired_unaccounted_total.
 func unaccountedRig(t *testing.T) *hourRig {
 	t.Helper()
 	rig := newHourRig(t)
@@ -30,7 +24,6 @@ func TestAKeptCopyThatEndsTellingNoOneIsCounted(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
-		// line is the line of the end: the drop line at the hour, or the delivery mode line.
 		line string
 		drop func(rig *hourRig, role string, untold bool) []laneCopy
 	}{

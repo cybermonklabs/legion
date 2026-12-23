@@ -72,8 +72,6 @@ func TestTheBackfillRefusesToRunOverAnInvalidIndex(t *testing.T) {
 	if _, err := pool.Exec(ctx, "drop index "+index.Name); err != nil {
 		t.Fatalf("drop %s: %v", index.Name, err)
 	}
-	// The two block rows of one document share artifact_id, so a unique build over it fails once
-	// its catalog entry is made, and the entry stays, marked invalid.
 	if _, err := pool.Exec(ctx, "create unique index concurrently "+index.Name+" on document_blocks (artifact_id)"); err == nil {
 		t.Fatalf("the unique build of %s over two blocks of one document succeeded; this test needs it to fail", index.Name)
 	}
@@ -97,7 +95,6 @@ func TestTheBackfillRefusesToRunOverAnInvalidIndex(t *testing.T) {
 	}
 }
 
-// indexDefinitions reads pg_get_indexdef of each of BackfillIndexes, as the migrations built them.
 func indexDefinitions(t *testing.T, pool *store.Pool) map[string]string {
 	t.Helper()
 	definitions := map[string]string{}
@@ -111,8 +108,6 @@ func indexDefinitions(t *testing.T, pool *store.Pool) map[string]string {
 	return definitions
 }
 
-// backfillWrites answers how many of the document's blocks name their node and how many horizons
-// graph_backfill_horizon holds: what a refused run must leave at none.
 func backfillWrites(t *testing.T, pool *store.Pool, artifactID string) func() (int, int) {
 	return func() (blocks, horizons int) {
 		t.Helper()
@@ -126,12 +121,6 @@ func backfillWrites(t *testing.T, pool *store.Pool, artifactID string) func() (i
 	}
 }
 
-// requireRefusal fails unless err is the refusal of a run with index alone unusable: it names that
-// index and no other of BackfillIndexes, and its message ends, one statement a line, in the
-// search_path of the schema the store's tables are in, a drop of the index where invalid says one
-// of its name stands, and a create ... if not exists of the index, the statement of the index's own
-// migration (runByHand and requireDefinition hold it to building what the migration built). It
-// answers those statements.
 func requireRefusal(t *testing.T, pool *store.Pool, err error, index BackfillIndex, invalid bool) []string {
 	t.Helper()
 	if err == nil {
@@ -168,9 +157,6 @@ func requireRefusal(t *testing.T, pool *store.Pool, err error, index BackfillInd
 	return statements
 }
 
-// runByHand runs statements as the refusal tells an operator to: each on its own, outside a
-// transaction, on one connection opened for them and closed after, so its search_path reaches no
-// other test's connection.
 func runByHand(t *testing.T, pool *store.Pool, statements []string) {
 	t.Helper()
 	ctx := context.Background()
@@ -186,8 +172,6 @@ func runByHand(t *testing.T, pool *store.Pool, statements []string) {
 	}
 }
 
-// requireDefinition fails unless the index name stands valid with definition, the one its
-// migration built.
 func requireDefinition(t *testing.T, pool *store.Pool, name, definition string) {
 	t.Helper()
 	var got string

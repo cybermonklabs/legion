@@ -45,16 +45,13 @@ func TestARetitleMovesPartOfAClosedRootsWorkToTheClosedChildItNames(t *testing.T
 			fixture := legiontest.Seed(t, database.Pool, shape.spec)
 			run := startConsumer(history{database: database, fixture: fixture, now: now}, testBuild, now)
 			run.pass(t)
-			// The oldest Spec.Unobserved trees are the ones the sampler never saw.
 			unobserved := fixture.Roots[len(fixture.Roots)-shape.spec.Unobserved:]
 			if len(unobserved) < 2 {
 				t.Fatalf("%s holds %d unobserved trees, and the two moves need one each", fixture.Project, len(unobserved))
 			}
 			for _, move := range []struct {
-				what string
-				root string
-				// onChild writes the event on the tree's implemented child; otherwise it is on
-				// the project.
+				what    string
+				root    string
 				onChild bool
 			}{
 				{"an event on the tree's implemented child", unobserved[0], true},
@@ -110,8 +107,6 @@ func TestARetitleMovesPartOfAClosedRootsWorkToTheClosedChildItNames(t *testing.T
 				}
 				for _, key := range touched {
 					fresh := computedPlacement(t, run, key)
-					// The moment a row was written is no fact: a row whose values did not move
-					// keeps the one an earlier pass wrote.
 					fresh.UpdatedAt = after[key].UpdatedAt
 					if difference := rowDifference(after[key], fresh); difference != "" {
 						t.Errorf("%s's stored row stands apart from its computation after the move: %s", key, difference)
@@ -127,8 +122,6 @@ func TestARetitleMovesPartOfAClosedRootsWorkToTheClosedChildItNames(t *testing.T
 	}
 }
 
-// childrenByTitle is the children of a root, keyed by the title the rig gave each
-// (legiontest's tree).
 func childrenByTitle(t *testing.T, run *consumer, root string) map[string]string {
 	t.Helper()
 	rows, err := run.database.Pool.Query(t.Context(), `select title, key from issues where parent_key = $1`, root)
@@ -150,7 +143,6 @@ func childrenByTitle(t *testing.T, run *consumer, root string) map[string]string
 	return children
 }
 
-// observationsOfTree is how many observations the sampler recorded of a root and its children.
 func observationsOfTree(t *testing.T, run *consumer, root string) int {
 	t.Helper()
 	var count int
@@ -162,7 +154,6 @@ func observationsOfTree(t *testing.T, run *consumer, root string) int {
 	return count
 }
 
-// sessionOf is the session id an actor's JSON names.
 func sessionOf(t *testing.T, actor string) string {
 	t.Helper()
 	var session struct {

@@ -50,14 +50,6 @@ func TestMain(m *testing.M) {
 	os.Exit(cmdtest.Main(m))
 }
 
-// The live tests of the host grant: one nkey user holding HostPermissions, on the plain image and on
-// the hub's, each run with the hub's own server arguments. This branch's listener connects as that
-// user with the environment host:Listener gives it (ENVOY_LISTENER_ROLE=host among it, so it reads
-// no cutover marker its user may not read, and reads the stream it may not create), and a session
-// connects as the same user, as every session on a host does. A listener of the hub's own user
-// (liveHubMachineID) starts first and makes the stream and the buckets a listener opens
-// (startHostGrantServer).
-
 const (
 	liveMachineID    = "example-host-a"
 	liveHubMachineID = "example-hub"
@@ -65,15 +57,10 @@ const (
 	liveRole         = "example-role"
 )
 
-// hubServerArgs are the arguments the VM hub (gcp:NatsHub, gcp/cloudconfig.go) runs nats-server
-// with.
 var hubServerArgs = []string{"-js", "--store_dir", "/data", "-m", "8222"}
 
-// serverViolation matches a permissions violation nats-server logs, capturing its kind (Publish or
-// Subscription) and the subject it names.
 var serverViolation = regexp.MustCompile(`(Publish|Subscription) Violation - .*?Subject "([^"]*)"`)
 
-// natsServer is a NATS test container, read for what its server logged.
 type natsServer interface {
 	Logs(context.Context) (io.ReadCloser, error)
 }
@@ -94,20 +81,12 @@ func TestHostPermissionsOnRealServers(t *testing.T) {
 				})
 				t.Logf("healthy /healthz body: %s", requireHealthy(t, process, port, listenerHealthy))
 
-				// A session on a host user shares that user, and the operations of its own hold:
-				// it reads its agent stream's control subject and writes that stream's frames.
 				conn, errs := connect(t, uri, seed)
 				_, err := conn.SubscribeSync(contracts.AgentStreamControlSubject(liveSession))
 				require.NoError(t, err)
 				require.NoError(t, conn.Publish(contracts.AgentStreamFramesSubject(liveSession), []byte(`[]`)))
 				require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 
-				// The host's set holds no session consumer's call, so this listener can give no
-				// session a consumer, and a session is reached through its own consumer and
-				// nothing else: the core receive path is gone with dispatch://INFRA-771 and the
-				// serving port with sjawhar/legion#2674. So every registration this listener
-				// answers is refused by name and writes nothing, and the registry knows no such
-				// session afterwards.
 				refusedStatus, refusal := postListenerHost(t, port, "/v1/interests/subscribe",
 					`{"session_id":"`+liveSession+`","topics":["notifications.team.deploy-squad"],"self_subscribed":true,"delivery":{"consumer":true,"epoch":"live-epoch"}}`,
 					"127.0.0.1:"+strconv.Itoa(port))
@@ -118,24 +97,14 @@ func TestHostPermissionsOnRealServers(t *testing.T) {
 				require.Equal(t, http.StatusNotFound, entryStatus,
 					"the refused registration left %s in the registry: %s", liveSession, entry)
 
-				// This is the one grant under which a session's user may subscribe to every
-				// notification topic, so what the listener publishes on the stream's subjects is
-				// read here over NATS: a team topic the stream stores reaches this subscription
-				// on the subject itself, whoever is registered.
 				adhoc, err := conn.SubscribeSync("notifications.team.>")
 				require.NoError(t, err)
 				require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 				postListener(t, process, port, "/v1/messages/publish", `{"topic":"notifications.team.deploy-squad","message":"example ad-hoc message"}`)
 				team, _ := nextEnvelope(t, process, adhoc)
 				require.Equal(t, "notifications.team.deploy-squad", team.Topic)
-				// Every allowed operation came first, so a violation for one would be the first error.
 				require.NoError(t, conn.Publish("outside.example", nil))
 				requireViolation(t, conn, errs, `Publish to "outside.example"`)
-				// The server refused nothing else either, the listener's own operations included,
-				// beside the session consumers' calls this set does not hold: its consumer list
-				// when it gains the durable, and the call each registration above made before it
-				// was answered. Its log names the refusal just made before that reading counts:
-				// one that found no violation at all would pass for the wrong reason.
 				for _, v := range violationsOnceLogged(t, server, "outside.example") {
 					require.True(t, v[2] == "outside.example" || sessionConsumerCall(v[2]),
 						"the server refused what the grant should allow: %s", v[0])
@@ -143,8 +112,6 @@ func TestHostPermissionsOnRealServers(t *testing.T) {
 			})
 			t.Run("without its durable's consumer create the listener never reaches healthy", func(t *testing.T) {
 				t.Parallel()
-				// The host's set holds the durable's own create and no session consumer's
-				// wildcard, so removing that one entry leaves the durable uncreatable.
 				const removed = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-host-a"
 				grant := core.HostPermissions(liveMachineID)
 				held := len(grant.Publish.Allow)
@@ -156,16 +123,12 @@ func TestHostPermissionsOnRealServers(t *testing.T) {
 				process := startListenerConfig(t, listener, uri, seed, served, core.ListenerConfig{MachineID: liveMachineID, HostListener: true})
 				requireFailedExitNeverHealthy(t, process, served.Port)
 				output := process.Output.String()
-				// The durable-refused alarm pages on this line (cmd/listener's durableRefusedLine).
 				require.Contains(t, output, "subscribe refused, shutting down")
-				// The removed subject is what the server refused, and all it refused: the listener
-				// stopped short of healthy for the grant's reason.
 				logged := violationsOnceLogged(t, server, removed)
 				for _, v := range logged {
 					require.Equal(t, []string{"Publish", removed}, v[1:], "the server refused something else too: %s", v[0])
 				}
 				t.Logf("server violation (%d alike): %s", len(logged), logged[0][0])
-				// The refusal names the subject.
 				require.Contains(t, output, `bus: NATS denied the publish to \"`+removed)
 			})
 		})
@@ -188,8 +151,6 @@ func TestListenerAndCredentialFreeSessionsOnRealServers(t *testing.T) {
 			process, port := startListener(t, listener, uri, seed)
 			t.Logf("healthy /healthz body: %s", requireHealthy(t, process, port, listenerHealthy))
 
-			// The session's set holds no notification topic of its own: it reads its relay
-			// subject, the one the listener publishes its consumer's messages on.
 			conn, errs := connect(t, uri, "")
 			relayed, err := conn.SubscribeSync(bus.DeliverSubject(liveSession))
 			require.NoError(t, err)
@@ -208,26 +169,16 @@ func TestListenerAndCredentialFreeSessionsOnRealServers(t *testing.T) {
 			require.Equal(t, contracts.LegacyAgentSubject(liveSession), sent.Topic)
 			require.Equal(t, "example message", sent.PayloadSummary)
 
-			// A role message reaches its holder as the copy the stream stores on the holder's
-			// agent subject, which the holder's consumer carries; the publish route answers once
-			// the stream acknowledged storing it, and waits for no receipt.
 			postListener(t, process, port, "/v1/roles/set", `{"session_id":"`+liveSession+`","role":"`+liveRole+`"}`)
 			postListener(t, process, port, "/v1/messages/publish", `{"topic":"`+contracts.RoleTopicPrefix+liveRole+`","message":"example role message"}`)
 			forwarded := nextRelayed(t, process, relayed)
 			require.Equal(t, contracts.RoleTopicPrefix+liveRole, forwarded.Topic)
 
-			// A team topic, as an agent names one for its team, is stored by the stream and
-			// reaches the session the same way: it registered the topic, so its consumer filters
-			// on it too. The session subscribes to no such topic itself; its grant holds none.
 			postListener(t, process, port, "/v1/messages/publish", `{"topic":"notifications.team.deploy-squad","message":"example ad-hoc message"}`)
 			team := nextRelayed(t, process, relayed)
 			require.Equal(t, "notifications.team.deploy-squad", team.Topic)
 			require.Equal(t, "example ad-hoc message", team.PayloadSummary)
 
-			// A send stored while the session was reading no relay subject reaches it once it
-			// reads one: the message waits in the session's own consumer, and the relay sends it
-			// again until the session answers a frame. The subscription is opened after the send
-			// for that reason, so nothing but the stream can be holding the message.
 			const offline = "s3"
 			postListener(t, process, port, "/v1/interests/subscribe", `{"session_id":"`+offline+
 				`","topics":[],"self_subscribed":true,"delivery":{"consumer":true,"epoch":"live-epoch"}}`)
@@ -239,7 +190,6 @@ func TestListenerAndCredentialFreeSessionsOnRealServers(t *testing.T) {
 			require.Equal(t, contracts.LegacyAgentSubject(offline), missed.Topic)
 			require.Equal(t, "example missed message", missed.PayloadSummary)
 
-			// A session may not publish to another session's inbox directly; only the listener does.
 			other := contracts.LegacyAgentSubject("s2")
 			require.NoError(t, conn.Publish(other, nil))
 			requireViolation(t, conn, errs, `Publish to "`+other+`"`)
@@ -264,9 +214,6 @@ func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T
 			t.Parallel()
 			seed, server, uri := startGrantServer(t, image.Ref, core.ListenerPermissions(liveMachineID))
 			conn, errs := connect(t, uri, seed)
-			// The buckets are opened on a held bus client of the same user (bustest.HeldClient), as a
-			// test opens a bus handle: the start guard and request waits the bus arms itself end at the
-			// test's give-up, where on a raw connection they would end at the bus's 36 s and 10 s.
 			held := bustest.HeldClient(t, uri, bus.WithEnvironment(testnats.SeedOnly(seed)))
 			js, err := held.Connection().JetStream(testnats.MaxWait(t))
 			require.NoError(t, err)
@@ -334,8 +281,6 @@ func TestListenerHostPermissionsOnRealServers(t *testing.T) {
 			})
 			t.Logf("healthy /healthz body: %s", requireHealthy(t, process, port, listenerHealthy))
 
-			// The session connects as the credential-free session user, as a session on another
-			// machine does, and reads its relay subject, which consumer delivery sends it on.
 			conn, errs := connect(t, uri, "")
 			relayed, err := conn.SubscribeSync(bus.DeliverSubject(liveSession))
 			require.NoError(t, err)
@@ -353,8 +298,6 @@ func TestListenerHostPermissionsOnRealServers(t *testing.T) {
 			require.Equal(t, contracts.LegacyAgentSubject(liveSession), sent.Topic)
 			require.Equal(t, "example message", sent.PayloadSummary)
 
-			// Every allowed operation came first, so a violation for one would be the first error.
-			// A session may not publish to another session's inbox directly.
 			other := contracts.LegacyAgentSubject("s2")
 			require.NoError(t, conn.Publish(other, nil))
 			requireViolation(t, conn, errs, `Publish to "`+other+`"`)
@@ -384,9 +327,6 @@ func TestSessionPermissionsOnRealServers(t *testing.T) {
 	for _, image := range testnats.Images {
 		t.Run(image.Name, func(t *testing.T) {
 			t.Parallel()
-			// The session user holds SessionPermissions and presents no credential, as a session
-			// on a hub does; the listener's user publishes the relay frame, as the listener that
-			// owns the session does.
 			listenerSeed, server, uri := startSplitServer(t, image.Ref)
 			conn, errs := connect(t, uri, "")
 			relayed, err := conn.SubscribeSync(bus.DeliverSubject(liveSession))
@@ -423,19 +363,12 @@ func TestSessionPermissionsOnRealServers(t *testing.T) {
 			require.Equal(t, item.Topic, received.Topic)
 			require.Equal(t, item.PayloadSummary, received.PayloadSummary)
 
-			// The session's answer on that inbox goes through under the narrowed grant: a publish
-			// the server refuses is reported on the connection's error handler and never by
-			// Respond, so the answer arriving at the listener is what says the entry is held.
 			require.NoError(t, frame.Respond([]byte("done")))
 			require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 			answer, err := answers.NextMsgWithContext(testwait.Context(t))
 			require.NoError(t, err, "the session's answer never reached the listener's inbox %s", answers.Subject)
 			require.Equal(t, "done", string(answer.Data))
 
-			// Every notification topic beside that subject is refused: the family's root, the
-			// agent subjects a session of an earlier release subscribed to, and its own among
-			// them. Every allowed operation came first, so a violation for one would arrive before
-			// these.
 			for _, subject := range []string{
 				bus.NotificationTopicPrefix + ">",
 				contracts.AgentTopicPrefix + "*",
@@ -448,13 +381,10 @@ func TestSessionPermissionsOnRealServers(t *testing.T) {
 			_, err = conn.SubscribeSync(natsgo.InboxPrefix + ">")
 			require.NoError(t, err)
 			requireViolation(t, conn, errs, `Subscription to "_INBOX.>"`)
-			// No JetStream API call is the session's either: its consumer is the listener's to
-			// create and pull, and the stream's stored-message get is refused it.
 			const streamRead = "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"
 			require.NoError(t, conn.Publish(streamRead, nil))
 			requireViolation(t, conn, errs, `Publish to "`+streamRead+`"`)
 
-			// Those refusals are all the server refused.
 			refused := [][]string{
 				{"Subscription", bus.NotificationTopicPrefix + ">"},
 				{"Subscription", contracts.AgentTopicPrefix + "*"},
@@ -469,19 +399,11 @@ func TestSessionPermissionsOnRealServers(t *testing.T) {
 	}
 }
 
-// startSplitServer runs image with two users: the listener's, holding ListenerPermissions for
-// liveMachineID with a seed, and the session user, holding SessionPermissions with no seed, as the
-// server's no_auth_user. It returns the listener's seed, the server and its client URL.
 func startSplitServer(t *testing.T, image string) (string, natsServer, string) {
 	t.Helper()
 	return startSplitGrantServer(t, image, core.ListenerPermissions(liveMachineID))
 }
 
-// startSplitGrantServer runs image with two users: the listener's, holding grant with a seed, and
-// the session user, holding SessionPermissions with no seed, as the server's no_auth_user, as a
-// hub renders them, and the operator who provisions it (startGrantServer). grant is the set the
-// hub's user carries: ListenerPermissions for its own listener, ListenerHostPermissions for a
-// listener's own user elsewhere.
 func startSplitGrantServer(t *testing.T, image string, grant core.Permissions) (string, natsServer, string) {
 	t.Helper()
 	_, sessionKey := testnats.User(t)
@@ -489,18 +411,11 @@ func startSplitGrantServer(t *testing.T, image string, grant core.Permissions) (
 	return startGrantServer(t, image, grant, core.User{Name: "example-sessions", NKey: sessionKey, Publish: &session.Publish, Subscribe: &session.Subscribe})
 }
 
-// buildEnvoyCommand builds packages/envoy/cmd/<name> from this branch as Envoy's own jobs do, in
-// the workspace of the repository's root go.work, and returns the binary envoy-<name>.
 func buildEnvoyCommand(t *testing.T, name string) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-" + name, Dir: filepath.Join("..", "..", "cmd", name)})
 }
 
-// startGrantServer runs image with an nkey user holding grant, the user a listener or a session
-// connects as, beside the operator who provisions it (provisionAsOperator) and each user of extra,
-// rendered as a hub renders its users. A user of extra with no seed is the server's no_auth_user,
-// which a client that presents nothing becomes, as a hub's shared session user is. It returns the
-// seed of the user holding grant, the server and its client URL.
 func startGrantServer(t *testing.T, image string, grant core.Permissions, extra ...core.User) (string, natsServer, string) {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -521,12 +436,6 @@ func startGrantServer(t *testing.T, image string, grant core.Permissions, extra 
 	return seed, server, uri
 }
 
-// startHostGrantServer runs image as startGrantServer does, with one user more, a listener's own
-// holding ListenerPermissions of liveHubMachineID, and runs the listener binary as that user until it
-// is healthy and then stops it, so the notification stream and the buckets a listener opens are
-// there, made by a listener that owns them, before a host's listener starts: the host's user
-// creates and raises none (HostPermissions). It returns the seed of the user holding grant, the
-// server and its client URL.
 func startHostGrantServer(t *testing.T, image, listener string, grant core.Permissions) (string, natsServer, string) {
 	t.Helper()
 	hubSeed, hubPublic := testnats.User(t)
@@ -540,9 +449,6 @@ func startHostGrantServer(t *testing.T, image, listener string, grant core.Permi
 	return seed, server, uri
 }
 
-// liveOperator is the operator of a test's hub: an nkey user granted everything, as the
-// credentials `envoy-infra buckets` runs with are, and its seed. No listener or session connects as
-// it.
 func liveOperator(t *testing.T) (string, core.User) {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -550,11 +456,6 @@ func liveOperator(t *testing.T) (string, core.User) {
 	return seed, core.User{Name: "example-operator", NKey: public, Publish: &everything, Subscribe: &everything, HasSeed: true}
 }
 
-// provisionAsOperator creates, on the test's hub at uri, the buckets a listener copies and the
-// marker that says the hub is a fixture's (bustest.Provision), as the operator, whose seed is seed,
-// does with `envoy-infra buckets` before a hub's first listener starts: no listener creates one,
-// and one started without them waits at its start. The listener then runs with the environment its
-// config renders, and nothing else.
 func provisionAsOperator(t *testing.T, uri, seed string) {
 	t.Helper()
 	conn, err := testnats.ConnectSeed(t, uri, seed)
@@ -569,21 +470,12 @@ func provisionAsOperator(t *testing.T, uri, seed string) {
 	require.NoError(t, bustest.Provision(conn, 1), "provision %s with the buckets a listener copies", uri)
 }
 
-// startListener runs the listener binary as machine liveMachineID against uri, with the environment
-// a listener of no role renders (a hub's, whose user no session shares) and the user's seed, on a
-// held loopback port, and returns it with its port.
 func startListener(t *testing.T, binary, uri, seed string) (*cmdtest.Process, int) {
 	t.Helper()
 	held := cmdtest.HoldPort(t)
 	return startListenerConfig(t, binary, uri, seed, held, core.ListenerConfig{MachineID: liveMachineID}), held.Port
 }
 
-// startListenerConfig runs the listener binary against uri with the environment config renders and
-// the user's seed, so a test that asks what a component's own ListenerConfig does to the running
-// listener starts it from that very config rather than from a hand-written environment. The
-// listener serves on held, which it inherits as ENVOY_LISTEN_FD, so no other program can take the
-// port before it serves; config's Port is held's port, set here, and the listener checks the two
-// agree.
 func startListenerConfig(t *testing.T, binary, uri, seed string, held *cmdtest.HeldPort, config core.ListenerConfig) *cmdtest.Process {
 	t.Helper()
 	config.Port = held.Port
@@ -595,7 +487,6 @@ func startListenerConfig(t *testing.T, binary, uri, seed string, held *cmdtest.H
 	return cmdtest.Start(t, "the listener", cmd)
 }
 
-// healthz returns the status and body /healthz answers on port, the read bounded by ctx.
 func healthz(ctx context.Context, port int) (int, string, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+"/healthz", nil)
 	if err != nil {
@@ -605,17 +496,13 @@ func healthz(ctx context.Context, port int) (int, string, error) {
 	if err != nil {
 		return 0, "", err
 	}
-	// The status and body carry the answer; closing a read-only body cannot change either.
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	return resp.StatusCode, string(body), err
 }
 
-// listenerHealthy is the answer the listener's /healthz gives once its durable is bound.
 func listenerHealthy(_ int, body string) bool { return strings.Contains(body, `"status":"healthy"`) }
 
-// healthReading is one /healthz answer requireHealthy read, with the process's output, which a
-// wait that gives up prints beside it.
 type healthReading struct {
 	status int
 	body   string
@@ -627,10 +514,6 @@ func (r healthReading) String() string {
 	return fmt.Sprintf("status %d, body %q, error %v\n%s", r.status, r.body, r.err, r.output.String())
 }
 
-// requireHealthy waits for /healthz to answer a response healthy accepts and returns that body,
-// failing at once when process exits first. Each read and the wait end at the test's deadline
-// (testwait.Context, testwait.Until): how long a process on a loaded machine takes to come up is
-// not what its callers measure.
 func requireHealthy(t *testing.T, process *cmdtest.Process, port int, healthy func(status int, body string) bool) string {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -646,12 +529,6 @@ func requireHealthy(t *testing.T, process *cmdtest.Process, port int, healthy fu
 	}).body
 }
 
-// requireFailedExitNeverHealthy waits for the process to exit, and requires that it exited
-// non-zero, never answered "healthy" on /healthz and never logged that it tries the bind again.
-// The wait fails at once on a "healthy" answer or a retry line: such a listener never exits, so
-// its wait would otherwise last until the binary's deadline. Once the process has exited its exit
-// code is set and its output is whole, so the output is read once more for a retry line logged
-// after the wait's last read.
 func requireFailedExitNeverHealthy(t *testing.T, process *cmdtest.Process, port int) {
 	t.Helper()
 	testwait.Until(t, "the listener to exit without answering healthy on /healthz", func() (*cmdtest.LockedBuffer, bool) {
@@ -660,8 +537,6 @@ func requireFailedExitNeverHealthy(t *testing.T, process *cmdtest.Process, port 
 			return process.Output, true
 		default:
 		}
-		// A probe that answers nothing within 3 s fails nothing: it only lets the wait look at the
-		// process again, which is what this wait is for.
 		probe, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		status, body, err := healthz(probe, port)
 		cancel()
@@ -678,8 +553,6 @@ func requireFailedExitNeverHealthy(t *testing.T, process *cmdtest.Process, port 
 	require.NotContains(t, output, "subscribe failed, retrying")
 }
 
-// postListener posts body to one of the listener's /v1 routes, requires a 200 and returns the
-// answer.
 func postListener(t *testing.T, process *cmdtest.Process, port int, path, body string) string {
 	t.Helper()
 	status, answer := postListenerHost(t, port, path, body, "")
@@ -687,9 +560,6 @@ func postListener(t *testing.T, process *cmdtest.Process, port int, path, body s
 	return answer
 }
 
-// nextRelayed returns the envelope of the next relay frame sub receives, answered as a session
-// answers one: "done", the word that tells the relay the frame was taken, so the message is
-// acknowledged on the session's consumer and the relay sends the next rather than this one again.
 func nextRelayed(t *testing.T, process *cmdtest.Process, sub *natsgo.Subscription) contracts.Envelope {
 	t.Helper()
 	item, frame := nextEnvelope(t, process, sub)
@@ -698,10 +568,6 @@ func nextRelayed(t *testing.T, process *cmdtest.Process, sub *natsgo.Subscriptio
 	return item
 }
 
-// postListenerHost posts body to one of the listener's routes over loopback under the request Host
-// host ("" sends the URL's own), and returns the status and the body it answered, requiring
-// nothing: it is for the checks that read the answer itself, the listener's host guard's and a
-// route's own refusal alike. The request waits on the test's deadline (testwait.Context).
 func postListenerHost(t *testing.T, port int, path, body, host string) (int, string) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(port)+path, strings.NewReader(body))
@@ -720,9 +586,6 @@ func postListenerHost(t *testing.T, port int, path, body, host string) (int, str
 	return resp.StatusCode, string(answer)
 }
 
-// getListener reads one of the listener's routes over loopback and returns the status and the body
-// it answered, requiring nothing: it is for the checks that read the answer itself. The request
-// waits on the test's deadline (testwait.Context).
 func getListener(t *testing.T, port int, path string) (int, string) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+path, nil)
@@ -739,11 +602,6 @@ func getListener(t *testing.T, port int, path string) (int, string) {
 	return resp.StatusCode, string(answer)
 }
 
-// nextEnvelope returns the next message sub receives that is not the listener's connection probe,
-// with the envelope it carries, waiting on the test's deadline (testwait.Context). A send to a
-// session whose entry records consumer delivery probes the session's relay subject
-// (bus.ConnectionProbeHeader) before it stores the message, so the probe can arrive ahead of the
-// frame: it is answered done, as a plugin answers it, and the wait goes on for the frame.
 func nextEnvelope(t *testing.T, process *cmdtest.Process, sub *natsgo.Subscription) (contracts.Envelope, *natsgo.Msg) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -762,7 +620,6 @@ func nextEnvelope(t *testing.T, process *cmdtest.Process, sub *natsgo.Subscripti
 	}
 }
 
-// serverLog returns everything the server has logged so far, the read bounded by ctx.
 func serverLog(t *testing.T, ctx context.Context, server natsServer) string {
 	t.Helper()
 	logs, err := server.Logs(ctx)
@@ -777,8 +634,6 @@ func serverLog(t *testing.T, ctx context.Context, server natsServer) string {
 	return string(text)
 }
 
-// violationsOnceLogged waits for the server to log a violation naming subject, then returns all
-// the violations it has logged, each as the matched text, its kind and its subject.
 func violationsOnceLogged(t *testing.T, server natsServer, subject string) [][]string {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -791,12 +646,6 @@ func violationsOnceLogged(t *testing.T, server natsServer, subject string) [][]s
 	return logged
 }
 
-// sessionConsumerCall reports whether a refused subject is one of the session consumers' calls
-// (core.ListenerPermissions holds them; the host and Dispatch sets do not): a consumer API call on
-// the stream naming a consumer other than this machine's durable, the stream's consumer list, or
-// an acknowledgement on such a consumer. A listener under a set without them probes once an
-// episode and refuses by name every registration it cannot give a consumer; a session served on a
-// port is registered all the same and pushed from the listener's own durable.
 func sessionConsumerCall(subject string) bool {
 	durable := bus.ListenerDurable(liveMachineID)
 	for _, call := range []string{"CREATE", "INFO", "DELETE", "MSG.NEXT"} {
@@ -824,7 +673,6 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 		t.Run(image.Name, func(t *testing.T) {
 			t.Parallel()
 			seed, server, uri := startSplitServer(t, image.Ref)
-			// The listener's user, as its bus clients read it from their environment.
 			environment := bus.WithEnvironment(func(name string) (string, bool) {
 				switch name {
 				case "NATS_NKEY_SEED":
@@ -834,10 +682,6 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 				}
 				return os.LookupEnv(name)
 			})
-			// Each bus client's requests and start wait to the test's give-up (bustest.Answered), not
-			// to the bus's own 10 s and 36 s, which a loaded runner can pass. The owner publishes
-			// too, so its clock and its acknowledgement clock are held to the give-up as well
-			// (bustest.Held, bus.WithPublishAcknowledgementClock), past the bus's 5 s publish bound.
 			owner, err := bus.ConnectOwningStream([]string{uri}, append(bustest.Held(t, environment),
 				bus.WithPublishAcknowledgementClock(bustest.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 			require.NoError(t, err)
@@ -870,7 +714,6 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 			require.Equal(t, agent, msg.Subject)
 			require.NoError(t, msg.Ack())
 			pull.Stop()
-			// An ack is a publish the server answers nothing to; the floor shows it was taken.
 			testwait.Until(t, fmt.Sprintf("the ack of %d to reach the consumer", msg.StreamSeq), func() (string, bool) {
 				info, err := consumers.Info(ctx, liveSession)
 				if err != nil {
@@ -881,8 +724,6 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 			restarted, err := consumers.RestartAtFloor(ctx, liveSession, filters)
 			require.NoError(t, err)
 			require.Equal(t, msg.StreamSeq+1, restarted.StartSeq)
-			// A restart with a message awaiting an ack deletes the consumer and creates it again at
-			// the floor, which is the one call of the set that needs the delete grant.
 			unacked := item
 			unacked.EventID = "evt-session-consumer-unacked"
 			unacked.SourceEventID = unacked.EventID
@@ -899,8 +740,6 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 			require.True(t, recreated.Created)
 			require.Equal(t, msg.StreamSeq+1, recreated.StartSeq)
 
-			// The listener's role lanes: the shared queue group, and its machine's, which a listener of
-			// an earlier release subscribes in.
 			lane, queue, err := bus.ConnectRoleLane([]string{uri}, liveMachineID, func(*natsgo.Msg) {}, bustest.Answered(t, environment)...)
 			require.NoError(t, err)
 			t.Cleanup(lane.Close)
@@ -915,7 +754,6 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 			default:
 			}
 
-			// The session user may not create a consumer.
 			sessionConn, sessionErrs := connect(t, uri, "")
 			const create = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.s-s2"
 			require.NoError(t, sessionConn.Publish(create, []byte(`{}`)))

@@ -11,16 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
-// serverFile is the testdata's file of api's handlers, whose functions the rows' census names, and
-// moreFile the file of the handler that parses the form, the session's reader and a writer the
-// census does not name.
 const (
 	serverFile = "internal/dispatch/api/server.go"
 	moreFile   = "internal/dispatch/api/server_more.go"
 )
 
-// census is the rows' census: the decoder and readSession readers, the writer only linkSuccessor
-// builds, the index and listIssues, each of the testdata's api.
 var census = Census{
 	Readers:       []Exception{{Function{serverFile, "v2Decoder.readQuery"}, "the decoder"}, {Function{moreFile, "readSession"}, "the session"}},
 	V1OnlyWriters: []V1OnlyWriter{{Writer: "successorWriter", BuiltBy: Function{serverFile, "linkSuccessor"}, Reason: "only a /api/v1 chain"}},
@@ -28,15 +23,10 @@ var census = Census{
 	V1Reader:      Function{serverFile, "server.listIssues"},
 }
 
-// roots are the testdata's roots that hold api: a main package, a test package whose test imports
-// api, and api's own test variant, whose test file declares a route.
 var roots = []string{"github.com/sjawhar/envoy/cmd/server", "github.com/sjawhar/envoy/internal/dispatch/apitest", "github.com/sjawhar/envoy/internal/dispatch/api"}
 
-// rootNames are the roots as reported names their passes.
 var rootNames = []string{"cmd/server", "internal/dispatch/api [internal/dispatch/api.test]", "internal/dispatch/apitest [internal/dispatch/apitest.test]"}
 
-// reads are the reads of the raw query the rule reports over the testdata with the rows' census,
-// each at its line of server.go or server_more.go, as each root reports it.
 func reads(root string) []string {
 	at := func(file string, line int, message string) string {
 		return fmt.Sprintf("%s: %s:%d: v2rawquery: %s", root, file, line, message)

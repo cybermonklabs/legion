@@ -18,7 +18,6 @@ const (
 	second = "create table second (id integer);\n"
 )
 
-// store writes a store directory whose migrations directory holds 0001_first and 0002_second.
 func store(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -33,9 +32,6 @@ func store(t *testing.T) string {
 	return dir
 }
 
-// want is N+1's text of the file name holding text, written here from the row's rule rather than
-// read back from the code under test: the text, the edit's comment and the replaces line that names
-// the file's sha256.
 func want(name, text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return text + "\n-- an edit of release N+1\n-- replaces: " + name + " sha256:" + hex.EncodeToString(sum[:]) + "\n"

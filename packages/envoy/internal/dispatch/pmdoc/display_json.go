@@ -95,9 +95,6 @@ func DisplayTreeToStore(markdown string, mode DisplayMode) json.RawMessage {
 	return encodeDisplayTree(markdown, mode)
 }
 
-// encodeDisplayTree reads markdown for display in mode and encodes that reading, or answers nil
-// where the encoding failed - which only an attribute no JSON holds could cause, and which is
-// logged and costs a reader the markdown beside the tree and never the answer.
 func encodeDisplayTree(markdown string, mode DisplayMode) json.RawMessage {
 	tree, err := json.Marshal(ReadForDisplay(markdown, mode).toDisplayJSON())
 	if err != nil {
@@ -203,35 +200,6 @@ func DisplaySnippetJSON(markdown, start, stop string, mode DisplayMode) json.Raw
 	return encoded
 }
 
-// highlightSnippet rewrites node's text children, and the value of each html child that holds a
-// sentinel, into the runs the sentinels cut them into, the runs between a start and a stop
-// carrying DisplayHighlightMark, and answers whether the walk is inside a highlight when it
-// leaves and how many matches it marked: the start sentinels it cut a text or an html value at
-// (sentinelRuns), each of which opens a match's highlight. The state carries across nodes in
-// document order, since a headline may start a highlight in one text node and stop it in the
-// next. SearchSnippet counts the matches of the trees it reads with it (readDisplayPlaces), so
-// that the nodes whose matches it counts are the nodes this walk marks.
-//
-// An html node's value is cut around the marked word rather than cleaned, since the web draws an
-// html node as its text: the value is words the reader sees. For zqai in the body
-// `<details>\n<summary>Notes</summary>\nThe <b>zqai</b> rig\n</details>` ts_headline answers
-// `Notes \nThe  zqai` with zqai between the sentinels, SearchSnippet sets the tags back, and the
-// display read draws the whole snippet as one html node (measured on PostgreSQL 18.7 with
-// headlineOptions), so a cleaned value would have marked nothing (appendHTMLHighlightRuns).
-//
-// Only text carries a highlight, so the walk takes the sentinels out of every other attribute of
-// every node it passes and of every mark on it (mapStrings and marksWithoutSentinels), and those
-// leave the state where it was. ts_headline marks the words of an address as it marks any other
-// words: a document stores the autolink `<dispatch://CORE-1>` as
-// `[dispatch://CORE-1](dispatch://CORE-1)` (text's referenceEnd), and a search for CORE answers
-// `<b>CORE</b>-1](dispatch://<b>CORE</b>-1)`, which
-// SearchSnippet widens back to the whole link (measured on PostgreSQL 18 with headlineOptions).
-// Left in the href, the sentinels make an address the browser cannot read as a
-// reference, so it takes the link away and shows the raw address; left in an image's src, the
-// picture names no file. An attribute holds no run a mark can sit on, so a sentinel there has
-// nothing to mark: a caption drawn from an image's alt is drawn plain. ts_headline marks one word
-// at a time, so a start and its stop fall in the same attribute, and toggling the state on them
-// would only have marked the words after the link, or left the ones the query matched plain.
 func highlightSnippet(node *Node, start, stop string, inside bool) (bool, int) {
 	if node == nil {
 		return inside, 0
@@ -269,9 +237,6 @@ func highlightSnippet(node *Node, start, stop string, inside bool) (bool, int) {
 	return inside, marks
 }
 
-// marksWithoutSentinels removes sentinels from each mark's attributes, in a
-// slice of its own where any mark changed and marks itself where none did: the runs a text node
-// is cut into share the node's marks, so the slice is never written to.
 func marksWithoutSentinels(marks []Mark, strip func(string) string) []Mark {
 	var cleaned []Mark
 	for index, mark := range marks {
@@ -294,28 +259,16 @@ func holdsSentinel(value, start, stop string) bool {
 	return strings.Contains(value, start) || strings.Contains(value, stop)
 }
 
-// stripSentinels is value with every start and every stop taken out.
 func stripSentinels(value, start, stop string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(value, start, ""), stop, "")
 }
 
-// sentinelRuns cuts a string into the runs its sentinels bound, in order (next), and says of each
-// whether it lies between a start and a stop. The sentinels themselves are dropped, and a run with
-// nothing in it is never answered, so a string that is one sentinel answers no run. An empty
-// sentinel is none and cuts nothing: an empty start opens no highlight, and an empty stop closes
-// none. inside is whether the walk is inside a highlight before the next run, and so, once the
-// string is used up, whether it leaves inside one; marks is how many starts it has cut the string
-// at. Both run builders cut with it (appendHighlightRuns, appendHTMLHighlightRuns), each making
-// only its own node of a run, so the two cut alike.
 type sentinelRuns struct {
 	rest, start, stop string
 	inside            bool
 	marks             int
 }
 
-// next answers the next run and whether it lies inside a highlight, or false for ok once the
-// string is used up. It never searches for an empty sentinel, which stands at every offset, so
-// each turn of its loop takes at least one byte off rest.
 func (runs *sentinelRuns) next() (run string, inside, ok bool) {
 	for runs.rest != "" {
 		at, sentinel := len(runs.rest), ""
@@ -342,10 +295,6 @@ func (runs *sentinelRuns) next() (run string, inside, ok bool) {
 	return "", runs.inside, false
 }
 
-// appendHighlightRuns appends the runs text is cut into at its sentinels (sentinelRuns), each a
-// text node carrying the text node's own attributes and marks and, inside a highlight,
-// DisplayHighlightMark, and answers how many starts it cut text at too. A node whose whole text is
-// one sentinel leaves nothing behind.
 func appendHighlightRuns(into []*Node, text *Node, start, stop string, inside bool) ([]*Node, bool, int) {
 	if !strings.Contains(text.Text, start) && !strings.Contains(text.Text, stop) {
 		if inside {
@@ -364,12 +313,6 @@ func appendHighlightRuns(into []*Node, text *Node, start, stop string, inside bo
 	return into, runs.inside, runs.marks
 }
 
-// appendHTMLHighlightRuns appends the runs value, an html node's value, is cut into at its
-// sentinels (sentinelRuns): a run outside a highlight is an html node with the run as its value,
-// and a run inside one is a text node carrying DisplayHighlightMark alone. It answers how many
-// starts it cut value at too. The display read gives an html node a value and nothing else
-// (parseBlock, parseInlineMarks), so the runs drop nothing the node held. The web draws an html
-// node as its text, so the reader sees the value's characters as before, the matched word marked.
 func appendHTMLHighlightRuns(into []*Node, value, start, stop string, inside bool) ([]*Node, bool, int) {
 	runs := sentinelRuns{rest: value, start: start, stop: stop, inside: inside}
 	for run, marked, ok := runs.next(); ok; run, marked, ok = runs.next() {
@@ -382,57 +325,27 @@ func appendHTMLHighlightRuns(into []*Node, value, start, stop string, inside boo
 	return into, runs.inside, runs.marks
 }
 
-// highlighted is marks with DisplayHighlightMark beside them, in a slice of its own: the runs a
-// text node is cut into share the node's marks, so none of them may be appended to in place.
 func highlighted(marks []Mark) []Mark {
 	out := make([]Mark, len(marks), len(marks)+1)
 	copy(out, marks)
 	return append(out, Mark{Type: DisplayHighlightMark})
 }
 
-// displayCacheKey finds one reading of one text: the SHA-256 of the markdown and the mode it was
-// read in, since the two modes read the same text into different trees.
 type displayCacheKey struct {
 	sum  [sha256.Size]byte
 	mode DisplayMode
 }
 
-// displayCache is the process's one display-tree cache, held for the process's life: a tree is
-// the reading of the text its key hashes, so nothing in it ever goes stale, and an entry leaves
-// only to make room for another (displayCacheBound).
 var displayCache = sync.OnceValue(func() *bytelru.Cache[displayCacheKey, json.RawMessage] {
 	return bytelru.New[displayCacheKey, json.RawMessage](displayCacheBound())
 })
 
-// displayCacheEntryBytes is what one entry costs beyond its tree's array and its key's own bytes:
-// bytelru's entry (which holds the key again, the tree's slice header and the charge), its list
-// element, and its slot in the cache's map with that slot's share of the map's empty slots.
-//
-// A copy of bytelru on go1.27.3 linux/amd64 was fed SHA-256 keys and trees within 200 bytes of one
-// length, each length from 1,000 to 8,000 bytes in steps of 200, until it had taken 60 times what
-// it holds. Each reading measured the live heap of an entry beyond its tree, its key included.
-// While bytelru never made its map afresh, the map kept the slots of evicted keys and split its
-// tables for them: an entry held about 200 to 250 bytes when the cache was first full and up to
-// 440 bytes after 60 turnovers, so at this charge 19 of the 36 lengths ended past the bound, by up
-// to 3.77 MB (trees of 1,000 bytes); after 210 turnovers an entry held up to 525 bytes. Now that
-// bytelru makes its map afresh each time it has evicted half as many entries as it holds, the most
-// an entry held at any reading was 287 bytes (trees of 5,200 bytes), every run ended 0.89 MB or
-// more under the bound, the cache's heap moved by at most 0.06 MB over its last 20 turnovers, and
-// runs of 200 turnovers held at most 284 bytes an entry. The charge, this and the key's 40 bytes,
-// is 360 bytes, 73 above the worst of those.
 const displayCacheEntryBytes = 320
 
 func keepDisplayTree(key displayCacheKey, tree json.RawMessage) {
 	displayCache().PutSize(key, tree, displayCacheEntrySize(tree))
 }
 
-// displayCacheEntrySize is what keeping tree costs this process: the tree's whole array, not
-// only the part its JSON fills, the key's own bytes, and the entry itself
-// (displayCacheEntryBytes). Both ways in hand over an array grown by append, whose capacity is
-// the whole allocation the runtime rounded it up to and which shares no larger buffer: a tree
-// this process read is json.Marshal's, and a tree read back from the table is the copy
-// texttrees.Table.ReadKeys appends from the row's bytes. An array made exactly a tree's length
-// would hide that rounding, 46 bytes a tree on average for trees of comment length.
 func displayCacheEntrySize(tree json.RawMessage) int64 {
 	return int64(cap(tree)) + int64(unsafe.Sizeof(displayCacheKey{})) + displayCacheEntryBytes
 }

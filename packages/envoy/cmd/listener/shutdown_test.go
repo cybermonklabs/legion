@@ -24,8 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// errorLine matches an ERROR record in each format the listener's process writes: its own JSON
-// handler, the default slog text handler and slog's default log.Logger bridge.
 var errorLine = regexp.MustCompile(`"level":"ERROR"|level=ERROR|^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} ERROR `)
 
 // A SIGTERM is an ordered shutdown, not a failure: the listener stops HTTP, drains NATS and exits,
@@ -127,9 +125,6 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 			}
 			holder := testnats.Connect(t, uri)
 			t.Cleanup(holder.Close)
-			// The holder's subscription delivers on its connection's read loop, so once a flush of
-			// that connection is answered, every forward the server sent the holder before it is
-			// on taken.
 			taken := make(chan *natsgo.Msg, 16)
 			if _, err := holder.ChanSubscribe(contracts.LegacyAgentSubject(holderSession), taken); err != nil {
 				t.Fatalf("run %d: holder subscribe: %v", run, err)
@@ -163,8 +158,6 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 				holderTook = append(holderTook, eventIDOf(testwait.Receive(t, "the role holder to take a forward through the listener before the signal", taken).Data))
 			}
 
-			// M2's claim read held at the proxy, the request exactly as the relay's leader read
-			// names the role's key (bus.KeyValue.NewestFromLeader).
 			claim := proxy.Withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.RoleClaimBucket, `"last_by_subj":"`+testnats.KVSubject(bus.RoleClaimBucket, heldRole)+`"`)
 			m2 := runRoleMessage(heldRole, "m2")
 			send(m2)
@@ -178,7 +171,6 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 				t.Fatalf("run %d: B's agent subject does not hold M2 (%s) while B's relay reads its claim: %v", run, m2.EventID, err)
 			}
 			m2Seq := stored.Sequence
-			// M1's forward held at the proxy, once it has left the listener.
 			m1 := runRoleMessage(holderRole, "m1")
 			forward := proxy.Withhold(contracts.LegacyAgentSubject(holderSession), m1.EventID)
 			send(m1)
@@ -195,8 +187,6 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 
 			listener.Terminate(t)
 			listener.WaitForOutput(t, shutdownSignalLine)
-			// A listener that exits closes the lane's connection too, and the verdicts then name
-			// the message it lost.
 			testwait.Until(t, "the run's server to list the listener's role lane connection closed", func() (string, bool) {
 				for _, connection := range server.Connections(t) {
 					if connection.Cid == lane {
@@ -217,7 +207,6 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 			if err := holder.FlushWithContext(ctx); err != nil {
 				t.Fatalf("run %d: holder flush after the exit: %v", run, err)
 			}
-			// The test is taken's only reader, so each message its length counts is there to take.
 			for len(taken) > 0 {
 				holderTook = append(holderTook, eventIDOf((<-taken).Data))
 			}
@@ -282,15 +271,10 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 	}
 }
 
-// shutdownSignalLine is the message the listener logs when a signal begins its shutdown.
 const shutdownSignalLine = "received signal, shutting down"
 
-// roleLaneConnection is the name of the listener's role lane connection (bus.ConnectRoleLane),
-// which the role lane's drain closes (roleLane.drain).
 const roleLaneConnection = "envoy-role-lane"
 
-// forwardWindowEndedBeforePublish reports whether line is the listener's JSON record of a role
-// forward that failed because its window ended before it was published (finishRoleForward).
 func forwardWindowEndedBeforePublish(line string) bool {
 	var record struct {
 		Msg                      string `json:"msg"`
@@ -299,10 +283,6 @@ func forwardWindowEndedBeforePublish(line string) bool {
 	return json.Unmarshal([]byte(line), &record) == nil && record.Msg == "listener role forward failed" && record.WindowEndedBeforePublish
 }
 
-// outputAroundSignal is the listener's output from the first JSON line whose time is no more than
-// 2 s before that of its signal line, which starts at or before offset signal, to the end: what a
-// failure of the shutdown shows of how the listener ran into its signal. Output with no signal
-// line, or none whose time can be read, is given whole.
 func outputAroundSignal(output string, signal int) string {
 	type timed struct {
 		Time time.Time `json:"time"`
@@ -427,31 +407,19 @@ func TestASIGTERMDuringAStartBindTheServerDoesNotAnswerStopsTheListener(t *testi
 	}
 }
 
-// listenerTestToken is the shared /v1 bearer every test-started listener is given.
 const listenerTestToken = "listener-test-token"
 
-// listenerProcess is a listener binary a test started, serving on the loopback port port.
 type listenerProcess struct {
 	*cmdtest.Process
 	port int
 }
 
-// startListenerProcess starts binary as machine machineID against the NATS at uri, with env added
-// to its environment, and kills it when the test ends if it is still running. It provisions the
-// server first (provisionListenerServer), since no listener creates a bucket it copies. It serves
-// on a loopback port the kernel chose and the test holds from that moment, which the process
-// inherits as ENVOY_LISTEN_FD and serves on, so no other program can take the port before it
-// serves. PORT names the same port, which the listener checks against the socket.
 func startListenerProcess(t *testing.T, binary, uri, machineID string, env ...string) *listenerProcess {
 	t.Helper()
 	provisionListenerServer(t, uri, env)
 	return startListenerProcessAsIs(t, binary, uri, machineID, env...)
 }
 
-// startListenerProcessAsIs is startListenerProcess without the provisioning: the listener starts
-// on the server as the test left it, for a test that provisions the server itself
-// (provisionListenerServer) because the listener's own grant does not let the harness do it, or
-// that means the listener to start on a server holding no bucket.
 func startListenerProcessAsIs(t *testing.T, binary, uri, machineID string, env ...string) *listenerProcess {
 	t.Helper()
 	held := cmdtest.HoldPort(t)
@@ -467,15 +435,6 @@ func startListenerProcessAsIs(t *testing.T, binary, uri, machineID string, env .
 	return &listenerProcess{Process: cmdtest.Start(t, "the listener "+machineID, cmd), port: held.Port}
 }
 
-// provisionListenerServer creates, on the test's own server at uri, every bucket a listener copies
-// and the marker that says the server is a fixture's (bustest.Provision), at the copies the
-// listener's environment env asks for (ENVOY_NATS_REPLICAS, else one), as the operator's
-// `envoy-infra buckets` does before a deployment's first listener starts: no listener creates one,
-// and a listener started without them waits at its start. It acts once per server, so a test that
-// deletes a bucket and starts a listener again on the same server finds the bucket still missing.
-// It connects as the listener does, with the nkey seed env names (NATS_NKEY_SEED) when it names
-// one, and closes that connection before it returns, so the listener finds the server's
-// connections as the test left them.
 func provisionListenerServer(t *testing.T, uri string, env []string) {
 	t.Helper()
 	replicas := 1
@@ -524,8 +483,6 @@ func TestListenerServesOnTheListenSocketItInheritsWithNoAddressSet(t *testing.T)
 	}
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
 	listener := &listenerProcess{Process: cmdtest.Start(t, "the listener", cmd), port: held.Port}
-	// waitHealthy takes the listening line only when its addr is the held socket's, 127.0.0.1 on
-	// held.Port, then waits for /healthz there to report healthy.
 	listener.waitHealthy(t)
 }
 
@@ -683,8 +640,6 @@ func TestListenerRefusesAListenFDThatIsNotASocketAndBindsNothing(t *testing.T) {
 	}
 }
 
-// refusedStart starts the listener cmd and waits for it to exit, and fails the test unless it
-// exited 1 without ever saying it listens.
 func refusedStart(t *testing.T, cmd *exec.Cmd) *cmdtest.Process {
 	t.Helper()
 	process := cmdtest.Start(t, "the listener", cmd)
@@ -699,7 +654,6 @@ func refusedStart(t *testing.T, cmd *exec.Cmd) *cmdtest.Process {
 	return process
 }
 
-// listeningAddr waits for the listener's "envoy-listener listening" line and returns its addr.
 func listeningAddr(t *testing.T, process *cmdtest.Process) string {
 	t.Helper()
 	process.WaitForOutput(t, `"msg":"envoy-listener listening"`)
@@ -716,7 +670,6 @@ func listeningAddr(t *testing.T, process *cmdtest.Process) string {
 	return ""
 }
 
-// postListener calls a listener /v1 route as the test's shared-token caller and requires a 200.
 func postListener(t *testing.T, port int, path, body string) {
 	t.Helper()
 	if status, answer := callListener(t, port, http.MethodPost, path, body); status != http.StatusOK {
@@ -724,22 +677,6 @@ func postListener(t *testing.T, port int, path, body string) {
 	}
 }
 
-// waitHealthy waits through the shared wait for the listener to log that it listens on its own
-// loopback port, then for /healthz there to report "healthy", and fails the test when it never
-// does. The socket the listener inherited is not readiness: the kernel queues connections on it
-// from before the process starts, so a request there waits rather than fails until the process
-// serves, and only its listening line says it does. Each request carries the shared wait's context
-// (testwait.Context), so one that waits on a process that does not answer ends where the wait
-// does, and no request has a bound of its own. /healthz answers 200 with "starting" from the
-// moment the listener serves, before NATS connects and before the listener installs its SIGTERM
-// handler, and a SIGTERM in that window kills the process without an ordered shutdown.
-//
-// A listener that exits during its start-up fails this wait at once, naming its exit status and
-// its last output line, rather than being waited for until the test binary's own deadline: a
-// process that has exited answers nothing, so every further poll reads the same closed port, and
-// the wait's own give-up names neither the exit nor its reason. Either failure also names the
-// last /healthz answer, so a listener still binding ("starting") reads differently from one
-// whose dependency is down ("unhealthy", with the error that endpoint reports).
 func (p *listenerProcess) waitHealthy(t *testing.T) {
 	t.Helper()
 	if addr, own := listeningAddr(t, p.Process), "127.0.0.1:"+strconv.Itoa(p.port); addr != own {
@@ -749,14 +686,10 @@ func (p *listenerProcess) waitHealthy(t *testing.T) {
 	ctx := testwait.Context(t)
 	url := "http://127.0.0.1:" + strconv.Itoa(p.port) + "/healthz"
 	answer := "none: no request to /healthz was answered"
-	// failIfExited ends the wait the moment the process is gone, which is the misreading this
-	// helper exists to remove: without it a listener that died would be waited for until the
-	// test binary's deadline and then reported as still running.
 	failIfExited := func() {
 		t.Helper()
 		select {
 		case <-p.Exited:
-			// Exited closes only once the output is whole, so this read is final.
 			output := p.Output.String()
 			t.Fatalf("the listener exited during its start-up with %s; its last line was %q, and the last /healthz answer was %s:\n%s",
 				p.Cmd.ProcessState, lastOutputLine(output), answer, output)
@@ -793,8 +726,6 @@ func (p *listenerProcess) waitHealthy(t *testing.T) {
 	})
 }
 
-// lastOutputLine is the final non-empty line of a process's output, the one a start-up that ended
-// in log.Fatal wrote.
 func lastOutputLine(output string) string {
 	trimmed := strings.TrimRight(output, "\n")
 	return trimmed[strings.LastIndexByte(trimmed, '\n')+1:]

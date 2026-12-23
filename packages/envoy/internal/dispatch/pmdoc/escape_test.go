@@ -212,9 +212,6 @@ func TestRenderKeepsTildesAsTheyWereWritten(t *testing.T) {
 		{paragraph(text("Plain ~a~~ text.")), "Plain &#126;a&#126;&#126; text.\n"},
 		{paragraph(text("Plain "), text("~", struck), text(" end.")), "Plain ~~&#126;~~ end.\n"},
 		{paragraph(text("approx ~5", struck)), "~~approx &#126;5~~\n"},
-		// The writer before sjawhar/legion#2360 wrote `\~~~x~~`, which the reader before it read
-		// back as this text and the engine reads as a struck `x` after a `~`; the bytes change so
-		// both read the text.
 		{paragraph(text("~~~x~~")), "&#126;&#126;&#126;x&#126;&#126;\n"},
 	} {
 		if got := mustRender(t, test.doc); got != test.want {
@@ -271,7 +268,6 @@ func TestRenderKeepsHeadingAndTaskTextThatReadsAsSyntax(t *testing.T) {
 	}
 }
 
-// flatText is every text node's text in document order.
 func flatText(node *Node) string {
 	if node.Type == "text" {
 		return node.Text
@@ -437,8 +433,6 @@ func TestRenderKeepsAsterisksAndUnderscoresThatWouldPair(t *testing.T) {
 			}
 		})
 	}
-	// A run that reads back as written keeps the bytes the writer before sjawhar/legion#1429
-	// writes, snake_case and a lone asterisk included.
 	for _, test := range []struct {
 		tree *Node
 		want string
@@ -600,7 +594,6 @@ func TestRenderEscapesSetextUnderlinesInsideParagraphs(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Parse(%q) = %v", markdown, err)
 			}
-			// The line feed is written as the hard break the browser editor draws it as.
 			want := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
 				{Type: "text", Text: test.first},
 				{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}},
@@ -799,8 +792,6 @@ func TestRenderKeepsMarksAroundTextEndingInABackslash(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Parse(%q) = %v", markdown, err)
 			}
-			// The parser stamps a mark with the marker it read (`**` or `_`), so the round trip
-			// is compared by the text and mark that came back, and by rendering it again.
 			first := back.Children[0].Children[0]
 			if first.Text != `a\` || len(first.Marks) != 1 || first.Marks[0].Type != test.name {
 				t.Fatalf("Parse(%q) = %#v, want %q under a %s mark", markdown, first, `a\`, test.name)
@@ -929,8 +920,6 @@ func TestRenderEscapesASetextUnderlineAfterAHardBreak(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// The parser stamps a hard break with its own `isInline` attribute, so the tree is
-			// compared by what it renders and by its blocks: a paragraph, not a heading.
 			if shape, want := blockKindsOf(back), blockKindsOf(doc); shape != want {
 				t.Fatalf("Parse(Render()) blocks = %s, want %s", shape, want)
 			}
@@ -941,7 +930,6 @@ func TestRenderEscapesASetextUnderlineAfterAHardBreak(t *testing.T) {
 	}
 }
 
-// blockKindsOf is the block types of doc, depth first.
 func blockKindsOf(doc *Node) string {
 	var kinds []string
 	var walk func(*Node)
@@ -980,8 +968,6 @@ func TestRenderKeepsStoredMarkdownThatReadsBack(t *testing.T) {
 		"Plain &#126;a&#126;&#126; text.\n",
 		"~~approx &#126;5~~\n",
 		"![\\~b\\~\\~](u)\n",
-		// The rendering the writer before sjawhar/legion#2360 made of a struck `**` inside
-		// emphasis, which the engine reads back as written.
 		"*[~~**é~~*\n",
 		`x ~~\_\_\*\*é\_b~~**\ y [~~\_\_\*\*é\_b~~**]\(u) z` + "\n",
 		"| a | b |\n| :--- | :--- |\n| ::1 | --- |\n",
@@ -991,64 +977,35 @@ func TestRenderKeepsStoredMarkdownThatReadsBack(t *testing.T) {
 		":::\n",
 		":: a note\n",
 		"The path is C:\\\n",
-		// A hard break ends the line with a backslash, so none of these is a block.
 		"---\\\nnext\n",
 		"***\\\nnext\n",
 		"___\\\nnext\n",
 		"<div\\\nnext\n",
-		// A list item's first line follows the previous item's last line, whose rule or HTML is
-		// that item's own.
 		"- Step one\n\n  ---\n- --dry-run skips the push\n",
 		"1. Step one\n\n   ---\n2. -1 means unlimited\n",
 		"> - a\n>\n>   ---\n> - -b\n",
 		"- a\\\n  <br>\n- <- x\n",
-		// A lone `:::` inside a blockquote within a typed block, or on a list marker's line, cannot
-		// close it, and nor can one in a list item inside a typed block written with a longer fence.
 		":::callout{#c1 kind=\"note\" title=\"T\"}\n> :::\n:::\n",
 		"::::callout{#c1 kind=\"note\" title=\"T\"}\n- a\\\n  :::\n\n```\n:::\n```\n::::\n",
 		"::::callout{#c1 kind=\"note\" title=\"T\"}\n1. a\\\n   :::\n\n```\n:::\n```\n::::\n",
 		":::callout{#c1 kind=\"note\" title=\"T\"}\n- :::\n:::\n",
 		":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich?\n\n- first\n- :::\n:::\n",
 		":::callout{#c1 kind=\"note\" title=\"T\"}\n1. :::\n:::\n",
-		// A no-break space before `:::` is no closing fence for either parser, which take only
-		// spaces and tabs as a fence's indentation.
 		":::callout{#c kind=\"note\" title=\"T\"}\n\u00a0:::\n:::\n",
-		// A task item's checkbox is already on the line, so its text opens no block.
 		"- [ ] ::1 answers on port 80\n",
 		"- [x] ---\n",
 		"- [ ] ~~~ tildes\n",
-		// Whitespace just inside a mark's marker is the mark's text, not a paragraph's indentation.
 		"[    x](https://x.test)\n",
-		// An empty typed block or code block written with a line holding only the prefix, where a
-		// quote stands between it and any list item or footnote definition around it: both parsers
-		// read that line as the quote's, so it stays as the writer before sjawhar/legion#1464
-		// wrote it.
 		"- > :::callout{#e kind=\"note\" title=\"T\"}\n  > \n  > :::\n",
 		":::callout{#t1 kind=\"note\" title=\"T\"}\n- ```\n  \n  ```\n:::\n",
 		"x[^f1]\n\n[^f1]: > ```\n    > \n    > ```\n",
-		// A blank code line in a list item in a quote inside a footnote definition carries the
-		// quote's marker after the definition's indentation, so the definition takes that
-		// indentation there as on any line, and the item's stays as the writer before
-		// sjawhar/legion#1464 wrote it.
 		"x[^f2]\n\n[^f2]: > - a\n    >\n    >   ```\n    >   \n    >   ```\n",
 		"- :::callout{#t1 kind=\"note\" title=\"T\"}\n  > ```\n  > \n  > ```\n  :::\n",
-		// An empty code block in a typed block in a spread list item, in a document holding no shape
-		// this parser reads only as the browser editor does: that line spreads the item for the
-		// browser editor, which is spread already, and goldmark's looseness reads it here, so it
-		// stays as the writer before sjawhar/legion#1464 wrote it.
 		"- a\n\n  :::callout{#t1 kind=\"note\" title=\"T\"}\n  ```\n  \n  ```\n  :::\n",
 		"1. a\n\n   :::callout{#t1 kind=\"note\" title=\"T\"}\n   ```\n   \n   ```\n   :::\n2. b\n",
-		// No blank lines after an item that ends in a list in a quote, where that list is spread by
-		// the one blank line after its own first item, written as the quote's marker alone.
 		"> - a\n>   - b\n>\n>   - c\n> - z\n",
-		// A blank line after a list in a typed block in a footnote definition, where it spreads a last
-		// item that is spread already.
 		"ref[^n] here.\n\n[^n]: :::callout{#c kind=\"note\" title=\"\"}\n    - a\n\n      > q\n\n    > q\n    :::\n\n    tail\n",
-		// Reference-shaped text whose label lowercases to a defined label's, which the writer
-		// before sjawhar/legion#1464 escaped: the engine keeps `İ` apart from `i`, and the escaped
-		// text reads back as the same text.
 		"Ref[^i] and \\[^İ] text.\n\n[^i]: Def.\n",
-		// A link labelled with an address, to the address itself or to its mailto: URL.
 		"Write to [a@b.test](a@b.test).\n",
 		"Write to [a@b.test](mailto:a@b.test).\n",
 	} {
@@ -1085,8 +1042,6 @@ func TestRenderEscapesBlockFormsWhereTheyOpenABlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	list.Children[0].Children[0].Children[0].Children[0].Text = "--"
-	// After a code fence in a list item, the next item's `--` completes a rule and `<div` opens an
-	// HTML block, whatever the fence's closing line reads as on its own.
 	afterFence := func(text string) *Node {
 		tree, err := Parse("- a\n  ```\n  x\n  ```\n- x\n")
 		if err != nil {
@@ -1095,8 +1050,6 @@ func TestRenderEscapesBlockFormsWhereTheyOpenABlock(t *testing.T) {
 		tree.Children[0].Children[1].Children[0].Children[0].Text = text
 		return tree
 	}
-	// A footnote definition's first line and a third-level item's line after a hard break are read
-	// as the parser reads them in place, where `---` is a rule and `<div` an HTML block.
 	footnote := func(text string) *Node {
 		tree, err := Parse("x[^1]\n\n[^1]: x\n")
 		if err != nil {
@@ -1114,7 +1067,6 @@ func TestRenderEscapesBlockFormsWhereTheyOpenABlock(t *testing.T) {
 		paragraph.Children[len(paragraph.Children)-1].Text = text
 		return tree
 	}
-	// A hard break's backslash makes `:::` the refused directive `:::\`.
 	directive := &Node{Type: "paragraph", Children: []*Node{
 		{Type: "text", Text: ":::"},
 		{Type: "hardbreak"},

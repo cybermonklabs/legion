@@ -48,8 +48,6 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 	t.Run("a dotted machine id names a durable NATS creates", func(t *testing.T) {
 		const machineID = "host.example.internal"
 		durable, queue := bus.ListenerDurable(machineID), bus.ListenerQueue(machineID)
-		// nats-server refuses these in a consumer name (server/jetstream.go isValidAssetName),
-		// and nats.go refuses a dot (jsm.go checkConsumerName).
 		if strings.ContainsAny(durable, " \t\r\n\f.*>\\/") || len(durable) > 255 {
 			t.Errorf("ListenerDurable(%q) = %q, which is no consumer name NATS takes", machineID, durable)
 		}

@@ -1,23 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/backend-count.test.sh
-#
-# Tests backend-count.sh, the counter of each named test's passing runs on each store the registry
-# holds, with a stub `go` first on PATH that prints a go test -json report the test writes, so no
-# Go test runs. Each control must fail as it states, or this test fails, and --report on a report
-# whose named test passed on every store must pass beside them, printing
-# `aws=1 gcp=1 memory=1 onepassword=1`, so a counter that fails everything fails here too:
-#
-#   2. a registry directory that holds no store file (BACKEND_COUNT_REGISTRY) prints
-#      `UNKNOWN: no registry file` and fails;
-#   3. --report fails on a missing report file, on a report whose named test has no memory pass
-#      (printing `memory=0`) and on a report that holds a failed test.
-#
-# It prints a PASS: or FAIL: line per property and then `backend-count.test.sh: passed` or
-# `backend-count.test.sh: failed (<n> of <m>)`, and exits 0 or 1.
-#
-# Usage: packages/envoy/scripts/backend-count.test.sh
-#
-# Needs jq.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -27,7 +8,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 PASSED=0
 FAILED=0
-judge() { # <0 for a pass> <property> <what was seen>
+judge() {
   if [ "$1" = 0 ]; then
     PASSED=$((PASSED + 1))
     echo "PASS: $2"
@@ -56,8 +37,6 @@ count() {
 }
 seen() { printf 'exit %s, printed %s, stderr %s' "$(cat "$WORK/$1.exit")" "$(tr '\n' '|' <"$WORK/$1.out")" "$(tr '\n' '|' <"$WORK/$1.err")"; }
 
-# The reports the controls read: the named test passed on every store but memory, and on every
-# store.
 { ev pass TestNamed/aws; ev pass TestNamed/gcp; ev pass TestNamed/onepassword; ev pass TestNamed; } >"$WORK/no-memory.json"
 { ev pass TestNamed/aws; ev pass TestNamed/gcp; ev pass TestNamed/memory; ev pass TestNamed/onepassword; ev pass TestNamed; } >"$WORK/every.json"
 

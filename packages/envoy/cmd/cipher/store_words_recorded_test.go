@@ -121,8 +121,6 @@ func TestProfileRefusalRecordedOnMain(t *testing.T) {
 	t.Cleanup(func() { clientConfig = nil })
 	var stdout, stderr bytes.Buffer
 	code := run([]string{"secret", "list", "--profile", "x"}, &stdout, &stderr)
-	// 2 is the code main exits with here, written as a number: a change to exitUsageError moves
-	// the exit code, and this test fails on it.
 	if code != 2 {
 		t.Fatalf("secret list --profile x exited %d (stderr %q), want 2", code, stderr.String())
 	}

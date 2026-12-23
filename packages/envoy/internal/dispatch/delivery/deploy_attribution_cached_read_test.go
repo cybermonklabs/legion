@@ -58,15 +58,6 @@ func TestACompareThatFailsForTheRepositoryEndsItsWorkForThePass(t *testing.T) {
 	}
 }
 
-// requireACompareFailureEndsTheRepositoryForThePass runs one pass in which the compare of a pull
-// request of acme/widgets with its first candidate deploy answers fail (compareAnswers), a failure
-// of the repository's, and holds what must follow: that pull request's turn is not recorded, the
-// pass asks nothing more about acme/widgets, not even the later pull request whose compare would
-// answer, and stores no answer of the deploy, and both pull requests of acme/gadgets, the second
-// listed after the failure, are attributed. With readFirst, acme/widgets#1's compare answers 404
-// first while the repository holds the deploy's commit, a failure of the pair: #1's turn is
-// recorded and the pass reads the commit once, before the compare that fails for the repository.
-// Without it, the pass reads no commit.
 func requireACompareFailureEndsTheRepositoryForThePass(t *testing.T, readFirst bool, fail string) {
 	t.Helper()
 	rig := newAttributionRig(t)

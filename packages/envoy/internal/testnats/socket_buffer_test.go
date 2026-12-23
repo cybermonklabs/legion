@@ -12,26 +12,21 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// severableShape is the shape of the bus's severable connection: an embedded net.Conn, which can
-// be another wrapper, beside the TCP socket in its field socket.
 type severableShape struct {
 	net.Conn
 	socket net.Conn
 }
 
-// embeddingShape is the shape of testnats' deadlineConn: an embedded net.Conn beside other fields.
 type embeddingShape struct {
 	net.Conn
 	writes int
 }
 
-// namedFieldShape holds its connection in a field of another name, which socketOf does not read.
 type namedFieldShape struct {
 	net.Conn
 	inner net.Conn
 }
 
-// otherShape embeds nothing and holds its connection under another name.
 type otherShape struct {
 	inner net.Conn
 }
@@ -45,7 +40,6 @@ func (otherShape) SetDeadline(time.Time) error      { return nil }
 func (otherShape) SetReadDeadline(time.Time) error  { return nil }
 func (otherShape) SetWriteDeadline(time.Time) error { return nil }
 
-// tcpConn is the dialing end of a loopback TCP connection, closed when the test ends.
 func tcpConn(t *testing.T) *net.TCPConn {
 	t.Helper()
 	listener, err := testport.ListenLoopback()

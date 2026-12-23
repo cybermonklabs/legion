@@ -371,10 +371,8 @@ func TestTwoJobsWritesOfOneRunListingItsJobsInOppositeOrdersNeverDeadlock(t *tes
 	}
 
 	first := goTimed(func() error { return UpsertRunJobs(ctx, pool, "acme/widgets", 813, nil, forward, true) })
-	// The first jobs write reaches its first job's update.
 	storetest.WaitForLockWaiters(t, gate, 1)
 	second := goTimed(func() error { return UpsertRunJobs(ctx, pool, "acme/widgets", 813, nil, reversed, true) })
-	// The second jobs write queues behind the first write.
 	storetest.WaitForLockWaiters(t, gate, 2)
 	if err := gate.Commit(ctx); err != nil {
 		t.Fatalf("let the writes on: %v", err)
@@ -392,7 +390,6 @@ func TestTwoJobsWritesOfOneRunListingItsJobsInOppositeOrdersNeverDeadlock(t *tes
 	}
 }
 
-// jobsForLockTest seeds two unfinished jobs so both writers have existing rows to lock.
 func jobsForLockTest(t *testing.T, pool *store.Pool, runID int64) []DeliveryRunJob {
 	t.Helper()
 	ctx := t.Context()
@@ -425,8 +422,6 @@ func TestAJobsWriteOfThePreviousReleaseAndOneOfThisBuildNeverDeadlock(t *testing
 		t.Fatal(err)
 	}
 	defer previous.Rollback(ctx)
-	// The previous release updates the run before sending its jobs upsert. No mark needs
-	// clearing, so the update holds the run row but does not log a change.
 	if _, err := previous.Exec(ctx, `
 		update delivery_runs
 		set jobs_unfetchable_at = null, jobs_unfetchable_reason = null, jobs_complete = delivery_runs.jobs_complete or $3

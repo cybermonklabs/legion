@@ -7,11 +7,8 @@ import (
 	"testing"
 )
 
-// quotedName is the first quoted string of a finding's detail: the form that the rule read.
 var quotedName = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 
-// referenceNames is "<rule> <form>" for each finding of the reference rules on body under c, in
-// order. The text is a name, so no rule of a sentence reads it.
 func referenceNames(t *testing.T, c Context, body string) []string {
 	t.Helper()
 	var names []string

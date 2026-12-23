@@ -20,13 +20,9 @@ import (
 )
 
 const (
-	qmRevisionVersion       = 20261203165018
-	qmRevisionUpFile        = "20261203165018_question_map_revisions.up.sql"
-	qmRevisionFirstChecksum = "e1b5d4fa6545e51a61eb16565cb75c40406b4df84f4c60482e45333452618c63"
-	// qmRevisionReleasedChecksum is the text of 20261203165018_question_map_revisions.up.sql that
-	// legion-envoy-v40.30.0 holds: the earliest text of its chain whose statements the head's file
-	// has, which the runner records as applied where it applies the head's file (store's
-	// earlierTexts, pgmigrate.Migration.AppliedChecksum).
+	qmRevisionVersion          = 20261203165018
+	qmRevisionUpFile           = "20261203165018_question_map_revisions.up.sql"
+	qmRevisionFirstChecksum    = "e1b5d4fa6545e51a61eb16565cb75c40406b4df84f4c60482e45333452618c63"
 	qmRevisionReleasedChecksum = "9cd32f9ab126753aadae7ab10dc3938d17d174a1ed950ec4823321b1abd0b783"
 )
 
@@ -86,7 +82,6 @@ func TestQuestionMapsKeepTheirAnswersAcrossBothMigrationHistories(t *testing.T) 
 					t.Errorf("boot installed unexpected meaning-vector trigger %s: %q", name, definition)
 				}
 				if _, existed := triggersBefore[name]; !existed {
-					// These newer triggers are pending in the first-text history.
 					triggersBefore[name] = definition
 				}
 			}
@@ -161,8 +156,6 @@ func TestQuestionMapsKeepTheirAnswersAcrossBothMigrationHistories(t *testing.T) 
 	}
 }
 
-// qmMessagesSchema is each enabled user trigger of messages as deparsed by Postgres, and the
-// search queue function's stored body, including whitespace.
 func qmMessagesSchema(t *testing.T, database *store.Store) (map[string]string, string) {
 	t.Helper()
 	ctx := context.Background()
@@ -180,10 +173,6 @@ func qmMessagesSchema(t *testing.T, database *store.Store) (map[string]string, s
 	return triggers, body
 }
 
-// qmMigrationsWithoutReplaces keeps every embedded byte except the question revision up file's
-// first line, so the runner has no declaration accepting the first text's recorded checksum, and
-// except the set's baselines (pgmigrate.WithoutBaselines), since the databases it judges applied
-// each file.
 func qmMigrationsWithoutReplaces(t *testing.T) fs.FS {
 	t.Helper()
 	embedded := pgmigrate.WithoutBaselines(store.Migrations(), "migrations")
@@ -219,11 +208,6 @@ func qmRecordedMigrations(t *testing.T, database *store.Store) []pgmigrate.Recor
 	return recorded
 }
 
-// qmRequireMigrationIdentities requires the boot to have recorded every embedded migration, and the
-// question revision migration's row to record its first identity and the text the database holds:
-// the first text where the database ran it, and otherwise the text the runner records of the
-// head's file (pgmigrate.Migration.AppliedChecksum), which is the released text, not the head
-// file's own, since the head's file is a comment edit of it.
 func qmRequireMigrationIdentities(t *testing.T, database *store.Store, firstText bool) {
 	t.Helper()
 	recorded := map[int]pgmigrate.Recorded{}
@@ -262,7 +246,6 @@ func qmRequireMigrationIdentities(t *testing.T, database *store.Store, firstText
 	}
 }
 
-// qmRevisionFunctions are the four bumps and ten trigger functions the first text created.
 var qmRevisionFunctions = []string{
 	"question_document_bump", "question_owner_bump", "question_project_bump", "question_version_bump",
 	"artifact_versions_question_revisions", "artifacts_question_revisions", "asks_question_revisions",

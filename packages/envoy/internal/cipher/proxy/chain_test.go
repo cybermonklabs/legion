@@ -265,7 +265,6 @@ func TestALeafEndsNoLaterThanItsIntermediate(t *testing.T) {
 	if !leaf.NotAfter.Equal(intermediate.cert.NotAfter) {
 		t.Errorf("the leaf ends %v; want the intermediate's end %v", leaf.NotAfter, intermediate.cert.NotAfter)
 	}
-	// Another authority with a long life: the leaf's whole validity is 25 hours at most.
 	long := testIntermediate(t, root, []string{"s.airlock.test"}, now.Add(-time.Hour), now.Add(7*24*time.Hour-time.Hour))
 	certFile, keyFile = writeChain(t, long, root.cert)
 	longAuthority, err := NewAuthority(certFile, keyFile, AuthorityOptions{Clock: clock, Hosts: []string{"s.airlock.test"}})
@@ -327,8 +326,6 @@ func TestEachBoundNamesWhatItRefuses(t *testing.T) {
 	hosts := []string{"s.airlock.test", "*.googleapis.com"}
 	names := []string{"googleapis.com", "s.airlock.test"}
 	week := 7 * 24 * time.Hour
-	// The row of no name-constraints extension relies on the encoder leaving the extension out
-	// when no constraint is set; this holds the fixture to that.
 	bare := shapedIntermediate(t, root, nil, now, now.Add(week), noNameConstraints).cert
 	if slices.ContainsFunc(bare.Extensions, func(e pkix.Extension) bool { return e.Id.Equal(oidNameConstraints) }) {
 		t.Fatal("the fixture of no name-constraints extension still carries one")

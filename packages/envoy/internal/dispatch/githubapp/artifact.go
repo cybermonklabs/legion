@@ -112,9 +112,6 @@ func (c *Client) fromStorage(ctx context.Context, what, location string, limit i
 	return body.Bytes(), response.StatusCode, response.Header, nil
 }
 
-// withoutLocation is err as ShownErr shows it, less the URL a *url.Error quotes: a storage
-// location's query is the signature that grants its read, and an error is logged, and noted where
-// GET /healthz serves it to whoever reaches it.
 func withoutLocation(err error) error {
 	var located *url.Error
 	if errors.As(err, &located) {

@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
-// printedPatterns runs patterns from envoy and returns the lines it prints.
 func printedPatterns(t *testing.T, envoy string) []string {
 	t.Helper()
 	var stdout, stderr strings.Builder
@@ -21,8 +20,6 @@ func printedPatterns(t *testing.T, envoy string) []string {
 	return listPatterns([]byte(stdout.String()))
 }
 
-// sameCoverageInOrder holds that the printed patterns are the markers' in their order, and cover
-// the packages that all the markers cover.
 func sameCoverageInOrder(t *testing.T, envoy string, got []string) {
 	t.Helper()
 	list, err := tables.ReadLintPackages(os.DirFS(filepath.Join(envoy, "..", "..")))
@@ -88,7 +85,6 @@ func TestPatternsPrintsTheCoveringPatterns(t *testing.T) {
 		root := writeRepo(t, repo)
 		envoy := filepath.Join(root, tables.EnvoyTree)
 		got := printedPatterns(t, envoy)
-		// ./internal/sharedpiece/... loads the package of shared.go, which holds no claimed file.
 		want := []string{"./internal/dispatch/...", "./internal/dispatch/asks/...", "./internal/dispatch/text/...", "./internal/sharedpiece/..."}
 		if !slices.Equal(got, want) {
 			t.Errorf("patterns prints %v, want %v: the markers' patterns but the one whose root is absent and the one whose root holds no package", got, want)
@@ -112,7 +108,6 @@ func TestPatternsPrintsTheCoveringPatterns(t *testing.T) {
 		root := sharedPieceCarryHead(t)
 		envoy := filepath.Join(root, tables.EnvoyTree)
 		got := printedPatterns(t, envoy)
-		// The carry emptied internal/sharedpiece/part.go, its one claimed file, and deleted it.
 		if !slices.Contains(got, "./internal/sharedpiece/...") {
 			t.Errorf("patterns prints %v, want ./internal/sharedpiece/...: shared.go's package holds no claimed file and still loads", got)
 		}

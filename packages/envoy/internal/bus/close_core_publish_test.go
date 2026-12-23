@@ -49,8 +49,6 @@ func TestACorePublishWhoseFlushADropFailedIsLostOnARunningClient(t *testing.T) {
 	if !bus.Reconnected(testwait.Context(t), got) {
 		t.Fatalf("Reconnected did not match %v once the hold let the connection back", got)
 	}
-	// nats.go's own status, which Reconnected waits for: client.Connected's flag moves only once the
-	// reconnect's callback has run, after nats.go reads the connection connected.
 	if !client.Connection().IsConnected() {
 		t.Fatal("Reconnected answered true and the client is not connected")
 	}

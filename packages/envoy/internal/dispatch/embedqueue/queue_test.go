@@ -25,14 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// embedqueueTestParallelism is how many of this package's tests run at once when the command line
-// names no -parallel. Each parallel test has a database of its own (storetest.Open's clone) and
-// waits on Postgres far more than on a core, at about 4 connections a test; go test's default of
-// GOMAXPROCS is four on CI's runner but hundreds on a large machine, where every test's database
-// at once would open more connections than the test server allows. On 4 CPUs the package took
-// 67.6 and 78.1 s at 4 and 69.8 to 71.4 s at 8 (build-cluster runs at one head, one node), so 4.
-//
-// go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const embedqueueTestParallelism = 4
 
 // TestMain sets the package's default -parallel and removes the databases the tests' pools are
@@ -44,16 +36,11 @@ func TestMain(m *testing.M) {
 	os.Exit(storetest.Main(m))
 }
 
-// bedrockShaped gives a test embedder the Identity and Limits embed.Embedder asks for: Bedrock's
-// own, so the batch size, byte budget and token ceiling the tests below count against are
-// Bedrock's. Every fake in this file embeds it.
 type bedrockShaped struct{}
 
 func (bedrockShaped) Identity() string     { return embed.BedrockModel }
 func (bedrockShaped) Limits() embed.Limits { return new(embed.BedrockClient).Limits() }
 
-// fakeEmbedder is a controllable stand-in for Cohere: Embed answers vectors or err, and records
-// every call so a test can assert how many batches ran.
 type fakeEmbedder struct {
 	bedrockShaped
 	vector func(text string) []float32
@@ -85,8 +72,6 @@ func oneVector() []float32 {
 	return v
 }
 
-// fakeVectors returns n healthy, identical vectors - the success path every fake embedder in
-// this file shares once it has decided a call succeeds.
 func fakeVectors(n int) [][]float32 {
 	vectors := make([][]float32, n)
 	for i := range vectors {
@@ -95,8 +80,6 @@ func fakeVectors(n int) [][]float32 {
 	return vectors
 }
 
-// throttleThenSucceedEmbedder throttles its first throttleFor calls, then delegates to inner -
-// standing in for a provider that recovers partway through an unattended run.
 type throttleThenSucceedEmbedder struct {
 	bedrockShaped
 	inner       embed.Embedder
@@ -112,11 +95,6 @@ func (e *throttleThenSucceedEmbedder) Embed(ctx context.Context, texts []string,
 	return e.inner.Embed(ctx, texts, inputType)
 }
 
-// seedIssue inserts an issue directly (bypassing the API, which this package does not import),
-// keyed exactly as given - e.g. seedIssue(t, db, "EMBQ", "EMBQ-1", "A title") - with its project
-// created on first use. number is the next free one for projectKey, not a hardcoded 1, so a
-// test that seeds several issues under one project (the bisection tests' shared batches) does
-// not collide on issues_project_key_number_key.
 func seedIssue(t *testing.T, database *store.Store, projectKey, issueKey, title string) {
 	t.Helper()
 	ctx := context.Background()
@@ -133,10 +111,6 @@ func seedIssue(t *testing.T, database *store.Store, projectKey, issueKey, title 
 	}
 }
 
-// contentHashOf reads a row's real content_hash: claimRenewal.renew matches on it (Rev's own
-// should: a renewal must never touch a row a concurrent write already changed), so a test
-// constructing a pendingRow by hand for renewal, rather than through scanPending, needs the real
-// value - the zero-value empty string never matches what embeddings_enqueue's trigger wrote.
 func contentHashOf(t *testing.T, database *store.Store, kind, id string) string {
 	t.Helper()
 	var hash string
@@ -168,8 +142,6 @@ func forceEligible(t *testing.T, database *store.Store, kind, id string) {
 	}
 }
 
-// databaseNow is the database's clock_timestamp(): the clock the queue's own stamps (a claim's
-// next_attempt_at, pending_since, embedded_at) are read on.
 func databaseNow(t *testing.T, database *store.Store) time.Time {
 	t.Helper()
 	var now time.Time
@@ -179,57 +151,27 @@ func databaseNow(t *testing.T, database *store.Store) time.Time {
 	return now
 }
 
-// newQueueClock is a fake for the queue's clock (Deps.Clock) that stands at the database's clock
-// now until the test moves it, so a moment the queue stamps from it (retryRows' next_attempt_at)
-// reads beside the database's own.
 func newQueueClock(t *testing.T, database *store.Store) *clocktest.Fake {
 	t.Helper()
 	return clocktest.New(databaseNow(t, database))
 }
 
-// stagedAhead is how far past the database's clock a row of this package stages a moment the
-// product judges against that clock: a row's backoff, or another process's claim on a row. It is
-// staged state, not a wait: longer than any `go test -timeout` CI gives this package, so what the
-// row staged reads as not yet passed however long the run takes, where a backoff's second or
-// claimWindow's two minutes could pass on a loaded machine.
 const stagedAhead = 24 * time.Hour
 
-// dueSoonIn and dueLaterIn are how long after it is written, on the database's clock, each row
-// stageDueRows stages falls due: due-soon a few seconds on, and due-later an hour on, longer than
-// any `go test -timeout` CI gives this package, as stagedAhead is.
 const (
 	dueSoonIn  = 5 * time.Second
 	dueLaterIn = time.Hour
 )
 
-// dueRows are the rows stageDueRows stages. A test stages them beside what it stages stagedAhead,
-// to hold the boundary those rows cannot: a scan takes no row before it falls due (scanPending,
-// next_attempt_at <= now()). Each falls due at its lapses, on the database's clock, and no test
-// waits for either. No run reaches later's lapse, so a correct scan never takes it, and a scan
-// that does takes it early: later holds the boundary in every run. soon catches a scan that takes
-// a row seconds early: a run whose scans all come before its lapse proves none of them took it
-// early; a run whose scan comes after it proves nothing and fails nothing, since it is due by then.
-//
-// Their text has nothing to embed, so the statement that claims a batch settles each one it picks
-// instead, in the same pick (settledNothingToEmbed), and stamps embedded_at with that statement's
-// now(): no later write of the pass overwrites that stamp, as a commit or a retry overwrites a
-// claim's, and no embedder sees the row, so no count of calls changes. Their kind, a comment's
-// whole text, is one the coverage pass covers nothing of (coverageKinds), so Run's coverage loop
-// leaves them alone. While pending, each is a due time the queue reads (nextPendingDue, held to
-// the pass's floor), so a test stages them where that changes no due time it checks. A test that
-// counts pending rows, or the rows a batch settled, names them in the count.
 type dueRows struct {
 	soon, later dueRow
 }
 
-// dueRow is one of dueRows: its id, and the lapse PostgreSQL stamped on it.
 type dueRow struct {
 	id     string
 	lapses time.Time
 }
 
-// stageDueRows writes the rows dueRows describes, and returns them with the lapses PostgreSQL
-// stamped on them.
 func stageDueRows(t *testing.T, database *store.Store) dueRows {
 	t.Helper()
 	return dueRows{
@@ -238,7 +180,6 @@ func stageDueRows(t *testing.T, database *store.Store) dueRows {
 	}
 }
 
-// stageDueRow writes one of dueRows, id, due in after the database's now().
 func stageDueRow(t *testing.T, database *store.Store, id string, in time.Duration) dueRow {
 	t.Helper()
 	row := dueRow{id: id}
@@ -251,10 +192,6 @@ func stageDueRow(t *testing.T, database *store.Store, id string, in time.Duratio
 	return row
 }
 
-// requireNotTakenEarly fails t if a scan took either row before it fell due, or if later is not
-// still pending and untaken, and returns how many of the two a scan has taken. Untaken is checked
-// beside the lapse because a take's stamp is the take's moment only until a later write: a retry
-// of a claimed row restamps next_attempt_at on the queue's clock, a day ahead in some tests.
 func (r dueRows) requireNotTakenEarly(t *testing.T, database *store.Store) (taken int) {
 	t.Helper()
 	soonTaken, _ := r.soon.requireNotTakenEarly(t, database)
@@ -272,11 +209,6 @@ func (r dueRows) requireNotTakenEarly(t *testing.T, database *store.Store) (take
 	return taken
 }
 
-// requireNotTakenEarly fails t if a scan took r before r fell due, and reports whether a scan has
-// taken it and whether it is pending. The moment a scan took it is read from what the row holds,
-// on the database's clock: a settle's embedded_at, the settling statement's now() (or a commit's,
-// later than the claim before it); else a claim's next_attempt_at, the claiming statement's now()
-// plus claimWindow. A row that still holds lapses is one no scan has taken.
 func (r dueRow) requireNotTakenEarly(t *testing.T, database *store.Store) (taken, pending bool) {
 	t.Helper()
 	var nextAttempt time.Time
@@ -373,7 +305,6 @@ func TestProcessBatchRetriesWithBackoffOnEmbedFailure(t *testing.T) {
 	var attempts int
 	var nextAttemptAt time.Time
 	var backedOff bool
-	// next_attempt_at is judged on the database's clock, so the database is what judges it.
 	if err := database.Pool.QueryRow(context.Background(), `
 		select attempt_count, next_attempt_at, next_attempt_at > now() from embeddings where kind = 'issue' and id = 'RETR-1'
 	`).Scan(&attempts, &nextAttemptAt, &backedOff); err != nil {
@@ -388,9 +319,6 @@ func TestProcessBatchRetriesWithBackoffOnEmbedFailure(t *testing.T) {
 	if !backedOff {
 		t.Errorf("next_attempt_at = %v is not past the database's now(), want it backed off into the future", nextAttemptAt)
 	}
-	// Immediately re-processing finds nothing: the row is backed off, not eligible yet. Nor does it
-	// take a staged row before it falls due: never due-later, and due-soon only if it comes once
-	// that row is due, when it settles it and counts it done.
 	staged := stageDueRows(t, database)
 	succeeded, failed, _, _, err = ProcessBatch(context.Background(), deps)
 	settled := staged.requireNotTakenEarly(t, database)
@@ -432,7 +360,6 @@ func TestProcessBatchNeverDeadLettersAThrottledBatchHoweverManyTimesItRecurs(t *
 		t.Errorf("dead = true after %d throttled attempts (more than retry.DeadLetterAttempts=%d), want false: throttling is never permanent", attempts, retry.DeadLetterAttempts)
 	}
 
-	// The model service recovers: the very next attempt, once eligible, succeeds normally.
 	embedder.err = nil
 	forceEligible(t, database, "issue", "THRO-1")
 	succeeded, failed, blocked, throttled, err := ProcessBatch(ctx, deps)
@@ -455,8 +382,6 @@ func TestProcessBatchRefusesToMarkStaleContentEmbedded(t *testing.T) {
 		t.Fatalf("scanPending = %v, %d settled, %v, want one row", rows, settled, err)
 	}
 	stale := rows[0]
-	// A concurrent write changes the title (and so the trigger re-enqueues with a new hash)
-	// between the scan above and the commit below.
 	if _, err := database.Pool.Exec(ctx, `update issues set title = $1 where key = 'STAL-1'`, "Changed title"); err != nil {
 		t.Fatalf("update title: %v", err)
 	}
@@ -522,7 +447,6 @@ func TestRetryRowsMarksARowDeadAfterRepeatedPermanentFailuresAndStopsRetrying(t 
 		}
 	}
 
-	// Recoverable: a fresh write (a title change) clears dead and re-admits the row.
 	if _, err := database.Pool.Exec(ctx, `update issues set title = $1 where key = 'DEAD-1'`, "Recovered title"); err != nil {
 		t.Fatalf("update title: %v", err)
 	}
@@ -534,11 +458,6 @@ func TestRetryRowsMarksARowDeadAfterRepeatedPermanentFailuresAndStopsRetrying(t 
 	}
 }
 
-// poisonTextEmbedder fails non-throttled (ValidationException, the shape a content a model
-// refuses outright comes back as) whenever poison is among the texts in a call, and succeeds
-// otherwise - whether or not poison is present in that call's batch, siblings that do not carry
-// it embed cleanly, exactly as a real "this one row's content is invalid" failure would behave
-// isolated from the rest.
 type poisonTextEmbedder struct {
 	bedrockShaped
 	poison string
@@ -614,13 +533,6 @@ func TestProcessBatchBisectsANonThrottledFailureToIsolateTheOffendingRow(t *test
 		t.Error("BSCT-2 dead = true after only 1 attempt, want false - dead-lettering still takes retry.DeadLetterAttempts")
 	}
 
-	// The isolation itself: more than one call was made (bisection split the batch), and at
-	// least one later call embedded the poisoned row alone - proof bisection actually narrowed
-	// down to it rather than only ever retrying the whole batch together. Splitting an odd batch
-	// (here 1 row versus 2) can still try the poisoned row alongside one sibling once more before
-	// that pair is itself split to size 1 - every recursive halving does that at whichever level
-	// still holds more than one row - so the achievable invariant is eventual isolation, not zero
-	// intermediate bundling.
 	if len(embedder.calls) < 2 {
 		t.Fatalf("embedder was called %d time(s), want more than 1 - bisection should have split the batch", len(embedder.calls))
 	}
@@ -717,10 +629,6 @@ func TestProcessBatchNeverDeadLettersAUniformNonThrottledFailureHoweverManyTimes
 	}
 }
 
-// cancelAfterNCallsEmbedder fails every call non-throttled, cancelling its own context exactly
-// once, on call number cancelOn, to stand in for a context ending mid-bisection (as
-// embed.RateLimitedEmbedder's pacing wait ending early does in production) without needing real
-// timing or concurrency.
 type cancelAfterNCallsEmbedder struct {
 	bedrockShaped
 	cancelOn int
@@ -814,16 +722,8 @@ func TestReserveTokensSharesItsBudgetAcrossConnections(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	const ceiling = 120 // tokens/minute = 2 tokens/second
+	const ceiling = 120
 
-	// A direct write stands in for a first process's own reservation having already returned,
-	// leaving the shared row at a 2-token deficit - deliberately not reserveTokens' own blocking
-	// call, which would wait out exactly the debt it created and read back near zero by the time
-	// a second reservation ran right after it, proving nothing about whether the row's state is
-	// actually shared. The write holds the row locked until the reservation's statement has
-	// started and queued behind it, and only then stamps the refill time, on the database's clock,
-	// and commits: the reservation refills from its statement's start (now()), which is before
-	// that stamp, so it refills nothing, however long the machine takes between the two.
 	seed, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the seeding transaction: %v", err)
@@ -833,14 +733,6 @@ func TestReserveTokensSharesItsBudgetAcrossConnections(t *testing.T) {
 		t.Fatalf("seed an existing deficit: %v", err)
 	}
 
-	// A second, distinct Deps value - sharing no in-memory state with whatever wrote that
-	// deficit, standing in for a second OS process - reserves 2 more tokens and must wait out
-	// the existing deficit plus its own. The wait runs on the queue's clock (Deps.Clock), a fake
-	// that never moves by itself, so the deadline it arms is exactly the wait the reservation
-	// computed, and the reservation returns only once the test moves the clock there. A
-	// reservation that armed that deadline and returned without waiting it out (its wait left to
-	// a goroutine of its own) would arm the same deadline and write the same balance: the read of
-	// reserved before the clock moves is what tells it from one that waits.
 	fake := newQueueClock(t, database)
 	start := fake.Now()
 	reserved := make(chan struct{})
@@ -857,11 +749,6 @@ func TestReserveTokensSharesItsBudgetAcrossConnections(t *testing.T) {
 		t.Fatalf("commit the deficit: %v", err)
 	}
 	armed := fake.AwaitArmed(t, "the wait the reservation owes the shared budget", 1)
-	// The reservation's own record of what it owed is the shared row it wrote, on the database's
-	// clock: it refilled the seeded deficit for the time between the seed's stamp and its own
-	// statement's start (none, or less than none), took its own 2 tokens from that, and armed the
-	// wait the deficit left at the ceiling's rate. A reservation that started fresh would leave a
-	// deficit of its own 2 tokens alone.
 	var available, refilled float64
 	if err := database.Pool.QueryRow(ctx, `
 		select tokens_available, extract(epoch from last_refill_at - $1::timestamptz) * ($2::double precision / 60.0)
@@ -875,8 +762,6 @@ func TestReserveTokensSharesItsBudgetAcrossConnections(t *testing.T) {
 	if owed, want := armed[0].Sub(start), time.Duration(-available/(float64(ceiling)/60.0)*float64(time.Second)); owed != want {
 		t.Errorf("the reservation waits %v out, want %v: the %.4f-token deficit it left, at %d tokens a minute", owed, want, -available, ceiling)
 	}
-	// The fake has not moved, so a reservation that waits its debt out is still asleep on it:
-	// the read waits on nothing, and fails only a reservation that has already returned.
 	select {
 	case <-reserved:
 		t.Fatal("the reservation returned before its wait was out")
@@ -985,9 +870,6 @@ func TestClaimRenewalResolveStopsRenewingACommittedRow(t *testing.T) {
 	}
 }
 
-// seedManyIssues bulk-inserts count issues under projectKey (created first if needed), numbered
-// sequentially from the project's current max, each titled by titleFor(i) for i in [0, count) -
-// one round trip, not one per row, for a test that needs many rows at once.
 func seedManyIssues(t *testing.T, database *store.Store, projectKey string, count int, titleFor func(i int) string) {
 	t.Helper()
 	ctx := context.Background()
@@ -1019,10 +901,6 @@ func seedManyIssues(t *testing.T, database *store.Store, projectKey string, coun
 	}
 }
 
-// countingGroupEmbedder fails any call whose texts include poison (simulating one bad row's
-// group) and otherwise succeeds, recording every call's own size so a test can prove exactly how
-// many Embed calls ran and how many total rows they carried. Its limits are Bedrock's with no byte
-// budget, so the token ceiling is what closes a group of its test.
 type countingGroupEmbedder struct {
 	bedrockShaped
 	poison   string
@@ -1059,8 +937,8 @@ func (e *countingGroupEmbedder) Embed(_ context.Context, texts []string, _ embed
 func TestChunkForBudgetSplitsAnOverCeilingBatchAndEmbedRowsCommitsEachGroupOnlyOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	const healthyCount = 25                    // 25 * 8,000 = 200,000 = Bedrock's BackgroundTokensPerMinute exactly
-	healthyTitle := strings.Repeat("h", 32000) // embed.MaxInputRunes: truncates to exactly 8,000 estimated tokens
+	const healthyCount = 25
+	healthyTitle := strings.Repeat("h", 32000)
 	poisonTitle := "poisoned"
 	seedManyIssues(t, database, "CHNK", healthyCount+1, func(i int) string {
 		if i == healthyCount {
@@ -1092,10 +970,6 @@ func TestChunkForBudgetSplitsAnOverCeilingBatchAndEmbedRowsCommitsEachGroupOnlyO
 	}
 }
 
-// canaryAwareEmbedder shares one success path (oneVector(), for both a real row's embed and
-// embedCanary's own) across every round-9 test: rowOK decides a non-canary call's own outcome
-// (nil means always succeed), canaryOK decides embedCanary's own outcome (nil means always
-// succeed) - so a test only ever supplies the one or two closures it actually needs to vary.
 type canaryAwareEmbedder struct {
 	bedrockShaped
 	rowOK    func(texts []string) bool
@@ -1119,13 +993,10 @@ func (e *canaryAwareEmbedder) Embed(_ context.Context, texts []string, _ embed.I
 	return fakeVectors(len(texts)), nil
 }
 
-// sequencedEmbedder scripts outcomes by call index alone, regardless of content or whether a
-// call is a row's own or embedCanary's - Deep's and Qual's own probes are both specified this
-// way ("call 1 fails, call 2 succeeds, ...").
 type sequencedEmbedder struct {
 	bedrockShaped
-	results   []bool // results[i] is call i's outcome (0-indexed)
-	afterward bool   // every call past len(results)
+	results   []bool
+	afterward bool
 	calls     int
 }
 
@@ -1166,7 +1037,7 @@ func TestProcessBatchANewOutageAfterAnEarlierSuccessNeverConfirmsAnything(t *tes
 			}
 			return true
 		},
-		canaryOK: func() bool { return false }, // the new outage breaks the canary too - nothing it probes is ever confirmed
+		canaryOK: func() bool { return false },
 	}
 	deps := Deps{Store: database, Embedder: embedder}
 
@@ -1524,8 +1395,6 @@ func TestProcessBatchACanaryThatIsItselfThrottledNeverConfirmsAndPropagatesThrot
 	}
 }
 
-// canaryThrottledEmbedder fails every row's own call non-throttled, and throttles embedCanary's
-// call specifically - confirmSoloFailure's one branch no other committed test exercises.
 type canaryThrottledEmbedder struct{ bedrockShaped }
 
 func (canaryThrottledEmbedder) Embed(_ context.Context, texts []string, _ embed.InputType) ([][]float32, error) {
@@ -1535,18 +1404,6 @@ func (canaryThrottledEmbedder) Embed(_ context.Context, texts []string, _ embed.
 	return nil, errors.New("simulated: a non-throttled embed failure")
 }
 
-// TestProcessBatchActuallyCallsRenewalAndReservesTokens is the first of Rev's two named test
-// gaps: no test proved renewal.renew or reserveBackgroundTokens were actually wired into the
-// embed path, as opposed to merely existing and passing their own isolated unit tests - deleting
-// either call site left the full suite green. The queue runs on a fake clock here (Deps.Clock),
-// which the fake embedder moves on between its two calls, where a real embedder's own network
-// latency would be, so the claim is old enough on that clock for the renewal before the second
-// call to be due. The first call reads the claim the scan wrote and the second requires it raised
-// since - the one signal that survives retryRows' own final overwrite of next_attempt_at at the
-// end of the call, which would otherwise hide an intermediate renewal from a check made after
-// ProcessBatch returns. The scan's own claim is no renewal: it already sets next_attempt_at
-// claimWindow on, so only a later claim than the scan's proves one. The token budget is checked
-// the ordinary way: it must be measurably drawn down.
 type wiringCheckEmbedder struct {
 	bedrockShaped
 	t          *testing.T
@@ -1568,9 +1425,6 @@ func (e *wiringCheckEmbedder) Embed(ctx context.Context, texts []string, _ embed
 	}
 	if e.calls == 1 {
 		e.claimed = minNext
-		// Where a real embedder's round trip would be: on the queue's clock, the age at which a
-		// call renews the claim before it goes out (claimRenewal.due with a call's need, callBound
-		// plus callSlack), and short of callBound, so this call's own bound does not end it.
 		e.clock.Advance(claimWindow - callBound - callSlack)
 		return nil, errors.New("simulated: a non-throttled embed failure")
 	}
@@ -1615,8 +1469,6 @@ func TestProcessBatchActuallyCallsRenewalAndReservesTokens(t *testing.T) {
 	}
 }
 
-// claimLeftEmbedder embeds every call, and at the first reads until when the claim on ids holds:
-// the earliest next_attempt_at, a moment of the database's own clock.
 type claimLeftEmbedder struct {
 	bedrockShaped
 	database *store.Store
@@ -1732,8 +1584,6 @@ func TestMergeBisectResultsCopiesIntoFreshSlicesNotTheSharedBackingArray(t *test
 	}
 }
 
-// syncEmbedder is a fake embedder safe for Run's two loops to call at once: every call answers
-// vectors unless err is set, and it counts the canary calls it sees.
 type syncEmbedder struct {
 	identity string
 	mu       sync.Mutex
@@ -1772,18 +1622,12 @@ func (e *syncEmbedder) canaryCalls() int {
 	return e.canaries
 }
 
-// runQueue runs Run with deps until the test ends, or until the stop it returns is called, and
-// waits for Run to return once its context ends, bounded only by the test binary's deadline
-// (testwait.Receive). A test that must observe the state Run leaves behind, rather than the state
-// it keeps working on, stops it itself and reads afterwards; the cleanup stops it either way, and
-// a second stop finds Run returned.
 func runQueue(t *testing.T, deps Deps) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	return runQueueUntil(t, ctx, cancel, deps)
 }
 
-// runQueueUntil is runQueue on ctx, which cancel ends.
 func runQueueUntil(t *testing.T, ctx context.Context, cancel context.CancelFunc, deps Deps) (stop func()) {
 	t.Helper()
 	done := make(chan struct{})
@@ -1800,34 +1644,15 @@ func runQueueUntil(t *testing.T, ctx context.Context, cancel context.CancelFunc,
 	return stop
 }
 
-// scanLoop drives Run's scan loop on the queue's clock (Deps.Clock), a fake that moves only where
-// the test moves it. The loop reports each wait it is about to make (Deps.scanWaiting,
-// duty.WokenLoop.Waiting) and stays in the report until the test lets it on: the loop arms its one
-// timer before it reports, and the test moves the fake only while the loop is in a report or at
-// rest, never between the loop's reading of the clock and its arming, so the timer stands at
-// exactly the moment reported, and the test moves the fake there (fire) or not (release) before
-// the loop waits. A wait for a moment the fake has already reached is not reported: its timer
-// fired as it was armed, as the boot pass's does, and a wake's once its gap is past. Once Run's
-// context has ended a report holds nothing, so the loop goes on to its wait and returns from it as
-// it does with no report set.
-//
-// enqueued is the loop's wake channel (Deps.enqueued), made here so that no relay stands between a
-// signal and the loop. The loop takes a wake already waiting before it reports a rest, and while
-// it is in that report nothing takes a signal from the channel: an empty channel then means every
-// signal sent so far has had its pass, and a signal there is owed one once the loop is let on.
 type scanLoop struct {
 	fake     *clocktest.Fake
 	enqueued chan struct{}
 	waits    chan scanWait
 	resume   chan struct{}
-	// ended is closed once the context Run runs on has ended (start).
-	ended <-chan struct{}
-	// calls counts the loop's reports, the ones for a moment already reached among them.
-	calls atomic.Int64
+	ended    <-chan struct{}
+	calls    atomic.Int64
 }
 
-// scanWait is one wait the scan loop reported: at is the moment its timer is armed for, and armed
-// is false for a rest, which holds no timer: nothing owed, nothing due and no wake waiting.
 type scanWait struct {
 	at    time.Time
 	armed bool
@@ -1845,8 +1670,6 @@ func newScanLoop(fake *clocktest.Fake) *scanLoop {
 	return &scanLoop{fake: fake, enqueued: make(chan struct{}, 1), waits: make(chan scanWait), resume: make(chan struct{}, 1)}
 }
 
-// start runs Run with deps on the loop's fake, its report and its wake channel, on a context
-// derived from ctx, as runQueue runs it, and returns its stop.
 func (l *scanLoop) start(t *testing.T, ctx context.Context, deps Deps) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
@@ -1855,7 +1678,6 @@ func (l *scanLoop) start(t *testing.T, ctx context.Context, deps Deps) (stop fun
 	return runQueueUntil(t, ctx, cancel, deps)
 }
 
-// waiting is the loop's report (Deps.scanWaiting), which runs on the loop's goroutine.
 func (l *scanLoop) waiting(at time.Time, armed bool) {
 	l.calls.Add(1)
 	if armed && !at.After(l.fake.Now()) {
@@ -1872,24 +1694,18 @@ func (l *scanLoop) waiting(at time.Time, armed bool) {
 	}
 }
 
-// next waits for the loop's next report, which holds the loop until release or fire.
 func (l *scanLoop) next(t *testing.T, what string) scanWait {
 	t.Helper()
 	return testwait.Receive(t, what, l.waits)
 }
 
-// release lets the loop on from the report next returned, into its wait.
 func (l *scanLoop) release() { l.resume <- struct{}{} }
 
-// fire moves the fake to the moment the loop's timer is armed for, which fires it, and lets the
-// loop on: the pass that timer starts begins at that moment on the queue's clock.
 func (l *scanLoop) fire(wait scanWait) {
 	l.fake.Set(wait.at)
 	l.release()
 }
 
-// letOn lets the loop on from wait, a report it made: it fires the timer the wait armed (fire),
-// or lets a rest on (release).
 func (l *scanLoop) letOn(wait scanWait) {
 	if wait.armed {
 		l.fire(wait)
@@ -1898,8 +1714,6 @@ func (l *scanLoop) letOn(wait scanWait) {
 	l.release()
 }
 
-// wake signals the loop's wake channel as Cover and the relay do (Deps.signalEnqueued), without
-// blocking: a signal already waiting there earns the same pass.
 func (l *scanLoop) wake() {
 	select {
 	case l.enqueued <- struct{}{}:
@@ -1907,10 +1721,6 @@ func (l *scanLoop) wake() {
 	}
 }
 
-// rest lets the loop on through every wait it reports until it rests with no wake waiting, firing
-// each timer it arms on the way, and returns once the loop is let on into that rest. Once nothing
-// else can signal the loop - the coverage loop has parked, and no hub is connected or every
-// notification has had its wake - that rest lasts until the test acts.
 func (l *scanLoop) rest(t *testing.T, what string) {
 	t.Helper()
 	for {
@@ -1927,9 +1737,6 @@ func (l *scanLoop) rest(t *testing.T, what string) {
 	}
 }
 
-// until waits until read holds, letting the loop on through each wait it reports meanwhile and
-// firing each timer it arms: the gaps and due times a real clock passes by itself. It moves the
-// fake to no other timer, so the coverage loop's recheck never comes by it.
 func (l *scanLoop) until(t *testing.T, what string, read func() (string, bool)) {
 	t.Helper()
 	testwait.Until(t, what, func() (string, bool) {
@@ -1942,10 +1749,6 @@ func (l *scanLoop) until(t *testing.T, what string, read func() (string, bool)) 
 	})
 }
 
-// requireRecheck fails t unless at, a moment armed on the queue's clock, is the coverage loop's
-// next identity recheck after a pass that began at began with the clock standing still:
-// identityRecheckInterval on, plus less than a tenth of it again. The tenth is duty.Jittered's
-// draw, which the queue cannot fix, so the moment is held to that range and not to one value.
 func requireRecheck(t *testing.T, at, began time.Time) {
 	t.Helper()
 	low, high := began.Add(identityRecheckInterval), began.Add(identityRecheckInterval+identityRecheckInterval/10)
@@ -1955,9 +1758,6 @@ func requireRecheck(t *testing.T, at, began time.Time) {
 	}
 }
 
-// armedRecheck is the one timer armed on fake once Run's scan loop rests and no call of Run's is
-// in flight: the coverage loop's next identity recheck after the pass that began at began
-// (requireRecheck).
 func armedRecheck(t *testing.T, fake *clocktest.Fake, began time.Time) time.Time {
 	t.Helper()
 	armed := fake.Armed()
@@ -1968,24 +1768,12 @@ func armedRecheck(t *testing.T, fake *clocktest.Fake, began time.Time) time.Time
 	return armed[0]
 }
 
-// requireNoTimer fails t if a timer is still armed on fake: once Run has returned, each of its
-// loops has stopped its own.
 func requireNoTimer(t *testing.T, fake *clocktest.Fake) {
 	t.Helper()
 	if armed := fake.Armed(); len(armed) != 0 {
 		t.Errorf("Run returned with %d timers still armed on its clock (%v), want none: each loop stops its own as it returns", len(armed), armed)
 	}
 }
-
-// What Run promises once its context ends: its loops wait on nothing that does not also end with
-// it, so a statement in flight is cancelled and each loop returns from its wait at once. The three
-// tests below hold each part of that promise as an order of events, and none as a span of time.
-// Run runs on a fake clock (Deps.Clock) that the test never moves once the context has ended, so
-// no timer of Run's own - the scan loop's gap or due time, the coverage loop's recheck, a pause, a
-// debt wait, a call's bound - fires after the cancel: a Run that waited on one, or on anything
-// else its context does not end, never returns, and the wait for its return (testwait.Receive)
-// fails naming it. Once Run has returned its clock holds no timer. The first test has Run waiting,
-// the second a scan pass inside an embed, the third a scan pass inside a statement.
 
 // Run returns once its context ends from its loops' waits: the scan loop at rest and the coverage
 // loop parked on its recheck, the state a running process spends its time in.
@@ -2007,16 +1795,12 @@ func TestRunReturnsWithinItsBoundOnceItsContextEnds(t *testing.T) {
 	if got := pendingCount(t, database); got != 0 {
 		t.Fatalf("pending once Run's scan loop rests = %d, want STOP-1 embedded at boot", got)
 	}
-	// The one wait of Run's that holds a timer: the coverage loop's, for its next recheck.
 	armedRecheck(t, fake, booted)
 
 	stop()
 	requireNoTimer(t, fake)
 }
 
-// blockingEmbedder answers the canary at once and holds every other call until its context ends,
-// signalling entered (once, without blocking) when a call starts holding: a scan pass inside its
-// embed, the state a slow model service leaves a running process in.
 type blockingEmbedder struct {
 	bedrockShaped
 	entered chan struct{}
@@ -2080,9 +1864,6 @@ func TestRunReturnsWhenItsContextEndsDuringAStatement(t *testing.T) {
 	if _, err := hold.Exec(ctx, `lock table embeddings in access exclusive mode`); err != nil {
 		t.Fatalf("lock embeddings: %v", err)
 	}
-	// The test's signal earns a scan, which the loop holds to its gap on the queue's clock; the
-	// test moves the clock there, and the scan's claim, its first statement on embeddings, queues
-	// behind the lock.
 	loop.wake()
 	wait := loop.next(t, "the scan loop's wait for the scan the test's signal earns")
 	if !wait.armed {
@@ -2093,7 +1874,6 @@ func TestRunReturnsWhenItsContextEndsDuringAStatement(t *testing.T) {
 
 	stop()
 	requireNoTimer(t, fake)
-	// Run has returned, and the lock is still the test's: its transaction is open until here.
 	if _, err := hold.Exec(ctx, `select 1`); err != nil {
 		t.Fatalf("the transaction that holds embeddings ended before Run returned: %v", err)
 	}
@@ -2102,8 +1882,6 @@ func TestRunReturnsWhenItsContextEndsDuringAStatement(t *testing.T) {
 	}
 }
 
-// closeOnceSettled is a Deps.coverageParked that closes parked the first time the coverage loop
-// settles with nothing owed, and passes over its wait on the embedder's first answer.
 func closeOnceSettled(parked chan struct{}) func(awaitingAnswer bool) {
 	settled := sync.OnceFunc(func() { close(parked) })
 	return func(awaitingAnswer bool) {
@@ -2113,8 +1891,6 @@ func closeOnceSettled(parked chan struct{}) func(awaitingAnswer bool) {
 	}
 }
 
-// runHub runs hub until the test ends, and then waits for its Run to return through the shared
-// wait (testwait.Receive), so a hub that never returns fails the test naming it.
 func runHub(t *testing.T, hub *pglisten.Hub) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -2129,9 +1905,6 @@ func runHub(t *testing.T, hub *pglisten.Hub) {
 	})
 }
 
-// insertCommentWithWindow writes a comment on issueKey and the one window the block-index
-// tick's window arm writes for it (refs.WriteItemWindows), which is what enqueues it now that
-// the comment's own write-time trigger is gone.
 func insertCommentWithWindow(t *testing.T, q querier, issueKey, body string) {
 	t.Helper()
 	var comment string
@@ -2198,8 +1971,6 @@ func TestRunMakesNoStatementOnceItsBootDrainAndPassAreDone(t *testing.T) {
 	parked := make(chan struct{})
 	settle := closeOnceSettled(parked)
 	var idleReports, parkReports atomic.Int64
-	// Each idle report the test takes holds the scan loop until the test closes the report's
-	// channel. Reports before the test asks for them, and after it has its answer, hold nothing.
 	var asking atomic.Bool
 	idles := make(chan chan struct{})
 	answered := make(chan struct{})
@@ -2224,8 +1995,6 @@ func TestRunMakesNoStatementOnceItsBootDrainAndPassAreDone(t *testing.T) {
 			}
 		},
 	})
-	// Registered after the stop of Run, so it runs first: a test that fails while asking lets the
-	// loop go before Run is stopped.
 	t.Cleanup(answer)
 	testwait.Receive(t, "Run's coverage loop to report itself parked", parked)
 	asking.Store(true)
@@ -2239,9 +2008,6 @@ func TestRunMakesNoStatementOnceItsBootDrainAndPassAreDone(t *testing.T) {
 			}
 			close(release)
 		case wait := <-loop.waits:
-			// The pass a signal earns is held to its gap on the queue's clock, which the test moves
-			// there; a rest the loop reported before it took the signal is let on to take it. Before
-			// the move the clock holds the scan loop's timer and the recheck, and no other.
 			if wait.armed {
 				armed := fake.Armed()
 				if len(armed) != 2 || !armed[0].Equal(wait.at) {
@@ -2254,8 +2020,6 @@ func TestRunMakesNoStatementOnceItsBootDrainAndPassAreDone(t *testing.T) {
 		}
 		return len(loop.enqueued), settled
 	})
-	// From its idle report the loop goes on to its rest, which it reports too: no wake waits there
-	// either, and it holds no timer.
 	if rest := loop.next(t, "Run's scan loop to rest after its idle report"); rest.armed {
 		t.Fatalf("after its idle report Run's scan loop armed its timer for %v, want a rest", rest.at)
 	}
@@ -2317,8 +2081,6 @@ func TestAWriteIsEmbeddedOnItsNotification(t *testing.T) {
 		t.Fatalf("pending once the scan loop rests = %d, want NTFY-1 embedded at boot", got)
 	}
 
-	// A pass begins at the moment the queue's clock stands at, and the clock has not moved since
-	// the last one began.
 	lastPass := fake.Now()
 	runHub(t, hub)
 	testwait.Receive(t, "the hub to connect and listen", connected)
@@ -2348,7 +2110,6 @@ func TestAWriteIsEmbeddedOnItsNotification(t *testing.T) {
 		t.Fatalf("pending while the scan the notification earned waits for its moment = %d, want the comment still pending: nothing else scans for it", got)
 	}
 	loop.fire(notified)
-	// The loop reports its next wait only once the pass that timer started has ended.
 	loop.next(t, "the scan loop's next wait, once the scan the notification earned has run")
 	if got := pendingCount(t, database); got != 0 {
 		t.Errorf("pending once the scan the comment's notification earned has run = %d, want the comment embedded by it", got)
@@ -2392,7 +2153,6 @@ func TestAClaimLeftByAnotherProcessIsTakenWhenItLapses(t *testing.T) {
 		returning next_attempt_at`, stagedAhead.Seconds()).Scan(&lapses); err != nil {
 		t.Fatalf("stage the claim's lapse: %v", err)
 	}
-	// As if most of claimWindow had already passed since that claim.
 	const lapsesIn = retryInterval + time.Second
 	fake := clocktest.New(lapses.Add(-lapsesIn))
 	loop := newScanLoop(fake)
@@ -2455,7 +2215,6 @@ func TestScanPassReturnsWhenThePendingRowsFallDue(t *testing.T) {
 	if claimed, _, err := scanPending(ctx, Deps{Store: storetest.SecondProcess(t, database), Embedder: newPlaceEmbedder(configuredIdentity)}); err != nil || len(claimed) != 1 {
 		t.Fatalf("the other process's claim = %v, %v; want DUE-2", claimed, err)
 	}
-	// The other process's claim, held stagedAhead past the database's clock.
 	var lapses time.Time
 	if err := database.Pool.QueryRow(ctx, `
 		update embeddings set next_attempt_at = now() + make_interval(secs => $1) where id = 'DUE-2' returning next_attempt_at
@@ -2513,8 +2272,6 @@ func TestAThrottledScanWaitsAtLeastRetryIntervalBeforeItsNextBatch(t *testing.T)
 		defer close(scanned)
 		scan(ctx, Deps{Store: database, Embedder: embedder, Clock: fake})
 	}()
-	// The call's own bound (embed.Bounded) is armed on the same clock while the call is out, at
-	// callBound; the pause is the other deadline.
 	isPause := func(at time.Time) bool { return !at.Equal(start.Add(callBound)) }
 	paused := testwait.Until(t, "the scan's pause after its throttled batch, armed on the queue's clock", func() ([]time.Time, bool) {
 		armed := fake.Armed()

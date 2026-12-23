@@ -63,8 +63,6 @@ func TestBothIntakesKeepTheirSubscriptions(t *testing.T) {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
 	}
-	// The test ends only once both intakes have stopped, so nothing they started outlives the
-	// test's own cleanups (startIntake's reason).
 	t.Cleanup(func() {
 		cancel()
 		testwait.Returns(t, "the intakes' stop to return once ctx ended", stop)
@@ -96,8 +94,6 @@ func TestBothIntakesKeepTheirSubscriptions(t *testing.T) {
 	}, func() string {
 		return "the intakes' durables are not both push-bound: " + consumers()
 	})
-	// The row's tuning holds production's values, which the delivery durable the intake created
-	// carries: an ack wait of maxAckPending message timeouts plus a minute, and that maxAckPending.
 	delivery, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 	if err != nil {
 		t.Fatalf("read the delivery durable: %v", err)
@@ -108,8 +104,6 @@ func TestBothIntakesKeepTheirSubscriptions(t *testing.T) {
 	if got := delivery.Config.MaxAckPending; got != intakeMaxAckPending {
 		t.Errorf("the delivery durable the intakes created has max_ack_pending %d, want %d: production's tuning", got, intakeMaxAckPending)
 	}
-	// A flush orders each client's SUB and UNSUB on the server, but PushBound can still lag
-	// those changes. Read the server's subscription list directly after both flushes.
 	requireSubscriptions := func(when string) {
 		t.Helper()
 		for i, client := range clients {
@@ -130,9 +124,6 @@ func TestBothIntakesKeepTheirSubscriptions(t *testing.T) {
 	}
 	requireSubscriptions("once both intakes had bound")
 
-	// A pull request the intake handles records the event's time (deliver), and a job of a tracked
-	// deploy run has the job intake read the run's jobs from GitHub once the burst goes quiet: the
-	// read is armed jobQuiet past the event on the intakes' clock, which the row moves there.
 	publishPullRequestEnvelope(t, publisher, "acme", "widgets", 7, map[string]string{
 		"kind": "pr", "action": "opened", "repo": "acme/widgets", "number": "7", "author": "octocat",
 	})
@@ -152,8 +143,6 @@ func TestBothIntakesKeepTheirSubscriptions(t *testing.T) {
 	waitFor(t, func() bool { return fake.calls.Load() == 1 }, func() string {
 		return fmt.Sprintf("the job intake read the run's jobs %d times, want 1: %s", fake.calls.Load(), consumers())
 	})
-	// The delivery durable also sees the job envelope. Wait through the last publish, which
-	// its consumer's counts can miss until the server applies that publish's signal.
 	awaitAcknowledged(t, publisher)
 	waitFor(t, func() bool {
 		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchJobDurable)
@@ -163,7 +152,6 @@ func TestBothIntakesKeepTheirSubscriptions(t *testing.T) {
 	})
 	requireSubscriptions("after both durables' messages were handled")
 
-	// stop waits for both intakes, which stop once ctx is cancelled, and closes both clients.
 	cancel()
 	testwait.Returns(t, "the intakes' stop to return once ctx ended", stop)
 	for i, client := range clients {
@@ -195,8 +183,6 @@ func TestStartIntakesCreatesTheDeliveryDurableByProductionsTuning(t *testing.T) 
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
 	}
-	// The test ends only once both intakes have stopped, so nothing they started outlives the
-	// test's own cleanups.
 	t.Cleanup(func() {
 		cancel()
 		testwait.Returns(t, "the intakes' stop to return once ctx ended", stop)
@@ -237,10 +223,6 @@ func TestStartIntakesCreatesTheDeliveryDurableByProductionsTuning(t *testing.T) 
 // ended by that bound, not by its release.
 func TestAMessageInItsHandlerAtShutdownIsAcknowledged(t *testing.T) {
 	t.Parallel()
-	// The row requires that no component logged a line about an acknowledgement: both intakes, the
-	// duty leases and holds they take, and every NATS client take the test's logger. The store and
-	// GitHub's client write to the default logger, which this parallel row does not read, and no line
-	// of theirs names an acknowledgement (a read of their slog calls finds none).
 	logs, logger := captureTestLogs(t)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
@@ -256,13 +238,9 @@ func TestAMessageInItsHandlerAtShutdownIsAcknowledged(t *testing.T) {
 	})
 	github := fake.newHoldingClient()
 	release := sync.OnceFunc(func() { close(held) })
-	// Registered after the fake's server, so it runs first: the server's Close waits for the
-	// handler it holds.
 	t.Cleanup(release)
 
 	runCtx, cancel := context.WithCancel(ctx)
-	// startIntakes rather than StartIntakes, whose intakes log to the default: the test's tuning
-	// holds production's values and clock and the test's logger.
 	stop, err := startIntakes(runCtx, tuningFor(t), func(string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithLogger(logger))
 	}, pool, deliveryTestIntakeLeases(t, pool), github, events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
@@ -289,8 +267,6 @@ func TestAMessageInItsHandlerAtShutdownIsAcknowledged(t *testing.T) {
 	})
 	testwait.Receive(t, "the intake to fetch the merged pull request", entered)
 	cancel()
-	// The intake stops delivering as ctx ends: the durable loses its subscriber at once, while the
-	// message in its handler is still running.
 	waitFor(t, func() bool {
 		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 		return err == nil && !info.PushBound
@@ -298,7 +274,6 @@ func TestAMessageInItsHandlerAtShutdownIsAcknowledged(t *testing.T) {
 		return "the intake's durable kept its subscriber after ctx was cancelled: " + consumer()
 	})
 	release()
-	// deliver logs an acknowledgement that failed, and the negative acknowledgement after it.
 	failedAcks := func() []map[string]any {
 		var failed []map[string]any
 		for _, record := range logs() {
@@ -333,11 +308,7 @@ func TestAHandlerTheStopGivesUpIsRedeliveredAtOnce(t *testing.T) {
 	t.Parallel()
 	logs := captureIntakeLogs(t)
 	tuning := tuningFor(t)
-	// A budget other than production's intakeStopBudget, so the deadlines read below are the
-	// tuning's.
 	tuning.stopBudget = time.Second
-	// The message given back is what the next process must redo at once, so the server's own
-	// redelivery at the ack wait never comes inside the run (ackWaitPastTheRun).
 	ackWaitPastTheRun(t)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
@@ -361,9 +332,6 @@ func TestAHandlerTheStopGivesUpIsRedeliveredAtOnce(t *testing.T) {
 		cancel()
 		testwait.Returns(t, "the intakes' stop to return once ctx ended", stop)
 	})
-	// After the fake's server and the stop above, so it runs before both: a row that fails while
-	// the handler is held has its stop find the fetch let go, rather than wait for it on stopClock,
-	// which nothing moves once the row has ended.
 	t.Cleanup(held.release)
 	awaitBoundDurable(t, publisher)
 	publishPullRequestEnvelope(t, publisher, "acme", "widgets", 1, mergedPullRequest(1))
@@ -376,9 +344,6 @@ func TestAHandlerTheStopGivesUpIsRedeliveredAtOnce(t *testing.T) {
 		defer close(stopped)
 		stop()
 	}()
-	// One stop deadline per intake, each armed as ctx ended, the tuning's budget from then, and no
-	// third: the reading the wait ends on holds exactly two there. The same clock also holds the
-	// held handler's own deadline (Intake.deliver), six hours out (ackWaitPastTheRun).
 	stopDeadline := signalled.Add(tuning.stopBudget)
 	armed := stopClock.AwaitArmedCountAt(t, "the two intakes' stop deadlines, armed as ctx ended", stopDeadline, 2)
 	if at := len(slices.DeleteFunc(slices.Clone(armed), func(deadline time.Time) bool { return !deadline.Equal(stopDeadline) })); at != 2 {
@@ -389,7 +354,6 @@ func TestAHandlerTheStopGivesUpIsRedeliveredAtOnce(t *testing.T) {
 	if !loggedMessage(logs(), "dispatch delivery: the intake stopped before the event's handling finished; handing it back") {
 		t.Fatalf("the stop returned without saying it gave the held handler up; the messages logged were %q", loggedMessages(logs()))
 	}
-	// The fake records the end once it sees the request cancelled, a moment after the client did.
 	waitFor(t, func() bool { return slices.Equal(held.of("1"), []string{"start 1", "end 1"}) }, func() string {
 		return fmt.Sprintf("pull request 1's events once stop returned = %q, want the held fetch given up", held.of("1"))
 	})
@@ -483,8 +447,6 @@ func TestIntakesWithoutTheAppConnectNothing(t *testing.T) {
 // error with neither intake started and the intake's client closed, so no durable is bound.
 func TestIntakesWhoseSecondConnectFailsStartNeither(t *testing.T) {
 	t.Parallel()
-	// A real pool rather than none: the intakes' settings cache reads delivery_settings through
-	// it, and their reservations of its lease pool are what they take their holds on.
 	pool, _ := deliveryTestPool(t)
 	publisher := intakeTestClient(t)
 	natsURL := testnats.URL(t)
@@ -556,8 +518,6 @@ func TestTwoIntakesOnOneClientRefuseTheSecondBind(t *testing.T) {
 	intake := newIntake(tuningFor(t), shared, pool, dayLongHoldRows{leases}, github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	intake.clock, intake.holdClock = stopClock, holdClock
 	stop := runIntake(t, intake)
-	// Registered after runIntake's, so it runs first: the take-over the loop began again after the
-	// one the row gave up holds Run until it gives up too.
 	t.Cleanup(func() {
 		stopped := make(chan struct{})
 		go func() {
@@ -570,10 +530,6 @@ func TestTwoIntakesOnOneClientRefuseTheSecondBind(t *testing.T) {
 	})
 	holdClock.AwaitArmedAt(t, "the delivery intake's take-over bound, takeOverFinishWithin past its start", start.Add(takeOverFinishWithin))
 	holdClock.Set(start.Add(takeOverFinishWithin))
-	// The move ends the take-over at its bound, and the loop begins it again at once (its tick came
-	// due during the move), with a bound takeOverFinishWithin past then. The cleanup's move ends that
-	// one, so it waits here for the bound to be armed: a move made before the take-over armed it would
-	// push the bound past anything the cleanup reaches.
 	holdClock.AwaitArmedAt(t, "the delivery intake's next take-over bound, takeOverFinishWithin past the first one's", start.Add(2*takeOverFinishWithin))
 	var refusal map[string]any
 	waitFor(t, func() bool {
@@ -604,7 +560,6 @@ func TestTwoIntakesOnOneClientRefuseTheSecondBind(t *testing.T) {
 	if subs := testnats.Subscriptions(t, conn, job.Config.DeliverSubject); len(subs) != 1 {
 		t.Fatalf("the job intake's durable has %d subscribers after the refused bind, want 1: %v", len(subs), subs)
 	}
-	// The refusal can leave the delivery durable absent, in which case it has no subscriber.
 	delivery, err := shared.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 	switch {
 	case errors.Is(err, natsgo.ErrConsumerNotFound):

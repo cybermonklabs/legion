@@ -22,8 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// accountToken is a compact token whose payload carries exp, signed by nobody: the client reads
-// the expiry a projected token states and nothing else of it, and the listener is what verifies it.
 func accountToken(t *testing.T, subject string, exp time.Time) string {
 	t.Helper()
 	encode := func(value any) string {
@@ -37,8 +35,6 @@ func accountToken(t *testing.T, subject string, exp time.Time) string {
 		encode(map[string]any{"sub": subject, "exp": exp.Unix()}) + ".c2lnbmF0dXJl"
 }
 
-// writeAccountToken writes token into path as the kubelet writes a projected token: the whole
-// file replaced at once, a trailing newline after it (replaceAccountToken).
 func writeAccountToken(t *testing.T, path, token string) {
 	t.Helper()
 	if err := replaceAccountToken(path, token); err != nil {
@@ -46,8 +42,6 @@ func writeAccountToken(t *testing.T, path, token string) {
 	}
 }
 
-// replaceAccountToken is writeAccountToken's write, for a caller off the test's goroutine (a
-// stand-in's hook), which reports a failure with t.Error rather than end a goroutine it does not own.
 func replaceAccountToken(path, token string) error {
 	next := path + ".next"
 	if err := os.WriteFile(next, []byte(token+"\n"), 0o600); err != nil {
@@ -59,14 +53,8 @@ func replaceAccountToken(path, token string) error {
 	return nil
 }
 
-// testAccountToken is what sendIdentity's file holds: no compact JWT, so the client presents it as
-// it is (accountTokenFromFile), and a stand-in that checks a send's bearer checks it against this.
 const testAccountToken = "dispatch-test-account-token"
 
-// sendIdentity is the identity a test whose subject is not Dispatch's identity gives a client it
-// sends on: Send refuses every send of a client that presents none (ErrNoListenerIdentity), so such
-// a client names a file holding testAccountToken (WithAccountTokenFile), which a stand-in listener
-// that checks no bearer takes like any other.
 func sendIdentity(t *testing.T) Option {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "listener-account-token")
@@ -74,8 +62,6 @@ func sendIdentity(t *testing.T) Option {
 	return WithAccountTokenFile(path)
 }
 
-// authorizations is a listener stand-in that records the Authorization of every send it is made
-// and answers each as a send the stream stored.
 type authorizations struct {
 	mu   sync.Mutex
 	seen []string
@@ -205,22 +191,12 @@ func TestASendForARoleIsMadeOnlyOnDispatchsOwnIdentity(t *testing.T) {
 	}
 }
 
-// refusedSendLine is the Error line a client with no identity writes for each send it refuses
-// (Send).
 const refusedSendLine = "dispatch: a send is refused: this Dispatch presents no identity to the Envoy listener"
 
-// sharedTokenLine is the WARN line a call that is no send writes when the listener did not take
-// Dispatch's identity token on two tries and the client makes the call again on the shared token
-// (do).
 const sharedTokenLine = "dispatch: the Envoy listener did not take Dispatch's identity token on two tries, so the call is made again on the shared token"
 
-// identityRefusedLine is the Error line a call writes when the listener did not take Dispatch's
-// identity token on two tries and the call is made on no other credential: every send, and every
-// call of a client that holds no shared token (do).
 const identityRefusedLine = "dispatch: the Envoy listener did not take Dispatch's identity token on two tries, so the call is not made on any other credential"
 
-// logLines counts the JSON log lines in logs at level whose msg is msg and whose fields include
-// each of fields.
 func logLines(logs *logtest.Buffer, level, msg string, fields map[string]any) int {
 	count := 0
 	for line := range strings.SplitSeq(strings.TrimSpace(logs.String()), "\n") {
@@ -257,14 +233,10 @@ func TestASendTheListenerKeptForTheRoleNamesTheKeptCopy(t *testing.T) {
 	}
 }
 
-// identityStand is a listener stand-in that answers 401 to every bearer but the ones it takes,
-// and records each call's route, Authorization and role mark. A call it takes it answers as a
-// send the stream stored, or, for a read (a GET), with the registry's record of s1.
 type identityStand struct {
-	mu    sync.Mutex
-	takes map[string]bool
-	calls []identityCall
-	// before, when set, runs on each call before it is answered, with the call's number from 1.
+	mu     sync.Mutex
+	takes  map[string]bool
+	calls  []identityCall
 	before func(n int)
 }
 
@@ -330,7 +302,6 @@ func TestACallTheListenerRefusesOnTheAccountTokenIsMadeAgainOnAFreshToken(t *tes
 		stand.mu.Lock()
 		stand.takes["Bearer "+rotated] = true
 		stand.before = func(n int) {
-			// The hook runs on the stand's server goroutine.
 			if n == 1 {
 				if err := replaceAccountToken(path, rotated); err != nil {
 					t.Error(err)
@@ -467,7 +438,7 @@ func TestEverySendIsMadeOnDispatchsIdentityAlone(t *testing.T) {
 	client := New(listener.URL, WithAccountTokenFile(path), WithToken("shared"), loggingTo(&logs))
 
 	t.Run("a send whose identity token the listener refuses on two tries ends with that refusal, and none is made on the shared token", func(t *testing.T) {
-		stand.taken() // Each row reads its own calls alone, whatever a row before it left.
+		stand.taken()
 		_, err := client.Send(context.Background(), unmarked)
 		if !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrNoListenerIdentity) || !strings.Contains(err.Error(), "unauthorized") {
 			t.Fatalf("a send with no role refused on the identity token on two tries = %v, want the listener's 401 as ErrUnavailable", err)
@@ -504,7 +475,7 @@ func TestEverySendIsMadeOnDispatchsIdentityAlone(t *testing.T) {
 	})
 
 	t.Run("control: the same client's read is made on the shared token after its two refused tries", func(t *testing.T) {
-		stand.taken() // Each row reads its own calls alone, whatever a row before it left.
+		stand.taken()
 		if _, err := client.Session(context.Background(), "s1"); err != nil {
 			t.Fatalf("a read refused on the identity token, with the shared token held: %v", err)
 		}
@@ -519,9 +490,6 @@ func TestEverySendIsMadeOnDispatchsIdentityAlone(t *testing.T) {
 	})
 }
 
-// writeFailingTransport answers the first round trip 401, as a listener refusing the account token
-// does, and fails every later one before it writes anything, with a timeout: a second try that
-// never reached the listener.
 type writeFailingTransport struct {
 	calls atomic.Int32
 }

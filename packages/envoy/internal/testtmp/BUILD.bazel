@@ -18,9 +18,6 @@ go_test(
     embed = [":testtmp"],
 )
 
-# The envoy module's test files, the infra module's among them (bazel/tree_files.bzl): the
-# placement check's walk reads each *_test.go file under packages/envoy and no other file, so an
-# edit to any other file of the module leaves testtmp_test cached.
 # keep
 tree_files(
     name = "envoy_test_files",

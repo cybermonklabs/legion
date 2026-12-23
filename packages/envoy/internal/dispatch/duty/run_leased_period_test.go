@@ -12,13 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
-// periodGate is Exclusive's shape over the record duty_passes holds, kept in memory: a tick runs
-// its pass unless the period it was due in is the one the last pass served, which is
-// periodServed's rule, and the period a tick falls in is the product's own boundary
-// (duty.PeriodBoundary of its due time). Every tick of a RunLeased loop carries that loop's
-// interval as its period, so the scale a record was made on never differs from the scale it is
-// read on here, and the comparison is the boundary alone. The lease is never held elsewhere -
-// one loop, one process - and the pass is recorded once it has returned, as Exclusive records it.
 type periodGate struct {
 	mu     sync.Mutex
 	served []time.Time
@@ -39,7 +32,6 @@ func (g *periodGate) exclusive(ctx context.Context, _ *slog.Logger, _ duty.Lease
 	return true
 }
 
-// periods is the period every pass so far served, in order.
 func (g *periodGate) periods() []time.Time {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -84,16 +76,9 @@ func TestRunLeasedServesEveryPeriodOfALoneLoopWhosePassesTakeTime(t *testing.T) 
 		go func() {
 			defer close(done)
 			duty.RunLeasedUnderGate(ctx, name, interval, duty.TickAtStart, gate.exclusive, func(ctx context.Context) {
-				// The pass's work is passTime on the clock the loop's ticker reads (clock.Real, which
-				// in the bubble is the bubble's clock): a span that is the row's subject, not a wait
-				// for a fact. It ends early only with ctx, which the cancel below ends while no pass
-				// runs.
 				_ = clock.Real().Sleep(ctx, passTime)
 			})
 		}()
-		// The tick at start serves the first period and the ticker's ticks the rest, so the loop
-		// has run through every one of them half an interval past the last tick - a moment at
-		// which no tick is due, so the cancel races nothing.
 		synctest.Sleep((periods-1)*interval + interval/2)
 		stop(t, "RunLeasedUnderGate", cancel, done)
 

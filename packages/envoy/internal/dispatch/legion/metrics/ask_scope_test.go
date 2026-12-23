@@ -18,8 +18,6 @@ func TestAnAskCountsOnlyForTheIssueItWasOpenedOn(t *testing.T) {
 		worked("architect", hour(0)).
 		worked("planner", hour(1)).
 		closedAt(hour(6))
-	// Two children of one tree, each worked by its own implementer over the same hours, so a
-	// turn credited tree-wide lands on both.
 	asked := newIssue("INFRA-2").under("INFRA-1").
 		worked("implementer", hour(0)).
 		closedAt(hour(6)).
@@ -54,7 +52,6 @@ func TestAReAdmissionDoesNotReopenTheDesignPhase(t *testing.T) {
 		worked("planner", hour(1)).
 		worked("implementer", hour(2)).
 		closedAt(hour(7)).
-		// Admitted out of the queue, parked mid-implementing, then admitted again.
 		statusAt(hour(0), "in_progress").
 		statusAt(hour(3), "backlog").
 		statusAt(hour(5), "in_progress").
@@ -62,8 +59,6 @@ func TestAReAdmissionDoesNotReopenTheDesignPhase(t *testing.T) {
 
 	w := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll)
 
-	// Work time is the five hours outside the park: design 0-1, planning 1-2, implementing 2-3
-	// and 5-7.
 	if got := barOf(t, w, "architect").Hours; got != 1 {
 		t.Errorf("the architect bar = %g h, want 1: design runs from the architect's first event to the first planner event, and the re-admission at hour 5 reopens nothing",
 			got)

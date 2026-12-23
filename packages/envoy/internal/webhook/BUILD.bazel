@@ -81,7 +81,6 @@ go_test(
     ],
 )
 
-# The nested models command validates this path in the committed manifest.
 # keep
 exports_files(
     ["github.go"],

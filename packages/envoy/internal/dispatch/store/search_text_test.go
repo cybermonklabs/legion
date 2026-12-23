@@ -11,8 +11,6 @@ import (
 	"github.com/jackc/pgerrcode"
 )
 
-// seedSearchDocument makes a project, an issue and a document artifact to hang versions on, and
-// returns the artifact id.
 func seedSearchDocument(t *testing.T, ctx context.Context, store *Store) string {
 	t.Helper()
 	var artifactID string
@@ -40,8 +38,6 @@ func TestSearchIndexesAPathologicalBodyInBoundedTime(t *testing.T) {
 	for number, shape := range []string{"a_", "1_", "a-b_", "1.2_", "a_1_"} {
 		body := strings.Repeat(shape, (1<<20)/len(shape))
 		started := time.Now()
-		// The insert runs in its own transaction so a statement_timeout bounds it; the rollback
-		// releases the connection whatever happened, since Pool.Close waits for every connection.
 		err := func() error {
 			tx, err := store.Pool.Begin(ctx)
 			if err != nil {
@@ -140,8 +136,6 @@ func TestSearchTextKeepsEveryLexeme(t *testing.T) {
 		t.Errorf("corpus is missing PostgreSQL token types: %q", missing)
 	}
 
-	// A pathological body the function breaks, small enough for the raw parse to finish; an empty
-	// text (a binary artifact version's, after its coalesce); and snake-case identifiers.
 	same("x_ run", strings.Repeat("x_", 5000))
 	same("empty", "")
 	same("snake runs", strings.Repeat("alpha_beta_gamma_delta_epsilon_zeta_eta_theta_iota_kappa_lambda_mu_nu_xi_omicron_pi_rho_sigma_tau ", 50))

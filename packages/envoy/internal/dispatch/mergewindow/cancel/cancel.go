@@ -128,20 +128,13 @@ type DB interface {
 
 // Delivery is one merge-group event of one entry, as the intake hands it to RecordEvent.
 type Delivery struct {
-	// Key is the envelope's dedupe_key, which a repeated delivery of the same webhook carries
-	// again; never its event_id, which each publish generates anew.
-	Key string
-	// GUID is the envelope's source_event_id, GitHub's delivery GUID.
-	GUID string
-	// Repo and Workflow are the entry's.
-	Repo, Workflow string
-	Action         Action
-	// HeadRef, HeadSHA, BaseRef and BaseSHA are the merge group's, as the payload names them.
+	Key                                string
+	GUID                               string
+	Repo, Workflow                     string
+	Action                             Action
 	HeadRef, HeadSHA, BaseRef, BaseSHA string
-	// Reason is GitHub's reason for a destroyed group, "" where the payload carries none.
-	Reason string
-	// IssuedAt is when the listener made the envelope.
-	IssuedAt time.Time
+	Reason                             string
+	IssuedAt                           time.Time
 }
 
 // Recorded is what RecordEvent did with a delivery.
@@ -180,35 +173,27 @@ type RefSnapshot struct {
 
 // Event is one row of merge_group_cancel_events.
 type Event struct {
-	ID          int64
-	DeliveryKey string
-	GUID        string
-	Repo        string
-	Workflow    string
-	Action      Action
-	HeadRef     string
-	HeadSHA     string
-	BaseRef     string
-	BaseSHA     string
-	// Reason is "" where the delivery carried none.
-	Reason     string
-	IssuedAt   time.Time
-	ReceivedAt time.Time
-	NextDueAt  time.Time
-	// First and Second are the persisted reads of the branch and its base, nil until persisted.
-	First, Second *RefSnapshot
-	// Owner is the token of the pass that holds the event, "" while none does; ClaimExpiresAt and
-	// RequestDeadline are zero then.
+	ID              int64
+	DeliveryKey     string
+	GUID            string
+	Repo            string
+	Workflow        string
+	Action          Action
+	HeadRef         string
+	HeadSHA         string
+	BaseRef         string
+	BaseSHA         string
+	Reason          string
+	IssuedAt        time.Time
+	ReceivedAt      time.Time
+	NextDueAt       time.Time
+	First, Second   *RefSnapshot
 	Owner           string
 	ClaimExpiresAt  time.Time
 	RequestDeadline time.Time
-	// WaitingWorker is the worker whose pass left the event waiting for NextDueAt under Owner's
-	// hold (Wait), which takes it back then (Claim); "" while a pass works the event, and while
-	// none holds it.
-	WaitingWorker string
-	// DecidedAt is zero and Outcome "" while the event is open.
-	DecidedAt time.Time
-	Outcome   Outcome
+	WaitingWorker   string
+	DecidedAt       time.Time
+	Outcome         Outcome
 }
 
 // Claimed is the event a claim took, held under its Owner, and the token of the pass whose claim
@@ -229,18 +214,14 @@ type Progress struct {
 
 // Call is one row of merge_group_cancel_calls: the force-cancel of a run.
 type Call struct {
-	Repo  string
-	RunID int64
-	// GUID is the delivery GUID of the event whose pass asked last.
-	GUID  string
-	State CallState
-	// Owner is the owner token of the pass that asked last, at AttemptedAt.
+	Repo        string
+	RunID       int64
+	GUID        string
+	State       CallState
 	Owner       string
 	AttemptedAt time.Time
-	// Status is GitHub's answer while State is CallAnswered, and 0 otherwise.
-	Status int
-	// AnsweredAt is when the answer, or the lack of one, was recorded; zero while none was.
-	AnsweredAt time.Time
+	Status      int
+	AnsweredAt  time.Time
 }
 
 // Accepted reports whether GitHub accepted the force-cancel (acceptedStatus). An accepted call is
@@ -249,8 +230,6 @@ func (c Call) Accepted() bool {
 	return c.State == CallAnswered && acceptedStatus(c.Status)
 }
 
-// acceptedStatus reports whether a force-cancel's answer is GitHub's acceptance: 202, or 409 for a
-// run it had already finished or was cancelling.
 func acceptedStatus(status int) bool {
 	return status == http.StatusAccepted || status == http.StatusConflict
 }

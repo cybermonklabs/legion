@@ -49,7 +49,6 @@ func TestThePreviousBuildReadsAStoreHoldingReferencesPublished(t *testing.T) {
 	if err := tx.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	// The previous build alone serves this store, including the event relay and keyword fill.
 	testwait.Until(t, "the previous build's global log to read the committed publication", func() ([]model.Event, bool) {
 		body := previous.call(t, http.MethodGet, "/api/v1/events/log?after="+strconv.FormatInt(publication.ID-1, 10), "", http.StatusOK)
 		var rows []model.Event

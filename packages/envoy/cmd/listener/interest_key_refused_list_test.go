@@ -70,7 +70,6 @@ func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T
 		t.Fatalf("open the interest registry: %v", err)
 	}
 	t.Cleanup(registry.StopWatch)
-	// All four registrations are fresh at the same instant on the registry's clock.
 	fresh := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
 	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(fresh.Now))
 	if err != nil {
@@ -91,9 +90,6 @@ func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T
 		t.Fatalf("wait for the interest and role claim caches: %v", err)
 	}
 
-	// The keys this listener refuses to write go in as an earlier listener or another writer put
-	// them: the legacy ids through nats.go's own KV put, and `ses:bad`, which nats.go refuses as a
-	// key, as a publish to the bucket's subject.
 	raw, err := client.JS().KeyValue(bus.SessionBucket)
 	if err != nil {
 		t.Fatalf("open the session bucket: %v", err)
@@ -120,8 +116,6 @@ func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T
 			return err, err == nil
 		})
 	}
-	// The listing answers the refilling 503 until the session copy has completed a read of its
-	// bucket, whatever the copy already holds.
 	if err := sessions.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("wait for the session cache: %v", err)
 	}
@@ -170,8 +164,6 @@ func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T
 		t.Fatalf("GET /v1/sessions logged %d WARN lines %v, want none: the listing joins the interest copy and reads no key of the bucket, so a refused id gives it nothing to report", len(warned), warned)
 	}
 
-	// GET /v1/registry/<session_id> answers each live session the interest bucket refuses as the list
-	// shows it, and logs it once.
 	for _, id := range []string{unreadableLegacy, invalidKey} {
 		t.Run("registry/"+id[:min(len(id), 8)], func(t *testing.T) {
 			before := len(logs.String())
@@ -196,8 +188,6 @@ func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T
 		})
 	}
 
-	// Dispatch's envoy client reads a 413 or 400 from that route as a session that cannot exist
-	// (envoy.ErrNotFound), so it is asked through the real route too: it must find each session.
 	mux := http.NewServeMux()
 	registerV1Routes(mux, state, "test-machine", logging.New("test"))
 	server := httptest.NewServer(mux)

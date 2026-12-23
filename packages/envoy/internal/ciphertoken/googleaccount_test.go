@@ -23,11 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/googleidentity"
 )
 
-// metadataAudience is the broker audience these reads ask the metadata server to mint for.
 const metadataAudience = "https://broker.test"
 
-// stubMetadata stands up a metadata server at the host GCE_METADATA_HOST names, answering
-// handler, and returns how many requests it was asked.
 func stubMetadata(t *testing.T, handler http.HandlerFunc) *atomic.Int64 {
 	t.Helper()
 	var asked atomic.Int64
@@ -96,9 +93,6 @@ func TestGoogleAccountSharesOneMetadataReadBetweenConcurrentReaders(t *testing.T
 			_, errs[i] = account.Read()
 		}()
 	}
-	// The whole point is what the readers behind the first one do, so the stub is held until
-	// every reader has been scheduled and given a moment to reach the read; nothing a reader
-	// blocked inside the shared read is observable from here.
 	started.Wait()
 	time.Sleep(50 * time.Millisecond)
 	close(release)
@@ -120,23 +114,16 @@ func TestGoogleAccountSharesOneMetadataReadBetweenConcurrentReaders(t *testing.T
 	}
 }
 
-// judgeAccount is the service account the mint tests name, a placeholder of the form
-// secrets.ValidServiceAccountEmail takes, and gatewayAudience the audience its token is minted
-// for, as the broker's judge mints one for its model gateway.
 const (
 	judgeAccount    = "judge-model@example-project.iam.gserviceaccount.com"
 	gatewayAudience = "https://gateway.example"
 )
 
-// mintPath is the generateIdToken route a mint of judgeAccount's token calls, and mintPrefix how
-// every failed one opens: the account and the audience first, since the judge writes the error
-// into the audit row a person reads.
 const (
 	mintPath   = "/v1/projects/-/serviceAccounts/" + judgeAccount + ":generateIdToken"
 	mintPrefix = "brokertoken: mint the Google identity token of " + judgeAccount + " for " + gatewayAudience + " at IAM Service Account Credentials: "
 )
 
-// mintingAccount is a reader of judgeAccount's identity token for gatewayAudience, minted at iam.
 func mintingAccount(iam *ciphertokentest.IAMStand) *ciphertoken.GoogleAccount {
 	account := ciphertoken.NewGoogleAccount(gatewayAudience)
 	account.ServiceAccount = judgeAccount
@@ -259,8 +246,6 @@ func TestGoogleAccountWithAServiceAccountSharesOneMintAmongConcurrentReaders(t *
 func TestGoogleAccountWithARefusedMintIsAnErrorAndNoFallback(t *testing.T) {
 	metadata := ciphertokentest.NewMetadataStand(t)
 	iam := ciphertokentest.NewIAMStand(t)
-	// Google's refusal of a caller without roles/iam.serviceAccountOpenIdTokenCreator, and a
-	// marker that only a body read past the cut would carry.
 	const refusal = `{"error":{"code":403,"message":"Permission 'iam.serviceAccounts.getOpenIdToken' denied on resource (or it may not exist).","status":"PERMISSION_DENIED"}}`
 	iam.AnswersStatus(http.StatusForbidden, refusal+strings.Repeat(" ", 512)+"past-the-cut")
 	account := mintingAccount(iam)

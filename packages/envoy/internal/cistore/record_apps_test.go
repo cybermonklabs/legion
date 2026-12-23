@@ -33,26 +33,18 @@ func TestMergeStatesFoldsRunsWithoutCloningEachInputMap(t *testing.T) {
 	}
 }
 
-// appsCIOK is the check the rules here pin to an App. appsActions is GitHub Actions' App id, the
-// App a base branch's rules name for ci-ok, and appsOther another App that posts a run of the same
-// name.
 const (
 	appsCIOK    = "ci-ok"
 	appsActions = "15368"
 	appsOther   = "5341240"
 )
 
-// appsRun is a run of ci-ok on recordRunsHead posted by app. Its times fall after
-// contracts.CIOKEvidenceEnd, so no run here is one of ci-ok's from before that end
-// (Check.BeforeCIOKEnd).
 func appsRun(id uint64, app, status, conclusion, observedAt string) contracts.CIObservation {
 	run := recordRunsCheck(appsCIOK, id, status, conclusion, observedAt)
 	run.AppID = app
 	return run
 }
 
-// settledRunsByApp is the check_runs_by_app of st's settlement (SummaryOf) as its payload carries
-// it, nil where the payload leaves the field out.
 func settledRunsByApp(t *testing.T, st State) []CheckRunRef {
 	t.Helper()
 	raw, err := json.Marshal(SummaryOf(st))
@@ -157,7 +149,6 @@ func TestARecordOfTheReleaseBeforeReadsByItsChecksAlone(t *testing.T) {
 		t.Fatalf("the release before reads the record's checks as %+v, want ci-ok once, by run 200", before.Checks)
 	}
 
-	// The release before writes the record again: every field it knows, and none it does not.
 	var wire map[string]json.RawMessage
 	if err := json.Unmarshal(entry.Value(), &wire); err != nil {
 		t.Fatalf("decode the record: %v", err)

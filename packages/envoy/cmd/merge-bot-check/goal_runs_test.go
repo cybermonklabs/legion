@@ -236,13 +236,6 @@ func TestGoalWaitHoldsAResetAlreadyPastASecond(t *testing.T) {
 	}
 }
 
-// goalSearchBudget stands in for GitHub's search budget, which every session on the identity
-// shares: left calls until reset, and then 30 a minute. serve sends the rate headers GitHub sends
-// on a search (X-RateLimit-Resource search, a limit of 30, the calls left and the reset) and
-// refuses a search with none left 403, or status where set, as GitHub does, counting it. take,
-// when set, is another session that takes every call left after the next search. late is how long
-// after the reset it names, a whole second, the budget really resets: GitHub names it in whole
-// seconds of its own clock.
 type goalSearchBudget struct {
 	mu      sync.Mutex
 	left    int
@@ -259,7 +252,6 @@ func (b *goalSearchBudget) set(left int, reset time.Time, take bool) {
 	b.left, b.reset, b.take, b.refused = left, reset, take, 0
 }
 
-// fresh is a new minute of the budget, its 30 calls all left.
 func (b *goalSearchBudget) fresh() { b.set(30, time.Now().Add(time.Minute), false) }
 
 func (b *goalSearchBudget) refusals() int {
@@ -268,8 +260,6 @@ func (b *goalSearchBudget) refusals() int {
 	return b.refused
 }
 
-// serve sends one search's rate headers, and its refusal where no call is left; it reports
-// whether the search is answered.
 func (b *goalSearchBudget) serve(w http.ResponseWriter) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -305,7 +295,6 @@ func (b *goalSearchBudget) serve(w http.ResponseWriter) bool {
 func TestGoalBudgetNotesOnlyTheCoreBudget(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// /<resource>/<calls left>; the resource "none" sends no X-RateLimit-Resource.
 		resource, left, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 		if resource != "none" {
 			w.Header().Set("X-RateLimit-Resource", resource)
@@ -538,12 +527,8 @@ func TestGoalBudgetHoldEndsWithItsContext(t *testing.T) {
 	}
 }
 
-// goalTokenValue matches a token goalTokenScript prints, so a test can show no output or record
-// holds one.
 var goalTokenValue = regexp.MustCompile(`token-[0-9]`)
 
-// goalTokenScript writes a token command into a temporary directory: each run prints token-N, N
-// one more than the run before, which runs reads back.
 func goalTokenScript(t *testing.T) (command string, runs func() int) {
 	t.Helper()
 	dir := t.TempDir()
@@ -567,14 +552,12 @@ func goalTokenScript(t *testing.T) (command string, runs func() int) {
 func TestGoalTokenCommandRenewsTheToken(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		reads int
-		// answer is the status and the calls left of the nth request, from 1, which carried token.
+		name   string
+		reads  int
 		answer func(n int, token string) (int, string)
-		// aged takes the token to its renewal time after the first read.
-		aged bool
-		sent []string
-		err  string
+		aged   bool
+		sent   []string
+		err    string
 	}{
 		{"its renewal time", 2, func(int, string) (int, string) { return http.StatusOK, "14000" }, true, []string{"token-1", "token-2"}, ""},
 		{"a hold", 2, func(n int, _ string) (int, string) {

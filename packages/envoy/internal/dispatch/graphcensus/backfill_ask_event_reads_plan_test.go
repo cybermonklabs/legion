@@ -14,26 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// askPlanFiller is how many events of dispatch-seed's filler types seedAskEventPlan writes before
-// any event of an ask, as the seed writes its 841,064 filler events before its asks' opening events
-// and its answers after them.
 const askPlanFiller = 20000
 
-// askPayloadIndex is the index each ask's events are read through: events_ask_payload_id
-// (migration 0030), keyed by payload->>'id' over the four ask types.
 const askPayloadIndex = "events_ask_payload_id"
 
-// askPlanStatistics states, over seedAskEventPlan's events, statistics of the events of
-// dispatch-seed's database at scale 0.6729, over which a first boot's asks pass ran, from the
-// counts its seed report gives: 902,967 events, of which 841,064 are its five filler types in
-// equal shares, 53,828 an ask.opened, and 1,858 a comment.created, 1,616 an ask.answered, 1,614 an
-// ask.resolved, 1,531 a message.answered and 1,456 a message.created, its deliveries; so
-// events_ask_payload_id holds 57,058. The planner reads a relation's rows as its reltuples over
-// its relpages times the pages it holds on disk, so each relpages is the pages the seed takes, as
-// asof's postEditStatistics states them. The planner holds no statistics of payload->>'id' for a
-// partial index and takes 0.5% of each type's events to match it, so on those counts it expects
-// about 270 ask.opened events of one ask, where the seed's own would give it one, and prices every
-// other way to read them against that.
 var askPlanStatistics = []string{`
 	select pg_restore_relation_stats('schemaname', 'public', 'relname', 'events',
 	       'relpages', greatest(pg_relation_size('public.events') / current_setting('block_size')::bigint, 1)::integer,
@@ -95,8 +79,6 @@ func TestTheAskBatchReadsEachAsksEventsByOneProbe(t *testing.T) {
 	keys := explaintest.NewIndexKeys(pool)
 	read := explaintest.Statement{SQL: askRowsRead, Args: []any{ids, graphstore.NoEvent}}
 	dropped := []explaintest.Statement{{SQL: "drop index " + askPayloadIndex}}
-	// Every transaction a plan is read in runs under the shared wait's bound: the control's drop
-	// index waits for every lock on events, and one held for ever fails it there.
 	waitCtx := testwait.Context(t)
 	for _, mode := range explaintest.PlanCacheModes {
 		plan := explaintest.ExplainAfter(t, waitCtx, pool, nil, read, mode, "json")
@@ -129,9 +111,6 @@ func TestTheAskBatchReadsEachAsksEventsByOneProbe(t *testing.T) {
 	}
 }
 
-// eventsExamined is how many events every read of events in plan, one "Plan" node of EXPLAIN
-// (ANALYZE, FORMAT JSON), fetched over every time it ran: the rows each answered and those its
-// filter and its index recheck removed.
 func eventsExamined(t *testing.T, plan []byte) float64 {
 	t.Helper()
 	var examined float64
@@ -143,8 +122,6 @@ func eventsExamined(t *testing.T, plan []byte) float64 {
 	return examined
 }
 
-// askBatchEvents runs askRowsRead over the batch ids and answers the two events it gave each ask:
-// its ask.opened and its newest answer-state event.
 func askBatchEvents(t *testing.T, pool *store.Pool, ids []string) (opened, settled map[string]int64) {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `
@@ -166,14 +143,6 @@ func askBatchEvents(t *testing.T, pool *store.Pool, ids []string) (opened, settl
 	return opened, settled
 }
 
-// seedAskEventPlan writes the seed TestTheAskBatchReadsEachAsksEventsByOneProbe reads: project BAE,
-// its issue BAE-1, askPlanFiller events of dispatch-seed's filler types on it, then backfillBatch
-// asks on it naming no node, their nodes (backfillObjectNodes, which the asks pass follows), and
-// their events in stages, each after the last. It analyzes the tables the read plans over, with
-// autovacuum off for events so the statistics the test states stay. It answers, for every ask, the
-// lowest id of its ask.opened and the highest of its events of the three answer-state types, read
-// off what each insert returned, graphstore.NoEvent where it has none; and how many events of the
-// asks the index holds.
 func seedAskEventPlan(t *testing.T, database *store.Store) (opened, settled map[string]int64, indexed int) {
 	t.Helper()
 	ctx := context.Background()
@@ -216,10 +185,6 @@ func seedAskEventPlan(t *testing.T, database *store.Store) (opened, settled map[
 	for _, ask := range asks {
 		opened[ask], settled[ask] = graphstore.NoEvent, graphstore.NoEvent
 	}
-	// Each stage writes one type for the asks whose place in the order of their creation (n)
-	// matches its condition: the first ask has no event, the second an ask.answered alone, and of
-	// the rest, by n % 5, 1 is answered, 2 answered and resolved, 3 opened again, and 4 edited and
-	// named by a comment.created.
 	for _, stage := range []struct{ eventType, which string }{
 		{"ask.opened", "n >= 2"},
 		{"ask.edited", "n >= 2 and n % 5 = 4"},

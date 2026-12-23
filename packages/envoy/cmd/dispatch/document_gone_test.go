@@ -2,9 +2,6 @@
 
 package main
 
-// This basebuild test reads the shared href table at
-// packages/envoy/internal/dispatch/text/testdata/dispatch-href-references.json.
-
 import (
 	"context"
 	"encoding/json"
@@ -27,8 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// goneDecisions is what the test reads of GET /api/v1/issues/{key}/decisions: the node entries and
-// the members the release before reads.
 type goneDecisions struct {
 	Entries []struct {
 		Node struct {
@@ -62,7 +57,6 @@ type goneDecisions struct {
 	} `json:"decisions"`
 }
 
-// readGoneDecisions reads the Decisions read of issue on p.
 func readGoneDecisions(t *testing.T, p *dispatchProcess, issue string) goneDecisions {
 	t.Helper()
 	var read goneDecisions
@@ -72,7 +66,6 @@ func readGoneDecisions(t *testing.T, p *dispatchProcess, issue string) goneDecis
 	return read
 }
 
-// issueDecisionsArtifactID is the issue read's old decisions_artifact_id member.
 func issueDecisionsArtifactID(t *testing.T, p *dispatchProcess, issue string) string {
 	t.Helper()
 	var read struct {
@@ -84,7 +77,6 @@ func issueDecisionsArtifactID(t *testing.T, p *dispatchProcess, issue string) st
 	return read.DecisionsArtifactID
 }
 
-// listedSteps is each project's gated steps as GET /api/v1/projects answers them on p.
 func listedSteps(t *testing.T, p *dispatchProcess) map[string][]string {
 	t.Helper()
 	var projects []struct {
@@ -101,7 +93,6 @@ func listedSteps(t *testing.T, p *dispatchProcess) map[string][]string {
 	return steps
 }
 
-// storedSteps is a project's stored projects.gated_steps.
 func storedSteps(t *testing.T, ctx context.Context, database *pgx.Conn, project string) []string {
 	t.Helper()
 	var steps []string
@@ -111,7 +102,6 @@ func storedSteps(t *testing.T, ctx context.Context, database *pgx.Conn, project 
 	return steps
 }
 
-// healthzMembers is /healthz on p as a map, so a member's absence is read as absence.
 func healthzMembers(t *testing.T, p *dispatchProcess) map[string]any {
 	t.Helper()
 	answer := p.send(t, http.MethodGet, "/healthz", "", nil)
@@ -122,10 +112,6 @@ func healthzMembers(t *testing.T, p *dispatchProcess) map[string]any {
 	return members
 }
 
-// headingSection is the heading block of the section of document that opens with heading, and the
-// section's markdown from that heading to its last block, as the live document renders it for a
-// reader of this build, under `Dispatch-Asks: 1` (asReaderOfAsks), whose markdown the blocks
-// route's byte ranges index.
 func headingSection(t *testing.T, p *dispatchProcess, document, heading, last string) (string, string) {
 	t.Helper()
 	var read struct {
@@ -162,7 +148,6 @@ func headingSection(t *testing.T, p *dispatchProcess, document, heading, last st
 	return headingID, read.Markdown[start:end]
 }
 
-// keepAnswer posts a person's Keep of block of document at sum on p.
 func keepAnswer(t *testing.T, p *dispatchProcess, document, block, sum string) httpAnswer {
 	t.Helper()
 	body, err := json.Marshal(map[string]string{"text_sha256": sum})
@@ -216,7 +201,6 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	}
 	defer database.Close(ctx)
 
-	// ── The base release writes the corpus. ──
 	previous := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: base, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
 	previous.waitHealthy(t)
 	baseCommit := announcedBaseCommit(t, ctx, database)
@@ -238,7 +222,6 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	stopProcess(t, previous)
 	waitNoLiveProcess(t, ctx, database)
 
-	// A document stored before the role existed holds none.
 	if _, err := database.Exec(ctx, `update artifacts set role = null where id = $1::uuid`, decisions); err != nil {
 		t.Fatalf("clear the decisions document's role: %v", err)
 	}
@@ -267,7 +250,6 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 		t.Fatalf("after this branch's migrations the stored steps read %v and %v, want them as the base release published them", a, b)
 	}
 
-	// ── This head, the step held. ──
 	held := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay,
 		Env: map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}})
 	held.waitHealthy(t)
@@ -286,7 +268,6 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 		t.Fatalf("before the conversion the issue read names decisions_artifact_id %q, want %s while the document stands", id, decisions)
 	}
 
-	// A person keeps a heading of the document, as the release before keeps it.
 	linkedHeadingID, linkedSection := headingSection(t, held, decisions, linkedHeading, linkedBody)
 	if kept := keepAnswer(t, held, decisions, linkedHeadingID, decisionread.TextSum(linkedSection)); kept.status != http.StatusOK {
 		t.Fatalf("a Keep of the heading %q answered %s, want 200", linkedHeading, kept)
@@ -296,7 +277,6 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 		t.Fatalf("the heading Keep wrote %d decision_keeps rows (%v), want one", keeps, err)
 	}
 
-	// The Decisions page's two forms read as the issue, never as the artifact.
 	const server = "https://dispatch.test"
 	for _, form := range []string{"dispatch://CORE-1/decisions", server + "/issues/CORE-1/decisions"} {
 		refs := text.Extract(form, text.NewOrigins(server))
@@ -321,8 +301,6 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 		t.Fatalf("the shared href table holds no row naming /issues/CORE-1/decisions as dispatch://CORE-1/decisions: %s", raw)
 	}
 
-	// The gated-steps write takes the step a page of the release before sends and stores the
-	// list without it; a list of that step alone is stored as [spec].
 	for _, write := range []struct {
 		published string
 		stored    []string
@@ -341,11 +319,8 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	}
 	stopProcess(t, held)
 
-	// ── This head, unheld: the step converts the document. ──
 	current := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay,
 		Env: map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DECISIONS_STEP_INTERVAL": "100ms"}})
-	// The unheld boot runs the step's first phase before it serves, over every row the base release
-	// wrote, so it takes longer than a held boot does; the wait for it has no bound of its own.
 	current.waitHealthy(t)
 	owed := -1.0
 	for deadline := time.Now().Add(3 * time.Minute); ; time.Sleep(time.Second) {
@@ -393,8 +368,6 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 		t.Fatalf("after the step the stored steps read %v and %v, want [criteria spec] and [spec]", a, b)
 	}
 
-	// The decision node the kept section became carries the Keep, and each node answers the
-	// compatibility members from the store.
 	after := readGoneDecisions(t, current, issue)
 	agentEntries := 0
 	var keptNodeBlock, keptNodeDocument, keptNodeSum string
@@ -407,8 +380,6 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 			if entry.KeptBy == nil || *entry.KeptBy != dispatchTestLogin || entry.KeptTextSum == nil || entry.Document == nil {
 				t.Fatalf("the decision node of the kept section reads kept_by %v and kept_text_sum %v, want the person's Keep carried onto it", entry.KeptBy, entry.KeptTextSum)
 			}
-			// The Keep is carried because the sum still matches: the kept_text_sum the node holds is
-			// the node's own text sum.
 			if *entry.KeptTextSum != entry.TextSHA256 {
 				t.Fatalf("the decision node of the kept section carries kept_text_sum %s and reads the text sum %s, want them equal: the Keep carries only where the sum still matches",
 					*entry.KeptTextSum, entry.TextSHA256)
@@ -421,7 +392,6 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	if agentEntries != 2 || keptNodeBlock == "" {
 		t.Fatalf("after the conversion the Decisions read answers %d decision nodes and the kept one at %q, want the two sections as nodes", agentEntries, keptNodeBlock)
 	}
-	// Keep the step stopped while the routes run, so it cannot repair a write before the census.
 	stopProcess(t, current)
 	current = startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay,
 		Env: map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}})
@@ -436,8 +406,6 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 		t.Fatalf("a Keep on the decision node answered %s, want 200", nodeKeep)
 	}
 
-	// A new document of that name is refused by name, whether the issue holds a retired decisions
-	// document or none; one of another name is taken.
 	bare, _ := createCensusIssue(t, current, "GONE", "No decisions document", "# Plan\n\nNothing is decided here.\n")
 	for _, target := range []string{issue, bare} {
 		for _, name := range []string{"decisions.md", "decisions-md"} {
@@ -451,7 +419,6 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	}
 	current.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", `{"name":"notes.md","content":"# Notes\n\nOne.\n"}`, http.StatusCreated)
 
-	// The old members answer from the store.
 	compat := readGoneDecisions(t, current, issue)
 	var specRefKey string
 	if err := database.QueryRow(ctx, `select ref_key from artifacts where id = $1::uuid`, spec).Scan(&specRefKey); err != nil {
@@ -467,8 +434,6 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 		}
 	}
 	answered := map[string]bool{}
-	// The linked section's decision is the one whose text holds its words: exactly one of the two,
-	// so the checks of its links and its Keep below cannot pass over a member that matched none.
 	linkedDecisions := 0
 	for _, decision := range compat.Decisions {
 		if decision.Kind != "agent" {
@@ -501,7 +466,6 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 		t.Errorf("after the retirement the issue read names decisions_artifact_id %q, want \"\"", id)
 	}
 
-	// The three checks still admit the value, and no route of this head stored it.
 	tx, err := database.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -532,7 +496,6 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	}
 }
 
-// waitNoLiveProcess waits until no process of the database reads live.
 func waitNoLiveProcess(t *testing.T, ctx context.Context, database *pgx.Conn) {
 	t.Helper()
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(500 * time.Millisecond) {

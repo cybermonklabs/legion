@@ -57,7 +57,7 @@ func TestRunDrainsUnderAFreshContextWithinItsLimit(t *testing.T) {
 					result <- Run(parent, limit, func(ctx context.Context) error {
 						entered <- ctx
 						if row == "a drain that never returns" {
-							<-release // Deliberately ignores ctx.Done().
+							<-release
 						}
 						if row == "failed drain" {
 							return wantErr
@@ -74,8 +74,6 @@ func TestRunDrainsUnderAFreshContextWithinItsLimit(t *testing.T) {
 				started := time.Now()
 				cancel()
 				ctx := <-entered
-				// A completed drain cancels its context on return, so read freshness in
-				// the held row, before Run has returned or its deadline has passed.
 				if row == "a drain that never returns" && ctx.Err() != nil {
 					t.Fatalf("the drain inherited cancellation: %v", ctx.Err())
 				}
@@ -105,7 +103,6 @@ func TestRunDrainsUnderAFreshContextWithinItsLimit(t *testing.T) {
 	}
 }
 
-// The named child test cannot start another copy even if other test files are excluded.
 const signalChild = "LEGION_SERVICEBOOT_SIGNAL_CHILD"
 
 //nolint:paralleltest // this process's SignalContext owns SIGINT and SIGTERM.
@@ -120,7 +117,6 @@ func TestServiceBootSignalChild(t *testing.T) {
 	if mode == "boot" {
 		<-ctx.Done()
 		fmt.Println("boot cancelled")
-		// Boot work that ignores cancellation must still end on the second signal.
 		<-make(chan struct{})
 	}
 	_ = Run(ctx, time.Hour, func(context.Context) error {
@@ -178,7 +174,7 @@ func TestASecondSignalEndsTheProcessAtOnce(t *testing.T) {
 				t.Fatal(err)
 			}
 			err = testwait.Receive(t, "the second signal to terminate the child", waited)
-			waited <- err // Cleanup also joins an already reaped child.
+			waited <- err
 			if err == nil || time.Since(started) > time.Second {
 				t.Fatalf("second signal: exit %v after %s; want a nonzero exit within 1s; stderr: %s", err, time.Since(started), &stderr)
 			}

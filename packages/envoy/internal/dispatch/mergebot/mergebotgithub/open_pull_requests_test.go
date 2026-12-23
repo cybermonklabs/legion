@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// listClient is a client of App app whose repository acme/widgets GitHub answers with handle,
-// past the token mint.
 func listClient(t *testing.T, app int64, handle http.HandlerFunc) *githubapp.Client {
 	t.Helper()
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -44,7 +42,6 @@ func listClient(t *testing.T, app int64, handle http.HandlerFunc) *githubapp.Cli
 	return c
 }
 
-// listQuery is the query and variables of one GraphQL request.
 type listQuery struct {
 	Query     string         `json:"query"`
 	Variables map[string]any `json:"variables"`
@@ -106,13 +103,10 @@ func TestOpenPullRequestsListsEveryPage(t *testing.T) {
 	}
 }
 
-// checkRunNode is a check run as GitHub's GraphQL answers it, its conclusion in upper case.
 func checkRunNode(id int64, name, conclusion string) map[string]any {
 	return map[string]any{"databaseId": id, "name": name, "conclusion": conclusion}
 }
 
-// checkSuiteNode is a check suite of App app at commit oid, holding runs, with more runs past them
-// where more.
 func checkSuiteNode(app int64, oid string, more bool, runs ...map[string]any) map[string]any {
 	return map[string]any{"app": map[string]any{"databaseId": app}, "commit": map[string]any{"oid": oid},
 		"checkRuns": map[string]any{"pageInfo": map[string]any{"hasNextPage": more}, "nodes": runs}}

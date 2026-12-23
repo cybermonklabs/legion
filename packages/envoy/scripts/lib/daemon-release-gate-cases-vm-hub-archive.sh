@@ -1,13 +1,6 @@
 # shellcheck shell=bash
-# packages/envoy/scripts/lib/daemon-release-gate-cases-vm-hub-archive.sh
-#
-# The --listeners scenarios for unreadable Go source and archive members, and for links and local
-# modules in the deployment archive. daemon-release-gate.test.sh sources this file through its
-# group runner after the harness. Do not run this file on its own.
 # shellcheck disable=SC2154 # every variable read here is set by the harness or the test that sources this file
 
-# A file that names NewNatsHub and cannot be read as Go could hide a use, so it is UNKNOWN; a file
-# that does not name it cannot use it, whatever else is wrong with it.
 for shape in comment utf-8 unrelated; do
   echo "case: --listeners, a Go file the gate cannot read as Go (${shape})"
   new_case "listeners-hub-not-go-${shape}"
@@ -35,8 +28,6 @@ for shape in comment utf-8 unrelated; do
   check "says ${want%%:*}" "$(has_line "$want")"
 done
 
-# A local replace or use that leaves the repository names code the gate cannot read, in any of the
-# forms go.mod and go.work take: quoted, indented, in a block, absolute, in a go.work.
 for shape in relative quoted indented absolute block work missing; do
   echo "case: --listeners, the program names a directory outside the repository (${shape})"
   new_case "listeners-go-mod-${shape}"
@@ -67,9 +58,6 @@ for shape in relative quoted indented absolute block work missing; do
   check "never says the hub is gone" "$(lacks "NO VM HUB" "$out")"
 done
 
-# A Go file that is a link compiles from its target, whatever the target's own name, so the gate
-# reads the target; each fixture's VM pin is behind, so a gate that left the link unread would
-# print NO VM HUB and open.
 for shape in file chain; do
   echo "case: --listeners, the VM hub declared through a Go file that is a link (${shape})"
   new_case "listeners-link-${shape}"
@@ -93,9 +81,6 @@ for shape in file chain; do
   check "reads the VM pin and shuts on it" "$(has_line "GATE SHUT: envoy runs ${behind_rev} (behind ${commit} by 4)")"
 done
 
-# What the gate cannot read from the archive is UNKNOWN: a link out of the repository, which can
-# carry a local module or a workspace; a Go file that links to nothing in it; and the members git
-# never writes, which a repository's archive cannot hold.
 for shape in outside absolute dangling hardlink directory duplicate; do
   echo "case: --listeners, an archive member the gate cannot read (${shape})"
   new_case "listeners-member-${shape}"
@@ -137,9 +122,6 @@ PY
   check "never says the hub is gone" "$(lacks "NO VM HUB" "$out")"
 done
 
-# GitHub's archive holds no submodule's files, only an empty directory at its path, so a repository
-# that declares submodules (.gitmodules) holds code the gate cannot read, a use of NewNatsHub among
-# what it could hold. Its program declaring no hub elsewhere, the gate still says UNKNOWN.
 echo "case: --listeners, a deployment repository that declares submodules"
 new_case listeners-submodules
 listener_stacks "$envoy_pin" "$cluster_pin" "$server_pin" "$dispatch_listener_pin"
@@ -158,8 +140,6 @@ check "refuses UNKNOWN naming the submodules" \
 check "never says the hub is gone" "$(lacks "NO VM HUB" "$out")"
 check "the verdict is UNKNOWN, never GATE OPEN" "$(last_line_is "UNKNOWN")"
 
-# A file's name is the repository's text, not the gate's: it is printed with each control character
-# written as \x<hh>, so no name can rewrite a line of the gate's on a terminal.
 echo "case: --listeners, a use in a Go file whose name holds an escape and a carriage return"
 new_case listeners-name-control
 listener_stacks "$envoy_pin" "$cluster_pin" "$server_pin" "$dispatch_listener_pin"

@@ -14,9 +14,6 @@ go_library(
     visibility = ["//visibility:public"],
 )
 
-# Run's unit tests, and the check that every TestMain of the repository's Go modules runs its tests
-# through it (run_callers_test.go): it reads each module's Go files, which are its data, by syntax
-# alone, with no build.
 go_test(
     name = "testwait_test",
     srcs = [
@@ -32,10 +29,6 @@ go_test(
     embed = [":testwait"],
 )
 
-# The planted hang alarm.test.sh runs under bazel/sh/deadline.sh (testdata/hang/hang_test.go says
-# what it does). It hangs by design, so it runs only as that harness's inner: ci-inner and manual
-# keep it out of every selection and wildcard (bazel/test-inventory.sh), and Gazelle, which reads
-# no testdata, keeps the rule as written.
 # keep
 go_test(
     name = "hang_test",
@@ -47,12 +40,6 @@ go_test(
     deps = [":testwait"],
 )
 
-# testwait.Run and testwait's watchdog against deadline.sh: the planted hang, after a TestMain setup
-# of 12 s, longer than deadline.sh's 5 s lead, prints go test's alarm and its stacks before
-# deadline.sh's TERM at 24 s, and the control, which calls m.Run itself, gets no alarm before it; a
-# setup and a teardown that hang get the watchdog's stacks before it.
-# It carries hang_test's args and data, which the go_test macro gives its inner, and passes the
-# args on to it (bazel/test-inventory.sh).
 harness_test(
     name = "alarm_test",
     src = "alarm.test.sh",

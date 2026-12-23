@@ -19,10 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// testEnv is what a test of this package holds: its own NATS server, the bus client a producer
-// publishes through, the interest registry a fan-out reads, and the session registry a delivery
-// resolves its target in. A delivery decision is the listener's, and `cmd/listener`'s own tests
-// drive it.
 type testEnv struct {
 	t        *testing.T
 	client   *bus.Client
@@ -41,13 +37,10 @@ func withSessionTTL(d time.Duration) testEnvOption {
 	return func(o *testEnvOpts) { o.sessionTTL = d }
 }
 
-// withSessionClock gives the session registry the clock a test moves (session.WithSessionClock).
 func withSessionClock(now func() time.Time) testEnvOption {
 	return func(o *testEnvOpts) { o.sessionClock = now }
 }
 
-// sessionClock is the session registry's clock in a test that crosses a TTL by moving it rather
-// than waiting the TTL out: the wall clock, plus every advance the test has made.
 type sessionClock struct {
 	mu     sync.Mutex
 	offset time.Duration
@@ -72,10 +65,8 @@ func setupTestEnv(t *testing.T, options ...testEnvOption) *testEnv {
 		o(&opts)
 	}
 
-	// Start real NATS with JetStream
 	uri := testnats.URL(t)
 
-	// Connect bus client, a fixture's (bustest.Fixture), so the registries create their buckets
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("failed to connect bus: %v", err)
@@ -83,7 +74,6 @@ func setupTestEnv(t *testing.T, options ...testEnvOption) *testEnv {
 	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
 
-	// Set up interest registry (NATS KV)
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
@@ -102,13 +92,10 @@ func setupTestEnv(t *testing.T, options ...testEnvOption) *testEnv {
 	}
 }
 
-// registeredSubjects is what a registration stores as the session's topics: its own agent subject
-// and each topic it follows.
 func registeredSubjects(sessionID string, topics []string) []string {
 	return append([]string{contracts.LegacyAgentSubject(sessionID)}, topics...)
 }
 
-// registerInterest subscribes interest in the KV store (envoy_interests bucket).
 func (env *testEnv) registerInterest(sessionID string, topics []string) {
 	env.t.Helper()
 	if _, err := env.registry.Upsert(store.Interest{
@@ -120,7 +107,6 @@ func (env *testEnv) registerInterest(sessionID string, topics []string) {
 	}
 }
 
-// registerKVSession writes a session-liveness entry to the envoy_sessions KV bucket.
 func (env *testEnv) registerKVSession(sessionID string) {
 	env.t.Helper()
 	if err := env.sessions.Put(sessionID, session.SessionEntry{
@@ -131,8 +117,6 @@ func (env *testEnv) registerKVSession(sessionID string) {
 		env.t.Fatal(err)
 	}
 }
-
-// --- TESTS ---
 
 func containsTopic(topics []string, want string) bool {
 	for _, topic := range topics {
@@ -204,7 +188,6 @@ func TestDelivery_RegistryListReturnsSortedInterests(t *testing.T) {
 	env.registerInterest("ses_alpha", []string{"notifications.test.>"})
 	env.registerInterest("ses_bravo", []string{"notifications.test.>"})
 
-	// The cache follows the bucket through its watcher: wait for the three upserts to reach it.
 	items := testwait.Until(t, "the three interests in the registry's cache", func() ([]store.Interest, bool) {
 		items, err := env.registry.List()
 		return items, err == nil && len(items) == 3

@@ -21,19 +21,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// runTail runs `envoy-dispatch merge-window-tail args...` with env, and answers its exit code and
-// what it wrote to stdout and stderr.
 func runTail(env map[string]string, args ...string) (int, string, string) {
 	var stdout, stderr bytes.Buffer
 	code := runSubcommand(context.Background(), append([]string{"merge-window-tail"}, args...), envGetter(env), &stdout, &stderr)
 	return code, stdout.String(), stderr.String()
 }
 
-// seedTailQueue writes acme/widgets into database as a complete read and a queue read left it a
-// minute ago: #7 at place 1, whose merge group GitHub builds, #8 queued at place 2, an entry GitHub
-// names no pull request for at place 3, and #9 at place 4, put in against a held verdict. The recorded
-// base-branch required checks include the exact name merge-window, so a configured cap applies.
-// It answers when both reads began, to the second.
 func seedTailQueue(t *testing.T, database *store.Store) time.Time {
 	t.Helper()
 	read := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
@@ -214,7 +207,6 @@ func TestMergeWindowTailRouteAndCommandPrintTheSamePlan(t *testing.T) {
 	}
 }
 
-// getTail is GET /api/v1/merge-window/repos/<repo>/tail on handler with the shared agent token.
 func getTail(handler http.Handler, repo string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/merge-window/repos/"+repo+"/tail", nil)
 	request.Header.Set("Authorization", "Bearer agent-token")
@@ -223,13 +215,8 @@ func getTail(handler http.Handler, repo string) *httptest.ResponseRecorder {
 	return response
 }
 
-// planMadeAt is the moment a plan's first line says it was made, which the command and the route
-// each take from a clock of their own.
 var planMadeAt = regexp.MustCompile(`this plan made at \S+$`)
 
-// requireSamePlan fails t for each line where route, the text the command's writer renders from
-// the route's answer, differs from command, the command's output, but the moment the first line
-// says the plan was made.
 func requireSamePlan(t *testing.T, command, route string) {
 	t.Helper()
 	commandLines, routeLines := strings.Split(command, "\n"), strings.Split(route, "\n")

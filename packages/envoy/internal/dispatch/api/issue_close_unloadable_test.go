@@ -23,8 +23,6 @@ import (
 // good.
 func TestClosingAnIssueWithAnUnloadableDocumentWithdrawsItsAsksAndReopeningRestoresThem(t *testing.T) {
 	t.Parallel()
-	// Past the run (pastTheRun), so no settlement timer loads the unloadable document between the
-	// requests.
 	f := newRepairFixtureSettlingAfter(t, pastTheRun)
 	issue := createInteractionIssue(t, f.handler, "TEST", "Closing beside an unloadable document", "Context\n")
 	uploaded := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
@@ -212,11 +210,6 @@ func TestRebuildingAClosedIssuesDocumentWritesTheAskAttributesAsTheFleetStands(t
 	}
 }
 
-// requireAskAttributesInStep fails t unless the ask block blockID of markdown, a document's
-// rendering, carries the attributes the release before's pages read the state of ask from, each
-// as ask's row holds it, and no other of the seven a version can store: its state; for an answered
-// ask, who answered it and when, and, with words, the options chosen and the words; and for a
-// copy, whose source ask is ask on the document copied, that ask and that document.
 func requireAskAttributesInStep(t *testing.T, markdown, blockID string, ask model.Ask, copied string, words bool) {
 	t.Helper()
 	tree, err := pmdoc.ParseRendering(markdown)
@@ -259,10 +252,6 @@ func requireAskAttributesInStep(t *testing.T, markdown, blockID string, ask mode
 	}
 }
 
-// makeDocumentUnloadable replaces every stored update of document with bytes that do not decode,
-// with no room holding the document and no settlement owed that the close's own settlement would
-// load it for, and returns how many stored updates it replaced, so a test can check it corrupted
-// the history it expects.
 func makeDocumentUnloadable(t *testing.T, f repairFixture, document string) int64 {
 	t.Helper()
 	ctx := context.Background()

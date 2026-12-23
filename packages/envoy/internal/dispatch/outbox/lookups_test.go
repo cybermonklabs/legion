@@ -108,9 +108,6 @@ func TestLoadCommentRecipientsReadsEveryThreadOfABatchInOneQuery(t *testing.T) {
 	}
 }
 
-// refusingServer listens for Postgres connections and refuses each at its startup message with a
-// FATAL error of code, as a server at max_connections (53300) or still starting (57P03) does, and
-// returns its address.
 func refusingServer(t *testing.T, code string) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

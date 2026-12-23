@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// dispatchMembers is the group rule the Cognito tests sign in under.
 var dispatchMembers = GroupRule{Group: "dispatch-members"}
 
 func TestPersonIsTheLowercasedEmailTheProviderUsernameCarries(t *testing.T) {
@@ -59,11 +58,8 @@ func TestPersonRefusesAUsernameNoProviderIssued(t *testing.T) {
 	}
 }
 
-// workspace is the domain rule the Google tests sign in under.
 var workspace = DomainRule{Domain: "example.com"}
 
-// googleAccount is a verified Google ID token's claims, as a domain-mode code flow reads them, for
-// an account of the Workspace domain example.com.
 func googleAccount() oidc.Claims {
 	return oidc.Claims{Subject: "110169484474386276334", Email: "A.Person@example.com", EmailVerified: true, HostedDomain: "example.com"}
 }

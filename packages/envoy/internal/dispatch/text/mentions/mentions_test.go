@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// mapResolver is a Resolver over fixed sets, as the shared text table's rows name them: the issue
-// keys that exist, the question map of the text's document, and the whole id of every ask,
-// comment, message and block a short id can name.
 type mapResolver struct {
 	issues    map[string]bool
 	questions map[string]text.Ref
@@ -55,7 +52,6 @@ func (r mapResolver) Items(prefixes []Prefix) (map[int]string, error) {
 	return found, nil
 }
 
-// countingResolver records each call, so a test can hold Mentions to one batch per kind.
 type countingResolver struct {
 	mapResolver
 	issueCalls    [][]string
@@ -98,17 +94,12 @@ var (
 	q3  = text.Ref{Kind: "ask", IssueKey: "CORE-1", ID: "55555555-5555-4555-8555-555555555555"}
 	q7b = text.Ref{Kind: "ask", IssueKey: "CORE-1", ID: "66666666-6666-4666-8666-666666666666"}
 
-	// askID is the ask a short id names, and askTwin shares its first 8 characters with another
-	// id, so no short id of it names one item.
 	askID       = "2a7f1c90-1f4e-4a2b-9c3d-5e6f70819a2b"
 	specBlockID = "5da04f23-4c71-4d5e-8f60-819a2b3c4d5e"
 	askTwin     = "7e1a9b04-1111-4a11-8a11-111111111111"
 	askOther    = "7e1a9b04-2222-4a22-8a22-222222222222"
 )
 
-// grammarResolver answers the table below: CORE-1, ACME-12 and XCORE-1 exist, the document
-// declares q1, q2, q3 and `1`, one question block carries a uuid and two more share their first 8
-// characters, and four items carry ids a reference can write short.
 func grammarResolver() mapResolver {
 	return mapResolver{
 		issues: map[string]bool{"CORE-1": true, "ACME-12": true, "XCORE-1": true},
@@ -414,8 +405,6 @@ func TestIsIDPrefixReadsShortIDsAndNoWholeUUID(t *testing.T) {
 		"2a7f1c90-1f4e-4a2b-9c3d-5e6f70819a2b": false,
 		"2A7F1C90-1F4E-4A2B-9C3D-5E6F70819A2B": false,
 		"2a7f1c901f4e4a2b9c3d5e6f70819a2b":     false,
-		// A uuid one character short, and one whose hyphens sit elsewhere, are whole ids of
-		// nothing, so both are read as a short id.
 		"2a7f1c90-1f4e-4a2b-9c3d-5e6f70819a2":  true,
 		"2a7f1c90-1f4e4-a2b-9c3d-5e6f70819a2b": true,
 	} {

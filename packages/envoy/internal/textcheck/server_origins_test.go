@@ -10,12 +10,8 @@ import (
 	"testing"
 )
 
-// textImport is the package that holds text.Origins, the list of origins every reader of a
-// Dispatch link reads through.
 const textImport = "github.com/sjawhar/envoy/internal/dispatch/text"
 
-// serverOriginsConstructor is the one function of package text that builds the server's list of
-// origins, from the canonical origin and the served and former lists (text.ServerOrigins).
 const serverOriginsConstructor = "ServerOrigins"
 
 // The server builds its list of origins in one place, text.ServerOrigins: cmd/dispatch's main and
@@ -45,12 +41,6 @@ func TestOnlyOneConstructorBuildsTheServersOrigins(t *testing.T) {
 	}
 }
 
-// originsBuilds reads the non-test Go files under roots (goFiles) and returns, sorted, each
-// top-level declaration that names text.NewOrigins, as "<path> <declaration>" (declName), whatever
-// name the file imports text under; inside package text itself (a file of package text in a
-// directory dispatch/text) a bare NewOrigins, except in the constructor, ServerOrigins; and each dot
-// import of text, as "<path> import . <text>", since a bare NewOrigins through it cannot be told
-// from a function of the file's own. It counts the Go files it read.
 func originsBuilds(roots ...string) (builds []string, read int, err error) {
 	read, err = goFiles(roots, false, func(path string, file *ast.File, _ *token.FileSet) {
 		at := filepath.ToSlash(path)
@@ -75,9 +65,6 @@ func originsBuilds(roots ...string) (builds []string, read int, err error) {
 	return builds, read, nil
 }
 
-// namesNewOrigins reports whether decl names NewOrigins: as a selector on one of names, the names
-// its file imports text under, or, in package text itself (inText), as a bare identifier other
-// than the name NewOrigins is declared under.
 func namesNewOrigins(decl ast.Decl, names map[string]bool, inText bool) bool {
 	var declared *ast.Ident
 	if function, ok := decl.(*ast.FuncDecl); ok {
@@ -91,8 +78,6 @@ func namesNewOrigins(decl ast.Decl, names map[string]bool, inText bool) bool {
 			if pkg, ok := node.X.(*ast.Ident); ok && names[pkg.Name] && node.Sel.Name == "NewOrigins" {
 				found = true
 			}
-			// Sel names a field, a method or an imported package's member, never package text's
-			// own bare NewOrigins, so only X is read on.
 			ast.Inspect(node.X, visit)
 			return false
 		case *ast.Ident:
@@ -106,8 +91,6 @@ func namesNewOrigins(decl ast.Decl, names map[string]bool, inText bool) bool {
 	return found
 }
 
-// declName is how these checks name a top-level declaration: a function by its name, a method as
-// (receiver type).name, and a variable or a constant as "var" or "const" and its names.
 func declName(decl ast.Decl) string {
 	switch decl := decl.(type) {
 	case *ast.FuncDecl:

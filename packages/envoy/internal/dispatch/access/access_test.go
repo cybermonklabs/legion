@@ -20,20 +20,15 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
-// The people and projects of verification v15's seed, plus the group case R2 adds. PUB is public
-// and PRIV private; OTHER is private and lists only the group crew, whose members are dave, a
-// full member, and bob, the restricted member PRIV names directly.
 const (
-	alice  = "alice@example.com"  // a full member no access list names
-	bob    = "bob@other.example"  // a restricted member PRIV names
-	carol  = "carol@example.com"  // a full member PRIV names
-	dave   = "dave@example.com"   // a full member of the group OTHER lists
-	olga   = "olga@example.com"   // the owner of every seeded project
-	newbie = "newbie@example.com" // a person with no people row, signed in only through the broker
+	alice  = "alice@example.com"
+	bob    = "bob@other.example"
+	carol  = "carol@example.com"
+	dave   = "dave@example.com"
+	olga   = "olga@example.com"
+	newbie = "newbie@example.com"
 )
 
-// seedAccess writes the seed: the people with their member kinds, the three projects, the two
-// access lists and the group.
 func seedAccess(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
@@ -57,7 +52,6 @@ func seedAccess(t *testing.T) *store.Store {
 	return database
 }
 
-// seededCaller is one caller of the seed and what the rule must answer for it.
 type seededCaller struct {
 	name  string
 	actor model.Actor
@@ -72,12 +66,6 @@ func personalToken(login string, projects ...string) model.Actor {
 	return model.Actor{Kind: "session", Owner: new(login), Credential: &model.Credential{Scopes: model.Scopes, TokenID: "token-of-" + login, Projects: projects}}
 }
 
-// seededCallers are the callers of the seed and what the rule answers each. A full member's token
-// sees each public project its person sees whatever it lists, and the private projects it lists
-// that its person sees, as an open viewer: carol's token naming PRIV sees PRIV and PUB, and alice's
-// sees PUB alone, since alice does not see PRIV. bob's token naming PRIV, a restricted member's, is
-// held to its list. A credential of no person sees each public project and the private projects it
-// lists (R3).
 func seededCallers() []seededCaller {
 	return []seededCaller{
 		{"alice", cookie(alice), model.Viewer{Person: alice, Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
@@ -123,7 +111,6 @@ func TestTheRuleOverTheSeededCallers(t *testing.T) {
 	}
 }
 
-// countingQuerier counts the statements it is asked to run.
 type countingQuerier struct {
 	store.Queryer
 	reads int
@@ -188,8 +175,6 @@ func TestCredentialSeesAgreesWithTheSQLRule(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: Resolve its person: %v", caller.name, err)
 			}
-			// The broker's rule for a person with no people row is the full member's, which the
-			// person's cookie alone does not answer: read it from the broker credential itself.
 			if caller.actor.Credential != nil && caller.actor.Credential.Session != "" {
 				person = viewer
 			}
@@ -201,9 +186,6 @@ func TestCredentialSeesAgreesWithTheSQLRule(t *testing.T) {
 			if got != sql {
 				t.Errorf("%s: Credential.Sees(%s) = %t, the SQL rule answers %t", caller.name, project, got, sql)
 			}
-			// Two forms that agree are both right only when they answer the rule: held to the
-			// seed's stated answer, an empty SQL rule and an always-false Credential do not pass
-			// by agreeing.
 			if want := slices.Contains(caller.want.Sees, project); got != want {
 				t.Errorf("%s: Credential.Sees(%s) = %t, the rule says %t", caller.name, project, got, want)
 			}
@@ -309,18 +291,11 @@ func TestEveryProjectClauseReadsPresentProjects(t *testing.T) {
 	}
 }
 
-// viewerArg is the jsonb a statement binds a viewer as, the visibility argument
-// (VisibilityArgument), so every clause test reads the production encoding.
 func viewerArg(t *testing.T, viewer model.Viewer) []byte {
 	t.Helper()
 	return VisibilityArgument(viewer)
 }
 
-// The callers TestTheClausesOverTheSeededCallers reads the clauses for, by their names in
-// seededCallers: alice, carol's token that lists no project and the shared token, three open
-// viewers that do not see PRIV; carol in the browser and carol's token that lists PRIV, open
-// viewers that see PRIV, since a full member's list decides only which private projects it sees;
-// bob, the restricted member PRIV names; and bob's token that lists PRIV, held to its list.
 const (
 	byAlice         = "alice"
 	byBob           = "bob"
@@ -331,7 +306,6 @@ const (
 	byShared        = "the shared agent token"
 )
 
-// passes is a probe's answer for each caller: true for each caller it names, false for every other.
 func passes(callers ...string) map[string]bool {
 	answers := map[string]bool{}
 	for _, caller := range callers {
@@ -389,16 +363,6 @@ func passes(callers ...string) map[string]bool {
 func TestTheClausesOverTheSeededCallers(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
-	// The pairs of a filled deployment: session_projects_filled holds its row, so the open arm reads
-	// the pairs (TestAnOpenViewerReadsNoOtherSessionWhileTheFillIsUnfinished holds the unfilled one).
-	// The listener's record (route_roster) lists the sessions with no history: ses_new_priv with a
-	// token that lists PRIV, ses_new_pub with one that lists PUB, ses_new_mixed with one that lists
-	// PRIV and PUB, ses_new_empty with one that lists no project ([]), and ses_new_none with no
-	// projects key, which a listener that does not record a session's projects sends. ses_neither
-	// has neither a pair nor a record. It lists ses_priv's token too, which lists PRIV: SessionClause
-	// reads a record only for a session with no pair, and the content rule reads it for every one.
-	// The ties (session_owners) are the people whose credentials proved a session: ses_pub alice's,
-	// ses_priv bob's and ses_pub_carol carol's.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into session_projects_filled default values;
 		insert into session_projects (session_id, project_key) values ('ses_priv', 'PRIV'), ('ses_pub', 'PUB'), ('ses_both', 'PUB'), ('ses_both', 'PRIV'),
@@ -432,12 +396,9 @@ func TestTheClausesOverTheSeededCallers(t *testing.T) {
 		t.Fatalf("seededCallers names %d of the seven callers this test reads: %v", len(callers), slices.Collect(maps.Keys(callers)))
 	}
 	everyone := passes(byAlice, byBob, byBobPriv, byCarol, byCarolPriv, byCarolUnlisted, byShared)
-	// openAnd is a probe's answer with no private project: every open caller, and those named.
 	openAnd := func(callers ...string) map[string]bool {
 		return passes(append([]string{byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared}, callers...)...)
 	}
-	// Each probe's want is its answer for the seed, PRIV and OTHER private; public, for a probe
-	// of a session, a role or a conversation, is its answer once every project is public.
 	type probe struct {
 		name, sql    string
 		arg          any
@@ -468,8 +429,6 @@ func TestTheClausesOverTheSeededCallers(t *testing.T) {
 		{"PartyClause bob and ses_pub", PartyClause("$2", "$1"), []string{"person:" + bob, "session:ses_pub"}, passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
 		{"PartyClause bob and ses_priv", PartyClause("$2", "$1"), []string{"person:" + bob, "session:ses_priv"}, passes(byBob, byBobPriv, byCarol, byCarolPriv), openAnd(byBob, byBobPriv)},
 		{"PartyClause carol and ses_priv", PartyClause("$2", "$1"), []string{"person:" + carol, "session:ses_priv"}, passes(byCarol, byCarolPriv), openAnd()},
-		// The content rule: ses_pub_carol is in the agents list of every open viewer, and its
-		// conversations reach only those who see PRIV, which its person, carol, sees; a party too.
 		{"SessionClause ses_pub_carol", SessionClause("$2", "$1"), "ses_pub_carol", passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
 		{"PartyClause carol and ses_pub_carol", PartyClause("$2", "$1"), []string{"person:" + carol, "session:ses_pub_carol"}, passes(byCarol, byCarolPriv), openAnd()},
 		{"PartyClause alice and ses_pub_carol", PartyClause("$2", "$1"), []string{"person:" + alice, "session:ses_pub_carol"}, passes(byCarol, byCarolPriv), openAnd()},
@@ -502,7 +461,6 @@ func TestTheClausesOverTheSeededCallers(t *testing.T) {
 			}
 		}
 	}
-	// The server's own viewer passes every clause.
 	for _, p := range probes {
 		if !read("the server", *model.ServerViewer, p) {
 			t.Errorf("%s for the server's own viewer = false, want true", p.name)

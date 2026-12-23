@@ -66,8 +66,6 @@ func MovedTo(ctx context.Context, q store.Queryer, address string) (Moved, bool,
 		return Moved{Address: "dispatch://" + KindLens + "/" + *lens, Lens: *lens}, true, nil
 	}
 	var kind, id, issue, project, slug *string
-	// The ask's row is read by its key only where the chain ended at an ask: a block's address is
-	// no uuid, and the case keeps it from being cast as one.
 	if err := q.QueryRow(ctx, `
 		select reach.kind, reach.id, k.issue_key, a.project_key, a.slug
 		from moved_to_reach($1) reach

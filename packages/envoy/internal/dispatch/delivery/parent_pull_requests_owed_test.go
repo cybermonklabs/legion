@@ -22,13 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// pullRequestMovesOwedMigration is the migration that makes pull_request_moves_owed, the trigger
-// that owes a row's move and the owes of the rows stored before it
-// (TestTheMigrationOwesTheMoveOfEachRowStoredBeforeIt replays it).
 const pullRequestMovesOwedMigration = 20261222142001
 
-// recordedClient is fake's App client with each request it sends recorded as "METHOD path", and
-// the call that answers the requests recorded so far.
 func recordedClient(t *testing.T, fake *fakeGitHub) (*githubapp.Client, func() []string) {
 	t.Helper()
 	var mu sync.Mutex
@@ -48,8 +43,6 @@ func recordedClient(t *testing.T, fake *fakeGitHub) (*githubapp.Client, func() [
 	}
 }
 
-// rowVersions is each pull_request_heads row's key with its xmin, which every write of the row
-// changes.
 func rowVersions(t *testing.T, ctx context.Context, pool *store.Pool) map[string]string {
 	t.Helper()
 	rows, err := pool.Query(ctx, `select repo || '#' || number, xmin::text from pull_request_heads`)
@@ -67,8 +60,6 @@ func rowVersions(t *testing.T, ctx context.Context, pool *store.Pool) map[string
 	return versions
 }
 
-// owedMoves is each row pull_request_moves_owed holds, as "owner/repo#number", in key order. A read
-// that fails fails the test and answers nil, so the test's later checks still run.
 func owedMoves(t *testing.T, ctx context.Context, pool *store.Pool) []string {
 	t.Helper()
 	rows, err := pool.Query(ctx, `select repo || '#' || number from pull_request_moves_owed order by repo, number`)
@@ -84,13 +75,10 @@ func owedMoves(t *testing.T, ctx context.Context, pool *store.Pool) []string {
 	return owed
 }
 
-// forkURL is the url of the fork's own pull request number.
 func forkURL(number int) string {
 	return fmt.Sprintf("https://github.com/%s/pull/%d", forkRepo, number)
 }
 
-// transferredPull is pull request number as GitHub answers it once its repository moved to repo:
-// its head and its base both name repo.
 func transferredPull(number int, repo string) map[string]any {
 	pull := parentPullJSON(number, "the work", "legion/work", fmt.Sprintf("%040x", number), "open")
 	pull["html_url"] = fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)

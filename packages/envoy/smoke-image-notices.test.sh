@@ -1,24 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/smoke-image-notices.test.sh
-#
-# Tests smoke-image-notices.sh, the check //packages/envoy:smoke_image_notices runs. A stand-in
-# `docker` first on PATH records each call's arguments and plays one image: `image inspect` succeeds
-# only for DOCKER_IMAGE, and `run --rm --entrypoint <command> <image> <argument>...` runs the real
-# <command> with each argument that starts with / read under DOCKER_ROOT, the image's files, so the
-# real ls and grep judge them. No image is built or run. Each case gives the image other files:
-#
-#   1. both notices files, and Go notices with a ce-noslop section: it exits 0, lists both files,
-#      prints that section (grep -F -A 4), and runs exactly the base step's docker commands;
-#   2. no web notices, and 3. no Go notices: it exits 1 naming the missing file, and runs no grep;
-#   4. Go notices without ce-noslop: it exits 1 naming ce-noslop and the file;
-#   5. an image that is not in Docker: it exits 1 naming the image and //packages/envoy:smoke_image,
-#      and runs no container;
-#   6. no argument, and an empty one: it exits 2 with its usage, and docker does not run.
-#
-# It prints a PASS: or FAIL: line per property and then `smoke-image-notices.test.sh: passed` or
-# `smoke-image-notices.test.sh: failed (<n> of <m>)`, and exits 0 or 1.
-#
-# Usage: packages/envoy/smoke-image-notices.test.sh
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -32,7 +12,7 @@ web_notices=/srv/dispatch-web/THIRD_PARTY_NOTICES.txt
 
 passed=0
 failed=0
-check() { # <property> <true|false> <what was seen>
+check() {
   if [ "$2" = true ]; then
     passed=$((passed + 1))
     echo "PASS: $1"
@@ -72,7 +52,6 @@ exec "$command" "${arguments[@]}"
 EOF
 chmod +x "$work/bin/docker"
 
-# image_root <case> <go notices: section|plain|none> <web notices: present|none>: the image's files.
 image_root() {
   local dir="$work/$1/root"
   mkdir -p "$dir$(dirname "$go_notices")" "$dir$(dirname "$web_notices")"
@@ -93,7 +72,6 @@ image_root() {
   echo "$dir"
 }
 
-# run <case> <image root> <argument>...: the script, from $work, with the stand-in docker.
 run() {
   local case=$1 dir=$2
   shift 2

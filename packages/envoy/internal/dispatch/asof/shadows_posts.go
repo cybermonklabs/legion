@@ -2,11 +2,6 @@ package asof
 
 import "slices"
 
-// commentStateTypes are the events whose payload is the whole comment (model.CommentEventPayload):
-// the comment.* events but the delivery receipt, and the suggestion's accept and reject. The
-// predicate of the partial index events_comment_state names exactly these types, in this order,
-// so that the planner can prove that the index serves the comments shadow's reads of a comment's
-// events, each of which names these types or some of them: a change here needs a new index.
 var commentStateTypes = []string{
 	"comment.created", "comment.answered", "comment.edited", "comment.deleted",
 	"comment.resolved", "comment.reopened", "comment.anchor_refreshed",
@@ -17,25 +12,17 @@ var commentStateTypes = []string{
 // of the predicate of events_comment_state.
 func CommentStateTypes() []string { return slices.Clone(commentStateTypes) }
 
-// messageStateTypes are the events whose payload is the whole message (model.MessageEventPayload):
-// message.answered creates a reply, as message.created creates every other message. The predicate
-// of the partial index events_message_state names exactly these types, in this order, for the
-// messages shadow's reads, as commentStateTypes do for the comments shadow's.
 var messageStateTypes = []string{"message.created", "message.answered", "message.edited", "message.deleted"}
 
 // MessageStateTypes are the event types the messages shadow reads a message from, in the order of
 // the predicate of events_message_state.
 func MessageStateTypes() []string { return slices.Clone(messageStateTypes) }
 
-// commentRewriteTypes and messageRewriteTypes are the events of a post's edit and of its delete.
-// From the time post_body_history began (postHistoryBegan), the transaction of each one writes one
-// post_body_history row, which keeps the body that the edit or the delete replaced.
 var (
 	commentRewriteTypes = []string{"comment.edited", "comment.deleted"}
 	messageRewriteTypes = []string{"message.edited", "message.deleted"}
 )
 
-// The type lists of the posts' shadows as SQL lists (sqlList), each quoted once.
 var (
 	commentStateList   = sqlList(commentStateTypes)
 	messageStateList   = sqlList(messageStateTypes)
@@ -130,19 +117,8 @@ var CommentAnchorsOrphanedNotGivenStatement = `select c.id::text from public.com
 // index of its item's state types, and name each table by its schema (Bind).
 var CommentAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("comments", commentStateEvents)
 
-// commentStateEvents is the read of the state events of the comment whose id the expression id
-// gives (postEvents), for the anchors of a comment at a cut (anchorsAroundTheCut).
 func commentStateEvents(id string) string { return postEvents(id, commentStateList) }
 
-// anchorsAroundTheCut is the two lateral reads of an item's anchor that the statements of an
-// anchor at a cut compare, of the item whose row the alias item names (a comment or an ask, whose
-// events name it by its id in their payload), through the partial index of its state types:
-//   - s, the anchor of its newest state event at the cut $2 (timestamptz), which the shadow gives;
-//   - n, the type and the anchor of its first state event after the cut, null where none is.
-//
-// Each reads the item's state events through events, the read of its own index given the item's
-// id (commentStateEvents or askEvents), and tests the time, orders and limits outside it
-// (ownEvents says why).
 func anchorsAroundTheCut(item string, events func(id string) string) string {
 	own := events(item + ".id")
 	return `cross join lateral (
@@ -157,8 +133,6 @@ func anchorsAroundTheCut(item string, events func(id string) string) string {
 	) n on true`
 }
 
-// anchorBlocksNotGiven is the statement of CommentAnchorBlocksNotGivenStatement over the items of
-// table (comments or asks), whose state events events reads (anchorsAroundTheCut).
 func anchorBlocksNotGiven(table string, events func(id string) string) string {
 	return `select x.id::text from public.` + table + ` x
 	` + anchorsAroundTheCut("x", events) + `
@@ -185,30 +159,6 @@ func MessageHistoryRowsAtCut(cut string) string {
 	return historyEventsCount("p", messageStateList, messageRewriteList, cut)
 }
 
-// commentsShadow is decision 2's comments: each comment whose creating event (comment.created, or
-// the comment.answered of a delivery callback's reply) began at or before the cut. Its
-// created_at is not that clock: the insert takes clock_timestamp(), later than its transaction's
-// start. Columns no write changes after the insert are the row's (id, issue_key, author,
-// reply_to, created_at, ask_id, artifact_id, turn, written_version, replies_to_block, answers,
-// and replies_to_quote and replies_to_occurrence, which the reply's insert writes beside
-// replies_to_block and no edit changes, 20261125133328).
-//   - node_kind and node_address: the row's, the address of the comment's node in graph_nodes
-//     (20261109022248). It names the comment, not anything it holds, so it is the same at every
-//     time; a writer of an older build left it null, and a later pass fills it.
-//   - body: the body at the cut by the one-clock rule (postBodyAtCut).
-//   - anchor, resolved, resolved_by, resolved_at, suggestion and edited_at: the newest payload
-//     at the cut, by event id (one owner's events commit in id order).
-//   - deleted_at and deleted_by: the present values (decision 14). A comment deleted after the
-//     cut reads deleted with no body, and with no suggestion, which its delete cleared, as the
-//     present read gives it.
-//   - search: what the comments_search trigger computes, from the body at the cut.
-//
-// Each read of the comment's events is a lateral join of one row, by the comment's id in their
-// payload, so it reads events_comment_state for that comment; each names the comment's id and its
-// types alone inside a subquery of its own, and tests the time outside it (postEvents). PostgreSQL
-// keeps no statistics of payload->>'id' (a partial index's expression gives the table none), so
-// it takes a comment to have hundreds of events; an EXISTS of the creating event, which it plans
-// as a semi-join, it then read as a hash of every comment.created.
 func commentsShadow(cut string) string {
 	return `select c.id as id,
 		c.issue_key as issue_key,
@@ -250,25 +200,6 @@ func commentsShadow(cut string) string {
 	cross join lateral (select ` + postBodyAtCut("c", "comment_id", "p", "f", commentStateList, commentRewriteList, cut) + ` as body) b`
 }
 
-// messagesShadow is decision 2's messages: each message whose creating event (message.created, or
-// message.answered for a reply) began at or before the cut. A message's created_at is the
-// creating transaction's now(), read before its insert (api/messages.go, message_delivery.go) or
-// its column's default (api/broadcasts.go), the very value that transaction's event takes, so
-// the row's created_at is that event's.
-//   - body: the body at the cut by the one-clock rule (postBodyAtCut). Only an issue message is
-//     edited or deleted (lockedMessageForCorrection). Its events are read by the message's id in
-//     their payload, through events_message_state, as a comment's are through events_comment_state
-//     (postEvents).
-//   - edited_at: the newest payload at the cut; a payload written before the field existed
-//     carries none, as no message was edited then.
-//   - deleted_at and deleted_by: the present values (decision 14).
-//   - search: what the messages_search trigger computes, from the body at the cut.
-//   - Every other column: the row's, which no write changes after the insert. replies_to_quote and
-//     replies_to_occurrence (20261125133328) are among them: the reply's insert writes them beside
-//     replies_to_block, and no edit changes them. A direct Send's request key is not in messages: a
-//     read at a cut reads it from message_send_request_keys (CutReadTables). The shadow does not
-//     answer the old column of the key that a database which ran the first text of 20261204090404
-//     keeps, which nothing reads (20261206082611).
 func messagesShadow(cut string) string {
 	return `select m.id as id,
 		m.issue_key as issue_key,
@@ -297,17 +228,6 @@ func messagesShadow(cut string) string {
 	where m.created_at <= ` + cut
 }
 
-// commentDeliveriesShadow is decision 2's comment_deliveries: each attempt of a mention whose
-// insert began at or before the cut (created_at, its column's now()), or that an event at the cut
-// dates. An attempt's state is dated by its newest comment.delivery receipt at the cut
-// (model.CommentDeliveryEventPayload: its state, error, duplicate, mode, session and reply) or by
-// the creating event of the reply that answered it at the cut (state sent, as the callback
-// writes it, api/comment_delivery.go), and the columns its send wrote with that state
-// (envelope_id, resolve_error) are the row's, which nothing writes again once the attempt is
-// settled. An attempt no event at the cut dates holds a state the records cannot give (reason E):
-// its state is the empty string and every column a send writes is its default (delivery the
-// empty string; session_id, envelope_id, error, resolve_error and reply_id null; duplicate
-// false). claimed_at is a sender's lease, which no record dates; it is null.
 func commentDeliveriesShadow(cut string) string {
 	return `select d.comment_id as comment_id,
 		d.target as target,
@@ -343,24 +263,6 @@ func commentDeliveriesShadow(cut string) string {
 	where d.created_at <= ` + cut + ` or r.id is not null or y.id is not null`
 }
 
-// messageDeliveriesShadow is decision 2's message_deliveries, by the rule of
-// commentDeliveriesShadow: an attempt's state is dated by its newest message.delivery receipt at
-// the cut (model.MessageDeliveryEventPayload) or by the reply that answered it at the cut, whose
-// created_at is its creating event's (messagesShadow). The receipt of an issue message is its
-// issue's event; the receipt of a direct message is an event of no owner (seq 0).
-//   - requested_by and envelope_id: the row's for a dated attempt, which its send or its insert
-//     wrote; null for one no event dates (reason E).
-//   - accepted_at and accepted_as: the row's when the accept is at or before the cut. The accept
-//     writes accepted_at as its transaction's now(), the time its message.accepted takes
-//     (acceptDelivery, api/message_delivery.go).
-//   - command_outcome and command_outcome_at: the row's, once the transaction that recorded
-//     the terminal reply or failed receipt is at or before the cut, including a follow-up.
-//   - withdrawn_at: the row's only from the transaction that recorded the withdrawal onward.
-//   - urgency and connected_only: the row's, which the attempt's insert writes.
-//   - An attempt no event dates: state, delivery and session_id the empty string (the two last
-//     are not null, with no default); envelope_id, error, reply_id and requested_by null;
-//     duplicate false.
-//   - claimed_at: a sender's lease, null.
 func messageDeliveriesShadow(cut string) string {
 	return `select d.message_id as message_id,
 		d.attempt as attempt,

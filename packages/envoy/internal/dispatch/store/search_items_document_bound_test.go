@@ -45,7 +45,6 @@ func TestSearchTableKeepsADocumentsWholeVectorBesideItsName(t *testing.T) {
 	markdownFits := func(words int) bool {
 		return fits(`select to_tsvector('english', search_document_text($1))`, searchtest.DistinctWords(words, "\n"))
 	}
-	// The most distinct words whose vector fits alone: 120,000 do not (TestSearchTableReadsTextAsTodaysVectors).
 	low, high := 1, 120_000
 	if !markdownFits(low) || markdownFits(high) {
 		t.Fatalf("the search for the limit starts from %d words that fit and %d that do not", low, high)

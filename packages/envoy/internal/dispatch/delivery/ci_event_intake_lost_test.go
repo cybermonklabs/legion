@@ -93,7 +93,7 @@ func TestTheIntakeExportsWhetherItHoldsABoundDurable(t *testing.T) {
 	var refused atomic.Bool
 	refused.Store(true)
 	var tries atomic.Int32
-	var atCreate sync.Map // try number -> the holder's gauge as the create was refused
+	var atCreate sync.Map
 	refuse := func() error {
 		if refused.Load() {
 			atCreate.Store(tries.Add(1), bound(holder))
@@ -484,7 +484,6 @@ func TestAChangeOfHolderBindsTheCIDurableAndNeverDeletesIt(t *testing.T) {
 			close(release)
 			stop()
 			if mutant {
-				// Fault injection: simulate the former take-over deleting and recreating the durable.
 				if err := r.js.DeleteConsumer(bus.Stream, ciRigDurable); err != nil {
 					t.Fatal(err)
 				}

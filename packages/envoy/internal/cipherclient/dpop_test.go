@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipherclient/dpop_test.go
-
 package cipherclient
 
 import (

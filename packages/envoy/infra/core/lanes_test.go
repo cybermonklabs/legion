@@ -8,13 +8,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// webhookListenerGrant is the grant of the user of the listener that receives GitHub's webhook.
-// permissions_test.go sets it, so this file names no grant a commit before that one lacks: there
-// this file builds, and the rows that need the grant fail.
 var webhookListenerGrant func(machineID string) core.Permissions
 
-// publishes reports whether a user holding r may publish subject, as nats-server judges it: an
-// allow entry matches the subject, and no deny entry does.
 func publishes(r core.Rules, subject string) bool {
 	matches := func(patterns []string) bool {
 		return slices.ContainsFunc(patterns, func(pattern string) bool { return bus.SubjectContains(pattern, subject) })

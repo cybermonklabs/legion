@@ -26,8 +26,6 @@ func TestAGroupNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t *testing.
 	privateBase := deliveryrank.Base{Issue: "PRIV-7", Project: "PRIV", Board: "a0", Private: true}
 	private := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", Priority: &priority, BoardRank: "a0",
 		Ranked: deliveryrank.Ranked{Own: privateBase, Effective: privateBase}}
-	// #10 has an issue of its own, so a converter that answers a left-out row with another row's
-	// rank fails.
 	low := 3
 	own := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-10", Project: "PRIV", Priority: &low, BoardRank: "a1"}
 	group := mergebot.Group{

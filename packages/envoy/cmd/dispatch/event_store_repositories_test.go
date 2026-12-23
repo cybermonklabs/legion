@@ -15,12 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// accessDeniedCode is ClickHouse's exception code for a statement its login may not run.
 const accessDeniedCode = 497
 
-// repositoryLanes are the event store's GitHub and CI tables, whose rows name a repository and no
-// project, each with the view legion_reader reads it through and the stream and lane of
-// events.bus_freshness its rows count in.
 var repositoryLanes = []struct{ table, view, stream, lane string }{
 	{"github_deliveries", "github_deliveries_public", "ENVOY_NOTIFICATIONS", "github"},
 	{"ci_jobs", "ci_jobs_public", "ENVOY_CI_EVENTS", "ci"},
@@ -28,10 +24,6 @@ var repositoryLanes = []struct{ table, view, stream, lane string }{
 	{"ci_markers", "ci_markers_public", "ENVOY_CI_EVENTS", "ci"},
 }
 
-// repositoryEnvelopeRows are, for repository (owner/name as GitHub writes it), the rows of
-// events.bus_in the reader inserts for: a pull request review, as the listener's webhook route
-// builds it (contracts.GithubEnvelopes); and a workflow_job, a marker of one and a workflow_run, as
-// its CI lane builds them (GithubCIEnvelope, GithubCIMarkerEnvelope).
 func repositoryEnvelopeRows(t *testing.T, repository string) []string {
 	t.Helper()
 	owner, name, _ := strings.Cut(repository, "/")
@@ -89,14 +81,11 @@ func repositoryEnvelopeRows(t *testing.T, repository string) []string {
 	return rows
 }
 
-// repositoriesSeen is the repositories the rows of events.<table> name as login reads them.
 func repositoriesSeen(t *testing.T, eventStore *telemetrytest.Store, login telemetry.Login, table string) string {
 	t.Helper()
 	return eventStore.Query(t, login, "SELECT arraySort(groupUniqArray(repository)) FROM events."+table)
 }
 
-// freshRepositoryRows is how many rows events.bus_freshness counts for stream and lane as
-// legion_reader reads it, and how many rows of repositories (a SQL list) the lane's tables hold.
 func freshRepositoryRows(t *testing.T, eventStore *telemetrytest.Store, stream, lane, repositories string) (fresh, held int) {
 	t.Helper()
 	number := func(login telemetry.Login, query string) int {
@@ -207,9 +196,6 @@ func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing
 		}
 	}
 
-	// Control: a later boot's snapshot that reads no repository, then the boot after it, which reads
-	// them again. A snapshot row's written_at counts milliseconds, and the later row decides, so each
-	// insert waits until ClickHouse's clock has passed the rows before it.
 	withoutRepositories := slices.Clone(snapshot)
 	for index := range withoutRepositories {
 		withoutRepositories[index].Repositories = nil

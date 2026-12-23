@@ -24,9 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// startingSentinelRig is a fresh-mode listener's main client over a server with the stream and a
-// selection bucket whose sentinel sentinel leaves as it is (no bucket at all for a nil sentinel),
-// and a plain connection.
 func startingSentinelRig(t *testing.T, sentinel func(t *testing.T, conn *natsgo.Conn)) (*bus.Client, *natsgo.Conn) {
 	t.Helper()
 	_, uri := testnats.Start(t)
@@ -51,14 +48,10 @@ func startingSentinelRig(t *testing.T, sentinel func(t *testing.T, conn *natsgo.
 	return client, conn
 }
 
-// writeSentinel writes the bucket's sentinel of family with the cutover done, over a key never
-// written. It puts the sentinel under the key as bytes, as a principal with a write of the bucket
-// can, since the store's own WriteSentinel writes the session family alone.
 func writeSentinel(family string) func(t *testing.T, conn *natsgo.Conn) {
 	return writeSentinelState(family, consumernames.CutoverDone)
 }
 
-// writeSentinelState is writeSentinel with the cutover marker cutover.
 func writeSentinelState(family, cutover string) func(t *testing.T, conn *natsgo.Conn) {
 	return func(t *testing.T, conn *natsgo.Conn) {
 		t.Helper()
@@ -184,7 +177,7 @@ func TestTheBindLogsTheSentinelsRefusalOncePerChange(t *testing.T) {
 			t.Fatalf("the bind logged no sentinel refusal within 10 s: %s", log.String())
 		}
 	}
-	time.Sleep(300 * time.Millisecond) // about fifteen more attempts over the same absent sentinel
+	time.Sleep(300 * time.Millisecond)
 	if strings.Count(log.String(), "subscribe failed, retrying") == 0 {
 		t.Fatal("control: the bind's own retry line is missing")
 	}

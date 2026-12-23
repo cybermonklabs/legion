@@ -50,11 +50,6 @@ func TestSmokeASendWhileTheStreamLacksTheAgentSubjectAnswers503(t *testing.T) {
 		t.Fatalf("read the NATS container's address: %v", err)
 	}
 
-	// The stream's owner, as a listener or Dispatch is, creates the stream, narrows it and closes
-	// before the listener starts, so no keeper of its own runs beside the listener's. Its
-	// environment allows a NATS that is not this machine's, since the container's address names
-	// the Docker host, which need not be this machine, and it names no credential and no proxy:
-	// the container's server takes any client, and nothing of the process environment reaches it.
 	owner, err := bus.ConnectOwningStream([]string{natsURL}, bus.WithReplicas(1),
 		bus.WithEnvironment(func(name string) (string, bool) {
 			if name == bus.AllowRemoteEnvVar {
@@ -117,9 +112,6 @@ func TestSmokeASendWhileTheStreamLacksTheAgentSubjectAnswers503(t *testing.T) {
 		return a.status == http.StatusServiceUnavailable && strings.Contains(a.error, bus.ErrSubjectNotDeployed.Error())
 	}
 
-	// Step 1: the first send is refused. The listener read the narrowed subjects at its start, so
-	// any other answer fails the test, and nothing sends again: a 200 is an old image's core
-	// publish, and a 503 that does not name the refusal is a send the listener took to JetStream.
 	a := send()
 	if a.status == http.StatusOK {
 		t.Fatalf("a send while the stream lacks the agent subject was answered 200: %s", a.body)
@@ -127,14 +119,10 @@ func TestSmokeASendWhileTheStreamLacksTheAgentSubjectAnswers503(t *testing.T) {
 	if !refused(a) {
 		t.Fatalf("a send while the stream lacks the agent subject: status %d, want the 503 naming %q: %s", a.status, bus.ErrSubjectNotDeployed, a.body)
 	}
-	// The refusal opens with the prefix envoy-client reads as a message nothing stored, never with
-	// "the message bus did not answer": the bus was never asked.
 	if !strings.HasPrefix(a.error, contracts.MessageNotSentPrefix+": ") {
 		t.Fatalf("the refusal reads %q, want it to open with %q", a.error, contracts.MessageNotSentPrefix+": ")
 	}
 
-	// Step 2: only now a core subscriber of every notification topic, and the stream's last
-	// sequence as the baseline, so that step 3 reads what its own send does and nothing before it.
 	received, err := conn.SubscribeSync(bus.NotificationTopicPrefix + ">")
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
@@ -148,11 +136,6 @@ func TestSmokeASendWhileTheStreamLacksTheAgentSubjectAnswers503(t *testing.T) {
 	}
 	baseline := info.State.LastSeq
 
-	// Step 3: one more send is refused, and nothing of it goes out. The listener asks a session
-	// on consumer delivery whether it is connected before it publishes: a core request on the
-	// session's relay subject (bus.DeliverSubject) carrying bus.ConnectionProbeHeader with the
-	// value "1" and no body, which is no copy of the message, so the subscriber passes over that
-	// probe and nothing else.
 	if a := send(); !refused(a) {
 		t.Fatalf("the send after the listener's read: %d %s, want the 503 naming %q", a.status, a.body, bus.ErrSubjectNotDeployed)
 	}

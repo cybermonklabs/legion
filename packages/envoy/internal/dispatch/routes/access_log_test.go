@@ -13,10 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// logBuffer is a log sink the router's goroutines may write while the test reads it.
 type logBuffer = logtest.Buffer
 
-// routeLines are the access-log lines logged holds for route, in order.
 func routeLines(logged *logBuffer, route string) []string {
 	var lines []string
 	for _, line := range strings.Split(logged.String(), "\n") {

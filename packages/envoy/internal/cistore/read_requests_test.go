@@ -16,11 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// readLine is the summary loop's line for a read request it wrote.
 const readLine = "checks asked Dispatch to read a held head from GitHub"
 
-// readRequestOf is the read request the bucket holds for h, and false where it holds none. It reads
-// through the bucket's jetstream handle, whose Get takes the test's deadline (testnats.Context).
 func readRequestOf(t *testing.T, s *Store, h head) (jetstream.KeyValueEntry, bool) {
 	t.Helper()
 	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), readKey(h.owner, h.repo, h.number, h.sha))
@@ -74,7 +71,6 @@ func TestAHeldHeadWaitingOnAnEndAsksDispatchToReadItOnABackoff(t *testing.T) {
 	none("a millisecond before the bound")
 	r.pass(bound)
 	answer("at the bound")
-	// Dispatch's read finds the run still going and writes what it read, the record's own runs.
 	changed, err := writer.RecordRuns(ctx, []contracts.CIObservation{
 		h.check("build", 9501, "completed", "success", "2026-11-30T01:00:00Z"),
 		h.check("deploy", 9502, "in_progress", "", "2026-11-30T01:01:00Z"),
@@ -150,8 +146,6 @@ func TestARecordOnlyDispatchsReadWroteCarriesNothingAndAsksNoRead(t *testing.T) 
 	r.wantMarkedAndAsked(h, bound+time.Minute.Milliseconds())
 }
 
-// wantMarkedAndAsked fails unless h's record holds the webhook mark and carries its head, and the
-// rig's pass at now, once the store's copy holds the marked record, asks a read of it.
 func (r *heldRig) wantMarkedAndAsked(h head, now int64) {
 	r.t.Helper()
 	writer := &Writer{store: r.store}
@@ -179,8 +173,6 @@ func (r *heldRig) wantMarkedAndAsked(h head, now int64) {
 func TestARecordWrittenWithoutTheWebhookMarkAsksNoReadUntilAWebhookMarksIt(t *testing.T) {
 	r, fake := newHeldRigOnFake(t)
 	h := head{"example-org", "example-repo", "60", "5e1d000000000000000000000000000000000060"}
-	// The record's last event is a minute before the store's clock, which stands until the row
-	// moves it, so a write that stamped the record would stamp another moment than this one.
 	lastEventAt := fake.Now().Add(-time.Minute).UnixMilli()
 	raw := `{"owner":"` + h.owner + `","repo":"` + h.repo + `","number":"` + h.number + `","sha":"` + h.sha + `",` +
 		`"checks":{"deploy":{"name":"deploy","check_run_id":9602,"url":"https://example-host/runs/9602","status":"in_progress","conclusion":"","observed_at":"2026-11-30T01:01:00Z"}},` +
@@ -209,8 +201,6 @@ func TestARecordWrittenWithoutTheWebhookMarkAsksNoReadUntilAWebhookMarksIt(t *te
 
 const fixtureActionsAppID = "15368"
 
-// forkSuiteWaiting is GitHub Actions' suite of a workflow run waiting for a person to approve it,
-// on a fork's pull request: completed, action_required, no run, and no pull request listed on it.
 func forkSuiteWaiting(h head, id string) contracts.CIObservation {
 	suite := suiteObservation(h, id, fixtureActionsAppID, "completed", "action_required", "2026-11-30T05:32:05Z")
 	suite.SuiteListsNoPullRequest = true
@@ -320,9 +310,6 @@ func TestASuiteWaitingForApprovalIsWrittenInAFormTheListenerOfTheReleaseBeforeHo
 	}
 }
 
-// asTheOlderListenerReads is h's record in the bucket as a listener that writes no mark
-// reads it: with no webhook mark and no no_pull_request on any suite, since that listener's State
-// and Suite have neither field, and neither decode of this release reads them for another field.
 func asTheOlderListenerReads(t *testing.T, s *Store, h head) State {
 	t.Helper()
 	st := getState(t, s, h.owner, h.repo, h.number, h.sha)
@@ -458,8 +445,6 @@ func TestAReadRequestIsListedByDispatchAloneAndIsNoRecord(t *testing.T) {
 	if written, err := s.requestRead(ctx, ciHead); err != nil || written {
 		t.Fatalf("a second request while the first is pending wrote %t (%v), want nothing written", written, err)
 	}
-	// The writer lists the verify requests from one watch of them, as every writer of a Dispatch
-	// process does (VerifyWatch), ended at the test's end (newVerifyWatch).
 	requests := newVerifyWatch(t)
 	writer := &Writer{store: s, requests: requests}
 	verify, err := writer.VerifyRequests(ctx)
@@ -477,8 +462,6 @@ func TestAReadRequestIsListedByDispatchAloneAndIsNoRecord(t *testing.T) {
 	if _, keep, err := DecodeState(kvwatch.Entry{Key: entry.Key(), Value: entry.Value(), Revision: entry.Revision()}); keep || err != nil {
 		t.Fatalf("an earlier listener's decode keeps the read request (%t, %v), want nothing kept", keep, err)
 	}
-	// The watcher delivers the bucket in order, so once the copy holds a record written after the
-	// request, the watcher has delivered the request too.
 	marker := head{"example-org", "example-repo", "55", "5e1d000000000000000000000000000000000055"}
 	if err := record(s, marker.check("build", 9701, "completed", "success", "2026-11-30T01:00:00Z")); err != nil {
 		t.Fatalf("record the marker: %v", err)

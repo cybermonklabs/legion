@@ -14,17 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// stopRig is a relay rig on a NATS server of the row's own, whose link the row can freeze, with
-// one session whose relay holds a frame: the session's stand-in never answers, so the frame stays
-// outstanding and its message delivered and unacked. setup runs on the relays before the first
-// relay starts, as their settings require. The flushes the relays' pulls send in their hand-overs
-// are recorded (flushEnds).
 func stopRig(t *testing.T, prefix string, setup func(*sessionRelays)) (*relayRig, *testnats.Server, string, *flushEnds) {
 	t.Helper()
 	srv, url := testnats.Start(t)
 	rig := newRelayRigUnownedOn(t, relayRigClient(t, url), url, relayPauseFirst, relayPauseMax)
-	// The receipt wait is set longer than any of these rows, so it never ends one: the relay
-	// cannot pause, and so forget the frame it holds, before the stop.
 	rig.relays.receiptWait = 10 * relayReceiptWait
 	ends := &flushEnds{}
 	rig.deps.consumers.consumers.SetFlushObserver(ends.add)
@@ -39,7 +32,6 @@ func stopRig(t *testing.T, prefix string, setup func(*sessionRelays)) (*relayRig
 	return rig, srv, sessionID, ends
 }
 
-// flushEnds records how each flush a hand-over's Detach sent ended (bus.SessionPullFlushEnd).
 type flushEnds struct {
 	mu   sync.Mutex
 	ends []bus.SessionPullFlushEnd
@@ -51,10 +43,6 @@ func (f *flushEnds) add(end bus.SessionPullFlushEnd) {
 	f.ends = append(f.ends, end)
 }
 
-// require fails the row unless the one hand-over's flush ended as want. A stop that waited out
-// nats.go's own 10 s bound on a flush could still write the line a stop's wait writes, since
-// Detach's flush and the drain's own flush time out together, so the line alone cannot tell the
-// two apart; how the flush ended can.
 func (f *flushEnds) require(t *testing.T, want bus.SessionPullFlushEnd) {
 	t.Helper()
 	f.mu.Lock()
@@ -64,16 +52,11 @@ func (f *flushEnds) require(t *testing.T, want bus.SessionPullFlushEnd) {
 	}
 }
 
-// stopRelays stops rig's relays with no deadline of the stop's own, so how long the hand-overs take
-// is the relays' own doing, and waits for the stop with testwait.Returns.
 func stopRelays(t *testing.T, rig *relayRig) {
 	t.Helper()
 	testwait.Returns(t, "the relays' stop to return", func() { rig.relays.stop(context.Background()) })
 }
 
-// requireStopEndedHandOver requires the one hand-over line of sessionID to be a WARN of a failed
-// hand-over for reason, whose error says the server had not confirmed the drain when the stop's
-// wait (sessionRelays.handOverCtx) ended it.
 func requireStopEndedHandOver(t *testing.T, rig *relayRig, sessionID string, reason relayCancelReason) {
 	t.Helper()
 	_, failed := relayHandOverLines(reason)

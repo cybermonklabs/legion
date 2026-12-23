@@ -203,9 +203,6 @@ var brokerModules = []string{
 	"github.com/jackc/pgservicefile",
 	"github.com/jackc/pgx/v5",
 	"github.com/jackc/puddle/v2",
-	// The NATS client and the auth callout's keys and claims: the broker runs the hub's NATS
-	// auth service (internal/cipher/natscallout), which connects to the hub as a NATS client and
-	// signs each answer. klauspost/compress and nuid come in under nats.go.
 	"github.com/klauspost/compress",
 	"github.com/nats-io/jwt/v2",
 	"github.com/nats-io/nats.go",
@@ -214,8 +211,6 @@ var brokerModules = []string{
 	"github.com/openai/openai-go/v3",
 	"github.com/pb33f/go-yaml",
 	"github.com/pb33f/ordered-map/v2",
-	// The migration guardrails' typed parse trees (internal/pgmigrate) bring in pg_query types;
-	// the broker links them through internal/cipher/store's migrations.
 	"github.com/pganalyze/pg_query_go/v6",
 	"github.com/pkg/errors",
 	"github.com/santhosh-tekuri/jsonschema/v6",
@@ -355,10 +350,6 @@ func TestABuildWithoutAStoreLinksNoneOfItsSDK(t *testing.T) {
 	env := []string{"CGO_ENABLED=0", "GOOS=linux"}
 	defaultModules := listModules(t, "agent-secrets for linux", ".", env...)
 
-	// The rows run one after another, so that a build cache that lacks the packages they compile
-	// under CGO_ENABLED=0 GOOS=linux, such as a dev box's first run, compiles those packages once:
-	// the first tagged build compiles them, and the later builds reuse them. At once, each build
-	// would compile them again, with three times the CPU beside the package's other parallel tests.
 	for _, b := range backends.All() {
 		t.Run(b.ID(), func(t *testing.T) {
 			sdks := b.ServiceSDKs()

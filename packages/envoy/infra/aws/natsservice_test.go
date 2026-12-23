@@ -40,20 +40,11 @@ const (
 	ecsServiceType      = "aws:ecs/service:Service"
 	metricFilterType    = "aws:cloudwatch/logMetricFilter:LogMetricFilter"
 
-	// componentURN is the URN of the component every test constructs, named example-nats.
 	componentURN = "urn:pulumi:s::p::" + natsServiceType + "::example-nats"
-	// providerURN is the aws provider every test passes it.
-	providerURN = "urn:pulumi:s::p::" + awsProviderType + "::example-aws"
-	secretArn   = "arn:aws:secretsmanager:example-region-1:000000000000:secret:example/tailnet-oauth"
+	providerURN  = "urn:pulumi:s::p::" + awsProviderType + "::example-aws"
+	secretArn    = "arn:aws:secretsmanager:example-region-1:000000000000:secret:example/tailnet-oauth"
 )
 
-// newMocks returns the mock engine the AWS components' tests run on. It answers as the AWS provider
-// would for what a component reads back: an arn for a task definition, a Cloud Map service, a file
-// system, a key and each resource a component makes, a name for a role, an allocation for an
-// address and a version for a secret's; for an ECS service, which the component does not name, an
-// autoname and its ARN as its id; and the reads a component makes through its aws provider
-// (mockAnswer). The engine records the corrected aws plugin's version for every aws provider, as
-// for a consumer's provider that selects it, which NatsService requires.
 func newMocks() *pulumitest.Mocks {
 	return &pulumitest.Mocks{ProviderVersions: map[string]string{"aws": awsprovider.Read().Version}, Computed: func(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
 		switch args.TypeToken {
@@ -77,8 +68,6 @@ func newMocks() *pulumitest.Mocks {
 	}, CallResult: mockAnswer}
 }
 
-// The reads a component makes through its aws provider, as the mocks answer them: the provider's
-// region, its zones, a VPC's CIDR, a subnet's VPC and the identity that applies.
 const (
 	providerRegion = "example-region-9"
 	namedVpcCidr   = "10.9.0.0/16"
@@ -87,11 +76,8 @@ const (
 	mockCallerArn  = "arn:aws:sts::" + mockAccount + ":assumed-role/example-applier/session"
 )
 
-// localZone is an opted-in Local Zone of the mocks' region.
 const localZone = providerRegion + "-lax-1a"
 
-// availabilityZonesOnly reports whether a zones read filters opt-in-status to
-// opt-in-not-required, which lists Availability Zones alone.
 func availabilityZonesOnly(args resource.PropertyMap) bool {
 	filters, ok := args["filters"]
 	if !ok || !filters.IsArray() {
@@ -111,14 +97,11 @@ func availabilityZonesOnly(args resource.PropertyMap) bool {
 	return false
 }
 
-// mockAnswer answers an invoke as the AWS provider would.
 func mockAnswer(args pulumi.MockCallArgs) (resource.PropertyMap, error) {
 	switch args.Token {
 	case "aws:index/getRegion:getRegion":
 		return resource.PropertyMap{"region": resource.NewProperty(providerRegion), "name": resource.NewProperty(providerRegion)}, nil
 	case "aws:index/getAvailabilityZones:getAvailabilityZones":
-		// The region's opted-in Local Zone sorts first, as us-west-2-lax-1a does before us-west-2a,
-		// and only a filter on opt-in-status leaves it out, as DescribeAvailabilityZones does.
 		names := []string{localZone, providerRegion + "a", providerRegion + "b", providerRegion + "c"}
 		if availabilityZonesOnly(args.Args) {
 			names = names[1:]
@@ -138,12 +121,9 @@ func mockAnswer(args pulumi.MockCallArgs) (resource.PropertyMap, error) {
 			"userId": resource.NewProperty("AROAEXAMPLE:session"), "id": resource.NewProperty(mockAccount),
 		}, nil
 	}
-	// The engine's own reads, such as the one Construct makes of each provider it is given.
 	return args.Args, nil
 }
 
-// childrenOf returns the component's children m registered, by name, failing on a name registered
-// twice. Providers, the ones the test passes, are no children.
 func childrenOf(t *testing.T, m *pulumitest.Mocks) map[string]pulumitest.Registration {
 	t.Helper()
 	children := map[string]pulumitest.Registration{}
@@ -158,9 +138,6 @@ func childrenOf(t *testing.T, m *pulumitest.Mocks) map[string]pulumitest.Registr
 	return children
 }
 
-// awaitOutputs awaits each of outputs inside the program and returns its value under its schema
-// name: an output made from a plain value joins no work group, so RunErr does not wait for an
-// apply on it.
 func awaitOutputs(ctx *pulumi.Context, outputs map[string]pulumi.StringOutput) (map[string]string, error) {
 	values := map[string]string{}
 	for name, output := range outputs {
@@ -173,8 +150,6 @@ func awaitOutputs(ctx *pulumi.Context, outputs map[string]pulumi.StringOutput) (
 	return values, nil
 }
 
-// exampleOutputs are the outputs exampleArgs give, under their schema names: in a run under mocks,
-// and in a Construct preview whose inputs are known.
 var exampleOutputs = map[string]string{
 	"serviceArn":        "arn:example:example-nats-service",
 	"serviceName":       "example-nats-service-autonamed",
@@ -185,8 +160,6 @@ var exampleOutputs = map[string]string{
 	"metricNamespace":   "example/NATS",
 }
 
-// run constructs a component named example-nats with args, passing it an aws provider when
-// withProvider is set, and returns what the mocks saw, the component's outputs and the run's error.
 func run(t *testing.T, args *envoyaws.NatsServiceArgs, withProvider bool) (*pulumitest.Mocks, map[string]string, error) {
 	t.Helper()
 	m := newMocks()
@@ -214,7 +187,6 @@ func run(t *testing.T, args *envoyaws.NatsServiceArgs, withProvider bool) (*pulu
 	return m, out, err
 }
 
-// exampleAuthorization is Task 2.1's placeholder authorization: public keys only.
 func exampleAuthorization() *envoyaws.AuthorizationArgs {
 	return &envoyaws.AuthorizationArgs{
 		Users: []envoyaws.UserArgs{
@@ -272,7 +244,6 @@ func TestCoreAuthorizationKeysAreTheSchemasNames(t *testing.T) {
 	}
 }
 
-// exampleArgs are placeholder inputs. The container definitions' inputs are the goldens'.
 func exampleArgs() *envoyaws.NatsServiceArgs {
 	return &envoyaws.NatsServiceArgs{
 		EcsExec:       true,
@@ -313,8 +284,6 @@ func exampleArgs() *envoyaws.NatsServiceArgs {
 	}
 }
 
-// noAuthorization makes args a service with no authorization: none of authorization, configHeader
-// and configPath given. Its container definitions are nats-unauthorized.golden.
 func noAuthorization(a *envoyaws.NatsServiceArgs) {
 	a.Authorization, a.ConfigHeader, a.ConfigPath = nil, nil, nil
 }
@@ -326,12 +295,10 @@ func readGolden(t *testing.T, name string) string {
 	return string(text)
 }
 
-// tags are the base tags with the service a child is tagged with.
 func tags(service string) map[string]any {
 	return map[string]any{"project": "example-project", "env": "example-env", "service": service}
 }
 
-// child is a registration a test expects: its type and its inputs as plain Go values.
 type child struct {
 	typ    string
 	inputs map[string]any
@@ -389,9 +356,6 @@ func metricFilter(pattern, metric string) child {
 	}}
 }
 
-// exampleChildren are the children exampleArgs register: the reference's resources with their
-// inputs, each named from the component's name as the reference names it from envoy-nats, the
-// task definition's container definitions those of the golden named golden.
 func exampleChildren(t *testing.T, golden string) map[string]child {
 	return map[string]child{
 		"example-nats-efs":         fileSystem("example-nats"),
@@ -465,7 +429,6 @@ func exampleChildren(t *testing.T, golden string) map[string]child {
 	}
 }
 
-// requireChildren requires the registered children to be exactly want: type, name and inputs.
 func requireChildren(t *testing.T, want map[string]child, got map[string]pulumitest.Registration) {
 	t.Helper()
 	require.ElementsMatch(t, slices.Collect(maps.Keys(want)), slices.Collect(maps.Keys(got)), "children's names")
@@ -583,8 +546,6 @@ func TestNatsServiceAdoptAliasesEachChildToItsRootLevelName(t *testing.T) {
 	requireAdopted(t, exampleChildren(t, "nats-authorized.golden"), childrenOf(t, m))
 }
 
-// requireAdopted requires the children to be exactly want's names, each with one alias that has
-// no parent and no other name or type.
 func requireAdopted(t *testing.T, want map[string]child, children map[string]pulumitest.Registration) {
 	t.Helper()
 	require.ElementsMatch(t, slices.Collect(maps.Keys(want)), slices.Collect(maps.Keys(children)), "children's names")
@@ -633,8 +594,6 @@ func TestNatsServiceValidate(t *testing.T) {
 			mutate: func(a *envoyaws.NatsServiceArgs) { a.Authorization.Users[0].NKey = "UNOTAKEY" },
 			err:    `authorization: users[0] "example-listener"`,
 		},
-		// configHeader and configPath belong to authorization: required with it, and refused
-		// without it, where the launch would drop them.
 		{
 			name:   "an authorization with no config header",
 			mutate: func(a *envoyaws.NatsServiceArgs) { a.ConfigHeader = nil },
@@ -706,16 +665,8 @@ func TestNatsServiceRefusesAnInvalidInputBeforeRegistering(t *testing.T) {
 	require.Equal(t, []string{awsProviderType}, m.Types(), "nothing but the provider is registered")
 }
 
-// The plugin's Construct copies a consumer's inputs into NatsServiceArgs, and refuses a
-// plain-typed field whose input carries a dependency (Pulumi SDK v3.265.0
-// go/pulumi/provider.go:765-766), a path pulumi.WithMocks never takes. These tests send every
-// Input field as an output of another resource, then unknown as under preview.
-
-// upstream is the resource the Input fields come from.
 var upstream = resource.URN("urn:pulumi:s::p::example:index:Network::network")
 
-// constructedURN is the component's URN under Construct: the integration server's mock engine
-// names every resource in its own stack and project.
 const constructedURN = "urn:pulumi:stack::project::" + natsServiceType + "::example-nats"
 
 var (
@@ -723,7 +674,6 @@ var (
 	stringPtrInputType = reflect.TypeFor[pulumi.StringPtrInput]()
 )
 
-// literal returns the string an Input field of an example holds.
 func literal(t *testing.T, in pulumi.StringInput) string {
 	t.Helper()
 	s, ok := in.(pulumi.String)
@@ -731,9 +681,6 @@ func literal(t *testing.T, in pulumi.StringInput) string {
 	return string(s)
 }
 
-// inputs returns args, a component's args struct, as a consumer sends them to Construct: each
-// field under its pulumi name, a field at its zero value left out as unset, and each Input field's
-// string made a value by input.
 func inputs(t *testing.T, args any, input func(string) property.Value) map[string]property.Value {
 	t.Helper()
 	return propertyValue(t, reflect.ValueOf(args), input).AsMap().AsMap()
@@ -745,7 +692,7 @@ func propertyValue(t *testing.T, v reflect.Value, input func(string) property.Va
 		return input(literal(t, v.Interface().(pulumi.StringInput)))
 	}
 	switch v.Kind() {
-	case reflect.Interface: // an Input of a collection, such as a pulumi.StringArray
+	case reflect.Interface:
 		return propertyValue(t, v.Elem(), input)
 	case reflect.Pointer:
 		return propertyValue(t, v.Elem(), input)
@@ -782,19 +729,14 @@ func propertyValue(t *testing.T, v reflect.Value, input func(string) property.Va
 	return property.Value{}
 }
 
-// fromUpstream is a known value carrying a dependency on upstream.
 func fromUpstream(v string) property.Value {
 	return property.New(v).WithDependencies([]resource.URN{upstream})
 }
 
-// unknownFromUpstream is an unknown value carrying a dependency on upstream, as under preview.
 func unknownFromUpstream(string) property.Value {
 	return property.New(property.Computed).WithDependencies([]resource.URN{upstream})
 }
 
-// construct constructs a component of type typ named name from inputs with an aws provider,
-// through the plugin's Construct on the AWS mock engine, and returns what the engine saw, the
-// response and Construct's error.
 func construct(t *testing.T, typ, name string, inputs map[string]property.Value, dryRun bool) (*pulumitest.Mocks, p.ConstructResponse, error) {
 	t.Helper()
 	m := newMocks()
@@ -869,7 +811,6 @@ func TestConstructTakesUnknownInputFieldsUnderPreview(t *testing.T) {
 		require.True(t, v.ContainsUnknowns(), "%s's %s from an unknown input is unknown, not %s",
 			unknown.child, unknown.input, v.TypeString())
 	}
-	// What depends on no Input field is as in a run with known inputs.
 	require.Equal(t, want["example-nats-log-group"].inputs, children["example-nats-log-group"].Inputs.Mappable())
 	require.Equal(t, want["example-nats-efs"].inputs, children["example-nats-efs"].Inputs.Mappable())
 }
@@ -893,7 +834,6 @@ func TestConstructOutputsAreKnownInAPreviewWithKnownInputs(t *testing.T) {
 	require.Equal(t, want, got)
 }
 
-// outputValue is a component output a Construct answers: a string, or a list of strings.
 func outputValue(v property.Value) any {
 	if v.IsArray() {
 		var items []string

@@ -47,7 +47,6 @@ func TestAParentHoldsAtMostOneReference(t *testing.T) {
 	if _, err := Parse(twice); err == nil || !strings.Contains(err.Error(), two.Problem) {
 		t.Errorf("a stored plan task under two blocks = %v, want it refused: %s", err, two.Problem)
 	}
-	// A tree holds the value as the array Yjs gives back.
 	items := []any{}
 	for _, item := range strings.Split(two.Value, " ") {
 		items = append(items, item)
@@ -83,8 +82,6 @@ func TestAParentHoldsAtMostOneReference(t *testing.T) {
 	}
 }
 
-// manifestAheadForTest is storeManifestAhead encoded: the embedded manifest at the version after
-// it, with change applied, as UseManifestForTest takes it.
 func manifestAheadForTest(t *testing.T, change func(value *BlockSchema, ahead int)) []byte {
 	t.Helper()
 	encoded, err := json.Marshal(storeManifestAhead(t, change))

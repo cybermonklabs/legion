@@ -10,15 +10,10 @@ import (
 )
 
 var (
-	// dispatchLoadBalancerRanges are Google's proxy and health-check ranges, the sources a
-	// Google Cloud load balancer reaches a backend's pods from.
 	dispatchLoadBalancerRanges = []string{"35.191.0.0/16", "130.211.0.0/22"}
-	// dispatchNEGName is a standalone network endpoint group's name.
-	dispatchNEGName = "example-dispatch-neg"
+	dispatchNEGName            = "example-dispatch-neg"
 )
 
-// dispatchEntranceArgs are dispatchPublicOriginArgs with the deployment's load balancer named:
-// the ranges it reaches the app from and the endpoint group it takes as its backend.
 func dispatchEntranceArgs() *gcp.DispatchArgs {
 	args := dispatchPublicOriginArgs()
 	args.LoadBalancerSourceRanges = dispatchLoadBalancerRanges
@@ -26,7 +21,6 @@ func dispatchEntranceArgs() *gcp.DispatchArgs {
 	return args
 }
 
-// appServiceAnnotations are the annotations on the app's Service, nil for none.
 func appServiceAnnotations(t *testing.T, args *gcp.DispatchArgs) map[string]any {
 	t.Helper()
 	m, err := runDispatch(t, args, true)

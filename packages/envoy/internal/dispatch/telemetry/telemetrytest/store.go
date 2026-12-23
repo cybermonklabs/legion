@@ -38,10 +38,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// The ClickHouse server's configuration (clickhouse/legion.xml) and its administrator
-// (clickhouse/users.xml), which the store image helper's ClickHouse takes. A builds Job that runs
-// ClickHouse as a sidecar mounts the same two files. Each server of a store of two replicas takes
-// clickhouse/replica.xml beside them, and its Keeper clickhouse/keeper.xml.
 var (
 	//go:embed clickhouse/legion.xml
 	serverConfig string
@@ -62,9 +58,6 @@ var (
 	DispatchReader = telemetry.Login{User: "legion_dispatch", Password: "dispatch"}
 )
 
-// schemaGrants are the statements that give the schema login telemetry.SchemaGrants, the grants a
-// deployment gives its own and no more, so a migration that needs another grant fails here before
-// it fails a deployment.
 func schemaGrants() []string {
 	statements := make([]string, 0, len(telemetry.SchemaGrants))
 	for _, grant := range telemetry.SchemaGrants {
@@ -81,39 +74,18 @@ func schemaGrants() []string {
 // images the store image helper names (internal/eventstoreimage's Image and testnats.HubImage), and
 // StartReader runs its ReaderImage.
 type Options struct {
-	// ClickHouseURL is the HTTP interface of a ClickHouse that runs clickhouse/legion.xml and
-	// clickhouse/users.xml.
-	ClickHouseURL string
-	// ClickHouseNative is that ClickHouse's native interface, host:port, as the reader reaches it.
-	ClickHouseNative string
-	// NATSURL is that NATS server as the test and the reader reach it, with JetStream on.
-	NATSURL string
-	// ReaderBinary is a Redpanda Connect 4.123.0 binary StartReader runs as a subprocess; empty, it
-	// runs ReaderImage in a container.
-	ReaderBinary string
-	// ClickHouseImage, NATSImage and ReaderImage are the images Start and StartReader run where
-	// they run their own: a Bazel target's loaded tags (bazel/images/tags.bzl), since its Docker
-	// cannot pull a digest.
+	ClickHouseURL                           string
+	ClickHouseNative                        string
+	NATSURL                                 string
+	ReaderBinary                            string
 	ClickHouseImage, NATSImage, ReaderImage string
-	// WithoutCI starts the store with no CI stream and no clickhouse-ci durable, as a deployment
-	// is until its CI lane is switched on; Store.ProvisionCI makes them later.
-	WithoutCI bool
-	// Replicas 2 starts a store of two ClickHouse replicas and one Keeper, the deployment's shape;
-	// 0 or 1 starts one server, which embeds its Keeper. A store of two replicas runs its own
-	// servers and its reader in a container on their network, so it takes no running servers and
-	// no reader binary.
-	Replicas int
-	// ClickHouseMemory caps each ClickHouse container Start runs, in bytes, and its server at 80%
-	// of that, clickhouse/legion.xml's share of its 1 GiB; 0 for those 1 GiB. A test given running
-	// servers takes theirs.
-	ClickHouseMemory int64
+	WithoutCI                               bool
+	Replicas                                int
+	ClickHouseMemory                        int64
 }
 
-// serverMemoryCap is clickhouse/legion.xml's cap on the server: 80% of its container's 1 GiB.
 const serverMemoryCap = "<max_server_memory_usage>858993459</max_server_memory_usage>"
 
-// sizedServerConfig is clickhouse/legion.xml with its server capped at 80% of memory bytes, or as
-// it is where memory is 0.
 func sizedServerConfig(t testing.TB, memory int64) string {
 	t.Helper()
 	if memory == 0 {
@@ -202,8 +174,6 @@ func (s *SharedStore) Close() error {
 	return removeContainers(s.servers.ID)
 }
 
-// startStoreContainers has the image helper run the store's servers: one ClickHouse, or, for a
-// store of two replicas, two and a Keeper beside them.
 func startStoreContainers(t testing.TB, options Options) helper.StartReply {
 	t.Helper()
 	args := helper.StartArgs{Kind: helper.KindStore,
@@ -215,9 +185,6 @@ func startStoreContainers(t testing.TB, options Options) helper.StartReply {
 	return startContainers(t, args, "the store's servers")
 }
 
-// replicasOf is the number of ClickHouse servers options ask for. A store of two replicas runs its
-// own servers, and its reader in a container on their network, where one name resolves to every
-// server, so options that name running servers or a reader binary fail t.
 func replicasOf(t testing.TB, options Options) int {
 	t.Helper()
 	replicas := max(options.Replicas, 1)
@@ -253,7 +220,6 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 		natsURL: natsURL, clickHouseNative: options.ClickHouseNative, log: filepath.Join(t.TempDir(), "reader.log")}
 	servers := []helper.Server{{Name: "clickhouse", URL: clickHouse, Native: options.ClickHouseNative}}
 	if started.ID != "" {
-		// A copy: StartServer rewrites the store's own list, and a shared start serves many stores.
 		servers = slices.Clone(started.Servers)
 		clickHouse, natsURL = started.ClickHouseURL, started.NATSURL
 		reader.natsURL, reader.clickHouseNative = started.NATSURL, started.ClickHouseNative
@@ -289,9 +255,6 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 	if err != nil {
 		t.Fatalf("provision the event store's notification stream on %s: %v", natsURL, err)
 	}
-	// Each server joins the one Replicated database under its own replica macro; a store of two
-	// replicas keeps its logins in the Keeper both servers share (clickhouse/replica.xml), so the
-	// schema login is made once.
 	database := "CREATE DATABASE events ENGINE = Replicated('/clickhouse/databases/events_" + strings.ReplaceAll(uuid.NewString(), "-", "") + "', '{shard}', '{replica}')"
 	for _, server := range servers {
 		if err := telemetry.NewClient(server.URL, Admin).Exec(ctx, database); err != nil {
@@ -324,8 +287,6 @@ func (s *Store) ProvisionCI(t testing.TB) {
 	s.durables[testnatsstream.CIStream] = testnatsstream.CIDurable
 }
 
-// streamSettings are the listener's stream settings the store's streams are made with: the bus's
-// defaults, and an environment that names no credential, as the test's NATS takes none.
 var streamSettings = testnatsstream.Settings{Environment: testnats.SeedOnly("")}
 
 // Client is a client of the store's ClickHouse as login: of its first server that runs.
@@ -373,7 +334,6 @@ func (s *Store) StopServer(t testing.TB, name string) { s.takeDown(t, name, help
 // does, and returns once it has ended.
 func (s *Store) KillServer(t testing.TB, name string) { s.takeDown(t, name, helper.ActionKill) }
 
-// takeDown does action, a stop or a kill, to the server name.
 func (s *Store) takeDown(t testing.TB, name, action string) {
 	t.Helper()
 	s.acted(t, name)
@@ -405,7 +365,6 @@ func (s *Store) StartServer(t testing.TB, name string) {
 	delete(s.down, name)
 }
 
-// server is the store's server name, failing t where the store has none of that name.
 func (s *Store) server(t testing.TB, name string) helper.Server {
 	t.Helper()
 	for _, server := range s.servers {
@@ -417,8 +376,6 @@ func (s *Store) server(t testing.TB, name string) helper.Server {
 	return helper.Server{}
 }
 
-// acted fails t where the store runs on servers it was given, which no action of the image
-// helper's reaches, or has no server name.
 func (s *Store) acted(t testing.TB, name string) {
 	t.Helper()
 	s.server(t, name)
@@ -478,11 +435,6 @@ func (s *Store) AwaitLaterVisibilityWrite(t testing.TB) {
 	})
 }
 
-// natsConfig is the store's NATS configuration: a JetStream file store limit nats-server takes as
-// given, with no read of the disk (testnats.LargeFileStoreLimit, as main's CI lane tests give
-// their hubs). The CI stream reserves the topology row's byte limit, 101,265 MiB, in the store,
-// without writing it; a server with no limit takes 75% of its store directory's free disk, less
-// than that on a CI runner, and refuses the stream for insufficient storage resources.
 var natsConfig = fmt.Sprintf("jetstream { max_file_store: %d }\n", int64(testnats.LargeFileStoreLimit))
 
 // Settle waits until the reader has taken and acknowledged every message each durable of the
@@ -502,7 +454,6 @@ func (s *Store) SettleBy(t testing.TB, deadline time.Time) {
 	s.settle(t, deadline)
 }
 
-// settle is Settle, bounded by deadline where it is not zero.
 func (s *Store) settle(t testing.TB, deadline time.Time) {
 	t.Helper()
 	for stream, name := range s.durables {
@@ -597,7 +548,6 @@ func (s *Store) HoldAcks(t testing.TB, subjects []string, wait, hold time.Durati
 	}
 }
 
-// execOnEach runs statement as the administrator on each of the store's servers.
 func (s *Store) execOnEach(t testing.TB, statement string) {
 	t.Helper()
 	for _, server := range s.servers {
@@ -607,8 +557,6 @@ func (s *Store) execOnEach(t testing.TB, statement string) {
 	}
 }
 
-// A second publish of the same subject and body cannot be distinguished
-// from a redelivery as it enters the store.
 type heldMessageKey struct {
 	subject, body string
 }

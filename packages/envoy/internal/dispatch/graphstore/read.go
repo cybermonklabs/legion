@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// tupleColumns is what every tuple read answers, in the order scanTuples takes them.
 const tupleColumns = `seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted`
 
 // CurrentTupleRead is the one reading of the log a relation as it stands now is answered by: the
@@ -187,8 +186,6 @@ func TuplesIntoNode(ctx context.Context, q store.Queryer, toKind, toID string, k
 	if len(kinds) == 0 {
 		branches = append(branches, inboxBranch(""))
 	}
-	// A kind named twice is one branch: two identical branches would answer each of that kind's
-	// tuples twice.
 	named := make([]string, 0, len(kinds))
 	for _, kind := range kinds {
 		if slices.Contains(named, kind) {
@@ -209,8 +206,6 @@ func TuplesIntoNode(ctx context.Context, q store.Queryer, toKind, toID string, k
 	return scanTuples(rows)
 }
 
-// inboxBranch is one kind's arm of the inbox read, ordered and bounded on its own so the merge
-// above it reads no further into any kind than it must.
 func inboxBranch(kind string) string {
 	return `(select ` + tupleColumns + `
 		from graph_tuples
@@ -251,8 +246,6 @@ func ReadAnyNode(ctx context.Context, q store.Queryer, kind, id string) (Node, b
 	return readNode(ctx, q, kind, id, pickStoreShape, false)
 }
 
-// readNode is ReadNode and ReadAnyNode, each decoding the attributes through the shape pick
-// answers for the node's supertag (scanNode).
 func readNode(ctx context.Context, q store.Queryer, kind, id string, pick shapePick, allowUnknown bool) (Node, bool, error) {
 	node, err := scanNode(q.QueryRow(ctx, `
 		select `+nodeColumns+`
@@ -268,8 +261,6 @@ func readNode(ctx context.Context, q store.Queryer, kind, id string, pick shapeP
 	return node, true, nil
 }
 
-// nodeColumns is what every node read answers, in the order a node scan takes them, and what
-// every node write writes (nodeArrays binds one array per column).
 const nodeColumns = `kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key, parties`
 
 // NodeColumnsOf is nodeColumns over the graph_nodes row alias names, in their order, for a
@@ -307,7 +298,6 @@ func QueueNodesOfKind[A Attributes](batch *pgx.Batch, kind string, nodes *[]Node
 	})
 }
 
-// nodesOfKind is the statement of NodesOfKind, $1 the kind.
 const nodesOfKind = `
 		select ` + nodeColumns + `
 		from graph_nodes
@@ -315,20 +305,6 @@ const nodesOfKind = `
 		order by id
 	`
 
-// nodesBeneath answers the row of each node that stands beneath the node whose kind and id are
-// kind and id, as the store keys it, and is not gone, at every depth and of every kind, in (kind,
-// id) order, in one statement however deep the tree: each node whose current part_of tuple
-// (CurrentTupleRead) points at that node, each whose current part_of points at one of those, and
-// so on. A part_of names a finding of a lens, a node of kind block, by its address kind as a lens
-// invoked on it does (AddressKind), or as a block, so the walk reads the tuples into a node under
-// both. A node moved under another parent holds its part_of here retracted, so neither it nor what
-// stands under it is beneath the old one. The walk goes on through a node that is gone and leaves
-// that node's row out of the answer, since what still stands under a gone node stands beneath the
-// start too. The statement binds `to_kind <> 'value'` as a literal, as CurrentIn does, so the
-// planner proves the predicate of graph_tuples_as_of_in for an end the walk reads off a row it
-// reached, and walks that index from each such end. WriteState reads what stands beneath each node
-// it takes gone so, through withBeneath. Each node's attributes are read into the struct its
-// supertag has (ScanAnyNode), so the write into gone writes them back as the store holds them.
 func nodesBeneath(ctx context.Context, q store.Queryer, kind, id string) ([]Node, error) {
 	rows, err := q.Query(ctx, nodesBeneathStatement, kind, id, StateGone)
 	if err != nil {
@@ -341,12 +317,6 @@ func nodesBeneath(ctx context.Context, q store.Queryer, kind, id string) ([]Node
 	return beneath, nil
 }
 
-// withBeneath answers roots, each followed by what nodesBeneath reads beneath it, root by root in
-// the order roots holds them, and each node once, as the store keys it, by kind and id: where a node
-// is met twice - a root an earlier root's subtree holds, or a node two roots' subtrees share - the
-// answer keeps it where it was first met, as that read answered it. It reads beneath every root, one
-// nodesBeneath each, whether or not it met the root already. It is WriteState's read of what a
-// write into gone takes with it.
 func withBeneath(ctx context.Context, q store.Queryer, roots []Node) ([]Node, error) {
 	var nodes []Node
 	taken := map[[2]string]bool{}
@@ -369,13 +339,6 @@ func withBeneath(ctx context.Context, q store.Queryer, roots []Node) ([]Node, er
 	return nodes, nil
 }
 
-// nodesBeneathStatement is the statement of nodesBeneath: $1 and $2 the start's kind and id and $3
-// the gone state. walked is the start and each node the walk has reached, each once, as the store
-// keys it: its recursive step is the current part_of tuples into one node it holds, under the
-// node's kind and its address kind, read in a lateral subquery keyed by that node, and its `union`
-// drops a node it holds already, so a part_of cycle ends the walk rather than looping. The relation
-// each step keeps is the near end and the spelling of the far end, which graph_tuples_as_of_in does
-// not key, so it sorts that node's part_of tuples by node. The start itself is no answer.
 var nodesBeneathStatement = `
 		with recursive walked (node_kind, node_id) as (
 			select $1::text, $2::text
@@ -395,8 +358,6 @@ var nodesBeneathStatement = `
 		where held.state <> $3 and not (held.kind = $1 and held.id = $2)
 		order by held.kind, held.id`
 
-// scanNodesOfKind reads every node row of kind a read of nodesOfKind answers, each node's
-// attributes into A (scanNode).
 func scanNodesOfKind[A Attributes](rows pgx.Rows, kind string, allowUnknown bool) ([]Node, error) {
 	defer rows.Close()
 	var nodes []Node
@@ -429,9 +390,6 @@ func ScanAnyNode(row pgx.Row, more ...any) (Node, error) {
 	return scanNode(row, pickStoreShape, false, more...)
 }
 
-// scanNode is ScanNode and ScanAnyNode, its attributes decoded through the shape pick answers for
-// the node's supertag (decodeNodeAttributes); allowUnknown lets the decode skip a key the shape
-// does not declare (AllowUnknownAttributes).
 func scanNode(row pgx.Row, pick shapePick, allowUnknown bool, more ...any) (Node, error) {
 	var node Node
 	var attributes, madeBy []byte
@@ -454,8 +412,6 @@ func scanNode(row pgx.Row, pick shapePick, allowUnknown bool, more ...any) (Node
 	return node, nil
 }
 
-// kindList is the kinds parameter a read binds: the empty list is sent as null, which is how
-// each statement spells "every kind".
 func kindList(kinds []string) any {
 	if len(kinds) == 0 {
 		return nil

@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// forbiddenImports is every package the measurement must not reach at any depth: the network, a
-// process and a database are the job's, which hands the measurement each patch.
 var forbiddenImports = []string{"net", "net/http", "os/exec", "database/sql"}
 
 // go list -deps lists the package's whole import graph, its tests' imports aside. When

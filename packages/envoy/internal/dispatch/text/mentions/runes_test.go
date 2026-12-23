@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// headRefsRow is one cut HeadRefs is held to: text cut at limit runes with ellipsis, read against
-// the deployment at origin ("" where the caller knows none), is head. Note says why, where a row
-// needs saying, and is read by no test.
 type headRefsRow struct {
 	Name     string `json:"name"`
 	Text     string `json:"text"`
@@ -23,8 +20,6 @@ type headRefsRow struct {
 	Note     string `json:"note"`
 }
 
-// linkTails is a single line of 1 MiB that is nothing but link tails, `](dispatch://CORE-1)`: a
-// body every one of whose addresses stands where a link's would, and none of which a `[` opens.
 var linkTails = strings.Repeat("](dispatch://CORE-1)", (1<<20)/len("](dispatch://CORE-1)"))
 
 // TestHeadRefsMatchesTheSharedHeadTable holds HeadRefs to its rule through the table the
@@ -68,15 +63,8 @@ func TestHeadRefsReadsAWindowOfTheText(t *testing.T) {
 	for _, row := range []headRefsRow{
 		{Name: "an address longer than the window is cut by runes", Text: "Read " + longAddress + strings.Repeat("x", 1000) + " now",
 			Limit: 160, Ellipsis: "…", Head: ("Read " + longAddress + strings.Repeat("x", 1000))[:159] + "…"},
-		// The window is the bound and 1,024 runes past it, so its last rune is the backtick after
-		// the 1,028 x's. The window reads a span that closes there, but the text's run of two
-		// backticks there may close nothing, so the span may run past the window: it counts as
-		// crossing the cut, which moves back to its backtick rather than leaving it open.
 		{Name: "a code span whose closing backtick ends the window counts as crossing the cut",
 			Text: "See `" + strings.Repeat("x", 1028) + "`` and more", Limit: 10, Ellipsis: "…", Head: "See…"},
-		// The `](` before the ellipsis is text, and stays: the line holds no `[`, so it opens no
-		// link and the cut splits none. A link that crosses the cut moves it back to the link's
-		// `[`, so a head can end in a `](` only where the text writes no link there.
 		{Name: "a line of 1 MiB cut as a first line", Text: linkTails, Limit: 160, Ellipsis: "…", Head: strings.Repeat(unit, 7) + "](…"},
 		{Name: "a line of 1 MiB cut as an excerpt", Text: linkTails, Limit: 240, Head: strings.Repeat(unit, 12)},
 	} {
@@ -128,8 +116,7 @@ func TestHeadRefsOfPieceReadsTheLeadingMarkAsText(t *testing.T) {
 		limit    int
 		ellipsis string
 		head     string
-		// whole is whether HeadRefs, which drops the mark, cuts the piece otherwise.
-		whole bool
+		whole    bool
 	}{
 		{"\ufeff" + address, 480, "", "\ufeff", true},
 		{"\ufeff" + address, 40, "…", "\ufeff…", true},

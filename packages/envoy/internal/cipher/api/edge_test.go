@@ -260,8 +260,6 @@ func TestTheEdgeRefusesMoreThanOneForwardedForLine(t *testing.T) {
 			t.Errorf("one-line edge login %d from %s = %d %s, want 200 or 429 RATE_LIMITED", i+1, control, answer.status, answer.body)
 		}
 	}
-	// A token the bucket refills while the loop runs may serve one login past the burst, so the
-	// control asks for the burst served and the rest refused, and not for an exact split.
 	if served < burst || limited == 0 || served+limited != burst+5 {
 		t.Fatalf("%d one-line edge logins from %s: %d served and %d rate-limited, want the burst of %d served and the rest 429", burst+5, control, served, limited, burst)
 	}
@@ -336,8 +334,6 @@ func TestAnEdgeFloodLeavesTheTailnetLoginBucket(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
 	const person = "flooded@outside.example"
-	// 127.0.0.1 is the address the broker's own address keys this test's requests on: the Rig
-	// sets no BROKER_TRUSTED_PROXY_HEADER, so it keys on r.RemoteAddr.
 	via := throughBalancer{client: "127.0.0.1"}
 	perLogin, perAddress := api.DefaultLauncherLimits.PerLogin.Burst, api.DefaultLauncherLimits.PerAddress.Burst
 	spent := 0
@@ -485,8 +481,6 @@ func TestTheEdgeTokenRouteRefusesPodAndWorkflowTrades(t *testing.T) {
 		}
 	}
 
-	// The control: the broker's own address mints a token for the pod's trade, so what refuses
-	// it at the edge is the edge's gate and not the trade.
 	key := newSigningKey(t)
 	tailnet := send(t, &http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)},
 		request(t, http.MethodPost, rig.URL+"/v1/oauth/token", strings.NewReader(podTrade().Encode()), map[string]string{"Content-Type": "application/x-www-form-urlencoded"}))
@@ -765,7 +759,6 @@ func TestTheEdgeLoginIsDecidedOnTheTailnetAndUsedAtTheEdge(t *testing.T) {
 		t.Fatalf("refresh at the edge: %v", err)
 	}
 
-	// A refresh with a proof naming the broker's own address, sent to the edge.
 	edgeURL, err := url.Parse(rig.EdgeURL)
 	if err != nil {
 		t.Fatal(err)
@@ -787,10 +780,6 @@ func TestTheEdgeLoginIsDecidedOnTheTailnetAndUsedAtTheEdge(t *testing.T) {
 	if traded.status != http.StatusOK || !strings.Contains(string(traded.body), `"access_token"`) {
 		t.Fatalf("the access token's trade at the edge = %d %s, want a token", traded.status, traded.body)
 	}
-	// The token that trade minted is the exchange client's own, as a Google machine's and a person
-	// sign-in's token is: the library refuses the exchange client a trade of its own tokens
-	// (invalid_grant), before the edge's own trade check (edgeTokenHooks), which refuses any token
-	// but a device login's EDGE_GRANT_REFUSED behind it.
 	var minted struct {
 		AccessToken string `json:"access_token"`
 	}
@@ -883,8 +872,6 @@ func TestTheEdgeRefusesAWorkspacePersonsMachineLoginOpenedOnTheTailnet(t *testin
 		t.Errorf("the trade at the edge of %s's access token = %d %s, want 400 EDGE_WORKSPACE_LOGIN", rig.Operator, traded.status, traded.body)
 	}
 
-	// The poll of a device code: a second login of the same person, opened and approved on the
-	// broker's own address, polled at the edge.
 	second := newDeviceMachine(t, rig)
 	secondDA := second.login(t)
 	rig.DecideMachineLogin(t, secondDA.UserCode, true)
@@ -892,7 +879,6 @@ func TestTheEdgeRefusesAWorkspacePersonsMachineLoginOpenedOnTheTailnet(t *testin
 	_, err = edge.redeem(t, secondDA)
 	refusedWith(t, fmt.Sprintf("the poll at the edge of %s's device code approved on the broker's own address", rig.Operator), err, http.StatusBadRequest, "EDGE_WORKSPACE_LOGIN")
 
-	// On the broker's own address the first login still refreshes and trades.
 	refreshed, err := m.refresh(tok)
 	if err != nil {
 		t.Fatalf("the refresh on the broker's own address after the edge refused one: %v", err)

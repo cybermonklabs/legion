@@ -168,12 +168,6 @@ func TestGenerationObjectOnARealBucket(t *testing.T) {
 	}
 }
 
-// recorder logs each request of the package's client, in order: its method, its path, its
-// ifGenerationMatch and the status that answered it. An answer the client retries by itself (a
-// transport error, 429 or a 5xx) goes to a log of its own, so the order the test checks is the
-// order of the calls the package made. Once before forwarding the first upload whose
-// ifGenerationMatch is above 0 after an armed reset, it runs that reset's hook, so another
-// writer's update lands between the package's read and its write.
 type recorder struct {
 	base http.RoundTripper
 
@@ -184,7 +178,6 @@ type recorder struct {
 	hookErr   error
 }
 
-// reset empties the log and arms hook, nil for none.
 func (r *recorder) reset(hook func(context.Context) error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -197,7 +190,6 @@ func (r *recorder) lines() []string {
 	return slices.Clone(r.log)
 }
 
-// retried answers every request whose answer the client retries by itself, in order.
 func (r *recorder) retried() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -252,7 +244,6 @@ func (r *recorder) RoundTrip(req *http.Request) (*http.Response, error) {
 	return res, err
 }
 
-// readObject reads the object's bytes and object generation through handle.
 func readObject(ctx context.Context, handle *storage.ObjectHandle) ([]byte, int64, error) {
 	reader, err := handle.NewReader(ctx)
 	if err != nil {
@@ -266,7 +257,6 @@ func readObject(ctx context.Context, handle *storage.ObjectHandle) ([]byte, int6
 	return raw, reader.Attrs.Generation, nil
 }
 
-// readIndependently is readObject, failing the test on an error.
 func readIndependently(t *testing.T, ctx context.Context, handle *storage.ObjectHandle) ([]byte, int64) {
 	t.Helper()
 	raw, generation, err := readObject(ctx, handle)
@@ -276,8 +266,6 @@ func readIndependently(t *testing.T, ctx context.Context, handle *storage.Object
 	return raw, generation
 }
 
-// writeObject writes b's encoding through handle, under whatever condition it carries, and answers
-// the object generation it made.
 func writeObject(ctx context.Context, handle *storage.ObjectHandle, b rolegeneration.Body) (int64, error) {
 	raw, err := b.Encode()
 	if err != nil {

@@ -1,10 +1,3 @@
-// packages/envoy/internal/cipherclient/printed_test.go
-//
-// What this package prints of a setting, a credential file or a server's answer: never a part of
-// a credential a person put where a setting expected a URL, a file's path or a plain value, and
-// never the content of a file that holds one. Each refusal still names the setting to look at,
-// and a clean value prints whole, which is each test's control.
-
 package cipherclient
 
 import (
@@ -31,26 +24,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// printedSecret stands for a credential in a place it does not belong. No printed text holds it.
 const printedSecret = "hunter2pwPRINTED"
 
-// exampleFlow is a device-flow client of a made-up client at issuer, sending on a transport of
-// t's own (ownTransport).
 func exampleFlow(t testing.TB, issuer string) *DeviceFlow {
 	flow := exampleFlowWithNoHTTP(issuer)
 	flow.HTTP = &http.Client{Transport: ownTransport(t)}
 	return flow
 }
 
-// exampleFlowWithNoHTTP is exampleFlow with a nil HTTP, so it sends on the client the context
-// carries (oauth2.HTTPClient), else http.DefaultClient. Its made-up client value is built rather
-// than written as a literal beside a credential's field name.
 func exampleFlowWithNoHTTP(issuer string) *DeviceFlow {
 	client := "example-device-client"
 	return &DeviceFlow{Issuer: issuer, ClientID: client, ClientSecret: client + "-value"}
 }
 
-// holdsNoSecret fails t when text holds printedSecret, or the user name the URL probes carry.
 func holdsNoSecret(t *testing.T, what, text string) {
 	t.Helper()
 	if strings.Contains(text, printedSecret) || strings.Contains(text, "tokuser9f3") {
@@ -58,7 +44,6 @@ func holdsNoSecret(t *testing.T, what, text string) {
 	}
 }
 
-// namesAll fails t unless text names each of named.
 func namesAll(t *testing.T, what, text string, named ...string) {
 	t.Helper()
 	for _, name := range named {
@@ -109,8 +94,6 @@ func TestATokenFilePrintsItsSettingAndNeverItsPath(t *testing.T) {
 	}
 	holdsNoSecret(t, "the trade's error", err.Error())
 	namesAll(t, "the trade's error", err.Error(), MachineTokenFileVar)
-	// Token answers the failure and logs nothing. The renewal loop logs it before it waits to
-	// ask again, and that first wait ends the loop here.
 	loop, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	client.after = func(time.Duration) <-chan time.Time {
@@ -143,7 +126,6 @@ func TestASecretFileThatCannotBeReadIsNamedBySetting(t *testing.T) {
 	}
 	holdsNoSecret(t, "SignInFlow's error", err.Error())
 	namesAll(t, "SignInFlow's error", err.Error(), SignInClientSecretFileVar, "no such file or directory")
-	// Control: a file that is there is read.
 	secretFile := filepath.Join(t.TempDir(), "client-secret")
 	if err := os.WriteFile(secretFile, []byte("example-secret\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -290,8 +272,6 @@ func TestGitHubActionsDescribePrintsNeitherTheRequestURLNorItsToken(t *testing.T
 // URL. A plain issuer that answers nothing prints whole, with its class: the control.
 func TestAnIssuerThatCarriesACredentialIsNotPrinted(t *testing.T) {
 	t.Parallel()
-	// A port held refused for the whole test (testport.Refused), not one a closed listener freed,
-	// which another process on the machine can take.
 	closed := testport.Refused(t)
 	for _, issuer := range []string{
 		"http://tokuser9f3:" + printedSecret + "@" + closed,
@@ -423,7 +403,6 @@ func TestDiscoveryGoesThroughTheClientEveryOtherCallDoes(t *testing.T) {
 // own address in the same error can hold (port 33025 did).
 func TestARedirectedDiscoveryPrintsWhereItEnded(t *testing.T) {
 	t.Parallel()
-	// A port held refused for the whole test (testport.Refused), not one a closed listener freed.
 	closed := testport.Refused(t)
 	redirected := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "http://"+closed+"/.well-known/openid-configuration", http.StatusFound)
@@ -498,10 +477,6 @@ func TestADiscoveryWhoseBodyFailsPrintsTheReadFailure(t *testing.T) {
 		w.Write([]byte(half))
 		w.(http.Flusher).Flush()
 		flush.Do(func() { close(flushed) })
-		// The client's deadline ends the request, and with it this context. A client that ignores
-		// its deadline would hold the request open for good: the give-up of the test's waits
-		// (testwait.Context) ends it instead, with a body short of its length, so Start answers a
-		// cut read and the test fails on its "timed out" check, which names that failure.
 		select {
 		case <-r.Context().Done():
 		case <-giveUp.Done():
@@ -543,13 +518,8 @@ func TestADiscoveryWhoseBodyFailsPrintsTheReadFailure(t *testing.T) {
 // issuer prints whole: the control.
 func TestAnIssuerWhoseEndpointsRefuseTheConnectionPrintsTheClass(t *testing.T) {
 	t.Parallel()
-	// A socket held bound and never listening until the test ends (testport.Refused): every dial
-	// to it is refused, and no other process on the machine can take the port meanwhile, as one
-	// could take a port a closed listener freed.
 	closed := testport.Refused(t)
 	endpoint := "http://tokuser9f3:" + printedSecret + "@" + closed
-	// The document names as its issuer the one the request asked for, user name and password
-	// included, as an issuer that echoes its caller would.
 	issuer := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
 		asked := "http://" + r.Host
 		if user, pass, ok := r.BasicAuth(); ok {
@@ -593,7 +563,6 @@ func TestAnIssuerWhoseEndpointsRefuseTheConnectionPrintsTheClass(t *testing.T) {
 	}
 }
 
-// roundTripFunc is a transport that answers every request with f.
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
@@ -618,7 +587,6 @@ func TestAnIdentityTokenThatDoesNotParseIsNotQuoted(t *testing.T) {
 			}
 		}
 	}
-	// Control: a token that parses names the person its email claim does, in lower case.
 	good := segment(`{"alg":"RS256"}`) + "." + segment(`{"email":"Ada@Example.com"}`) + ".c2ln"
 	if person, err := PersonOf(good); err != nil || person != "ada@example.com" {
 		t.Errorf("PersonOf(a token that parses) = %q, %v; want ada@example.com", person, err)
@@ -664,7 +632,6 @@ func TestTheSignInStorePrintsItsSettingAndNeverItsPathOrContent(t *testing.T) {
 		{`{"person":"ada@example.com","refresh_token":"` + printedSecret + `","box_key":"k","signed_in_at":"` + printedSecret + `"}`, false},
 		{`{"person":"ada@example.com","refresh_token":` + printedSecret + `}`, false},
 		{`{"person":"ada@example.com"}`, false},
-		// Control: the record `agent-secrets login` keeps is read.
 		{string(good), true},
 	} {
 		if err := os.WriteFile(filepath.Join(dir, "record.json"), []byte(row.content), 0o600); err != nil {
@@ -694,8 +661,6 @@ func TestASignInStoreWriteThatFailsPastItsDirectoryNamesItsSetting(t *testing.T)
 	t.Parallel()
 	ada := signedIn(t, "ada@example.com")
 	t.Run("a directory whose mode cannot change", func(t *testing.T) {
-		// A process's /proc directory: Linux refuses every chmod of it, root's included, so the
-		// probe changes no mode on the machine whoever runs it.
 		if info, err := os.Stat("/proc/self"); err != nil || !info.IsDir() {
 			t.Skip("no /proc/self directory, so nothing here refuses a chmod to every user")
 		}
@@ -719,7 +684,6 @@ func TestASignInStoreWriteThatFailsPastItsDirectoryNamesItsSetting(t *testing.T)
 		if err == nil {
 			t.Fatal("Write put a record in place over a directory")
 		}
-		// os.Rename refuses a directory where the file goes as EEXIST, on every Unix alike.
 		holdsNoSecret(t, "the refused rename", err.Error())
 		namesAll(t, "the refused rename", err.Error(), SignInDirVar, "rename: file exists")
 

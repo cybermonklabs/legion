@@ -22,9 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// withIssueMessages is deps posting through a Dispatch API server of its own on the rig's database
-// and broker, as cmd/dispatch passes it (api.Background.PostSystemMessage): the message about the
-// events a role did not take is written by the issue message route's own writer.
 func (r *roleRig) withIssueMessages(t *testing.T, deps Deps) Deps {
 	t.Helper()
 	documents := docs.New(docs.Deps{Store: r.database, Events: r.broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
@@ -51,13 +48,11 @@ func (r *roleRig) withIssueMessages(t *testing.T, deps Deps) Deps {
 	return deps
 }
 
-// systemMessage is one message an outbox's system actor posted on an issue.
 type systemMessage struct {
 	id   string
 	body string
 }
 
-// systemMessages is every message on issue key written by a system actor, oldest first.
 func systemMessages(t *testing.T, database *store.Store, key string) []systemMessage {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -78,9 +73,6 @@ func systemMessages(t *testing.T, database *store.Store, key string) []systemMes
 	return found
 }
 
-// expireToTheBound ends eventID's copies for role undelivered: it runs the event's copies through
-// every keep of the bound (expireUpTo), so the outbox keeps the event again until its bound and
-// then records it undelivered.
 func expireToTheBound(t *testing.T, rig *roleRig, outbox *Outbox, role string, eventID int64) {
 	t.Helper()
 	expireUpTo(t, rig, outbox, unfenced{}, role, eventID, maxRoleKeeps)
@@ -89,7 +81,6 @@ func expireToTheBound(t *testing.T, rig *roleRig, outbox *Outbox, role string, e
 	}
 }
 
-// endWindows moves every unposted window of role back past its hour, as the hour passing would.
 func endWindows(t *testing.T, database *store.Store, role string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -100,8 +91,6 @@ func endWindows(t *testing.T, database *store.Store, role string) {
 	}
 }
 
-// restarted is a second outbox on deps, as a Dispatch process started after the first one stopped
-// has: an instance of its own, holding the publisher hold, and nothing in memory of the first.
 func restarted(t *testing.T, deps Deps) *Outbox {
 	t.Helper()
 	return holding(t, deps)
@@ -377,8 +366,6 @@ func TestAnAnswerOnAProjectDocumentNamingARoleNoSessionHoldsEndsInItsRecordAlone
 		t.Fatalf("create the document's ask: %v", err)
 	}
 	seedFollower(t, rig.database, askID, asker.ID)
-	// The ask route appends the ask's ask.opened with its row, the event the answer route reads
-	// the ask's identity from (events.OpenedEventIDs).
 	appendEvent(t, rig.database, rig.broker, model.Event{
 		ArtifactID: new(artifactID), Type: "ask.opened", Actor: asker,
 		Payload: model.NewAskEventPayload(model.Ask{

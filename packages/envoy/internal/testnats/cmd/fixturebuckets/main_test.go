@@ -42,8 +42,6 @@ func TestFixturebucketsProvisionsPrivateProjectsOnlyWhenAsked(t *testing.T) {
 	}
 }
 
-// withPassword is the NATS URL raw with the user name "user" and the password "s3cret" in it, as
-// a URL an operator gives can carry them.
 func withPassword(t *testing.T, raw string) string {
 	t.Helper()
 	parsed, err := url.Parse(raw)
@@ -54,8 +52,6 @@ func withPassword(t *testing.T, raw string) string {
 	return parsed.String()
 }
 
-// withToken is the server hostPort as a NATS URL whose user info is token alone, which nats.go
-// reads as a token.
 func withToken(hostPort, token string) string {
 	return (&url.URL{Scheme: "nats", User: url.User(token), Host: hostPort}).String()
 }
@@ -94,7 +90,6 @@ func TestFixturebucketsRefusesAListOfServers(t *testing.T) {
 // since a rejected URL can hold credential text there. Its standard output is out here, and its
 // standard error the error main prints.
 func TestFixturebucketsNamesItsServerWithoutTheURLsUserInfo(t *testing.T) {
-	// The parts of the URLs below that a message may not hold.
 	rest := []string{"s3cret", "user", "nats://", "/a/path", "q=1", "frag", "db.example"}
 	held := func(message string) []string {
 		var found []string
@@ -117,12 +112,9 @@ func TestFixturebucketsNamesItsServerWithoutTheURLsUserInfo(t *testing.T) {
 		}
 	})
 	t.Run("a URL it refuses", func(t *testing.T) {
-		// Off loopback with a password, path, query and fragment; a host that is credential text;
-		// and a URL that does not parse: one fixed refusal for each, so it holds no part of any.
 		for _, refused := range []string{
 			withPassword(t, "nats://db.example:4222/a/path?q=1#frag"),
 			"nats://s3cret:4222",
-			// Built at run time, so no literal reads as a URL's user info to a scan of the source.
 			"nats://user:s3cret" + string(rune(64)) + "[::1/a/path?q=1#frag",
 		} {
 			var out bytes.Buffer

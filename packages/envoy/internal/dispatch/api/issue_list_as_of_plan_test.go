@@ -27,11 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// writeListingPlanWorld writes project through the handler with two parents, a child of each, a
-// child moved from the first parent to the second and a child of the first closed, both before
-// the cut; takes the cut; and writes count issues of project and count of other straight into the
-// tables (cutBulk), each in trees of ten, each issue's one state before the cut. It answers the
-// cut and the template the bulk copied, for a caller that writes more.
 func writeListingPlanWorld(t *testing.T, handler http.Handler, database *store.Store, settle func(), project, other string, count int) (asof.Cut, cutBulkTemplate) {
 	t.Helper()
 	for _, key := range []string{project, other} {
@@ -54,9 +49,6 @@ func writeListingPlanWorld(t *testing.T, handler http.Handler, database *store.S
 	return cut, template
 }
 
-// writeListingPlanBulk writes count issues of project numbered from first straight into the tables
-// (cutBulk), in trees of ten, each blocked by the next, each issue's one state three hours before
-// cut.
 func writeListingPlanBulk(t *testing.T, database *store.Store, template cutBulkTemplate, cut asof.Cut, project string, first, count int) {
 	t.Helper()
 	cutBulk{project: project, first: first, count: count, title: `'A bulk issue ' || n`, states: []cutBulkState{{
@@ -64,15 +56,6 @@ func writeListingPlanBulk(t *testing.T, database *store.Store, template cutBulkT
 	}}}.write(t, database, template)
 }
 
-// atMostMains is R4's bound on one listing text at a cut: its shared blocks are at most main's
-// text's, with half a percent and ten blocks of room. Over a settled fixture the readings of
-// TestNoListingTextAtACutReadsMoreThanMains repeated across six runs, but readings of one plan do
-// vary between runs: the page's generic plan read 10,711 or 10,950 shared blocks before the noise
-// and 13,937 or 14,011 after it, main's generic plan 179,038 to 194,073 after it, and the page's
-// custom plan 485 to 627 before the noise (TestTheListingAtACutReadsBlocksInProportionToItsPage).
-// The room keeps a page that a vacuum leaves out of a visibility map from failing a text that
-// reads what main's reads, and is far less than the tenth more that an unpaged text reads with
-// the lateral (the control).
 func atMostMains(tb testing.TB, name string, head, main float64) {
 	tb.Helper()
 	if limit := main*1.005 + 10; head > limit {
@@ -145,19 +128,12 @@ func TestNoListingTextAtACutReadsMoreThanMains(t *testing.T) {
 		})
 }
 
-// genericPlanReading is one reading of a statement's generic plan: the shared blocks of its top
-// node; its whole scans of the issues table, each a scan that ran and read all of one of its
-// relations, a sequential scan of its heap or a scan of one of its indexes with no index
-// condition (listingUnkeyedScans); and the loops of its probes of events_issue_state, one for each
-// issue whose state at the cut it builds.
 type genericPlanReading struct {
 	blocks, stateProbes float64
 	wholeScans          []explaintest.Node
 	plan                json.RawMessage
 }
 
-// scannedRelation is the relation of the issues table a whole scan reads all of: the heap for a
-// sequential scan, the index for an index scan.
 func scannedRelation(scan explaintest.Node) string {
 	if scan.Index != "" {
 		return scan.Index
@@ -165,15 +141,8 @@ func scannedRelation(scan explaintest.Node) string {
 	return scan.Relation
 }
 
-// listingFilteredTerm is the subplan of the page's `filtered` term (issueListFilteredAtCut) in a
-// plan of the page at a cut: the issues the request's filters match, up to every issue of one
-// project or of every project. That is the widest scope a caller gives the page, at which R4 lets
-// a plan read a table whole ("How each cut is proven", item 1).
 const listingFilteredTerm = "CTE filtered"
 
-// listingUnkeyedScan is one scan of a plan of the page at a cut that read a relation with no index
-// condition: the node, the table it read (a Bitmap Index Scan's being its bitmap heap scan's), and
-// whether it is in the page's `filtered` term (listingFilteredTerm).
 type listingUnkeyedScan struct {
 	node     explaintest.Node
 	table    string
@@ -189,11 +158,6 @@ func (s listingUnkeyedScan) String() string {
 	return fmt.Sprintf("%s, %.0f loops, %s", s.node, s.node.Loops, term)
 }
 
-// listingUnkeyedScans is every scan of plan, an analyzed plan of the page at a cut, that ran and
-// read a relation with no index condition. It is the walk of explaintest.ScansWithoutIndexCond with
-// each scan's loops and term, and fails t where the two meet a different number of scans. A scan
-// that never ran read nothing for this request: in these plans each such scan is a walk that serves
-// a priority or advances filter the request leaves empty.
 func listingUnkeyedScans(t testing.TB, plan json.RawMessage) []listingUnkeyedScan {
 	t.Helper()
 	nodes := explaintest.Nodes(t, plan)
@@ -217,8 +181,6 @@ func listingUnkeyedScans(t testing.TB, plan json.RawMessage) []listingUnkeyedSca
 	return scans
 }
 
-// inListingFilteredTerm reports whether node, one of nodes (explaintest.Nodes), is in the page's
-// `filtered` term: it or a node above it begins that term's subplan (listingFilteredTerm).
 func inListingFilteredTerm(nodes []explaintest.Node, node explaintest.Node) bool {
 	for {
 		if node.SubplanName == listingFilteredTerm {
@@ -231,19 +193,6 @@ func inListingFilteredTerm(nodes []explaintest.Node, node explaintest.Node) bool
 	}
 }
 
-// requireListingScans holds plan, an analyzed plan of the page at a cut that name names, to R4's
-// index rule ("How each cut is proven", item 1), fails tb naming each scan with no index condition
-// that breaks it, and logs the ones it allows:
-//   - No such scan runs more than once. One that does reads the whole of a table again for each
-//     row that drives it, as a read of each page row's candidates with no index condition does
-//     (unkeyedCandidatesListing), so its reads grow with the database times the page.
-//   - Where grown is set, the only such scans of a table the noise grows (listingNoiseTables) are
-//     the `filtered` term's, the widest scope a caller gives the page (listingFilteredTerm). The
-//     custom plan holds to that once the noise has made the issues table ten times the size, when
-//     the planner prices a whole read of it above the page's keyed reads. Before the noise it may
-//     read the issues table whole once for the page's keys too, as it reads asks and artifacts,
-//     which the fixture leaves empty, whole at every size; the generic plan, which cannot see the
-//     page's size, reads the issues table whole for the page's joins at every size, as main's does.
 func requireListingScans(tb testing.TB, name string, plan json.RawMessage, grown bool) {
 	tb.Helper()
 	var allowed, broken []string
@@ -264,11 +213,6 @@ func requireListingScans(tb testing.TB, name string, plan json.RawMessage, grown
 	tb.Logf("%s reads with no index condition, each once: %s", name, cmp.Or(strings.Join(allowed, "; "), "nothing"))
 }
 
-// unkeyedCandidatesListing is the page at a cut with its read of each page row's candidates
-// (issueCandidateChildren) unkeyed: it compares c.key with an empty string appended, not c.key
-// itself, to candidate.candidate_key, which no index of issues serves, so each candidate's read
-// scans the issues table or its primary key whole. It answers the page's rows: the control the
-// scan checks (requireListingScans) must fail.
 func unkeyedCandidatesListing(t testing.TB) string {
 	t.Helper()
 	const keyed = "where c.key = candidate.candidate_key"
@@ -279,9 +223,6 @@ func unkeyedCandidatesListing(t testing.TB) string {
 	return unkeyed
 }
 
-// listingGenericPlan is the generic plan of statement, a page of 50 of project's issues at a cut
-// bound by hand, run and measured (explaintest.AnalyzedGenericPlan) once to warm and once to read,
-// with the listing's arguments written as literals of their types.
 func listingGenericPlan(t *testing.T, database *store.Store, name, statement, project string) genericPlanReading {
 	t.Helper()
 	types := []string{"text", "text[]", "text", "timestamptz", "text[]", "boolean", "smallint[]", "boolean",
@@ -311,8 +252,6 @@ func listingGenericPlan(t *testing.T, database *store.Store, name, statement, pr
 	return reading
 }
 
-// issueRelationPages is the size in pages of the issues table's heap and of each of its indexes,
-// by name.
 func issueRelationPages(t *testing.T, database *store.Store) map[string]float64 {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
@@ -451,17 +390,12 @@ func TestTheListingAtACutKeepsItsGenericPlanToScansOfTheIssuesTable(t *testing.T
 		})
 }
 
-// listingTraceStatement is one statement a traced pool sent for a counted request: its SQL, its
-// arguments and the connection that sent it.
 type listingTraceStatement struct {
 	sql  string
 	args []any
 	conn *pgx.Conn
 }
 
-// listingTrace keeps every statement a traced pool sends for a counted request (countedGet),
-// with its arguments: at a cut the store sends a batch one statement at a time in its read-only
-// transaction (store's cutBatchResults), so the listing's setting and its statement are each one.
 type listingTrace struct {
 	mu   sync.Mutex
 	sent []listingTraceStatement
@@ -478,7 +412,6 @@ func (l *listingTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data
 
 func (l *listingTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// take returns the statements kept since the last take.
 func (l *listingTrace) take() []listingTraceStatement {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -487,9 +420,6 @@ func (l *listingTrace) take() []listingTraceStatement {
 	return sent
 }
 
-// customPlanFor reports whether sent holds statement right after plan_cache_mode =
-// force_custom_plan for the transaction (queueLocalSetting's statement), on the same connection,
-// and whether it holds statement at all.
 func customPlanFor(sent []listingTraceStatement, statement string) (custom, found bool) {
 	index := slices.IndexFunc(sent, func(s listingTraceStatement) bool { return s.sql == statement })
 	if index < 0 {
@@ -517,8 +447,7 @@ func TestTheListingAtACutRunsUnderTheCustomPlan(t *testing.T) {
 	database := storetest.Open(t)
 	trace := &listingTrace{}
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
-		store: &store.Store{Pool: storetest.Traced(t, database.Pool, trace, nil)},
-		// The caller's identity is resolved on the untraced pool, as tracedIssueReadOptions does.
+		store:     &store.Store{Pool: storetest.Traced(t, database.Pool, trace, nil)},
 		identity:  headerIdentity(database),
 		settle:    time.Hour,
 		testHooks: true,

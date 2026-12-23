@@ -5,9 +5,6 @@ import (
 	"time"
 )
 
-// computedWholeAt is when each project was last computed whole, by project key: the mark the
-// pass writes in the transaction that wrote that computation's rows (markComputedWhole). A
-// project with no mark has an entry in neither the answer nor the table.
 func computedWholeAt(t *testing.T, run *consumer) map[string]time.Time {
 	t.Helper()
 	rows, err := run.database.Pool.Query(t.Context(), `select project_key, computed_at from issue_facts_computed`)
@@ -99,9 +96,6 @@ func TestAProjectWhoseIssuesCarryNoWorkIsComputedWholeOnceAndNotAgain(t *testing
 func TestALostChangeCursorCostsOneWholeProjectPass(t *testing.T) {
 	run := newConsumer(t, 2)
 	run.pass(t)
-	// The second pass moves the change cursor above the changes the first pass's own writes
-	// logged, so the pruning below leaves the cursor pointing at a change the log no longer
-	// holds.
 	run.pass(t)
 	run.exec(t, "prune the whole change log", `delete from delivery_changes`)
 	if at := run.cursors(t)[changesCursor].position; at == 0 {

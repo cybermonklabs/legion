@@ -268,7 +268,6 @@ func TestARereadAnswersACallerWithNoSessionAtOnceAndRereadsAfter(t *testing.T) {
 	api.Register(mux, api.Deps{Policy: cur, SecretsStore: aws.Name, SecretsPrefix: policytest.Prefix, SettingsFields: awsSettings(t),
 		RereadOverallLimit: &rereadsFreely,
 		NotifyReread:       func(_ context.Context, name string, _ []string) { notified <- name }})
-	// NEW_KEY is in the store only from now on, so only a reread can make the broker serve it.
 	local.Put(policytest.Secret("NEW_KEY", testApprover, policy.TierAgent, "v1"))
 
 	names := []string{"WORKER_TOKEN", "NEW_KEY", "MISSING_KEY"}

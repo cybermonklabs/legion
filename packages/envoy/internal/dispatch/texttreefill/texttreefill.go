@@ -61,86 +61,34 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// fillLease names the lease one pass runs under, and fillPeriod the period one pass serves
-// (duty.Exclusive): a pass reads every stored text that has no tree at this build's display
-// parser version, so two envoy-dispatch processes filling, or one filling again after a restart,
-// inside one aligned hour would be that whole reading twice. The period is also what paces the
-// retention, which runs on every tick once this build's fill has finished.
 const (
 	fillLease  = "text-tree-fill"
 	fillPeriod = time.Hour
 )
 
-// fillWorkers is how many of the batch's texts are read for display at once. A reading is the
-// markdown parse this pass exists to spare a reader, and it is CPU the process owes its requests
-// first: the pass takes a processor only where the process has one to spare, which is one worker
-// on the pod the deployment's default gives it (appCpu "1", infra/gcp/dispatch.go, so
-// GOMAXPROCS is 1), one on a two-core pod, and two on any pod with three cores or more - never
-// more than two, which is also the number of connections its pool holds
-// (store.textTreePoolSize).
 var fillWorkers = min(2, max(1, runtime.GOMAXPROCS(0)-1))
 
-// fillChunk is how many texts one worker reads and stores in one statement. The chunk is the unit
-// the workers balance on: a batch split in two halves would leave one worker holding the half
-// that happened to carry the 3 MB document versions, and a chunk per text would be a round trip
-// per text. Fifty of them is an insert of a couple of megabytes at the corpus's average length.
 const fillChunk = 50
 
-// fillBatch is how many rows that hold stored texts one batch takes. A batch holds its texts in
-// memory while they are read, and the corpus averages 41 KB a text, so a large one holds hundreds
-// of megabytes; a small one pays a statement per kind it reads and a cursor write for every few
-// texts. A thousand is about 41 MB of markdown. The limit bounds the rows returned, but not the
-// work of findingSource, whose lookup may examine every finding for each batch.
-//
-// It is a variable only so a test can make a pass take several batches over a handful of texts.
 var fillBatch = 1000
 
-// progressEvery bounds the fill's progress line to one each 30 s of the pass's time, the keyword
-// fill's bound on its own (textversions' progressEvery).
 const progressEvery = 30 * time.Second
 
-// The lines the fill logs while it works: as it begins and as it goes. pass logs the last line.
 const (
 	fillBeganMessage    = "dispatch: display tree fill began"
 	fillProgressMessage = "dispatch: display tree fill progress"
 )
 
-// pacer is how the fill spends the database's time: each batch is timed on now, from the moment
-// the rest before it ended, and followed by a rest as long as it ran, so it works at most half of
-// the time it runs for, the keyword fill's pace (textversions' filler.rest). A batch holds at most
-// fillWorkers connections at once, so the fill takes at most that many backends for half of its
-// time, which is one backend's time at two workers. A batch the database is slow to answer, because
-// it is loaded by anything else, is followed by a rest as long, so under load the pass does less
-// work a second rather than taking more of the database's time. Where it stands goes to logger.
-// The retention reads no row and needs no pace (retain).
 type pacer struct {
 	now    func() time.Time
 	rest   func(ctx context.Context, d time.Duration) error
 	logger *slog.Logger
 }
 
-// newPacer is the pace on c, logging to logger: batches timed on c.Now, and rests waited on
-// c.Sleep, which ends with ctx.
 func newPacer(c clock.Clock, logger *slog.Logger) pacer {
 	return pacer{now: c.Now, rest: c.Sleep, logger: logger}
 }
 
-// The kinds of row that hold a stored text, one per write path: comments and messages
-// (api/comment_create.go, api/messages.go), broadcasts (api/broadcasts.go), asks - the question,
-// each option's label and description, the text of the answer and the reason of the resolution
-// (api/asks.go, api/ask_transitions.go) - document versions (docs/ledger.go), review reasons
-// (api/reviews.go), a result's observed text (api/results.go) and component prose
-// (architecture/importer.go). Each of those writes stores its texts' trees but a document
-// version's, whose tree the first display read of it stores (api/text_trees.go). The first three
-// are bodies, whose trees are stored in the body mode (texttrees.ModeOfKind).
-//
-// The last six are rows of graph_nodes, each named by the kind the graph addresses it by, whose
-// texts are read in the latest mode: a risk, a constraint, a lens, a run of the command bar (an
-// interaction) and a lens kind, each holding its texts in its row's attributes
-// (nodeTextAttributes; api/reasoning_routes.go, api/constraint_routes.go, api/going.go, and the
-// lens catalogue's migrations and graphstore.AddLensKind), and a finding of a lens, found from its
-// lens through its part_of tuple, whose text is the newest value of its `text` tuple
-// (findingSource, refs.FindingTextSQL; api/reasoning_routes.go).
 const (
 	kindComment     = "comment"
 	kindMessage     = "message"
@@ -158,43 +106,15 @@ const (
 	kindFinding     = graphstore.KindLensBlock
 )
 
-// treeSource is one kind of row that holds stored texts, as the pass walks it: by keyset over the
-// table's primary key, the one index every such table has. No time index covers all rows the pass
-// reads. The cursor narrows the primary-key range for ordinary sources. For findingSource the
-// planner may instead build the full set of findings from lenses and probe once per finding on
-// every batch; the cursor then filters those probes rather than pruning the set.
-// The pass walks the kinds in treeSources' order and records its kind and last key in
-// text_tree_rebuild (after_owner and after_id, migration 20261210035042).
-//
-// A row is left out where its text is empty, which has no tree and no row to fill
-// (pmdoc.DisplayJSON), and where it was written at or after the pass's time bound $1
-// (text_tree_rebuild.through): the write that stored such a row stored its tree - but for a
-// document version, whose write stores none and whose first display read stores it - and a pass
-// of the release before that moved the bound down stored every row it passed. Components carry no
-// time of their own - an import replaces a project's whole set - so their bound is the import's,
-// and their key is a pair.
 type treeSource struct {
-	kind string
-	// columns are what a batch reads of each row: the owner part of its key ('' for every kind
-	// but a component), the rest of its key, both as text, and then what scan reads its texts
-	// from. Reading the texts in the statement that picks the rows costs no sort over the
-	// markdown: the index gives the order and the limit stops the read.
-	columns, from, filter string
-	// key is the primary key in its index's order, and after the rows past the last key stored:
-	// past $2, or past the pair ($2, $3) where pair is set. Each names its table's columns by the
-	// row's alias, stored, because an order by of a bare name takes the output column of that name
-	// first: `order by id` beside `id::text` in columns would sort by the text, which no index
-	// holds and which a collation can order otherwise than the key.
-	key, after string
-	pair       bool
-	// scan reads one row's key and the texts it holds.
-	scan func(rows pgx.Rows) (owner, id string, texts []string, err error)
-	// firstQuery reads the first $2 rows of the kind, afterQuery the rows past the key, at most
-	// the last parameter's count, and the two counts the rows each would read with no limit.
+	kind                                                     string
+	columns, from, filter                                    string
+	key, after                                               string
+	pair                                                     bool
+	scan                                                     func(rows pgx.Rows) (owner, id string, texts []string, err error)
 	firstQuery, afterQuery, countFirstQuery, countAfterQuery string
 }
 
-// nodeTextAttributes names the text attributes answered by node-model readers.
 var nodeTextAttributes = map[string][]string{
 	kindRisk:        {graphstore.AttributeHeading, graphstore.AttributeEarlyWarning, graphstore.AttributePrevention},
 	kindConstraint:  {graphstore.AttributeStandard, graphstore.AttributeReference, graphstore.AttributeMeasurement, graphstore.AttributeValue, graphstore.AttributeTakenWhere},
@@ -203,7 +123,6 @@ var nodeTextAttributes = map[string][]string{
 	kindLensKind:    {graphstore.AttributeWords},
 }
 
-// nodeSource walks a fixed graph kind by the id suffix of its (kind, id) primary key.
 func nodeSource(kind string) treeSource {
 	attributes := nodeTextAttributes[kind]
 	quoted := make([]string, 0, len(attributes))
@@ -217,11 +136,6 @@ func nodeSource(kind string) treeSource {
 		key:    `stored.id`, after: `stored.id > $2::text`, scan: scanNodeTexts}
 }
 
-// findingSource finds findings through lenses and their part_of tuples. Under the database's
-// collation no graph_nodes index serves FindingIDSQL's id-prefix test alone, so that test would
-// walk every block node, including document blocks. The prefix test remains as a guard over the
-// nodes found through the tuples. The planner can build that entire set and probe each finding on
-// every batch, even past the last cursor; the batch limit does not bound that work.
 func findingSource() treeSource {
 	text := refs.FindingTextSQL("stored")
 	filter := `stored.kind = '` + refs.BlockNodeKind + `' and stored.id in (
@@ -240,7 +154,6 @@ func scanNodeTexts(rows pgx.Rows) (owner, id string, texts []string, err error) 
 	return
 }
 
-// treeSources is every kind of row that holds stored texts, in the order the pass walks them.
 var treeSources = withTreeStatements([]treeSource{
 	textSource(kindComment, "comments", "body"),
 	textSource(kindMessage, "messages", "body"),
@@ -264,27 +177,18 @@ var treeSources = withTreeStatements([]treeSource{
 	findingSource(),
 })
 
-// textSource is the source of a kind whose rows each hold one text, in column, keyed by a uuid id,
-// and timed by created_at. The filter's test against the empty string leaves out a null text
-// with an empty one, because a comparison with null is never true.
 func textSource(kind, table, column string) treeSource {
 	return treeSource{kind: kind, columns: `'', stored.id::text, stored.` + column, from: table + ` stored`,
 		filter: `stored.` + column + ` <> '' and stored.created_at < $1`,
 		key:    `stored.id`, after: `stored.id > $2::uuid`, scan: scanText}
 }
 
-// versionSource is the source of document versions, the one kind whose text this pass reads
-// through the accessor: a version is one that holds document text (versions.IsDocument) of more
-// than no bytes (versions.DocumentSizeOf), which reads the row's size and not its text, and its
-// text is read with versions.TextOf, which answers a whole row's and a delta row's alike. It is
-// keyed and timed as textSource's sources are.
 func versionSource() treeSource {
 	return treeSource{kind: kindVersion, columns: `'', stored.id::text, ` + versions.TextOf("stored"), from: `artifact_versions stored`,
 		filter: versions.IsDocument("stored") + ` and ` + versions.DocumentSizeOf("stored") + ` > 0 and stored.created_at < $1`,
 		key:    `stored.id`, after: `stored.id > $2::uuid`, scan: scanText}
 }
 
-// withTreeStatements sets each source's statements from its parts and answers the sources.
 func withTreeStatements(sources []treeSource) []treeSource {
 	for at := range sources {
 		source := &sources[at]
@@ -302,8 +206,6 @@ func withTreeStatements(sources []treeSource) []treeSource {
 	return sources
 }
 
-// treeSourceAt is the place in treeSources of kind; the empty kind, a pass that has stored no
-// batch by key, is the first.
 func treeSourceAt(kind string) (int, error) {
 	if kind == "" {
 		return 0, nil
@@ -328,24 +230,6 @@ func RecordBuild(ctx context.Context, pool *store.Pool, commit string) error {
 	return recordUnknownBuilds(ctx, pool)
 }
 
-// recordUnknownBuildsQuery records each build with no recorded version that served, as a
-// text_tree_builds row whose version is null: a release that predates text_tree_builds, as after
-// a rollback to one. A row with a recorded version is never touched, and a later sighting moves an
-// unknown build's last_started only forward, writing no row whose start would not move, since a
-// boot and every hourly pass record again. It takes such builds from two records:
-//   - server_build_announcements, where every server process of every release since the registry
-//     (internal/dispatch/startup's announcer, this release's and the ones before it) writes the
-//     commit the whole fleet serves, once it serves it alone and the latest row names another;
-//     rows are never deleted. Its last_started is its latest announced_at. This is what records a
-//     build whose processes all stopped before this one started: a one-pod stack's Recreate roll,
-//     or a deploy through the stop path at zero replicas.
-//   - server_processes, for a build in the fleet that no announcement names yet, such as one still
-//     rolling beside another. Its last_started is when its newest process in the fleet started. A
-//     process is in the fleet while its row has heartbeated within $1 seconds of the database's
-//     now(): store.OwnerLockLegacyWindow, the window in which processes.EarlierLegionIntake and
-//     the owner lock count a process of an earlier build. It is wider than processes.LiveWindow,
-//     so a heartbeat that lapses while the database is loaded does not hide a build that still
-//     serves; the row of a process that died counts only until its heartbeat is that old.
 const recordUnknownBuildsQuery = `
 	insert into text_tree_builds (build_commit, version, last_started)
 	select served.commit, null, max(served.started)
@@ -360,7 +244,6 @@ const recordUnknownBuildsQuery = `
 	on conflict (build_commit) do update set last_started = excluded.last_started
 	 where text_tree_builds.version is null and excluded.last_started > text_tree_builds.last_started`
 
-// recordUnknownBuilds runs recordUnknownBuildsQuery over the fleet's window.
 func recordUnknownBuilds(ctx context.Context, pool *store.Pool) error {
 	if _, err := pool.Exec(ctx, recordUnknownBuildsQuery, store.OwnerLockLegacyWindow.Seconds()); err != nil {
 		return fmt.Errorf("record the builds of unknown display tree version that served: %w", err)
@@ -391,11 +274,6 @@ func Run(ctx context.Context, pool *store.Pool, leases duty.Leases, commit strin
 	})
 }
 
-// pass is one tick: the fill, and then, once the fill of this build's version has finished, the
-// retention. A pass whose fill is unfinished - stopped, failed, or cut short by ctx - leaves every
-// version where it is, and a version is dropped only once the version this build reads has a tree
-// of every stored text. Every tick after the fill has finished runs the retention, because it is a
-// deploy of another build and not this pass's own work that leaves a version behind.
 func pass(ctx context.Context, pool *store.Pool, pace pacer, commit string) {
 	fill, err := pool.TextTrees()
 	if err != nil {
@@ -403,11 +281,6 @@ func pass(ctx context.Context, pool *store.Pool, pace pacer, commit string) {
 		return
 	}
 	version := pmdoc.DisplayTreeVersionNow()
-	// The partition of this build's version is made, and repaired where a newer build's retention
-	// left it detach-pending, before the pass's first store: a store never repairs one
-	// (store.InsertTextTrees), since its FINALIZE waits for every older snapshot in the database.
-	// A repair another process holds the partition key for ends this pass, logged at INFO as an
-	// expected skip: that process repairs the partition, and the next pass tries again.
 	if err := store.EnsureTextTreePartition(ctx, fill, version); err != nil {
 		switch {
 		case ctx.Err() != nil:
@@ -447,12 +320,6 @@ func pass(ctx context.Context, pool *store.Pool, pace pacer, commit string) {
 	}
 }
 
-// filled is what one call of fillVersion did: the rows that hold stored texts it took and the
-// texts it read back from them and stored the trees of, the batches it took them in, how long it
-// rested between them, and whether it reached the end of the corpus rather than being stopped. An
-// ask's row holds several texts, every other row one. texts counts the texts the pass took, not
-// the rows it wrote: a text whose row another process wrote meanwhile is one this pass took and
-// the insert dropped.
 type filled struct {
 	rows     int
 	texts    int
@@ -461,20 +328,6 @@ type filled struct {
 	finished bool
 }
 
-// fillVersion stores the display tree of every stored text that has none at version, kind by kind
-// and key by key (treeSources), until it runs out of texts, ctx ends, or a rest of pace's ends with
-// an error. Each batch is followed by a rest as long as it ran (pacer), the last one included, so a
-// retention that follows the fill starts a rest after the fill's last batch; the reading of the
-// cursor and the count of the rows left are the first batch's work. It logs once as it begins,
-// with the rows left past the cursor, and then at most once each progressEvery
-// (fillProgressMessage).
-//
-// The cursor is the pass's row of text_tree_rebuild: its time bound, through, and the kind and the
-// last key it stored, so a process that starts again after a restart, a deploy or a shutdown takes
-// the next batch past that key instead of reading the whole corpus again. A text written while the
-// pass runs is at or after the bound and no batch of this pass takes it: the write that stored it
-// stored its tree, and a write by a process of the build before this one - which a rolling deploy
-// runs beside it - is stored by the first read of it, exactly as it was before this pass existed.
 func fillVersion(ctx context.Context, fill *store.Pool, version int, pace pacer) (filled, error) {
 	began := pace.now()
 	at, err := openCursor(ctx, fill, version)
@@ -524,8 +377,6 @@ func fillVersion(ctx context.Context, fill *store.Pool, version int, pace pacer)
 	}
 }
 
-// fillProgress is where one fillVersion stands for its lines: when it began and last logged, and
-// the rows that held a stored text past its cursor as it began, -1 where it could not count them.
 type fillProgress struct {
 	pace          pacer
 	version       int
@@ -533,9 +384,6 @@ type fillProgress struct {
 	left          int64
 }
 
-// log writes the progress line at now once progressEvery has passed since the last line or the
-// beginning: the rows and texts done stored, the batches, the seconds since the pass began and
-// its rate over them, rests included, and the rows left with the seconds that rate leaves them.
 func (p *fillProgress) log(now time.Time, done filled) {
 	if now.Sub(p.logged) < progressEvery {
 		return
@@ -548,9 +396,6 @@ func (p *fillProgress) log(now time.Time, done filled) {
 		p.leftAttrs(done.rows, rate)...)...)
 }
 
-// leftAttrs are the rows left after rows were taken, and the seconds rate leaves them, where the
-// pass counted the rows at its beginning and rate is above zero: none where it could not count
-// them, and the rows alone where it has no rate yet.
 func (p *fillProgress) leftAttrs(rows int, rate float64) []any {
 	if p.left < 0 {
 		return nil
@@ -562,10 +407,6 @@ func (p *fillProgress) leftAttrs(rows int, rate float64) []any {
 	return []any{"rows_left", left, "left_seconds", float64(left) / rate}
 }
 
-// cursor is where a pass stands, as its row of text_tree_rebuild holds it: the time bound its rows
-// are read under, the kind it walks ("" before its first batch by key, which is the first kind)
-// and the last key it stored of that kind (owner and id, "" before the kind's first row), and
-// whether it has finished.
 type cursor struct {
 	through   time.Time
 	kind      string
@@ -576,15 +417,9 @@ type cursor struct {
 type batched struct {
 	rows  int
 	texts int
-	// next is the cursor the batch moved its row to.
-	next cursor
+	next  cursor
 }
 
-// fillOneBatch takes the next fillBatch rows that hold stored texts past at, stores the display
-// tree of each of their texts, and only then moves the cursor past them, so a process that stops
-// anywhere inside the batch takes that same batch again rather than leaving a text behind it with
-// no tree. Writing a row twice costs the reading and nothing else: the insert keeps the row already
-// stored.
 func fillOneBatch(ctx context.Context, fill *store.Pool, table texttrees.Table, version int, at cursor) (batched, error) {
 	texts, rows, next, err := nextBatch(ctx, fill, at)
 	if err != nil {
@@ -602,13 +437,6 @@ func fillOneBatch(ctx context.Context, fill *store.Pool, table texttrees.Table, 
 	return done, nil
 }
 
-// openCursor writes the pass's row for version where there is none and answers where that pass
-// stands. A new row's bound is the moment it is written, not the newest text: every text written
-// from then on has its tree stored by the write that stored it, so the pass has nothing to do at or
-// after that moment and everything before it.
-//
-// It takes no lock on the row. The lease is what keeps two processes out of one pass
-// (duty.Exclusive, fillLease), and a second process reading this row has already lost it.
 func openCursor(ctx context.Context, fill *store.Pool, version int) (cursor, error) {
 	if _, err := fill.Exec(ctx, `
 		insert into text_tree_rebuild (version, through) values ($1, now()) on conflict do nothing
@@ -625,9 +453,6 @@ func openCursor(ctx context.Context, fill *store.Pool, version int) (cursor, err
 	return at, nil
 }
 
-// rowsLeft counts the rows that hold a stored text past at: the rest of its kind past its key, and
-// every row of the kinds after it, each under the bound. It is one statement a kind, and the one
-// read of a pass whose cost grows with the tables rather than with a batch.
 func rowsLeft(ctx context.Context, fill *store.Pool, at cursor) (int64, error) {
 	first, err := treeSourceAt(at.kind)
 	if err != nil {
@@ -649,8 +474,6 @@ func rowsLeft(ctx context.Context, fill *store.Pool, at cursor) (int64, error) {
 	return left, nil
 }
 
-// afterArgs are the bound and the key past which at's next rows of the source are read, the
-// arguments of afterQuery but its limit, and of countAfterQuery.
 func (source treeSource) afterArgs(at cursor) []any {
 	if source.pair {
 		return []any{at.through, at.owner, at.id}
@@ -658,12 +481,6 @@ func (source treeSource) afterArgs(at cursor) []any {
 	return []any{at.through, at.id}
 }
 
-// nextBatch reads the texts of the next fillBatch rows past at, each with the mode it is stored in,
-// the rows that held them and the cursor past them. It reads the cursor's kind past its key, and
-// where that kind runs out before the batch is full, the next kind from its first key, and so on: a
-// statement a kind it reaches, each a read of a key range of the kind's primary key. The cursor
-// past the batch is the last key read, or the start of the next kind where the batch ended with a
-// kind, or done where the batch ran out of kinds.
 func nextBatch(ctx context.Context, fill *store.Pool, at cursor) (texts []texttrees.ModeText, rows int, next cursor, err error) {
 	index, err := treeSourceAt(at.kind)
 	if err != nil {
@@ -692,10 +509,6 @@ func nextBatch(ctx context.Context, fill *store.Pool, at cursor) (texts []texttr
 	return texts, rows, next, nil
 }
 
-// readSource reads at most limit rows of source past at, in key order, appends the texts they hold
-// to texts in the source's mode, and answers the texts, the rows it read and at moved to the last
-// key it read. It drains the rows before it answers, so no cursor of this pool is open while the
-// texts are stored.
 func readSource(ctx context.Context, fill *store.Pool, source treeSource, at cursor, limit int, texts []texttrees.ModeText) ([]texttrees.ModeText, int, cursor, error) {
 	query, args := source.firstQuery, []any{at.through, limit}
 	if at.id != "" {
@@ -725,7 +538,6 @@ func readSource(ctx context.Context, fill *store.Pool, source treeSource, at cur
 	return texts, read, at, nil
 }
 
-// scanText reads a row of a kind that holds one text: the owner and id of its key, and the text.
 func scanText(rows pgx.Rows) (owner, id string, texts []string, err error) {
 	var text string
 	if err := rows.Scan(&owner, &id, &text); err != nil {
@@ -734,16 +546,6 @@ func scanText(rows pgx.Rows) (owner, id string, texts []string, err error) {
 	return owner, id, []string{text}, nil
 }
 
-// scanAsk reads an ask's row and every stored text it holds: its question, the label and
-// description of each of its options, the text of the answer it carries and the reason it was
-// resolved with. The list itself is texttrees.VisitAskTexts, the one walk every path over an ask's
-// texts makes (api's shapedAsk.shape is the read's), so the pass stores the trees that read answers
-// and no others. The three jsonb columns are decoded here rather than read as columns because that
-// is how the row holds them.
-//
-// A column this process cannot decode is logged and skipped, and the rest of the ask is stored:
-// the pass must not stop on one row, since a pass that fails on it would take the same batch
-// again on every tick and never reach the texts past it.
 func scanAsk(rows pgx.Rows) (owner, id string, texts []string, err error) {
 	var question string
 	var options, answer, resolution []byte
@@ -753,8 +555,6 @@ func scanAsk(rows pgx.Rows) (owner, id string, texts []string, err error) {
 	var carried []model.AskOption
 	if _, err := decodeAskPart(options, &carried); err != nil {
 		slog.Warn("dispatch: display tree fill read an ask's options", "ask", id, "error", err)
-		// Skipped whole, as the answer and the resolution are: a half-decoded slice holds
-		// whichever options the decode reached, which is no part of what a reader is shown.
 		carried = nil
 	}
 	var given model.AskAnswer
@@ -779,9 +579,6 @@ func scanAsk(rows pgx.Rows) (owner, id string, texts []string, err error) {
 	}), nil
 }
 
-// decodeAskPart decodes one of an ask's jsonb columns and reports whether the column held one:
-// an unanswered ask's answer and an open ask's resolution are null, and the value it was given
-// is left alone for those.
 func decodeAskPart(encoded []byte, into any) (bool, error) {
 	if len(encoded) == 0 || string(encoded) == "null" {
 		return false, nil
@@ -789,13 +586,6 @@ func decodeAskPart(encoded []byte, into any) (bool, error) {
 	return true, json.Unmarshal(encoded, into)
 }
 
-// storeTexts reads the display tree of each of texts in the mode it carries and stores it in that
-// mode, fillWorkers readings at a time, in chunks of fillChunk, so a body's row is the body-mode
-// row a reader of it asks for. The reading is pmdoc.DisplayTreeToStore, which fills no cache of
-// this process's: the display cache holds the trees readers were served, and a pass that put its
-// own 140,000 readings through it would evict every one of them. What that reading does take from
-// the cache is a tree the cache already holds, which costs a reader nothing and saves this pass
-// the parse of a text a reader of this process has been shown.
 func storeTexts(ctx context.Context, table texttrees.Table, texts []texttrees.ModeText) error {
 	if len(texts) == 0 {
 		return nil
@@ -826,19 +616,6 @@ func storeTexts(ctx context.Context, table texttrees.Table, texts []texttrees.Mo
 	return group.Wait()
 }
 
-// retainBoundQuery is the oldest version retention keeps. It keeps this build's version ($1) and
-// the version of the build that served before it, the most recently started other build recorded
-// in text_tree_builds (not $2): a rolling deploy runs both builds at once, and a rollback starts
-// the older build again. While that build is not known, the bound keeps the two newest table
-// versions as well: no other build is recorded, as on the first release that records builds; or
-// the most recently started other build is one recordUnknownBuilds recorded with no version, a
-// release that does not record itself, as after a rollback to one. It keeps them too while the
-// newest fleet-wide announcement of another build names a build of unknown version: a rollback
-// writes no new announcement when the latest already names it, and this build's own later
-// announcement must not make that predecessor known.
-// The same fallback holds while a process of an unknown build is in the fleet ($3, as in
-// recordUnknownBuildsQuery), even one that started before the build that served last. A read that
-// misses a deleted tree parses and stores it again. The bound never rises above this build's version.
 const retainBoundQuery = `
 	with fallback as (
 	  select coalesce(
@@ -862,24 +639,14 @@ const retainBoundQuery = `
 	  then fallback.version end)
 	  from fallback`
 
-// retainCursorsQuery deletes the cursor of each version below $1, which no running build reads. A
-// version's rows in the legacy partition stay until the bound passes the legacy partition's upper
-// bound and retention drops it whole.
 const retainCursorsQuery = `delete from text_tree_rebuild where version < $1`
 
-// retained is what one call of retain did: the oldest version it kept, the tables it dropped and
-// the ones whose drop it skipped (store.DropTextTreePartitionsBelow), and the cursors it deleted.
 type retained struct {
 	keptFrom         int
 	dropped, skipped []string
 	cursors          int64
 }
 
-// retain records the builds of unknown version in the fleet (recordUnknownBuilds), reads the
-// retention bound (retainBoundQuery), drops every partition of text_trees whose versions are all
-// below it (store.DropTextTreePartitionsBelow), which reads none of their rows, and then deletes the
-// cursors of the versions below it. A drop the pass skipped, or a detach it did not finish, is
-// taken up by the next pass, whose bound is the same.
 func retain(ctx context.Context, fill *store.Pool, version int, commit string) (retained, error) {
 	var done retained
 	if err := recordUnknownBuilds(ctx, fill); err != nil {

@@ -19,10 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The sweep's own readings, by the harness's series names for the listener's
-// envoy_role_kept_sweep_walked_total, envoy_role_kept_sweep_passes_total and
-// envoy_role_kept_sweep_hold_age_seconds, and the line a pass writes when its walk is held at a copy
-// two hours old or older.
 const (
 	sweepWalkedSeries  = "test_role_kept_sweep_walked"
 	sweepPassesSeries  = "test_role_kept_sweep_passes"
@@ -35,16 +31,11 @@ func keepEnded(t *testing.T, client *bus.Client, role string, expected uint64) u
 	return writeCursor(t, client, role, bus.KeptRoleCursor{Kept: keepUnended(t, client, role)}, expected)
 }
 
-// keepUnended stores a copy on role's default kept lane as a listener's keep stores one, and returns
-// its sequence: no cursor passes it until a walk ends it (keepEnded writes the cursor past it too).
 func keepUnended(t *testing.T, client *bus.Client, role string) uint64 {
 	t.Helper()
 	return keepUnendedOn(t, client, keptLane{role: role})
 }
 
-// keepUnendedOn stores a copy on lane as a listener's keep stores one (storeKeptRoleCopy): on the
-// lane's subject, with the keep headers of the lane's keep time (bus.KeepFor), which a copy on the
-// default lane carries none of. It returns the copy's sequence.
 func keepUnendedOn(t *testing.T, client *bus.Client, lane keptLane) uint64 {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -62,8 +53,6 @@ func writeCursor(t *testing.T, client *bus.Client, role string, cursor bus.KeptR
 	return writeCursorOn(t, client, keptLane{role: role}, cursor, expected)
 }
 
-// writeCursorOn writes cursor as lane's drain cursor (keptLane.cursorSubject) over the one stored at
-// expected, and returns its sequence.
 func writeCursorOn(t *testing.T, client *bus.Client, lane keptLane, cursor bus.KeptRoleCursor, expected uint64) uint64 {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -211,8 +200,6 @@ func TestANewListenersFirstSweepPassEndsACopyWhoseHourEndedHoursBefore(t *testin
 		sender = "ses_sweep_first_pass_sender"
 	)
 	held := rig.keep(role, listenerCopy(role, sender, "a copy kept hours before this listener started"))
-	// Copies on other lanes after it, each ended, so the copy is neither the stream's newest nor
-	// the only one.
 	for i := range 3 {
 		keepEnded(t, rig.client(), "sweep-first-pass-later-"+strconv.Itoa(i), 0)
 	}
@@ -277,13 +264,6 @@ func TestATakenRolesWaitingCopyGetsItsDeadLetterFromTheSweepOnceTheRecordFinishe
 	rig.waitPassed(role, held.sequence)
 }
 
-// recreateStream deletes the notification stream and has a listener's start create it again
-// (setupPublishTestClient, bus.ConnectOwningStream), so it numbers its messages from 1 again: under
-// a fresh identity (bus.StreamIDMetadataKey), as a start after a hub moved without its stream's
-// snapshot creates it, or, with sameIdentity, under the identity it had, as a restore from an older
-// snapshot keeps it; every program that keeps the stream keeps an identity it finds. A keeper of a
-// running client that creates the stream first does the same. It waits until client reads the new
-// identity, or the old one again on a stream that holds fewer than ten messages.
 func recreateStream(t *testing.T, client *bus.Client, sameIdentity bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -320,9 +300,6 @@ func recreateStream(t *testing.T, client *bus.Client, sameIdentity bool) {
 	})
 }
 
-// keepOnNewStream keeps a copy of a message from sender to role on the stream a test has just
-// created again, as a listener's keep stores one, and returns it: a keep the client makes while it
-// still reads the stream as gone is refused, and the next is stored.
 func keepOnNewStream(t *testing.T, rig *hourRig, role, sender, summary string) laneCopy {
 	t.Helper()
 	item := listenerCopy(role, sender, summary)
@@ -396,12 +373,6 @@ func TestAStreamWhoseSequencesWentBackUnderARunningSweepIsWalkedFromItsFirstCopy
 	}
 }
 
-// restoreNotificationStream deletes the notification stream and restores snap in its place
-// (testnats.RestoreStream): the stream as the snapshot held it, its identity
-// (bus.StreamIDMetadataKey) and its sequences among it, and none of the messages stored after the
-// snapshot. A start or a keeper that creates the stream between the delete and the restore makes
-// the restore refuse, so it deletes and restores again, up to five times, all within a minute. It
-// waits until client reads the stream again.
 func restoreNotificationStream(t *testing.T, client *bus.Client, snap testnats.StreamSnapshot) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -673,15 +644,6 @@ func TestTheSweepReportsTheCopiesItWalkedAndTheCopyThatHoldsItsWalk(t *testing.T
 	}
 }
 
-// ageOutAfterTheWalk is harness's configuration on a clock 72 hours and one minute ahead of the
-// stream's, so every copy is as old as the stream's age limit (bus.streamCfg's MaxAge) and a minute
-// more by the clock a pass reads a copy's age by (cfg.now), and whose first pass removes every
-// message below sequence below from the stream, oldest first as age removes them, between its walk
-// and its lane-head reads: at the pass's read of the takeover records (takenRoles, passRecords,
-// holdsConsumerGrant), which comes after walkKeptCopies and before the lane loop. The answer it
-// gives that read is no, so the pass reads no takeover record and hands no role over for one. It
-// returns the configuration and the flag that says the removal ran, so a pass that never read the
-// records cannot pass for one in which the copy left.
 func ageOutAfterTheWalk(t *testing.T, harness listenerDeliveryHarness, below uint64) (listenerDeliveryHandlerConfig, *atomic.Bool) {
 	t.Helper()
 	cfg := harness.config
@@ -699,10 +661,6 @@ func ageOutAfterTheWalk(t *testing.T, harness listenerDeliveryHarness, below uin
 	return cfg, aged
 }
 
-// keptCopiesAt is every kept copy the stream holds, on the default lanes (bus.KeptRoleSubject) and
-// on the keep-time lanes (bus.KeptRoleForSubjects), the two families walkKeptCopies reads, in stream
-// order, each logged with its role, its lane's subject and its age at now, by the clock a pass reads
-// a copy's age by.
 func keptCopiesAt(t *testing.T, client *bus.Client, now time.Time) []bus.StoredMessage {
 	t.Helper()
 	var copies []bus.StoredMessage
@@ -796,10 +754,8 @@ func TestACopyThatLeftTheStreamByAgeBeforeItsLaneHeadReadHoldsNoWalk(t *testing.
 	for _, row := range []struct {
 		name, role        string
 		goneFor, newerFor time.Duration
-		// ahead is how far the pass's clock runs ahead of the copies' store times, and warned
-		// whether the pass names the newer copy at WARN at that age, by its keep window.
-		ahead  time.Duration
-		warned bool
+		ahead             time.Duration
+		warned            bool
 	}{
 		{name: "the lane's cursor left with it, a newer copy on the lane", role: "sweep-aged-out-cursor", ahead: 72*time.Hour + time.Minute, warned: true},
 		{name: "a keep-time lane's cursor left with it, a newer copy on that lane", role: "sweep-aged-out-cursor-for", goneFor: keptFor, newerFor: keptFor, ahead: 2*time.Hour + 30*time.Minute},
@@ -918,7 +874,6 @@ func TestACopyThatLeftTheStreamAfterAnEarlierLaneHeadReadHoldsNoWalk(t *testing.
 	cfg := harness.config
 	cfg.now = func() time.Time { return time.Now().Add(72*time.Hour + time.Minute) }
 	keptCopiesAt(t, harness.client, cfg.now())
-	// The read's body is JSON as encoding/json writes it, which may escape characters of the subject.
 	subject, err := json.Marshal(bus.KeptRoleSubject(readLast))
 	if err != nil {
 		t.Fatal(err)
@@ -1038,35 +993,19 @@ func TestTheSweepWarnsOfTheCopyHoldingItsWalkOnceThatCopyIsTwoHoursOld(t *testin
 	}
 }
 
-// sweepPasses is harness's envoy_role_kept_sweep_passes_total: 0 before a pass raised it, as a
-// counter writes no sample until it is raised (counterValue's -1).
 func sweepPasses(t *testing.T, harness listenerDeliveryHarness) int64 {
 	t.Helper()
 	return max(0, counterValue(t, metricsBody(t, harness), sweepPassesSeries))
 }
 
-// sweepWalkFailedLine is the line a pass writes at WARN when its walk could not read the kept
-// copies while its context was live (sweepKeptRoleLanes).
 const sweepWalkFailedLine = "listener kept role sweep could not read the kept copies"
 
-// walkLostWithItsConnection is a harness whose client reaches the server through a proxy
-// (testnats.StartProxy), with one copy, kept just now on role's lane and passed by its cursor, and
-// the state of a sweep loop (keptRoleSweep) whose first pass has returned after its walk failed with
-// the pass's context live. That pass walks from the stream's first kept copy: the proxy holds back
-// the walk's read of that copy (bus.Client.NextStoredMessage on bus.KeptRoleSubject(">")), and the
-// client reconnects in place while the read waits, so the read fails with its connection lost
-// (bus.ErrRequestLostWithConnection, which the read's error names as a read made while NATS
-// reconnects when the reconnect has not ended yet). The proxy lets the read go only once the pass
-// has returned, over the connection the reconnect closed, so no answer reaches the walk. It fails
-// the test unless the pass logged at WARN that its walk could not read the kept copies, so a row on
-// it cannot pass on a pass that never walked.
 func walkLostWithItsConnection(t *testing.T, role string) (listenerDeliveryHarness, *keptRoleSweep) {
 	t.Helper()
 	proxy := testnats.StartProxy(t, testnats.URL(t))
 	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, proxy.URL()))
 	kept := keepUnended(t, harness.client, role)
 	writeCursor(t, harness.client, role, bus.KeptRoleCursor{Kept: kept}, 0)
-	// The read's body is JSON as encoding/json writes it, which writes the subject's ">" as \u003e.
 	subject, err := json.Marshal(bus.KeptRoleSubject(">"))
 	if err != nil {
 		t.Fatal(err)

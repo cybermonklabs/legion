@@ -20,19 +20,11 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// A file's or a picture's version carries a token, `sha256:` and the hash of its bytes, which an
-// upload replacing it names as its precondition, as a document's upload names the document's:
-// the tests of that token, apart from the documents' in upload_precondition_test.go.
-
-// fileVersionTokenOf is the token a file's or a picture's version holding content carries: the
-// SHA-256 of its bytes, written as a document token is.
 func fileVersionTokenOf(content []byte) string {
 	sum := sha256.Sum256(content)
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-// uploadedFile is one file the upload tests replace: its name, the type it is sent as, its word
-// in a refusal, and the bytes of three versions, each different from the others.
 type uploadedFile struct {
 	name, contentType, word string
 	first, second, third    []byte
@@ -43,7 +35,6 @@ var uploadedFiles = []uploadedFile{
 	{"diagram.png", "image/png", "picture", []byte("\x89PNG\r\n\x1a\nfirst"), []byte("\x89PNG\r\n\x1a\nsecond"), []byte("\x89PNG\r\n\x1a\nthird")},
 }
 
-// bytesOf is content of the file's kind holding text: a picture's begins with the PNG signature.
 func (file uploadedFile) bytesOf(text string) []byte {
 	if file.contentType == "image/png" {
 		return []byte("\x89PNG\r\n\x1a\n" + text)
@@ -51,9 +42,6 @@ func (file uploadedFile) bytesOf(text string) []byte {
 	return []byte(text + "\n")
 }
 
-// uploadOwner is one owner a file is uploaded to: its artifacts route, and the lock every upload
-// to that owner takes before it reads the version it replaces, which the race test holds. The
-// project and the issue are createArtifactIssue's.
 type uploadOwner struct {
 	name string
 	path func(issue model.Issue) string
@@ -84,8 +72,6 @@ var uploadOwners = []uploadOwner{
 	},
 }
 
-// fileUpload is one case of the file token tests: a server of its own, the file, the owner it is
-// uploaded to, and the file store beside the server (nil where the bytes stay in the row).
 type fileUpload struct {
 	handler  http.Handler
 	database *store.Store
@@ -95,8 +81,6 @@ type fileUpload struct {
 	memory   *filestest.Memory
 }
 
-// upload is one multipart upload of content under the case's file name to its owner, naming
-// token as the version it replaces, or naming none when token is empty.
 func (c fileUpload) upload(t *testing.T, content []byte, token string) *httptest.ResponseRecorder {
 	t.Helper()
 	fields := map[string]string{"name": c.file.name}
@@ -106,8 +90,6 @@ func (c fileUpload) upload(t *testing.T, content []byte, token string) *httptest
 	return multipartRequest(t, c.handler, c.owner.path(c.issue), fields, c.file.name, c.file.contentType, content, "alice")
 }
 
-// create uploads the file's first version naming no token, and answers the artifact's id and
-// that version's token as the artifact's read states it.
 func (c fileUpload) create(t *testing.T) (string, string) {
 	t.Helper()
 	created := c.upload(t, c.file.first, "")
@@ -124,7 +106,6 @@ func (c fileUpload) create(t *testing.T) (string, string) {
 	return artifactID, *versions[0].Token
 }
 
-// readVersions is the artifact's versions as its read states them.
 func readVersions(t *testing.T, handler http.Handler, artifactID string) []model.Version {
 	t.Helper()
 	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID, nil, "alice")
@@ -134,10 +115,6 @@ func readVersions(t *testing.T, handler http.Handler, artifactID string) []model
 	return decodeBody[model.Artifact](t, read).Versions
 }
 
-// forEachFileUpload runs check for each of uploadedFiles and each of uploadOwners, each on a
-// server of its own, twice: once keeping the bytes in the version's row, and once beside a file
-// store, whose objects check counts, since a file store is written before the upload's
-// transaction opens (putUploadedFile).
 func forEachFileUpload(t *testing.T, check func(t *testing.T, c fileUpload)) {
 	for _, file := range uploadedFiles {
 		for _, owner := range uploadOwners {
@@ -162,8 +139,6 @@ func forEachFileUpload(t *testing.T, check func(t *testing.T, c fileUpload)) {
 	}
 }
 
-// takenAndRefused sorts two answers into the one taken (201) and the one refused (409), failing
-// on any other answer, or when the two are not one of each.
 func takenAndRefused(t *testing.T, answers <-chan *httptest.ResponseRecorder) (*httptest.ResponseRecorder, *httptest.ResponseRecorder) {
 	t.Helper()
 	var taken, refused []*httptest.ResponseRecorder
@@ -280,8 +255,6 @@ func TestTwoFileUploadsNamingOneTokenTakeOne(t *testing.T) {
 	})
 }
 
-// fileRaceRounds is how many times TestTwoFileUploadsRacingOneTokenTakeOne races two uploads on
-// one server: each round names the version the round before it wrote.
 const fileRaceRounds = 4
 
 // Two uploads naming one token, released together with nothing held, race as two clients do: on

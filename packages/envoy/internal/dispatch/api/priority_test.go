@@ -136,11 +136,9 @@ func TestListIssuesOrdersByRankRegardlessOfPriority(t *testing.T) {
 		}
 		return issue
 	}
-	// Created in rank order: the P0 first, then the unset, then the P3.
 	p0 := create("P0 todo", 0)
 	unset := create("Unset todo", nil)
 	p3 := create("P3 todo", 3)
-	// Reverse the ranks with the board's own moves: the P3 to the top, then the P0 to the bottom.
 	for _, move := range []struct {
 		key   string
 		input map[string]string

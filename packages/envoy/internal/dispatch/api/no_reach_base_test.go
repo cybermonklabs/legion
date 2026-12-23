@@ -112,18 +112,8 @@ func TestNoRouteOrFieldTheForkPointServedIsGone(t *testing.T) {
 	}
 }
 
-// opaqueJSON is the shape of an answer the document declares as JSON and names no schema for: an
-// Opaque row's (routeShape.Opaque), whose bytes the handler writes as they stand. It is not
-// "none", the shape of an answer that carries no JSON at all, since an answer that moves from
-// another content type to JSON is a move a reader of the fork point's document did not read.
 const opaqueJSON = "JSON of no declared shape"
 
-// compareAnswer holds one answer of the operation name, by its status, at the fork point
-// (served) to this build's (current): a failure for a shape that moved, and a narrowing, logged,
-// for the one move that takes nothing from a reader - an answer the fork point declared as
-// opaqueJSON, which this build's table now names a shape for. A reader of the fork point's
-// document read that answer as whatever JSON it was sent, and every answer of the shape named now
-// is JSON.
 func compareAnswer(name, status, served, current string) (failure, narrowing string) {
 	switch {
 	case current == served:
@@ -221,7 +211,6 @@ func TestAnEnumNarrowsAnAnsweredFieldAndFailsARequestedOne(t *testing.T) {
 			t.Fatalf("decode the render: %v", err)
 		}
 	}
-	// The fork point as a build before the enum rendered it.
 	for _, name := range answered {
 		kind := documentSchemas(before)[name].(map[string]any)["properties"].(map[string]any)["kind"].(map[string]any)
 		if _, named := kind["enum"]; !named {
@@ -229,7 +218,6 @@ func TestAnEnumNarrowsAnAnsweredFieldAndFailsARequestedOne(t *testing.T) {
 		}
 		delete(kind, "enum")
 	}
-	// A string field a request takes, gaining an enum: the first, by schema and field name.
 	var taken, field string
 	for _, name := range slices.Sorted(maps.Keys(requested)) {
 		properties, _ := documentSchemas(after)[name].(map[string]any)["properties"].(map[string]any)
@@ -275,10 +263,6 @@ func TestAnEnumNarrowsAnAnsweredFieldAndFailsARequestedOne(t *testing.T) {
 	}
 }
 
-// compareSchemas holds every schema the fork point declared to this build's (now), field by
-// field: a failure for each schema, field or requirement that is gone and each shape that moved,
-// and apart from them each narrowing, a field of a schema no request takes (requested names
-// those a request does) whose shape is the fork point's with an enum added (narrowedToEnum).
 func compareSchemas(t *testing.T, base, now servedDocument, requested map[string]bool) (failures, narrowings []string) {
 	t.Helper()
 	for _, name := range slices.Sorted(maps.Keys(base.schemas)) {
@@ -316,9 +300,6 @@ func compareSchemas(t *testing.T, base, now servedDocument, requested map[string
 	return failures, narrowings
 }
 
-// narrowedToEnum reports whether current, a field's shape now (schemaShape), is base, its shape at
-// the fork point, with an `enum` added and nothing else: base names no enum, and current without
-// its enum is base. It answers the enum current names, as the document spells it.
 func narrowedToEnum(t *testing.T, base, current string) (string, bool) {
 	t.Helper()
 	var was, is map[string]any
@@ -347,9 +328,6 @@ func narrowedToEnum(t *testing.T, base, current string) (string, bool) {
 	return string(values), true
 }
 
-// requestSchemas is every component schema a request of document may carry: each one a `$ref`
-// of an operation's parameters or request body reaches, through the `$ref`s of every component
-// it reaches in turn. A schema outside it is one this build only answers.
 func requestSchemas(t *testing.T, document []byte) map[string]bool {
 	t.Helper()
 	var raw struct {
@@ -363,7 +341,6 @@ func requestSchemas(t *testing.T, document []byte) map[string]bool {
 	for _, item := range raw.Paths {
 		for key, value := range item {
 			if key == "parameters" {
-				// Parameters a path item declares for every operation under it.
 				pending = append(pending, value)
 				continue
 			}
@@ -410,7 +387,6 @@ func requestSchemas(t *testing.T, document []byte) map[string]bool {
 
 func baselineOpenAPI(t *testing.T, root, commit string) []byte {
 	t.Helper()
-	// Releases before the entry layout keep a complete document.
 	if testbaseline.Git(t, root, "ls-tree", "--name-only", commit, "--", OpenAPIDocumentPath) != "" {
 		return []byte(testbaseline.Git(t, root, "show", commit+":"+OpenAPIDocumentPath))
 	}
@@ -441,30 +417,23 @@ func baselineOpenAPI(t *testing.T, root, commit string) []byte {
 	return bytes.TrimSpace(data)
 }
 
-// servedDocument is an OpenAPI document as this test compares two of them: each operation's
-// parameters, body and answers, and each schema's fields, every one as its shape.
 type servedDocument struct {
 	paths   map[string]map[string]servedOperation
 	schemas map[string]servedSchema
 }
 
-// servedOperation is one method of one path: its parameters by "<in> <name>", its request body's
-// shape, and its answers' shapes by status.
 type servedOperation struct {
 	parameters map[string]string
 	body       string
 	responses  map[string]string
 }
 
-// servedSchema is one component schema: the shape of each field, the fields it requires, and
-// the shape of the whole schema, which is what a schema of no fields is compared by.
 type servedSchema struct {
 	properties map[string]string
 	required   []string
 	whole      string
 }
 
-// decodeServedDocument reads one OpenAPI document into the shapes it declares.
 func decodeServedDocument(t *testing.T, what string, document []byte) servedDocument {
 	t.Helper()
 	var raw struct {
@@ -535,9 +504,6 @@ func decodeServedDocument(t *testing.T, what string, document []byte) servedDocu
 	return served
 }
 
-// schemaShape is a JSON schema as its shape: the schema with every description taken out, in
-// the one spelling json.Marshal gives it (object keys sorted). A description is prose about a
-// field and no part of what a reader of it decodes, so rewording one is no change of shape.
 func schemaShape(t *testing.T, schema json.RawMessage) string {
 	t.Helper()
 	if len(schema) == 0 {

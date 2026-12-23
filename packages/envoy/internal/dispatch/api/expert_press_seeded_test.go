@@ -47,7 +47,6 @@ func TestExpertPressRoutesOnSeededCorpus(t *testing.T) {
 	rig.responseDir = responseDir
 
 	var writes []expertPressCase
-	// Take both sets of reads before either set of writes can change an ask or its list.
 	for i, label := range []string{"typical", "busy"} {
 		issue, ask := issues[i], asks[i]
 		t.Logf("subject=%s comment_issue=%s comment_rows=%d ask_issue=%s ask_id=%s ask_reply_rows=%d",
@@ -74,15 +73,12 @@ func TestExpertPressRoutesOnSeededCorpus(t *testing.T) {
 
 func openExpertPressClone(t *testing.T, dsn, scale string) *store.Store {
 	t.Helper()
-	// A literal match also refuses userinfo passwords, multiple hosts, query
-	// overrides of the host or database, and any sslmode with TLS fallback.
 	if dsn != expertPressCloneDSN {
 		t.Fatalf("%s must be exactly %s", expertPressDatabaseEnv, expertPressCloneDSN)
 	}
 	if scale != "0.001" && scale != "1" {
 		t.Fatalf("%s must be 0.001 or 1", expertPressScaleEnv)
 	}
-	// pgx merges PostgreSQL environment and service-file settings with the URL.
 	if os.Getenv("PGSERVICE") != "" {
 		t.Fatal("unset PGSERVICE before tracing the private expert-press clone")
 	}
@@ -143,16 +139,12 @@ func expertPressSeedSubjects(t *testing.T, database *store.Store, scale string) 
 	defer tx.Rollback(ctx)
 	checkExpertPressCensus(t, tx, scale)
 
-	// The unpaged issue GET reads every row whose issue_key matches, including
-	// ask-thread comments and replies. Restrict the subjects, not the counted rows.
 	issues = rankExpertPressSubjects(t, tx, `
 		select i.key as id, i.key as issue_key, '' as option_label, count(*) as n
 		from comments c join issues i on i.key = c.issue_key
 		join projects p on p.key = i.project_key
 		where i.closed_at is null and p.visibility = 'public'
 		group by i.key`)
-	// Match the ask GET's replyChainQuery: start at ask_id, then follow reply_to.
-	// UNION counts a row once for each thread it belongs to, even if reached twice.
 	asks = rankExpertPressSubjects(t, tx, `
 		with recursive eligible as (
 			select a.id, a.issue_key, coalesce(a.options->0->>'label', '') as option_label
@@ -183,8 +175,6 @@ func expertPressSeedSubjects(t *testing.T, database *store.Store, scale string) 
 
 func checkExpertPressCensus(t *testing.T, tx pgx.Tx, scale string) {
 	t.Helper()
-	// Exact totals from dispatch-seed's reportExpertPressCounts at the two
-	// supported scales. Approximate graph and text-history projections are not gates.
 	for _, table := range []struct {
 		name          string
 		reduced, full int
@@ -229,7 +219,6 @@ func checkExpertPressCensus(t *testing.T, tx pgx.Tx, scale string) {
 
 func rankExpertPressSubjects(t *testing.T, tx pgx.Tx, subjects string) []expertPressSeedSubject {
 	t.Helper()
-	// Use the seed report's lower median and maximum, ordered by (rows, id).
 	rows, err := tx.Query(t.Context(), `
 		with subjects (id, issue_key, option_label, n) as (`+subjects+`), ranked as (
 			select *, row_number() over (order by n, id) as pos, count(*) over () as total from subjects

@@ -22,8 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// controlResponder is a session on its control subject, answering every replay request with
-// history, as both plugins do; refused records each publish the server refused it.
 type controlResponder struct {
 	replies atomic.Int32
 	mu      sync.Mutex
@@ -107,8 +105,6 @@ func TestAReplayIsAnsweredUnderTheSessionsOwnGrant(t *testing.T) {
 	if refusal := refusals[0]; !strings.Contains(refusal, `Permissions Violation for Publish to "`+natsgo.InboxPrefix) {
 		t.Fatalf("the server refused %q, want the answer on nats.go's request inbox", refusal)
 	}
-	// Read only now: the request's deadline can pass before the session's callback runs, and the
-	// refusal above comes after that callback counted the request and answered it.
 	if responder.replies.Load() != before+1 {
 		t.Fatalf("the session heard %d requests after Replay, want the one", responder.replies.Load()-before)
 	}
@@ -227,7 +223,6 @@ func TestAnInterruptNobodyAnswersIsNoResponderOrNoAnswer(t *testing.T) {
 	if _, err := silent.NextMsgWithContext(ctx); err != nil {
 		t.Fatalf("the silent session never received the request: %v", err)
 	}
-	// The request is waiting for a reply. Hold the connection lock before ending its wait.
 	hold.HoldReconnectUntilEnded(t, dispatch)
 	fake.Set(fake.Now().Add(time.Second))
 	if err := testwait.Receive(t, "the stop deadline", result); !errors.Is(err, agentstream.ErrNoAnswer) {
@@ -244,7 +239,7 @@ func TestTheStopShapesAreTheContractsFixtures(t *testing.T) {
 	source := agentstream.NewNATS(dispatch)
 	for _, row := range interrupts {
 		if !row.Valid {
-			continue // Dispatch writes only the supported version, type and turn ID.
+			continue
 		}
 		t.Run(row.Name, func(t *testing.T) {
 			var input struct{ TurnID string }

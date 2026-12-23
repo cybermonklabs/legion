@@ -1,13 +1,5 @@
 package api
 
-// routes_v2_shape_test.go holds the rules of /api/v2's shape (R1), decided from each
-// /api/v2 row's declarations and its path, over every route the rules of /api/v2 bind, and the
-// rules a /api/v1 row's path and shape can decide over the v1 rows.
-//
-// A singleton is named in the singular (R1.1). A singleton that holds a set takes the singular of
-// the plural /api/v1 named it by, and -set, so its name is predictable from v1: /limits is
-// /limit-set and /issues/{key}/role-holders /issues/{key}/role-holder-set.
-
 import (
 	"fmt"
 	"maps"
@@ -21,56 +13,34 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// shapeActionWords are the words no path segment may be, nor end in as its last hyphen-separated
-// word, the word that names what a compound segment is: `syncs` and `replies`
-// are plural nouns and no such word, and `search-results` ends in `results`.
 var shapeActionWords = []string{
 	"resolve", "approve", "deny", "revoke", "sync", "dismiss", "reply", "accept", "reject", "reopen",
 	"answer", "decline", "keep", "rebuild", "retract", "read", "snooze", "lookup", "latest", "search",
 	"settle", "post", "cancel", "undo", "rewrite", "draft", "history",
 }
 
-// shapeFormWords are the forms of an item a read's last segment may not name: a form is an
-// `include` of the item's own read (R1.9).
 var shapeFormWords = []string{"text", "blocks", "summary", "latest"}
 
-// shapeUnsetWords are spellings of a field's unset value other than `none` (R1.6).
 var shapeUnsetWords = []string{"null", "nil", "unset", "empty", "unassigned", "unlinked", "nobody"}
 
-// shapeBooleanSpellings are the values of a two-valued filter that is a boolean spelled as a string.
 var shapeBooleanSpellings = []string{"true", "false", "yes", "no", "on", "off", "0", "1"}
 
-// shapeR13Rows are the rows the shape's R1.3 names as the exemptions from R1.2: the
-// cross-project issue list, which lists the rows /projects/{key}/issues lists for several
-// projects, and the issue create, whose project comes from its body: a create names its
-// project there, an import by an external reference included, since Dispatch finds no project
-// from a repository (createIssueFrom).
 var shapeR13Rows = map[string]bool{http.MethodGet + " /issues": true, http.MethodPost + " /issues": true}
 
-// shapeRule is one rule of /api/v2's shape (R1) the table test decides.
 type shapeRule struct {
 	name, rule string
-	// faults is every way route breaks the rule, standing in table.
-	faults func(route apiRoute, table shapeTable) []string
-	// breaks are made-up rows that, added to the table, break this rule and no other.
-	breaks func() []routeRow
+	faults     func(route apiRoute, table shapeTable) []string
+	breaks     func() []routeRow
 }
 
-// shapeTable is what a rule reads of the whole table beside one row.
 type shapeTable struct {
-	// keys are the declared keys of each resource, including parents with no collection or item.
-	keys map[string]map[string]bool
-	// topItems is each resource whose item stands at the top level, /<resource>/<key> (an id
-	// unique across Dispatch, R1.2's departure), at that path.
-	topItems map[string]string
-	// projectCollections are the resources with a collection under /projects/{key}.
+	keys               map[string]map[string]bool
+	topItems           map[string]string
 	projectCollections map[string]bool
 }
 
 func newShapeTable(routes []apiRoute) shapeTable {
 	table := shapeTable{keys: map[string]map[string]bool{}, topItems: map[string]string{}, projectCollections: map[string]bool{}}
-	// Dispatch addresses a GitHub repository by owner and name. No route declares its key
-	// because Dispatch serves neither the repository collection nor a repository item.
 	table.keys["repositories"] = map[string]bool{"{owner}/{repo}": true}
 	for _, route := range routes {
 		if route.Key != "" {
@@ -90,7 +60,6 @@ func newShapeTable(routes []apiRoute) shapeTable {
 	return table
 }
 
-// shapePath is route's pattern without /api/v2, and shapeSegments its segments.
 func shapePath(route apiRoute) string { return strings.TrimPrefix(route.Pattern, "/api/v2") }
 
 func shapeSegments(route apiRoute) []string {
@@ -108,7 +77,6 @@ func isPluralWord(word string) bool {
 	return strings.HasSuffix(word, "s") && !strings.HasSuffix(word, "ss")
 }
 
-// queryFieldsOf is the keys route's query declares, by key.
 func queryFieldsOf(route apiRoute) map[string]queryField {
 	schema, err := compileV2Query(route.Query)
 	if err != nil {
@@ -121,7 +89,6 @@ func queryFieldsOf(route apiRoute) map[string]queryField {
 	return fields
 }
 
-// shapeMembersOf is the members a JSON value of typ carries by name, an embedded struct's included.
 func shapeMembersOf(typ reflect.Type) map[string]reflect.StructField {
 	members := map[string]reflect.StructField{}
 	for typ != nil && typ.Kind() == reflect.Pointer {
@@ -156,7 +123,6 @@ func cmpOr(value, fallback string) string {
 	return fallback
 }
 
-// isListEnvelope reports whether a value of response answers {items, total, limit, offset}.
 func isListEnvelope(response any) bool {
 	if response == nil {
 		return false
@@ -169,7 +135,6 @@ func isListEnvelope(response any) bool {
 	return hasItems && items.Type.Kind() == reflect.Slice && hasTotal && hasLimit && hasOffset
 }
 
-// shapeWindowKeys are the keys a read over time windows its time fields by (R1.5).
 func shapeWindowKeys(fields []string) []string {
 	if len(fields) == 1 {
 		return []string{"from", "to", "compare_from", "compare_to"}
@@ -182,7 +147,6 @@ func shapeWindowKeys(fields []string) []string {
 	return keys
 }
 
-// shapeRules are the rules of /api/v2's shape (R1) the test decides.
 func shapeRules() []shapeRule {
 	noop := func(http.ResponseWriter, *http.Request) {}
 	type widgetQuery struct{ pageQuery }
@@ -215,7 +179,6 @@ func shapeRules() []shapeRule {
 				var faults []string
 				for _, segment := range shapeSegments(route) {
 					if segment == "history" && shapePath(route) == "/agents/{session_id}/stream/history" {
-						// This route names the session's own history, not revisions of a Dispatch object.
 						continue
 					}
 					if word := actionWordOf(segment); word != "" {
@@ -318,9 +281,6 @@ func shapeRules() []shapeRule {
 				if route.CrossProject && table.projectCollections[route.Resource] && !shapeR13Rows[name] {
 					faults = append(faults, "lists across projects the rows /projects/{key}/"+route.Resource+" lists: two addresses")
 				}
-				// Only a create is held to it, because a write of an item outside /projects/{key}, a
-				// PUT or a PATCH, names its project as a field of the item, not as where the item is
-				// created.
 				if route.Method == http.MethodPost && route.Body.Kind == bodyJSON && (len(segments) == 0 || segments[0] != "projects") && !shapeR13Rows[name] {
 					if member, named := shapeMembersOf(reflect.TypeOf(route.Body.Type))["project"]; named && member.Tag.Get("required") == "true" {
 						faults = append(faults, "creates in the one project its body requires, outside /projects/{key}")
@@ -428,7 +388,6 @@ func shapeRules() []shapeRule {
 				fields := queryFieldsOf(route)
 				_, after := fields["after"]
 				_, before := fields["before"]
-				// This route relays a host's opaque before cursor, not a Dispatch log position.
 				opaqueHistoryBefore := route.Pattern == "/api/v2/agents/{session_id}/stream/history"
 				switch {
 				case route.Kind == kindLog && route.Position.Field == "":
@@ -501,7 +460,6 @@ func shapeRules() []shapeRule {
 					http.MethodGet:    {kindCollection, kindLog, kindItem, kindSingleton, kindReport, kindBytes, kindStream},
 				}[route.Method]
 				segments := shapeSegments(route)
-				// The bulk change of the caller's own marks, one PATCH of the collection (R1.7's departure).
 				if route.Method == http.MethodPatch && route.Kind == kindCollection && len(segments) > 0 && segments[0] == "me" {
 					allowed = append(allowed, kindCollection)
 				}
@@ -528,9 +486,6 @@ func shapeRules() []shapeRule {
 		{
 			name: "authorities", rule: "R1.8: each authority a value needs is declared on a member or key the row declares",
 			faults: func(route apiRoute, _ shapeTable) []string {
-				// A row the decoder cannot read is no fault of its authorities: register refuses to
-				// mount it (undecodableRoutes), so no served row reaches here undecodable, and the
-				// column a made-up row breaks is its own rule's fault (list-envelope's bounds).
 				decoder, err := newV2Decoder(route)
 				if err != nil {
 					return nil
@@ -571,7 +526,6 @@ func shapeRules() []shapeRule {
 	}
 }
 
-// actionWordOf is the action word segment is, or ends in, and "" for a segment that is none.
 func actionWordOf(segment string) string {
 	if isWildcardSegment(segment) {
 		return ""
@@ -639,7 +593,6 @@ func TestTheV2TableKeepsTheOneShape(t *testing.T) {
 	}
 }
 
-// v1ActionWordPaths are the rows of /api/v1 whose path holds an action word.
 var v1ActionWordPaths = []string{
 	"DELETE /api/v1/me/asks/{id}/snooze",
 	"GET /api/v1/comments/{id}/history",

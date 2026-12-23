@@ -23,26 +23,18 @@ import (
 )
 
 const (
-	// brokerPort is the port envoy-broker serves on in its task.
-	brokerPort = 13380
-	// The broker reads its sign-in client's secret only from a file: ECS injects it under a name
-	// the broker does not read, and the start command moves it into the file and unsets it.
+	brokerPort                 = 13380
 	brokerSignInSecretFile     = "/home/envoy/signin-client-secret"
 	brokerSignInSecretVariable = "AGENT_SECRETS_SIGNIN_CLIENT_SECRET"
 	brokerStartWithSignIn      = "set -eu; umask 077; printf '%s' \"$" + brokerSignInSecretVariable + "\" > " + brokerSignInSecretFile +
 		"; unset " + brokerSignInSecretVariable + "; exec /usr/local/bin/envoy-broker"
-	brokerStart = "exec /usr/local/bin/envoy-broker"
-	// brokerRDSCABundle is where the broker's image ships the RDS CA bundle.
-	brokerRDSCABundle = "/etc/ssl/rds/global-bundle.pem"
-	googleIssuer      = "https://accounts.google.com"
-	// brokerPolicyRefusedPattern matches the broker's two JSON log lines that mean an agent secret is
-	// refused or the namespace could not be loaded.
+	brokerStart                = "exec /usr/local/bin/envoy-broker"
+	brokerRDSCABundle          = "/etc/ssl/rds/global-bundle.pem"
+	googleIssuer               = "https://accounts.google.com"
 	brokerPolicyRefusedPattern = `{ ($.severity = "ERROR") && (($.message = "agent secret policy refused") || ($.message = "agent secret policy load failed; previous policy kept")) }`
 	brokerBackupKeyPrefix      = "agent-secrets"
 )
 
-// The nightly dump's three containers' scripts: mint an IAM token, dump and check the dump holds
-// the audit table, then upload it and publish its size.
 const (
 	brokerTokenScript = "set -eu\numask 077\naws rds generate-db-auth-token --hostname \"$PGHOST\" --port \"$PGPORT\" --region \"$AWS_REGION\" --username \"$PGUSER\" > \"$AGENT_SECRETS_BACKUP_DUMP_DIR/pgpassword\"\n"
 	brokerDumpHead    = "set -eu\ncat > \"$PGSSLROOTCERT\" <<'PEM'\n"
@@ -85,7 +77,6 @@ echo "uploaded s3://$AGENT_SECRETS_BACKUP_BUCKET/$key ($bytes bytes)"
 `
 )
 
-// brokerBuild is one NewSecretsBroker in progress.
 type brokerBuild struct {
 	ctx    *pulumi.Context
 	s      brokerSettings
@@ -96,7 +87,7 @@ type brokerBuild struct {
 	region, account, cluster, taskGroup, alarmTopic, vpcId pulumi.StringOutput
 	ids                                                    pulumi.AnyOutput
 	network                                                taskNetwork
-	groupRules                                             []pulumi.Resource // the rules of the task's group, which the service and each task wait for
+	groupRules                                             []pulumi.Resource
 	subnetIds                                              pulumi.StringArrayOutput
 	key, backupKey                                         *kms.Key
 	backupBucket                                           *s3.Bucket
@@ -120,7 +111,6 @@ func (b *brokerBuild) tags(suffix string) pulumi.StringMap {
 	return serviceTags(b.args.BaseTags, b.s.name+suffix)
 }
 
-// place is where a run-once task of this component runs, with the way out it waits for.
 func (b *brokerBuild) place() onceTaskPlace {
 	return onceTaskPlace{
 		cluster: b.cluster, securityGroup: b.taskGroup, subnets: b.subnetIds, region: b.region,
@@ -132,8 +122,6 @@ func (b *brokerBuild) logGroup(part, group string, days int, service string) (*c
 	return newLogGroup(b.ctx, b.s.logical(part), "/ecs/"+group, days, b.tags(service), b.child)
 }
 
-// alarmOn registers logical, paging and clearing on the alarm topic, tagged service tagService
-// (relative to the component's name when relative).
 func (b *brokerBuild) alarmOn(logical, tagService string, args *cloudwatch.MetricAlarmArgs, relative bool) error {
 	service := tagService
 	if relative {
@@ -147,19 +135,16 @@ func (b *brokerBuild) alarmOn(logical, tagService string, args *cloudwatch.Metri
 	return err
 }
 
-// keptPolicies orders a child after the operator's secretPolicies.
 func (b *brokerBuild) keptPolicies() pulumi.ResourceOption {
 	return afterPolicies(b.args.SecretPolicies)
 }
 
-// build registers every child, in the order each needs the ones before it.
 func (b *brokerBuild) build() error {
 	b.region = resolveRegion(b.ctx, "", b.invoke)
 	b.resolveIDs()
 	var err error
 	if b.args.SubnetIds != nil {
 		b.vpcId, b.subnetIds = b.args.VpcId.ToStringOutput(), b.args.SubnetIds.ToStringArrayOutput()
-		// A named VPC's CIDR is read through the provider only when the load balancer needs it.
 		b.network = taskNetwork{vpcId: b.vpcId}
 	} else {
 		if b.network, err = resolveTaskNetwork(b.ctx, b.s.name, nil, nil, b.tags(""), b.child, b.invoke); err != nil {
@@ -205,8 +190,6 @@ func (b *brokerBuild) build() error {
 	return b.newPrivateDns()
 }
 
-// groupRule registers logical, a TCP rule on group for port, to or from source, and adds it to
-// groupRules, which the service and each run-once task wait for.
 func (b *brokerBuild) groupRule(logical, direction string, group, source pulumi.StringInput, port int) error {
 	rule, err := newGroupRule(b.ctx, logical, direction, group, source, port, b.child)
 	if err != nil {
@@ -216,19 +199,12 @@ func (b *brokerBuild) groupRule(logical, direction string, group, source pulumi.
 	return nil
 }
 
-// peerRules registers newPeerRules between the task's group and peer, and adds them to groupRules,
-// so a task that reaches the peer, as the bootstrap reaches the database on 5432, starts only once
-// both directions are open.
 func (b *brokerBuild) peerRules(key string, peer pulumi.StringInput, port int, ingressName string) error {
 	rules, err := newPeerRules(b.ctx, b.s.name, b.taskGroup, key, peer, port, ingressName, b.child)
 	b.groupRules = append(b.groupRules, rules...)
 	return err
 }
 
-// newNetwork registers the task's group <name>-task-sg with its egress to HTTPS anywhere and each
-// peer's rules, and, with certificateArn, the internal load balancer: its group admitting 443 from
-// the VPC, <name>-broker-alb, its HTTPS listener answering 404 to any other host, and the rules
-// between it and the task.
 func (b *brokerBuild) newNetwork() error {
 	s := b.s
 	group, err := ec2.NewSecurityGroup(b.ctx, s.logical("task-sg"), &ec2.SecurityGroupArgs{
@@ -248,8 +224,6 @@ func (b *brokerBuild) newNetwork() error {
 			return err
 		}
 	}
-	// The provider takes the group's own allow-all egress away as it creates the group, so a task
-	// that starts before this rule exists reaches no registry, no secret and no AWS API.
 	egress, err := ec2.NewSecurityGroupRule(b.ctx, s.logical("task-egress-https"), &ec2.SecurityGroupRuleArgs{
 		Type: pulumi.String("egress"), SecurityGroupId: b.taskGroup, FromPort: pulumi.Int(443), ToPort: pulumi.Int(443),
 		Protocol: pulumi.String("tcp"), CidrBlocks: pulumi.StringArray{pulumi.String("0.0.0.0/0")},
@@ -269,8 +243,6 @@ func (b *brokerBuild) newLoadBalancer() error {
 	if err != nil {
 		return err
 	}
-	// The load balancer admits 443 from the VPC: vpcCidr, or the CIDR of the VPC the component
-	// made, or of the one vpcId names, read through the component's aws provider.
 	cidr := b.args.VpcCidr
 	if cidr == nil {
 		cidr = b.network.cidrOf(b.ctx, b.invoke)
@@ -327,9 +299,6 @@ func joinPairs(m map[string]string, subjectKeys bool) string {
 	return strings.Join(out, " ")
 }
 
-// newService registers the broker's log group, its execution and task roles with their grants, its
-// target group and listener rule behind the load balancer, its task definition, its service (one
-// task, stopped before its replacement starts, no ECS Exec), and its alarms.
 func (b *brokerBuild) newService() error {
 	s, args := b.s, b.args
 	var err error
@@ -459,12 +428,8 @@ func (b *brokerBuild) newService() error {
 	return b.newAlarms()
 }
 
-// containerDefinitions are the broker's task's containers: envoy-broker and, on a tailnet, the
-// Tailscale sidecar that serves it.
 func (b *brokerBuild) containerDefinitions() pulumi.StringOutput {
 	s, args := b.s, b.args
-	// Every value the containers read from another resource, by name, as aws:Dispatch's do: a name
-	// the renderer reads and this map does not hold stops the preview.
 	inputs := pulumi.StringMap{"logGroup": b.logs.Name, "database": b.db.endpoint, "key": b.key.Arn, "region": b.region}
 	if args.SignInClientSecretArn != nil {
 		inputs["signin"] = args.SignInClientSecretArn
@@ -515,9 +480,6 @@ func (b *brokerBuild) containerDefinitions() pulumi.StringOutput {
 		if args.MachineLoginUrl != "" {
 			env = append(env, environment("BROKER_MACHINE_LOGIN_URL", args.MachineLoginUrl))
 		}
-		// Behind the load balancer, which sets it, and on a tailnet, whose sidecar's serve sets it to
-		// the caller's tailnet address, the header names the caller; the task's group admits nothing
-		// else. Without it every caller arrives from the one proxy and shares one rate-limit bucket.
 		env = append(env, environment("BROKER_TRUSTED_PROXY_HEADER", "X-Forwarded-For"))
 		if len(args.Services) > 0 {
 			env = append(env, environment("BROKER_SERVICES", joinPairs(args.Services, false)))
@@ -553,8 +515,6 @@ func (b *brokerBuild) containerDefinitions() pulumi.StringOutput {
 	}).(pulumi.StringOutput)
 }
 
-// newAlarms registers the filter and alarm on the broker's refusals and, behind the load
-// balancer, the alarms on its 5xx answers and its targets' health.
 func (b *brokerBuild) newAlarms() error {
 	s := b.s
 	logGroup := "/ecs/" + s.physical("broker")
@@ -612,10 +572,6 @@ func (b *brokerBuild) newAlarms() error {
 	return nil
 }
 
-// newBackup registers the nightly dump: its roles and grants, its three-container task, its
-// schedule and the role it starts the task as (with scheduleRoleBoundary, under a boundary of
-// exactly that), <name>-backup-first-run, which proves the task inside the apply once the broker
-// has migrated its schema, and the alarm that pages when a UTC day passes with no dump.
 func (b *brokerBuild) newBackup() error {
 	s, args := b.s, b.args
 	execution, err := b.newBrokerRole("backup-execution-role", brokerBackupExecutionRole, s.iamPath, "ecs-tasks.amazonaws.com", "-backup", args.PermissionsBoundaryArn, true)
@@ -766,8 +722,6 @@ func (b *brokerBuild) newBackup() error {
 	return err
 }
 
-// newPrivateDns registers, with privateDns, the Cloud Map service named the hostname's first label
-// in the operator's namespace and its instance aliasing the load balancer.
 func (b *brokerBuild) newPrivateDns() error {
 	p := b.args.PrivateDns
 	if p == nil {

@@ -8,11 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// restartProcessHeartbeat is the registry pace of both processes of the row below
-// (DISPATCH_TEST_PROCESS_HEARTBEAT), in place of production's five seconds. It is twice
-// quickProcessHeartbeat, because this row drives the registry from the outside while the restart's
-// wait runs: the wait is a live window and a heartbeat from the restart's first refusal, 8 s here,
-// and every step the test takes inside it is one read of the restart's output and one statement.
 const restartProcessHeartbeat = 2 * quickProcessHeartbeat
 
 // A dev sign-in server signs its cookies with a key it mints for its own process
@@ -46,10 +41,8 @@ func TestADevSignInServerRestartedAfterAKillStarts(t *testing.T) {
 		"DISPATCH_IDENTITY":                "cookie",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED": "",
 		"DISPATCH_INSECURE_COOKIE":         "1",
-		// The dev sign-in fence takes a loopback dashboard origin only; /healthz, all this test
-		// asks, is served whatever Host a request names.
-		"DISPATCH_SERVER_URL":             "http://127.0.0.1",
-		"DISPATCH_TEST_PROCESS_HEARTBEAT": restartProcessHeartbeat.String(),
+		"DISPATCH_SERVER_URL":              "http://127.0.0.1",
+		"DISPATCH_TEST_PROCESS_HEARTBEAT":  restartProcessHeartbeat.String(),
 	}}
 	first := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
 	first.waitHealthy(t)

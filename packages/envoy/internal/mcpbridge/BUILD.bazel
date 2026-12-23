@@ -20,8 +20,6 @@ go_library(
     ],
 )
 
-# testdata/mock_mcp_server: the MCP server the tests start, which cmdtest takes from
-# ENVOY_TEST_BINARIES.
 # keep
 go_binary(
     name = "mcpbridge_test_mock_server",

@@ -16,11 +16,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// republishSessionRecordListingPRIV stores, at sessionID's own session key, a body a RePublish of
-// another stream gave: it reads as sessionID's record naming its key, a machine, a time and PRIV as
-// its projects, with the stream's own headers (a server-written message). The session cache takes
-// it as a PRIV session, so every edge decision that asks the cache alone would grant the session to
-// a PRIV token. It waits for the cache to hold it.
 func republishSessionRecordListingPRIV(t *testing.T, rig *edgeRig, sessionID string, extra map[string]any) {
 	t.Helper()
 	fields := map[string]any{
@@ -85,7 +80,6 @@ func TestAnEdgeConfirmsALegionAgentByItsStoredRecord(t *testing.T) {
 		t.Logf("%s: GET /v1/legion/agents?issue=%s answers %v", when, issue, ids)
 		return ids
 	}
-	// Control: the chosen entry names a PUB session, which the edge does not show to a PRIV token.
 	if ids := listed("control, the chosen entry alone"); len(ids) != 0 {
 		t.Fatalf("control: the in-house session is listed to an outside PRIV token with no RePublish: %v", ids)
 	}

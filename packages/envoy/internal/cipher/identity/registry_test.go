@@ -214,7 +214,6 @@ func TestALauncherTypeNeedsAProviderThatWritesItsSubject(t *testing.T) {
 			t.Errorf("NewRegistry(the same type of a provider that writes its subject) = %v, want it taken", err)
 		}
 	}
-	// A type that mints no launcher credential needs no subject writer.
 	if _, err := identity.NewRegistry([]identity.Provider{plain{kind: "plain", types: []identity.TokenType{configured("urn:example:plain")}}}, nil); err != nil {
 		t.Errorf("NewRegistry(a type that mints no launcher credential) = %v, want it taken", err)
 	}

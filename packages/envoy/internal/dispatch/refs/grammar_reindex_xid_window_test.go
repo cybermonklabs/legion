@@ -34,10 +34,6 @@ func TestTheGrammarReindexTakesItsTransactionIdOnlyAtItsWritePhase(t *testing.T)
 	database := &store.Store{Pool: storetest.Traced(t, storetest.Open(t).Pool, tracer, nil)}
 	ctx := context.Background()
 	commentAt := time.Date(2026, 6, 1, 2, 3, 4, 0, time.UTC)
-	// A comment a build older than the block grammar wrote and indexed: its blocks were never
-	// indexed, and the edge that build left names an issue the body no longer cites, so the
-	// re-index writes a block index, a block mention, the comment's own edges, and the owed row's
-	// delete - every statement of a full write phase.
 	const body = "First paragraph cites dispatch://CORE-2.\n\nSecond paragraph."
 
 	fixtures, err := database.Pool.Begin(ctx)
@@ -102,9 +98,6 @@ func TestTheGrammarReindexTakesItsTransactionIdOnlyAtItsWritePhase(t *testing.T)
 		t.Fatalf("the re-index held its transaction id for %d statements, want 2 (its write batch and the COMMIT): it reads or plans with the transaction id held\n%s",
 			len(window.Statements), window.Detail())
 	}
-	// The one statement before the COMMIT is the whole write phase: the block index's first
-	// statement, the reconciliation of the comment's edges, and the owed row's delete, in one
-	// batch the server runs back to back.
 	for _, queued := range []string{
 		"insert into comment_block_state",
 		"delete from refs",
@@ -118,8 +111,6 @@ func TestTheGrammarReindexTakesItsTransactionIdOnlyAtItsWritePhase(t *testing.T)
 	}
 	t.Logf("%s\n%s", window.Summary(), window.Detail())
 
-	// What the pass wrote is what a re-index writes: the body's two blocks, the mention the first
-	// holds, the comment's own edge to it, and no owed row.
 	var revision int
 	var owedAt *time.Time
 	if err := database.Pool.QueryRow(ctx, `

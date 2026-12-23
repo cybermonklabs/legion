@@ -106,7 +106,6 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 	t.Run("neither write reaches the server once it is back", func(t *testing.T) {
 		srv.Start(t)
 		waitFor(t, "the client to reconnect", client.Connected)
-		// A write held anywhere and sent on the reconnect would be on the server within this.
 		time.Sleep(2 * time.Second)
 		observer := testnats.Connect(t, uri)
 		t.Cleanup(observer.Close)
@@ -125,12 +124,9 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 			t.Errorf("the publish that failed while reconnecting is in the stream: %v, %v", message, err)
 		}
 
-		// The control: the same two writes, sent now, are what the observer reads.
 		if _, err := kv.Put(key, []byte("sent once the server is back")); err != nil {
 			t.Fatalf("control: the KV write once the server is back: %v", err)
 		}
-		// The shared wait's context, not a span of the row's own; the publish still ends at the bus's
-		// own publishBound (PublishWithin).
 		ctx := testwait.Context(t)
 		if err := client.PublishWithin(ctx, item); err != nil {
 			t.Fatalf("control: the publish once the server is back: %v", err)

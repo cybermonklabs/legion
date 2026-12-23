@@ -39,12 +39,9 @@ import (
 //nolint:paralleltest // it holds a 4 s window after the reconnect hook's read in which the rows that create nothing must have every registration refused, and the load of the parallel tests could hold a create that would have landed past that window.
 func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		// gate installs the marker gate; false runs today's reconnect check instead.
-		gate bool
-		// cutOff is what changes the sentinel while the process is cut off.
-		cutOff func(t *testing.T, conn *natsgo.Conn)
-		// created says whether the reconnect ends with today's fixed name on the server.
+		name      string
+		gate      bool
+		cutOff    func(t *testing.T, conn *natsgo.Conn)
 		created   bool
 		converted bool
 	}{
@@ -98,8 +95,6 @@ func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.
 			const probe = "ses_after_the_cut"
 			subjects := []string{contracts.LegacyAgentSubject(probe)}
 			var refusedUnread bool
-			// register makes the probe's registration once, notes a refusal by the marker gate,
-			// and reports what it answered and whether it created the probe's consumer.
 			register := func() (string, bool) {
 				var start SessionConsumerStart
 				err := madeAgainOnceBack(ctx, func() (err error) {
@@ -109,7 +104,6 @@ func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.
 				refusedUnread = refusedUnread || errors.Is(err, ErrMarkerUnread)
 				return fmt.Sprintf("the registration answered %+v, %v", start, err), err == nil && start.Created
 			}
-			// stopped is the stop the reconnect reported, once it has.
 			var stopped error
 			if tc.created {
 				testwait.Until(t, "a registration after the reconnect to create "+sessionConsumerPrefix+probe, register)
@@ -232,8 +226,6 @@ func TestOpenMarkerAnswersAtItsBudgetWhileNATSHoldsTheConnectionLock(t *testing.
 		defer cancel()
 		return consumers.OpenMarker(ctx)
 	}
-	// gated is a session consumers' connection through a handshake hold of its own, with its marker
-	// gate open after the start's read.
 	gated := func(t *testing.T) (*SessionConsumers, *testnats.HandshakeHold) {
 		t.Helper()
 		url := testnats.URL(t)
@@ -248,8 +240,6 @@ func TestOpenMarkerAnswersAtItsBudgetWhileNATSHoldsTheConnectionLock(t *testing.
 			t.Fatal(err)
 		}
 		t.Cleanup(consumers.Close)
-		// nats.go's Close waits for the connection lock a held handshake holds, so the hold ends
-		// before it (cleanups run last registered, first run).
 		t.Cleanup(hold.Restore)
 		t.Cleanup(hold.Release)
 		consumers.GateOnMarker(nil)
@@ -306,9 +296,7 @@ func TestACreatePublishedWhileCutOffNeverReachesTheServerAfterTheReconnect(t *te
 	for _, tc := range []struct {
 		name     string
 		buffered bool
-		// durable takes the durable's connection, the listener's owning client, in place of the
-		// session consumers'.
-		durable bool
+		durable  bool
 	}{
 		{name: "control: nats.go's default reconnect buffer", buffered: true},
 		{name: "the session consumers' connection"},
@@ -394,9 +382,6 @@ func TestACreatePublishedWhileCutOffNeverReachesTheServerAfterTheReconnect(t *te
 	}
 }
 
-// todaysReconnectCheck is the fixed mode's reconnect check as it stood before the marker gate
-// (WatchConversion at 300bee77fd): each connection reads the marker and calls converted on done,
-// and a failed read fails the hook's run, but no consumer call waits for any of it.
 func todaysReconnectCheck(s *SessionConsumers, converted func(error)) {
 	s.client.AddReconnectHook(func(ctx context.Context, _ *natsgo.Conn) error {
 		err := s.ReadMarker(ctx)
@@ -411,11 +396,6 @@ func todaysReconnectCheck(s *SessionConsumers, converted func(error)) {
 	})
 }
 
-// storeStreamInfoOverTheSentinel has the server store its STREAM.INFO answer for the selection
-// bucket's stream under the sentinel's key, through a request's reply subject, and waits through
-// the shared wait (testwait.Until) until the sentinel reads as malformed, each read made under the
-// shared wait's context (testwait.Context) and not the five seconds the store gives a read whose
-// context has no deadline.
 func storeStreamInfoOverTheSentinel(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
 	if err := conn.PublishRequest("$JS.API.STREAM.INFO.KV_"+consumernames.SessionBucket, "$KV."+consumernames.SessionBucket+"."+consumernames.SentinelKey, nil); err != nil {
@@ -429,9 +409,6 @@ func storeStreamInfoOverTheSentinel(t *testing.T, conn *natsgo.Conn) {
 	})
 }
 
-// markTheCutoverDone writes the selection bucket's sentinel with the cutover's done marker, as the
-// cutover's convert does, under the shared wait's context (testwait.Context) on a JetStream handle
-// that takes testnats.RequestTimeout.
 func markTheCutoverDone(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -458,16 +435,6 @@ func markTheCutoverDone(t *testing.T, conn *natsgo.Conn) {
 	}
 }
 
-// awaitClientConnected waits until client's connection is up again after a restart and answers
-// JetStream: cut is the connection the client held before the server stopped, which had
-// reconnected reconnects times by then. A CONNECTED status alone is not that fact: cut still
-// reports it until nats.go reads the relay's EOF, and a request sent on it meanwhile is never
-// answered, so the call that sent it waits out its whole bound. So the wait ends once the client's
-// connection is either another one, which the client dialled to replace cut once it closed, or cut
-// with its count risen; that connection is CONNECTED and answers a flush (connectedAgain); and an
-// account info request on it is answered. It waits through the shared wait (testwait.Until), each
-// account info request made under the shared wait's context (testwait.Context), so a loaded
-// machine only makes the reconnect come later.
 func awaitClientConnected(t *testing.T, client *Client, cut *natsgo.Conn, reconnects uint64) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -478,7 +445,6 @@ func awaitClientConnected(t *testing.T, client *Client, cut *natsgo.Conn, reconn
 		}
 		least := reconnects + 1
 		if conn != cut {
-			// A connection dialled to replace cut counts its reconnects from 0.
 			least = 0
 		}
 		reading, back := connectedAgain(conn, least)

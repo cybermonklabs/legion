@@ -73,15 +73,11 @@ type mergeBotStagingReads interface {
 	DayEndedStagingLeft(context.Context, string, time.Time) ([]mergebot.StagingLeftTold, error)
 }
 
-// mergeBotStagingQuery is GET /api/v2/merge-bot/staging's query: the day reads' repo and day, and
-// whether a staging falls on the day by its start or by its end.
 type mergeBotStagingQuery struct {
 	mergeBotDayQuery
 	By string `query:"by" enum:"started,ended" default:"started"`
 }
 
-// mergeBotDayViewer applies the day reads' common authentication and project visibility to the
-// day query of the caller's route.
 func (s *server) mergeBotDayViewer(w http.ResponseWriter, r *http.Request, query mergeBotDayQuery) (repo string, day time.Time, viewer model.Viewer, ok bool) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -127,8 +123,6 @@ func (s *server) getMergeBotStaging(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// mergeBotStagingDay answers the stagings of repo that started on day, or that ended on it where
-// byEnd is set, with their departures.
 func mergeBotStagingDay(ctx context.Context, reads mergeBotStagingReads, viewer model.Viewer, repo string, day time.Time, byEnd bool) (mergeBotStagingsV2, error) {
 	read, readLeft := reads.DayStagings, reads.DayStagingLeft
 	if byEnd {
@@ -179,7 +173,6 @@ func mergeBotStagingDay(ctx context.Context, reads mergeBotStagingReads, viewer 
 		}
 		for _, l := range byStaging[staging.ID] {
 			entry := mergeBotStagingLeftV2{Number: l.Number, Head: l.Head, Reason: l.Reason, Run: l.Run, Told: l.Told}
-			// A missing member/rank is no authority to reveal an issue's test or comment.
 			visible := l.IssueKey == ""
 			for _, member := range staging.Members {
 				if member.Number == l.Number && member.Head == l.Head && member.Rank.IssueKey == l.IssueKey {

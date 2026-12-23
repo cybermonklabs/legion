@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// claimRace has every id in ids claim role through handler at the same moment, and returns each
-// claimant's status and body in the order of ids.
 func claimRace(t *testing.T, handler http.HandlerFunc, ids []string, role string, soft bool) (codes []int, bodies []string) {
 	t.Helper()
 	requests := make([]string, len(ids))
@@ -28,10 +26,6 @@ func claimRace(t *testing.T, handler http.HandlerFunc, ids []string, role string
 	return claimRaceBodies(t, handler, requests)
 }
 
-// claimRaceBodies posts every request in requests to handler at the same moment, and returns each
-// answer's status and body in the order of requests. It is claimRace for a race whose claimants
-// differ in more than their session id - the processes of one session id, each stating a client
-// instance of its own.
 func claimRaceBodies(t *testing.T, handler http.HandlerFunc, requests []string) (codes []int, bodies []string) {
 	t.Helper()
 	codes = make([]int, len(requests))
@@ -53,7 +47,6 @@ func claimRaceBodies(t *testing.T, handler http.HandlerFunc, requests []string) 
 	return codes, bodies
 }
 
-// registerClaimants registers count live sessions with the ids this test's claims are made under.
 func registerClaimants(t *testing.T, sessions *session.SessionRegistry, count int) []string {
 	t.Helper()
 	ids := make([]string, count)
@@ -66,11 +59,6 @@ func registerClaimants(t *testing.T, sessions *session.SessionRegistry, count in
 	return ids
 }
 
-// claimRaceDeps is the claim route's deps over client, registry and sessions, as main wires them
-// (withRoleClaimDrain), with the route's bounds (holdRouteBounds) and the delivery configuration's
-// bounds (holdDeliveryBounds) held: the claim's budget (listenerSendRequestBudget) and each
-// takeover record's window (takeoverRecordWindow) would otherwise be armed on the machine's clock,
-// and the rows on these deps assert what the claims answer and not how soon.
 func claimRaceDeps(t *testing.T, client *bus.Client, registry *store.Registry, sessions *session.SessionRegistry) *listenerDeps {
 	t.Helper()
 	d := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{
@@ -157,9 +145,6 @@ func TestRoleSetConcurrentClaimsOfOneRoleAnswerOnlyWhatTheRouteDocuments(t *test
 	}
 }
 
-// roleClaimant is one process making one claim in a race: the session id it claims under and the
-// client instance it states. For the processes of one session id, the instance is all that tells
-// one claimant from another.
 type roleClaimant struct {
 	sessionID string
 	instance  string

@@ -12,18 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// ackProcess is the hooked server's point the row below holds (testdata/hooked/v<version>/
-// server.patch): a consumer's processInboundAcks with one acknowledgement taken off the consumer's
-// ack queue, before the consumer applies it (nats-server v2.15.4 server/consumer.go:5472, v2.10.29
-// consumer.go:3924). The goroutine holds no lock there: it let go of the consumer's lock once it had
-// read its server and stream (v2.15.4 :5441-5445, v2.10.29 :3900-3904), and the queue's pop
-// lets go of the queue's own before it returns (ipqueue.go). So while it is held the server still
-// stores publishes, delivers messages and answers ConsumerInfo, and only the consumer's
-// acknowledgements wait.
 const ackProcess = testnats.Point("ack.process")
 
-// ackStream is the stream the row uses, heldStream's, ackSubject the one subject of it the row
-// publishes on, and ackDurable the push durable it reads.
 const (
 	ackStream  = "HOLD"
 	ackSubject = "hold.ack"
@@ -70,16 +60,12 @@ func TestForcedOrderAnAcknowledgementIsAppliedAfterItReachesTheServer(t *testing
 		t.Fatalf("create the durable %s: %v", ackDurable, err)
 	}
 
-	// Control: no hold, so the acknowledgement that reached the server is applied.
 	msg, seq := publishAndDeliver(t, js, sub, "the unheld message")
 	ackAndFlush(t, conn, msg, "the unheld acknowledgement")
 	awaitAcknowledged(t, js, seq)
 
-	// Held: the acknowledgement of the second message parked before the consumer applies it.
 	msg, seq = publishAndDeliver(t, js, sub, "the message whose acknowledgement is held")
 	hold := hooks.Hold(ackProcess, testnats.OnServer(srv), testnats.Stream(ackStream), testnats.Subject(msg.Reply))
-	// The flush returns with the hold unreleased: the server reads the acknowledgement in the
-	// connection's read loop and only queues it there, before the PONG.
 	ackAndFlush(t, conn, msg, "the held acknowledgement")
 	reached := hold.Reached(t)
 	t.Logf("held %s", reached)
@@ -102,13 +88,6 @@ func TestForcedOrderAnAcknowledgementIsAppliedAfterItReachesTheServer(t *testing
 	awaitAcknowledged(t, js, seq)
 }
 
-// ackProcessed is the hooked server's point the row below holds (testdata/hooked/v<version>/
-// server.patch): the acknowledgement ackProcess reports, once processAck has returned (nats-server
-// v2.15.4 server/consumer.go:5472, v2.10.29 consumer.go:3924) and before
-// processInboundAcks takes the next one. The goroutine holds no lock there either: processAck's
-// handlers take the consumer's lock to apply the acknowledgement and let go of it before
-// processAck returns. So while it is held the server still stores publishes, delivers messages
-// again and answers ConsumerInfo, and only the consumer's later acknowledgements wait.
 const ackProcessed = testnats.Point("ack.processed")
 
 // A nak is applied by the time the hooked server reports it processed (ackProcessed). nats-server
@@ -143,14 +122,11 @@ func TestForcedOrderANakIsAppliedWhenTheServerReportsItProcessed(t *testing.T) {
 		t.Fatalf("create the durable %s: %v", ackDurable, err)
 	}
 
-	// Control: no hold, so the naked message is delivered again and the acknowledgement of that
-	// delivery is applied.
 	msg, seq := publishAndDeliver(t, js, sub, "the unheld message")
 	nak(t, msg, "the unheld nak")
 	ackAndFlush(t, conn, redelivered(t, sub, seq, "the unheld message"), "the acknowledgement of the unheld redelivery")
 	awaitAcknowledged(t, js, seq)
 
-	// Held: the report of the second message's nak, parked once the consumer has applied the nak.
 	msg, seq = publishAndDeliver(t, js, sub, "the message whose nak's report is held")
 	hold := hooks.Hold(ackProcessed, testnats.OnServer(srv), testnats.Stream(ackStream), testnats.Subject(msg.Reply))
 	nak(t, msg, "the nak whose report is held")
@@ -159,11 +135,7 @@ func TestForcedOrderANakIsAppliedWhenTheServerReportsItProcessed(t *testing.T) {
 	if reached.Seq != seq {
 		t.Fatalf("held %s, want the nak of the message at stream sequence %d", reached, seq)
 	}
-	// The nak was applied before its report: the server delivers the message again while the
-	// hold holds.
 	again := redelivered(t, sub, seq, "the message whose nak's report is held")
-	// The flush returns with the hold unreleased: the acknowledgement of that delivery reaches the
-	// server and waits on the consumer's ack queue behind the held report.
 	ackAndFlush(t, conn, again, "the acknowledgement of the held nak's redelivery")
 	info, err := js.ConsumerInfo(ackStream, ackDurable)
 	if err != nil {
@@ -177,8 +149,6 @@ func TestForcedOrderANakIsAppliedWhenTheServerReportsItProcessed(t *testing.T) {
 	awaitAcknowledged(t, js, seq)
 }
 
-// publishAndDeliver publishes one message on ackSubject and receives it on sub, the durable's
-// subscriber, and answers it with its stream sequence, the one the publish was answered with.
 func publishAndDeliver(t *testing.T, js natsgo.JetStreamContext, sub *natsgo.Subscription, what string) (*natsgo.Msg, uint64) {
 	t.Helper()
 	ack, err := js.Publish(ackSubject, nil)
@@ -195,8 +165,6 @@ func publishAndDeliver(t *testing.T, js natsgo.JetStreamContext, sub *natsgo.Sub
 	return msg, ack.Sequence
 }
 
-// ackAndFlush acknowledges msg, a publish to its reply subject that asks for no answer, and
-// flushes conn, the connection it was delivered on, so the server has read the acknowledgement.
 func ackAndFlush(t *testing.T, conn *natsgo.Conn, msg *natsgo.Msg, what string) {
 	t.Helper()
 	if err := msg.Ack(); err != nil {
@@ -207,15 +175,10 @@ func ackAndFlush(t *testing.T, conn *natsgo.Conn, msg *natsgo.Msg, what string) 
 	}
 }
 
-// ackFloorReaches is the condition TestAGracefulStopHandsTheBufferedMessagesToTheStandby
-// (internal/dispatch/delivery) waits for before the standby's first try: the durable's ack floor at
-// or past stream sequence seq.
 func ackFloorReaches(info *natsgo.ConsumerInfo, seq uint64) bool {
 	return info.AckFloor.Stream >= seq
 }
 
-// awaitAcknowledged waits for ackDurable to read the message at stream sequence seq acknowledged:
-// its ack floor there and nothing outstanding (testwait.Until).
 func awaitAcknowledged(t *testing.T, js natsgo.JetStreamContext, seq uint64) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("durable %s to read the message at stream sequence %d acknowledged", ackDurable, seq), func() (string, bool) {
@@ -227,8 +190,6 @@ func awaitAcknowledged(t *testing.T, js natsgo.JetStreamContext, seq uint64) {
 	})
 }
 
-// nak gives msg back to the durable that delivered it, a publish of a nak to its reply subject
-// that asks for no answer.
 func nak(t *testing.T, msg *natsgo.Msg, what string) {
 	t.Helper()
 	if err := msg.Nak(); err != nil {
@@ -236,8 +197,6 @@ func nak(t *testing.T, msg *natsgo.Msg, what string) {
 	}
 }
 
-// redelivered receives the durable's next delivery on sub and answers it, failing t unless it is
-// the second delivery of the message at stream sequence seq, which what names.
 func redelivered(t *testing.T, sub *natsgo.Subscription, seq uint64, what string) *natsgo.Msg {
 	t.Helper()
 	msg, err := sub.NextMsgWithContext(testwait.Context(t))

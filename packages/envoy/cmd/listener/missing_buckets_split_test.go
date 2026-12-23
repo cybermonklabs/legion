@@ -33,8 +33,6 @@ func TestAMissingRoleBucketLeavesTheInterestWatcherInEveryCheck(t *testing.T) {
 	const consumer = "listener-split-caches"
 	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
 	registry, conn := openInterestRegistryAlone(t, client)
-	// Closing the registry's own connection ends both watchers. The role watcher's end does
-	// not count: deleting its bucket below leaves the role cache out of every check.
 	endInterestWatcherWhileConnected(t, client, registry, conn)
 	if err := client.JS().DeleteKeyValue(bus.InterestBucket); err != nil {
 		t.Fatalf("delete the interest bucket: %v", err)
@@ -53,7 +51,7 @@ func TestAMissingRoleBucketLeavesTheInterestWatcherInEveryCheck(t *testing.T) {
 	}
 
 	caches := listenerCaches(registry, nil, nil, missing)
-	caches = caches[:len(caches)-1] // no session store in this test
+	caches = caches[:len(caches)-1]
 	var state atomic.Pointer[listenerDeps]
 	state.Store(&listenerDeps{client: client, consumer: consumer, caches: caches})
 	recorder := httptest.NewRecorder()

@@ -41,7 +41,6 @@ func TestAStagingRefMovesOnlyAtItsFirstPush(t *testing.T) {
 		t.Fatal(err)
 	}
 	bin := t.TempDir()
-	// A push made while lose exists exits 1 once git has pushed, and writes a line to lost.
 	script := fmt.Sprintf("#!/bin/sh\n%s \"$@\" || exit\nfor arg do\n if [ \"$arg\" = push ] && [ -e %s ]; then\n  echo lost >> %s\n  exit 1\n fi\ndone\n", shellword.Word(realGit), shellword.Word(lose), shellword.Word(lost))
 	if err := testexec.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)

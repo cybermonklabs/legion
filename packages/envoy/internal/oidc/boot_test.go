@@ -19,16 +19,6 @@ func TestALazyVerifierAnswersPastAnIssuerThatNeverAnswers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	// Cleanups run LIFO, so registering the listener's Close second runs it
-	// first, which is the order that lets the accept goroutine finish: Close
-	// makes the blocked Accept return an error, and that path never touches the
-	// channel. Nothing here synchronizes the goroutine's exit — there is no
-	// WaitGroup — so this narrows the window for a send on a closed channel
-	// rather than closing it. Reaching it would need a connection accepted in
-	// the instant before Close and still mid-send. The discovery attempt outlives
-	// this test's 300 ms wait, since it runs detached from its caller under
-	// discoveryAttemptTimeout, but it dials once: its one GET is accepted and
-	// then waits, and net/http does not redial a connection it holds.
 	accepted := make(chan net.Conn, 4)
 	t.Cleanup(func() {
 		close(accepted)
@@ -43,7 +33,7 @@ func TestALazyVerifierAnswersPastAnIssuerThatNeverAnswers(t *testing.T) {
 			if err != nil {
 				return
 			}
-			accepted <- conn // held open, never written to
+			accepted <- conn
 		}
 	}()
 

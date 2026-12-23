@@ -6,26 +6,6 @@ import (
 	"testing"
 )
 
-// filteredJoinPlan is PostgreSQL 18.6's `EXPLAIN (ANALYZE, FORMAT JSON)` of a left join that
-// prints both counts this package reads, captured with jit off in a scratch database on the
-// server LEGION_TEST_PG_DSN names, which held only the two tables these statements made and was
-// dropped after:
-//
-//	create table owners (id int primary key, name text not null)
-//	create table pets (id int primary key, owner_id int not null references owners, legs int not null)
-//	insert into owners select g, 'owner ' || g from generate_series(1, 8) g
-//	insert into pets select g, g % 8 + 1, g % 5 from generate_series(1, 40) g
-//	analyze
-//
-// by this command, FIXTURE_DSN being LEGION_TEST_PG_DSN with its database replaced by that
-// scratch database:
-//
-//	psql "$FIXTURE_DSN" -AtqX -c "set enable_seqscan = off" -c "explain (analyze, format json) select o.name, p.id from owners o left join pets p on p.legs > o.id % 4 and p.id <= 30 where o.id >= 2 and o.name <> 'owner 3' and coalesce(p.id, 0) + o.id > 10"
-//
-// The join tests the pair condition as its Join Filter and the where clause's condition, which
-// reads the side the join may leave null, as its Filter after the join; the scan of owners
-// filters by name; the Materialize that runs once for each of the six owners, and the scan of
-// pets under it, carry no filter and print neither count.
 const filteredJoinPlan = `[
   {
     "Plan": {

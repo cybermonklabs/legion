@@ -6,14 +6,9 @@ import (
 	"testing"
 )
 
-// decisionBlock is an ask block as a writer writes one: a question and two options inside an
-// `ask` directive, which the browser reader draws a decision card for.
 const decisionBlock = ":::ask{urgency=\"med\"}\n" +
 	"Which transport should we expose?\n\n- REST: the platform's own\n- gRPC: streaming\n:::"
 
-// cardInTheTree is where the parse's own tree holds the first ask block: the top-level block
-// WalkAskBlocks finds an `ask` in, which is what a caller reading a body the parse stood on reads
-// (itemblocks.Check). FindDecisionCard answers the same place, from the tree goldmark read.
 func cardInTheTree(t *testing.T, markdown string) (DecisionCard, bool) {
 	t.Helper()
 	doc, err := Parse(markdown)
@@ -303,8 +298,6 @@ func TestFindDecisionCardReadsAnOpenerBehindOneByteOrderMark(t *testing.T) {
 // guard reads at once.
 func TestFindDecisionCardReadsOnPastTheElementGuard(t *testing.T) {
 	t.Parallel()
-	// Each paragraph of one line counts about two of the nodes the guard counts, so twice the
-	// limit's worth of them passes nodeGuard*MaxDocumentElements, where one read stops.
 	const paragraphs = 2 * MaxDocumentElements
 	body := strings.Repeat("x\n\n", paragraphs) + decisionBlock + "\n"
 	if _, err := Parse(body); !errors.Is(err, ErrTooManyElements) {

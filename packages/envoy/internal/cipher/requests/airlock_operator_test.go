@@ -27,8 +27,6 @@ func TestAirlockConnectionAnswersTheEnrollmentsOperator(t *testing.T) {
 		t.Errorf("connection operator = %q, want the enrollment's %q", conn.Operator, operator)
 	}
 
-	// An enrollment with no operator at all: the column is null, which the read answers as the
-	// empty string rather than failing the scan.
 	if _, err := m.Store.Pool.Exec(t.Context(), `update enrollments set operator=null where id=$1`, enr); err != nil {
 		t.Fatalf("clear the enrollment's operator: %v", err)
 	}

@@ -1,9 +1,5 @@
 package delivery
 
-// The order the attribution step takes pull requests in (deploy_attribution.go): a pair GitHub
-// cannot answer in a readable repository ends its pull request's turn alone, and the listing ranks
-// pull requests within their repository.
-
 import (
 	"net/http"
 	"slices"
@@ -13,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
-// turnsEnded is when each pull request of acme/widgets last ended its turn of the attribution step
-// with no holder (attribution_tried_at), by number, for those that did.
 func turnsEnded(t *testing.T, rig *attributionRig) map[int]time.Time {
 	t.Helper()
 	rows, err := rig.pool.Query(rig.ctx, `select number, attribution_tried_at from delivery_pull_requests
@@ -38,8 +32,6 @@ func turnsEnded(t *testing.T, rig *attributionRig) map[int]time.Time {
 	return ended
 }
 
-// requireTurnsInOrder holds that each of numbers has an attribution_tried_at, each after the one
-// before it, and the first after since. Only a turn that ends passTried sets it.
 func requireTurnsInOrder(t *testing.T, ended map[int]time.Time, numbers []int, since time.Time, what string) {
 	t.Helper()
 	previous := since

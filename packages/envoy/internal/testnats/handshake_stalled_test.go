@@ -36,9 +36,6 @@ func TestHoldStalledWriteReturnsWithAWriteStillInTheSocket(t *testing.T) {
 	}
 }
 
-// writeCountingDialer dials as nats.go's own dialer does, with nats.go's default timeout (as
-// endDialer dials), and counts the writes begun on the sockets it hands out and those that
-// returned.
 type writeCountingDialer struct {
 	begun, returned atomic.Int64
 }
@@ -51,7 +48,6 @@ func (d *writeCountingDialer) Dial(network, address string) (net.Conn, error) {
 	return &writeCountingConn{Conn: conn, dialer: d}, nil
 }
 
-// writeCountingConn is a socket whose writes its dialer counts.
 type writeCountingConn struct {
 	net.Conn
 	dialer *writeCountingDialer

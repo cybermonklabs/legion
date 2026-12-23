@@ -29,8 +29,6 @@ var ReaderConfig []byte
 // can take a key out of it.
 var ReaderNkeyConfig = []byte(readerNkeyForm.Replace(string(ReaderConfig)))
 
-// readerNkeyForm turns ReaderConfig into ReaderNkeyConfig: each input's auth block, and the
-// header's lines for the two variables it no longer reads.
 var readerNkeyForm = strings.NewReplacer(
 	"            user: \"${LEGION_READER_NATS_USER}\"\n            password: \"${LEGION_READER_NATS_PASSWORD}\"\n",
 	"            nkey_file: \"${LEGION_READER_NATS_NKEY_FILE}\"\n",

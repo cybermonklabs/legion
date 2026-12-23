@@ -10,9 +10,6 @@ import (
 
 const resultFormsResult = "6f1d2c3b-4a5e-4f60-8172-93a4b5c6d7e8"
 
-// settleResultFormsAsTheReleaseBeforeDoes runs the previous release's two settlement statements:
-// it deletes the forms row, then clears the Decisions and store forms rows that delete relays.
-// It knows nothing of the result forms queue.
 func settleResultFormsAsTheReleaseBeforeDoes(t *testing.T, tx pgx.Tx, kind, id string) {
 	t.Helper()
 	execAll(t, tx, []any{kind, id}, `

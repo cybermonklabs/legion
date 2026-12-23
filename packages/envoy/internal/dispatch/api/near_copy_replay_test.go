@@ -18,28 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// TestNearCopyRefusalReplay replays a project's history against the near-copy gate, to set and to
-// keep the two bars in duplicates.go. It is env-gated, so CI never runs it.
-//
-// The corpus is what scripts/near-copy-replay.sh exported, and it is frozen: a second export
-// holds more issues and gives another false-refusal rate, which would no longer match the
-// threshold in code. The corpus this tree calibrated on is attached to dispatch://INFRA-1160.
-//
-// DISPATCH_NEARCOPY_CORPUS   the corpus file (required; without it the test skips)
-// DISPATCH_TEST_DATABASE_URL a Postgres of the run's own (required by every store test)
-// DISPATCH_NEARCOPY_DUPLICATES
-//
-//	the comma-separated keys of the replayed creates the implementer marked real duplicates,
-//	which the 5% ceiling leaves out. The pairs the corpus names are always marked.
-//
-// The project's term statistics are refreshed on the corpus's own clock, every
-// SearchTermStatsInterval of replayed time, which is the cadence a live server keeps
-// (RunSearchTermStatsRefresh). Refreshing by a count of creates instead lets the statistics lag
-// a create meets in production: INFRA's window holds about one create every twenty minutes,
-// so a create there meets current statistics, and a replay that lags refuses a pair the
-// current statistics do not (dispatch://INFRA-1160 test handoff version 1, k4).
-
-// nearCopyRecord is one line of the corpus: an issue, a query (a create to replay) or a pair.
 type nearCopyRecord struct {
 	Record        string            `json:"record"`
 	Key           string            `json:"key"`
@@ -134,21 +112,16 @@ func (corpus nearCopyCorpus) firstTitle(key string) string {
 	return ""
 }
 
-// nearCopyEvent is one change the walk applies, in the project's own order.
 type nearCopyEvent struct {
-	at   time.Time
-	key  string
-	kind string // "create", "title", "status", "parent" or "spec"
-	// what the change sets, by kind.
+	at      time.Time
+	key     string
+	kind    string
 	title   string
 	status  string
 	parent  *string
 	version nearCopyVersion
 }
 
-// nearCopyTimeline is every change the corpus holds, oldest first. A create carries the issue's
-// title, status and parent as it was filed and its first spec version, so the walk inserts the
-// issue whole and then applies only what changed after it.
 func nearCopyTimeline(corpus nearCopyCorpus) []nearCopyEvent {
 	events := make([]nearCopyEvent, 0, len(corpus.issues)*3)
 	for key, issue := range corpus.issues {
@@ -188,9 +161,6 @@ func nearCopyTimeline(corpus nearCopyCorpus) []nearCopyEvent {
 	return events
 }
 
-// nearCopyScore is what the gate answered for one replayed create, and how long it took. The
-// time is what the gate costs on a project of this size, which is the other number this replay
-// is run for.
 type nearCopyScore struct {
 	key            string
 	candidate      string
@@ -201,26 +171,8 @@ type nearCopyScore struct {
 	took           time.Duration
 }
 
-// nearCopyGateBound is the bound the replay runs the gate under. Production's is
-// duplicateGateTimeout, which this replay must not be held to: it measures what the gate
-// costs, and a read cut off at the bound measures nothing. The gate prices the words a cold
-// project's statistics do not hold rather than probing for them (priceUnknownTerms), so no
-// early create pays for probes, but the replay's own walk writes the project as it reads it,
-// and a read here can take far longer than a warm server's. What the gate costs is reported
-// rather than enforced, and the report says how many of the replay's reads production's own
-// bound would have cut.
 const nearCopyGateBound = time.Minute
 
-// nearCopyMarkedDuplicates are the replayed creates the implementer read and marked real
-// duplicates of the issue the gate named, on 2026-11-05 over the INFRA corpus. k4's 5% ceiling
-// is of the creates that are not duplicates, so these are left out of it, and
-// dispatch://INFRA-1160/artifact/near-copy-replay-md carries the reason for each. The four
-// pairs the corpus names are marked by their own record and are not repeated here.
-//
-// Each is a create whose text restates an open issue's work, judged by reading both titles and
-// both specs: an identical title (INFRA-782, INFRA-375, INFRA-452, INFRA-451, INFRA-756,
-// INFRA-454, INFRA-453), or the same defect in other words (INFRA-806, INFRA-442, INFRA-757,
-// INFRA-70).
 var nearCopyMarkedDuplicates = []string{
 	"INFRA-806", "INFRA-782", "INFRA-375", "INFRA-452", "INFRA-442",
 	"INFRA-451", "INFRA-756", "INFRA-454", "INFRA-757", "INFRA-70", "INFRA-453",
@@ -248,9 +200,6 @@ func TestNearCopyRefusalReplay(t *testing.T) {
 
 	ctx := context.Background()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
-	// The related-item check is not what is being measured, and it runs on every create: give it
-	// an allowance already spent, so each create answers that it was not made and the replay pays
-	// only for the gate.
 	served.suggestionTimeout = spentRelatedAllowance
 	served.duplicateBound = nearCopyGateBound
 	srv := directServer(deps)
@@ -268,9 +217,6 @@ func TestNearCopyRefusalReplay(t *testing.T) {
 	var refreshedAt time.Time
 	refreshes := 0
 	for _, event := range nearCopyTimeline(corpus) {
-		// The statistics as a live server keeps them: rebuilt every SearchTermStatsInterval of
-		// the corpus's own time, before the create that first passes the interval, so each
-		// replayed create meets statistics no older than production's.
 		if refreshedAt.IsZero() || event.at.Sub(refreshedAt) >= SearchTermStatsInterval {
 			refreshNearCopyStats(t, ctx, database, corpus.project)
 			refreshedAt = event.at
@@ -312,17 +258,11 @@ func TestNearCopyRefusalReplay(t *testing.T) {
 	reportNearCopyReplay(t, corpus, scores, marked, refreshes)
 }
 
-// measureNearCopyGate times the gate on the loaded project, which holds the whole history the
-// corpus carries and so is the production-like surface this measurement needs. It times the
-// three parts the gate is made of beside the whole of it, for an ordinary text and for a very
-// long spec, and prints the scoring statement's plan.
 func measureNearCopyGate(
 	t *testing.T, ctx context.Context, srv *server, database *store.Store, corpus nearCopyCorpus,
 ) {
 	t.Helper()
 	const runs = 20
-	// An ordinary text: the longest-specced create of the replay, and a very long one built from
-	// the corpus's own words, as a 10,000-word spec would be.
 	ordinary, longest := "", 0
 	words := make([]string, 0, 16384)
 	for key := range corpus.issues {
@@ -338,8 +278,6 @@ func measureNearCopyGate(
 		words = words[:10000]
 	}
 	texts := map[string]string{"an ordinary text": ordinary, "a 10,000-word spec": strings.Join(words, " ")}
-	// The gate drops every lexeme an issue key contributes before it scores, so the timings and
-	// the plan below are of the parameters the gate really sends (nearCopyScoreTerms).
 	keyLexemes, err := duplicateKeyLexemes(ctx, database.Pool, corpus.project)
 	if err != nil {
 		t.Fatalf("read the project's issue-key lexemes: %v", err)
@@ -384,7 +322,7 @@ func measureNearCopyGate(
 			score := time.Since(started)
 
 			if run == 0 {
-				continue // the first run warms the plans and the cache
+				continue
 			}
 			whole = append(whole, gate)
 			ancestors = append(ancestors, ancestor)
@@ -424,22 +362,14 @@ func measureNearCopyGate(
 	}
 }
 
-// replayNearCopyGate runs the real gate for one create, against the project as the walk has left
-// it: the create's own issue is not inserted yet, so it is no competitor of its own text.
 func replayNearCopyGate(t *testing.T, srv *server, corpus nearCopyCorpus, key string) nearCopyScore {
 	t.Helper()
 	issue := corpus.issues[key]
 	started := time.Now()
-	// From zero, not from the gate's own floor: the replay must see the whole distribution to
-	// report the rate at a bar below today's.
 	candidates, err := srv.readDuplicateCandidates(context.Background(), corpus.project,
 		corpus.firstTitle(key), corpus.firstSpec(key), issue.Ancestors, nearCopyGateBound, 0)
 	score := nearCopyScore{key: key, answered: err == nil, took: time.Since(started)}
 	if err != nil {
-		// A read that runs past the bound is cut by statement_timeout, and the create goes in
-		// with no check made: that is the gate's own behaviour, not a fault, and its share is
-		// what the bound is judged on, so the replay counts it and goes on. Any other error is
-		// the change's and fails the run.
 		if !nearCopyBoundHit(err) {
 			t.Fatalf("the gate did not answer for %s: %v", key, err)
 		}
@@ -467,10 +397,6 @@ func refreshNearCopyStats(t *testing.T, ctx context.Context, database *store.Sto
 	}
 }
 
-// insertNearCopyIssue creates the issue through the API, under its own key, then sets the
-// columns the corpus holds and the API does not take: its creation time and the status it was
-// filed in. The create is forced, so the gate never refuses one; its own gate run is the price
-// of going through the real write path.
 func insertNearCopyIssue(
 	t *testing.T, ctx context.Context, database *store.Store, handler http.Handler,
 	corpus nearCopyCorpus, event nearCopyEvent, present map[string]bool,
@@ -482,10 +408,6 @@ func insertNearCopyIssue(
 		"project": corpus.project, "title": event.title,
 		"spec": corpus.firstSpec(event.key), "force": true,
 	}
-	// A parent the walk has not reached yet is left off: an event log that lost its issue.created
-	// gives the parent a later update set, and the create would be refused for an issue that does
-	// not exist. No read of the gate's is on issues.parent_key - the ancestors it leaves out come
-	// from the corpus - so the link only has to be right where the history has it.
 	if event.parent != nil && present[*event.parent] {
 		body["parent"] = *event.parent
 	}
@@ -505,8 +427,6 @@ func insertNearCopyIssue(
 	`, event.key, event.at, event.status, closedAt)
 }
 
-// insertNearCopySpec adds one later version of an issue's primary document, as the server's own
-// write does; the document_search trigger keeps the latest version's vector.
 func insertNearCopySpec(t *testing.T, ctx context.Context, database *store.Store, key string, version nearCopyVersion) {
 	t.Helper()
 	execNearCopy(t, ctx, database, `
@@ -528,15 +448,10 @@ func nearCopyNumber(t *testing.T, key string) int {
 	return number
 }
 
-// reportNearCopyReplay prints the report the pull request and the artifact carry, then holds the
-// two bars in code to what it measured.
 func reportNearCopyReplay(
 	t *testing.T, corpus nearCopyCorpus, scores []nearCopyScore, marked map[string]bool, refreshes int,
 ) {
 	t.Helper()
-	// A create whose gate ran past its bound got no check at all, so it is no evidence of a bar:
-	// it is counted and reported on its own, and the rates below are of the creates the gate
-	// answered. Its share is what says whether the bound is set where the creates meet it.
 	answered := make([]nearCopyScore, 0, len(scores))
 	boundHits := 0
 	for _, score := range scores {
@@ -565,9 +480,6 @@ func reportNearCopyReplay(
 		t.Logf("the gate's own time over %d answered creates: p50 %v, p95 %v, max %v",
 			len(took), at(0.5).Round(time.Millisecond), at(0.95).Round(time.Millisecond),
 			took[len(took)-1].Round(time.Millisecond))
-		// The replay runs under a bound of its own, so these creates all answered. What a
-		// reader needs is the share production's bound would have cut, since such a create
-		// gets no check there: the reads at or past duplicateGateTimeout.
 		overBound := 0
 		for _, one := range took {
 			if one >= duplicateGateTimeout {
@@ -598,9 +510,6 @@ func reportNearCopyReplay(
 		}
 	}
 
-	// Every create the gate would name, for the implementer to mark a duplicate or not. The
-	// report artifact carries the markings, and every create not marked counts against the 5%
-	// ceiling.
 	named := make([]nearCopyScore, 0, len(scores))
 	for _, score := range scores {
 		if score.score >= duplicateNudgeScore {

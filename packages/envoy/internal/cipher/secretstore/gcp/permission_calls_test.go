@@ -1,7 +1,3 @@
-// Each Secret Manager call the GCP writer makes, and the permission each needs: a refusal of that
-// call that names its permission prints it, so a person knows which one to ask for. The table is
-// the one operate.md gives. The AWS calls are the AWS store's own tests'.
-
 package gcp_test
 
 import (

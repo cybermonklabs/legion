@@ -5,14 +5,12 @@ import (
 	"testing"
 )
 
-// listedSession is the definition of session that the list of the root holds.
 var listedSession = Term{
 	Name:       "session",
 	Definition: "One conversation of an agent, with its id, in which the agent does its work.",
 	Where:      "terms.md version 3 of ACME-1",
 }
 
-// definition is the text of Kind definition that Check judges for term.
 func definition(term Term) Text {
 	return Text{Node: term.Name, Kind: KindDefinition, Body: term.Definition, Where: term.Where}
 }
@@ -229,11 +227,11 @@ func TestTermNamesThatReadAsOneNameAreOneTerm(t *testing.T) {
 // plural, and a space where the other name has none, are other names.
 func TestTermKeyIsTheCaselessFormOfAnIdentifier(t *testing.T) {
 	for _, same := range [][2]string{
-		{"heartbeat", "heart\u034fbeat"},                                     // a combining grapheme joiner
-		{"heartbeat", "heart\ufe0fbeat"},                                     // a variation selector
-		{"heartbeat", "heart\u200dbeat"},                                     // a zero-width joiner
-		{"stra\u00dfe", "STRASSE"},                                           // full folding makes ß two letters
-		{"\u03c3\u03bf\u03c6\u03af\u03b1", "\u03a3\u039f\u03a6\u038a\u0391"}, // capitals and an accent
+		{"heartbeat", "heart\u034fbeat"},
+		{"heartbeat", "heart\ufe0fbeat"},
+		{"heartbeat", "heart\u200dbeat"},
+		{"stra\u00dfe", "STRASSE"},
+		{"\u03c3\u03bf\u03c6\u03af\u03b1", "\u03a3\u039f\u03a6\u038a\u0391"},
 		{" Work  Unit ", "work unit"},
 	} {
 		if got, want := TermKey(same[0]), TermKey(same[1]); got != want {
@@ -247,13 +245,10 @@ func TestTermKeyIsTheCaselessFormOfAnIdentifier(t *testing.T) {
 	}
 }
 
-// nameDetail is the detail of the rule term-name for a name that holds the characters held.
 func nameDetail(held string) string {
 	return "the name holds " + held + ". A term name holds only the letters a to z, the digits 0 to 9, spaces and hyphens"
 }
 
-// refusedOf reports whether Check refuses proposed as a second definition of listed, and the
-// detail of its term-name finding ("" for none).
 func refusedOf(proposed, listed string) (second bool, name string) {
 	list := []Term{{Name: listed, Definition: "The first meaning of this name.", Where: "terms.md version 1 of ACME-1"}}
 	in := Input{Proposed: []Term{{Name: proposed, Definition: "Another meaning of this name.", Where: where}}, List: list}
@@ -430,9 +425,6 @@ func TestASecondDefinitionUnderAnotherHeadingIsRefused(t *testing.T) {
 	}
 }
 
-// termLineElsewhere is the detail of a line in the form of a term line outside a heading Terms
-// that names a term that where defines. Its way out for a definition is the definition there, never
-// a move under Terms, which would be a second definition.
 func termLineElsewhere(where string) string {
 	return where + " defines this term. This line has the form of a definition, but it is not under a heading Terms. " +
 		"If it is no definition, change its form. If it is a definition, use the definition there, or change that definition and request approval of its document"

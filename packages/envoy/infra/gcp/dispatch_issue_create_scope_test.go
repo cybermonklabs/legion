@@ -41,8 +41,6 @@ func TestTheIssueCreateScopeInputRendersTheSetting(t *testing.T) {
 	}
 }
 
-// parentStatusRuleProjectsOf is the parent-status rule's projects with the rule beside another
-// input (enabled), and none without it.
 func parentStatusRuleProjectsOf(enabled bool) []string {
 	if enabled {
 		return []string{"ACME"}

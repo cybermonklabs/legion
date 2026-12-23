@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// dispatchSwitchModes is each mode that runs Dispatch: a tailnet Dispatch with browser sign-in and
-// without it, and the sandbox. defaults is that args are the defaults' own, whose listener and
-// front door pods have committed goldens.
 var dispatchSwitchModes = []struct {
 	name     string
 	args     func() *gcp.DispatchArgs
@@ -105,7 +102,6 @@ func TestDispatchRefusesAParentStatusRuleProjectsEntryThatIsNoProjectKey(t *test
 		args := dispatchArgs()
 		args.ParentStatusRuleProjects = []string{"ACME", strings.ToLower(seed)}
 		_, err := gcp.ResolveDispatch(args)
-		// The message names the entry by its path; the core.InputError names the list.
 		require.EqualError(t, err, "parentStatusRuleProjects[1] holds an nkey seed (not echoed)")
 		requireInputError(t, err, "parentStatusRuleProjects")
 	})

@@ -37,7 +37,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// endableIdentity names one person until their session ends.
 type endableIdentity struct{ ended atomic.Bool }
 
 func (i *endableIdentity) Login(*http.Request) (string, error) {
@@ -47,16 +46,8 @@ func (i *endableIdentity) Login(*http.Request) (string, error) {
 	return "alice@d.example", nil
 }
 
-// lookupCheck is the credential check of the servers whose sockets close once their caller ends
-// (Deps.CredentialCheck). It runs on the server's clock, a fake the row moves one check at a time
-// (driveHeartbeats), so it is only the fake's step: a check comes when the row moves there and at
-// no other moment. The identities here keep no identity cache, so each check looks its caller up.
 const lookupCheck = time.Second
 
-// serveLiveSockets serves deps on a test server whose live sockets' pings
-// (Deps.LiveSocketPingClock) and read deadlines (Deps.LiveSocketClock) run on fakes no one moves,
-// so no ping goes out and no pong the runner holds back ends a socket: the checks that resolve a
-// socket's caller are the server's clock's alone, which the row moves.
 func serveLiveSockets(t *testing.T, deps Deps) *httptest.Server {
 	t.Helper()
 	deps.LiveSocketClock = clocktest.Held()
@@ -93,7 +84,6 @@ func TestTheEventFeedClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: logins, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: documents, Events: broker,
 		CredentialCheck: lookupCheck, Clock: fake,
-		// Its horizon warns as every test server's does (newRegisteredTestServer).
 		HorizonStallAfter: horizontest.StallWarning, HorizonWarnEvery: horizontest.StallWarning,
 	})
 	if err != nil {
@@ -170,8 +160,6 @@ func TestDocumentSocketClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 	t.Parallel()
 	for name, end := range map[string]func(*testing.T, *documentSocketRig){
 		"the sign-in pool drops them from the group": func(t *testing.T, rig *documentSocketRig) {
-			// The pool drops the group before the confirmation lapses, so the first refresh after
-			// the hour is the one that finds the person outside it.
 			rig.pool.UpdateGrants(func(claims map[string]any) { claims["cognito:groups"] = []string{"other-group"} })
 			if _, found, err := rig.people.Membership(context.Background(), rig.email); err != nil || !found {
 				t.Fatalf("the member's membership: found %t, %v", found, err)
@@ -197,9 +185,6 @@ func TestDocumentSocketClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 			peer.connect(t)
 			testcleanup.Add(t, peer.close)
 
-			// While they are a member the socket outlives several heartbeats, each resolving them
-			// again (three of its lookups, counted at the Identity they ask), and stays writable:
-			// their edit reaches the room.
 			next := resolvedThrough(t, fake, opened.Add(lookupCheck), 3, lookupCheck, rig.logins)
 			peer.appendParagraph(t, "typed while a member")
 			peer.barrier(t)
@@ -217,8 +202,6 @@ func TestDocumentSocketClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 				t.Fatalf("session generation after the session ended = %d (%v), want %d", generation, err, rig.generation+1)
 			}
 
-			// The document goes on without them: an edit after the close reaches the room and not
-			// their editor, and their editor cannot reconnect.
 			if _, err := replaceDocumentText(rig.database, rig.documents, rig.artifactID, "written after the session ended", model.Actor{Kind: "user", ID: "bob@d.example"}); err != nil {
 				t.Fatalf("edit the document after the close: %v", err)
 			}
@@ -237,13 +220,7 @@ func TestDocumentSocketClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 	}
 }
 
-// documentSocketRig is the server main serves a person signed in through a sign-in pool: cookie
-// identity confirming membership with the pool, and the API and document socket Register mounts.
-// logins is the API's Identity, which the api package asks of a socket the sign-in opens at its
 // upgrade (refuseDocumentSocketCredential), at each of its checks (documentSocketStillResolves)
-// and at each of its project reads (signInStillReadsRoom), so the upgrade's lookup is counted too; the
-// mounted socket never asks the document service's own identity, which keeps the bare one. The
-// API's own requests are counted as well.
 type documentSocketRig struct {
 	database   *store.Store
 	pool       *oidctest.Issuer
@@ -259,17 +236,11 @@ type documentSocketRig struct {
 	artifactID string
 }
 
-// signInPoolKey is the key every documentSocketRig's sign-in pool signs with, generated once for
-// the test binary by the first rig that asks for it (documentSocketSigningKey): a 2048-bit RSA
-// key takes a tenth of a second or more to generate under -race, more than the rest of the rig's
-// sign-in. Each rig serves it from a pool of its own, whose own address is the issuer its tokens
-// name, so sharing the key shares no token between rigs.
 var (
 	signInPoolKeyOnce sync.Once
 	signInPoolKey     *oidctest.Key
 )
 
-// documentSocketSigningKey answers signInPoolKey, generating it on the first call.
 func documentSocketSigningKey(t *testing.T) *oidctest.Key {
 	t.Helper()
 	signInPoolKeyOnce.Do(func() { signInPoolKey = oidctest.NewKey(t, "signing-key") })
@@ -279,11 +250,6 @@ func documentSocketSigningKey(t *testing.T) *oidctest.Key {
 	return signInPoolKey
 }
 
-// newDocumentSocketRig signs alice@d.example in through a fake pool as a member of
-// dispatch-members, as the sign-in callback does, and gives her an issue whose spec she can open,
-// on a server whose document socket resolves her every check on fake, the server's clock
-// (Deps.Clock, Deps.CredentialCheck), which a row moves a check at a time (driveHeartbeats). Her
-// cookie identity keeps no identity cache, so each check reads her session and membership.
 func newDocumentSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fake) *documentSocketRig {
 	t.Helper()
 	ctx := context.Background()
@@ -380,7 +346,6 @@ func newDocumentSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fak
 // same cookie is served again after one refresh.
 func TestASignInIssuerOutageAnswersTheAPIAndTheDocumentSocket503AndKeepsTheSession(t *testing.T) {
 	t.Parallel()
-	// The server's clock is a fake no one moves, so the document socket's heartbeat never comes.
 	rig := newDocumentSocketRig(t, time.Hour, clocktest.New(time.Now()))
 	ctx := context.Background()
 	signedIn, found, err := rig.people.Membership(ctx, rig.email)

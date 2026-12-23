@@ -50,7 +50,6 @@ func TestTypedBlockDirectiveRoundTrips(t *testing.T) {
 }
 
 func minutesTestSchema(defaultValue any) BlockSchema {
-	// Nested default cases start from the embedded inventory, never the already-installed fixture.
 	base := embedded.schema
 	return BlockSchema{
 		Version: base.Version,
@@ -65,7 +64,6 @@ func minutesTestSchema(defaultValue any) BlockSchema {
 	}
 }
 
-// minutesAttributeTestRow is a written `minutes` value and the minutes it reads as.
 type minutesAttributeTestRow struct {
 	Written string  `json:"written"`
 	Minutes float64 `json:"minutes"`
@@ -78,11 +76,6 @@ type minutesAttributeTestCases struct {
 	Invalid []string                  `json:"invalid"`
 }
 
-// minutesTestCorpus is the written `minutes` values the kind reads and a write may set (Valid),
-// the plain counts outside 1..contracts.MinutesAttributeMax a document may hold, which a read takes
-// and a write keeps but never sets (Held), the counts written with one `m` that only the read of a
-// stored document takes (Stored), and those refused everywhere (Invalid), from the corpus the
-// editor's block-schema.test.ts and manifest-schema.test.ts read too.
 func minutesTestCorpus(t testing.TB) minutesAttributeTestCases {
 	t.Helper()
 	raw, err := os.ReadFile("../../../../contracts/fixtures/minutes-attribute-values.json")
@@ -163,8 +156,6 @@ func TestMinutesAttributeValueRoundTrips(t *testing.T) {
 			if err != nil || !tree.Equal(back) {
 				t.Fatalf("parse canonical minutes: %v", err)
 			}
-			// Edit a reloaded Yjs block through the production typed-attribute command, then
-			// send its update to a second reader.
 			reloadedFragment := reloaded.GetXmlFragment("prosemirror")
 			for _, next := range []float64{90, 1, contracts.MinutesAttributeMax} {
 				edited, err := SetBlockAttributes(read, "timed-1", map[string]any{"duration": next})
@@ -282,14 +273,12 @@ func TestMinutesAttributeValueRoundTrips(t *testing.T) {
 }
 
 func TestMinutesAttributeRefusesInvalidForms(t *testing.T) {
-	// A default, so a null the tree holds is a value refused rather than one read as absent.
 	useTestBlockSchema(t, minutesTestSchema(float64(45)))
 	attr := BlockAttributeSchema{Kind: BlockAttributeMinutes}
 	for _, raw := range minutesTestCorpus(t).Invalid {
 		if _, err := parseTypedAttributeValue("timed", "duration", attr, raw); err == nil || !strings.Contains(err.Error(), "duration") {
 			t.Errorf("parse %q = %v; want a refusal naming duration", raw, err)
 		}
-		// Attribute character references carry the trailing newline through the directive reader.
 		encoded := escapeDirectiveAttribute(raw)
 		if _, err := Parse(":::timed{#timed-1 duration=\"" + encoded + "\"}\nBody.\n:::\n"); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "duration") {
 			t.Errorf("markdown duration %q = %v; want ErrSchema naming duration", raw, err)
@@ -319,8 +308,6 @@ func TestMinutesAttributeRefusesInvalidForms(t *testing.T) {
 			t.Errorf("tree duration %v (%T) = %v; want ErrSchema naming duration", value, value, err)
 		}
 	}
-	// A whole count outside 1..contracts.MinutesAttributeMax is one a document may hold: a tree
-	// holding it is valid and renders it as the plain count, but no default and no write sets it.
 	for _, value := range []any{
 		0.0, math.Copysign(0, -1), float64(contracts.MinutesAttributeMax + 1), int64(contracts.MinutesAttributeMax + 1),
 		int64(0), float64(maxHeldMinutes),
@@ -451,8 +438,6 @@ func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *
 			}
 			fromYjs, err := Read(fragment)
 			holds("Yjs", fromYjs, err)
-			// The write gate (refuseUncreatable) judges Update as it judges a parse: no write gives a
-			// document that holds no count one outside the bound.
 			blank := crdt.New()
 			blankFragment := blank.GetXmlFragment("prosemirror")
 			err = blank.TransactE(func(txn *crdt.Transaction) error { return Update(txn, blankFragment, live) })
@@ -462,7 +447,6 @@ func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *
 				t.Errorf("the Update of duration %q into a document holding none: %v", row.Written, err)
 			}
 
-			// An edit of another part of the document keeps the count.
 			paragraph := cloneNode(live.Children[0].Children[0])
 			paragraph.Children[0].Text = "Body changed."
 			after, err := SetBlockBody(live, "timed-1", []*Node{paragraph}, nil)
@@ -815,8 +799,6 @@ func TestRetypeBlockKeepsTheBlockIdentityAndParagraphBody(t *testing.T) {
 	if ask.Type != "ask" {
 		t.Fatalf("retyped type = %q, want ask", ask.Type)
 	}
-	// A server attribute has no written default: the retyped ask holds no state until the server
-	// writes one (writtenDefault).
 	if got := ask.Attrs; !attrsEqual(got, Attrs{
 		BlockID: Some("question-id"),
 		Block:   BlockValues{"multiple": true, "urgency": "high"},
@@ -873,7 +855,6 @@ func TestSetBlockBodyReplacesOnlyTheTypedBlocksChildren(t *testing.T) {
 		{"empty id", doc, "", ErrSchema, "outside Proof schema: block id is required"},
 		{"untyped block", doc, "intro", ErrTargetNotFound, ""},
 		{"unknown id", doc, "unknown", ErrTargetNotFound, ""},
-		// An empty replacement is not a no-op: the ask's schema refuses the empty body.
 		{"nil children", doc, "ask-1", ErrSchema, `outside Proof schema: typed block "ask" requires block children`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -925,8 +906,6 @@ func TestTypedStringArrayAttributesRoundTripThroughYjs(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("write ask to Yjs: %v", err)
 	}
-	// Encode and reload: attribute values only reach ygo's wire encoder when an update is
-	// produced, which is where a Go []string would panic mid-transaction.
 	reloaded := crdt.New()
 	if err := crdt.ApplyUpdateV1(reloaded, crdt.EncodeStateAsUpdateV1(doc, nil), nil); err != nil {
 		t.Fatalf("reload ask update: %v", err)
@@ -1038,7 +1017,6 @@ func TestTypedBlockNamesItsUndeclaredAttributesSorted(t *testing.T) {
 		Attrs:    Attrs{BlockID: Some("block-1"), Block: BlockValues{"kind": "note", "title": "T", "foo": "x", "bar": "y"}},
 		Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Body."}}}},
 	}}}
-	// Go starts each map range at a random entry, so a hundred runs meet both orders.
 	for run := 0; run < 100; run++ {
 		if _, err := Parse(markdown); err == nil || err.Error() != want {
 			t.Fatalf("Parse(%q) = %v, want %q", markdown, err, want)
@@ -1104,8 +1082,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     `does not declare attribute "priority"`,
 		},
 		{
-			// The browser editor's parser reads a name up to a space, so `title\tkind` is one name,
-			// which the schema does not declare.
 			name:     "a tab after a bare attribute",
 			markdown: ":::callout{#block-1 title\tkind=\"warning\"}\nBody.\n:::\n",
 			want:     "malformed directives are not supported",
@@ -1116,8 +1092,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     "malformed directives are not supported",
 		},
 		{
-			// The browser editor's parser continues no paragraph in a typed block lazily: the line
-			// ends the typed block, where goldmark reads it as the paragraph's.
 			name:     "a line continuing a paragraph in a typed block in a list item",
 			markdown: "- :::callout{#block-1 kind=\"note\" title=\"T\"}\n  p\ntail\n",
 			want:     "a line continuing a paragraph in a typed block from outside the block's container",
@@ -1128,15 +1102,11 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     "a line continuing a paragraph in a typed block from outside the block's container",
 		},
 		{
-			// The browser editor's parser reads a label holding whitespace as no label.
 			name:     "a footnote definition whose label holds whitespace",
 			markdown: "[^x y]: note\n",
 			want:     "a footnote definition whose label holds whitespace",
 		},
 		{
-			// Goldmark reads a line continuing a quote, a list item or a footnote definition lazily
-			// after a table as the table's row; the browser editor's parser ends the table, and
-			// every container the line does not continue, there.
 			name:     "a lazy line after a table in a quote",
 			markdown: "> | a |\n> | - |\n> | b |\ntail\n",
 			want:     "a table a line continuing its container lazily would be a row of",
@@ -1147,9 +1117,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     "a table a line continuing its container lazily would be a row of",
 		},
 		{
-			// Goldmark's table is a paragraph, so a line that cannot interrupt one - a list item
-			// numbered other than 1, an empty item, indented code - is its row; the browser editor's
-			// parser ends its table there and reads the line as that block.
 			name:     "an ordered item numbered 2 after a table",
 			markdown: "| a | b |\n| - | - |\n| 1 | 2 |\n2. a\n",
 			want:     "a table a line opening another block would be a row of",
@@ -1165,8 +1132,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     "a table a line opening another block would be a row of",
 		},
 		{
-			// A lone `-` under the rows is a setext underline to goldmark, which trims every line of
-			// the paragraph before its table transformer reads it, and then an empty list item.
 			name:     "indented code before a lone dash after a table",
 			markdown: "| a |\n| - |\n    code\n-\n",
 			want:     "a table a line opening another block would be a row of",
@@ -1177,9 +1142,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     "a table a line opening another block would be a row of",
 		},
 		{
-			// Where text stands before the table in its paragraph, goldmark makes that text a
-			// heading after the table, underlined by the dash; the browser editor's parser reads
-			// the paragraph, the table and an empty list item.
 			name:     "a lone dash under a table after text",
 			markdown: "text\n| a | b |\n| - | :-: |\n| 1 | 2 |\n-\n",
 			want:     "a lone - under a table that text stands before in its paragraph",
@@ -1190,9 +1152,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     "a lone - under a table that text stands before in its paragraph",
 		},
 		{
-			// The browser editor's parser keeps a list whose item holds its content five or more
-			// columns in open across the code's first line, and so reads the code's later lines as
-			// a second code block.
 			name:     "an indented code block after a list whose item's content stands past it",
 			markdown: "100. a\n\n    x\n    y\n",
 			want:     "an indented code block right after a list, which the browser editor's parser splits after its first line",
@@ -1203,9 +1162,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     "an indented code block right after a list, which the browser editor's parser splits after its first line",
 		},
 		{
-			// A quote the next line does not continue stays open across the code's first line in
-			// the browser editor's parser, as a list does, so it reads each later line as a code
-			// block of its own.
 			name:     "an indented code block right after an empty quote",
 			markdown: ">\n    a\n    b\n",
 			want:     "an indented code block right after a quote, which the browser editor's parser splits after its first line",
@@ -1226,23 +1182,16 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     "Pandoc fenced divs and malformed directives are not supported",
 		},
 		{
-			// The browser editor's parser takes each line of a paragraph's source with the
-			// whitespace it opens with trimmed, so a line continuing the paragraph four or more
-			// columns in refuses it too.
 			name:     "a Pandoc fence continuing a paragraph four columns in",
 			markdown: "x\n    ::::\n",
 			want:     "Pandoc fenced divs and malformed directives are not supported",
 		},
 		{
-			// A paragraph's line passes that parser only as `:::` or a three-colon opening, so a
-			// four-colon one continuing a paragraph is refused where a block would open with it.
 			name:     "a four-colon typed block opening continuing a paragraph",
 			markdown: "x\n    ::::callout{#c1 kind=\"note\" title=\"\"}\n",
 			want:     "Pandoc fenced divs and malformed directives are not supported",
 		},
 		{
-			// A three-colon opening continuing a paragraph passes the browser editor's parser as
-			// the paragraph's text, so its block would be lost without a word (LEGION-416).
 			name:     "a typed block opening continuing a paragraph four columns in",
 			markdown: "x\n    :::callout{#c1 kind=\"note\" title=\"\"}\nBody.\n",
 			want:     `line 2, ":::callout{#c1 kind=\"note\" title=\"\"}", continues a paragraph`,
@@ -1258,8 +1207,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     `line 2, ":::ask{urgency=\"med\"}", continues a paragraph`,
 		},
 		{
-			// The refusal numbers the line as the caller wrote it, front matter included, so of two
-			// identical openings it names the one that continues a paragraph.
 			name:     "an ask opening continuing a paragraph after front matter and an ask block",
 			markdown: "---\ntitle: x\n---\n:::ask{urgency=\"med\"}\nShip it?\n:::\n\nContext\n    :::ask{urgency=\"med\"}\nShip it?\n",
 			want:     `line 9, ":::ask{urgency=\"med\"}", continues a paragraph`,
@@ -1275,8 +1222,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     "text directives (:name{...}) are not supported",
 		},
 		{
-			// A list item numbered 10 cannot interrupt the paragraph, so the rest is the item's
-			// paragraph, its fence an inline code span over the line of colons.
 			name:     "the same in a paragraph an inline code span crosses",
 			markdown: "Para.\n1.\t10. ```\n          ::::\n        ```\n",
 			want:     "Pandoc fenced divs and malformed directives are not supported",

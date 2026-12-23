@@ -55,11 +55,6 @@ func TestAMoveOfTheAdmissionBlockAloneRewritesTheWaitingReasonItMoves(t *testing
 	t.Logf("%s waits for %q, then %q after the block alone moved it (the computation answers %q); the pass changed %v, and %s (open) was written at %s both times",
 		issue, before[issue].WaitingReason, after[issue].WaitingReason, fresh.WaitingReason, changed, other, after[other].UpdatedAt.UTC())
 
-	// And back: the block holds the issue on its blocker again. The pass reads the project narrowly,
-	// and its population holds the block from the project's own row of the daemon's report
-	// (legion.ReadCurrentOf answers it beside the issues it is given), so the reason it writes is
-	// `blocked` again: a narrow population with no block would place the issue in the queue
-	// (legion.QueuedUnread) and answer `ready`.
 	run.at = run.at.Add(time.Minute)
 	run.observe(t, legion.AdmissionKey, legion.FieldAdmission, legion.Admission{
 		Blocked: []legion.BlockedIssue{{Issue: issue, BlockedBy: []string{blocker}}},
@@ -123,8 +118,6 @@ func TestAMoveOfTheAdmissionBlockThatMovesNoReasonRecomputesNoRow(t *testing.T) 
 		changed, other, left, recomputed)
 }
 
-// observe records one observation of the project's daemon, of key's field, as the Legion state
-// intake writes one: value as JSON, observed at the moment given.
 func (c *consumer) observe(t *testing.T, key, field string, value any, at time.Time) {
 	t.Helper()
 	encoded, err := json.Marshal(value)

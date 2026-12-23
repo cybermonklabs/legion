@@ -101,7 +101,6 @@ func TestInterestRetentionResumesStoppedSession(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			// Nothing more arrives: a control that lost a message loses it for good.
 			quiet, cancel := context.WithTimeout(ctx, 2*time.Second)
 			defer cancel()
 			if msg, err := pull.Next(quiet); err == nil {
@@ -113,7 +112,6 @@ func TestInterestRetentionResumesStoppedSession(t *testing.T) {
 	}
 }
 
-// deleteRetentionDurable deletes this build's retention durable, as a control.
 func deleteRetentionDurable(t *testing.T, js nats.JetStreamContext) {
 	t.Helper()
 	if err := js.DeleteConsumer(bus.Stream, bus.RetentionDurable); err != nil {

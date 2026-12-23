@@ -29,9 +29,8 @@ type Entry struct {
 	Key      string
 	Value    []byte
 	Revision uint64
-	// Created is when the record was stored, on the server's clock.
-	Created time.Time
-	Op      Op
+	Created  time.Time
+	Op       Op
 }
 
 // LegacyEntry is entry, read through a legacy nats.KeyValue, as an Entry.

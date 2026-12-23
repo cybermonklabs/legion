@@ -1,8 +1,3 @@
-// packages/envoy/internal/cipherclient/environment_test.go
-//
-// Which key a machine trade proves: a pod role's own agent-secrets key, and a fresh one of this
-// process's own everywhere else.
-
 package cipherclient
 
 import (
@@ -80,7 +75,6 @@ func TestMachineKeyIsTheRolesKey(t *testing.T) {
 		}
 	})
 
-	// Every other case is as it was: a key of this process's own, never the one in the directory.
 	for name, env := range map[string]map[string]string{
 		"a kubernetes identity with no key directory": {IdentityVar: IdentityKubernetes},
 		"another identity beside a key directory":     {IdentityVar: IdentityMetadata, KeyDirVar: dir},
@@ -96,7 +90,6 @@ func TestMachineKeyIsTheRolesKey(t *testing.T) {
 	}
 }
 
-// writeRoleKey writes key into dir as `agent-secrets keygen` writes key.pem: PKCS#8 PEM, 0600.
 func writeRoleKey(t *testing.T, dir string, key *ecdsa.PrivateKey) {
 	t.Helper()
 	der, err := x509.MarshalPKCS8PrivateKey(key)
@@ -108,13 +101,10 @@ func writeRoleKey(t *testing.T, dir string, key *ecdsa.PrivateKey) {
 	}
 }
 
-// getenvOf is a getenv over env alone.
 func getenvOf(env map[string]string) func(string) string {
 	return func(name string) string { return env[name] }
 }
 
-// tradeThumbprint trades once at a stub broker proving key, on a transport of the test's own, and
-// answers the RFC 7638 thumbprint of the key the trade's DPoP proof embeds.
 func tradeThumbprint(t *testing.T, key *ecdsa.PrivateKey) string {
 	t.Helper()
 	broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
@@ -146,13 +136,11 @@ func tradeThumbprint(t *testing.T, key *ecdsa.PrivateKey) string {
 	return jwkThumbprint(t, embedded)
 }
 
-// keyThumbprint is key's RFC 7638 thumbprint.
 func keyThumbprint(t *testing.T, key *ecdsa.PrivateKey) string {
 	t.Helper()
 	return jwkThumbprint(t, jose.JSONWebKey{Key: key.Public()})
 }
 
-// jwkThumbprint is jwk's RFC 7638 thumbprint, base64url with no padding as the broker records it.
 func jwkThumbprint(t *testing.T, jwk jose.JSONWebKey) string {
 	t.Helper()
 	sum, err := jwk.Thumbprint(crypto.SHA256)

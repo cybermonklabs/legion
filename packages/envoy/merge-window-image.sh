@@ -1,16 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/merge-window-image.sh: the build that //packages/envoy:merge_window_image runs. It
-# sets MERGE_WINDOW_IMAGE to legion-merge-window:<the checkout's HEAD>, the tag the merge window
-# image's CI job gave its build (legion-merge-window:<the commit it built>), and runs
-# `docker buildx build --tag "$MERGE_WINDOW_IMAGE"` with its own arguments: the build's options, its
-# Dockerfile and its context. The target's args name those, so that
-# .github/scripts/check-image-trigger-paths.sh reads the build from them.
-#
-# Usage: packages/envoy/merge-window-image.sh <docker buildx build argument>...
-# It runs from the root of its checkout, wherever it is started.
-# Exit: docker's status; 1 when the checkout has no HEAD commit to tag the image with (the message
-# names MERGE_WINDOW_IMAGE, and docker does not run); 2 a usage error.
-# packages/envoy/merge-window-image.test.sh tests it.
 set -euo pipefail
 
 name=merge-window-image.sh

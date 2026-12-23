@@ -6,12 +6,8 @@ import (
 	"testing"
 )
 
-// legionFooterBody is formatted Markdown ending in the `<!-- legion: … -->` footer an agent's
-// session appends to what it writes, as a block of its own.
 const legionFooterBody = "**Bold** text\n\n<!-- legion: {\"session\":\"s1\",\"phase\":\"retro\"} -->"
 
-// bodyHTMLValues is every `html` node's value in doc, in document order: the literal characters a
-// body draws where its author wrote raw HTML (raw-html-import.test.ts's rawHtmlOf).
 func bodyHTMLValues(doc *Node) []string {
 	var values []string
 	Walk(doc, func(node *Node) bool {
@@ -24,8 +20,6 @@ func bodyHTMLValues(doc *Node) []string {
 	return values
 }
 
-// bodyBlocks is each of doc's blocks as the text it reads, raw HTML included: what a reader sees
-// (raw-html-import.test.ts's blocksOf, which this is held to row for row).
 func bodyBlocks(doc *Node) []string {
 	blocks := make([]string, 0, len(doc.Children))
 	for _, block := range doc.Children {
@@ -34,9 +28,6 @@ func bodyBlocks(doc *Node) []string {
 	return blocks
 }
 
-// askReplies are five agent replies to an ask, each formatted Markdown ending in the footer its
-// session appends. They are raw-html-import.test.ts's own ASK_REPLIES, written there rather than
-// copied from production.
 var askReplies = []string{
 	"Taking **option B**: the migration runs in one transaction, so a failed step leaves no half-written table.\n\n<!-- legion: {\"session\":\"01HQ8F3K2M4N5P6Q7R8S9T0V\",\"phase\":\"implementer\"} -->",
 	"The deploy is held: `migrate --check` reports two pending revisions on staging.\n\n- `0042_add_session_index`\n- `0043_backfill_actor`\n\nI run them after the review.\n\n<!-- legion: {\"session\":\"01HQ8F3K2M4N5P6Q7R8S9T0W\",\"phase\":\"tester\"} -->",
@@ -56,10 +47,8 @@ func TestDisplayBodyDrawsAnHTMLCommentAsNothingAndOtherRawHTMLAsText(t *testing.
 	t.Parallel()
 	for _, row := range []struct {
 		name, markdown string
-		// blocks is what each of the tree's blocks reads (bodyBlocks); html, where set, is every
-		// raw HTML value left, in order, and nil where none may be.
-		blocks []string
-		html   []string
+		blocks         []string
+		html           []string
 	}{
 		{"a block comment ending a body", legionFooterBody, []string{"Bold text"}, nil},
 		{"a body that is nothing but a comment", "<!-- legion: {\"session\":\"s1\"} -->", []string{""}, nil},
@@ -241,14 +230,10 @@ func TestDisplayBodyTrimsAsJavaScriptTrims(t *testing.T) {
 	}
 }
 
-// commentsAgainstEachOther is a body any commenter can write: HTML comments written against each
-// other, `<!---->` repeated, at about size characters.
 func commentsAgainstEachOther(size int) string {
 	return strings.Repeat("<!---->", size/len("<!---->"))
 }
 
-// commentsAgainstEachOtherFull is the 280,000-character body raw-html-import.test.ts holds the
-// browser's scan to.
 const commentsAgainstEachOtherFull = 280_000
 
 // A body of comments written against each other costs its length, not its length squared: any
@@ -260,15 +245,10 @@ func TestDisplayBodyIsLinearInItsComments(t *testing.T) {
 	runLinearRow(t)
 }
 
-// displayBodyCommentShapes is TestDisplayBodyIsLinearInItsComments's one leaf, which fails when
-// anything of the body draws.
 func displayBodyCommentShapes() []countedShape {
 	leaf := linearShape("dropping comments written against each other", "withoutHTMLComments", "byte")
-	// Five comments (35 bytes) are the smallest input with a nonzero allocation count.
-	// The harness rejects four comments (28 bytes) because the counted build allocates nothing.
 	const small = 36
 	leaf.sizes = [2]int{small, small * growthStep}
-	// Go 1.27.3 reading.
 	leaf.reading = countedReading{past: 4.714285714285714, most: 5.527777777777778, scanMost: 0.9444444444444444, pastMost: 18.857142857142858, bytesPastMost: 3.8095238095238093, targetC: 0.5, bytesTargetC: 0.5}
 	leaf.prepare = func(t *testing.T, size int) (int, int, func() countedResult) {
 		body := commentsAgainstEachOther(size)

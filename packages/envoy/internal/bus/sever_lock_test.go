@@ -57,9 +57,6 @@ func TestASeverDoesNotWaitForACallerHoldingTheClientsLock(t *testing.T) {
 					_ = client.ResendRefusedCore()
 					close(read)
 				}()
-				// The read holds the client's lock while it waits for nats.go's. The row polls until
-				// the lock stays taken across three polls, which no caller that holds it only briefly
-				// does, so Sever runs once the read holds it.
 				taken := 0
 				testwait.UntilPolling(t, 5*time.Millisecond, "the read holding the client's lock (the last read is across how many polls in a row it was taken)", func() (int, bool) {
 					select {
@@ -81,8 +78,6 @@ func TestASeverDoesNotWaitForACallerHoldingTheClientsLock(t *testing.T) {
 				client.Sever()
 				close(severed)
 			}()
-			// A Sever that waits for the client's lock waits until the write is thawed, which only
-			// the test's end does (HoldStalledWrite's cleanup), so the wait names it.
 			testwait.Receive(t, "Sever to return while the write holds nats.go's lock", severed)
 			thaw()
 			testwait.Until(t, "the client's connection of its own after the sever", func() (bool, bool) {
@@ -163,7 +158,5 @@ func TestASeverableDialerKeepsNoSocketItsConnectionDropped(t *testing.T) {
 		}
 		return ended, all
 	})
-	// The connection keeps its dialer for its whole life (nats.Options.CustomDialer), so the row
-	// keeps it too: a dialer the collector frees takes everything it holds with it.
 	runtime.KeepAlive(dialer)
 }

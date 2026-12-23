@@ -71,8 +71,6 @@ func TestEachIncompleteLineNamesItsCureAndTheBackfillCuresAnUnscopedNode(t *test
 	if err != nil || !held || node.Project != "CURE" {
 		t.Errorf("after the backfill the node of CURE-1 is %+v (held %t, %v), want it in project CURE", node, held, err)
 	}
-	// The node was live and its row's own: the backfill states its project and nothing else, so
-	// its state history is the one live statement it was written with.
 	history, err := graphstore.History(ctx, database.Pool, graphstore.KindIssue, "CURE-1", graphstore.AttributeState)
 	if err != nil || len(history) != 1 || history[0].ToID != graphstore.StateLive {
 		t.Errorf("after the backfill the state history of CURE-1 is %+v, %v; want its one live statement", history, err)

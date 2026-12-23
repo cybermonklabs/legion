@@ -42,8 +42,6 @@ const (
 // second the backup began, then .tar.
 const BackupObjectPattern = `[0-9]{8}T[0-9]{6}Z\.tar`
 
-// backupScript is BackupScript's text, in Go source rather than in a file beside it: the images
-// that build this package copy its Go files alone.
 const backupScript = `#!/usr/bin/env bash
 # The event store's scheduled backup, which the backup job runs on the server's own image. It
 # writes one backup, of the database events and of the roles Legion's migrations made, as one tar
@@ -148,7 +146,6 @@ func BackupScript() string {
 	return backupScript
 }
 
-// backupEndpointXML is ConfigDir's BackupFile.
 var backupEndpointXML = template.Must(template.New(BackupFile).Parse(`<!--
   The backups' endpoint: the one storage endpoint a query of this server signs with the server's
   own credential, and only for a login whose profile allows it, which legion_backup's does.
@@ -175,7 +172,6 @@ func BackupEndpointXML(url, signing string) string {
 	return out.String()
 }
 
-// backupUsersXML is UsersDir's BackupFile.
 var backupUsersXML = template.Must(template.New(BackupFile).Parse(`<!--
   The backup job's login. It may back up the database {{.Database}} and the roles Legion's
   migrations made, which a restore needs beside the tables, and write under the backups' prefix

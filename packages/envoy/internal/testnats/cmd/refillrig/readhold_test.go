@@ -26,29 +26,20 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// readholdBucket is the bucket a relay test watches. Its arm files name it sessions, as the script
-// names the listener's session bucket.
 const readholdBucket = "readhold"
 
-// readholdRig is a relay (serveReadhold) in the test's process, on a loopback port of its own, in
-// front of the package's shared NATS server, and a bucket of the test's on that server.
 type readholdRig struct {
-	t       *testing.T
-	control string
-	logPath string
-	// direct is a connection to the server itself; relayed is the server's URL through the relay.
-	direct  *natsgo.Conn
-	relayed string
-	stream  string
-	// values and revisions are what each key of the bucket was written with.
+	t         *testing.T
+	control   string
+	logPath   string
+	direct    *natsgo.Conn
+	relayed   string
+	stream    string
 	values    map[string][]byte
 	revisions map[string]uint64
-	// read is the index of the first log line next has not returned or passed over.
-	read int
+	read      int
 }
 
-// startReadhold writes keys keys of size bytes each into the test's bucket and serves a relay in
-// front of the server, whose hold releases by itself after limit, until the test ends.
 func startReadhold(t *testing.T, limit time.Duration, keys, size int) *readholdRig {
 	t.Helper()
 	uri := testnats.URL(t)
@@ -116,7 +107,6 @@ func startReadhold(t *testing.T, limit time.Duration, keys, size int) *readholdR
 	return rig
 }
 
-// arm moves an arm file naming phase and bucket into the control directory, as the script does.
 func (r *readholdRig) arm(phase, bucket string) {
 	r.t.Helper()
 	data, err := json.Marshal(map[string]string{"phase": phase, "bucket": bucket})
@@ -132,7 +122,6 @@ func (r *readholdRig) arm(phase, bucket string) {
 	}
 }
 
-// release creates the release file, as the script does once a poll has observed the read.
 func (r *readholdRig) release() {
 	r.t.Helper()
 	if err := os.WriteFile(filepath.Join(r.control, "release"), nil, 0o600); err != nil {
@@ -140,7 +129,6 @@ func (r *readholdRig) release() {
 	}
 }
 
-// lines reads the relay's whole log, as the judge reads it (readHolds).
 func (r *readholdRig) lines() []holdEntry {
 	r.t.Helper()
 	lines, err := readHolds(r.logPath, 0)
@@ -150,8 +138,6 @@ func (r *readholdRig) lines() []holdEntry {
 	return lines
 }
 
-// next waits for the first log line after the last one next returned for which match holds, and
-// returns it; the lines it passes over no later next reads.
 func (r *readholdRig) next(what string, match func(holdEntry) bool) holdEntry {
 	r.t.Helper()
 	lines := testwait.Until(r.t, what, func() ([]holdEntry, bool) {
@@ -163,7 +149,6 @@ func (r *readholdRig) next(what string, match func(holdEntry) bool) holdEntry {
 	return lines[at]
 }
 
-// before counts the bucket's keys written before stream sequence seq.
 func (r *readholdRig) before(seq uint64) int {
 	count := 0
 	for _, revision := range r.revisions {
@@ -174,7 +159,6 @@ func (r *readholdRig) before(seq uint64) int {
 	return count
 }
 
-// lastRevision is the stream sequence of the bucket's last write.
 func (r *readholdRig) lastRevision() uint64 {
 	var last uint64
 	for _, revision := range r.revisions {
@@ -183,9 +167,6 @@ func (r *readholdRig) lastRevision() uint64 {
 	return last
 }
 
-// watch starts a watch of the last value of each key of the bucket on conn, with opts, as the
-// listener's bus starts one (bus.KeyValue.WatchKeys: nats.go's KV watch, on an ordered push
-// consumer), stopped when the test ends.
 func (r *readholdRig) watch(conn *natsgo.Conn, opts ...jetstream.WatchOpt) jetstream.KeyWatcher {
 	r.t.Helper()
 	js, err := jetstream.New(conn, testnats.RequestTimeout(r.t))
@@ -204,9 +185,6 @@ func (r *readholdRig) watch(conn *natsgo.Conn, opts ...jetstream.WatchOpt) jetst
 	return watcher
 }
 
-// requireEachKeyOnce fails unless entries are every key of the bucket once, in increasing revision,
-// each at the revision it was written at and, unless headersOnly, with its value: a headers-only
-// watch delivers none.
 func (r *readholdRig) requireEachKeyOnce(what string, entries []jetstream.KeyValueEntry, headersOnly bool) {
 	r.t.Helper()
 	seen := map[string]bool{}
@@ -229,8 +207,6 @@ func (r *readholdRig) requireEachKeyOnce(what string, entries []jetstream.KeyVal
 	}
 }
 
-// requireAgainOrNothing fails if w holds anything but keys of the bucket with their values, or if
-// it has closed, which nats.go does to a watch it cannot go on with, unless the test stopped it.
 func (r *readholdRig) requireAgainOrNothing(what string, w jetstream.KeyWatcher, stopped bool) {
 	r.t.Helper()
 	for {
@@ -250,7 +226,6 @@ func (r *readholdRig) requireAgainOrNothing(what string, w jetstream.KeyWatcher,
 	}
 }
 
-// readholdEntries reads n records of w, failing at its nil marker or its close.
 func readholdEntries(t *testing.T, what string, w jetstream.KeyWatcher, n int) []jetstream.KeyValueEntry {
 	t.Helper()
 	entries := make([]jetstream.KeyValueEntry, 0, n)
@@ -264,9 +239,6 @@ func readholdEntries(t *testing.T, what string, w jetstream.KeyWatcher, n int) [
 	return entries
 }
 
-// readholdRest reads the records of w up to its nil marker, the end of its initial values, failing
-// at its close: a closed channel reads as nil too, so the nil read is the marker only where the
-// channel is still open behind it.
 func readholdRest(t *testing.T, what string, w jetstream.KeyWatcher) []jetstream.KeyValueEntry {
 	t.Helper()
 	var entries []jetstream.KeyValueEntry
@@ -288,7 +260,6 @@ func readholdRest(t *testing.T, what string, w jetstream.KeyWatcher) []jetstream
 	}
 }
 
-// isEvent matches the log lines of event.
 func isEvent(event string) func(holdEntry) bool {
 	return func(e holdEntry) bool { return e.Event == event }
 }
@@ -521,8 +492,6 @@ func TestReadholdRefusesABucketItDoesNotKnow(t *testing.T) {
 	}
 }
 
-// lateHold is a relay holding one read, under a limit, since began, with its release file in place,
-// and the log its release line goes to.
 func lateHold(t *testing.T, limit time.Duration, began time.Time) (*readholdRelay, *heldRead, *bytes.Buffer) {
 	t.Helper()
 	control := t.TempDir()
@@ -537,8 +506,6 @@ func lateHold(t *testing.T, limit time.Duration, began time.Time) (*readholdRela
 	return relay, held, log
 }
 
-// wantLimited fails t unless log holds one release line with cause limit and a hold of limit or
-// longer.
 func wantLimited(t *testing.T, log *bytes.Buffer, limit time.Duration) {
 	t.Helper()
 	var release holdEntry
@@ -588,8 +555,6 @@ func TestReadholdTimesAReleaseOnceItHoldsTheConnection(t *testing.T) {
 	wantLimited(t, log, limit)
 }
 
-// releaseOrderWriter is a client connection that, at its first write, reads whether the relay has
-// logged the release and removed the release file by then.
 type releaseOrderWriter struct {
 	log     *bytes.Buffer
 	release string

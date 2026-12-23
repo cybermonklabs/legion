@@ -20,15 +20,10 @@ import (
 // mutex, releases it, and then calls Wait: Close under the mutex would wait for workers that
 // cannot end until it is released.
 type Work struct {
-	mu sync.Mutex
-	// stopped is set by Stop: every later Begin is refused.
+	mu      sync.Mutex
 	stopped bool
-	// running is how many units of work have begun and not yet ended.
 	running int
-	// idle is the channel a waiter blocks on while work runs: made by the first waiter of a run of
-	// work (busy), so work no one waits for makes none, and closed and dropped when running falls
-	// to zero.
-	idle chan struct{}
+	idle    chan struct{}
 }
 
 // Begin counts n units of work as running, all or none, and answers true; once Stop has run it
@@ -41,7 +36,6 @@ func (w *Work) Begin(n int) bool {
 	return w.beginLocked(n)
 }
 
-// beginLocked is Begin's step; the caller holds w.mu.
 func (w *Work) beginLocked(n int) bool {
 	if n < 0 {
 		panic("duty: Work.Begin of a negative count")
@@ -62,7 +56,6 @@ func (w *Work) Done() {
 	w.doneLocked()
 }
 
-// doneLocked is Done's step; the caller holds w.mu.
 func (w *Work) doneLocked() {
 	if w.running == 0 {
 		panic("duty: Work.Done with no work running")
@@ -113,8 +106,6 @@ func (w *Work) WaitContext(ctx context.Context) error {
 	return nil
 }
 
-// busy is the channel that closes once no work runs, or nil when none runs now. It makes the
-// channel when the run of work has none yet.
 func (w *Work) busy() <-chan struct{} {
 	w.mu.Lock()
 	defer w.mu.Unlock()

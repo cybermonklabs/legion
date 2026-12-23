@@ -23,9 +23,6 @@ const (
 	kubeconfig    = "apiVersion: v1\nkind: Config\n"
 )
 
-// clusteredArgs are a clustered hub serving exampleArgs' users and session user, with a tailnet
-// entry whose listener takes the machine id envoy-hub by default, as the VM hub's listener named
-// envoy-hub does, on placeholders.
 func clusteredArgs() *gcp.ClusteredNatsHubArgs {
 	return &gcp.ClusteredNatsHubArgs{
 		Kubeconfig:       pulumi.String(kubeconfig),
@@ -51,15 +48,11 @@ func clusteredArgs() *gcp.ClusteredNatsHubArgs {
 	}
 }
 
-// withoutTailnet is args with no tailnet entry, and so no tailnetAuthKey.
 func withoutTailnet(args *gcp.ClusteredNatsHubArgs) *gcp.ClusteredNatsHubArgs {
 	args.Tailnet, args.TailnetAuthKey = nil, nil
 	return args
 }
 
-// runClustered constructs a clustered hub named name from args under the mocks, and returns what
-// they saw and the run's error. check, when not nil, runs on the constructed hub inside the
-// program.
 func runClustered(t *testing.T, name string, args *gcp.ClusteredNatsHubArgs, check func(*gcp.ClusteredNatsHub)) (*pulumitest.Mocks, error) {
 	t.Helper()
 	m := newMocks()
@@ -76,7 +69,6 @@ func runClustered(t *testing.T, name string, args *gcp.ClusteredNatsHubArgs, che
 	return m, err
 }
 
-// awaitAny returns the value o resolves to, nil for an output resolved to nothing.
 func awaitAny(t *testing.T, o pulumi.Output) any {
 	t.Helper()
 	out, err := internals.UnsafeAwaitOutput(t.Context(), o)
@@ -244,8 +236,6 @@ func TestClusteredNatsHubSizingDefaults(t *testing.T) {
 		[]any{s.DiskSizeGb, s.MaxFileStoreGb, s.NatsCPU, s.NatsMemory, s.StorageClassName, s.PriorityClassName})
 }
 
-// infra546StreamMaxBytes is INFRA-546's ENVOY_STREAM_MAX_BYTES, 41 GiB (sjawhar/legion#2362,
-// "Sizing of ENVOY_STREAM_MAX_BYTES").
 const infra546StreamMaxBytes = 44023414784
 
 // streamMaxBytes = L sizes the hub from INFRA-546's measurement: JetStream's file store holds S =
@@ -264,15 +254,7 @@ func TestClusteredNatsHubSizingFollowsStreamMaxBytes(t *testing.T) {
 		disk, store    int
 		memory         string
 	}{
-		// The plan's worked example. L = 19.3 GiB / 1.1, rounded down to 18,839,288,366 B, gives S
-		// = (1.1 × L + 1 GiB) / 1 GiB = 20.3 GiB (a hair below), so maxFileStoreGb ⌈20.3⌉ = 21 and
-		// diskSizeGb ⌈21 / 0.9⌉ = ⌈23.3⌉ = 24. F = (L × 809 / 1682300 ≈ 9.06 M messages × 172.9 B
-		// ≈ 1.46 GiB + 0.036 GiB idle) / 0.8 ≈ 1.87 GiB, so natsMemory stays at its 2Gi floor.
 		{"S = 20.3 GiB", 18839288366, nil, 24, 21, "2Gi"},
-		// INFRA-546's limit, 41 GiB: S = 1.1 × 41 + 1 = 46.1 GiB, so maxFileStoreGb 47 and
-		// diskSizeGb ⌈47 / 0.9⌉ = ⌈52.2⌉ = 53. The message count at the limit is 44023414784 × 809 /
-		// 1682300 ≈ 21.17 M; × 172.9 B ≈ 3.41 GiB; + 0.036 GiB idle; / 0.8 ≈ 4.31 GiB (4409.4 MiB),
-		// so natsMemory 5Gi.
 		{"INFRA-546's limit", infra546StreamMaxBytes, nil, 53, 47, "5Gi"},
 		{"an explicit store at ⌈S⌉", infra546StreamMaxBytes, func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(47) }, 53, 47, "5Gi"},
 		{"an explicit store above S sizes the volume", infra546StreamMaxBytes, func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(50) }, 56, 50, "5Gi"},
@@ -441,7 +423,6 @@ func TestClusteredNatsHubRefusesASeedInTheComponentName(t *testing.T) {
 		{"a seed split by a hyphen", splitSeed(seed, "-")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			// An invalid input beside it shows the name's refusal comes first.
 			args := clusteredArgs()
 			args.Name = "Invalid"
 			m, err := runClustered(t, row.hub, args, nil)

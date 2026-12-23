@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
-// fixtureFile is testdata/dora-fixture.json: the prototype's web/fixtures/dataset.json with its
-// names replaced, carrying two expectation sets per PR and run. expected.prototype is the deploy
-// the prototype's fixture states (its own dora.test.ts inputs); expected.stored is the deploy the
-// prototype's containment derives from the fixture's runs, the first created after the merge,
-// which is the deploy whose commit holds the merge on the fixture's linear history and so the one
-// Dispatch's attribution stores (delivery's pull_request_deploys).
 type fixtureFile struct {
 	Window struct {
 		From time.Time `json:"from"`
@@ -53,9 +47,6 @@ type fixtureDeploy struct {
 	DeployedAt *time.Time `json:"deployed_at"`
 }
 
-// fixtureFlags are the prototype fixture's four failed-change flags (web/fixtures/dataset.json
-// "flags"), names replaced as the fixture's are. The fixture file carries none, since slice 2
-// stores no flags (decision 1); these prove the change-failure formulas on the prototype's inputs.
 var fixtureFlags = []Flag{
 	{Broken: "acme/widgets#101", Fix: "acme/widgets#102", Kind: "fix", State: "confirmed"},
 	{Broken: "acme/widgets#104", Fix: "acme/widgets#105", Kind: "revert", State: "confirmed"},
@@ -76,17 +67,10 @@ func readFixture(t *testing.T) fixtureFile {
 	return fixture
 }
 
-// loadFixture builds Compute's inputs from the fixture as the prototype's own dora.test.ts reads
-// it: each PR's deploy as the fixture states it, every deployed PR lead-timed, since the prototype
-// times each one, and each run's ShippedPRs from expected_prs.
 func loadFixture(t *testing.T) ([]PR, []Run, Window) {
 	return buildFixture(t, false)
 }
 
-// storedFixture builds the same inputs with each PR's deploy as containment derives it from the
-// fixture's runs (expected.stored, expected_prs_stored): the numbers Task 3's API test reads back
-// from Postgres, where a PR merged before the fixture's first deploy, the first production apply,
-// is shipped by it but counts no lead time to production (PR.LeadTimed).
 func storedFixture(t *testing.T) ([]PR, []Run, Window) {
 	return buildFixture(t, true)
 }
@@ -189,12 +173,6 @@ func assertDay(t *testing.T, point DailyPoint, deploys, concluded, reached, canc
 	}
 	assertOptional(t, point.Day+".run_success_rate", point.RunSuccessRate, rate)
 }
-
-// Expected values below are the prototype's own computeDora output on the same fixture:
-//
-//	cd ~/proto/delivery-timeline/web && bun /tmp/plan567s23/dump-dora.ts
-//
-// and its web/src/lib/dora.test.ts asserts the same numbers (`bun test src/lib/dora.test.ts`).
 
 func TestComputeMatchesThePrototypeOnItsFixture(t *testing.T) {
 	prs, runs, window := loadFixture(t)
@@ -335,8 +313,6 @@ func TestACancelledRunWhoseProductionJobSucceededIsADeployButNotARunSuccess(t *t
 	assertDay(t, dayOf(t, result.Daily, "2026-09-20"), 1, 0, 0, 1, nil)
 }
 
-// windowed narrows the fixture to a window as the store's queries do: runs started in [From, To)
-// and PRs merged in it. Compute filters nothing itself.
 func windowed(prs []PR, runs []Run, window Window) ([]PR, []Run) {
 	var keptPRs []PR
 	for _, pr := range prs {
@@ -449,8 +425,6 @@ func assertStatus(t *testing.T, got, want Status) {
 	}
 }
 
-// atTargets is the fixture's result with every KPI set exactly to its target value
-// (dora.test.ts:193-219).
 func atTargets(base Result) Result {
 	result := base
 	result.DeployFrequency.PerDay = DefaultTargets.DeploysPerDay

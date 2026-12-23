@@ -39,9 +39,9 @@ func TestWindowIssueFromExternalLink(t *testing.T) {
 	type link struct{ issue, url string }
 	for _, row := range []struct {
 		name       string
-		attributed string // Q's issue as its attribution's read left it, "" for none
-		links      []link // in the order they are stored
-		unread     bool   // no read has decided Q's attribution
+		attributed string
+		links      []link
+		unread     bool
 		rank       string
 		want       map[string]string
 	}{
@@ -92,8 +92,6 @@ func TestWindowIssueFromExternalLink(t *testing.T) {
 			}
 			requireVerdicts(t, step, windowVerdictsBy(t, ctx, pool, a), want)
 		}
-		// refresh runs the window's refresh, whose read of #20 answers the link change it owes: no
-		// issue of acme/widgets links #20, so its attribution names none.
 		refresh := func(step string) {
 			t.Helper()
 			if err := r.Refresh(ctx); err != nil {
@@ -107,8 +105,6 @@ func TestWindowIssueFromExternalLink(t *testing.T) {
 		require("before the link", "no issue", pFirst)
 
 		linkPull(t, ctx, pool, "GDGT-1", qURL)
-		// A head write that stamps the row read leaves the read the link owes owed
-		// (TestAHeadWriteBetweenALinkAndItsReadLeavesTheReadOwed).
 		seedReadHead(t, ctx, pool, "acme/widgets", 20, "open", "")
 		if got := headIssue(readHead(t, ctx, pool, "acme/widgets", 20)); got != "no issue, read" || !linkReadOwed(t, ctx, pool, "acme/widgets", 20) {
 			t.Fatalf("setup: #20 after the link and a head write = %s, want no issue, read, with its link's read owed", got)
@@ -343,10 +339,6 @@ func TestMergeBotSnapshotKeepsAClaimAnEventPublishedDuringAFailedRead(t *testing
 	t.Fatalf("#%d is missing from the snapshot", number)
 }
 
-// seedIssueLinkWindow writes the window of TestWindowIssueFromExternalLink: acme/widgets read just
-// now; LINK-1 to LINK-3 of acme/widgets at board ranks 0010 to 0030, and GDGT-1 at 0010 and GDGT-2
-// at 0030 of acme/gadgets; #30, crediting LINK-2, and #20, crediting attributed ("" for nobody),
-// both ready, as a read left their head rows.
 func seedIssueLinkWindow(t *testing.T, ctx context.Context, pool *store.Pool, attributed string) {
 	t.Helper()
 	seedWindowRepository(t, ctx, pool)
@@ -360,8 +352,6 @@ func seedIssueLinkWindow(t *testing.T, ctx context.Context, pool *store.Pool, at
 	seedReadyPull(t, ctx, pool, 30, "LINK-2")
 }
 
-// windowRankBy is how the snapshot a loads ranks pull request number of acme/widgets: by the issue
-// it names, "no issue", or "not read".
 func windowRankBy(t *testing.T, ctx context.Context, pool *store.Pool, a *Attributor, number int) string {
 	t.Helper()
 	s, err := a.LoadWindowSnapshot(ctx, pool, "acme/widgets", windowSnapshotNow(t, ctx, pool))

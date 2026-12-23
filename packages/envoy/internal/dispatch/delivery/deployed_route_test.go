@@ -1,7 +1,5 @@
 package delivery
 
-// The issue.deployed event (deployed.go) of a pull request whose attributed deploy has no run.
-
 import (
 	"fmt"
 	"reflect"

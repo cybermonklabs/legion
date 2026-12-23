@@ -69,7 +69,6 @@ func (p *recPub) setErr(err error) {
 	p.err = err
 }
 
-// waitCacheChecks polls the WatchAll cache until the commit shows n checks.
 func waitCacheChecks(t *testing.T, s *Store, owner, repo, number, sha string, n int) {
 	t.Helper()
 	key := Key(owner, repo, number, sha)
@@ -98,8 +97,6 @@ func waitCacheSuites(t *testing.T, s *Store, owner, repo, number, sha string, n 
 	})
 }
 
-// waitCacheStateMissing polls the cache until it holds no row of the commit's record: an eviction
-// of the row itself, not a row whose revision the bucket has replaced (List).
 func waitCacheStateMissing(t *testing.T, s *Store, owner, repo, number, sha string) {
 	t.Helper()
 	key := Key(owner, repo, number, sha)
@@ -109,8 +106,6 @@ func waitCacheStateMissing(t *testing.T, s *Store, owner, repo, number, sha stri
 	})
 }
 
-// setLastEventAt writes at as the last event of the commit's record, through the bucket's jetstream
-// handle, whose calls take the test's deadline as their context, and waits until the cache holds it.
 func setLastEventAt(t *testing.T, store *Store, owner, repo, number, sha string, at int64) {
 	t.Helper()
 	key := Key(owner, repo, number, sha)
@@ -145,8 +140,6 @@ func setLastEventAt(t *testing.T, store *Store, owner, repo, number, sha string,
 	})
 }
 
-// setClaim writes claim as the commit's record's claim, through the bucket's jetstream handle,
-// whose calls take the test's deadline as their context, and waits until the cache holds it.
 func setClaim(t *testing.T, store *Store, owner, repo, number, sha string, claim *SettlementClaim) {
 	t.Helper()
 	key := Key(owner, repo, number, sha)
@@ -408,7 +401,6 @@ func TestSummaryTickCarriesGenerationAcrossResettlements(t *testing.T) {
 				t.Fatalf("settlement count = %d, want 2", got)
 			}
 
-			// Generation stays a pointer so an omitted field is caught, not read as zero.
 			type payload struct {
 				CheckRuns            []CheckRunRef `json:"check_runs"`
 				Generation           *uint64       `json:"generation"`
@@ -582,8 +574,6 @@ func TestSummaryTickAcceptsNewerRunFromEarlierSuite(t *testing.T) {
 		t.Fatalf("suite B settlement = %+v, want green latest run 201", second)
 	}
 
-	// This run belongs to the earlier suite A. Its newer GitHub check-run id
-	// still replaces suite B's current test run because checks are keyed by name.
 	if err := recordCheck(store, owner, repo, number, sha, "test", "300", "https://example.test/300", "queued", "", ""); err != nil {
 		t.Fatalf("record suite A rerun: %v", err)
 	}
@@ -810,8 +800,6 @@ func TestSummaryTickConcurrentExactlyOnce(t *testing.T) {
 		defer close(secondDone)
 		runSummaryTick(replicaB, pub, time.Second, logging.New("replica-b"))
 	}()
-	// The second replica either returns, having observed the first's durable claim, or reaches
-	// publish, where it reports on entered and then blocks until release.
 	outcome := make(chan bool, 1)
 	go func() {
 		select {
@@ -874,8 +862,6 @@ func TestSummaryTickRefusesReclaimedClaimWhoseSnapshotWasReplaced(t *testing.T) 
 			if got != key || aClaimed {
 				return
 			}
-			// Replica A's first write of the record in this tick is its claim; it verifies the claim
-			// from the stream's leader next (ClaimStillHeld), so it waits here, between the two.
 			aClaimed = true
 			close(aReady)
 			<-releaseA
@@ -1248,8 +1234,6 @@ func TestSummaryTickWaitsForQuietChangedTerminalObservation(t *testing.T) {
 	if err := recordCheck(store, owner, repo, number, sha, "build", "813", "https://example.test/813-rerendered", "completed", "success", "2026-09-07T03:00:00Z"); err != nil {
 		t.Fatalf("record changed terminal check: %v", err)
 	}
-	// The pass before the debounce judges the re-armed record, unsettled and stamped at the fake's
-	// moment, so it is the debounce alone that holds it.
 	waitCached(t, store, Key(owner, repo, number, sha), func(st State) bool {
 		return st.Checks["build"].URL == "https://example.test/813-rerendered" && !st.SettledEmitted
 	})
@@ -1269,10 +1253,6 @@ func TestSummaryTickWaitsForQuietChangedTerminalObservation(t *testing.T) {
 }
 
 func TestSummaryTickPublishesLegacyResettledRecordWithoutTimestamps(t *testing.T) {
-	// A record written by a deployed listener carries no check timestamps at all;
-	// its attempt set is the settlement identity, so it settles like any other
-	// record a head-gated listener left inside the handover grace. Its last event is the moment
-	// the store's fake stands at, which the pass runs at.
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()

@@ -7,12 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// duty's tests live in package duty_test, because internal/dispatch/store imports duty - it gives
-// the migration lock's key back through FreeSessionLock - and those tests open a database through
-// store and storetest, which an in-package test could no longer do without an import cycle. The
-// names below are what they reach for across that boundary, and nothing more: they are part of no
-// package's surface but the test binary's.
-
 const (
 	// LeaseNamespace, TakeLease and FreeLease let a test hold and give back a loop's lease the
 	// way Exclusive does, from a session of its own.

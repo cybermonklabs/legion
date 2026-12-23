@@ -1,11 +1,4 @@
 # shellcheck shell=bash
-# packages/envoy/scripts/lib/daemon-release-gate-cases-daemons.sh
-#
-# The scenarios of the gate's daemon leg, the mode no flag names: the image that runs each Legion
-# daemon, read from the deployment's Legion projects, and the verdict each read gives.
-# daemon-release-gate.test.sh runs this file in a process of its own
-# (lib/daemon-release-gate-group.sh, which sources the harness and the client fixtures first); it
-# is not run on its own.
 # shellcheck disable=SC2154 # every variable read here is set by the harness or the group runner
 
 readonly fleet="    - key: SMOKE
@@ -63,12 +56,6 @@ check "exits 3" "$(is "$status" 3)"
 check "refuses UNKNOWN naming the pin and the missing label" "$(has_line "UNKNOWN: LINUX: ${worker_a} names no org.opencontainers.image.revision label")"
 check "the verdict is UNKNOWN, never GATE OPEN" "$(last_line_is "UNKNOWN")"
 
-# The compare call takes any ref GitHub resolves, so a revision label that names a branch or a tag
-# (`main`) would compare as wherever that ref points today, not as the commit the image was built
-# from. The gate compares a revision only when it is 7 to 40 lowercase hex digits.
-#
-# Negative control, run when this was written: drop the commit-id check from judge; the rows below
-# that expect `which is no commit id` print `PASS` instead, with a compare call for the label.
 echo "case: a daemon image whose revision label is no commit id"
 new_case revision-not-commit
 legion_stack "$fleet"
@@ -122,13 +109,6 @@ run_gate -- "$commit"
 check "exits 3" "$(is "$status" 3)"
 check "refuses UNKNOWN naming the entry" "$(has_line "UNKNOWN: LINUX runs a daemon and names neither daemonImage nor image")"
 
-# The deployment's legion/host.go: an entry at `runtime: tmux` runs its daemon on the project's host VM
-# from host.legionWorker's legion (checkHost refuses daemonImage, replicas and daemon on it), so its
-# `image` says nothing about the daemon. The gate reads no image for it: it is UNKNOWN by name. So is
-# a runtime the gate does not know; an entry that names `runtime: kubernetes` is read as before.
-#
-# Negative control, run when this was written: drop the runtime branch from daemon_pins; the rows
-# below that expect the runtime's UNKNOWN line print `PASS` for the entry's image instead.
 readonly worker_tmux="ghcr.io/cybermonklabs/legion-worker@sha256:6666"
 readonly worker_host="ghcr.io/cybermonklabs/legion-worker@sha256:7777"
 echo "case: an entry on runtime tmux runs its daemon on a host, not from its image"
@@ -192,7 +172,6 @@ run_gate -- "main"
 check "exits 2" "$(is "$status" 2)"
 check "says what it takes" "$(grep -qF "usage: daemon-release-gate.sh --deployment <owner/repo> [--listeners | --clients [--dotfiles <dir>]] <commit>" "$err" && echo true || echo false)"
 
-# The deployment repository is the operator's to name, never a name the gate compiles in.
 echo "case: no --deployment"
 new_case no-deployment
 legion_stack "$fleet"
@@ -239,8 +218,6 @@ check "reads the deployment it names" \
   "$(grep -qF "gh api repos/${deployment}/contents/legion/Pulumi.prod.yaml" "$calls" && echo true || echo false)"
 check "the verdict is GATE OPEN" "$(last_line_is "GATE OPEN")"
 
-# Each stack's config keys are under the name its own Pulumi.yaml declares: the gate reads that name
-# and never guesses one. A stack whose Pulumi.yaml is missing or declares no name is UNKNOWN, by name.
 echo "case: the projects list is read under the name legion/Pulumi.yaml declares"
 new_case project-name
 project legion example-other-legion
@@ -277,9 +254,6 @@ check "refuses UNKNOWN naming both places it looked" \
   "$(has_line "UNKNOWN: ${deployment} declares no project: legion/projects/ does not exist, and legion/Pulumi.prod.yaml holds no ${legion_project}:projects list")"
 check "the verdict is UNKNOWN, never GATE OPEN" "$(last_line_is "UNKNOWN")"
 
-# Production keeps one file per project in legion/projects/ (<nn>-<KEY>.yaml, one mapping each,
-# read in file-name order) and no projects list in legion/Pulumi.prod.yaml. A gate that read only
-# the list would say UNKNOWN about every deployment of that shape.
 echo "case: legion/projects/ holds the projects and legion/Pulumi.prod.yaml no list (production)"
 new_case production-shape
 legion_settings
@@ -298,8 +272,6 @@ check "skips QUIET by name" "$(has_line "SKIPPED: QUIET runs no daemon (daemon: 
 check "lists the directory in the named deployment" \
   "$(grep -qF "gh api repos/${deployment}/contents/legion/projects --jq" "$calls" && echo true || echo false)"
 
-# The deployment's legion program reads legion/projects/ alone once the directory exists: a list
-# left in legion/Pulumi.prod.yaml then names pins no daemon runs, so the gate reads it no more.
 echo "case: a deployment with legion/projects/ is read from its files alone, a leftover list unread"
 new_case both-shapes
 legion_stack "    - key: LINUX
@@ -368,8 +340,6 @@ check "refuses UNKNOWN naming the listing and GitHub's answer" \
 check "reads no image" "$(lacks "docker" "$calls")"
 check "the verdict is UNKNOWN, never GATE OPEN" "$(last_line_is "UNKNOWN")"
 
-# A failed listing is never read as a missing directory: with a list left in legion/Pulumi.prod.yaml,
-# a gate that took the 500 for a 404 would read that list and judge pins no daemon runs.
 echo "case: legion/projects/ cannot be listed, with a list left in legion/Pulumi.prod.yaml"
 new_case project-listing-down-leftover
 legion_stack "$fleet"
@@ -385,9 +355,6 @@ check "refuses UNKNOWN naming the listing and GitHub's answer" \
 check "never reads the leftover list's pins" "$(lacks "docker" "$calls")"
 check "the verdict is UNKNOWN, never GATE OPEN" "$(last_line_is "UNKNOWN")"
 
-# A failed listing whose words quote a 404 is no missing directory either: only gh's own last line
-# for a 404 (`gh: <message> (HTTP 404)`) is one, so a 502 that quotes an upstream's 404 is refused,
-# as the 500 above is, and the leftover list is never read.
 echo "case: legion/projects/ cannot be listed, the refusal quoting an HTTP 404 it is not"
 new_case project-listing-quotes-404
 legion_stack "$fleet"

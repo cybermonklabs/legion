@@ -28,7 +28,7 @@ var Settings = []Setting{"priority_first", BoardRankAlone, "one_board_order"}
 // issue's board rank nor, for a rank the issue lends, the issue.
 type Base struct {
 	Issue, Project string
-	Board          string // The board rank. The smaller in byte order is higher.
+	Board          string
 	CreatedAt      time.Time
 	Private        bool
 }

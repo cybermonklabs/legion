@@ -92,8 +92,6 @@ func withFleet(env map[string]string) map[string]string {
 	env["BROKER_GOOGLE_OIDC_AUDIENCE"] = varGoogleAud
 	env["BROKER_VM_SERVICES"] = varFleet + "=" + varFleetAccount
 	env["BROKER_API_ACCOUNTS"] = "listener=google:" + varFleetAccount
-	// An account is pinned to a Compute Engine project and an instance-name pattern together or
-	// to neither, so a row that sets one sets both.
 	if env["BROKER_VM_PROJECTS"] != "" || env["BROKER_VM_INSTANCES"] != "" {
 		if env["BROKER_VM_PROJECTS"] == "" {
 			env["BROKER_VM_PROJECTS"] = varFleetAccount + "=example-project"
@@ -454,9 +452,6 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 					t.Errorf("the google provider's NATS audience = %q, want %q", machines.NATSAudience, varNATSGoogleAud)
 				}
 			},
-			// Load refuses the audience without the hub the auth service answers, as it does
-			// every BROKER_NATS_* setting; that a Google service needs this audience is the
-			// registry's refusal at boot (boot.Open), where the verifiers are built.
 			badWithoutNATS: true,
 			bad:            map[string]string{"BROKER_NATS_GOOGLE_AUDIENCE": varNATSGoogleAud},
 			refusal:        "a BROKER_NATS_* setting is set, and BROKER_NATS_URLS is not: the NATS auth service needs the hub it answers",
@@ -547,8 +542,6 @@ func clusterExchange(env map[string]string) map[string]string {
 }
 
 func googleAudience(env map[string]string) map[string]string {
-	// A row's own value wins: a group adds what the row needs before the broker reads its
-	// setting, and never changes the setting the row is about.
 	fill(env, "BROKER_GOOGLE_OIDC_AUDIENCE", varGoogleAud)
 	fill(env, "BROKER_API_ACCOUNTS", "listener=google:"+varFleetAccount)
 	return env
@@ -619,10 +612,6 @@ func TestEveryRefusalPathOfAnAccountSettingReadsAsConfigDid(t *testing.T) {
 		// refusal is the whole sentence main's config.Load gave that input.
 		refusal string
 	}{
-		// A provider's own check against the broker's settings refuses before every setting the
-		// broker reads after its NATS services: a Google audience with no Google caller beside a
-		// lease out of range, and beside a BROKER_POD_OPERATORS entry of no form, is refused for
-		// the audience.
 		{
 			path:    "BROKER_GOOGLE_OIDC_AUDIENCE/no-caller-before-the-lease",
 			site:    "config.go:3733",
@@ -637,8 +626,6 @@ func TestEveryRefusalPathOfAnAccountSettingReadsAsConfigDid(t *testing.T) {
 			nats:    false,
 			refusal: "BROKER_GOOGLE_OIDC_AUDIENCE needs a Google caller: a google: entry in BROKER_API_ACCOUNTS, a VM service in BROKER_VM_SERVICES or a google: edge-listener entry in BROKER_NATS_SERVICES; with none, no Google identity token for that audience could ever be accepted",
 		},
-		// A Google service of the NATS auth service that is no edge listener is no caller of the API,
-		// so it does not count as the Google caller an audience needs.
 		{
 			path: "BROKER_GOOGLE_OIDC_AUDIENCE/a-nats-service-is-no-caller",
 			site: "config.go:3733",

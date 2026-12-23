@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// liveProcess writes the server_processes row of a server process whose embedder has identity,
-// started startedAgo before the database's now() and live, and returns its instance id. The row
-// names this build's owner lock protocol, as processes.Register writes it. Its heartbeat is
-// staged stagedAhead past the database's now(), so the registry reads the process live
-// (processes.Live) however long the test takes to reach the read, where a heartbeat stamped now()
-// lapses processes.LiveWindow later, on a clock no test moves.
 func liveProcess(t *testing.T, database *store.Store, identity string, startedAgo time.Duration) string {
 	t.Helper()
 	var id string
@@ -31,15 +25,12 @@ func liveProcess(t *testing.T, database *store.Store, identity string, startedAg
 	return id
 }
 
-// expireProcess moves the heartbeat of the process id past the registry's live window, as a
-// process that stopped without deregistering leaves it.
 func expireProcess(t *testing.T, database *store.Store, id string) {
 	t.Helper()
 	mustExec(t, database.Pool, `update server_processes set heartbeat_at = now() - make_interval(secs => $2) where instance = $1::uuid`,
 		id, (processes.LiveWindow + 5*time.Second).Seconds())
 }
 
-// activeIdentityRow is the identity embedder_active records.
 func activeIdentityRow(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var identity string
@@ -49,7 +40,6 @@ func activeIdentityRow(t *testing.T, database *store.Store) string {
 	return identity
 }
 
-// vectorsByModel counts the rows that hold a vector, by the identity that made it.
 func vectorsByModel(t *testing.T, database *store.Store) map[string]int {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select model, count(*) from embeddings where embedding is not null group by model`)
@@ -92,7 +82,6 @@ func TestOnlyTheActiveEmbedderIdentityDropsAndEmbeds(t *testing.T) {
 	if got := vectorsByModel(t, database); got[configuredIdentity] != seeded || len(got) != 1 {
 		t.Fatalf("vectors after the first process drained = %v, want %d of %q", got, seeded, configuredIdentity)
 	}
-	// One more item, pending, which the inactive process must leave for the active one.
 	seedIssue(t, database, "ACTV", "ACTV-2", "Written while both serve")
 
 	secondEmbedder := newPlaceEmbedder(foreignIdentity)
@@ -117,7 +106,6 @@ func TestOnlyTheActiveEmbedderIdentityDropsAndEmbeds(t *testing.T) {
 		t.Fatalf("active identity after the first process looked = %q, want its own %q", got, configuredIdentity)
 	}
 
-	// The other identity's process is still live (liveProcess stages its heartbeat ahead).
 	expireProcess(t, database, first)
 	cover(t, secondDeps)
 	drain(t, secondDeps)
@@ -128,8 +116,6 @@ func TestOnlyTheActiveEmbedderIdentityDropsAndEmbeds(t *testing.T) {
 		t.Fatalf("vectors once the second identity is active = %v, want %d of %q", got, seeded+1, foreignIdentity)
 	}
 
-	// The first process serves again, its heartbeat staged ahead as liveProcess stages one: the
-	// second identity is still carried, so it stays active.
 	mustExec(t, database.Pool, `update server_processes set heartbeat_at = now() + make_interval(secs => $2) where instance = $1::uuid`,
 		first, stagedAhead.Seconds())
 	firstEmbedder.calls = nil
@@ -156,9 +142,6 @@ func TestARestartKeepsItsIdentityActive(t *testing.T) {
 	liveProcess(t, database, foreignIdentity, time.Minute)
 	drain(t, Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)})
 
-	// The restart: the new process's row is written before the old one's is deleted, in one
-	// transaction here, and it starts after the other identity's process. Its heartbeat is staged
-	// ahead as liveProcess stages one, and the other process's still is.
 	mustExec(t, database.Pool, `
 		with gone as (delete from server_processes where instance = $1::uuid)
 		insert into server_processes (instance, signing_keys, schema_version, schema_creatable, embedder_identity, file_store, heartbeat_at, owner_lock_protocol)
@@ -206,8 +189,8 @@ func TestTwoCeilingsTogetherNeverPassTheLargerOne(t *testing.T) {
 	second := storetest.SecondProcess(t, database)
 	ctx := context.Background()
 	const (
-		smaller = 600  // 10 tokens a second
-		larger  = 1200 // 20 tokens a second
+		smaller = 600
+		larger  = 1200
 		tokens  = 5
 		window  = 3 * time.Second
 	)
@@ -246,7 +229,6 @@ func TestTwoCeilingsTogetherNeverPassTheLargerOne(t *testing.T) {
 			next.Sub(fake.Now()).Seconds())
 		fake.Set(next)
 	}
-	// Past the window each process stops once its wait is out, counting nothing more.
 	testwait.Until(t, "both processes to stop once the window has passed", func() ([]time.Time, bool) {
 		select {
 		case <-stopped:
@@ -265,7 +247,6 @@ func TestTwoCeilingsTogetherNeverPassTheLargerOne(t *testing.T) {
 	}
 	elapsed := window.Seconds() + drifted
 	total := taken[0] + taken[1]
-	// One reservation per process may be in flight at the window's edge.
 	if limit := float64(larger)/60*elapsed + 2*tokens; float64(total) > limit {
 		t.Errorf("the two processes took %d tokens in %.1fs (%v), want at most %.0f: the larger ceiling's %d a minute", total, elapsed, taken, limit, larger)
 	}

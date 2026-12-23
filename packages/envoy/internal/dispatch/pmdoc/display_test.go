@@ -10,7 +10,6 @@ import (
 	"testing"
 )
 
-// displayFixture is one document's display read in both modes, as testdata/display.json holds it.
 type displayFixture struct {
 	Name     string          `json:"name"`
 	Markdown string          `json:"markdown"`
@@ -18,15 +17,6 @@ type displayFixture struct {
 	Version  json.RawMessage `json:"version"`
 }
 
-// displayCorpusDocuments are the documents the display read is held to: every one of
-// testdata/corpus-display, which holds the shapes a reader must still be shown and no writer
-// stores, the documents of testdata/corpus written to carry a U+0000 (nulCorpusDocuments), five
-// documents of testdata/corpus - a list nested 33 deep, a mention, a reply quoting a block, a
-// typed block with an attribute the server owns, and typed blocks of every type - and three of
-// testdata/corpus that start with a byte order mark, which the read drops: before a checked task,
-// before front matter, and before a U+0000 and CR LF line endings. Their fixture is a golden of
-// what Go reads, not of what a browser reads: that the two agree is what the differential's
-// cross-reader gate answers, over the whole corpus (gen/differential.sh).
 func displayCorpusDocuments(t *testing.T) []string {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join("testdata", "corpus-display", "*.md"))
@@ -107,9 +97,6 @@ func TestReadForDisplayMatchesItsFixtures(t *testing.T) {
 	}
 }
 
-// displayReading is the display read of markdown in mode, encoded as a response carries it
-// (toDisplayJSON): the attributes the browser's schema supplies itself are no part of the
-// golden, and neither is a block id the markdown did not name, since the read mints none.
 func displayReading(t *testing.T, markdown string, mode DisplayMode) json.RawMessage {
 	t.Helper()
 	doc := ReadForDisplay(markdown, mode)
@@ -123,8 +110,6 @@ func displayReading(t *testing.T, markdown string, mode DisplayMode) json.RawMes
 	return encoded
 }
 
-// sameDisplayJSON compares two readings by what they hold rather than by their bytes, so the
-// golden's indentation is no part of the comparison.
 func sameDisplayJSON(t *testing.T, got, want json.RawMessage) bool {
 	t.Helper()
 	left, err := FromJSON(got)
@@ -262,10 +247,6 @@ func TestReadForDisplayEndsAnUnknownBlocksLinesAtEveryLineEnding(t *testing.T) {
 	}
 }
 
-// nulCorpusDocuments are the corpus documents written to hold a U+0000: the one main added with
-// #2507, which holds one in each place markdown can carry one, and one per attribute the display
-// read writes a value into, so the differential proves each of those seams on a document of its
-// own rather than on one document that happens to cover them all.
 var nulCorpusDocuments = []string{
 	"nul-characters",
 	"nul-in-a-directive-attribute",
@@ -324,10 +305,6 @@ func TestReadForDisplayReplacesANulAsEveryOtherReaderDoes(t *testing.T) {
 	}
 }
 
-// nulsHeld is every place in doc that holds a U+0000 - a node's text, a node's attribute and a
-// mark's attribute - each named by the node types that reach it and by the value it stands in,
-// so a failure says where the character is rather than how many there are. The attributes of one
-// node are read in name order, so two runs name the same places in the same order.
 func nulsHeld(doc *Node) []string {
 	var held []string
 	attrs := func(path string, values []attrEntry) {

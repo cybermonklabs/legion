@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// verifyRequestStored is when the bucket stored the verify request of st's head, on the server's
-// clock: the time a listing reads the request's age against (verifyEntry.created). It reads through
-// kv's jetstream handle, whose Get takes the test's deadline (testnats.Context).
 func verifyRequestStored(t *testing.T, kv bus.KeyValue, st State) time.Time {
 	t.Helper()
 	entry, err := kv.WatchHandle().Get(testnats.Context(t), verifyKey(st.Owner, st.Repo, st.Number, st.SHA))
@@ -34,7 +31,6 @@ func TestAListingForgetsARequestOlderThanTheBucketsMaxAge(t *testing.T) {
 	st := writeVerifyRequest(t, openVerifyingStore(t, conn, verifyFake()), strings.Repeat("c", 40))
 	requests := newVerifyWatch(t)
 	kv := dispatchWriter(t, conn).store.kv()
-	// The listing's clock starts at the moment the bucket stored the request.
 	stored := verifyRequestStored(t, kv, st)
 	now := stored
 	requests.now = func() time.Time { return now }

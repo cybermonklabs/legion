@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// readyPulls is #1 to #n, each ready by readyPull at one priority, so their board ranks order
-// them by number.
 func readyPulls(n int) []mergewindow.PullRequest {
 	prs := make([]mergewindow.PullRequest, n)
 	for i := range prs {
@@ -18,7 +16,6 @@ func readyPulls(n int) []mergewindow.PullRequest {
 	return prs
 }
 
-// beyondSize is a beyond_size row for each of prs from the n-th on.
 func beyondSize(prs []mergewindow.PullRequest, n int) []mergebot.LeftOut {
 	var rows []mergebot.LeftOut
 	for _, p := range prs[n:] {

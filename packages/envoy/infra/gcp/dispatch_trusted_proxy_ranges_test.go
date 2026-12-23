@@ -71,10 +71,6 @@ func TestDispatchRendersTheTrustedProxyRangesInEachMode(t *testing.T) {
 	}
 }
 
-// requireOnlyTheAppEnvDiffers holds changed to base's render but for the app's environment: the
-// same declaration, every registration but the app's Deployment carrying the same values, and that
-// Deployment's spec the same once the variables names lists are taken out of its envoy-dispatch
-// container's environment in both.
 func requireOnlyTheAppEnvDiffers(t *testing.T, base, changed *pulumitest.Mocks, names ...string) {
 	t.Helper()
 	require.Equal(t, dispatchRegistrations(base), dispatchRegistrations(changed), "the same objects are declared")
@@ -88,8 +84,6 @@ func requireOnlyTheAppEnvDiffers(t *testing.T, base, changed *pulumitest.Mocks, 
 	require.Equal(t, appSpecWithout(t, base, names...), appSpecWithout(t, changed, names...), "the app's Deployment differs in %v alone", names)
 }
 
-// appSpecWithout is the app's Deployment spec, as deploymentSpec renders it, with the variables
-// names lists taken out of its envoy-dispatch container's environment.
 func appSpecWithout(t *testing.T, m *pulumitest.Mocks, names ...string) map[string]any {
 	t.Helper()
 	spec := deploymentSpec(t, m, "example-dispatch")
@@ -164,7 +158,6 @@ func TestDispatchRefusesTrustedProxyRangesItCannotUse(t *testing.T) {
 	}
 	t.Run("a seed in an entry", func(t *testing.T) {
 		_, err := gcp.ResolveDispatch(with(dispatchArgs, "192.0.2.0/24", strings.ToLower(seed))())
-		// The message names the entry by its path; the core.InputError names the list.
 		require.EqualError(t, err, "trustedProxyRanges[1] holds an nkey seed (not echoed)")
 		requireInputError(t, err, "trustedProxyRanges")
 	})

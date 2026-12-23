@@ -25,46 +25,22 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// brokerRig is a listener's /v1 as a deployment runs it, with every piece of the broker-token
-// credential real but the broker itself: the routes over a real bus (internal/testnats), the
-// spent-proof bucket that bus holds, the verifier brokerTokens.open builds over it, and a caller
-// whose proofs come from the DPoP transport its real client uses. The broker is the stub, which
-// answers what each test says each token is.
 type brokerRig struct {
 	deps    *listenerDeps
 	handler http.Handler
-	// open is the same routes behind an apiAuth given no broker setting at all, which is the
-	// listener R9 is about: the no-bearer one a GCP VM and the clustered hub run, the VM's on
-	// loopback and the hub's off it behind its NetworkPolicy.
-	open http.Handler
-	// daemon is the same routes behind an apiAuth that requires the shared bearer
-	// listenerTestToken and takes broker tokens beside it, which is the listener the Legion
-	// daemon's registry writer presents that bearer to (packages/daemon/internal/registrywrite).
-	daemon http.Handler
-	// routes is the mux registerV1Routes filled, which every handler above serves behind its
-	// apiAuth: a test resolves a path through it (ServeMux.Handler) to the pattern registered
-	// for it.
-	routes *http.ServeMux
-	broker *ciphertokentest.StubBroker
-	caller *ciphertokentest.Caller
-	logs   *logtest.Buffer
+	open    http.Handler
+	daemon  http.Handler
+	routes  *http.ServeMux
+	broker  *ciphertokentest.StubBroker
+	caller  *ciphertokentest.Caller
+	logs    *logtest.Buffer
 }
 
-// newBrokerRig opens the stores on one bus, opens the spent-proof bucket through the very call
-// main makes, and mounts /v1 behind apiAuth with no bearer configured: an open listener, which
-// is what a dev box and the dev stack run, so the session binding below is proved where it has
-// to hold rather than behind a bearer that already keeps strangers out. Its interest and session
-// registries, its Legion agent registry store and its spent-proof bucket take the time left to the
-// shared give-up (untilGiveUp), so no call a row needs answered ends at its production wait, and
-// its routes' and consumer calls' bounds (holdRouteBounds) and its delivery configuration's bounds
-// (holdDeliveryBounds) are held for the same reason.
 func newBrokerRig(t *testing.T) *brokerRig {
 	t.Helper()
 	return newBrokerRigWith(t)
 }
 
-// newBrokerRigWith is newBrokerRig with options on the bus client its stores are opened on
-// (setupPublishTestClient).
 func newBrokerRigWith(t *testing.T, options ...bus.ConnectOption) *brokerRig {
 	t.Helper()
 	client := setupPublishTestClient(t, options...)
@@ -83,12 +59,6 @@ func newBrokerRigWith(t *testing.T, options ...bus.ConnectOption) *brokerRig {
 	if err := sessions.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("warm the session cache: %v", err)
 	}
-	// The rig mounts every v1 route, so it needs the delivery the real listener always carries:
-	// the roles/set handler drains the role's kept message through it (runTakenRoleDrain), and the
-	// registration route gives the session its own consumer through the session-consumer
-	// connection, a listener without which refuses every registration (consumer_error). It
-	// needs the Legion agent registry too, which the /v1/legion/agents routes read: main always
-	// hands them one (openLegionAgentRegistry), so they read it with no nil check of their own.
 	agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
@@ -132,8 +102,6 @@ func newBrokerRigWith(t *testing.T, options ...bus.ConnectOption) *brokerRig {
 	}
 }
 
-// register puts a live session in the registry, as a plugin's own registration does, so the
-// routes that read one find it.
 func (r *brokerRig) register(t *testing.T, sessionID string) {
 	t.Helper()
 	if err := r.deps.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
@@ -141,14 +109,11 @@ func (r *brokerRig) register(t *testing.T, sessionID string) {
 	}
 }
 
-// send drives one POST through the whole stack: the credential, then the route.
 func (r *brokerRig) send(t *testing.T, token, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	return r.call(t, r.handler, http.MethodPost, token, path, body)
 }
 
-// call is send for the routes that are not POSTs and for the listener that takes no broker
-// token: one request of any method, through the handler named.
 func (r *brokerRig) call(t *testing.T, handler http.Handler, method, token, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -181,17 +146,11 @@ func TestBrokerTokenBindsEveryWriteRouteToTheSessionItNames(t *testing.T) {
 	rig.register(t, bound)
 	rig.register(t, service)
 	rig.register(t, target)
-	// The session this token does not name is registered too: the read routes below answer about
-	// it, which is the point of not narrowing them.
 	rig.register(t, other)
 
-	// Each route as the session it names: the body's session is the field that route reads, and
-	// the request's own credential names the same session.
 	routes := []struct {
 		name string
 		path string
-		// body takes the session the request acts as, so one line drives the bound case and the
-		// impersonating one.
 		body func(session string) string
 	}{
 		{name: "subscribe", path: "/v1/interests/subscribe", body: func(s string) string {
@@ -286,9 +245,6 @@ func TestBrokerTokenBindsEveryWriteRouteToTheSessionItNames(t *testing.T) {
 		}
 	})
 
-	// The two routes that act on one session without naming it in a message body: the deletes,
-	// whose session is the path. Each is driven as the session the token names and then as a
-	// session it does not.
 	t.Run("a session's interests are removed only under the token that names it", func(t *testing.T) {
 		refused := rig.call(t, rig.handler, http.MethodDelete, token, "/v1/interests/"+other, "")
 		if refused.Code != http.StatusForbidden {
@@ -314,9 +270,6 @@ func TestBrokerTokenBindsEveryWriteRouteToTheSessionItNames(t *testing.T) {
 		if _, err := rig.deps.sessions.Refresh(testwait.Context(t), other); err != nil {
 			t.Fatalf("%s's registration after the refusal: %v", other, err)
 		}
-		// The Claude Code /clear handoff's own shape: the client instance id of the process
-		// leaving, beside the session its token still names, since it deregisters the session it
-		// hands off from before it adopts the new id.
 		own := rig.call(t, rig.handler, http.MethodDelete, token,
 			"/v1/sessions/"+bound+"?client_instance_id=4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a", "")
 		if own.Code != http.StatusOK {
@@ -329,11 +282,6 @@ func TestBrokerTokenBindsEveryWriteRouteToTheSessionItNames(t *testing.T) {
 	})
 
 	t.Run("a listener with no broker setting reads no credential out of the same request", func(t *testing.T) {
-		// R9: with none of the broker variables set, the request the listener above holds to one
-		// session is served by this one as an unauthenticated request was before this credential
-		// existed — it names any session it likes — and nothing of it reaches the broker. A
-		// client presents a broker token to whatever listener it is pointed at, so refusing it
-		// here would lock every such client out of the listeners that take no broker token.
 		asked := rig.broker.Count()
 		answer := rig.call(t, rig.open, http.MethodPost, token, "/v1/interests/subscribe",
 			`{"session_id":"`+other+`","topics":[],"delivery":{"consumer":true,"epoch":"rig"}}`)
@@ -414,23 +362,10 @@ func TestNoBrokerTokenWritesTheLegionAgentRegistry(t *testing.T) {
 	}
 }
 
-// v1RoutePatterns is how many patterns registerV1Routes registers today, each of which the walk
-// below must visit at least once.
 const v1RoutePatterns = 19
 
-// walkSession is where a walk request's path or body names the session its token names.
 const walkSession = "<session>"
 
-// v1Walk is every path registerV1Routes registers, under each method its handler serves (a
-// handler that serves two is walked under both), with the pattern it must resolve to and its
-// body. The listener has no route table, so the list is the walk's own. Each request is first
-// resolved through the rig's own mux to the pattern the list names, so an entry that no longer
-// reaches its registered pattern — one the catch-all would swallow, say — fails rather than
-// walking the wrong handler. A path and a body name the session the presenting token names, so
-// the session binding refuses none of these requests and a 401 can only be the credential's. A
-// path registerV1Routes gains later is behind apiAuth all the same, since apiAuth wraps the whole
-// of /v1 once (main.go); TestAPIAuthBrokerToken holds that apiAuth refuses the token before any
-// handler runs.
 var v1Walk = []struct {
 	method  string
 	path    string
@@ -465,17 +400,12 @@ var v1Walk = []struct {
 	{http.MethodGet, "/v1/no-such-route", "/v1/", ""},
 }
 
-// walkToken is a token a walk presents, by what it is, and the session it names.
 type walkToken struct {
 	what    string
 	token   string
 	session string
 }
 
-// walkEveryV1Route sends each request of v1Walk under each token of refused and then under
-// control, each naming its own token's session. Every refused token is answered 401 and writes
-// one rejection line of the class not_a_session; control is answered anything but 401 and writes
-// no rejection line, so each refusal is the token's and not the route's.
 func walkEveryV1Route(t *testing.T, rig *brokerRig, refused []walkToken, control walkToken) {
 	t.Helper()
 	for _, route := range v1Walk {
@@ -576,8 +506,6 @@ func TestAPIAuthRefusesANarrowedTokenOfEveryKindOnEveryV1Route(t *testing.T) {
 		named           = "ses_rig_named"
 		namedToken      = "access-token-of-a-named-project"
 	)
-	// The answers expire at a fixed moment past any run of this row, so each is live wherever the
-	// verifier's clock stands and the row reads no clock to name it.
 	answers := ciphertokentest.NarrowedAnswers(t, rig.caller.JKT(), narrowedSession, time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC).Unix())
 	var refused []walkToken
 	for _, kind := range slices.Sorted(maps.Keys(answers)) {
@@ -613,8 +541,6 @@ func TestSpentProofsRefuseAProofTheBucketAlreadyHolds(t *testing.T) {
 	}
 	first, second := open(), open()
 	ctx := testwait.Context(t)
-	// The bucket's TTL decides how long a spent proof is kept, and spentProofs reads no expiry of
-	// the proof's own, so any moment stands for it.
 	expiry := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
 
 	used, err := first.CheckAndSetDPoPProofUsed(ctx, "jti-rig-1", "jkt", "", "POST", "http://127.0.0.1:9020/v1/messages/send", expiry)
@@ -625,14 +551,10 @@ func TestSpentProofsRefuseAProofTheBucketAlreadyHolds(t *testing.T) {
 	if err != nil || !used {
 		t.Fatalf("the same proof at the other listener = (%t, %v), want (true, nil)", used, err)
 	}
-	// A different target URI is a different proof, as it is in Dispatch's own store: the key is
-	// the 'jti' and the URI together.
 	used, err = second.CheckAndSetDPoPProofUsed(ctx, "jti-rig-1", "jkt", "", "POST", "http://127.0.0.1:9020/v1/messages/publish", expiry)
 	if err != nil || used {
 		t.Fatalf("the same jti on another target URI = (%t, %v), want (false, nil)", used, err)
 	}
-	// The bucket keeps a spent proof for its whole window and no longer, so a listener that has
-	// been up for days holds only the last few minutes of them.
 	status, err := first.kv.Status()
 	if err != nil {
 		t.Fatalf("read the bucket's status: %v", err)
@@ -648,8 +570,6 @@ func TestSpentProofsRefuseAProofTheBucketAlreadyHolds(t *testing.T) {
 // fallback to refuse into.
 func TestBrokerTokensRefuseABusWithNoJetStream(t *testing.T) {
 	t.Parallel()
-	// A server of this test's own with no -js, connected to directly: testnats.Connect waits for
-	// JetStream, which this one will never have.
 	_, uri := testnats.StartConfig(t, "", nil, true)
 	conn, err := natsgo.Connect(uri)
 	if err != nil {
@@ -672,8 +592,6 @@ func TestBrokerTokensRefuseABusWithNoJetStream(t *testing.T) {
 	if tokens.verifier.Load() != nil {
 		t.Fatal("the credential is live after its bucket could not be opened")
 	}
-	// Nothing of it serves either: a presentation reaching a listener in that state is the
-	// starting 503 and never an admission.
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	request.Host = "127.0.0.1:9020"

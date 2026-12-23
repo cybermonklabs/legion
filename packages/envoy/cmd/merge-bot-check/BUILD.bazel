@@ -91,14 +91,12 @@ go_test(
     ],
 )
 
-# Shared by the whole-process staging proof.
 # keep
 exports_files(
     ["testdata/staging/synthetic-pass.json"],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
-# .github/scripts/workflow-expressions.test.sh holds its stagingVerdicts to ci.yaml's job names.
 # keep
 exports_files(
     ["staging.go"],

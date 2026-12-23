@@ -58,7 +58,6 @@ func TestARecordsCopyWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(operator.Close)
 
-	// The admin, straight on the server, sees the info request arrive.
 	arrived := make(chan struct{}, 1)
 	_, err = admin.Subscribe("$JS.API.STREAM.INFO.KV_"+bucket, func(*nats.Msg) {
 		select {

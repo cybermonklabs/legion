@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// deniedRequests is how many Requests the test below has in flight on one window at once, each to
-// a denied subject of its own. The outbox forwards one role route per event and sends a whole
-// batch through one window, so a grant that withholds several holders' subjects has this shape.
 const deniedRequests = 8
 
 // Every Request of one window the server denied is answered ErrPublishDenied naming the subject it

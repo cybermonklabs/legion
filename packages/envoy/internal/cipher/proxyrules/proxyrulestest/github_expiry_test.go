@@ -27,7 +27,6 @@ func TestGitHubStandRefusesATokenPastItsExpiry(t *testing.T) {
 		"organization_administration": "read", "statuses": "write",
 	}
 	const lifetime = 10 * time.Minute
-	// ahead is how far the stand's clock runs past the real one.
 	var ahead atomic.Int64
 	stand := NewGitHubStand(GitHubOptions{
 		Installations: map[string]int64{"acme": 7}, Permissions: map[string]map[string]string{"acme": held},

@@ -5,12 +5,8 @@ import (
 	"time"
 )
 
-// foldDays are the two UTC days the hand-built parts below are of.
 var foldDays = []time.Time{time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC)}
 
-// minutesParts are two days' minutes, the first day's few and short and the second's many and
-// long, so the quantile of their union and the mean of their two daily quantiles part ways: the
-// union [1 2 3 10 20 30 40 100] has median 15 and p90 58, where the days' medians are 2 and 30.
 func minutesParts(counts ...map[string]float64) []DayPart {
 	count := func(day int) map[string]float64 {
 		if day < len(counts) {
@@ -48,8 +44,6 @@ func TestAQuantileFoldsTheMergeOfTheDaysSamples(t *testing.T) {
 // FoldReworkShare and FoldChangeFailureRate read Σnum/Σden over the parts, not the mean of each
 // day's share; a count beside a share is summed.
 func TestAShareFoldsTheSummedNumeratorOverTheSummedDenominator(t *testing.T) {
-	// One run of one concluded on the first day, one of nine on the second: 2/10 in all, where the
-	// days' shares, 1 and 1/9, average 5/9.
 	share := func(series string, counts ...map[string]float64) []DayPart {
 		first, second := map[string]float64(nil), map[string]float64(nil)
 		if len(counts) == 2 {

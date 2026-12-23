@@ -8,11 +8,6 @@ import (
 	"strings"
 )
 
-// The sender claim model's steps (comment_mention_claim_model_test.go holds the model's state
-// and what it checks): what each step does to the run (apply), and which steps a run may take
-// next (enabled).
-
-// cmLaneHead is one lane and the send at its head, as a lock step reads them out.
 type cmLaneHead struct {
 	lane laneKey
 	send mentionSend
@@ -30,27 +25,19 @@ func (r *cmRun) apply(s cmStep) {
 		g := r.gs[s.g]
 		grant := g.lock
 		g.lock = nil
-		// claimKnown, after its re-read answered, and claimedDuring end with the send carrying the
-		// claim this sender records for it, when it records one.
 		recarries := strings.HasPrefix(g.site, "claimKnown:") && g.answered != nil && !g.readFailed ||
 			strings.HasPrefix(g.site, "claimedDuring:")
-		// The goroutine acts under this lock on what it was answered last.
 		g.answered, g.readFailed = nil, false
 		if strings.HasPrefix(g.site, "next:") {
 			g.tried = false
 		}
 		parking := strings.HasPrefix(g.site, "park:")
 		if parking {
-			// The park records the claim the try took (park).
 			g.ended = nil
 		}
 		if g.refresh && r.refresh != nil && r.refresh.stmt != nil && r.refresh.stmt.answered {
-			// The refresh records what its statement answered under this lock.
 			r.refresh.stmt = nil
 		}
-		// next hands the goroutine the head of one lane, which is then the lane it serves. The
-		// heads go into a buffer this run reuses, filled only where next reads them: a map was
-		// made on every lock step, and a send is a kilobyte to copy into one.
 		r.heads = r.heads[:0]
 		if strings.HasPrefix(g.site, "next:") {
 			r.lock.Mutex.Lock()
@@ -182,8 +169,6 @@ func (r *cmRun) apply(s cmStep) {
 	case cmRefreshFailsUncommitted:
 		r.outages++
 		r.log("the refresh's statement fails before it commits: it writes nothing")
-		// The statement wrote nothing and answers an error, which the refresh acts on under its
-		// next lock as it does a lost answer.
 		stmt := r.refresh.stmt
 		stmt.answered, stmt.lost = true, true
 		r.release(r.refreshG())
@@ -231,7 +216,6 @@ func (r *cmRun) apply(s cmStep) {
 	}
 }
 
-// refreshG is the refresh's goroutine.
 func (r *cmRun) refreshG() *cmG {
 	for _, g := range r.gs {
 		if g.refresh {
@@ -242,19 +226,10 @@ func (r *cmRun) refreshG() *cmG {
 	return &cmG{}
 }
 
-// atNext is whether g is a lane goroutine waiting for the lock in next, where serve holds no send:
-// next hands it the one it carries next.
 func (g *cmG) atNext() bool {
 	return !g.refresh && g.lock != nil && strings.HasPrefix(g.site, "next:")
 }
 
-// enabled is every step the run may take next. A statement - a try, a re-read's reading of the
-// rows, a refresh's write, an outbox send - may run while a goroutine waits for the sender's lock:
-// a goroutine that could take the lock may still wait milliseconds for a core, as long as a
-// statement takes, so a refresh may re-read a row and write it again between a try's answer and
-// the park that records the try's claim
-// (TestAParkedSendKeepsTheRefreshsClaimWhenARefreshLandsBetweenItsTryAndItsPark). Time moves on a
-// slot only while no goroutine waits for the lock: nothing waits that long.
 func (r *cmRun) enabled() []cmStep {
 	if r.ended() || r.fault != "" {
 		return nil
@@ -264,8 +239,6 @@ func (r *cmRun) enabled() []cmStep {
 		steps = append(steps, cmStep{kind: cmCommit, comment: 1})
 	}
 	mayFail := r.readFailures < r.v.readFailures
-	// Time moves on only while nothing that began a slot ago is still to end, and while no
-	// goroutine waits for the lock and no hand-off waits, which take less than a slot.
 	waits := len(r.sweeps) > 0
 	for i, g := range r.gs {
 		if g.lock != nil {

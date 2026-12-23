@@ -1,9 +1,5 @@
 package startup
 
-// The delivery-rank cutover (api.DeliveryRankCutover) as cmd/dispatch runs it: the hook of an
-// announcer (Deps.Agreed), in the transaction of each pass that finds every live server process
-// serving the announcer's own stamped commit.
-
 import (
 	"context"
 	"encoding/json"
@@ -23,23 +19,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The release before the cutover's, which stores the setting in a table, and two builds of the
-// cutover's release.
 const (
 	rankBefore = "8306830683068306830683068306830683068306"
 	rankFirst  = "6648664866486648664866486648664866486648"
 	rankLater  = "6649664966496649664966496649664966496649"
 )
 
-// cutoverDownMigration is the rollback script of the migration that admits the cutover's value.
 const cutoverDownMigration = "../store/migrations/20261207062052_project_rank_orders_one_board_order.down.sql"
 
-// rankWorld is a database holding four projects as the release before leaves them, each with its
-// row of project_rank_orders - ALSO's holding priority_first, PLAIN's board_rank_alone, WIRED's
-// null, as that release's create writes it - but ELDER, created before that release, which has
-// none; of them ALSO and WIRED have a Legion setting, and ELDER and PLAIN, with none, show that
-// the cutover's event goes to a project with no Legion setting too. It holds too the broker the
-// cutover's events are handed to.
 type rankWorld struct {
 	database *store.Store
 	broker   *events.Broker
@@ -64,8 +51,6 @@ func newRankWorld(t *testing.T) rankWorld {
 	return rankWorld{database: database, broker: events.NewBroker()}
 }
 
-// announcer is the announcer of a process of build commit, with the cutover as its hook, as
-// cmd/dispatch builds it.
 func (w rankWorld) announcer(commit string) *Announcer {
 	return New(Deps{
 		Pool: w.database.Pool, Commit: commit, TupleKinds: func() []string { return nil },
@@ -73,10 +58,6 @@ func (w rankWorld) announcer(commit string) *Announcer {
 	})
 }
 
-// rankState is what the cutover changes: the default of project_rank_orders.rank_order as the
-// catalog prints it ("" for none), every project's row of that table (key=value in key order, null
-// for a row that holds none, none for a project with no row), every project's last_seq and rank
-// revision (0 for a project with no revision row), and each project.updated event, in id order.
 type rankState struct {
 	defaultValue string
 	values       string
@@ -85,8 +66,6 @@ type rankState struct {
 	updates      []rankUpdate
 }
 
-// rankUpdate is one project.updated event: its project, its sequence, its actor and the members
-// of its payload.
 type rankUpdate struct {
 	project string
 	seq     int64
@@ -160,8 +139,6 @@ func (w rankWorld) state(t *testing.T) rankState {
 	return state
 }
 
-// requireUntouched fails t unless the cutover changed nothing of before: no default, the rows the
-// release before stored and ELDER with none, every last_seq and no project.updated event.
 func requireUntouched(t *testing.T, w rankWorld, what string) {
 	t.Helper()
 	state := w.state(t)
@@ -174,13 +151,6 @@ func requireUntouched(t *testing.T, w rankWorld, what string) {
 	}
 }
 
-// requireCutover fails t unless the cutover is made, as the state before it was: one_board_order
-// the default and in every project's row, ELDER's inserted, and, after the events of before, one
-// project.updated for each of the four projects in key order, ALSO, ELDER, PLAIN and WIRED, those
-// with no Legion setting (ELDER and PLAIN) as those with one, as Dispatch's cutover actor, with
-// the project as a project read gives it, with no rank_order, its sequence the project's next and
-// now its last_seq, and its rank_revision the project's revision before plus one and now its
-// revision: a daemon of this release takes no decision whose revision of the project is earlier.
 func requireCutover(t *testing.T, w rankWorld, before rankState, what string) {
 	t.Helper()
 	state := w.state(t)
@@ -218,7 +188,6 @@ func requireCutover(t *testing.T, w rankWorld, before rankState, what string) {
 	}
 }
 
-// received is every event the broker hands its subscriber within a moment.
 func received(stream <-chan model.Event) []string {
 	var got []string
 	for {
@@ -342,7 +311,6 @@ func TestADeliveryRankRollbackHoldsAcrossRestartsUntilTheReleaseBeforeServes(t *
 	first.pass(ctx)
 	requireRolledBack("a pass of the cutover's release after the down migration")
 
-	// The process restarts on the same build before the release before serves: its boot migrates.
 	deregister(t, rolled)
 	if err := w.database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate as the boot of the restarted process does: %v", err)
@@ -351,8 +319,6 @@ func TestADeliveryRankRollbackHoldsAcrossRestartsUntilTheReleaseBeforeServes(t *
 	w.announcer(rankFirst).pass(ctx)
 	requireRolledBack("a restart of the cutover's release before the release before serves")
 
-	// Dispatch goes back to the release before, whose process announces its build and runs no
-	// cutover, and then the cutover's release rolls forward again.
 	deregister(t, restarted)
 	earlier := register(t, w.database, rankBefore)
 	New(Deps{Pool: w.database.Pool, Commit: rankBefore, TupleKinds: func() []string { return nil }}).pass(ctx)
@@ -410,8 +376,6 @@ func TestNoDeliveryRankCutoverIsMadeOverTheNarrowedCheckOfAnEmptyDatabase(t *tes
 		t.Fatalf("a refused cutover handed the broker %v, want nothing", got)
 	}
 
-	// The release before serves alone and announces its build; then this build boots again, whose
-	// migrate applies nothing.
 	deregister(t, serving)
 	earlier := register(t, w.database, rankBefore)
 	New(Deps{Pool: w.database.Pool, Commit: rankBefore, TupleKinds: func() []string { return nil }}).pass(ctx)

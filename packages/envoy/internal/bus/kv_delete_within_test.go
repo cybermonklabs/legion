@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// inFlightDeletes is a bucket's jetstream handle that counts the deletes in flight through it: a
-// delete is in flight from the moment the handle is handed it until nats.go has answered it, its
-// own sends again included.
 type inFlightDeletes struct {
 	jetstream.KeyValue
 	inFlight atomic.Int32
@@ -92,8 +89,6 @@ func TestAFencedDeleteWhoseCallerGaveUpChangesNothingLater(t *testing.T) {
 	}
 }
 
-// deleteContexts is a bucket's jetstream handle that records the context each delete through it
-// was sent with.
 type deleteContexts struct {
 	jetstream.KeyValue
 	mu   sync.Mutex
@@ -113,8 +108,6 @@ func (kv *deleteContexts) contexts() []context.Context {
 	return slices.Clone(kv.sent)
 }
 
-// legacyDeletes is a bucket's legacy handle that counts the deletes sent through it, none of which
-// takes a context.
 type legacyDeletes struct {
 	nats.KeyValue
 	deletes atomic.Int32
@@ -125,8 +118,6 @@ func (kv *legacyDeletes) Delete(key string, opts ...nats.DeleteOpt) error {
 	return kv.KeyValue.Delete(key, opts...)
 }
 
-// callerMark is the key of the value a row's caller context carries, which every context derived
-// from it carries too.
 type callerMark struct{}
 
 // Every delete DeleteAt and DeleteAtRead send goes through the jetstream handle under a context

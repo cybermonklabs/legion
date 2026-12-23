@@ -19,7 +19,6 @@ func TestParseForWriteRefusesDeeplyNestedBareDirectivesQuickly(t *testing.T) {
 	runLinearRow(t)
 }
 
-// nestedDirectiveShapes measures the refusal at two opener counts an eighth-to-whole step apart.
 func nestedDirectiveShapes() []countedShape {
 	var leaves []countedShape
 	for _, directive := range heavybodies.NestedDirectives() {
@@ -44,7 +43,6 @@ func nestedDirectiveShapes() []countedShape {
 	return leaves
 }
 
-// Refusal growth readings and full-body ceilings (Go 1.27.3).
 var nestedDirectiveReadings = map[string]countedReading{
 	"directive-openers-then-long-line": {past: 917.5890410958904, most: 60.07148387096774, scanMost: 1, pastMost: 2877.8527397260277, bytesPastMost: 1683.579908675799, targetC: 7.751141552511416, bytesTargetC: 7.751141552511416},
 	"directive-openers-then-closers":   {past: 1644, most: 182.9711111111111, scanMost: 1, pastMost: 6200.25, bytesPastMost: 5806.022857142857, targetC: 4.5, bytesTargetC: 4.5},
@@ -113,7 +111,6 @@ func TestReadBackRefusalNamesTheTypedBlockNesting(t *testing.T) {
 	}
 }
 
-// typedDepth is how many callouts stand inside one another on node's deepest path.
 func typedDepth(node *Node) int {
 	deepest := 0
 	for _, child := range node.Children {

@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The two accounts GoogleAccounts reads for: example names alone.
 const (
 	firstAccount  = "first@example-project.iam.gserviceaccount.com"
 	secondAccount = "second@example-project.iam.gserviceaccount.com"

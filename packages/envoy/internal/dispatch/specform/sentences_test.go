@@ -6,12 +6,10 @@ import (
 	"testing"
 )
 
-// stopNoSpace is the detail of the rule stop-no-space for word.
 func stopNoSpace(word string) string {
 	return fmt.Sprintf("a stop in %q has no space after it, so Dispatch cannot find the end of the sentence", word)
 }
 
-// checkStatement is the findings of Check for one statement of body.
 func checkStatement(body string) (Text, []Finding) {
 	text := statement(body)
 	return text, check(planted(), Input{Texts: []Text{text}})
@@ -85,7 +83,6 @@ func TestTheWordRuleReadsEachSentenceAfterTheWriterPutsTheSpaceIn(t *testing.T) 
 	const w25 = "Dispatch shows the person each question of each issue that the person follows, with the age of the question and the key of its project."
 	const w26 = "Dispatch shows the person each open approval request that waits for the person, with the document, its version number and the summary that its author wrote."
 	const other25 = "Dispatch shows the person each approval request that waits for the person, with the document, its version number and the summary that its author wrote."
-	// Each text is longer than an excerpt, which holds its first 160 characters.
 	cut := func(findings ...Finding) []Finding {
 		for index := range findings {
 			findings[index].Excerpt = excerpt(findings[index].Excerpt)
@@ -98,7 +95,6 @@ func TestTheWordRuleReadsEachSentenceAfterTheWriterPutsTheSpaceIn(t *testing.T) 
 		{"joined", w26},
 		{"joined 25 and 25", other25},
 	} {
-		// The stop joins the last word of w25 and the first of the second sentence into one word.
 		words := 24 + len(strings.Fields(test.second))
 		joined := statement(w25 + test.second)
 		if got, want := check(planted(), Input{Texts: []Text{joined}}), cut(

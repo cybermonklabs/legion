@@ -27,7 +27,6 @@ func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
 
 type object = map[string]any
 
-// noCI is the CI store of a test whose events record no CI observation.
 type noCI struct{ t *testing.T }
 
 func (c noCI) Record(context.Context, contracts.CIObservation) error {
@@ -64,11 +63,9 @@ func TestTheLargestEnvelopeOfEachKindTheDaemonReadsIsStored(t *testing.T) {
 		over := strings.Repeat(filler.rune, contracts.MaxEnvelopeTextRunes+500)
 		longBody := strings.Repeat(filler.rune, contracts.MaxEnvelopeBodyRunes+500)
 		for _, tc := range []struct {
-			event  string
-			body   object
-			capped []string
-			// wholeBody is whether the event's body is a review's or a comment's, which the
-			// normalizer bounds at MaxEnvelopeBodyRunes rather than MaxEnvelopeTextRunes.
+			event     string
+			body      object
+			capped    []string
 			wholeBody bool
 		}{
 			{
@@ -170,8 +167,6 @@ func TestTheLargestEnvelopeOfEachKindTheDaemonReadsIsStored(t *testing.T) {
 				if err := json.Unmarshal([]byte(envelope.Payload), &payload); err != nil {
 					t.Fatalf("decode the stored %s's payload: %v", tc.event, err)
 				}
-				// Every text the test made too long reaches the envelope at its bound, so the envelope
-				// stored is the largest the normalizer makes.
 				for _, field := range tc.capped {
 					bound := contracts.MaxEnvelopeTextRunes
 					if field == "body" && tc.wholeBody {

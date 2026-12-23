@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/newestreview"
 )
 
-// docsPackage is the package the rule reads.
 const docsPackage = "github.com/sjawhar/envoy/internal/dispatch/docs"
 
 // A package-level constant of approval_review.go whose literals read one row of artifact_reviews

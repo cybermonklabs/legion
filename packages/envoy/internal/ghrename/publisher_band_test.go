@@ -24,7 +24,6 @@ import (
 // TestMain shuts down the shared NATS server the band row takes its account from (testnats.URL).
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
 
-// bandSecret is the webhook secret the band row's GitHub deliveries are signed with.
 const bandSecret = "ghrename-band-secret"
 
 // A GitHub delivery under a repository's new name is published a second time under the former
@@ -68,8 +67,6 @@ func TestAFormerNameCopyInTheRelayBandIsRefusedAndItsOriginalStoredOnce(t *testi
 		handler.ServeHTTP(answer, request)
 		return answer
 	}
-	// push is a push to acme/widgets' main whose before, sender login and compare URL hold pad
-	// bytes between them, each within a byte of the others.
 	push := func(pad int) string {
 		third := pad / 3
 		pads := [3]string{strings.Repeat("m", third), strings.Repeat("m", third), strings.Repeat("m", pad-2*third)}
@@ -79,8 +76,6 @@ func TestAFormerNameCopyInTheRelayBandIsRefusedAndItsOriginalStoredOnce(t *testi
 	}
 	const current, former = "notifications.github.acme.widgets.>", "notifications.github.acme.widgets-before-its-rename.>"
 
-	// Delivery ids of one width keep every Nats-Msg-Id of one length, so only the padding changes
-	// the envelope's size.
 	const calibrationPad = 3 * 64
 	if answer := deliver("band-"+id.New(), push(calibrationPad)); answer.Code != http.StatusOK {
 		t.Fatalf("the calibration delivery: status %d, body %.300s; want 200", answer.Code, answer.Body.String())
@@ -109,7 +104,6 @@ func TestAFormerNameCopyInTheRelayBandIsRefusedAndItsOriginalStoredOnce(t *testi
 	}
 }
 
-// storedOn is how many messages the notification stream holds on subjects filter matches.
 func storedOn(t *testing.T, client *bus.Client, filter string) uint64 {
 	t.Helper()
 	info, err := client.JS().StreamInfo(bus.Stream, &nats.StreamInfoRequest{SubjectsFilter: filter}, nats.Context(testwait.Context(t)))
@@ -123,7 +117,6 @@ func storedOn(t *testing.T, client *bus.Client, filter string) uint64 {
 	return count
 }
 
-// lastStoredOn is the newest message the notification stream holds on subjects filter matches.
 func lastStoredOn(t *testing.T, client *bus.Client, filter string) *nats.RawStreamMsg {
 	t.Helper()
 	stored, err := client.JS().GetLastMsg(bus.Stream, filter, nats.Context(testwait.Context(t)))

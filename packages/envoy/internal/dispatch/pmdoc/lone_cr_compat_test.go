@@ -164,7 +164,6 @@ const (
 	loneCRBaselineVariable    = "PMDOC_LONE_CR_BASELINE"
 )
 
-// loneCRObservation is one line of a baseline file: one text and what each reader read it as.
 type loneCRObservation struct {
 	ID       string           `json:"id"`
 	SHA256   string           `json:"sha256"`
@@ -172,7 +171,6 @@ type loneCRObservation struct {
 	Readings []loneCRObserved `json:"readings"`
 }
 
-// loneCRObserved is one reader's reading of a text, written out (loneCRReading.String).
 type loneCRObserved struct {
 	Reader  string `json:"reader"`
 	Refused bool   `json:"refused"`
@@ -181,10 +179,6 @@ type loneCRObserved struct {
 
 type loneCRInput struct{ id, markdown string }
 
-// loneCRCompatibilityInputs is every text TestLoneCRCompatibility reads, each under an id of its
-// own: the fixtures, the documents of testdata/corpus, corpus-errors and corpus-display, the CR LF
-// rows, the fallback rows that spend little, and each text of loneCRCases with its lone CRs and
-// with them taken out.
 func loneCRCompatibilityInputs(t *testing.T) []loneCRInput {
 	t.Helper()
 	var inputs []loneCRInput
@@ -232,12 +226,6 @@ func loneCRDigest(markdown string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// loneCRReadersDisagree is how readings of markdown, by reader name, part where two readers share
-// one parse: Parse and ParseWithSourceStarts read one tree, ParseRendering and
-// ParseRenderingWithBlockIDs read one tree, and RenderingOutline refuses what ParseRendering
-// refuses, as it refuses it. ParseWithSourceStarts reads a U+FEFF markdown starts with as text,
-// where Parse drops it as a byte order mark, so the tree of such a text is held to Parse's own
-// parse of it with the mark kept (keepLeadingMark). It is "" where they agree.
 func loneCRReadersDisagree(markdown string, readings map[string]loneCRReading) string {
 	parse := readings["Parse"]
 	if strings.HasPrefix(markdown, text.ByteOrderMark) {
@@ -259,7 +247,6 @@ func loneCRReadersDisagree(markdown string, readings map[string]loneCRReading) s
 	return ""
 }
 
-// loneCRSameTree reports whether two readings refuse alike or read one tree with the same block ids.
 func loneCRSameTree(a, b loneCRReading) bool {
 	if loneCRRefusal(a) != loneCRRefusal(b) || (a.tree == nil) != (b.tree == nil) {
 		return false
@@ -308,8 +295,6 @@ func readLoneCRBaseline(t *testing.T, path string) map[string]loneCRObservation 
 	return observations
 }
 
-// loneCRFailures counts each kind of failure and keeps the first few of each, so a run that fails
-// on thousands of texts says how many and shows a handful.
 type loneCRFailures struct {
 	kinds    []string
 	counts   map[string]int

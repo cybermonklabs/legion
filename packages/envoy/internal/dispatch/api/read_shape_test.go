@@ -10,11 +10,8 @@ import (
 	"testing"
 )
 
-// readShapeField is the read_shape field of an access-log line as the log's text handler writes
-// it: quoted where its value holds `=`, a space or a quote, bare otherwise.
 var readShapeField = regexp.MustCompile(` read_shape=("(?:[^"\\]|\\.)*"|[^ ]*)`)
 
-// readShapeOf is the read_shape an access-log line names, and whether it names one.
 func readShapeOf(t *testing.T, line string) (string, bool) {
 	t.Helper()
 	match := readShapeField.FindStringSubmatch(line)
@@ -31,8 +28,6 @@ func readShapeOf(t *testing.T, line string) (string, bool) {
 	return shape, true
 }
 
-// lastAccessLine is the newest access-log line logged holds, which must be route's: the line of
-// the request a test just sent.
 func lastAccessLine(t *testing.T, logged *logBuffer, route string) string {
 	t.Helper()
 	lines := accessLines(t, logged)
@@ -66,8 +61,7 @@ func TestTheIssueReadV2NotesItsShape(t *testing.T) {
 	projectList := "/api/v2/projects/SHAPE/artifacts"
 	for _, row := range []struct {
 		name, target, route string
-		// shape is the read_shape the line names, "" for none.
-		shape string
+		shape               string
 	}{
 		{name: "the boot read", target: issueRead + "?exclude=artifacts", route: "/api/v2/issues/{key}", shape: "exclude=artifacts"},
 		{name: "the children read", target: issueRead + "?exclude=artifacts&include=children", route: "/api/v2/issues/{key}",
@@ -135,10 +129,6 @@ func TestTheInboxReadNotesItsShape(t *testing.T) {
 	}
 }
 
-// issueReadFamily is the family of routes of dispatch://INFRA-7290's R1, the reads its load run
-// sends: the issue reads of both versions; the row, list, version and text reads of a document, an
-// issue's, a project's and a session's and by its id, of both versions (GET /api/v2/artifacts/{id}
-// with include=text is the /api/v2 text read); and the summary, the steps and the coverage.
 var issueReadFamily = []string{
 	"GET /api/v1/issues/{key}",
 	"GET /api/v2/issues/{key}",
@@ -168,26 +158,13 @@ var issueReadFamily = []string{
 	"GET /api/v2/issues/{key}/coverage",
 }
 
-// familyQueryMember is what one query member that a route of issueReadFamily declares is to the
-// form the route reads in, by its query key.
 type familyQueryMember struct {
-	// changesTheRead is a member whose values the route reads in forms of different cost (P10 of
-	// the issue's plan takes each as a candidate form): a route that declares one reads in more than
-	// one form.
 	changesTheRead bool
-	// filter is a member that narrows the read to a subset of its unfiltered form, which the line
-	// names as given (name=set) and never by its value.
-	filter bool
-	// send is the value a request sends the member with in a form other than its default: "" for
-	// an enum's first member, and for a filter the value the route's fixture gives it.
-	send string
-	// left is why the line's shape leaves the member out; "" for a member it names.
-	left string
+	filter         bool
+	send           string
+	left           string
 }
 
-// familyQueryMembers classes every query member a route of issueReadFamily declares. A member
-// added to one of those routes later fails TestEveryMultiFormRouteNotesItsShape until it is classed
-// here, and its route notes it where it changes the read.
 var familyQueryMembers = map[string]familyQueryMember{
 	"include":             {changesTheRead: true},
 	"include_deleted":     {changesTheRead: true, send: "true"},
@@ -225,8 +202,6 @@ func TestEveryMultiFormRouteNotesItsShape(t *testing.T) {
 	sessionFile := decodeBody[uploadedArtifact](t, upload).Artifact
 	atTheCut := url.Values{asOfParameter: {cutText(databaseClock(t, database))}}.Encode()
 
-	// target is the path of a request of pattern on the fixture, and the slug the route's owner
-	// holds its document or its file at.
 	target := func(pattern string) (string, string) {
 		owner, slug := []string{"{key}", issue.Key, "{id}", issueDocument.ID}, issueDocument.Slug
 		switch {

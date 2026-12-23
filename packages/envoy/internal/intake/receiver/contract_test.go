@@ -251,7 +251,6 @@ func TestNeitherProgramMakesADurableOrAConsumerOnTheDeliveryStream(t *testing.T)
 			require.Equal(t, 200, code)
 		}
 	}
-	// A fresh receiver uses the same stores without replacing either durable.
 	restarted := rig.StartReceiver(t, intaketest.ReceiverSetup{})
 	require.Equal(t, 200, intaketest.Send(t, intaketest.GitHubRequest(t, restarted.URL(t, delivery.GitHub), "push", "small", []byte(`{}`), nil)))
 	require.NoError(t, rig.Conn.Flush())

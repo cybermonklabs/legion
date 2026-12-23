@@ -73,8 +73,6 @@ func TestForcedOrderHoldsAVoteRequestBeforeACopyOfTheGroupJudgesIt(t *testing.T)
 	if len(copies) != len(votes) {
 		t.Fatalf("the vote holds parked the copies of %s on %v, want %d copies", group, copies, len(votes))
 	}
-	// As the assignment's row does (TestForcedOrderHoldsAConsumerAssignmentBeforeItsServersApplyIt),
-	// the answer gets a window it must not win: no fact orders it against a read here.
 	select {
 	case err := <-done:
 		answeredWhileHeld(t, "the create of N", err)
@@ -86,7 +84,4 @@ func TestForcedOrderHoldsAVoteRequestBeforeACopyOfTheGroupJudgesIt(t *testing.T)
 	answered(t, done, "the create of N")
 }
 
-// votedWindow is how long TestForcedOrderHoldsAVoteRequestBeforeACopyOfTheGroupJudgesIt watches for
-// an answer to the create whose group's votes are held: the assignment's row's window
-// (assignedWindow), as the create is answered at the same step, once its group has a leader.
 const votedWindow = assignedWindow

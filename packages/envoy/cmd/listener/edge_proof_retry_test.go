@@ -25,8 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// switchableSpentProofs is a spent-proof store that answers nothing and records nothing while it
-// is down, as one that did not reach the bus leaves it, and the in-memory store otherwise.
 type switchableSpentProofs struct {
 	down atomic.Bool
 	spentProofsInMemory
@@ -106,15 +104,11 @@ func TestEdgeRetryOfAProofAfterAPreAuth503IsServed(t *testing.T) {
 	})
 }
 
-// edgeLBRig is an edge /v1 over the spent-proof bucket of a real bus, opened by the very call main
-// makes (brokerTokens.open), whose routes are stand-ins: each answers its first request with the
-// 503 a route of that kind answers a fault with, and every later one as served.
 type edgeLBRig struct {
 	handler http.Handler
 	caller  *ciphertokentest.Caller
 }
 
-// faultOnce is a route that answers its first request with fault and every later one 204.
 func faultOnce(fault func(http.ResponseWriter)) http.Handler {
 	var once sync.Once
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -128,11 +122,6 @@ func faultOnce(fault func(http.ResponseWriter)) http.Handler {
 	})
 }
 
-// newEdgeLBRig is the rig as an edge listener of edgeLBProject, whose bucket handles read with
-// stream message gets as an edge's do (bus.WithStreamMessageReads, edgeGrant.connectOptions), or
-// with edge false, as a listener of no edge that takes broker tokens beside no bearer, with the
-// bucket handles a hub's listener holds, trusting the forwarding proxies in trusted
-// (ENVOY_TRUSTED_PROXY_RANGES).
 func newEdgeLBRig(t *testing.T, edge bool, trusted ...netip.Prefix) *edgeLBRig {
 	t.Helper()
 	var options []bus.ConnectOption
@@ -167,7 +156,6 @@ func newEdgeLBRig(t *testing.T, edge bool, trusted ...netip.Prefix) *edgeLBRig {
 	return &edgeLBRig{handler: v1API(auth, gate), caller: caller}
 }
 
-// send is p as Google's balancer delivers it, through the proxy peer.
 func (r *edgeLBRig) send(p edgeLBPresentation, peer string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
 	r.handler.ServeHTTP(recorder, p.through(peer, forwardedFor("203.0.113.9")))
@@ -313,9 +301,6 @@ func TestARetryAfterAReleaseIsJudgedByTheLeaderNotAStaleCopy(t *testing.T) {
 	}
 }
 
-// staleCopyLegacy is a spent-proof bucket's legacy handle whose reads answer record, the key's value
-// before a release, as a copy of a replicated bucket that has not applied the release answers a
-// direct get. Its writes go to the bucket.
 type staleCopyLegacy struct {
 	nats.KeyValue
 	record nats.KeyValueEntry
@@ -323,7 +308,6 @@ type staleCopyLegacy struct {
 
 func (k staleCopyLegacy) Get(string) (nats.KeyValueEntry, error) { return k.record, nil }
 
-// staleCopyJS is staleCopyLegacy's jetstream twin, whose writes go to the bucket too.
 type staleCopyJS struct {
 	jetstream.KeyValue
 	record jetstream.KeyValueEntry
@@ -382,8 +366,6 @@ func TestEdgeSpentProofsReadALostCreateAfterAReleaseAsSpent(t *testing.T) {
 	}
 }
 
-// lostCreate is a spent-proof bucket whose every create is refused with code, as the second write
-// of the edge's create is when another presentation wrote over the same delete marker first.
 type lostCreate struct {
 	nats.KeyValue
 	code nats.ErrorCode
@@ -395,8 +377,6 @@ func (k lostCreate) Create(string, []byte) (uint64, error) {
 	return 0, &nats.APIError{Code: http.StatusBadRequest, ErrorCode: k.code, Description: "wrong last sequence"}
 }
 
-// lostCreateJS is lostCreate's jetstream twin: every create is refused with code, as the jetstream
-// handle reports the second write's refusal.
 type lostCreateJS struct {
 	jetstream.KeyValue
 	code nats.ErrorCode
@@ -442,8 +422,6 @@ func TestEdgeReleaseDeletesOnlyTheRecordItsRequestWrote(t *testing.T) {
 	if present(t.Context()) {
 		t.Fatal("the presentation after the first record left read as a replay")
 	}
-	// The first request's route answers 503 now. Its release is made against its own record's
-	// revision, which the key is no longer at, so the bucket refuses it.
 	_ = spend.release(t.Context())
 	if !present(t.Context()) {
 		t.Fatal("the proof reads unspent after the first request's release: the release deleted a record its request did not write")

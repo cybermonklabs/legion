@@ -87,7 +87,6 @@ func TestADPoPProofJTITheStoreCannotHoldIsNeverAServerError(t *testing.T) {
 		if status >= http.StatusInternalServerError {
 			t.Errorf("a refresh at %s with a proof whose jti holds U+0000 = %d %v, want no server error", base, status, body)
 		}
-		// A fix may serve such a proof rather than refuse it; the login then goes on with what it was issued.
 		if rotated, _ := body["refresh_token"].(string); status == http.StatusOK && rotated != "" {
 			tok.RefreshToken, tok.AccessToken = rotated, body["access_token"].(string)
 		}

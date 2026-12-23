@@ -8,8 +8,6 @@ import (
 	"github.com/jackc/pgerrcode"
 )
 
-// deliveryDropProductionJobNameVersion is the migration that drops delivery_settings'
-// production_job_name with the trigger that kept it at the list's first name (LEGION-761).
 const deliveryDropProductionJobNameVersion = 111
 
 // TestMigrationDropsTheProductionJobName runs the shipped files: a row written before the migration

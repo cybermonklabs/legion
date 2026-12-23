@@ -21,15 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// orphanIssue is the issue seedOrphan writes its document on.
 const orphanIssue = "ORPH-1"
 
-// seedOrphan writes project ORPH, issue ORPH-1 with its node, and a document of the issue at
-// ORPH-1/<slug> with its node, as this build's create writes them, and each of lenses, a lens of
-// alice's on the document, whose write records the document's row (graphstore.AttributeArtifactID).
-// It then removes the document's row as the release before this one does: the row goes, a removal
-// event is appended, and nothing states the node or a lens gone, so each lens is stale. It answers
-// the document's address and the removal event.
 func seedOrphan(t *testing.T, database *store.Store, slug string, lenses ...string) (string, int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -95,11 +88,6 @@ func seedOrphan(t *testing.T, database *store.Store, slug string, lenses ...stri
 	return ref, removal
 }
 
-// seedBeneath writes what stands under the lens lens of seedOrphan's document as the reasoning
-// write stores it: a finding of the lens, a block node whose id names the lens
-// (graphstore.FindingID), and the risk risk, each live in project ORPH at the sentinel with its
-// part_of the lens. A risk stands only under a pre-mortem, so it gives the lens that kind first
-// (its has_kind tuple). It answers the finding's id.
 func seedBeneath(t *testing.T, database *store.Store, lens, risk string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -460,8 +448,6 @@ func TestABacklogOfRowsNoPassCanWriteTakesNoOwnerLock(t *testing.T) {
 		if err := graphstore.Write(ctx, tx, []graphstore.Node{moved}, nil); err != nil {
 			return err
 		}
-		// A node not gone that names a project is marked, and its row read by no pass; gone,
-		// it leaves the row unmarked, and its project another than the row's.
 		moved.State, moved.MadeAt = graphstore.StateGone, time.Now().UTC().Add(-time.Minute)
 		if err := graphstore.Write(ctx, tx, []graphstore.Node{moved}, nil); err != nil {
 			return err
@@ -568,8 +554,6 @@ func TestRowsWhoseNodeIsGoneInAnotherProjectOpenNoTransaction(t *testing.T) {
 	}
 }
 
-// beginCounter is a pgx tracer that counts the transactions a pool opens: pgx sends each BEGIN as a
-// statement of its own.
 type beginCounter struct{ count atomic.Int64 }
 
 func (c *beginCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -725,8 +709,6 @@ func TestTheBackfillRunsEveryPassPastARowWhoseNodeStandsInAnotherProject(t *test
 	}
 }
 
-// seedOrphanIssueWithAsks writes project ORPH and issue ORPH-1 with their nodes, and asks rows on
-// the issue with no node, as the release before this one writes them.
 func seedOrphanIssueWithAsks(t *testing.T, database *store.Store, asks int) {
 	t.Helper()
 	ctx := context.Background()

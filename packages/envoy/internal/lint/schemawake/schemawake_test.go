@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/schemawake"
 )
 
-// packages are the two packages the rule reads.
 var packages = []string{
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes",
 	"github.com/sjawhar/envoy/cmd/dispatch",

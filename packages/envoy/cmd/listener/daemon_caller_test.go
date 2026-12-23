@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 )
 
-// daemonAnswer is the broker's answer about a Legion daemon's own token: the session the daemon's
-// exchange row fixes, legion-daemon:<project>, that one project under the named scope, the
-// broker's Legion status (the scope word legion-status), which the broker grants that row alone,
-// and the person the row names, as the real broker answers it for the daemon's pod
-// (ciphertest.DaemonExchangeAccount; packages/daemon's TestTheDaemonsListenerTokenIsItsOwnDaemonToken
-// reads that answer back from the real broker).
 func daemonAnswer(project, person, jkt string) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active:       true,
@@ -32,21 +26,12 @@ func daemonAnswer(project, person, jkt string) ciphertoken.Introspection {
 	}
 }
 
-// unmarkedDaemonAnswer is daemonAnswer without the broker's Legion status: the daemon's session,
-// the named scope and the one project, and no scope word. An older broker mints it for a session
-// that named itself legion-daemon:<project>, and an entry that fixes that session and is no
-// daemon's own account entry, a Google machine's or a workflow's, mints it too.
 func unmarkedDaemonAnswer(project, person, jkt string) ciphertoken.Introspection {
 	answer := daemonAnswer(project, person, jkt)
 	answer.Scope = ""
 	return answer
 }
 
-// notDaemonAnswers are tokens that look like a Legion daemon's in all but one way each, and so
-// are no daemon's: daemonCaller must refuse every one, or a session could take a daemon's powers
-// by the name it chose, the projects its person could see, or an entry that fixes a daemon's
-// session without being a daemon's own. A named-scope answer listing two projects is not among
-// them: the verifier refuses that shape before any route (not_a_session).
 func notDaemonAnswers(jkt string) map[string]ciphertoken.Introspection {
 	personScoped := daemonAnswer("EXAMPLE", "ada@example.com", jkt)
 	personScoped.ProjectScope = ciphertoken.ProjectScopePerson
@@ -63,9 +48,6 @@ func notDaemonAnswers(jkt string) map[string]ciphertoken.Introspection {
 	}
 }
 
-// cleanStopPath is the Legion daemon's clean stop of session (packages/daemon's
-// notify.HTTPPublisher.DeleteSession): the moment the stop belongs to, a minute ahead of a
-// registration written now, and no client instance.
 func cleanStopPath(session string) string {
 	return "/v1/sessions/" + session + "?if_not_registered_after=" + strconv.FormatInt(time.Now().Add(time.Minute).UnixMilli(), 10)
 }
@@ -124,12 +106,6 @@ func TestADaemonsTokenMakesTheCleanStopOfAnotherSession(t *testing.T) {
 			"a DELETE naming a client instance alone under the daemon's token", role)
 	})
 
-	// A clean stop's moment is the daemon's own clock when the process ended, so it is never far
-	// ahead of this listener's: a moment more than five minutes past the listener's clock would
-	// remove whatever registration stands, which is the unconditional delete under another name,
-	// and is refused as that delete is. The bound is written here as five minutes, not read from the
-	// constant, so widening the constant fails this row; the five seconds on each side leave room for
-	// the time between the test's clock read and the handler's.
 	moment := func(ahead time.Duration) string {
 		return strconv.FormatInt(time.Now().Add(ahead).UnixMilli(), 10)
 	}

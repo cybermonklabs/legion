@@ -1,14 +1,3 @@
-// The takeover lane: where the listener records that a session took a role from a different
-// session, so that the role messages the previous holder did not read are copied to the role's
-// kept lane for whoever holds the role next, and that a claim named the session it replaces, so
-// that session's unread messages go to the claimant as well (cmd/listener/role_takeover.go).
-//
-// The lane is the listener's own, as the session resume lane is (session_resume.go): the stream
-// carries its prefix (listenerOwnStreamLanes, streamCarriedSubjects) where no consumer filter takes
-// it (StreamSubjects), no session may register a topic reaching it (ReachesPrivateStreamSubject,
-// privateStreamSubjects) and the publish route refuses a topic under it, and a record is no
-// envelope at all. The listener alone writes it and reads it.
-
 package bus
 
 import (
@@ -40,9 +29,6 @@ func TakeoverSubject(role, previous, attempt string) string {
 	return TakeoverSubjectPrefix + role + "." + previous + "." + attempt
 }
 
-// handoverAttemptPrefix begins the attempt token of a handover record's subject
-// (HandoverSubject), which names the successor after it. No attempt id the claim route draws for
-// a try (id.New, hex digits) begins with it.
 const handoverAttemptPrefix = "handover-"
 
 // HandoverSubject is the subject of the handover record of a claim of role that landed for
@@ -71,10 +57,6 @@ func TakeoverSuccessor(subject string) (string, bool) {
 	return successor, ok
 }
 
-// handoverOf is the role, the previous session and the successor a handover record's subject names
-// (HandoverSubject), and whether subject is one: the successor after handoverAttemptPrefix in its
-// last token, the previous session the token before it, and the role every token between the
-// lane's prefix and those two, one token or two (<project>.<role>).
 func handoverOf(subject string) (role, previous, successor string, ok bool) {
 	rest, found := strings.CutPrefix(subject, TakeoverSubjectPrefix)
 	last := strings.LastIndexByte(rest, '.')
@@ -132,30 +114,13 @@ func (c *Client) HandoverSuccessors(ctx context.Context, previous string) ([]str
 // listener's copy needs to go on from where the last one stopped. A writer writes every field at
 // once, since a reader takes the whole body as one answer.
 type TakeoverRecord struct {
-	// Role is the role that was taken, and Previous the session it was taken from. A handover
-	// record's stored body holds both empty, its subject naming them (HandoverSubject).
-	Role     string `json:"role"`
-	Previous string `json:"previous"`
-	// ClaimedAt is when the claim route wrote the record, before its claim write, in milliseconds
-	// since the epoch on the listener's clock: the time a copy's keep window and the record's end
-	// are counted from.
-	ClaimedAt int64 `json:"claimed_at"`
-	// Next is the stream sequence on the previous holder's agent subject the next pass reads from,
-	// and 0 while no pass has found where to start.
-	Next uint64 `json:"next,omitempty"`
-	// FloorMissed is set by a pass that found neither the previous holder's session consumer nor
-	// a resume record of its floor, so the pass after it starts from KeptRoleWindowMax (three
-	// hours) before the claim when it finds neither again.
-	FloorMissed bool `json:"floor_missed,omitempty"`
-	// Finished is set by the pass that ends the record: one that started more than the record's
-	// life after ClaimedAt and read to the end of the previous holder's subject. No pass runs for
-	// a finished record, which ages out with the stream.
-	Finished bool `json:"finished,omitempty"`
-	// HolderSeenAt is when a pass last found the role's claim naming Previous again, in
-	// milliseconds since the epoch on the listener's clock, and 0 while none has: the claim did not
-	// land, or the role went back to Previous. When it is later than ClaimedAt, the copy's hour
-	// counts from it instead, since Previous held the role and read its messages until then.
-	HolderSeenAt int64 `json:"holder_seen_at,omitempty"`
+	Role         string `json:"role"`
+	Previous     string `json:"previous"`
+	ClaimedAt    int64  `json:"claimed_at"`
+	Next         uint64 `json:"next,omitempty"`
+	FloorMissed  bool   `json:"floor_missed,omitempty"`
+	Finished     bool   `json:"finished,omitempty"`
+	HolderSeenAt int64  `json:"holder_seen_at,omitempty"`
 }
 
 // StoredTakeoverRecord is a takeover record as the stream holds it: its subject, the stream
@@ -181,9 +146,6 @@ var ErrTakeoverRecordMoved = errors.New("bus: the takeover record changed under 
 // finishedTakeovers).
 var ErrTakeoverRecordFinished = errors.New("bus: the takeover record is finished")
 
-// takeoverBody is record as the stream stores it on subject. A handover record's body names no
-// role and no previous session: its subject names both (HandoverSubject), and a listener from
-// before handover records leaves such a body out.
 func takeoverBody(subject string, record TakeoverRecord) ([]byte, error) {
 	if _, _, _, handover := handoverOf(subject); handover {
 		record.Role, record.Previous = "", ""
@@ -219,10 +181,6 @@ func (c *Client) WriteTakeoverRecord(ctx context.Context, subject string, record
 	return fmt.Errorf("bus: write the takeover record %s: %w", subject, err)
 }
 
-// heldTakeoverClaim reports whether subject's newest message is a takeover record of record's
-// claim, one with its Role, Previous and ClaimedAt, read with one LastStoredMessage: the read
-// TakeoverRecords makes of each subject, over the stored-message API subject the listener's grant
-// allows (storedMessageAPI). A read that fails and a body that does not decode hold no claim.
 func (c *Client) heldTakeoverClaim(ctx context.Context, subject string, record TakeoverRecord) bool {
 	stored, err := c.LastStoredMessage(ctx, subject)
 	if err != nil {
@@ -373,9 +331,6 @@ func (c *Client) TakeoverRecords(ctx context.Context, role string) ([]StoredTake
 	return records, nil
 }
 
-// finishedTakeovers is, by subject, each finished takeover record a client read
-// (Client.TakeoverRecords) and the count of messages the stream held on its subject at the read.
-// Its zero value holds none.
 type finishedTakeovers struct {
 	mu   sync.Mutex
 	held map[string]finishedTakeover
@@ -386,9 +341,6 @@ type finishedTakeover struct {
 	record   StoredTakeoverRecord
 }
 
-// read is the finished record held for subject, when its subject still holds messages messages. A
-// subject whose count moved has its record dropped: the next read of that subject answers from the
-// stream, and what it reads is held again when it is finished.
 func (f *finishedTakeovers) read(subject string, messages uint64) (StoredTakeoverRecord, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -403,7 +355,6 @@ func (f *finishedTakeovers) read(subject string, messages uint64) (StoredTakeove
 	return held.record, true
 }
 
-// hold keeps record, read finished from subject while it held messages messages.
 func (f *finishedTakeovers) hold(subject string, messages uint64, record StoredTakeoverRecord) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -413,8 +364,6 @@ func (f *finishedTakeovers) hold(subject string, messages uint64, record StoredT
 	f.held[subject] = finishedTakeover{messages: messages, record: record}
 }
 
-// keepListed drops every held record whose subject listed, a read of the whole lane, does not name:
-// the stream's age limit took it.
 func (f *finishedTakeovers) keepListed(listed map[string]uint64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -461,9 +410,6 @@ func (c *Client) SessionReadFloor(ctx context.Context, sessionID string) (uint64
 	return consumers.resumeFloor(ctx, sessionID, state.id)
 }
 
-// sessionReader is the SessionConsumers handle this client's own consumer reads go through
-// (SessionReadFloor), built once on first use. It is this client's connection, with no inactive
-// threshold and no logger of its own, so it creates nothing and writes no line: it reads.
 func (c *Client) sessionReader() *SessionConsumers {
 	c.sessionReaderOnce.Do(func() { c.sessionReaderHandle = sessionConsumersOn(c, 0, nil) })
 	return c.sessionReaderHandle

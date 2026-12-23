@@ -24,8 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// loneCRForms puts a lone CR inside, before and after value. The boundary forms exercise checks
-// before an existing trim removes the CR; the interior form keeps it in the stored identifier.
 func loneCRForms(value string) []string {
 	middle := len(value) / 2
 	return []string{value[:middle] + "\r" + value[middle:], "\r" + value, value + "\r"}
@@ -40,7 +38,6 @@ func identifierForms(value string) []string {
 	return append(append(loneCRForms(value), value), lineEndingForms(value)...)
 }
 
-// storedText is the one SQL reader for a single text value in these write tests.
 func storedText(t *testing.T, database *store.Store, what, query string, args ...any) string {
 	t.Helper()
 	var text string
@@ -50,7 +47,6 @@ func storedText(t *testing.T, database *store.Store, what, query string, args ..
 	return text
 }
 
-// identifierWarnings captures the process-wide default logger. Its tests must stay serial.
 func identifierWarnings(t *testing.T) *logtest.Buffer {
 	t.Helper()
 	var logs logtest.Buffer
@@ -69,8 +65,6 @@ func identifierWarningLines(t *testing.T, text string) []map[string]any {
 	return found
 }
 
-// eachIdentifierCaller gives every request a caller of its own, including the LF and CR LF
-// controls: absence of their warning cannot be caused by the per-caller limit.
 func eachIdentifierCaller(handler http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Set("User-Agent", "identifier-warning/"+uuid.NewString())
@@ -78,8 +72,6 @@ func eachIdentifierCaller(handler http.Handler) http.Handler {
 	})
 }
 
-// identifierWrite checks only the newly written warning lines, not access or background logs.
-// It uses literals rather than new runtime symbols so the tests also compile against main.
 func identifierWrite(t *testing.T, logs *logtest.Buffer, route, field, sent string, send func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	t.Helper()
 	mark := logs.Len()
@@ -347,7 +339,6 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 			}
 			for _, field := range []string{"name", "sessions"} {
 				t.Run("create group "+field, func(t *testing.T) {
-					// A failed warning assertion can precede reading the new group's id.
 					testcleanup.Add(t, func() {
 						if t.Failed() {
 							seedExec(t, database, "groups left by a failed write", `delete from delivery_session_groups`)

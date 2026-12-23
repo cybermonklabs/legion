@@ -23,9 +23,6 @@ func TestIntrospectionCarriesTheGatesDeadline(t *testing.T) {
 	t.Parallel()
 	d := newHoldDispatch(t, nil, person, servedBob, otherPerson)
 	f := newExchangeFixture(t, d.configure)
-	// The deadline is set before the tokens are minted, since each machine login's redemption asks
-	// the gate and the answer it gets is kept for the client's thirty seconds; the hold comes after
-	// them, since a held person's redemption mints nothing, and moves past that cache.
 	deadline := d.now().Add(time.Hour).Truncate(time.Second).Add(700 * time.Millisecond)
 	d.standIn.SetNotHeldUntil(person, deadline)
 	adaToken := f.devBoxToken(t, newKey(t), person)

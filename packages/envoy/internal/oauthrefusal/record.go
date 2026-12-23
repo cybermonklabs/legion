@@ -41,9 +41,7 @@ func Client(base *http.Client, answered *Recorder) *http.Client {
 // whatever the error beside it. One call at a time uses it: it is built for one call, whose
 // requests and body reads run in the caller's goroutine.
 type Recorder struct {
-	// Host is the host the last request went to.
-	Host string
-	// Status is the last answer's status, and 0 where the last request got no answer.
+	Host   string
 	Status int
 	base   http.RoundTripper
 	body   *readOf
@@ -79,12 +77,8 @@ func (r *Recorder) Answer() []byte {
 	return r.body.kept
 }
 
-// answerKept is how much of an answer's body a Recorder keeps: an error body is short, and a
-// longer one is no refusal a reader prints.
 const answerKept = 64 << 10
 
-// readOf is an answer's body that keeps the first error other than io.EOF a read of it ends in,
-// and, when keep is set, the first answerKept bytes read of it.
 type readOf struct {
 	io.ReadCloser
 	keep bool

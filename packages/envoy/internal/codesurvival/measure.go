@@ -11,7 +11,7 @@ const markAge = 30 * 24 * time.Hour
 // Commit is one first-parent commit of the default branch.
 type Commit struct {
 	SHA         string
-	CommittedAt time.Time // committer time
+	CommittedAt time.Time
 }
 
 // Input is the replay range in first-parent chain order. Track holds the indexes into Chain of the
@@ -85,8 +85,6 @@ func Measure(in Input) ([]Result, error) {
 	return results, nil
 }
 
-// applyPatch reads and applies one commit's patch in a frame of its own, so that the patch is
-// unreachable from Measure once it returns.
 func applyPatch(replay *replay, in Input, index int) error {
 	files, err := in.Patch(index)
 	if err != nil {

@@ -354,7 +354,6 @@ func TestTheGitHubStandsAnswerIsSetWhileItRuns(t *testing.T) {
 	service.AnswerWith(stand.Answer)
 	value := gitHubAppValue(t)
 	scope := acmeScope("proofs")
-	// retry waits no real time: the row is about what the stand answers, not the backoff.
 	retry := &secrets.Retry{Sleep: func(context.Context, time.Duration) error { return nil }}
 	mint := func(retried bool) (secrets.Minted, error) {
 		app := secrets.GitHubApp{Base: service.URL()}

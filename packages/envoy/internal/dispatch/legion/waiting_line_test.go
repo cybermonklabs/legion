@@ -60,7 +60,6 @@ func TestSameLineComparesTheFieldsTheLineReads(t *testing.T) {
 		}
 	}
 
-	// The fields NewWaitingLine reads, which SameLine compares, and the fields it does not read.
 	reads := map[string]bool{"Waiting": true, "Blocked": true}
 	notRead := map[string]bool{"Cap": true, "P0Holders": true, "Active": true, "Trees": true, "Rank": true, "Held": true}
 	fields := reflect.TypeFor[Admission]()
@@ -83,8 +82,6 @@ func TestSameLineComparesTheFieldsTheLineReads(t *testing.T) {
 	}
 }
 
-// moveField moves one field of an admission block to another value: a pointer to none where it
-// points to one, or to the zero value where it points to none, and a list one entry longer.
 func moveField(t *testing.T, name string, field reflect.Value) {
 	t.Helper()
 	switch field.Kind() {
@@ -133,7 +130,6 @@ func TestAPlaceCountsEveryKeyTheLineNamesAsOneIssuesReadDoes(t *testing.T) {
 	}
 }
 
-// placeText is a place as a failure prints it: its number, or none.
 func placeText(place *int) any {
 	if place == nil {
 		return "none"

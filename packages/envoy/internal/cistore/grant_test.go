@@ -18,10 +18,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// openUnderListenerGrant opens a CI store on a server that admits the webhook listener's hub grant
-// (natsgrant.WebhookListener) and Dispatch's, as a listener with the GitHub webhook route opens it:
-// Dispatch's user makes the bucket, as a hub's buckets are made before a listener starts, and the
-// store connects as the listener's user. name names the two grants.
 func openUnderListenerGrant(t *testing.T, name string) *Store {
 	t.Helper()
 	storeSeed, storePublic := testnats.User(t)
@@ -33,8 +29,6 @@ func openUnderListenerGrant(t *testing.T, name string) *Store {
 		testnats.StaticUser{NKey: adminPublic, Publish: dispatch.Publish, Subscribe: dispatch.Subscribe},
 	), []string{"-js"}, false)
 
-	// Each connect tries until the server answers, within the binary's deadline
-	// (testnats.AwaitConnectSeed).
 	admin, err := testnats.AwaitConnectSeed(t, uri, adminSeed)
 	if err != nil {
 		t.Fatalf("connect as Dispatch's user: %v", err)
@@ -67,7 +61,6 @@ func openUnderListenerGrant(t *testing.T, name string) *Store {
 // and leaves a WARN from the row with record_unread, which this row fails.
 func TestTheHeldLineUnderTheWebhookListenersGrantNamesWhatHoldsTheHead(t *testing.T) {
 	s := openUnderListenerGrant(t, "cistore-grant")
-	// The expiry sweep's read of the bucket's MaxAge is a STREAM.INFO the grant holds.
 	if err := s.learnMaxAge(); err != nil {
 		t.Fatalf("read the bucket's MaxAge under the webhook listener's grant: %v", err)
 	}

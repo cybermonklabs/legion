@@ -52,7 +52,6 @@ func TestACommentLeavesItsWindowsToTheBlockIndexTick(t *testing.T) {
 		t.Fatalf("the write of comment %s left the windows %v, want none: the block-index tick's window arm writes an item's windows",
 			comment.ID, windows)
 	}
-	// Its blocks are indexed, so it is this arm's to window and not the block arm's to index.
 	blocks := commentBlockIDs(t, database, comment.ID)
 	if len(blocks) != 2 {
 		t.Fatalf("the write of comment %s indexed the blocks %v, want its two paragraphs", comment.ID, blocks)
@@ -117,13 +116,9 @@ func TestACommentWriteWritesNoWindowUnderTheIssueRow(t *testing.T) {
 	sent := &sentStatements{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, sent, nil)}
 	handler, _, _ := newTestServer(t, testServerOptions{
-		store: traced,
-		// The caller's identity is resolved on the untraced pool, so what is recorded is the
-		// request's own statements and not the sign-in lookup every request makes.
+		store:    traced,
 		identity: headerIdentity(database),
-		// A settlement of the issue's spec is database work of its own on the same pool; a
-		// delay no test run reaches keeps it out of the recording.
-		settle: time.Hour,
+		settle:   time.Hour,
 	})
 	issue := createInteractionIssue(t, handler, "CWLK", "Hold the issue row", "A spec")
 	sent.take()
@@ -138,7 +133,6 @@ func TestACommentWriteWritesNoWindowUnderTheIssueRow(t *testing.T) {
 	if locked < 0 {
 		t.Fatalf("the comment's write locked no issue row:\n%s", strings.Join(roundTripLines(statements), "\n"))
 	}
-	// Every statement from that lock to the commit, a pipelined batch's own included.
 	for index, statement := range statements[locked:] {
 		for _, write := range []string{"embeddings_enqueue_window", "embedding_window_states", "delete from embeddings"} {
 			if strings.Contains(statement, write) {
@@ -155,11 +149,6 @@ func TestACommentWriteWritesNoWindowUnderTheIssueRow(t *testing.T) {
 	}
 }
 
-// countedRequest sends one write through the handler on a request the traced pool counts
-// (countedRead, issue_read_batch_test.go) and answers what the route returned: path is the
-// route, payload the JSON body it is sent, and subject names the write in a failure. Every
-// route this is used for answers 201, so any other status is a request the caller did not mean
-// to make.
 func countedRequest[T any](t *testing.T, handler http.Handler, subject, path string, payload any) T {
 	t.Helper()
 	body, err := json.Marshal(payload)
@@ -178,12 +167,6 @@ func countedRequest[T any](t *testing.T, handler http.Handler, subject, path str
 	return decodeBody[T](t, response)
 }
 
-// sentStatements records every statement a counted request sends, the statements inside a
-// pipelined batch included: roundTrips counts a batch as one round trip and never names what it
-// holds (issue_read_batch_test.go), and a write hidden in one would be a write this test must
-// see. It is that counter with its two batch calls answered otherwise: the batch itself is no
-// statement, and each statement inside it is one. take, record and what a request runs outside
-// a batch are the counter's own.
 type sentStatements struct{ roundTrips }
 
 func (s *sentStatements) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
@@ -194,7 +177,6 @@ func (s *sentStatements) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data 
 	s.record(ctx, data.SQL)
 }
 
-// itemWindowIDs is the id suffix of each embedding window the item holds, in id order.
 func itemWindowIDs(t *testing.T, database *store.Store, kind refs.ItemKind, itemID string) []string {
 	t.Helper()
 	ownerKey := kind.WindowOwnerKey(itemID)
@@ -214,8 +196,6 @@ func itemWindowIDs(t *testing.T, database *store.Store, kind refs.ItemKind, item
 	return windows
 }
 
-// commentBlockIDs is the block id of each current block the index holds for the comment, in
-// body order.
 func commentBlockIDs(t *testing.T, database *store.Store, commentID string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -231,7 +211,6 @@ func commentBlockIDs(t *testing.T, database *store.Store, commentID string) []st
 	return blocks
 }
 
-// commentsOwedWindows is every comment the block-index tick's window arm is owed.
 func commentsOwedWindows(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	owed, err := refs.ItemsOwedWindows(context.Background(), database.Pool, refs.ItemComment, "", 100)

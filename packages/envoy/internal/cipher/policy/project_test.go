@@ -227,7 +227,6 @@ func TestAPrivateProjectSecretWithNoStateIsAnError(t *testing.T) {
 			t.Errorf("Evaluate(PRIV_KEY) with %s = %+v, %v; want ErrNoProjectState", who, got, err)
 		}
 	}
-	// An untagged secret reads no state, so a caller that resolved none is answered as today.
 	if got, err := set.Evaluate("PLAIN_KEY", policy.Requester{Operator: carol}); err != nil || got.Outcome != policy.Automatic {
 		t.Errorf("Evaluate(PLAIN_KEY) with no states = %+v, %v; want automatic", got, err)
 	}
@@ -258,10 +257,6 @@ func TestAPrivateProjectSecretTagMovesTheVersionOnlyWhenPresent(t *testing.T) {
 			untagged: "A_KEY\tcarol@example.com\tagent\t" + arn + "a-key\t1h0m0s\t\n",
 			line:     "A_KEY\tcarol@example.com\tagent\t" + arn + "a-key\t1h0m0s\t\tproject=PRIV\n",
 		},
-		// The cases with optional fields before the project field, one in each of NewSet's two
-		// forms a tagged secret takes: requesters, scopes and admin are written first, and
-		// project after them, so a digest that moved project= ahead of any of them would move
-		// every such secret's version.
 		"a secret with requesters, scopes, admin and a max-grant": {
 			secret:   policy.Secret{Name: "A_KEY", Owner: carol, Tier: policy.TierHuman, Source: arn + "a-key", Requesters: carol, Scopes: "cloud-platform", Admin: true, MaxGrant: time.Hour},
 			untagged: "A_KEY\tcarol@example.com\thuman\t" + arn + "a-key\t1h0m0s\t\trequesters=carol@example.com\tscopes=cloud-platform\tadmin=true\n",
@@ -292,7 +287,6 @@ func TestAPrivateProjectSecretTagMovesTheVersionOnlyWhenPresent(t *testing.T) {
 			t.Errorf("%s: tagging it PRIV left the version at %s", name, set.Version)
 		}
 	}
-	// The golden namespace loads to the same version whether or not the broker checks projects.
 	checked, err := projectLoader(arnSourced{goldenFixture()}).Load(context.Background())
 	if err != nil {
 		t.Fatalf("Load: %v", err)

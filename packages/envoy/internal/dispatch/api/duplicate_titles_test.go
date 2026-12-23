@@ -14,11 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// headlineMark is a word a test's headline marks, between markStart and markEnd.
 var headlineMark = regexp.MustCompile(markStart + "([^" + markStart + markEnd + "]*)" + markEnd)
 
-// snippetOfHeadline is snippetSharing of title with the words headline marks: a headline as
-// ts_headline wrote it under HighlightAll, which names the words a statement shares.
 func snippetOfHeadline(t *testing.T, database *store.Store, title, headline string) string {
 	t.Helper()
 	var words []string
@@ -28,8 +25,6 @@ func snippetOfHeadline(t *testing.T, database *store.Store, title, headline stri
 	return snippetSharing(t, database.Pool, title, words...)
 }
 
-// snippetSharing is a candidate's snippet for title, read on q as the near-copy statements read a
-// title (duplicateTitleWordsSQL), with the shared lexemes those of words.
 func snippetSharing(t *testing.T, q queryer, title string, words ...string) string {
 	t.Helper()
 	var tokens []string
@@ -164,12 +159,6 @@ func TestEveryGeneratedNearCopyTitleIsWrittenByItsTokens(t *testing.T) {
 	}
 }
 
-// generatedNearCopyTitles are count titles built from seed: fixed titles first, then a few words
-// with short tags, Markdown punctuation, compounds the parser also reads in parts, stored
-// private-use characters, a character of every sentinel pair, and a tag or a word over 2,047
-// bytes, each put in at a random place, and a title over 1,000 UTF-16 units cut to 900
-// characters. The compounds and the punctuation include runs of more than sixteen
-// underscore-joined segments.
 func generatedNearCopyTitles(seed uint64, count int) []string {
 	words := strings.Fields("astrolabe calibration drifts reseat mount gyroscope sensor reading chart night run " +
 		"planet orbit lens mirror focus 語学 語")

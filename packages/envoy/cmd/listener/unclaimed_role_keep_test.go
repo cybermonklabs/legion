@@ -12,11 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// auditLegionRole is a Legion workflow role token the agent registry takes.
 const auditLegionRole = "legion-infra-infra-204-tester"
 
-// withAuditHandoff puts a Legion agent registry on d, records one stopped agent of
-// auditLegionRole and states that the project answers for it, exactly as the daemon does.
 func withAuditHandoff(t *testing.T, d *listenerDeps) {
 	t.Helper()
 	agents, err := legionagents.Open(t.Context(), d.client.Conn, legionagents.WithReplicas(1))

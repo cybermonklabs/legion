@@ -24,8 +24,7 @@ func TestNoEventEnvelopeSaysAnythingAboutAReply(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		event model.Event
-		// want is the envelope's expects_reply as JSON, and "" is the absent field.
-		want string
+		want  string
 	}{
 		{
 			name: "an answered ask, a receipt that stays silent",

@@ -155,8 +155,6 @@ func TestDerivedAskOpenedPayloadEqualsTheEncodedPayloadWithItsEventID(t *testing
 	}
 	defer tx.Rollback(ctx)
 	broker := NewBroker()
-	// A second event after it in the same batch: its own insert moves currval on, which must not
-	// reach the payload already recorded.
 	var event, after model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		if err := broker.QueueAppend(b, model.Event{IssueKey: new("DA-1"), Type: "ask.opened", Actor: alice, Payload: opened}, func(written model.Event) { event = written }); err != nil {

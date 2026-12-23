@@ -15,16 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// ladderTestSet is a set of two migrations for a ladder of a test's own, the second building on
-// the first, so a build through version 2 applies two migrations and one through version 1 one.
 var ladderTestSet = fstest.MapFS{
 	"migrations/0001_things.up.sql": {Data: []byte(`create table things (id int primary key)`)},
 	"migrations/0002_parts.up.sql":  {Data: []byte(`create table parts (id int primary key, thing_id int references things (id))`)},
 }
 
-// failingBaselineSet is ladderTestSet with a baseline that fails where it runs (select 1/0),
-// 0003_baseline, covering both of its files, and a file above it, 0004_more: a reader that runs the
-// baseline's statements fails on it, and one that records it or leaves it out does not.
 func failingBaselineSet(t *testing.T) fstest.MapFS {
 	t.Helper()
 	set := maps.Clone(ladderTestSet)
@@ -41,8 +36,6 @@ func failingBaselineSet(t *testing.T) fstest.MapFS {
 	return set
 }
 
-// ladderOver is a template ladder of the test's own over set, files named
-// migrations/<version>_<name>.up.sql, whose templates are dropped when the test ends.
 func ladderOver(t *testing.T, admin url.URL, set fstest.MapFS) *templateLadder {
 	t.Helper()
 	migrations, err := pgmigrate.Load(set, "migrations")

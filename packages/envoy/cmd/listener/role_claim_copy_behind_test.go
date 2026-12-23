@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// staleClaimKV is the role bucket as a direct get of a replicated bucket can answer it: once
-// fallBehind has given it a claim, a Get of role answers that claim, as a copy of the bucket that
-// has not applied a later takeover answers, until catchUp. Every other call is the bucket's own,
-// and a read from the stream's leader does not go through this handle. The registry reads through
-// it from before the rig's first claim, so its installation races no read of the bucket.
 type staleClaimKV struct {
 	natsgo.KeyValue
 	role  string

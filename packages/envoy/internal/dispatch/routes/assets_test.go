@@ -28,19 +28,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// bubbleTestRouter adds a cleanup that lets detached asset reads reach their fetch deadline on
-// the bubble's clock. It runs before the cleanups that wait for router work and shut down docs.
 func bubbleTestRouter(t testing.TB) (http.Handler, *AppContext) {
 	t.Helper()
 	handler, ctx := newTestRouter(t)
 	t.Cleanup(func() {
-		synctest.Wait() // Let any detached read arm its deadline before advancing the clock.
+		synctest.Wait()
 		synctest.Sleep(retainedAssetFetchTimeout)
 	})
 	return handler, ctx
 }
 
-// fakeAssetStore answers from assets, or with err, and records the keys of every call, in order.
 type fakeAssetStore struct {
 	assets map[string]string
 	err    error
@@ -76,7 +73,7 @@ func TestStaticHandlerRetainedAssets(t *testing.T) {
 		name         string
 		method       string
 		path         string
-		store        *fakeAssetStore // nil: the router has no asset store
+		store        *fakeAssetStore
 		status       int
 		body         string
 		cacheControl string
@@ -114,8 +111,6 @@ func TestStaticHandlerRetainedAssets(t *testing.T) {
 			status: http.StatusNotFound,
 		},
 		{
-			// The store answers as Postgres refuses a key that is not UTF-8: asking it would be a
-			// 502 and an ERROR for a name no build can hold.
 			name: "invalid UTF-8 in an asset name", path: "/assets/%ff.js",
 			store:  &fakeAssetStore{err: errors.New(`read dashboard asset "assets/\xff.js": ERROR: invalid byte sequence for encoding "UTF8": 0xff (SQLSTATE ` + pgerrcode.CharacterNotInRepertoire + `)`)},
 			status: http.StatusNotFound,
@@ -280,16 +275,12 @@ func TestStaticHandlerAnswers500WhenTheFilesystemFails(t *testing.T) {
 	}
 }
 
-// slowClient is a browser on a slow link: each write it is sent takes delay before it lands.
 type slowClient struct {
 	*httptest.ResponseRecorder
 	delay time.Duration
 }
 
 func (c slowClient) Write(p []byte) (int, error) {
-	// The slow link's own time, on the bubble's clock (clock.Real is the time package's clock, which
-	// in a bubble is the bubble's): a span that is the row's subject, a download slower than the
-	// fetch bound, and not a wait for a fact. Nothing on the server's side ends it sooner.
 	_ = clock.Real().Sleep(context.Background(), c.delay)
 	return c.ResponseRecorder.Write(p)
 }
@@ -306,7 +297,6 @@ func TestStaticHandlerDeliversAWholeRetainedAssetToASlowClient(t *testing.T) {
 		context.AssetStore = &countingStore{object: body}
 
 		recorder := httptest.NewRecorder()
-		// 32 KiB copies at 120 ms each take about 3.8 s for 1 MiB, past the store's 3 s bound.
 		handler.ServeHTTP(slowClient{ResponseRecorder: recorder, delay: 120 * time.Millisecond},
 			httptest.NewRequest(http.MethodGet, "/assets/previous-build.js", nil))
 
@@ -378,8 +368,6 @@ func TestStaticHandlerLogsARetainedAssetStoreFailure(t *testing.T) {
 	}
 }
 
-// countingStore answers every list of keys with one shared object under the last key, the file
-// itself, as a build that published no compressed copy does, and counts the calls.
 type countingStore struct {
 	object []byte
 	calls  atomic.Int32
@@ -390,14 +378,12 @@ func (s *countingStore) GetAsset(_ context.Context, keys []string) (string, []by
 	return keys[len(keys)-1], s.object, nil
 }
 
-// stalledClient is a browser that stops reading: its first write blocks until the client goes
-// away, and then fails, as a write to a closed connection does.
 type stalledClient struct {
 	header  http.Header
 	status  int
-	writing chan struct{} // closed at the first write
-	gone    chan struct{} // closed when the client goes away
-	served  chan struct{} // closed when the handler returns
+	writing chan struct{}
+	gone    chan struct{}
+	served  chan struct{}
 	once    sync.Once
 }
 
@@ -409,8 +395,6 @@ func (c *stalledClient) Write([]byte) (int, error) {
 	return 0, errors.New("client went away")
 }
 
-// stallRetainedReaders starts n clients that each get a retained asset and stop reading it,
-// one at a time, and returns once all n are writing. Each goes away when the test ends.
 func stallRetainedReaders(t testing.TB, handler http.Handler, n int) []*stalledClient {
 	t.Helper()
 	clients := make([]*stalledClient, 0, n)
@@ -545,8 +529,6 @@ func TestStaticHandlerReleasesRetainedBytesWhenTheStoreFails(t *testing.T) {
 	}
 }
 
-// stalledStore never answers before the store context's retainedAssetFetchTimeout. It arms no
-// timer of its own, so a bubble using it cannot finish if the handler leaves the read unbounded.
 type stalledStore struct{}
 
 func (stalledStore) GetAsset(ctx context.Context, _ []string) (string, []byte, error) {
@@ -554,19 +536,12 @@ func (stalledStore) GetAsset(ctx context.Context, _ []string) (string, []byte, e
 	return "", nil, ctx.Err()
 }
 
-// latentStore holds concurrent reads for a simulated network delay shorter than
-// retainedAssetFetchTimeout, and answers under the last key it is asked for, the file itself. A
-// read fails if that production bound expires first.
 type latentStore struct {
 	delay  time.Duration
 	object []byte
 }
 
 func (s latentStore) GetAsset(ctx context.Context, keys []string) (string, []byte, error) {
-	// The stand-in store's simulated network delay, on the bubble's clock, which the handler's
-	// fetch bound reads too (clock.Real is the time package's clock, the bubble's in a bubble): a
-	// span that is the row's subject, reads that overlap within the bound, and not a wait for a
-	// fact. It ends early, with ctx's error, once the read's bound ends.
 	if err := clock.Real().Sleep(ctx, s.delay); err != nil {
 		return "", nil, err
 	}
@@ -690,8 +665,6 @@ func TestStaticHandlerAnswers503WhenTheFetchRunsOutOfTheSharedBound(t *testing.T
 	})
 }
 
-// neverWrittenResponseWriter fails the test the moment anything is written to it: a canceled
-// request has nobody left to answer, so the handler must never call WriteHeader or Write.
 type neverWrittenResponseWriter struct {
 	t      *testing.T
 	header http.Header
@@ -762,7 +735,6 @@ func TestStaticHandlerWritesNoResponseWhenTheClientCancelsWhileTheStoreReads(t *
 		navigatedAway, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
-		// A zero status distinguishes no response from an implicit 200 on Write.
 		answered := &httptest.ResponseRecorder{Body: new(bytes.Buffer)}
 		served := make(chan struct{})
 		go func() {
@@ -796,8 +768,6 @@ func TestStaticHandlerWritesNoResponseWhenTheClientCancelsWhileTheStoreReads(t *
 	})
 }
 
-// gatedStore reports the first read and holds all reads until the test releases them or the
-// production fetch context ends, then answers under the last key it is asked for, the file itself.
 type gatedStore struct {
 	object  []byte
 	reading chan struct{}
@@ -817,10 +787,6 @@ func (s *gatedStore) GetAsset(ctx context.Context, keys []string) (string, []byt
 	}
 }
 
-// blockingStore holds every read until release is closed, then answers a file under
-// assets/missing- with ErrAssetNotFound and any other with object, under the file's own key, the
-// last of the read's keys. It reports each read's file on arrived as the read starts, and records
-// the most reads it held at once.
 type blockingStore struct {
 	object  []byte
 	arrived chan string
@@ -883,8 +849,6 @@ func TestStaticHandlerHoldsTheReservationOfAnAbandonedRequestUntilItsReadEnds(t 
 				handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/"+key, nil).WithContext(ctx))
 			}()
 		}
-		// Abandon each request once its read begins. When every goroutine is blocked and
-		// nothing is left to drain, the other requests are waiting for a reservation.
 		abandonArrivals := func() {
 			for {
 				synctest.Wait()
@@ -897,8 +861,6 @@ func TestStaticHandlerHoldsTheReservationOfAnAbandonedRequestUntilItsReadEnds(t 
 			}
 		}
 		abandonArrivals()
-		// A reservation released early by a timer can let another read start. Check again
-		// just before the waiting requests reach their own bound and can no longer read.
 		testwait.Idle(t, retainedAssetFetchTimeout-time.Nanosecond,
 			"a timer of the handler's own that gives a reservation back early lets another read start only before the waiting requests' fetch bound, retainedAssetFetchTimeout from their start; the span ends a nanosecond short of that bound, so every such timer has fired")
 		abandonArrivals()
@@ -915,8 +877,6 @@ func TestStaticHandlerHoldsTheReservationOfAnAbandonedRequestUntilItsReadEnds(t 
 		}
 
 		releaseStore()
-		// Each stalled reader holds the most one object can, so all of them together need every byte
-		// of the cap back; one still held is a 503 once its fetch bound runs out.
 		stallRetainedReaders(t, handler, int(maxRetainedBytesHeld/MaxRetainedAssetSize))
 	})
 }
@@ -978,8 +938,6 @@ func TestStaticHandlerReadsTheStoreOnceForConcurrentMisses(t *testing.T) {
 			}()
 		}
 		testwait.Receive(t, "the first read of the shared asset to begin", store.reading)
-		// Every request must reach the shared flight (or start its own read) before
-		// the store can fill the cache. Waiting here does not advance the bubble's clock.
 		synctest.Wait()
 		releaseStore()
 		testwait.Returns(t, "all concurrent asset requests to return", wg.Wait)
@@ -1001,7 +959,6 @@ func TestStaticHandlerReadsTheStoreOnceForConcurrentMisses(t *testing.T) {
 // own invariant (bytelru).
 func TestAssetCacheKeepsAtMostItsLimitEvictingTheLeastRecentlyUsed(t *testing.T) {
 	t.Parallel()
-	// alone is the entry of a file asked for with no compressed copy, which answered itself.
 	alone := func(name string) assetCacheKey { return assetCacheKey{keys: name, answered: name} }
 	cache := newAssetCache(maxCachedAssetBytes)
 	sizes := []int64{MaxRetainedAssetSize, 3 << 20, 1, MaxRetainedAssetSize - 1, 5 << 20, 1747955}

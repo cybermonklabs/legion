@@ -7,8 +7,6 @@ import (
 	"unicode"
 )
 
-// longName is a name of 262,144 bytes, as the writer of a map of a format can pick it, with a line
-// break near its start and a tab near its end; jsonLongName is it as a JSON string.
 var (
 	longName     = "KEY\n" + strings.Repeat("y", 1<<18-8) + "\tEND"
 	jsonLongName = `"KEY\n` + strings.Repeat("y", 1<<18-8) + `\tEND"`
@@ -62,7 +60,7 @@ func TestDecodeJSONRefusesNullAtEachPlace(t *testing.T) {
 	for _, row := range []struct {
 		name, json string
 		v          any
-		want       string // "" for no refusal
+		want       string
 	}{
 		{"a member of an object", `{"commits":null}`, &FixtureHistory{}, `it is not in the form <form>: the value at "/commits" is null`},
 		{"a value of a map", `{"c1":{"packages/envoy/go.mod":null}}`, &map[string]map[string]string{},
@@ -108,8 +106,6 @@ func TestNullPlaceGivesAnErrorForATextThatItCannotRead(t *testing.T) {
 	}
 }
 
-// expectOneShortLine checks that a refusal's line is want, under 600 bytes, with no raw control
-// character.
 func expectOneShortLine(t *testing.T, got, want string) {
 	t.Helper()
 	if got != want {

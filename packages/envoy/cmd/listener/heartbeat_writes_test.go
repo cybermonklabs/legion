@@ -51,18 +51,12 @@ func TestHeartbeatKVWritesPerHeartbeat(t *testing.T) {
 		sessionCount = 20
 		roleHolders  = 18
 		unchangedFor = 35 * time.Minute
-		// instance is the process every registration here states, the one each session's
-		// claim names as its holder: a renewal moves only a claim naming the registering
-		// process, so the cost this counts is a holder renewing its own claims.
-		instance = "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a"
+		instance     = "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a"
 	)
 	heartbeat := contracts.SessionHeartbeat
 	sessionOf := func(index int) string { return fmt.Sprintf("ses_heartbeat_%02d", index) }
 	roleOf := func(index int) string { return fmt.Sprintf("heartbeat-role-%02d", index) }
 
-	// Each round moves the fake a heartbeat before it, the first round included, so the moment a
-	// route arms its budget at stays ahead of the machine's clock that the held bounds read: a
-	// deadline armed for a moment behind it would end at once.
 	fake := clocktest.New(time.Now().Truncate(time.Millisecond))
 	url := testnats.URL(t)
 	client := relayRigClient(t, url)
@@ -71,10 +65,6 @@ func TestHeartbeatKVWritesPerHeartbeat(t *testing.T) {
 	rig.deps.known = openKnownSessionsOn(t, client.Conn, fake.Now)
 	holdRouteBounds(rig.deps)
 	rig.deps.clock = clocktest.WithNow(rig.deps.clock, fake.Now)
-	// Each session's first registration makes it live and so hands it the kept lane of the role
-	// whose claim record it read (runKeptRoleDrain). That handover reads the empty lane and writes
-	// no bucket, and the heartbeats counted below, of sessions live already, start none. Its bounds
-	// hold on a clock nothing moves (holdRigDeliveryBounds), as the routes' do (holdRouteBounds).
 	holdRigDeliveryBounds(t, rig)
 	relay := relayRigOver(t, rig, url, relayPauseFirst, relayPauseMax, nil)
 	relay.relays.clock = newRelayBounds()
@@ -98,11 +88,6 @@ func TestHeartbeatKVWritesPerHeartbeat(t *testing.T) {
 		t.Helper()
 		return bucketWrites{lastSeq(bus.SessionBucket), lastSeq(bus.InterestBucket), lastSeq(bus.KnownSessionBucket), lastSeq(bus.RoleClaimBucket)}
 	}
-	// round sends one registration of each session at once, each through the real routes on a
-	// goroutine of its own, and waits for every answer, failing the test on any but 200. A
-	// registration writes only keys of its own session - its session row, its interest row, its
-	// known-session record, the claim of the one role it holds - so what a round writes, and each
-	// count below, is the same whatever order its registrations land in.
 	type answer struct {
 		sessionID string
 		recorder  *httptest.ResponseRecorder
@@ -127,9 +112,6 @@ func TestHeartbeatKVWritesPerHeartbeat(t *testing.T) {
 		}
 	}
 
-	// The claims are taken before the first registration, so the role topic each one leaves on
-	// its holder's interest record is written out by that registration, inside the first round
-	// and before anything is counted: the heartbeats counted below are identical to each other.
 	ctx := testwait.Context(t)
 	sessionIDs := make([]string, 0, sessionCount)
 	for index := range sessionCount {
@@ -145,8 +127,6 @@ func TestHeartbeatKVWritesPerHeartbeat(t *testing.T) {
 	fake.Advance(heartbeat)
 	round()
 	registered := fake.Now()
-	// Each session's relay reads its consumer as it starts; it has started once it pulls, so no
-	// relay's start is still under way when the counted rounds begin.
 	awaitPulled(t, rig.consumers, sessionIDs)
 
 	var total bucketWrites

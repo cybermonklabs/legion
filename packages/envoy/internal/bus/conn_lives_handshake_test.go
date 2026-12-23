@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// handBuiltLife is a life built by hand, with no connection, whose listener holds capacity reports
-// and whose drain runs until the row ends: the drain reads no connection, only the reports the row
-// puts in its listener (reportReading).
 func handBuiltLife(t *testing.T, capacity int) *connLife {
 	t.Helper()
 	l := &connLife{reports: make(chan nats.Status, capacity), checks: make(chan reconnectRead), quit: make(chan struct{}), life: make(chan struct{})}
@@ -22,10 +19,6 @@ func handBuiltLife(t *testing.T, capacity int) *connLife {
 	return l
 }
 
-// taken waits until the drain has taken every report in l's listener and acted on the last one: it
-// waits for the listener to be empty, then hands the drain a read of the reconnect count. The drain
-// acts on one thing at a time, so once it has acted on that read it has acted on the report it took
-// before it. The life is not pinned, so the read itself ends no life (endReconnected).
 func taken(t *testing.T, l *connLife) {
 	t.Helper()
 	testwait.Until(t, "the drain to take every report in the listener", func() (int, bool) {
@@ -37,8 +30,6 @@ func taken(t *testing.T, l *connLife) {
 	testwait.Receive(t, "the drain to act on the read of the reconnect count", read.acted)
 }
 
-// report puts each of statuses in l's listener, one at a time, each taken before the next is put
-// there, and answers whether the life current before the first one has ended.
 func report(t *testing.T, l *connLife, statuses ...nats.Status) (ended bool) {
 	t.Helper()
 	life := l.current()
@@ -65,8 +56,7 @@ func report(t *testing.T, l *connLife, statuses ...nats.Status) (ended bool) {
 func TestAFailedHandshakesReconnectingEndsNoLife(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// before are the reports taken before the life the row reads, and then the row's own.
+		name             string
 		before, statuses []nats.Status
 		ends             bool
 	}{
@@ -113,9 +103,7 @@ func TestADrainBehindAFullListenerEndsTheLifeOfAnyDropItMayHaveMissed(t *testing
 		nats.CONNECTING, nats.CONNECTED,
 	}
 	for _, row := range []struct {
-		name string
-		// queued fill the listener while the drain is held; dropped is the report that finds no
-		// room; after are nats.go's reports once the drain has caught up.
+		name    string
 		queued  []nats.Status
 		dropped nats.Status
 		after   []nats.Status
@@ -131,10 +119,8 @@ func TestADrainBehindAFullListenerEndsTheLifeOfAnyDropItMayHaveMissed(t *testing
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			l := handBuiltLife(t, len(row.queued))
-			report(t, l, nats.RECONNECTING) // an earlier drop, taken
+			report(t, l, nats.RECONNECTING)
 			release, held := make(chan struct{}), make(chan struct{})
-			// lives are the lives the hook reads, on the drain's goroutine, before the drain acts on
-			// each report it runs at; read once taken has had the drain act on a read after them.
 			var lives []<-chan struct{}
 			hold := func() {
 				lives = append(lives, l.current())
@@ -162,7 +148,6 @@ func TestADrainBehindAFullListenerEndsTheLifeOfAnyDropItMayHaveMissed(t *testing
 				l.reports <- status
 				taken(t, l)
 			}
-			// The held RECONNECTING and the four queued ones are failed handshakes.
 			const failedHandshakes = 5
 			if len(lives) < failedHandshakes {
 				t.Fatalf("control: the hook read %d lives, want one at each of the %d failed handshakes", len(lives), failedHandshakes)
@@ -207,7 +192,6 @@ func TestTheDrainEndsEveryDroppedLifeAndNoFailedHandshakesOne(t *testing.T) {
 	}
 }
 
-// modelConn is the model nats.go's state.
 type modelConn int
 
 const (
@@ -216,14 +200,11 @@ const (
 	modelHandshake
 )
 
-// modelReport is a report the model nats.go sends, with whether it is a real drop's.
 type modelReport struct {
 	status nats.Status
 	drop   bool
 }
 
-// modelState is one point of a run of the model: nats.go's state, the listener's queued reports, the
-// drain's reading and life, and the life current at each real drop so far.
 type modelState struct {
 	conn    modelConn
 	queued  []modelReport
@@ -243,7 +224,6 @@ func (s modelState) clone() modelState {
 	return s
 }
 
-// moves are the reports the model nats.go can send next.
 func (s modelState) moves() []string {
 	switch s.conn {
 	case modelUp:
@@ -255,7 +235,6 @@ func (s modelState) moves() []string {
 	}
 }
 
-// send makes nats.go's move and sends its report, which a full listener drops.
 func (s *modelState) send(move string, capacity int) {
 	report := modelReport{status: nats.RECONNECTING}
 	switch move {
@@ -281,8 +260,6 @@ func (s *modelState) send(move string, capacity int) {
 	s.path = append(s.path, move)
 }
 
-// take has the drain take the first queued report, with race, when not empty, sent between its
-// receive and its read of what is left queued, and reports a broken rule.
 func (s *modelState) take(capacity int, race string) string {
 	report := s.queued[0]
 	s.queued = s.queued[1:]
@@ -304,7 +281,6 @@ func (s *modelState) take(capacity int, race string) string {
 	return ""
 }
 
-// caughtUp has the drain take every queued report with nothing more sent, and reports a broken rule.
 func (s *modelState) caughtUp(capacity int) string {
 	for len(s.queued) > 0 {
 		if broken := s.take(capacity, ""); broken != "" {
@@ -319,7 +295,6 @@ func (s *modelState) caughtUp(capacity int) string {
 	return ""
 }
 
-// exploreReports walks every run from s and fails t at the first that breaks the drain's rule.
 func exploreReports(t *testing.T, capacity, maxEvents int, s modelState, explored *int) {
 	t.Helper()
 	end := s.clone()

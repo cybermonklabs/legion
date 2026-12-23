@@ -24,7 +24,6 @@ type RecordWitness struct {
 	Attempt int   `json:"attempt"`
 }
 
-// known is whether the witness names a run and an attempt.
 func (w RecordWitness) known() bool { return w.Run > 0 && w.Attempt >= 1 }
 
 type RecordConfirmation struct {

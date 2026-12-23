@@ -20,14 +20,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// observedSeries is what RequestDurationMetric holds for one label set: its count and its sum.
 type observedSeries struct {
 	count int64
 	sum   float64
 }
 
-// requestSeries reads the series of RequestDurationMetric labelled method, route and code from
-// registry's exposition text, and whether the text holds it at all.
 func requestSeries(t *testing.T, registry *metrics.Registry, method, route, code string) (observedSeries, bool) {
 	t.Helper()
 	labels := `{method="` + method + `",route="` + route + `",code="` + code + `"}`
@@ -56,8 +53,6 @@ func requestSeries(t *testing.T, registry *metrics.Registry, method, route, code
 	return series, found
 }
 
-// requireObserved fails unless the series labelled method, route and code holds exactly one
-// observation of seconds.
 func requireObserved(t *testing.T, registry *metrics.Registry, method, route, code string, seconds float64) {
 	t.Helper()
 	series, found := requestSeries(t, registry, method, route, code)
@@ -67,7 +62,6 @@ func requireObserved(t *testing.T, registry *metrics.Registry, method, route, co
 	}
 }
 
-// slowWriter is a response writer whose every Write takes per on clock, as a slow client's does.
 type slowWriter struct {
 	*httptest.ResponseRecorder
 	clock *clocktest.Fake
@@ -79,7 +73,6 @@ func (w *slowWriter) Write(body []byte) (int, error) {
 	return w.ResponseRecorder.Write(body)
 }
 
-// hijackable is a response writer that hands a websocket upgrade one end of a pipe.
 type hijackable struct {
 	*httptest.ResponseRecorder
 }
@@ -90,16 +83,12 @@ func (hijackable) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return server, bufio.NewReadWriter(bufio.NewReader(server), bufio.NewWriter(server)), nil
 }
 
-// readerFromWriter is a response writer that takes a body through ReadFrom, as the server's own
-// does, so a handler's io.Copy reaches the recorder's ReadFrom and its copy through the server.
 type readerFromWriter struct{ *httptest.ResponseRecorder }
 
 func (w readerFromWriter) ReadFrom(source io.Reader) (int64, error) {
 	return io.Copy(w.ResponseRecorder, source)
 }
 
-// slowSource is a body whose first read takes delay on clock, as a store's first answer does, and
-// then yields body, or err in its place.
 type slowSource struct {
 	clock *clocktest.Fake
 	delay time.Duration
@@ -121,8 +110,6 @@ func (s *slowSource) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// observedRig is an observer on a registry of its own over a fake clock, mounted methods GET
-// and POST.
 type observedRig struct {
 	registry *metrics.Registry
 	clock    *clocktest.Fake
@@ -138,8 +125,6 @@ func newObservedRig() observedRig {
 	}
 }
 
-// serve serves request through route's line on w, its context carrying the rig's observer as a
-// server's base context carries it to every request (WithObserver).
 func (rig observedRig) serve(w http.ResponseWriter, request *http.Request, route string, handler http.HandlerFunc) {
 	HandlerOn(route, handler, rig.clock, nil).ServeHTTP(w, request.WithContext(WithObserver(request.Context(), rig.observer)))
 }
@@ -156,7 +141,7 @@ func TestEachAnsweredRequestIsObservedOnceAtItsBoundary(t *testing.T) {
 		rig.serve(w, httptest.NewRequest(http.MethodGet, "/r", nil), "/r", func(w http.ResponseWriter, _ *http.Request) {
 			rig.clock.Advance(30 * time.Millisecond)
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"ok":true}`)) // ends at t+40 ms
+			_, _ = w.Write([]byte(`{"ok":true}`))
 			rig.clock.Advance(10 * time.Millisecond)
 		})
 		requireObserved(t, rig.registry, http.MethodGet, "/r", "2xx", 0.04)
@@ -215,8 +200,6 @@ func TestEachAnsweredRequestIsObservedOnceAtItsBoundary(t *testing.T) {
 	t.Run("an event stream is timed to its first flush, before it ends", func(t *testing.T) {
 		rig := newObservedRig()
 		flushed, released, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
-		// The handler is released on every way out of the row, so a failed check leaves no
-		// goroutine waiting.
 		release := sync.OnceFunc(func() { close(released) })
 		t.Cleanup(func() {
 			release()
@@ -343,8 +326,6 @@ func TestEachAnsweredRequestIsObservedOnceAtItsBoundary(t *testing.T) {
 	})
 	t.Run("a route that served nothing has no sample", func(t *testing.T) {
 		rig := newObservedRig()
-		// The idle route's line is written for no request, so the scrape holds the served route's
-		// series alone, however many routes the server mounts.
 		HandlerOn("/idle", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), rig.clock, nil)
 		rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/served", nil), "/served", func(http.ResponseWriter, *http.Request) {})
 		text := string(rig.registry.Text(RequestDurationMetric))

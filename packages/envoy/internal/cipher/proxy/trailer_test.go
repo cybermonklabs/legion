@@ -37,11 +37,6 @@ func chunkedWithTrailer(t *testing.T, name, value, body string) *http.Request {
 	if err := v4.NewSigner().SignHTTP(t.Context(), credentials, request, awsUnsignedBody, "s3", awsRegion, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
-	// The command signed without naming a body hash, so the proxy reads the body and hashes it
-	// itself, which is the path this test is about. A request that names one is signed again
-	// from that name and its body is streamed: the proxy copies the trailer map before any value
-	// has arrived in it, so such a trailer reaches the service with its names and without its
-	// values, and nothing here sends that shape.
 	request.Header.Del("X-Amz-Content-Sha256")
 	return request
 }

@@ -7,15 +7,11 @@ import (
 	"testing"
 )
 
-// beforeNodeFacts is the last migration before the node facts: 0130_comments_written_version
-// through 0134_asks_written_version_backfill apply after it. writtenVersionTriggers is the last of
-// the two triggers (0130, 0131) that the backfills (0133, 0134) run after.
 const (
 	beforeNodeFacts        = 129
 	writtenVersionTriggers = 131
 )
 
-// writtenVersion reads the written_version of a comment or an ask: nil when null.
 func writtenVersion(t *testing.T, store *Store, table, id string) *int {
 	t.Helper()
 	var version *int
@@ -41,8 +37,6 @@ func versionText(version *int) string {
 	return strconv.Itoa(*version)
 }
 
-// seedNodeFactsDocuments seeds project CORE, issue CORE-1 with its spec, and a project document,
-// returning the spec's id and the document's.
 func seedNodeFactsDocuments(t *testing.T, store *Store) (spec, doc string) {
 	t.Helper()
 	seedBlockIndexIssue(t, store)
@@ -182,8 +176,6 @@ func TestTheWrittenVersionBackfillFillsOlderRows(t *testing.T) {
 		t.Fatalf("seed the approval request's events: %v", err)
 	}
 
-	// A comment written once the triggers exist, before the backfill runs, is recorded by its
-	// trigger at the document's latest version, which the backfill's reading by time would not give.
 	migrateAbove(t, store, beforeNodeFacts, writtenVersionTriggers)
 	raced := insertReturningID(t, store, `
 		insert into comments (artifact_id, author, body, created_at)

@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// publicationIDVector is a vector's publication id: a message id's text, or a stream position's
-// identity and sequence with the text they make.
 type publicationIDVector struct {
 	Kind           string `json:"kind"`
 	Text           string `json:"text"`
@@ -19,8 +17,6 @@ type publicationIDVector struct {
 	SourceSeq      string `json:"source_seq"`
 }
 
-// publicationID is v as the digest takes it, the position form built from its identity and
-// sequence and held to its committed text.
 func (v publicationIDVector) publicationID(t *testing.T) native.PublicationID {
 	t.Helper()
 	switch v.Kind {
@@ -41,7 +37,6 @@ func (v publicationIDVector) publicationID(t *testing.T) native.PublicationID {
 	return native.PublicationID{}
 }
 
-// asWritten is v's kind and text as a copy header's input names them.
 func (v publicationIDVector) asWritten(t *testing.T) native.PublicationID {
 	t.Helper()
 	kinds := map[string]native.PublicationIDKind{"msg_id": native.PublicationIDKindMsgID, "position": native.PublicationIDKindPosition}

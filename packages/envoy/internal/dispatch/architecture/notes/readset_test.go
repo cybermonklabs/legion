@@ -68,8 +68,6 @@ func TestReadSetOverTestdata(t *testing.T) {
 		if len(found) != 1 {
 			t.Fatalf("problems %q, want one", found)
 		}
-		// yaml.v3 answers an unknown key over two lines, which runnerlog.Printable writes as one,
-		// its line break as \n.
 		line := runnerlog.Printable(found[0].Error())
 		if !strings.HasPrefix(line, "beta.md: front matter: ") || !strings.Contains(line, `:\n  line 2: field bogus not found`) || strings.Contains(line, "\n") {
 			t.Errorf("problem %q, want one line naming beta.md and its unknown key bogus", line)
@@ -110,7 +108,7 @@ func TestReadSetOverMemory(t *testing.T) {
 		fsys     fstest.MapFS
 		notes    []string
 		rejected []Rejected
-		problem  string // what a problem Parse answers holds; empty for a valid set
+		problem  string
 	}{
 		{
 			name:    "names that differ only in case",
@@ -305,8 +303,6 @@ func TestReadSetKeepsTheEntriesItsRuleTakes(t *testing.T) {
 	}
 }
 
-// parseProblems splits Parse's refusal into its problems: the errors.Join it answers holds one
-// error for each.
 func parseProblems(err error) []error {
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
 		return joined.Unwrap()
@@ -314,19 +310,15 @@ func parseProblems(err error) []error {
 	return []error{err}
 }
 
-// testdataDir is the absolute path of name under this package's testdata directory, the
-// checkout's copy: under Bazel each file of the runfiles tree is a link, which ReadSet refuses.
 func testdataDir(t *testing.T, name string) string {
 	t.Helper()
 	return testcheckout.In(t, filepath.Join("testdata", name))
 }
 
-// names is the names of files, sorted.
 func names(files map[string][]byte) []string {
 	return slices.Sorted(maps.Keys(files))
 }
 
-// writeFile writes content to path.
 func writeFile(t *testing.T, path string, content []byte) {
 	t.Helper()
 	if err := os.WriteFile(path, content, 0o644); err != nil {
@@ -334,9 +326,6 @@ func writeFile(t *testing.T, path string, content []byte) {
 	}
 }
 
-// openRecorder is a directory that records every name opened in it, so a test sees which notes
-// ReadSet read. It offers fs.FS's Open alone, so fs.ReadDir and fs.ReadFile both reach the
-// directory through it.
 type openRecorder struct {
 	fsys  fs.FS
 	names []string
@@ -347,23 +336,18 @@ func (r *openRecorder) Open(name string) (fs.File, error) {
 	return r.fsys.Open(name)
 }
 
-// grownFS is a directory whose every note grew after it was listed: its listing gives the size
-// the MapFS holds, and a read answers MaxFileSize + 1 bytes.
 type grownFS struct{ fstest.MapFS }
 
 func (grownFS) ReadFile(string) ([]byte, error) {
 	return bytes.Repeat([]byte("a"), MaxFileSize+1), nil
 }
 
-// deniedFS is a directory that lists its notes and refuses to read any, as os.DirFS answers a note
-// its process may not read: a *fs.PathError naming the note inside the directory.
 type deniedFS struct{ fstest.MapFS }
 
 func (deniedFS) ReadFile(name string) ([]byte, error) {
 	return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrPermission}
 }
 
-// notesOfSize is a directory of count notes of size bytes each, named n0000.md and on.
 func notesOfSize(count, size int) fstest.MapFS {
 	content := bytes.Repeat([]byte("a"), size)
 	fsys := fstest.MapFS{}
@@ -373,8 +357,6 @@ func notesOfSize(count, size int) fstest.MapFS {
 	return fsys
 }
 
-// notesSumming is a directory of notes of MaxFileSize bytes each and one of the rest, whose sizes
-// sum to total.
 func notesSumming(total int) fstest.MapFS {
 	fsys := notesOfSize(total/MaxFileSize, MaxFileSize)
 	if rest := total % MaxFileSize; rest > 0 {
@@ -383,8 +365,6 @@ func notesSumming(total int) fstest.MapFS {
 	return fsys
 }
 
-// oneByteMoreFS is a directory whose note name grew by one byte after it was listed: its listing
-// gives the size the MapFS holds, and a read of it answers one byte more.
 type oneByteMoreFS struct {
 	fstest.MapFS
 	name string

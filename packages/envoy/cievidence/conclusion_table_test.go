@@ -17,16 +17,8 @@ import (
 	"testing"
 )
 
-// moduleRoot is the Envoy module's directory from this package's own. Under Bazel the target's
-// data holds there the Go files its tests read: cievidence_test holds internal/bus's and
-// internal/dispatch/api's (go_files), and cievidence_conclusion_table_test every one of the
-// module's (//packages/envoy:go_tree).
 const moduleRoot = ".."
 
-// passedOver is each site outside cievidence that names conclusion words or constants and classes
-// no conclusion, keyed by its file, its function (or declaration), its kind and what it tests,
-// with why it is no second table. A new entry is read by the reviewer of the pull request that adds
-// it, before that pull request merges.
 var passedOver = map[string]string{
 	"cmd/cipher/answer_words.go pilotGrantDecisionWords switch result.State": "the broker's decision on an agent-secrets grant request, " +
 		"not a GitHub check conclusion",
@@ -62,14 +54,11 @@ var passedOver = map[string]string{
 		"the merge window's own check run, failure or success, which it checks and compares with the one it journaled; it reads no conclusion GitHub gave",
 }
 
-// namedSites are the stored sets of conclusions that a delivery column accepts: no class, but a
-// list of conclusions, so each element must be a constant converted from cievidence's.
 var namedSites = []string{
 	"internal/dispatch/delivery/model.go DeliveryRunConclusions slice []DeliveryRunConclusion",
 	"internal/dispatch/delivery/model.go DeliveryJobConclusions slice []DeliveryJobConclusion",
 }
 
-// classUsers are the readers that class a conclusion, each of which must call the table.
 var classUsers = []string{
 	"internal/cistore/render.go classify",
 	"internal/dispatch/delivery/failures.go FailedJobs",
@@ -84,8 +73,6 @@ var classUsers = []string{
 	"internal/dispatch/mergebot/landing.go Bot.sweepHeads",
 }
 
-// conclusionConstant names a constant of a conclusion: cievidence's, or one a package converts
-// from it (delivery.DeliveryRunConclusionSuccess).
 var conclusionConstant = regexp.MustCompile(`Conclusion(Success|Failure|TimedOut|StartupFailure|ActionRequired|Stale|Neutral|Skipped|Cancelled|Pending|Waiting)$`)
 
 // TestTheConclusionTableIsOneTable holds the one table of GitHub's conclusion classes, whose rows
@@ -144,8 +131,6 @@ func TestTheConclusionTableIsOneTable(t *testing.T) {
 	}
 }
 
-// documentedConclusions is every conclusion GitHub's OpenAPI description documents
-// (testdata/github-conclusions.json), sorted.
 func documentedConclusions(t *testing.T) []string {
 	t.Helper()
 	raw, err := os.ReadFile("testdata/github-conclusions.json")
@@ -170,26 +155,22 @@ func documentedConclusions(t *testing.T) []string {
 	return words
 }
 
-// conclusionSite is a switch, a map or slice literal, an if chain, or a || or && expression
-// outside them, that names conclusions.
 type conclusionSite struct {
-	key    string   // "<file> <function or declaration> <kind>", the file from the module's root
-	at     string   // the file and line
-	kind   string   // switch, map, slice, if chain or expression
-	tested string   // what it tests, or the literal's type
-	values []string // the conclusion words and constants it names
+	key    string
+	at     string
+	kind   string
+	tested string
+	values []string
 	node   ast.Node
 	file   *ast.File
 }
 
 type moduleScan struct {
 	sites      []conclusionSite
-	callsClass map[string]bool // "<file> <function>" of each function that calls Class
+	callsClass map[string]bool
 	fset       *token.FileSet
 }
 
-// scanModule parses every non-test Go file under moduleRoot, outside cievidence, testdata, vendor
-// and every directory that holds a Go module of its own, and finds each conclusion site.
 func scanModule(t *testing.T, words []string) *moduleScan {
 	t.Helper()
 	scan := &moduleScan{callsClass: map[string]bool{}, fset: token.NewFileSet()}
@@ -237,13 +218,9 @@ func scanModule(t *testing.T, words []string) *moduleScan {
 	return scan
 }
 
-// file finds the conclusion sites of file, at rel from the module's root, and the functions that
-// call Class.
 func (scan *moduleScan) file(rel string, file *ast.File, words []string) {
 	visit := func(owner string, root ast.Node) {
 		chained := map[*ast.IfStmt]bool{}
-		// claimed is each || or && expression a site already reads: one in a condition of an if
-		// chain or a case of a switch, or inside another such expression.
 		claimed := map[*ast.BinaryExpr]bool{}
 		claim := func(expr ast.Expr) {
 			ast.Inspect(expr, func(node ast.Node) bool {
@@ -289,8 +266,6 @@ func (scan *moduleScan) file(rel string, file *ast.File, words []string) {
 					stmt = next
 				}
 			case *ast.BinaryExpr:
-				// A || or && expression anywhere else, a call's argument, a return's value or an
-				// assignment's, read whole, once: from its outermost operator.
 				if (node.Op != token.LOR && node.Op != token.LAND) || claimed[node] {
 					return true
 				}
@@ -346,7 +321,6 @@ func (scan *moduleScan) file(rel string, file *ast.File, words []string) {
 	}
 }
 
-// addValue adds expr to the site's values where it is a conclusion word or constant.
 func (site *conclusionSite) addValue(expr ast.Expr, words []string) {
 	switch expr := expr.(type) {
 	case *ast.BasicLit:
@@ -364,15 +338,12 @@ func (site *conclusionSite) addValue(expr ast.Expr, words []string) {
 	case *ast.ParenExpr:
 		site.addValue(expr.X, words)
 	case *ast.CallExpr:
-		// A conversion of a conclusion, delivery's DeliveryRunConclusion("success").
 		if len(expr.Args) == 1 {
 			site.addValue(expr.Args[0], words)
 		}
 	}
 }
 
-// addComparisons adds each == or != comparison of cond whose one side is a conclusion word or
-// constant, and names what the other side tests.
 func (site *conclusionSite) addComparisons(cond ast.Expr, words []string) {
 	ast.Inspect(cond, func(node ast.Node) bool {
 		binary, ok := node.(*ast.BinaryExpr)
@@ -393,8 +364,6 @@ func (site *conclusionSite) addComparisons(cond ast.Expr, words []string) {
 	})
 }
 
-// classesConclusions reports whether the site is one the test reads: it names a conclusion and
-// tests a conclusion, names a conclusion constant, or names two or more conclusions.
 func (site conclusionSite) classesConclusions() bool {
 	if len(site.values) == 0 {
 		return false
@@ -408,8 +377,6 @@ func (site conclusionSite) classesConclusions() bool {
 	return constant || len(distinct) >= 2 || strings.Contains(strings.ToLower(site.tested), "conclusion")
 }
 
-// takesTheContractsConstants names how a stored set's elements fail to be constants converted
-// from cievidence's, "" where each is.
 func (scan *moduleScan) takesTheContractsConstants(site conclusionSite) string {
 	literal, ok := site.node.(*ast.CompositeLit)
 	if !ok {
@@ -438,7 +405,6 @@ func isConclusionSelector(expr ast.Expr) bool {
 	return ok && pkg.Name == "cievidence" && conclusionConstant.MatchString(selector.Sel.Name)
 }
 
-// constValue is the value file's constant name is declared with, nil where file declares none.
 func constValue(file *ast.File, name string) ast.Expr {
 	for _, decl := range file.Decls {
 		gen, ok := decl.(*ast.GenDecl)

@@ -12,12 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// crossoverSeeds is how many open issues, each in a tree of its own, the crossover measurement
-// computes at once: from one, an observation's computation, to every open issue of the rig, a move
-// of the admission block's.
 var crossoverSeeds = []int{1, 8, 32, 64, 128, 192, 256, 384, 512, 768, 1024, 1532}
 
-// crossoverReps is how many times each read runs at each size; the cost of one is the mean.
 const crossoverReps = 3
 
 // TestTheScopeWalkCrossesTheWholeReads measures where the walk of the keys'

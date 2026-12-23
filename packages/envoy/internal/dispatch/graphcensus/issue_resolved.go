@@ -29,13 +29,6 @@ func (d IssueResolvedRow) censusFields() string {
 // chain, taken in one read-only repeatable-read transaction so both sides read one snapshot.
 type IssueResolvedReport = tableWalkReport[IssueResolvedRow]
 
-// issueResolvedCensus is the census of issue_resolved against what each issue resolves by the
-// walks the listing climbs (api/issue_queries.go's walking texts), each by its own text over one
-// refs.IssueChainTerm up the chain of every issue: refs.IssueRepoTermsOn and
-// refs.IssuePriorityTermsOn, read by refs' own columns and join, and the component owner by refs'
-// one component-owner rule (refs.IssueComponentOwnerTerms over refs.IssueComponentChainOn), the
-// terms api's issueComponentsTermsOn splice. Every walk is bounded by refs.IssueDepthCap (32). Each
-// side's digest writes a null field as \N and reads the rows in issue_key order under collate "C".
 var issueResolvedCensus = tableWalkCensus{
 	table: "issue_resolved",
 	terms: refs.IssueChainTerm("census_chain", "issues i") + `,

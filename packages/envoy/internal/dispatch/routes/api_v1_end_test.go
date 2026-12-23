@@ -18,11 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// apiV1EndRouter is a router with the test hooks mounted, whose /api/v1 ends at end (zero for no
-// end) by a clock that reads *now, so a test moves the time without a restart. It serves over
-// database, which a test that serves a route reading the store passes - GET /api/v1/schema/blocks
-// reads the store's types and the lens catalogue on each request - and with no store where
-// database is nil, for a test whose requests reach none.
 func apiV1EndRouter(t *testing.T, database *store.Store, end time.Time, now *time.Time) http.Handler {
 	t.Helper()
 	people := newMemoryPeople()
@@ -45,24 +40,18 @@ func apiV1EndRouter(t *testing.T, database *store.Store, end time.Time, now *tim
 	return handler
 }
 
-// The end the tests set, as a deployment writes it with an offset, and its renderings: the
-// Sunset header's IMF-fixdate, in GMT, and the 410's own text, as the setting gave it.
 var (
 	testAPIV1End    = time.Date(2027, time.January, 1, 9, 0, 0, 0, time.FixedZone("", 9*60*60))
 	testSunset      = "Fri, 01 Jan 2027 00:00:00 GMT"
 	testEndedReason = "/api/v1 ended at 2027-01-01T09:00:00+09:00; GET /api/v2 lists every route"
 )
 
-// apiV1Request is one request the tests send under /api/v1, the status it is answered before the
-// end, and the Link that answer carries.
 type apiV1Request struct {
 	what, method, path string
 	status             int
 	link               string
 }
 
-// apiV1Requests are a route's, an unknown path's and a test hook's: the kinds of path the
-// end holds, the hook asked with no credential so it answers without reaching a store.
 var apiV1Requests = []apiV1Request{
 	{"a route", http.MethodGet, "/api/v1/schema/blocks", http.StatusOK, `</api/v2/block-schema>; rel="successor-version"`},
 	{"an unknown path", http.MethodGet, "/api/v1/no-such-route", http.StatusNotFound, `</api/v2>; rel="successor-version"`},
@@ -86,7 +75,6 @@ func TestAV1AnswerCarriesItsDeprecationSuccessorAndSunset(t *testing.T) {
 	}
 	deprecation := "@" + strconv.FormatInt(apiV1DeprecatedAt.Unix(), 10)
 	now := testAPIV1End.Add(-24 * time.Hour)
-	// GET /api/v1/schema/blocks, the route of apiV1Requests, reads the store.
 	database := storetest.Open(t)
 	for _, end := range []time.Time{testAPIV1End, {}} {
 		var wantSunset []string
@@ -179,7 +167,6 @@ func TestAV1AnswerTheDrainReplacesCarriesItsDeprecationSuccessorAndSunset(t *tes
 func TestAPIV1EndsAtTheInstantItsSettingNames(t *testing.T) {
 	t.Parallel()
 	now := testAPIV1End.Add(-time.Nanosecond)
-	// GET /api/v1/schema/blocks, served before the end, reads the store.
 	handler := apiV1EndRouter(t, storetest.Open(t), testAPIV1End, &now)
 	if before := serveAt(handler, http.MethodGet, "/api/v1/schema/blocks"); before.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/schema/blocks just before the end answered %d %s, want 200", before.Code, before.Body.String())
@@ -213,7 +200,6 @@ func TestAPIV1EndsAtTheInstantItsSettingNames(t *testing.T) {
 func TestAMemberAnswersAsItsV1ReadSentAloneOnEachSideOfTheEnd(t *testing.T) {
 	t.Parallel()
 	now := testAPIV1End.Add(-time.Nanosecond)
-	// Each single read, served before the end, reads the store to find no such record.
 	handler := apiV1EndRouter(t, storetest.Open(t), testAPIV1End, &now)
 	signedIn := func(path string) *httptest.ResponseRecorder {
 		sent := httptest.NewRequest(http.MethodGet, "http://dispatch.test"+path, nil)
@@ -252,14 +238,11 @@ func TestAMemberAnswersAsItsV1ReadSentAloneOnEachSideOfTheEnd(t *testing.T) {
 	}
 }
 
-// sameJSON reports whether a and b each hold one JSON value, and the same one.
 func sameJSON(a, b []byte) bool {
 	var left, right any
 	return json.Unmarshal(a, &left) == nil && json.Unmarshal(b, &right) == nil && reflect.DeepEqual(left, right)
 }
 
-// requireNoAPIV1Headers checks that /api/v2 does not carry /api/v1's deprecation, end or
-// successor markers. Other Link relations describe the /api/v2 answer itself.
 func requireNoAPIV1Headers(t *testing.T, path string, headers http.Header) {
 	t.Helper()
 	for _, name := range []string{"Deprecation", "Sunset"} {

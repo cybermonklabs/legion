@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// raceOnFirstWrite runs before once, just before the first write of a value through this handle,
-// a Put or an Update, so a test lands a write between a writer's read of a key and its own write
-// whichever way that write is sent.
 type raceOnFirstWrite struct {
 	nats.KeyValue
 
@@ -50,10 +47,6 @@ func (kv *raceOnFirstWrite) count() int {
 	return kv.writes
 }
 
-// forgedSessionBody is a body a RePublish of another stream stores at sessionID's key: it names the
-// key, a machine, a time and projects, so it reads as sessionID's own registration
-// (DecodeEntry), and it carries a title, a delivery, a gap mark and a client instance of the
-// forger's choosing.
 func forgedSessionBody(t *testing.T, sessionID string) []byte {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{
@@ -67,11 +60,6 @@ func forgedSessionBody(t *testing.T, sessionID string) []byte {
 	return body
 }
 
-// requireClearedClaimRefresh fails the test unless sessionID's record, as the stream's leader holds
-// it, is a writer's record naming sessionID with only what a claim refresh over a record no
-// writer's stands for writes (PutClearingGap): the machine, the self-subscription and a stamped
-// UpdatedAt, no credential recorded - the claim's is written only once the claim lands - and none
-// of the forged fields.
 func requireClearedClaimRefresh(t *testing.T, r *SessionRegistry, sessionID, what string) {
 	t.Helper()
 	after, own, err := r.StoredByWriter(context.Background(), sessionID)

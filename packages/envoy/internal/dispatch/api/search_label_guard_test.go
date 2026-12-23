@@ -1,7 +1,5 @@
 //go:build !race
 
-// The guard is static: it reads the repository's files, so the race detector adds nothing to it.
-
 package api
 
 import (
@@ -14,13 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/searchlabel"
 )
 
-// searchLabelMoveAllowed names each file outside the Go source allowed to write an ownership
-// column in searchlabel.Columns, and why that write is safe. The list protects both the search
-// project label and the owner fields that historical session answers read from current rows.
-// The analyzer checks Go source against searchlabel.Allowed.
 var searchLabelMoveAllowed = map[string]string{
-	// The migration that added artifacts.project_key fills the new column from each artifact's
-	// issue, the project it already belonged to, long before search_items existed (20261201082431).
 	"internal/dispatch/store/migrations/0009_project_artifacts.up.sql": "fills a new column with the project an artifact already had",
 }
 
@@ -87,10 +79,6 @@ func TestNoMigrationOrScriptMovesASearchItemToAnotherProject(t *testing.T) {
 	t.Logf("%d files of the module read as text; the files allowed are %v", scanned, searchLabelMoveAllowed)
 }
 
-// moduleTextScanSkipped says which files of the module the guard's text scan leaves out, and why:
-// tests write rows directly on purpose, a fixture's or a red proof's; Go source is the code-rule
-// analyzers' (internal/lint), which read each statement as the Go code assembles it; and documents
-// and other data hold no writer.
 func moduleTextScanSkipped(path string, entry fs.DirEntry) bool {
 	if entry.IsDir() {
 		return entry.Name() == "node_modules"
@@ -105,7 +93,6 @@ func moduleTextScanSkipped(path string, entry fs.DirEntry) bool {
 	return true
 }
 
-// fakeFile is a file entry named name, for moduleTextScanSkipped.
 type fakeFile string
 
 func (f fakeFile) Name() string             { return string(f) }
@@ -113,9 +100,6 @@ func (fakeFile) IsDir() bool                { return false }
 func (fakeFile) Type() fs.FileMode          { return 0 }
 func (fakeFile) Info() (fs.FileInfo, error) { return nil, nil }
 
-// readModuleText reads every file of the module the text scan reads (moduleTextScanSkipped) and
-// hands read each one's module-relative path and its text, lower-cased with its whitespace
-// collapsed. It answers how many files it read.
 func readModuleText(t *testing.T, read func(path, text string)) int {
 	t.Helper()
 	scanned := 0
@@ -145,7 +129,6 @@ func readModuleText(t *testing.T, read func(path, text string)) int {
 	return scanned
 }
 
-// moduleRelative is a path under moduleRoot, relative to the module.
 func moduleRelative(path string) string {
 	return strings.TrimPrefix(filepath.ToSlash(path), "../../../")
 }

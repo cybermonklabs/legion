@@ -20,15 +20,11 @@ import (
 
 const secretName = "example/envoy/nats-nkey-seed-example-host-a"
 
-// nats-io's own vector: the user seed and the public key nkeys' README and nk's README print for it
-// (github.com/nats-io/nkeys v0.4.15 README.md lines 45 and 49, nk/README.md lines 36 and 44). The
-// canary of the tests below: it must appear in no output and no error.
 const (
 	readmeSeed      = "SUAKYRHVIOREXV7EUZTBHUHL7NUMHPMAS7QMDU3GTIUWEI5LDNOXD43IZY"
 	readmePublicKey = "UD466L6EBCM3YY5HEGHJANNTN4LSKTSUXTH7RILHCKEQMQHTBNLHJJXT"
 )
 
-// quiet is an announce that prints nothing, for a test that calls Generate directly.
 func quiet(string) error { return nil }
 
 type version struct {
@@ -36,36 +32,28 @@ type version struct {
 	value []byte
 }
 
-// fakeStore holds the one secret secretName in a chosen state and records every call.
 type fakeStore struct {
-	t       *testing.T
-	exists  bool
-	deleted bool
-	// versions in the order they were written; current is the one the store names as its default.
-	versions []version
-	current  string
-	calls    []string
-	puts     [][]byte
-	// unserved is the state of the default version when the store does not serve it, and
-	// unservedAtCurrent the state it enters just before Current reads it.
+	t                           *testing.T
+	exists                      bool
+	deleted                     bool
+	versions                    []version
+	current                     string
+	calls                       []string
+	puts                        [][]byte
 	unserved, unservedAtCurrent string
 
-	describeErr         error    // every Describe fails
-	versionsErr         error    // every Versions fails
-	versionsErrAfterPut error    // a Versions once Put has written fails
-	putErr              error    // Put fails and writes nothing
-	putErrAfterWrite    error    // Put writes, then answers its version with this error
-	currentErr          error    // Current fails
-	readBack            []byte   // what Current answers instead of the stored value
-	racing              *version // another writer's version, which lands with Put's
-	lateWriter          *version // another writer's version, which lands just before Current reads and is served
-	beforePut           func()   // runs as Put is called, before it writes
-	// An eventually consistent store: after the write, the next lagVersions listings count the
-	// versions as they were before it, and the next lagCurrent reads find no version served.
+	describeErr             error
+	versionsErr             error
+	versionsErrAfterPut     error
+	putErr                  error
+	putErrAfterWrite        error
+	currentErr              error
+	readBack                []byte
+	racing                  *version
+	lateWriter              *version
+	beforePut               func()
 	lagVersions, lagCurrent int
-	// listsNone makes every listing before a write count no version, as a listing that has not
-	// caught up with another writer's first version does.
-	listsNone bool
+	listsNone               bool
 }
 
 func newStore(t *testing.T) *fakeStore { return &fakeStore{t: t, exists: true} }
@@ -136,8 +124,6 @@ func (f *fakeStore) Put(_ context.Context, name string, value []byte) (string, e
 	if f.putErr != nil {
 		return "", f.putErr
 	}
-	// The real stores refuse a write to a secret that already holds a version: the GCP store when
-	// version 1 is taken, the AWS store when the first version's token holds another value.
 	if len(f.versions) > 0 {
 		return "", putRefusal{}
 	}
@@ -176,7 +162,6 @@ func (f *fakeStore) Current(_ context.Context, name string) (string, []byte, err
 	served := f.current
 	for _, v := range f.versions {
 		if v.id == served {
-			// A fresh buffer, as a real store's: the caller clears the one it is handed.
 			if f.readBack != nil {
 				return v.id, bytes.Clone(f.readBack), nil
 			}
@@ -187,7 +172,6 @@ func (f *fakeStore) Current(_ context.Context, name string) (string, []byte, err
 	return "", nil, errors.New("fake: no version is served")
 }
 
-// values is every value the store holds or was handed: none may reach an output or an error.
 func (f *fakeStore) values() []string {
 	var all []string
 	for _, v := range f.versions {
@@ -211,7 +195,6 @@ type opened struct {
 	region, account string
 }
 
-// run runs the command against store as --store fake-store, returning its exit code and output.
 func run(t *testing.T, store *fakeStore, args ...string) (code int, stdout, stderr string, o *opened) {
 	t.Helper()
 	o = &opened{}
@@ -233,7 +216,7 @@ func requireNoValue(t *testing.T, store *fakeStore, texts ...string) {
 	t.Helper()
 	for _, value := range append(store.values(), readmeSeed) {
 		if value == "" {
-			continue // an empty stored value is in every text
+			continue
 		}
 		for _, text := range texts {
 			require.NotContains(t, text, value, "a seed reached an output or an error")
@@ -287,7 +270,6 @@ func TestGenerateWritesOneSeedAndReadsBackTheVersionItWrote(t *testing.T) {
 	require.Equal(t, "public key: "+public+"\nversion id: v1\n", out)
 	requireNoValue(t, store, out, errs)
 
-	// A second store gets a seed of its own.
 	again := newStore(t)
 	code, _, errs, _ = run(t, again, mode("generate")...)
 	require.Equal(t, 0, code, errs)
@@ -307,8 +289,6 @@ func TestEveryRefusalExitsTwoAndWritesNothing(t *testing.T) {
 		{"generate: absent", mode("generate"), func(f *fakeStore) *fakeStore { f.exists = false; return f }, "does not exist"},
 		{"generate: scheduled for deletion", mode("generate"), func(f *fakeStore) *fakeStore { f.deleted = true; return f },
 			"is scheduled for deletion (2026-09-30 00:00:00+00:00)"},
-		// The default version is named from metadata alone: generate refuses on it before it lists,
-		// so the refusal stands even when the listing, which is eventually consistent, shows none.
 		{"generate: a default version", mode("generate"), func(f *fakeStore) *fakeStore { return f.holding(readmeSeed) },
 			"already serves version v1 by default (AWSCURRENT)"},
 		{"generate: a served version the listing does not show", mode("generate"), func(f *fakeStore) *fakeStore {
@@ -319,7 +299,6 @@ func TestEveryRefusalExitsTwoAndWritesNothing(t *testing.T) {
 			f.unserved = "DISABLED"
 			return f.holding(readmeSeed, readmeSeed)
 		}, "already holds version v2, which AWSCURRENT names though it is DISABLED"},
-		// A version the store does not name as its default is still a seed someone may have read.
 		{"generate: versions and no default", mode("generate"), func(f *fakeStore) *fakeStore {
 			f.holding(readmeSeed, readmeSeed).current = ""
 			return f
@@ -484,16 +463,12 @@ func TestVerifyReportsAStoredValueThatIsNoUserSeed(t *testing.T) {
 		{"padding inside", readmeSeed[:8] + "=" + readmeSeed[9:], notASeed + "the value is not base32"},
 		{"a truncated seed", readmeSeed[:56], notASeed + "the value decodes to 35 bytes, not the 36 of a seed"},
 		{"one character changed", readmeSeed[:5] + "A" + readmeSeed[6:], notASeed + "the value's checksum does not match"},
-		// The README seed's 32 bytes behind other prefix bytes, each with a valid checksum: (0, 0);
-		// a seed's prefix with type 8, which nkeys knows no key of; a seed's prefix with the account
-		// type (nkeys' account seed).
 		{"another prefix byte", "AAAKYRHVIOREXV7EUZTBHUHL7NUMHPMAS7QMDU3GTIUWEI5LDNOXD43I5I",
 			notASeed + "the value is not a seed (wrong prefix byte)"},
 		{"a seed of no known type", "SBAKYRHVIOREXV7EUZTBHUHL7NUMHPMAS7QMDU3GTIUWEI5LDNOXD442ME",
 			notASeed + "the value is a seed, but not a user's"},
 		{"an account seed", "SAAKYRHVIOREXV7EUZTBHUHL7NUMHPMAS7QMDU3GTIUWEI5LDNOXD443AI",
 			notASeed + "the value is a seed, but not a user's"},
-		// Y -> Z changes only the last character's two unused bits: the same bytes, another spelling.
 		{"another spelling", strings.TrimSuffix(readmeSeed, "Y") + "Z", notASeed + "the value is not the canonical encoding of its seed"},
 		{"padded", readmeSeed + "======", notASeed + "the value is not the canonical encoding of its seed"},
 	}
@@ -577,7 +552,6 @@ func TestGenerateReportsEveryFailureAfterItsWrite(t *testing.T) {
 	}
 }
 
-// publicKeyOfSeed is the public key of a user seed, by nkeys.
 func publicKeyOfSeed(t *testing.T, seed []byte) string {
 	t.Helper()
 	kp, err := nkeys.FromSeed(seed)
@@ -642,8 +616,6 @@ func countOf(calls []string, call string) int {
 	return n
 }
 
-// putRefusal is a store's refusal of a write: another writer's first version, with another value,
-// is already there, so this one wrote nothing.
 type putRefusal struct{}
 
 func (putRefusal) Error() string {
@@ -679,8 +651,6 @@ func TestGeneratePrintsThePublicKeyBeforeItsWrite(t *testing.T) {
 	require.Equal(t, "public key: "+public+"\nversion id: v1\n", out.String())
 }
 
-// failingWriter accepts its first ok writes and fails every later one with err, as a closed
-// stdout (EBADF), a full disk (ENOSPC) or a pipe whose reader left (EPIPE, SIGPIPE ignored) does.
 type failingWriter struct {
 	ok      int
 	err     error
@@ -857,22 +827,14 @@ func TestUsageErrorsExitTwoWithTheUsageBeforeOpeningTheStore(t *testing.T) {
 		{"verify without a public key", mode("verify"), "--public-key is required by verify"},
 		{"a public key for check", mode("check", "--public-key", readmePublicKey), "--public-key is accepted by verify only"},
 		{"a public key for generate", mode("generate", "--public-key", readmePublicKey), "--public-key is accepted by verify only"},
-		// An empty value, which `--expect-account "$ACCOUNT"` becomes with the variable unset, is
-		// not "not given": it is refused before the store opens.
 		{"an empty --expect-account for check", mode("check", "--expect-account", ""), "--expect-account is given empty"},
 		{"an empty --expect-account for generate", mode("generate", "--expect-account="), "--expect-account is given empty"},
-		// There is no seed flag: a seed never reaches argv on purpose. A flag word the command does
-		// not take is not echoed, since a seed pasted with a leading dash would be that word; a
-		// defined flag missing its value is named, as only defined names can be.
 		{"a seed flag", mode("generate", "--seed", readmeSeed), notEchoed},
 		{"a seed flag with =", mode("generate", "--seed="+readmeSeed), notEchoed},
 		{"a seed as a flag", mode("check", "-"+readmeSeed), notEchoed},
 		{"a seed after three dashes", mode("check", "---"+readmeSeed), notEchoed},
 		{"a flag missing its value", mode("verify", "--public-key"), "flag needs an argument: -public-key"},
 		{"an argument after the flags", mode("generate", readmeSeed), "unexpected arguments after the flags"},
-		// A seed pasted as any flag's value is refused naming the flag, never the value, before the
-		// store opens: --name and --region would otherwise reach every line, every refusal and the
-		// store's requests, and no store's refusal of the others is relied on.
 		{"a seed as --name", []string{"check", "--store", "fake-store", "--name", readmeSeed}, seedIn("--name")},
 		{"a seed as --name=", []string{"check", "--store", "fake-store", "--name=" + readmeSeed}, seedIn("--name")},
 		{"a seed as --region", mode("check", "--region", readmeSeed), seedIn("--region")},
@@ -880,8 +842,6 @@ func TestUsageErrorsExitTwoWithTheUsageBeforeOpeningTheStore(t *testing.T) {
 		{"a seed as --public-key", mode("verify", "--public-key", readmeSeed), seedIn("--public-key")},
 		{"a seed as --store", []string{"check", "--store", readmeSeed, "--name", secretName}, seedIn("--store")},
 		{"a seed in two flags", []string{"check", "--store", "fake-store", "--name", readmeSeed, "--region", readmeSeed}, seedIn("--name, --region")},
-		// Inside a value too: a secret id or a region holding a seed reaches the same lines and
-		// requests as one that is a seed.
 		{"a seed inside --name", []string{"check", "--store", "fake-store", "--name", "example/" + readmeSeed}, seedIn("--name")},
 		{"a seed inside --region", mode("check", "--region", "us-east-1/"+readmeSeed), seedIn("--region")},
 		{"a seed inside --expect-account, percent-encoded", mode("check", "--expect-account", "%"+fmt.Sprintf("%X", readmeSeed[0])+readmeSeed[1:]),

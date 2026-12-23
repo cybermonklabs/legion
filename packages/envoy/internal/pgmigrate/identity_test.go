@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg"
 )
 
-// sha256Hex is the checksum a runner records of text, computed apart from Checksum so the test
-// does not read the code under test back to itself.
 func sha256Hex(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:])
@@ -211,7 +209,6 @@ func TestReconcileJudgesEachRecordedRowAgainstItsFile(t *testing.T) {
 			if !IsRefusal(err) {
 				t.Errorf("IsRefusal(%v) = false; a refusal must be told from a failed read or write", err)
 			}
-			// Every line a refusal offers is one Load accepts in the file it names.
 			if offered := offeredLines.FindAllString(err.Error(), -1); len(offered) > 0 {
 				set := fstest.MapFS{"migrations/" + own.Name: file("select 1;\n" + strings.Join(offered, "\n") + "\n")}
 				if _, err := Load(set, "migrations"); err != nil {
@@ -220,14 +217,12 @@ func TestReconcileJudgesEachRecordedRowAgainstItsFile(t *testing.T) {
 			}
 		})
 	}
-	// One refused row refuses every fix the other rows needed: nothing is written.
 	fixes, err := Reconcile(set, []Recorded{{Version: 2, Unnamed: true}, {Version: 2, Identity: other}})
 	if err == nil || fixes != nil {
 		t.Errorf("Reconcile of a row to fill beside a refused one = %+v, %v; want the refusal and no fix", fixes, err)
 	}
 }
 
-// offeredLines finds each replaces line a refusal offers.
 var offeredLines = regexp.MustCompile(`-- replaces: \S+\.up\.sql sha256:[0-9a-f]{64}`)
 
 // Two branches edit the same shipped migration, each declaring its first identity as CheckEdits
@@ -294,7 +289,6 @@ func TestCheckVersionsSaysNotOKForEachFaultAloneAndForNothingChecked(t *testing.
 	}
 	const table = "versions_check"
 	create := "create table " + table + " (version bigint primary key, applied_at timestamptz not null default now(), " + IdentityColumns + ")"
-	// As a runner records the set: the third file's first replaces line, and each text applied.
 	both := "insert into " + table + " (version, name, checksum, applied_checksum) values (1, '0001_a.up.sql', '" + sha256Hex("a") + "', '" + sha256Hex("a") + "'), (2, '0002_b.up.sql', '" + sha256Hex("b") + "', '" + sha256Hex("b") + "'), (3, '0003_c.up.sql', '" + sha256Hex("c") + "', '" + sha256Hex("c2") + "')"
 	for name, tc := range map[string]struct {
 		setup      []string

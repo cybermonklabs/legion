@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// steppedClock is a client clock (WithReconnectErrClock) that stands still until the test moves it.
 type steppedClock struct {
 	mu  sync.Mutex
 	now time.Time
@@ -50,11 +49,7 @@ func TestSupersededRunsPastTheRepairGraceRaiseTheStallError(t *testing.T) {
 	)
 	for _, caller := range []struct {
 		name string
-		// run starts a run of the hooks the hook below supersedes, on the caller's path. It returns
-		// a channel closed once the call it makes on a goroutine of the test returns, or nil, which
-		// never receives, when it makes none: that call makes the run and its report, and makes
-		// neither once it has returned.
-		run func(t *testing.T, srv *testnats.Server, client *Client) <-chan struct{}
+		run  func(t *testing.T, srv *testnats.Server, client *Client) <-chan struct{}
 	}{
 		{name: "onReconnect", run: func(t *testing.T, srv *testnats.Server, _ *Client) <-chan struct{} {
 			srv.Stop(t)
@@ -104,9 +99,6 @@ func TestSupersededRunsPastTheRepairGraceRaiseTheStallError(t *testing.T) {
 				})
 
 				returned := caller.run(t, srv, client)
-				// The superseded run ends in one of its report's lines, and the wait takes whichever
-				// comes. A call the row made on a goroutine of the test reports nothing once it has
-				// returned, so the wait reads that return before each reading.
 				testwait.Until(t, "the report of the superseded run (the last read is how many times the hook was called)", func() (int32, bool) {
 					select {
 					case <-returned:

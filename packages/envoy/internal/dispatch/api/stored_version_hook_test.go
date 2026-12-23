@@ -68,11 +68,8 @@ func TestTheStoredVersionHookStoresTheExactMarkdown(t *testing.T) {
 	}
 	for _, source := range []struct {
 		name, markdown string
-		// counted is the done and total the source's task items give, nil where the test leaves
-		// the counting rule to the counter's own tests.
-		counted *[2]int
-		// uncounted seeds the source "uncounted": a source with no tree to count.
-		uncounted bool
+		counted        *[2]int
+		uncounted      bool
 	}{
 		{name: "a task box inside a heading", markdown: "- # [x] words\n"},
 		{name: "CRLF line ends", markdown: "- [x] a\r\n- [ ] b\r\n- [x] c\r\n", counted: &[2]int{2, 3}},
@@ -122,8 +119,6 @@ func TestTheStoredVersionHookStoresTheExactMarkdown(t *testing.T) {
 	}
 }
 
-// seedStoredVersionThroughHook posts body to the stored-version hook of document as alice,
-// requires 200, and answers the number of the version the hook wrote.
 func seedStoredVersionThroughHook(t *testing.T, handler http.Handler, document string, body map[string]any) int {
 	t.Helper()
 	answer := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/_test/stored-version", body, "alice")
@@ -133,7 +128,6 @@ func seedStoredVersionThroughHook(t *testing.T, handler http.Handler, document s
 	return decodeBody[storedVersionAnswer](t, answer).Version.Number
 }
 
-// hookVersionCount is how many versions document holds.
 func hookVersionCount(t *testing.T, database *store.Store, document string) int {
 	t.Helper()
 	var versions int
@@ -145,7 +139,6 @@ func hookVersionCount(t *testing.T, database *store.Store, document string) int 
 	return versions
 }
 
-// hookVersionMarkdown is the markdown version number of document stores.
 func hookVersionMarkdown(t *testing.T, database *store.Store, document string, number int) string {
 	t.Helper()
 	var markdown string
@@ -157,7 +150,6 @@ func hookVersionMarkdown(t *testing.T, database *store.Store, document string, n
 	return markdown
 }
 
-// hookTasksVersion is the version the issue's stored task count names, -1 for none.
 func hookTasksVersion(t *testing.T, database *store.Store, issueKey string) int {
 	t.Helper()
 	var version int

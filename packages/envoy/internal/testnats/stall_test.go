@@ -40,8 +40,6 @@ func TestAStallRelayStalledPartWayThroughAMessageHoldsNoReloadOfItsServer(t *tes
 	for _, link := range []struct {
 		name  string
 		stall func(*StallRelay)
-		// keeps says the link keeps what the server sends while it is stalled, so a flush on it is
-		// answered once it moves.
 		keeps bool
 	}{
 		{"stalled", (*StallRelay).Stall, false},
@@ -118,10 +116,6 @@ func TestAStallRelayStalledPartWayThroughAMessageHoldsNoReloadOfItsServer(t *tes
 	}
 }
 
-// requireFlushed fails the test unless conn's flush, which what names, is answered, and waits for
-// that answer through the shared wait (testwait.Returns), whose give-up names it. The flush has no
-// bound of its own: its context ends only with the test, shown a deadline as nats.go requires one
-// (clock.WithShownDeadline), so the shared wait's give-up is the one end of the wait.
 func requireFlushed(t *testing.T, conn *natsgo.Conn, what string) {
 	t.Helper()
 	ctx, release := clock.WithShownDeadline(t.Context())

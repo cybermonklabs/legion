@@ -33,7 +33,6 @@ func TestNoCallWritesARecordOverTheSentinel(t *testing.T) {
 	if state, err := live.store.State(ctx); err != nil || state.Cutover != CutoverDone {
 		t.Fatalf("the sentinel after the calls = %+v, %v; want it as written", state, err)
 	}
-	// Control: a session's own current records its floor.
 	if _, err := live.store.Write(ctx, "ses-1", Record{Current: "session~A", Start: 3}, 0); err != nil {
 		t.Fatal(err)
 	}

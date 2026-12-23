@@ -28,10 +28,8 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// bucket is the one bucket Operator(OperatorPhaseReleased) can read message by message.
 const bucket = "envoy_session_consumers"
 
-// userEntry is one nkey user of a server's configuration, holding exactly grant.
 func userEntry(nkey string, grant natsgrant.Permissions) string {
 	quoted := func(subjects []string) string {
 		out := make([]string, len(subjects))
@@ -44,9 +42,6 @@ func userEntry(nkey string, grant natsgrant.Permissions) string {
 		nkey, quoted(grant.Publish), quoted(grant.Subscribe))
 }
 
-// rig is an in-process nats-server with an admin user, who may do anything, the operator outside a
-// hold, holding exactly Operator(OperatorPhaseReleased), with the operator's hold signing key, whose
-// public half keys holds, and a daemon user holding exactly Daemon().
 type rig struct {
 	admin    *nats.Conn
 	js       nats.JetStreamContext
@@ -81,7 +76,6 @@ func newRig(t *testing.T) *rig {
 	return &rig{admin: admin, js: js, operator: operator, daemon: daemon, key: private, keys: []ed25519.PublicKey{public}}
 }
 
-// newKey is a fresh Ed25519 key pair.
 func newKey(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey) {
 	t.Helper()
 	public, private, err := ed25519.GenerateKey(rand.Reader)
@@ -89,7 +83,6 @@ func newKey(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey) {
 	return public, private
 }
 
-// stored is one message as the server stores it, read back with STREAM.MSG.GET by the admin.
 type stored struct {
 	Subject string    `json:"subject"`
 	Seq     uint64    `json:"seq"`
@@ -98,7 +91,6 @@ type stored struct {
 	Time    time.Time `json:"time"`
 }
 
-// storedMessages is every message stream stores, in sequence order, read by the admin.
 func (r *rig) storedMessages(t *testing.T, stream string) []stored {
 	t.Helper()
 	info, err := r.js.StreamInfo(stream)
@@ -125,13 +117,11 @@ func (r *rig) storedMessages(t *testing.T, stream string) []stored {
 	return messages
 }
 
-// keyState is a key's last stored message, which a bucket reads as the key's value or marker.
 type keyState struct {
 	operation string
 	data      string
 }
 
-// keyStates is each key of bucketName and its last stored message, read by the admin.
 func (r *rig) keyStates(t *testing.T, bucketName string) map[string]keyState {
 	t.Helper()
 	states := map[string]keyState{}
@@ -145,8 +135,6 @@ func (r *rig) keyStates(t *testing.T, bucketName string) map[string]keyState {
 	return states
 }
 
-// restore publishes each of records into the fresh bucket named fresh as a restore does: its key's
-// subject there, with its headers and data, in order. Each publish must be accepted.
 func (r *rig) restore(t *testing.T, fresh string, records []kvrecords.Record) {
 	t.Helper()
 	_, err := r.js.CreateKeyValue(&nats.KeyValueConfig{Bucket: fresh})
@@ -162,10 +150,6 @@ func (r *rig) restore(t *testing.T, fresh string, records []kvrecords.Record) {
 	}
 }
 
-// fillBucket makes the bucket with every kind of stored message a copy must keep: puts, a put
-// replaced by a later one (its sequence no longer stored), a deleted key (a DEL marker), a purged
-// key (a PURGE marker, its earlier values rolled up), a listener durable's record durable.d1, the
-// sentinel envoy.bucket and a hold's barrier key.
 func (r *rig) fillBucket(t *testing.T) {
 	t.Helper()
 	kv, err := r.js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket})
@@ -329,10 +313,6 @@ func TestARestoreTakesKeysWrittenWithARevision(t *testing.T) {
 	require.Equal(t, original, restored)
 }
 
-// captureWalk makes a stream that captures the walk's first STREAM.MSG.GET request of the bucket's
-// stream and republishes it onto the bucket's key, inside the server, so that get stores a message
-// in the bucket before the walk can ask for its sequence; the stream refuses each get past it. It
-// returns the stream's name.
 func (r *rig) captureWalk(t *testing.T, key string) string {
 	t.Helper()
 	const name = "WALK_GETS"
@@ -452,8 +432,6 @@ func TestARecordsCopyIsRefusedWhenItIsNotWhatWasWritten(t *testing.T) {
 	_, err = kvrecords.Write(context.Background(), r.operator, bucket, source, r.key)
 	require.ErrorContains(t, err, "exists already")
 
-	// nameOf is the name a caller that recorded dir's manifest as it is now would pass, or the
-	// genuine copy's when there is no manifest.
 	nameOf := func(dir string) string {
 		data, err := os.ReadFile(filepath.Join(dir, kvrecords.ManifestFile))
 		if err != nil {
@@ -467,7 +445,6 @@ func TestARecordsCopyIsRefusedWhenItIsNotWhatWasWritten(t *testing.T) {
 		require.NoError(t, err)
 		return data
 	}
-	// resum rewrites SHA256SUMS to the files as they are.
 	resum := func(t *testing.T, dir string) {
 		t.Helper()
 		var sums strings.Builder
@@ -476,14 +453,12 @@ func TestARecordsCopyIsRefusedWhenItIsNotWhatWasWritten(t *testing.T) {
 		}
 		require.NoError(t, os.WriteFile(filepath.Join(dir, kvrecords.SumsFile), []byte(sums.String()), 0o600))
 	}
-	// resign signs the manifest as it is with key.
 	resign := func(t *testing.T, dir string, key ed25519.PrivateKey) {
 		t.Helper()
 		sig, err := signedrecord.Sign(key, signedrecord.RecordsManifest(read(t, dir, kvrecords.ManifestFile)))
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(filepath.Join(dir, kvrecords.SignatureFile), []byte(sig+"\n"), 0o600))
 	}
-	// manifest rewrites the manifest with change applied, its records sum kept true to the file.
 	manifest := func(t *testing.T, dir string, change func(*kvrecords.Manifest)) {
 		t.Helper()
 		var m kvrecords.Manifest
@@ -495,8 +470,6 @@ func TestARecordsCopyIsRefusedWhenItIsNotWhatWasWritten(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(filepath.Join(dir, kvrecords.ManifestFile), append(raw, '\n'), 0o600))
 	}
-	// line rewrites records.jsonl's first line with change applied to its fields, and the manifest
-	// with it.
 	line := func(t *testing.T, dir string, change func(map[string]any)) {
 		t.Helper()
 		lines := strings.SplitAfter(string(read(t, dir, kvrecords.RecordsFile)), "\n")
@@ -509,7 +482,6 @@ func TestARecordsCopyIsRefusedWhenItIsNotWhatWasWritten(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, kvrecords.RecordsFile), []byte(strings.Join(lines, "")), 0o600))
 		manifest(t, dir, func(*kvrecords.Manifest) {})
 	}
-	// signed is tamper, then the sums and the signature made true to what it wrote.
 	signed := func(tamper func(t *testing.T, dir string)) func(t *testing.T, dir string) {
 		return func(t *testing.T, dir string) {
 			tamper(t, dir)
@@ -588,17 +560,10 @@ func TestARecordsCopyIsRefusedWhenItIsNotWhatWasWritten(t *testing.T) {
 		_, _, err := kvrecords.Read(source, bucket, r.keys, "")
 		require.ErrorContains(t, err, "names no manifest.json SHA-256")
 	})
-	// A genuine copy of another bucket is refused, though it verifies and its name is the one
-	// recorded. Run by hand, the control is the reader at bb2b623923, which takes no bucket: a
-	// caller that means envoy_session_consumers reads a copy of envoy_sessions with err=<nil>.
 	t.Run("a copy of another bucket", func(t *testing.T) {
 		_, _, err := kvrecords.Read(source, "envoy_sessions", r.keys, copied.ManifestSHA256)
 		require.ErrorContains(t, err, `a copy of another bucket than "envoy_sessions"`)
 	})
-	// A line whose value does not decode, its value a canary, is refused naming the line and the
-	// field, and the error holds no part of the canary: a records line is the record's data and
-	// headers, which whatever logs the error must not get. The seq and time rows print the value at
-	// 535cc56f0f; the data and header rows did not, and pin it.
 	for _, row := range []struct {
 		name, canary, names string
 		value               any
@@ -621,9 +586,6 @@ func TestARecordsCopyIsRefusedWhenItIsNotWhatWasWritten(t *testing.T) {
 			require.NotContains(t, err.Error(), row.canary, "the error prints the line's value")
 		})
 	}
-	// A line is read strictly: a line that leaves out one of the six fields, or gives it as null, is
-	// refused naming the line and the field, where a reader that took the field's zero would read a
-	// line with no data as an empty value.
 	for _, field := range []string{"seq", "subject", "key", "time", "headers", "data"} {
 		for _, absent := range []struct {
 			how    string
@@ -687,7 +649,6 @@ func TestAnOlderCopyInANewersPlaceIsRefused(t *testing.T) {
 	require.Equal(t, "old", string(records[0].Data))
 }
 
-// sha is data's hex SHA-256.
 func sha(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])

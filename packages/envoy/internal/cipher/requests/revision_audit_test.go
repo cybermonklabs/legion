@@ -92,8 +92,6 @@ func TestEachDecisionAndReleaseRecordsItsRevision(t *testing.T) {
 			if count != wantRows {
 				t.Fatalf("audit rows=%d want=%d", count, wantRows)
 			}
-			// The release's own line, ReleasedMessage, names the revision: the request.created
-			// line names one too, so no other line can stand in for it.
 			if row == "release" {
 				if released := capture.Lines(ReleasedMessage); strings.Count(released, "\n") != 1 || !strings.Contains(released, "policy_revision="+want) {
 					t.Fatalf("the release line %q does not name policy_revision=%s; log:\n%s", released, want, capture)

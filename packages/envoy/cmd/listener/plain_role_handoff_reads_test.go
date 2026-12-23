@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// leaderReadCount is a bucket handle that counts the reads it is asked to make from the bucket
-// stream's leader (bus.LeaderReads) and makes each through leader, the handle it stands in for,
-// so every read answers as the bucket does. Every other call is the bucket's own.
 type leaderReadCount struct {
 	natsgo.KeyValue
 	leader bus.KeyValue
@@ -29,8 +26,6 @@ func (kv leaderReadCount) NewestFromLeader(ctx context.Context, key string) (nat
 	return kv.leader.NewestFromLeader(ctx, key)
 }
 
-// countLeaderReads has d read the role bucket and the session bucket through a leaderReadCount
-// each, from here on, and answers the count both add to.
 func countLeaderReads(t *testing.T, d *listenerDeps) *atomic.Int64 {
 	t.Helper()
 	reads := &atomic.Int64{}
@@ -42,10 +37,6 @@ func countLeaderReads(t *testing.T, d *listenerDeps) *atomic.Int64 {
 	return reads
 }
 
-// legionRegistryConsumerCalls is how many of calls, the JetStream API calls one connection sent
-// (jetStreamAPIProbe), were consumer calls on the Legion agent registry's bucket: what each scan
-// of a role token or an issue sends (legionagents.Store's listings, kvwatch.ScanExistingKeys), and
-// no other read of the registry does.
 func legionRegistryConsumerCalls(calls []string) int {
 	made := 0
 	for _, call := range calls {
@@ -75,9 +66,7 @@ func TestAPlainRolePublishWithNoLiveHolderMakesNoLeaderRead(t *testing.T) {
 		name    string
 		role    string
 		claimed bool
-		// reads is whether the publish pays the hand-off's reads: the confirmation from the
-		// leaders and the registry's scan.
-		reads bool
+		reads   bool
 	}{
 		{"a plain role nobody claims", "plain-reads-unclaimed", false, false},
 		{"a plain role whose holder has no record", "plain-reads-lapsed", true, false},

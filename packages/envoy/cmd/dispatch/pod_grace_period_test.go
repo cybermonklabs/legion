@@ -12,32 +12,19 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
-// dispatchPodGolden is the pod that envoy-infra's gcp:Dispatch component renders for the app
-// Deployment with preStopSeconds and terminationGracePeriodSeconds unset, recorded byte for byte,
-// read from this package's directory; dispatchPodGoldenPath names the same file from the
-// repository root, for a failure read in CI. The component lives in packages/envoy/infra, which is
-// a Go module of its own, so this test reads what it renders rather than calling it.
 const (
 	dispatchPodGolden     = "../../infra/gcp/testdata/dispatch-pod.golden"
 	dispatchPodGoldenPath = "packages/envoy/infra/gcp/testdata/dispatch-pod.golden"
 )
 
-// Where the infra module writes stopGrace again: infraStopGraceRead is the path from this
-// package's directory, infraStopGracePath names the same file from the repository root for a
-// failure read in CI, and infraStopGraceName is the constant in it, the seconds gcp:Dispatch adds
-// to preStopSeconds for the least terminationGracePeriodSeconds it takes.
 const (
 	infraStopGraceRead = "../../infra/gcp/dispatch.go"
 	infraStopGracePath = "packages/envoy/infra/gcp/dispatch.go"
 	infraStopGraceName = "dispatchStopGraceSeconds"
 )
 
-// dispatchPodContainer is the container of that pod which runs this command.
 const dispatchPodContainer = "envoy-dispatch"
 
-// dispatchPod is as much of the rendered pod as this test reads. Every pointer is nil when the
-// golden does not carry that field, which is a failure here rather than a zero: the shape this
-// test reads is the shape the component is required to render.
 type dispatchPod struct {
 	Spec *struct {
 		TerminationGracePeriodSeconds *int `json:"terminationGracePeriodSeconds"`
@@ -84,9 +71,6 @@ func TestDispatchPodGracePeriodCoversStopGrace(t *testing.T) {
 		t.Fatalf("%s declares no constant %s: gcp:Dispatch's copy of stopGrace (%s) was renamed or removed, and nothing holds the least grace period the component takes to the shutdown this server spends. Whoever moved it points this check at the name it has now.",
 			infraStopGracePath, infraStopGraceName, stopGrace)
 	}
-	// Evaluated in the universe scope, so a copy that is still a constant expression of literals is
-	// read whatever its spelling, and one that names something of its own package is not silently
-	// skipped: ConstValue reports it here.
 	if err != nil || copied.Kind() != constant.Int {
 		t.Fatalf("%s holds gcp:Dispatch's copy of stopGrace as %s, which this check cannot read as an integer constant (value %v: %v): the copy has to stay a constant expression of literals for anything to hold it to stopGrace, which is %s.",
 			infraStopGracePath, infraStopGraceName, copied, err, stopGrace)

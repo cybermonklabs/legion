@@ -27,8 +27,6 @@ func TestAfterTheListenerIsRolledBackBelow6376AHeadStampedBesideAMarkingListener
 	h.listHead()
 	settlements := h.subscribe()
 
-	// A listener that marks records records the run as it starts, and its webhook write marks the
-	// record.
 	h.post("check_run", webhookBody("check_run", atHead(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))), "rollback-1")
 	h.pass()
 	if read := h.ciReadSHA(gitHubRepository, 7); read != headSHA {
@@ -38,8 +36,6 @@ func TestAfterTheListenerIsRolledBackBelow6376AHeadStampedBesideAMarkingListener
 		t.Fatalf("the pass read the check runs of the head whose marked record carries it %d times, want none", len(asked))
 	}
 
-	// The listener is rolled back to one that writes no mark: its next write of the record drops the mark. GitHub
-	// then finishes the run, and the completion webhook is lost.
 	h.rewriteAsTheOlderListener()
 	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T03:06:00Z"))
 	h.noSettlement(settlements, "beside the rolled-back listener, while the run's end is not in the record")
@@ -105,7 +101,6 @@ func TestAStaleMarkLeftByARolledBackListenerDoesNotKeepThePassBesideAMarkingList
 	})
 	h.github.setCheckRuns(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))
 
-	// From here on no listener writes a mark: the listener is rolled back to one that writes no mark.
 	h.pass()
 	for elapsed := Interval; elapsed < time.Hour; elapsed += Interval {
 		advance(Interval)
@@ -115,7 +110,6 @@ func TestAStaleMarkLeftByARolledBackListenerDoesNotKeepThePassBesideAMarkingList
 		t.Fatalf("the pass read the head whose stale record carries nothing %d times in the hour, want it read again", len(asked))
 	}
 
-	// GitHub finishes the held head's run, and its completion webhook is lost.
 	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T09:01:00Z"))
 	before := len(h.github.sincePath(0, checkRunsPath))
 	advance(Interval)
@@ -159,9 +153,6 @@ func TestAfterARollbackDispatchsOwnReadOfAStaleMarkedRecordDoesNotKeepThePassBes
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(h.ciClock.Now())
-	// Stamp records Dispatch changes (State.LastEventAt) on the reconciler's own clock, as
-	// production's writer and pass both read the wall clock, rather than ciClock, which stays hours
-	// behind while advance moves the pass's clock on.
 	h.reconciler.Open = h.openWriter(h.reconciler.now)
 	stale := head(990)
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
@@ -187,11 +178,7 @@ func TestAfterARollbackDispatchsOwnReadOfAStaleMarkedRecordDoesNotKeepThePassBes
 		t.Fatalf("beside a listener that marks records the held head whose record it marked is stamped read at %q, want %q", read, stale.sha)
 	}
 
-	// From here on no listener writes a mark: the listener is rolled back to one that writes no mark. GitHub
-	// finishes the stale head's run, and its completion webhook is lost.
 	h.github.setCheckRuns(gitHubRepository, stale.sha, atHead(gitHubRepository, stale.sha, checkRun(990, "build", "completed", "success", otherApp, "2026-11-05T03:30:00Z")))
-	// The mark's own time is the listener's clock at the webhook, the pass's start or later, so
-	// the pass one Interval past the hour is the first that is surely past it.
 	for elapsed := Interval; elapsed <= time.Hour+Interval; elapsed += Interval {
 		advance(Interval)
 		h.pass()
@@ -200,7 +187,6 @@ func TestAfterARollbackDispatchsOwnReadOfAStaleMarkedRecordDoesNotKeepThePassBes
 		t.Fatalf("an hour and an Interval after the rollback the stale head's record is %+v, want it still marked and holding the run's end the pass read", record)
 	}
 
-	// GitHub finishes the other head's run, and its completion webhook is lost.
 	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T04:06:00Z"))
 	before := len(h.github.sincePath(0, checkRunsPath))
 	advance(Interval)
@@ -312,8 +298,6 @@ func TestAStampedHeadTheOlderRoundReadsIsReadAgainOnceTheListenerMovesForward(t 
 	}
 	h.noSettlement(settlements, "while GitHub still runs the held head's run")
 
-	// The listener moves forward again: its webhook marks another head's record. The held head's
-	// run ends, and its completion webhook is lost.
 	other := head(990)
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 	h.seedHead(gitHubRepository, other.number, other.sha, "open", longAgo)

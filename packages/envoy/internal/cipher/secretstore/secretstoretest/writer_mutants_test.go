@@ -92,9 +92,6 @@ func (w *refWriter) List(_ context.Context, prefix string, opts secretstore.Read
 			continue
 		}
 		ls := w.listing(e, opts)
-		// The marked mutant lists a name two entries hold once, with the source of each in
-		// Duplicates, as a store whose names are not unique lists it (1Password, two items of one
-		// title). A contract that counts listings sees one secret here, however many there are.
 		if j, seen := at[e.name]; seen && w.mutant == "lost-create-twice-marked" {
 			if len(out[j].Duplicates) == 0 {
 				out[j].Duplicates = []string{fmt.Sprintf("%s#%d", out[j].Source, j)}
@@ -343,12 +340,9 @@ func TestWriterContractOnMutant(t *testing.T) {
 // property it breaks, and the writer with no mutant passes every case.
 func TestWriterContractOnMutants(t *testing.T) {
 	for mutant, breaks := range map[string][]string{
-		"none":              nil,
-		"create-twice":      {"a create of a held name is refused and changes nothing"},
-		"lost-create-twice": {"a create whose answer is lost makes no second secret"},
-		// The same fault on a store whose names are not unique: the two secrets are one listing
-		// marked with both sources, so only a contract that counts the secrets a listing names, and
-		// not the listings, sees two.
+		"none":                     nil,
+		"create-twice":             {"a create of a held name is refused and changes nothing"},
+		"lost-create-twice":        {"a create whose answer is lost makes no second secret"},
 		"lost-create-twice-marked": {"a create whose answer is lost makes no second secret"},
 		"loss-never-fires":         {"a create whose answer is lost makes no second secret"},
 		"lost-write-raw":           {"a set whose answer is lost is unknown", "a delete whose answer is lost is unknown", "a restore whose answer is lost is unknown"},

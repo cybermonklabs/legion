@@ -26,7 +26,6 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
 
-// clock is a test's clock, which a test moves to tell a first write's recorded_at from a rewrite's.
 type clock struct {
 	mu  sync.Mutex
 	now time.Time
@@ -44,8 +43,6 @@ func (c *clock) advance(d time.Duration) {
 	c.mu.Unlock()
 }
 
-// registry is one test's store over its own NATS account, with the bucket's raw handle beside it so
-// a test can say what the bucket holds.
 type registry struct {
 	store *legionagents.Store
 	raw   natsgo.KeyValue
@@ -77,7 +74,6 @@ func openRegistryAt(t *testing.T, uri string) *registry {
 	return &registry{store: store, raw: raw, clock: c}
 }
 
-// contents is every key the bucket holds and its value.
 func (r *registry) contents(t *testing.T) map[string]string {
 	t.Helper()
 	keys, err := r.raw.Keys()
@@ -98,8 +94,6 @@ func (r *registry) contents(t *testing.T) map[string]string {
 	return held
 }
 
-// agent is a valid entry of the session id on issue's role, under the Legion project token
-// project, started at started.
 func agent(project, issue, role, id, started string) legionagents.Entry {
 	return legionagents.Entry{
 		SessionID:     id,
@@ -133,7 +127,7 @@ func sessionIDs(agents []legionagents.Agent) []string {
 func TestAnEntryRoundTripsThroughEveryRead(t *testing.T) {
 	r := openRegistry(t)
 	want := agent("infra", "INFRA-448", "tester", "ses-tester", "2026-10-26T03:15:00Z")
-	want.RecordedAt = "1999-01-01T00:00:00Z" // a writer's recorded_at is not the store's
+	want.RecordedAt = "1999-01-01T00:00:00Z"
 	stored, err := r.store.Put(ctx(t), want)
 	if err != nil {
 		t.Fatalf("put: %v", err)
@@ -302,8 +296,6 @@ func TestEveryInvalidEntryIsRefusedByBothWrites(t *testing.T) {
 		{"a role_token of another Legion project", func(e *legionagents.Entry) {
 			e.RoleToken = "legion-sjawharlegion-infra-448-tester"
 		}, "role_token"},
-		// The Dispatch project is INFRA and the Legion project token here is sjawharlegion: a token
-		// built from the Dispatch project's segment is not the daemon's.
 		{"a role_token built from the Dispatch project", func(e *legionagents.Entry) {
 			e.LegionProject = "sjawharlegion"
 		}, "role_token"},
@@ -613,8 +605,6 @@ func TestReopenMovesTheStoreToANewConnection(t *testing.T) {
 	}
 }
 
-// heldReads holds the first n reads of key until all n have arrived, so n writes of one session all
-// read it before any of them claims it.
 type heldReads struct {
 	natsgo.KeyValue
 	key     string
@@ -645,7 +635,6 @@ func (h *heldReads) Get(key string) (natsgo.KeyValueEntry, error) {
 	return entry, err
 }
 
-// keys is the bucket's keys, sorted.
 func (r *registry) keys(t *testing.T) []string {
 	t.Helper()
 	held := r.contents(t)
@@ -657,7 +646,6 @@ func (r *registry) keys(t *testing.T) []string {
 	return keys
 }
 
-// listsUnder requires the session lists of issue and of its role token to be want.
 func (r *registry) listsUnder(t *testing.T, issue, role string, want []string) {
 	t.Helper()
 	byIssue, err := r.store.ByIssue(ctx(t), issue)
@@ -711,8 +699,6 @@ func TestConcurrentWritesOfOneSessionRecordItOnce(t *testing.T) {
 	}
 }
 
-// claimFirst runs before the first claim of key through the handle it wraps: another writer's
-// claim of the same session lands between a batch's read and its write.
 type claimFirst struct {
 	natsgo.KeyValue
 	key    string
@@ -777,7 +763,6 @@ func TestABatchLosingASessionMidWriteNamesWhatItWrote(t *testing.T) {
 	r.listsUnder(t, "INFRA-450", "reviewer", []string{"ses-first"})
 }
 
-// failingPuts fails every index key write after the first left, as a write that ends partway.
 type failingPuts struct {
 	natsgo.KeyValue
 	mu   sync.Mutex
@@ -910,13 +895,6 @@ func TestGetAnswersTheSessionKeyWithItsReplacementAfterAnEndedWrite(t *testing.T
 	}
 }
 
-// stalledWatchKV hands out a watch over the real bucket that delivers nothing at all: no key and
-// no end-of-existing-keys marker, as a bucket whose consumer has stopped answering (the store
-// package's earlyEndKV stalls a scan the same way). Only the read's own bounds end a listing
-// through it. Its stop closes what it handed out, so the drain the scan leaves behind ends with
-// it. It sends on watching once the bucket's own watch is subscribed, as it hands the scan the
-// stalled one, so a test knows the read has come past the consumer's create: from there the scan
-// waits only on the stalled watch, its idle bound and the read's context.
 type stalledWatchKV struct {
 	jetstream.KeyValue
 
@@ -968,8 +946,6 @@ func TestAStalledListingFailsWithinTheReadTimeout(t *testing.T) {
 		t.Fatalf("put: %v", err)
 	}
 	stalled := openRegistryAt(t, uri)
-	// Each subtest's read starts one watch, whose send the subtest takes before the next subtest's
-	// read begins, so one slot lets the read go on without waiting for the test to take it.
 	watching := make(chan struct{}, 1)
 	stalled.store.WrapWatch(func(kv jetstream.KeyValue) jetstream.KeyValue {
 		return stalledWatchKV{KeyValue: kv, watching: watching}
@@ -1007,8 +983,6 @@ func TestAStalledListingFailsWithinTheReadTimeout(t *testing.T) {
 	}
 }
 
-// inspectedAgentWrites observes a write before handing it to nats.go, so a test can cancel its
-// caller exactly before the send and inspect the context the write was given.
 type inspectedAgentWrites struct {
 	jetstream.KeyValue
 	key     string

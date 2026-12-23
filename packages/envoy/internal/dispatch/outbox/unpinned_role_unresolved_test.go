@@ -13,17 +13,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// seedCreatedAttempt records the mention of target on commentID exactly as the comment's own
-// transaction records it (createCommentFor in internal/dispatch/api/comment_create.go): the
-// comment_mentions row the attempt is opened under, in the mode the comment recorded, and attempt
-// 1 of it, pending, claimed by the creating process and naming neither a session nor a resolve
-// error - the shape of a mention whose listener lookup went unanswered within the comment's
-// 250 ms window (resolveMentionTarget), whose sender pins the session on the row a round trip
-// later (coalesce(session_id, $6) in internal/dispatch/api/comment_delivery.go).
-//
-// The shape matches the production row read by loadMentionDeliveries, except that the fixture
-// sets created_at explicitly and puts both created_at and claimed_at stagedAhead in the future
-// so the attempt stays live through the test.
 func seedCreatedAttempt(t *testing.T, database *store.Store, commentID, target, mode string) {
 	t.Helper()
 	ctx := context.Background()
@@ -83,8 +72,6 @@ func TestACommentAnUnansweredRoleMentionWhoseHolderTheOutboxCannotNameReachesTha
 	roleTopic := contracts.RoleTopicPrefix + role
 
 	rig := newRoleRig(t)
-	// No claim stands for the role when the outbox reads it: the listener names its holder to
-	// the mention's sender a round trip later, and the sender pins that session on the row.
 	rig.silent(t, roleTopic)
 	claimant := rig.receiver(t, holder)
 
@@ -99,8 +86,6 @@ func TestACommentAnUnansweredRoleMentionWhoseHolderTheOutboxCannotNameReachesTha
 		Payload: model.CommentEventPayload{
 			Comment: model.Comment{ID: commentID, IssueKey: new("T-1"), Body: body,
 				Mentions: []model.Mention{{Target: target, Delivery: "steer"}}},
-			// What the creating transaction records when the lookup of the route's own target
-			// went unanswered: the route string alone, no session.
 			SuppressRoute: true, SuppressedRoute: route, MentionsDecideRoutes: true,
 		},
 	})
@@ -122,8 +107,6 @@ func TestACommentAnUnansweredRoleMentionWhoseHolderTheOutboxCannotNameReachesTha
 		t.Fatalf("attempt_count = %d while the copies wait on an unpinned mention, want 0: a wait is no failure", attempts)
 	}
 
-	// The sender's own resolution lands: the listener names the holder, the sender pins it on
-	// the row and settles the attempt sent, as one does within the lease.
 	if _, err := rig.database.Pool.Exec(ctx, `
 		update comment_deliveries set state = 'sent', session_id = coalesce(session_id, $2)
 		where comment_id = $1 and target = $3

@@ -17,23 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The tests of this file hold, with the statement oracle of excerpt_oracle_test.go, the histories
-// in which the previous build writes the one database both builds share during the roll, or after
-// a rollback, and this build's answers may differ from those of a twin database written by main's
-// statements alone: the two classes the oracle excepts from its rule that each read of excerpts
-// answers as main answers it, class (a), where main's answer depends on the timing of its unlocked
-// reconciliation or marking, and class (b), where a write of main's stores the cut of the text that
-// writer read. Each test asserts the one difference its class allows, or that there is none, and
-// that the next version write of the document makes both answer alike.
-
-// savedMention is the paragraph of the tests' documents that cites CORE-1, as their saved versions
-// hold it.
 const savedMention = "The mention cites dispatch://CORE-1."
 
-// siblingText is a text whose block "mention" says mention, a paragraph that cites CORE-1; whose
-// block "sibling" names CORE-7 by its bare key, an issue the tests create only after the versions
-// that hold it, so that rebuild-refs then adds that mention owed; and whose block "uncited" says
-// uncited, a paragraph that cites nothing.
 func siblingText(mention, uncited string) oracleText {
 	return oracleText{parts: []part{
 		{"mention", "paragraph", mention},
@@ -42,8 +27,6 @@ func siblingText(mention, uncited string) oracleText {
 	}}
 }
 
-// rollSides is the three sides of a test of the roll: this build and main writing the first
-// database, which both builds share, and a twin database written by main's statements alone.
 func rollSides(t *testing.T) (ours, mains, twin excerptSide) {
 	t.Helper()
 	first := storetest.Open(t)
@@ -52,12 +35,6 @@ func rollSides(t *testing.T) (ours, mains, twin excerptSide) {
 		excerptSide{"main alone", mainBuild, storetest.Open(t)}
 }
 
-// blindReplay is s's block-index pass, or forms drain, at document's latest version where it cannot
-// read the document (docs' ErrDocumentUnloadable, ErrDocOutsideSchema) or holds no stored state of
-// it: it indexes the version's saved markdown with no blocks (docs' indexOwedDocument), so the
-// excerpts it records, MentionExcerpts of that markdown with no blocks, hold none. Its read phase
-// works out the targets its record moves (ExcerptsMoved), as that pass's does. The document indexes
-// no blocks (create), as no test that calls it reads a block edge.
 func (o *excerptOracle) blindReplay(s excerptSide, document string) {
 	o.t.Helper()
 	if o.indexed[document] {
@@ -83,8 +60,6 @@ func (o *excerptOracle) blindReplay(s excerptSide, document string) {
 	})
 }
 
-// unrecordedVersionIn writes version number of document, holding txt, into database with no
-// record: the version's row alone (unrecordedVersion).
 func (o *excerptOracle) unrecordedVersionIn(database *store.Store, document string, number int, txt oracleText) {
 	o.t.Helper()
 	read := o.cut(database, document, txt)
@@ -99,12 +74,6 @@ func (o *excerptOracle) unrecordedVersionIn(database *store.Store, document stri
 	o.history(database, document).cuts[number] = read
 }
 
-// owedSet is what s's reconciliation owes, as a set, which is what the oracle compares of it rather
-// than the order its passes take the documents in: the owed mentions, and the documents and
-// versions its drift lists at the oracle's moment, read with a limit above the number of
-// documents, each a line opening with its document's name. It leaves out whether a backoff row
-// stands for a listed document, which, where the previous build deferred a document it owed, is
-// that build's record of its deferral and no answer the oracle holds alike.
 func (o *excerptOracle) owedSet(s excerptSide) []string {
 	o.t.Helper()
 	drifted, err := s.build.drifted(context.Background(), s.database.Pool, oracleDriftLimit, o.at)
@@ -119,9 +88,6 @@ func (o *excerptOracle) owedSet(s excerptSide) []string {
 	return lines
 }
 
-// driftedNames is the names of the documents s's drift lists at the oracle's moment, read at limit,
-// in the drift's id order: the schedule of one pass of its reconciliation where limit is the
-// pass's batch.
 func (o *excerptOracle) driftedNames(s excerptSide, limit int) []string {
 	o.t.Helper()
 	drifted, err := s.build.drifted(context.Background(), s.database.Pool, limit, o.at)
@@ -135,8 +101,6 @@ func (o *excerptOracle) driftedNames(s excerptSide, limit int) []string {
 	return names
 }
 
-// drainPasses runs s's reconciliation pass (pass) until a pass lists nothing, and fails the test
-// where ten passes still list a document.
 func (o *excerptOracle) drainPasses(s excerptSide) {
 	o.t.Helper()
 	for range 10 {
@@ -147,7 +111,6 @@ func (o *excerptOracle) drainPasses(s excerptSide) {
 	o.t.Fatalf("ten passes of %s's reconciliation leave its drift listing %v", s.name, o.drift(s))
 }
 
-// backoffRows is how many backoff rows (reference_excerpt_backoff) q holds for document.
 func backoffRows(t *testing.T, q store.Queryer, document string) int {
 	t.Helper()
 	var rows int
@@ -159,12 +122,6 @@ func backoffRows(t *testing.T, q store.Queryer, document string) int {
 	return rows
 }
 
-// openVersion is a rendered version write of a side's, begun in a transaction of its own and not
-// committed (beginVersion): its read phase has run - the version's row, its block index, its work
-// on the targets its record moves (ExcerptsMoved) - and the two statements of its write phase that
-// reach refs are left for the test to run apart, the reconciliation of its references
-// (Replacement.Queue) and its record (queueRecord), so that another transaction can write between
-// them, as it can between any two statements of one write phase, or while the record waits.
 type openVersion struct {
 	o           *excerptOracle
 	side        excerptSide
@@ -177,8 +134,6 @@ type openVersion struct {
 	pid         uint32
 }
 
-// beginVersion begins s's rendered version number of document, holding txt, as version writes
-// one, and runs its read phase.
 func (o *excerptOracle) beginVersion(s excerptSide, document string, number int, txt oracleText) *openVersion {
 	o.t.Helper()
 	ctx := context.Background()
@@ -211,14 +166,11 @@ func (v *openVersion) step() string {
 	return fmt.Sprintf("%s's version %d of %s", v.side.name, v.number, v.o.name(v.document))
 }
 
-// reconcile runs the version's reconciliation of its references, the first statements of its
-// write phase.
 func (v *openVersion) reconcile() {
 	v.o.t.Helper()
 	writePhase(v.o.t, v.tx, v.step()+": the reconciliation of its references", v.replacement.Queue)
 }
 
-// record runs the version's record, the last statement of its write phase.
 func (v *openVersion) record() {
 	v.o.t.Helper()
 	writePhase(v.o.t, v.tx, v.step()+": its record", func(b *store.WriteBatch) {
@@ -226,9 +178,6 @@ func (v *openVersion) record() {
 	})
 }
 
-// recordAcross runs the version's record while held, a transaction of holder's on the version's
-// database, has written rows of refs and not committed: it fails the test unless the record queues
-// behind held (storetest.WaitForQueuedBehind), then commits held and waits for the record to end.
 func (v *openVersion) recordAcross(held pgx.Tx, holder string) {
 	t := v.o.t
 	t.Helper()
@@ -251,8 +200,6 @@ func (v *openVersion) recordAcross(held pgx.Tx, holder string) {
 	}
 }
 
-// commit commits the version and takes it into what the oracle wrote of its database as version
-// does.
 func (v *openVersion) commit() {
 	o := v.o
 	o.t.Helper()
@@ -268,9 +215,6 @@ func (v *openVersion) commit() {
 	h.settle(stampedRows(o.t, v.side.database.Pool, v.document), v.number)
 }
 
-// openRecord runs main's record of read, which main's reconciliation makes on the pool with no
-// owner lock (mainRecordExcerpts), in a transaction it leaves open, so that the rows it writes are
-// written and not committed; it answers that transaction.
 func (o *excerptOracle) openRecord(read excerptRead) pgx.Tx {
 	o.t.Helper()
 	s := read.side
@@ -482,14 +426,6 @@ func TestAPreviousBuildReplayOfAnUnreadableDocumentClearsTheRowsItWritesUntilThe
 	o.requireAlike("version 3")
 }
 
-// restartDelay is the history the tests of a restart that delays an owed document open with, on
-// the first database, which this build and main write during the roll, and on a twin written by
-// main's statements alone: stale documents that sort before owed, each citing CORE-2 in its block
-// "mention" at versions 1 and 2, the second of which edits only its block "uncited", so that this
-// build leaves each one's mention at stamp 1 with its freshness at 2, where main stamps it 2; and
-// owed, whose version 1 cites CORE-1 in its block "mention" and whose version 2, an upload too
-// large to cut with that block's cut (cutA), owes that mention on both. main then restarts on both:
-// its marking owes each stale document's mention on the first database, and nothing on the twin.
 type restartDelay struct {
 	o                 *excerptOracle
 	ours, mains, twin excerptSide
@@ -500,8 +436,6 @@ type restartDelay struct {
 	cutA              model.GraphExcerpt
 }
 
-// owedText is a text of the owed document whose block "mention" says mention, a paragraph that
-// cites CORE-1.
 func owedText(mention string) oracleText {
 	return oracleText{parts: []part{{"mention", "paragraph", mention}, {"uncited", "paragraph", "A paragraph of the owed document that cites nothing."}}}
 }
@@ -547,9 +481,6 @@ func newRestartDelay(t *testing.T, stale int) restartDelay {
 	return h
 }
 
-// staleAnswers is what the first database alone and the twin alone answer of documents, stale
-// documents main's marking owes on the first database and no pass has reached: each one's mention
-// owed there and the document listed at version 2, and its excerpt served on the twin.
 func (h restartDelay) staleAnswers(documents []string) (owed, served []string) {
 	for _, document := range documents {
 		name := h.o.name(document)
@@ -559,7 +490,6 @@ func (h restartDelay) staleAnswers(documents []string) (owed, served []string) {
 	return owed, served
 }
 
-// names is the names the oracle gave documents.
 func (h restartDelay) names(documents []string) []string {
 	names := []string{}
 	for _, document := range documents {
@@ -568,10 +498,6 @@ func (h restartDelay) names(documents []string) []string {
 	return names
 }
 
-// firstPasses runs main's first reconciliation pass on both databases after its restart: on the
-// first, at its batch of 20, it lists and records the first 20 stale documents and leaves owed
-// owed; on the twin, where nothing is stale, it records owed, with cutA. It fails the test unless
-// each pass takes those documents and the readings then differ in owed alone.
 func (h restartDelay) firstPasses(t *testing.T) {
 	t.Helper()
 	o := h.o
@@ -769,15 +695,10 @@ func TestADeferralOfThePreviousBuildLeavesABackoffRowTheNextRecordDeletes(t *tes
 	)
 	recorded := map[string]string{"deferred": fmt.Sprint([]Target{mention, sibling})}
 	for _, run := range []struct {
-		name string
-		// rebuilt is whether rebuild-refs adds the sibling before the retry is due, and passBefore
-		// whether a pass then runs on both before it; before and atRetry are the owed sets of the
-		// first database and the twin before the retry and at it.
+		name                string
 		rebuilt, passBefore bool
 		before, atRetry     [2][]string
-		// third, in the runs that add no sibling, is the side that writes version 3 on the first
-		// database and drains it.
-		third func(ours, mains excerptSide) excerptSide
+		third               func(ours, mains excerptSide) excerptSide
 	}{
 		{
 			name: "a rebuilt mention before the retry is due", rebuilt: true,

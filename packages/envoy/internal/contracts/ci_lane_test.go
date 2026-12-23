@@ -11,9 +11,6 @@ import (
 	"testing"
 )
 
-// recordedWorkflowJob is GitHub's documented workflow_job example of action
-// (scripts/fixtures/github/recorded/SOURCES.md) as the file holds it, and the same body decoded as
-// the webhook route decodes it.
 func recordedWorkflowJob(t *testing.T, action string) ([]byte, map[string]any) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "fixtures", "github", "recorded", "workflow_job-"+action+".json"))
@@ -120,10 +117,6 @@ func TestTheMarkerNamesTheDeliveryAndLeavesTheBodyOut(t *testing.T) {
 	}
 }
 
-// recordedWorkflowRun is a workflow_run delivery of action as GitHub sends it, and the same body
-// decoded: GitHub's documented example of requested or completed as the file holds it, and for
-// in_progress the requested example with its action and its run's status in_progress, as GitHub
-// documents no in_progress example.
 func recordedWorkflowRun(t *testing.T, action string) ([]byte, map[string]any) {
 	t.Helper()
 	name := action

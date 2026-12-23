@@ -23,20 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// versionReadStatements are the statements a text read of a document takes its version from, the
-// first of which the split-read hook puts a write in front of: the read of the version by the
-// markdown the read answers (versionOfText), and the newest version's number, which a build that
-// does not hold R13 reads on a statement of its own (latestVersionNumber), so this test run against
-// such a build puts the write where that build splits its answer.
 var versionReadStatements = []string{
 	"artifact_id = $1 and markdown = $2 order by number desc limit 1",
 	"select max(number) from artifact_versions where artifact_id = $1",
 }
 
-// splitReadHook is the test store's query tracer: armed for one document, it runs a write once,
-// just before the first statement a text read of that document takes its version from
-// (versionReadStatements), on the goroutine that reads, so the write commits after the read
-// rendered its text and before it reads the version.
 type splitReadHook struct {
 	mu       sync.Mutex
 	artifact string
@@ -44,14 +35,12 @@ type splitReadHook struct {
 	fired    string
 }
 
-// arm makes the next version read of artifactID run write first.
 func (h *splitReadHook) arm(artifactID string, write func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.artifact, h.write, h.fired = artifactID, write, ""
 }
 
-// firedOn is the statement the armed write ran in front of, empty while it has not run.
 func (h *splitReadHook) firedOn() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -74,10 +63,6 @@ func (h *splitReadHook) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data p
 
 func (h *splitReadHook) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// documentTextRead is one of the reads of a document's text that answer its version: the
-// /api/v1 text reads and the /api/v2 document reads with include=text, each with and without
-// the blocks, and the two without the blocks as a reader of asks reads them, under
-// `Dispatch-Asks: 1` (asks), which serves no server-owned attribute on any ask block.
 type documentTextRead struct {
 	name   string
 	path   string
@@ -95,8 +80,6 @@ var documentTextReads = []documentTextRead{
 	{name: "v2_include_text_reading_asks", path: "/api/v2/artifacts/%s?include=text", v2: true, asks: true},
 }
 
-// documentTextAnswer is what every documentTextRead answers of the text. Unsettled is a pointer
-// so an answer that leaves the member out reads apart from one that says false.
 type documentTextAnswer struct {
 	Markdown  string `json:"markdown"`
 	Token     string `json:"token"`
@@ -105,9 +88,6 @@ type documentTextAnswer struct {
 	Blocks    *[]any `json:"blocks"`
 }
 
-// oneVersionReadFixture is a server on the traced test store, with the document service's test
-// hooks on for the write held between its commit and its publish, and one event broker for the
-// service and the API, which publishes each settlement a case waits for.
 type oneVersionReadFixture struct {
 	handler   http.Handler
 	database  *store.Store
@@ -121,8 +101,6 @@ func newOneVersionReadFixture(t *testing.T) *oneVersionReadFixture {
 	hook := &splitReadHook{}
 	database := storetest.TracedStore(t, storetest.Open(t), hook)
 	broker := events.NewBroker()
-	// No settlement runs unasked, so no room loads behind a case that reads the stored document and
-	// no version is written that a case did not make.
 	documents := docs.New(docs.Deps{
 		Store: database, Events: broker, Identity: headerIdentity(database), Origins: testOrigins, Settle: time.Hour, TestHooks: true,
 	})
@@ -145,8 +123,6 @@ func newOneVersionReadFixture(t *testing.T) *oneVersionReadFixture {
 	return &oneVersionReadFixture{handler: mux, database: database, documents: documents, events: broker, hook: hook}
 }
 
-// settleAfter makes write, settles the document at once and waits until version number of it is
-// published (awaitSettledVersion), on a subscription taken before write.
 func (f *oneVersionReadFixture) settleAfter(t *testing.T, artifactID string, number int, write func()) {
 	t.Helper()
 	published, unsubscribe := f.events.Subscribe()
@@ -156,8 +132,6 @@ func (f *oneVersionReadFixture) settleAfter(t *testing.T, artifactID string, num
 	awaitSettledVersion(t, published, artifactID, number)
 }
 
-// awaitAskBlockOpened waits until published carries the ask.opened of the ask indexed from the
-// block blockID of artifactID. Its one bound is the test binary's deadline (testwait.Receive).
 func awaitAskBlockOpened(t *testing.T, published <-chan model.Event, artifactID, blockID string) {
 	t.Helper()
 	for {
@@ -173,24 +147,17 @@ func awaitAskBlockOpened(t *testing.T, published <-chan model.Event, artifactID,
 	}
 }
 
-// textReadDocument is a document a case reads: its issue, and the ask its ask block opened.
 type textReadDocument struct {
 	issueKey, artifactID, askID string
 }
 
-// readDocumentSpec is how a case's document starts: version 1 holds old line, after it an ask
-// block where the case answers an ask, and a version holding no token where the case reads a
-// version written before versions stored one.
 type readDocumentSpec struct {
 	inItsRoom, ask, noToken bool
 }
 
-// readAsk is the ask block a document whose case answers an ask holds.
 const readAsk = ":::ask{#transport urgency=\"high\" multiple=\"false\"}\nWhich transport?\n\n" +
 	"- REST: Matches the platform\n- gRPC: Adds streaming\n:::\n"
 
-// document is a new issue's document as spec says, read from the store (no room of it in this
-// process) or with its room open in this process (a browser connected to it).
 func (f *oneVersionReadFixture) document(t *testing.T, spec readDocumentSpec) textReadDocument {
 	t.Helper()
 	text := "old line\n"
@@ -213,8 +180,6 @@ func (f *oneVersionReadFixture) document(t *testing.T, spec readDocumentSpec) te
 	}](t, created)
 	document := textReadDocument{issueKey: issue.Key, artifactID: issue.PrimaryArtifactID}
 	if spec.ask {
-		// The created spec's ask block becomes an ask once its document settles, which publishes
-		// the ask's opening; the inbox read then holds the ask as it was opened.
 		f.documents.SettleNow(document.artifactID)
 		awaitAskBlockOpened(t, published, document.artifactID, "transport")
 		awaitIndexedAskBlock(t, f.handler, document.artifactID, "transport", "Which transport?")
@@ -248,8 +213,6 @@ func (f *oneVersionReadFixture) document(t *testing.T, spec readDocumentSpec) te
 	return document
 }
 
-// edit is bob's edit of the document through the edit route: "old line" becomes "new line", and the
-// edit writes a version of it in its own transaction.
 func (f *oneVersionReadFixture) edit(artifactID string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits",
 		strings.NewReader(`{"ops":[{"op":"replace","find":"old line","with":"new line"}]}`))
@@ -260,8 +223,6 @@ func (f *oneVersionReadFixture) edit(artifactID string) *httptest.ResponseRecord
 	return response
 }
 
-// editBetweenTheReads is an armed hook's write: bob's edit, settled to the version after the
-// newest.
 func (f *oneVersionReadFixture) editBetweenTheReads(t *testing.T, artifactID string) func() {
 	next := f.newestVersion(t, artifactID) + 1
 	return func() {
@@ -276,9 +237,6 @@ func (f *oneVersionReadFixture) editBetweenTheReads(t *testing.T, artifactID str
 	}
 }
 
-// answerBetweenTheReads is an armed hook's write: bob answers the document's ask, which writes the
-// answer into its block, and the document settles to the version after the newest, whose markdown
-// holds the answered block.
 func (f *oneVersionReadFixture) answerBetweenTheReads(t *testing.T, document textReadDocument) func() {
 	next := f.newestVersion(t, document.artifactID) + 1
 	return func() {
@@ -311,8 +269,6 @@ func (f *oneVersionReadFixture) read(t *testing.T, read documentTextRead, artifa
 	return answer
 }
 
-// readWithAWriteBetween reads the document with write armed in front of the read's version
-// statement, and fails the case where the read made no such statement.
 func (f *oneVersionReadFixture) readWithAWriteBetween(t *testing.T, read documentTextRead, artifactID string, write func()) documentTextAnswer {
 	t.Helper()
 	f.hook.arm(artifactID, write)
@@ -326,7 +282,6 @@ func (f *oneVersionReadFixture) readWithAWriteBetween(t *testing.T, read documen
 	return answer
 }
 
-// storedMarkdown is the markdown version number of the document stored.
 func (f *oneVersionReadFixture) storedMarkdown(t *testing.T, artifactID string, number int) string {
 	t.Helper()
 	var markdown string
@@ -338,7 +293,6 @@ func (f *oneVersionReadFixture) storedMarkdown(t *testing.T, artifactID string, 
 	return markdown
 }
 
-// newestVersion is the number of the document's newest version.
 func (f *oneVersionReadFixture) newestVersion(t *testing.T, artifactID string) int {
 	t.Helper()
 	var number int
@@ -350,8 +304,6 @@ func (f *oneVersionReadFixture) newestVersion(t *testing.T, artifactID string) i
 	return number
 }
 
-// newestVersionHolding is the newest version of the document whose stored markdown is markdown,
-// nil where none is.
 func (f *oneVersionReadFixture) newestVersionHolding(t *testing.T, artifactID, markdown string) *int {
 	t.Helper()
 	var number *int
@@ -363,25 +315,15 @@ func (f *oneVersionReadFixture) newestVersionHolding(t *testing.T, artifactID, m
 	return number
 }
 
-// currentToken is the document's token now, as GET /api/v1/artifacts/{id}/text answers it.
 func (f *oneVersionReadFixture) currentToken(t *testing.T, artifactID string) string {
 	t.Helper()
 	return f.read(t, documentTextReads[1], artifactID).Token
 }
 
-// readWant is what a case's read must answer and let its reader do: unsettled, whether the text
-// it answers holds edits no version holds; taken, whether the review naming its version and the
-// edit holding its token must both be taken, which they are where no write followed the read.
 type readWant struct {
 	unsettled, taken bool
 }
 
-// requireTheVersionOfItsText holds what a reader can do with answer, a read of the document. A
-// settled answer names the newest version whose stored markdown is the markdown it answered, and a
-// review naming that version records an approval of that text, or is refused writing nothing
-// because a newer version settled meanwhile (REVIEW_VERSION_MOVED). An unsettled answer names the
-// newest version, and no version stores its markdown. Either way an edit holding its token applies
-// while that token is still the document's and is refused once it is not.
 func (f *oneVersionReadFixture) requireTheVersionOfItsText(t *testing.T, read documentTextRead, artifactID string, answer documentTextAnswer, want readWant) {
 	t.Helper()
 	number := *answer.Version
@@ -395,8 +337,6 @@ func (f *oneVersionReadFixture) requireTheVersionOfItsText(t *testing.T, read do
 	t.Logf("answer: version=%d unsettled=%s markdown=%q token=%s; stored markdown of version %d: %q; newest version %d",
 		number, said, answer.Markdown, answer.Token, number, stored, newest)
 	unsettled := answer.Unsettled != nil && *answer.Unsettled
-	// A split and a missing unsettled fail the case without ending it, so the review below still
-	// shows what a reader who took the answer at its word would have approved.
 	if answer.Unsettled == nil {
 		t.Error("the answer leaves unsettled out")
 	} else if unsettled != want.unsettled {
@@ -446,8 +386,6 @@ func (f *oneVersionReadFixture) requireTheVersionOfItsText(t *testing.T, read do
 	}
 }
 
-// requireTheReviewRecordsTheTextRead records a review naming answer's version and holds that it
-// approves the text the read gave the reviewer, or is refused writing nothing.
 func (f *oneVersionReadFixture) requireTheReviewRecordsTheTextRead(t *testing.T, read documentTextRead, artifactID string, answer documentTextAnswer, want readWant) {
 	t.Helper()
 	number := *answer.Version

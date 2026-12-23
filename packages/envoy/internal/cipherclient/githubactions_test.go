@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipherclient/githubactions_test.go
-//
-// A GitHub Actions run's own identity, against a stub GitHub that answers what a real run was
-// answered (testdata/github-actions-token.json): the job asks GitHub for its OIDC token for the
-// broker's audience with the request token GitHub gave it, asks again for every trade, and trades
-// the token GitHub answered. The request token travels only to GitHub, over https or to this
-// machine's loopback, and never to a host a redirect names; no refusal prints it, nor anything
-// GitHub answered.
-
 package cipherclient
 
 import (
@@ -31,11 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// actionsRequestToken is the request token GitHub gave the job in these rows.
 const actionsRequestToken = "example-actions-request-token"
 
-// actionsFixture is testdata/github-actions-token.json, which packages/cipher-client's suite reads
-// too.
 type actionsFixture struct {
 	RequestURL struct {
 		QueryKeys []string `json:"query_keys"`
@@ -74,12 +62,8 @@ func readActionsFixture(t *testing.T) actionsFixture {
 	return fixture
 }
 
-// runTokenKey signs every run token of this binary: one RSA key, as GitHub signs with RS256.
 var runTokenKey = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) })
 
-// signRunToken is a token GitHub could have answered: the fixture's header and claims, with a jti
-// of its own, signed RS256. It answers an error rather than failing a test, since the stub calls
-// it from its handler's goroutine.
 func signRunToken(fixture actionsFixture) (string, error) {
 	key, err := runTokenKey()
 	if err != nil {
@@ -105,15 +89,11 @@ func signRunToken(fixture actionsFixture) (string, error) {
 	return signed.CompactSerialize()
 }
 
-// actionsRequest is one request the stub GitHub received, as it received it.
 type actionsRequest struct {
 	Method, Path, Authorization string
 	Query                       url.Values
 }
 
-// stubGitHub is GitHub's OIDC token endpoint for one job: to the job's request token it answers a
-// token newly signed from the fixture, as GitHub answers every request with a new one, and to any
-// other the fixture's refusal. It keeps every request and every token it answered.
 type stubGitHub struct {
 	requestURL string
 	mu         sync.Mutex
@@ -143,7 +123,6 @@ func newStubGitHub(t *testing.T, fixture actionsFixture) *stubGitHub {
 			return
 		}
 		stub.answered = append(stub.answered, token)
-		// The fixture's own answer, its placeholder replaced by the token.
 		body := maps.Clone(fixture.Answer.Body)
 		for member, value := range body {
 			if value == "${jwt}" {
@@ -158,8 +137,6 @@ func newStubGitHub(t *testing.T, fixture actionsFixture) *stubGitHub {
 	return stub
 }
 
-// actionsQuery is the query GitHub writes into ACTIONS_ID_TOKEN_REQUEST_URL: the fixture's keys,
-// each with a value of this test's own.
 func actionsQuery(fixture actionsFixture) url.Values {
 	query := url.Values{}
 	for _, key := range fixture.RequestURL.QueryKeys {
@@ -174,9 +151,6 @@ func (s *stubGitHub) seen() ([]actionsRequest, []string) {
 	return slices.Clone(s.requests), slices.Clone(s.answered)
 }
 
-// actionsIdentity is the identity of a job GitHub gave requestToken, whose request URL is
-// requestURL, for the fixture's audience, asking on HTTPClient's timeout with a transport of t's
-// own (ownHTTPClient).
 func actionsIdentity(t *testing.T, fixture actionsFixture, requestURL, requestToken string) *GitHubActionsIdentity {
 	return &GitHubActionsIdentity{RequestURL: requestURL, RequestToken: requestToken, Audience: fixture.Audience, HTTP: ownHTTPClient(t)}
 }
@@ -379,7 +353,6 @@ func TestGitHubActionsIdentityRefusesAPlainHTTPRequestURLOffLoopback(t *testing.
 			}
 		})
 	}
-	// Control: plain http to this machine's loopback is asked.
 	github := newStubGitHub(t, fixture)
 	if _, _, err := actionsIdentity(t, fixture, github.requestURL, actionsRequestToken).Token(context.Background()); err != nil {
 		t.Fatalf("Token at %s: %v; want a loopback request URL asked", github.requestURL, err)

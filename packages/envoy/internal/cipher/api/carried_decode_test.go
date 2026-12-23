@@ -62,7 +62,6 @@ func TestTheCarriedBodyIsReadNoFurtherThanItsLongestList(t *testing.T) {
 	if !errors.Is(err, enroll.ErrInvalidSessionIDs) || !strings.Contains(err.Error(), "more than 4096") {
 		t.Fatalf("decoding two million ids = %v, want ErrInvalidSessionIDs naming the bound", err)
 	}
-	// Each entry is three bytes; the decoder's buffer reads ahead of the entry it stops at.
 	if bound := (enroll.MaxCarriedSessionIDs+1)*3 + 64<<10; long.read > bound {
 		t.Fatalf("the decoder read %d bytes of the body before it refused, want at most %d", long.read, bound)
 	}

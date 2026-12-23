@@ -39,7 +39,6 @@ func TestTheRevisionLeaderReadSendsTheStreamMessageGetAndAnswersAsGetRevisionDoe
 	if err := kv.Delete("ses_gone"); err != nil {
 		t.Fatalf("delete ses_gone: %v", err)
 	}
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	ctx := testwait.Context(t)
 	marker, err := kv.NewestFromLeader(ctx, "ses_gone")
 	if err != nil || marker.Operation() != nats.KeyValueDelete {

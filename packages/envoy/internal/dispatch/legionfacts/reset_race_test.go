@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// resetStatements are the statements of e2e/reset.ts's reset that matter to the facts consumer: it
-// deletes the rows of the event log, the tables triggers on events keep (session_titles and
-// issue_sessions, the (issue, session) pairs a pass reads the sessions of an issue from), the
-// Legion observations and every table of the facts, the cursors among them, and starts the ids of
-// both logs again at 1. It deletes rather than truncates, and in one transaction.
 var resetStatements = []string{
 	`delete from events`,
 	`delete from session_titles`,
@@ -28,9 +23,6 @@ var resetStatements = []string{
 	`alter sequence legion_observations_id_seq restart`,
 }
 
-// The rows of issue_sessions (migration 20261204124950), and main's group by over events that
-// the table stands for: the first time of each (issue, session) pair a session event names, as
-// legion's sessionWrote reads it. Both in one order, so two answers compare as lists.
 const (
 	storedPairsSQL = `select issue_key, session_id, first_at from issue_sessions order by 1, 2`
 	loggedPairsSQL = `select issue_key, actor->>'id', min(created_at) from events
@@ -38,7 +30,6 @@ const (
 		group by 1, 2 order by 1, 2`
 )
 
-// sessionPair is one (issue, session) pair and the time of its first event.
 type sessionPair struct {
 	issue, session string
 	at             time.Time
@@ -48,7 +39,6 @@ func (p sessionPair) String() string {
 	return "(" + p.issue + ", " + p.session + ", " + p.at.Format(time.RFC3339Nano) + ")"
 }
 
-// pairs is the pairs statement answers (storedPairsSQL or loggedPairsSQL), in its order.
 func (c *consumer) pairs(t *testing.T, statement string) []sessionPair {
 	t.Helper()
 	rows, err := c.database.Pool.Query(t.Context(), statement)
@@ -71,10 +61,6 @@ func (c *consumer) pairs(t *testing.T, statement string) []sessionPair {
 	return pairs
 }
 
-// requirePairsOfTheLog fails t where issue_sessions holds a pair of old, the pairs it held before
-// the reset, or differs from main's group by over the events the log holds now: a pair a reset
-// left behind is one a pass's read of an issue's sessions (legion.FirstSessionEvents) answers as
-// work no event of the log holds. It answers the pairs the table holds.
 func (c *consumer) requirePairsOfTheLog(t *testing.T, when string, old []sessionPair) []sessionPair {
 	t.Helper()
 	stored := c.pairs(t, storedPairsSQL)
@@ -89,8 +75,6 @@ func (c *consumer) requirePairsOfTheLog(t *testing.T, when string, old []session
 	return stored
 }
 
-// pairsBeforeTheReset is the pairs issue_sessions holds before a reset, which it must stop
-// holding: at least one, since a log with none leaves a reset nothing to forget.
 func (c *consumer) pairsBeforeTheReset(t *testing.T) []sessionPair {
 	t.Helper()
 	old := c.requirePairsOfTheLog(t, "before the reset,", nil)
@@ -100,8 +84,6 @@ func (c *consumer) pairsBeforeTheReset(t *testing.T) []sessionPair {
 	return old
 }
 
-// requireTheNewLogsPairs requires issue_sessions to hold the pairs of the reset log alone, at
-// least one, once a pass has read the reset log's first event, which a session writes.
 func (c *consumer) requireTheNewLogsPairs(t *testing.T, old []sessionPair) {
 	t.Helper()
 	if stored := c.requirePairsOfTheLog(t, "after the pass that read the new log's first event,", old); len(stored) == 0 {
@@ -109,9 +91,6 @@ func (c *consumer) requireTheNewLogsPairs(t *testing.T, old []sessionPair) {
 	}
 }
 
-// read is the first half of the pass's one page (passPage's read of the cursors and readPage),
-// over the horizon the pass reads, as the pass reads it: what a page that has read the feeds and
-// computed its rows holds before its write begins. The test puts a reset between the two halves.
 func (c *consumer) read(t *testing.T) pageRead {
 	t.Helper()
 	if _, err := c.deps.Horizon.Await(t.Context()); err != nil {
@@ -132,9 +111,6 @@ func (c *consumer) read(t *testing.T) pageRead {
 	return page
 }
 
-// requireNoCursorAboveItsLog fails t for a cursor row that stands above the newest id of the log it
-// pages, which no page of the log would ever read below: the state a reset leaves behind when a
-// pass writes the old log's positions into it.
 func (c *consumer) requireNoCursorAboveItsLog(t *testing.T, when string) {
 	t.Helper()
 	heads := c.feedHeads(t)
@@ -146,9 +122,6 @@ func (c *consumer) requireNoCursorAboveItsLog(t *testing.T, when string) {
 	}
 }
 
-// requireTheResetLogsAreRead writes the first event and the first observation of the reset logs,
-// the ids the sequences hand out again from 1, and requires the next pass to read both: each of
-// its cursors then stands at the id its log's first row took.
 func (c *consumer) requireTheResetLogsAreRead(t *testing.T) {
 	t.Helper()
 	issue := c.fixture.PhaseWork[0]

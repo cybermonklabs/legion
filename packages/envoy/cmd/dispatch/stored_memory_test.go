@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// storedMemoryRun advances before HeaviestStored's rows start, so -count measures each run's
-// uploads. A run that selects only consumers uses zero.
 var storedMemoryRun atomic.Int64
 
 type storedReading struct {
@@ -20,8 +18,6 @@ type storedReading struct {
 	peak int64
 }
 
-// storedCopy builds a shape's copy on the seeded database. Only the caller that builds it gets
-// the upload reading; every caller gets the same artifact ID when it opens a clone.
 func storedCopy(t *testing.T, shape admittedShape, onBuilt func(storedReading)) memoryTemplate[string] {
 	t.Helper()
 	requireMemoryLinux(t)
@@ -45,8 +41,6 @@ func storedCopy(t *testing.T, shape admittedShape, onBuilt func(storedReading)) 
 	})
 }
 
-// storedCopyForConsumer reports the upload reading only if this consumer built the copy.
-// HeaviestStored alone asserts the upload bound.
 func storedCopyForConsumer(t *testing.T, shape admittedShape) memoryTemplate[string] {
 	t.Helper()
 	return storedCopy(t, shape, func(reading storedReading) {
@@ -55,8 +49,6 @@ func storedCopyForConsumer(t *testing.T, shape admittedShape) memoryTemplate[str
 	})
 }
 
-// requireStoredCopyWeight checks that making the document editable leaves both its upload length
-// and its rendered weight unchanged.
 func requireStoredCopyWeight(t *testing.T, shape admittedShape, markdown string) {
 	t.Helper()
 	if len(markdown) != len(shape.markdown) {

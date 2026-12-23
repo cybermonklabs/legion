@@ -51,33 +51,14 @@ func TestEveryBackfillBatchTakesTheStoreLockOrder(t *testing.T) {
 	t.Run("writeEndedPreventions takes the checks' owner row, then the tuple append, and no node row", requireTheEndedPreventionsLockOrder)
 }
 
-// requireTheBlockRefBatchLockOrder holds writeBlockRefBatch to its steps. The batch is one of the
-// writers under the revision fence: it takes the document's owner row, then its
-// document_block_versions row, then reads the batch's block_refs rows again `for update`, and only
-// then appends the references' tuples and names the block's node on each row. A block
-// reference's node is its block's, which the block pass wrote before it, so the batch writes no
-// node, and it appends no event.
-//
-// The batch's block_refs row is held, so the run queues behind it where it reads the row again;
-// from there the run holds the row itself, and the update that names the node on it waits for
-// nothing. Where the tuple append falls against that update no invariant says, and it is not read.
-//
-// The block's node row is held `for no key update`, the level the store's own writer takes a node
-// row at. The projection's foreign key reads that row `for key share`, which does not conflict with
-// it, so a batch that writes no node never queues behind it, while one that wrote the node would.
 func requireTheBlockRefBatchLockOrder(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	document := seedPreStoreDocument(t, database, "only")
 	block := document.refKey + "#only"
-	// The block pass runs first, as it does in production: it writes the block's node and names it
-	// on the document_blocks row. The reference is written after it and so names no node yet.
 	if _, err := Backfill(ctx, database, io.Discard); err != nil {
 		t.Fatalf("backfill the block before its reference exists: %v", err)
 	}
-	// The reference's own source_seq is the cause of its tuple, and a cause other than the sentinel
-	// is what gives the tuple a repeat key a hold can stand on. Neither block_refs.source_seq nor
-	// graph_tuples.source_event carries a foreign key, so a fixed number stands for the event.
 	const sourceSeq int64 = 9500001
 	if _, err := database.Pool.Exec(ctx, `
 		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, source_seq)
@@ -134,24 +115,6 @@ func requireTheBlockRefBatchLockOrder(t *testing.T) {
 	}
 }
 
-// requireTheCommentBatchLockOrder holds writeCommentBatch to its steps. The batch first takes the
-// owner lock of its comments' issue, as every writer of a comments row does
-// (refs.LockCommentOwners), and reads under it which comments still stand unmarked
-// (refs.CommentsNamingNoNode), so a batch read before another run marked a comment writes nothing
-// for it. It then writes every node it writes - its comments' and their authors' - in one store
-// write, which takes their rows in ascending (kind, id) and then appends every tuple: the facts
-// each comment row projects, and each author's authored_by and aliases (graphstore.AuthorFacts).
-// Only then does it name the nodes on the comments rows. It appends no event.
-//
-// Three comments are written with comment.created events, so every tuple carries a cause other
-// than the sentinel and so a repeat key a hold can stand on. Their ids order them c1, c2, c3, which
-// is the order the batch reads them in, and their authors are a session, zed and amy, so the order
-// the batch reads its authors in is the reverse of ascending (kind, id): person amy, person zed,
-// session. What the invariants hold the batch to is its node rows in ascending (kind, id) and
-// comment c1's node row before the comments row whose foreign key names it. Where its tuples fall
-// among its node rows they leave to the batch: a batch that appended its comments' tuples before
-// it wrote its authors' nodes, as the comment path appends its comment's tuples before its
-// author's node (graphstore.QueueAuthored), passes as well.
 func requireTheCommentBatchLockOrder(t *testing.T) {
 	ctx := context.Background()
 	writes := newAddressingWrites(t)
@@ -200,10 +163,6 @@ func requireTheCommentBatchLockOrder(t *testing.T) {
 			MadeAt: now, MadeBy: backfillActor, SourceEvent: graphstore.NoEvent,
 		}
 	}
-	// A node the batch makes is held as the same key inserted by a transaction still open, which is
-	// what its insert waits on; the hold's own base attributes are at the sentinel, which no repeat
-	// key covers, so the hold holds the node's row and nothing else. Every node goes in one
-	// statement, which reads no tuple and touches no comments row.
 	nodeHold := func(name, kind, id string, node graphstore.Node) *lockstep.Hold {
 		return holdWrite(t, database, &lockstep.Hold{
 			Name: name, Step: lockstep.StepNode, Taken: true, Kind: kind, ID: id,
@@ -272,17 +231,6 @@ func requireTheCommentBatchLockOrder(t *testing.T) {
 	}
 }
 
-// requireTheRoleBatchLockOrder holds writeRoleBatch to its steps. The batch writes a role's node,
-// its page's node and the page's part_of the role as one statement on a pooled connection: the
-// arms graphstore.WriteArms splices in, the node rows in ascending (kind, id) and the claim after
-// them. A role, its page and that part_of have no projection row, and the batch takes no owner
-// lock and appends no event. writeRoleBatch lists the role's node before its page's, and a page sorts
-// below a role, so the order the batch lists its nodes in is the reverse of ascending.
-//
-// The role is one an issue's route names, with the issue.updated event that routed it, so its
-// nodes and its part_of carry that event as their cause, which gives the part_of a repeat key a
-// hold can stand on. The issue's row and its project's row are held throughout, though the role
-// owns neither, so a batch that took either would queue behind it.
 func requireTheRoleBatchLockOrder(t *testing.T) {
 	const role = "lock-steps-role"
 	writes := newAddressingWrites(t)
@@ -301,9 +249,6 @@ func requireTheRoleBatchLockOrder(t *testing.T) {
 		store.IssueOwner("CENS-1"))
 	project := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "project CENS's row", Step: lockstep.StepEvent},
 		`select 1 from projects where key = $1 for update`, "CENS")
-	// The batch is one statement, and Postgres takes the table locks of every arm when the statement
-	// starts, so the tables it holds say nothing about which arm it has run: the order it queues in
-	// is what proves the order of its arms.
 	pageNode := holdWrite(t, database, &lockstep.Hold{
 		Name: "the role's page's node row", Step: lockstep.StepNode, Taken: true, Kind: graphstore.KindPage, ID: page,
 		Statement: "with graph_nodes_written as (",
@@ -328,9 +273,6 @@ func requireTheRoleBatchLockOrder(t *testing.T) {
 	}
 }
 
-// The two documents the owner-order tests seed, one on each of two issues, whose ids sort the other
-// way round from their owner keys: issue:ACME-1 sorts before issue:CORE-1, and CORE-1's document's
-// id before ACME-1's.
 const (
 	coreDocumentID = "00000000-0000-4000-8000-0000000000d1"
 	acmeDocumentID = "00000000-0000-4000-8000-0000000000d2"
@@ -391,15 +333,11 @@ func TestTheBlockBatchTakesEveryOwnerRowBeforeAnyFenceRow(t *testing.T) {
 	}
 }
 
-// The two asks the ask batches' owner-order test seeds, one on each of two issues, whose ids sort
-// the other way round from their owner keys, as the two documents above do: issue:ACME-1 sorts
-// before issue:CORE-1, and CORE-1's ask's id before ACME-1's.
 const (
 	coreAskID = "00000000-0000-4000-8000-0000000000a1"
 	acmeAskID = "00000000-0000-4000-8000-0000000000a2"
 )
 
-// askBatchSession is the session that follows both asks in the follower batch's half.
 const askBatchSession = "session-ask-batch-follower"
 
 // TestTheAskBatchesTakeEveryOwnerRowBeforeTheirRows holds writeAskBatch and writeAskFollowerBatch,
@@ -452,8 +390,6 @@ func TestTheAskBatchesTakeEveryOwnerRowBeforeTheirRows(t *testing.T) {
 	t.Run("writeAskFollowerBatch takes both owner locks ascending, then its ask_followers rows", func(t *testing.T) {
 		database := storetest.Open(t)
 		seedAskBatchAsks(t, database)
-		// The asks are this release's from the first run on; their followers come after it, as rows
-		// of the release before naming no node.
 		if _, err := Backfill(context.Background(), database, io.Discard); err != nil {
 			t.Fatalf("state the two asks before their followers exist: %v", err)
 		}
@@ -482,8 +418,6 @@ func TestTheAskBatchesTakeEveryOwnerRowBeforeTheirRows(t *testing.T) {
 	})
 }
 
-// seedAskBatchAsks writes the projects ACME and CORE, their issues ACME-1 and CORE-1 and an open
-// ask on each under coreAskID and acmeAskID, as the release before writes them: naming no node.
 func seedAskBatchAsks(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -507,8 +441,6 @@ func seedAskBatchAsks(t *testing.T, database *store.Store) {
 	}
 }
 
-// requireNamedNodes holds count, a count of the rows of the two seeded asks that name their node,
-// to both, so the run the test followed is the one that committed.
 func requireNamedNodes(t *testing.T, database *store.Store, count, table string) {
 	t.Helper()
 	var named int64
@@ -520,9 +452,6 @@ func requireNamedNodes(t *testing.T, database *store.Store, count, table string)
 	}
 }
 
-// seedIssueDocument writes project, its issue <project>-1, and one document of that issue under id
-// at version 1 holding markdown. The version carries markdown, so migration 0122's trigger gives
-// the document its document_block_versions row, as a version gives one in production.
 func seedIssueDocument(t *testing.T, database *store.Store, project, id, markdown string) preStoreDocument {
 	t.Helper()
 	ctx := context.Background()
@@ -555,8 +484,6 @@ func seedIssueDocument(t *testing.T, database *store.Store, project, id, markdow
 	return document
 }
 
-// seedPreStoreBlock writes block blockID of document as a document_blocks row naming no node,
-// which is what the backfill reads.
 func seedPreStoreBlock(t *testing.T, database *store.Store, document preStoreDocument, blockID string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -567,10 +494,6 @@ func seedPreStoreBlock(t *testing.T, database *store.Store, document preStoreDoc
 	}
 }
 
-// holdWrite holds a row the batch inserts, by writing the same key through the store's own writer
-// in a transaction left open (lockstep.Begin): the batch's insert of that key then waits to learn
-// whether the hold's row commits. A node is the same (kind, id), and a tuple the same repeat key,
-// which `on conflict do nothing` cannot pass until the hold ends.
 func holdWrite(t *testing.T, database *store.Store, hold *lockstep.Hold, nodes []graphstore.Node, tuples []graphstore.Tuple) *lockstep.Hold {
 	t.Helper()
 	lockstep.Begin(t, database, hold)
@@ -580,28 +503,14 @@ func holdWrite(t *testing.T, database *store.Store, hold *lockstep.Hold, nodes [
 	return hold
 }
 
-// followTheBackfill runs Backfill on a connection of its own while holds hold their rows, follows
-// the run through them with lockstep.Follow, whose doc says what it holds the run to, and answers
-// the run's report once Follow returns. Follow reads the order the run queued in before a failed
-// run fails the test, since a batch that takes a step too early can fail on it: a projection row
-// written before its node is refused by the foreign key, and the order is what names the step.
-//
-// The run's own pool is closed by a cleanup startRun registered, which waits for the run's
-// connection. Follow's cleanup, registered after it, runs before it and lets go of every hold, so a
-// failure never leaves that close waiting on a run queued behind a hold.
 func followTheBackfill(t *testing.T, database *store.Store, batch string, holds []*lockstep.Hold) BackfillReport {
 	t.Helper()
 	return followTheRun(t, database, batch, wholeBackfill, holds)
 }
 
-// followTheRun is followTheBackfill over run, which may be one pass of Backfill alone: where a
-// later pass takes a row a hold stands for a step the batch under test does not take, following the
-// whole run would read that pass's lock as the batch's.
 func followTheRun(t *testing.T, database *store.Store, batch string, run backfillRun, holds []*lockstep.Hold) BackfillReport {
 	t.Helper()
 	pid, answered := startRun(t, database, run)
-	// Follow takes the run's error alone, so the report is kept here. It is written before the
-	// error is sent, and read only after Follow has received that error and returned.
 	done := make(chan error, 1)
 	var report BackfillReport
 	go func() {
@@ -613,7 +522,6 @@ func followTheRun(t *testing.T, database *store.Store, batch string, run backfil
 	return report
 }
 
-// reportedKind is one kind's line of a backfill report.
 func reportedKind(t *testing.T, report BackfillReport, kind string) KindBackfill {
 	t.Helper()
 	for _, done := range report.Kinds {

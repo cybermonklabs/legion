@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Controls for the no-database API skip check, over rules_go test.xml reports.
 set -euo pipefail
 
 script="$(dirname "${BASH_SOURCE[0]}")/api-no-database-skips.sh"
@@ -37,7 +36,6 @@ run() {
   fi
 }
 
-# An unexpected nested skip must fail while a passing sibling remains evidence.
 report "$work/unexpected.xml" TestOrdinary TestOrdinary/child=skipped
 run fail "$work/unexpected.xml" '^(TestOrdinary)$'
 report "$work/passing.xml" TestOrdinary TestOrdinary/child
@@ -45,8 +43,6 @@ run pass "$work/passing.xml" '^(TestOrdinary)$'
 
 report "$work/unexpected-top.xml" TestOrdinary TestOther=skipped
 run fail "$work/unexpected-top.xml" '^(TestOrdinary|TestOther)$'
-# The real allowance (database-skips.sh's EXPECTED_SKIPS) is keyed by the full name; omitting its
-# result is unknown.
 report "$work/expected.xml" TestOrdinary TestCountedWorkOfOneWalkOfTheList=skipped
 run pass "$work/expected.xml" '^(TestOrdinary|TestCountedWorkOfOneWalkOfTheList)$'
 report "$work/missing-expected.xml" TestOrdinary

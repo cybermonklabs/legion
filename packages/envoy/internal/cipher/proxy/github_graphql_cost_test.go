@@ -99,7 +99,6 @@ func TestAMebibyteOfNamesIsDecidedWithEachNameOnce(t *testing.T) {
 	var document strings.Builder
 	document.WriteString("query{")
 	accounts := 0
-	// Each account's two quotes are escaped in the body's JSON, a byte each.
 	for document.Len()+2*accounts < maxGraphQLBody-200 {
 		fmt.Fprintf(&document, `u%d:user(login:"u%d"){id} `, accounts, accounts)
 		accounts++

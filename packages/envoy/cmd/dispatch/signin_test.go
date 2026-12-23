@@ -67,11 +67,6 @@ func TestRetirePlainRefreshTokensStopsAtItsPassBound(t *testing.T) {
 		}
 	}()
 	fake.AwaitArmedAt(t, "the retirement's pass bound", bound)
-	// The store main builds revokes through the pool's code flow, which discovers the pool on the
-	// first revocation: without it every token would fail at once with no request made, and the
-	// bounds would end a retirement that waited on nothing. Each revocation arms its own bound on
-	// the fake before it is sent, and the test moves the fake to that bound only once the pool holds
-	// it; the third's bound falls at the retirement's.
 	for held := 1; held <= 3; held++ {
 		testwait.Until(t, fmt.Sprintf("revocation %d to reach the pool that never answers", held), func() (int, bool) {
 			sent := len(pool.RevocationRequests())
@@ -93,9 +88,6 @@ func TestRetirePlainRefreshTokensStopsAtItsPassBound(t *testing.T) {
 		fake.Advance(oidc.TokenTimeout)
 	}
 	testwait.Receive(t, "the retirement to return at its bound", retired)
-	// The bound ends the retirement on the context the revocations run on, so the token after the
-	// held one fails on that context without reaching the pool. A retirement that ignored it would
-	// send the fourth token once the third revocation's own bound passed, and wait out its bound too.
 	if sent := len(pool.RevocationRequests()); sent != 3 {
 		t.Errorf("the pool received %d revocations, want 3: the retirement's bound must end the token after the held one before it is sent", sent)
 	}

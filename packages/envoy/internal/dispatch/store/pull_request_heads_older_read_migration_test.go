@@ -6,9 +6,6 @@ import (
 	"time"
 )
 
-// pullRequestHeadsOlderReadVersion is the migration whose trigger records a pull request as owed
-// a read when a write of GitHub's answer replaces a newer row no read of GitHub wrote, or a row of
-// the same GitHub second with other facts.
 const pullRequestHeadsOlderReadVersion = 20261130131124
 
 // TestMigrationOwesAReadWhereAnOlderAnswerReplacesANewerUnmarkedRow: after the migration, an
@@ -57,7 +54,6 @@ func TestMigrationOwesAReadWhereAnOlderAnswerReplacesANewerUnmarkedRow(t *testin
 			t.Fatalf("update #%d: %v", number, err)
 		}
 	}
-	// restate writes GitHub's answer again at the row's own event_at with column set to value.
 	restate := func(number int, column, value string) {
 		t.Helper()
 		if _, err := store.Pool.Exec(ctx, `

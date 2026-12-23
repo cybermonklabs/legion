@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
-// lineCarriers is a pool tracer that, once its request's line has been written (lineWritten), keeps
-// each statement and batch whose context still carries a request's access-log timing
-// (accesslog.TimingOf): work handed to the background that would add to a request's db_ms,
-// db_calls and db_wait_ms. It counts every statement it sees after the line too, so a test knows
-// the background work ran.
 type lineCarriers struct {
 	lineWritten atomic.Bool
 	after       atomic.Int64

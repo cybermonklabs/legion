@@ -22,27 +22,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// guardWriter is the writer label of the guard's reads in these tests.
 const guardWriter = "subject_guard_test"
 
-// guardCalls is how many times the damaged leader's test runs the guarded create. A direct get is
-// answered by any copy of the stream, so a guard that read the record through one would pass a
-// single call whenever the damaged leader happened to answer it; it passes every call only by
-// chance of one in 3^guardCalls.
 const guardCalls = 12
 
-// guardBucket is a bucket whose stream rolls to a new message block every 32,000 bytes, the
-// smallest block nats-server makes, which it picks for a MaxBytes of 100,000 (filestore.go
-// dynBlkSize).
 func guardBucket(bucket string, replicas int) *nats.KeyValueConfig {
 	return &nats.KeyValueConfig{Bucket: bucket, History: 1, MaxBytes: 100_000, Replicas: replicas, Storage: nats.FileStorage}
 }
 
-// rollPastFirstBlock writes a filler key until the bucket's first message block is full, so the
-// keys written before it stay in 1.blk while the stream writes on in a later block, and returns
-// the stream's last sequence. A server reads its last block as it starts (filestore.go
-// recoverFullState, lastChecksum), so only an earlier block stays unread after a restart until a
-// read of a message in it opens it.
 func rollPastFirstBlock(t *testing.T, kv nats.KeyValue) uint64 {
 	t.Helper()
 	filler := make([]byte, 10_000)
@@ -57,8 +44,6 @@ func rollPastFirstBlock(t *testing.T, kv nats.KeyValue) uint64 {
 	return last
 }
 
-// firstBlock is the path of stream's first message block in server's store, which holds the keys
-// written before rollPastFirstBlock; the test fails unless the stream has rolled past it.
 func firstBlock(t *testing.T, server *testnats.Server, stream string) string {
 	t.Helper()
 	messages := filepath.Join(server.StoreDir(), "jetstream", "$G", "streams", stream, "msgs")
@@ -68,12 +53,6 @@ func firstBlock(t *testing.T, server *testnats.Server, stream string) string {
 	return filepath.Join(messages, "1.blk")
 }
 
-// makeUnopenable takes every permission off block, a stopped server's message block, so the
-// server's open of it fails with "permission denied", and puts them back when the test ends. The
-// server's load returns that error as it is (filestore.go loadBlock, loadMsgsWithLock), and its
-// read of a subject's last sequence drops it. A missing block instead makes it rebuild the block's
-// state, and a block whose record fails its checksum still opens, so the subject's last sequence
-// is found and the write refused. The test fails where this process can still open the block.
 func makeUnopenable(t *testing.T, block string) {
 	t.Helper()
 	if err := os.Chmod(block, 0); err != nil {
@@ -93,8 +72,6 @@ func restorePermissions(t *testing.T, block string) {
 	}
 }
 
-// skipAsRoot skips a test that makes a block unopenable (makeUnopenable) where this process runs as
-// root, which opens a file whatever its permissions.
 func skipAsRoot(t *testing.T) {
 	t.Helper()
 	if os.Geteuid() == 0 {
@@ -102,8 +79,6 @@ func skipAsRoot(t *testing.T) {
 	}
 }
 
-// unreadableCount is what registry's envoy_unreadable_subject_total holds for stream and writer, 0
-// where it holds no such series.
 func unreadableCount(t *testing.T, registry *metrics.Registry, stream, writer string) int64 {
 	t.Helper()
 	const name = "envoy_unreadable_subject_total"
@@ -120,8 +95,6 @@ func unreadableCount(t *testing.T, registry *metrics.Registry, stream, writer st
 	return 0
 }
 
-// publishAt is a guarded create's write of value to subject through js, at the expected last
-// subject sequence the guard hands it, recording each sequence it was handed in wrote.
 func publishAt(js nats.JetStreamContext, subject, value string, wrote *[]uint64) func(context.Context, uint64) (*nats.PubAck, error) {
 	return func(ctx context.Context, expected uint64) (*nats.PubAck, error) {
 		*wrote = append(*wrote, expected)
@@ -198,8 +171,6 @@ func TestExpectEmptyGuardRefusesAnUnreadableLeaderBlock(t *testing.T) {
 	}
 }
 
-// lonelyBucket is bucket, of one copy, on a lone server of its own, with the JetStream context and
-// the guard's api over one connection to that server.
 func lonelyBucket(t *testing.T, bucket string) (nats.JetStreamContext, nats.KeyValue, JetStreamAPI) {
 	t.Helper()
 	_, url := testnats.Start(t)
@@ -215,8 +186,6 @@ func lonelyBucket(t *testing.T, bucket string) (nats.JetStreamContext, nats.KeyV
 	return js, kv, JetStreamAPI{Requests: conn}
 }
 
-// requireCreatedAt makes a guarded create of subject in stream and fails the test unless it wrote
-// once, at expected, and the subject now holds what it wrote.
 func requireCreatedAt(t *testing.T, js nats.JetStreamContext, api JetStreamAPI, stream, subject string, expected uint64) {
 	t.Helper()
 	var wrote []uint64
@@ -376,8 +345,6 @@ func TestExpectEmptyGuardReadSubjectAnswersEachState(t *testing.T) {
 	}
 }
 
-// replicatedStream is stream, of three copies on a cluster of its own and with no KV markers,
-// holding one message on subject, with a connection to the cluster and that message's sequence.
 func replicatedStream(t *testing.T, stream, subject string) (*nats.Conn, nats.JetStreamContext, uint64) {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
@@ -461,9 +428,6 @@ func TestExpectEmptyGuardAnswersKeyExistsWhenAWriteRacesTheThirdRead(t *testing.
 	requests.requireSent(t, stream, "STREAM.INFO", "STREAM.MSG.GET", "STREAM.INFO", "STREAM.MSG.GET")
 }
 
-// hookedRequests sends each request over conn and, once the request numbered n (from 1) is
-// answered, runs after[n] before it hands that answer back: a change to the stream that lands
-// between two of the guard's reads.
 type hookedRequests struct {
 	conn  *nats.Conn
 	after map[int]func() error
@@ -484,8 +448,6 @@ func (h *hookedRequests) RequestWithContext(ctx context.Context, subject string,
 	return answer, nil
 }
 
-// requireSent fails the test unless h was asked exactly the requests of stream's JetStream API
-// kinds names, in order, and ran every hook.
 func (h *hookedRequests) requireSent(t *testing.T, stream string, kinds ...string) {
 	t.Helper()
 	want := make([]string, len(kinds))
@@ -520,11 +482,10 @@ func TestExpectEmptyGuardReadsAgainWhenTheLeaderFindsNoMessage(t *testing.T) {
 		return string(answer)
 	}
 	for _, row := range []struct {
-		name    string
-		answers []string
-		sent    []string
-		want    SubjectRead
-		// unreadable is an answer of ErrUnreadableSubject, counted once.
+		name       string
+		answers    []string
+		sent       []string
+		want       SubjectRead
 		unreadable bool
 	}{
 		{"a subject no longer listed left between the reads",
@@ -558,8 +519,6 @@ func TestExpectEmptyGuardReadsAgainWhenTheLeaderFindsNoMessage(t *testing.T) {
 	}
 }
 
-// scriptedRequests answers each request with the next of its answers and records each subject it
-// was asked.
 type scriptedRequests struct {
 	answers []string
 	sent    []string
@@ -575,12 +534,8 @@ func (s *scriptedRequests) RequestWithContext(_ context.Context, subject string,
 	return &nats.Msg{Subject: subject, Data: []byte(answer)}, nil
 }
 
-// guardPrefix is the JetStream API prefix the read test's api names, which prefixedRequests sends
-// to the server's own $JS.API.
 const guardPrefix = "$JS.guard.API"
 
-// prefixedRequests is a connection's request-reply for a JetStream API under guardPrefix: it
-// records each subject it is asked and sends the request to the same subject under $JS.API.
 type prefixedRequests struct {
 	mu       sync.Mutex
 	conn     *nats.Conn
@@ -598,8 +553,6 @@ func (p *prefixedRequests) RequestWithContext(ctx context.Context, subject strin
 	return conn.RequestWithContext(ctx, subject, data)
 }
 
-// reconnect sends p's later requests over a new connection to url, since a test connection does
-// not reconnect after its server restarts.
 func (p *prefixedRequests) reconnect(t *testing.T, url string) {
 	t.Helper()
 	conn := testnats.Connect(t, url)
@@ -614,7 +567,6 @@ func (p *prefixedRequests) sent() []string {
 	return slices.Clone(p.subjects)
 }
 
-// put writes key in kv and answers its revision.
 func put(t *testing.T, kv nats.KeyValue, key string) uint64 {
 	t.Helper()
 	revision, err := kv.Put(key, []byte("v1"))
@@ -624,7 +576,6 @@ func put(t *testing.T, kv nats.KeyValue, key string) uint64 {
 	return revision
 }
 
-// lastSequence is the sequence of subject's last message in stream, read from the stream's leader.
 func lastSequence(t *testing.T, js nats.JetStreamContext, stream, subject string) uint64 {
 	t.Helper()
 	msg, err := js.GetLastMsg(stream, subject)

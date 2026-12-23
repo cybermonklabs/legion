@@ -94,8 +94,6 @@ go_test(
     deadline = 1800,  # keep
     embed = [":session"],
     race = "on",  # keep
-    # Its inner keeps no args, so session_stale_bound_ten_runs_test (go_test_part's shared) runs
-    # this one race binary with its own args, compiled and linked once.
     shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/bus",
@@ -118,8 +116,6 @@ go_test(
     ],
 )
 
-# The moved stale-bound test ten times under -race, in session_test's race binary (shared), in the
-# sandbox, as session_test runs the whole package once.
 # keep
 go_test_part(
     name = "session_stale_bound_ten_runs_test",

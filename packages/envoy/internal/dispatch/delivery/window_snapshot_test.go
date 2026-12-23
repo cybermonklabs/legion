@@ -15,11 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// databaseNow is the moment a row hands LoadWindowSnapshot: the database's clock, which stamps the
-// repository's last complete read (mergewindowtest.NewHarness writes its merge_window_repositories
-// row with now(), and a pass stamps read_at with the database's clock_timestamp()), so the
-// snapshot's bound on that read's age (mergewindow.GitHubReadBound) compares two readings of one
-// clock. The harness's own clock (h.Clock, clocktest.Held) is the process's wall clock.
 func databaseNow(t *testing.T, h *mergewindowtest.Harness) time.Time {
 	t.Helper()
 	var now time.Time
@@ -226,8 +221,6 @@ func TestWindowSnapshotCarriesTheQueueHead(t *testing.T) {
 	headB := h.Commit(headA, "head B", map[string]string{"s.txt": "b\n"})
 	h.Open(1, "ACME-1", headA, "b1", "main")
 	h.Enqueue(1)
-	// Deliver a push to headB with no queue read since, so the head row moves while the queue fact
-	// still records the head the last queue read found queued.
 	h.Deliver(map[string]any{
 		"kind": "pr", "action": "synchronize", "number": "1",
 		"head_sha": headB, "head_ref": "b1", "base_ref": "main",
@@ -270,9 +263,6 @@ func TestTheSnapshotHoldsAPullRequestWithAPendingQueueMove(t *testing.T) {
 	h.Approve(3, head3)
 	h.Settle(3, head3)
 	h.Open(2, "ACME-2", head2, "b2", "main")
-	// GitHub queues #2 and sends its enqueued event. Deliver records the event and drives no
-	// refresh (Enqueue, TryQueue, Push and Approve do), and nothing after it reads the queue, so
-	// the move stays pending: queue_request set and queued false.
 	h.GitHub.Edit(2, func(p *mergewindowtest.Pull) { p.Queued = true })
 	h.Deliver(map[string]any{
 		"kind": "pr", "action": "enqueued", "number": "2",
@@ -367,15 +357,12 @@ func TestAReapprovalNoWritersOnlyReadReturnedLeavesItsHeadNotJudged(t *testing.T
 		}
 		return kinds
 	}
-	// refresh is the writers-only refresh a review event wakes (WindowReconcile.Refresh).
 	refresh := func(when string) {
 		t.Helper()
 		if err := delivery.NewWindowReconcile(h.Store.Pool, h.GitHubClient(), h.CI, []string{mergewindowtest.Repo}, nil).Refresh(t.Context()); err != nil {
 			t.Fatalf("%s: the writers-only refresh: %v", when, err)
 		}
 	}
-	// posted runs one pass of the evaluator, which asks the real conflict worker, and requires the
-	// run it posted at at.
 	posted := func(when, at, conclusion, title string) {
 		t.Helper()
 		h.Pass()
@@ -388,8 +375,6 @@ func TestAReapprovalNoWritersOnlyReadReturnedLeavesItsHeadNotJudged(t *testing.T
 		t.Fatalf("the shared head with both approvals read = %+v, want #1 and #2 Free", v)
 	}
 
-	// mallory, who cannot write to the repository, approves #1 beside alice's approval: GitHub
-	// holds her latest opinion, which a writers-only read leaves out, and its event records it.
 	nonWriterAt := time.Now().UTC()
 	h.GitHub.Edit(1, func(p *mergewindowtest.Pull) {
 		review := mergewindowtest.Review{Reviewer: "mallory", Commit: head, ID: 98, SubmittedAt: nonWriterAt}
@@ -410,8 +395,6 @@ func TestAReapprovalNoWritersOnlyReadReturnedLeavesItsHeadNotJudged(t *testing.T
 	h.Settle(3, lower)
 	posted("#3 beside a ready #1", lower, "failure", "Held by #1")
 
-	// alice approves #1 again: its event overwrites the row the writers-only read wrote, and the
-	// refresh it wakes has not run yet.
 	at := time.Now().UTC().Add(time.Minute)
 	h.GitHub.Edit(1, func(p *mergewindowtest.Pull) {
 		review := mergewindowtest.Review{Reviewer: "alice", Commit: head, WriteAccess: true, ID: 99, SubmittedAt: at}

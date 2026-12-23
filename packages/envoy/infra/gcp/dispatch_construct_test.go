@@ -29,18 +29,12 @@ func dispatchConstructInputs() map[string]property.Value {
 		"frontDoorToolsImage": property.New(dispatchToolsImage),
 		"signInClientId":      property.New("example-client-id"),
 		"signInDomain":        property.New("example.com"),
-		// The three NATS settings, so every Construct test decodes them through the plugin, where a
-		// value the plugin could not decode would refuse the Construct: the pods dial the hub in
-		// their own cluster, with three copies of every stream and a 64 MiB limit. What they render
-		// is asserted on the direct path (dispatch_test.go's natsInCluster tests). natsUrl stays the
-		// tailnet name each test sets, which is remote either way.
-		"natsInCluster":  property.New(true),
-		"natsReplicas":   property.New(float64(dispatchNatsReplicas)),
-		"streamMaxBytes": property.New(float64(dispatchStreamMaxBytes)),
+		"natsInCluster":       property.New(true),
+		"natsReplicas":        property.New(float64(dispatchNatsReplicas)),
+		"streamMaxBytes":      property.New(float64(dispatchStreamMaxBytes)),
 	}
 }
 
-// setConstructApp sets the four GitHub App inputs, which come together.
 func setConstructApp(inputs map[string]property.Value) {
 	inputs["appClientId"] = property.New("example-app-client-id")
 	inputs["appId"] = property.New("123456")
@@ -48,16 +42,12 @@ func setConstructApp(inputs map[string]property.Value) {
 	inputs["appPrivateKeySecretKey"] = property.New("private-key.b64")
 }
 
-// dispatchConstructGCP, dispatchConstructRandom and dispatchConstructTailscale are the references
-// a consumer's program gives Construct, one per provider package it declares.
 var (
 	dispatchConstructGCP       = p.ProviderReference{Urn: resource.URN("urn:pulumi:s::p::" + gcpProviderType + "::gcp-example"), ID: "gcp-example-id"}
 	dispatchConstructRandom    = p.ProviderReference{Urn: resource.URN("urn:pulumi:s::p::" + randomProviderType + "::random-example"), ID: "random-example-id"}
 	dispatchConstructTailscale = p.ProviderReference{Urn: resource.URN("urn:pulumi:s::p::" + tailscaleProviderType + "::tailscale-example"), ID: "tailscale-example-id"}
 )
 
-// dispatchConstructProviders are the three provider references a consumer's program declares,
-// as a function so that no caller can mutate a map another test reads.
 func dispatchConstructProviders() map[tokens.Package]p.ProviderReference {
 	return map[tokens.Package]p.ProviderReference{
 		"gcp": dispatchConstructGCP, "random": dispatchConstructRandom, "tailscale": dispatchConstructTailscale,
@@ -69,9 +59,6 @@ func constructDispatch(t *testing.T, inputs map[string]property.Value, dryRun bo
 	return constructDispatchWithProviders(t, inputs, dryRun, dispatchConstructProviders(), dependsOn...)
 }
 
-// constructDispatchWithProviders constructs the component through the plugin's own Construct, the
-// path a consumer's pulumi up takes, with the provider references the consumer's program declares
-// and the resources its pulumi.DependsOn on the component names.
 func constructDispatchWithProviders(t *testing.T, inputs map[string]property.Value, dryRun bool, providers map[tokens.Package]p.ProviderReference, dependsOn ...resource.URN) (*pulumitest.Mocks, p.ConstructResponse, error) {
 	t.Helper()
 	m := newMocks()
@@ -79,9 +66,6 @@ func constructDispatchWithProviders(t *testing.T, inputs map[string]property.Val
 	return m, response, err
 }
 
-// constructDispatchOnMocks constructs the component on mocks the caller owns, so a test can set
-// Mocks.Preview, which answers a create with no ID as a preview does. The engine's dry run is
-// that same flag: the two cannot disagree.
 func constructDispatchOnMocks(t *testing.T, m *pulumitest.Mocks, inputs map[string]property.Value) (p.ConstructResponse, error) {
 	t.Helper()
 	return pulumitest.Construct(t, m, dispatchType, "example-dispatch", inputs, m.Preview, dispatchConstructProviders())
@@ -169,7 +153,6 @@ func TestConstructTakesADispatchTailnetIdentity(t *testing.T) {
 	require.NotContains(t, env, "TS_AUTHKEY")
 }
 
-// dispatchConstructChildURN is the URN of the constructed component's child of type typ and name.
 func dispatchConstructChildURN(typ, name string) string {
 	return "urn:pulumi:stack::project::" + dispatchType + "$" + typ + "::" + name
 }
@@ -339,8 +322,6 @@ func TestConstructRefusesDispatchDisruptionInputsFromAnotherResource(t *testing.
 func TestConstructRefusesASeedInADispatchInput(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)
-	// refused sends value as key, beside the inputs of a whole deployment, and requires the
-	// refusal to name path and never the value, and no child to hold the value.
 	refused := func(t *testing.T, key string, value property.Value, path string) {
 		t.Helper()
 		inputs := dispatchConstructInputs()
@@ -437,9 +418,6 @@ func TestConstructTakesADatabasePasswordFromAnotherResource(t *testing.T) {
 	secret := m.Named(t, "kubernetes:core/v1:Secret", "example-dispatch-dispatch")
 	require.Contains(t, secret.RPC.GetDependencies(), string(upstream),
 		"the Secret holding DATABASE_URL waits for the resource the password came from")
-	// The walk below sees the password where a child holds it: allStrings finds it in the Secret,
-	// so plainStrings, which skips what is secret, finding it nowhere means no child holds it in
-	// the clear.
 	require.True(t, slices.ContainsFunc(allStrings(resource.NewProperty(secret.Inputs)), func(s string) bool {
 		return strings.Contains(s, exampleDatabasePassword)
 	}), "the Secret holds the password")
@@ -499,7 +477,6 @@ func TestConstructRefusesTheDatabaseNamesAndTheNetworkFromAnotherResource(t *tes
 	}
 }
 
-// dispatchConstructBaseInputs is dispatchConstructInputs with the required Inputs set plainly.
 func dispatchConstructBaseInputs() map[string]property.Value {
 	inputs := dispatchConstructInputs()
 	inputs["tailnetAuthKey"] = property.New("tskey-auth-example-0123456789").WithSecret(true)
@@ -509,8 +486,6 @@ func dispatchConstructBaseInputs() map[string]property.Value {
 	return inputs
 }
 
-// azureConstructForms are the Azure embedder's two credential forms as Construct inputs: the
-// Inputs each sets, the endpoint among them, and the quota, a plain input, beside them.
 var azureConstructForms = []struct {
 	name   string
 	inputs map[string]string
@@ -519,13 +494,11 @@ var azureConstructForms = []struct {
 	{"federation", map[string]string{"azureEmbedEndpoint": azureEmbedEndpoint, "azureEmbedDeployment": "example-embed-deployment", "azureTenantId": azureTenantID, "azureClientId": azureClientID}},
 }
 
-// appEnv is the app's envoy-dispatch container's environment, as containerEnv indexes it.
 func appEnv(t *testing.T, m *pulumitest.Mocks) map[string]any {
 	t.Helper()
 	return containerEnv(t, podContainer(t, deploymentPodTemplate(t, m, "example-dispatch"), "envoy-dispatch"))
 }
 
-// listenerEnv is the listener's envoy-listener container's environment, appEnv's counterpart.
 func listenerEnv(t *testing.T, m *pulumitest.Mocks) map[string]any {
 	t.Helper()
 	return containerEnv(t, podContainer(t, deploymentPodTemplate(t, m, "example-dispatch-listener"), "envoy-listener"))
@@ -640,7 +613,6 @@ func TestConstructRefusesASeedInAnAzureInput(t *testing.T) {
 	}
 }
 
-// dispatchAPIV1End is apiV1End as a deployment sets it: the instant /api/v1 ends, in UTC.
 const dispatchAPIV1End = "2027-01-01T00:00:00Z"
 
 // apiV1End reaches Dispatch as DISPATCH_API_V1_END on the app's envoy-dispatch container, as
@@ -768,10 +740,6 @@ func TestConstructTakesAWholeDispatchIntegerSentAsAFloat(t *testing.T) {
 	require.EqualValues(t, 3, spec["replicas"])
 }
 
-// constructDispatchClusterOnly constructs a cluster-only component through the plugin's own
-// Construct, the path a consumer's pulumi up takes, from the three inputs the mode takes and a
-// gcp provider reference alone: the mode registers no RandomPassword, so a cluster-only program
-// declares no random provider.
 func constructDispatchClusterOnly(t *testing.T, dryRun bool) (*pulumitest.Mocks, p.ConstructResponse, error) {
 	t.Helper()
 	return constructDispatchWithProviders(t, map[string]property.Value{
@@ -830,7 +798,6 @@ func TestConstructRefusesADispatchInputWithClusterOnly(t *testing.T) {
 		"hostname":    property.New("example-dispatch"),
 		"natsUrl":     property.New("nats://example-hub.example-tailnet.ts.net:4222"),
 	}, false)
-	// The component's refusal reaches the consumer through the RPC, which wraps it.
 	require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: natsUrl configures Dispatch, "+
 		"which clusterOnly does not build: unset it, or unset clusterOnly")
 	require.Empty(t, m.Types())
@@ -916,8 +883,6 @@ func TestConstructRefusesAnExistingClusterFromAnotherResource(t *testing.T) {
 func TestConstructDispatchSandbox(t *testing.T) {
 	t.Parallel()
 	inputs := dispatchConstructInputs()
-	// The eight inputs of the two groups, from the groups' own lists, so a group that gains an
-	// input leaves it out of this call too.
 	for _, group := range [][]dispatchInput{dispatchSandboxTailnetGroup, dispatchSandboxSignInGroup} {
 		for _, in := range group {
 			delete(inputs, in.input)

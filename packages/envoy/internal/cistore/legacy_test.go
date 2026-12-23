@@ -15,11 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// headGatedState is State as the head-gated listeners decode and write it: legion 1ad2466c, and
-// 523f0ebd (the parent of #1526), byte for byte in State, its UnmarshalJSON, Check, Check's
-// UnmarshalJSON, Suite and SettlementClaim; legion 9de053a2, the listener production runs, has the
-// same shape less Overflowed (liveHeadGatedState). Check, Suite and SettlementClaim are those
-// types unchanged, so this reuses them.
 type headGatedState struct {
 	Owner          string           `json:"owner"`
 	Repo           string           `json:"repo"`
@@ -51,7 +46,6 @@ func (state *headGatedState) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// liveHeadGatedState is State at legion 9de053a2.
 type liveHeadGatedState struct {
 	Owner          string           `json:"owner"`
 	Repo           string           `json:"repo"`
@@ -82,10 +76,6 @@ func (state *liveHeadGatedState) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// putHeadGatedRecord stores the record a head-gated listener leaves for a commit it did not
-// settle: every check and suite completed, unsettled, last observed at lastEventAt, and no schema,
-// so it encodes to the bytes that listener wrote. edit adjusts it first. The write goes through the
-// bucket's jetstream handle, whose Put takes the test's deadline as its context.
 func putHeadGatedRecord(t *testing.T, s *Store, h head, lastEventAt int64, edit func(*State)) {
 	t.Helper()
 	record := State{
@@ -112,8 +102,6 @@ func putHeadGatedRecord(t *testing.T, s *Store, h head, lastEventAt int64, edit 
 	waitCached(t, s, h.key(), func(st State) bool { return st.LastEventAt == lastEventAt })
 }
 
-// waitCached waits (testwait.Until) until the cache holds key's record and that record satisfies
-// ok; a give-up prints the records the cache held last.
 func waitCached(t *testing.T, s *Store, key string, ok func(State) bool) {
 	t.Helper()
 	testwait.Until(t, "the cache to reach the expected record for "+key, func() ([]State, bool) {
@@ -127,8 +115,6 @@ func waitCached(t *testing.T, s *Store, key string, ok func(State) bool) {
 	})
 }
 
-// storedSchema is the schema field of key's stored record as the bucket holds it, 0 when absent,
-// read through the bucket's jetstream handle, whose Get takes the test's deadline as its context.
 func storedSchema(t *testing.T, s *Store, key string) (int, uint64) {
 	t.Helper()
 	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), key)
@@ -146,9 +132,6 @@ func storedSchema(t *testing.T, s *Store, key string) (int, uint64) {
 
 var legacyHead = head{"example-org", "example-repo", "42", "1e9ac1000000000000000000000000000000beef"}
 
-// legacyFake is a fake clock for a legacy row's store (WithClock), standing until the row moves
-// it: the store stamps its records there, runSummaryTick runs each pass there, and the row takes
-// every moment it writes into a record from it.
 func legacyFake() *clocktest.Fake {
 	return clocktest.New(time.Date(2026, 9, 28, 5, 0, 0, 0, time.UTC))
 }
@@ -262,7 +245,6 @@ func TestAHeadGatedRecordInsideTheGraceSettles(t *testing.T) {
 func TestAStampedRecordPendingAcrossARestartSettles(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	// Both stores, the one before the restart and the one after it, stand on one clock.
 	fake := legacyFake()
 	before := openStore(t, conn, WithClock(fake))
 	if err := record(before, legacyHead.check("build", 702, "completed", "failure", "2026-09-25T10:00:00Z")); err != nil {

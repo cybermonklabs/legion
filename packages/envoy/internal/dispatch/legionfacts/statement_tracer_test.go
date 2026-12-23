@@ -9,10 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// timedStatement is one statement a traced pool ran (timedTracer): its SQL, the arguments it
-// bound, when it started and when it ended on the client, the rows it answered (its command tag's
-// count, which for a select is the rows it returned), and the error it ended with, nil where it
-// ended well. End is the zero time for a statement that has not ended yet.
 type timedStatement struct {
 	SQL   string
 	Args  []any
@@ -28,11 +24,6 @@ func (s timedStatement) Took() time.Duration {
 	return s.End.Sub(s.Start)
 }
 
-// timedTracer keeps every statement run on the pool it traces (storetest.Traced) with its
-// arguments and the moments it started and ended, where storetest.StatementRecorder keeps the SQL
-// alone: a check of a read's plan explains the statement with the arguments the read bound, and a
-// timing of a pass reads each read's time beside them. It is a pgx.QueryTracer, so it sees each
-// statement sent on its own, a read's Query among them, and no statement queued in a batch.
 type timedTracer struct {
 	mu         sync.Mutex
 	statements []timedStatement

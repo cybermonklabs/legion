@@ -23,7 +23,6 @@ const (
 	brokerValues      = "oracle/secrets-broker.values.json"
 )
 
-// brokerArgsFromValues maps each value the oracle was rendered from to the input that takes it.
 func brokerArgsFromValues(t *testing.T) (*envoyaws.SecretsBrokerArgs, *oracleValues) {
 	t.Helper()
 	v := readOracleValues(t, brokerValues)
@@ -33,7 +32,6 @@ func brokerArgsFromValues(t *testing.T) (*envoyaws.SecretsBrokerArgs, *oracleVal
 	require.Equal(t, "arn:aws:iam::"+account+":root", v.str(t, "principals.root"))
 	boundary := v.str(t, "hooks.permissionsBoundaryArn")
 	require.Equal(t, boundary, v.str(t, "principals.policy/example-deployment-workstation-stack-boundary"))
-	// Constants the component holds itself, checked equal to the deployment's.
 	require.Equal(t, "agent_secrets_broker", v.str(t, "imports.components.constants.BROKER_DATABASE_USER"))
 	require.Equal(t, "agent_secrets_backup", v.str(t, "imports.components.constants.BACKUP_DATABASE_USER"))
 	require.Equal(t, "/tmp/rds-ca-bundle.pem", v.str(t, "imports.components.exampledb.rds_ca.RDS_CA_BUNDLE_FILE"))
@@ -42,7 +40,6 @@ func brokerArgsFromValues(t *testing.T) (*envoyaws.SecretsBrokerArgs, *oracleVal
 	require.Equal(t, "arn:aws:iam::"+account+":role/"+deployer, v.str(t, "principals.role/example-deployment-example-deployer"))
 	workstation := v.str(t, "imports.components.constants.WORKSTATION_ADMIN_INSTANCE_ROLE_NAME")
 	require.Equal(t, "arn:aws:iam::"+account+":role/"+workstation, v.str(t, "principals.role/example-deployment-workstation-admin-instance-role"))
-	// The RDS service-linked role the component names itself.
 	require.Equal(t, "arn:aws:iam::"+account+":role/aws-service-role/rds.amazonaws.com/AWSServiceRoleForRDS",
 		v.str(t, "principals.role/aws-service-role/rds.amazonaws.com/AWSServiceRoleForRDS"))
 	require.Equal(t, "arn:aws:sts::"+account+":assumed-role/AWSServiceRoleForRDS/*", v.str(t, "principals.assumed-role/AWSServiceRoleForRDS/*"))
@@ -114,8 +111,7 @@ func brokerArgsFromValues(t *testing.T) (*envoyaws.SecretsBrokerArgs, *oracleVal
 		TaskSecurityGroupDescription:      v.str(t, "literals.broker.taskSecurityGroupDescription"),
 		DatabaseSecurityGroupDescription:  v.str(t, "literals.broker.databaseSecurityGroupDescription"),
 		BackupScheduleBoundaryDescription: v.str(t, "literals.broker.backupScheduleBoundaryDescription"),
-		// The deployment's store is under the AWS-managed aws/rds key, and a key change replaces it.
-		DatabaseStorageAwsManagedKey: true,
+		DatabaseStorageAwsManagedKey:      true,
 		AccessLogs: &envoyaws.SecretsBrokerAccessLogsArgs{
 			Bucket: pulumi.String(v.str(t, "refs.get_stack_output.lakehouse_lake_bucket")),
 			Prefix: v.str(t, "imports.components.storage.shared.ALB_ACCESS_LOGS_PREFIX"),
@@ -136,10 +132,6 @@ func brokerArgsFromValues(t *testing.T) (*envoyaws.SecretsBrokerArgs, *oracleVal
 	return args, v
 }
 
-// newBrokerMocks answer by the rules the oracle was rendered with: the Dispatch mocks' rules, plus
-// a load balancer's arnSuffix app/<name>/test, dnsName <name>.elb.test and zoneId ZALB, an
-// auto-named resource's name its logical name, and the Aurora cluster's endpoint, resource id and
-// managed master secret.
 func newBrokerMocks(t *testing.T) *pulumitest.Mocks {
 	m := newDispatchMocks(t, brokerValues)
 	computed := m.Computed

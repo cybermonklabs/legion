@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// stderrOf is what log wrote on os.Stderr, read back from a pipe that stands in for os.Stderr while
-// log runs. New takes os.Stderr as it is called, so log calls New.
 func stderrOf(t *testing.T, log func()) string {
 	t.Helper()
 	r, w, err := os.Pipe()
@@ -131,10 +129,6 @@ func TestLoggerWithInstanceStampsEveryLine(t *testing.T) {
 	}
 }
 
-// cloudEntry hands one record to NewCloudHandler and answers what it wrote, read as JSON, failing t
-// unless the handler wrote exactly one line holding one JSON object. It calls Handle, not a
-// Logger: a Logger asks Enabled first and drops a record below INFO before the handler sees it,
-// and what a row here reads is what the handler writes for the record it is given.
 func cloudEntry(t *testing.T, record slog.Record) map[string]any {
 	t.Helper()
 	var buf byteLog

@@ -30,17 +30,11 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// operationHeader is the header that marks a KV delete or purge marker, and deleteOperation the
-// value of a delete (nats.go v1.55.0 jetstream/kv.go:497-499).
 const (
 	operationHeader = "KV-Operation"
 	deleteOperation = "DEL"
 )
 
-// defaultTimeout bounds a write whose context carries no deadline: the default timeout of nats.go's
-// JetStream client (nats.go v1.55.0 jetstream/jetstream.go:460-461), which bounds each of its
-// requests made under such a context, presence.ReadSession's among them. A publish the
-// connection's grant does not cover draws no reply, so without it such a write would never end.
 const defaultTimeout = 5 * time.Second
 
 // Put publishes value as the entry of the key whose subject is subject, $KV.<bucket>.<key>,
@@ -72,19 +66,10 @@ func Delete(ctx context.Context, conn *nats.Conn, subject string, revision uint6
 	return err
 }
 
-// expectedAt is the header of a publish the stream takes only while its subject's last sequence is
-// revision.
 func expectedAt(revision uint64) nats.Header {
 	return nats.Header{jetstream.ExpectedLastSubjSeqHeader: []string{strconv.FormatUint(revision, 10)}}
 }
 
-// publish sends msg on conn as a request under ctx, or within defaultTimeout where ctx carries no
-// deadline, and reads its reply as a publish acknowledgement (acknowledged). A publish conn's grant
-// does not cover draws no reply: the server drops it and tells conn alone, by a permissions
-// violation naming the subject, so the request ends only as its bound does, and the violation conn
-// received meanwhile makes that end a refusal (GrantRefusal). Otherwise a request that ends
-// unanswered - no responders, the end of its bound, the connection closed - is an outage, and a
-// message the client itself refuses to send is a refusal.
 func publish(ctx context.Context, conn *nats.Conn, msg *nats.Msg) (uint64, error) {
 	if _, bounded := ctx.Deadline(); !bounded {
 		var cancel context.CancelFunc
@@ -106,18 +91,12 @@ func publish(ctx context.Context, conn *nats.Conn, msg *nats.Msg) (uint64, error
 	return acknowledged(msg.Subject, reply.Data)
 }
 
-// pubAck is the reply of a stream to a publish it captured: the stream and the sequence it stored
-// the message at, or its refusal of the message.
 type pubAck struct {
 	Stream   string              `json:"stream"`
 	Sequence uint64              `json:"seq"`
 	Error    *jetstream.APIError `json:"error"`
 }
 
-// acknowledged is the revision data, the reply to a publish to subject, names: the sequence of a
-// publish acknowledgement. A refusal whose code is a wrong last sequence is a conflict, which
-// wraps jetstream.ErrKeyRevisionMismatch; one whose code is Unavailable is an outage; every other
-// refusal, and a reply that is no acknowledgement, is a refusal.
 func acknowledged(subject string, data []byte) (uint64, error) {
 	var ack pubAck
 	if err := json.Unmarshal(data, &ack); err != nil {
@@ -136,18 +115,10 @@ func acknowledged(subject string, data []byte) (uint64, error) {
 	return ack.Sequence, nil
 }
 
-// wrongLastSequence reports whether code is the stream's refusal of a publish whose expected last
-// subject sequence is not the subject's: 10071, or 10164 from a replicated stream (nats.go v1.55.0
-// jetstream/errors.go:59-65).
 func wrongLastSequence(code jetstream.ErrorCode) bool {
 	return code == jetstream.JSErrCodeStreamWrongLastSequence || code == jetstream.JSErrCodeStreamWrongLastSequenceConstant
 }
 
-// unavailable are the JetStream error codes of a server that cannot answer the request now and can
-// later (nats-server v2.15.1 server/jetstream_errors_generated.go): incomplete results (10004), the
-// system temporarily unavailable (10008), a cluster member that cannot handle the request (10009),
-// insufficient resources (10023), a store that failed (10077), a stream or consumer offline (10118,
-// 10119, 10194, 10195), and an expected last sequence per subject not ready yet (10163).
 var unavailable = []uint16{10004, 10008, 10009, 10023, 10077, 10118, 10119, 10163, 10194, 10195}
 
 // Unavailable reports whether code, a JetStream error code, is a server's that cannot answer the
@@ -166,7 +137,6 @@ func GrantRefusal(conn *nats.Conn, before error, subjects ...string) error {
 	if conn == nil {
 		return nil
 	}
-	// errors.Is compares two errors only where their type is comparable, which == does not check.
 	last := conn.LastError()
 	if last == nil || errors.Is(last, before) || !errors.Is(last, nats.ErrPermissionViolation) {
 		return nil
@@ -178,7 +148,6 @@ func GrantRefusal(conn *nats.Conn, before error, subjects ...string) error {
 	return last
 }
 
-// outage marks a failure of a write that asking again can clear.
 type outage struct{ err error }
 
 func (e *outage) Error() string { return e.err.Error() }

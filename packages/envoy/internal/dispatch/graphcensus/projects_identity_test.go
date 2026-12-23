@@ -63,8 +63,6 @@ func TestADocumentAtAnOrphanedNodesAddressIsNamedGoneWhateverItsTime(t *testing.
 			}); err != nil {
 				t.Fatalf("write the first document's node: %v", err)
 			}
-			// A build before this one removes the first document and makes the second at its
-			// address, dated at the very time of the first row's live statement.
 			if _, err := database.Pool.Exec(ctx, `delete from artifacts where id = $1`, first); err != nil {
 				t.Fatalf("remove the first document as a build before this one does: %v", err)
 			}
@@ -114,7 +112,6 @@ func TestADocumentAtAnOrphanedNodesAddressIsNamedGoneWhateverItsTime(t *testing.
 	}
 }
 
-// seedIdentityIssue writes project IDEN and issue IDEN-1 with its node, made at by author.
 func seedIdentityIssue(t *testing.T, database *store.Store, at time.Time, author model.Actor) {
 	t.Helper()
 	ctx := context.Background()
@@ -132,8 +129,6 @@ func seedIdentityIssue(t *testing.T, database *store.Store, at time.Time, author
 	}
 }
 
-// insertIdentityDocument writes the document IDEN-1/notes-md, made by author at created, as a
-// build before this one writes it: the row alone. It answers the row's id.
 func insertIdentityDocument(t *testing.T, database *store.Store, author string, created time.Time) string {
 	t.Helper()
 	var id string
@@ -147,9 +142,6 @@ func insertIdentityDocument(t *testing.T, database *store.Store, author string, 
 	return id
 }
 
-// insertCreateEvent appends, at seq of IDEN-1, the artifact.created event of the document row id,
-// whose payload names the row as every release's create names it
-// (docs.ArtifactCreatedEventPayload), and answers the event's id.
 func insertCreateEvent(t *testing.T, database *store.Store, seq int, id string) int64 {
 	t.Helper()
 	var event int64

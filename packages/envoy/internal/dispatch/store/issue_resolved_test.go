@@ -9,16 +9,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The first and the last of issue_resolved's migrations: the table with its triggers on issues,
-// then the triggers on issue_components, then the fill's progress row.
 const (
 	issueResolvedTableVersion = 20261205103100
 	issueResolvedFillVersion  = 20261205103102
 )
 
-// issueResolvedMigrationFiles are the three migrations of issue_resolved, in the order a runner
-// applies them: each trigger migration takes SHARE ROW EXCLUSIVE on its one table and names that
-// table alone, and the fill's progress row locks no existing table.
 var issueResolvedMigrationFiles = []migrationLockSpec{
 	{"20261205103100_issue_resolved.up.sql", map[string][]string{"issues": {"ShareRowExclusiveLock"}}, []string{"issues"}},
 	{"20261205103101_issue_resolved_components.up.sql", map[string][]string{"issue_components": {"ShareRowExclusiveLock"}}, []string{"issue_components"}},

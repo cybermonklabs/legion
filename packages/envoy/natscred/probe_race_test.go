@@ -1,8 +1,5 @@
 //go:build race
 
-// This file holds the probe's race test, which only the race build compiles: it passes in any
-// other build whatever the probe reads, since only the race detector sees what it checks.
-
 package natscred_test
 
 import (
@@ -37,7 +34,6 @@ func TestServiceProbeRacesNoHandlerSet(t *testing.T) {
 	require.NoError(t, err, "the service's token was refused:\n%s", rig.log.String())
 	defer nc.Close()
 
-	// The auth service is down from here, so every probe is refused and the keeper keeps probing.
 	rig.stopService()
 	later := platformToken(daemonAccount, time.Now().Add(50*time.Minute))
 	require.NoError(t, os.WriteFile(file, []byte(later+"\n"), 0o600))
@@ -53,9 +49,6 @@ func TestServiceProbeRacesNoHandlerSet(t *testing.T) {
 			}
 			nc.SetClosedHandler(nil)
 			nc.SetDisconnectErrHandler(nil)
-			// A pace, not a wait for a fact: the writes go on beside every probe until the test
-			// stops them, and the pause keeps the loop from holding a CPU and nc's lock while it
-			// races the probe.
 			time.Sleep(time.Millisecond)
 		}
 	}()

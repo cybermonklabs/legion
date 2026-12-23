@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// embedderCalls is how many times the fake embedder has been called so far. A test reads it
-// before and after the one request it is about, because an issue create runs the related-item
-// check, which embeds its own text: only the difference belongs to the search.
 func embedderCalls(embedder *fakeEmbedder) int {
 	embedder.callsMu.Lock()
 	defer embedder.callsMu.Unlock()
@@ -41,8 +38,6 @@ func TestSearchKeywordsOnlyMakesNoEmbeddingCall(t *testing.T) {
 	if len(keywords.Results) != 0 {
 		t.Fatalf("Results = %+v, want none: the query shares no word with the corpus and nothing was embedded", keywords.Results)
 	}
-	// Nothing about this deployment's meaning search is unavailable: the caller asked for the
-	// words alone, so the answer says nothing about a degraded search.
 	if keywords.Degraded != "" {
 		t.Fatalf("Degraded = %q, want empty: the request asked for keywords only, which is no degradation", keywords.Degraded)
 	}

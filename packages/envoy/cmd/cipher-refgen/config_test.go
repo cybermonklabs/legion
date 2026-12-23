@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// repoRoot is the repository root these tests read the broker's source from, as the docs build
-// reads it.
 func repoRoot() string { return filepath.Join("..", "..", "..", "..") }
 
 // TestConfigReadsEachStoresVariables: a variable only one store's package parses is read and

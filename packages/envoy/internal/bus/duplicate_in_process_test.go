@@ -25,10 +25,8 @@ func TestAPublishWhoseMessageIDIsStillInProcessIsNamedErrDuplicateInProcess(t *t
 	inProcess := &nats.APIError{Code: 409, ErrorCode: 10158, Description: "duplicate message id is in process"}
 	full := &nats.APIError{Code: 503, ErrorCode: jsStreamStoreFailed, Description: maxBytesExceeded}
 	for _, row := range []struct {
-		name string
-		err  error
-		// inProcess is whether the answer is named ErrDuplicateInProcess, and full whether it is
-		// named ErrStreamFull.
+		name            string
+		err             error
 		inProcess, full bool
 	}{
 		{name: "the server's refusal of an id still in process", err: inProcess, inProcess: true},

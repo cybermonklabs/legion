@@ -21,17 +21,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// discardingCache is a kvwatch.Cache that keeps nothing: these tests read the watcher's consumers,
-// not what it delivers.
 type discardingCache struct{}
 
 func (discardingCache) Apply(kvwatch.Entry, kvwatch.Read) {}
 func (discardingCache) BeginRead(kvwatch.Read)            {}
 func (discardingCache) CompleteRead(kvwatch.Read)         {}
 
-// watchedBucket opens a bucket on client's connection and returns a watcher on it that has
-// finished its first scan, writing its lines through logger, with the server's own view of the
-// bucket's consumers through admin.
 func watchedBucket(t *testing.T, client *bus.Client, uri, bucket string, logger *slog.Logger) (*kvwatch.Watcher, func() []string) {
 	t.Helper()
 	kv, err := bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), &natsgo.KeyValueConfig{Bucket: bucket})
@@ -40,7 +35,6 @@ func watchedBucket(t *testing.T, client *bus.Client, uri, bucket string, logger 
 	}
 	watcher := kvwatch.New("drain-test", kv, discardingCache{}, kvwatch.WithLogger(logger))
 	watcher.Start()
-	// No span of its own: the first scan can end late on a loaded machine with nothing wrong.
 	ctx := testwait.Context(t)
 	if err := watcher.WaitReady(ctx); err != nil {
 		t.Fatalf("wait for the watcher: %v", err)
@@ -53,14 +47,6 @@ func watchedBucket(t *testing.T, client *bus.Client, uri, bucket string, logger 
 	return watcher, consumers
 }
 
-// listedConsumers lists the stream's consumers through admin, on a JetStream client whose requests
-// wait until the test's own waits on a server give up (testnats.RequestTimeout): the row needs each
-// listing answered, and t.Context() has no deadline, so jetstream would otherwise end each request
-// at its own five seconds, which a loaded machine can outlast with nothing wrong. The client is made
-// for each listing, since the option measures its span when it is made: a listing sent late in the
-// row still ends at the give-up and not past it. A listing that fails fails the test (jetstream's
-// lister reports its error, where nats.go's older one closes its channel and says nothing), so a
-// listing that read nothing is never taken for a stream that carries nothing.
 func listedConsumers(t *testing.T, admin *natsgo.Conn, stream string) []string {
 	t.Helper()
 	js, err := jetstream.New(admin, testnats.RequestTimeout(t))
@@ -95,7 +81,6 @@ func TestADrainHookLosingTheConnectionWarns(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name string
-		// lose cuts the link at the point the case names and returns once nats.go reconnects.
 		lose func(t *testing.T, proxy *relayProxy, client *bus.Client) func()
 	}{
 		{
@@ -145,9 +130,6 @@ func TestADrainHookLosingTheConnectionWarns(t *testing.T) {
 			})
 			watcher.Stop()
 			testwait.Returns(t, "the drain to return once the connection was lost", func() { _ = client.Drain(3 * time.Second) })
-			// nats.go runs a connection's callbacks on one goroutine, in order, and the close's comes
-			// after every error the connection reported before it, so once the close is logged, every
-			// line the lost connection had to log is in.
 			waitFor(t, "the drained connection's close to be logged", func() bool {
 				return logs.count(t.Name(), "envoy nats connection closed") > 0
 			})
@@ -272,9 +254,7 @@ func TestADeliveryKeepsTenSecondsOfTheListenersDrain(t *testing.T) {
 	deadline := drainStart.Add(timeout)
 	type observed struct {
 		delivered bool
-		// bounded is whether a timer due at the drain's deadline, the hooks' context's, was
-		// pending on the client's clock while the hooks ran.
-		bounded bool
+		bounded   bool
 	}
 	ran := make(chan observed, 1)
 	client.AddDrainHook(func(context.Context) {
@@ -431,9 +411,6 @@ func TestADrainHookWaitingOnAReadOfItsStreamHoldsBackNoOtherHook(t *testing.T) {
 		default:
 		}
 	}()
-	// Registered after the client's close and the server's stop, so it runs before them: a row that
-	// fails while the read is held lets it go here and waits for the drain and the probe, so nothing
-	// either started outlives the row.
 	t.Cleanup(func() {
 		held.Let()
 		testwait.Receive(t, "the drain to return once the held read was let go", drained)
@@ -473,9 +450,6 @@ func TestADrainHookWaitingOnAReadOfItsStreamHoldsBackNoOtherHook(t *testing.T) {
 	default:
 		t.Fatal("Drain returned before the held watcher's drain hook did")
 	}
-	// nats.go runs a connection's callbacks on one goroutine, in order, and the close's comes after
-	// every error the connection reported before it, so once the close is logged, every line the
-	// drain had to log is in.
 	waitFor(t, "the drained connection's close to be logged", func() bool {
 		return logs.count(t.Name(), "envoy nats connection closed") > 0
 	})

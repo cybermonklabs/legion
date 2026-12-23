@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// daemonSession is the session of the EXAMPLE project's Legion daemon, which its own broker token
-// proves (daemonAnswer).
 const daemonSession = "legion-daemon:EXAMPLE"
 
 // TestADaemonsTokenAsksForAKeepTime: the Legion daemon publishes each notice to its recipient's role

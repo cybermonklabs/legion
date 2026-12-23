@@ -8,12 +8,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text/fencecases"
 )
 
-// fenceCaseAsk is the ask line a row of the shared fence cases writes, inside code or outside it.
 const fenceCaseAsk = ":::ask{#q1}"
 
-// fenceCasePadding stands in front of a row's text for its search snippet: more words than
-// ts_headline's window holds (SearchSnippetWords), so the snippet is a cut and not the whole
-// source, and a blank line, after which the row's text reads as it does alone.
 var fenceCasePadding = strings.Repeat("padding ", SearchSnippetWords+1) + "\n\n"
 
 // TestQuestionBlocksAndSearchSnippetsReadTheFenceCases reads the shared fence cases
@@ -79,9 +75,6 @@ func TestQuestionBlocksAndSearchSnippetsReadTheFenceCases(t *testing.T) {
 			}
 		}
 
-		// The padding stands in front of the row's text, so a byte order mark the text starts with
-		// stands mid-document there, where it is an ordinary character and opens no fence: its
-		// row says nothing of the padded source, and the snippet arm reads none of them.
 		if c.Reads != "code" || strings.HasPrefix(c.Text, "\ufeff") {
 			continue
 		}
@@ -109,11 +102,6 @@ func TestQuestionBlocksAndSearchSnippetsReadTheFenceCases(t *testing.T) {
 	}
 }
 
-// fenceCaseReading is how tree, which Parse read from a text, reads line, one line of that text:
-// code is whether a line of a code block node's text is its end, past what the line's containers
-// and the block's indentation take (spaces, tabs, a quote's `>` and a list item's marker); prose
-// is whether a text node outside every code block holds what the line holds past those; and
-// blocks is how many code block nodes the tree holds.
 func fenceCaseReading(tree *Node, line string) (code, prose bool, blocks int) {
 	const containers = " \t>-+*0123456789.)"
 	content := strings.TrimLeft(line, containers)

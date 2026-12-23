@@ -1,24 +1,4 @@
 # shellcheck shell=bash
-# packages/envoy/scripts/lib/daemon-release-gate-cases-image-clients.sh
-#
-# The --clients scenarios of the worker images. daemon-release-gate.test.sh sources this file with
-# the harness's fakes; it is not run on its own.
-#
-# In each image a running project names as its image, and in the image the deployment's sessions/
-# stack pins for its agent sessions (built FROM the worker image), the worker build puts the two
-# clients a session loads at /opt/legion/pi-envoy and /opt/legion/claude-envoy, built from the
-# checkout its legion is built from (packages/daemon/docker/worker.Dockerfile). The gate checks both
-# are there and compares the commit that build ran at, which the image's own legion prints. A
-# manifest's version names no build: claude-envoy's keeps its source's static 1.0.0, and pi-envoy's
-# names a release only when a release build sets it. So each image below carries manifests whose
-# versions name release tags behind the commit, and a gate that judged an image by them would shut.
-#
-# A daemonImage runs the daemon alone, and no session loads its clients; what it delivers to a
-# session is the pi-envoy its daemon installs into a kept pod on a stale-plugin relaunch: the
-# project's runtime.kubernetes.plugins when its rendered legion.yaml (legion/testdata/<key>-legion.yaml)
-# sets it, else the pair its legion links (`legion version`'s second line). The gate judges that
-# version by its release tag. A project with no daemonImage runs its daemon from its image, which is
-# then judged both ways.
 # shellcheck disable=SC2154 # every variable read here is set by the harness or the test that sources this file
 # shellcheck disable=SC2034 # gate_under_test is the harness's, which its runners read
 
@@ -75,8 +55,6 @@ check "refuses UNKNOWN naming the image and the package it could not find" \
   "$(has_line "UNKNOWN: LINUX image: ${lean_image} carries no @sjawhar/claude-envoy at /opt/legion/claude-envoy/package.json: cat: /opt/legion/claude-envoy/package.json: No such file or directory")"
 check "the verdict is UNKNOWN, never GATE OPEN" "$(last_line_is "UNKNOWN")"
 
-# Control: a gate that reads pi-envoy alone in an image opens on the fixture above, whose image
-# carries no claude-envoy; so that fixture fails such a gate, by name.
 mutant read_clients pi-envoy-alone <<'EOF'
 read_clients() {
   local text
@@ -182,10 +160,6 @@ check "says the two modes exclude each other" \
   "$(grep -qF -- "--listeners and --clients read different readers; give one" "$err" && echo true || echo false)"
 check "reads nothing" "$(is "$(wc -l <"$calls")" 0)"
 
-# The deployment's sessions/ stack pins the agent-session image (sessions/Pulumi.prod.yaml
-# `<project>:image`, <project> the name sessions/Pulumi.yaml declares). It is built FROM the worker
-# image and links its /opt/legion/pi-envoy, and its pods deliver to sessions, so it is judged as a
-# project's image is. A stack or pin the gate cannot read is UNKNOWN by name, never left out.
 echo "case: --clients, the sessions/ stack's image built behind the commit"
 new_case clients-sessions-behind
 clients_open

@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// unreadableRoleClaims are role claim records the bus holds and no read can decode
-// (store.ErrMalformedRoleClaim), each with the detail its answer names.
 var unreadableRoleClaims = []struct {
 	name, record, detail string
 }{
@@ -27,11 +25,6 @@ var unreadableRoleClaims = []struct {
 	{name: "a legacy record with no holder", record: "  ", detail: "malformed role claim: a legacy record with an empty holder"},
 }
 
-// openUnreadableRoleClaim stores record raw in the role bucket as role's claim, past every writer
-// that would refuse it, and returns the listener state that resolves it, wired for the publish
-// route as main wires it (withPublishRoute), with the routes' bounds and the bounds of its
-// delivery configuration each held on a clock nothing moves (holdRouteBounds,
-// holdDeliveryBounds).
 func openUnreadableRoleClaim(t *testing.T, role, record string) (*listenerDeps, *store.Registry) {
 	t.Helper()
 	client := setupPublishTestClient(t)
@@ -44,12 +37,6 @@ func openUnreadableRoleClaim(t *testing.T, role, record string) (*listenerDeps, 
 	return state, registry
 }
 
-// assertUnreadableRoleClaimAnswer holds the answer both role routes give a claim record no read can
-// decode: the bus answered, and will answer the same record again, so it is a 500 with no
-// Retry-After - which would only send the client (packages/envoy-client/src/transport.ts retries
-// every 5xx) back for the same record - and not the bus-unavailable 503, whose prefix would send an
-// operator after an outage that never happened. The record itself is left as it was: nothing
-// releases a claim no one can read the holder of.
 func assertUnreadableRoleClaimAnswer(t *testing.T, recorder *httptest.ResponseRecorder, registry *store.Registry, role, record, detail string) {
 	t.Helper()
 	if recorder.Code != http.StatusInternalServerError {
@@ -165,9 +152,6 @@ func TestARoleLookupReadsAClaimRecordThatNamesNoProcessAndNoRenewal(t *testing.T
 	client := setupPublishTestClient(t)
 	registry, sessions := setupSessionsTest(t, nil, nil)
 	state := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions})
-	// The lookup weighs no moment the claim carries (it reads the holder's state from the holder's
-	// session entry, roles.ResolveHolder), so claimed_at is a wall-clock stamp, as an earlier build
-	// wrote it, and no verdict below reads it.
 	claimed := time.Now().UnixMilli()
 	for name, older := range map[string]struct{ role, holder, record string }{
 		"a structured claim an earlier build wrote": {
@@ -181,8 +165,6 @@ func TestARoleLookupReadsAClaimRecordThatNamesNoProcessAndNoRenewal(t *testing.T
 			record: "ses_older_legacy",
 		},
 	} {
-		// The rows share the rig and run at once: each stores its own role's record and registers
-		// its own holder, and reads nothing the other writes.
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			if err := sessions.Put(older.holder, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {

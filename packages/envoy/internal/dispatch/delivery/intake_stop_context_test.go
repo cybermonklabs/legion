@@ -15,21 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// stopContextBudget is the budget the stopContext rows arm: a value of their own, so a deadline
-// they read is theirs and not production's intakeStopBudget.
 const stopContextBudget = time.Second
 
-// endedByHand is a parent context that a stopContext row ends by hand: end closes Done, and
-// AfterFunc, which context.AfterFunc calls to schedule its function on a parent that is not one of
-// the context package's own ("If ctx has a "AfterFunc(func()) func() bool" method, AfterFunc will
-// use it to schedule the call"), only records that function, for the row to run where it chooses.
-// The context package closes a parent's Done before its walk starts each function context.AfterFunc
-// scheduled there, at a moment of the package's; here the moment is the row's.
 type endedByHand struct {
 	context.Context
-	done chan struct{}
-	// recorded closes as AfterFunc records its first function, so a row whose Run schedules it on
-	// a goroutine of its own waits for that moment rather than reading scheduled there.
+	done      chan struct{}
 	recorded  chan struct{}
 	record    sync.Once
 	scheduled []func()
@@ -61,9 +51,6 @@ func (p *endedByHand) AfterFunc(f func()) func() bool {
 
 func (p *endedByHand) end() { close(p.done) }
 
-// stopContextRow is stopContext run on a parent ended by hand (endedByHand) and on a fake clock
-// that stands at its start, which nothing moves; deadline is where the budget from that start
-// falls.
 type stopContextRow struct {
 	parent       *endedByHand
 	clock        *clocktest.Fake
@@ -72,8 +59,6 @@ type stopContextRow struct {
 	deadline     time.Time
 }
 
-// newStopContextRow runs stopContext and requires that it scheduled one function at its ctx's end,
-// the callback of its context.AfterFunc, which the row's callback runs.
 func newStopContextRow(t *testing.T) stopContextRow {
 	t.Helper()
 	clock := fakeIntakeClock()
@@ -85,24 +70,16 @@ func newStopContextRow(t *testing.T) stopContextRow {
 	return row
 }
 
-// callback runs the function stopContext scheduled at its ctx's end, as the context package's walk
-// does, and returns once every goroutine of the row's synctest bubble has blocked or ended: the
-// context package starts stopContext's callback on a goroutine of its own, and nothing here does
-// I/O, so what that callback arms is armed by then.
 func (row stopContextRow) callback() {
 	row.parent.scheduled[0]()
 	synctest.Wait()
 }
 
-// requireArmed fails t, naming when, unless the fake holds exactly want deadlines, each at the
-// budget from the clock's start.
 func (row stopContextRow) requireArmed(t *testing.T, when string, want int) {
 	t.Helper()
 	requireDeadlines(t, when, row.clock.Armed(), want, row.deadline)
 }
 
-// requireDeadlines fails t, naming when, unless armed, a reading of a fake clock's deadlines, holds
-// exactly want of them, each at deadline, the budget from the clock's start.
 func requireDeadlines(t *testing.T, when string, armed []time.Time, want int, deadline time.Time) {
 	t.Helper()
 	if len(armed) != want || slices.ContainsFunc(armed, func(at time.Time) bool { return !at.Equal(deadline) }) {
@@ -111,7 +88,6 @@ func requireDeadlines(t *testing.T, when string, armed []time.Time, want int, de
 	}
 }
 
-// requireStopping fails t, naming when, unless the stop's context has ended as ended says.
 func (row stopContextRow) requireStopping(t *testing.T, when string, ended bool) {
 	t.Helper()
 	if err := row.stopping.Err(); ended != errors.Is(err, context.Canceled) {
@@ -213,7 +189,6 @@ func TestARunArmsItsStopDeadlineBeforeTheFunctionScheduledAtItsCtxsEndRuns(t *te
 	tuning.stopBudget = stopContextBudget
 	stopClock := fakeIntakeClock()
 	deadline := stopClock.Now().Add(stopContextBudget)
-	// The hook reads on run's goroutine, which no failure may end, and hands the reading to the row.
 	readings := make(chan []time.Time, 1)
 	armed := sync.OnceFunc(func() { readings <- stopClock.Armed() })
 	tuning.stopArmed.Store(&armed)
@@ -233,7 +208,6 @@ func TestARunArmsItsStopDeadlineBeforeTheFunctionScheduledAtItsCtxsEndRuns(t *te
 		defer close(done)
 		durable.run(parent)
 	}()
-	// Registered after the client's close, so it runs before it.
 	t.Cleanup(func() {
 		end()
 		testwait.Receive(t, "run to return once its ctx ended", done)

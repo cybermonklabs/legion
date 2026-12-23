@@ -398,9 +398,6 @@ func TestRequestersADroppedNameIsDeniedBeforeAnEarlierNameRefusesTheApprover(t *
 		t.Fatalf("Create(ALPHA_HUMAN_KEY, ZETA_LISTED_KEY) = %+v, %v; want one card pending on their owner", req, err)
 	}
 
-	// ALPHA_HUMAN_KEY, which the names are read in order of, moves to another owner, so the
-	// current policy has someone other than the approver decide it; ZETA_LISTED_KEY leaves the
-	// list.
 	retag(t, m,
 		policytest.Secret("ALPHA_HUMAN_KEY", otherPerson, policy.TierHuman, "alpha-v1"),
 		listedSecret("ZETA_LISTED_KEY", fixtureOperator, policy.TierHuman, otherPerson))
@@ -503,9 +500,6 @@ func TestServiceRequesterAwaitsOwner(t *testing.T) {
 	if denied.Detail == nil || *denied.Detail != want {
 		t.Fatalf("the denied request's detail = %v, want %q", denied.Detail, want)
 	}
-	// The owner's page is as it was, and the refused person's is empty: a request the list denied
-	// leaves nothing for anyone to approve, neither under the owner the secret names nor under
-	// the person who asked, whose page would also show a card any approver may decide.
 	if waiting, err := m.PendingForApprover(ctx, fixtureOperator, PendingStates{}); err != nil || len(waiting) != 1 || waiting[0].RecordID != *pending.RecordID {
 		t.Fatalf("the owner's pending list after the refusal = %+v, %v; want the pod's card %s still alone on it", waiting, err, *pending.RecordID)
 	}

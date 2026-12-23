@@ -17,16 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// planBatchNodes is how many nodes the node write under test carries, and planBatchRoles how many
-// roles the claims under test claim, two claims each. A plan that reads the batch again for each
-// row of what drives it reads it that many times, which is what the checks below count. The
-// controls run that quadratic plan, so a larger batch makes them slower.
-//
-// The node batch's size is part of what TestTheNodeWritesAppendProbesEachNodeOfItsBatchOnce
-// proves. Under about 300 nodes the planner's plan for the append itself reads its batch again for
-// each row: at 200 nodes the append of the write held for its cause scans graph_nodes once for
-// each node under force_custom_plan and fails the check, not only its controls. 500 nodes hold it
-// with margin.
 const (
 	planBatchNodes = 500
 	planBatchRoles = 200
@@ -61,12 +51,6 @@ func TestTheNodeWritesAppendProbesEachNodeOfItsBatchOnce(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	pool := database.Pool
-	// The statistics the plans are read over are the analyze's alone. The template leaves more dead
-	// rows in graph_nodes than autovacuum's vacuum threshold, and each explain below rolls its batch
-	// back into more. A vacuum that ran while a pass's node write had the table grown would record
-	// every page with the live rows alone, too few rows a page for the generic plan to probe
-	// graph_nodes by key rather than scan it once. So autovacuum is off on both tables of this test's
-	// own database before they are analyzed.
 	for _, table := range []string{"graph_nodes", "graph_tuples"} {
 		if _, err := pool.Exec(ctx, `alter table `+table+` set (autovacuum_enabled = false)`); err != nil {
 			t.Fatalf("turn autovacuum off on %s: %v", table, err)
@@ -196,8 +180,6 @@ func TestTheClaimArmsProbeEachClaimOfTheirBatchOnce(t *testing.T) {
 		explaintest.PlanCacheModes, prior, explaintest.Statement{SQL: "with " + claimArmsBefore(first) + "\nselect 1", Args: params})
 }
 
-// analyzeNearEmpty analyzes the store's two tables as the migrations left them, before the test
-// writes anything: the statistics a production store holds of rows a batch has not reached yet.
 func analyzeNearEmpty(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `analyze graph_nodes, graph_tuples`); err != nil {
@@ -205,34 +187,21 @@ func analyzeNearEmpty(t *testing.T, ctx context.Context, pool *store.Pool) {
 	}
 }
 
-// storeKeys are the tables a batch of the store's writers is probed against, each with the one
-// index a probe of it must take where it has one: graph_nodes its primary key, graph_tuples any
-// index whose first column the probe keys (explaintest.UnprobedReads).
 var storeKeys = map[string]string{"graph_nodes": "graph_nodes_pkey", "graph_tuples": explaintest.AnyIndex}
 
-// queuedBy is every statement write queues on a write phase's batch, as it queued them, none of
-// them run (explaintest.BatchedBy).
 func queuedBy(t *testing.T, write func(*store.WriteBatch) error) []explaintest.Statement {
 	t.Helper()
 	return explaintest.BatchedBy(t, func(tx pgx.Tx) error { return store.RunWrite(context.Background(), tx, write) })
 }
 
-// appendControl is one part of the append as queueAppend wrote it before its probe, given the
-// parameters the append binds its mark and its sentinel at (appendMark, appendSentinel).
 type appendControl func(mark, sentinel string) explaintest.Part
 
-// appendMark and appendSentinel find the parameters of the mark and of the sentinel in the append
-// a writer queued: the read of the marks and the move test the probed row by markedBy, and the
-// move reads the sentinel as a boolean beside that row's source_event. Read off the statement, a
-// control binds them where the statement does, whatever number of arrays the append binds first.
 var (
 	appendMark = regexp.MustCompile(strings.Replace(regexp.QuoteMeta(markedBy("held", "PARAMETER")),
 		"PARAMETER", `(\$[0-9]+)`, 1))
 	appendSentinel = regexp.MustCompile(`(\$[0-9]+)::boolean and held\.source_event = `)
 )
 
-// markedBefore is the append's read of the marks as queueAppend wrote it before its probe: the
-// batch joined to graph_nodes, written with the helpers the append is written with.
 func markedBefore(mark, _ string) explaintest.Part {
 	return explaintest.Part{Name: "the read of the marks", Opens: "marked as (", Closes: "based as (", Text: `marked as (
 			select written.*, ` + markAttributes("held") + ` & ~written.skip as attributes
@@ -242,8 +211,6 @@ func markedBefore(mark, _ string) explaintest.Part {
 		`}
 }
 
-// settledBefore is the append's move as queueAppend wrote it before its probe: graph_nodes
-// updated from the batch joined to it, written with the helpers the append is written with.
 func settledBefore(mark, sentinel string) explaintest.Part {
 	return explaintest.Part{Name: "the move", Opens: "settled as (", Closes: "insert into graph_tuples", Text: `settled as (
 			update graph_nodes set source_event = ` + causeOf("written.cause") + `
@@ -256,9 +223,6 @@ func settledBefore(mark, sentinel string) explaintest.Part {
 		`}
 }
 
-// claimArmsBefore is claimArms as it stood before its probes, written with the helpers claimArms
-// is written with: the claims joined to the far ends they read, and their stated rows to
-// themselves and to graph_tuples.
 func claimArmsBefore(first int) string {
 	return `graph_claims as (
 	select claim.from_kind, claim.from_id, claim.kind, claim.to_kind, claim.to_id, claim.at, claim.who,

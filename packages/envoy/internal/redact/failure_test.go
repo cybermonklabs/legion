@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// failureSecret stands for a credential a person put where a setting expected a URL, a host or a
-// path. No output of Class or File may hold it.
 const failureSecret = "hunter2pwFAILURE"
 
 // TestClassPrintsTheFailuresKindAlone: every error a request to a server other than the broker
@@ -32,8 +30,6 @@ func TestClassPrintsTheFailuresKindAlone(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	parseErr := &url.Error{Op: "parse", URL: "https://user:" + failureSecret + "@host.example/%zz", Err: url.EscapeError("%zz")}
-	// A port the test holds and nothing listens on: a closed listener's port is any process's to
-	// take, and one that takes it answers the request.
 	closed := testport.Refused(t)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+failureSecret+"@"+closed+"/?token="+failureSecret, nil)
 	if err != nil {

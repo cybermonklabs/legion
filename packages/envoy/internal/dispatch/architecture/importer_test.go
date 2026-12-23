@@ -38,18 +38,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// archRepo is the repository newImporterFixture's source of CORE reads.
 const archRepo = "legion/arch"
 
-// The fixture repositories' commits: full 40-hex SHAs, the only answer Ref accepts.
 const (
-	commitOne    = "1111111111111111111111111111111111111111"
-	commitTwo    = "2222222222222222222222222222222222222222"
-	commitThree  = "3333333333333333333333333333333333333333"
-	commitBroken = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	// The heads of the sources other than legion/arch's main: legion/arch's own
-	// in the collision race, acme/infra's two, legion/ops's, and acme/broken's,
-	// whose branch is missing.
+	commitOne        = "1111111111111111111111111111111111111111"
+	commitTwo        = "2222222222222222222222222222222222222222"
+	commitThree      = "3333333333333333333333333333333333333333"
+	commitBroken     = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	commitArch       = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	commitInfraOne   = "cccccccccccccccccccccccccccccccccccccccc"
 	commitInfraTwo   = "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
@@ -57,8 +52,6 @@ const (
 	commitAcmeBroken = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 )
 
-// writeCommit answers the commits route as GitHub does: the bare sha for Accept:
-// application/vnd.github.sha, the commit's JSON otherwise.
 func writeCommit(w http.ResponseWriter, r *http.Request, sha string) {
 	if r.Header.Get("Accept") == "application/vnd.github.sha" {
 		w.Header().Set("Content-Type", "application/vnd.github.sha")
@@ -68,69 +61,37 @@ func writeCommit(w http.ResponseWriter, r *http.Request, sha string) {
 	fmt.Fprintf(w, `{"sha":%q}`, sha)
 }
 
-// writeNoCommit answers the commits route as GitHub does for a branch that
-// does not exist: 422 with its JSON error body.
 func writeNoCommit(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusUnprocessableEntity)
 	fmt.Fprintf(w, `{"message":"No commit found for SHA: %s","documentation_url":"https://docs.github.com/rest/commits/commits#get-a-commit","status":"422"}`, r.PathValue("branch"))
 }
 
-// fakeSource is the GitHub App surface a sync walks: installation lookup,
-// token mint, branch commit, the architecture directory's subtree, and blob
-// reads. Each repository answers its own head, files and failures: archRepo,
-// the fixture's source, answers commit, files, branchMissing, treeFailure,
-// treeStatus and blobStatus, and every other repository answers its entry in
-// repos (a repository in neither has no installation, and its reads answer
-// 404). branchMissing answers the commits route as GitHub does for a branch
-// that does not exist: 422 (see writeNoCommit). files is keyed by the file name
-// inside SourceDir; the subtree sha is derived from the files, so identical
-// files under a new commit answer the same sha exactly like git would.
-// installationStatus, when not zero, answers every installation lookup with
-// that status and GitHub's error body instead of the installation.
 type fakeSource struct {
-	t                  *testing.T
-	installationID     int64
-	installationStatus int
-	contents           string
-	commit             string
-	files              map[string]string
-	branchMissing      bool
-	treeFailure        bool
-	treeStatus         int
-	blobStatus         int
-	repos              map[string]*fakeRepo
-	// treeShaFollowsCommit makes every commit answer a distinct subtree sha
-	// even for identical files, so a test can force the full projection path.
+	t                    *testing.T
+	installationID       int64
+	installationStatus   int
+	contents             string
+	commit               string
+	files                map[string]string
+	branchMissing        bool
+	treeFailure          bool
+	treeStatus           int
+	blobStatus           int
+	repos                map[string]*fakeRepo
 	treeShaFollowsCommit bool
-	// holdArchBlobs is fakeRepo.holdBlobs for archRepo, whose repository repo
-	// builds from the fields above.
-	holdArchBlobs bool
-	// holdInstallations holds every installation lookup until the test
-	// releases it. A sync's installation lookup is its first GitHub call and
-	// is never served from a cache, so a second caller of one source that
-	// arrives while this hold stands is certainly inside the running flight
-	// before any head is read.
-	holdInstallations bool
+	holdArchBlobs        bool
+	holdInstallations    bool
 
 	mu                sync.Mutex
 	installationReads int
 	headReads         int
 	treeReads         int
 	blobReads         int
-	// blobs is the hold holdArchBlobs (or another repository's holdBlobs)
-	// stops its reads at, and installations the one holdInstallations stops
-	// its lookups at.
-	blobs         releasableHold
-	installations releasableHold
+	blobs             releasableHold
+	installations     releasableHold
 }
 
-// releasableHold is one route of the fake held open: every read the hold
-// stops waits until the test releases it, so a test can keep one sync
-// mid-fetch while it drives another caller. A test writes fakeSource as a
-// literal and there is no constructor to make the channels in, so whichever
-// side comes first — the test's waitHeld or the read it waits for — makes
-// them.
 type releasableHold struct {
 	open     sync.Once
 	held     chan struct{}
@@ -139,31 +100,25 @@ type releasableHold struct {
 	released sync.Once
 }
 
-// channels answers the hold's two channels: held, which the first read the
-// hold stops closes, and release, which the test closes to let them answer.
 func (h *releasableHold) channels(t *testing.T) (held, release chan struct{}) {
 	h.open.Do(func() {
 		h.held, h.release = make(chan struct{}), make(chan struct{})
-		// A test that fails with a read still held must not hang the package.
 		t.Cleanup(func() { h.releaseHeld(t) })
 	})
 	return h.held, h.release
 }
 
-// waitHeld returns once a held read has arrived.
 func (h *releasableHold) waitHeld(t *testing.T) {
 	t.Helper()
 	held, _ := h.channels(t)
 	testwait.Receive(t, "a read to reach the hold", held)
 }
 
-// releaseHeld lets every held read answer.
 func (h *releasableHold) releaseHeld(t *testing.T) {
 	_, release := h.channels(t)
 	h.released.Do(func() { close(release) })
 }
 
-// wait blocks a held read until the release or the request's end.
 func (h *releasableHold) wait(t *testing.T, r *http.Request) {
 	held, release := h.channels(t)
 	h.arrived.Do(func() { close(held) })
@@ -173,25 +128,16 @@ func (h *releasableHold) wait(t *testing.T, r *http.Request) {
 	}
 }
 
-// fakeRepo is one repository of the fake GitHub other than archRepo: its
-// branch head, its architecture files and its failures.
 type fakeRepo struct {
 	commit        string
 	files         map[string]string
 	branchMissing bool
 	treeFailure   bool
-	// treeStatus and blobStatus, when not zero, answer the subtree read and
-	// every blob read with that status and GitHub's error body: a 404 subtree
-	// is a commit without the directory (Dir reads it as empty), and a 422 is
-	// an answer the client leaves to its caller.
-	treeStatus int
-	blobStatus int
-	// holdBlobs holds this repository's blob reads until the test releases
-	// them, so one source can be the slow one while another answers at once.
-	holdBlobs bool
+	treeStatus    int
+	blobStatus    int
+	holdBlobs     bool
 }
 
-// repo answers the repository the request's route names, as it stands now.
 func (f *fakeSource) repo(r *http.Request) (fakeRepo, bool) {
 	name := r.PathValue("owner") + "/" + r.PathValue("repo")
 	if name == archRepo {
@@ -214,8 +160,6 @@ func (f *fakeSource) reads() (trees, blobs int) {
 	return f.treeReads, f.blobReads
 }
 
-// lookups counts what a sync asks for before it reads any content: the
-// repository's installation, and its branch's head.
 func (f *fakeSource) lookups() (installations, heads int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -343,7 +287,6 @@ func (f *fakeSource) handler() http.Handler {
 	return mux
 }
 
-// writeStatus answers status with GitHub's JSON error body for it.
 func writeStatus(w http.ResponseWriter, status int) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
@@ -357,10 +300,6 @@ func TestMain(m *testing.M) {
 	os.Exit(storetest.MainEager(m))
 }
 
-// fixtureKeyPEM is the PEM of the one App key every client this package's tests build signs with,
-// generated once per test binary on first use: generating a 2048-bit key costs 70-200 ms, more on
-// a loaded runner, and no test here needs a key of its own. A client only reads the key, and
-// rsa.PrivateKey signs safely from many goroutines, so parallel tests share it.
 var fixtureKeyPEM = sync.OnceValues(func() (string, error) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -369,8 +308,6 @@ var fixtureKeyPEM = sync.OnceValues(func() (string, error) {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})), nil
 })
 
-// newGitHubClient serves handler as the GitHub API and returns an App client
-// pointed at it.
 func newGitHubClient(t *testing.T, handler http.Handler) *githubapp.Client {
 	t.Helper()
 	pemText, err := fixtureKeyPEM()
@@ -385,12 +322,6 @@ func newGitHubClient(t *testing.T, handler http.Handler) *githubapp.Client {
 	return client
 }
 
-// newImporterFixture seeds project CORE with an architecture source pointing
-// at the fake GitHub, and returns the importer plus the database. The importer
-// names the delivery intake's hold as the server's does, so its pass skips a
-// synced source only while a test makes that hold live (holdPushIntake). It
-// is closed when the test ends, so a flight a cancelled caller left behind
-// does not outlive the pool it writes to.
 func newImporterFixture(t *testing.T, fake *fakeSource) (*Importer, *store.Store) {
 	t.Helper()
 	if fake.installationID == 0 {
@@ -414,8 +345,6 @@ func newImporterFixture(t *testing.T, fake *fakeSource) (*Importer, *store.Store
 	}
 	importer := NewImporter(database, client, events.NewBroker())
 	importer.PushIntakeHold = delivery.PushIntakeHold()
-	// Cleanups run last registered first, and the pool's is storetest.Open's
-	// above, so this one ends the flights before the pool closes under them.
 	t.Cleanup(importer.Close)
 	return importer, database
 }
@@ -607,7 +536,6 @@ func TestSyncMovedHeadWithUnchangedTreeRecordsTheCommitOnly(t *testing.T) {
 		t.Fatalf("unchanged tree emitted an event: %#v", got)
 	}
 
-	// A real model change under the next head goes the whole way again.
 	fake.commit = commitThree
 	fake.files = map[string]string{"server.md": "---\ntitle: Server\n---\nThe server.\n"}
 	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
@@ -669,8 +597,6 @@ func TestSyncRepeatedIdenticalFailureEmitsOneEventAndRecoveryEmitsSynced(t *test
 		t.Fatalf("a persistently broken source emitted %#v", got)
 	}
 
-	// Recovery: the same commit it never managed to import, so only the
-	// cleared error can explain the event.
 	fake.branchMissing = false
 	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
 		t.Fatalf("recovery sync: %v", err)
@@ -679,7 +605,6 @@ func TestSyncRepeatedIdenticalFailureEmitsOneEventAndRecoveryEmitsSynced(t *test
 		t.Fatalf("recovery events = %#v", got)
 	}
 
-	// And the recovered source stays silent while nothing changes.
 	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
 		t.Fatalf("steady sync: %v", err)
 	}
@@ -875,7 +800,6 @@ func TestCloseWaitsForTheSyncItLeftRunning(t *testing.T) {
 func TestSyncAcrossProcessesSerializesOnTheSourceRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// Two rows check snapshot atomicity; the held lock forces the overlap.
 	files := map[string]string{}
 	for n := range 2 {
 		files[fmt.Sprintf("c%d.md", n)] = fmt.Sprintf("---\ntitle: C%d\n---\nprose", n)
@@ -884,7 +808,6 @@ func TestSyncAcrossProcessesSerializesOnTheSourceRow(t *testing.T) {
 	var heads atomic.Int64
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{branch}", func(w http.ResponseWriter, r *http.Request) {
-		// A push lands between the two processes' head lookups.
 		writeCommit(w, r, fmt.Sprintf("%040x", heads.Add(1)))
 	})
 	mux.Handle("/", fake.handler())
@@ -898,24 +821,16 @@ func TestSyncAcrossProcessesSerializesOnTheSourceRow(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 	a, b := NewImporter(database, client, events.NewBroker()), NewImporter(database, client, events.NewBroker())
-	// Cleanups run last registered first, and the pool's is storetest.Open's above, so these end
-	// the flights before the pool closes under them.
 	t.Cleanup(a.Close)
 	t.Cleanup(b.Close)
 	held := make(chan pgx.Tx, 1)
 	release := make(chan struct{})
 	letGo := sync.OnceFunc(func() { close(release) })
-	// Registered after Close, so a test that fails while a projection is held lets it go before
-	// Close waits for the flights.
 	t.Cleanup(letGo)
-	// Set before any sync runs, since every sync of either process reads them.
 	var dropped atomic.Int64
 	var locks atomic.Int32
 	for _, process := range []*Importer{a, b} {
 		process.afterFailureSuperseded = func() { dropped.Add(1) }
-		// The first projection to get here is A's, since B's sync starts only once A's is held:
-		// it hands the test its transaction. It and any projection that gets here before the test
-		// lets A go wait for that; every later one, a retry among them, goes straight on.
 		process.afterSourcesLocked = func(tx pgx.Tx) {
 			if locks.Add(1) == 1 {
 				held <- tx
@@ -934,8 +849,6 @@ func TestSyncAcrossProcessesSerializesOnTheSourceRow(t *testing.T) {
 				answer.source, answer.err)
 		default:
 		}
-		// With the lock, no projection but A's reaches afterSourcesLocked until A is let go, so a
-		// second arrival is B's, past a lock A still holds.
 		if locks.Load() >= 2 {
 			t.Fatalf("process B's projection passed the lock of the source rows while A held it: the projection takes no lock")
 		}
@@ -1154,7 +1067,6 @@ func TestRecordedFailureIsCapped(t *testing.T) {
 		t.Fatalf("capped message = %q", message)
 	}
 
-	// Many short problems: the first ones survive whole, the rest are counted.
 	var problems []error
 	for n := range 1000 {
 		problems = append(problems, fmt.Errorf("f%d.md: unknown parent %q", n, "ghost"))
@@ -1339,10 +1251,8 @@ func TestGraphEdgesCarriesTheComponentArms(t *testing.T) {
 	}
 }
 
-// componentFact is one component_facts row as text: each time in UTC, "null" for a null.
 type componentFact struct{ Made, Changed, Digest string }
 
-// stamp spells a recorded time as componentFacts does.
 func stamp(at *time.Time) string {
 	if at == nil {
 		return "null"
@@ -1350,7 +1260,6 @@ func stamp(at *time.Time) string {
 	return at.UTC().Format(time.RFC3339Nano)
 }
 
-// componentFacts reads CORE's component_facts rows by component id.
 func componentFacts(t *testing.T, database *store.Store) map[string]componentFact {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
@@ -1391,11 +1300,8 @@ func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
 	tree := func(web string) map[string]string {
 		return map[string]string{"platform.md": platform, "web.md": "---\ntitle: Web\nparent: platform\n---\n" + web}
 	}
-	// Every commit answers its own subtree sha, so an import of identical files still projects.
 	fake := &fakeSource{t: t, files: tree("The web.\n"), treeShaFollowsCommit: true}
 	importer, database := newImporterFixture(t, fake)
-	// importAt imports files at commit through the full projection and answers the import's time
-	// (the source's last_sync_at, written by the import's transaction).
 	importAt := func(commit string, files map[string]string) time.Time {
 		t.Helper()
 		fake.commit, fake.files = commit, files
@@ -1420,7 +1326,6 @@ func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
 		}
 	}
 
-	// Commit A makes both components at its import.
 	importA := importAt(commitOne, tree("The web.\n"))
 	afterA := componentFacts(t, database)
 	for _, id := range []string{"platform", "web"} {
@@ -1436,11 +1341,9 @@ func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
 		"web":      {stamp(&importA), stamp(&importA), afterA["web"].Digest},
 	})
 
-	// A's files again, at another commit: both components are inserted again and nothing moves.
 	importAt(commitTwo, tree("The web.\n"))
 	check("after A again", afterA)
 
-	// Commit B changes web's prose alone: web's changed_at moves, platform stays.
 	importB := importAt(commitThree, tree("The web, rewritten.\n"))
 	if !importB.After(importA) {
 		t.Fatalf("import B at %s is not after import A at %s", importB, importA)
@@ -1454,11 +1357,9 @@ func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
 		"web":      {stamp(&importA), stamp(&importB), afterB["web"].Digest},
 	})
 
-	// Commit C retires web, and its row goes with it.
 	importAt(strings.Repeat("4", 40), map[string]string{"platform.md": platform})
 	check("after C", map[string]componentFact{"platform": afterA["platform"]})
 
-	// Commit D brings web back as B left it: it is made again at D.
 	importD := importAt(strings.Repeat("5", 40), tree("The web, rewritten.\n"))
 	if !importD.After(importB) {
 		t.Fatalf("import D at %s is not after import B at %s", importD, importB)
@@ -1468,12 +1369,10 @@ func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
 		"web":      {stamp(&importD), stamp(&importD), afterB["web"].Digest},
 	})
 
-	// platform as the migration seeds a component stored before this release: nothing recorded.
 	if _, err := database.Pool.Exec(ctx,
 		`update component_facts set made_at = null, changed_at = null, digest = null where project_key = 'CORE' and id = 'platform'`); err != nil {
 		t.Fatalf("seed platform unrecorded: %v", err)
 	}
-	// Commit E changes web alone: platform gains its digest and keeps its times unrecorded.
 	importE := importAt(strings.Repeat("6", 40), tree("The web, once more.\n"))
 	afterE := componentFacts(t, database)
 	check("after E", map[string]componentFact{
@@ -1500,12 +1399,6 @@ func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
 // row, so the deadline it meets there is the one this test is about.
 func TestSyncDeadlineIsRecordedOnTheRow(t *testing.T) {
 	t.Parallel()
-	// It runs beside the package's other tests: syncTimeout keeps production's value, each half's
-	// deadline runs on a fake clock of its own and each database is its own, so it writes nothing
-	// another test reads. Its one bound of wall time, the cancelled caller's answer within a second
-	// of the cancel, measures an answer that syncAfter gives from a select on the caller's own
-	// context, with no query and no GitHub read in it, so the tests running beside it do not delay
-	// that answer by anything near a second.
 	start := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
 
 	fake := &fakeSource{t: t, files: validFiles(), holdArchBlobs: true}
@@ -1529,18 +1422,11 @@ func TestSyncDeadlineIsRecordedOnTheRow(t *testing.T) {
 		t.Fatalf("events = %#v, want one sync_failed", got)
 	}
 
-	// A caller that goes away is answered at once with its own cancellation,
-	// and the flight it left behind still records the deadline it meets. The
-	// caller hangs up once its flight is held at the blob read, and its answer
-	// is waited for before the fake moves, so the flight's deadline cannot have
-	// ended the flight and answered the caller in its place.
 	fake2 := &fakeSource{t: t, files: validFiles(), holdArchBlobs: true}
 	importer2, database2 := newImporterFixture(t, fake2)
 	deadlines2 := clocktest.New(start)
 	importer2.Clock = deadlines2
 	ctx, cancel := context.WithCancel(context.Background())
-	// returned is written before the answer is sent and read after it is received, so the channel
-	// orders the two.
 	var returned time.Time
 	answered2 := make(chan syncAnswer, 1)
 	go func() {
@@ -1558,10 +1444,6 @@ func TestSyncDeadlineIsRecordedOnTheRow(t *testing.T) {
 	if waited := returned.Sub(cancelled); waited > time.Second {
 		t.Fatalf("the cancelled caller returned %v after the cancel; want it answered at once", waited)
 	}
-	// Close would cancel the flight, which is the one thing that suppresses
-	// the record, so wait for the record first and let Close wait the flight
-	// out before reading what it wrote. The flight is still held at its blob
-	// read, and meets its deadline once the fake passes it.
 	deadlines2.AwaitArmedAt(t, "the abandoned flight's deadline, syncTimeout after it began", start.Add(syncTimeout))
 	deadlines2.Advance(syncTimeout)
 	lastError := testwait.Until(t, "the abandoned flight to record the deadline it met", func() (*string, bool) {
@@ -1593,9 +1475,6 @@ func TestSyncAcrossProcessesEmitsOneEventForOneHead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fake := &fakeSource{t: t, files: validFiles(), commit: commitOne}
-	// Gate the first two head lookups so both processes are mid-fetch at once:
-	// neither may project until both have loaded their (identical, pre-sync)
-	// source rows. The second process's retry looks the head up once more.
 	var arrived sync.WaitGroup
 	arrived.Add(2)
 	var lookups atomic.Int64
@@ -1646,11 +1525,8 @@ func TestSyncAcrossProcessesEmitsOneEventForOneHead(t *testing.T) {
 	}
 }
 
-// infraRepo is the second source of CORE in the multi-source tests.
 const infraRepo = "acme/infra"
 
-// infraFiles is acme/infra's model: infra > infra-db, and infra-dns depending on infra-db. None of
-// its ids is one of validFiles'.
 func infraFiles() map[string]string {
 	return map[string]string{
 		"infra.md":     "---\ntitle: Infrastructure\n---\nThe cluster.\n",
@@ -1659,7 +1535,6 @@ func infraFiles() map[string]string {
 	}
 }
 
-// addSource gives CORE a source from repo on main, which fake serves as files at commit.
 func addSource(t *testing.T, database *store.Store, fake *fakeSource, repo, commit string, files map[string]string) {
 	t.Helper()
 	if fake.repos == nil {
@@ -1674,8 +1549,6 @@ func addSource(t *testing.T, database *store.Store, fake *fakeSource, repo, comm
 	}
 }
 
-// sourceComponents names every component of CORE with the repository of the source projecting
-// it, by source and then id.
 func sourceComponents(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -1693,8 +1566,6 @@ func sourceComponents(t *testing.T, database *store.Store) []string {
 	return got
 }
 
-// attachments names each component CORE's issues are attached to with the repository of the
-// source projecting it now, or "retired" when no source does.
 func attachments(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -1714,9 +1585,6 @@ func attachments(t *testing.T, database *store.Store) []string {
 	return got
 }
 
-// projectionState reads CORE's whole projection as text: every component row with its source's
-// repository, every component arm of graph_edges (part_of, depends_on, and an issue's affects),
-// and every attachment.
 func projectionState(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var state string
@@ -1732,7 +1600,6 @@ func projectionState(t *testing.T, database *store.Store) string {
 	return state + "\n" + strings.Join(attachments(t, database), "\n")
 }
 
-// attachToCore creates CORE-1 attached to each of ids.
 func attachToCore(t *testing.T, database *store.Store, ids ...string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -1749,8 +1616,6 @@ func attachToCore(t *testing.T, database *store.Store, ids ...string) {
 	}
 }
 
-// sourceEvents reads every architecture event as its type, the source's repo@branch it names, and
-// its commit and component count or its error.
 func sourceEvents(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -1944,7 +1809,6 @@ func TestACollisionRacedAcrossProcessesFailsOneSourceByName(t *testing.T) {
 			files:  map[string]string{"shared.md": "---\ntitle: Infra's\n---\n", "infra-only.md": "---\ntitle: Infra\n---\n"},
 		}},
 	}
-	// Both processes look up their heads before either projects.
 	var arrived sync.WaitGroup
 	arrived.Add(2)
 	mux := http.NewServeMux()
@@ -2048,7 +1912,6 @@ func TestTheLegacySourceResyncsThroughTheUnchangedHeadShortcut(t *testing.T) {
 	fake := &fakeSource{t: t, files: validFiles(), commit: commitOne, installationID: 11}
 	client := newGitHubClient(t, fake.handler())
 	database := storetest.Open(t)
-	// One multi-statement Exec takes no parameters, so the commit is spelled into the text.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
 		insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by, last_sync_at, last_commit, last_tree_sha)
@@ -2121,24 +1984,14 @@ func TestSyncProjectLeavesOutASourceDeletedMidCall(t *testing.T) {
 	}
 }
 
-// movingBranch is archRepo's main branch as a GitHub the test pushes to while a sync is in
-// flight: the head is whatever the test last moved it to, each commit answers its own files
-// (the subtree sha derived from them, the blob shas naming their commit), and one read can be
-// held — the next head lookup, answering the head as it stood when the lookup arrived or the
-// status the test named, or every blob read of one commit — until the test releases it, so
-// another process's sync lands while the held one is mid-fetch.
 type movingBranch struct {
-	t *testing.T
-	// hold is the one read held open at a time, with the channels and the cleanup that releases
-	// them (releasableHold).
+	t    *testing.T
 	hold releasableHold
 
-	mu       sync.Mutex
-	head     string
-	commits  map[string]map[string]string
-	holdHead bool
-	// heldHeadStatus, when not zero, is what the held head lookup answers instead of the head:
-	// that status with GitHub's error body for it (writeStatus).
+	mu             sync.Mutex
+	head           string
+	commits        map[string]map[string]string
+	holdHead       bool
 	heldHeadStatus int
 	holdBlobsOf    string
 }
@@ -2147,22 +2000,18 @@ func newMovingBranch(t *testing.T, head string, commits map[string]map[string]st
 	return &movingBranch{t: t, head: head, commits: commits}
 }
 
-// moveHead pushes commit as the branch's new head.
 func (b *movingBranch) moveHead(commit string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.head = commit
 }
 
-// holdNextHeadLookup holds the next head lookup; holdBlobs holds every blob read of commit.
 func (b *movingBranch) holdNextHeadLookup() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.holdHead = true
 }
 
-// holdNextHeadLookupAnswering is holdNextHeadLookup for a lookup GitHub then answers status
-// rather than the head.
 func (b *movingBranch) holdNextHeadLookupAnswering(status int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -2176,7 +2025,6 @@ func (b *movingBranch) holdBlobs(commit string) {
 	b.holdBlobsOf = commit
 }
 
-// waitHeld returns once a held read has arrived.
 func (b *movingBranch) waitHeld(t *testing.T) {
 	t.Helper()
 	b.hold.waitHeld(t)
@@ -2184,10 +2032,8 @@ func (b *movingBranch) waitHeld(t *testing.T) {
 
 func (b *movingBranch) releaseHeld() { b.hold.releaseHeld(b.t) }
 
-// wait blocks a held read until the release or the request's end.
 func (b *movingBranch) wait(r *http.Request) { b.hold.wait(b.t, r) }
 
-// handler serves the branch's reads, and the installation and token routes from fakeSource.
 func (b *movingBranch) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/", (&fakeSource{t: b.t, installationID: 11}).handler())
@@ -2251,9 +2097,6 @@ func (b *movingBranch) handler() http.Handler {
 	return mux
 }
 
-// twoProcesses seeds CORE's source from archRepo and returns two importers on one database, as
-// two server processes are: no mutex in common, one GitHub. Both are closed when the test ends,
-// so a flight a cancelled caller left behind does not outlive the pool it writes to.
 func twoProcesses(t *testing.T, branch *movingBranch) (a, b *Importer, database *store.Store) {
 	t.Helper()
 	client := newGitHubClient(t, branch.handler())
@@ -2266,27 +2109,20 @@ func twoProcesses(t *testing.T, branch *movingBranch) (a, b *Importer, database 
 		t.Fatalf("seed: %v", err)
 	}
 	a, b = NewImporter(database, client, events.NewBroker()), NewImporter(database, client, events.NewBroker())
-	// Cleanups run last registered first, and the pool's is storetest.Open's above, so these end
-	// the flights before the pool closes under them.
 	t.Cleanup(a.Close)
 	t.Cleanup(b.Close)
 	return a, b, database
 }
 
-// syncAnswer is what one Sync returned.
 type syncAnswer struct {
 	source model.ArchitectureSource
 	err    error
 }
 
-// syncInBackground starts process's sync of CORE's source from archRepo and answers it on the
-// channel.
 func syncInBackground(process *Importer) <-chan syncAnswer {
 	return syncRepoInBackground(process, archRepo)
 }
 
-// syncRepoInBackground starts process's sync of CORE's source from repo and answers it on the
-// channel.
 func syncRepoInBackground(process *Importer, repo string) <-chan syncAnswer {
 	answer := make(chan syncAnswer, 1)
 	go func() {
@@ -2296,20 +2132,12 @@ func syncRepoInBackground(process *Importer, repo string) <-chan syncAnswer {
 	return answer
 }
 
-// countFlightsTaken counts on the answer each flight a caller of process holds, joined or started
-// (afterFlightTaken). Call it before process's first sync: every caller reads the hook, so it is
-// written before any caller runs.
 func countFlightsTaken(process *Importer) *atomic.Int32 {
 	taken := &atomic.Int32{}
 	process.afterFlightTaken = func() { taken.Add(1) }
 	return taken
 }
 
-// joinInBackground starts a caller of repo's sync meant to join the flight already running, and
-// returns once two callers of process hold a flight (taken, from countFlightsTaken): the one that
-// started the flight already running, and this one. A caller that joins a flight makes no GitHub
-// read or query a test can wait for, so the hook is what the test waits on; the flight cannot end
-// underneath it meanwhile, because the test still holds the read that flight is stopped at.
 func joinInBackground(t *testing.T, process *Importer, taken *atomic.Int32, repo string) <-chan syncAnswer {
 	t.Helper()
 	answer := syncRepoInBackground(process, repo)
@@ -2320,16 +2148,11 @@ func joinInBackground(t *testing.T, process *Importer, taken *atomic.Int32, repo
 	return answer
 }
 
-// waitForSync answers what a background sync returned, failing the test rather than hanging when
-// it never does: a caller left waiting on a flight is the regression these tests are about.
 func waitForSync(t *testing.T, answered <-chan syncAnswer, who string) syncAnswer {
 	t.Helper()
 	return testwait.Receive(t, who+" to return", answered)
 }
 
-// requireSettledAtTheNewerHead checks the held process's answer and the stored state once both
-// syncs have ended: the row, the components and the events are the newer head's, and the held
-// process answers that row with no error.
 func requireSettledAtTheNewerHead(t *testing.T, database *store.Store, held syncAnswer, head string, wantComponents, wantEvents []string) {
 	t.Helper()
 	text := func(value *string) string {
@@ -2358,7 +2181,6 @@ func requireSettledAtTheNewerHead(t *testing.T, database *store.Store, held sync
 	}
 }
 
-// infraComponents are infraFiles' components as sourceComponents names them on archRepo.
 var infraComponents = []string{archRepo + " infra", archRepo + " infra-db", archRepo + " infra-dns"}
 
 // A process held in its blob reads at one head while the branch moves and another process imports

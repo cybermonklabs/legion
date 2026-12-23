@@ -8,8 +8,6 @@ import (
 	"github.com/jackc/pgerrcode"
 )
 
-// agentTokenScopesP0Version is the migration that lets agent_tokens.scopes hold p0
-// (INFRA-5637).
 const agentTokenScopesP0Version = 20261126005333
 
 // TestTheP0MigrationKeepsEveryStoredTokensScopesAndTakesP0: on a database at the migration before
@@ -92,9 +90,6 @@ func TestTheP0MigrationKeepsEveryStoredTokensScopesAndTakesP0(t *testing.T) {
 	}
 }
 
-// insertAgentTokenRow writes one of alice's tokens named name, holding scopes, straight into table
-// (agent_tokens or agent_read_tokens), as an earlier release's mint or a repair by hand would. The
-// name is the token's hash too, so each row of a test is a token of its own.
 func insertAgentTokenRow(ctx context.Context, store *Store, table, name string, scopes []string) error {
 	statement := `insert into agent_tokens (owner, name, token_hash, prefix, scopes) values ('alice', $1, $2, 'probe', $3)`
 	if table == "agent_read_tokens" {
@@ -104,7 +99,6 @@ func insertAgentTokenRow(ctx context.Context, store *Store, table, name string, 
 	return err
 }
 
-// agentTokenRowScopes is the scopes the token named name holds in table.
 func agentTokenRowScopes(t *testing.T, store *Store, table, name string) []string {
 	t.Helper()
 	statement := `select scopes from agent_tokens where name = $1`

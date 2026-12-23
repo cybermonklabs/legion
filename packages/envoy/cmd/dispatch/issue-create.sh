@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
-# Bazel hands this test the real programs, a private checkout and a PostgreSQL server.
 set -euo pipefail
 umask 077
-# Device login rejects a writable ancestor of its credential directory. The
-# runner's shared scratch parent is writable; /tmp has the sticky bit.
 private=$(mktemp -d /tmp/issue-create.XXXXXXXX)
 trap 'rm -rf -- "$private"' EXIT
 export TMPDIR=$private
@@ -36,8 +33,6 @@ esac
 cd "$root/packages/envoy/cmd/dispatch"
 log=$TEST_TMPDIR/issue-create.log
 status=0
-# The arguments after the test's name are the driver's own, as its BUILD target
-# carries them: -test.paniconexit0, which go test passes to each test binary.
 "$TEST_SRCDIR/${ISSUE_CREATE_DRIVER:?}" "${@:2}" -test.v -test.run "^$1\$" -test.timeout 12m >"$log" 2>&1 || status=$?
 print_log "$log"
 [ "$status" = 0 ] || exit "$status"

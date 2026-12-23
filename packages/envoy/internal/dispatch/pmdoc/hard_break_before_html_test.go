@@ -30,8 +30,6 @@ import (
 // spaces and a line ending, before HTML and before plain text alike.
 func TestBothWritersKeepAHardBreakBeforeInlineHTML(t *testing.T) {
 	t.Parallel()
-	// markdown is read and html, where it is set, replaces the value of the first html node of the
-	// paragraph it reads as; goWrites and editorWrites are what Go and the Proof editor write.
 	rows := []struct{ name, markdown, html, goWrites, editorWrites string }{
 		{"a complete tag at the top level", "x\\\n<i>a</i>\n", "", "x\\\n<i>a</i>\n", "x\\\n<i>a</i>\n"},
 		{"a comment at the top level", "x\\\n<i>a</i>\n", "<!-- c -->", "x\\\n    <!-- c -->\n", "x\\\n    <!-- c -->\n"},
@@ -69,8 +67,6 @@ func TestBothWritersKeepAHardBreakBeforeInlineHTML(t *testing.T) {
 	docs := make([]string, len(rows))
 	goWritings := make([]string, len(rows))
 	for index, row := range rows {
-		// A counter of the row's own stamps its blocks, so the JSON the editor is asked about is
-		// the same in every run.
 		tree, err := ParseWithBlockIDs(row.markdown, counterBlockIDs())
 		if err != nil {
 			t.Fatalf("%s: ParseWithBlockIDs(%q): %v", row.name, row.markdown, err)
@@ -82,8 +78,6 @@ func TestBothWritersKeepAHardBreakBeforeInlineHTML(t *testing.T) {
 			}
 			return paragraph == nil
 		})
-		// The paragraph holds the text x, or x and a backslash, a hard break, and then inline
-		// HTML, or the text y where no html replaces it.
 		if paragraph == nil || len(paragraph.Children) < 3 ||
 			(paragraph.Children[0].Text != "x" && paragraph.Children[0].Text != "x\\") ||
 			paragraph.Children[1].Type != "hardbreak" ||
@@ -105,9 +99,6 @@ func TestBothWritersKeepAHardBreakBeforeInlineHTML(t *testing.T) {
 		trees[index], docs[index], goWritings[index] = tree, string(encoded), rendered
 	}
 	editorWritings := liveProofWritings(t, docs)
-	// The engine reads the bytes each row pins for each writer, so a writer that writes other
-	// bytes fails on them below, with Go's reading of them, rather than on an engine question
-	// testdata/engine-answers.json does not hold.
 	pinned := make([]string, 0, 2*len(rows))
 	for _, row := range rows {
 		pinned = append(pinned, row.goWrites, row.editorWrites)
@@ -131,7 +122,6 @@ func TestBothWritersKeepAHardBreakBeforeInlineHTML(t *testing.T) {
 					t.Errorf("%s writes the tree as %q, which Go reads back as\n\t%s\nwant\n\t%s", writing.name, writing.markdown, got, want)
 				}
 				if writing.markdown != writing.pinned {
-					// The engine read the pinned bytes, not these, which failed above.
 					continue
 				}
 				if engine := readings[2*index+writer]; engine == nil {
@@ -145,8 +135,6 @@ func TestBothWritersKeepAHardBreakBeforeInlineHTML(t *testing.T) {
 	}
 }
 
-// hardBreakRowTree is the reading of the container's text, a hard break and `<i>a</i>`
-// (hardBreakGridContainers), its paragraph holding children instead.
 func hardBreakRowTree(t *testing.T, before string, children ...*Node) *Node {
 	t.Helper()
 	tree, err := ParseWithBlockIDs(before+"<i>a</i>\n", counterBlockIDs())
@@ -220,8 +208,6 @@ func TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs(t *testing.T) {
 // the same bytes for the browser editor's writers and has its engine read both writings back.
 func TestBothWritersKeepAHardBreakBeforeInlineHTMLInASetextHeadingAsInAParagraph(t *testing.T) {
 	t.Parallel()
-	// markdown reads as the heading, whose text the row's nodes replace; goWrites and editorWrites
-	// are what Go and the Proof editor write.
 	rows := []struct{ name, markdown, html, goWrites, editorWrites string }{
 		{"a block-level tag in a heading of level 1", "# h\n", "<div>", "x\\\n    <div>\n===\n", "x\\\n    <div>\n=========\n"},
 		{"a list on HTML's second line in a heading of level 1", "# h\n", "<span a=\"\n- y\n\">", "x\\\n<span a=\"\n    - y\n\">\n===\n", "x\\\n<span a=\"\n    - y\n\">\n==\n"},
@@ -233,8 +219,6 @@ func TestBothWritersKeepAHardBreakBeforeInlineHTMLInASetextHeadingAsInAParagraph
 	trees := make([]*Node, len(rows))
 	docs := make([]string, len(rows))
 	for index, row := range rows {
-		// A counter of the row's own stamps its blocks, so the JSON the editor is asked about is
-		// the same in every run.
 		tree, err := ParseWithBlockIDs(row.markdown, counterBlockIDs())
 		if err != nil {
 			t.Fatalf("%s: ParseWithBlockIDs(%q): %v", row.name, row.markdown, err)
@@ -281,8 +265,6 @@ func TestBothWritersKeepAHardBreakBeforeInlineHTMLInASetextHeadingAsInAParagraph
 func TestInlineHTMLAfterAHardBreakInAnATXHeadingOrATableCellIsWrittenAsItIs(t *testing.T) {
 	t.Parallel()
 	values := [2]string{"<div>", "<span a=\"\n- y\n\">"}
-	// markdown reads as the block, whose text (a table cell's paragraph) the row's nodes replace;
-	// writes is Go's writing of each value there.
 	for _, row := range []struct {
 		name, markdown, block string
 		writes                [2]string
@@ -326,7 +308,6 @@ func TestADelimiterRowInHTMLOnAHardBreaksLineIsJudgedAfterTheMarkedTextAsWritten
 	t.Parallel()
 	const value = "<span a=\"b\n|-|-|\nc\">"
 	for _, a := range []string{"*a*", "**a**", "~~a~~", "[a](u)", "`a`"} {
-		// The mark is as Go reads it, with the attributes its reader gives it.
 		marked, err := Parse(a + "\n")
 		if err != nil {
 			t.Fatalf("Parse(%q): %v", a, err)

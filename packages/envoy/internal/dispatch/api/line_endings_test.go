@@ -123,7 +123,6 @@ func TestWrittenTextReachesTheDocumentWithLineFeeds(t *testing.T) {
 		}},
 		{"a block ask's edited text", func(t *testing.T, eol func(string) string) string {
 			key, artifactID := issue(t, "Context\n")
-			// Each issue's ask block has its own id, since the inbox lists them all.
 			blockID := "decision-" + strings.ToLower(key)
 			ok(t, sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
 				"actor": sessionActor(),
@@ -154,7 +153,6 @@ func TestWrittenTextReachesTheDocumentWithLineFeeds(t *testing.T) {
 	}
 }
 
-// answeredAt is an answered ask block's timestamp attribute, which differs between writes.
 var answeredAt = regexp.MustCompile(`answered_at="[^"]*"`)
 
 // A message's body and a comment's body are stored with line feeds alone too, though neither is a
@@ -174,7 +172,6 @@ func TestAMessageAndACommentBodyAreStoredWithLineFeeds(t *testing.T) {
 		created := createInteractionIssue(t, handler, fmt.Sprintf("MB%c%c", 'A'+projects/26, 'A'+projects%26), "line endings of a body", "Intro.\n")
 		return created.Key
 	}
-	// An unknown directive's fence lines, the shape whose reading the line endings decide.
 	const body = "Lead **bold**\n\n:::a\nbody words\n:::\n\nAfter"
 	for _, entry := range []struct {
 		name  string

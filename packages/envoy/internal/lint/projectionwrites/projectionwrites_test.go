@@ -11,11 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
-// main is the file of the testdata's main package, whose functions the rows' census names.
 const mainFile = "cmd/server/main.go"
 
-// census is the rows' census: the sites and writers of the testdata's main package, and refs'
-// queueStamp covered by api's answerCommentDelivery.
 var census = Census{
 	RuntimeTableSites: []RuntimeTableSite{
 		{Function: Function{mainFile, "main.pinAnchors"}, Verb: "update", Table: "table", Tables: []string{"comments"}, Sets: []string{"the anchor's block_id key"}},
@@ -33,8 +30,6 @@ var census = Census{
 	}},
 }
 
-// roots are the testdata's roots: the main package, the test package of refs, which holds refs and
-// not api, and a test package that imports a test helper.
 var roots = []string{"github.com/sjawhar/envoy/cmd/server", "github.com/sjawhar/envoy/internal/dispatch/refs", "github.com/sjawhar/envoy/internal/tested"}
 
 // The // want rows of the main package cmd/server hold each branch (an insert, a delete, an update
@@ -73,7 +68,6 @@ func TestARawLiteralsWriteIsReportedAtItsHead(t *testing.T) {
 				continue
 			}
 			found = true
-			// The head, update, follows the line's one tab.
 			if at := result.Pass.Fset.Position(diagnostic.Pos); at.Column != 2 {
 				t.Errorf("%s: %s, want column 2, the head's", at, diagnostic.Message)
 			}

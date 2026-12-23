@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// fixJitter makes every jittered wait draw what draw answers for its bound, until the test ends.
 func fixJitter(t *testing.T, draw func(n time.Duration) time.Duration) {
 	t.Helper()
 	saved := *duty.JitterN
@@ -21,7 +20,6 @@ func fixJitter(t *testing.T, draw func(n time.Duration) time.Duration) {
 	t.Cleanup(func() { *duty.JitterN = saved })
 }
 
-// passClock records the fake-clock time each pass started at.
 type passClock struct {
 	mu sync.Mutex
 	at []time.Time
@@ -136,14 +134,12 @@ func TestRunLeasedAfterEachPassTicksAtStartAndThenAtTheWaitEachPassAsksFor(t *te
 	go func() {
 		defer close(done)
 		duty.RunLeasedAfterEachPassOn(ctx, fake, nil, leases, "block-index", interval, func(ctx context.Context, period time.Duration) time.Duration {
-			// The test's Set must finish before the pass moves the clock again.
 			select {
 			case <-tickSet:
 			case <-ctx.Done():
 				return step
 			}
 			began := fake.Now()
-			// A pass takes time so a timer measured from its tick's due arms too early.
 			fake.Advance(step / 2)
 			select {
 			case ran <- passTimes{began: began, ended: fake.Now(), period: period}:

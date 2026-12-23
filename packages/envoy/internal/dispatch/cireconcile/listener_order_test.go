@@ -23,8 +23,6 @@ func TestAHeadWhoseCheckOnItsPullRefListsAnotherPullRequestIsReadAgain(t *testin
 	h.besideAListenerThatMarksRecords()
 	listed, unlisted := fakePull{number: 7, sha: headSHA}, head(8)
 	h.listHeads(listed, unlisted)
-	// inSuite is run, of the head of pull, in suite id, listing pull request listedPR of the
-	// repository read.
 	inSuite := func(pull fakePull, run object, id, listedPR int64) object {
 		run = listsPulls(atHead(gitHubRepository, pull.sha, run), gitHubRepository, listedPR)
 		run["check_suite"] = object{"id": id}
@@ -65,7 +63,6 @@ func TestAHeadWhoseCheckOnItsPullRefListsAnotherPullRequestIsReadAgain(t *testin
 		t.Fatalf("the record of #7 after the first read is %+v (held %t), want test failing", state, ok)
 	}
 
-	// The rerun: run 3 of the same job, green, in the same suite on refs/pull/7/head.
 	rerun := func() object {
 		return inSuite(listed, checkRun(3, "test", "completed", "success", githubActionsApp, "2026-11-05T04:01:00Z"), 907, 41)
 	}
@@ -110,7 +107,6 @@ func TestARunNamesItsPullRequestOnlyThroughItsOwnSuite(t *testing.T) {
 	advance := h.clockAt(h.ciClock.Now())
 	h.besideAListenerThatMarksRecords()
 	h.listHead()
-	// checkRun names suite 900, which the suites listed below do not hold.
 	run := checkRun(1, "test", "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z")
 	run["pull_requests"] = []any{}
 	suite := checkSuite(902, "completed", "success", otherApp, "2026-11-05T03:01:00Z")
@@ -151,7 +147,6 @@ func TestACompletedReadKeepsTheListenerAttributionOfEachCheck(t *testing.T) {
 	refListsOther, branchListsHead := head(9), head(12)
 	h.listHeads(refListsOther, branchListsHead)
 
-	// The run on #9 can use its suite's ref; the suite itself names only #43.
 	suite := listsPulls(atHead(gitHubRepository, refListsOther.sha, checkSuite(909, "completed", "success", githubActionsApp, completed)), gitHubRepository, 43)
 	suite["head_branch"] = "refs/pull/9/head"
 	suite["latest_check_runs_count"] = 1
@@ -161,7 +156,6 @@ func TestACompletedReadKeepsTheListenerAttributionOfEachCheck(t *testing.T) {
 	h.github.setCheckSuites(gitHubRepository, refListsOther.sha, suite)
 	h.github.setCheckRuns(gitHubRepository, refListsOther.sha, run)
 
-	// The suite on an ordinary branch names #12; the run cannot inherit its list.
 	suite = listsPulls(atHead(gitHubRepository, branchListsHead.sha, checkSuite(912, "completed", "success", githubActionsApp, completed)), gitHubRepository, 12)
 	suite["head_branch"] = "ordinary"
 	suite["latest_check_runs_count"] = 1

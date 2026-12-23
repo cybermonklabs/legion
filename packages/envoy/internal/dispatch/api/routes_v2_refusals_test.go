@@ -86,9 +86,6 @@ func TestV2Refusals(t *testing.T) {
 				parent.Name(), parent.Status(), dependency.Name(), dependency.Status())
 		}
 
-		// The declaration is the row's and the answer is the handler's, so both loops are sent to
-		// PATCH /api/v2/issues/{key} (its parent and blocked_by members): each answers 409
-		// ISSUE_CYCLE and leaves the issue it names as it stood, with no parent and no blocker.
 		project := tour.project(t)
 		create := func(title string, fields map[string]any) string {
 			t.Helper()
@@ -126,18 +123,6 @@ func TestV2Refusals(t *testing.T) {
 	})
 }
 
-// namesAStoredObject reports whether the wildcard of route's path names a row Dispatch stores,
-// whose absence the route answers with that object's 404 (decision 11): every wildcard but a
-// {session_id} (ruling A), the {owner}/{repo} of the app-installation and forward-merge reads
-// (ruling A), of the snippet read and of a PUT that creates the repository row, the {id} of a
-// plan's PUT, which creates the plan whatever id it names (a plan write names its whole identity,
-// so no plan is missing to it), the key below the issue of an attestation's PUT, which creates the
-// attestation whatever key it names for the same reason, and a mark's {kind}. The snippet read
-// answers a repository no project of the reader's names 200 with no snippet, as it answers every
-// link it draws no lines of, so that no answer tells a reader which repositories Dispatch's
-// projects name (github_snippet.go).
-// The {id} of a deploy run names a run Dispatch mirrors from the deployment's deploy repository,
-// which answers DEPLOY_RUN_NOT_FOUND where Dispatch holds none (R7).
 func namesAStoredObject(route apiRoute, wildcard string) bool {
 	switch {
 	case wildcard == "session_id":

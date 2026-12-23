@@ -16,31 +16,21 @@ import (
 )
 
 const (
-	// existingClusterIssuer is the issuer GKE signs the example existing cluster's tokens as: the
-	// project newMocks' getProject answers, and the location and the name existingCluster gives.
-	existingClusterIssuer = "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-existing"
-	// existingClusterPrincipal is the pods' principal in the Workload Identity pool newMocks'
-	// getCluster answers, the project's own, which the component's own cluster takes too.
+	existingClusterIssuer    = "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-existing"
 	existingClusterPrincipal = "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-project.svc.id.goog/subject/ns/dispatch/sa/example-dispatch"
-	// clusterURNPart is what the URN of any Cluster the component registers holds.
-	clusterURNPart = "$" + clusterType + "::"
+	clusterURNPart           = "$" + clusterType + "::"
 )
 
-// exampleExistingCluster is existingCluster naming the example existing cluster newMocks answers
-// getCluster for.
 func exampleExistingCluster() *gcp.DispatchClusterArgs {
 	return &gcp.DispatchClusterArgs{Name: "example-existing", Location: "us-central1"}
 }
 
-// existingClusterArgs is dispatchArgs with existingCluster naming the example existing cluster.
 func existingClusterArgs() *gcp.DispatchArgs {
 	args := dispatchArgs()
 	args.ExistingCluster = exampleExistingCluster()
 	return args
 }
 
-// existingClusterConstructInput is exampleExistingCluster as a consumer's SDK sends it to the
-// plugin: an object holding the cluster's name and location.
 func existingClusterConstructInput() property.Value {
 	return property.New(property.NewMap(map[string]property.Value{
 		"name":     property.New("example-existing"),
@@ -48,15 +38,10 @@ func existingClusterConstructInput() property.Value {
 	}))
 }
 
-// existingClusterKubeconfig is the kubeconfig the component renders for the example existing
-// cluster, from the endpoint and the CA certificate newMocks' getCluster answers.
 func existingClusterKubeconfig() string {
 	return gcp.DispatchKubeconfig("example-existing-endpoint", "ZXhhbXBsZS1leGlzdGluZy1jYQ==", "example-existing")
 }
 
-// existingClusterMocks is newMocks with its getCluster answer passed through answer first, which
-// edits the example cluster in place, so a row's cluster differs from it in what the row names, or
-// returns an error, which fails the lookup with it as the provider fails one it cannot make.
 func existingClusterMocks(answer func(cluster resource.PropertyMap) error) *pulumitest.Mocks {
 	m := newMocks()
 	call := m.CallResult
@@ -73,8 +58,6 @@ func existingClusterMocks(answer func(cluster resource.PropertyMap) error) *pulu
 	return m
 }
 
-// runExistingClusterOnMocks runs existingClusterArgs on m with the three providers a Dispatch
-// program with a front door declares.
 func runExistingClusterOnMocks(t *testing.T, m *pulumitest.Mocks) error {
 	t.Helper()
 	return runDispatchOnMocks(t, m, "example-dispatch", existingClusterArgs(), newGCPProvider, newRandomProvider, newTailscaleProvider)
@@ -157,16 +140,13 @@ func TestDispatchExistingClusterChildrenTakeTheLookedUpCluster(t *testing.T) {
 	require.Equal(t, existingClusterPrincipal, member(m, "example-dispatch-nats-seed-accessor"))
 	require.Equal(t, member(defaults, "example-dispatch-nats-seed-accessor"), member(m, "example-dispatch-nats-seed-accessor"),
 		"the seed's grant names the principal the component's own cluster gives")
-	// The listener's own account, <hostname>-listener, is granted the seed from the same pool.
 	require.Equal(t, existingClusterPrincipal+"-listener", member(m, "example-dispatch-listener-nats-seed-accessor"))
 	require.Equal(t, member(defaults, "example-dispatch-listener-nats-seed-accessor"), member(m, "example-dispatch-listener-nats-seed-accessor"),
 		"the listener's seed grant names the principal the component's own cluster gives it")
-	// The grants by uid take the same pool, and each account's own uid.
 	for accessor, account := range dispatchSeedGrantsByUID {
 		require.Equal(t, dispatchPoolRoot+"/kubernetes.serviceaccount.uid/"+mockServiceAccountUID(account), member(m, accessor),
 			"%s names ServiceAccount %s by its uid, in the pool the looked-up cluster reports", accessor, account)
 	}
-	// No seed grant waits on a Cluster: none is registered here.
 	for _, accessor := range dispatchSeedAccessors {
 		for _, dependency := range m.Named(t, accessorType, accessor).RPC.GetDependencies() {
 			require.NotContains(t, dependency, clusterURNPart, "%s waits on a Cluster", accessor)
@@ -273,8 +253,7 @@ func TestDispatchRefusesAnExistingClusterDispatchCannotRunIn(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		answer func(cluster resource.PropertyMap) error
-		// want are what the refusal holds, its start first; none is a cluster the component takes.
-		want []string
+		want   []string
 	}{
 		{"a lookup that fails", func(resource.PropertyMap) error { return errors.New("example lookup failure") },
 			[]string{"envoy-infra:gcp:Dispatch example-dispatch: existingCluster: look up cluster example-existing in us-central1: ", "example lookup failure"}},
@@ -350,12 +329,10 @@ func TestDispatchWithNatsAudienceRefusesAnExistingClusterByWhatItStillNeeds(t *t
 	seedless := func(*gcp.DispatchArgs) {}
 	const refused = "envoy-infra:gcp:Dispatch example-dispatch: existingCluster: cluster example-existing in us-central1 "
 	for _, row := range []struct {
-		name string
-		// set adds to dispatchServiceIdentityArgs, with existingCluster naming the example cluster.
+		name   string
 		set    func(*gcp.DispatchArgs)
 		answer func(cluster resource.PropertyMap) error
-		// want is the refusal; "" is a cluster the component takes.
-		want string
+		want   string
 	}{
 		{"no Workload Identity config", seedless, func(c resource.PropertyMap) error { c["workloadIdentityConfigs"] = none; return nil },
 			refused + "has no Workload Identity pool: the pods' principal lives in that pool"},
@@ -395,8 +372,6 @@ func TestDispatchWithNatsAudienceRefusesAnExistingClusterByWhatItStillNeeds(t *t
 	}
 }
 
-// setLegionStateToken sets one Legion state reader token, a secret the app's pod mounts through the
-// Secret Manager add-on's CSI driver.
 func setLegionStateToken(a *gcp.DispatchArgs) {
 	a.LegionStateTokens = []gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", "http://legion-legion.legion.svc:13370")}
 }

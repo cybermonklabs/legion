@@ -11,11 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 )
 
-// verdictApp is the verdict App's id, as GitHub's own JSON carries it: the App that writes
-// `legion-verdict` and that GitHub makes a check suite for on every push.
 const verdictApp = 5341240
 
-// Pin the fixture identity independently of the production filter.
 const actionsApp = 15368
 
 // A read leaves every App's legion-verdict run out of the record, and the configured verdict
@@ -163,9 +160,6 @@ func TestThePassLeavesOutNonHoldingSuites(t *testing.T) {
 	})
 }
 
-// windowHarness is newHarness with app as the merge window's App (harness.mergeWindowApp), which
-// startListener gives only to the listener's store: the listener first marks a window run, and a
-// writer the reconciler binds keeps a mark the listener stored but never sets one.
 func windowHarness(t *testing.T, app string) *harness {
 	t.Helper()
 	h := newHarnessBeforeTheListener(t, "")

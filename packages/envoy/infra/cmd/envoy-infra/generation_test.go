@@ -20,15 +20,12 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// The object the generation tests read and write. Its name holds a slash, which each request
-// path-escapes as Cloud Storage's JSON API needs.
 const (
 	generationBucket = "role-generation-test"
 	generationName   = "roles/generation.json"
 	generationObject = "gs://" + generationBucket + "/" + generationName
 )
 
-// runRoles runs the command line args in this process and answers its stdout, stderr and exit code.
 func runRoles(t *testing.T, args ...string) (string, string, int) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
@@ -36,8 +33,6 @@ func runRoles(t *testing.T, args ...string) (string, string, int) {
 	return stdout.String(), stderr.String(), code
 }
 
-// runBinary runs binary with args and env as its whole environment, and answers its stdout, stderr
-// and exit code.
 func runBinary(t *testing.T, binary string, env []string, args ...string) (string, string, int) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
@@ -52,9 +47,6 @@ func runBinary(t *testing.T, binary string, env []string, args ...string) (strin
 	return stdout.String(), stderr.String(), cmd.ProcessState.ExitCode()
 }
 
-// flatObject reads line as exactly one JSON object and its newline, and answers each key's value
-// as the raw JSON show printed, so a number is compared as its digits, never as a float64. It fails
-// the test on a key given twice, on anything after the object, and on any other shape.
 func flatObject(t *testing.T, line string) map[string]string {
 	t.Helper()
 	text, ok := strings.CutSuffix(line, "\n")
@@ -138,8 +130,6 @@ func TestRolesGenerationCommandRequiresObject(t *testing.T) {
 func TestRolesGenerationShowPrintsBodyAndNumber(t *testing.T) {
 	server := rolegenerationtest.NewServer(t)
 	t.Setenv("STORAGE_EMULATOR_HOST", server.Host())
-	// Above 2^53 and not a multiple of 256, so a reader that keeps it as a float64 reads another
-	// number.
 	const objectGeneration int64 = 1<<60 + 7
 	server.SetGeneration(objectGeneration)
 	from, stamp := int64(8), "serving:9:t:n"
@@ -214,8 +204,6 @@ func TestRolesGenerationCommandNeedsNoNATS(t *testing.T) {
 		t.Fatalf("go list -deps %s: %v: %s", rolesPackage, err, listErr.String())
 	}
 	deps := strings.Fields(string(out))
-	// go list -deps names the package it is given among its dependencies; a list without it is not
-	// the package's closure, and finding no NATS package in it would prove nothing.
 	if !slices.Contains(deps, rolesPackage) {
 		t.Fatalf("go list -deps %s did not name the package itself: %q", rolesPackage, out)
 	}

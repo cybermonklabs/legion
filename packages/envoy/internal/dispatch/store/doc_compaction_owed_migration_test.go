@@ -8,8 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// beforeDocCompactionOwed is the last migration before 20261028195714_doc_compaction_owed: the
-// last of the numbered series.
 const beforeDocCompactionOwed = 157
 
 // 20261028195714_doc_compaction_owed names in doc_compaction_owed every document stored before it

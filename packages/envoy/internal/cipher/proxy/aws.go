@@ -106,9 +106,6 @@ func (s *Server) signAWS(ctx context.Context, r *http.Request, host string, plac
 		return nil, "", nil, "refusing a " + sigV4Scheme + " Authorization that names no Credential"
 	}
 	credential, _, _ = strings.Cut(credential, ",")
-	// KEY/date/region/service/aws4_request: the key id the command signed with, and the scope
-	// it signed in, which the new signature is made in too - the region and the service are
-	// the command's own choice of endpoint and the broker reads them rather than guessing.
 	scope := strings.Split(credential, "/")
 	if len(scope) != 5 {
 		return nil, "", nil, "refusing a Credential that is no KEY/date/region/service/aws4_request scope"
@@ -128,19 +125,11 @@ func (s *Server) signAWS(ctx context.Context, r *http.Request, host string, plac
 	}
 
 	payload := r.Header.Get("X-Amz-Content-Sha256")
-	// release gives back whatever of the budget this request took, and is the answer of the
-	// success path alone. A request that carries its own hash, and one refused before the
-	// read, hold no body and so take none of it.
 	release := func() {}
 	switch payload {
 	case streamingPayload, streamingPayloadTrailer:
 		return nil, "", nil, "refusing a chunk-signed upload (X-Amz-Content-Sha256: " + payload + "): every chunk of such a body carries a signature chained from the one in the header, so signing again would mean rewriting the whole body"
 	case "":
-		// What a request takes from the budget is what it may hold: its own length when it
-		// says one this path would read, and the whole of maxHashedBody when it says none or
-		// says more than that. The calls that carry no hash header are the small ones - STS,
-		// the JSON and query APIs - so each takes its own few kilobytes and hundreds of them
-		// are under the budget at once, where one weight for all of them would hold four.
 		weight := int64(maxHashedBody)
 		if 0 <= r.ContentLength && r.ContentLength <= maxHashedBody {
 			weight = r.ContentLength
@@ -163,9 +152,6 @@ func (s *Server) signAWS(ctx context.Context, r *http.Request, host string, plac
 		r.Body = io.NopCloser(bytes.NewReader(body))
 	}
 
-	// The signature has to cover exactly the headers the service receives, so what is signed is
-	// a request built from what will be sent: the command's own headers, without the ones this
-	// connection owns and without the two the signer writes itself.
 	header := r.Header.Clone()
 	removeConnectionHeaders(header)
 	for _, name := range signerHeaders {
@@ -180,17 +166,11 @@ func (s *Server) signAWS(ctx context.Context, r *http.Request, host string, plac
 	}
 	credentials := aws.Credentials{AccessKeyID: keyID, SecretAccessKey: secretKey, SessionToken: values[requests.SlotAWSSessionToken]}
 	signer := v4.NewSigner(func(o *v4.SignerOptions) {
-		// S3 canonicalizes the path as the client wrote it, where every other service escapes
-		// it a second time. It is the one difference between S3's canonical request and the
-		// rest, and the signer carries it as this switch.
 		o.DisableURIPathEscaping = service == "s3"
 	})
 	if err := signer.SignHTTP(ctx, credentials, signed, payload, service, region, s.clock.Now().UTC()); err != nil {
 		release()
 		return nil, "", nil, "signing this request again with the real key: " + err.Error()
 	}
-	// The signer writes the canonical query - sorted, and each value encoded one way - back
-	// into the request it signed, so that is the query this request leaves with: the signature
-	// covers it and not the order the command happened to write its parameters in.
 	return header, signed.URL.RawQuery, release, ""
 }

@@ -25,19 +25,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 )
 
-// priorityIDFixturePath is the shared list of the rule's cases, read by relative path as the other
-// shared fixtures of this repository are (text/whitespace_fixture_test.go).
 const priorityIDFixturePath = "../../../../contracts/fixtures/priority-ids.json"
 
-// priorityIDCase is one case of the shared list: a title and the id a create derives from it.
-// Every title gives an id.
 type priorityIDCase struct {
 	Title string `json:"title"`
 	ID    string `json:"id"`
 }
 
-// readPriorityIDCases reads the shared list and holds it to its own shape: each case carries an
-// id, and no two cases carry one id, because the route test writes every id into one store.
 func readPriorityIDCases(t *testing.T) []priorityIDCase {
 	t.Helper()
 	raw, err := os.ReadFile(priorityIDFixturePath)
@@ -70,27 +64,15 @@ func readPriorityIDCases(t *testing.T) []priorityIDCase {
 	return fixture.Cases
 }
 
-// hashedPriorityIDOf is the id the rule gives a title with no slug, or one whose cut is a keyword
-// of the issue listing: priority- and the first 12 hex characters of the SHA-256 of the title's
-// UTF-8 bytes, written here apart from priorityIDHash so the shared list is held to the rule as
-// the rule reads, not as the server computes it.
 func hashedPriorityIDOf(title string) string {
 	sum := sha256.Sum256([]byte(title))
 	return "priority-" + hex.EncodeToString(sum[:])[:12]
 }
 
-// priorityIDIsHashed says the case's id is the hashed one rather than a cut of the title's slug:
-// it is no start of the slug. A slug that itself begins with the word priority is a cut like any
-// other, since it starts with its own id.
 func priorityIDIsHashed(priorityCase priorityIDCase) bool {
 	return !strings.HasPrefix(model.ArtifactSlug(priorityCase.Title), priorityCase.ID)
 }
 
-// priorityIDCutProblem says what is wrong with id as the cut of slug, or "" when nothing is. The
-// id has at most priorityIDMax characters and ends at the end of a word: it is the slug whole, or
-// a start of it that the slug continues past with a hyphen. The one exception is a slug whose
-// first word is longer than the bound, where no start ends a word and the id is the first
-// priorityIDMax characters.
 func priorityIDCutProblem(slug, id string) string {
 	switch {
 	case len(id) > priorityIDMax:

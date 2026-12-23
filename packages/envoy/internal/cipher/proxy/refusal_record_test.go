@@ -156,9 +156,6 @@ func TestEveryRefusalOfTheAirlockWritesOneRecord(t *testing.T) {
 	plain := func(t *testing.T) *rig { return newRig(t, Options{Answers: answers}) }
 	refused := fmt.Errorf("%w: AUTO_TOKEN", requests.ErrSecretNotInStore)
 	chain := fmt.Errorf("%w: record 9f2c: stored body does not reproduce its id", requests.ErrGrantChainInvalid)
-	// held is the rig of the hold's row being driven, which its drive moves into the hold: the
-	// rig a real gate stands in front of (heldRig), set by that row's rig, as the rows run one at
-	// a time.
 	var held *heldRig
 	holding := func(t *testing.T) *rig {
 		held = newHeldRig(t, registry, answers)
@@ -375,8 +372,6 @@ func TestEveryRefusalOfTheAirlockWritesOneRecord(t *testing.T) {
 					return true
 				})
 				done := r.callInBackground(r.client(workerPlaceholder), http.MethodGet, "https://"+boundHost+"/v1/poll", "", "Authorization", "Bearer "+workerPlaceholder)
-				// The grant ends once the call has reached the service, which is when the
-				// call is waiting on its answer, and the watcher reads it at its next interval.
 				r.awaitSent(t, "the long poll to reach the service")
 				r.grants.refuseConnection(workerPlaceholder, requests.ErrGrantNotLive)
 				r.watchTick(t)
@@ -534,10 +529,7 @@ func TestEveryRefusalOfTheAirlockWritesOneRecord(t *testing.T) {
 // and the near-miss rows fail; hash whatever placeholder the password holds rather than the
 // password alone, and the near-miss rows fail.
 func TestAnAirlockRefusalNamesItsClient(t *testing.T) {
-	// guessable is a password a person might type, whose hash a dictionary turns back into it.
 	const guessable = "hunter2"
-	// kindPrefix is a kind's own placeholder_prefix, which the rows that name it put on the first
-	// kind of the rig's rules, and kindPlaceholder a whole placeholder under it.
 	const (
 		kindPrefix      = "tml-"
 		kindPlaceholder = kindPrefix + "0123456789abcdef0123456789abcdef"
@@ -590,9 +582,6 @@ func TestAnAirlockRefusalNamesItsClient(t *testing.T) {
 			target: net.JoinHostPort(boundHost, "443"), code: codeGrantNotLive,
 		},
 		{
-			// The control of the row above: the same placeholder alone, under the same rules, is
-			// one whole placeholder, so the row above names nothing for the rule's sake and not
-			// because the kind's prefix went unread.
 			name: "a CONNECT whose password is a kind's whole placeholder", password: kindPlaceholder, kindPrefix: kindPrefix,
 			target: net.JoinHostPort(boundHost, "443"), code: codeGrantNotLive, presented: placeholder.Hash(kindPlaceholder)[:16],
 		},

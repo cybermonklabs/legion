@@ -1,10 +1,5 @@
 //go:build natslive
 
-// The context-record vectors, packages/contracts/fixtures/envoy-native/context-records.json, which
-// src/envoy-native-context-records.test.ts runs too: the keys of a context's records, the topic
-// digest, the head, sync and retirement-request subjects and the change codecs of the context
-// operation.
-
 package native_test
 
 import (
@@ -147,20 +142,16 @@ type contextRecordVectors struct {
 	} `json:"source_limit"`
 }
 
-// orderVector is a form its encoder does not write, its members in another order or padded with
-// white space, and the canonical text its decoded value encodes to.
 type orderVector struct {
 	Name      string `json:"name"`
 	Value     string `json:"value"`
 	Canonical string `json:"canonical"`
 }
 
-// pastMaximum is whether rows hold a refused value one byte longer than maxBytes.
 func pastMaximum(rows []refusedVector, maxBytes int) bool {
 	return slices.ContainsFunc(rows, func(row refusedVector) bool { return len(row.Value) == maxBytes+1 })
 }
 
-// historyRestores is a history vector's restores as JSON names them.
 type historyRestores []struct {
 	StreamID        string `json:"stream_id"`
 	RestoredThrough uint64 `json:"restored_through"`
@@ -181,17 +172,12 @@ func readContextRecordVectors(t *testing.T) contextRecordVectors {
 	return vectors
 }
 
-// decimalToken is a part index as a key writes it: decimal with no leading zero.
 var decimalToken = regexp.MustCompile(`^(0|[1-9][0-9]*)$`)
 
-// contextChange is the change id the key builders' refusals are tried with.
 const contextChange = "5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5"
 
-// contextOfVectors is a context id the key builders' refusals are tried with.
 const contextOfVectors = "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
 
-// partIndex is a vector's part index as the builders' uint64, false where no uint64 holds it (a
-// negative index or a fraction), which the Go builders' type refuses.
 func partIndex(part float64) (uint64, bool) {
 	if part < 0 || part != math.Trunc(part) || part >= math.Exp2(64) {
 		return 0, false
@@ -199,7 +185,6 @@ func partIndex(part float64) (uint64, bool) {
 	return uint64(part), true
 }
 
-// contextSubjectBuilders are the Go twins of the subject builders the vectors name.
 var contextSubjectBuilders = map[string]func(args []any) (string, error){
 	"contextSubject":     twoTexts(native.ContextSubject),
 	"contextSyncSubject": func([]any) (string, error) { return native.ContextSyncSubject, nil },
@@ -395,8 +380,6 @@ func TestContextRecordKeyVectors(t *testing.T) {
 	}
 }
 
-// filterTakes reports whether the NATS filter pattern, whose * stands for one token and > for one
-// or more, takes subject.
 func filterTakes(pattern, subject string) bool {
 	want, got := strings.Split(pattern, "."), strings.Split(subject, ".")
 	for i, token := range want {
@@ -510,7 +493,6 @@ func manifestFields(m native.ContextManifest) map[string]any {
 	return fields
 }
 
-// bindingTimeLayout is a binding's time as a vector writes it: nine fraction digits.
 const bindingTimeLayout = "2006-01-02T15:04:05.000000000Z07:00"
 
 func bindingFields(b native.ContextBinding) map[string]any {
@@ -630,8 +612,6 @@ func TestContextChangeCodecVectors(t *testing.T) {
 		}
 		words = append(words, a.Refused)
 	}
-	// The spec's words, written here as it writes them, so that a word gone from the generated list
-	// fails this run rather than its build.
 	if want := []string{"too_many_topics", "too_many_contexts", "transfer_pending", "unavailable", "text_missing", "authority_missing", "authority_mismatch", "retired", "unknown"}; !slices.Equal(words, want) {
 		t.Errorf("the refusal answers name %q, want each of %q", words, want)
 	}
@@ -849,8 +829,6 @@ func TestGapChallengeRecordKeyVectors(t *testing.T) {
 	}
 }
 
-// largestBinding is the largest binding: every digest and stream identity at its 64 characters,
-// both numbers at JSONSequenceMax and a retirement, which an unknown binding does not carry.
 func largestBinding() native.ContextBinding {
 	return native.ContextBinding{
 		Context:    strings.Repeat("f", 64),
@@ -864,10 +842,8 @@ func largestBinding() native.ContextBinding {
 	}
 }
 
-// longestTime is a time whose canonical text is the longest, nine fractional digits.
 var longestTime = time.Date(2026, 12, 12, 15, 4, 5, 123456789, time.UTC)
 
-// contextManifestTopics is count distinct topic digests, each not followed, the longer boolean.
 func contextManifestTopics(t *testing.T, count int) []native.ContextManifestTopic {
 	t.Helper()
 	topics := make([]native.ContextManifestTopic, count)
@@ -881,8 +857,6 @@ func contextManifestTopics(t *testing.T, count int) []native.ContextManifestTopi
 	return topics
 }
 
-// filledContextItems is staged authority parts that fill a part request body to exactly bodyBytes
-// bytes: a version byte, a 32-character change id and two items of 17 bytes before their bytes.
 func filledContextItems(bodyBytes int) []native.ContextPartItem {
 	const first = 262_144
 	return []native.ContextPartItem{

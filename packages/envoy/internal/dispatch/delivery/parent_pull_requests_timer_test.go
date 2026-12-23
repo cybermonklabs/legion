@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// parentReads counts the stand-in's reads of single pull requests, by "owner/repo#number", with
-// the installation each read's token names.
 type parentReads struct {
 	mu    sync.Mutex
 	reads map[string][]int64
@@ -35,16 +33,12 @@ func (p *parentReads) add(key string, installation int64) {
 	p.reads[key] = append(p.reads[key], installation)
 }
 
-// of is the installations of each read of key, in the order made.
 func (p *parentReads) of(key string) []int64 {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return append([]int64(nil), p.reads[key]...)
 }
 
-// servePulls makes the stand-in answer GET /repos/{owner}/{repo}/pulls/{number} for each key of
-// pulls ("owner/repo#number") with its payload, counting each read in reads, and 404 for every
-// other pull request of those repositories.
 func servePulls(t *testing.T, fake *fakeGitHub, reads *parentReads, pulls map[string]map[string]any) {
 	t.Helper()
 	repositories := map[string]bool{}
@@ -67,7 +61,6 @@ func servePulls(t *testing.T, fake *fakeGitHub, reads *parentReads, pulls map[st
 	}
 }
 
-// cutKey splits "owner/repo#number".
 func cutKey(key string) (string, int, bool) {
 	for index := len(key) - 1; index >= 0; index-- {
 		if key[index] == '#' {
@@ -78,8 +71,6 @@ func cutKey(key string) (string, int, bool) {
 	return key, 0, false
 }
 
-// installationLookups counts the stand-in's installation lookups of each repository, answering
-// each as answerInstallation says, or the installation where it says nothing.
 type installationLookups struct {
 	mu     sync.Mutex
 	counts map[string]int
@@ -91,7 +82,6 @@ func (l *installationLookups) of(repo string) int {
 	return l.counts[repo]
 }
 
-// countLookups makes the stand-in count each installation lookup of repos.
 func countLookups(t *testing.T, fake *fakeGitHub, repos ...string) *installationLookups {
 	t.Helper()
 	lookups := &installationLookups{counts: map[string]int{}}
@@ -111,9 +101,6 @@ func countLookups(t *testing.T, fake *fakeGitHub, repos ...string) *installation
 	return lookups
 }
 
-// storeForkKeyedRow writes, by SQL, a row under the fork's key as the release before this one keys
-// a parent's pull request a fork's commit read learned: the parent's url beside the fork's key, no
-// read_via, judged by this build's rule, so the head pass's rule arm does not offer it.
 func storeForkKeyedRow(t *testing.T, ctx context.Context, pool *store.Pool, number int, url, state, issue string, checkedAt time.Time) {
 	t.Helper()
 	merge, mergedAt := "", (*time.Time)(nil)
@@ -134,12 +121,10 @@ func storeForkKeyedRow(t *testing.T, ctx context.Context, pool *store.Pool, numb
 	}
 }
 
-// parentURL is the url GitHub answers for pull request number of the parent.
 func parentURL(number int) string {
 	return fmt.Sprintf("https://github.com/%s/pull/%d", parentRepo, number)
 }
 
-// messagesOf is the records of logged whose msg is message.
 func messagesOf(logged []map[string]any, message string) []map[string]any {
 	var found []map[string]any
 	for _, record := range logged {
@@ -252,8 +237,6 @@ func TestTheParentRowsStoredUnderTheForkMoveToTheirOwnRepository(t *testing.T) {
 	if row, held := readParentRow(t, ctx, pool, parentRepo, 9); !held || row.state != "merged" || row.readViaText() != forkRepo {
 		t.Fatalf("(%s, 9) = %+v (held %v), want merged, read via %s", parentRepo, row, held, forkRepo)
 	}
-	// The four controls and the refused row 12 stay as storeForkKeyedRow wrote them: key, url, state,
-	// read time, no read_via and the issue.
 	for number, url := range map[int]string{
 		5: "https://github.com/acme/widgets/pull/5", 6: "", 7: "https://github.com/ACME/Widgets/pull/7",
 		8: "https://github.com/acme/renamed/pull/8", 12: "https://github.com/elsewhere/widgets/pull/12",
@@ -285,7 +268,6 @@ func TestTheParentRowsStoredUnderTheForkMoveToTheirOwnRepository(t *testing.T) {
 		t.Fatalf("the refusals logged = %v, want one, of row 12", refused)
 	}
 
-	// The release before writes #11 under the fork during the roll.
 	storeForkKeyedRow(t, ctx, pool, 11, parentURL(11), "open", moved, readAt)
 	count, err = reconcile.moveParentPullRequests(ctx)
 	if err != nil || count != 1 {
@@ -333,7 +315,6 @@ func TestAMergedUpstreamPullRequestIsReadOnTheTimerAndCloses(t *testing.T) {
 			t.Fatalf("store (%s, %d): %v", parentRepo, number, err)
 		}
 	}
-	// The CI reconcile took up 19126's head before it moved; no head write touches ci_read_sha.
 	if _, err := pool.Exec(ctx, `update pull_request_heads set ci_read_sha = $3 where repo = $1 and number = $2`, parentRepo, 19126, was19126); err != nil {
 		t.Fatalf("seed the CI read of (%s, 19126): %v", parentRepo, err)
 	}
@@ -790,13 +771,8 @@ func TestTheMoveTakesASuspendedParentAsNotInstalled(t *testing.T) {
 	}
 }
 
-// registerLiveProcess records a live server process serving commit, as a process registers once it
-// has bound its port, and answers the call that deregisters it; the test's cleanup deregisters it
-// too where the test has not.
 func registerLiveProcess(t *testing.T, ctx context.Context, pool *store.Pool, commit string) func() {
 	t.Helper()
-	// Every live process holds the same signing key set, or the registry refuses the second
-	// (processes.ErrKeySetMismatch); only the commits differ here.
 	registration, err := processes.Register(ctx, pool, processes.Instance{Commit: commit, SigningKeys: []string{"k-delivery-test"}}, nil)
 	if err != nil {
 		t.Fatalf("register a process serving %s: %v", commit, err)

@@ -27,15 +27,9 @@ func StreamConfig() nats.StreamConfig {
 type NotificationStreamState struct {
 	FirstSeq, LastSeq   uint64
 	FirstTime, LastTime time.Time
-	// Epoch is the stream's created time in microseconds since the Unix epoch (StreamEpoch), the one
-	// canonical value every sequence Dispatch keeps or compares is stored with: a stream created
-	// again starts its sequences again.
-	Epoch int64
-	// Now is the server's time when it gathered the answer (its ts), the clock the CI intake's gap
-	// check measures a message's age by, since the server's MaxAge removes a message by that clock.
-	Now time.Time
-	// MaxAge is the stream's configured maximum message age.
-	MaxAge time.Duration
+	Epoch               int64
+	Now                 time.Time
+	MaxAge              time.Duration
 }
 
 // StreamEpoch is the canonical epoch of a stream created at created: microseconds since the Unix

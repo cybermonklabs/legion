@@ -1,20 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/telemetry-rig.test.sh
-#
-# Drives telemetry-rig.sh over recorded `-test.v` outputs through a stub `bazel` that BAZEL names,
-# so it builds nothing and starts no container. The stub answers each test the rig runs by its
-# name: TestOneRecord, the direct sender's, TestOneRecordThroughTheListener, the listener's, and
-# TestGithubUseViewsGiveTheHandCount, c-github-use's; and, under --replicas 2, the two-replica
-# rig's TestTwoReplicaRig, TestNoLoss, TestNoLossControls and TestNoLossCICases. A run whose tests
-# passed is a pass and prints the tests' lines, counting each top-level test once and no subtest; a
-# run where any test failed is not, and prints the failed check; a run that reported a test not at
-# all, as a build failure does, says UNKNOWN; the case reaches each test as an absolute path in
-# --test_env=TELEMETRY_RIG_EVENTS, with each test selected by name in the container target that
-# holds it, and each server a person gives the tests reaches them as a --test_env of its own;
-# --replicas 2 runs the two-replica tests alone, each in the two-replica part that holds it, with
-# no case; and a command line with no case, a case that is no directory, --replicas 2 with a case
-# or with servers or a reader binary of its own, and a --replicas other than 1 or 2, are refused
-# before bazel runs.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -24,9 +8,6 @@ trap 'rm -rf "$WORK"' EXIT
 failures=0
 mkdir -p "$WORK/case" "$WORK/bin"
 
-# The container target that holds each test the rig runs, as the BUILD files define them:
-# internal/dispatch/telemetry's CONTAINER_PARTS and TWO_REPLICA_PARTS, and cmd/listener's
-# EVENT_STORE, which its event_store_containers_test runs.
 cat >"$WORK/targets" <<'EOF'
 TestOneRecord //packages/envoy/internal/dispatch/telemetry:telemetry_containers_one_record_test
 TestOneRecordThroughTheListener //packages/envoy/cmd/listener:event_store_containers_test
@@ -37,12 +18,6 @@ TestNoLossControls //packages/envoy/internal/dispatch/telemetry:telemetry_contai
 TestNoLossCICases //packages/envoy/internal/dispatch/telemetry:telemetry_containers_two_replicas_test
 EOF
 
-# The `bazel` BAZEL names: it answers `bazel test <target> … --test_arg=-test.run=^<test>$ …` with
-# the output recorded for <test> and its exit code, and a test with no recorded output as a
-# -test.run that matches no test answers. A test asked of a target other than the one that holds
-# it ($WORK/targets) is answered as Bazel answers a target no BUILD file declares, exit 1 and no
-# test run. It appends each call's arguments to $WORK/bazel-args and the case its
-# --test_env=TELEMETRY_RIG_EVENTS named to $WORK/bazel-events.
 cat >"$WORK/bin/bazel" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >>"$WORK/bazel-args"
@@ -70,8 +45,6 @@ printf 'testing: warning: no tests to run\nPASS\n'
 EOF
 chmod +x "$WORK/bin/bazel"
 
-# record sets what the stub answers for test $1: the output $2 and the exit code $3. With no
-# argument it forgets every recorded output and the stub's calls.
 record() {
   if [ $# -eq 0 ]; then
     rm -rf "$WORK/outputs" "$WORK/bazel-args" "$WORK/bazel-events"
@@ -82,13 +55,10 @@ record() {
   printf '%s\n' "$3" >"$WORK/outputs/$1.exit"
 }
 
-# run_rig runs the rig with the stub as BAZEL, and none of the servers a person can give the tests,
-# and answers its output and exit code in $out and $code.
 run_rig() {
   run_rig_with -- "$@"
 }
 
-# run_rig_with is run_rig with the variables before -- set in the rig's environment.
 run_rig_with() {
   local vars=()
   while [ "$1" != -- ]; do
@@ -104,7 +74,6 @@ run_rig_with() {
   set -e
 }
 
-# check_row reports one row: the exit code it wants, and a line its output must hold.
 check_row() {
   local label="$1" want_code="$2" want_text="$3"
   if [ "$code" -ne "$want_code" ]; then
@@ -120,7 +89,6 @@ check_row() {
   printf 'PASS: %s\n' "$label"
 }
 
-# check_fact reports one row that holds or does not: $2 is the command that must succeed.
 check_fact() {
   local label="$1"
   shift
@@ -142,8 +110,6 @@ passed='=== RUN   TestOneRecord
 PASS
 ok  	github.com/sjawhar/envoy/internal/dispatch/telemetry	31.300s'
 
-# The listener's test as a run of it logs: cases of listener routes delivered twice, the CI lane's
-# among them, one of another route named as having none, and its own controls of the routes.
 listener_passed='=== RUN   TestOneRecordThroughTheListener
     event_store_route_test.go:111: ENVOY_CI_LANE=on: each workflow_job and workflow_run delivery is stored on ENVOY_CI_EVENTS
 === RUN   TestOneRecordThroughTheListener/ci-job
@@ -161,7 +127,6 @@ listener_passed='=== RUN   TestOneRecordThroughTheListener
 PASS
 ok  	github.com/sjawhar/envoy/cmd/listener	35.222s'
 
-# c-github-use's test as a run of it logs: the views give the hand count, and a wrong copy fails.
 github_use_passed='=== RUN   TestGithubUseViewsGiveTheHandCount
     github_use_test.go:250: c-github-use: 663 messages published, 1 of them on the retired CI subject; the views give the hand count: 32 rows of calls, 30 rows of refused calls, 9 quota readings, 3 holds
     github_use_test.go:280: control: the wrong copy "sequence gaps ignored" fails the comparison:
@@ -256,8 +221,6 @@ run_rig --events missing
 check_row "a case that is no directory" 2 "missing is not a directory"
 check_fact "a refused command line runs no bazel test" test ! -e "$WORK/bazel-args"
 
-# The two-replica rig's tests as runs of them log: the rig's own, k-no-loss and its controls, and
-# its CI cases.
 rig_passed='=== RUN   TestTwoReplicaRig
     no_loss_test.go:651: two replicas: one message gives one row on clickhouse-1 within 1.204s: events.bus: 1 seqs of 1-1 in 1 copies, lacking []; legion_state_events FINAL: 1 rows, seqs of 1-1 not one row []; seqs outside 1-1 []
     no_loss_test.go:651: two replicas: one message gives one row on clickhouse-2 within 1.21s: events.bus: 1 seqs of 1-1 in 1 copies, lacking []; legion_state_events FINAL: 1 rows, seqs of 1-1 not one row []; seqs outside 1-1 []

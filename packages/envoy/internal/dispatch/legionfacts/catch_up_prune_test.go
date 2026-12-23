@@ -53,8 +53,6 @@ func TestAPruneBetweenTwoPagesOfACatchUpReadsTheCursorAsLost(t *testing.T) {
 			}
 			readToEnd := run.cursors(t)[changesCursor]
 
-			// The backlog the consumer missed, recorded a day ago by the database's clock: a change
-			// the first page reads, then the merge, then a change recorded now that the prune keeps.
 			var first, merge int64
 			if err := run.database.Pool.QueryRow(t.Context(), `
 				insert into delivery_changes (kind, repo, ref) values ('session_group', null, 'backlog') returning seq

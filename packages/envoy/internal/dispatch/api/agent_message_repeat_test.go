@@ -23,30 +23,23 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// agentSessions is the registry the keyed-send tests' fake listener answers: two sessions that
-// take every mode.
 const agentSessions = `[
 	{"session_id":"s1","title":"planner","capabilities":["aside","btw","steer"],"last_seen":200},
 	{"session_id":"s2","title":"reviewer","capabilities":["aside","btw","steer"],"last_seen":100}
 ]`
 
-// agentMessagePattern is the single-session send's route.
 const agentMessagePattern = "/api/v1/agents/{session_id}/messages"
 
-// postAgentMessage sends one message to sessionID as login under a key of its own, as the dashboard
-// sends every write; most tests have no interest in which.
 func postAgentMessage(t *testing.T, handler http.Handler, sessionID string, input map[string]any, login string) *httptest.ResponseRecorder {
 	t.Helper()
 	return postAgentMessageKeyed(t, handler, sessionID, input, login, uuid.NewString())
 }
 
-// postAgentMessageKeyed sends one message to sessionID as login under key.
 func postAgentMessageKeyed(t *testing.T, handler http.Handler, sessionID string, input map[string]any, login, key string) *httptest.ResponseRecorder {
 	t.Helper()
 	return keyedRequest(t, handler, http.MethodPost, "/api/v1/agents/"+sessionID+"/messages", input, login, key)
 }
 
-// messageAttempts reads every delivery attempt of messageID, oldest first, straight from its rows.
 func messageAttempts(t *testing.T, database *store.Store, messageID string) []model.MessageDelivery {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -70,10 +63,6 @@ func messageAttempts(t *testing.T, database *store.Store, messageID string) []mo
 	return attempts
 }
 
-// commitKeyedMessage writes what alice's keyed send to s1 commits before its delivery starts - the
-// message, and its key holding the message as its recovery point - and nothing else, as a process
-// that died between the commit and the attempt leaves them: the key in flight, leased leasedAgo
-// before the database's now(), or finished with status when status is set.
 func commitKeyedMessage(t *testing.T, database *store.Store, key, body, delivery string, leasedAgo time.Duration, status *int) string {
 	t.Helper()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -98,9 +87,6 @@ func commitKeyedMessage(t *testing.T, database *store.Store, key, body, delivery
 	return id
 }
 
-// strandAttempt opens messageID's first attempt as a sender that claimed it claimedAgo before the
-// database's now() and never came back leaves it: pending, naming sessionID (empty for one
-// stranded before anything was resolved).
 func strandAttempt(t *testing.T, database *store.Store, messageID, delivery, sessionID string, claimedAgo time.Duration) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -111,7 +97,6 @@ func strandAttempt(t *testing.T, database *store.Store, messageID, delivery, ses
 	}
 }
 
-// keysOf is every idempotency key the listener was sent, sorted.
 func keysOf(l *broadcastListener) []string {
 	l.Lock()
 	defer l.Unlock()
@@ -140,7 +125,6 @@ func TestASingleSessionSendWithoutAKeyIsSent(t *testing.T) {
 	}
 }
 
-// holdFirstAgentDelivery lets a test act after the first Send commits but before delivery answers.
 func holdFirstAgentDelivery(t *testing.T) (*httptest.Server, *broadcastListener, <-chan struct{}, func()) {
 	t.Helper()
 	sending := make(chan struct{})
@@ -167,8 +151,6 @@ func TestAgentConversationExposesSendCorrelationOnlyToItsAuthorBeforePostReturns
 	go func() { posted <- postAgentMessageKeyed(t, handler, "s1", input, "ALiCe", "press-1") }()
 	testwait.Receive(t, "the first delivery to reach the listener", sending)
 
-	// The key is committed before delivery answers. Give the stored author a different spelling
-	// from the canonical login so the reads have to compare identities rather than raw IDs.
 	var id string
 	if err := database.Pool.QueryRow(context.Background(), `
 		update messages m set author = jsonb_set(m.author, '{id}', '"Alice"')
@@ -287,10 +269,6 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" || !holding.CompareAndSwap(false, true) {
 			return false
 		}
-		// net/http watches a request's connection for its client's close only once the request's
-		// body has been read to its end, so the stand-in reads the send's body before it holds the
-		// send: a send Dispatch then gives up ends r.Context(). The fake reads the body again once
-		// the send is released.
 		data, err := io.ReadAll(r.Body)
 		if err != nil {
 			t.Errorf("read the held send: %v", err)
@@ -301,15 +279,12 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 		case <-release:
 			return false
 		case <-r.Context().Done():
-			// Dispatch gave the send up: the listener never answers it.
 			close(cut)
 			return true
 		}
 	})
 	lifetime, shutDown := context.WithCancel(t.Context())
 	defer shutDown()
-	// The server's clock is held, so the listener client's window on the held send never ends: the
-	// send answers only once the test releases it, however long the steps before that take.
 	handler, database, _ := newTestServer(t, testServerOptions{
 		envoyURL: listener.URL, lifetime: lifetime, clock: clocktest.Held(),
 	})
@@ -321,9 +296,6 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- send() }()
 	testwait.Receive(t, "the send to reach the listener", held)
-	// The deploy's signal, while the listener holds the send. A send cut off by it ends its
-	// listener request at once; once the listener has heard nothing of that for half a second, it
-	// answers the send the drain waits for.
 	shutDown()
 	testwait.Quiet(t, "the listener's report that Dispatch gave up the held send", cut, 500*time.Millisecond,
 		"a send the signal cut off ends at the listener only when Dispatch's HTTP client closes the "+
@@ -402,8 +374,6 @@ func TestConcurrentSendsUnderOneKeyMakeOneMessage(t *testing.T) {
 			responses <- postAgentMessageKeyed(t, handler, "s1", map[string]any{"body": "Status?", "delivery": "btw"}, "alice", "race")
 		}()
 	}
-	// Sixteen connections, less the holder's: every request that got one waits at the insert, and
-	// the last waits for a connection.
 	waitForDatabaseLocks(t, holder, senders-1)
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("release the key table: %v", err)
@@ -449,8 +419,6 @@ func TestConcurrentSendsUnderOneKeyMakeOneMessage(t *testing.T) {
 func TestAClientAbortMidSendStillDeliversOnce(t *testing.T) {
 	t.Parallel()
 	listener, sends, sending, releaseSend := holdFirstAgentDelivery(t)
-	// The server's clock is held, so the listener client's window on the held send never ends: the
-	// send answers only once the test releases it, after the page has given up.
 	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 
 	input := map[string]any{"body": "Deploy now.", "delivery": "steer"}
@@ -615,10 +583,6 @@ func TestARetryIsAnsweredWhileTheListenerIsDown(t *testing.T) {
 	t.Parallel()
 	var down atomic.Bool
 	var asked atomic.Int32
-	// The retry of the undelivered send meets the outage and waits out the listener take-over
-	// before it settles. The server runs on a fake clock the test moves through each backoff of
-	// that take-over while the retry runs (answerWhileCallsAreHeld), and the stand-in counts every
-	// call it serves during the outage, so no move cuts one short.
 	clock := clocktest.New(time.Now())
 	calls := &listenerCalls{}
 	calls.on(clock)
@@ -679,7 +643,6 @@ func TestASendThatLostItsKeyCommitsNothing(t *testing.T) {
 		request: jsonRequest(t, http.MethodPost, "/api/v1/agents/s1/messages",
 			map[string]any{"body": "Status?", "delivery": "btw"}, map[string]string{"session_id": "s1"}),
 	})
-	// The repeat past the lease took the key over: the slow holder still holds attempt 1.
 	if _, err := database.Pool.Exec(context.Background(), `update request_keys set attempt = 2`); err != nil {
 		t.Fatalf("take the key over: %v", err)
 	}

@@ -45,7 +45,6 @@ type Finding struct {
 //go:embed rules.json
 var rulesJSON []byte
 
-// ruleData is rules.json: ste-lint's word lists, each a Python regular expression fragment.
 type ruleData struct {
 	MaxWords               int        `json:"max_words"`
 	PhrasalVerbs           []string   `json:"phrasal_verbs"`
@@ -55,10 +54,8 @@ type ruleData struct {
 	SynonymGroups          [][]string `json:"synonym_groups"`
 }
 
-// spaceClass is Python's whitespace as a character class of a Go pattern.
 const spaceClass = `[\t\n\v\f\r \x{85}\x{a0}\x{1c}-\x{1f}\p{Z}]`
 
-// wordClass is Python's \w for str patterns: a letter, a number or "_".
 const wordClass = `[\p{L}\p{N}_]`
 
 var (
@@ -73,13 +70,10 @@ type compiled struct {
 	phrasal        *regexp.Regexp
 	marketing      *regexp.Regexp
 	nominalization *regexp.Regexp
-	// synonyms holds, for each group, one pattern per member: the member and its inflections.
-	synonyms [][]*regexp.Regexp
-	// members is the word of each member of each group, as rules.json writes it, first the bit of
-	// the first member of each group in Verbs, and groups the bits of all members of each group.
-	members [][]string
-	first   []int
-	groups  []Verbs
+	synonyms       [][]*regexp.Regexp
+	members        [][]string
+	first          []int
+	groups         []Verbs
 }
 
 // Verbs is the members of ste-lint's synonym groups that a text uses, one bit for each member of
@@ -131,8 +125,6 @@ func verbCount(groups [][]string) int {
 	return count
 }
 
-// pythonFold writes each "i" of a pattern outside a character class as a class that also holds
-// the two letters that Python's re.IGNORECASE matches to it and Go's (?i) does not.
 func pythonFold(pattern string) string {
 	var out strings.Builder
 	inClass := false
@@ -157,38 +149,28 @@ func pythonFold(pattern string) string {
 	return out.String()
 }
 
-// isSpace is Python's str.isspace for one character.
 func isSpace(r rune) bool {
 	return unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f
 }
 
-// spacePattern matches one character of spaceClass, for the test that holds it to isSpace.
 func spacePattern() *regexp.Regexp {
 	return regexp.MustCompile("^" + spaceClass + "$")
 }
 
-// isWord is Python's \w for one character of a str.
 func isWord(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsNumber(r) || r == '_'
 }
 
-// strip is Python's str.strip with no argument: s without the white space that ste-lint reads
-// (isSpace) at its two ends.
 func strip(s string) string {
 	return strings.TrimFunc(s, isSpace)
 }
 
-// fields is Python's str.split with no argument.
 func fields(s string) []string {
 	return strings.FieldsFunc(s, isSpace)
 }
 
-// runes is the number of characters of s, which is how Python counts a string's length and
-// indexes it. It is the one count of characters of the port, and a variable, so a test can count
-// the characters that Lint counts (TestEachRuleThatWalksMatchesCountsEachCharacterOfALineOnce).
 var runes = utf8.RuneCountInString
 
-// lineBreak reports whether Python's str.splitlines ends a line at r.
 func lineBreak(r rune) bool {
 	switch r {
 	case '\n', '\r', '\v', '\f', '\x1c', '\x1d', '\x1e', '\u0085', '\u2028', '\u2029':
@@ -197,8 +179,6 @@ func lineBreak(r rune) bool {
 	return false
 }
 
-// splitLines is Python's str.splitlines: no line ending is kept, "\r\n" is one ending, and a
-// last ending makes no empty last line. starts is the byte of text where each line starts.
 func splitLines(text string) (lines []string, starts []int) {
 	start := 0
 	for index := 0; index < len(text); {
@@ -220,7 +200,6 @@ func splitLines(text string) (lines []string, starts []int) {
 	return lines, starts
 }
 
-// wordBoundary is Python's \b at byte offset at of s.
 func wordBoundary(s string, at int) bool {
 	before, after := false, false
 	if at > 0 {
@@ -234,12 +213,6 @@ func wordBoundary(s string, at int) bool {
 	return before != after
 }
 
-// boundedMatches is Python's finditer of `\b(?:pattern)\b` over line, as byte spans: the
-// leftmost match of pattern, kept when a word boundary stands on each side of it, and the search
-// goes on one character later when not. Each pattern here has one end for each start (its
-// alternatives differ in their text, and an optional suffix is made of word characters), so the
-// match RE2 prefers at a start is the one that Python's backtracking would keep there. With first
-// it stops at the first kept match, as Python's search does.
 func boundedMatches(pattern *regexp.Regexp, line string, first bool) [][2]int {
 	var spans [][2]int
 	for at := 0; at < len(line); {
@@ -262,8 +235,6 @@ func boundedMatches(pattern *regexp.Regexp, line string, first bool) [][2]int {
 	return spans
 }
 
-// sentencePieces is Python's re.split(r"(?<=[.!?])\s+", line): the line split at each run of
-// whitespace that follows ".", "!" or "?".
 func sentencePieces(line string) []string {
 	var pieces []string
 	start := 0
@@ -288,10 +259,6 @@ func sentencePieces(line string) []string {
 	return append(pieces, line[start:])
 }
 
-// segment is a piece of a line that ste-lint lints on its own: the whole line, or one cell of a
-// markdown table row. column is where it starts in the line, in characters, and start where it
-// starts in bytes: in its line, and in the text once eachSegment visits it. cuts is each span of
-// text, in bytes, that inline code takes, which the text that the rules lint leaves out.
 type segment struct {
 	text   string
 	column int
@@ -299,8 +266,6 @@ type segment struct {
 	cuts   [][]int
 }
 
-// splitTableRow is ste-lint's _split_table_row: the trimmed cells of a row and their columns, or
-// false for a line that is no table row (it holds no "|" that separates two cells).
 func splitTableRow(line string) ([]segment, bool) {
 	leftTrimmed := strings.TrimLeftFunc(line, isSpace)
 	leftByte, right := len(line)-len(leftTrimmed), len(strings.TrimRightFunc(line, isSpace))
@@ -341,8 +306,6 @@ func splitTableRow(line string) ([]segment, bool) {
 	return cells, true
 }
 
-// tableCells is ste-lint's _markdown_table_cells: for each line of a table, by index, the cells
-// that are linted in place of the line. A separator row maps to no cell.
 func tableCells(lines []string) map[int][]segment {
 	cells := map[int][]segment{}
 	for index := 1; index < len(lines); {
@@ -440,10 +403,6 @@ func blank(b []byte) {
 	}
 }
 
-// eachSegment visits the text that ste-lint's line loop lints, in its order: each segment of
-// each line, with its inline code removed (from.cuts), outside a code fence where fences is set,
-// as ste-lint reads a document. line is the 1-based line number, and starts the byte where each
-// line starts in the text (splitLines), so from.start is where the segment starts in the text.
 func eachSegment(lines []string, starts []int, fences bool, visit func(line int, from segment, text string)) {
 	tables := tableCells(lines)
 	inFence := false
@@ -467,8 +426,6 @@ func eachSegment(lines []string, starts []int, fences bool, visit func(line int,
 	}
 }
 
-// withoutCuts is text without the spans that cuts names, in order: the text that a rule lints,
-// as Python's re.sub of inline code with "" writes it.
 func withoutCuts(text string, cuts [][]int) string {
 	if len(cuts) == 0 {
 		return text
@@ -497,9 +454,6 @@ func Words(text string) [][]Word {
 	lines, starts := splitLines(text)
 	eachSegment(lines, starts, false, func(_ int, from segment, kept string) {
 		var words []Word
-		// cut is the next cut of from.cuts, and removed the bytes of the cuts before it: a byte
-		// of kept stands at from.start, its offset and removed, and the words go in the order of
-		// the text, so the cuts are read once.
 		cut, removed := 0, 0
 		at := func(offset int) int {
 			for cut < len(from.cuts) && from.cuts[cut][0] <= offset+removed {
@@ -528,16 +482,11 @@ func Words(text string) [][]Word {
 	return pieces
 }
 
-// located is a finding with the line and column that ste-lint orders findings by.
 type located struct {
 	line, column int
 	Finding
 }
 
-// columns is the column ste-lint gives a byte offset of a segment's text: the 1-based character
-// index in the segment's line. It counts the characters from the offset it last answered, so a
-// walk over offsets in increasing order counts each character of the text once, and an offset
-// before the last one counts again from the segment's start.
 type columns struct {
 	text           string
 	start          int
@@ -633,10 +582,6 @@ type hit struct {
 	Match                       string
 }
 
-// less reports whether h comes before other in ste-lint's order of the first places of the
-// members of a synonym group, the order whose first member gives no finding of the rule
-// synonym-rotation: by line, then column, then words, as Python orders its (line, column, match)
-// tuples. LintVerbs orders the places of one text by it.
 func (h hit) less(other hit) bool {
 	if h.Line != other.Line {
 		return h.Line < other.Line
@@ -732,8 +677,6 @@ func (v Verbs) Words() [][]string {
 	return words
 }
 
-// conjunctionEnd is ste-lint's CONJUNCTION_END, `\b(?:and|or)\s*$` with IGNORECASE, searched in
-// s: the character index where the closing "and" or "or" starts, or -1.
 func conjunctionEnd(s string) int {
 	trimmed := strings.TrimRightFunc(s, isSpace)
 	for _, word := range []string{"and", "or"} {
@@ -749,8 +692,6 @@ func conjunctionEnd(s string) int {
 	return -1
 }
 
-// asciiOnly is s when it holds ASCII alone, and "" otherwise, so no non-ASCII letter folds to
-// one of the conjunction's letters: Python's IGNORECASE folds none to them.
 func asciiOnly(s string) string {
 	for index := range len(s) {
 		if s[index] >= utf8.RuneSelf {
@@ -775,9 +716,6 @@ type itemLine struct {
 	text  string
 }
 
-// danglingConjunctions is ste-lint's _dangling_conjunction_findings: a list item, outside a code
-// fence where fences is set, whose last line with text ends in "and" or "or", inline code read as
-// a neutral word.
 func danglingConjunctions(lines []string, fences bool) []located {
 	var found []located
 	inFence := false

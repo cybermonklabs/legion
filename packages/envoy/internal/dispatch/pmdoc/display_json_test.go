@@ -54,7 +54,6 @@ func TestTheDisplayCacheHoldsItsBound(t *testing.T) {
 	if _, held := cache.Get(first); !held {
 		t.Fatalf("the first tree left while the cache still had room")
 	}
-	// Reading the first put the second at the back, so the third evicts it.
 	cache.Put(third, make(json.RawMessage, 32))
 	if _, held := cache.Get(second); held {
 		t.Errorf("the least recently read tree stayed")
@@ -218,15 +217,12 @@ func TestDisplaySnippetJSONReadsTheBalancedSnippet(t *testing.T) {
 	}
 }
 
-// snippetRun is one text node of a snippet tree's first paragraph: its text, the href of its link
-// mark where it has one, and whether it carries DisplayHighlightMark.
 type snippetRun struct {
 	text        string
 	href        string
 	highlighted bool
 }
 
-// snippetRuns decodes a one-paragraph snippet tree into its runs.
 func snippetRuns(t *testing.T, tree []byte) []snippetRun {
 	t.Helper()
 	var root struct {
@@ -391,8 +387,6 @@ func TestASnippetMarksAMatchInsideHTML(t *testing.T) {
 	}
 }
 
-// readHTMLSnippet is what a reader sees in a snippet tree: every text node's text and every html
-// node's value in document order, and the text of each node carrying DisplayHighlightMark.
 func readHTMLSnippet(t *testing.T, tree []byte) (string, []string) {
 	t.Helper()
 	type node struct {

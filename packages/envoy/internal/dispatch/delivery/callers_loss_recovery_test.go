@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// takeOverLossRig is the delivery intake of a row of
-// TestATakeOverReadLostWithItsConnectionEndsTheAttemptAndTheNextAttemptBinds, on a client that
-// connects through a hold (testnats.ReplyHold), so the row can lose the reply of one of the
-// take-over's reads with its connection, and the lines its intake writes.
 type takeOverLossRig struct {
 	hold *testnats.ReplyHold
 	conn *natsgo.Conn
@@ -48,11 +44,6 @@ func newTakeOverLossRig(t *testing.T) *takeOverLossRig {
 	return &takeOverLossRig{hold: hold, conn: client.Connection(), d: d, logs: logs}
 }
 
-// lose holds the replies to the requests whose subject starts with prefix, runs step, waits until
-// the hold has withheld its reply, cuts the connection, and waits for step to return, which it must
-// while the hold still refuses every reconnect: a step that waited for the reconnect never returns,
-// and the row gives up. It then restores the hold and waits for the client to reconnect, for the
-// attempt after it.
 func (r *takeOverLossRig) lose(t *testing.T, prefix string, step func()) {
 	t.Helper()
 	held := r.hold.Hold(prefix)
@@ -79,8 +70,6 @@ func (r *takeOverLossRig) lose(t *testing.T, prefix string, step func()) {
 	})
 }
 
-// loggedError is the error of the first line the intake wrote with msg, and false when it wrote
-// none.
 func (r *takeOverLossRig) loggedError(msg string) (string, bool) {
 	for _, record := range r.logs() {
 		if record["msg"] == msg {
@@ -90,8 +79,6 @@ func (r *takeOverLossRig) loggedError(msg string) (string, bool) {
 	return "", false
 }
 
-// bound requires the intake to deliver from its durable: the attempt after the lost read took it
-// over.
 func (r *takeOverLossRig) bound(t *testing.T) {
 	t.Helper()
 	if r.d.subject == "" {

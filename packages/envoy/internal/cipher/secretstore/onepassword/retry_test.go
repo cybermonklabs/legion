@@ -104,8 +104,6 @@ func TestSlowListFailuresDoNotSkipTheNextReloadTick(t *testing.T) {
 			if err != nil || len(ls) != 1 || client.calls != failures+1 {
 				t.Fatalf("next five-minute tick: %d items, %v, %d calls; want 1 item and call %d", len(ls), err, client.calls, failures+1)
 			}
-			// Recovery resets the consecutive-failure delay: another isolated failure
-			// must be retried after a minute, not after the previous capped interval.
 			client.left = 1
 			tick = tick.Add(5 * time.Minute)
 			at.Set(tick)
@@ -179,8 +177,6 @@ func TestReloadJitterDoesNotSkipTheNextRetry(t *testing.T) {
 			t.Errorf("tick %d made %d calls, want %d", tick+1, client.calls, tick+1)
 		}
 	}
-	// Only a reload may use the timing margin. An expired value read just
-	// before the next tick must keep the full five-minute backoff.
 	clock.Set(start.Add(time.Duration(len(offsets))*5*time.Minute - time.Second))
 	before := client.calls
 	if _, err := s.Read(ctx, onepassword.Source(testVault, "a-key"), secretstore.ReadOptions{}); err == nil {

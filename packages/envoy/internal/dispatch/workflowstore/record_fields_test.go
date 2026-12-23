@@ -60,7 +60,6 @@ func TestEveryNameARecordWriteChangesIsAFieldOfItsRecord(t *testing.T) {
 	}
 }
 
-// requireEveryFieldStated fails t unless each field of the writes' type is set in one of them.
 func requireEveryFieldStated(t *testing.T, writes []any) {
 	t.Helper()
 	of := reflect.TypeOf(writes[0])
@@ -71,10 +70,6 @@ func requireEveryFieldStated(t *testing.T, writes []any) {
 	}
 }
 
-// requireRecordFields fails t unless RecordFields of stated is exactly the stated names, in their
-// order, but project, which only the node holds, and each of them is the JSON name of a field of
-// record. So a RecordFields that drops a field a write set, or keeps none, fails as surely as one
-// that keeps a name no field of the record has.
 func requireRecordFields(t *testing.T, name string, record reflect.Type, stated []attribute) {
 	t.Helper()
 	fields := []string{}

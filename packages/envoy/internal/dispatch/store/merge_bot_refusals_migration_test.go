@@ -6,8 +6,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// mergeBotRefusalsVersion is the migration that gives each row of the merge journal its refusal's
-// kind, when the bot refused it and when its failure went out.
 const mergeBotRefusalsVersion = 20261221010251
 
 // The migration reads the kind of each row an earlier release refused from the words that release

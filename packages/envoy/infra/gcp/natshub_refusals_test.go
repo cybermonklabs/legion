@@ -487,8 +487,6 @@ func TestNatsHubTakesGitHubWebhookBesideAListenerMachineIdAlone(t *testing.T) {
 	})
 }
 
-// renderedPublish returns the publish rules of the user whose public key is nkey, read from its
-// line of the rendered authorization as the server reads them.
 func renderedPublish(t *testing.T, conf, nkey string) core.Rules {
 	t.Helper()
 	for _, line := range strings.Split(conf, "\n") {
@@ -502,8 +500,6 @@ func renderedPublish(t *testing.T, conf, nkey string) core.Rules {
 	return core.Rules{}
 }
 
-// requireMachineIDRefusal resolves args, requiring exactly want as the refusal and the
-// core.InputError naming input.
 func requireMachineIDRefusal(t *testing.T, args *gcp.NatsHubArgs, input, want string) {
 	t.Helper()
 	err := gcp.ResolveNatsHub(args)
@@ -561,7 +557,6 @@ func TestNatsHubRefusesASeedInAnyPlainInput(t *testing.T) {
 		{"a seed in the Tailscale image", "tailscaleImage", "tailscaleImage", func(a *gcp.NatsHubArgs) {
 			a.TailscaleImage = "example.invalid/" + seed + digest
 		}},
-		// A user's machine id keeps its index, as core.CheckMachineID's refusal of it does.
 		{"a seed inside a machine id", "users[0].machineId", "users[0].machineId", func(a *gcp.NatsHubArgs) {
 			a.Users[0].MachineID = pulumi.StringRef(inside)
 		}},
@@ -571,7 +566,6 @@ func TestNatsHubRefusesASeedInAnyPlainInput(t *testing.T) {
 		{"a seed inside a listener machine id", "users[3].listenerMachineId", "users[3].listenerMachineId", func(a *gcp.NatsHubArgs) {
 			a.Users[3].ListenerMachineID = pulumi.StringRef(inside)
 		}},
-		// The callout's fields are named by the hub's own path, never core's callout.issuer.
 		{"a seed as the callout's issuer", "authCallout.issuer", "authCallout.issuer", func(a *gcp.NatsHubArgs) {
 			a.AuthCallout = authCallout()
 			a.AuthCallout.Issuer = seed
@@ -584,8 +578,6 @@ func TestNatsHubRefusesASeedInAnyPlainInput(t *testing.T) {
 			a.AuthCallout = authCallout()
 			a.AuthCallout.ServiceUser = splitSeed(lower, "-")
 		}},
-		// A reader or a decoder takes a seed in lowercase, or split by '.', '-', '_' or whitespace, as
-		// the seed.
 		{"a lowercase seed as the hostname", "hostname", "hostname", func(a *gcp.NatsHubArgs) { a.Hostname = lower }},
 		{"a hostname split by a hyphen", "hostname", "hostname", func(a *gcp.NatsHubArgs) { a.Hostname = splitSeed(lower, "-") }},
 		{"a lowercase seed in a tag", "tags[0]", "tags", func(a *gcp.NatsHubArgs) { a.Tags = []string{"tag:" + lower} }},
@@ -654,7 +646,6 @@ func TestNatsHubPassesOnCoresSeedRefusalOfUsers(t *testing.T) {
 		{"a subscribe allow entry split across subject tokens", func(a *gcp.NatsHubArgs) {
 			a.Users[1].Permissions.Subscribe.Allow = []string{"notifications." + splitSeed(seed, ".")}
 		}, `users[1] "example-operator": subscribe.allow[0] holds an nkey seed (not echoed)`, "users"},
-		// The hub's own refusals of a user come first, and name it by its index alone.
 		{"a seed as the name of a user with no nkey", func(a *gcp.NatsHubArgs) {
 			a.Users[1].Name, a.Users[1].NKey = seed, ""
 		}, "users[1]: nkey is required", "users"},
@@ -752,7 +743,6 @@ func TestNatsHubRefusesASeedInTheComponentName(t *testing.T) {
 	}
 }
 
-// percentEncoded spells every byte of text as %XX.
 func percentEncoded(text string) string {
 	var b strings.Builder
 	for i := range len(text) {
@@ -761,11 +751,8 @@ func percentEncoded(text string) string {
 	return b.String()
 }
 
-// splitSeed is seed with sep between its halves.
 func splitSeed(seed, sep string) string { return seed[:len(seed)/2] + sep + seed[len(seed)/2:] }
 
-// resolverRefusal is one invalid input: edit makes it of exampleArgs, and the resolver refuses it
-// as a core.InputError naming input, its message holding each of err.
 type resolverRefusal struct {
 	name  string
 	input string
@@ -773,9 +760,6 @@ type resolverRefusal struct {
 	err   []string
 }
 
-// requireResolverRefusals runs each case through the resolver, which must refuse it as a
-// core.InputError naming the case's input, naming each of its err and never quoting the tailnet
-// auth key.
 func requireResolverRefusals(t *testing.T, cases []resolverRefusal) {
 	t.Helper()
 	for _, c := range cases {
@@ -793,15 +777,11 @@ func requireResolverRefusals(t *testing.T, cases []resolverRefusal) {
 	}
 }
 
-// seedRefusal is one plain input holding seed: edit puts it there, path is where the refusal's
-// message says the seed is, and input is the input its core.InputError names.
 type seedRefusal struct {
 	name, path, input string
 	edit              func(*gcp.NatsHubArgs)
 }
 
-// requireSeedRefusals runs each row through the resolver, which must refuse it as a
-// core.InputError naming the row's input, the message naming its path and never quoting the seed.
 func requireSeedRefusals(t *testing.T, seed string, rows []seedRefusal) {
 	t.Helper()
 	for _, row := range rows {

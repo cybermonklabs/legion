@@ -6,10 +6,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
-// testSigningKey is the one-key set the package's people stores seal under.
 func testSigningKey() auth.SigningKeys { return auth.SingleSigningKey("signing-key") }
 
-// signingKeys is auth.ParseSigningKeys for a setting the test knows is valid.
 func signingKeys(t *testing.T, setting string) auth.SigningKeys {
 	t.Helper()
 	keys, err := auth.ParseSigningKeys(setting)

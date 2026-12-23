@@ -9,9 +9,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// yjsTreeOf reads the live document of one top-level element that a Yjs peer wrote, with the
-// attributes given and one paragraph or text child holding "Title". The server reads every room
-// it settles this way, and a peer can write any number into a core attribute.
 func yjsTreeOf(t *testing.T, elementType string, attributes map[string]any) (*Node, error) {
 	t.Helper()
 	doc := crdt.New(crdt.WithClientID(1))
@@ -47,10 +44,9 @@ func TestAHeadingLevelTheEditorCannotHoldNeverReachesTheRenderer(t *testing.T) {
 		t.Run(fmt.Sprint(level), func(t *testing.T) {
 			tree, err := yjsTreeOf(t, "heading", map[string]any{"level": level})
 			if err != nil {
-				return // refused as outside the schema, so never rendered
+				return
 			}
 			if got := HeadingLevel(tree.Children[0]); got < 1 || got > 6 {
-				// Rendering it here would write got "#" characters, which for 2^40 ends this process.
 				t.Fatalf("a Yjs heading level of %v reaches the renderer as level %d; the editor holds 1 to 6", level, got)
 			}
 			markdown, err := Render(tree)
@@ -90,7 +86,7 @@ func TestAnOrderedListStartTheMarkdownCannotCarryRendersAList(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			const firstItemText = 3 // One opening token each for the list, item, and paragraph.
+			const firstItemText = 3
 			marker, ok := MarkerAt(tree, firstItemText)
 			if !ok || marker.Kind != MarkerOrdered {
 				t.Fatalf("a Yjs order of %v: first item marker = %+v, found = %t; want an ordered marker", row.order, marker, ok)

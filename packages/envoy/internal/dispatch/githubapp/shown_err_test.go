@@ -21,20 +21,14 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// shownMost is the longest text ShownBody makes: shownBodyRunes runes of at most utf8.UTFMax bytes
-// each, and `… (<n> bytes)` for the largest n there is.
 var shownMost = shownBodyRunes*utf8.UTFMax + len(fmt.Sprintf("… (%d bytes)", math.MaxInt))
 
-// longTimeout is a timeout whose text passes ShownBody's bound. Its Timeout and Temporary answer
-// true, as net.Error's do for a timeout.
 type longTimeout struct{}
 
 func (longTimeout) Error() string   { return "i/o timeout: " + strings.Repeat("t", 2*shownBodyRunes) }
 func (longTimeout) Timeout() bool   { return true }
 func (longTimeout) Temporary() bool { return true }
 
-// decodeErr is the error json.Unmarshal answers for answer decoded into into. That error must be
-// an E itself, not an error that wraps an E.
 func decodeErr[E error](t *testing.T, answer string, into any) E {
 	t.Helper()
 	err := json.Unmarshal([]byte(answer), into)
@@ -151,9 +145,6 @@ func TestShownErrCutsOnlyAnErrorPastTheBound(t *testing.T) {
 		}
 	})
 
-	// time.Parse reads a valid time and fails on the text after it, with a reason that quotes that
-	// text (Message, `: extra text: "<text>"`). ShownErr cuts the reason as it cuts the value, so
-	// the answer still names the reason (review of cybermonklabs/legion#4373 at a9c02f7a).
 	t.Run("a time parse error of a valid time and extra text past the bound", func(t *testing.T) {
 		extra := strings.Repeat("x", 100_000)
 		value := "2026-11-20T00:00:00Z" + extra
@@ -194,12 +185,6 @@ func TestShownErrCutsOnlyAnErrorPastTheBound(t *testing.T) {
 		}
 	})
 
-	// Package time writes each byte past ASCII as \xNN, four bytes in its quotes for each byte, so
-	// a value of runes of four bytes leaves a parse error past shownErrMost once ShownErr cuts its
-	// fields: about 16,500 bytes for a value that is no time, whose text quotes Value and
-	// ValueElem, and about 8,500 for a valid time with such runes after it, whose text quotes
-	// Value and the reason. ShownErr cuts each whole, with the size of its text with the fields cut,
-	// and the answer still reaches the parse error.
 	t.Run("a time parse error still past shownErrMost once its fields are cut", func(t *testing.T) {
 		runes := strings.Repeat("𝒱", 25_000)
 		for _, row := range []struct{ name, value string }{
@@ -353,21 +338,14 @@ func TestADecodeErrorOfALongValueIsCutToTheBound(t *testing.T) {
 	long := strings.Repeat("v", 100_000)
 	extra := strings.Repeat("x", 100_000)
 	for _, row := range []struct {
-		name string
-		// expiresAt is the expires_at the mint answers, and long is the text of it that the error
-		// must never hold whole.
-		expiresAt, long string
-		// most is the longest the error may be after the client's words, and mostName names it.
-		most     int
-		mostName string
-		// value, valueElem and message are the parse error's fields as the client must cut them.
+		name                      string
+		expiresAt, long           string
+		most                      int
+		mostName                  string
 		value, valueElem, message string
-		// quoted is how many times the error holds expiresAt as ShownBody shows it, in time's
-		// quotes.
-		quoted int
-		// start is the start of long in the error, and words are other texts the error must hold.
-		start string
-		words []string
+		quoted                    int
+		start                     string
+		words                     []string
 	}{{
 		name:      "a value of 100,000 bytes that is no time",
 		expiresAt: long,
@@ -431,7 +409,6 @@ func TestADecodeErrorOfALongValueIsCutToTheBound(t *testing.T) {
 			if want := prefix + decode.Error(); text != want {
 				t.Errorf("the error is %.120q… (%d bytes); want the client's words and the decode error, %.120q… (%d bytes)", text, len(text), want, len(want))
 			}
-			// quoted is expiresAt as ShownBody shows it, in the quotes of package time.
 			quoted := `"` + strings.ReplaceAll(ShownBody(row.expiresAt), "…", `\xe2\x80\xa6`) + `"`
 			if n := strings.Count(text, quoted); n != row.quoted {
 				t.Errorf("the error holds the value as ShownBody shows it (%q, in time's quotes) %d times; want %d", quoted[len(quoted)-40:], n, row.quoted)
@@ -468,8 +445,6 @@ func TestShownErrIsNeverLongerThanShownErrMost(t *testing.T) {
 		},
 	} {
 		typ := reflect.TypeOf(newErr())
-		// long is each field of the type that the test gives 100,000 bytes: every exported string
-		// field and every exported field of type error.
 		var long []reflect.StructField
 		for _, field := range reflect.VisibleFields(typ.Elem()) {
 			if field.IsExported() && (field.Type.Kind() == reflect.String || field.Type == errorType) {
@@ -479,8 +454,6 @@ func TestShownErrIsNeverLongerThanShownErrMost(t *testing.T) {
 		if len(long) == 0 {
 			t.Fatalf("the %s has no exported string or error field; the test needs one", typ)
 		}
-		// sets is each set of fields that one error gets 100,000 bytes in: all of them, then each
-		// alone.
 		sets := [][]reflect.StructField{long}
 		for _, field := range long {
 			sets = append(sets, []reflect.StructField{field})
@@ -569,10 +542,8 @@ func TestABlobErrorShowsTheTreesShaAndPathToABound(t *testing.T) {
 		size            int64
 		status          int
 		answer          string
-		// want is the error's text; {target} stands for the blob's target as ShownBody shows it.
-		want string
-		// is is an error the answer must still reach, nil for none.
-		is error
+		want            string
+		is              error
 	}{{
 		name:   "a status other than 200 for a sha past the bound",
 		sha:    long,
@@ -638,14 +609,10 @@ func TestAStatusErrorShowsItsTargetToABound(t *testing.T) {
 	const failure = `{"message":"Server Error"}`
 	branch := strings.Repeat("枝", 60)
 	for _, row := range []struct {
-		name string
-		// first is the listing's first page, which names target as its next page, and empty where
-		// the row's one request is to target.
-		first string
-		// target is the failed request's target after the client's base.
+		name   string
+		first  string
 		target string
-		// read is the client's read that fails.
-		read func(*Client) error
+		read   func(*Client) error
 	}{{
 		name:   "the deliveries listing's next page",
 		first:  "/app/hook/deliveries?per_page=100",
@@ -713,11 +680,8 @@ func TestANextLinkRefusalShowsTheLinkToABound(t *testing.T) {
 	cursor := strings.Repeat("v", 1_450)
 	for _, row := range []struct {
 		name, link string
-		// want is the refusal's text. {link} stands for the link as ShownBody shows it, quoted
-		// with %q.
-		want string
-		// parse is whether the refusal reaches url.Parse's *url.Error.
-		parse bool
+		want       string
+		parse      bool
 	}{{
 		name: "a link that leaves the API origin",
 		link: "https://collector.example/app/hook/deliveries?per_page=100&cursor=" + cursor,

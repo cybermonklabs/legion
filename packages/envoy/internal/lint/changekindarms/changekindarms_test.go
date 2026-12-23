@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/changekindarms"
 )
 
-// The packages the rule reads: api's classifiers, and delivery's kinds, whose pass reports nothing.
 var packages = []string{
 	"github.com/sjawhar/envoy/internal/dispatch/api",
 	"github.com/sjawhar/envoy/internal/dispatch/delivery",

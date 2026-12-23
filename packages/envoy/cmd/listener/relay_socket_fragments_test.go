@@ -49,9 +49,6 @@ func TestFragmentsHandsItsWriterPiecesOfAtMostOneFragment(t *testing.T) {
 
 var errPieceRefused = errors.New("the writer refused the piece")
 
-// pieceRecorder is a writer that records each piece it is handed, and refuses the refuse-th piece
-// when refuse is set, as gorilla's message writer does once its connection fails: 0 bytes and the
-// error.
 type pieceRecorder struct {
 	sizes  []int
 	data   []byte

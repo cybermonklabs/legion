@@ -34,11 +34,6 @@ func TestARecoveryStoppedMidDialInstallsNothingAndLogsNoError(t *testing.T) {
 	_ = client.Drain(5 * time.Second)
 	relay.open()
 
-	// The abandoned dial connects once the relay lets it through, and connectTrying closes the
-	// connection it made, whose close callback logs a second "connection closed", the first being
-	// the close above; a recovery that installed it instead leaves the client connected. The
-	// recovery Drain stopped has written all it writes once a "recovery cancelled" is logged:
-	// recoveries run one at a time (recover), and each writes that line last.
 	waitFor(t, "the connection the abandoned dial made to be closed or installed, and the stopped recovery to end", func() bool {
 		if client.Connected() {
 			return true
@@ -80,9 +75,6 @@ func TestARecoveryDiallingALostServerEndsAtTheStop(t *testing.T) {
 	testwait.Receive(t, "the recovery to dial", relay.held)
 	client.Close()
 
-	// A recovery that ends at the stop logs its cancellation as it returns, the last line it
-	// writes. One that dials on waits out the held dial's handshake and connectRetryWait and then
-	// dials again, which the relay reports on held before that recovery can log its end.
 	waitFor(t, "the recovery to log its cancellation or an error, or to dial again", func() bool {
 		return len(relay.held) > 0 || logs.errorLine() != "" ||
 			logs.count(name, "envoy nats recovery cancelled") > 0

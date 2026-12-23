@@ -17,16 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// interestStream is the stream interestStreamOfGeneration creates: stamped with generation, at
-// replicas copies, carrying subjects.
 type interestStream struct {
 	generation, replicas int
 	subjects             []string
 }
 
-// interestStreamOfGeneration creates the stream as settings says, publishes one message on each of
-// four non-CI subjects, and switches the stream to interest retention once each durable of
-// durables exists, so those messages are held only by those durables.
 func interestStreamOfGeneration(t *testing.T, js nats.JetStreamContext, settings interestStream, durables ...nats.ConsumerConfig) []uint64 {
 	t.Helper()
 	cfg := *streamCfg
@@ -62,7 +57,6 @@ func interestStreamOfGeneration(t *testing.T, js nats.JetStreamContext, settings
 	return stored
 }
 
-// thisGeneration is a stream this build stamped, at one copy.
 var thisGeneration = interestStream{generation: streamConfigGeneration, replicas: 1, subjects: streamCarriedSubjects}
 
 func requireStored(t *testing.T, js nats.JetStreamContext, stored []uint64) {
@@ -74,10 +68,6 @@ func requireStored(t *testing.T, js nats.JetStreamContext, stored []uint64) {
 	}
 }
 
-// lowerRetentionDurable is a retention durable of the generation before this build's, over the
-// subjects of the messages interestStreamOfGeneration publishes, each of which lies inside one of
-// this build's filters. Its filters are written out here rather than taken from this build's, so a
-// build whose own filters no longer cover them fails the tests that delete it.
 func lowerRetentionDurable() nats.ConsumerConfig {
 	return nats.ConsumerConfig{
 		Durable: fmt.Sprintf("keep-to-max-age-g%d", streamConfigGeneration-1),
@@ -105,8 +95,6 @@ func TestAStartCreatesItsRetentionDurableBeforeItDeletesTheLower(t *testing.T) {
 			settings.replicas = replicas
 			stored := interestStreamOfGeneration(t, js, settings, lowerRetentionDurable())
 			startOnCluster(t, cluster, answered(t, WithReplicas(replicas), withRetentionDurable(), WithInterestRetention(true))...)
-			// docs/testing/a-request-after-a-delete-on-a-cluster.md: the start deleted the lower
-			// durable read below.
 			cluster.AwaitMetaApplied(t)
 			own := fmt.Sprintf("keep-to-max-age-g%d", streamConfigGeneration)
 			if _, err := js.ConsumerInfo(Stream, own); err != nil {
@@ -236,7 +224,6 @@ func TestALowerRetentionDurableMadeAgainIsDeletedAtTheNextStart(t *testing.T) {
 	}
 	requireStored(t, js, stored)
 	startOnCluster(t, cluster, answered(t, withRetentionDurable(), WithInterestRetention(true))...)
-	// docs/testing/a-request-after-a-delete-on-a-cluster.md: the start deleted the durable read below.
 	cluster.AwaitMetaApplied(t)
 	if _, err := js.ConsumerInfo(Stream, lower.Durable); !errors.Is(err, nats.ErrConsumerNotFound) {
 		t.Fatalf("the lower retention durable after the next start: %v; want it deleted", err)
@@ -300,9 +287,6 @@ func TestAnOlderBuildBesideANewerChangesNothingTheNewerHolds(t *testing.T) {
 	requireStored(t, js, stored)
 }
 
-// twoStartsBound is how long each of two concurrent starts of one build may take. A start alone
-// takes about 2 s on a loaded test node; a start that waits for a reply the server never sends
-// waits for its start guard, minutes.
 const twoStartsBound = 15 * time.Second
 
 // Two starts of one build that create the durable together both succeed within twoStartsBound,

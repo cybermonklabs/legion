@@ -1,9 +1,5 @@
 package aws_test
 
-// This file holds the loader's reads of the AWS store that are the AWS store's own: the forms
-// Secrets Manager reports a secret's key in, KMS aliases, ListSecrets pages and filters, and the
-// version stages of a listing.
-
 import (
 	"context"
 	"errors"
@@ -264,7 +260,6 @@ func TestLoadServesASecretOnlyWhileAVersionIsCurrent(t *testing.T) {
 // gives another. Its owner, tier, name and value half is the policy's own
 // (internal/cipher/policy, TestVersionNamesThePolicyNotItsValues).
 func TestVersionNamesThePolicyNotItsListingOrder(t *testing.T) {
-	// Secrets Manager promises no listing order, so these listings come back in the order given.
 	listed := func(entries ...smtypes.SecretListEntry) string {
 		t.Helper()
 		loader, _ := pagedLoader(t, entries...)

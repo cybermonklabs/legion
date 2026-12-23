@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// legionTables are the tables the Legion history fills, beside the two the events' triggers fill
-// from the sessions it gives the log (issue_sessions, session_titles).
 var legionTables = []string{
 	"legion_settings", "legion_observations", "legion_current", "workflow_nodes", "workflow_tuples",
 	"issue_facts", "issue_facts_computed", "issue_filings", "issue_sessions", "session_titles",
@@ -46,9 +44,6 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	// Keep a closed issue, a large and a small page tree, an open non-root, and an
-	// out-of-tree filing. Four blocks include a changed waiting line and a repeated
-	// one. The rest of the database can stay small; none of its counts set that shape.
 	s := newSizes(0.001)
 	s.LegionIssues, s.LegionPageIssues, s.LegionLargeTree = 6, 5, 2
 	s.LegionOpenRows, s.LegionAdmissionBlocks, s.LegionStrayFilings = 3, 4, 1

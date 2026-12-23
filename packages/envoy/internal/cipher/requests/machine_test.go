@@ -227,7 +227,6 @@ func TestCreatePendingWritesTheRecordAndApproveMintsTheGrant(t *testing.T) {
 	if err != nil || dec.GrantID == "" {
 		t.Fatal(err)
 	}
-	// second decision changes nothing
 	if _, err := m.ApplyDecision(ctx, *req.RecordID, false, approver); !errors.Is(err, ErrTerminal) {
 		t.Fatalf("late deny: %v", err)
 	}
@@ -275,8 +274,6 @@ func TestValuesRefusesAGrantWhoseRowWasForged(t *testing.T) {
 	if err != nil || req.RecordID == nil {
 		t.Fatalf("%+v %v", req, err)
 	}
-	// Simulate a database writer other than the broker: a grant row pointing at a request whose
-	// record has never received an approval event.
 	grantID := uuid.NewString()
 	if _, err := m.Store.Pool.Exec(ctx, `insert into grants (id, request_id, enrollment_id, approver, expires_at) values ($1,$2,$3,'sami@example.com', now() + interval '1 hour')`,
 		grantID, req.ID, enr); err != nil {
@@ -524,7 +521,6 @@ func TestCreateServesASecretCreatedAfterTheLastReload(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	fixtureStore(m).Put(policytest.Secret("BRAND_NEW_KEY", fixtureOperator, policy.TierAgent, "v1"))
-	// No Policy.Refresh: the cached Set predates the Put, as production's does for up to 5 minutes.
 	req, err := m.Create(context.Background(), enr, signRequest(t, m, key, "need it", "BRAND_NEW_KEY"), "")
 	if err != nil || req.State != "granted" || req.GrantID == nil {
 		t.Fatalf("Create(BRAND_NEW_KEY) = %+v, %v; want an automatic grant via the miss-path reread", req, err)
@@ -589,7 +585,7 @@ func TestMissRereadsAreBoundedPerEnrollment(t *testing.T) {
 	m, enr, key, _ := newFixture(t)
 	m.MissRereads = &ratelimit.Limit{Every: time.Hour, Burst: 2}
 	count := &secretstoretest.Counting{Store: fixtureStore(m)}
-	loader := policytest.Loader(count, fixtureService) // the fixture's services, as newFixture registers them
+	loader := policytest.Loader(count, fixtureService)
 	loader = policytest.Bind(loader, m.Store)
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
@@ -1066,8 +1062,6 @@ func TestRevokeByApproverIsLimitedToTheApproverOrOperator(t *testing.T) {
 	m, enr, key, operator := newFixture(t)
 	ctx := context.Background()
 
-	// The operator may revoke an automatic grant nobody approved; mallory, neither its approver
-	// nor its operator, may not.
 	automatic, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
 	if err != nil || automatic.GrantID == nil {
 		t.Fatalf("Create(automatic) = %+v, %v", automatic, err)
@@ -1082,8 +1076,6 @@ func TestRevokeByApproverIsLimitedToTheApproverOrOperator(t *testing.T) {
 		t.Fatalf("RevokeByApprover(the operator) = %v", err)
 	}
 
-	// A grant alice approved: alice, its approver though not its operator, may revoke it, and
-	// mallory still may not.
 	pending, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "ALICE_KEY"), "")
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create(pending) = %+v, %v", pending, err)
@@ -1602,7 +1594,6 @@ func TestAGoogleProfileUnderAnotherNameMintsUnderItsSourcesBinding(t *testing.T)
 	fixtureStore(machine).Put(source)
 	machine.Policy = policytest.Roll(t, machine.Policy, fixtureStore(machine), machine.Store,
 		policytest.ProfilesFile(`{"name": "GCP_FLEET_BIGQUERY", "source": "GCP_FLEET", "google": {"scopes": ["bigquery"]}}`), fixtureService)
-	// The account policytest.TypeValue's google-service-account value names.
 	const account = "robot-1@acme-deployment.iam.gserviceaccount.com"
 	iam := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/projects/-/serviceAccounts/"+account+":generateAccessToken" {

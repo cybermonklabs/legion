@@ -156,10 +156,6 @@ func TestAnAppendPastOneStatementLandsInTheOrderOfOne(t *testing.T) {
 	}
 }
 
-// cutAppendsAt has every append of this package cut at rows tuples and nodes a statement
-// (appendCut) until t ends, when it puts back the cut it found. Every append of the package reads
-// that one variable, so the variable must stay out of parallel tests: a test that calls this must
-// not call t.Parallel, nor run beside any test of the package that writes the store.
 func cutAppendsAt(t *testing.T, rows int) {
 	t.Helper()
 	found := appendCut

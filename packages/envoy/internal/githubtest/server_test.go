@@ -11,8 +11,6 @@ import (
 	"testing"
 )
 
-// recordingT is a test whose failures the row reads rather than suffers: Unexpected's
-// verdict on a request is what the rows below prove.
 type recordingT struct {
 	testing.TB
 	mu       sync.Mutex
@@ -33,9 +31,6 @@ func (r *recordingT) read() []string {
 	return append([]string(nil), r.failures...)
 }
 
-// strictFake is a fake GitHub server for which any request is unexpected, as most of
-// Envoy's fakes are for a path they did not plan for. It answers its URL, the verdicts
-// Unexpected gave, and the paths Record saw.
 func strictFake(t *testing.T) (string, *recordingT, func() []string) {
 	t.Helper()
 	verdicts := &recordingT{TB: t}
@@ -56,7 +51,6 @@ func strictFake(t *testing.T) (string, *recordingT, func() []string) {
 	}
 }
 
-// get sends GET address, with the bearer token where token is not "", and answers the status.
 func get(t *testing.T, address, token string) int {
 	t.Helper()
 	request, err := http.NewRequest(http.MethodGet, address, nil)

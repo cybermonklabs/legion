@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// runnerEventStore commits the handler, stream position and event identity together.
 type runnerEventStore interface {
 	ApplyRunnerEvent(ctx context.Context, streamID string, sequence uint64, runID, event string, apply func(context.Context, pgx.Tx) error) (bool, error)
 }
@@ -116,7 +115,6 @@ func TestRunnerEventTransactionDeduplicatesRedeliveryAndRepublish(t *testing.T) 
 	if err != nil || applied {
 		t.Fatalf("event at the stored position applied = %t, %v, want false", applied, err)
 	}
-	// The first message is left unacknowledged, as after a crash after commit.
 	again := fetch()
 	meta, err := again.Metadata()
 	if err != nil || meta.NumDelivered < 2 {
@@ -134,7 +132,6 @@ func TestRunnerEventTransactionDeduplicatesRedeliveryAndRepublish(t *testing.T) 
 	if err := republished.AckSync(); err != nil {
 		t.Fatal(err)
 	}
-	// Losing only the position after the commit still leaves the identity row to stop a repeat.
 	tag, err := pool.Exec(t.Context(), `delete from merge_bot_runner_event_positions`)
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("plant lost position: %v, %v", tag, err)
@@ -149,7 +146,6 @@ func TestRunnerEventTransactionDeduplicatesRedeliveryAndRepublish(t *testing.T) 
 	}
 }
 
-// streamIdentity is the stream's identity (bus.StreamIDMetadataKey).
 func streamIdentity(t *testing.T, js natsgo.JetStreamContext) string {
 	t.Helper()
 	info, err := js.StreamInfo(bus.Stream)
@@ -185,9 +181,6 @@ func newRunnerConsumerRig(t *testing.T) *runnerConsumerRig {
 	return &runnerConsumerRig{pool: pool, conn: conn, js: js, url: url}
 }
 
-// newReconnectingRunnerConsumerRig is a rig on the stream provisioned on urls with s, whose client
-// connects to connect and reconnects without end every 100 ms, as a long-lived Dispatch client does,
-// with JetStream requests that wait 2 s.
 func newReconnectingRunnerConsumerRig(t *testing.T, urls []string, connect string, s testnatsstream.Settings) *runnerConsumerRig {
 	t.Helper()
 	pool := runnerConsumerPool(t)
@@ -204,7 +197,6 @@ func newReconnectingRunnerConsumerRig(t *testing.T, urls []string, connect strin
 	return &runnerConsumerRig{pool: pool, conn: conn, js: js, url: urls[0]}
 }
 
-// runnerConsumerPool is the test's database, with the table the rig's handlers write.
 func runnerConsumerPool(t *testing.T) *store.Pool {
 	t.Helper()
 	requireDatabaseInCI(t)
@@ -243,12 +235,9 @@ func (r *runnerConsumerRig) publish(t *testing.T, kind, run string) *natsgo.PubA
 	return r.publishRunner(t, kind, run, "acme/widgets")
 }
 
-// publishRunner publishes run's kind event of repository under the identity the runner gives it,
-// "<run id>:<kind>".
 func (r *runnerConsumerRig) publishRunner(t *testing.T, kind, run, repository string) *natsgo.PubAck {
 	t.Helper()
 	id := run + ":" + kind
-	// The runner writes push as a JSON number, not as a string.
 	body := []byte(fmt.Sprintf(`{"source_event_id":%q,"run_id":%q,"repository":%q,"staging_id":"stage-a","push":1,"sha":"a","arch":"x86_64","occurred_at":"2026-12-20T08:00:00Z"}`, id, run, repository))
 	return r.publishEnvelope(t, contracts.MergeBotRunSubject("infra", kind), "envoy", id, body)
 }
@@ -293,7 +282,6 @@ func (r *runnerConsumerRig) counts(t *testing.T) (int, int) {
 	return writes, identities
 }
 
-// position is the durable's stored position: its sequence and the identity of its stream.
 func (r *runnerConsumerRig) position(t *testing.T) (int64, string) {
 	t.Helper()
 	var sequence int64
@@ -317,7 +305,6 @@ func (r *runnerConsumerRig) consumerNames(t *testing.T) []string {
 	return names
 }
 
-// run starts c.Run until the test ends, and returns a check that fails the test once Run returned.
 func (r *runnerConsumerRig) run(t *testing.T, c *mergebot.RunnerConsumer) func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -334,8 +321,6 @@ func (r *runnerConsumerRig) run(t *testing.T, c *mergebot.RunnerConsumer) func()
 	}
 }
 
-// awaitPull waits until the durable holds a pull request of the reader, so a change that follows
-// reaches a pull in flight.
 func (r *runnerConsumerRig) awaitPull(t *testing.T, running func()) {
 	t.Helper()
 	testwait.Until(t, "the reader to wait in a pull", func() (string, bool) {
@@ -348,7 +333,6 @@ func (r *runnerConsumerRig) awaitPull(t *testing.T, running func()) {
 	})
 }
 
-// awaitWrites waits up to a minute until the handlers wrote want times, with the reader running.
 func (r *runnerConsumerRig) awaitWrites(t *testing.T, want int, running func()) {
 	t.Helper()
 	testwait.Eventually(t, fmt.Sprintf("%d handler writes", want), func() bool {
@@ -379,7 +363,6 @@ func TestRunnerConsumerRestartsWithoutReplacingDurable(t *testing.T) {
 	if err := first.Apply(t.Context(), msg); err != nil {
 		t.Fatal(err)
 	}
-	// No acknowledgement: this is the crash between the transaction and the ack.
 	if err := first.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -499,7 +482,6 @@ func TestRunnerConsumerTakeoverKeepsDurableAndMessages(t *testing.T) {
 	if _, err := r.js.GetMsg(bus.Stream, ack.Sequence); err != nil {
 		t.Fatalf("takeover removed the runner event: %v", err)
 	}
-	// The control is a real delete and recreate on this test's server, not production's path.
 	if err := r.js.DeleteConsumer(bus.Stream, "merge-bot-runner-events"); err != nil {
 		t.Fatal(err)
 	}
@@ -630,7 +612,6 @@ func TestRunnerConsumerSelectsMixedCaseAndDottedRepositories(t *testing.T) {
 	if writes, identities := r.counts(t); writes != 2 || identities != 2 {
 		t.Fatalf("mixed-case and dotted repositories wrote %d times and %d identities, want 2 each", writes, identities)
 	}
-	// An event of a repository without shadow or runner mode is acknowledged but not applied.
 	r.publishRunner(t, "started", "run-1236", "Other/Repo")
 	if err := c.ReadOne(t.Context()); err != nil {
 		t.Fatalf("acknowledge an unconfigured repository: %v", err)

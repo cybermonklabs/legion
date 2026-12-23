@@ -52,7 +52,6 @@ func TestAnIssueAppendWritesTheNewestEventPairOnTheIssueRow(t *testing.T) {
 	}
 }
 
-// shown is what p points to as a failure prints it, and "null" for nil.
 func shown[T any](p *T) string {
 	if p == nil {
 		return "null"

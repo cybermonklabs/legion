@@ -15,12 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The sessions the plan fixture below is read for, and what each of them is there to say:
-//
-//   - titledPlanSession stamped a title once and has written since, so its newest titled event is
-//     neither its newest event nor its oldest.
-//   - untitledPlanSession never stamped a title, so it has no row and the read answers none.
-//   - unknownPlanSession is a session the events table has never heard of.
 const (
 	titledPlanSession   = "ses_plan_release_sender"
 	untitledPlanSession = "ses_plan_never_titled"
@@ -28,14 +22,8 @@ const (
 	titledPlanName      = "Release sender"
 )
 
-// sessionTitlePlanSessions is what the read is asked for, in the order a caller would pass them.
 var sessionTitlePlanSessions = []string{titledPlanSession, untitledPlanSession, unknownPlanSession}
 
-// newSessionTitlesPlanFixture writes the events the read answers from, through the trigger on
-// events that records each stamped title (migration 20261117100015): a session whose only title
-// is on an older event, a session whose every event carries none, a user actor sharing the titled
-// session's id (no session's title, which the trigger must not record), and a session nobody asks
-// about.
 func newSessionTitlesPlanFixture(t *testing.T) (*store.Pool, context.Context) {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
@@ -86,8 +74,6 @@ func TestTheSessionTitlesReadReadsNoEvents(t *testing.T) {
 		t.Fatalf("the session titles read reads %v, which no index condition keys:\n%s", unkeyed, raw)
 	}
 	indexScanOf(t, plan, raw, "session_titles_pkey")
-	// Every scan carries an index condition (the check above); this holds the primary key's to
-	// its first column, the session.
 	explaintest.NewIndexKeys(pool).RequireIndexKeyed(t, plan, "session_titles_pkey", "the session titles read", explaintest.CondOptional)
 
 	titles, err := ResolveSessionTitles(ctx, pool, sessionTitlePlanSessions)

@@ -45,8 +45,6 @@ func TestEveryRowThatSettlesWhatAPersonSettlesNeedsApprove(t *testing.T) {
 		served[route.Method+" "+route.Pattern] = route
 	}
 	for _, row := range []struct {
-		// name is the /api/v2 route, and state the value of its body's state that needs approve,
-		// empty for a route whose own scopes need it.
 		name, state string
 	}{
 		{"POST /api/v2/artifacts/{id}/reviews", ""},

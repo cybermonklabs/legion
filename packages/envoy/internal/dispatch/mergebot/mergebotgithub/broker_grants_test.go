@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// brokerGrants is the broker's session as LandWrites sees it: each profile's grant carries the
-// placeholder placeholder(profile), and asked keeps each profile asked for, in order.
 type brokerGrants struct {
 	mu    sync.Mutex
 	asked []string

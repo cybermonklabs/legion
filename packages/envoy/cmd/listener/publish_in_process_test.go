@@ -29,20 +29,14 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// sendHoldKey is the request context key of a sendHold.
 type sendHoldKey struct{}
 
-// sendHold is what a test does at each send of one request's stored publish: the request's context
-// carries it, and the rig listener's acknowledgement clock (heldSendClock) calls ended once
-// that send has returned its answer, with the send's number from 1.
 type sendHold struct {
 	clock *clocktest.Fake
 	sends atomic.Int32
 	ended func(n int32)
 }
 
-// heldSendClock uses each timed request's fake for its acknowledgement bounds. It also
-// marks when each send has returned, before the caller can retry.
 type heldSendClock struct{}
 
 func (heldSendClock) WithTimeout(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
@@ -60,22 +54,10 @@ func (heldSendClock) WithTimeout(parent context.Context, timeout time.Duration) 
 	}
 }
 
-// inProcessRig is the listener's send and publish routes over a three-copy stream of a real
-// cluster, with the listener connected to the stream's leader alone, so a test that freezes the
-// members' routes (testnats.Cluster.FreezeRoutes) has the leader take every publish and store none
-// until the thaw: a second publish under the same message id meanwhile is refused as still in
-// process (nats-server's 10158, bus.ErrDuplicateInProcess), as a hub failover leaves a sender's
-// resend. The sessions, the role claims and the role send's delivery configuration are on the
-// package's shared server, so a frozen route holds the stream's publishes and nothing the routes
-// read; the role send forwards through startRoleForward over the cluster's listener. Every
-// message the rig sends is counted under its sender (senderLimit), and the routes' record lines
-// are kept in logs.
 type inProcessRig struct {
 	cluster *testnats.Cluster
 	js      natsgo.JetStreamContext
 	leader  int
-	// watch is a connection to the leader alone, on which a test hears every publish the leader
-	// is handed.
 	watch   *natsgo.Conn
 	harness listenerDeliveryHarness
 	d       *listenerDeps
@@ -83,9 +65,6 @@ type inProcessRig struct {
 	logger  *logging.Logger
 }
 
-// newInProcessRig is a three-member cluster whose stream has three copies, a listener connected to
-// the stream's leader alone, and a watch on that leader. options apply after the rig's own on both
-// of its bus clients, the stream's owner and the leader's listener.
 func newInProcessRig(t *testing.T, options ...bus.ConnectOption) *inProcessRig {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
@@ -136,9 +115,6 @@ func newInProcessRig(t *testing.T, options ...bus.ConnectOption) *inProcessRig {
 	}
 }
 
-// inProcessPath is one listener path that publishes under a message id its request's
-// idempotency_key names: the route it is sent through, the subject its one copy is stored on, the
-// request's body for the key, and whether it is a role send, whose forward carries the id.
 type inProcessPath struct {
 	name    string
 	route   string
@@ -147,7 +123,6 @@ type inProcessPath struct {
 	role    bool
 }
 
-// line is the name of the route's record line.
 func (p inProcessPath) line() string {
 	if p.route == "/v1/messages/send" {
 		return "listener send"
@@ -155,9 +130,6 @@ func (p inProcessPath) line() string {
 	return "listener publish"
 }
 
-// inProcessPaths are the publish route to a team topic and to a topic the stream captures for a
-// source, and the send route to target, a session the rig registers live. The captured topic is
-// Slack's: the route refuses Dispatch's lane and GitHub's lane (publisherLanes).
 func inProcessPaths(target string) []inProcessPath {
 	const team, captured = "notifications.team.in-process", "notifications.slack.legion-test.in_process.message"
 	return []inProcessPath{
@@ -173,8 +145,6 @@ func inProcessPaths(target string) []inProcessPath {
 	}
 }
 
-// roleInProcessPath is the publish route's send to role, whose live holder is holder: its forward
-// is stored on the holder's agent subject.
 func roleInProcessPath(role, holder string) inProcessPath {
 	return inProcessPath{name: "send to a role's live holder", route: "/v1/messages/publish", subject: contracts.LegacyAgentSubject(holder), role: true,
 		body: func(sender, key string) map[string]any {
@@ -182,8 +152,6 @@ func roleInProcessPath(role, holder string) inProcessPath {
 		}}
 }
 
-// requireLeader fails unless the stream's leader is still the member the rig's listener is
-// connected to.
 func (rig *inProcessRig) requireLeader(t *testing.T) {
 	t.Helper()
 	if now := testnats.AwaitStreamCopies(t, rig.js, bus.Stream, 3).Cluster.Leader; now != rig.cluster.Name(rig.leader) {
@@ -191,7 +159,6 @@ func (rig *inProcessRig) requireLeader(t *testing.T) {
 	}
 }
 
-// hear subscribes to subject on the leader, so the test hears each publish the leader is handed.
 func (rig *inProcessRig) hear(t *testing.T, subject string) *natsgo.Subscription {
 	t.Helper()
 	heard, err := rig.watch.SubscribeSync(subject)
@@ -207,8 +174,6 @@ func (rig *inProcessRig) hear(t *testing.T, subject string) *natsgo.Subscription
 	return heard
 }
 
-// awaitHanded waits until the leader has been handed n publishes on heard's subject, and returns
-// them in the order the leader was handed them.
 func awaitHanded(t *testing.T, heard *natsgo.Subscription, n int) []*natsgo.Msg {
 	t.Helper()
 	handed := make([]*natsgo.Msg, 0, n)
@@ -228,8 +193,6 @@ func nextInProcessMessage(t *testing.T, sub *natsgo.Subscription, what string) *
 	return msg
 }
 
-// serve sends body to route, the publish route or the send route, under ctx, and returns its
-// answer.
 func (rig *inProcessRig) serve(ctx context.Context, route, body string) *httptest.ResponseRecorder {
 	handler := publishHandler(rig.d, rig.logger)
 	if route == "/v1/messages/send" {
@@ -242,16 +205,12 @@ func (rig *inProcessRig) serve(ctx context.Context, route, body string) *httptes
 	return recorder
 }
 
-// attempt serves body to route under ctx on a goroutine of its own, and returns where its answer
-// arrives.
 func (rig *inProcessRig) attempt(ctx context.Context, route, body string) <-chan *httptest.ResponseRecorder {
 	answer := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answer <- rig.serve(ctx, route, body) }()
 	return answer
 }
 
-// copies is how many copies the stream holds on subject, failing the test on a read that did not
-// answer.
 func (rig *inProcessRig) copies(t *testing.T, ctx context.Context, subject string) uint64 {
 	t.Helper()
 	info, err := rig.js.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject}, natsgo.Context(ctx))
@@ -261,8 +220,6 @@ func (rig *inProcessRig) copies(t *testing.T, ctx context.Context, subject strin
 	return info.State.Subjects[subject]
 }
 
-// requireOneCopy waits until the stream holds one copy on subject more than before, the count
-// the row read before it sent anything, and fails on any other count.
 func (rig *inProcessRig) requireOneCopy(t *testing.T, ctx context.Context, subject string, before uint64) {
 	t.Helper()
 	testwait.Until(t, "the stream to store the message on "+subject, func() (uint64, bool) {
@@ -274,8 +231,6 @@ func (rig *inProcessRig) requireOneCopy(t *testing.T, ctx context.Context, subje
 	}
 }
 
-// outcomes is each record line route wrote for a request from sender, as "<outcome> charged" or
-// "<outcome> free": charged where the line names the sender, which is a message that cost it one.
 func (rig *inProcessRig) outcomes(path inProcessPath, sender string) []string {
 	var got []string
 	for _, line := range linesIn(rig.logs.String(), path.line(), map[string]any{"source_session": sender}) {
@@ -289,7 +244,6 @@ func (rig *inProcessRig) outcomes(path inProcessPath, sender string) []string {
 	return got
 }
 
-// requireOutcomes fails unless the record lines of sender's requests are want, in any order.
 func (rig *inProcessRig) requireOutcomes(t *testing.T, path inProcessPath, sender string, want ...string) {
 	t.Helper()
 	slices.Sort(want)
@@ -298,7 +252,6 @@ func (rig *inProcessRig) requireOutcomes(t *testing.T, path inProcessPath, sende
 	}
 }
 
-// forwardAttempts is the attempts of each role send delivery line for the dedupe key key.
 func (rig *inProcessRig) forwardAttempts(key string) []float64 {
 	var attempts []float64
 	for _, line := range linesIn(rig.harness.logs.String(), "listener publish role send", map[string]any{"dedupe_key": bus.PublishDedupePrefix + key}) {
@@ -400,9 +353,6 @@ func TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *
 	var forwards atomic.Int32
 	forward := rig.d.delivery.forwardRole
 	clk := clocktest.New(time.Unix(0, 0))
-	// Each send's wait for the stream's reply ends with the forward's window, which
-	// startRoleForward arms on clk, so only the test's move of clk below ends it; the window is
-	// the fake's, and no verdict depends on a wall-clock duration.
 	const window = time.Hour
 	deadline := clk.Now().Add(window)
 	firstForwardOnClock := startRoleForward(rig.d.client, clk)
@@ -457,11 +407,6 @@ func TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *
 	}
 }
 
-// inProcessBudget is the request deadline a request whose budget ends in process is sent under.
-// The route's budget is the earlier of its own (sendRequestBudget, publishDeliveryWindow for a role
-// send) and the request's, so this ends it early, inside the members' election timeout: a freeze
-// that outlasted it would let a follower take the stream over and drop the leader's uncommitted
-// publish.
 const inProcessBudget = time.Second
 
 // A request whose budget ends while the stream still refuses its publish as in process under an
@@ -526,8 +471,6 @@ func TestAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMa
 			thaw := rig.cluster.FreezeRoutes(t)
 			t.Cleanup(thaw)
 
-			// Role forwards still use the wall clock inside the bus, not the acknowledgement
-			// clock used by PublishStoredAck. Keep that row on the real forward path.
 			newAttemptClock := func(hold *sendHold) (context.Context, context.CancelFunc, func()) {
 				if row.path.role {
 					ctx, cancel := context.WithTimeout(t.Context(), inProcessBudget)
@@ -560,9 +503,6 @@ func TestAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMa
 			expireEarlier()
 			earlier := testwait.Receive(t, "the earlier attempt to answer without an acknowledgement", first)
 			thaw()
-			// The earlier attempt's publish, a role forward or a topic publish alike, went out and
-			// was never acknowledged, so the stream may hold it: the 503 maybe_stored, never a 504
-			// that would tell its sender nothing was stored.
 			earlierStatus, earlierOutcome := http.StatusServiceUnavailable, outcomeBusUnavailable
 			if earlier.Code != earlierStatus {
 				t.Errorf("the earlier attempt was answered %d %s, want %d", earlier.Code, strings.TrimSpace(earlier.Body.String()), earlierStatus)
@@ -673,10 +613,6 @@ func TestAHandoffResendWhoseEarlierAttemptIsStillInProcessIsAnsweredDuplicate(t 
 	rig.requireOneCopy(t, ctx, subject, before)
 }
 
-// stoppedAgentHandoff is a hand-off over the rig's listener for handoffAgent, a stopped
-// implementer of the project infra, which says it answers. The registries are on the package's
-// shared server, as the rig's other reads are, so a frozen route holds the hand-off's publish over
-// the rig's listener and none of its reads.
 func (rig *inProcessRig) stoppedAgentHandoff(t *testing.T) *legionHandoff {
 	t.Helper()
 	agents, err := legionagents.Open(t.Context(), rig.harness.client.Conn, legionagents.WithReplicas(1))
@@ -718,8 +654,6 @@ func TestTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillInProcess(t 
 	subject := listenerwire.LegionHandoffSubject("infra", handoffAgent)
 	item := envelopeFor(contracts.LegacyAgentSubject(handoffAgent), "agent."+handoffAgent+"."+id.New(), "agent")
 
-	// The message the give-up finalizes: one bound to a subscription, with a reply subject the
-	// test reads, so its NAK is heard where a durable message's would reach the server.
 	conn := rig.harness.client.Conn
 	nakInbox := natsgo.NewInbox()
 	naks, err := conn.SubscribeSync(nakInbox)
@@ -757,8 +691,6 @@ func TestTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillInProcess(t 
 		answered <- offered
 	}()
 	defer fake.Set(deadline)
-	// The give-up's retry is a marker after its first refusal. It must retry while
-	// the fake still stands at the start of the window.
 	testwait.Until(t, fmt.Sprintf("the give-up window armed for %v and the leader to receive its first publish and retry", deadline), func() (string, bool) {
 		select {
 		case <-answered:

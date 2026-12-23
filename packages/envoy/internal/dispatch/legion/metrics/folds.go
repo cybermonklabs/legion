@@ -8,36 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 )
 
-// The six Legion evals (dispatch://INFRA-2916, R6 and R12) are each one rule split in two, as
-// every delivery and CI number is (measures/parts.go): a day builder (the functions named
-// <Measure>Day) turns the facts of the issues that finished on one UTC day, and the filings of
-// that day, into the day's parts, and one exported fold (the functions named Fold<Measure>) turns
-// any set of those parts into the answer, reading no database. No route reads them yet: a later
-// slice of cybermonklabs/legion#3976 stores the parts as day rows and folds a window's rows with
-// these folds.
-//
-// A part folds the per-issue values IssueFacts holds (factsOf), which dispatch://INFRA-5577
-// stores as one row an issue: each finished issue's work time, its part of each of its bars (the
-// seven, and one for each role the deployment defines whose step it worked), its idle hours in
-// each role, its slot wait, its rework row and its children. A filing is an IssueFiling, which
-// that slice stores as rows too.
-//
-// Every series is stored in three cuts (R6, D5), which CutSeries names: every issue
-// (`<series>`), the roots of their trees (`<series>:roots`, an issue whose tree root is itself)
-// and the rest (`<series>:children`). A filing is cut by the filed issue's tree. The splitting
-// eval's root figures (RootFigures) count roots alone whatever the cut, as metric 4 counts them:
-// their `:roots` cut is their all cut, and their `:children` cut holds no issue, so SplittingDay
-// builds no part of it and a fold of it reads no data.
-//
-// A sample series holds one value per finished issue of the day: its work time, its hours on a
-// bar (zero on a bar no hour of it fell on), its idle hours in a role, its slot wait, its review
-// rounds, its hours after its first review, or a finished root's work time. Its fold merges the
-// parts' sample lists and reads measures.SortedSamples.Quantile over the merge, never the mean of
-// the days' quantiles. A count is a sum, and a share is the summed numerator over the summed
-// denominator. Every number a fold answers is rounded to four decimals (round). A set that holds
-// no part of a fold's series reads no value (nil), never 0; a part built for a cut no issue of the
-// day is in is a zero part, and reads as zero counts and no quantile.
-
 // The series of the six Legion evals before their cut (CutSeries). legion-phase-time's series
 // are its bars' roles: the seven bars' (architect, planner, implementer, tester, reviewer, merger
 // and no_role), and the role of each step of a role the deployment defines that a finished issue
@@ -127,7 +97,6 @@ func InCut(cut Scope, root bool) bool {
 	return true
 }
 
-// perIssue is one sample part of series per cut: value of every finished issue in the cut.
 func perIssue(day time.Time, series string, finished []IssueFacts, value func(IssueFacts) float64) []measures.DayPart {
 	parts := make([]measures.DayPart, 0, len(Cuts))
 	for _, cut := range Cuts {
@@ -198,9 +167,6 @@ func PhaseTimeDay(day time.Time, finished []IssueFacts) []measures.DayPart {
 	return parts
 }
 
-// stepRolesIn is roles with each role of an issue's parts of metric 2 (IssueFacts.Bars,
-// barPartsOf) added that names none of the seven bars (ownBar) and that roles does not hold: the
-// roles the deployment defines whose step the issue's timeline holds.
 func stepRolesIn(roles []string, parts map[string]BarPart) []string {
 	for role := range parts {
 		if !ownBar(role) && !slices.Contains(roles, role) {
@@ -210,7 +176,6 @@ func stepRolesIn(roles []string, parts map[string]BarPart) []string {
 	return roles
 }
 
-// barCounts is a bar's segments and the issues holding hours on it, as its part's counts.
 func barCounts(segments Segments, issues int) map[string]float64 {
 	counts := make(map[string]float64, len(segmentsInOrder)+1)
 	for segment, hours := range segments.ByName() {
@@ -220,7 +185,6 @@ func barCounts(segments Segments, issues int) map[string]float64 {
 	return counts
 }
 
-// segmentsOf is the five segments a bar's part counts.
 func segmentsOf(counts map[string]float64) Segments {
 	var segments Segments
 	for _, segment := range segmentsInOrder {
@@ -337,13 +301,10 @@ type SampleFold struct {
 	P90    *float64
 }
 
-// foldSamples folds the parts of series among parts, nil when they hold none.
 func foldSamples(parts []measures.DayPart, series string) *SampleFold {
 	return sampleFoldOf(parts, series, measures.FoldSeries(parts, series))
 }
 
-// sampleFoldOf is the fold of series among parts, given those parts added up
-// (measures.FoldSeries), nil when they hold none.
 func sampleFoldOf(parts []measures.DayPart, series string, folded measures.Folded) *SampleFold {
 	if folded.Parts == 0 {
 		return nil
@@ -464,10 +425,6 @@ func FoldPhaseTime(parts []measures.DayPart, cut Scope) *PhaseTimeFold {
 	return fold
 }
 
-// stepBarsIn is the roles the deployment defines whose bar a part of cut among parts is of, the
-// series that name none of the seven bars (ownBar), each once, and how many samples the cut's
-// no-role bar holds: every finished issue of the cut, since a day builds that bar in every cut
-// (PhaseTimeDay).
 func stepBarsIn(parts []measures.DayPart, cut Scope) ([]string, int) {
 	var roles []string
 	finished := 0
@@ -485,9 +442,6 @@ func stepBarsIn(parts []measures.DayPart, cut Scope) ([]string, int) {
 	return roles, finished
 }
 
-// paddedParts is the parts of series among parts, and one more holding a zero for each of the
-// finished issues of the cut they hold no sample of, where finished counts every one
-// (stepBarsIn): the samples a role's bar reads its N and its median off (FoldPhaseTime).
 func paddedParts(parts []measures.DayPart, series string, finished int) []measures.DayPart {
 	var own []measures.DayPart
 	held := 0

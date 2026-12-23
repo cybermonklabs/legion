@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// countingWorker is a conflict worker over the harness's origin, the one NewHarness starts,
-// counting every request it takes.
 func countingWorker(t *testing.T, h *mergewindowtest.Harness) (*conflicts.Client, *atomic.Int64) {
 	t.Helper()
 	var requests atomic.Int64
@@ -31,8 +29,6 @@ func countingWorker(t *testing.T, h *mergewindowtest.Harness) (*conflicts.Client
 	return conflicts.NewClient(server.URL, server.Client()), &requests
 }
 
-// cleanWorker is a conflict worker whose method finds no conflict: it answers every question
-// clean, each answer naming method, and every forward merge as carrying.
 func cleanWorker(t *testing.T, method int) *conflicts.Client {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

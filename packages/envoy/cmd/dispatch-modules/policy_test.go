@@ -12,19 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
-// pairGaps is what the refused pairs of a tree, by Refusals, and its baseline say of each other.
 type pairGaps struct {
-	// missing names each refused pair that no line holds, with its files.
 	missing []string
-	// kinds counts the missing pairs by their rule's kind.
-	kinds map[string]int
-	// unused are the lines that no refused pair needs.
-	unused []string
+	kinds   map[string]int
+	unused  []string
 }
 
-// baselineGaps reads the repository whose packages/envoy is envoy: for each non-test Go file of
-// tables.Set.Packages' walk and each claimed file, and each of its imports, every rule that
-// Refusals gives makes a refused pair, which a line of baseline.txt with that rule must hold.
 func baselineGaps(t *testing.T, envoy string) pairGaps {
 	t.Helper()
 	repo, err := findRepository(envoy)

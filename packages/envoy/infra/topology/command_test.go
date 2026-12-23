@@ -37,8 +37,6 @@ import (
 // TestMain owns calloutd's cached build and removes it when the tests end.
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
-// The listed service and an account no entry lists each have a token file, so an unlisted
-// account's refusal is distinct from a token calloutd cannot read.
 const (
 	listedAccount   = "system:serviceaccount:envoy:topology"
 	listedToken     = "token-of-the-topology-account"
@@ -46,26 +44,19 @@ const (
 	unlistedToken   = "token-of-the-unlisted-topology-account"
 )
 
-// serverAuthorizationRefusal is the server's connect error text, whose capitalization nats.go
-// preserves even though errors.Is identifies it with the lowercase ErrAuthorization sentinel.
 const serverAuthorizationRefusal = "nats: Authorization Violation"
 
-// commandHub owns a three-member callout hub, its admin connection and the command's files.
-// Both connections use member zero, where the write watcher observes every API request.
 type commandHub struct {
 	url, tokenFile, unlistedFile, seedFile, seed string
 	adminConn                                    *nats.Conn
 	admin                                        nats.JetStreamContext
 }
 
-// calloutBinary is calloutd: the build Bazel declares (cmdtest's ENVOY_TEST_BINARIES), else a go
-// build from the Envoy module's root, which cmdtest names from the test's own package (Dir).
 func calloutBinary(t *testing.T) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "calloutd", Dir: filepath.Join("..", ".."), Target: "./internal/testnats/cmd/calloutd"})
 }
 
-// writeFile writes a credential readable only by this test and returns its path.
 func writeFile(t *testing.T, dir, name, value string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
@@ -73,9 +64,6 @@ func writeFile(t *testing.T, dir, name, value string) string {
 	return path
 }
 
-// startHub starts calloutd, after preparing check's clean topology when requested, refusing every
-// service for refusal after its first service request (-refuse-services-for): the command's first
-// connect.
 func startHub(t *testing.T, binary string, refusal time.Duration, prepare bool) *commandHub {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
@@ -88,8 +76,6 @@ func startHub(t *testing.T, binary string, refusal time.Duration, prepare bool) 
 	adminSeed, adminKey := testnats.User(t)
 	seed, public := testnats.User(t)
 	grant := natsgrant.Topology()
-	// These tests do not restart members. On Linux, keep their file stores in memory so an
-	// election does not wait on the host's disk.
 	startCluster := testnats.LargeFileStoreLimit.StartClusterWithCallout
 	if runtime.GOOS == "linux" {
 		startCluster = testnats.LargeFileStoreLimit.StartClusterWithCalloutOnMemoryFilesystem
@@ -119,8 +105,6 @@ func startHub(t *testing.T, binary string, refusal time.Duration, prepare bool) 
 	return h
 }
 
-// settle waits for each declared stream's copies and the copies of each declared durable the mode
-// makes: every one in fixed mode, and in fresh mode each one Dispatch does not name afresh.
 func (h *commandHub) settle(t *testing.T, mode reconcile.ConsumerNames) {
 	t.Helper()
 	for _, store := range topology.Declared() {
@@ -137,13 +121,10 @@ func (h *commandHub) settle(t *testing.T, mode reconcile.ConsumerNames) {
 	}
 }
 
-// args is one command that connects through calloutd as the listed topology service.
 func (h *commandHub) args(word string, extra ...string) []string {
 	return append([]string{word, "--servers", h.url, "--token-file", h.tokenFile}, extra...)
 }
 
-// run invokes the command with an environment owned by this call rather than changing the
-// process environment, which other tests can read concurrently.
 func run(ctx context.Context, args []string, mode string, stdout, stderr io.Writer) int {
 	return command.Command(ctx, args, stdout, stderr, func(name string) string {
 		if name == core.EnvConsumerNames {
@@ -153,7 +134,6 @@ func run(ctx context.Context, args []string, mode string, stdout, stderr io.Writ
 	})
 }
 
-// madeLines lists the changes an empty fixed-mode hub requires, in table order.
 func madeLines() []string {
 	return []string{
 		"made stream ENVOY_CI_REVISIONS",
@@ -171,7 +151,6 @@ func madeLines() []string {
 	}
 }
 
-// lines splits command output without manufacturing an empty line for empty output.
 func lines(text string) []string {
 	if text == "" {
 		return nil
@@ -179,20 +158,17 @@ func lines(text string) []string {
 	return strings.Split(strings.TrimSuffix(text, "\n"), "\n")
 }
 
-// writeSubjects cover stream creates, updates and deletes, and consumer creates and deletes.
 var writeSubjects = []string{
 	"$JS.API.STREAM.CREATE.>", "$JS.API.STREAM.UPDATE.>", "$JS.API.STREAM.DELETE.>",
 	"$JS.API.CONSUMER.CREATE.>",
 	"$JS.API.CONSUMER.DURABLE.CREATE.>", "$JS.API.CONSUMER.DELETE.>",
 }
 
-// writeWatch watches on member zero, which takes every request the command sends.
 type writeWatch struct {
 	conn     *nats.Conn
 	messages chan *nats.Msg
 }
 
-// watchWrites establishes the admin's subscriptions before the command connects.
 func (h *commandHub) watchWrites(t *testing.T) *writeWatch {
 	t.Helper()
 	w := &writeWatch{conn: h.adminConn, messages: make(chan *nats.Msg, 256)}
@@ -205,7 +181,6 @@ func (h *commandHub) watchWrites(t *testing.T) *writeWatch {
 	return w
 }
 
-// take flushes queued copies after the command received its replies, then drains the watch.
 func (w *writeWatch) take(t *testing.T) []string {
 	t.Helper()
 	require.NoError(t, w.conn.FlushWithContext(testwait.Context(t)))
@@ -325,8 +300,6 @@ func TestTopologyReportsLinesItCannotPrint(t *testing.T) {
 	require.Empty(t, stderr.String(), "an apply that changed nothing has no line to print")
 }
 
-// refusalLog records when each timestamped refusal was written. cancel ends A6's context in
-// response to that event, not after a guessed sleep.
 type refusalLog struct {
 	mu     sync.Mutex
 	buffer bytes.Buffer
@@ -346,24 +319,14 @@ func (l *refusalLog) Write(p []byte) (int, error) {
 	return l.buffer.Write(p)
 }
 
-// snapshot reads a completed command's log and the arrival times of its refusal lines.
 func (l *refusalLog) snapshot() (string, []time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.buffer.String(), append([]time.Time(nil), l.times...)
 }
 
-// retrySpacing is the wait between authorization refusals the usage text promises ("retried every
-// 10 seconds"), written here rather than read from the code, so a wrong interval fails.
 const retrySpacing = 10 * time.Second
 
-// requireRefusals checks each logged refusal's server text and timestamp, and the retry spacing the
-// loop planned (waits, from command.RecordAdmissionWaits): every wait between refusals is
-// retrySpacing, save the last, which the admission wait's end may cut short, and together they fit
-// in admitWait, the row's --admit-wait. A refusal is followed by a wait unless the loop ends there.
-// A wait never ends early, so each gap between two refusals, as written and as logged, is at least
-// the wait planned between them; the gap also holds the next connect attempt, which a loaded
-// machine stretches, so it has no upper bound here.
 func requireRefusals(t *testing.T, text string, times []time.Time, waits []time.Duration, admitWait time.Duration) {
 	t.Helper()
 	var stamps []time.Time
@@ -410,8 +373,6 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 	for _, word := range []string{"apply", "check"} {
 		t.Run(word, func(t *testing.T) {
 			var refusalHub *commandHub
-			// The unlisted-account rows leave their hub unchanged. Start that hub after the
-			// successful rows, so it can serve every refusal without another cluster beside it.
 			for _, row := range []string{"A1", "A3", "A2", "A2b", "A4", "A6", "A5"} {
 				if row == "A2" {
 					refusalHub = startHub(t, binary, 0, false)
@@ -445,7 +406,6 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 					case "A2", "A2b", "A4", "A6":
 						args = []string{word, "--servers", h.url, "--token-file", h.unlistedFile}
 					}
-					// admit adds the row's --admit-wait and keeps it for requireRefusals.
 					var admitWait time.Duration
 					admit := func(d time.Duration) {
 						admitWait = d
@@ -460,13 +420,9 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 					case "A4":
 						admit(25 * time.Second)
 					case "A5":
-						// A port the test holds bound and never listening: every dial to it is refused,
-						// and no other process can take the port and answer (testport.Refused).
 						url := "nats://" + testport.Refused(t)
 						args = []string{word, "--servers", url, "--token-file", h.tokenFile}
 						admit(time.Minute)
-						// A retry-every-error fault plans a wait: the recorder below cancels the run at
-						// its first, and requireRefusals finds that wait with no refusal before it.
 					case "A6":
 						admit(time.Minute)
 						stderr.cancel = cancel
@@ -477,8 +433,6 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 					case "A5":
 						command.RecordAdmissionWaits(t, func(d time.Duration) { record(d); cancel() })
 					case "A6":
-						// The wait never ends of itself, so a loop that does not watch its context while
-						// it waits never returns.
 						command.HoldAdmissionWaits(t, record)
 					default:
 						command.RecordAdmissionWaits(t, record)
@@ -500,23 +454,18 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 						require.Len(t, times, 1)
 						require.Contains(t, text, "connect: "+serverAuthorizationRefusal)
 					case "A3":
-						// Admission comes at the first request at least 2*retrySpacing after the first
-						// one: a slow connect can make the second request that one, so one refusal or two.
 						require.GreaterOrEqual(t, elapsed, 2*retrySpacing)
 						require.NotEmpty(t, times)
 						require.LessOrEqual(t, len(times), 2)
 					case "A4":
 						require.GreaterOrEqual(t, elapsed, 25*time.Second)
 						require.NotEmpty(t, times)
-						// The loop connects at most three times in 25 s: at 0, after 10 s and after 20 s.
 						require.LessOrEqual(t, len(times), 3)
 						require.Contains(t, text, "admission wait of 25s ended; last refusal: "+serverAuthorizationRefusal)
 					case "A5":
 						require.Empty(t, times)
 						require.Contains(t, text, "connect:")
 						require.Contains(t, text, nats.ErrNoServers.Error())
-						// A dial error ends the command at once; a loop that retried it until the
-						// admission wait ended says so.
 						require.NotContains(t, text, "admission wait of")
 					case "A6":
 						require.Len(t, times, 1)
@@ -559,7 +508,6 @@ func TestTopologyApplyConnectsWithASeedFile(t *testing.T) {
 	for _, flag := range []string{"--seed-file", "--token-file"} {
 		t.Run(flag+"_read_error", func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			// A seed pasted in the path is not a path the error is allowed to repeat.
 			require.Equal(t, 1, run(testwait.Context(t), []string{"apply", "--servers", h.url, flag, h.seed}, "", &stdout, &stderr))
 			require.Contains(t, stderr.String(), flag)
 			require.Contains(t, stderr.String(), "no such file or directory")
@@ -568,10 +516,6 @@ func TestTopologyApplyConnectsWithASeedFile(t *testing.T) {
 	}
 }
 
-// connectionProbe counts every TCP connection accepted, including one closed before the
-// command returns, at a loopback address of its own (testport.ListenLoopback), which no client
-// another test left dialing reaches. Closing and joining it proves no connect without a guessed
-// quiet interval.
 func connectionProbe(t *testing.T) (string, func()) {
 	t.Helper()
 	listener, err := testport.ListenLoopback()
@@ -627,8 +571,6 @@ func TestTopologyTreatsBlankCredentialFlagsAsUnset(t *testing.T) {
 		} {
 			t.Run(word+"/"+args[0], func(t *testing.T) {
 				var stdout, stderr bytes.Buffer
-				// No server is supplied: the command must get past credential selection,
-				// without reading a file or dialing a server.
 				require.Equal(t, 2, run(t.Context(), append([]string{word}, args...), "", &stdout, &stderr))
 				require.Contains(t, stderr.String(), "--servers is required")
 			})
@@ -707,8 +649,6 @@ func TestTopologyApplyMakesNoFreshlyNamedDurableInTheFreshMode(t *testing.T) {
 	}
 	_, err := h.admin.ConsumerInfo(topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, nats.Context(testwait.Context(t)))
 	require.ErrorIs(t, err, nats.ErrConsumerNotFound)
-	// The list's requests and its channel both end with ctx, and a list that ends early reports why
-	// (Err), so a list that drew no answer does not pass as one that found no consumer.
 	ctx := testwait.Context(t)
 	js, err := jetstream.New(h.adminConn, testnats.RequestTimeout(t))
 	require.NoError(t, err)
@@ -753,15 +693,11 @@ func TestTopologyRefusesAnUnknownConsumerNamesMode(t *testing.T) {
 	}
 }
 
-// applyRun is one run of an apply stand-in, or what the apply command's wait returned: the
-// changes made and the error it ended on.
 type applyRun struct {
 	made []reconcile.Change
 	err  error
 }
 
-// standIn is an apply that answers its runs in order, and every run past them as the last one;
-// runs counts its runs.
 type standIn struct {
 	answers []applyRun
 	runs    atomic.Int32
@@ -772,8 +708,6 @@ func (s *standIn) apply(context.Context) ([]reconcile.Change, error) {
 	return run.made, run.err
 }
 
-// startWait runs the apply command's wait, with bound, over apply on c in a goroutine of its own,
-// and returns the channel that receives what the wait returned.
 func startWait(ctx context.Context, c *clocktest.Fake, stderr io.Writer, bound time.Duration, apply func(context.Context) ([]reconcile.Change, error)) <-chan applyRun {
 	returned := make(chan applyRun, 1)
 	go func() {
@@ -783,8 +717,6 @@ func startWait(ctx context.Context, c *clocktest.Fake, stderr io.Writer, bound t
 	return returned
 }
 
-// endingClock ends a context in each Sleep and still reports that the pause's timer won, as a
-// Sleep may when both are ready at once; each Sleep moves its time on by the pause.
 type endingClock struct {
 	now time.Time
 	end context.CancelFunc
@@ -798,8 +730,6 @@ func (c *endingClock) Sleep(_ context.Context, d time.Duration) error {
 	return nil
 }
 
-// noPlacement is a create of the revisions stream refused with nats-server's "no suitable peers
-// for placement" answer whose description is description, as Apply returns it.
 func noPlacement(description string) error {
 	return fmt.Errorf("make stream %s: %w", topology.CIRevisionsStream,
 		&reconcile.APIError{Code: 400, ErrCode: reconcile.ErrCodeNoSuitablePeers, Description: description})
@@ -838,9 +768,6 @@ func TestTopologyApplyAppliesAgainWhileAnAnswerIsMomentary(t *testing.T) {
 			{made: []reconcile.Change{revisions, durable}, err: errors.Join(peerOffline)},
 			{err: errors.Join(laterPeerOffline)},
 		}}
-		// Each run takes runTime, as a run against a hub takes time, and moves the fake on by it.
-		// The test moves the fake only forward (Advance), so a run that the end of a pause wakes
-		// first is never moved back.
 		run := func(ctx context.Context) ([]reconcile.Change, error) {
 			fake.Advance(runTime)
 			return apply.apply(ctx)
@@ -877,9 +804,6 @@ func TestTopologyApplyAppliesAgainWhileAnAnswerIsMomentary(t *testing.T) {
 		require.Len(t, logged, pauses)
 		require.Contains(t, logged[0], peerOffline.Error()+"; applying again until "+bound.Format(time.RFC3339Nano))
 	})
-	// The member's statistics come 12 s after the first "peer offline" answer: the stand-in answers
-	// so while the fake is before that moment. A bound of 11 s ends such a run with the answer; with
-	// no bound the run at 12 s is taken.
 	for _, row := range []struct {
 		name   string
 		bound  time.Duration
@@ -920,9 +844,6 @@ func TestTopologyApplyAppliesAgainWhileAnAnswerIsMomentary(t *testing.T) {
 			require.Equal(t, []reconcile.Change{revisions}, got.made)
 		})
 	}
-	// A create answered "temporarily unavailable" may have been made: its change counts once a later
-	// run is taken, which finds the stream made and reports nothing for it, and where the wait ends
-	// on an error only when a later run made the stream itself.
 	unansweredCreate := &reconcile.UnansweredWrite{Changes: []reconcile.Change{revisions}, Err: fmt.Errorf("make stream %s: %w", topology.CIRevisionsStream,
 		&reconcile.APIError{Code: 503, ErrCode: reconcile.ErrCodeTemporarilyUnavailable, Description: "JetStream system temporarily unavailable"})}
 	for _, row := range []struct {
@@ -1008,7 +929,6 @@ func TestTopologyApplyAppliesAgainWhileAnAnswerIsMomentary(t *testing.T) {
 			if runs.Add(1) == 1 {
 				return nil, peerOffline
 			}
-			// The caller's signal lands while this run's create waits for its answer.
 			cancel()
 			return nil, fmt.Errorf("make stream %s: %w", topology.CIRevisionsStream, ctx.Err())
 		}
@@ -1036,8 +956,6 @@ func TestTopologyApplyAppliesAgainWhileAnAnswerIsMomentary(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			fake := clocktest.New(start)
-			// A wait that wrongly starts runs through its pauses at once up to its bound, so it fails
-			// the checks below rather than holding the test until its context ends.
 			fake.MoveAtEachArm(t)
 			apply := &standIn{answers: []applyRun{{made: []reconcile.Change{revisions}, err: row.err}}}
 			changes, err := command.ApplyWhileMomentary(testwait.Context(t), fake, io.Discard, time.Minute, apply.apply)

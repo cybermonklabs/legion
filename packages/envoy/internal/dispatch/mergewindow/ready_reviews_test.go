@@ -6,7 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// legionCodeOwners is cybermonklabs/legion's .github/CODEOWNERS as read on 2026-12-17.
 const legionCodeOwners = "**/AGENTS.md @sjawhar\n**/ARCHITECTURE.md @sjawhar\n**/CLAUDE.md @sjawhar\n**/SKILL.md @sjawhar\nskills/ @sjawhar\n"
 
 // A change to an owned file is ready, and so holds a conflicting pull request of lower rank, only

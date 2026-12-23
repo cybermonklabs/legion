@@ -33,14 +33,8 @@ const (
 	eventStoreProviderOf = "urn:pulumi:s::p::" + eventStoreType + "$" + kubernetesProviderType + "::event-store-kubernetes::"
 )
 
-// eventStoreResolvedSeedInputs are gcp:EventStore's string Inputs, which may come from another
-// resource and so are checked for a seed once they resolve, not by the resolver.
 var eventStoreResolvedSeedInputs = []string{"kubeconfig", "natsUrls", "backup.bucket"}
 
-// eventStoreKubernetesTypes are what the default store registers on its own Kubernetes provider:
-// its StorageClass, the config.d and scripts ConfigMaps and the users.d Secret, the headless
-// Service, the server's NetworkPolicy and StatefulSet, and the reader's ConfigMap, Secret,
-// Deployment and NetworkPolicy.
 var eventStoreKubernetesTypes = []string{
 	eventStoreClassType, configMapType, configMapType, kubeSecretType, serviceType, networkPolicyType, eventStoreStateful,
 	configMapType, kubeSecretType, deploymentType, networkPolicyType,
@@ -59,8 +53,6 @@ func eventStoreArgs() *gcp.EventStoreArgs {
 	}
 }
 
-// runEventStore constructs a store named example-store from args under the mocks, with the random
-// provider a consumer's program gives it.
 func runEventStore(t *testing.T, args *gcp.EventStoreArgs) (*pulumitest.Mocks, error) {
 	t.Helper()
 	return runEventStoreNamed(t, "example-store", args, newRandomProvider)
@@ -72,8 +64,6 @@ func runEventStoreNamed(t *testing.T, name string, args *gcp.EventStoreArgs, pro
 	return m, runEventStoreOn(m, name, args, providers...)
 }
 
-// runEventStoreOn is runEventStoreNamed on mocks the caller owns, so a test can change what they
-// compute.
 func runEventStoreOn(m *pulumitest.Mocks, name string, args *gcp.EventStoreArgs, providers ...func(*pulumi.Context) (pulumi.ProviderResource, error)) error {
 	return m.Run(func(ctx *pulumi.Context) error {
 		var opts []pulumi.ResourceOption
@@ -96,15 +86,11 @@ func runDefaultEventStore(t *testing.T) *pulumitest.Mocks {
 	return m
 }
 
-// podTemplateOf is the pod template of the workload of type typ named name, every wrapper off.
 func podTemplateOf(t *testing.T, m *pulumitest.Mocks, typ, name string) map[string]any {
 	t.Helper()
 	return normalizedProperty(m.Named(t, typ, name).Inputs["spec"].ObjectValue()["template"]).(map[string]any)
 }
 
-// requireTemplateGolden pins a pod template whole, but for each annotation that digests a file
-// package eventstore renders, which the golden names by the file and this checks against it, so a
-// change to a file's text, which its own golden pins, leaves these goldens as they are.
 func requireTemplateGolden(t *testing.T, template map[string]any, golden string, files ...templateFile) {
 	t.Helper()
 	annotations := template["metadata"].(map[string]any)["annotations"].(map[string]any)
@@ -128,8 +114,6 @@ func requireTemplateGolden(t *testing.T, template map[string]any, golden string,
 	require.Equal(t, readGolden(t, golden), string(got)+"\n")
 }
 
-// templateFile is a file package eventstore renders whose SHA-256 a pod annotation holds, for
-// requireTemplateGolden, beside the files every store renders.
 type templateFile struct{ annotation, name, text string }
 
 // This golden is the component's declaration: every resource the default inputs register, with
@@ -167,7 +151,6 @@ func TestEventStoreObjectsHoldWhatEventstoreRenders(t *testing.T) {
 	require.Equal(t, map[string]any{"access-sync.sh": eventstore.AccessSync()}, data(configMapType, "event-store-scripts", "data"))
 	require.Equal(t, map[string]any{"redpanda-connect.yaml": eventstore.ReaderConfig()}, data(configMapType, "event-store-reader", "data"))
 
-	// The mocks give each RandomPassword the result <name>-result.
 	secretValue := func(name, key string) string {
 		data, secret := pulumitest.Plain(m.Named(t, kubeSecretType, name).Inputs["stringData"])
 		require.True(t, secret, "%s's data is a secret", name)
@@ -355,8 +338,6 @@ func TestEventStoreRequiresTheRandomProviderBeforeRegistering(t *testing.T) {
 	require.Empty(t, m.Types())
 }
 
-// eventStoreRefusal is one invalid input: edit makes it of eventStoreArgs, and the resolver
-// refuses it as a core.InputError naming input, its message holding each of err.
 type eventStoreRefusal struct {
 	name  string
 	edit  func(*gcp.EventStoreArgs)
@@ -369,7 +350,6 @@ func TestEventStoreResolverRefusesInvalidInputs(t *testing.T) {
 	t.Parallel()
 	type A = gcp.EventStoreArgs
 	str := pulumi.StringRef
-	// slashedKey is a key no Secret may hold.
 	const slashedKey = "nats" + "/" + "seed"
 	rows := []eventStoreRefusal{
 		{"no kubeconfig", func(a *A) { a.Kubeconfig = nil }, "kubeconfig", []string{"kubeconfig is required"}},
@@ -443,7 +423,6 @@ func TestEventStoreResolverRefusesInvalidInputs(t *testing.T) {
 		})
 	}
 	require.NoError(t, gcp.ResolveEventStore(eventStoreArgs()))
-	// The remedies the refusals give resolve.
 	for name, edit := range map[string]func(*A){
 		"replicas 2":                     func(a *A) { a.Replicas = pulumi.IntRef(2) },
 		"replicas 3":                     func(a *A) { a.Replicas = pulumi.IntRef(3) },
@@ -482,8 +461,6 @@ func TestEventStoreRefusesASeedInTheComponentName(t *testing.T) {
 	require.Equal(t, []string{randomProviderType}, m.Types(), "nothing registered but the program's own provider")
 }
 
-// eventStoreSeedRows are a seed in each plain string input: path names the input in the
-// refusal's message, and the refusal's input is the input itself, a list by its own name.
 func eventStoreSeedRows() []struct {
 	path string
 	edit func(*gcp.EventStoreArgs, string)
@@ -510,7 +487,6 @@ func eventStoreSeedRows() []struct {
 	}
 }
 
-// backupOf is a's backup, made with a schedule and a location first if a has none.
 func backupOf(a *gcp.EventStoreArgs) *gcp.EventStoreBackupArgs {
 	if a.Backup == nil {
 		a.Backup = &gcp.EventStoreBackupArgs{Schedule: "25 3 * * *", Location: pulumi.StringRef("us-central1")}
@@ -591,7 +567,6 @@ func TestEventStoreRefusesAnInvalidNatsUrlOnceItResolves(t *testing.T) {
 	}
 }
 
-// eventStoreConstructInputs are eventStoreArgs' plain fields, as a consumer sends them.
 func eventStoreConstructInputs() map[string]property.Value {
 	return map[string]property.Value{
 		"namespace":          property.New("event-store"),
@@ -611,8 +586,6 @@ func constructEventStore(t *testing.T, inputs map[string]property.Value, dryRun 
 	return m, resp, err
 }
 
-// requireEventStoreOutputs requires Construct's state to hold the store's plain outputs, known,
-// and its passwords as secrets.
 func requireEventStoreOutputs(t *testing.T, resp p.ConstructResponse) {
 	t.Helper()
 	for key, value := range map[string]string{

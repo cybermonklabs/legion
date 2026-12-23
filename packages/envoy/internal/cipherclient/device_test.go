@@ -1,10 +1,3 @@
-// packages/envoy/internal/cipherclient/device_test.go
-//
-// A person's sign-in, which `agent-secrets login` runs: Google's device authorization grant
-// against a real OpenID issuer (internal/oidc/oidctest, the issuer the broker's own tests mint
-// against and the one cmd/dev-oidc-issuer serves), asking for openid and email and nothing else,
-// and the refresh token it leaves minting the next identity token with no step by the person.
-
 package cipherclient
 
 import (
@@ -70,8 +63,6 @@ func TestDeviceSignInAsksForWhoTheyAreAndNothingElse(t *testing.T) {
 		t.Fatal("the sign-in left no identity token or no refresh token, so this machine could not renew it without the person")
 	}
 
-	// The record `agent-secrets login` keeps is the refresh token, and what it buys is a fresh
-	// identity token at every trade.
 	identity := &PersonIdentity{Flow: flow, RefreshToken: signIn.RefreshToken, Person: person}
 	token, tokenType, err := identity.Token(ctx)
 	if err != nil {
@@ -149,8 +140,6 @@ func TestOnlyTheIssuersRefusalEndsASignIn(t *testing.T) {
 	}
 }
 
-// recordingTransport keeps the form of every request it carries on base, so a test reads what the
-// sign-in asked the issuer for.
 type recordingTransport struct {
 	base  http.RoundTripper
 	forms []url.Values
@@ -170,7 +159,6 @@ func (r *recordingTransport) RoundTrip(request *http.Request) (*http.Response, e
 	return r.base.RoundTrip(request)
 }
 
-// scopes is the scope the device authorization asked for, as its own words.
 func (r *recordingTransport) scopes() []string {
 	for _, form := range r.forms {
 		if scope := form.Get("scope"); scope != "" {
@@ -194,13 +182,12 @@ func TestASignInHoldsTheIssuersIntervalAndLifetime(t *testing.T) {
 	)
 	for _, c := range []struct {
 		name     string
-		interval int64         // the device authorization's interval
-		life     time.Duration // its lifetime from the sign-in's start; 0 names none
-		want     time.Duration // how far past that start the polls' deadline is
+		interval int64
+		life     time.Duration
+		want     time.Duration
 	}{
 		{"no lifetime", 1, 0, time.Hour},
 		{"a lifetime of two hours", 1, 2 * time.Hour, time.Hour},
-		// Control: a lifetime inside the bound is kept.
 		{"a lifetime of ten minutes and a negative interval", -3, 10 * time.Minute, 10 * time.Minute},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -231,7 +218,6 @@ func TestASignInHoldsTheIssuersIntervalAndLifetime(t *testing.T) {
 			if signIn.Person != person {
 				t.Errorf("the sign-in names %q, want %q", signIn.Person, person)
 			}
-			// The deadline is set between the start and now, so it lies within want of each.
 			if len(polls.deadlines) == 0 || polls.deadlines[0].IsZero() || polls.deadlines[0].Before(started.Add(c.want)) || polls.deadlines[0].After(time.Now().Add(c.want)) {
 				t.Fatalf("the polls ran under the deadlines %v (zero: none), want one %v after the start", polls.deadlines, c.want)
 			}
@@ -301,17 +287,11 @@ func TestTheDeviceGrantsBoundsHoldTheIntervalAndTheLifetime(t *testing.T) {
 			t.Errorf("an interval of %d and an end %v held to %d and %v, the hour ending it %v, want %d and %v, %v", c.interval, c.expiry, da.Interval, da.Expiry, hourEnds, c.wantInterval, c.wantExpiry, c.hourEnds)
 		}
 	}
-	// The end is one reading of the monotonic clock, though x/oauth2 dates it from the wall clock
-	// alone (time.Now().UTC()), so a comparison with it, a context's deadline and a timer read one
-	// clock. Round(0) drops that reading, so the end differs from it only where it carries one.
 	da := &oauth2.DeviceAuthResponse{Expiry: time.Now().UTC().Add(10 * time.Minute)}
 	BoundDeviceAuth(da, time.Now())
 	if da.Expiry == da.Expiry.Round(0) {
 		t.Error("the bounded end carries no monotonic reading, so a comparison with it reads the wall clock")
 	}
-	// x/oauth2 counts a lifetime's nanoseconds modulo 2^64, so one past about 584 years can wrap
-	// forward, to one under the hour: 18446744974 s comes out as about 900 s, which the bounds
-	// keep, as though the server had named it.
 	var wrapped oauth2.DeviceAuthResponse
 	if err := json.Unmarshal([]byte(`{"device_code": "d", "user_code": "u", "expires_in": 18446744974}`), &wrapped); err != nil {
 		t.Fatalf("read a device authorization whose lifetime wraps: %v", err)
@@ -322,12 +302,8 @@ func TestTheDeviceGrantsBoundsHoldTheIntervalAndTheLifetime(t *testing.T) {
 	}
 }
 
-// deviceCodeGrantType is RFC 8628's grant type for a device code, which x/oauth2 keeps unexported.
 const deviceCodeGrantType = "urn:ietf:params:oauth:grant-type:device_code"
 
-// deadlineTransport carries every request to the issuer on base and keeps, for each device code
-// poll, the deadline of its context (the zero time for none): x/oauth2 polls under the code's
-// lifetime. The client it is set on has no Timeout, which would be each request's deadline.
 type deadlineTransport struct {
 	base      http.RoundTripper
 	deadlines []time.Time

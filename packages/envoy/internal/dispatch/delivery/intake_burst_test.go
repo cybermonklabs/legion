@@ -1,9 +1,5 @@
 package delivery
 
-// A measurement, not a check: how long the intake takes to handle a burst of merged pull requests
-// when every GitHub call takes 200 ms. It uses only what the package's tests had before the intake
-// ran its messages per key, so the same file measures the build before that change and after it.
-
 import (
 	"context"
 	"fmt"
@@ -20,10 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// burstGitHubLatency is what the fake GitHub adds to every call it answers.
 const burstGitHubLatency = 200 * time.Millisecond
 
-// withLatency answers every request through next once latency has passed.
 func withLatency(latency time.Duration, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(latency)
@@ -31,12 +25,6 @@ func withLatency(latency time.Duration, next http.Handler) http.Handler {
 	})
 }
 
-// startIntakesForBurst calls StartIntakes with the arguments every build's StartIntakes takes
-// first, and after them the zero value of any it takes (the settings wake, which leaves the
-// settings read once, and the pushes) but its Attributor, one NewAttributor builds: the intake
-// reads every repository through it, so a nil one fails the first pull request. A variadic last
-// parameter (StartIntakes' options) is left out, so the call takes none. The call through reflect
-// keeps the file compiling against either signature.
 func startIntakesForBurst(t *testing.T, ctx context.Context, connect func(string) (*bus.Client, error), args ...any) func() {
 	t.Helper()
 	start := reflect.ValueOf(StartIntakes)
@@ -94,7 +82,6 @@ func TestIntakeBurstOfMergedPullRequests(t *testing.T) {
 			"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"},
 		}}})
 	})
-	// Every route above and the fake's own (installation, token) answer after the latency.
 	routes := fake.mux
 	fake.mux = http.NewServeMux()
 	fake.mux.Handle("/", withLatency(burstGitHubLatency, routes))

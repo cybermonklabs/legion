@@ -42,8 +42,6 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 	if limit <= 0 {
 		t.Fatalf("advertised payload limit = %d, want a positive limit", limit)
 	}
-	// Keep a delayed initial callback from refreshing a row's diagnostic snapshot. No connection
-	// event is needed by these publishes on an already-connected transport.
 	client.connFlagMu.Lock()
 	defer client.connFlagMu.Unlock()
 	observer := testnats.Connect(t, uri)
@@ -91,7 +89,6 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 			}
 			for _, state := range []string{"live", "cancelled", "expired"} {
 				for _, size := range []string{"at-limit", "data-over-limit", "headers-over-limit", "keep-headers-over-limit"} {
-					// Core NATS writes no keep header (publishAckOn), so only a stored transport has a keep row.
 					if (size == "headers-over-limit" && !transport.msgID) || (size == "keep-headers-over-limit" && !transport.stored) {
 						continue
 					}
@@ -104,7 +101,6 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 							IssuedAt: 1, PayloadSummary: "physical payload", TraceID: key,
 						}
 						msgID := ""
-						// What the publish's headers add to its data: the Nats-Msg-Id's, and a keep row's keep headers.
 						headerBytes := 0
 						if transport.msgID {
 							msgID = ForwardMsgID(item.DedupeKey, transport.subject)
@@ -125,7 +121,6 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 								t.Fatalf("header-only overflow has data %d and headers %d against %d", dataSize, headerBytes, limit)
 							}
 						case "keep-headers-over-limit":
-							// The data is the at-limit row's, which fits with no keep.
 							keep = KeepFor(3*time.Hour, item.DedupeKey)
 							header := keep.header()
 							if msgID != "" {
@@ -184,8 +179,6 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 							t.Fatalf("refused publish acknowledged %+v, want no acknowledgement", ack)
 						}
 
-						// A later marker on the same connection orders every attempted send before
-						// the read. No quiet period stands in for evidence that nothing was sent.
 						marker := []byte("marker:" + key)
 						if transport.stored {
 							if sent {
@@ -242,9 +235,6 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 	}
 }
 
-// sizeEnvelopeJSON fills only an ASCII payload, so the requested JSON length is exact and does
-// not depend on escaping. It measures with a one-byte payload, so the payload field's own JSON
-// key and quotes are counted. The production publish still serializes the envelope itself.
 func sizeEnvelopeJSON(t *testing.T, item *contracts.Envelope, size int) []byte {
 	t.Helper()
 	item.Payload = "p"
@@ -320,7 +310,6 @@ func TestAnOversizedStoredPublishIsRefusedWhileTheConnectedFlagLags(t *testing.T
 	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
 	open := sync.OnceFunc(func() { close(release) })
-	// Runs before the client closes, whose close is reported on the callback goroutine the hook holds.
 	t.Cleanup(open)
 	client.AddDisconnectHook(func() {
 		select {

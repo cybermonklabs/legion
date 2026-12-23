@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 )
 
-// rewriteReply is a rewrite's reply holding text, as the schema has a reply write it.
 func rewriteReply(t *testing.T, text Text) string {
 	t.Helper()
 	return asJSON(t, map[string]any{"body": text.Body, "options": OptionWords(text.Options), "multiple": text.Multiple})
@@ -64,7 +63,6 @@ func TestARewriteReadsTheWritersAnswerWhenOneCame(t *testing.T) {
 		}
 	}
 
-	// No answer came: the rewrite reads the record alone.
 	if _, err := Rewrite(t.Context(), chatModel(url, "rewriter"), []RuleSet{RuleNoslop, RuleReaderWords}, askRecord(), Answer{}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +192,6 @@ func TestARewriteOfEachKindRunsUnderTheStrictSubset(t *testing.T) {
 	}
 }
 
-// jsonEqual reports whether two JSON texts hold the same value.
 func jsonEqual(t *testing.T, a, b []byte) bool {
 	t.Helper()
 	var x, y any

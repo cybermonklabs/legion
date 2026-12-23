@@ -280,8 +280,6 @@ func TestServiceAccountBindingSettingIsRead(t *testing.T) {
 		t.Fatalf("ServiceAccounts = %v, want %v", cfg.PolicyConfiguration.ServiceAccounts, want)
 	}
 
-	// Two secrets of one account: a person's own account may back both their dev secret and a
-	// second one, and the mint is refused by the secret's name, not the account's.
 	e = validEnv()
 	e["BROKER_SERVICE_ACCOUNT_SECRETS"] = "DEV_PERSON=" + dev + " DEV_PERSON_2=" + dev
 	cfg, err = Load(env(e))
@@ -395,8 +393,6 @@ func TestAppOperationsBindingsAreReadFromTheirSetting(t *testing.T) {
 		t.Fatalf("AppOperations = %v, want %v", cfg.AppOperations, want)
 	}
 
-	// Each project's daemon calls as legion-daemond with an account of its own, which also logs
-	// in as the daemons' service: one caller of many accounts, each account named once.
 	maps.Copy(e, map[string]string{
 		"BROKER_K8S_OIDC_ISSUER":   "https://oidc.eks.example.invalid/id/EXAMPLE",
 		"BROKER_K8S_OIDC_AUDIENCE": "agent-secrets",
@@ -657,7 +653,6 @@ func TestLoadRefusesALeaseAnOutageCanRunOut(t *testing.T) {
 		}
 		t.Logf("lease %s at a sweep of %d is accepted", accepted, sweep)
 	}
-	// The defaults, and the default lease at the longest sweep.
 	for _, c := range []struct{ lease, sweep string }{
 		{"", ""},
 		{"900", "60"},
@@ -935,8 +930,6 @@ func TestTheAirlocksProxySettingsAreRequiredForAKindOrADPoPBlock(t *testing.T) {
 		}
 	}
 
-	// A profiles file that declares no kind and holds no dpop block, with none of the proxy's
-	// settings.
 	e := validEnv()
 	e["BROKER_PROFILES_FILE"] = "/etc/broker/profiles.json"
 	if cfg, err = Load(env(e)); err != nil {
@@ -946,8 +939,6 @@ func TestTheAirlocksProxySettingsAreRequiredForAKindOrADPoPBlock(t *testing.T) {
 		t.Fatalf("RequireAirlock of a file of no kind and no dpop block, with none of the proxy's settings: %v; want nil", err)
 	}
 
-	// No profiles file: the same configuration minus the file, and minus every proxy setting, is
-	// accepted, and so is one that still names the listen address and the idle bound.
 	e = validEnv()
 	e["BROKER_AIRLOCK_LISTEN_ADDR"] = "127.0.0.1:13999"
 	e["BROKER_AIRLOCK_IDLE_SECONDS"] = "60"
@@ -962,7 +953,6 @@ func TestTheAirlocksProxySettingsAreRequiredForAKindOrADPoPBlock(t *testing.T) {
 		t.Errorf("airlock listen addr = %q and idle = %d; want 127.0.0.1:13999 and 60", cfg.AirlockListenAddr, cfg.AirlockIdleSeconds)
 	}
 
-	// And their defaults, which a deployment that configures neither takes.
 	if cfg, err = Load(env(validEnv())); err != nil {
 		t.Fatal(err)
 	}
@@ -1076,8 +1066,6 @@ func TestTheAirlocksProxyURLIsHeldToItsForm(t *testing.T) {
 			}
 		})
 	}
-	// And the two shapes a deployment really sets: the Service a command reaches inside the
-	// cluster, and a proxy behind TLS.
 	for _, value := range []string{"http://broker.legion.svc:13381", "https://airlock.example.com"} {
 		e := airlockEnv()
 		e["BROKER_AIRLOCK_PROXY_URL"] = value
@@ -1151,7 +1139,6 @@ func TestLoadRefusesAClusterRangeItCannotRead(t *testing.T) {
 // range cannot pass silently. Each refusal names both variables. Outside a cluster, and in a
 // cluster with neither, whether or not there is a profiles file, the setting is optional.
 func TestTheClusterRangesMustHoldTheKubernetesServiceAddress(t *testing.T) {
-	// requireAirlock loads e, which must load, and answers RequireAirlock of proxied over it.
 	requireAirlock := func(t *testing.T, e map[string]string, proxied []string) error {
 		t.Helper()
 		cfg, err := Load(env(e))
@@ -1166,10 +1153,8 @@ func TestTheClusterRangesMustHoldTheKubernetesServiceAddress(t *testing.T) {
 		{"a KUBERNETES_SERVICE_HOST that is not an address", "kubernetes.default.svc", "34.118.224.0/20", "KUBERNETES_SERVICE_HOST is not an IP address"},
 		{"a range that does not hold the address", "34.118.224.1", "198.51.100.0/24", "KUBERNETES_SERVICE_HOST 34.118.224.1 is inside no range"},
 		{"an IPv6 address outside an IPv4 range", "2001:db8:5::1", "34.118.224.0/20", "KUBERNETES_SERVICE_HOST 2001:db8:5::1 is inside no range"},
-		// Kubernetes never sets these, and a value that is not empty is not "outside a cluster".
 		{"a KUBERNETES_SERVICE_HOST of spaces", "   ", "", "BROKER_AIRLOCK_CLUSTER_RANGES is required"},
 		{"a KUBERNETES_SERVICE_HOST of a tab", "\t", "", "BROKER_AIRLOCK_CLUSTER_RANGES is required"},
-		// A zone is read off before the check, and the refusal repeats the parsed address alone.
 		{"a zoned address outside the ranges", "fe80::1%some arbitrary text", "34.118.224.0/20", "KUBERNETES_SERVICE_HOST fe80::1 is inside no range"},
 	} {
 		t.Run("refuses "+row.name, func(t *testing.T) {
@@ -1309,9 +1294,6 @@ func TestAPrivateUpstreamEntryIsRefusedUnlessItIsOne(t *testing.T) {
 			t.Fatalf("Load(%s=%q) read %+v; want the host dispatch.test and the URL %s", setting, row.value, got, row.wantURL)
 		}
 	}
-	// The URL's user, path, query and fragment carry a word a refusal must not quote; each URL is
-	// put together here, so the word is one constant the check below reads too. A URL written with
-	// no <host>= before it puts its user, and its path up to a query's =, before the first =.
 	const userWord = "secret-word"
 	for _, row := range []struct{ name, value, dialAllow, want string }{
 		{"an entry with no =", "dispatch.test", "", "must be <host>=<url> entries"},
@@ -1375,16 +1357,12 @@ func TestAPrivateUpstreamEntryIsRefusedUnlessItIsOne(t *testing.T) {
 	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), setting) || !strings.Contains(err.Error(), "needs BROKER_PROFILES_FILE") {
 		t.Errorf("Load(%s with no profiles file) = %v; want a refusal naming the setting and BROKER_PROFILES_FILE", setting, err)
 	}
-	// The cluster ranges are the dial's: a public address the rows above take inside
-	// 34.118.224.0/20 is refused just outside it, naming both settings.
 	ranged := airlockEnv()
 	ranged["BROKER_AIRLOCK_CLUSTER_RANGES"] = "34.118.224.0/20"
 	ranged[setting] = "dispatch.test=http://34.118.240.1:8766"
 	if _, err := Load(env(ranged)); err == nil || !strings.Contains(err.Error(), setting) || !strings.Contains(err.Error(), "which this proxy would also tunnel to: list its range in BROKER_AIRLOCK_CLUSTER_RANGES") {
 		t.Errorf("Load(%s=%q, BROKER_AIRLOCK_CLUSTER_RANGES=34.118.224.0/20) = %v; want a refusal naming the setting and the address the proxy would tunnel to", setting, ranged[setting], err)
 	}
-	// The cluster ranges widen the private ranges and nothing else: a range that holds an IPv6
-	// form carrying the metadata server's address does not make that form a destination.
 	carried := airlockEnv()
 	carried["BROKER_AIRLOCK_CLUSTER_RANGES"] = "64:ff9b::/96"
 	carried[setting] = "dispatch.test=http://[64:ff9b::a9fe:a9fe]"
@@ -1548,7 +1526,6 @@ func TestLoadReadsTheRegisteredServices(t *testing.T) {
 		t.Fatalf("ServicesByAccount = %v, want %v", cfg.ServicesByAccount, want)
 	}
 
-	// One service may run its pods as several accounts, each of which proves it.
 	e = validEnv()
 	e["BROKER_SERVICES"] = "example-service=system:serviceaccount:example:example-sa example-service=system:serviceaccount:example:another-sa"
 	cfg, err = Load(env(e))
@@ -1583,9 +1560,6 @@ func TestLoadReadsTheRegisteredServices(t *testing.T) {
 		}
 	}
 
-	// One service account bound to two names would make a pod on it whichever service its login
-	// claims, and a login's service name is the machine's own claim, so each account proves one
-	// service only.
 	e = validEnv()
 	e["BROKER_SERVICES"] = "a=system:serviceaccount:x:y b=system:serviceaccount:x:y"
 	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_SERVICES") ||
@@ -1593,17 +1567,12 @@ func TestLoadReadsTheRegisteredServices(t *testing.T) {
 		t.Errorf("BROKER_SERVICES binding one account to two names: err = %v, want a refusal naming the account and both names", err)
 	}
 
-	// The same account named twice for one service is a mistake in the setting, refused naming the
-	// account and the service.
 	e = validEnv()
 	e["BROKER_SERVICES"] = "a=system:serviceaccount:x:y a=system:serviceaccount:x:y"
 	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_SERVICES names the service account system:serviceaccount:x:y twice for \"a\"; each account proves one service, so name it once") {
 		t.Errorf("BROKER_SERVICES naming one account twice for one service: err = %v, want a refusal naming the account twice for the service", err)
 	}
 
-	// A namespace's default service account proves nothing: every pod in that namespace whose spec
-	// names no account runs as it, and any such pod can mount a projected token for the broker's
-	// audience, so binding a service to it would hand the service's secrets to all of them.
 	for _, entry := range []string{"legion-daemon=system:serviceaccount:legion:default", "x=system:serviceaccount:kube-system:default"} {
 		e = validEnv()
 		e["BROKER_SERVICES"] = "example-service=system:serviceaccount:example:example-sa " + entry
@@ -1613,7 +1582,6 @@ func TestLoadReadsTheRegisteredServices(t *testing.T) {
 			t.Errorf("BROKER_SERVICES with %q: err = %v, want a refusal naming the entry and that it is a namespace's default service account", entry, err)
 		}
 	}
-	// An account merely named like it is a dedicated account of its own.
 	e = validEnv()
 	e["BROKER_SERVICES"] = "legion-daemon=system:serviceaccount:legion:default-worker other=system:serviceaccount:default:other-sa"
 	if _, err := Load(env(e)); err != nil {
@@ -1664,7 +1632,6 @@ func TestTheVMSettingsLeaveEveryOtherFieldAlone(t *testing.T) {
 	if len(machines.Machines) == 0 {
 		t.Fatal("the VM settings were not read")
 	}
-	// The providers' settings are the one field the VM settings change.
 	got.Identity, want.Identity = boot.Settings{}, boot.Settings{}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the VM settings changed another field:\n got %+v\nwant %+v", got, want)
@@ -1828,8 +1795,6 @@ func TestVMCallerSettingsNeedVMServices(t *testing.T) {
 // Kubernetes service, and BROKER_VM_SERVICES refuses a Kubernetes subject, so a pod's account cannot
 // be bound as a VM service.
 func TestAnAccountBoundByTheKubernetesServicesIsRefusedAsAVMAccount(t *testing.T) {
-	// The setting's own parser refuses, by its own message, with the Kubernetes issuer set, so no
-	// other refusal can stand in for it.
 	e := validVMEnv()
 	e["BROKER_K8S_OIDC_ISSUER"] = "https://oidc.eks.example.invalid/id/EXAMPLE"
 	e["BROKER_K8S_OIDC_AUDIENCE"] = "agent-secrets"
@@ -1878,7 +1843,6 @@ func TestLoadReadsTheServiceLogins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Each entry names no issuer, so each takes BROKER_K8S_OIDC_ISSUER's one, unnamed issuer.
 	want := map[string]enroll.ServiceLogin{
 		"system:serviceaccount:legion-system:legion-daemon-a": {Service: "legion-daemon", Issuers: []string{""}},
 		"system:serviceaccount:legion-system:legion-daemon-b": {Service: "legion-daemon", Issuers: []string{""}},
@@ -1902,8 +1866,6 @@ func TestLoadReadsTheServiceLogins(t *testing.T) {
 	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "system:serviceaccount:x:y") {
 		t.Errorf("BROKER_SERVICE_LOGINS naming one account twice: err = %v, want a refusal naming the account", err)
 	}
-	// A namespace's default account proves nothing, as BROKER_SERVICES refuses it, so it logs no
-	// service in.
 	e = withIssuer()
 	e["BROKER_SERVICE_LOGINS"] = "legion-daemon=system:serviceaccount:legion-system:default"
 	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_SERVICE_LOGINS") || !strings.Contains(err.Error(), "default service account") {
@@ -1962,9 +1924,6 @@ func TestLoadTakesOneAccountInBothServiceLists(t *testing.T) {
 // that splits entries on commas (the two-entry rows are refused).
 func TestTheEnrollersSettingIsRead(t *testing.T) {
 	const good = "legion-daemon=legion-worker"
-	// withEnrollers is the cluster issuer with two logins, legion-daemon's and other-launcher's,
-	// and two services whose pods run as accounts of their own, legion-worker and legion-cache, so
-	// no account BROKER_SERVICES binds is legion-daemon's: the shape of Legion's worker split.
 	withEnrollers := func(value string, set bool) map[string]string {
 		e := withK8sIssuer()
 		e["BROKER_SERVICE_LOGINS"] = "legion-daemon=system:serviceaccount:legion-system:legion-daemon-legion other-launcher=system:serviceaccount:other:other-daemon"
@@ -2063,10 +2022,6 @@ func TestRegistrarSettings(t *testing.T) {
 		other   = "system:serviceaccount:legion:other"
 	)
 	user, account, curve, _ := natsSeeds(t)
-	// withAudiences is the cluster issuer with every other audience its tokens are accepted at
-	// set beside the broker's own: the token exchange's and the NATS auth service's, whose service
-	// needs its hub and its three seeds. So an audience row is refused for the one equality it
-	// names and nothing else.
 	withAudiences := func(set map[string]string) map[string]string {
 		e := withK8sIssuer()
 		e["BROKER_EXCHANGE_K8S_AUDIENCE"] = "dispatch-exchange"
@@ -2076,7 +2031,6 @@ func TestRegistrarSettings(t *testing.T) {
 		maps.Copy(e, set)
 		return e
 	}
-	// withoutIssuer is validEnv, which names no cluster issuer, with set.
 	withoutIssuer := func(set map[string]string) map[string]string {
 		e := validEnv()
 		maps.Copy(e, set)
@@ -2203,17 +2157,13 @@ func TestRegistrarSettings(t *testing.T) {
 // each set and each different from every listed audience, load beside the list as one value each.
 func TestThePodTokenAudienceSettingIsAList(t *testing.T) {
 	user, account, curve, _ := natsSeeds(t)
-	// issuer is the cluster issuer withK8sIssuer sets, which pod's rows read.
 	issuer := withK8sIssuer()["BROKER_K8S_OIDC_ISSUER"]
-	// pod is withK8sIssuer with BROKER_K8S_OIDC_AUDIENCE as audiences, and set.
 	pod := func(audiences string, set map[string]string) map[string]string {
 		e := withK8sIssuer()
 		e["BROKER_K8S_OIDC_AUDIENCE"] = audiences
 		maps.Copy(e, set)
 		return e
 	}
-	// natsAudience is the NATS auth service on, as TestNATSCalloutSettings's full sets it, with
-	// its audience for the cluster's tokens.
 	natsAudience := map[string]string{
 		"BROKER_NATS_URLS":             "nats://hub-a:4222, nats://hub-b:4222",
 		"BROKER_NATS_SEED_FILE":        user,
@@ -2295,10 +2245,6 @@ func TestThePodTokenAudienceSettingIsAList(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Load = %v, want no refusal", err)
 			}
-			// The cluster's issuer and every audience of its tokens are the pod provider's own
-			// settings now (boot.ConfigOf), and the broker's own Config holds none of them.
-			// reflect.DeepEqual tells a nil list from an empty one: with neither setting the
-			// broker holds no list at all. The issuer is the one bare URL, with no name.
 			pods, _ := boot.ConfigOf[kubernetes.Config](cfg.Identity, kubernetes.Kind)
 			var issuers []oidc.NamedIssuer
 			if row.issuer != "" {
@@ -2322,11 +2268,7 @@ func TestThePodTokenAudienceSettingIsAList(t *testing.T) {
 // own that begins with the issuer's URL loads: a shared prefix is no refusal.
 func TestLoadRefusesTheIssuerAsAudience(t *testing.T) {
 	user, account, curve, _ := natsSeeds(t)
-	// issuer is the cluster issuer withK8sIssuer sets.
 	issuer := withK8sIssuer()["BROKER_K8S_OIDC_ISSUER"]
-	// own is withK8sIssuer with each of the four audiences set to a value of its own that begins
-	// with the issuer's URL, the NATS auth service on with its hub and its three seeds, and set
-	// over them. So a row is refused for the one audience it makes the issuer and nothing else.
 	own := func(set map[string]string) map[string]string {
 		e := withK8sIssuer()
 		e["BROKER_K8S_OIDC_AUDIENCE"] = "agent-secrets " + issuer + "/broker"
@@ -2383,8 +2325,6 @@ func TestLoadRefusesTheIssuerAsAudience(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Load = %v, want no refusal", err)
 			}
-			// Every audience of the cluster's tokens is the kubernetes provider's own setting,
-			// read through boot.ConfigOf, since the broker's own Config holds none of them.
 			pods, _ := boot.ConfigOf[kubernetes.Config](cfg.Identity, kubernetes.Kind)
 			listed := []string{"agent-secrets", issuer + "/broker"}
 			if !slices.Equal(pods.Audiences, listed) || pods.ExchangeAudience != issuer+"/exchange" ||
@@ -2693,8 +2633,6 @@ func TestSecondPrefixSetting(t *testing.T) {
 			t.Fatalf("Load(gcp, second prefix %q) = second prefix %q, prefix %q; want both read as given", second, cfg.Secrets.SecondPrefix(), cfg.Secrets.Prefix())
 		}
 	}
-	// The development store reads one as given, so a local run or a test can rehearse a move, and
-	// a nested one is refused there as on Secret Manager.
 	onMemory := func() map[string]string {
 		e := validEnv()
 		e["BROKER_SECRETS_STORE"] = "memory"
@@ -2963,7 +2901,6 @@ func TestLoadReadsTheAPIAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Each entry names no issuer, so each takes BROKER_K8S_OIDC_ISSUER's one, unnamed issuer.
 	dispatchCaller, _ := api.AccountFor("dispatch")
 	dispatchCaller.Issuers = []string{""}
 	listenerCaller, _ := api.AccountFor("listener")
@@ -3005,8 +2942,6 @@ func TestLoadReadsTheAPIAccounts(t *testing.T) {
 // prove is refused here as BROKER_VM_SERVICES refuses it; and the two kinds live side by side.
 func TestLoadReadsAGoogleAPIAccount(t *testing.T) {
 	listenerCaller, _ := api.AccountFor("listener")
-	// A Kubernetes entry naming no issuer takes BROKER_K8S_OIDC_ISSUER's one, unnamed issuer; a
-	// Google entry takes none.
 	dispatchCaller, _ := api.AccountFor("dispatch")
 	dispatchCaller.Issuers = []string{""}
 
@@ -3148,10 +3083,6 @@ func TestTheK8sIssuerSettingTakesNamedIssuers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// A deployment that names its one cluster by its URL alone keeps the meaning of its
-		// settings: the URL, trimmed, as the cluster's issuer and the exchange's, the two
-		// audiences, the dispatch caller for its subject and legion-daemon for its login. Each
-		// entry takes the list's one issuer, which has no name.
 		pods := podsOf(cfg)
 		bare := oidc.NamedIssuer{URL: "https://oidc.eks.example.invalid/id/EXAMPLE"}
 		if want := []oidc.NamedIssuer{bare}; !slices.Equal(pods.Issuers, want) {
@@ -3226,8 +3157,6 @@ func TestTheK8sIssuerSettingTakesNamedIssuers(t *testing.T) {
 	})
 
 	const issuerSetting, exchangeSetting = "BROKER_K8S_OIDC_ISSUER", "BROKER_EXCHANGE_K8S_ISSUER"
-	// The credentials are made up, and joined at run time as TestLoadRefusesAnIssuerHoldingACredential
-	// joins them.
 	const user, secret = "madeUpIssuerUser0123", "madeUpIssuerSecret0123"
 	userinfo := user + ":" + secret + "@"
 	for _, c := range []struct {
@@ -3286,7 +3215,6 @@ func TestTheK8sIssuerSettingTakesNamedIssuers(t *testing.T) {
 			want:     []string{issuerSetting + " entry 1 cannot be read: it holds a query or a fragment"},
 		},
 		{
-			// An empty value is an unset one to Load.
 			name:     "the list without its audience",
 			settings: map[string]string{"BROKER_K8S_OIDC_AUDIENCE": ""},
 			want:     []string{issuerSetting, "BROKER_K8S_OIDC_AUDIENCE"},
@@ -3326,7 +3254,6 @@ func TestTheK8sIssuerSettingTakesNamedIssuers(t *testing.T) {
 			e := namedIssuersEnv()
 			maps.Copy(e, c.settings)
 			err := refusedNaming(t, e, c.want...)
-			// No refusal of the list quotes a URL of it, where a credential can be pasted.
 			if strings.Contains(err.Error(), "oidc.") || strings.Contains(err.Error(), "madeUp") {
 				t.Fatalf("Load refused with %q, which quotes the setting's value", err)
 			}
@@ -3375,7 +3302,6 @@ func TestAnAccountEntryNamesItsIssuers(t *testing.T) {
 		auditorSubject  = "system:serviceaccount:example-ns:example-auditor"
 		exchangeSetting = "BROKER_EXCHANGE_K8S_ISSUER"
 	)
-	// exchangeTaking is namedIssuersEnv with a token exchange that takes the issuers names names.
 	exchangeTaking := func(names string) func() map[string]string {
 		return func() map[string]string {
 			e := namedIssuersEnv()
@@ -3400,8 +3326,6 @@ func TestAnAccountEntryNamesItsIssuers(t *testing.T) {
 		return e
 	}
 
-	// natsGoogleOnly is validEnv, which sets no BROKER_K8S_OIDC_ISSUER, running the NATS auth
-	// service with BROKER_NATS_GOOGLE_AUDIENCE as its one audience.
 	natsUser, natsAccount, natsCurve, _ := natsSeeds(t)
 	natsGoogleOnly := func() map[string]string {
 		e := validEnv()
@@ -3794,8 +3718,6 @@ func TestLoadRefusesAJobEntryItCannotServe(t *testing.T) {
 	for i := range 17 {
 		seventeen += ",P" + strconv.Itoa(10+i)
 	}
-	// projectRefusals are the rows of projects ParseJobProjects refuses, each after prefix, the
-	// identity of an entry and its "=".
 	projectRefusals := func(prefix string) []refusal {
 		return []refusal{
 			{name: "seventeen private projects", value: prefix + seventeen, says: "17 private projects are named"},
@@ -4021,8 +3943,6 @@ func TestAPrivateProjectOnlyInItsPodsParsesTheSetting(t *testing.T) {
 	if !cfg.PrivateProjects.Has("PRIV") || cfg.PrivateProjects.Has("OTHER") {
 		t.Fatalf("PrivateProjects.Has: PRIV %v, OTHER %v, want true and false", cfg.PrivateProjects.Has("PRIV"), cfg.PrivateProjects.Has("OTHER"))
 	}
-	// Each key a refusal must name is one BROKER_PRIVATE_PROJECTS does not hold, so the setting's
-	// name in the error cannot stand in for it: the repeated key is ACME, not PRIV.
 	for _, c := range []struct{ setting, key string }{
 		{"PRIV priv", strconv.Quote("priv")},
 		{"PRIV AC-ME", strconv.Quote("AC-ME")},
@@ -4338,8 +4258,6 @@ func TestLoadRefusesAnAirlockTestSettingItCannotActOn(t *testing.T) {
 		{"BROKER_AIRLOCK_TEST_AZURE_AUTHORITY", "-microsoft.airlock.test", "must be a host name"},
 		{"BROKER_AIRLOCK_TEST_AZURE_AUTHORITY", "microsoft-.airlock.test", "must be a host name"},
 		{"BROKER_AIRLOCK_TEST_AZURE_AUTHORITY", "*.airlock.test", "must be a host name"},
-		// A host proxyrules.HostShapeOK accepts and the rules-host grammar refuses, with the
-		// grammar's reason: config reads the authority by the grammar the rules file is read by.
 		{"BROKER_AIRLOCK_TEST_AZURE_AUTHORITY", "microsoft.airlock.0x1f", "ends in a number"},
 		{"BROKER_AIRLOCK_TEST_AZURE_AUTHORITY", "ab--cd.airlock.test", "third and fourth characters"},
 		{"BROKER_AIRLOCK_TEST_GITHUB_API_HOST", "Api.GitHub.Test", "must be a host name"},

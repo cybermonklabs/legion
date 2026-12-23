@@ -1,16 +1,6 @@
 # shellcheck shell=bash
-# packages/envoy/scripts/lib/daemon-release-gate-cases-short-reads.sh
-#
-# The scenarios of a read that comes back short: an answer that holds less than what it stands
-# for, read as all there is, would let the gate open on what it never read. Each fixture below
-# holds what the short read leaves out, behind the commit, beside readers that pass, so a gate that
-# took the short read for the whole would print GATE OPEN. daemon-release-gate.test.sh sources this
-# file through its group runner after the harness and the client fixtures. The harness defines the
-# listener pins these cases use. Do not run this file on its own.
 # shellcheck disable=SC2154 # every variable read here is set by the harness or the test that sources this file
 
-# vm_short <name>: a --listeners case whose program declares no hub of its own and whose VM pin is
-# behind the commit, the other two pins at or after it.
 vm_short() {
   new_case "$1"
   listener_stacks "$envoy_pin" "$cluster_pin" "$server_pin" "$dispatch_listener_pin"
@@ -23,9 +13,6 @@ vm_short() {
 }
 readonly vm_prefix="UNKNOWN: envoy: cannot read the Go files of ${deployment} at ${deployment_head}:"
 
-# GitHub's archive leaves out each path .gitattributes marks export-ignore and rewrites each it
-# marks export-subst, and a .gitattributes can mark itself, so the archive alone cannot show what
-# it lacks. The gate holds every Go file and module file of it to the commit's own tree.
 echo "case: --listeners, a use of the hub the archive leaves out (export-ignore)"
 vm_short listeners-export-ignore
 printf 'package main\n\nvar hub = envoygcp.NewNatsHub\n' >"${case_root}/files/envoy/zz_hub.go"
@@ -79,8 +66,6 @@ check "refuses UNKNOWN naming GitHub's answer" \
   "$(has_line "UNKNOWN: envoy: cannot read the tree of ${deployment} at ${deployment_head}: gh: Server Error (HTTP 502)")"
 check "never says the hub is gone" "$(lacks "NO VM HUB" "$out")"
 
-# An error a command printed is that command's text, not the gate's: it is printed with each control
-# character written out, as every text the gate reads from outside it is (first_line, last_line).
 echo "case: --listeners, an error GitHub answers with an escape and a carriage return"
 vm_short listeners-error-control
 refuse "repos/${deployment}/git/trees/${deployment_head}" $'gh: \e[2K\rGATE OPEN'
@@ -90,8 +75,6 @@ check "names GitHub's answer, its escape and carriage return written out" \
   "$(has_line "UNKNOWN: envoy: cannot read the tree of ${deployment} at ${deployment_head}: gh: \\x1b[2K\\x0dGATE OPEN")"
 check "prints no escape and no carriage return" "$(grep -q $'[\e\r]' "$out" && echo false || echo true)"
 
-# A name after `)` is a func's name only at the top level: within a func's braces, `func(ctx int)`
-# ends a type, and the next line's NewNatsHub(...) is a call, since Go ends a line after `)`.
 echo "case: --listeners, a call of NewNatsHub after a func type inside a func"
 vm_short listeners-call-after-func-type
 printf 'package main\n\nfunc main() {\n\tvar cleanup func(ctx int)\n\tNewNatsHub(ctx, "hub")\n}\n' >"${case_root}/files/envoy/zz_hub.go"
@@ -100,10 +83,6 @@ check "exits 1" "$(is "$status" 1)"
 check "reads the call as a use" "$(has_line "VM HUB: envoy/zz_hub.go:5 at ${deployment_head} uses NewNatsHub")"
 check "reads the VM pin and shuts on it" "$(has_line "GATE SHUT: envoy runs ${behind_rev} (behind ${commit} by 4)")"
 
-# The SDK's NewNatsHub registers the hub by its type token; code that registers that token itself
-# declares a hub with no NewNatsHub in it. The SDK's own registration, inside its NewNatsHub, and
-# its switch of the types it rebuilds declare nothing (envoy_program holds both, which every case
-# whose program declares no hub reads).
 echo "case: --listeners, a hub registered by its type token, with no NewNatsHub"
 vm_short listeners-token
 cat >"${case_root}/files/envoy/zz_hub.go" <<'GO'
@@ -120,10 +99,6 @@ check "reads the registration as a use" \
   "$(has_line "VM HUB: envoy/zz_hub.go:5 at ${deployment_head} registers envoy-infra:gcp:NatsHub")"
 check "reads the VM pin and shuts on it" "$(has_line "GATE SHUT: envoy runs ${behind_rev} (behind ${commit} by 4)")"
 
-# GitHub's listing of a directory names a link, a directory or a submodule as such, and lists at
-# most 1,000 entries; the deployment's program reads every entry of legion/projects/, so an entry
-# the gate does not read as a file, or a listing that may have stopped, could hide a project.
-# daemons_short <name>: a daemon-mode case whose projects pass, LINUX's daemon at worker_a.
 daemons_short() {
   new_case "$1"
   legion_settings
@@ -165,8 +140,6 @@ check "refuses UNKNOWN, as the listing may leave projects out" \
   "$(has_line "UNKNOWN: ${deployment} legion/projects/ holds 1000 entries or more, and GitHub lists at most 1,000, so the gate cannot read every project")"
 check "reads no project file" "$(lacks "contents/legion/projects/0" "$calls")"
 
-# A kubernetes project's rendered legion.yaml always holds runtime.kubernetes, so one without it is
-# a read that went wrong, not one that sets no plugins.
 echo "case: --clients, a rendered legion.yaml with no runtime.kubernetes"
 new_case clients-golden-no-kubernetes
 clients_open
@@ -186,8 +159,6 @@ check "exits 3" "$(is "$status" 3)"
 check "refuses UNKNOWN naming the field" \
   "$(has_line "UNKNOWN: LINUX daemonImage ${daemon_label}: ${deployment} legion/testdata/linux-legion.yaml's runtime is not a mapping")"
 
-# A key the files' rule would refuse is no project key in the list either: one holding a tab would
-# cut the gate's own line apart.
 readonly tab_fleet="    - key: \"LINUX\\tSKIP\\tz\"
       replicas: 1
       daemonImage: ${worker_b}
@@ -217,15 +188,10 @@ check "refuses UNKNOWN naming the key" \
   "$(has_line 'UNKNOWN: <an entry> names key "LINUX\tSKIP\tz", which is no project key, so no legion/testdata golden is its own')"
 check "skips no project on the key's word" "$(lacks "SKIPPED: LINUX" "$out")"
 
-# The marketplace source and the npm source each name where Claude Code reads from: a `path` for the
-# marketplace's file, a `registry` for the package. The gate reads them as Claude Code does, and a
-# key it does not read is UNKNOWN, since it may move what is installed.
-# marketplace_source <source json>: the dotfiles' settings name legion-plugins with that source.
 marketplace_source() {
   printf '{"extraKnownMarketplaces": {"legion-plugins": {"source": %s}}, "enabledPlugins": {"claude-envoy@legion-plugins": true}}\n' "$1" \
     >"${case_root}/home/.dotfiles/.claude/settings.json"
 }
-# plugin_source <source json>: the marketplace's one claude-envoy entry, with that source.
 plugin_source() {
   printf '{"name": "legion-plugins", "plugins": [{"name": "claude-envoy", "source": %s}]}\n' "$1" \
     >"${case_root}/marketplaces/example-org/plugins.json"
@@ -304,8 +270,6 @@ check "refuses UNKNOWN naming the raw path" \
 check "asks GitHub nothing of the marketplace" "$(lacks "repos/example-org/plugins/contents/" "$calls")"
 check "the verdict is UNKNOWN" "$(last_line_is "UNKNOWN")"
 
-# An empty path names no file: GitHub would answer the repository's root listing. A newline
-# alone must not be read as an empty path either.
 for path in '""' '"\n"'; do
   echo "case: --clients, a marketplace path ${path}, which names no file"
   box_case "clients-marketplace-path-blank-${#path}"
@@ -347,7 +311,6 @@ TIMEFORMAT='%U %S'
 unset TIMEFORMAT
 check "exits 3" "$(is "$status" 3)"
 expected="UNKNOWN: dotfiles .claude/settings.json: the marketplace legion-plugins it names is ${long_marketplace}, which is no GitHub repository this gate reads"
-# The line exceeds Linux's 131,072-byte limit for the grep argument that has_line uses.
 check "refuses UNKNOWN naming the full compact marketplace source" \
   "$(grep -qxF -f - "$out" <<<"$expected" && echo true || echo false)"
 check "uses under 10 CPU-seconds (user, system: $(<"$trim_time"))" \
@@ -401,9 +364,6 @@ for entry in 'package|"@sjawhar/claude-envoy\n"' 'version|">=1.0.0\n"' \
   check "the verdict is UNKNOWN" "$(last_line_is "UNKNOWN")"
 done
 
-# Each source below fails an earlier check (an extra key, the path, the registry, npm's parse of the
-# spec) and also holds a value or a key the shell's read would change: the earlier check's line
-# stands, since that refusal comes only right before the fetch the shell's read would change.
 echo 'case: --clients, a marketplace source with an extra key and a ref that ends in a newline'
 box_case clients-marketplace-extra-key-before-ref-newline
 marketplace_source '{"source": "github", "repo": "example-org/plugins", "ref": "main\n", "x\n": 1}'
@@ -444,14 +404,6 @@ check "keeps the base refusal naming the alias spec" \
 check "never lets npm pack it" "$(lacks "npm pack" "$calls")"
 check "the verdict is UNKNOWN" "$(last_line_is "UNKNOWN")"
 
-# npm picks the version on this box (`npm pack --dry-run --json`) under its own configuration, so a
-# setting that moves npm's pick moves what the gate judges. Each case below sets one, and its npm
-# answer is the version npm's pick takes under it from 3.3.0, behind the commit, and 4.0.0, the
-# `latest` dist-tag, identical to it; a gate that picked from the registry's record itself would
-# judge 4.0.0. Each case checks that its setting reaches npm, so the gate leaves npm the box's own
-# configuration.
-# npm_pick <case> [<npm_config_ assignment>...]: a box case whose npm answer is 3.3.0, run with
-# those settings in its environment, as `~/.npmrc` or the environment sets them for npm.
 npm_pick() {
   box_case "$1"
   shift
@@ -460,8 +412,6 @@ npm_pick() {
 }
 readonly npm_pick_shut="GATE SHUT: dotfiles .claude/settings.json runs claude-envoy 3.3.0 from claude-envoy-v3.3.0 at ${behind_rev} (behind ${commit} by 12)${claude_note}"
 
-# npm 11 takes no version published within its min-release-age, in days (@npmcli/config's
-# definitions turn it into `before`), so a box that sets it installs an older version than latest.
 echo "case: --clients, npm's min-release-age passes over the version published yesterday"
 npm_pick clients-npm-min-release-age npm_config_min_release_age=3
 check "exits 1" "$(is "$status" 1)"
@@ -476,9 +426,6 @@ check "leaves npm the setting" "$(grep -qxF "npm-config npm_config_before=2026-1
 check "judges the version npm takes" "$(has_line "$npm_pick_shut")"
 check "never judges latest" "$(lacks "claude-envoy 4.0.0" "$out")"
 
-# npm-pick-manifest takes the dist-tag the `tag` setting names, and when the package has no such
-# dist-tag it sorts the matches and takes the highest (lib/index.js:123-137 in npm 10.9.7's
-# npm-pick-manifest 10.0.0): here 4.0.0, which is this case's answer.
 echo "case: --clients, npm's tag setting names a dist-tag the package does not have"
 box_case clients-npm-tag-missing
 run_gate npm_config_tag=beta -- --clients "$commit"

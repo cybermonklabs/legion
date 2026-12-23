@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// mentionSendStandIn is a mention sender's send and release for a row with no database: send
-// records each send that reaches it and holds the first until the row lets it go (letGo); release
-// records every claim the sender gives back.
 type mentionSendStandIn struct {
 	started, finish chan struct{}
 	letGo           func()
@@ -24,9 +21,6 @@ type mentionSendStandIn struct {
 	released []mentionClaim
 }
 
-// newMentionSenderOnStandIn is a mention sender on the test's context, whose send and release are
-// a stand-in's. The test's cleanup lets the held send go and waits for the sender, a second wait
-// when the row waited already, which joins the first.
 func newMentionSenderOnStandIn(t *testing.T) (*mentionSender, *mentionSendStandIn) {
 	t.Helper()
 	stand := &mentionSendStandIn{started: make(chan struct{}), finish: make(chan struct{})}
@@ -60,14 +54,12 @@ func (s *mentionSendStandIn) release(_ context.Context, claims []mentionClaim) e
 	return nil
 }
 
-// seen is the comments of the sends that reached the stand-in, in order.
 func (s *mentionSendStandIn) seen() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.sent)
 }
 
-// givenBack is the attempts of the claims the sender gave back, in order.
 func (s *mentionSendStandIn) givenBack() []mentionKey {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -78,7 +70,6 @@ func (s *mentionSendStandIn) givenBack() []mentionKey {
 	return keys
 }
 
-// standInSend is a send of comment to one session, on the lane every such send shares.
 func standInSend(comment string) mentionSend {
 	return mentionSend{
 		comment: model.Comment{ID: comment}, mention: ResolvedMention{Target: "session:s1"},

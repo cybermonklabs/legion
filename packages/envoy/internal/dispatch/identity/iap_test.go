@@ -14,11 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// iapAudience is the audience IAP signs for the test's load balancer backend service.
 const iapAudience = "/projects/123456789012/global/backendServices/9876543210"
 
-// iapRig is an IAPIdentity admitting the people of example.com, whose verifier reads a key set
-// served on this machine in IAP's place, so no test calls Google.
 type iapRig struct {
 	keys     *oidctest.Issuer
 	signing  *oidctest.Key
@@ -41,8 +38,6 @@ func newIAPRig(t *testing.T) iapRig {
 	}}
 }
 
-// assertion is an assertion IAP signs for a Google account of hd, with change applied to its
-// claims, signed by key.
 func (r iapRig) assertion(t *testing.T, key *oidctest.Key, hd string, change func(map[string]any)) string {
 	t.Helper()
 	now := r.clock.Now()
@@ -115,10 +110,9 @@ func TestIAPIdentityRefusesAllButAVerifiedMember(t *testing.T) {
 	parts := strings.Split(rig.assertion(t, rig.signing, "example.com", expired(nil)), ".")
 	zeroed := parts[0] + "." + parts[1] + "." + strings.Repeat("A", len(parts[2]))
 	for _, tc := range []struct {
-		name      string
-		assertion string
-		headers   map[string]string
-		// expired is whether the refusal is ErrCredentialExpired; warns, whether it logs a WARN.
+		name           string
+		assertion      string
+		headers        map[string]string
 		expired, warns bool
 	}{
 		{"no assertion", "", nil, false, false},
@@ -159,7 +153,6 @@ func TestIAPIdentityRefusesAllButAVerifiedMember(t *testing.T) {
 	if len(rig.people.people) != 0 {
 		t.Errorf("refused requests recorded people: %#v", rig.people.people)
 	}
-	// The control: the same rig admits a member's assertion signed by IAP's key.
 	if _, err := rig.login(rig.assertion(t, rig.signing, "example.com", nil), nil); err != nil {
 		t.Fatalf("control: a member's assertion: %v", err)
 	}

@@ -1,41 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/go-test-checks.test.sh
-#
-# The three checks of Go targets that convert a test's log to test2json events
-# (database-skips-check.sh, backend-count-check.sh and require-one-go-test-pass.sh), each run as
-# bazel/go/wrapper.sh runs a check: over a recorded test.log, with the target's arguments, and with
-# TEST_SRCDIR a runfiles tree whose _main is this harness's tree. Under Bazel that tree holds the
-# runfiles of the three checks' targets, which this harness's target holds in its data, and so
-# //bazel/go:test2json: a check whose target lost it from its data fails here.
-#
-# The logs in fixtures/check-logs/ are the output of one planted test binary that ran with
-# -test.v=test2json, as rules_go's wrapper runs a Go test under --config=ci (GO_TEST_WRAP_TESTV=1).
-# Each was recorded as `go test -c` of the planted package, then
-# `<binary> -test.v=test2json -test.run <the case's pattern> >LOG 2>&1`, wrapper.sh's inner.log
-# (.txt, as the repository ignores *.log):
-#   database-skips-expected.txt  TestTheDeploymentsRelatedCheckAllowanceIsTheDocumentedBound
-#                                passed and TestSearchLatencyOnCorpus, an expected skip, skipped;
-#   database-skips-planted.txt   the same, and TestPlantedSkip skipped;
-#   backend-count-every-store.txt  TestPlantedStoreForm passed on aws, gcp, memory and onepassword;
-#   backend-count-no-memory.txt  the same, with its memory subtest skipped;
-#   one-test-passed.txt          TestPlantedOne passed; one-test-skipped.txt, it skipped.
-#
-#   1. database-skips-check.sh: the expected skip passes, printing the target and
-#      database_skips=0; the planted skip fails, printing `SKIP <package> TestPlantedSkip`;
-#      without GO_TEST_WRAP_TESTV=1 it exits 2 in CI and 0 elsewhere; a target outside
-#      packages/envoy exits 2;
-#   2. backend-count-check.sh: a test that passed on every store passes; one whose memory row
-#      skipped fails, reading memory=0;
-#   3. require-one-go-test-pass.sh: the one test passed alone passes and writes its events to
-#      go-test-events.jsonl; skipped, it fails;
-#   4. each check converts with the test2json its runfiles hold and runs no go: in a runfiles tree
-#      without test2json each exits 2, naming it, and a go first on PATH that records each call is
-#      never run.
-#
-# It prints a PASS: or FAIL: line per case, then `go-test-checks.test.sh: passed` or
-# `go-test-checks.test.sh: failed (<n> of <m>)`, and exits 0 or 1. Needs bash, jq and coreutils.
-#
-# Usage: packages/envoy/scripts/go-test-checks.test.sh
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -54,11 +17,8 @@ if ! grep -qE "^(EXPECTED_SKIPS=')?$api $expected " "$here/database-skips.sh"; t
   exit 1
 fi
 
-# The runfiles trees the checks read: this tree, and one without test2json (or anything else).
 mkdir -p "$work/runfiles" "$work/bare/_main"
 ln -s "$root" "$work/runfiles/_main"
-# The store registry backend-count.sh reads (BACKEND_COUNT_REGISTRY): the four stores the planted
-# test has a subtest of, so a store the broker adds later changes nothing here.
 mkdir -p "$work/registry"
 for store in aws gcp memory onepassword; do
   : >"$work/registry/$store.go"
@@ -68,8 +28,6 @@ passed=0
 failed=0
 runs=0
 
-# A go first on PATH that writes each call to go-calls and fails. Its own control: a command that
-# runs go runs it, and leaves one line.
 mkdir -p "$work/bin"
 # shellcheck disable=SC2016 # $RUN_NAME and $* are the stub's, expanded when it runs
 printf '#!/bin/sh\necho "$RUN_NAME: go $*" >>"%s"\nexit 3\n' "$work/go-calls" >"$work/bin/go"
@@ -77,9 +35,6 @@ chmod +x "$work/bin/go"
 PATH="$work/bin:$PATH"
 export PATH
 
-# run NAME TARGET [VARIABLE=VALUE...] -- CHECK LOG ARGUMENT...: runs CHECK over LOG as wrapper.sh
-# does, for the target TARGET, with this tree as its runfiles unless a VARIABLE says otherwise,
-# keeping its stdout, stderr and exit by NAME.
 run() {
   local name="$1" target="$2" code=0 settings=()
   shift 2
@@ -96,13 +51,9 @@ run() {
   runs=$((runs + 1))
 }
 code() { cat "$work/$1.exit"; }
-# printed NAME LINE: whether NAME's stdout holds LINE as a whole line.
 printed() { grep -qxF -- "$2" "$work/$1.out"; }
-# said NAME TEXT: whether NAME's stdout or stderr holds TEXT.
 said() { grep -qF -- "$2" "$work/$1.out" "$work/$1.err"; }
 seen() { printf 'exit %s, printed %s' "$(code "$1")" "$(tr '\n' '|' <"$work/$1.out")"; }
-# verdict <0 for a pass> CASE EVIDENCE [WHAT A FAILURE ADDS]: one PASS: or FAIL: line; the fourth
-# argument is printed only beside a FAIL.
 verdict() {
   if [ "$1" = 0 ]; then
     passed=$((passed + 1))
@@ -112,9 +63,7 @@ verdict() {
     printf 'FAIL: %s — %s%s\n' "$2" "$3" "${4:+; $4}"
   fi
 }
-# judge <0 for a pass> NAME CASE: the verdict on the run NAME, its stderr printed only beside a FAIL.
 judge() { verdict "$1" "$3" "$(seen "$2")" "stderr $(tr '\n' '|' <"$work/$2.err")"; }
-# no_test2json NAME CASE: the run exited 2, naming the test2json its runfiles lack.
 no_test2json() {
   judge "$([ "$(code "$1")" = 2 ] && said "$1" "no test2json at $work/bare/_main/bazel/go/test2json" && echo 0 || echo 1)" "$1" "$2"
 }
@@ -184,8 +133,6 @@ no_test2json stores-bare "case 4: backend-count-check.sh in runfiles without tes
 run one-bare "$scenario_target" TEST_SRCDIR="$work/bare" -- require-one-go-test-pass.sh "$logs/one-test-passed.txt" \
   -test.run '^TestPlantedOne$'
 no_test2json one-bare "case 4: require-one-go-test-pass.sh in runfiles without test2json exits 2, naming it"
-# After every run, go-calls holds the control's one call and no other: no check started the
-# planted go, whatever it did with go's output.
 calls="$(cat "$work/go-calls" 2>&1 || true)"
 verdict "$([ "$calls" = 'planted-go: go version' ] && [ "$runs" -gt 1 ] && echo 0 || echo 1)" \
   "case 4: no run of a check started the planted go first on PATH" \

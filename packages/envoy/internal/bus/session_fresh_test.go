@@ -20,11 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// freshSessionConsumersOnStream is the shared server's stream in the test's own account, the
-// selection bucket with its sentinel saying the cutover is done (consumernames.CreateSessionBucket,
-// as the operator's create-bucket writes it), and SessionConsumers in the fresh mode beside it.
-// The create is made under the shared wait's context (testwait.Context): with no deadline its
-// requests take nats.go's five seconds and its wait for the new stream createBucketWait's thirty.
 func freshSessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers, *consumernames.KVStore) {
 	t.Helper()
 	owner, consumers, conn := freshSessionConsumersWithoutBucket(t)
@@ -35,11 +30,6 @@ func freshSessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers, *c
 	return owner, consumers, store
 }
 
-// freshSessionConsumersWithoutBucket is freshSessionConsumersOnStream with no selection bucket, and
-// a plain connection of the test's own to the server. Both clients are built through answered, as
-// sessionConsumersOnStream's are, so, while the test's give-up is still ahead, their request wait
-// (WithRequestWait) and start hang guard are the time left to that give-up, not the bus's ten
-// seconds and 36 s.
 func freshSessionConsumersWithoutBucket(t *testing.T) (*Client, *SessionConsumers, *natsgo.Conn) {
 	t.Helper()
 	uri := testnats.URL(t)
@@ -58,7 +48,6 @@ func freshSessionConsumersWithoutBucket(t *testing.T) (*Client, *SessionConsumer
 	return owner, consumers, conn
 }
 
-// streamConsumers names every consumer of the stream.
 func streamConsumers(t *testing.T, owner *Client) []string {
 	t.Helper()
 	var names []string
@@ -68,8 +57,6 @@ func streamConsumers(t *testing.T, owner *Client) []string {
 	return names
 }
 
-// selectionRecord reads sessionID's selection record, under the shared wait's context
-// (testwait.Context) rather than the five seconds the store bounds a read with no deadline by.
 func selectionRecord(t *testing.T, store *consumernames.KVStore, sessionID string) consumernames.Record {
 	t.Helper()
 	record, _, err := store.Read(testwait.Context(t), sessionID)
@@ -248,8 +235,6 @@ func TestTheFreshModeCreatesAFreshNameAtEachCreation(t *testing.T) {
 	if record := selectionRecord(t, store, session); record.Current != "" || record.Start != first+1 {
 		t.Fatalf("record after the delete %+v, want no current and start %d", record, first+1)
 	}
-	// The delete's resume record took the stream's next sequence, so the message stored after it
-	// is past the record's start, and the next create starts at that start, first+1, and delivers it.
 	second := publishStored(t, owner, agent, "two")
 	var back SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
@@ -346,10 +331,6 @@ func TestAFreshRestartThatNarrowsTheFilterReportsWhatItPassesOver(t *testing.T) 
 	}
 }
 
-// pullSessionNamed starts a pull of sessionID's consumer name, stopped when the test ends. A pull
-// started while the session consumers' client reads its connection down sends nothing and answers
-// the loss at once (Pull), which a loaded runner can read for a connection that is up
-// (connForRequest), so the pull is started again once the connection is back (madeAgainOnceBack).
 func pullSessionNamed(t *testing.T, consumers *SessionConsumers, sessionID, name string) *SessionPull {
 	t.Helper()
 	var pull *SessionPull
@@ -363,10 +344,6 @@ func pullSessionNamed(t *testing.T, consumers *SessionConsumers, sessionID, name
 	return pull
 }
 
-// consumerCreateSpy records the consumer names the server is asked to create and delete: a
-// subscription of the test's own on $JS.API.CONSUMER.>, in the stream's account, which sees each
-// such request any client of the account sends. sub is that subscription, whose count of messages
-// still pending settle reads.
 type consumerCreateSpy struct {
 	mu      sync.Mutex
 	creates []string
@@ -402,16 +379,6 @@ func spyOnConsumerCalls(t *testing.T, conn *natsgo.Conn) *consumerCreateSpy {
 	return spy
 }
 
-// settle returns once the spy has recorded every request the server routed to it before the call.
-// The spy's connection reaches the package's one shared server, which routes a request another
-// connection sends to the spy while it takes that request in, before the request is answered, so
-// each request a call made that returned is queued to the spy ahead of anything the spy sends
-// after it. A flush of the spy's own connection ends with the server's PONG, which the server
-// writes after every message it queued to that connection before the PING, and nats.go queues
-// each of those messages on the subscription before it reads the PONG. nats.go counts a message
-// pending until the spy's callback for it has returned (Subscription.Pending, waitForMsgs), so once
-// the count is 0 the callback has recorded each of them: the wait is for that fact, through the
-// shared wait, and not a span of the wall clock.
 func (s *consumerCreateSpy) settle(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
@@ -423,8 +390,6 @@ func (s *consumerCreateSpy) settle(t *testing.T, conn *natsgo.Conn) {
 	})
 }
 
-// sawTwice is the first name the spy saw sent to create more than once, and every fixed name
-// (s-<session id>) it saw created.
 func (s *consumerCreateSpy) sawTwice() (string, []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -514,7 +479,6 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		// A create that faults before it is sent, and the recovery that follows.
 		pull := pullSessionNamed(t, consumers, session, start.Name)
 		next(t, pull)
 		pull.Stop()
@@ -583,7 +547,6 @@ func TestTheFreshModeRefusesALongSessionIDAsTheFixedNameWasRefused(t *testing.T)
 	if _, _, err := store.Read(ctx, long); !errors.Is(err, consumernames.ErrNoRecord) {
 		t.Fatalf("the 254-byte id's record: %v, want none written", err)
 	}
-	// The fixed mode answers the same text, from the server.
 	_, fixed := sessionConsumersOnStream(t)
 	err = madeAgainOnceBack(ctx, func() error {
 		_, err := fixed.Ensure(ctx, long, []string{contracts.LegacyAgentSubject(long)}, 0)
@@ -661,8 +624,6 @@ func TestTheFixedModeRefusesAStoreTheCutoverConverted(t *testing.T) {
 					t.Fatalf("ReadMarker over a converted bucket = %v; want a refusal naming %s", err, consumernames.ModeEnvVar)
 				}
 			case tc.unread:
-				// No sentinel is the missing one; a value under its key that is no sentinel is malformed,
-				// never a missing sentinel.
 				unread := consumernames.ErrNoSentinel
 				if tc.raw != nil {
 					unread = consumernames.ErrMalformedSentinel
@@ -679,10 +640,6 @@ func TestTheFixedModeRefusesAStoreTheCutoverConverted(t *testing.T) {
 	}
 }
 
-// awaitSentinelValue waits through the shared wait (testwait.Until) until the selection bucket's
-// sentinel key holds a value, and returns it. Its reads are made under the shared wait's context
-// (testwait.Context) on a JetStream handle that takes testnats.RequestTimeout, so no read ends at
-// the five seconds nats.go gives a request whose context has no deadline.
 func awaitSentinelValue(t *testing.T, conn *natsgo.Conn) []byte {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -716,7 +673,6 @@ func TestTheSelectionHealthClearsOnceTheBucketIsMade(t *testing.T) {
 	if err := madeAgainOnceBack(ctx, func() error { return consumers.CheckSelection(ctx) }); !consumernames.IsSelectionStateLost(err) {
 		t.Fatalf("CheckSelection with no bucket = %v, want the missing bucket", err)
 	}
-	// Control: while the bucket is missing, the health read names it.
 	if err := madeAgainOnceBack(ctx, func() error { return consumers.SelectionHealth(ctx) }); err == nil || !strings.Contains(err.Error(), "KV_"+consumernames.SessionBucket) {
 		t.Fatalf("SelectionHealth with no bucket = %v, want the bucket named", err)
 	}
@@ -789,7 +745,6 @@ func TestAFixedModeStartRefusedTheBucketsReadIsNoConversion(t *testing.T) {
 	}
 	t.Cleanup(owner.Close)
 
-	// Control: a read the grant allows sees the conversion and refuses the start.
 	granted, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, admin)...)
 	if err != nil {
 		t.Fatal(err)
@@ -823,7 +778,6 @@ func TestAFixedModeReconnectReadsTheMarkerAgainAndStopsOnAConversion(t *testing.
 	t.Cleanup(consumers.Close)
 	converted := make(chan error, 4)
 	consumers.GateOnMarker(func(err error) { converted <- err })
-	// runs counts the reconnect hook runs, each after the marker gate's hook of the same run.
 	runs := make(chan struct{}, 16)
 	consumers.client.AddReconnectHook(func(context.Context, *natsgo.Conn) error {
 		runs <- struct{}{}
@@ -834,7 +788,6 @@ func TestAFixedModeReconnectReadsTheMarkerAgainAndStopsOnAConversion(t *testing.
 		testwait.Receive(t, "a run of the reconnect hooks after the restart", runs)
 	}
 
-	// Control: a reconnect with no bucket on the server stops nothing.
 	srv.Stop(t)
 	srv.Start(t)
 	awaitRun()
@@ -896,10 +849,6 @@ func TestARefusedKeyLeavesTheSelectionHealthAsItWas(t *testing.T) {
 // resume point, created again at that safe start.
 func TestAFreshSessionWhoseConsumerTheServerRemovedComesBackAtItsResumePoint(t *testing.T) {
 	t.Parallel()
-	// removed stores five messages for session, creates its consumer, acks the first and records
-	// that floor as the relay does (RecordLastFloor), then has the server remove the consumer, with
-	// no call of the listener's, so no resume record is written. It answers the session's
-	// SessionConsumers, its filters, the messages' stream sequences and the removed consumer's name.
 	removed := func(t *testing.T, session string) (*SessionConsumers, []string, []uint64, string) {
 		t.Helper()
 		owner, consumers, store := freshSessionConsumersOnStream(t)

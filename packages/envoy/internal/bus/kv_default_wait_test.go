@@ -83,9 +83,6 @@ func TestABucketWriteWithNoDeadlineThatIsNeverAnsweredEndsAtTheClientsRequestWai
 	}
 }
 
-// sessionRegistryThroughRelay is a session registry on its production defaults over a client on
-// its production defaults, the client itself, whose connection reaches the hub through a relay
-// that counts, holds and drops the client's sends on sessionID's key.
 func sessionRegistryThroughRelay(t *testing.T, sessionID string) (*session.SessionRegistry, *bus.Client, *testnats.UnansweredRelay) {
 	t.Helper()
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$KV."+bus.SessionBucket+"."+sessionID)

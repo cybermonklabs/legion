@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// countedCTE is the counted CTE of statement, a statement of the present (searchBM25Totals): its
-// text from `counted as (` to the totals CTE after it, which binds the count statement's answer or,
-// while the count's GIN index is missing, holds the count. It fails t unless statement holds one.
 func countedCTE(t testing.TB, statement string) string {
 	t.Helper()
 	start, end := strings.Index(statement, "counted as ("), strings.Index(statement, "\ntotals as (")
@@ -23,9 +20,6 @@ func countedCTE(t testing.TB, statement string) string {
 	return statement[start:end]
 }
 
-// countIndexMissing is the set of search indexes that holds the capped count's GIN index alone
-// (searchBM25CountIndex), as MissingSearchIndexes answers while it alone builds: a statement read
-// around it counts the fused hits alone (searchBM25Totals).
 func countIndexMissing(t testing.TB) store.SearchIndexSet {
 	t.Helper()
 	at := slices.IndexFunc(store.SearchIndexes(), func(index store.SearchIndex) bool { return index.Name == searchBM25CountIndex })
@@ -35,8 +29,6 @@ func countIndexMissing(t testing.TB) store.SearchIndexSet {
 	return store.SearchIndexSet(1) << at
 }
 
-// countForms is the capped count's two forms, by the missing indexes that choose them: its read
-// through the GIN index, and its count of the fused hits alone while that index is missing.
 func countForms(t testing.TB) []struct {
 	name    string
 	missing store.SearchIndexSet
@@ -47,10 +39,6 @@ func countForms(t testing.TB) []struct {
 	}{{"GIN count", 0}, {"count of the fused hits", countIndexMissing(t)}}
 }
 
-// searchCountLabelPrecedes names each test the capped count must make after its test of the row's
-// own project label (searchBM25Label), by the text that opens it: the match of the words, the
-// owner probes (searchBM25OwnerFilter), the access tests inside them (access.Marker opens each)
-// and the visibility test (refs.VisibleEnd).
 var searchCountLabelPrecedes = []struct{ test, opens string }{
 	{"the match of the words", "s.search @@"},
 	{"the owner probes", "(case s.kind"},
@@ -58,10 +46,6 @@ var searchCountLabelPrecedes = []struct{ test, opens string }{
 	{"the visibility test", refs.VisibilityMarker},
 }
 
-// countLabelFaults is each way count, a capped count of scope (a count statement, or the counted
-// CTE of a page statement that counts inside itself), fails to test its row's project label once
-// and before each test of searchCountLabelPrecedes, and none where it tests it so. A test the count
-// does not make is a fault too: a count with none of them would pass the order unread.
 func countLabelFaults(count string, scope searchProjectScope) []string {
 	label := searchBM25Label(scope)
 	if labels := strings.Count(count, label); labels != 1 {

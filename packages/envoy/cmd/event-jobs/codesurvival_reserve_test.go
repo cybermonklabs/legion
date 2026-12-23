@@ -13,8 +13,6 @@ import (
 	"time"
 )
 
-// reserveStandIn is a GitHub that answers each read with the next of its rate limit headers, a
-// clock that a wait moves forward, and a sleeper that records each wait.
 type reserveStandIn struct {
 	t      *testing.T
 	server *httptest.Server
@@ -29,7 +27,6 @@ type reserveStandIn struct {
 
 var reserveT0 = time.Date(2026, 12, 22, 7, 0, 0, 0, time.UTC)
 
-// resetIn is an X-RateLimit-Reset d after reserveT0.
 func resetIn(d time.Duration) string { return strconv.FormatInt(reserveT0.Add(d).Unix(), 10) }
 
 func newReserveStandIn(t *testing.T, reserve int, answers ...map[string]string) *reserveStandIn {
@@ -67,7 +64,6 @@ func newReserveStandIn(t *testing.T, reserve int, answers ...map[string]string) 
 	return s
 }
 
-// read reads once and answers the waits the read made.
 func (s *reserveStandIn) read() []time.Duration {
 	s.t.Helper()
 	s.mu.Lock()
@@ -124,7 +120,7 @@ func TestGitHubClientReserveWaitsOnlyUnderIt(t *testing.T) {
 		name      string
 		reserve   int
 		answers   []map[string]string
-		wantWaits []time.Duration // the second read's, then the third's
+		wantWaits []time.Duration
 	}{
 		{"at the reserve", 5000, []map[string]string{
 			{"X-RateLimit-Remaining": "5000", "X-RateLimit-Reset": resetIn(10 * time.Minute)}}, nil},

@@ -8,29 +8,17 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/itemwriters"
 )
 
-// itemRowCallersTransaction is why a writer that runs inside another writer's transaction has no
-// row of the lock table (itemRowLockTable, item_row_owner_lock_test.go): the caller's transaction
-// holds the owner, so a row there would prove the caller's lock and say nothing about the callee.
 const itemRowCallersTransaction = "runs inside another writer's transaction, which already holds " +
 	"the owner, so a row of the lock table would prove the caller's lock and say nothing about " +
 	"the callee. Covering it costs driving its caller - a version write and the settlement behind " +
 	"it, or the block-index tick - and then telling the callee's statement from its caller's, " +
 	"which one call on one backend does not tell"
 
-// itemRowNoOwnerLock is why a writer that takes no owner lock has no row: there is nothing for it
-// to wait for, and the census entry says why it takes none.
 const itemRowNoOwnerLock = "takes no owner lock at all, which is its census entry's exception: " +
 	"there is nothing for it to wait for, and a row asserting that it does not wait would prove " +
 	"the exception rather than the rule"
 
-// itemRowLockNoRow is the lock table's gap map: every writer of the census that the lock table
-// (itemRowLockTable, item_row_owner_lock_test.go) does not drive, with why it has no row.
-// Together with itemRowLockTable it accounts for the census exactly, which
-// TestTheLockTablePlacesEveryWriterTheCensusNames holds it to: a writer of an item row added
-// tomorrow is a row of that table, or it is named here with what its row would cost - the fixture
-// it needs - and either way nobody has to read the table to find out which writers it left out.
 var itemRowLockNoRow = map[string]map[string]string{
-	// Writers whose statements run in a transaction some other writer opened and locked.
 	"internal/dispatch/api/comment_actions.go": {"recordOrphanedCommentAnchor": itemRowCallersTransaction},
 	"internal/dispatch/api/comment_create.go":  {"queueCommentRow": itemRowCallersTransaction},
 	"internal/dispatch/api/post_history.go":    {"queueDeletedPostSettlement": itemRowCallersTransaction},
@@ -62,7 +50,6 @@ var itemRowLockNoRow = map[string]map[string]string{
 	},
 	"internal/dispatch/refs/refs.go": {"queueStamp": itemRowCallersTransaction},
 
-	// Writers that take no owner lock, each by its census entry's own exception.
 	"cmd/dispatch-seed/inbox_reader.go": {
 		"writeInboxReader":         itemRowNoOwnerLock,
 		"writeReaderConversations": itemRowNoOwnerLock,
@@ -102,8 +89,7 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"RunIdentityChecks":              itemRowNoOwnerLock,
 	},
 	"internal/dispatch/refs/rebuild.go": {
-		"RebuildAll": itemRowNoOwnerLock,
-		// The drain's settle runs under the owner lock the drain took for the row it settles.
+		"RebuildAll":          itemRowNoOwnerLock,
 		"settleOwedStatement": itemRowCallersTransaction,
 	},
 	"internal/dispatch/store/cursor_fill.go":                {"batch": itemRowNoOwnerLock},

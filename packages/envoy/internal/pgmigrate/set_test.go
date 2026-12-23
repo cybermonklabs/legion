@@ -61,7 +61,6 @@ func TestLoadAcceptsAVersionPastTheIntegerColumn(t *testing.T) {
 	}
 }
 
-// unreadable is a set in which one file is listed but cannot be read.
 type unreadable struct {
 	fstest.MapFS
 	name string
@@ -121,8 +120,6 @@ func TestLoadRefusesASetARunnerWouldApplyOtherThanAsWritten(t *testing.T) {
 			want: []string{"migration +3_signed.up.sql: its name does not begin with a version"},
 		},
 		{
-			// pgmigratetest.CheckEmbedsEveryFile says why the stores' runners are given such a name;
-			// it is refused here rather than skipped.
 			name: "a name beginning with an underscore",
 			set:  fstest.MapFS{"migrations/_0053_hidden.up.sql": file("select 53")},
 			want: []string{"migration _0053_hidden.up.sql: its name does not begin with a version"},
@@ -138,8 +135,6 @@ func TestLoadRefusesASetARunnerWouldApplyOtherThanAsWritten(t *testing.T) {
 			want: []string{"migration 0000_zero.up.sql: version 0000 is not a number from 1 that the runners' bigint version column holds"},
 		},
 		{
-			// A timestamp is 14 digits; 20 digits is past every version column there is, and
-			// past the number Go reads the digits into.
 			name: "a version past the bigint column",
 			set:  fstest.MapFS{"migrations/99999999999999999999_huge.up.sql": file("select 1")},
 			want: []string{"migration 99999999999999999999_huge.up.sql: version 99999999999999999999 is not a number from 1 that the runners' bigint version column holds"},

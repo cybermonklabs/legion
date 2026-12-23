@@ -74,8 +74,6 @@ func TestAReleaseWhoseConnectionReconnectsDuringDrainReportsTheReconnectAndRetur
 		pull.detachMu.Unlock()
 		return fmt.Sprintf("detachConfirmed %t", confirmed), confirmed
 	})
-	// Info's processWaiting retires the unsubscribed request before the reconnect
-	// restores inbox interest, so it cannot take Release's NAKs from the next pull.
 	testwait.Until(t, "the confirmed unsubscribe to leave no waiting pull request before reconnect", func() (string, bool) {
 		info := consumerInfo(t, consumers, session)
 		return fmt.Sprintf("NumWaiting %d", info.NumWaiting), info.NumWaiting == 0

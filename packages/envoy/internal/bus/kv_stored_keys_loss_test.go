@@ -30,9 +30,7 @@ import (
 func TestAStoredKeysPageWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 	subject := jsAPI("STREAM.INFO", "KV_"+kvPlaceBucket)
 	for _, row := range []struct {
-		name string
-		// handle is the row's bucket handle, the connection its page goes out on, and the proxy
-		// that connection goes through.
+		name   string
 		handle func(t *testing.T) (KeyValue, *nats.Conn, *testnats.Proxy)
 	}{
 		{"owned", func(t *testing.T) (KeyValue, *nats.Conn, *testnats.Proxy) {

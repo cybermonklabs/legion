@@ -2,16 +2,11 @@ package store
 
 import "testing"
 
-// The two migrations of the kept version count, in the order a runner applies them: the table
-// with the function of its triggers, then the triggers on artifact_versions.
 const (
 	versionCountTableVersion    = 20261203071000
 	versionCountTriggersVersion = 20261203071001
 )
 
-// versionCountMigrationFiles are the two migrations of the kept version count, in the order a
-// runner applies them: the table's migration takes SHARE ROW EXCLUSIVE on artifacts for its
-// foreign key, and the triggers' SHARE ROW EXCLUSIVE on artifact_versions.
 var versionCountMigrationFiles = []migrationLockSpec{
 	{"20261203071000_artifact_version_counts.up.sql", map[string][]string{"artifacts": {"ShareRowExclusiveLock"}}, []string{"artifacts"}},
 	{"20261203071001_artifact_versions_version_count_triggers.up.sql", map[string][]string{"artifact_versions": {"ShareRowExclusiveLock"}}, []string{"artifact_versions"}},

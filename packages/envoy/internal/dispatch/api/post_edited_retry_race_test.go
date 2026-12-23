@@ -31,11 +31,8 @@ func TestARetryQueuedBehindAnEditSendsTheEditedText(t *testing.T) {
 	}
 }
 
-// editedText is the body each row's edit writes while the Retry waits.
 const editedText = "The corrected text the Retry must send."
 
-// sentTheEditedText fails t unless the listener took two sends, the post's first and the Retry's,
-// and the Retry's carries the edited text in its frame and beside it.
 func sentTheEditedText(t *testing.T, frames []listenedFrame) {
 	t.Helper()
 	if len(frames) != 2 {
@@ -47,7 +44,6 @@ func sentTheEditedText(t *testing.T, frames []listenedFrame) {
 	}
 }
 
-// readyRetryOfAnEditedMention is readyMentionRetry with the comment edited while the Retry waits.
 func readyRetryOfAnEditedMention(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	listener, frames := recordingSessionListener(t, "steer")
@@ -67,7 +63,6 @@ func readyRetryOfAnEditedMention(t *testing.T, base routeFixture) lockedItemWrit
 		})
 }
 
-// readyRetryOfAnEditedMessage is readyMessageRetry with the message edited while the Retry waits.
 func readyRetryOfAnEditedMessage(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	listener, frames := recordingSessionListener(t, "btw")

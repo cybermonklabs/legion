@@ -130,8 +130,6 @@ func TestTheReferencesReadTestsItsOwnNodesOffTheHiddenNodes(t *testing.T) {
 	}
 }
 
-// requireNoReadOfNodeRows fails t for each scan of graph_nodes in plan that ran and read the
-// store's rows other than through graph_nodes_hidden.
 func requireNoReadOfNodeRows(t testing.TB, name string, plan json.RawMessage) {
 	t.Helper()
 	for _, scan := range explaintest.Scans(t, plan) {

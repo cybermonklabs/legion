@@ -32,14 +32,9 @@ func TestAnUpdateRefusedAsOverlappingItsOwnStreamIsSettledFromTheStream(t *testi
 	overlap := &nats.APIError{Code: 400, ErrorCode: jsStreamSubjectOverlap, Description: "subjects overlap with an existing stream"}
 	otherRefusal := &nats.APIError{Code: 503, ErrorCode: 10023, Description: "insufficient resources"}
 	for _, test := range []struct {
-		name string
-		// the server's answer to each send in turn, nil once the answers run out
-		answers []error
-		// the other program's update lands with the first answer that is not nil, giving the
-		// stream what this update asks for
-		landed bool
-		// another writer sets the stream's byte limit with the first answer that is not nil, so
-		// every send after it must carry that limit
+		name       string
+		answers    []error
+		landed     bool
 		otherWrite bool
 		sends      int
 		reads      int
@@ -83,15 +78,12 @@ func TestAnUpdateRefusedAsOverlappingItsOwnStreamIsSettledFromTheStream(t *testi
 	}
 }
 
-// raisedToThree is the change of the rows above: the stream as a read found it, at three copies.
 func raisedToThree(current *nats.StreamInfo) (nats.StreamConfig, bool) {
 	raised := current.Config
 	raised.Replicas = 3
 	return raised, true
 }
 
-// otherWriterMaxBytes is the byte limit another writer gives the stream in a row of the table
-// above, between this update's sends.
 const otherWriterMaxBytes = 7 << 20
 
 // An update the server never answers is sent again, each send waiting the caller's JetStream wait,
@@ -100,8 +92,6 @@ const otherWriterMaxBytes = 7 << 20
 func TestAnUpdateTheServerNeverAnswersIsSentAgainUntilTheWaitEnds(t *testing.T) {
 	t.Parallel()
 	js := &scriptedUpdateJetStream{config: nats.StreamConfig{Name: Stream, Replicas: 1}, neverAnswers: true}
-	// A window, not a wait: the server never answers the update, and the step must end when these
-	// 300 ms end, with context.DeadlineExceeded.
 	ctx, cancel := context.WithTimeout(countedReads(t.Context()), 300*time.Millisecond)
 	defer cancel()
 
@@ -146,8 +136,6 @@ func TestALostUpdateIsNotSentAgainOntoANewerBuildsStream(t *testing.T) {
 			if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, &own, capsAnUnsetStream, atStart); err != nil {
 				t.Fatalf("this build creates the stream: %v", err)
 			}
-			// A byte limit the stream lacks, so this build's start and keeper each have an update to
-			// make.
 			limited := parseConnectOptions([]ConnectOption{WithStreamMaxBytes(keeperByteLimit)}).streamConfig()
 			lost := &newerWriteDuringLostUpdateJetStream{JetStreamContext: js}
 
@@ -165,13 +153,8 @@ func TestALostUpdateIsNotSentAgainOntoANewerBuildsStream(t *testing.T) {
 	}
 }
 
-// newerBuildMaxAge is the age the newer build of TestALostUpdateIsNotSentAgainOntoANewerBuildsStream
-// writes, one this build never sets.
 const newerBuildMaxAge = 96 * time.Hour
 
-// newerWriteDuringLostUpdateJetStream loses the answer to the first update sent through it, and
-// while that update is in flight a newer build writes the stream: its generation above this
-// build's and its own age. Every update is counted, the lost one included.
 type newerWriteDuringLostUpdateJetStream struct {
 	nats.JetStreamContext
 	updates atomic.Int32
@@ -195,13 +178,6 @@ func (js *newerWriteDuringLostUpdateJetStream) UpdateStream(cfg *nats.StreamConf
 	return nil, nats.ErrTimeout
 }
 
-// scriptedUpdateJetStream answers each stream update with the next of answers, applying the update
-// when that answer is nil, and every read with the stream as it holds it, counting the reads. With
-// landed, the other program's update lands with the first answer that is not nil, and it is this
-// update itself: the stream then holds what the caller asked for without the caller's own send
-// having been applied. With otherWrite, another writer sets the stream's byte limit with the first
-// answer that is not nil. With neverAnswers, every update is unanswered. Its state is under mu,
-// since an update a wait abandons (Bounded) runs on beside the test.
 type scriptedUpdateJetStream struct {
 	nats.JetStreamContext
 	mu           sync.Mutex
@@ -248,7 +224,6 @@ func (js *scriptedUpdateJetStream) StreamInfo(string, ...nats.JSOpt) (*nats.Stre
 	return &nats.StreamInfo{Config: js.config}, nil
 }
 
-// counts is the updates js was sent and the reads it answered so far.
 func (js *scriptedUpdateJetStream) counts() ([]nats.StreamConfig, int) {
 	js.mu.Lock()
 	defer js.mu.Unlock()

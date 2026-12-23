@@ -59,7 +59,6 @@ func TestATakeoverCreditsNoClock(t *testing.T) {
 	})
 }
 
-// largestState and largestClock are the census records at the maximum of every field.
 func largestState() absenceRecord {
 	return absenceRecord{Window: math.MaxInt64, Activity: token("f"), Since: math.MaxUint64, Absent: true}
 }
@@ -68,7 +67,6 @@ func largestClock() clockRecord {
 	return clockRecord{Version: 1, Owner: token("f"), Observed: math.MaxUint64, Previous: math.MaxInt64, Start: math.MaxInt64, Paused: math.MaxUint64, Gap: math.MaxUint64, Credit: false, Seen: math.MaxUint8, Unexpected: false, Cause: math.MaxUint8}
 }
 
-// largestRecords are the encoded census values at the maximum of every field.
 func largestRecords(t *testing.T) map[string][]byte {
 	t.Helper()
 	state, err := largestState().encode()

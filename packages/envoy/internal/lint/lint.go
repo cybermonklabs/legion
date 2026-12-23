@@ -126,8 +126,6 @@ var Analyzers = []*analysis.Analyzer{
 // analyses, so the list is read off Analyzers and what each requires.
 var FactAnalyzers = declaringFacts(Analyzers)
 
-// declaringFacts is each analyzer of analyzers, or one any of them requires at any depth, that
-// declares a fact type, each once, sorted by name.
 func declaringFacts(analyzers []*analysis.Analyzer) []*analysis.Analyzer {
 	var declaring []*analysis.Analyzer
 	seen := make(map[*analysis.Analyzer]bool)

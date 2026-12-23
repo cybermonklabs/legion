@@ -40,16 +40,11 @@ const OtherMethod = "other"
 // makes its series under mu and stores a new snapshot that holds it.
 type Observer struct {
 	histogram *metrics.Histogram
-	// methods is the snapshot of the methods the router mounts (Mount): a map no one writes once
-	// it is stored.
-	methods atomic.Pointer[map[string]bool]
-	// series is the snapshot: a map no one writes once it is stored.
-	series atomic.Pointer[map[seriesKey]*metrics.HistogramSeries]
-	// mu orders the stores of series, so no new series is lost to another's store.
-	mu sync.Mutex
+	methods   atomic.Pointer[map[string]bool]
+	series    atomic.Pointer[map[seriesKey]*metrics.HistogramSeries]
+	mu        sync.Mutex
 }
 
-// seriesKey names one series of the request histogram by its labels.
 type seriesKey struct{ method, route, code string }
 
 // NewObserver registers RequestDurationMetric on registry, with metrics.LimitBuckets, and
@@ -78,7 +73,6 @@ func (o *Observer) Mount(methods []string) {
 	o.methods.Store(&mounted)
 }
 
-// observerKey carries the request's Observer.
 type observerKey struct{}
 
 // WithObserver is ctx carrying observer, so each route's line (Handler, Refused) of a request
@@ -90,13 +84,11 @@ func WithObserver(ctx context.Context, observer *Observer) context.Context {
 	return context.WithValue(ctx, observerKey{}, observer)
 }
 
-// observerOf is the Observer ctx carries, nil for none.
 func observerOf(ctx context.Context) *Observer {
 	observer, _ := ctx.Value(observerKey{}).(*Observer)
 	return observer
 }
 
-// observe records one request of method, under route, answered status, that took took.
 func (o *Observer) observe(method, route string, status int, took time.Duration) {
 	if !(*o.methods.Load())[method] {
 		method = OtherMethod
@@ -109,7 +101,6 @@ func (o *Observer) observe(method, route string, status int, took time.Duration)
 	series.Observe(took.Seconds())
 }
 
-// made is key's series, which it makes and adds to a new snapshot where the snapshot holds none.
 func (o *Observer) made(key seriesKey) *metrics.HistogramSeries {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -125,13 +116,8 @@ func (o *Observer) made(key seriesKey) *metrics.HistogramSeries {
 	return series
 }
 
-// statusClasses are the class labels of a status by its hundreds digit, each a constant, so the
-// per-request observation allocates no label.
 var statusClasses = [...]string{1: "1xx", 2: "2xx", 3: "3xx", 4: "4xx", 5: "5xx"}
 
-// statusClass is status's class as the series labels it: "2xx" for 204. net/http takes a status
-// of 100 to 999, and one of 600 and above, which no standard names and no route of Dispatch
-// writes, is a 5xx, so code is one of the five classes whatever a handler writes.
 func statusClass(status int) string {
 	if class := status / 100; class >= 1 && class < len(statusClasses) {
 		return statusClasses[class]
@@ -139,10 +125,6 @@ func statusClass(status int) string {
 	return statusClasses[5]
 }
 
-// streams reports whether a response answered status under header streams: an upgrade's 101, an
-// event stream, or an attachment. It reads each header's value up to its first ';', trimmed and
-// compared without case, as a media type and a disposition are matched, and allocates nothing:
-// it runs on every observed request.
 func streams(status int, header http.Header) bool {
 	if status == http.StatusSwitchingProtocols {
 		return true
@@ -151,8 +133,6 @@ func streams(status int, header http.Header) bool {
 		headerValueIs(header, "Content-Disposition", "attachment")
 }
 
-// headerValueIs reports whether header's value of name, up to its first ';' and trimmed, is want,
-// compared without case.
 func headerValueIs(header http.Header, name, want string) bool {
 	value, _, _ := strings.Cut(header.Get(name), ";")
 	return strings.EqualFold(strings.TrimSpace(value), want)

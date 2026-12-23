@@ -99,8 +99,6 @@ func TestTheProofWriterKeepsEveryListItemWhereTheTreeHasIt(t *testing.T) {
 			if markdown != row.written {
 				t.Errorf("the Proof editor writes %q's tree as %q, want %q", row.markdown, markdown, row.written)
 			}
-			// Go writes a bullet marker as `-` where the Proof editor writes `*`; no other `* `
-			// stands in these rows' Markdown.
 			goWants := strings.ReplaceAll(row.written, "* ", "- ")
 			if rendered, err := Render(nodes[index]); err != nil {
 				t.Errorf("Go does not render %q's tree: %v", row.markdown, err)
@@ -111,9 +109,6 @@ func TestTheProofWriterKeepsEveryListItemWhereTheTreeHasIt(t *testing.T) {
 	}
 }
 
-// itemTree is a node as the Proof writer's list test compares it: its type, which is a list's kind,
-// a list item's checked attribute, an ordered list's start number, a text node's text, and its
-// children. Spread, block ids and every other attribute are left out.
 type itemTree struct {
 	kind     string
 	checked  any

@@ -41,11 +41,9 @@ func TestDeletingAnOrphanedInsertSuggestionLeavesNoneOfItsWords(t *testing.T) {
 		}
 		return response.Body.String()
 	}
-	// The positive control: before the orphaning and the delete, the read quotes the words.
 	if before := readRaw(); !strings.Contains(before, words) {
 		t.Fatalf("the comment before the delete reads %s, want its anchor quoting %q", before, words)
 	}
-	// A browser edit takes the inserted words out of the live document, orphaning the mark.
 	writeBrowserDocument(t, documentService, issue.PrimaryArtifactID, "The brown fox\n")
 
 	beforeDelete := lastEventID(t, database)

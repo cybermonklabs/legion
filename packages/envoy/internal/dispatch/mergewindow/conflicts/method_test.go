@@ -32,9 +32,6 @@ func bodyLines(prefix string, edits map[int]string) string {
 	return b.String()
 }
 
-// askBoth asks the changed and the unchanged handler's clients the same questions at base,
-// requires identical answers and a ShortCircuitHits rise of wantHits on changed, and returns
-// the changed handler's answers.
 func askBoth(t *testing.T, changed http.Handler, changedClient, unchangedClient *conflicts.Client, name, base string, qs []conflicts.Question, wantHits int64) []conflicts.Answer {
 	t.Helper()
 	hitsBefore := conflicts.ShortCircuitHits(changed)
@@ -67,18 +64,14 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 	work := o.Clone(t)
 
 	base1 := o.SHA("main")
-	// base2 advances main on o.txt line 5 so heads editing o5 land cleanly on base1 but conflict
-	// with base2.
 	base2 := o.Commit(t, work, base1, "base2 edits o5", map[string]string{
 		"o.txt": bodyLines("o", map[int]string{5: "o5 base2"}),
 	})
 
-	// Unstacked head that lands cleanly on base1 and conflicts with base2.
 	headO5 := o.Commit(t, work, base1, "head edits o5", map[string]string{
 		"o.txt": bodyLines("o", map[int]string{5: "o5 head"}),
 	})
 
-	// Stacked pair whose answer differs between base1 (clean) and base2 (change_conflicts_base).
 	belowBaseDiff := o.Commit(t, work, base1, "lower layer for base diff", map[string]string{
 		"stack_base_diff.txt": "lower\n",
 	})
@@ -86,10 +79,6 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 		"o.txt": bodyLines("o", map[int]string{5: "o5 upper"}),
 	})
 
-	// Same (base1, headAB) with two different valid Below ancestors (belowA vs belowB) giving
-	// different answers against p11 (which edits s5):
-	//   - Below=belowA: headAB carries belowB's s5 edit -> conflict with p11 on s.txt.
-	//   - Below=belowB: s5 is already in belowB's landing (parent), headAB only adds layer_c.txt -> clean.
 	belowA := o.Commit(t, work, base1, "layer A", map[string]string{
 		"layer_a.txt": "a\n",
 	})
@@ -100,7 +89,6 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 		"layer_c.txt": "c\n",
 	})
 
-	// Additional stacked fixtures on x_one and on conflicting lower layer p40.
 	upperOnly := o.Commit(t, work, o.SHA("x_one"), "upper adds unrelated file", map[string]string{
 		"upper_only.txt": "upper\n",
 	})
@@ -117,9 +105,6 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 		"stale_below.txt": "stale\n",
 	})
 
-	// Step-3 edge cases: empty 0-byte blob, missing trailing newline with marker-like content,
-	// executable mode-only change (100644 -> 100755), symlink (120000), and stale protected
-	// commit conflicting on a file without a trailing newline.
 	headEmptyFile := o.Commit(t, work, base1, "head adds empty file", map[string]string{
 		"empty.txt": "",
 	})
@@ -152,34 +137,31 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 		questions []conflicts.Question
 	}
 
-	// Build questions with repeated (base, below, head) across multiple protected heads so kept
-	// landings and kept step-2 merges are exercised heavily across every method branch.
 	var base1Questions []conflicts.Question
 	commonProtecteds := []string{o.SHA("p11"), o.SHA("p12"), o.SHA("p14"), o.SHA("p17")}
 	unstackedHeads := []string{
-		o.SHA("m_new"),       // clean
-		o.SHA("m_conflict"),  // plain conflict with p11
-		o.SHA("m_apart"),     // stale protected p12 -> step 3 clean
-		o.SHA("m_moved"),     // stale protected p12 -> step 3 conflict
-		o.SHA("m_samename"),  // rename conflict with stale protected p17
-		o.SHA("m_shortsame"), // short rename needing step 3 1% retry with p60
-		o.SHA("m_literal"),   // modify/delete + literal conflict marker with p18
-		o.SHA("m_binedit"),   // binary conflict with p19
-		o.SHA("m_file"),      // file/directory conflict with p15
-		o.SHA("p40"),         // change_conflicts_base on y.txt
-		headO5,               // clean on base1, change_conflicts_base on base2
-		headAB,               // Below="" vs Below=belowA vs Below=belowB
-		headEmptyFile,        // 0-byte blob in step 3
-		headNoTrailingNL,     // missing trailing newline + marker-like line in step 3
-		headExecMode,         // 100644 -> 100755 mode change in step 3
-		headSymlink,          // 120000 symlink in step 3
+		o.SHA("m_new"),
+		o.SHA("m_conflict"),
+		o.SHA("m_apart"),
+		o.SHA("m_moved"),
+		o.SHA("m_samename"),
+		o.SHA("m_shortsame"),
+		o.SHA("m_literal"),
+		o.SHA("m_binedit"),
+		o.SHA("m_file"),
+		o.SHA("p40"),
+		headO5,
+		headAB,
+		headEmptyFile,
+		headNoTrailingNL,
+		headExecMode,
+		headSymlink,
 	}
 	for _, head := range unstackedHeads {
 		for _, prot := range commonProtecteds {
 			base1Questions = append(base1Questions, conflicts.Question{Head: head, Protected: prot})
 		}
 	}
-	// Targeted step-3 / rename / binary / modify-delete / file-dir protected pairings.
 	base1Questions = append(base1Questions,
 		conflicts.Question{Head: o.SHA("m_shortsame"), Protected: o.SHA("p60")},
 		conflicts.Question{Head: o.SHA("m_shortinside"), Protected: o.SHA("p60")},
@@ -190,18 +172,17 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 		conflicts.Question{Head: o.SHA("m_binsame"), Protected: o.SHA("p11")},
 		conflicts.Question{Head: o.SHA("m_file"), Protected: o.SHA("p15")},
 	)
-	// Stacked questions on base1.
 	stackedPairs := [][2]string{
-		{o.SHA("x_one"), o.SHA("p50")}, // clean stack
-		{o.SHA("x_one"), o.SHA("p40")}, // upper conflicts with base1
-		{o.SHA("x_one"), upperOnly},    // clean even when lower conflicts with protectedX2
-		{o.SHA("x_one"), upperS5},      // upper conflicts with p11
-		{o.SHA("p40"), aboveP40},       // lower conflicts with base1
-		{staleBelow, o.SHA("m_new")},   // out-of-date stack
-		{o.SHA("p40"), o.SHA("m_new")}, // out-of-date stack whose lower ALSO conflicts with base1
-		{belowA, headAB},               // same (base1, headAB), lower A -> conflict with p11
-		{belowB, headAB},               // same (base1, headAB), lower B -> clean with p11
-		{belowBaseDiff, headBaseDiff},  // same (below, head) clean on base1, conflicts on base2
+		{o.SHA("x_one"), o.SHA("p50")},
+		{o.SHA("x_one"), o.SHA("p40")},
+		{o.SHA("x_one"), upperOnly},
+		{o.SHA("x_one"), upperS5},
+		{o.SHA("p40"), aboveP40},
+		{staleBelow, o.SHA("m_new")},
+		{o.SHA("p40"), o.SHA("m_new")},
+		{belowA, headAB},
+		{belowB, headAB},
+		{belowBaseDiff, headBaseDiff},
 	}
 	for _, pair := range stackedPairs {
 		for _, prot := range []string{o.SHA("p11"), o.SHA("p12"), protectedX2} {
@@ -209,7 +190,6 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 		}
 	}
 
-	// Questions at base2 reusing the same heads and stacked pairs to prove Base is part of the key.
 	var base2Questions []conflicts.Question
 	for _, head := range []string{o.SHA("m_new"), o.SHA("m_conflict"), o.SHA("m_moved"), headO5, headEmptyFile, headNoTrailingNL, headExecMode, headSymlink} {
 		for _, prot := range []string{o.SHA("p11"), o.SHA("p12"), headO5, protNoNLConflict} {
@@ -252,7 +232,6 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 	uniqueLandings := make(map[landingTriple]bool)
 	totalQuestions := 0
 
-	// Send questions in batches of 64 (the worker's max request size) to both handlers.
 	for _, bc := range cases {
 		for start := 0; start < len(bc.questions); start += 64 {
 			chunk := bc.questions[start:min(start+64, len(bc.questions))]
@@ -282,15 +261,12 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 				totalQuestions++
 				uniqueLandings[landingTriple{bc.base, chunk[i].Below, chunk[i].Head}] = true
 				if chunk[i].Below != "" {
-					// Stacked landings also land (base, "", below) unless the stack is stale.
 					uniqueLandings[landingTriple{bc.base, "", chunk[i].Below}] = true
 				}
 			}
 		}
 	}
 
-	// Verify key-discrimination properties explicitly:
-	// 1. Leaving Below out of the landing key would give the wrong answer on (base1, headAB, p11).
 	ansBelowA := gotByKey[answerKey{base1, conflicts.Question{Below: belowA, Head: headAB, Protected: o.SHA("p11")}}]
 	ansBelowB := gotByKey[answerKey{base1, conflicts.Question{Below: belowB, Head: headAB, Protected: o.SHA("p11")}}]
 	if ansBelowA.Verdict != conflicts.VerdictConflict || !slices.Equal(ansBelowA.Files, []string{"s.txt"}) {
@@ -300,8 +276,6 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 		t.Fatalf("(base1, belowB, headAB, p11) = %+v, want clean", ansBelowB)
 	}
 
-	// 2. Leaving Base out of the landing key would give the wrong answer on (belowBaseDiff, headBaseDiff, p11)
-	// and on (headO5, p11) between base1 and base2.
 	ansBase1Stacked := gotByKey[answerKey{base1, conflicts.Question{Below: belowBaseDiff, Head: headBaseDiff, Protected: o.SHA("p11")}}]
 	ansBase2Stacked := gotByKey[answerKey{base2, conflicts.Question{Below: belowBaseDiff, Head: headBaseDiff, Protected: o.SHA("p11")}}]
 	if ansBase1Stacked.Verdict != conflicts.VerdictClean {
@@ -317,14 +291,11 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 		t.Fatalf("headO5 base1=%+v base2=%+v, want clean then change_conflicts_base", ansBase1O5, ansBase2O5)
 	}
 
-	// 3. Out-of-date stack whose Below conflicts with base1 must report errStackNotUpToDate,
-	// not change_conflicts_base.
 	ansStaleConflictingBelow := gotByKey[answerKey{base1, conflicts.Question{Below: o.SHA("p40"), Head: o.SHA("m_new"), Protected: o.SHA("p11")}}]
 	if ansStaleConflictingBelow.Verdict != conflicts.VerdictError || !strings.HasPrefix(ansStaleConflictingBelow.Error, conflicts.StackNotUpToDatePrefix) {
 		t.Fatalf("out-of-date stack with conflicting below = %+v, want stack-not-up-to-date error", ansStaleConflictingBelow)
 	}
 
-	// 4. Verify kept landings were actually reused rather than re-landed per question.
 	misses := conflicts.LandingMisses(changedHandler)
 	if misses == 0 {
 		t.Fatal("expected LandingMisses > 0")
@@ -336,12 +307,6 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 		t.Fatalf("LandingMisses = %d for %d questions; kept landings do not appear to be reused", misses, totalQuestions)
 	}
 
-	// 5. Verify the boundary cases (directory rename both directions, file vs
-	// directory same name both directions, deletion vs disjoint addition both directions,
-	// .gitattributes conflict-marker-size=10 on stale protected, mode/symlink changes,
-	// criss-cross merge with 2 merge bases, and stale protected with moved-aside ~<sha>)
-	// all match NewUnchangedHandler with NO short-circuit, while disjoint A/M-only changes
-	// with no deletions on either side DO short-circuit and match NewUnchangedHandler.
 	base3Parent := o.Commit(t, work, base1, "base3 parent", map[string]string{
 		"dir_old/x.txt":    bodyLines("dx", nil),
 		"dir_old/y.txt":    bodyLines("dy", nil),
@@ -355,16 +320,13 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 		"stale_target.txt": bodyLines("st", map[int]string{5: "st5 base3"}),
 		"stale_fd":         "base3 file\n",
 	})
-	// Stale protected on base3Parent with NO deletions (conflicts with base3 on stale_target.txt).
 	protStale3 := o.Commit(t, work, base3Parent, "stale prot edits stale_target", map[string]string{
 		"stale_target.txt": bodyLines("st", map[int]string{5: "st5 prot"}),
 	})
-	// Stale protected with file/dir conflict on base3 (stale_fd vs stale_fd/sub.txt -> ~<sha>).
 	protStaleFD := o.Commit(t, work, base3Parent, "stale prot adds stale_fd/sub.txt", map[string]string{
 		"stale_fd/sub.txt": "prot dir child\n",
 	})
 
-	// Directory rename commit on base3 (move dir_old/{x,y}.txt -> dir_new/{x,y}.txt).
 	o.Git(t, work, "checkout", "--quiet", "--detach", base3)
 	if err := os.MkdirAll(filepath.Join(work, "dir_new"), 0o700); err != nil {
 		t.Fatal(err)
@@ -378,7 +340,6 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 		"dir_old/new.txt": "new file in old dir\n",
 	})
 
-	// File vs directory with same name on base3 (no deletions on either side).
 	fileP := o.Commit(t, work, base3, "add file fd_p", map[string]string{
 		"fd_p": "file at fd_p\n",
 	})
@@ -386,7 +347,6 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 		"fd_p/q.txt": "file inside fd_p\n",
 	})
 
-	// Deletion vs disjoint addition on base3.
 	o.Git(t, work, "checkout", "--quiet", "--detach", base3)
 	o.Git(t, work, "rm", "--quiet", "del_a.txt")
 	o.Git(t, work, "commit", "--quiet", "-m", "delete del_a.txt")
@@ -396,12 +356,10 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 		"disjoint_b.txt": "disjoint addition\n",
 	})
 
-	// .gitattributes conflict-marker-size=10 on base3.
 	headGitAttr := o.Commit(t, work, base3, "add .gitattributes marker size 10", map[string]string{
 		".gitattributes": "*.txt conflict-marker-size=10\n",
 	})
 
-	// Mode change (100644 -> 100755) and symlink (120000) on base3.
 	o.Git(t, work, "checkout", "--quiet", "--detach", base3)
 	if err := os.Chmod(filepath.Join(work, "disjoint_m.txt"), 0o755); err != nil {
 		t.Fatal(err)
@@ -420,7 +378,6 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 	headSym3 := o.Git(t, work, "rev-parse", "HEAD")
 	o.Push(t, work, headSym3)
 
-	// Disjoint A/M-only changes on base3 (eligible for short-circuit).
 	headDisjointM := o.Commit(t, work, base3, "disjoint plain M edit", map[string]string{
 		"disjoint_m.txt": bodyLines("dm", map[int]string{5: "dm5 edited"}),
 	})
@@ -428,7 +385,6 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 		"own_dir/added.txt": "added cleanly\n",
 	})
 
-	// Criss-cross merge (2 merge bases) on base3Parent.
 	ccLeft := o.Commit(t, work, base3Parent, "cc left", map[string]string{
 		"cc1.txt": bodyLines("cc1", map[int]string{2: "cc1 left"}),
 	})
@@ -499,7 +455,6 @@ func TestARequestLandsEachLandingOnce(t *testing.T) {
 	base := o.SHA("main")
 	heads := []string{o.SHA("m_new"), o.SHA("m_conflict"), o.SHA("m_apart"), o.SHA("m_moved"), o.SHA("m_samename"), o.SHA("p40"), o.SHA("x_one")}
 	stacks := [][2]string{{o.SHA("x_one"), o.SHA("p50")}, {o.SHA("x_one"), o.SHA("p40")}}
-	// Each protected head asks every head, so every sub-batch of the request names every head.
 	var questions []conflicts.Question
 	for _, prot := range []string{o.SHA("p11"), o.SHA("p12"), o.SHA("p14"), o.SHA("p17")} {
 		for _, head := range heads {
@@ -550,7 +505,6 @@ func TestParseMergeTreeFullStdin(t *testing.T) {
 	oid2 := strings.Repeat("2", 40)
 	oid3 := strings.Repeat("3", 40)
 
-	// Empty batch.
 	if res, ok := conflicts.ParseMergeTreeFullStdin(nil, 0); !ok || res != nil {
 		t.Fatalf("empty batch: res=%v ok=%v, want nil true", res, ok)
 	}
@@ -558,7 +512,6 @@ func TestParseMergeTreeFullStdin(t *testing.T) {
 		t.Fatal("empty batch with trailing byte unexpectedly succeeded")
 	}
 
-	// 4 records: clean, content conflict, binary + modify/delete conflict, clean.
 	valid := []byte(
 		"1\x00" + treeA + "\x00\x00" +
 			"0\x00" + treeB + "\x00" +
@@ -606,8 +559,6 @@ func TestParseMergeTreeFullStdin(t *testing.T) {
 		t.Fatalf("rec 3 = %+v, want clean %s", got[3], treeD)
 	}
 
-	// Malformed inputs: wrong count, missing terminator, bad status, bad tree SHA, extra fields,
-	// malformed stage entry, bad message count, truncated message, empty output for n=1.
 	for name, out := range map[string][]byte{
 		"wrong count":           valid,
 		"missing terminator":    []byte("1\x00" + treeA + "\x00"),
@@ -644,8 +595,6 @@ func TestAPassKeepsEachLandingOfItsBase(t *testing.T) {
 	work := o.Clone(t)
 	base := o.SHA("main")
 	xOne := o.SHA("x_one")
-	// Two layers on x_one that edit x.txt, which each stale protected head's diff from their
-	// parent, the squash of x_one on base, names too, so both reach step 2 from that parent.
 	upperA := o.Commit(t, work, xOne, "upper layer edits x5", map[string]string{
 		"x.txt": bodyLines("x", map[int]string{2: "x2 one", 5: "x5 upper"}),
 	})
@@ -660,8 +609,6 @@ func TestAPassKeepsEachLandingOfItsBase(t *testing.T) {
 		{Below: xOne, Head: upperA, Protected: p12},
 		{Below: xOne, Head: upperB, Protected: p17},
 	}
-	// Each question of again asks a head of first against the other stale protected head, which
-	// first asks of another head with the same parent, so again's step-2 merges are all first's.
 	other := map[string]string{p12: p17, p17: p12}
 	again := make([]conflicts.Question, len(first))
 	for i, q := range first {
@@ -701,7 +648,6 @@ func TestAPassKeepsEachLandingOfItsBase(t *testing.T) {
 	if err := conflicts.MaintainAfter(changed, "o/r", 1); err != nil {
 		t.Fatal(err)
 	}
-	// A forward-merge answer counts as work and lands nothing.
 	f, err := changedClient.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: base, Pairs: []conflicts.ForwardMergePair{{From: base, To: base}}})
 	if err != nil {
 		t.Fatal(err)
@@ -737,14 +683,12 @@ func TestAPassKeepsEachLandingOfItsBase(t *testing.T) {
 //nolint:paralleltest // it sets the package variable maintainEvery.
 func TestABaseMoveDropsTheOldBasesResults(t *testing.T) {
 	conflicts.SetMaintainEvery(t, 1<<62)
-	// Each root below only reads the origin and its commits, so the roots share them.
 	o := mergewindowtest.NewOrigin(t)
 	work := o.Clone(t)
 	base1 := o.SHA("main")
 	base2 := o.Commit(t, work, base1, "base2 adds a file", map[string]string{"base2.txt": "base2\n"})
 	apart := o.SHA("m_apart")
 	heads := []conflicts.Question{{Head: apart}, {Head: o.SHA("m_moved")}, {Below: o.SHA("x_one"), Head: o.SHA("p50")}}
-	// The distinct landings at a base: each head, and x_one below p50.
 	const perBase = 4
 	against := func(protected string) []conflicts.Question {
 		qs := slices.Clone(heads)
@@ -841,7 +785,6 @@ func TestABaseMoveDropsTheOldBasesResults(t *testing.T) {
 			if err := conflicts.MaintainAfter(changed, "o/r", 1); err != nil {
 				t.Fatal(err)
 			}
-			// A forward-merge answer counts as work and lands nothing.
 			f, err := changedClient.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: base2, Pairs: []conflicts.ForwardMergePair{{From: base2, To: base2}}})
 			if err != nil {
 				t.Fatal(err)
@@ -860,7 +803,6 @@ func TestABaseMoveDropsTheOldBasesResults(t *testing.T) {
 				t.Fatalf("%d entries in the trash after the pass, want none", n)
 			}
 
-			// base1 is older than base2: its heads land again, and base2's landings stay.
 			ask(base1, against(o.SHA("p17")))
 			landed(3 * perBase)
 			ask(base2, against(o.SHA("p17")))
@@ -877,8 +819,6 @@ func TestABaseMoveDropsTheOldBasesResults(t *testing.T) {
 	}
 }
 
-// baseHeads are the heads the base tests ask about at each base: two heads, and p50 stacked on
-// x_one. Each base lands baseLandings of them: each head, and x_one below p50.
 func baseHeads(o *mergewindowtest.Origin, protected string) []conflicts.Question {
 	return []conflicts.Question{
 		{Head: o.SHA("m_apart"), Protected: protected},
@@ -907,9 +847,7 @@ func TestAnUnreadAncestryKeepsTheNewerBase(t *testing.T) {
 	unchangedClient := conflicts.NewClient(unchangedServer.URL, unchangedServer.Client())
 
 	for _, tc := range []struct {
-		name string
-		// enter readies the base of changed, whose clone is clone, for a request at base1 whose
-		// ancestry read ends without an answer.
+		name  string
 		enter func(t *testing.T, changed http.Handler, clone string)
 	}{
 		{"a cancelled context", func(t *testing.T, changed http.Handler, _ string) {
@@ -918,8 +856,6 @@ func TestAnUnreadAncestryKeepsTheNewerBase(t *testing.T) {
 			conflicts.EnterBase(ctx, t, changed, "o/r", base1)
 		}},
 		{"a git that fails", func(t *testing.T, changed http.Handler, clone string) {
-			// The fetched commits are in packs: with objects/pack moved aside, git reads neither
-			// base, and merge-base exits with neither 0 nor 1.
 			packs := filepath.Join(clone, "objects", "pack")
 			if err := os.Rename(packs, packs+".aside"); err != nil {
 				t.Fatal(err)
@@ -979,7 +915,6 @@ func TestARequestThatLosesABaseMoveStillRecordsItsBase(t *testing.T) {
 	base1 := o.SHA("main")
 	base2 := o.Commit(t, work, base1, "base2 adds a file", map[string]string{"base2.txt": "base2\n"})
 	base3 := o.Commit(t, work, base2, "base3 adds a file", map[string]string{"base3.txt": "base3\n"})
-	// Taken before the servers start, so its cleanup runs once they have closed.
 	reached, release := conflicts.PauseBaseMove(t, base3)
 
 	changed := conflicts.NewHandler(t.TempDir(), o.URL(), 2)
@@ -1100,7 +1035,6 @@ func TestCloneRecreationClearsHaveCommitsAndKnownCommitsDoNotRefetch(t *testing.
 	p11 := o.SHA("p11")
 	p12 := o.SHA("p12")
 
-	// 1. Populate the clone and in-memory haveCommits/landings caches.
 	r, err := client.Conflicts(t.Context(), conflicts.Request{
 		Repo: "o/r",
 		Base: base,
@@ -1117,7 +1051,6 @@ func TestCloneRecreationClearsHaveCommitsAndKnownCommitsDoNotRefetch(t *testing.
 	}
 	packsBefore := count(t, clone, "objects/pack/*.pack")
 
-	// 2. With origin unavailable, known commits require no fetch (ForwardMerges is not answer-cached).
 	o.MoveAway(t)
 	fm, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{
 		Repo: "o/r",
@@ -1139,8 +1072,6 @@ func TestCloneRecreationClearsHaveCommitsAndKnownCommitsDoNotRefetch(t *testing.
 		t.Fatalf("known commits created new packs: %d -> %d", packsBefore, packsAfter)
 	}
 
-	// 3. Delete the clone on disk while origin is still unavailable: create() must clear
-	// haveCommits/landings/befores so missing commits fail cleanly rather than trusting stale cache.
 	if err := os.RemoveAll(clone); err != nil {
 		t.Fatal(err)
 	}
@@ -1155,7 +1086,6 @@ func TestCloneRecreationClearsHaveCommitsAndKnownCommitsDoNotRefetch(t *testing.
 	if fm.Answers[0].Error == "" {
 		t.Fatalf("expected fetch error after deleting clone with origin unavailable, got %+v", fm.Answers[0])
 	}
-	// Also verify an uncached Conflicts pairing of previously-known commits fails cleanly.
 	r, err = client.Conflicts(t.Context(), conflicts.Request{
 		Repo:      "o/r",
 		Base:      base,
@@ -1168,7 +1098,6 @@ func TestCloneRecreationClearsHaveCommitsAndKnownCommitsDoNotRefetch(t *testing.
 		t.Fatalf("expected conflict error after deleting clone with origin unavailable, got %+v", r.Answers[0])
 	}
 
-	// 4. Restore origin: previously-known commits re-fetch cleanly and landings are recomputed.
 	o.MoveBack(t)
 	landingsBefore := conflicts.LandingMisses(handler)
 	r, err = client.Conflicts(t.Context(), conflicts.Request{
@@ -1186,7 +1115,6 @@ func TestCloneRecreationClearsHaveCommitsAndKnownCommitsDoNotRefetch(t *testing.
 		t.Fatalf("LandingMisses did not increase after clone recreation (%d -> %d)", landingsBefore, conflicts.LandingMisses(handler))
 	}
 
-	// 5. Delete clone again with origin available: recreates, clears caches, and re-fetches in one go.
 	if err := os.RemoveAll(clone); err != nil {
 		t.Fatal(err)
 	}
@@ -1223,7 +1151,6 @@ func TestDisjointShortCircuit(t *testing.T) {
 		"plain_m.txt": bodyLines("pm", nil),
 		"stale.txt":   bodyLines("stl", nil),
 	})
-	// Advance base: rename ren_src.txt -> ren_dst.txt and edit stale.txt line 5.
 	o.Git(t, work, "checkout", "--quiet", "--detach", root)
 	o.Git(t, work, "mv", "ren_src.txt", "ren_dst.txt")
 	if err := os.WriteFile(filepath.Join(work, "stale.txt"), []byte(bodyLines("stl", map[int]string{5: "stl5 base"})), 0o600); err != nil {
@@ -1234,8 +1161,6 @@ func TestDisjointShortCircuit(t *testing.T) {
 	baseRen := o.Git(t, work, "rev-parse", "HEAD")
 	o.Push(t, work, baseRen)
 
-	// Rename steal: M->baseRen renames ren_src->ren_dst; M->protRenSteal modifies ren_src;
-	// baseRen->headRenSteal modifies ren_dst -> VerdictConflict on ren_dst.txt, NO short-circuit.
 	protRenSteal := o.Commit(t, work, root, "prot modifies ren_src.txt", map[string]string{
 		"ren_src.txt": bodyLines("rs", map[int]string{5: "rs5 prot"}),
 	})
@@ -1243,8 +1168,6 @@ func TestDisjointShortCircuit(t *testing.T) {
 		"ren_dst.txt": bodyLines("rs", map[int]string{5: "rs5 head"}),
 	})
 
-	// Clean base without renames/deletions from root, so positive short-circuit cases have zero
-	// deletions in M->baseClean.
 	baseClean := o.Commit(t, work, root, "baseClean edits stale.txt only", map[string]string{
 		"stale.txt": bodyLines("stl", map[int]string{5: "stl5 baseClean"}),
 	})
@@ -1260,13 +1183,11 @@ func TestDisjointShortCircuit(t *testing.T) {
 	headOwnDirA := o.Commit(t, work, baseClean, "head adds sub/added.txt", map[string]string{
 		"sub/added.txt": "added\n",
 	})
-	// Identical-tree empty commit on baseClean.
 	o.Git(t, work, "checkout", "--quiet", "--detach", baseClean)
 	o.Git(t, work, "commit", "--quiet", "--allow-empty", "-m", "empty commit")
 	headEmpty := o.Git(t, work, "rev-parse", "HEAD")
 	o.Push(t, work, headEmpty)
 
-	// Base with pre-existing .gitattributes conflict-marker-size=10 to also exercise Step C fallback.
 	rootAttr10 := o.Commit(t, work, root, "root with conflict-marker-size=10", map[string]string{
 		".gitattributes": "*.txt conflict-marker-size=10\n",
 	})

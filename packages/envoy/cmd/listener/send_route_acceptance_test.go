@@ -26,8 +26,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// sendBody is one send request's JSON, written the way a client writes it, so each test below
-// states only the fields it is about.
 func sendBody(fields map[string]any) string {
 	encoded, err := json.Marshal(fields)
 	if err != nil {
@@ -36,9 +34,6 @@ func sendBody(fields map[string]any) string {
 	return string(encoded)
 }
 
-// postJSON is an inbound request to one of the two message routes, as the listener's own mux
-// hands it over: the handlers are called directly, so the context is the request's own and the
-// send budget (sendRequestBudget) is measured from the call.
 func postJSON(path, body string) *http.Request {
 	request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
@@ -50,8 +45,6 @@ func routeAnswer(t *testing.T, handler http.HandlerFunc, req *http.Request) <-ch
 	return startWebhookDelivery(handler, req.WithContext(testwait.Context(t)))
 }
 
-// finishUnansweredPublish expires the sender stamp and waits for the bus client
-// to arm its acknowledgement bound. The route's earlier deadline must end that call.
 func finishUnansweredPublish(t *testing.T, fake *clocktest.Fake, started time.Time) {
 	t.Helper()
 	budgetEnd := started.Add(sendRequestBudget)
@@ -77,11 +70,6 @@ func budgetRouteDeps(t *testing.T, client *bus.Client, fake *clocktest.Fake, liv
 	return &listenerDeps{client: client, registry: rig.registry, sessions: rig.sessions, clock: fake}
 }
 
-// serveRecorded serves one request through a handler built over a logger of its own and returns
-// the answer with the single record line that handler wrote. Each call gets a fresh buffer, so
-// "exactly one line" is asserted per request rather than over a whole test: one line per request
-// is the whole point of the record, and a buffer shared across requests could only ever show that
-// at least one line was written.
 func serveRecorded(t *testing.T, build func(*logging.Logger) http.HandlerFunc, request *http.Request) (*httptest.ResponseRecorder, map[string]any) {
 	t.Helper()
 	logs := &cmdtest.LockedBuffer{}
@@ -90,8 +78,6 @@ func serveRecorded(t *testing.T, build func(*logging.Logger) http.HandlerFunc, r
 	return recorder, soleRecord(t, logs.String())
 }
 
-// soleRecord is the one log line a request wrote, parsed, failing t unless exactly one was
-// written: serveRecorded's reading, and that of a test that serves its request on a goroutine.
 func soleRecord(t *testing.T, logs string) map[string]any {
 	t.Helper()
 	written := strings.TrimSpace(logs)
@@ -106,9 +92,6 @@ func soleRecord(t *testing.T, logs string) map[string]any {
 	return record
 }
 
-// assertRecordFields compares the named fields of one record line, field by field, as the
-// starting gate's own record test does. A JSON number unmarshals into float64, so a status is
-// named as float64(200) here.
 func assertRecordFields(t *testing.T, record map[string]any, want map[string]any) {
 	t.Helper()
 	for field, expected := range want {
@@ -119,8 +102,6 @@ func assertRecordFields(t *testing.T, record map[string]any, want map[string]any
 	}
 }
 
-// assertRecordErrorCarries fails unless the error field of one record line carries want: a line's
-// error wraps the cause a test planted in what the reader that met it adds.
 func assertRecordErrorCarries(t *testing.T, record map[string]any, want string) {
 	t.Helper()
 	if message, _ := record["error"].(string); !strings.Contains(message, want) {
@@ -218,9 +199,6 @@ func TestSendReadsTheSessionStoreWhileTheCacheIsCold(t *testing.T) {
 func TestSendAnswersServiceUnavailableWhileTheBusIsUnreachable(t *testing.T) {
 	t.Parallel()
 	const target = "ses_cut_bus_target"
-	// The relay the reconnect test uses (reconnect_shutdown_test.go): cut below closes every live
-	// link and refuses every connection after it, as the hub's virtual machine being recreated
-	// (2026-10-23) did to the listener's bus connection.
 	relay := startListenerRelay(t, testnats.URL(t))
 	fake := clocktest.New(time.Unix(0, 0))
 	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(fake))
@@ -320,8 +298,6 @@ func TestASendAndAPublishAnswerABusThatStoppedAnsweringInsideTheBudget(t *testin
 				t.Fatalf("the same %s with the bus answering: status %d, body %s; want 200", route.name, reachable.Code, reachable.Body.String())
 			}
 
-			// The next protocol line the client writes arms the swallow; every byte after it is
-			// discarded and the connection stays open.
 			relay.arm("\r\n", 1)
 			started := fake.Now()
 			answered := routeAnswer(t, handler, request())
@@ -389,8 +365,6 @@ func TestTheSenderStampSpendsOneReadWindowOnAFrozenBus(t *testing.T) {
 
 			relay.arm(sender, 1)
 			if row.session {
-				// Freeze the relay before the cache-hit stamp starts. No stamp traffic is needed
-				// to freeze it, and no fake deadline advances while this stamp runs.
 				if err := client.Conn.Publish("test.freeze."+sender, nil); err != nil {
 					t.Fatalf("send freeze marker: %v", err)
 				}
@@ -427,7 +401,6 @@ func TestTheSenderStampSpendsOneReadWindowOnAFrozenBus(t *testing.T) {
 	}
 }
 
-// Count every arm, including one stopped before it could appear in Fake.Armed.
 type stampWindowCounter struct {
 	*clocktest.Fake
 	windows atomic.Int32
@@ -458,7 +431,6 @@ func TestSendAnswersServiceUnavailableWhenTheBusRefusesThePublish(t *testing.T) 
 	const target = "ses_refused_publish_target"
 	client := setupPublishTestClient(t)
 	state := withPublishRoute(t, budgetRouteDeps(t, client, clocktest.New(time.Unix(0, 0)), target))
-	// The stream goes after every store is open: opening one reconciles the stream back.
 	if err := client.JS().DeleteStream(bus.Stream); err != nil {
 		t.Fatalf("delete the notification stream: %v", err)
 	}
@@ -497,8 +469,6 @@ func TestSendAnswersServiceUnavailableWhenTheBusRefusesThePublish(t *testing.T) 
 	})
 	t.Logf("bus refused the publish: %s", refusal.Error)
 
-	// A message past the server's max payload: the route refuses it as bus.ErrTooLarge before any
-	// bus work (refuseTooLargeToPublish), the caller's own 413, not a bus that did not answer.
 	oversized, oversizedRecord := serveRecorded(t,
 		func(logger *logging.Logger) http.HandlerFunc { return sendHandler(state, logger) },
 		postJSON("/v1/messages/send", sendBody(map[string]any{
@@ -518,8 +488,6 @@ func TestSendAnswersServiceUnavailableWhenTheBusRefusesThePublish(t *testing.T) 
 		"status": float64(http.StatusRequestEntityTooLarge),
 	})
 
-	// A topic with an empty token: no stream subject matches it and NATS does not accept it, so
-	// the bus refuses it as bus.ErrInvalidSubject and the route answers 400.
 	invalid, invalidRecord := serveRecorded(t,
 		func(logger *logging.Logger) http.HandlerFunc { return publishHandler(state, logger) },
 		postJSON("/v1/messages/publish", sendBody(map[string]any{
@@ -618,7 +586,6 @@ func TestListenerRecordsEverySendAndPublishRequest(t *testing.T) {
 	})
 	requireNoCallerPayload(t, goneRecord, "anyone there?")
 
-	// No envelope was built, but the JSON decoded, so the line carries the caller's metadata.
 	empty, emptyRecord := send(sendBody(map[string]any{
 		"target_session": target,
 		"source":         "agent",
@@ -640,9 +607,6 @@ func TestListenerRecordsEverySendAndPublishRequest(t *testing.T) {
 	})
 	requireNoCallerPayload(t, emptyRecord)
 
-	// Refused for the target: it is live, but the frame asks for a delivery mode it does not
-	// advertise (the store holds it with no capabilities at all), so the route never publishes.
-	// The envelope was built, so the line carries its fields.
 	unadvertised, unadvertisedRecord := send(sendBody(map[string]any{
 		"target_session": target,
 		"source":         "agent",
@@ -693,8 +657,6 @@ func TestListenerRecordsEverySendAndPublishRequest(t *testing.T) {
 	})
 	requireNoCallerPayload(t, publishedRecord, "deploy complete")
 
-	// A role nobody holds: the listener keeps the message for the role's next holder and answers
-	// 202, so the line is an accepted one. There is still no holder to name.
 	unclaimed := contracts.RoleTopicPrefix + "recorded-unclaimed"
 	keptUnclaimed, keptUnclaimedRecord := publish(sendBody(map[string]any{
 		"topic":          unclaimed,
@@ -718,10 +680,6 @@ func TestListenerRecordsEverySendAndPublishRequest(t *testing.T) {
 		t.Fatalf("the unclaimed role's line names holder %v: there is no holder to name", fmt.Sprint(holder))
 	}
 
-	// The role is claimed, but by a session the store does not hold: the claim has lapsed and
-	// stands, and the listener keeps the message for the role's next live holder as it does for a
-	// role nobody holds. The answer is 202, so the line is an accepted one, and it names the
-	// holder the answer's own body names, and the copy the answer names.
 	const lapsedHolder = "ses_recorded_lapsed_holder"
 	lapsedRole := "recorded-lapsed"
 	if _, err := registry.SetRole(lapsedHolder, "test-machine", lapsedRole, false); err != nil {
@@ -797,11 +755,6 @@ func TestSendRefusesTheBusRatherThanTheSessionWhenTheStoreReadDoesNotAnswer(t *t
 	if answered.Code != http.StatusNotFound {
 		t.Fatalf("a send whose bucket read answered that the key is gone: status %d, body %s; want 404", answered.Code, answered.Body.String())
 	}
-	// The error keeps its prefix - Dispatch classifies a delivery failure on the "no live
-	// session " one - the state the refusal was decided on stands beside it, and, this listener
-	// having no registration to name for a target that never registered, the error says so. The
-	// body is spelt out rather than built from contracts.NoLiveSession, so a change to the
-	// constant, which changes the wire, fails here.
 	if got, want := strings.TrimSpace(answered.Body.String()), fmt.Sprintf(`{"error":"no live session %s; this listener does not know when it last registered","state":"gone"}`, target); got != want {
 		t.Fatalf("the 404 body is %s, want %s", got, want)
 	}

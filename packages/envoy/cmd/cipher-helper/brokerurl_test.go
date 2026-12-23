@@ -10,20 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
-// The broker's address as an operator writes it, on the helper's side of the same one rule the
-// clients keep. AGENT_SECRETS_URL is typed by hand into a unit file, a pod's environment or an
-// install command, so a URL ending in more than one slash is a typo rather than a shape to
-// refuse, and cipherclient.WithoutTrailingSlashes is the one reading of it that both halves of the
-// token client share. The helper is the third reader, and it decides what a whole box
-// can do: it holds the launcher credential every session on the machine enrols under.
-//
-// Driven on the dev stack at 29e9bce8, a helper whose AGENT_SECRETS_URL ends in two slashes
-// trades its own credential (logged credential_id=a75da7aa) and is then refused on the first
-// enrolment, which clears it: "the broker refused the launcher credential ...; cleared: no
-// session can enroll until a human approves a new machine login", and the session is answered
-// "ENROLL_FAILED: no machine credential; run: agent-secrets machine login". One typed slash
-// turns a machine login that needs no person into one that does.
-
 // TestTheHelperDropsEveryTrailingSlashOfTheBrokerURL: loadConfig reads AGENT_SECRETS_URL the way
 // the clients do, so the proof the helper signs names the path the broker serves.
 func TestTheHelperDropsEveryTrailingSlashOfTheBrokerURL(t *testing.T) {

@@ -154,12 +154,6 @@ func TestATextWritesTheDefinedLabelsItsCallsHoldUpToCase(t *testing.T) {
 	}
 }
 
-// longBlockCalls is the markdown of one block, a paragraph of about 2,700 bytes of prose whose
-// calls name nine labels its document defines, some of them more than once, `k3` written `[^K3]`
-// as well as `[^k3]`, `ref` written `[^Ref]` and `a]b` written as the renderer escapes it,
-// `[^a\]b]`, beside a call of `zz`, which nothing defines; nine, those nine labels in definition
-// order; and nineThousand, 9,000 distinct labels a document defines that hold the nine in the same
-// order, one in each thousand, among labels the block never calls.
 func longBlockCalls() (block string, nine, nineThousand []string) {
 	nine = []string{"k1", "a]b", "k3", "src", "k5", "fig", "k7", "ref", "k9"}
 	calls := []string{"k1", "src", "K3", "a\\]b", "zz", "k5", "fig", "k1", "k7", "Ref", "k9", "a\\]b", "k3"}
@@ -179,8 +173,6 @@ func longBlockCalls() (block string, nine, nineThousand []string) {
 	return strings.TrimSpace(written.String()), nine, nineThousand
 }
 
-// blockCallsAllocsChildEnv marks the run of the test binary that measures the reading of one
-// block's calls alone (TestABlocksCallsCostNothingForEachLabelItsDocumentDefines).
 const blockCallsAllocsChildEnv = "ENVOY_TEST_BLOCK_CALLS_ALLOCS_CHILD"
 
 // The reading of one block's calls (FootnoteLabelKeys.Written) against the keys of the 9,000
@@ -234,11 +226,6 @@ func BenchmarkALongBlocksCallsAgainstNineThousandLabels(b *testing.B) {
 	}
 }
 
-// longLabelOpenCalls is the markdown of two blocks of about 50,000 bytes, each opening thousands of
-// calls that its one `]` closes: open, `[^` written 24,999 times and then `[^k1]`, 25,000 calls;
-// escaped, `\[^` written 16,665 times and then `\[^k1]`, 16,666 calls, each opened by a `[^` after
-// a backslash; and labels, the labels a document defines, `k1` and one label of 50,000 bytes, `x`
-// written 50,000 times, which no call of either block names.
 func longLabelOpenCalls() (open, escaped string, labels []string) {
 	open = strings.Repeat("[^", 24_999) + "[^k1]"
 	escaped = strings.Repeat(`\[^`, 16_665) + `\[^k1]`
@@ -324,8 +311,6 @@ func TestFootnoteReferencesResolveAsGoldmarksParserResolvesThem(t *testing.T) {
 	}
 }
 
-// footnoteNumbering is the Index of each footnote reference under root, in document order, and the
-// label and Index of each definition a reference numbered, in label order.
 func footnoteNumbering(root ast.Node) string {
 	var references, definitions []string
 	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
@@ -358,11 +343,8 @@ func TestFootnoteReferencesResolveToAnEqualLabelFirstAndThenToOneEqualUpToCase(t
 	t.Parallel()
 	for _, test := range []struct {
 		name, markdown string
-		// resolved is each reference goldmark's tree holds, in document order: the label of the
-		// definition it resolved to, and the label it carries as written where it matched only up
-		// to case.
-		resolved []string
-		rendered string
+		resolved       []string
+		rendered       string
 	}{
 		{
 			name:     "two definitions apart only in case, each referred to by its own label, and one reference equal to neither",
@@ -415,9 +397,6 @@ func TestFootnoteReferencesResolveToAnEqualLabelFirstAndThenToOneEqualUpToCase(t
 	}
 }
 
-// footnoteResolutions is each footnote reference of the tree a document's parse reads markdown
-// into, in document order: the label of the definition it resolved to, and the label it carries as
-// written (referenceLabelAttr), or "as written" where it carries none.
 func footnoteResolutions(t *testing.T, markdown string) []string {
 	t.Helper()
 	pc, _ := blockReader.readContext(false, NewWriteBudget(), 0)

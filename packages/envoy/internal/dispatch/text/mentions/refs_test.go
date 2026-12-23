@@ -86,8 +86,6 @@ func TestMentionsMatchesTheSharedTextTable(t *testing.T) {
 	}
 }
 
-// tableRefs is each reference a row of the shared table writes, parsed as text.Extract reads that
-// address on its own.
 func tableRefs(t *testing.T, written []string, server string) []text.Ref {
 	t.Helper()
 	refs := []text.Ref{}
@@ -101,10 +99,6 @@ func tableRefs(t *testing.T, written []string, server string) []text.Ref {
 	return refs
 }
 
-// inCodeRefs is the distinct references of located that a code context holds, in the order they
-// are first read. A reference written both inside code and outside it is not one of them: the
-// party set keeps a party named anywhere outside code (api.commentPartiesOf), so the row's
-// column names only what nothing outside code names.
 func inCodeRefs(located []text.Located) []text.Ref {
 	refs := []text.Ref{}
 	outside := []text.Ref{}

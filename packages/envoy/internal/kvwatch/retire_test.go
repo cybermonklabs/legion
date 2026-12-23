@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// natsFirstHeartbeatCheck is when nats.go first checks an ordered consumer's idle heartbeats after
-// its create: two 5 s heartbeat intervals (nats.go v1.55.0 js.go, orderedHeartbeatsInterval and
-// hbcThresh). A check that heard nothing makes the consumer again from the record after the last
-// one delivered, the stream's first sequence for a read that delivered none.
 const natsFirstHeartbeatCheck = 10 * time.Second
 
 // A watcher given a re-read backoff, and no scan idle timeout of its own, times a stalled scan out

@@ -32,10 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// windowTestCI is a fake of the listener's CI record: every head answers the same, state where a
-// test gives one, and otherwise windowGreenRecord, so a head the window reads from the record
-// alone has each check its repository requires passed there. during, when set, runs as each read
-// arrives, before the fake answers it.
 type windowTestCI struct {
 	mu      sync.Mutex
 	state   cistore.State
@@ -65,16 +61,10 @@ func (c *windowTestCI) set(state cistore.State, present bool, err error) {
 	c.state, c.present, c.err = state, present, err
 }
 
-// windowGreenRecord is a CI record in which each check the window's repository requires passed:
-// ci-ok, which seedWindowRepository and windowTestGitHub's rules require, run 1, and CodeQL, the
-// code scanning tool those rules require too, run 2, at generation 1.
 var windowGreenRecord = cistore.State{Generation: 1, Checks: map[string]cistore.Check{
 	"CodeQL": {Name: "CodeQL", CheckRunID: 2, Status: "completed", Conclusion: "success"},
 	"ci-ok":  {Name: "ci-ok", CheckRunID: 1, Status: "completed", Conclusion: "success"}}}
 
-// recordGreenSettlement records the settlement of acme/widgets#number at head that
-// windowGreenRecord renders (cistore.SummaryOf), so each required check passed there and a later
-// read of that record is the same observation again.
 func recordGreenSettlement(t *testing.T, ctx context.Context, pool *store.Pool, number int, head string) {
 	t.Helper()
 	s := cistore.SummaryOf(windowGreenRecord)
@@ -88,111 +78,55 @@ func recordGreenSettlement(t *testing.T, ctx context.Context, pool *store.Pool, 
 	}
 }
 
-// windowTestGitHub is a fake of the reads the window reconcile makes of GitHub: the merge queue,
-// the open pull request list, which answers pulls, and the direct read, which answers direct by number,
-// null with no error for a number direct holds as nil, and null with a NOT_FOUND error for a number
-// it lacks, as GitHub answers a pull request it refuses, or refuses as a whole while directRefused.
-// The queue, list and direct reads answer the repository's nameWithOwner as spelling, the
-// setting's spelling where it is empty. A REST read of a pull request, which only the repair of a
-// missing head row makes, answers rest by number and 404 for a number it lacks. It fails the test
-// on a query that asks for a check rollup, and on a read of reviews that does not ask for the
-// writers' alone.
-//
-// It answers reviews as GitHub does (windowWritersOnly): a read of reviews with writersOnly:true
-// leaves out every review of an account in readers, which cannot write to the repository. A
-// further page of a pull request's reviews answers nextReviews by number, as the last page.
-// beforeQuery, when set, is called as the fake begins to answer each GraphQL query, outside its
-// lock: the place a row's query takes its time on the reconcile's clock (windowPace.query).
 type windowTestGitHub struct {
-	mu            sync.Mutex
-	requests      atomic.Int64
-	reply         func(http.ResponseWriter, string, string) bool // path and GraphQL query, if any
-	rulesETag     string
-	restRetry     bool             // answer 502 once per pull request, then serve its payload
-	pulls         []map[string]any // The repository's open pull requests, in list order.
-	direct        map[int]map[string]any
-	rest          map[int]map[string]any
-	readers       map[string]bool
-	nextReviews   map[int][]any
-	spelling      string
-	failListOf    string // A repository whose open pull request list GitHub refuses as a whole.
-	stackRefused  bool   // The list refuses its first node's stack fields.
-	directRefused bool   // GitHub refuses every direct read as a whole
-	// refuseDirectReads is how many direct reads GitHub refuses as a whole, as directRefused does,
-	// before it answers the rest.
-	refuseDirectReads int
-	// approvalCheckRefused refuses the approval check fields of the list's first node.
+	mu                   sync.Mutex
+	requests             atomic.Int64
+	reply                func(http.ResponseWriter, string, string) bool
+	rulesETag            string
+	restRetry            bool
+	pulls                []map[string]any
+	direct               map[int]map[string]any
+	rest                 map[int]map[string]any
+	readers              map[string]bool
+	nextReviews          map[int][]any
+	spelling             string
+	failListOf           string
+	stackRefused         bool
+	directRefused        bool
+	refuseDirectReads    int
 	approvalCheckRefused bool
-	// refuseInternal has the refusal of a page of reviews (reviewsRefused), of a stack
-	// (stackRefused), of an approval check (approvalCheckRefused) and of a pull request
-	// (nodeRefused) answer INTERNAL, with internal's message, in place of FORBIDDEN.
-	refuseInternal bool
-	// nodeRefused is, by number, the field of that pull request GitHub refuses (refusal), in its
-	// node of the list and in its alias of a direct read, or "." for the pull request itself. GitHub
-	// nulls the nearest field its schema lets be null: a field held non-null, such as mergeable,
-	// nulls the pull request, and latestOpinionatedReviews nulls itself alone.
-	nodeRefused map[int]string
-	omitDirect  map[int]bool // omit the alias entirely, without a GraphQL error
-	beforeQuery func()
-	beforeQueue func()
-	// beforeList, when set, is called as each page of the open pull request list arrives, outside
-	// the fake's lock, after the read took its start on the database's clock: an event it records
-	// fences that page's writes off.
-	beforeList func()
-	// beforeQueueOf, when set, is called with the repository's name as each read of its merge queue
-	// arrives, after beforeQueue and outside the fake's lock.
-	beforeQueueOf       func(repo string)
-	beforeDirect        func() // called before the fake answers a direct read, outside its lock
-	beforeDirectContext func(context.Context)
-	// beforeDirectOf, when set, is called with the repository's name as each direct read of it
-	// arrives, outside the fake's lock.
-	beforeDirectOf func(repo string)
-	beforeREST     func() // called before the fake answers a head read, outside its lock
-	queue          []any  // the merge queue's entries; none when nil
-	directReads    int
-	queueReads     int  // reads of the merge queue
-	queueRefused   bool // GitHub refuses every read of the merge queue
-	// queueRateLimited answers every read of the merge queue with GitHub's spent GraphQL budget.
-	queueRateLimited bool
-	// restRateLimited answers every REST read of a pull request with GitHub's spent REST budget.
-	restRateLimited bool
-	// limitedInstallation, when set, is the installation (installationIDFromToken) whose every
-	// query GitHub answers with its spent GraphQL budget, or, with limitRules, whose every read of
-	// a branch's rules it answers with its spent REST budget.
-	limitedInstallation int64
-	limitRules          bool
-	// restRefused answers every REST read of a pull request with GitHub's 500.
-	restRefused bool
-	// restForbidden answers every REST read of a pull request with GitHub's 403 for a resource the
-	// installation may not read, which is no rate limit.
-	restForbidden bool
-	// restRead counts the REST reads of each pull request, by "owner/repo#number".
-	restRead map[string]int
-	// app is the fake App behind the reconcile's client, whose installation lookup a test can
-	// answer 404 (fakeGitHub.answerInstallation).
-	app *fakeGitHub
-	// reviewsPastBound answers each further page of a pull request's reviews with one more page,
-	// up to the first page past windowReviewPages pages in all, which it answers as the last.
-	reviewsPastBound bool
-	// reviewsRefused answers every further page of a pull request's reviews with GitHub's refusal.
-	reviewsRefused bool
-	// reviewsGone answers every further page of a pull request's reviews with no pull request.
-	reviewsGone bool
-	reviewPages int
-	// holdReviews, when set, is called as a further page of a pull request's reviews arrives, outside
-	// the fake's lock, and the page then answers nothing until its request ends.
-	holdReviews func()
-	// requestID, when set, is the request id each INTERNAL refusal asks to be quoted, as GitHub's
-	// does.
-	requestID string
-	// initialReads counts each pull request's first reads of a pass by number: each node of a page
-	// of the list that the window reads from the list (windowListRead), and each number a query of
-	// aliased pull requests asks for (a direct read, or a read of stale mergeability), answered or
-	// refused. A further page of reviews and a REST read of a head row count as none.
-	initialReads map[int]int
+	refuseInternal       bool
+	nodeRefused          map[int]string
+	omitDirect           map[int]bool
+	beforeQuery          func()
+	beforeQueue          func()
+	beforeList           func()
+	beforeQueueOf        func(repo string)
+	beforeDirect         func()
+	beforeDirectContext  func(context.Context)
+	beforeDirectOf       func(repo string)
+	beforeREST           func()
+	queue                []any
+	directReads          int
+	queueReads           int
+	queueRefused         bool
+	queueRateLimited     bool
+	restRateLimited      bool
+	limitedInstallation  int64
+	limitRules           bool
+	restRefused          bool
+	restForbidden        bool
+	restRead             map[string]int
+	app                  *fakeGitHub
+	reviewsPastBound     bool
+	reviewsRefused       bool
+	reviewsGone          bool
+	reviewPages          int
+	holdReviews          func()
+	requestID            string
+	initialReads         map[int]int
 }
 
-// internal is the message of the fake's INTERNAL refusal of a query. The caller holds mu.
 func (g *windowTestGitHub) internal() string {
 	if g.requestID == "" {
 		return "Something went wrong while executing your query."
@@ -200,8 +134,6 @@ func (g *windowTestGitHub) internal() string {
 	return "Something went wrong while executing your query. Please include `" + g.requestID + "` when reporting this issue."
 }
 
-// refusal is the fake's refusal of a part of a read at path, FORBIDDEN unless refuseInternal. The
-// caller holds mu.
 func (g *windowTestGitHub) refusal(path ...any) map[string]any {
 	if g.refuseInternal {
 		return map[string]any{"type": "INTERNAL", "message": g.internal(), "path": path}
@@ -209,9 +141,6 @@ func (g *windowTestGitHub) refusal(path ...any) map[string]any {
 	return map[string]any{"type": "FORBIDDEN", "message": "Resource not accessible by integration", "path": path}
 }
 
-// refuseNode answers pull, a node of a read at path, as GitHub answers it where it refuses field
-// of it (nodeRefused): null where field is "." or one the schema holds non-null, else pull with
-// field null, and the error (refusal). The caller holds mu.
 func (g *windowTestGitHub) refuseNode(pull map[string]any, field string, path ...any) (any, map[string]any) {
 	if field != "." {
 		path = append(path, field)
@@ -225,7 +154,6 @@ func (g *windowTestGitHub) refuseNode(pull map[string]any, field string, path ..
 	return refused, refusal
 }
 
-// restReadCount sums the requests recorded by the fake. The caller holds mu.
 func (g *windowTestGitHub) restReadCount() int {
 	total := 0
 	for _, reads := range g.restRead {
@@ -234,7 +162,6 @@ func (g *windowTestGitHub) restReadCount() int {
 	return total
 }
 
-// nameWithOwner is the repository's name as the fake spells it, for a query of variables.
 func (g *windowTestGitHub) nameWithOwner(variables map[string]any) string {
 	if g.spelling != "" {
 		return g.spelling
@@ -251,28 +178,10 @@ func windowTestPull(number int, base string) map[string]any {
 		}}}
 }
 
-// windowTestStart is where a window reconcile's fake clock stands as a row begins
-// (newWindowTestReconcile, startWindowRun, windowPace): a minute into one of the reconcile's
-// periods, which duty.Exclusive aligns to WindowReconcileInterval from the Unix epoch, so Run's
-// first due, that moment, falls in the period a row's sibling serves at it.
 var windowTestStart = time.Date(2026, 9, 3, 12, 1, 0, 0, time.UTC)
 
-// windowTestSecondDue is Run's second due on the fake clock (startWindowRun): a period after its
-// first, windowTestStart.
 var windowTestSecondDue = windowTestStart.Add(WindowReconcileInterval)
 
-// newWindowTestReconcile is a reconcile of repos (acme/widgets when none is named) against a
-// fake GitHub whose list answers #7, approved at its head, whose head row is seeded as the
-// pull request's events would have written it. It paces nothing: its clock is a fake that stands
-// at windowTestStart and that no query moves, so each query takes no time and is followed by a
-// wait of zero, and no deadline of a pass or a refresh passes until the row moves the fake. Its
-// GitHub client is built through newAppClient, on a spec that counts each request the fake answers
-// (windowTestGitHub.requests), with the window's rate limits and each call's end at the test's
-// give-up (githubtest.RequestDeadlineAtTheGiveUp), the deadline newHoldingClient adds: a row's
-// fake may hold a call while the row takes its next step (beforeQuery, beforeQueue, beforeDirect,
-// beforeREST), which on a loaded machine can come more than 20 s after the hold, and at the
-// client's own bound (githubapp.RequestTimeout) the held call would end by itself, which the
-// reconcile takes for GitHub's own failure.
 func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*WindowReconcile, *windowTestGitHub) {
 	t.Helper()
 	if len(repos) == 0 {
@@ -390,7 +299,6 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 				if number, _ := pull["number"].(int); state.nodeRefused[number] != "" {
 					refused, refusal := state.refuseNode(node, state.nodeRefused[number], "repository", "pullRequests", "nodes", i)
 					if refused != nil {
-						// The window reads the number of a node GitHub answers, its reviews refused.
 						state.initialReads[number]++
 					}
 					nodes[i], errs = refused, append(errs, refusal)
@@ -546,7 +454,6 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 	return r, state
 }
 
-// callPastPageRetries moves the fake clock only after call arms each listed wait.
 func callPastPageRetries(t *testing.T, r *WindowReconcile, call func() error, spans ...time.Duration) error {
 	t.Helper()
 	waits, ok := r.clock.(*clocktest.Fake)
@@ -578,8 +485,6 @@ func callPastPageRetries(t *testing.T, r *WindowReconcile, call func() error, sp
 	return err
 }
 
-// seedWindowHead writes an open pull request's head row, head-<n> on branch-<n>, as its events
-// would have, so the reconcile finds it open and writes it none (headRow).
 func seedWindowHead(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, base string) {
 	t.Helper()
 	head := PullRequestHead{Repo: repo, Number: number, HeadSHA: fmt.Sprintf("head-%d", number), HeadRef: fmt.Sprintf("branch-%d", number), BaseRef: base, State: "open"}
@@ -588,7 +493,6 @@ func seedWindowHead(t *testing.T, ctx context.Context, pool *store.Pool, repo st
 	}
 }
 
-// windowFactsOf is #n as ReadWindow answers it.
 func windowFactsOf(t *testing.T, r *WindowReconcile, n int) WindowPullRequest {
 	t.Helper()
 	got, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
@@ -604,7 +508,6 @@ func windowFactsOf(t *testing.T, r *WindowReconcile, n int) WindowPullRequest {
 	return WindowPullRequest{}
 }
 
-// factsRow is #n's facts row of acme/widgets, as windowRows renders one, or "" with none.
 func factsRow(t *testing.T, r *WindowReconcile, n int) string {
 	t.Helper()
 	var row string
@@ -708,8 +611,6 @@ func TestWindowReconcileReadsFailedChecksFromTheCIRecord(t *testing.T) {
 	}
 }
 
-// windowAliasNumbers is the pull request numbers a direct read asks for, in alias order: the
-// variables n0, n1, ... of the query's aliases p0, p1, ... (readDirect).
 func windowAliasNumbers(variables map[string]any) []int {
 	var numbers []int
 	for i := 0; ; i++ {
@@ -721,9 +622,6 @@ func windowAliasNumbers(variables map[string]any) []int {
 	}
 }
 
-// windowListRead is the number of node, a pull request of a page of the list the fake answered,
-// and whether the window reads it from the list (readOpen): one that holds an approval or a further
-// page of its reviews.
 func windowListRead(node map[string]any) (int, bool) {
 	number, _ := node["number"].(int)
 	reviews, _ := node["latestOpinionatedReviews"].(map[string]any)
@@ -817,9 +715,6 @@ func TestAFailedReconcileMarksNothingUnread(t *testing.T) {
 	}
 }
 
-// onInstallationTwo puts acme/other on installation 2 of the fake App, apart from acme/widgets'
-// installation 1, with #7 open there as on acme/widgets and a read of its issue link that found
-// none, so its rank is read.
 func onInstallationTwo(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) {
 	t.Helper()
 	checked := time.Now()
@@ -832,8 +727,6 @@ func onInstallationTwo(t *testing.T, r *WindowReconcile, fake *windowTestGitHub)
 	})
 }
 
-// requireOnlyLimit fails the test unless the shared ledger holds a limit in force under scope and
-// none under the other scopes of the App and its two installations.
 func requireOnlyLimit(t *testing.T, r *WindowReconcile, scope string) {
 	t.Helper()
 	limits := ratelimit.New(r.pool)
@@ -859,9 +752,7 @@ func requireOnlyLimit(t *testing.T, r *WindowReconcile, scope string) {
 func TestWindowReconcilePassReadsAnotherInstallationPastARateLimit(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// rules is whether installation 1's rules read meets the limit, a REST one, rather than
-		// its first query, the queue read, a GraphQL one.
+		name  string
 		rules bool
 		scope string
 	}{
@@ -1168,8 +1059,6 @@ func TestWindowPassCountsEachAnswer(t *testing.T) {
 	}
 	for i, want := range want {
 		before := fake.requests.Load()
-		// The first pass reads #11's head over REST, which GitHub answers 502 once (restRetry), so
-		// the read asks again githubPageRetryWait later on the reconcile's clock.
 		var retries []time.Duration
 		if i == 0 {
 			retries = []time.Duration{githubPageRetryWait}
@@ -1325,7 +1214,7 @@ func TestTheQueueReadPrunesGroupsPastQueuedEntries(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name   string
-		second any // the queue's second entry, behind #7's built one
+		second any
 		want   []string
 	}{
 		{"a QUEUED entry whose pull request the read names", entry(nil, 8, "head-8", "QUEUED", 2), []string{"group-7", "young"}},
@@ -1387,8 +1276,6 @@ func TestTheReviewPagesOfOnePullRequestAreBounded(t *testing.T) {
 	if err := r.Pass(testwait.Context(t)); err != nil {
 		t.Fatalf("Pass over a pull request with review pages past the bound: %v", err)
 	}
-	// Bob's approval came by an event and no writers-only read has returned it, so ReadWindow answers
-	// #7's reviews unread even without the pass's mark; the facts row holds that mark.
 	if !windowReviewsUnread(t, r, "acme/widgets", 7) {
 		t.Fatalf("#7's facts row after review pages past the bound = %q, want its reviews unread", factsRow(t, r, 7))
 	}
@@ -1497,9 +1384,6 @@ func TestAnIncompleteReviewReadKeepsEveryListedSubject(t *testing.T) {
 	})
 }
 
-// windowCapture is one of testdata/window_*.json, an answer of GitHub's captured from
-// cybermonklabs/legion, by TestWindowReconcileLive or, for the queue (window_queue.json), by hand
-// through `gh api graphql --input -`: the request's variables, and GitHub's response.
 func windowCapture(t *testing.T, kind string) (map[string]any, json.RawMessage) {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "window_"+kind+".json"))
@@ -1544,8 +1428,6 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 		t.Fatalf("decode the captured open pull request list: %v", err)
 	}
 	pulls := listed.Data.Repository.PullRequests.Nodes
-	// The capture is the list's first page, which GitHub said has more. The page served is the
-	// capture with only hasNextPage false, so the reconcile reads it as the last page.
 	var lastPage map[string]any
 	if err := json.Unmarshal(open, &lastPage); err != nil {
 		t.Fatal(err)
@@ -1611,7 +1493,6 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 		case strings.Contains(body.Query, "mergeQueue"):
 			_, _ = w.Write(queue)
 		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
-			// Project only the fields the query requests from the captured answer.
 			data := maps.Clone(lastPage["data"].(map[string]any))
 			repository := maps.Clone(data["repository"].(map[string]any))
 			list := maps.Clone(repository["pullRequests"].(map[string]any))
@@ -1625,8 +1506,6 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 		case strings.Contains(body.Query, "object(expression:"):
 			_, _ = w.Write(codeOwners)
 		case strings.Contains(body.Query, "pullRequest(number:$n0)"):
-			// The captured merged pull request where the batch asks for it; a queued pull request
-			// beyond the captured list page, which no capture answers, null as a refusal.
 			repository := map[string]any{}
 			var errs []any
 			for i, n := range windowAliasNumbers(body.Variables) {
@@ -1657,8 +1536,6 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 		ruleResponses <- http.StatusOK
 		_, _ = w.Write(rules)
 	})
-	// No capture answers a pull request's files: each read of them is GitHub's 404, which leaves
-	// that pull request's code owners unread.
 	fake.handle("GET /repos/cybermonklabs/legion/pulls/{number}/files", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		mustEncode(t, w, map[string]any{"message": "Not Found"})
@@ -1669,7 +1546,6 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := NewWindowReconcile(pool, fake.newTestClient(), &windowTestCI{present: true}, []string{"cybermonklabs/legion"}, nil)
-	// It paces nothing, as newWindowTestReconcile's reconcile does: no query moves its clock.
 	r.clock = clocktest.New(windowTestStart)
 	if err := r.Pass(ctx); err != nil {
 		t.Fatalf("Pass over the captured answers: %v", err)
@@ -1740,8 +1616,6 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 	if err != nil || reread.Repository == nil || !slices.Equal(reread.Repository.RequiredChecks, []string{"CodeQL", "ci-ok", "pr-title"}) {
 		t.Fatalf("after revalidation, repository = %+v, %v; want the same required rules", reread.Repository, err)
 	}
-	// The captured rules take ci-ok and pr-title from GitHub Actions alone and hold a merge_queue
-	// rule; the 304 keeps both, and the snapshot carries them.
 	wantRules := mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{"ci-ok": {15368}, "pr-title": {15368}}, MergeQueue: true}
 	if got := mergewindow.BuildSnapshot(WindowSnapshotInput(reread, "cybermonklabs/legion"), time.Now()).Rules; !reflect.DeepEqual(got, wantRules) {
 		t.Fatalf("after revalidation, the snapshot's branch rules are %+v; want %+v", got, wantRules)

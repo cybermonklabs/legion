@@ -64,8 +64,6 @@ func TestAReaderJoiningWhileManySocketsFillTheirBoundsIsSeenOnTheOtherProcess(t 
 	}()
 	time.Sleep(time.Second)
 
-	// Every socket's four clients are in A's room before the reader opens the document, so the
-	// room she joins is as full as those sockets can make it.
 	deadline := time.Now().Add(30 * time.Second)
 	tracked := pair.a.roomCounters(t, artifactID).AwarenessClients
 	for tracked < kept && time.Now().Before(deadline) {
@@ -73,8 +71,6 @@ func TestAReaderJoiningWhileManySocketsFillTheirBoundsIsSeenOnTheOtherProcess(t 
 		tracked = pair.a.roomCounters(t, artifactID).AwarenessClients
 	}
 	if tracked < kept {
-		// Not fatal: the reader who opens the document next is what this row is about, and a room
-		// that refused these clients refuses hers too.
 		t.Errorf("A's room tracks %d awareness client entries, want at least the %d clients %d sockets may hold (%d each): the room refused clients its own sockets are allowed",
 			tracked, kept, sockets, perSocket)
 	}

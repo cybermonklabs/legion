@@ -80,8 +80,6 @@ func Owed(ctx context.Context, pool *store.Pool, identity ProcessIdentity, now t
 	if err != nil {
 		return observation, err
 	}
-	// A database with no cursor row is read from its heads (readPages), which judges no change
-	// cursor.
 	lost := false
 	if committed {
 		if lost, err = delivery.CursorLost(ctx, tx, cursors.changes, now); err != nil {
@@ -131,7 +129,6 @@ func Owed(ctx context.Context, pool *store.Pool, identity ProcessIdentity, now t
 	if lost {
 		observation.Debt = append(observation.Debt, "delivery_cursor_lost")
 	}
-	// legionProjects moves the roll row's moment only where it finds two stamped builds serving.
 	if !rollAt.Equal(cursors.rollAt) {
 		observation.Debt = append(observation.Debt, "stamped_builds_roll")
 	}
@@ -154,8 +151,6 @@ func Owed(ctx context.Context, pool *store.Pool, identity ProcessIdentity, now t
 	if cursors.events < heads.events.position {
 		observation.Debt = append(observation.Debt, "events_tail")
 	}
-	// The observations cursor itself, not the cursor of the rows read ahead: a row held between
-	// the two is still owed.
 	if cursors.observations.through < heads.observations.position {
 		observation.Debt = append(observation.Debt, "observations_tail")
 	}
@@ -191,8 +186,6 @@ func Owed(ctx context.Context, pool *store.Pool, identity ProcessIdentity, now t
 		return observation, nil
 	}
 
-	// The compare a starting consumer makes (WorkflowSignals), the costliest read, last. It takes
-	// nothing from a running consumer's own feed.
 	moved, err := workflowIssues(ctx, tx, workflowWork{compare: true}, projects)
 	if err != nil {
 		return observation, err

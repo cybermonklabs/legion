@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// lapsedClaim is a head that a listener with ENVOY_CI_VERIFY on has claimed and asked about, and
-// whose claim then runs out: the listener's connection, store and summary loop, Dispatch's writer
-// of the same bucket, and the fake every store of the row stamps on (verifyFake, stampsOn); the
-// record as the claim left it, and the claim's one verify request, which no answer has reached;
-// and lapse, a moment past the claim's window and its margin, read from the moment the store
-// stamped the claim, at which no listener holds the claim live any more.
 type lapsedClaim struct {
 	conn    *natsgo.Conn
 	s       *Store
@@ -31,8 +25,6 @@ type lapsedClaim struct {
 	lapse   time.Time
 }
 
-// claimThatRunsOut readies the head, has the summary loop claim it and write the claim's one
-// request at the fake's moment, and leaves the fake there: the row moves it to lapse.
 func claimThatRunsOut(t *testing.T) *lapsedClaim {
 	t.Helper()
 	conn, cleanup := connectNATS(t)
@@ -51,9 +43,6 @@ func claimThatRunsOut(t *testing.T) *lapsedClaim {
 	return h
 }
 
-// requireTakenAgain fails t unless z waits on the claim's one request again, the bucket holds that
-// request as it was first written, and the record, read through s, carries the claim of its
-// generation as z took it again at the lapse: no request written, no generation moved.
 func (h *lapsedClaim) requireTakenAgain(t *testing.T, z *summarizer, s *Store, who string) {
 	t.Helper()
 	wait, held := waiting(z)
@@ -91,7 +80,6 @@ func (h *lapsedClaim) requireTakenAgain(t *testing.T, z *summarizer, s *Store, w
 func TestAClaimThatRunsOutKeepsItsRequest(t *testing.T) {
 	t.Run("stall", func(t *testing.T) {
 		h := claimThatRunsOut(t)
-		// The loop makes no pass from its claim until the lapse, and no observation arrives.
 		h.fake.Set(h.lapse)
 		h.z.pass(t.Context(), h.pub, logging.New("test"), h.lapse.UnixMilli())
 		h.requireTakenAgain(t, h.z, h.s, "the loop's first pass after the stall")
@@ -108,8 +96,6 @@ func TestAClaimThatRunsOutKeepsItsRequest(t *testing.T) {
 
 	t.Run("restart", func(t *testing.T) {
 		h := claimThatRunsOut(t)
-		// The listener that claimed the head stops for good. A listener started afresh opens a
-		// store of its own on the bucket, whose loop holds no wait.
 		restarted := openVerifyingStore(t, h.conn, h.fake)
 		waitHeadCached(t, func(st State) bool { return st.Claim != nil }, restarted)
 		z, pub := testSummarizer(restarted, 0), &recPub{}
@@ -202,9 +188,6 @@ func TestAClaimThatRunsOutKeepsItsRequest(t *testing.T) {
 
 	t.Run("changed", func(t *testing.T) {
 		h := claimThatRunsOut(t)
-		// The listener that claimed the head stops for good, and its request stays in the bucket.
-		// A listener started afresh opens a store of its own on the bucket and records a run that
-		// changes the record during the lapse.
 		restarted := openVerifyingStore(t, h.conn, h.fake)
 		h.fake.Set(h.lapse)
 		if err := restarted.Record(context.Background(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
@@ -215,7 +198,6 @@ func TestAClaimThatRunsOutKeepsItsRequest(t *testing.T) {
 			t.Fatalf("before the restarted listener claims the changed record, its request = %d (held %v); want the old request at %d",
 				stored, held, h.request)
 		}
-		// Let the restarted listener release the invalidated claim and claim the changed record.
 		z, pub := testSummarizer(restarted, 0), &recPub{}
 		z.pass(t.Context(), pub, logging.New("restarted"), h.lapse.UnixMilli())
 		z.pass(t.Context(), pub, logging.New("restarted"), h.lapse.UnixMilli())
@@ -399,7 +381,6 @@ func TestAnEarlierIncarnationCannotPublishOrChangeTheCurrentClaim(t *testing.T) 
 		t.Run(name, func(t *testing.T) {
 			h := claimThatRunsOut(t)
 			oldWait, _ := waiting(h.z)
-			// Hold the earlier holder's cached claim while its record is deleted and recreated.
 			h.s.StopWatch()
 			if err := h.s.watcher.KV().WatchHandle().Delete(testnats.Context(t), verifyRecordKey); err != nil {
 				t.Fatalf("delete the earlier incarnation: %v", err)
@@ -427,7 +408,6 @@ func TestAnEarlierIncarnationCannotPublishOrChangeTheCurrentClaim(t *testing.T) 
 				}
 				waitHeadCached(t, func(st State) bool { return st.Claim != nil && st.Claim.ID == "" }, b)
 			}
-			// The earlier answer reaches the earlier request but not the current claim's request.
 			answer(t, h.writer, h.request, b)
 			before, beforeRevision := recordRunsStored(t, b)
 			logger := logging.New("earlier")
@@ -453,16 +433,12 @@ func TestAnEarlierIncarnationCannotPublishOrChangeTheCurrentClaim(t *testing.T) 
 				t.Fatalf("the earlier holder changed the current record from revision %d to %d: before %+v, after %+v",
 					beforeRevision, afterRevision, before, after)
 			}
-			// A late look at the old wait must neither act on the cached new claim nor forget
-			// the new incarnation's local wait when it drops the old one.
 			zb.checkVerify(t.Context(), pubB, logging.New("b"), verifyRecordKey, oldWait, now)
 			if current, ok := waiting(zb); !ok || current != newWait || storedRequest(t, b) != newWait.requested || pubB.count() != 0 {
 				t.Fatalf("the earlier wait displaced the current wait or request: wait %+v (held %v), want %+v; published %d",
 					current, ok, newWait, pubB.count())
 			}
 			if droppedID {
-				// An unidentified claim cannot use either existing wait. Once it lapses, the
-				// listener takes it over with a fresh ID and writes its own request.
 				h.fake.Set(h.lapse)
 				now = h.lapse.UnixMilli()
 				zb.pass(t.Context(), pubB, logging.New("b"), now)

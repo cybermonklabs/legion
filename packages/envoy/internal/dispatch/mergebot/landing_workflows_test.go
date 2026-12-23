@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// landingChanges is the landing's GitHub with the members of workflow changing a workflow file,
-// and every change list unreadable while unread is set. read, if set, runs as each read begins.
 type landingChanges struct {
 	*landingGitHub
 	workflow map[int]bool
@@ -32,8 +30,6 @@ func (c landingChanges) Changes(ctx context.Context, repo string, n int, head st
 	return c.landingGitHub.Changes(ctx, repo, n, head)
 }
 
-// restartReading makes r's bot read the members' change lists through changes, keeping every
-// other part of the bot as the rig built it (its stacks among them).
 func restartReading(r *stagingRig, changes landingChanges) {
 	r.b.StagingGitHub = changes
 }

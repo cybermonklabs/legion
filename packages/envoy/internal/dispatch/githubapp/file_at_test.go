@@ -12,17 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 )
 
-// fileAtCommit is the commit the refs below name.
 const fileAtCommit = "89abcdef0123456789abcdef0123456789abcdef"
 
-// fileAtRequest is a GraphQL request as FileAtRefs sends it.
 type fileAtRequest struct {
 	Query     string            `json:"query"`
 	Variables map[string]string `json:"variables"`
 }
 
-// fileAtServer is a client whose GitHub answers every GraphQL request with status and body,
-// keeping each request it was sent in sent, with its method, path and Authorization header.
 func fileAtServer(t *testing.T, status int, body string, sent *[]string, requests *[]fileAtRequest) *Client {
 	t.Helper()
 	return branchServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -41,14 +37,12 @@ func fileAtServer(t *testing.T, status int, body string, sent *[]string, request
 	})
 }
 
-// blobOf is a candidate's answer: the commit it names, with the file at its path, of text.
 func blobOf(commit, text string) map[string]any {
 	return map[string]any{"oid": commit, "file": map[string]any{"object": map[string]any{
 		"byteSize": len(text), "isBinary": false, "isTruncated": false, "text": text,
 	}}}
 }
 
-// answerOf is GitHub's GraphQL answer of repository and errors (none where nil).
 func answerOf(t *testing.T, repository any, errs []any) string {
 	t.Helper()
 	answer := map[string]any{"data": map[string]any{"repository": repository}}
@@ -62,7 +56,6 @@ func answerOf(t *testing.T, repository any, errs []any) string {
 	return string(body)
 }
 
-// notFoundFile is GitHub's error entry for a path the commit of alias holds no file at.
 func notFoundFile(alias string) map[string]any {
 	return map[string]any{
 		"type": "NOT_FOUND", "path": []string{"repository", alias, "file"},

@@ -2,46 +2,6 @@
 
 package main
 
-// The live proof of the server's GitHub call counts and covered repositories: each test starts the
-// real envoy-dispatch process on a Postgres database of its own, behind the TLS front door of
-// served_addresses_e2e_test.go's rig (newE2ERig, e2eRig.start), signs a person in through
-// packages/envoy/cmd/dev-oidc-issuer where a step needs one, checks broker tokens against the stub
-// broker of internal/ciphertoken/ciphertokentest, and runs this checkout's `dispatch` command with
-// Bun. Each step is one subtest, named after the step, and none is skipped.
-//
-//   - TestGitHubCountsServerCountsResultsAndProxyCallsApart gives the process a throwaway GitHub
-//     App whose every call goes to a loopback GitHub (countsGitHub, DISPATCH_GITHUB_API_BASE) that
-//     answers each call with GitHub's rate headers. `dispatch results` reads the check runs of an
-//     issue's pull request head there, a signed-in person reads a pull request through
-//     /api/github/rest/*, and GET /metrics then counts each read under its own caller kind,
-//     results and proxy, in envoy_dispatch_github_requests_total and
-//     envoy_dispatch_github_request_seconds, and the rate reading's first pass, which starts with
-//     the process, under rate_reading and the App, app-4242.
-//   - TestGitHubCountsServerListsTheCoveredRepositoriesToAService reads GET
-//     /api/v2/covered-repositories with an account entry's broker token, which names a service,
-//     system:serviceaccount:<namespace>:<name>, and no person under the project scope named with
-//     no project (e2eRig.holdsAccountEntry): the repository of a merged head and a project's
-//     default repository, stored in the process's database, sorted and in lower case.
-//   - TestGitHubCountsServerRefusesTheCoveredRepositoriesToAPerson mints a personal token with a
-//     signed-in person's cookie, and `dispatch api` with it at /api/v1/covered-repositories (the
-//     command sends paths under /api/v1 alone, and the route's one row serves both versions), and
-//     a bearer GET of /api/v2/covered-repositories, are each 403 SERVICE_CALLER_REQUIRED.
-//
-// No runner script drives them; they run with go test from packages/envoy, bun on PATH:
-//
-//	DISPATCH_TEST_DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-//	  [SERVED_ADDRESSES_E2E_DISPATCH_BIN=<envoy-dispatch>] [SERVED_ADDRESSES_E2E_ISSUER_BIN=<dev-oidc-issuer>] \
-//	  [SERVED_ADDRESSES_E2E_DISPATCH_CLI=<bin/dispatch.ts>] \
-//	  go test -tags e2e -count=1 -run '^TestGitHub(CountsServer|QuotaOnRunningDispatch)' ./cmd/dispatch/
-//
-// DISPATCH_TEST_DATABASE_URL names the Postgres server the tests make and drop a database on for
-// each process (storetest.Open). The three optional variables are the rig's (e2eDispatchBinEnv,
-// e2eIssuerBinEnv, e2eDispatchCLIEnv): unset, the tests build envoy-dispatch and dev-oidc-issuer
-// from this checkout and run this checkout's packages/envoy-client/bin/dispatch.ts, whose tree
-// needs its Bun dependencies installed (`bun install --frozen-lockfile --ignore-scripts`); where
-// this checkout has none, SERVED_ADDRESSES_E2E_DISPATCH_CLI names the dispatch.ts of a copy that
-// has them. A negative control names a build of a changed tree in SERVED_ADDRESSES_E2E_DISPATCH_BIN.
-
 import (
 	"bytes"
 	"context"
@@ -68,9 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// The reads the counts test makes of its loopback GitHub: the head of the issue's pull request,
-// acme/results#3, whose check runs the results read lists, and the pull request a person reads
-// through the GitHub proxy.
 const (
 	countsHeadSHA       = "3c9a0d6e1f2b4a5c8d7e6f0a1b2c3d4e5f6a7b8c"
 	countsCheckRunsPath = "/repos/acme/results/commits/" + countsHeadSHA + "/check-runs"
@@ -81,12 +38,6 @@ const (
 	countsRefusalPath   = "/repos/acme/widgets/pulls/2"
 )
 
-// countsGitHub is the loopback GitHub of the counts test: one installation, 1, of the account
-// acme, covering every repository; the App's own reads under its JWT (the App, an empty
-// installation list for the rate reading, each repository's installation and the token mint); and,
-// under an installation token, a completed, successful go-checks run at countsHeadSHA and the pull
-// request acme/widgets#1. Every answer, a 404 among them, carries GitHub's rate headers for the
-// core budget. It counts each call an installation token makes, by path.
 type countsGitHub struct {
 	reset  int64
 	mu     sync.Mutex
@@ -150,15 +101,12 @@ func (g *countsGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// readsOf is how many calls an installation token made to path.
 func (g *countsGitHub) readsOf(path string) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.reads[path]
 }
 
-// exec runs statement with args on the process's own database, which is how a test stores a row no
-// route writes: a pull request head, as an event or a reconcile stores one.
 func (s *e2eServer) exec(t *testing.T, what, statement string, args ...any) {
 	t.Helper()
 	conn, err := pgx.Connect(t.Context(), s.process.databaseURL)
@@ -171,25 +119,17 @@ func (s *e2eServer) exec(t *testing.T, what, statement string, args ...any) {
 	}
 }
 
-// signedProof is the Authorization and DPoP headers of caller's request method target presenting
-// token: e2eProof for a request at another path than /api/v1/whoami, the proof's htu target itself.
 func signedProof(t *testing.T, caller *ciphertokentest.Caller, method, target, token string) http.Header {
 	t.Helper()
 	signed := caller.Signed(t, method, target, token)
 	return http.Header{"Authorization": {signed.Header.Get("Authorization")}, "Dpop": {signed.Header.Get("DPoP")}}
 }
 
-// e2eCommand is one run of the dispatch command: its exit code, its standard output, and its
-// standard output and error together.
 type e2eCommand struct {
 	code         int
 	stdout, said string
 }
 
-// dispatchCommand runs the dispatch command with args as c-l-cli runs it: with Bun, as the agent
-// session e2eSession, DISPATCH_URL the canonical address and DISPATCH_TOKEN token, reaching the
-// example hosts through a CONNECT proxy to the front door (serveConnect) and trusting the run's
-// CA, with a home of its own and nothing else of the test's environment.
 func (s *e2eServer) dispatchCommand(t *testing.T, token string, args ...string) e2eCommand {
 	t.Helper()
 	bun, cli := e2eDispatchCLI(t)
@@ -222,18 +162,14 @@ func (s *e2eServer) dispatchCommand(t *testing.T, token string, args ...string) 
 	}
 }
 
-// gitHubSample is one sample of a GitHub series /metrics serves: its name, its labels and its
-// value.
 type gitHubSample struct {
 	name   string
 	labels map[string]string
 	value  float64
 }
 
-// metricsLabel is one label of a sample as the registry writes it: name="value".
 var metricsLabel = regexp.MustCompile(`([a-z_]+)="([^"]*)"`)
 
-// gitHubSamples selects Dispatch's request and quota series from the real scrape.
 func gitHubSamples(t *testing.T, text string) []gitHubSample {
 	t.Helper()
 	var samples []gitHubSample
@@ -257,7 +193,6 @@ func gitHubSamples(t *testing.T, text string) []gitHubSample {
 	return samples
 }
 
-// counted is the sum of the samples of name whose labels hold every label of match.
 func counted(samples []gitHubSample, name string, match map[string]string) float64 {
 	var total float64
 	for _, sample := range samples {
@@ -284,8 +219,6 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 	settings := rig.settings(rig.atCanonical)
 	maps.Copy(settings, githubAppEnv(t, fake.URL))
 	server := rig.start(t, rig.dispatchBin, settings)
-	// session is the person's session cookie, and issue the key of the issue whose check CI
-	// proves; a later step that needs either fails at once where the step that makes it did not.
 	var session *http.Cookie
 	const title = "Read by the results read and the GitHub proxy"
 
@@ -324,7 +257,6 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 		if run.code != 0 {
 			t.Fatalf("dispatch results --issue %s --json exited %d:\n%s", key, run.code, run.said)
 		}
-		// check is one check as the results read answers it: its block id and its ci member.
 		type check struct {
 			BlockID string `json:"block_id"`
 			CI      *struct {
@@ -396,11 +328,6 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 				t.Errorf("envoy_dispatch_github_request_seconds counts %v calls under caller %q, want at least one and no fewer than the %v of installation %s its requests count", timed, caller.kind, requests, countsInstallation)
 			}
 		}
-		// The rate reading's first pass, which starts with the process, lists the App's
-		// installations under the App's JWT, which GitHub charges to the App, so the series count it
-		// under the App, app-<id> (githubAppEnv's DISPATCH_APP_ID, 4242), and its caller kind. This
-		// read does not show when main sets the recorder: the process counts the pass with the
-		// recorder set before or after the router's build alike.
 		const app = "app-4242"
 		reading := counted(samples, "envoy_dispatch_github_requests_total", map[string]string{"caller": "rate_reading", "installation": app})
 		t.Logf("caller rate_reading: envoy_dispatch_github_requests_total{caller=\"rate_reading\",installation=%q} sums %v", app, reading)
@@ -476,23 +403,13 @@ func TestGitHubQuotaOnRunningDispatch(t *testing.T) {
 	}
 }
 
-// The covered repositories the service reads: a merged head's repository, which the head stores
-// in mixed case, and a project's default repository, which is stored in lower case.
 const (
 	coveredHeadRepo    = "Acme/Widgets"
 	coveredDefaultRepo = "acme/deploy-tools"
 )
 
-// coveredReaderAccount is the Kubernetes service account whose pods read the covered
-// repositories, in the form the broker names an account entry's service.
 const coveredReaderAccount = "system:serviceaccount:envoy:envoy-intake"
 
-// holdsAccountEntry makes the broker answer token as the broker token of a pod under an account
-// entry that names no person and no project (cipher/identity/kubernetes's AccountEntry), bound to
-// caller's key: live, naming a session and account as its service, no person, no OAuth scope, and
-// the project scope named with no project, the credential Envoy intake presents. e2eRig.holds
-// answers a machine's token nobody signed in on instead, under the project scope person, which
-// the covered repositories refuse.
 func (r *e2eRig) holdsAccountEntry(account, token string, caller *ciphertokentest.Caller) {
 	r.broker.Says(token, ciphertoken.Introspection{
 		Active: true, Session: "ses_covered_reader", Service: account, ProjectScope: ciphertoken.ProjectScopeNamed,
@@ -507,7 +424,6 @@ func TestGitHubCountsServerListsTheCoveredRepositoriesToAService(t *testing.T) {
 	server := rig.start(t, rig.dispatchBin, rig.settings(rig.atCanonical))
 
 	t.Run("a merged pull request head and a project's default repository stored in the process's database", func(t *testing.T) {
-		// A project names its default assignee (projects.default_assignee is not null).
 		server.exec(t, "the project COV and its default repository", `
 			insert into projects (key, name, default_assignee, default_repo) values ('COV', 'Covered repositories', $1, $2)
 		`, e2ePerson, coveredDefaultRepo)
@@ -543,8 +459,6 @@ func TestGitHubCountsServerListsTheCoveredRepositoriesToAService(t *testing.T) {
 	})
 }
 
-// e2eServiceCallerRequired is the answer of the covered repositories to a caller that proves no
-// service.
 const e2eServiceCallerRequired = "403 SERVICE_CALLER_REQUIRED"
 
 // TestGitHubCountsServerRefusesTheCoveredRepositoriesToAPerson reads the covered repositories on
@@ -555,7 +469,6 @@ func TestGitHubCountsServerRefusesTheCoveredRepositoriesToAPerson(t *testing.T) 
 	server.exec(t, "the merged head of "+coveredHeadRepo+"#7", `
 		insert into pull_request_heads (repo, number, head_sha, state) values ($1, 7, $2, 'merged')
 	`, coveredHeadRepo, fmt.Sprintf("%040d", 7))
-	// personal is the personal token the person minted with their session cookie.
 	var personal string
 
 	t.Run("a person signs in at a.example.test and mints a personal token", func(t *testing.T) {
@@ -577,8 +490,6 @@ func TestGitHubCountsServerRefusesTheCoveredRepositoriesToAPerson(t *testing.T) 
 		if personal == "" {
 			t.Fatal("no personal token was minted")
 		}
-		// The command prints the refusal's code and words, not its status, which the process's own
-		// request line names.
 		since := len(server.process.Output.String())
 		run := server.dispatchCommand(t, personal, "api", "--path", "/api/v1/covered-repositories")
 		t.Logf("dispatch api --path /api/v1/covered-repositories with the personal token: exit %d:\n%s", run.code, run.said)

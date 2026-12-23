@@ -117,8 +117,6 @@ func TestAPersonsPodActsForItsOwnerWithNoEntry(t *testing.T) {
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
 		"BROKER_SECRETS_STORE=memory",
 		"BROKER_MEMORY_SECRETS_FILE=" + store.path,
-		// The person pods' cluster is the second issuer, so a broker that took the first issuer
-		// alone, as an entry that names none does, would serve nobody's pod here.
 		"BROKER_K8S_OIDC_ISSUER=" + podPersonElsewhere + "=" + elsewhere.URL() + "," + podPersonCluster + "=" + central.URL(),
 		"BROKER_K8S_OIDC_AUDIENCE=" + personPodAudience,
 		"BROKER_PERSON_ROSTER_GROUPS=engineering=" + podPersonEngineering + " research=" + podPersonResearch,
@@ -128,8 +126,6 @@ func TestAPersonsPodActsForItsOwnerWithNoEntry(t *testing.T) {
 		"BROKER_PERSON_DOMAIN=example.com",
 		"BROKER_DIRECTORY_ACCOUNT=" + podPersonGroupReader,
 		"BROKER_DIRECTORY_URL=" + startPodPersonDirectory(t),
-		// The token exchange, which this broker serves for a person's pod and for no listed
-		// account: BROKER_EXCHANGE_ACCOUNTS names none. The API account reads an introspection.
 		"BROKER_EXCHANGE_K8S_AUDIENCE=" + exchangeAudience,
 		"BROKER_EXCHANGE_K8S_ISSUER=" + podPersonCluster,
 		"BROKER_API_ACCOUNTS=dispatch=" + podPersonAPIAccount + "=" + podPersonCluster,
@@ -139,11 +135,6 @@ func TestAPersonsPodActsForItsOwnerWithNoEntry(t *testing.T) {
 		t.Fatalf("the broker refused a secret at boot, %v; it must serve ada's two secrets:\n%s", refused, broker.Boot)
 	}
 
-	// enrol runs `agent-secrets enroll --pod` with no --service, as a person's pod runs it, with a
-	// projected token of account, signed by issuer's key and bound to the pod podName whose UID is
-	// session.runtimeID. Where labels is not nil, the cluster holds that pod, in the account's
-	// namespace, with labels, and accepts the token for it. It answers the session, its exit code
-	// and its stderr.
 	enrol := func(session requesterSession, issuer *oidctest.Issuer, key *oidctest.Key, account, podName string, labels map[string]string) (requesterSession, int, string) {
 		t.Helper()
 		claims := issuer.Claims(account, personPodAudience)
@@ -182,8 +173,6 @@ func TestAPersonsPodActsForItsOwnerWithNoEntry(t *testing.T) {
 			t.Fatalf("the broker minted at %v, want %s among them", google.mints(), want)
 		}
 	}
-	// cloud-platform for the API server's IAM check, and userinfo.email, without which GKE names a
-	// Google account by its numeric id and the RBAC bound to its email admits nothing.
 	wantScopes := []string{"https://www.googleapis.com/auth/cloud-platform", "https://www.googleapis.com/auth/userinfo.email"}
 	for _, mint := range google.mintRequests() {
 		if mint.path == wantMints[0] && !slices.Equal(mint.scopes, wantScopes) {

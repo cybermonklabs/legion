@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// countedCreates is a clickHouseDurableCreator that counts the creates asked of it.
 type countedCreates struct{ asked int }
 
 func (c *countedCreates) EnsureClickHouseDurable(context.Context) error {

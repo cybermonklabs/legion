@@ -26,10 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// registryClockStart is where a fake clock a case hands the registry (WithClock, WithTimerClock),
-// or the role claim scan (openOnScanClock, role_claim_scan_test.go), stands until the case moves
-// it. The moment means nothing of its own: a case states a row's age, a loop its tick and the scan
-// its deadline against that clock and never against the machine's.
 var registryClockStart = time.Date(2026, time.November, 22, 9, 0, 0, 0, time.UTC)
 
 // A loop's done channel closes only once a pass in flight when its context ends has finished, and
@@ -49,8 +45,6 @@ func TestALoopEndsWithItsContextOnlyAfterItsPassInFlight(t *testing.T) {
 		release := make(chan struct{})
 		var released sync.Once
 		releasePass := func() { released.Do(func() { close(release) }) }
-		// A case that fails before it releases the pass still lets the loop return, so the bubble
-		// ends with no goroutine left blocked in it.
 		defer releasePass()
 		var passes atomic.Int32
 		done := everyInterval(ctx, clock.Real(), time.Minute, func() {
@@ -61,8 +55,6 @@ func TestALoopEndsWithItsContextOnlyAfterItsPassInFlight(t *testing.T) {
 		})
 		testwait.Receive(t, "the loop's first pass", entered)
 		cancel()
-		// Every goroutine of the bubble but this one is durably blocked once Wait returns, the
-		// loop's own in its held pass, so a done closed on the context's end alone is closed by now.
 		synctest.Wait()
 		select {
 		case <-done:
@@ -130,11 +122,7 @@ func TestTheMarkerCollectorWaitsForItsScansHeldStopBeforeItEnds(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
 		interests := newHeldStopBucket(t, bus.InterestBucket)
-		// A case that fails with the Stop still held still releases it and closes the bucket's
-		// connection, so the bubble ends with no goroutine left blocked in it.
 		defer interests.end()
-		// The collector's ticks, its scan's idle bound and its retirement's drain run on a fake
-		// that nothing moves: the scan ends at the bucket's end, and the pass is the start's.
 		timers := clocktest.New(registryClockStart)
 		logs := &lockedBuffer{}
 		registry := &Registry{
@@ -145,7 +133,6 @@ func TestTheMarkerCollectorWaitsForItsScansHeldStopBeforeItEnds(t *testing.T) {
 		registry.watcher = kvwatch.New("interest registry", interests.kv, interestCache{registry})
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		// A pass over a bucket with no live key purges nothing, so it never sends on js.
 		done := registry.StartInterestMarkerCollector(ctx, func() natsgo.JetStreamContext { return nil }, time.Hour)
 		testwait.Receive(t, "the collector's scan to stop its watch", interests.entered)
 		synctest.Wait()
@@ -178,7 +165,6 @@ func TestTheRoleClaimReaperWaitsForItsScansHeldStopBeforeItEnds(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
 		roles := newHeldStopBucket(t, bus.RoleClaimBucket)
-		// Released and closed whether the case passes or fails, as in the collector's case.
 		defer roles.end()
 		timers := clocktest.New(registryClockStart)
 		logs := &lockedBuffer{}
@@ -191,8 +177,6 @@ func TestTheRoleClaimReaperWaitsForItsScansHeldStopBeforeItEnds(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		const interval = time.Minute
-		// A bucket with no claim gives isAlive, the session TTL and the live window nothing to
-		// decide.
 		done := registry.StartRoleClaimReaper(ctx, func(string) bool { return true }, interval, time.Hour, time.Hour)
 		timers.AwaitArmedAt(t, "the role claim reaper's first tick", registryClockStart.Add(interval))
 		timers.Advance(interval)
@@ -212,21 +196,6 @@ func TestTheRoleClaimReaperWaitsForItsScansHeldStopBeforeItEnds(t *testing.T) {
 	})
 }
 
-// heldStopBucket is a bucket with no key whose every read a scan makes is answered in memory, so
-// a loop whose pass scans it runs whole in a testing/synctest bubble and synctest.Wait says when
-// that loop has gone as far as it can. Its stream, read for its state
-// (bus.KeyValue.ReadStreamState), is an empty one its handle's jetstream context answers itself
-// (emptyStreams). The list of its keys (bus.KeyValue.StoredKeys), the one request a scan sends on
-// the handle's connection, goes over an in-process pipe to a stand-in that lists none
-// (serveEmptyKeyList). Each watch of it delivers the end of the existing keys at once
-// (heldStopWatch). So a scan of it ends complete, as a scan of an empty bucket does, and its
-// retirement stops its watcher.
-//
-// That Stop is held. It stands for the delete of the scan's consumer, which returns when the
-// server answers it, and it returns only once the case releases it (releaseStop). entered closes
-// as the first Stop begins, and stopReturned reports whether one has returned. A watcher's updates
-// close as its Stop returns, as nats.go closes a stopped watcher's once its subscription has
-// ended, so the retirement's drain of them ends there too.
 type heldStopBucket struct {
 	kv   bus.KeyValue
 	conn *natsgo.Conn
@@ -238,9 +207,6 @@ type heldStopBucket struct {
 	returned  atomic.Bool
 }
 
-// newHeldStopBucket is the empty bucket named bucket, made inside the bubble t runs in: its
-// connection's goroutines and its stand-in's are the bubble's, and block on the bubble's own pipe,
-// so none of them holds up a synctest.Wait. The case defers end.
 func newHeldStopBucket(t testing.TB, bucket string) *heldStopBucket {
 	t.Helper()
 	conn, err := natsgo.Connect(natsgo.DefaultURL, natsgo.InProcessServer(emptyKeyList{bucket: bucket}), natsgo.NoReconnect(), natsgo.Name(t.Name()))
@@ -252,21 +218,15 @@ func newHeldStopBucket(t testing.TB, bucket string) *heldStopBucket {
 	return held
 }
 
-// releaseStop lets every Stop of the bucket's watchers return, the one held now and any later.
 func (b *heldStopBucket) releaseStop() { b.releasing.Do(func() { close(b.release) }) }
 
-// stopReturned reports whether a Stop of the bucket's watchers has returned.
 func (b *heldStopBucket) stopReturned() bool { return b.returned.Load() }
 
-// end releases the Stop and closes the bucket's connection, which ends the connection's
-// goroutines and the stand-in's.
 func (b *heldStopBucket) end() {
 	b.releaseStop()
 	b.conn.Close()
 }
 
-// bucketNamed is the legacy side of a heldStopBucket's handle, of which a scan asks only the
-// bucket's name. Any other call reaches the nil handle it embeds, and panics.
 type bucketNamed struct {
 	natsgo.KeyValue
 
@@ -275,8 +235,6 @@ type bucketNamed struct {
 
 func (b bucketNamed) Bucket() string { return b.name }
 
-// emptyStreams is the jetstream context of a heldStopBucket's handle: the bucket's stream, which
-// holds no message, and the connection to the stand-in.
 type emptyStreams struct {
 	jetstream.JetStream
 
@@ -293,7 +251,6 @@ func (s emptyStreams) Stream(_ context.Context, name string) (jetstream.Stream, 
 	return s.stream, nil
 }
 
-// emptyStream is a stream that holds no message, created at registryClockStart.
 type emptyStream struct {
 	jetstream.Stream
 
@@ -304,7 +261,6 @@ func (s emptyStream) CachedInfo() *jetstream.StreamInfo {
 	return &jetstream.StreamInfo{Config: jetstream.StreamConfig{Name: s.name}, Created: registryClockStart}
 }
 
-// heldStopWatch hands out a heldStopBucket's watchers.
 type heldStopWatch struct {
 	jetstream.KeyValue
 
@@ -313,12 +269,10 @@ type heldStopWatch struct {
 
 func (k heldStopWatch) Watch(context.Context, string, ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
 	updates := make(chan jetstream.KeyValueEntry, 1)
-	// The end of the bucket's existing keys: it holds none.
 	updates <- nil
 	return &heldStopWatcher{bucket: k.bucket, updates: updates}, nil
 }
 
-// heldStopWatcher is a watcher heldStopWatch handed out, whose Stop the bucket holds.
 type heldStopWatcher struct {
 	bucket  *heldStopBucket
 	updates chan jetstream.KeyValueEntry
@@ -335,8 +289,6 @@ func (w *heldStopWatcher) Stop() error {
 	return nil
 }
 
-// emptyKeyList is the stand-in a heldStopBucket's connection is made to (natsgo.InProcessServer):
-// each connection is one end of a pipe whose other end serveEmptyKeyList serves.
 type emptyKeyList struct{ bucket string }
 
 func (s emptyKeyList) InProcessConn() (net.Conn, error) {
@@ -345,12 +297,6 @@ func (s emptyKeyList) InProcessConn() (net.Conn, error) {
 	return client, nil
 }
 
-// serveEmptyKeyList speaks just enough of the NATS protocol to one client for a scan of the empty
-// bucket named bucket: INFO, a PONG for every PING, and an answer to each request. A request for
-// the list of the bucket's keys, the STREAM.INFO with a subjects filter that
-// bus.KeyValue.StoredKeys sends, is answered as the stream's leader would answer it for a stream
-// with no message: no subject. Any other request is answered with a JetStream error, so a pass
-// that sends one fails where it sends it. It returns once the client closes its end.
 func serveEmptyKeyList(conn net.Conn, bucket string) {
 	defer conn.Close()
 	const (
@@ -363,8 +309,6 @@ func serveEmptyKeyList(conn net.Conn, bucket string) {
 		return
 	}
 	lines := bufio.NewReader(conn)
-	// subscriptions is each subject the client subscribed to, with the id it gave the
-	// subscription.
 	subscriptions := map[string]string{}
 	for {
 		line, err := lines.ReadString('\n')
@@ -407,9 +351,6 @@ func serveEmptyKeyList(conn net.Conn, bucket string) {
 	}
 }
 
-// replySubscription is the id of the subscription in subscriptions that takes a message on reply:
-// one on reply itself, or one whose last token is the wildcard *, as nats.go's one subscription for
-// the answers to all its requests is.
 func replySubscription(subscriptions map[string]string, reply string) (string, bool) {
 	for subject, sid := range subscriptions {
 		if subject == reply {

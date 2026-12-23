@@ -1,20 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/legacy-subjects-purge.test.sh
-#
-# Verdict test for legacy-subjects-purge.sh, behind a fake kubectl that answers from a case
-# directory and records every call. The Job the driver creates is run here: the fake kubectl's log of
-# it is the output of the Job's own script (lib/legacy-subjects-purge-nats.sh), run under sh with
-# the Job's environment behind a fake nats that keeps the stream's messages in $FAKE/stream (one
-# "<subject> <sequence>" line each) and purges from that file what each purge's filter and sequence
-# name, as the server does. So each case reads what the stream holds after the driver ran, not what
-# the driver says of it.
-#
-# The cases: the driver purges every old-form subject and leaves every new-form message; it
-# refuses, calling nothing, a reading whose (a1), (a2), (a3) or (b) did not read true, one that
-# holds no (a3), a first reading, and another cluster's; it purges nothing when an old-form message
-# was published after the reading, or when the stream is not the reading's; it keeps an old-form
-# message published after the Job's check and before its purge; and it prints UNKNOWN when its
-# read-back still finds an old-form message.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -29,7 +13,6 @@ fail() {
   case_failed=1
 }
 
-# --- the fakes ------------------------------------------------------------------------------------
 mkdir -p "$root/bin" "$root/natsbin"
 cat >"$root/bin/kubectl" <<'EOF'
 #!/usr/bin/env bash
@@ -108,7 +91,6 @@ EOF
 chmod +x "$root/bin/kubectl" "$root/natsbin/nats"
 export FAKE_NATSBIN="$root/natsbin"
 
-# --- the clean fixture ----------------------------------------------------------------------------
 readonly old_issue=notifications.dispatch.issue.ACME-13.comment.created
 readonly old_agent=notifications.agent.ses_old
 readonly new_issue=notifications.dispatch.issue.ACME.ACME-12.comment.created
@@ -120,13 +102,10 @@ printf '%s\n' "$old_issue 790" "$old_agent 800" "$old_issue 805" "$new_issue 810
 echo stream-id-1 >"$base/stream_id"
 jq -n '{spec: {template: {spec: {containers: [{name: "envoy-listener",
   env: [{name: "NATS_URLS", value: "nats://envoy-hub.envoy.svc.cluster.local:4222"}]}]}}}}' >"$base/deployment.json"
-# The second reading the purge exists for: (a1), (a2), (a3) and (b) true, (c) false, the newest
-# old-form message at stream sequence 805.
 jq -n '{gate: "legacy-subjects-gate", version: 3, context: "example-cluster", verdict: "shut",
   compared_with: "2026-11-21T00:00:00Z", stream: {id: "stream-id-1", last_seq: 811},
   facts: {a1: "true", a2: "true", a3: "true", b: "true", c: "false", last_old_seq: 805}}' >"$base/reading.json"
 
-# --- running a case -------------------------------------------------------------------------------
 new_case() {
   case_name=$1
   case_failed=0
@@ -137,7 +116,6 @@ new_case() {
   export FAKE
 }
 
-# purge [ARG...] runs the driver on the case's reading, keeping its output and exit status.
 purge() {
   set +e
   output=$(PATH="$root/bin:$PATH" bash "$driver" --context example-cluster --reading "$FAKE/reading.json" "$@" 2>&1)
@@ -157,7 +135,6 @@ expect_last() {
   [ "$(tail -n 1 <<<"$output")" = "$1" ] || fail "the last line is '$(tail -n 1 <<<"$output")', want '$1'"
 }
 
-# stream_holds SUBJECT... fails the case unless the stream holds exactly these subjects.
 stream_holds() {
   local want got
   want=$(printf '%s\n' "$@" | sort -u)
@@ -174,7 +151,6 @@ done_case() {
   fi
 }
 
-# --- the cases ------------------------------------------------------------------------------------
 new_case "the driver purges every old-form subject and leaves every new-form message"
 purge
 expect_status 0
@@ -216,7 +192,6 @@ for fact in a1 a2 a3 b; do
   done
 done
 
-# A reading recorded before the gate read (a3), or one that lost it, reads no publisher: refused.
 new_case "the driver refuses, calling nothing, a reading that holds no (a3)"
 jq 'del(.facts.a3)' "$base/reading.json" >"$FAKE/reading.json"
 purge

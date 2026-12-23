@@ -10,11 +10,8 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 )
 
-// dispatchAgentTokenPassword is the RandomPassword the shared agent token is generated as, under
-// the name the registration golden holds.
 var dispatchAgentTokenPassword = dispatchResourceName{randomPasswordType, "example-dispatch-agent-token"}
 
-// dispatchSharedAgentTokenArgs is dispatchArgs with sharedAgentToken set to shared.
 func dispatchSharedAgentTokenArgs(shared bool) *gcp.DispatchArgs {
 	args := dispatchArgs()
 	args.SharedAgentToken = pulumi.BoolRef(shared)
@@ -38,8 +35,6 @@ func TestDispatchWithoutASharedAgentTokenGeneratesAndRendersNone(t *testing.T) {
 	require.ElementsMatch(t, []string{"DATABASE_URL", "DISPATCH_SIGNING_KEY", "DISPATCH_PUSH_VAPID_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET"},
 		secretDataKeys(dispatchSecretData(t, m)), "the Secret example-dispatch-dispatch holds no DISPATCH_AGENT_TOKEN")
 
-	// The golden comparison above holds the three Deployments, the app, the front door and the
-	// listener, as every Deployment the component registers.
 	for _, deployment := range registrationNames(registrationsOf(m, deploymentType)) {
 		for container, fields := range podProbes(t, m, deployment) {
 			raw, ok := fields["env"]

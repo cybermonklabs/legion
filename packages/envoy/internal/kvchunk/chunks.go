@@ -15,7 +15,6 @@ import (
 // each chunk the copy holds, since a chunk's delete leaves none (Delivered).
 func (c *Chunks) Fenced() int { return c.copy.FenceLen() }
 
-// chunk is one chunk in a copy: its bytes, and when the copy took it on the store's clock.
 type chunk struct {
 	value []byte
 	taken time.Time
@@ -40,10 +39,6 @@ func NewChunks(now func() time.Time) *Chunks {
 	return c
 }
 
-// decode is the copy's decode (kvwatch.Rows). A chunk the copy already holds keeps the moment the
-// copy first took it, so a read of the bucket again (a reconnect's, a recreated bucket's) does not
-// restart its grace: a chunk is written once and never rewritten, so what the copy holds under its
-// key is the same chunk.
 func (c *Chunks) decode(entry kvwatch.Entry) (chunk, bool, error) {
 	taken := c.now()
 	if held, ok := c.copy.Get(entry.Key); ok {

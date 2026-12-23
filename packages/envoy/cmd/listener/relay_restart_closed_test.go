@@ -34,8 +34,6 @@ func TestARelayRestartWhoseConsumerCallAConnectionCloseCutOffRestartsAtOnce(t *t
 	}
 	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
 	const sessionID = "ses_closed_restart"
-	// Registered while the listener holds no durable binding, so no relay restarts the session's
-	// consumer but the row's own restart.
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	name, ok := bus.SessionConsumerName(sessionID)
 	if !ok {

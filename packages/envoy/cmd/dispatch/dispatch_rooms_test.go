@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// pprofListening is the line Dispatch writes once the profiler listens (startPprof), with the
-// address it bound.
 var pprofListening = regexp.MustCompile(`msg="dispatch: pprof listening" addr=(127\.0\.0\.1:[0-9]+)`)
 
 // What the document rooms hold - how many rooms are resident, how many browsers are connected,
@@ -30,7 +28,6 @@ func TestDispatchRoomsReportsTheRoomsHeld(t *testing.T) {
 		Env: map[string]string{"DISPATCH_PPROF_PORT": "0"},
 	})
 	process.waitHealthy(t)
-	// The profiler binds before the server serves, so the line is in the output by now.
 	listening := pprofListening.FindStringSubmatch(process.Output.String())
 	if listening == nil {
 		t.Fatalf("Dispatch logged no line naming the profiler's address:\n%s", process.Output.String())

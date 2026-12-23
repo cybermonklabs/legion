@@ -1,13 +1,5 @@
 package main
 
-// edge_frame_verdict_test.go is the table test of edgeFrameVerdict (edge_frames.go), the one rule
-// the relay and the relay socket both judge a frame by, with a row for each of its branches and a
-// passing row beside each withholding one, so no branch can be deleted without a row failing. It
-// calls the rule directly, with no NATS server, so it covers the branches the live frame-rule test
-// (edge_frame_rule_test.go) cannot store a frame to reach: a GitHub relay header whose envelope
-// names a topic that is no GitHub event's, the wildcard own subject, and the role mark a forged
-// claim or a kept or taken copy carries (F1, F2).
-
 import (
 	"encoding/json"
 	"errors"
@@ -30,11 +22,6 @@ func TestEdgeFrameVerdict(t *testing.T) {
 	const ownIssue = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
 	const otherIssue = "notifications.dispatch.issue.PUB.PUB-1.comment.created"
 	const github = "notifications.github.acme.pub.pr.1"
-	// A record of a run (step.recorded, plan.recorded) is no event of its issue, and goes out on a
-	// family of its own, which names the issue's project first as an issue event does. The two rows
-	// are a pair: a family with no row in the subject-project table reads as no project, which the
-	// edge withholds with the reason a project not held gets, so the withheld row stands with or
-	// without the record family's row, and the passing row is the one that row decides.
 	ownRecord := contracts.DispatchRecordSubject("PRIV", "PRIV-1", "step.recorded")
 	otherRecord := contracts.DispatchRecordSubject("PUB", "PUB-1", "step.recorded")
 
@@ -170,8 +157,6 @@ func TestEdgeFrameVerdictReadsEachFieldByItsExactKey(t *testing.T) {
 		"PRIV": {repositories: []string{"acme/pub"}, readAt: time.Now()},
 	}}
 
-	// object writes a JSON object of fields in order, each a key's text as it sits between its
-	// quotes and a raw JSON value, so a row can repeat a key or write one with an escape.
 	type field struct{ key, value string }
 	object := func(fields ...field) []byte {
 		parts := make([]string, len(fields))
@@ -195,8 +180,6 @@ func TestEdgeFrameVerdictReadsEachFieldByItsExactKey(t *testing.T) {
 	}
 	pubRepo := payload(field{"repo", text("acme/pub")})
 	secretRepo := payload(field{"repo", text("acme/secret")})
-	// privEvent is a Dispatch payload of the token's project, so a Dispatch frame below is judged
-	// by the rule the row names and not by its payload (dispatchFrameWithheld).
 	privEvent := payload(field{"issue_key", text("PRIV-1")}, field{"project", text("PRIV")}, field{"type", text("comment.created")},
 		field{"actor", `{"kind":"user","id":"alice"}`}, field{"payload", `{"id":"c-1","body":"PRIV's comment"}`})
 	passed := frameVerdict{action: framePass, answered: true}
@@ -206,12 +189,10 @@ func TestEdgeFrameVerdictReadsEachFieldByItsExactKey(t *testing.T) {
 	prototype := frameDrops(withheldPrototypeKey)
 
 	type row struct {
-		name    string
-		subject string
-		data    []byte
-		want    frameVerdict
-		// goTopic, goRole and goRepo are what encoding/json reads of the frame's topic, role mark
-		// and repository, when the row names one.
+		name                    string
+		subject                 string
+		data                    []byte
+		want                    frameVerdict
 		goTopic, goRole, goRepo string
 	}
 	rows := []row{
@@ -332,8 +313,6 @@ func TestEdgeFrameVerdictReadsEachFieldByItsExactKey(t *testing.T) {
 				data: object(field{"topic", text(otherIssue)}, field{variant, text(own)}), want: ambiguous, goTopic: own},
 		)
 	}
-	// The plugin's zod read copies a "__proto__" key onto the envelope by assignment, so the key's
-	// fields become the envelope's through its prototype; the second spelling decodes to the same key.
 	for _, proto := range []string{"__proto__", `\u005f\u005fproto__`} {
 		holding := func(fields ...field) string { return string(object(fields...)) }
 		rows = append(rows,
@@ -407,8 +386,6 @@ func TestEdgeFrameVerdictTellsARoleAsTheRelayDoes(t *testing.T) {
 	type row struct {
 		name string
 		data []byte
-		// role is the claim key the relay's read gives the message, empty for a message whose
-		// role that read cannot tell.
 		role string
 		want frameVerdict
 	}
@@ -479,7 +456,6 @@ func TestEdgeFrameVerdictCountsARoleMarkOnlyOnAnAgentSubject(t *testing.T) {
 	projects := []string{"PRIV"}
 	notHeld := frameDrops(withheldProjectNotHeld)
 
-	// frame writes a JSON object of fields in order, each a key and a raw JSON value.
 	frame := func(fields ...[2]string) []byte {
 		parts := make([]string, len(fields))
 		for i, f := range fields {
@@ -504,13 +480,9 @@ func TestEdgeFrameVerdictCountsARoleMarkOnlyOnAnAgentSubject(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		data []byte
-		// role is the claim key readRoleFrame gives the frame.
 		role string
 		want frameVerdict
 	}{
-		// The review's frame with a source other than Dispatch's, so the Dispatch rule
-		// (dispatchFrameWithheld) does not decide it before the role-mark rule; the row below holds
-		// the Dispatch form with the token's project's payload.
 		{"another project's issue topic under the token's role mark, as a frame of another source (the review's frame)",
 			frame(topic(otherIssue), role(privRole), agent, pubComment), privKey, notHeld},
 		{"another project's issue topic under the token's role mark, its Dispatch payload of the token's project",

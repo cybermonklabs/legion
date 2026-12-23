@@ -26,18 +26,12 @@ func TestTheSevenBarsPartitionTheWorkTimeOnAnObservedTimeline(t *testing.T) {
 		issue *Issue
 	}{
 		{
-			// Dispatch first observes the issue after its first worker event: two hours of work
-			// time stand before the first observation, which the event log names (the spec's
-			// "Statuses before observations": an issue in flight takes its phases from
-			// observations only from its first observation on).
 			name: "the first observation follows the first worker event",
 			issue: newIssue("INFRA-1").worked("implementer", hour(0)).closedAt(hour(8)).
 				observeString(legion.FieldPhase, hour(2), "implementing").
 				observeString(legion.FieldPhase, hour(5), "testing"),
 		},
 		{
-			// Parked mid-flight: those hours are on no bar and out of the work time, so the
-			// identity must hold over what is left of a broken-up life.
 			name: "a park between two observed phases",
 			issue: newIssue("INFRA-2").worked("implementer", hour(0)).closedAt(hour(9)).
 				observeString(legion.FieldPhase, hour(1), "implementing").
@@ -46,8 +40,6 @@ func TestTheSevenBarsPartitionTheWorkTimeOnAnObservedTimeline(t *testing.T) {
 				observeString(legion.FieldPhase, hour(7), "reviewing"),
 		},
 		{
-			// An admitted stretch the issue holds a slot through is its design; the rest of it is
-			// the waiting line, whose hours are on no bar.
 			name: "an admitted stretch, part of it holding a slot",
 			issue: newIssue("INFRA-3").worked("architect", hour(0)).closedAt(hour(8)).
 				observeString(legion.FieldPhase, hour(0), "admitted").
@@ -56,8 +48,6 @@ func TestTheSevenBarsPartitionTheWorkTimeOnAnObservedTimeline(t *testing.T) {
 				observeString(legion.FieldPhase, hour(6), "implementing"),
 		},
 		{
-			// Back in the queue: the issue leaves `admitted` and returns to it, which the spec's
-			// "Back in the queue" rule takes out of the work time with observations present.
 			name: "back in the queue after it first left",
 			issue: newIssue("INFRA-4").worked("architect", hour(0)).closedAt(hour(10)).
 				observeString(legion.FieldPhase, hour(0), "admitted").
@@ -68,7 +58,6 @@ func TestTheSevenBarsPartitionTheWorkTimeOnAnObservedTimeline(t *testing.T) {
 				observeString(legion.FieldPhase, hour(7), "implementing"),
 		},
 		{
-			// A phase no role works, which is the one thing the "no role" bar holds.
 			name: "a stretch waiting on a person",
 			issue: newIssue("INFRA-5").worked("implementer", hour(0)).closedAt(hour(8)).
 				observeString(legion.FieldPhase, hour(1), "implementing").
@@ -76,14 +65,10 @@ func TestTheSevenBarsPartitionTheWorkTimeOnAnObservedTimeline(t *testing.T) {
 				observeString(legion.FieldPhase, hour(6), "implementing"),
 		},
 		{
-			// Review round 32's probe: `done` from the close at hour 3 through the reopen at
-			// hour 5 to hour 6, out of the workflow, and the queue after it.
 			name:  "merged, closed, then reopened and queued",
 			issue: mergedThenReopened("INFRA-6"),
 		},
 		{
-			// The daemon parks a child that leaves the workflow in `done`, and reports it
-			// again once it is back.
 			name:  "a child moved to triage and reported again",
 			issue: triagedAndObserved("INFRA-7").under("INFRA-1"),
 		},
@@ -116,8 +101,6 @@ func TestTheSevenBarsPartitionTheWorkTimeOnTheFallbackTimeline(t *testing.T) {
 				closedAt(hour(12)),
 		},
 		{
-			// A handoff with no role event after it: the hour between the handoff and the next
-			// role's first event is the one the spec's boundary rule had to settle.
 			name: "a handoff the next role does not answer for an hour",
 			issue: newIssue("INFRA-2").
 				worked("implementer", hour(0)).worked("reviewer", hour(5)).
@@ -165,8 +148,6 @@ func TestTheSevenBarsPartitionTheWorkTimeOnTheFallbackTimeline(t *testing.T) {
 // identity above would be satisfied by dropping the whole admitted stretch from both sides, so
 // this pins which part of it is design and which is queue.
 func TestAnAdmittedRootHoldingASlotIsDesignAndTheRestIsQueue(t *testing.T) {
-	// Admitted from the start; the slot arrives at hour 2 and the architect speaks at hour 1,
-	// so the work time opens at hour 1 and the queue hours 1-2 come out of it.
 	root := newIssue("INFRA-1").worked("architect", hour(1)).closedAt(hour(8)).
 		observeString(legion.FieldPhase, hour(0), "admitted").
 		observe(legion.FieldSlot, hour(2), "0").
@@ -214,8 +195,6 @@ func TestANullPhaseMarkEndsNoPhase(t *testing.T) {
 			timeline: []string{"implementing 0-4", "implementing 4-6"},
 		},
 		{
-			// The daemon stopped reporting the issue: the hours after the `null` stay on the bar
-			// of the phase it was last seen in.
 			name: "a null after the last phase",
 			issue: newIssue("INFRA-1").worked("implementer", hour(0)).closedAt(hour(6)).
 				observeString(legion.FieldPhase, hour(0), "implementing").
@@ -282,8 +261,6 @@ func TestANullSlotMarkIsAReleaseOnlyInAReadThatStillCarriesTheIssue(t *testing.T
 		architect float64
 	}{
 		{
-			// Every field `null` at hour 2: a drop. Read as a release, it would end the design at
-			// hour 2 and put hours 2 to 6 in the queue, off the work time and off the architect's bar.
 			name: "a drop while the root holds its slot",
 			issue: admitted().
 				observe(legion.FieldPhase, hour(2), "null").
@@ -292,8 +269,6 @@ func TestANullSlotMarkIsAReleaseOnlyInAReadThatStillCarriesTheIssue(t *testing.T
 			work:     6, queued: 0, architect: 6,
 		},
 		{
-			// The slot alone goes `null` at hour 2, in a read that still carries the root: a
-			// release, and the root waits in the queue from there.
 			name: "a release in a read that still carries the root",
 			issue: admitted().
 				observe(legion.FieldSlot, hour(2), "null"),
@@ -301,8 +276,6 @@ func TestANullSlotMarkIsAReleaseOnlyInAReadThatStillCarriesTheIssue(t *testing.T
 			work:     2, queued: 4, architect: 2,
 		},
 		{
-			// The read at hour 4 carries the root again, holding no slot. It writes no slot mark,
-			// since the newest one is already the drop's `null`, and the slot ends there.
 			name: "a drop, then a read that carries the root holding no slot",
 			issue: admitted().
 				observe(legion.FieldPhase, hour(2), "null").
@@ -322,11 +295,6 @@ func TestANullSlotMarkIsAReleaseOnlyInAReadThatStillCarriesTheIssue(t *testing.T
 			work:     6, queued: 0, architect: 6,
 		},
 		{
-			// The read at hour 3 carries the root again, in planning and holding its slot, so it
-			// is no longer dropped. The read at hour 4 observes it admitted and writes no slot
-			// mark, since its newest one is hour 3's: it still holds the slot, and is in design.
-			// Read as a return from the drop, hour 4 would end the slot and put hours 4 to 6 in
-			// the queue.
 			name: "a drop, a return holding the slot, then a phase with no slot mark",
 			issue: admitted().
 				observe(legion.FieldPhase, hour(2), "null").
@@ -358,8 +326,6 @@ func TestANullSlotMarkIsAReleaseOnlyInAReadThatStillCarriesTheIssue(t *testing.T
 	}
 }
 
-// partitionsItsWorkTime is the identity itself: an issue's seven bars add up to its own
-// work-time row, and its five segments add up to its seven bars.
 func partitionsItsWorkTime(t *testing.T, issue *Issue) {
 	t.Helper()
 	w := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll)

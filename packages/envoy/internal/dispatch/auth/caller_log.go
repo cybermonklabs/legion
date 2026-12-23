@@ -8,16 +8,9 @@ import (
 )
 
 const (
-	// callerLogWindow is how long a CallerLog lets no second line through for one caller:
-	// a caller that authenticated with a value after the first is not logged again within it
-	// (MatchesSharedAgentToken).
-	callerLogWindow = 10 * time.Minute
-	// callerFieldBytes bounds the address and the User-Agent a CallerLog keeps, and the
-	// path the previous-token line writes, since the caller writes all three.
+	callerLogWindow  = 10 * time.Minute
 	callerFieldBytes = 256
-	// callerLogBound bounds how many callers a CallerLog remembers. A caller past it is due
-	// a line on each request until a sweep makes room, rather than remembered (CallerLog.Due).
-	callerLogBound = 10_000
+	callerLogBound   = 10_000
 )
 
 // CallerLog limits a warning that a caller's requests can repeat to one line per caller every
@@ -28,14 +21,11 @@ const (
 // the time (Due), so a user that runs on a clock of its own reads that clock. Its zero value is
 // ready to use, and it must not be copied after its first use.
 type CallerLog struct {
-	mu sync.Mutex
-	// logged is when each caller was last let through; swept is when logged was last cleared of
-	// callers whose window had passed.
+	mu     sync.Mutex
 	logged map[loggedCaller]time.Time
 	swept  time.Time
 }
 
-// loggedCaller is a caller as a CallerLog tells callers apart.
 type loggedCaller struct {
 	address   string
 	userAgent string
@@ -60,8 +50,6 @@ func (l *CallerLog) Due(r *http.Request, now time.Time) (address, userAgent stri
 	if seen && now.Sub(last) < callerLogWindow {
 		return caller.address, caller.userAgent, false, true
 	}
-	// Callers whose window has passed are cleared once a window, so the map holds only the
-	// callers of the last two windows however many come and go.
 	swept := now.Sub(l.swept) >= callerLogWindow
 	if swept {
 		for logged, at := range l.logged {
@@ -71,13 +59,6 @@ func (l *CallerLog) Due(r *http.Request, now time.Time) (address, userAgent stri
 		}
 		l.swept = now
 	}
-	// A stored key is a copy: the caller's fields are slices of its request's headers, which a key
-	// holding them would keep whole. A caller already held is refreshed even when the map is full,
-	// so it is not due on every request until the next sweep. held does not need a second lookup:
-	// reaching here with seen true means now.Sub(last) >= callerLogWindow (the early return
-	// above didn't fire), which is exactly the sweep's own deletion test above, so a sweep this call
-	// (swept) always deletes caller's own stale entry; one that didn't run leaves it exactly as seen
-	// found it.
 	if held := seen && !swept; held || len(l.logged) < callerLogBound {
 		if l.logged == nil {
 			l.logged = map[loggedCaller]time.Time{}
@@ -91,8 +72,6 @@ func (l *CallerLog) Due(r *http.Request, now time.Time) (address, userAgent stri
 	return caller.address, caller.userAgent, true, false
 }
 
-// clipCallerField cuts a caller-written field to callerFieldBytes, dropping a rune the cut
-// splits.
 func clipCallerField(field string) string {
 	if len(field) <= callerFieldBytes {
 		return field

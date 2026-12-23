@@ -99,10 +99,6 @@ func TestAVerifyRequestDeleteEndsWithTheSummaryLoopsContext(t *testing.T) {
 	r.wantCancelled("checks verify request not deleted")
 }
 
-// requestContextRig is a store on a fake standing at loopStart, whose bucket's jetstream handle
-// holds one write (heldWrite), and the log the store and its summary loop write to: a delete the
-// loop gives up logs through the store's own logger (dropRequest), which openStore gives no test
-// a way to read.
 type requestContextRig struct {
 	t      *testing.T
 	fake   *clocktest.Fake
@@ -112,8 +108,6 @@ type requestContextRig struct {
 	hold   *heldWrite
 }
 
-// newRequestContextRig opens the rig's store, with verify on or off, and holds each of the store's
-// writes that is op ("create", "put" or "delete") of key until the rig releases it (heldWrite).
 func newRequestContextRig(t *testing.T, verify bool, op, key string) *requestContextRig {
 	t.Helper()
 	conn, cleanup := connectNATS(t)
@@ -132,7 +126,6 @@ func newRequestContextRig(t *testing.T, verify bool, op, key string) *requestCon
 	return r
 }
 
-// record records observation on the rig's store, failing the test on an error.
 func (r *requestContextRig) record(observation contracts.CIObservation) {
 	r.t.Helper()
 	if err := record(r.store, observation); err != nil {
@@ -140,10 +133,6 @@ func (r *requestContextRig) record(observation contracts.CIObservation) {
 	}
 }
 
-// start runs the store's summary loop at loopDebounce and loopTick on a context of its own, which
-// carries no deadline: under a deadline the bus sends the write under a standard library context
-// made from the store's, whose end follows the loop's only on a goroutine of its own
-// (bus.writtenWithin). It returns once the loop has armed its first pass.
 func (r *requestContextRig) start() (context.CancelFunc, <-chan struct{}) {
 	r.t.Helper()
 	ctx, cancel := context.WithCancel(r.t.Context())
@@ -153,8 +142,6 @@ func (r *requestContextRig) start() (context.CancelFunc, <-chan struct{}) {
 	return cancel, done
 }
 
-// passHeldAt runs the loop through each pass it arms before at, and then moves the fake onto at
-// once the loop has armed it, without waiting for that pass to end: the pass there holds the write.
 func (r *requestContextRig) passHeldAt(at time.Time, what string) {
 	r.t.Helper()
 	RunSummaryLoopTo(r.t, r.fake, r.passes, at.Add(-time.Nanosecond))
@@ -162,9 +149,6 @@ func (r *requestContextRig) passHeldAt(at time.Time, what string) {
 	r.fake.Set(at)
 }
 
-// endLoopWhileHeld waits for the held write, ends the loop's context with cancel while the fake
-// still stands short of the write's RecordWait, and answers what the write's context reported the
-// moment cancel returned. It then lets the write go and waits for it, and the loop, to return.
 func (r *requestContextRig) endLoopWhileHeld(cancel context.CancelFunc, done <-chan struct{}) error {
 	r.t.Helper()
 	held := testwait.Receive(r.t, "the summary loop's "+r.hold.op+" of "+r.hold.key+" to be held", r.hold.reached)
@@ -176,8 +160,6 @@ func (r *requestContextRig) endLoopWhileHeld(cancel context.CancelFunc, done <-c
 	return sampled
 }
 
-// wantCancelled fails the test unless the rig's log holds the warning msg naming the loop's
-// context's end as its error.
 func (r *requestContextRig) wantCancelled(msg string) {
 	r.t.Helper()
 	if err := loggedError(r.logs, msg); err == nil || !strings.Contains(err.Error(), context.Canceled.Error()) {
@@ -185,11 +167,6 @@ func (r *requestContextRig) wantCancelled(msg string) {
 	}
 }
 
-// heldWrite holds each of a store's writes that is op of key before the bucket's jetstream handle
-// sends it, until release: it hands the context the first such write was given to reached, then,
-// once released, sends the write under that same context and hands its answer to returned. A
-// proxy's hold (testnats.Proxy.Withhold) would not do, since it forwards a request already on the
-// wire when released, whatever its context says by then.
 type heldWrite struct {
 	op, key  string
 	reached  chan context.Context
@@ -198,18 +175,14 @@ type heldWrite struct {
 	returned chan error
 }
 
-// newHeldWrite is a held write of op of key, which the test's end releases.
 func newHeldWrite(t *testing.T, op, key string) *heldWrite {
 	w := &heldWrite{op: op, key: key, reached: make(chan context.Context, 1), release: make(chan struct{}), returned: make(chan error, 1)}
 	t.Cleanup(w.let)
 	return w
 }
 
-// let releases the held write; a second call does nothing.
 func (w *heldWrite) let() { w.released.Do(func() { close(w.release) }) }
 
-// holdWrite holds send, a write of op of key sent under ctx, until w is released when it is w's
-// write, and sends it at once otherwise.
 func holdWrite[T any](ctx context.Context, w *heldWrite, op, key string, send func() (T, error)) (T, error) {
 	if op != w.op || key != w.key {
 		return send()
@@ -227,8 +200,6 @@ func holdWrite[T any](ctx context.Context, w *heldWrite, op, key string, send fu
 	return value, err
 }
 
-// heldWriteKV is the bucket's legacy handle as it is, whose jetstream twin holds w's write: the
-// store sends a write under its caller's context through the jetstream handle (useKV).
 type heldWriteKV struct {
 	natsgo.KeyValue
 	hold *heldWrite
@@ -238,7 +209,6 @@ func (kv *heldWriteKV) watching(inner jetstream.KeyValue) jetstream.KeyValue {
 	return &heldWriteJS{KeyValue: inner, hold: kv.hold}
 }
 
-// heldWriteJS is heldWriteKV's jetstream twin: its creates, puts and deletes go through holdWrite.
 type heldWriteJS struct {
 	jetstream.KeyValue
 	hold *heldWrite

@@ -55,11 +55,7 @@ func TestClickHousePermissionsReadTheirDurablesOnARealServer(t *testing.T) {
 	require.NoError(t, err)
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
 
-	// Each request waits as long as testnats measures for the test: the test proves a grant, not
-	// how fast the server answers.
 	_, js, _ := connectGrantedWith(t, uri, adminSeed, testnats.MaxWait(t))
-	// The notification stream takes ClickHouse's filters alone as its subjects, so it shares none
-	// with the CI events stream, which captures notifications.ci.>.
 	_, err = js.AddStream(&natsgo.StreamConfig{
 		Name: bus.Stream, Subjects: bus.ClickHouseFilters(), Storage: natsgo.MemoryStorage, MaxBytes: 1 << 20,
 	})
@@ -86,11 +82,8 @@ func TestClickHousePermissionsReadTheirDurablesOnARealServer(t *testing.T) {
 		info, err := readerJS.ConsumerInfo(d.stream, d.durable)
 		require.NoError(t, err, "%s: read the info of %s", d.stream, d.durable)
 		require.Equal(t, uint64(1), info.NumPending, "%s: %s has the stored message pending", d.stream, d.durable)
-		// nats.go refuses a bind whose subject is not the durable's one filter subject; the
-		// notification durable has several (FilterSubjects), so its FilterSubject is empty.
 		sub, err := readerJS.PullSubscribe(info.Config.FilterSubject, d.durable, natsgo.Bind(d.stream, d.durable))
 		require.NoError(t, err, "%s: bind %s", d.stream, d.durable)
-		// A fetch with no wait of its own expires at the JetStream context's (testnats.MaxWait).
 		msgs, err := sub.Fetch(1)
 		require.NoError(t, err, "%s: pull %s", d.stream, d.durable)
 		require.Len(t, msgs, 1)
@@ -111,7 +104,6 @@ func TestClickHousePermissionsReadTheirDurablesOnARealServer(t *testing.T) {
 	require.Equal(t, uint64(1), stream.State.Msgs, "the notification stream holds only the message stored before the reader's publish")
 }
 
-// declaredConsumer is the configuration of the durable topology.Declared() declares on stream.
 func declaredConsumer(t *testing.T, stream, durable string) natsgo.ConsumerConfig {
 	t.Helper()
 	for _, store := range topology.Declared() {

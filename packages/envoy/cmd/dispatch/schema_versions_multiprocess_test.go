@@ -40,13 +40,8 @@ const (
 	schemaVersion19Writer    = `{"kind": "system", "id": "block-schema-version-19"}`
 )
 
-// taskIssueWriter is the writer of the type migration after taskMetadataWriter's, which adds
-// plan_task's issue at schema 17.
 const taskIssueWriter = `{"kind": "system", "id": "block-schema-plan-task-issue"}`
 
-// taskWorkspaceWriter is the writer of the type migration that adds plan_task's workspace at
-// schema 22, moves every block type to 22, and moves pull_request's creation to 23 and
-// attests' and needs' issue-tree creation to 24.
 const taskWorkspaceWriter = `{"kind": "system", "id": "block-schema-plan-task-workspace"}`
 
 const taskPullRequestWriter = `{"kind": "system", "id": "block-schema-plan-task-pull-request"}`
@@ -64,8 +59,6 @@ func removeTaskNeedsSchema(t *testing.T, ctx context.Context, tx pgx.Tx) {
 	}
 }
 
-// removeTaskPullRequestSchema leaves the store with schema 19's versions, positions and tuples,
-// and no pull_request, attests or workspace nodes, so the earlier process can boot at 19.
 func removeTaskPullRequestSchema(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
@@ -94,8 +87,6 @@ func removeSchemaWriters(t *testing.T, ctx context.Context, tx pgx.Tx, writers .
 	}
 }
 
-// The schema-20 migration moves existing attributes to insert attests after needs. Removing its
-// tuples restores their previous positions in history; restore their node values to match.
 func restorePlanTaskPositions(t *testing.T, ctx context.Context, tx pgx.Tx) {
 	t.Helper()
 	if _, err := tx.Exec(ctx, `
@@ -127,13 +118,6 @@ func restoreSchemaMigrations(t *testing.T, ctx context.Context, tx pgx.Tx, versi
 	}
 }
 
-// requireTreeSchemaVersions checks the versions this tree's own declarations name: the decision
-// group (decision, reading, their attributes and choices, and ask's shaped), read from 12 and
-// created from 15, plan_task's skills and docs, read and created from 16, and its size, read from
-// 16. Elements this tree does not declare, such as plan_role or check's ci_repo, belong to other
-// changes, and their versions are not counted, nor is size's creatable_since, 19, the version of
-// the raise that creates the five elements the releases before it staged; a fourth distinct
-// version among this tree's own declarations fails.
 func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
 	t.Helper()
 	types := map[string]pmdoc.BlockTypeSchema{}
@@ -179,7 +163,6 @@ func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
 			add(versions.Since, versions.CreatableSince)
 		}
 		if name == "size" {
-			// Only the version that reads it is this tree's.
 			add(attr.Since, attr.Since)
 			continue
 		}
@@ -202,15 +185,6 @@ func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
 	}
 }
 
-// schemaBeforeTaskMetadata restores the store's schema to 15 before either server starts.
-// It removes the needs migration's tuples and property, and the tuples and added nodes of the
-// task metadata, issue, check branches, size creatability, schema 19, pull-request and
-// workspace migrations. An element these migrations add has a since above 15, which a manifest
-// of version 15 refuses. It restores plan_task's attribute positions and replays
-// versionFifteenTypeMigration and askWaitsOnPersonMigration, which write back the version 15
-// attributes of the nodes those migrations moved. That models processes that have not installed
-// a committed type migration yet. It leaves the migration ledger at this build's version so
-// neither server reapplies a recorded migration at boot.
 func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -228,10 +202,6 @@ func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 	}
 }
 
-// schemaNotifyHold passes Postgres traffic unchanged except the responses of
-// connections that LISTEN on the schema channel. A held response stays queued
-// until release, including a LISTEN acknowledgement after a reconnect.
-// This is the real transport hold used by the two-process schema proof.
 type schemaNotifyHold struct {
 	listener net.Listener
 	upstream string
@@ -302,9 +272,6 @@ func (l *schemaNotifyLink) up() {
 	channel := []byte(schemanodes.Channel)
 	keep := len(channel) - 1
 	buffer := make([]byte, 32<<10)
-	// tail holds the last keep bytes the client sent, so a channel name split across reads is found
-	// once the read that completes it arrives; edge is tail with the start of that read, in tail's
-	// spare capacity, and no read is copied whole.
 	tail := make([]byte, 0, 2*keep)
 	for {
 		n, err := l.client.Read(buffer)
@@ -352,7 +319,6 @@ func (l *schemaNotifyLink) down() {
 			held := l.hold.held
 			l.hold.mu.Unlock()
 			if l.listening && held {
-				// The next read reuses buffer, so a held response keeps a copy of its own.
 				l.pending = append(l.pending, append([]byte(nil), buffer[:n]...))
 				l.mu.Unlock()
 			} else {
@@ -419,7 +385,6 @@ func (h *schemaNotifyHold) cut() int {
 		links = append(links, link)
 	}
 	h.mu.Unlock()
-	// Never take a link lock under h.mu: down holds the link while it reads held.
 	for _, link := range links {
 		link.mu.Lock()
 		listening := link.listening
@@ -470,18 +435,11 @@ func (p *dispatchProcess) openSchemaPage(t *testing.T, artifactID string, page s
 	return peer, scope
 }
 
-// writeTaskMetadata appends skills and docs, which version 16 reads and creates
-// and version 15 does not read. Neither page writes size, which version 15 does
-// not read.
 func writeTaskMetadata(t *testing.T, page *docstest.Peer, id string) {
 	t.Helper()
 	appendMarkdown(t, page, ":::plan_task{#"+id+" skills=\"[]\" docs=\"[]\"}\nMetadata the stale process cannot read.\n:::\n")
 }
 
-// writeLegacyTaskMetadata sends the version-16 browser's size-bearing Yjs shape directly: a
-// browser can send a raw Yjs update whatever its page's schema creates. Version 15 cannot itself
-// read or create size, so this also probes an obsolete page sending an update it could not have
-// authored through its own schema.
 func writeLegacyTaskMetadata(t *testing.T, page *docstest.Peer, id string) {
 	t.Helper()
 	fragment := page.Doc.GetXmlFragment("prosemirror")
@@ -593,8 +551,6 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 		t.Fatalf("before the bump new page is %s, want readonly", scope)
 	}
 	hold.hold()
-	// The migration that writes the task's metadata and the one that moves size's creatable_since
-	// to 19 commit together, so no process installs a schema that creates size at 16.
 	tx, err := pair.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -664,8 +620,6 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 	hold.release()
 	pair.b.waitForServedSchema(t, "version 16 after releasing notify", func(schema pmdoc.BlockSchema) bool { return schema.Version == 16 })
 	awaitSchemaFleet(t, pair.database, 16, 16)
-	// A restarted process installs the schema from the store as it boots (schemanodes'
-	// InstallFromStore), so it answers 16 at once, and the obsolete editor stays read-only on it.
 	pair.b.Terminate(t)
 	pair.b.WaitExit(t, "SIGTERM")
 	pair.b = pair.startHeldSchemaProcess(t, hold)
@@ -694,8 +648,6 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 		t.Logf("installed fleet: process=%s editor=%s; stored head %d before the write, %d after", pair.name(process), scope, before, head)
 		peer.Close()
 	}
-	// The same raw update must advance a writable room and retain the legacy size.
-	// This control would fail if the refused updates made no usable client-side change.
 	control, scope := pair.a.openSchemaPage(t, document, current, crdt.New())
 	if scope != "read-write" {
 		t.Fatalf("legacy update control page is %s, want read-write", scope)

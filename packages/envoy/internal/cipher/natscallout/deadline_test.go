@@ -31,8 +31,6 @@ func TestTheServiceAnswersInsideTheGoClientsConnectDeadline(t *testing.T) {
 	// Not parallel: the deployed decision budget (decideBudget) must refuse a slow verifier inside the Go client's and the hub's two-second authorization deadlines (testnats.CalloutAuthTimeout).
 	account := "system:serviceaccount:example-ns:example-daemon"
 
-	// blockingFor simulates a verifier waiting on a key set. It answers a live token after
-	// wait unless the decision ends first. The control can also release the verifier early.
 	blockingFor := func(wait time.Duration, released context.Context) Deps {
 		return Deps{ServiceToken: func(ctx context.Context, _ string) (identity.Caller, error) {
 			verifying, cancel := context.WithCancel(ctx)
@@ -47,8 +45,6 @@ func TestTheServiceAnswersInsideTheGoClientsConnectDeadline(t *testing.T) {
 			return identity.Caller{Account: inCluster(account), IssuedAt: now, Expiry: now.Add(time.Hour)}, nil
 		}}
 	}
-	// connectService connects as that daemon, as a service with a platform token does, and
-	// answers how long the connect took.
 	connectService := func(t *testing.T, url string) (error, time.Duration) {
 		t.Helper()
 		token := unsignedServiceToken(account, time.Hour)
@@ -98,10 +94,6 @@ func TestTheServiceAnswersInsideTheGoClientsConnectDeadline(t *testing.T) {
 		t.Cleanup(release)
 		before := len(server.Log())
 		err, took := connectService(t, url)
-		// The client is gone before the raised budget would have answered. Which of the two
-		// two-second timers fires first — nats.go's own handshake deadline or the server giving
-		// up and refusing — is a race, and the point is that neither waits for the answer: it
-		// would have come at the raised budget, when the stub returns on its cancelled context.
 		require.Error(t, err, "a client admitted with the budget at %s: the budget would be arbitrary", raisedBudget)
 		require.Less(t, took, raisedBudget,
 			"the client waited %s, so the answer at %s could still have reached it and the control proves nothing", took, raisedBudget)

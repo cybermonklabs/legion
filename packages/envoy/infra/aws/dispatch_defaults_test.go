@@ -21,8 +21,6 @@ import (
 
 const exampleDispatchImage = "example.registry/envoy@sha256:0000000000000000000000000000000000000000000000000000000000000000"
 
-// minimalDispatchArgs are the inputs aws:Dispatch requires and nothing else: the image, Envoy, and
-// the tailnet as its way in.
 func minimalDispatchArgs() *envoyaws.DispatchArgs {
 	return &envoyaws.DispatchArgs{
 		Image:                  exampleDispatchImage,
@@ -39,8 +37,6 @@ func minimalDispatchArgs() *envoyaws.DispatchArgs {
 	}
 }
 
-// listenerDispatchArgs are the minimal inputs served behind a load balancer in the operator's VPC,
-// with sign-in, the broker and Cloud Map, so every optional piece of the service is registered.
 func listenerDispatchArgs() *envoyaws.DispatchArgs {
 	args := minimalDispatchArgs()
 	args.Tailnet = nil
@@ -64,7 +60,6 @@ func listenerDispatchArgs() *envoyaws.DispatchArgs {
 	return args
 }
 
-// defaultDispatchMocks are the oracle's mocks plus what a made database and network read back.
 func defaultDispatchMocks(t *testing.T) *pulumitest.Mocks {
 	m := newDispatchMocks(t, "oracle/dispatch.values.json")
 	computed := m.Computed
@@ -83,7 +78,6 @@ func defaultDispatchMocks(t *testing.T) *pulumitest.Mocks {
 		case "aws:cognito/userPoolClient:UserPoolClient":
 			out["clientSecret"] = resource.NewProperty("example-client-secret")
 		case "aws:secretsmanager/secretVersion:SecretVersion":
-			// The oracle's own mocks answer no version id; the tests below read one.
 			out["versionId"] = resource.NewProperty(args.Name + "-version-id")
 		}
 		return id, out
@@ -108,7 +102,6 @@ func runDefaultDispatch(t *testing.T, args *envoyaws.DispatchArgs) (map[string]p
 	return componentChildren(t, m), nil
 }
 
-// The data the component keeps: the children deletionProtection guards.
 var dispatchDataChildren = []string{
 	"dispatch-database-credentials", "dispatch-files-bucket", "dispatch-backup-bucket",
 	"dispatch-backup-kms-key", "dispatch-backup-kms-key-alias", "dispatch-db",
@@ -140,11 +133,8 @@ func TestDispatchDefaultsMakeWhatItRunsOn(t *testing.T) {
 			require.NotContains(t, c.Inputs, resource.PropertyKey("permissionsBoundary"), name)
 		}
 	}
-	// The service starts once its tasks can reach the internet.
 	deps := children["dispatch-service"].RPC.GetDependencies()
 	require.Contains(t, strings.Join(deps, " "), "dispatch-private-routes")
-	// Bucket names are unique across the partition: with no namePrefix each carries the account
-	// and region, and the backup key's alias follows its bucket.
 	for logical, name := range map[string]string{
 		"dispatch-files-bucket":       "dispatch-files-000000000000-us-west-2",
 		"dispatch-asset-store-bucket": "dispatch-assets-000000000000-us-west-2",
@@ -154,7 +144,6 @@ func TestDispatchDefaultsMakeWhatItRunsOn(t *testing.T) {
 		require.Equal(t, name, children[logical].Inputs["bucket"].StringValue(), logical)
 	}
 	require.Equal(t, "alias/dispatch-pg-backups-000000000000-us-west-2", children["dispatch-backup-kms-key-alias"].Inputs["name"].StringValue())
-	// In its own VPC the task may reach any address: Envoy's ports are whatever its URLs name.
 	egress := children["dispatch-task-sg-egress"].Inputs
 	require.Equal(t, "-1", egress["protocol"].StringValue())
 	require.Equal(t, "0.0.0.0/0", egress["cidrBlocks"].ArrayValue()[0].StringValue())
@@ -294,8 +283,6 @@ func TestDispatchAdoptAliasesEachChildToItsRootLevelName(t *testing.T) {
 				adoption++
 			}
 		}
-		// A child may carry an alias of its own beside this one, as the versioning resources carry
-		// the type they had before the provider renamed them.
 		require.Equal(t, 1, adoption, "%s takes over the root-level resource of its own name and type", name)
 	}
 }
@@ -492,18 +479,15 @@ func TestDispatchRefusals(t *testing.T) {
 		{"privateDns without a listener", "privateDns", func(a *envoyaws.DispatchArgs) {
 			a.PrivateDns = &envoyaws.DispatchPrivateDnsArgs{NamespaceId: pulumi.String("ns")}
 		}},
-		// The bootstrap would set the master's own password to Dispatch's.
 		{"a login that is the made database's master", "databaseUser", func(a *envoyaws.DispatchArgs) { a.DatabaseUser = "dispatch_admin" }},
 		{"a login that is the named server's master", "databaseUser", func(a *envoyaws.DispatchArgs) {
 			*a = *listenerDispatchArgs()
 			a.ExistingDatabaseServer, a.DatabaseUser = server, server.MasterUsername
 		}},
-		// <name>-task-egress-https is the task's own HTTPS egress.
 		{"a peer keyed https", "peers[0].key", func(a *envoyaws.DispatchArgs) {
 			*a = *listenerDispatchArgs()
 			a.Peers = []envoyaws.DispatchPeerArgs{{Key: "https", SecurityGroupId: pulumi.String("sg-x"), Port: 8443}}
 		}},
-		// The provider reads back each secret value it writes, which only a reader may.
 		{"administrators without deployers", "secretDeployers", func(a *envoyaws.DispatchArgs) {
 			a.SecretAdministrators = []string{"arn:aws:iam::000000000000:role/example-admin"}
 		}},
@@ -595,7 +579,7 @@ func TestDispatchSecretPoliciesLetTheirReadersRead(t *testing.T) {
 // measures the longest bucket it makes: pg-backups, unless backupBucketName names the backup
 // bucket, and then migration.
 func TestDispatchRefusesABucketNameTooLongForItsSuffix(t *testing.T) {
-	const name = "dispatch-0123456789abcdef" // 25 characters: <name>-pg-backups-<suffix> is 64
+	const name = "dispatch-0123456789abcdef"
 	_, _, err := constructDispatch(t, name, minimalDispatchArgs())
 	require.ErrorContains(t, err, `"`+name+`-pg-backups" with its account-and-region suffix is longer than the 63 characters`)
 

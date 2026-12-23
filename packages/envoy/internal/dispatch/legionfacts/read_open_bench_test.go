@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The project BenchmarkReadOpenAtInfrasSize reads: INFRA's stored rows at the size R8's load gives
-// it, one in five of them open, as 2,621 of the 13,105 rows of the measured fixture were.
 const (
 	benchmarkedRows     = 13000
 	benchmarkedOpenRows = benchmarkedRows / 5

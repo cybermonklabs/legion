@@ -66,9 +66,6 @@ func TestATakeOverThatLosesAReplyWithItsConnectionReplacesADeadHolderWithinTheSt
 	tries := newHoldTries()
 	standby := startIntakeProcessWith(t, pool, relay.URL(), nil, tries.on, bustest.Answered(t)...)
 	tries.standBy(t, "the standby, while the holder held the durable", 0)
-	// While the holder lives the standby stands by at the hold and reads nothing of the durable.
-	// Once it holds the hold, its first read is the lookup outside the consumer lease, which the
-	// relay passes, and its second the take-over's read under the lease, which the relay drops.
 	relay.PassThenDrop(1, 1)
 	killFakeClockHolder(t, pool, holder, holderClock)
 
@@ -109,8 +106,6 @@ func TestATakeOverThatLosesAReplyWithItsConnectionReplacesADeadHolderWithinTheSt
 	}
 }
 
-// lookupFailures is the error of each failed read of the durable a take-over logged, in order
-// (heldDurable.takeOver).
 func lookupFailures(records []map[string]any) []string {
 	var failed []string
 	for _, record := range records {
@@ -122,10 +117,6 @@ func lookupFailures(records []map[string]any) []string {
 	return failed
 }
 
-// startFakeClockHolder runs a delivery intake on pool's database and natsURL's server whose hold
-// clock is a fake only the row moves, waits until it has bound the durable and its first try has
-// ended, and keeps its hold's row live as its renewals would (keepHoldRowLive): on its fake it
-// renews nothing. It answers the holder and its hold clock.
 func startFakeClockHolder(t *testing.T, pool *store.Pool, natsURL string, publisher *bus.Client) (*intakeProcess, *clocktest.Fake) {
 	t.Helper()
 	holdClock := fakeIntakeClock()
@@ -140,11 +131,6 @@ func startFakeClockHolder(t *testing.T, pool *store.Pool, natsURL string, publis
 	return holder, holdClock
 }
 
-// killFakeClockHolder kills holder, a startFakeClockHolder's, as the kernel's kill leaves a
-// process: its lease pool fails every statement and its NATS connection closes, so the durable is
-// no longer push-bound to it. Its hold is then lost at its loss deadline (loseHold), and its hold's
-// row lapses on the database's clock (lapseHoldRow), as that clock passing intakeHoldTTL after its
-// last renewal does.
 func killFakeClockHolder(t *testing.T, pool *store.Pool, holder *intakeProcess, holdClock *clocktest.Fake) {
 	t.Helper()
 	holder.leases.cut.Store(true)
@@ -153,15 +139,8 @@ func killFakeClockHolder(t *testing.T, pool *store.Pool, holder *intakeProcess, 
 	lapseHoldRow(t, pool, holder.intake.holder)
 }
 
-// worstPhaseLead is how much of the dead holder's hold the worst-phase row's standby's last poll
-// before the lapse finds left: the row answers that poll's read as one that reached Postgres that
-// long before the lapse (holdReads.answerNext).
 const worstPhaseLead = 10 * time.Millisecond
 
-// worstPhasePoll is how often the worst-phase row's standby polls (heldDurable.bindEvery): three
-// durableBindIntervals, so that a standby with no lapse timer tries again only past the bound,
-// which the row fails. While the lapse timer works, this poll changes nothing the row measures:
-// the timer's attempt at the lapse takes the durable over (heldDurable.run).
 const worstPhasePoll = 3 * durableBindInterval
 
 // A holder that dies is replaced within the bound held_durable.go states at the worst phase there
@@ -219,17 +198,8 @@ func TestADeadHolderIsReplacedWithinTheStatedBoundAtTheWorstPhase(t *testing.T) 
 	}
 }
 
-// lapseStandbyPoll is how often a lapse standby of the cut-off and replay rows polls
-// (heldDurable.bindEvery): longer than intakeHoldTTL plus one durableBindInterval, so no poll comes
-// between its start and the bound, and its one try in that span after its first is its lapse
-// timer's.
 const lapseStandbyPoll = 4 * intakeHoldTTL
 
-// lapseStandby is a standby whose hold clock is a fake only the row moves (holdTries), which polls
-// only as often as the row asks, notes its reads of the hold (holdReads), and notes its first fetch
-// on that clock and on the wall clock, as its GitHub counts it (intakeProcess.fetching). A row reads
-// a take-over's bound on that clock, which counts the waits the take-over makes on it and not the
-// time Postgres, NATS and the machine take to answer.
 type lapseStandby struct {
 	*intakeProcess
 	tries   *holdTries
@@ -237,14 +207,8 @@ type lapseStandby struct {
 	fetched chan fetchedAt
 }
 
-// fetchedAt is a lapse standby's first fetch, on its hold clock and on the wall clock.
 type fetchedAt struct{ hold, wall time.Time }
 
-// startLapseStandby starts a lapse standby on pool's database and natsURL's server, polling every
-// poll on its clock, and waits for its try as it starts, which must find the holder's hold live.
-// That read reports one TTL left, as a read at a renewal would, while the holder's database row
-// stays live throughout fixture staging (keepHoldRowLive). It answers the standby and the lapse
-// that try read, on the standby's clock, where the standby armed its lapse timer (lapseArmedBy).
 func startLapseStandby(t *testing.T, pool *store.Pool, natsURL string, poll time.Duration) (*lapseStandby, time.Time) {
 	t.Helper()
 	s := &lapseStandby{tries: newHoldTries(), reads: new(holdReads), fetched: make(chan fetchedAt, 1)}
@@ -266,11 +230,6 @@ func startLapseStandby(t *testing.T, pool *store.Pool, natsURL string, poll time
 	return s, lapseArmedBy(t, s.tries, s.reads, "the standby's try as it started")
 }
 
-// takeOverAtLapse requires the holder's hold row already lapsed on the database's clock, moves the
-// standby's clock to lapse, where its lapse timer is armed, and fails the row unless the try there
-// took the durable over: no poll of the standby's comes before the bound. state describes the
-// durable for a failure. The caller cuts renewals, passes the holder's loss deadline, and uses
-// lapseHoldRow first: moving the standby's Go clock cannot expire a Postgres row.
 func (s *lapseStandby) takeOverAtLapse(t *testing.T, ctx context.Context, pool *store.Pool, lapse time.Time, state func() string) {
 	t.Helper()
 	if left := readHold(t, ctx, pool).left; left > 0 {
@@ -282,8 +241,6 @@ func (s *lapseStandby) takeOverAtLapse(t *testing.T, ctx context.Context, pool *
 	}
 }
 
-// readsFrom is each of reads as a failure reports it, from at: when it went out, and how long it
-// found the hold had left, or its error.
 func readsFrom(reads []holdRead, at time.Time) string {
 	described := make([]string, len(reads))
 	for i, read := range reads {
@@ -297,11 +254,6 @@ func readsFrom(reads []holdRead, at time.Time) string {
 	return strings.Join(described, "; ")
 }
 
-// holdReads is a standby's lease pool that notes each of its reads of its durable's hold, the one
-// statement it sends through QueryRow (duty.HoldToken), as a holdRead. A read that goes out while
-// fail reports true fails as a cut-off process's read does (cutOffRow). The next read after
-// answerNext answers the token Postgres read with the time left that answerNext names. It notes
-// each statement it sends through Exec too, which while it holds no hold is its take (duty.TryHold).
 type holdReads struct {
 	DurableLeases
 
@@ -309,21 +261,15 @@ type holdReads struct {
 	reads []holdRead
 	execs []leaseExec
 	fail  func(sent time.Time) bool
-	// left is what answerNext set for the next read to answer, zero when it set none.
-	left time.Duration
+	left  time.Duration
 }
 
-// holdRead is one read of the hold as holdReads noted it: left is how long it found the hold had
-// left, on the database's clock, or as answerNext set it, once its answer or its failure is noted
-// (holdReads.answer).
 type holdRead struct {
 	sent time.Time
 	left time.Duration
 	err  error
 }
 
-// leaseExec is one statement a process sent through its lease pool's Exec, as that pool notes it
-// (holdReads.Exec).
 type leaseExec struct {
 	rows int64
 	err  error
@@ -353,32 +299,24 @@ func (r *holdReads) Exec(ctx context.Context, sql string, arguments ...any) (pgc
 	return tag, err
 }
 
-// failWhile makes every read that goes out while fail reports true for its send time fail.
 func (r *holdReads) failWhile(fail func(sent time.Time) bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.fail = fail
 }
 
-// answerNext has the next read the standby sends answer the token Postgres read with left of the
-// hold left, whatever Postgres found: the answer of a read that reached Postgres left before the
-// hold's lapse.
 func (r *holdReads) answerNext(left time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.left = left
 }
 
-// answer notes the answer of the read at index.
 func (r *holdReads) answer(index int, left time.Duration, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.reads[index].left, r.reads[index].err = left, err
 }
 
-// notedHoldRead is the row one read of the hold answers, which notes that answer as it is
-// scanned: duty.HoldToken scans the token and how long the hold has left, in microseconds. A left
-// other than zero is what answerNext set, which the scan answers in place of what Postgres found.
 type notedHoldRead struct {
 	row   pgx.Row
 	reads *holdReads
@@ -399,27 +337,20 @@ func (n notedHoldRead) Scan(dest ...any) error {
 	return err
 }
 
-// noted is every read noted so far and every statement sent through Exec, each in order.
 func (r *holdReads) noted() ([]holdRead, []leaseExec) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.reads), slices.Clone(r.execs)
 }
 
-// holdRow is the delivery durable's hold as one read of its row found it: the expiry the last
-// renewal wrote, on the database's clock, how long the hold had left then, on the database's
-// clock too, and that lapse on this process's clock, read as the time the hold had left from
-// halfway through the read.
 type holdRow struct {
 	expires time.Time
 	left    time.Duration
 	lapse   time.Time
 }
 
-// landed is when the renewal that wrote the row landed, on this process's clock.
 func (r holdRow) landed() time.Time { return r.lapse.Add(-intakeHoldTTL) }
 
-// readHold reads the delivery durable's hold's row, and fails the test when there is none.
 func readHold(t *testing.T, ctx context.Context, pool *store.Pool) holdRow {
 	t.Helper()
 	var row holdRow

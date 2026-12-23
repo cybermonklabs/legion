@@ -13,15 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// tokenHoldOptions are the options of a hold whose token writes a test makes: the hold renews on a
-// fake clock the test never moves, so only the test's statements write the row.
 func tokenHoldOptions(token string) duty.HoldOptions {
 	return duty.HoldOptions{TTL: testwait.PastTheRun, Renew: 500 * time.Millisecond, Margin: time.Second, Token: token, Clock: clocktest.New(tickDue)}
 }
 
-// giveUpFirstTokenWrite sends hold's first SetToken, of token, through db, a lateStatement holding
-// back the token write, and gives it up once its statement has reached db: the SetToken must then
-// answer an error, and its statement waits in db until the test lets it go.
 func giveUpFirstTokenWrite(t *testing.T, hold *duty.Hold, db *lateStatement, token string) {
 	t.Helper()
 	abandoned, giveUp := context.WithCancel(context.Background())

@@ -19,80 +19,34 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The xid fixture: the load harness's large spec with twenty open anchors on it, behind a traced
-// pool. The window tests (xid_window_test.go, a plain-build file) measure on it, and so does the
-// write-phase batch test (write_batch_test.go), which the race build runs too, so the fixture
-// lives in a file both builds compile.
-
-// xidProject is the fixture's project key.
 const xidProject = "XID"
 
-// xidAnchoredComments and xidAnchoredAsks are the fixture's open anchors: twenty, as on the
-// harness's large specs once their comments have accumulated.
 const (
 	xidAnchoredComments = 12
 	xidAnchoredAsks     = 8
 )
 
-// xidFixtureSettlesNothing is the settle delay of a fixture that settles nothing during its test,
-// newXidFixture's default: a delay past every -timeout this package runs under, so no settlement
-// of the seeding runs during a test. An hour is not past them: the race targets run the package
-// under a 70-minute deadline (deadline = 4200 in BUILD.bazel, which sets Go's timeout), where a
-// settlement armed an hour out in the binary's first 9.5 minutes fires before the binary's
-// deadline, and docs.Service.IdleForTest, which counts a settlement armed to fire before that
-// deadline as work, would hold the quiet wait until it fired.
 const xidFixtureSettlesNothing = 24 * time.Hour
 
-// xidSpec is the fixture spec, xidwindowtest.XidSpec on the fixture's project: about 40 KB of tables
-// and prose as the harness's large specs, and its requirement cells.
 func xidSpec(seed uint64) (string, []string) { return xidwindowtest.XidSpec(xidProject, seed) }
 
-// xidFixture is a server on a traced pool holding one issue whose spec is xidSpec with twenty open
-// anchors on it, written by a session through the API as the harness's seed writes them.
 type xidFixture struct {
-	handler  http.Handler
-	database *store.Store
-	deps     Deps
-	tracer   *xidwindowtest.XidTracer
-	issueKey string
-	specID   string
-	// spec is the spec's text as the steps run on the fixture have left it (revise, accepted).
-	spec   string
-	quotes []string
-	// spare are requirement cells no fixture anchor quotes, for the measured request's own;
-	// takeSpare hands each out once.
-	spare      []string
-	spareTaken int
-	comments   []string
-	asks       []string
-	// revision is the number the spec's revision token stands at (revise).
-	revision int
-	// verification is set once the issue's Verification document is uploaded
-	// (uploadVerification).
+	handler      http.Handler
+	database     *store.Store
+	deps         Deps
+	tracer       *xidwindowtest.XidTracer
+	issueKey     string
+	specID       string
+	spec         string
+	quotes       []string
+	spare        []string
+	spareTaken   int
+	comments     []string
+	asks         []string
+	revision     int
 	verification bool
 }
 
-// newXidFixture builds the fixture on a server with options, whose tracer it sets, and with spec
-// as the issue's spec (xidSpec(1) when empty). Its database is a clone of a template seeded once
-// per test binary for spec and the options the seeding reads (xidFixtureKey, seedXidTemplate),
-// and the fields its steps address are the seed's (xidSeeds). Its server is the row's own, on the
-// clone and with the row's options: its tracer, its document store, its listener.
-//
-// Each write arms its document's settlement and loads no room of it (docs.Service's
-// publishLiveWrite). Under xidFixtureSettlesNothing, the default, the settlement the seed's last
-// write armed stays armed through the test, and no room of the spec is resident. Under twenty
-// milliseconds' it runs, and loads the spec's room as it settles, which the requests after it meet
-// resident; each caller of such a fixture waits for it before it measures (newBlockAskFixture's
-// awaitSettledDocuments, runXidSteps with settled). The clone's server has made no write, so once
-// its own boot's work has ended (awaitQuietDatabase), the fixture arms the spec's settlement on it
-// as that last write armed it on the seed's server (docs.Service.ScheduleSettlement), and the
-// measured request meets the spec as it would on the server that seeded it. Where twenty
-// milliseconds' settlements ran, the template holds the spec settled, so the one armed here
-// writes nothing.
-//
-// The log line says how long this test took to get its fixture - the clone (and the templates,
-// for the first test of a key), the server and that wait - and from which template; the test
-// that seeded the template also says how long the seeding took.
 func newXidFixture(t *testing.T, options testServerOptions, spec string) *xidFixture {
 	t.Helper()
 	started := time.Now()
@@ -123,39 +77,22 @@ func newXidFixture(t *testing.T, options testServerOptions, spec string) *xidFix
 	return fixture
 }
 
-// xidFixtureKey is the key of the template seedXidTemplate seeds for spec under seeding, the
-// options its writes read (storetest.Filled): a hash of the spec, which fixture C's transport ask
-// block changes; the settle delay, which decides whether the seed's settlements run (twenty
-// milliseconds) or stay owed (xidFixtureSettlesNothing); and the parent-status rule, under which
-// the issue is created. The other options a caller passes are its row's server's alone, which no
-// write of the seed reads: the tracer; persistence, the document store, which stores and loads as
-// the default store does until TestXidWindowDocumentRebuild makes it fail one load after the
-// fixture is built (invalidLoadOnceStore); and envoyURL, the listener, which none of the seed's
-// writes calls, since none mentions a session and the issue has no route.
 func xidFixtureKey(spec string, seeding testServerOptions) string {
 	sum := sha256.Sum256([]byte(spec))
 	return fmt.Sprintf("api xid fixture: spec %x, settle %s, parent status projects %q", sum[:8], seeding.settle, seeding.parentStatusRuleProjects)
 }
 
-// xidSeed is what a template's seed wrote that the steps on a fixture address: the issue, its
-// spec, the anchored comments and asks on it, and spare cells none of them quotes.
 type xidSeed struct {
 	issueKey, specID string
 	comments, asks   []string
 	spare            []string
 }
 
-// xidSeeds is the seed of each template newXidFixture clones, by the template's key
-// (xidFixtureKey): written once per test binary by the template's Fill (seedXidTemplate), as
-// readCorpusBuilt is for the priorities corpus, and read by every fixture cloned from it, which
-// storetest.OpenFilled hands over only after that Fill has returned. The lock keeps the map whole
-// while one template's Fill writes it and another fixture reads it.
 var xidSeeds = struct {
 	sync.Mutex
 	byKey map[string]xidSeed
 }{byKey: map[string]xidSeed{}}
 
-// xidSeedOf is the seed of the template of key.
 func xidSeedOf(t *testing.T, key string) xidSeed {
 	t.Helper()
 	xidSeeds.Lock()
@@ -167,17 +104,6 @@ func xidSeedOf(t *testing.T, key string) xidSeed {
 	return seed
 }
 
-// seedXidTemplate writes the fixture's issue and its twenty anchors into database, the template of
-// key, through the API of a server of its own, as the harness's seed writes them, and keeps the
-// seed in xidSeeds. The server runs on seeding, the options its writes read, with no tracer. It
-// then waits for the work those writes left running (awaitQuietDatabase), each settlement too where
-// the fixture settles in twenty milliseconds, so the template holds the settled spec and the block
-// ask its settlement opens; under xidFixtureSettlesNothing the spec's settlement stays owed, as on a
-// server that seeded the fixture for its own test. The server stops before seedXidTemplate returns,
-// so no session of its holds the template once Fill has returned (newStoppableTestServer). Its
-// document service's Shutdown settles each document it holds that owes a settlement, so the seed
-// first lets go of the spec's room (docs.Service.Evict), which stops the armed settlement, and
-// fails where the stop changed what the template owes.
 func seedXidTemplate(t *testing.T, key string, database *store.Store, seeding testServerOptions, spec string, quotes []string) {
 	t.Helper()
 	started := time.Now()
@@ -235,7 +161,6 @@ func seedXidTemplate(t *testing.T, key string, database *store.Store, seeding te
 	t.Logf("xid fixture: seeding template %q took %s", key, time.Since(started).Round(time.Millisecond))
 }
 
-// xidSettlementsOwed counts the documents of database that owe a settlement.
 func xidSettlementsOwed(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var owed int
@@ -245,8 +170,6 @@ func xidSettlementsOwed(t *testing.T, database *store.Store) int {
 	return owed
 }
 
-// takeSpare hands out a spare cell no step on f has anchored yet, so each anchored write of a run
-// lands on a cell of its own, as on a fixture of its own.
 func (f *xidFixture) takeSpare(t *testing.T) string {
 	t.Helper()
 	if f.spareTaken == len(f.spare) {
@@ -257,14 +180,11 @@ func (f *xidFixture) takeSpare(t *testing.T) string {
 	return quote
 }
 
-// xidSuggestion is a session's open suggestion on a spare cell: the comment, the cell it quotes
-// and the text its accept leaves there.
 type xidSuggestion struct {
 	model.Comment
 	quote, replaceWith string
 }
 
-// suggest opens a session's anchored suggestion on a spare requirement cell.
 func (f *xidFixture) suggest(t *testing.T) xidSuggestion {
 	t.Helper()
 	quote := f.takeSpare(t)

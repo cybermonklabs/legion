@@ -24,7 +24,6 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
-// keyOf is text's key in mode.
 func keyOf(text string, mode pmdoc.DisplayMode) texttrees.Key {
 	return texttrees.Key{Sum: pmdoc.TextSum(text), Mode: mode}
 }
@@ -37,7 +36,6 @@ func keyOf(text string, mode pmdoc.DisplayMode) texttrees.Key {
 func TestAStoredTreeIsReadBackInAnArrayAsLongAsItsAllocation(t *testing.T) {
 	ctx := context.Background()
 	table := texttrees.New(storetest.Open(t).Pool)
-	// A tree of 1,000 bytes: no size the runtime allocates, so its allocation is longer than it.
 	const frame = `{"type":"doc","text":""}`
 	tree := json.RawMessage(`{"type":"doc","text":"` + strings.Repeat("a", 1000-len(frame)) + `"}`)
 	key := keyOf("A text whose tree this test stores itself.", pmdoc.DisplayLatest)
@@ -84,7 +82,6 @@ func TestAStoredTreeIsReadBackAsTheTreeTheTextIsShownAs(t *testing.T) {
 			t.Errorf("the stored tree of %q is\n\t%s\nwant\n\t%s", text, got, want)
 		}
 	}
-	// A key nothing stored is simply absent, which is how its caller knows to read the text.
 	unstored, err := table.ReadKeys(ctx, []texttrees.Key{keyOf("Nothing stored this.", pmdoc.DisplayLatest)})
 	if err != nil {
 		t.Fatalf("read an unstored sum: %v", err)
@@ -104,15 +101,12 @@ func TestStoringATextAgainKeepsTheRowItHas(t *testing.T) {
 	if err := table.Store(ctx, pmdoc.DisplayLatest, body); err != nil {
 		t.Fatalf("store the text: %v", err)
 	}
-	// The sum is handed to a query of the test's own as the bytes the column holds: pgx encodes a
-	// byte slice as bytea and knows no plan for the array pmdoc.TextSum answers.
 	sum := pmdoc.TextSum(body)
 	var created string
 	if err := database.Pool.QueryRow(ctx,
 		`select created_at::text from text_trees where sum = $1`, sum[:]).Scan(&created); err != nil {
 		t.Fatalf("read the row's time: %v", err)
 	}
-	// The same text twice in one batch, and then a batch of its own: neither writes a second row.
 	if err := table.Store(ctx, pmdoc.DisplayLatest, body, body); err != nil {
 		t.Fatalf("store the text twice over: %v", err)
 	}
@@ -186,7 +180,6 @@ func TestATreeStoredAtOneVersionIsNotReadAtAnother(t *testing.T) {
 		t.Fatalf("the read at version %d answered the tree stored at %d",
 			pmdoc.DisplayTreeVersionNow(), pmdoc.DisplayTreeVersion)
 	}
-	// The next version stores its own reading beside the one before it, which stays where it is.
 	if err := table.Store(ctx, pmdoc.DisplayLatest, text); err != nil {
 		t.Fatalf("store at the next version: %v", err)
 	}
@@ -296,8 +289,6 @@ func TestStoreModesAndReadKeysSpanModesInOneRoundTrip(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store across modes: %v", err)
 	}
-	// Ask for docText in latest, bodyText in body, and shared in body only (leaving shared in
-	// latest unasked even though its row exists and both modes and the sum appear in the query).
 	asked := []texttrees.Key{
 		{Sum: pmdoc.TextSum(docText), Mode: pmdoc.DisplayLatest},
 		{Sum: pmdoc.TextSum(bodyText), Mode: pmdoc.DisplayBody},
@@ -373,8 +364,6 @@ func TestOverlappingStoresInOppositeOrdersBothLand(t *testing.T) {
 	}
 }
 
-// partitionOf is the partition of text_trees the row of text in mode at version landed in, and
-// whether there is such a row.
 func partitionOf(t *testing.T, database *store.Store, text string, mode pmdoc.DisplayMode, version int) (string, bool) {
 	t.Helper()
 	sum := pmdoc.TextSum(text)
@@ -436,8 +425,6 @@ func TestAStoreAtAVersionWithNoPartitionMakesItAndLandsThere(t *testing.T) {
 	}
 }
 
-// noPartitionInserts counts the statements on the pool it traces that Postgres refused because no
-// partition of text_trees covered a row: 23514 naming text_trees and no constraint.
 type noPartitionInserts struct {
 	mu    sync.Mutex
 	count int

@@ -241,14 +241,6 @@ func artifactShortIDCandidates(ctx context.Context, q store.Queryer, who *model.
 	return rows.Err()
 }
 
-// blockShortIDCandidates reads into found, under each of ids, the blocks of its document that
-// its prefix names, in block id order, as blockPrefixCandidates reads them for one id. Without
-// pinned, every id is of the latest indexed version of its document, whose blocks
-// document_blocks holds. With pinned, every id is of the version that its reference pins, whose
-// blocks are the ids that document_block_texts records a text of at or before that version, the
-// latest of those texts each, and none at all unless a block-aware build indexed that version.
-// A block who may not see is none of them, at its node's id, the document's ref_key, '#' and the
-// block id, whichever version names it.
 func blockShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, reads model.Viewer, ids []ShortID, pinned bool, origins text.Origins, found map[ShortID][]Candidate) error {
 	if len(ids) == 0 {
 		return nil
@@ -313,9 +305,6 @@ func blockShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Act
 	return rows.Err()
 }
 
-// shortIDRanges is, for each of ids, the uuid range that its prefix names (uuidRange) and the
-// issue that its scope names, "" for none. Every prefix of ids can start a uuid
-// (ResolvePrefixes).
 func shortIDRanges(ids []ShortID) (lows, highs, issues []string) {
 	lows, highs, issues = make([]string, len(ids)), make([]string, len(ids)), make([]string, len(ids))
 	for index, id := range ids {

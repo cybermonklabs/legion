@@ -20,14 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// rowServeWait is the serve wait the rows open their stores with (WithKnownSessionServeWait): not
-// the held client's default timeout (the time left to the test's give-up), not nats.go's five
-// seconds and not knownBucketServeWait, so a handle read back with it took the store's wait and no
-// other.
 const rowServeWait = 7 * time.Minute
 
-// openServing is a known-session store opened on conn with rowServeWait as its serve wait, whose
-// bucket its open opened (requireKnownBucket).
 func openServing(t *testing.T, conn *natsgo.Conn) *KnownSessions {
 	t.Helper()
 	logs := &logtest.Buffer{}
@@ -37,11 +31,6 @@ func openServing(t *testing.T, conn *natsgo.Conn) *KnownSessions {
 	return known
 }
 
-// requireServeWait requires kv, the store's bucket handle, to give rowServeWait to each call whose
-// context names no deadline: its jetstream handle's default timeout, read back from nats.go itself
-// (jetstream.JetStream.Options), the bound nats.go gives such a call in place of its own five
-// seconds, a write's acknowledgement among them; and the wait a reopen of the bucket reads
-// (bus.KeyValue.DefaultWait).
 func requireServeWait(t *testing.T, what string, kv bus.KeyValue) {
 	t.Helper()
 	if got := kv.Streams().Options().DefaultTimeout; got != rowServeWait {
@@ -82,11 +71,6 @@ func TestAKnownSessionStoresServeWaitIsItsHandlesDefaultTimeoutBeforeAndAfterIts
 	requireServeWait(t, "after the watcher's move, the store's handle", known.watch().KV())
 }
 
-// createRig is a known-session store on a bus client whose clock is a fake the row moves
-// (bus.WithClock) and which sets no request wait, as no deployed client does, so a watcher's create
-// through the store's handle is held to the handle's wait, the store's serve wait, on that clock
-// (bus.KeyValue.watchWithin); and the server's relay, which the row freezes so the create draws no
-// answer. The connection is a fixture's (bustest.Fixture), so the store creates its bucket.
 type createRig struct {
 	srv   *testnats.Server
 	clock *clocktest.Fake
@@ -101,16 +85,11 @@ func newCreateRig(t *testing.T) createRig {
 	return createRig{srv: srv, clock: clock, known: openServing(t, conn)}
 }
 
-// watchAnswer is what a watch create answered: its watcher, or its error.
 type watchAnswer struct {
 	watcher *bus.KeyWatcher
 	err     error
 }
 
-// createUnanswered starts a watch of keys through the store's handle under ctx, with the server's
-// answers frozen, and returns once the server has made the consumer (ConsumersOn, read beside the
-// frozen relay) and the create's bound is armed on the client's clock at the store's serve wait.
-// The watch's answer arrives on the channel; the answers are let go at the test's end.
 func (r createRig) createUnanswered(t *testing.T, ctx context.Context, keys string) <-chan watchAnswer {
 	t.Helper()
 	stream := "KV_" + bus.KnownSessionBucket

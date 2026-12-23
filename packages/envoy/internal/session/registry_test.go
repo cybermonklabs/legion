@@ -24,9 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// setupNATS connects t to the package's shared NATS server, in the JetStream account testnats.URL
-// hands t, where no earlier test made a session bucket. Its connection is a fixture's
-// (bustest.Fixture), so a store opened through it creates the bucket it finds missing.
 func setupNATS(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)
@@ -89,8 +86,6 @@ func TestSessionEntryTmuxPlaceSurvivesTheBucketAndIsOmittedWhenNil(t *testing.T)
 		t.Fatalf("entry of a session outside tmux = %s, want no tmux_place key", outside)
 	}
 
-	// The client sends the other nine members when a finely split window grew the layout past
-	// what a registration carries, and the entry must carry that place without an empty layout.
 	dropped := *placed.TmuxPlace
 	dropped.Layout = ""
 	encoded, err := json.Marshal(dropped)
@@ -192,8 +187,6 @@ func TestSessionRegistry_PutWithoutClientInstanceIDClearsTheStoredOne(t *testing
 		t.Fatalf("first put failed: %v", err)
 	}
 
-	// The same process heartbeating again (same port, so no claim arbitration intervenes),
-	// this time with no id in its payload.
 	if err := reg.Put("ses_instance_cleared", SessionEntry{Port: 13381, MachineID: "test-machine"}); err != nil {
 		t.Fatalf("second put failed: %v", err)
 	}
@@ -259,8 +252,6 @@ func TestSessionRegistry_PutRefreshesTTL(t *testing.T) {
 		t.Fatalf("put failed: %v", err)
 	}
 
-	// A wait for an outside server: nats-server stamps the refresh's Created on its own clock, and
-	// Created plus the TTL is the entry's deadline, so only that clock's move renews it.
 	time.Sleep(1500 * time.Millisecond)
 	if err := reg.Put("ses_refresh", entry); err != nil {
 		t.Fatalf("refresh put failed: %v", err)
@@ -276,7 +267,6 @@ func TestSessionRegistry_PutRefreshesTTL(t *testing.T) {
 func TestSessionRegistry_Delete(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	// An expiring entry could hide a delete that removed nothing.
 	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0))
 	if err != nil {
 		t.Fatalf("failed to open session registry: %v", err)
@@ -508,12 +498,6 @@ func TestSessionRegistryDeleteIf_KeepsTheEntryAfterTwoLostCompareAndSwaps(t *tes
 	}
 }
 
-// heartbeatBeforeDeletes rebuilds reg over a handle on its bucket that writes heartbeat under
-// sessionID just before each of the first lost deletes through it (faultyDeleteKeyValue), so each
-// of those fenced deletes loses its compare-and-swap whichever read reported the revision it is
-// fenced on: DeleteIf's first read is a direct get and its retry's the stream leader's
-// (readForStop), and a write landed between either and its delete. It returns how many deletes
-// the handle has passed, one per DeleteIf attempt.
 func heartbeatBeforeDeletes(t *testing.T, reg *SessionRegistry, sessionID string, heartbeat []byte, lost int) func() int {
 	t.Helper()
 	race := &faultyDeleteKeyValue{KeyValue: reg.watcher.KV().Legacy()}
@@ -602,11 +586,9 @@ func TestSessionRegistryDeleteIf_KeepsTheEntryUnlessBothConditionsHold(t *testin
 	for _, tc := range []struct {
 		name      string
 		sessionID string
-		// instance is the client instance the stop names; before is whether the moment it names
-		// comes before the registration (else it is the registration's own moment).
-		instance string
-		before   bool
-		want     DeleteOutcome
+		instance  string
+		before    bool
+		want      DeleteOutcome
 	}{
 		{"both hold", "ses_both_hold", registered, false, EntryDeleted},
 		{"the instance alone holds", "ses_instance_alone", registered, true, EntryKeptForALaterRegistration},
@@ -656,8 +638,6 @@ func TestSessionRegistryDeleteIf_KeepsTheEntryUnlessBothConditionsHold(t *testin
 	}
 }
 
-// openRegistryForInstanceDelete opens a registry whose cache has caught up with its bucket, so a
-// conditional-delete test reads what it seeded and nothing else.
 func openRegistryForInstanceDelete(t *testing.T) *SessionRegistry {
 	t.Helper()
 	client := setupNATS(t)
@@ -673,11 +653,6 @@ func openRegistryForInstanceDelete(t *testing.T) *SessionRegistry {
 	return reg
 }
 
-// putForInstanceDelete registers sessionID for instanceID, which is empty for a client that
-// predates the field. The registration is a fixture's write, sent until a stream takes it
-// (testnats.AwaitWrite): on the replicated rows' bucket of three copies, just after the move of its
-// leader, a write sent once can draw no answer at all, and Put's context has no deadline. A send
-// again registers the same entry over the one a first send that landed unanswered wrote.
 func putForInstanceDelete(t *testing.T, reg *SessionRegistry, sessionID, instanceID string) {
 	t.Helper()
 	entry := SessionEntry{Port: 13381, MachineID: "test-machine", Dir: "/test", ClientInstanceID: instanceID}
@@ -691,8 +666,6 @@ func putForInstanceDelete(t *testing.T, reg *SessionRegistry, sessionID, instanc
 
 func TestSessionRegistry_Ping_ClosedConnReturnsError(t *testing.T) {
 	t.Parallel()
-	// A closed KV handle must remain observable through Ping so /healthz can
-	// report the unavailable dependency while NATS reconnects.
 	client := setupNATS(t)
 	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
 	if err != nil {
@@ -881,16 +854,6 @@ func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *test
 	}
 }
 
-// useKV rebuilds the registry's watcher over kv, a wrapper of its bucket handle that watches
-// through the handle's own jetstream one, so the registry writes through kv from here on. A write
-// the registry sends under its caller's context goes through the jetstream handle, so kv's
-// jetstream twin is installed there when kv has one (watchHandleFor).
-//
-// The watcher it replaces is ended rather than stopped before this one takes its place, and the
-// field is written under r.mu: the readers of it on other goroutines - a consume's delivery
-// through following(), which every scheduled deadline reaches (armExpiryLocked), the expiry
-// timers and the reaper - hold that lock. Production assigns the field once at open; a test is
-// the only writer there is.
 func useKV(t *testing.T, r *SessionRegistry, kv natsgo.KeyValue) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -910,8 +873,6 @@ func useKV(t *testing.T, r *SessionRegistry, kv natsgo.KeyValue) {
 	}
 }
 
-// interleavingSessionWriteKeyValue runs afterFirstWrite once the first write through it (Put, Create
-// or Update) has landed, before the registry applies its write-through.
 type interleavingSessionWriteKeyValue struct {
 	natsgo.KeyValue
 
@@ -942,10 +903,6 @@ func (kv *interleavingSessionWriteKeyValue) Update(key string, value []byte, las
 	return kv.wrote(kv.KeyValue.Update(key, value, last))
 }
 
-// interleavingSessionGetKeyValue writes value under key after each of the first interleaves reads
-// of key, so whatever that reader does next loses its compare-and-swap: the revision it read is
-// no longer the last one by the time it writes. Reads of any other key, and reads that did not
-// answer, pass straight through and are not counted.
 type interleavingSessionGetKeyValue struct {
 	natsgo.KeyValue
 
@@ -978,16 +935,12 @@ func (kv *interleavingSessionGetKeyValue) Get(key string) (natsgo.KeyValueEntry,
 	return entry, nil
 }
 
-// reads is how often the key was read through this bucket.
 func (kv *interleavingSessionGetKeyValue) reads() int {
 	kv.mu.Lock()
 	defer kv.mu.Unlock()
 	return kv.gets
 }
 
-// firstGetValue is the raw record the first read of key returned to its caller, captured before
-// this seam wrote value over the key. It is what a reader's direct get actually saw, where Refresh
-// re-reads the cache after applying the read and so can answer the newer value this seam wrote.
 func (kv *interleavingSessionGetKeyValue) firstGetValue() []byte {
 	kv.mu.Lock()
 	defer kv.mu.Unlock()

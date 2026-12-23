@@ -68,15 +68,6 @@ func TestOperatorRunLexingIsLinear(t *testing.T) {
 	}
 }
 
-// lexingWork is the bytes this reading examined while redactedQuery read text: every byte it
-// asked isOpChar about, plus what each of measureOpRun's two searches and two backward loops
-// read. The scan is counted at isOpChar rather than reported by measureOpRun because a function's
-// own report of its work is a claim about which of its branches ran: a re-scan planted inside the
-// reuse branch read 858,901,710 bytes of a 64 KiB text while the count built on measureOpRun's
-// own report came to 262,140 - its extent loop and the searches together, the extent loop's own
-// share of that being 131,070 - and the test passed on it. What that moves is where the claim
-// sits, not whether one is made. Both hooks belong to this one reading (lexHooks), so no other
-// reading counts anything, nor does this count hold another test's reading beside it.
 func lexingWork(text string) int {
 	scanned := 0
 	hooks := &lexHooks{opCharRead: func() { scanned++ }}

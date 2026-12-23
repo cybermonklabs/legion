@@ -203,8 +203,6 @@ func TestAStaleKeySetAnswersAnExchangeWhileItsIssuerHangs(t *testing.T) {
 		t.Fatalf("read GitHub's key set while it answers: %v", err)
 	}
 	set.hang.Store(true)
-	// Past Lifetime + MinRefresh, the age at which a stale set no longer answers before it is read
-	// again (oidc.Keys.Key).
 	time.Sleep(keys.Lifetime + keys.MinRefresh + 100*time.Millisecond)
 	traded := boundedTokenEndpoint(t, f.provider)
 	start := time.Now()

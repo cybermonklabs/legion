@@ -9,36 +9,6 @@ import (
 	"unicode/utf8"
 )
 
-// The files in testdata/gotest are real output of `go test -json -count=1 -trimpath` (Go 1.27.3),
-// each of one package of a scratch module example.com/acme/gotest. These seven come from an
-// earlier scratch module:
-//
-//	pass.jsonl          TestA writes one log line and passes; TestAB passes
-//	fail.jsonl          TestA fails with t.Error; TestSkipped calls t.Skip
-//	subtest.jsonl       TestParent runs the subtests one, two (which runs two/deeper) and three,
-//	                    and three fails
-//	timeout.jsonl       TestFast passes; TestSlow runs a subtest first, which passes, then sleeps
-//	                    5 s under -timeout 1s
-//	p-and-p-test.jsonl  TestB of b_test.go (package b) passes; TestB of bx_test.go (package
-//	                    b_test) fails
-//	exit.jsonl          TestFirst passes; TestExits runs a subtest first, which passes, then
-//	                    calls os.Exit(3)
-//	long-output.jsonl   TestLong prints 20 lines of 4,000 bytes, then "the last line"
-//
-// Each other report <name>.jsonl is of the package testdata/gotest/cases/<name>, whose doc says
-// what its tests do, and testdata/gotest/make-reports.sh makes it again: the packages kill* under
-// -timeout 1s, count2 under -count=2 in place of -count=1. Each report t2j-<name>.jsonl is of the
-// same package, from `go tool test2json -t -p <package>` run over its test binary with
-// -test.v=test2json, the kill packages with -test.timeout=1s; that script makes it too. Each
-// report piped-<name>.jsonl is of the same package, the text of `go test -v -timeout 1s` through
-// `go tool test2json -t -p <package>`, a form that holds no marker; that script makes it too.
-//
-// sametime.jsonl is a report that the security audit of this change made with Go 1.27.3 in its
-// own scratch module, example.com/finalaudit: two parallel tests named TestSame, of package
-// sametime and of sametime_test; the first passes after the second starts, and the second sleeps
-// past -timeout 1s.
-
-// acme is the import path of the packages of testdata/gotest/cases, before the package's name.
 const acme = "example.com/acme/gotest/"
 
 // Each top-level test gives one entry with its outcome, in the order the tests ran. Under
@@ -365,13 +335,11 @@ func TestReadGoTestJSONRefusesAValueWithNoAction(t *testing.T) {
 	}
 }
 
-// reportRow is a report of testdata/gotest and the entries that ReadGoTestJSON gives for it.
 type reportRow struct {
 	file string
-	want []string // "<package> <test> <outcome>"
+	want []string
 }
 
-// readReports reads each row's report in a subtest named for its file.
 func readReports(t *testing.T, rows []reportRow) {
 	t.Helper()
 	for _, row := range rows {
@@ -384,7 +352,6 @@ func readReports(t *testing.T, rows []reportRow) {
 	}
 }
 
-// readReport reads testdata/gotest/<file> through ReadGoTestJSON.
 func readReport(t *testing.T, file string) []TestOutcome {
 	t.Helper()
 	f, err := os.Open("testdata/gotest/" + file)
@@ -399,10 +366,6 @@ func readReport(t *testing.T, file string) []TestOutcome {
 	return report
 }
 
-// reportOf is a report of one test, TestA of package p, that writes output and then has a pass
-// event, and of the package's PASS frame, as a report of go test has. As go test's converter does,
-// it gives the output in events of 1,024 bytes at most, each of whole UTF-8 characters. It holds
-// no end line of TestA, so its entry could not run; the rows that read it read only the output.
 func reportOf(output string) string {
 	var b strings.Builder
 	b.WriteString(`{"Action":"run","Package":"p","Test":"TestA"}` + "\n")
@@ -423,7 +386,6 @@ func reportOf(output string) string {
 	return b.String()
 }
 
-// outcomes is "<package> <test> <outcome>" for each entry, in order.
 func outcomes(report []TestOutcome) []string {
 	var all []string
 	for _, o := range report {

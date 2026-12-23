@@ -188,8 +188,6 @@ go_test(
     embed = [":mergebot"],
     services = ["postgres"],  # keep
     shards = 2,  # keep
-    # required_checks_test.go reads workflow_paths.py through testcheckout, from the tree of the
-    # declared files (source_tree), not the live checkout.
     tools = ["source_tree"],  # keep
     deps = [
         "//packages/envoy/checknames",
@@ -239,16 +237,12 @@ go_test(
     ],
 )
 
-# Shared by the whole-process staging proof.
 # keep
 exports_files(
     ["testdata/main-record.json"],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
-# .github/scripts/workflow-expressions.test.sh holds the bot's verdict names (ready.go) to ci.yaml's
-# job names, and .github/scripts/ci-route.test.sh holds the setup steps to the steps ci.yaml's push
-# run runs.
 # keep
 exports_files(
     [

@@ -227,9 +227,6 @@ func readDescriptorFile(path string) (configDescriptor, error) {
 	if object["digest"].Kind() != '"' || jsonv2.Unmarshal(object["digest"], &d.digest) != nil {
 		return configDescriptor{}, fmt.Errorf("%s: digest is not a string", path)
 	}
-	// The inputs are policy.Configuration as the file's version holds it, held to that version's
-	// canonical form, so a member left out, given twice, of another type, added, or added only by
-	// a later version is refused rather than read as its zero value.
 	var configuration policy.Configuration
 	raw := object["inputs"].Clone()
 	if raw.Kind() != '{' || jsonv2.Unmarshal(raw, &configuration, jsonv2.RejectUnknownMembers(true)) != nil || raw.Canonicalize() != nil {

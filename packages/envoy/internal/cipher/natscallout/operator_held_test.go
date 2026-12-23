@@ -213,19 +213,12 @@ func TestTheHeldOperatorGetsTheFullList(t *testing.T) {
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
 	adminNC, js := r.admin(t)
 	r.makeStreams(t, 20, 1024, 0)
-	// Durable: a consumer named but not durable is removed after five seconds with no interest,
-	// before the cleanup below reaches it.
 	_, err := js.AddConsumer(bus.Stream, &nats.ConsumerConfig{Durable: "retired-1", AckPolicy: nats.AckExplicitPolicy})
 	require.NoError(t, err)
 	sessions := kvBucket(bus.SessionBucket)
 	created := streamConfig(t, adminNC, sessions)
 	measure := map[string]any{"name": "ENVOY_MEASURE", "subjects": []string{"envoy.measure.>"}, "storage": "file", "num_replicas": 1}
 
-	// Every token lives an hour but those of the held reconnect below, whose reads take heldLife
-	// (tokenLives.arm), so the held user's expiry closes the connection: a CONNECT of that
-	// reconnect refused and tried again reads a token of heldLife too. The reader writes each
-	// token's expiry in whole seconds, so the held user expires 1 to 2 s after its token is read,
-	// and the steps between the decision and the row turning released take tens of milliseconds.
 	const heldLife = 2 * time.Second
 	reader := hourLong(operatorAccount)
 	operator := r.connectOperator(t, reader)
@@ -261,8 +254,6 @@ func TestTheHeldOperatorGetsTheFullList(t *testing.T) {
 	restored, err := restoreStream(t.Context(), operator.Conn, backup, nil)
 	require.NoError(t, err, "the held operator's restore of %s; the server sent:\n%s", sessions, operator.errs)
 	require.EqualValues(t, 20, restored)
-	// The stream's server can finish the restore before the metadata leader applies
-	// its assignment. STREAM.NAMES lists the leader's applied assignments.
 	r.cluster.AwaitMetaApplied(t)
 	info, err := js.StreamInfo(sessions)
 	require.NoError(t, err)
@@ -286,25 +277,13 @@ func TestTheHeldOperatorGetsTheFullList(t *testing.T) {
 	operator.refused(t, "$JS.API.CONSUMER.CREATE."+bus.Stream+".filtered.notifications.x",
 		map[string]any{"stream_name": bus.Stream, "config": map[string]any{"name": "filtered", "filter_subject": "notifications.x", "ack_policy": "explicit"}})
 
-	// The held user lives no longer than its token: this reconnect's reads take heldLife, and the
-	// server closes the connection at its user's expiry. Once the row is released, the reconnect
-	// that follows is decided with released's grant alone.
 	seen = r.decisions.count(operatorName)
 	reader.arm(heldLife)
 	operator.reconnect(t)
-	// The auth service logs each decision before its connection is admitted, and the reconnect
-	// returns once the connection is admitted, so the latest decision is the one that admitted it,
-	// however many CONNECTs the reconnect sent. Disarmed, the reconnect at the expiry reads an
-	// hour-long token, and its released decision is one past the count read here, however many
-	// decisions this reconnect made.
 	short := r.decisions.after(t, operatorName, seen)
 	reader.disarm()
 	seen = r.decisions.count(operatorName)
 	requireOperatorDecision(t, short, natsgrant.OperatorPhaseHeld)
-	// The pin fails any held user whose expiry is past its token's, by however little. A correct
-	// run meets it exactly, since the operator's Expires is the token's exp (readUnsignedToken),
-	// which decideOperator only lowers, to operatorLife after the decision. The pin reads the
-	// expiry of the very token the decision verified, one the armed reconnect read.
 	heldExpiry, life := reader.issued(t, short.token)
 	require.Equal(t, heldLife, life,
 		"the held user was decided on a token living %s, not %s: its user would expire 10 minutes after its decision, and the connection would not close here", life, heldLife)
@@ -533,8 +512,6 @@ func TestARestoreSurvivesOneReconnect(t *testing.T) {
 	sessions := kvBucket(bus.SessionBucket)
 	paced := heldUntilClose(t, r)
 
-	// Reads: the first connect, the first attempt's forced reconnect (3 s), the reconnect after its
-	// cut, the second attempt's forced reconnect: an hour each but the second.
 	reader := &tokenLives{account: operatorAccount, lives: []time.Duration{time.Hour, 3 * time.Second, time.Hour, time.Hour}}
 	operator := r.connectOperator(t, reader)
 	requireOperatorDecision(t, r.decisions.after(t, operatorName, 0), natsgrant.OperatorPhaseHeld)
@@ -563,22 +540,6 @@ func TestARestoreSurvivesOneReconnect(t *testing.T) {
 		require.Contains(t, err.Error(), sessions)
 		require.Contains(t, err.Error(), "stopped after 2 closes")
 		require.Equal(t, 2, strings.Count(err.Error(), "restore "+sessions), "the command did not name both errors: %v", err)
-		// The read is the meta leader's assignments, the state that would make the stream appear,
-		// and so the first proof of an absence that testwait's package comment names. A restore's
-		// request adds the stream's assignment (nats-server v2.15.1 jsClusteredStreamRestoreRequest
-		// sets sa.Restore), from which the members other than the restoring one make an empty
-		// stream; STREAM.NAMES is answered by the meta leader alone, from those assignments
-		// (jsStreamNamesRequest lists cc.streams). On a correct server the list can hold the name
-		// for a moment after deleteCutRestore: the meta leader answers the confirming delete 10059
-		// while the removal is still in flight (streamAssignmentOrInflight), and lists cc.streams
-		// until the removal is applied, so a list that holds the name is read again, as is a read
-		// that draws no answer or clusterUnavailable. A list without the name counts only when it
-		// holds every other stream the rig made, each still standing: right after a meta-leader
-		// election a member can answer from an assignment list that does not yet hold streams made
-		// a moment before (requireStreamListed), so a list missing any of them is read again.
-		// A restore command that skips its last delete leaves the assignment, so the list keeps the
-		// name until the empty stream appears, about ten seconds after the stall, and the read's
-		// STREAM.INFO then fails naming it.
 		others := []string{bus.Stream}
 		for _, bucket := range rigBuckets {
 			if bucket != bus.SessionBucket {

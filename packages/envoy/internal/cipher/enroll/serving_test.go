@@ -474,12 +474,6 @@ func TestALoneBrokersBeatCountsItself(t *testing.T) {
 func TestAHeldServingLockFailsTheBeatAndAnotherBrokerKeepsTheGuardOff(t *testing.T) {
 	r := newServingRig(t)
 	ctx := context.Background()
-	// Each broker runs on a fake clock of its own, which only this test moves: the test alone
-	// brings a beat to its deadline and Run to its next tick, so which beat fails and which beats
-	// on is the code's, and a loaded machine can neither time a beat out nor leave a gap between
-	// two. This row once ran each beat under a real bound (200 ms, then a second after INFRA-985),
-	// and a machine with more runnable threads than cores timed the serving broker's beats out,
-	// which turned the guard on.
 	stuckTimers, servingTimers := clocktest.New(servingStart), clocktest.New(servingStart)
 	stuck := &ServingClock{Enrollments: r.svc, Interval: servingInterval, NotServingAfter: notServingAfter, Clock: stuckTimers}
 	serving := &ServingClock{Enrollments: r.svc, Interval: servingInterval, NotServingAfter: notServingAfter, Clock: servingTimers}
@@ -490,10 +484,6 @@ func TestAHeldServingLockFailsTheBeatAndAnotherBrokerKeepsTheGuardOff(t *testing
 	}
 	id := r.enroll(t, "box-held")
 	logged := captureSlog(t)
-	// The held row last beat past its threshold, and the lease ran out after that beat, so a guard
-	// that read the held row rather than the latest would hold the lease live. The gap is made in
-	// SQL, since PostgreSQL measures it on its own clock (notServingAfter), and before the hold,
-	// which leaves the row as it is until the test ends.
 	r.exec(t, `update broker_serving set last_serving_at = now() - $2::interval where process = $1`, stuck.processID(), outageGap)
 	r.setLease(t, id, `now() - interval '1 minute'`)
 
@@ -508,8 +498,6 @@ func TestAHeldServingLockFailsTheBeatAndAnotherBrokerKeepsTheGuardOff(t *testing
 	stuckLast, _ := r.servingOf(t, stuck)
 	servingLast, _ := r.servingOf(t, serving)
 
-	// A beat on the held row waits on it until the deadline it armed, Interval from its start,
-	// ends it with its own timeout. What that failure is, and not how long it took, is the fact.
 	held := make(chan error, 1)
 	go func() { held <- stuck.Beat(ctx) }()
 	storetest.AwaitLockWaiters(t, r.svc.Store.Pool, holder, 1)
@@ -527,9 +515,6 @@ func TestAHeldServingLockFailsTheBeatAndAnotherBrokerKeepsTheGuardOff(t *testing
 	for _, clock := range []*ServingClock{stuck, serving} {
 		wg.Go(func() { clock.Run(runs) })
 	}
-	// The serving broker beats at once, and again at the tick the test moves its clock to, while
-	// the other row is held. Its first beat has returned once its deadline is no longer armed, so
-	// the move brings Run's tick alone and ends no beat in flight.
 	first := r.beatsPast(t, serving, servingLast)
 	tick := testwait.Until(t, "the serving broker's Run to wait on its tick alone", func() ([]time.Time, bool) {
 		armed := servingTimers.Armed()
@@ -537,10 +522,6 @@ func TestAHeldServingLockFailsTheBeatAndAnotherBrokerKeepsTheGuardOff(t *testing
 	})
 	servingTimers.Set(tick[0])
 	r.beatsPast(t, serving, first)
-	// The stuck broker's Run arms its tick and its first beat's deadline at the same moment, and
-	// the move there ends that beat, on the held row, and brings the tick: Run warns, then beats
-	// again. The next move ends the second beat the same way. Run has decided what to log of it
-	// once it has armed its tick and a third beat's deadline.
 	stuckBeat := func(what string) {
 		armed := stuckTimers.AwaitArmed(t, what, 2)
 		stuckTimers.Set(armed[1])
@@ -568,9 +549,6 @@ func TestAHeldServingLockFailsTheBeatAndAnotherBrokerKeepsTheGuardOff(t *testing
 	if last, _ := r.servingOf(t, stuck); !last.Equal(stuckLast) {
 		t.Fatalf("the stuck broker's last_serving_at = %s, want it left at %s while its row is held", last, stuckLast)
 	}
-	// The stuck broker's two beats under Run both timed out, and Run warns once for a run of
-	// failures: one warning, saying the serving clock could not beat, with timed_out=true. The
-	// count is the test's, which moved the clock to two deadlines.
 	warnings := []string{}
 	for line := range strings.Lines(logged.String()) {
 		if strings.Contains(line, "level=WARN") && strings.Contains(line, "process="+stuck.processID()) {
@@ -652,9 +630,6 @@ type outageRow struct {
 //     broker_outage_since, which turns the row whose gap lies exactly on the threshold red.
 func TestTheOutageRuleAgreesWithTheBeatsOldCondition(t *testing.T) {
 	r := newServingRig(t)
-	// threshold is the not_serving_after of the matrix's rows. Each case places its rows against
-	// its own instant inside one transaction, so no real time passes between them and any threshold
-	// serves; this one is short enough that a row a minute behind is past it.
 	const threshold = 15 * time.Second
 	for _, c := range []struct {
 		name       string

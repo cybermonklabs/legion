@@ -44,11 +44,6 @@ func newMockHTTPMCPServer(opts ...func(*mockHTTPMCPServer)) *mockHTTPMCPServer {
 		w.Header().Set("Connection", "keep-alive")
 		w.WriteHeader(http.StatusOK)
 
-		// Set SSE fields and write endpoint event under the lock to
-		// serialize with sendSSE() calls from the /message handler.
-		// Fields must be set BEFORE the endpoint event: the client reads
-		// the event and immediately POSTs to /message, so sendSSE() needs
-		// non-nil fields by then.
 		messageURL := "http://" + r.Host + "/message"
 		m.mu.Lock()
 		m.sseWriter = flusher
@@ -56,9 +51,6 @@ func newMockHTTPMCPServer(opts ...func(*mockHTTPMCPServer)) *mockHTTPMCPServer {
 		fmt.Fprintf(w, "event: endpoint\ndata: %s\n\n", messageURL)
 		flusher.Flush()
 		m.mu.Unlock()
-		// Clear fields when handler exits so sendSSE doesn't write to
-		// an invalidated ResponseWriter after Go's HTTP server finalizes
-		// the response on handler return.
 		defer func() {
 			m.mu.Lock()
 			m.sseWriter = nil
@@ -96,7 +88,6 @@ func newMockHTTPMCPServer(opts ...func(*mockHTTPMCPServer)) *mockHTTPMCPServer {
 				m.sendSSE("message", fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{"protocolVersion":"2024-11-05","capabilities":{"resources":{"subscribe":true}},"serverInfo":{"name":"mock-http","version":"1.0.0"}}}`, req.ID))
 			}
 		case "notifications/initialized":
-			// No response needed.
 		case "resources/subscribe":
 			m.sendSSE("message", fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{}}`, req.ID))
 			if m.notifyAfterSubscribe {
@@ -307,8 +298,6 @@ func TestNewServer_DispatchesStdio(t *testing.T) {
 		t.Fatal("expected NewServer to return *ManagedServer for stdio transport")
 	}
 }
-
-// SSE parsing tests.
 
 func TestReadSSEEvent_Basic(t *testing.T) {
 	scanner := bufio.NewScanner(strings.NewReader("event: endpoint\ndata: http://localhost/message\n\n"))

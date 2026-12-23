@@ -106,7 +106,6 @@ func TestAStackLendingChangeIsAnEventOfItsRepositorysProjects(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	// Each pass's two events share its number, and each later pass's number is greater.
 	for i := 0; i+1 < len(passes); i += 2 {
 		if passes[i] <= 0 || passes[i] != passes[i+1] || i > 0 && passes[i] <= passes[i-1] {
 			t.Errorf("the passes' numbers are %v, want one number for each pass's two events, each pass's greater than the one before", passes)

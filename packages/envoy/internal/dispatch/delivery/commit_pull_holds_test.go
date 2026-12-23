@@ -169,8 +169,6 @@ func TestAHeadWrittenAtACommitEndsItsHolds(t *testing.T) {
 	requireHolds(t, ctx, pool, "after a write of #8 at x that rolled back", [2]string{"acme/gadgets", x})
 }
 
-// requireHolds fails t unless the commit_pull_reads rows are exactly want, each a repository as
-// recorded and a commit.
 func requireHolds(t *testing.T, ctx context.Context, pool *store.Pool, when string, want ...[2]string) {
 	t.Helper()
 	rows, err := pool.Query(ctx, `select repo, sha from commit_pull_reads`)

@@ -108,8 +108,6 @@ func TestStagingJudgesARecordedPushRunOfCIYAMLByItsConclusionsAlone(t *testing.T
 	}
 }
 
-// GitHub users as a run names them. The staging tests spell the bot out rather than read it from
-// staging.go, so a wrong constant there fails them.
 var (
 	standInBot     = map[string]any{"login": "legion-implementer[bot]", "id": 343353655, "type": "Bot"}
 	standInAgent   = map[string]any{"login": "sjawhar-agent[bot]", "id": 329211056, "type": "Bot"}
@@ -117,8 +115,6 @@ var (
 	standInPerson  = map[string]any{"login": "octocat", "id": 583231, "type": "User"}
 )
 
-// stagingRunJSON is synthetic-pass's run as GitHub's raw JSON, at the given attempt, with the
-// given actor and triggering actor.
 func stagingRunJSON(t *testing.T, attempt int, actor, triggering map[string]any) map[string]any {
 	t.Helper()
 	run := readFixture[map[string]any](t, "staging", "synthetic-pass")["run"].(map[string]any)
@@ -126,9 +122,6 @@ func stagingRunJSON(t *testing.T, attempt int, actor, triggering map[string]any)
 	return run
 }
 
-// stagingRunStandIn serves fixture's staging push run as stagingLiveHandler does, but answers the
-// run's attempt 1 and its run object, which GitHub gives at the latest attempt, with the raw JSON
-// given, so a field workflowRun drops is still on the wire.
 func stagingRunStandIn(t *testing.T, fixture stagingRecord, attemptOne, latest map[string]any) *httptest.Server {
 	t.Helper()
 	live := stagingLiveHandler(t, fixture)
@@ -167,7 +160,6 @@ func TestStagingCollectsTheActor(t *testing.T) {
 	if collected.LatestAttempt != 2 {
 		t.Errorf("the record's latest attempt is %d, want the run object's 2", collected.LatestAttempt)
 	}
-	// --record writes the collected record with json.MarshalIndent.
 	b, err := json.MarshalIndent(&collected, "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -212,8 +204,6 @@ func TestStagingReRunByAnotherActorIsRefused(t *testing.T) {
 func TestStagingActorIdentity(t *testing.T) {
 	bot := &runActor{Login: "legion-implementer[bot]", ID: 343353655}
 	person := &runActor{Login: "octocat", ID: 583231}
-	// The older App's bot user held the login legion-implementer[bot] before its rename to
-	// trajectory-s-legion-implementer[bot]; its id is 271566630.
 	oldBot := &runActor{Login: "legion-implementer[bot]", ID: 271566630}
 	renamed := &runActor{Login: "legion-implementer-2[bot]", ID: 343353655}
 	for _, tc := range []struct {
@@ -247,7 +237,6 @@ func TestStagingActorIdentity(t *testing.T) {
 			unknown: []string{"run 101 triggering_actor is missing or unreadable"}},
 		{name: "triggering-actor-without-id", actor: bot, triggering: &runActor{Login: "legion-implementer[bot]"},
 			unknown: []string{"run 101 triggering_actor is missing or unreadable"}},
-		// A person whose id the record lacks may still be the bot under a new login: UNKNOWN.
 		{name: "person-actor-without-id", actor: &runActor{Login: "octocat"}, triggering: bot,
 			unknown: []string{"run 101 actor is missing or unreadable"}},
 	} {

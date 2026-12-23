@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// building is a merge queue that holds pull requests numbers, front first, each at the position
-// GitHub gives its place and with a head commit g<n> that the snapshot holds as an open merge
-// group, as the queue read records every entry's; GitHub builds a merge group for each entry whose
-// number is in built (AWAITING_CHECKS), and the others wait to be built (QUEUED).
 func building(numbers []int, built ...int) mergewindow.Snapshot {
 	entries := inQueue(numbers...)
 	var groups []string
@@ -27,7 +23,6 @@ func building(numbers []int, built ...int) mergewindow.Snapshot {
 	return s
 }
 
-// placesOf is the place and number of each entry of places, in order.
 func placesOf(places []mergewindow.QueuePlace) []string {
 	var named []string
 	for _, p := range places {
@@ -36,9 +31,6 @@ func placesOf(places []mergewindow.QueuePlace) []string {
 	return named
 }
 
-// requirePlan fails the test unless plan removes exactly remove, tail first, names building as
-// the entries whose merge group is being built, front first, and refuses as refused ("" for no
-// refusal).
 func requirePlan(t *testing.T, plan mergewindow.TailPlan, remove, building []string, refused string) {
 	t.Helper()
 	if !slices.Equal(placesOf(plan.Remove), remove) || !slices.Equal(placesOf(plan.Building), building) || plan.Refused != refused {

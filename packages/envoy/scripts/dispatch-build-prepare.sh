@@ -1,51 +1,5 @@
 #!/usr/bin/env bash
-# Prepares one earlier Dispatch build for a two-build target, in a directory of that target's own,
-# with build-dispatch-build.sh beside it: the commit the build is resolved to, then a verified copy
-# of a cache entry of that commit where the caller restored one, else the build itself.
-#
-#   packages/envoy/scripts/dispatch-build-prepare.sh resolve <build>
-#   packages/envoy/scripts/dispatch-build-prepare.sh prepare <build> <dir>
-#   packages/envoy/scripts/dispatch-build-prepare.sh builder <build>
-#
-# <build> names which build, and where its commit comes from:
-#   previous       the previous release: the commit TWO_BUILDS_PREVIOUS names where it is set (a
-#                  ci.yaml dispatch's two-builds-previous input, which release-envoy-listener.yaml
-#                  sends at each new tag), else the newest legion-envoy-v* release in main's
-#                  history (build-dispatch-build.sh --previous-release).
-#   first-rollout  FIRST_ROLLOUT_COMMIT of dispatch-build-pins.txt; FIRST_ROLLOUT_TAG of that file
-#                  must name the same commit, since the tag can move and the commit is the pin.
-# The other pinned builds (the base release, the keyed-write rollback build, the rank-first build)
-# and this tree's own are Bazel outputs a cacheable target holds (packages/envoy/scripts/defs.bzl),
-# never prepared here.
-#
-# resolve prints the full sha, with every refusal build-dispatch-build.sh --resolve makes (in the
-# history of HEAD, no older than its floor release), so a leg can key a cache entry by it before
-# the build.
-#
-# prepare writes the build into <dir>, which must be absent or empty. Where DISPATCH_BUILD_CACHE
-# names directories (a colon-separated list: the entries a leg restored of
-# .github/workflows/ci-caches.yaml's dispatch-builds fill), it copies the first whose COMMIT names
-# the resolved commit and lets build-dispatch-build.sh check the copy: the script leaves a complete
-# build of that commit as it is and refuses anything else, and a refused copy is removed and built
-# instead. A cache entry's key carries the hash of build-dispatch-build.sh, so a leg restores no
-# entry an older script built. With no entry of the commit it builds.
-#
-# builder is the step of //packages/envoy/scripts:dispatch_previous_build and
-# :dispatch_first_rollout_build. Where the build's output variable is set (DISPATCH_PREVIOUS_BUILD,
-# DISPATCH_FIRST_ROLLOUT_BUILD), it builds the commit of PREVIOUS_COMMIT or FIRST_ROLLOUT_COMMIT
-# into that directory. Where it is unset, it prepares the build into $TEST_TMPDIR/dispatch-<build>,
-# as prepare does.
-#
-# Run it from the checkout, never a runfiles copy: build-dispatch-build.sh reads git history from
-# the repository its own path is in. A two-build target runs the checkout's copy (bazel/sh/checkout.sh
-# for a step, packages/envoy/scripts/dispatch-build-test.sh for a Go scenario). Once their
-# arguments are checked, resolve, prepare and builder read origin's release tags, and origin's main
-# unless LEGION_BASE_SHA names the release base, and fetch what the checkout lacks
-# (release_history); an origin they cannot read is refused, even when the checkout lacks nothing.
 set -euo pipefail
-# prepare reads resolve's sha through a command substitution, where bash otherwise turns errexit
-# off: a refused build-dispatch-build.sh --resolve then ran on into resolve's next lines and printed
-# a second, false refusal ("the tag … names commit , but …").
 shopt -s inherit_errexit
 
 usage() {
@@ -67,7 +21,6 @@ readonly here
 readonly build_script=$here/build-dispatch-build.sh
 readonly pins=$here/dispatch-build-pins.txt
 
-# pin <name>: the one value dispatch-build-pins.txt gives <name>.
 pin() {
   local values
   values=$(sed -n "s/^$1=//p" "$pins") || fail "could not read $pins."
@@ -75,7 +28,6 @@ pin() {
   printf '%s\n' "$values"
 }
 
-# commit_pin <name>: pin <name>, refused unless it is a full commit sha.
 commit_pin() {
   local commit
   commit=$(pin "$1")
@@ -83,24 +35,12 @@ commit_pin() {
   printf '%s\n' "$commit"
 }
 
-# The time each attempt of release_history's ls-remote and fetch may take before it is stopped,
-# and tried again up to three attempts in all, as .github/scripts/fetch-main-history.sh tries its
-# fetch. A bound to stop a fetch that hangs, far above the fetch's measured time: on 2026-12-19, on
-# a development box at a load average of 13,556 to 15,202, the fetch that makes a clone of main 50
-# commits deep whole took 7.7, 9.0 and 10.9 s, and the one that gives a whole clone without
-# origin/main or the tags those refs took 6.0 s. fetch-main-history.sh's 30 s is 3 times the slowest
-# of those, too near for a loaded box; 300 s is 27 times.
 readonly fetch_seconds=300
 
-# git_read <git argument>...: git in the checkout, never fetching on its own. In a partial clone a
-# read that names a missing commit would fetch it from origin rather than report it missing.
 git_read() {
   GIT_NO_LAZY_FETCH=1 git -C "$here" "$@"
 }
 
-# compare_refs: compare local refs against the remote snapshot in remote_refs. Write each changed
-# refspec into refspecs. Refuse a local-only release tag: deleting it would discard a local ref,
-# while leaving it would let a release origin does not advertise influence the choice.
 compare_refs() {
   local oid ref want local_ref local_oid local_lines
   local -A local_refs=()
@@ -127,15 +67,12 @@ compare_refs() {
   done <<<"$remote_refs"
 }
 
-# words <word>...: the words as a person would type them into a shell (printf %q).
 words() {
   local typed
   printf -v typed '%q ' "$@"
   printf '%s' "${typed% }"
 }
 
-# git_failure <stderr file> <status>: report common Git failures without reproducing a URL or
-# credential from Git's message. Unknown failures retain their exit status but not their text.
 git_failure() {
   local file=$1 status=$2
   if [[ "$status" == 124 || "$status" == 137 ]]; then
@@ -157,11 +94,6 @@ git_failure() {
   fi
 }
 
-# Preserve CI's comparison base: with LEGION_BASE_SHA, use that ancestor and query only the tags.
-# Otherwise, compare origin's main with the private ref refs/dispatch-build/main, never with or
-# into refs/remotes/origin/main. The build script receives the chosen base through
-# DISPATCH_RELEASE_BASE. Under the common-directory lock, fetch differing refs and recheck against
-# one origin snapshot. Common Git failures are classified without reproducing credentials.
 release_history() {
   local tool common lock attempt start shallow promisor fetched='' remote_refs='' remote_read='' oid ref main_seen='' tags_seen='' first_tag='' error_file error_status last_error=''
   local refspecs=() fetch=() query=('refs/tags/legion-envoy-v*')
@@ -211,8 +143,6 @@ release_history() {
   shallow=$(git_read rev-parse --is-shallow-repository) ||
     fail "git could not read whether the checkout of $here is shallow."
   if [[ "$shallow" == true ]] || ((${#refspecs[@]} > 0)); then
-    # An unshallow fetch needs a ref even when every advertised ref is already present. In CI
-    # fetch a tag, never main; otherwise use the private main ref.
     if [[ "$shallow" == true && ${#refspecs[@]} -eq 0 ]]; then
       if [[ -n "${LEGION_BASE_SHA:-}" ]]; then
         refspecs+=("+$first_tag:$first_tag")
@@ -225,16 +155,10 @@ release_history() {
       note "the checkout is shallow and not a partial clone of origin: the fetch makes it one, so git leaves out the files of older commits and fetches each from origin when it is read."
     fi
     for attempt in 1 2 3; do
-      # Disable origin's configured refmap: without this, Git also updates its tracking ref
-      # refs/remotes/origin/main when it fetches main into our private ref.
       fetch=(fetch --quiet --no-tags --refmap=)
       shallow=$(git_read rev-parse --is-shallow-repository) ||
         fail "git could not read whether the checkout of $here is shallow."
       [[ "$shallow" == false ]] || fetch+=(--unshallow)
-      # A blob-less fetch into a clone that is not partial makes it partial: git records
-      # remote.origin.promisor and partialclonefilter, and every later fetch leaves files out.
-      # Fetch without files only into a partial clone, or into a shallow one, whose missing
-      # history would otherwise bring every file of every commit.
       [[ "$promisor" != true && "$shallow" == false ]] || fetch+=(--filter=blob:none)
       fetch+=(origin "${refspecs[@]}")
       start=$SECONDS
@@ -256,7 +180,6 @@ release_history() {
       fail "the checkout still lacks the origin refs or complete history after the fetch: shallow=$shallow; differing refspecs: $(words "${refspecs[@]}")."
   fi
   if [[ -n "${LEGION_BASE_SHA:-}" ]]; then
-    # A shallow cut can hide the pinned ancestor, so validate only after unshallowing.
     release_base=$(git_read rev-parse --verify --quiet "${LEGION_BASE_SHA}^{commit}") ||
       fail "the checkout does not hold the CI change base LEGION_BASE_SHA."
     git_read merge-base --is-ancestor "$release_base" HEAD ||
@@ -272,7 +195,6 @@ release_history() {
   trap - EXIT
 }
 
-# known_build <build>: refuses a build name the commands do not know.
 known_build() {
   case "$1" in previous | first-rollout) ;; *) usage ;; esac
 }

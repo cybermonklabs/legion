@@ -31,8 +31,7 @@ func TestDecodeEntryReadsOnlyARecordBoundToItsKey(t *testing.T) {
 		unbound   bool
 		malformed bool
 		machine   string
-		// key is the SessionID the entry decodes with: "" for a record naming no key.
-		key string
+		key       string
 	}{
 		{name: "a record naming its key", value: `{"session_id":"ses_k","machine_id":"m","updated_at":` + updated + `,"projects":["PRIV"]}`, machine: "m", key: "ses_k"},
 		{name: "a record naming its key and null projects", value: `{"session_id":"ses_k","machine_id":"m","updated_at":` + updated + `,"projects":null}`, machine: "m", key: "ses_k"},
@@ -69,8 +68,6 @@ func TestDecodeEntryReadsOnlyARecordBoundToItsKey(t *testing.T) {
 	}
 }
 
-// putOlderBuildRecord stores at key the record a build that wrote no session id stores: a machine
-// and a registration time, and no key.
 func putOlderBuildRecord(t *testing.T, conn *natsgo.Conn, key string) {
 	t.Helper()
 	js, err := conn.JetStream()
@@ -133,7 +130,6 @@ func TestAJetStreamAnswerAndAnEmptyRecordReadAbsent(t *testing.T) {
 		if err := registry.Put(key, SessionEntry{MachineID: "edge-a", Title: key, Projects: []string{"PRIV"}}); err != nil {
 			t.Fatalf("register %s: %v", key, err)
 		}
-		// The control: each reads live before the server writes over it.
 		if entry, err := registry.Refresh(context.Background(), key); err != nil || entry.MachineID != "edge-a" {
 			t.Fatalf("Refresh(%s) before the write = %+v, %v; want its record", key, entry, err)
 		}

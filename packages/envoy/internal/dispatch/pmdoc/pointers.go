@@ -111,11 +111,9 @@ func BlockPointers(tree *Node) []BlockPointer {
 // block index holds under its node id, the document holding it (an artifact's reference key),
 // and that document's issue, "" for a document a project holds.
 type BlockTarget struct {
-	Types    []string
-	Document string
-	Issue    string
-	// InIssueTree reports that the target and the writing issue have a common root.
-	// The resolver sets it only for visible targets checked by ChecksIssueTree.
+	Types       []string
+	Document    string
+	Issue       string
 	InIssueTree bool
 }
 
@@ -182,9 +180,6 @@ func CheckBlockPointers(tree, prior *Node, resolve func([]BlockPointer) (BlockWr
 		return err
 	}
 	for _, pointer := range introduced {
-		// at names the pointer every refusal below is about: the block holding it, the attribute,
-		// and the reference as written. It is built only by a refusal: a plan whose dozens of
-		// pointers are all legal formats nothing.
 		at := func() string {
 			return fmt.Sprintf("typed block %q %s attribute %q points at %s",
 				pointer.BlockType, TypedBlockIDAttribute(pointer.Block), pointer.Attribute, pointer.Ref)
@@ -295,18 +290,11 @@ func ReferencedIssue(value string) string {
 	return ref.Project
 }
 
-// issueTie is one value CheckIssueTies holds to the writing document's issue: the typed block
-// holding it, the attribute, the value as written, and whether the attribute is of kind `ask`.
 type issueTie struct {
 	block, blockType, attribute, value string
 	ask                                bool
 }
 
-// issueTies is every value of tree's typed blocks that ties the block to something of an issue:
-// each value of a `block[]` attribute declaring no targets, and each value of an `ask` attribute,
-// in document order and each block's attributes in the order its type declares them. A typed
-// block repeating the id of a typed block before it holds none, as BlockPointers lists none of
-// its pointers.
 func issueTies(tree *Node) []issueTie {
 	manifest := active.Load()
 	var ties []issueTie
@@ -341,8 +329,6 @@ func issueTies(tree *Node) []issueTie {
 	return ties
 }
 
-// issueOf names where a target's document sits, for a refusal: its issue, or the document itself
-// when a project holds it and no issue does.
 func issueOf(target BlockTarget) string {
 	if target.Issue == "" {
 		return target.Document + ", which a project holds and no issue does"

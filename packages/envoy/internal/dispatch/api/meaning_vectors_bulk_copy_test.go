@@ -25,9 +25,6 @@ func TestTheBulkIssueInsertQueuesTheOwnerRepairsItsTriggerQueues(t *testing.T) {
 			       ('issue', 'MVQ-5', 'A window', 'v1', 'copy-model', ` + searchResultsVectorSQL("0", "5") + `, now())`},
 		{text: `insert into issues (key, project_key, number, title, status, created_by, rank)
 			values ('MVQ-5', 'MVQ', 5, 'Issue 5', 'todo', '{"kind":"user","id":"alice"}', lpad('5', 12, '0'))`},
-		// The embedded window of an issue that does not exist yet queues its owner itself
-		// (meaning_vectors_sync), and so does the fifth issue's insert; only what the bulk's insert
-		// queues is compared.
 		{text: `delete from meaning_vectors_owner_repairs`},
 	}
 	const insert = `insert into issues (key, project_key, number, title, status, created_by, rank)

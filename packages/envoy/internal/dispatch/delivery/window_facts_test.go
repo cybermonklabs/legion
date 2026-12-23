@@ -18,10 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// windowRows is every row of the window's facts, reviews and merge groups, one line each and
-// sorted, without their timestamps: what a test compares after each write. A facts row shows the
-// number of the queue move waiting for a queue read (queue_request), and a review a writers-only
-// read answered ends "writer".
 func windowRows(t *testing.T, ctx context.Context, pool *store.Pool) string {
 	t.Helper()
 	rows, err := pool.Query(ctx, `
@@ -125,8 +121,6 @@ func TestReadWindowStopsTheChainAtTheDefaultBranch(t *testing.T) {
 	}
 }
 
-// recordWindowPayload records one envelope payload of acme/widgets for the window, failing the
-// test on an error.
 func recordWindowPayload(t *testing.T, ctx context.Context, pool *store.Pool, payload map[string]any) {
 	t.Helper()
 	payload["repo"] = "acme/widgets"
@@ -321,8 +315,6 @@ func TestALateSettlementLeavesTheHeadsChecksUnread(t *testing.T) {
 	}
 }
 
-// recordWindowSettlement records a checks settlement of #7 of acme/widgets, as the listener
-// publishes one (cistore.Summary), failing the test on an error.
 func recordWindowSettlement(t *testing.T, ctx context.Context, pool *store.Pool, s cistore.Summary) {
 	t.Helper()
 	s.Kind, s.Repo, s.Number = "checks", "acme/widgets", "7"
@@ -335,8 +327,6 @@ func recordWindowSettlement(t *testing.T, ctx context.Context, pool *store.Pool,
 	}
 }
 
-// windowSettlement is a settlement of sha at generation: each run named with its id and what it
-// concluded ("" while it runs), in the groups the listener puts it in, and statuses.
 func windowSettlement(sha string, generation uint64, runs []windowSettledRun, statuses ...cistore.StatusRef) cistore.Summary {
 	none := cistore.StatusGroup{Checks: []string{}}
 	s := cistore.Summary{SHA: sha, Generation: generation, Snapshot: fmt.Sprintf("%s-%d-%v-%v", sha, generation, runs, statuses), Statuses: statuses,
@@ -365,8 +355,6 @@ type windowSettledRun struct {
 	conclusion string
 }
 
-// windowCurrentChecks is #7 as ReadWindow answers it: the head its checks fact is at, the failed,
-// passed and running checks there, and whether checks is unread.
 func windowCurrentChecks(t *testing.T, ctx context.Context, pool *store.Pool) string {
 	t.Helper()
 	read, err := ReadWindow(ctx, pool, "acme/widgets")
@@ -383,8 +371,6 @@ func windowCurrentChecks(t *testing.T, ctx context.Context, pool *store.Pool) st
 	return ""
 }
 
-// seedApprovedSeven writes #7's head row at head and alice's approval of it as a writers-only read
-// of GitHub answers one, so ReadWindow answers #7.
 func seedApprovedSeven(t *testing.T, ctx context.Context, pool *store.Pool, head string) {
 	t.Helper()
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: head, HeadRef: "feature", BaseRef: "main", State: "open"}); err != nil {
@@ -394,9 +380,6 @@ func seedApprovedSeven(t *testing.T, ctx context.Context, pool *store.Pool, head
 	seedWriterApproval(t, ctx, pool, 7, "alice", head)
 }
 
-// seedWriterApproval writes reviewer's approval of acme/widgets#number at commit as the
-// reconcile's writers-only read of GitHub writes one (WindowReconcile.writePull): with write
-// access, so it counts.
 func seedWriterApproval(t *testing.T, ctx context.Context, pool *store.Pool, number int, reviewer, commit string) {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
@@ -413,8 +396,6 @@ func seedWriterApproval(t *testing.T, ctx context.Context, pool *store.Pool, num
 	}
 }
 
-// readWindowQueryer calls between before its second Query, which reads reviews after the head
-// rows (readWindowPullRequests).
 type readWindowQueryer struct {
 	store.Queryer
 	queries int
@@ -439,7 +420,7 @@ func TestReadWindowFilesEachReviewUnderItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name  string
-		seven bool // whether #7 is open in the first read
+		seven bool
 		want  string
 	}{
 		{"beside an open pull request", true, "#7 alice"},
@@ -495,8 +476,8 @@ func TestReadWindowKeepsAnApprovalReplacedBetweenItsReads(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name   string
-		facts  bool   // whether #7 has a facts row and alice's counted approval before the hook
-		before string // #7's stored review rows before the hook
+		facts  bool
+		before string
 	}{
 		{"over an approval a writers-only read returned", true, "review alice 7 APPROVED head-7 writer"},
 		{"with no facts row in the first read", false, ""},
@@ -628,8 +609,6 @@ func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 		}, "checks=h1 failed=[] passed=[ci-ok] running=[] unread=false"},
 		{"a run concluded action_required in no failed group", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			seedApprovedSeven(t, ctx, pool, "h1")
-			// The window accepts the listener's failed groups, but decides passing and running
-			// from each run's conclusion. A concluded run outside those groups is not running.
 			recordWindowSettlement(t, ctx, pool, cistore.Summary{SHA: "h1", Generation: 1,
 				CheckRuns: []cistore.CheckRunRef{{Name: "ci-ok", ID: 100, Conclusion: "action_required"}}})
 			read, err := ReadWindow(ctx, pool, "acme/widgets")
@@ -657,7 +636,6 @@ func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 	}
 }
 
-// windowReviewRows is #7's review rows, one line each.
 func windowReviewRows(t *testing.T, ctx context.Context, pool *store.Pool) string {
 	t.Helper()
 	rows := windowRows(t, ctx, pool)

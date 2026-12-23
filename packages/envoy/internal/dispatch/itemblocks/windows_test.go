@@ -8,8 +8,6 @@ import (
 	"unicode/utf8"
 )
 
-// windowFixtureBlocks are one document's blocks as an indexer holds them: two headings, short
-// paragraphs that pack together, and one block far longer than a window's budget.
 func windowFixtureBlocks() []WindowBlock {
 	return []WindowBlock{
 		{ID: "b1", Type: "heading", Text: "What a window is"},
@@ -25,8 +23,6 @@ func windowFixtureBlocks() []WindowBlock {
 // each one after the first repeats the WindowOverlapChars characters before it, and each is
 // named "<the block>/p<n>", n from 1.
 func TestWindowsCutALongBlockIntoOverlappingPieces(t *testing.T) {
-	// Three and a half windows of text, so the last piece is a short one, in runes of three
-	// bytes so a cut inside a rune would show.
 	body := []rune(strings.Repeat("漢", 7*WindowTextChars/2))
 	windows := Windows("", []WindowBlock{{ID: "long", Type: "paragraph", Text: string(body)}})
 	if len(windows) != 4 {
@@ -40,8 +36,6 @@ func TestWindowsCutALongBlockIntoOverlappingPieces(t *testing.T) {
 		if !slices.Equal(window.Covers, []string{"long"}) {
 			t.Errorf("piece %d covers %v, want the block alone", n+1, window.Covers)
 		}
-		// The piece holds the next WindowTextChars characters of the block and the
-		// WindowOverlapChars before them.
 		from, to := max(n*WindowTextChars-WindowOverlapChars, 0), min((n+1)*WindowTextChars, len(body))
 		if want := string(body[from:to]); window.Text != want {
 			t.Errorf("piece %d holds %d characters, want the block's characters %d to %d", n+1, utf8.RuneCountInString(window.Text), from, to)
@@ -126,7 +120,6 @@ func TestDocumentWindowsCarryTheHeadingAboveThem(t *testing.T) {
 	}
 }
 
-// opening is the start of a text, for a failure message.
 func opening(value string) string {
 	runes := []rune(value)
 	return strings.ReplaceAll(string(runes[:min(len(runes), 80)]), "\n", "\\n")

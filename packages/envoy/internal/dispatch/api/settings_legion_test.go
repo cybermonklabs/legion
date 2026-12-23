@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// legionSettingResponse is what GET and PUT /api/v1/projects/{key}/legion/daemon answer.
 type legionSettingResponse struct {
 	Project   string `json:"project"`
 	StateURL  string `json:"state_url"`
@@ -20,7 +19,6 @@ type legionSettingResponse struct {
 	UpdatedAt string `json:"updated_at"`
 }
 
-// seedLegionProjects creates each project a Legion settings test writes.
 func seedLegionProjects(t *testing.T, handler http.Handler, keys ...string) {
 	t.Helper()
 	for _, key := range keys {

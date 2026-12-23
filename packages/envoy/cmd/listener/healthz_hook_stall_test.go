@@ -19,14 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// errHookStallRewatch is what the test's reconnect hook always fails with, written as the listener's
-// own rewatch failure reads, so the answer is checked against the text an operator would see.
 var errHookStallRewatch = errors.New("rewatch interest cache: watch role claims KV bucket: context deadline exceeded")
 
-// failReconnectHooks makes every later run of client's reconnect hooks fail and reconnects it in
-// place, waiting until the bus has recorded the failed run. The hook stands for the listener's own
-// rewatch of its caches, failing however often it is run, as a rewatch whose bucket read never
-// answers does.
 func failReconnectHooks(t *testing.T, client *bus.Client) {
 	t.Helper()
 	client.AddReconnectHook(func(context.Context, *natsgo.Conn) error { return errHookStallRewatch })
@@ -58,11 +52,6 @@ func TestHealthzAnswersAHookStallPastTheRepairGrace(t *testing.T) {
 		t.Fatalf("/healthz before any reconnect = %d %v, want 200 healthy", code, body)
 	}
 
-	// A whole grace of clock with no connection event leaves the stall at zero: it begins at an
-	// event the hooks have yet to cover, not at the connection that first ran them. This is the
-	// lock on that, because a change marking the hooks due at the first connection would have
-	// every listener answer degraded a minute after it started, with nothing wrong and no
-	// reconnect anywhere, and every other test in the tree would stay green.
 	clock.Advance(bus.RepairGrace)
 	if stall, hookErr := client.HookStall(); stall != 0 || hookErr != nil {
 		t.Fatalf("HookStall a whole bus.RepairGrace after the first connection = %v %v, want 0 and no error", stall, hookErr)
@@ -120,7 +109,6 @@ func TestHealthzNamesAStalledMarkerReadAsTheStallsCause(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A server answer stored over the sentinel, as a request's reply subject can store one.
 	if _, err := kv.Put(ctx, consumernames.SentinelKey, []byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","total":0}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -145,11 +133,6 @@ func TestHealthzNamesAStalledMarkerReadAsTheStallsCause(t *testing.T) {
 	t.Logf("/healthz a whole bus.RepairGrace into the marker read's stall: %d %v", code, body)
 }
 
-// hookStallFixture is the listener a hook stall is tested against, on the package's shared NATS
-// server: a bus client whose reconnect reporting reads a fake clock the test moves
-// (bus.WithReconnectErrClock), so the test sees bus.RepairGrace pass without waiting a minute for
-// it, and over it the listener setupUnboundDurableFixture builds. It returns the client, that clock
-// and a get() serving one /healthz request, which is every piece the tests in this file share.
 func hookStallFixture(t *testing.T, consumer string) (*bus.Client, *clocktest.Fake, func() (int, map[string]any)) {
 	t.Helper()
 	clock := clocktest.New(time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC))

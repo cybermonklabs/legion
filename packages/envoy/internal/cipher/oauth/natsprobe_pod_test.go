@@ -71,7 +71,6 @@ func TestNatsprobeTradesWithItsRegisteredPodKey(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "natsprobe", Target: "../../../cmd/natsprobe"})
-	// No NATS server listens, so after a successful trade the probe fails only at the connect.
 	cmd := exec.CommandContext(t.Context(), binary, "--servers", "nats://"+testport.Refused(t), "--publish", "test.subject")
 	cmd.Env = []string{
 		cipherclient.IdentityVar + "=" + cipherclient.IdentityKubernetes,

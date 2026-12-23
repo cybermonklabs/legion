@@ -49,10 +49,6 @@ func TestStateOfARecordWithNoRegistrationTimeIsGone(t *testing.T) {
 	}
 }
 
-// statedRegistry is a registry whose bucket keeps records far longer than its live window, which
-// is what the listener runs once the maximum age goes up: no row's deadline is anywhere near, so
-// only its own registration says whether its session is live, unresponsive or gone. Its clock is
-// fixed, so every row's age is the one this test wrote.
 func statedRegistry(t *testing.T, now time.Time) *SessionRegistry {
 	t.Helper()
 	const bucket = 2 * time.Hour

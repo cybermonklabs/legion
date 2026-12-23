@@ -11,28 +11,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The two migrations of the record of a carry: the column with its default, its check, the rule
-// and the insert trigger, then the back-fill.
 const (
 	artifactReviewsCarriesVersionVersion         = 20261130181700
 	artifactReviewsCarriesVersionBackfillVersion = 20261130181734
 )
 
-// previousReleaseReviewInsert is the insert of a review that docs.queueReview sends in the release
-// before the two migrations, word for word. It names no carries_version, so the column's default
-// reaches it and the trigger fills it.
 const previousReleaseReviewInsert = `
 		insert into artifact_reviews (id, artifact_id, version, state, kind, actor, reason, ask_id)
 		values ($1, $2, $3, $4, $5, $6, $7, $8)`
 
-// The reasons a review Dispatch carried records, naming the version of the approval it carries,
-// as the releases before the two migrations write them. The earlier releases write the first
-// three, naming the version of the review they carried, which can itself be a carry. The later
-// ones write the second of them too, as restoreReason in docs/approval_carry.go, and add the other
-// three (restoreCarriedReason, carriedReasonPrefix with the carry cases' changes and
-// carriedReasonEnd, and the same with carriedChainReasonEnd where the approval carried had been
-// carried itself). Each takes the number as text, so that a row can name one past integer's range
-// or one with a leading zero.
 func answeredCarry(version any) string {
 	return fmt.Sprintf("Carried forward from the approval of version %v: the answer to a decision block was the whole change since it.", version)
 }
@@ -45,25 +32,18 @@ func reopenedCarry(version any) string {
 	return fmt.Sprintf("Carried forward from the approval of version %v: this version's text is that version's, with the questions it showed resolved open again.", version)
 }
 
-// restoredCarry is the restore of the text of version restored, which the approval of version
-// was carried to.
 func restoredCarry(version, restored any) string {
 	return fmt.Sprintf("Carried forward from the approval of version %v: this version's text is version %v's, unchanged, which that approval was carried to.", version, restored)
 }
 
-// casesCarry is the carry of the carry cases whose changes, joined, are changes.
 func casesCarry(version any, changes string) string {
 	return fmt.Sprintf("Carried forward from the approval of version %v: %s, were the whole change since it.", version, changes)
 }
 
-// chainCasesCarry is casesCarry where the approval of version had been carried to version
-// carriedTo, the version the changes are compared with (carriedChainReasonEnd).
 func chainCasesCarry(version any, changes string, carriedTo any) string {
 	return fmt.Sprintf("Carried forward from the approval of version %v: %s, were the whole change since version %v, which that approval was carried to.", version, changes, carriedTo)
 }
 
-// attributesChange and checkMarksChange are the changes of two of the carry cases the later
-// releases write, attributeRemovalCase's and checkMarksCase's.
 const (
 	attributesChange = "the server-owned attributes of its ask blocks, which hold no answer"
 	checkMarksChange = "the marks its check blocks gained, subject or program, where the approved blocks held neither"
@@ -112,8 +92,6 @@ func TestTheCarryBackFillMarksOnlyDispatchsCarries(t *testing.T) {
 			t.Fatalf("seed the issue: %v", err)
 		}
 	}
-	// document writes a document of CARRY-1 with versions 1 to versions, as the release before
-	// writes them, and returns its id.
 	document := func(slug string, versions int) string {
 		t.Helper()
 		var id string
@@ -136,7 +114,6 @@ func TestTheCarryBackFillMarksOnlyDispatchsCarries(t *testing.T) {
 		bob          = `{"kind":"user","id":"bob"}`
 		aliceSession = `{"kind":"session","id":"alice"}`
 	)
-	// review is one review a case seeds, and the carries_version it must hold after the migrations.
 	type review struct {
 		version int
 		state   string
@@ -144,14 +121,12 @@ func TestTheCarryBackFillMarksOnlyDispatchsCarries(t *testing.T) {
 		reason  *string
 		want    *int
 	}
-	// written is a review the test wrote, with the case and the review it is.
 	type written struct {
 		id     string
 		label  string
 		review review
 	}
 	var reviews []written
-	// writeIn writes one review with statement on the pool, under ctx, and returns it.
 	writeIn := func(ctx context.Context, statement, label, artifactID string, r review) written {
 		t.Helper()
 		id := uuid.NewString()
@@ -166,13 +141,10 @@ func TestTheCarryBackFillMarksOnlyDispatchsCarries(t *testing.T) {
 		t.Helper()
 		return writeIn(ctx, statement, label, artifactID, r)
 	}
-	// storedReview is a review's row as the database holds it: its carries_version, and the
-	// transaction that wrote the row last (xmin).
 	type storedReview struct {
 		carries *int
 		writer  string
 	}
-	// stored reads every review of CARRY-1.
 	stored := func() map[string]storedReview {
 		t.Helper()
 		rows, err := store.Pool.Query(ctx, `
@@ -198,7 +170,6 @@ func TestTheCarryBackFillMarksOnlyDispatchsCarries(t *testing.T) {
 		}
 		return held
 	}
-	// mustHold fails the test where the review w does not hold want in held, read when.
 	mustHold := func(held map[string]storedReview, when string, w written, want *int) {
 		t.Helper()
 		got := held[w.id].carries
@@ -321,14 +292,11 @@ func TestTheCarryBackFillMarksOnlyDispatchsCarries(t *testing.T) {
 			write(previousReleaseReviewInsert, fmt.Sprintf("%s, version %d %s by %s", tc.name, r.version, r.state, r.actor), artifactID, r)
 		}
 	}
-	// between is a chain whose last carry the release before writes between the two migrations.
 	between := document("between", 3)
 	write(previousReleaseReviewInsert, "a chain across the migrations, the release before's approval of version 1", between,
 		review{1, "approved", alice, new("Approved."), nil})
 	write(previousReleaseReviewInsert, "a chain across the migrations, the release before's carry of version 1 to version 2", between,
 		review{2, "approved", alice, new(answeredCarry(1)), new(1)})
-	// unfilled is a chain whose carry to version 4 the release before writes between the two
-	// migrations, while the two carries before it hold null.
 	unfilled := document("unfilled", 4)
 	write(previousReleaseReviewInsert, "a chain the back-fill has not filled, the release before's approval of version 1", unfilled,
 		review{1, "approved", alice, new("Approved."), nil})
@@ -336,8 +304,6 @@ func TestTheCarryBackFillMarksOnlyDispatchsCarries(t *testing.T) {
 		review{2, "approved", alice, new(answeredCarry(1)), new(1)})
 	unfilledThird := write(previousReleaseReviewInsert, "a chain the back-fill has not filled, the release before's carry of version 2 to version 3", unfilled,
 		review{3, "approved", alice, new(unchangedCarry(2)), new(1)})
-	// race is a chain whose carry to version 4 the release before writes while the back-fill's
-	// transaction is open.
 	race := document("race", 4)
 	write(previousReleaseReviewInsert, "a chain the back-fill is filling, the release before's approval of version 1", race,
 		review{1, "approved", alice, new("Approved."), nil})
@@ -359,12 +325,6 @@ func TestTheCarryBackFillMarksOnlyDispatchsCarries(t *testing.T) {
 	}
 	mustHold(beforeTheBackFill, "before the back-fill", unfilledFourth, new(1))
 
-	// The back-fill, as its migration file holds it, on a connection of its own, and the release
-	// before's insert on a second connection, the pool's, once the back-fill's statement has run
-	// and while its transaction is still open: the statement's snapshot was taken before the
-	// insert, so it never sees that row. The insert waits on nothing the back-fill holds, since
-	// the back-fill locks only the rows it writes; its one bound is the test binary's deadline
-	// (testwait.Context).
 	backFill, err := MigrationText(artifactReviewsCarriesVersionBackfillVersion)
 	if err != nil {
 		t.Fatalf("read the back-fill: %v", err)
@@ -392,8 +352,6 @@ func TestTheCarryBackFillMarksOnlyDispatchsCarries(t *testing.T) {
 		mustHold(backFilled, "once the back-fill and the insert beside it have committed", w, new(1))
 	}
 
-	// The runner's own application of the back-fill writes no row: every row already holds the
-	// rule's answer, from the back-fill above or from the trigger.
 	if err := store.migrate(ctx, migrationsThrough(t, artifactReviewsCarriesVersionBackfillVersion)); err != nil {
 		t.Fatalf("apply the back-fill: %v", err)
 	}
@@ -404,10 +362,6 @@ func TestTheCarryBackFillMarksOnlyDispatchsCarries(t *testing.T) {
 		}
 	}
 
-	// After the migrations, the release before still serves while the release rolls: its insert
-	// names no carries_version, and the trigger fills the row by the same rule, each carry of a
-	// chain with the version the person approved, read from the chain's reasons. This release's
-	// insert names the column, and a null it names stays null whatever the reason says.
 	after := document("after", 4)
 	write(previousReleaseReviewInsert, "after the migrations, the release before's plain approval of version 1", after,
 		review{1, "approved", alice, new("Approved."), nil})

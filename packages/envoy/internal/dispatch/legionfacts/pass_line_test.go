@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// The messages of a pass's two lines (pass, passLine), and of the Warn line the loop writes for a
-// pass that failed (runPass).
 const (
 	passStartedLine = "dispatch: Legion facts pass started"
 	passEndLine     = "dispatch: Legion facts pass"
@@ -36,15 +34,11 @@ const (
 func TestEachPassLogsItsStartAndItsEndWithItsEventsCursorAndTheAgeOfItsOldestEvent(t *testing.T) {
 	run := newConsumer(t, 2)
 	run.pass(t)
-	// The second pass reads the changes the first one's whole read logged, so each pass below
-	// reads the events this test writes and the changes its own writes log.
 	run.pass(t)
 	run.sched.page = 2
 
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
-	// readings is every reading of the lines' clock, a second after the one before: each pass's
-	// start, the commit of each of its pages and its return, in that order.
 	var readings []time.Time
 	lines := clocktest.WithNow(clocktest.New(run.at), func() time.Time {
 		at := run.at.Add(time.Duration(len(readings)) * time.Second)
@@ -52,9 +46,6 @@ func TestEachPassLogsItsStartAndItsEndWithItsEventsCursorAndTheAgeOfItsOldestEve
 		return at
 	})
 	retry := heldBackoff()
-	// loopPass is one pass as the loop runs it, on the lines' clock, once the horizon has passed
-	// every event written before it: the records logged while it ran, the readings of the clock
-	// taken while it ran, and the due time it answered.
 	loopPass := func() ([]slog.Record, []time.Time, time.Time) {
 		t.Helper()
 		if _, err := run.deps.Horizon.Await(t.Context()); err != nil {
@@ -71,8 +62,6 @@ func TestEachPassLogsItsStartAndItsEndWithItsEventsCursorAndTheAgeOfItsOldestEve
 	if stood := storedCursor(); stood != head {
 		t.Fatalf("the events cursor stands at %d, below the log's head %d, so the pass below would read more events than this test writes", stood, head)
 	}
-	// The events' created_at before the pass's moment, in id order, so in the order the pages
-	// read them.
 	created := []time.Duration{-10 * time.Second, -9 * time.Second, -time.Second, -500 * time.Millisecond, -9500 * time.Millisecond}
 	for _, ago := range created {
 		run.writeEvent(t, open, "implementer", "comment.created", `{}`, run.at.Add(ago))
@@ -87,8 +76,6 @@ func TestEachPassLogsItsStartAndItsEndWithItsEventsCursorAndTheAgeOfItsOldestEve
 	if want := (len(created) + run.sched.page - 1) / run.sched.page; pages < want {
 		t.Fatalf("the pass over %d events read %d to a page and committed %d pages, want at least %d", len(created), run.sched.page, pages, want)
 	}
-	// A page's age is its commit, the reading of the clock after the start's and those of the
-	// pages before it, less the oldest created_at among its events.
 	ages := []time.Duration{}
 	for first := 0; first < len(created); first += run.sched.page {
 		oldest := slices.Min(created[first:min(first+run.sched.page, len(created))])
@@ -158,7 +145,6 @@ func TestEachPassLogsItsStartAndItsEndWithItsEventsCursorAndTheAgeOfItsOldestEve
 	}{
 		{"the start line's started", started, read[0]},
 		{"started", end.started, read[0]},
-		// The last reading is the loop's own, after the pass returned, for the retry it asks for.
 		{"took", end.took, read[len(read)-2].Sub(read[0])},
 		{"failed", end.failed, true},
 		{"events", end.events, int64(0)},
@@ -221,8 +207,6 @@ func TestAPassWhoseFeedReadFailsLogsTheEventsCursorItRead(t *testing.T) {
 
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
-	// readings is every reading of the lines' clock, a second after the one before: the pass's
-	// start, its return and the loop's own reading for the retry it asks for.
 	var readings []time.Time
 	lines := clocktest.WithNow(clocktest.New(run.at), func() time.Time {
 		at := run.at.Add(time.Duration(len(readings)) * time.Second)
@@ -249,7 +233,6 @@ func TestAPassWhoseFeedReadFailsLogsTheEventsCursorItRead(t *testing.T) {
 	}{
 		{"the start line's started", started, readings[0]},
 		{"started", end.started, readings[0]},
-		// The last reading is the loop's own, after the pass returned, for the retry it asks for.
 		{"took", end.took, readings[len(readings)-2].Sub(readings[0])},
 		{"failed", end.failed, true},
 		{"events", end.events, int64(0)},
@@ -274,7 +257,6 @@ func TestAPassWhoseFeedReadFailsLogsTheEventsCursorItRead(t *testing.T) {
 		newest, end.failed, end.events, end.maxAge, end.cursor, len(after))
 }
 
-// endLine is what a pass's end line carries (passLine.end).
 type endLine struct {
 	started time.Time
 	took    time.Duration
@@ -284,9 +266,6 @@ type endLine struct {
 	cursor  int64
 }
 
-// passLines reads one pass's lines from the records logged while it ran: its start line, then
-// its end line, and, for a pass that failed, the loop's Warn line after them, and no other line
-// of a pass. It answers the start line's started and what the end line carries.
 func passLines(t *testing.T, what string, records []slog.Record, failed bool) (time.Time, endLine) {
 	t.Helper()
 	want := []string{passStartedLine, passEndLine}
@@ -330,7 +309,6 @@ func passLines(t *testing.T, what string, records []slog.Record, failed bool) (t
 	}
 }
 
-// lineAttrs is the attributes of record, by key.
 func lineAttrs(record slog.Record) map[string]slog.Value {
 	attrs := map[string]slog.Value{}
 	record.Attrs(func(attr slog.Attr) bool {
@@ -340,8 +318,6 @@ func lineAttrs(record slog.Record) map[string]slog.Value {
 	return attrs
 }
 
-// sameValue is whether got and want are one value: two times the same instant, and any other two
-// values equal.
 func sameValue(got, want any) bool {
 	if at, ok := got.(time.Time); ok {
 		other, ok := want.(time.Time)

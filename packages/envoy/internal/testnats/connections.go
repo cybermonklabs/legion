@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// clientKind is the kind nats-server's connection listings give a client connection (ConnInfo.Kind,
-// kindStringMap in nats-server v2.15.1 client.go), as against a leaf node's, which they list too.
 const clientKind = "Client"
 
 // Connections is every client connection the server has taken since it last started, open and
@@ -65,8 +63,6 @@ func (s *Server) Connections(t *testing.T) []*natsserver.ConnInfo {
 	}).connections
 }
 
-// takenConnections is how many client connections srv has accepted since it started (varz's
-// total_connections): each connection counts once, from the moment the server accepted it.
 func takenConnections(t *testing.T, srv *natsserver.Server) uint64 {
 	t.Helper()
 	varz, err := srv.Varz(nil)
@@ -76,16 +72,12 @@ func takenConnections(t *testing.T, srv *natsserver.Server) uint64 {
 	return varz.TotalConnections
 }
 
-// connectionRecord is one read of a server's connection listings: the client connections it
-// listed, each once in the order it took them, how many times it listed each, and how many it had
-// taken when the read began.
 type connectionRecord struct {
 	taken       uint64
 	listed      map[uint64]int
 	connections []*natsserver.ConnInfo
 }
 
-// twice is the client id of each connection the read listed more than once.
 func (r connectionRecord) twice() []uint64 {
 	var ids []uint64
 	for _, connection := range r.connections {

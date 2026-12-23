@@ -13,18 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// relayedDeletes dials a client through a relay that drops the sends of subject once armed, opens
-// the registry on that client's connection, and registers sessionID with entry, the record each
-// row's read reads before the cut and again after it. It returns the relay, the client's
-// connection and the registry. The client's reads from the bucket stream's leader
-// (bus.WithBucketReadTimeout) and its JetStream requests (bus.WithRequestWait, which the
-// delete-marker read and each write's and delete's acknowledgement wait), and the registry's reads
-// (WithSessionRequestWait), wait until the test's give-up (untilGiveUp) rather than their 10 s
-// defaults, which a loaded runner can pass: a call made with no deadline of its own, as each row's
-// call made again after the reconnect is under -timeout 0, would otherwise end there. The cut call
-// must fail at the drop, before any reconnect (testnats' RequireLost). The registry is opened with
-// no expiry (WithSessionTTL(0)): no row tests expiry, and a record that expired during a slow run
-// would change what each row reads.
 func relayedDeletes(t *testing.T, subject, sessionID string, entry SessionEntry) (*testnats.UnansweredRelay, *natsgo.Conn, *SessionRegistry) {
 	t.Helper()
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), subject)
@@ -41,9 +29,6 @@ func relayedDeletes(t *testing.T, subject, sessionID string, entry SessionEntry)
 	return relay, client.Connection(), registry
 }
 
-// requireDeleted requires the leader of the session bucket's stream to hold a delete marker as
-// sessionID's newest message: the delete made again read the record registered before the cut and
-// deleted it at its revision, where a read that answered the key absent deletes nothing.
 func requireDeleted(t *testing.T, registry *SessionRegistry, sessionID string) {
 	t.Helper()
 	if leader, err := registry.watcher.KV().ReadFromLeader(testwait.Context(t), sessionID); err != nil || leader.Kind != bus.LeaderMarker {

@@ -23,7 +23,6 @@ func TestOneDaysRunsPastTheBoundLeaveEveryOtherDayAnswered(t *testing.T) {
 	names := settings.Production().JudgedJobNames()
 	days := []time.Time{time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 6, 2, 0, 0, 0, 0, time.UTC)}
 	full := 2 * maxRunsPerWindow
-	// The change log's trigger is off for the seed, as seedPullRequestsASecondApart turns it off.
 	if _, err := pool.Exec(ctx, `alter table delivery_runs disable trigger delivery_runs_changed`); err != nil {
 		t.Fatalf("stop logging the runs' changes: %v", err)
 	}
@@ -60,7 +59,6 @@ func TestOneDaysRunsPastTheBoundLeaveEveryOtherDayAnswered(t *testing.T) {
 	`, settings.DeployRepo, second, waitingJob, waitingStep); err != nil {
 		t.Fatalf("seed the second day's jobs: %v", err)
 	}
-	// The planner reads the tables as a database that has run its autovacuum does.
 	if _, err := pool.Exec(ctx, `analyze delivery_runs, delivery_run_jobs`); err != nil {
 		t.Fatalf("analyze the runs: %v", err)
 	}
