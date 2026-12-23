@@ -33,6 +33,7 @@ private theorem clockStep (rules : Rules) {s : RuleRunner.State}
 
 private def dueSample (merge : OpaqueMerge.State) : RuleRunner.State := ticked (WorkerLaunch.runningState merge)
 
+set_option maxHeartbeats 1200000 in
 private theorem heartbeat (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (dueSample merge) .agent (.workerClock (.heartbeat 7)) (dueSample merge) ∧
     RuleRunner.Step heartbeatFault (dueSample merge) .agent (.workerClock (.heartbeat 7))
@@ -43,6 +44,7 @@ private theorem heartbeat (merge : OpaqueMerge.State) :
   exact ⟨.workerClock _ {} rfl worker (by intro i h; cases h),
     .workerClock _ {} rfl worker (by intro i h; cases h)⟩
 
+set_option maxHeartbeats 1200000 in
 /-- The worker came from an empty boot and a real activation of its durable
 work. A genuine heartbeat at a later clock sample changes only the mutant. -/
 theorem bootedHeartbeatFork (merge : OpaqueMerge.State) :
@@ -87,6 +89,7 @@ private def naturallyEnded (merge : OpaqueMerge.State) : RuleRunner.State :=
     d with attempts := put d.attempts 7 (some ⟨key, .worker, .ended⟩) }
   { s with fleet := f, native := s.native.captureFleet s.fleet ordinaryEnd f }
 
+set_option maxHeartbeats 1200000 in
 /-- The budget guard must arbitrate with ordinary runtime termination. From
 empty boot the worker is live at the budget, but the unclassified end can
 consume that state, leaving exhaustion disabled and the issue unchanged. -/
@@ -118,9 +121,9 @@ theorem naturalEndCanConsumeSpentWorker (merge : OpaqueMerge.State) :
   refine ⟨s, naturallyEnded merge, .next boot (clockStep Original rfl rfl rfl rfl), rfl, Nat.le_refl 1,
     step, rfl, rfl, rfl, ?_⟩
   intro p next move
-  cases move
-  cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _›
-  have impossible : some ⟨key, .worker, .ended⟩ = (some ⟨_, .worker, .running⟩ : Option Attempt) := by assumption
+  obtain ⟨_, _, _, exhaust, _⟩ := move.workerClockEffect
+  obtain ⟨_, exhaustedKey, running, _⟩ := exhaust.exhaustExactly
+  have impossible : some ⟨key, .worker, .ended⟩ = (some ⟨exhaustedKey, .worker, .running⟩ : Option Attempt) := running
   cases impossible
 
 #print axioms naturalEndCanConsumeSpentWorker

@@ -1,5 +1,7 @@
 import Engine.Proofs.R12b2.Violations
 import Engine.Proofs.FairContinuation.Prefix
+import Engine.Proofs.R12b2.EmptyFleetServices
+import Engine.Proofs.Ownership.ModeFence
 
 noncomputable section
 
@@ -338,8 +340,7 @@ theorem bootedNativeRecoveryDrain (merge : OpaqueMerge.State) :
     cancelNativeStep merge, nativeCleanFinish merge, skipsNativeFinish merge, rfl, ?_⟩
   change (((nativeRecovered merge).native.drain.handoverGrants (nativeRecovered merge).fleet 0 .a1 1).rows 0).dispositions
     nativeAddress = none
-  rw [NativeDrain.State.handoverGrantsNoneHeld _ _ _ _ _ (noneHeld rfl)]
-  rfl
+  rw [NativeDrain.State.handoverGrantsNoneHeld _ _ _ _ _ (noneHeld rfl)] <;> rfl
 
 private def followingTick (s : RuleRunner.State) : RuleRunner.State :=
   let f := { s.fleet with now := s.fleet.now + 1 }
@@ -430,6 +431,347 @@ theorem indexedOpaqueStaleStart (merge : OpaqueMerge.State) :
   · intro n before
     rcases n with _ | _ | _ | _ | _ | n <;> first | exact ⟨rfl, rfl, rfl⟩ | omega
 
+
+private def opaqueStaleSettled (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  let s := opaqueStaleState fault merge 6
+  { s with fleet := { s.fleet with now := s.fleet.now + n } }
+
+private theorem tickDrainFrame (drain : NativeDrain.State) (before after : TimedFleet.State) :
+    drain.afterFleet before .tick after = drain := by
+  cases drain with
+  | mk control rows =>
+    apply congrArg (fun rows => ({ control, rows } : NativeDrain.State))
+    funext i
+    exact NativeDrain.afterFleet_other (fun addr => by
+      obtain ⟨kind, id⟩ := addr
+      cases kind <;> exact ⟨rfl, rfl⟩)
+
+private theorem staleClockEdge (v : Variant) (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) :
+    RuleRunner.Step { mode := v } (opaqueStaleSettled fault merge n) .daemon (.fleet .tick)
+      (opaqueStaleSettled fault merge (n + 1)) := by
+  let s := opaqueStaleSettled fault merge n
+  have hold : s.keepsMode s.fleet := by
+    intro i linked
+    have only : i = 0 := by cases fault <;> exact (Option.some.inj linked).symm
+    subst i
+    cases fault <;> exact ⟨_, rfl, rfl, rfl⟩
+  have configured : s.native.limits = some {} := by cases fault <;> rfl
+  have buffered : s.native.pendingInput = none := by cases fault <;> rfl
+  have gap : s.gap = none := by cases fault <;> rfl
+  have move := attachedTick (v := v) s hold configured buffered gap
+  let f := (followingTick s).fleet
+  have sameDrain := tickDrainFrame s.native.drain s.fleet f
+  have same : followingTick s = opaqueStaleSettled fault merge (n + 1) := by
+    change { s with fleet := f, native := s.native.captureFleet s.fleet .tick f } =
+      opaqueStaleSettled fault merge (n + 1)
+    unfold RuleRunner.NativeState.captureFleet
+    rw [configured, sameDrain]
+    cases fault <;> rfl
+  exact same ▸ move
+
+private theorem opaqueStaleInactiveReader (fault : Bool) (merge : OpaqueMerge.State) (n : Nat)
+    (key : EscalationKey) (id : SessionId) :
+    ¬ (world (opaqueStaleSettled fault merge n)).currentArchitect key id := by
+  intro h
+  have impossible : (none : Option Attempt) = some ⟨key, .architect, .running⟩ := by cases fault <;> exact h.2
+  cases impossible
+
+private theorem opaqueStaleUnrecorded (fault : Bool) (merge : OpaqueMerge.State) (n : Nat)
+    (req : RuleRunner.RequestRef) :
+    ¬ RuleRunner.RequestRecorded (opaqueStaleSettled fault merge n) req := by
+  cases fault <;> cases req <;> intro impossible <;> cases impossible
+
+/-- The settled projections really advance the clock on both sides and
+provide neither an Envoy reply nor a delivery to an architect. -/
+theorem opaqueStaleSettledClock (v : Variant) (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) :
+    ComposedStep { mode := v } (opaqueStaleSettled fault merge n) {} .daemon (.fleet .tick) none
+        (opaqueStaleSettled fault merge (n + 1)) {} ∧
+    (opaqueStaleSettled fault merge n).fleet.now < (opaqueStaleSettled fault merge (n + 1)).fleet.now ∧
+    (∀ {part action}, ¬ Contracts.FairContinuation.SenderOffer { mode := v }
+      ⟨opaqueStaleSettled fault merge n, {}⟩ part action) ∧
+    (∀ duty attempt, ¬ Contracts.FairContinuation.DutyOffer { mode := v }
+      ⟨opaqueStaleSettled fault merge n, {}⟩ duty attempt) := by
+  refine ⟨⟨staleClockEdge v fault merge n, rfl, ?_⟩, Nat.lt_succ_self _, ?_, ?_⟩
+  · cases v <;> cases fault <;> exact Or.inr (Or.inl trivial)
+  · intro p action
+    exact Contracts.Proofs.R12b2.noSenderWithoutRequests _ (opaqueStaleUnrecorded fault merge n)
+  · exact Contracts.Proofs.R12b2.noOfferingWithoutArchitect _ (opaqueStaleInactiveReader fault merge n) {}
+
+#print axioms opaqueStaleSettledClock
+
+private theorem settledNativeControl (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) :
+    (opaqueStaleSettled fault merge n).native.drain.control =
+      put (put (fun _ => none) 0 (some ⟨.draining .a2 .a1, 1, .running⟩))
+        0 (some ⟨.active .a1, 1, .running⟩) := by
+  cases fault <;> rfl
+
+private theorem settledNativeNotDrained (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) (i : IssueId) :
+    let s := opaqueStaleSettled fault merge n
+    let l := s.native.drain.ledger s.fleet i
+    l.process ≠ .crashed ∧ ∀ old target, l.phase ≠ .draining old target := by
+  dsimp only
+  unfold NativeDrain.State.ledger
+  rw [settledNativeControl]
+  by_cases h : i = 0
+  · subst i
+    exact ⟨by decide, fun _ _ no => by cases no⟩
+  · rw [put, ite_eq_right h, put, ite_eq_right h]
+    exact ⟨by decide, fun _ _ no => by cases no⟩
+
+private theorem settledNoChoice (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) (key : EscalationKey)
+    (since : Nat) : ¬ (opaqueStaleSettled fault merge n).native.choice.candidate key since := by
+  have notReady : ¬ NativeChoice.ready (created merge).fleet key := by
+    rintro ⟨_, id, _, live⟩
+    have impossible : (none : Option Attempt) = some ⟨key, .architect, .running⟩ := live
+    cases impossible
+  have notCaptured : ¬ ((bootState merge).native.choice.capture (bootState merge).fleet (created merge).fleet)
+      .candidate key since := by
+    rintro (⟨impossible, _⟩ | ⟨nowReady, _⟩)
+    · exact impossible
+    · exact notReady nowReady
+  cases fault <;> exact notCaptured
+
+private theorem opaqueSettlementFacts (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) :
+    Contracts.Proofs.R12b2.NoQueuedNativeWork (opaqueStaleSettled fault merge n) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, settledNoChoice fault merge n,
+    fun i => (settledNativeNotDrained fault merge n i).1, ?_⟩
+  · cases fault <;> constructor <;> intros <;> rfl
+  all_goals cases fault <;> first | rfl | (intro _; rfl) | (intro _ _; rfl) | decide
+
+private def staleView (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) : Contracts.FairContinuation.Cut :=
+  ⟨opaqueStaleSettled fault merge n, {}⟩
+
+private theorem settledStaleTail (v : Variant) (fault : Bool) (merge : OpaqueMerge.State) :
+    Contracts.Proofs.R12b2.SettledCuts { mode := v } (staleView fault merge) := by
+  refine ⟨fun n => (opaqueStaleSettledClock v fault merge n).1,
+    fun n => (opaqueStaleSettledClock v fault merge n).2.1,
+    ?_, ?_, ?_, ?_, ?_⟩
+  · intro n p selects needed
+    exact Contracts.Proofs.R12b2.noNeededNativeStep _ (opaqueSettlementFacts fault merge n) needed {}
+  · intro n selects need
+    exact Contracts.Proofs.R12b2.noScopedHandlerOutsideDrain _
+      (fun i => (settledNativeNotDrained fault merge n i).2)
+      (by intro old target; cases fault <;> intro h <;> cases h) need
+  · intro n part action _
+    exact (opaqueStaleSettledClock v fault merge n).2.2.1
+  · exact fun n => (opaqueStaleSettledClock v fault merge n).2.2.2
+  · intro n ep
+    cases fault <;> intro active <;> cases active
+
+theorem opaqueStaleTailPolicy (v : Variant) (fault : Bool) (merge : OpaqueMerge.State) :
+    Contracts.FairContinuation.Policy { mode := v } Nat Unit :=
+  Contracts.Proofs.R12b2.settledTickPolicy (settledStaleTail v fault merge)
+
+#print axioms opaqueStaleTailPolicy
+
+open Contracts.FairContinuation
+
+private def originalOpaqueStalePrefix (merge : OpaqueMerge.State) : Prefix Original 6 :=
+  ⟨opaqueStaleState false merge, fun _ => {}, opaqueStaleOwner, opaqueStaleEvent false, fun _ => none,
+    fun n inside => (opaqueStaleEdges merge n inside).1⟩
+
+private def mutantOpaqueStalePrefix (merge : OpaqueMerge.State) :
+    Prefix { mode := .uncheckedEpoch } 6 :=
+  ⟨opaqueStaleState true merge, fun _ => {}, opaqueStaleOwner, opaqueStaleEvent true, fun _ => none,
+    fun n inside => (opaqueStaleEdges merge n inside).2⟩
+
+private theorem noActiveReleaseBeforeOpaqueStale (fault : Bool) (merge : OpaqueMerge.State)
+    (n : Nat) (early : n < 6) : (fleet (opaqueStaleState fault merge n)).release = .ready 0 := by
+  rcases n with _ | _ | _ | _ | _ | _ | n <;> first | rfl | omega
+
+private def opaqueEntries : Nat → Option Input
+  | 0 => some (.dispatch create)
+  | _ + 1 => none
+
+private def opaqueInput : InputTrace := sampleScript opaqueEntries (fun _ => true) {}
+
+private theorem opaqueAt {n input} (found : opaqueInput.at n = some input) : input = .dispatch create := by
+  simp only [opaqueInput, atSampleScript, ite_true] at found
+  cases n with
+  | zero => exact (Option.some.inj found).symm
+  | succ n => cases found
+
+private def fullOpaqueEvent (fault : Bool) (n : Nat) : RuleRunner.Event :=
+  if n < 6 then opaqueStaleEvent fault n else .fleet .tick
+
+private def fullOpaqueOwner (n : Nat) : Part := if n < 6 then opaqueStaleOwner n else .daemon
+
+private theorem opaqueFitted {rules : Rules} (r : Runner rules) (fault : Bool)
+    (events : ∀ n, r.event n = fullOpaqueEvent fault n)
+    (owners : ∀ n, r.owner n = fullOpaqueOwner n)
+    (senders : ∀ n, r.senderEvent n = none)
+    (configured : (r.state 0).native.limits = some {}) : CausalInputs r opaqueInput := by
+  have notIngress (n : Nat) (e : RuleRunner.Ingress) : r.event n ≠ .ingress e := by
+    rw [events]
+    rcases n with _ | _ | _ | _ | _ | _ | n <;> cases fault <;> intro h <;> cases h
+  have noNative (n : Nat) : nativeInputAt (r.event n) = none := by
+    rw [events]
+    rcases n with _ | _ | _ | _ | _ | _ | n <;> cases fault <;> rfl
+  have noRequest (n : Nat) (e : RequestTransport.Event) : r.event n ≠ .request e := by
+    rw [events]
+    rcases n with _ | _ | _ | _ | _ | _ | n <;> cases fault <;> intro h <;> cases h
+  have noOtherOwner (n : Nat) : r.owner n = .daemon ∨ r.owner n = .dispatch := by
+    rw [owners]
+    rcases n with _ | _ | _ | _ | _ | _ | n <;> first | exact Or.inl rfl | exact Or.inr rfl
+  refine ⟨?_, fun n id h => (notIngress n (.ready id) h).elim,
+    fun n stop h => (notIngress n (.stopFeed stop) h).elim, ?_⟩
+  · refine ⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+      sampleScriptDelivers (fun _ _ _ _ => rfl), sampleScriptListed, sampleScriptOrdered, configured⟩
+    · intro n entry found
+      rw [noNative n] at found
+      cases found
+    · intro n entry typed readInput
+      rw [opaqueAt readInput] at typed
+      cases typed
+    · intro n id
+      exact ⟨fun h => by cases opaqueAt h, fun h => (notIngress n _ h).elim⟩
+    · intro n stop
+      exact ⟨fun h => by cases opaqueAt h, fun h => (notIngress n _ h).elim⟩
+    · intro n id h
+      unfold Seen at h
+      rw [events] at h
+      rcases n with _ | _ | _ | _ | _ | _ | n <;> cases fault <;> cases h
+    · intro n id h
+      unfold Seen at h
+      rw [events] at h
+      rcases n with _ | _ | _ | _ | _ | _ | n <;> cases fault <;> cases h
+    · intro n ep h
+      unfold Seen at h
+      rw [events] at h
+      rcases n with _ | _ | _ | _ | _ | _ | n <;> cases fault <;> cases h
+    · intro n ep
+      constructor
+      · intro h; cases opaqueAt h
+      · rw [events]
+        rcases n with _ | _ | _ | _ | _ | _ | n <;> cases fault <;> intro h <;> cases h
+    · exact fun n id h => (noRequest n (.lose id) h).elim
+    · intro n h
+      rw [events] at h
+      rcases n with _ | _ | _ | _ | _ | _ | n <;> cases fault <;> cases h
+    · intro n e _ part _
+      rcases noOtherOwner n with after | after <;> rw [after] at part <;> cases part
+    · intro n id h; rw [senders] at h; cases h
+    · intro n id h; rw [senders] at h; cases h
+    · intro n id h; rw [senders] at h; cases h
+    · intro n e part _
+      rcases noOtherOwner n with after | after <;> rw [after] at part <;> cases part
+    · intro n e dispatch seen command
+      unfold Seen at seen
+      rw [owners] at dispatch
+      rw [events] at seen
+      rcases n with _ | _ | _ | _ | _ | _ | n <;> cases fault <;> try cases dispatch
+      all_goals cases seen <;> first | rfl | cases command
+  · intro n req h
+    cases opaqueAt h
+
+private theorem opaqueBooted {rules : Rules} (r : Runner rules) (merge : OpaqueMerge.State)
+    (start : r.state 0 = bootState merge) (transport : r.sender 0 = {}) : Boots r := by
+  unfold Boots
+  rw [start, transport]
+  exact ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, (by intro i h; cases h), (by intro i h; cases h), rfl, rfl⟩
+
+/-- The old queued start case now runs from empty boot through one matched
+fair schedule and its one actual Dispatch input. Only original universal
+ModeFence certification is supplied by the owning proof lane. -/
+theorem exactOpaqueStaleStart (merge : OpaqueMerge.State)
+    (original : CertifiedOriginal Temporal ModeFence) : r12_26_oldQueuedStart := by
+  let pa := originalOpaqueStalePrefix merge
+  let pb := mutantOpaqueStalePrefix merge
+  have carryA : pa.ReleaseCarry := by
+    intro n early ep active _
+    change (fleet (opaqueStaleState false merge n)).release = .active ep at active
+    rw [noActiveReleaseBeforeOpaqueStale false merge n early] at active
+    cases active
+  have carryB : pb.ReleaseCarry := by
+    intro n early ep active _
+    change (fleet (opaqueStaleState true merge n)).release = .active ep at active
+    rw [noActiveReleaseBeforeOpaqueStale true merge n early] at active
+    cases active
+  obtain ⟨a, b, fairA, fairB, _, mutantFixed, states, before, after⟩ :=
+    Contracts.Proofs.R12b2.joinSettledPair pa pb
+      (settledStaleTail .original false merge) (settledStaleTail .uncheckedEpoch true merge)
+      ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ carryA carryB
+  have ownerA (n : Nat) : a.owner n = fullOpaqueOwner n := by
+    unfold fullOpaqueOwner
+    split
+    · exact (before _ (by assumption)).2.2.1
+    · have atTail : n = 6 + (n - 6) := by omega
+      simpa only [← atTail] using (after (n - 6)).2.2.1
+  have ownerB (n : Nat) : b.owner n = fullOpaqueOwner n := by
+    unfold fullOpaqueOwner
+    split
+    · exact (before _ (by assumption)).2.2.2.1
+    · have atTail : n = 6 + (n - 6) := by omega
+      simpa only [← atTail] using (after (n - 6)).2.2.2.1
+  have eventA (n : Nat) : a.event n = fullOpaqueEvent false n := by
+    unfold fullOpaqueEvent
+    split
+    · exact (before _ (by assumption)).1
+    · have atTail : n = 6 + (n - 6) := by omega
+      simpa only [← atTail] using (after (n - 6)).1
+  have eventB (n : Nat) : b.event n = fullOpaqueEvent true n := by
+    unfold fullOpaqueEvent
+    split
+    · exact (before _ (by assumption)).2.1
+    · have atTail : n = 6 + (n - 6) := by omega
+      simpa only [← atTail] using (after (n - 6)).2.1
+  have senderA (n : Nat) : a.senderEvent n = none := by
+    by_cases early : n < 6
+    · exact (before _ early).2.2.2.2.1
+    · have atTail : n = 6 + (n - 6) := by omega
+      simpa only [← atTail] using (after (n - 6)).2.2.2.2.1
+  have senderB (n : Nat) : b.senderEvent n = none := by
+    by_cases early : n < 6
+    · exact (before _ early).2.2.2.2.2
+    · have atTail : n = 6 + (n - 6) := by omega
+      simpa only [← atTail] using (after (n - 6)).2.2.2.2.2
+  have bootA := opaqueBooted a merge (states 0 (by decide)).1 (states 0 (by decide)).2.2.1
+  have bootB := opaqueBooted b merge (states 0 (by decide)).2.1 (states 0 (by decide)).2.2.2
+  have fitA := opaqueFitted a false eventA ownerA senderA (by rw [(states 0 (by decide)).1]; rfl)
+  have fitB := opaqueFitted b true eventB ownerB senderB (by rw [(states 0 (by decide)).2.1]; rfl)
+  have triggerB : b.event 5 = .mode (.commit oldStart) := eventB 5
+  have attachedB : (b.state 5).modeIssue = some 0 := by rw [(states 5 (by decide)).2.1]; rfl
+  have rowB : ∃ x, (world (b.state 5)).dispatch.issues 0 = some x ∧ oldStart.epoch < x.modeEpoch := by
+    rw [(states 5 (by decide)).2.1]
+    exact ⟨_, rfl, Nat.lt_succ_self 0⟩
+  have rejects : ¬ ModeFence b (project b opaqueInput) := by
+    obtain ⟨x, found, past⟩ := rowB
+    exact Engine.V7.Proofs.R12b2.staleOpaqueCommitRefutesModeFence attachedB triggerB found past (by decide)
+  refine ⟨?_, original, a, b, opaqueInput, opaqueInput, 5, (0, oldStart), bootA, bootB, fitA, fitB,
+    mutantFixed, sampleScriptMatches (fun _ _ => rfl) (fun _ _ _ _ => rfl), ?_, ?_, ?_, fairA, fairB,
+    ?_, ?_, ?_, ?_, original a opaqueInput bootA fitA fairA, rejects⟩
+  · decide
+  · exact ⟨fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl,
+      fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl⟩
+  · intro n early
+    have saved := states n (by omega)
+    rcases n with _ | _ | _ | _ | _ | _ | n
+    all_goals first | exact ⟨saved.1.trans saved.2.1.symm, saved.2.2.1.trans saved.2.2.2.symm⟩ | omega
+  · intro n early
+    have saved := before n (by omega)
+    have sameLabel : fullOpaqueEvent false n = fullOpaqueEvent true n := by
+      rcases n with _ | _ | _ | _ | _ | n <;> first | rfl | omega
+    exact ⟨(ownerA n).trans (ownerB n).symm, (eventA n).trans (sameLabel.trans (eventB n).symm),
+      (senderA n).trans (senderB n).symm⟩
+  · rw [(states 5 (by decide)).1]
+    exact ⟨rfl, rfl, rfl, Nat.lt_succ_self 0⟩
+  · rw [(states 5 (by decide)).2.1]
+    exact ⟨rfl, rfl, rfl, Nat.lt_succ_self 0⟩
+  · rw [eventA]
+    intro h; cases h
+  · refine ⟨triggerB, ?_⟩
+    rw [(states 5 (by decide)).2.1, (states 6 (by decide)).2.1]
+    rfl
+
+#print axioms exactOpaqueStaleStart
+
+theorem auditedOpaqueStaleStart (merge : OpaqueMerge.State) : r12_26_oldQueuedStart :=
+  exactOpaqueStaleStart merge (by
+    intro r input boot causal _
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, configured⟩ := causal.1
+    exact Ownership.modeFence r input boot configured)
+
+#print axioms auditedOpaqueStaleStart
 #print axioms indexedOpaqueStaleStart
 
 #print axioms bootedNativeRecoveryDrain

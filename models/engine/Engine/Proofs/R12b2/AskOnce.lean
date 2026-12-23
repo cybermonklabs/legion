@@ -21,7 +21,8 @@ private theorem worldKeepsAsks {s t : World} {p e} (step : Move s p e t) : Keeps
     · subst query
       rw [fresh] at found
       cases found
-    · rw [put, ite_eq_right atId]
+    · change put s.dispatch.personAsks id (some ask) query = some old
+      rw [put, ite_eq_right atId]
       exact found
 
 private theorem admissionKeepsAsks {s t : Admission.State} {p e} (step : Admission.Step s p e t)
@@ -71,7 +72,10 @@ private theorem dutyKeepsAsks {s t f next z z' p e} (step : NativeDuties.Step s 
     KeepsAsks (NativeDrain.world f) (NativeDrain.world next) := by
   cases step <;> try exact asksFrame rfl
   case delivery => exact asksFrame (congrArg (fun w : World => w.dispatch.personAsks) (NativeDuties.deliver_current ..))
-  case finalized => expose_names; exact asksFrame (trainAsksFrame recorded)
+  case finalized =>
+    expose_names
+    have frame := trainAsksFrame recorded
+    exact asksFrame frame
 
 private theorem stepKeepsAsks {s t : RuleRunner.State} {p e}
     (step : RuleRunner.Step Original s p e t) : KeepsAsks (world s) (world t) := by
