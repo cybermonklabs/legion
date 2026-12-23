@@ -583,7 +583,7 @@ func TestARestoreSurvivesOneReconnect(t *testing.T) {
 			}
 		}
 		testwait.Until(t, "the meta leader's STREAM.NAMES to list "+sessions+" no more", func() (string, bool) {
-			info, err := js.StreamInfo(sessions)
+			info, err := js.StreamInfo(sessions, nats.MaxWait(pollAsk))
 			if err == nil {
 				t.Fatalf("the stopped restore left %s: STREAM.INFO found it, holding %d messages", sessions, info.State.Msgs)
 			}
@@ -643,7 +643,7 @@ func heldUntilClose(t *testing.T, r *operatorRig) func(context.Context) {
 func awaitStream(t *testing.T, js nats.JetStreamContext, stream string) *nats.StreamInfo {
 	t.Helper()
 	return testwait.Until(t, stream+" to be found after the restore", func() (*nats.StreamInfo, bool) {
-		info, err := js.StreamInfo(stream)
+		info, err := js.StreamInfo(stream, nats.MaxWait(pollAsk))
 		return info, err == nil
 	})
 }

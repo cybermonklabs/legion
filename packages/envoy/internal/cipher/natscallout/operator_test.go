@@ -271,10 +271,10 @@ func (r *operatorRig) admin(t *testing.T) (*nats.Conn, nats.JetStreamContext) {
 	nc, err := testnats.ConnectSeed(t, r.cluster.URL(), r.adminSeed)
 	require.NoError(t, err)
 	t.Cleanup(nc.Close)
-	js, err := nc.JetStream(nats.MaxWait(answerWait))
+	js, err := nc.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	testwait.WithinPolling(t, 30*time.Second, 100*time.Millisecond, "JetStream to answer the admin", func() bool {
-		_, err := js.AccountInfo()
+		_, err := js.AccountInfo(nats.MaxWait(pollAsk))
 		return err == nil
 	})
 	return nc, js
@@ -485,6 +485,11 @@ type apiAnswer struct {
 // answered by its first leader once its members elect one, which on a loaded machine comes after
 // ten seconds (testnats.jetStreamWait says so): one such create here got no answer within ten.
 const answerWait = 30 * time.Second
+
+// pollAsk bounds one ask of a poll sent through the admin's context, whose other requests wait to
+// the test's deadline: a member that cannot answer yet answers nothing, so the ask ends here and
+// the poll asks again.
+const pollAsk = 5 * time.Second
 
 // requestAnswer sends one request and returns its decoded answer. A caller that can safely retry
 // a request after its reply is lost reads the timeout rather than failing here.
