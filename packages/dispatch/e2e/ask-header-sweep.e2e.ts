@@ -25,6 +25,7 @@ import {
   createIssue,
   createProject,
   declineAsk,
+  getAsk,
   mintAgentToken,
   patchIssue,
   resolveAsk,
