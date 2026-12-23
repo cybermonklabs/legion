@@ -56,7 +56,6 @@ func applyKind(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manife
 	return t(ctx, r, tree, m)
 }
 
-// composeError identifies the map that could not be applied while retaining its cause.
 type composeError struct {
 	m   manifest.Manifest
 	err error

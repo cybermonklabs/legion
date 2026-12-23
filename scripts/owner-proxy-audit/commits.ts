@@ -1,4 +1,3 @@
-// The graph repository's commits, read from a git directory on disk or from GitHub.
 import { captureCommand } from "../owner-proxy/graph/commands.ts";
 import type { GhGet } from "../owner-proxy/graph/coverage.ts";
 import { field } from "../owner-proxy/graph/json.ts";
@@ -6,13 +5,11 @@ import { Unreadable } from "../owner-proxy/graph/source.ts";
 import { message } from "./findings.ts";
 import { inside } from "./window.ts";
 
-/** Runs git with `args` and answers its stdout as it printed it; a failed run throws. */
 export type Git = (args: string[]) => Promise<string>;
 
 const GITHUB_PAGE = 100;
 export const GIT_TIMEOUT_MS = 120_000;
 
-/** Runs `bin` as git, with `env` as its whole environment when given. */
 export function gitRunner(bin: string, env?: Record<string, string | undefined>): Git {
   return async (args) => {
     const r = await captureCommand([bin, ...args], { timeoutMs: GIT_TIMEOUT_MS, env });
@@ -48,7 +45,6 @@ export function gitCommits(gitDir: string, git: Git): Commits {
   return {
     name: gitDir,
     async between(from, to) {
-      // Every ref, and no date for git to stop its walk at: the window is applied here.
       const out = await run(["log", "--all", "--format=%H%x1f%cI%x1f%B%x1e"], "git log");
       const commits: Commit[] = [];
       for (const record of out.split("\x1e")) {
@@ -65,7 +61,6 @@ export function gitCommits(gitDir: string, git: Git): Commits {
   };
 }
 
-/** GitHub's `since`/`until` take whole seconds, so the bounds widen to the next second out. */
 function githubTime(date: Date, up: boolean): string {
   const seconds = (up ? Math.ceil : Math.floor)(date.getTime() / 1000);
   return new Date(seconds * 1000).toISOString().replace(".000Z", "Z");

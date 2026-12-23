@@ -15,6 +15,7 @@ go_library(
 
 go_analysis_test(
     name = "changekindarms_test",
+    size = "small",
     srcs = ["changekindarms_test.go"],
     data = glob(["testdata/**"]),
     deps = [
