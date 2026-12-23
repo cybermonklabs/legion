@@ -13,18 +13,14 @@ When this request's work ends, call the `legion` tool's `report` once from the s
 The tool fills `session_request_id` and `session_attempt` from this launch's `LEGION_SESSION_REQUEST_ID` and `LEGION_SESSION_ATTEMPT`.
 When Legion resumes your conversation for a new request, it supplies the new request ID and its current attempt ID.
 
-Give a nonempty `summary`. Choose the `outcome` for this request:
-
-- Use `pass` when your evidence shows the work meets its checks, such as a successful implementation step.
-- Use `fail` if you could not meet the brief or a required check failed.
-- Use `done` when your role asks for completion rather than a pass.
-  For example, a merger uses `done` after the merge and any required check succeed.
+Give a nonempty `summary`. For `outcome`, use `fail` if the brief is unmet or a required check fails.
+On success, use `pass` unless your role's instructions say to use `done`.
 
 Dispatch records your outcome for the request. The report does not mark the whole task done.
 
 In `evidence`, always give a URL in `link`.
 For the request's checkout repository, give the initial revision as `start_commit`.
-Give the revision you produced or checked as `end_commit`.
+Give the revision your result applies to as `end_commit`. If you ran checks, use the revision they ran on.
 Omit a commit field if it does not apply. Omit both for document-only work with no commit evidence.
 For work across repositories, list each repository and its revisions in the linked evidence.
 For each pull request you worked on, add an entry to `pull_requests`.
