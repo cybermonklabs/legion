@@ -447,22 +447,33 @@ func (r *WindowReconcile) readPullFiles(outer context.Context, repo windowRepo, 
 	if pull.Head.SHA != head.HeadSHA || pull.Base.Ref != head.BaseRef {
 		return false, false, fmt.Errorf("GitHub's #%d is at %s on %s after its files were listed, not at %s on %s", head.Number, pull.Head.SHA, pull.Base.Ref, head.HeadSHA, head.BaseRef)
 	}
-	var files []string
 	unread := ""
+	var files []string
 	switch {
 	case pageTooLarge:
 		unread = fmt.Sprintf("a page of GitHub's file list passes the %d-byte bound", tooLarge.Limit)
-	case len(listed) >= PullRequestFilesMost:
-		unread = fmt.Sprintf("GitHub lists %d files, the most it lists", len(listed))
+	case len(listed) >= PullRequestFilesMost && pull.ChangedFiles > PullRequestFilesMost:
+		unread = fmt.Sprintf("GitHub lists %d of its %d files, the most it lists", len(listed), pull.ChangedFiles)
 	default:
+		files = make([]string, 0, len(listed))
 		for _, f := range listed {
 			files = append(files, f.Filename)
+		}
+		slices.Sort(files)
+		files = slices.Compact(files)
+		if len(listed) >= PullRequestFilesMost && pull.ChangedFiles != len(files) {
+			return false, false, fmt.Errorf("GitHub lists %d entries of #%d, the most it lists, naming %d files, and counts %d", len(listed), head.Number, len(files), pull.ChangedFiles)
+		}
+		named := len(files)
+		for _, f := range listed {
 			if f.PreviousFilename != "" {
 				files = append(files, f.PreviousFilename)
 			}
 		}
-		slices.Sort(files)
-		files = slices.Compact(files)
+		if len(files) > named {
+			slices.Sort(files)
+			files = slices.Compact(files)
+		}
 	}
 	_, err = r.pool.Exec(ctx, `
 		insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at)

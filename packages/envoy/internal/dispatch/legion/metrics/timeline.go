@@ -124,7 +124,7 @@ func handoffStart(line []string, word string) (string, bool) {
 }
 
 // PhaseSpan is one stretch of one phase. Role is the role of the step a `step` span is of, a role
-// the deployment defines, whose bar holds its hours (barsOf); "" for every other phase, whose
+// the issue's plan defines, whose bar holds its hours (barsOf); "" for every other phase, whose
 // role the phase itself names.
 type PhaseSpan struct {
 	Phase string

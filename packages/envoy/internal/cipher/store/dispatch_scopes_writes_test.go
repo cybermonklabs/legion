@@ -45,7 +45,6 @@ func TestTheDatabaseRefusesAnyChangeOfACredentialsDispatchScopes(t *testing.T) {
 		{"a revoke", `update launcher_credentials set revoked_at = clock_timestamp() where key_thumbprint = 'thumbprint-none'`},
 		{"the scopes restated", `update launcher_credentials set dispatch_scopes = dispatch_scopes, expires_at = expires_at`},
 	}
-	// attempt runs statement in a transaction of its own and rolls it back, answering its error.
 	attempt := func(statement string) error {
 		tx, err := st.Pool.Begin(ctx)
 		if err != nil {

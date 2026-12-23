@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipher/ciphertest/validfor.go
-
 package ciphertest
 
 import (

@@ -107,14 +107,14 @@ func main() {
 var driverBuildMu sync.Mutex
 
 func buildDriver(ctx context.Context, repo, commit, dir string) (string, error) {
-	return buildDriverMain(ctx, repo, commit, dir, driverMain)
+	return buildDriverMain(ctx, repo, commit, dir, driverMain, "auto")
 }
 
 func buildSourceDriver(ctx context.Context, repo, commit, dir string) (string, error) {
-	return buildDriverMain(ctx, repo, commit, dir, sourceDriverMain)
+	return buildDriverMain(ctx, repo, commit, dir, sourceDriverMain, "auto")
 }
 
-func buildDriverMain(ctx context.Context, repo, commit, dir, main string) (string, error) {
+func buildDriverMain(ctx context.Context, repo, commit, dir, main, toolchain string) (string, error) {
 	driverBuildMu.Lock()
 	defer driverBuildMu.Unlock()
 	src := filepath.Join(dir, "src")
@@ -132,7 +132,10 @@ func buildDriverMain(ctx context.Context, repo, commit, dir, main string) (strin
 	binary := filepath.Join(dir, "baselinedriver")
 	build := exec.CommandContext(ctx, "go", "build", "-o", binary, "./"+strings.TrimPrefix(driverPath, "packages/envoy/"))
 	build.Dir = filepath.Join(src, "packages", "envoy")
-	build.Env = append(build.Environ(), "GOTOOLCHAIN=auto", "GOWORK=off")
+	if toolchain == "" {
+		toolchain = "auto"
+	}
+	build.Env = append(build.Environ(), "GOTOOLCHAIN="+toolchain, "GOWORK=off")
 	if out, err := build.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("go build of the driver of %s: %w\n%s", commit, err, out)
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,28 +27,40 @@ import (
 // stay for the next unit. After each unit it waits as long as the unit took, so it holds at most
 // half of one connection, as the comment lists' warm-up does. It stores nothing while the storage
 // identity is empty or the triggers are not this build's, says so once, and then runs a unit only
-// at a wake or after keptCountRetry.
+// at a wake or after keptCountRetry. Every transaction it opens begins with keptCountBegin, so none
+// holds a migration's concurrent index build, which waits for every older snapshot, for long: a
+// unit its bounds end rolls back, the pending rows and marks it read stay for a later unit, and a
+// batch of asks to fill, taken off the list before its unit began, waits for the next read of that
+// list. From the first unit a bound ends, each unit counts one ask (countBatchSize), and a recount
+// that cannot count its one ask within the bounds leaves it marked and goes on with the marked asks
+// after it (recountAfter), so an ask that cannot be counted within the bounds holds back no other.
 type KeptCounts struct {
 	Pool         *store.Pool
 	Clock        clock.Clock
 	BeforeCommit func(asks []string)
 
-	manifest                 string
-	fill                     []string
-	fillAfter                time.Time
-	warned                   bool
-	unstored                 bool
-	countTransactionSettings string
-	singleCount              bool
-	recountAfter             string
+	manifest     string
+	fill         []string
+	fillAfter    time.Time
+	warned       bool
+	unstored     bool
+	singleCount  bool
+	recountAfter string
 }
 
 const (
-	keptCountBatch    = 10
-	keptCountFillList = 1000
-	keptCountRoll     = 10 * time.Minute
-	keptCountRetry    = 5 * time.Second
+	keptCountBatch            = 10
+	keptCountFillList         = 1000
+	keptCountRoll             = 10 * time.Minute
+	keptCountRetry            = 5 * time.Second
+	keptCountStatementBound   = 3500 * time.Millisecond
+	keptCountTransactionBound = 4500 * time.Millisecond
 )
+
+var keptCountBegin = `begin isolation level repeatable read; set local transaction_timeout = 0; ` +
+	`set local transaction_timeout = ` + strconv.FormatInt(keptCountTransactionBound.Milliseconds(), 10) + `; ` +
+	`set local statement_timeout = ` + strconv.FormatInt(keptCountStatementBound.Milliseconds(), 10) + `; ` +
+	`set local dispatch.backlink_counts_worker = on`
 
 var errUnstored = errors.New("the kept backlink counts' storage identity is empty or its triggers are not this build's")
 
@@ -67,10 +80,11 @@ func (w *KeptCounts) trustedStorage(ctx context.Context, q store.Queryer) (strin
 }
 
 // Run runs the worker until ctx ends: a unit at once, then the next one when the last has waited
-// as long as it took; once no unit has work it waits for wake, which the marking triggers' channel
-// (KeptCountsChannel) signals at each writer's commit and after each LISTEN of the process's hub,
-// or for the next read of what is left to fill, or, after a unit that stored nothing because the
-// storage was not trusted, for keptCountRetry.
+// as long as it took, or, after a unit that failed, keptCountRetry where that is longer; once no
+// unit has work it waits for wake, which the marking triggers' channel (KeptCountsChannel) signals
+// at each writer's commit and after each LISTEN of the process's hub, or for the next read of what
+// is left to fill, or, after a unit that stored nothing because the storage was not trusted, for
+// keptCountRetry.
 func (w *KeptCounts) Run(ctx context.Context, wake <-chan struct{}) {
 	clk := w.clock()
 	for ctx.Err() == nil {
@@ -150,30 +164,12 @@ func (w *KeptCounts) clock() clock.Clock {
 	return w.Clock
 }
 
-const keptCountWorkerSetting = `set local dispatch.backlink_counts_worker = 'on'`
-
 func (w *KeptCounts) begin(ctx context.Context) (pgx.Tx, error) {
-	settings := keptCountWorkerSetting + `; set local transaction_timeout = '60s'`
-	if w.countTransactionSettings != "" {
-		settings = w.countTransactionSettings
-	}
-	return w.beginWithSettings(ctx, settings)
-}
-
-func (w *KeptCounts) beginWithSettings(ctx context.Context, settings string) (pgx.Tx, error) {
-	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
-	if err != nil {
-		return nil, err
-	}
-	if _, err := tx.Exec(ctx, settings); err != nil {
-		_ = tx.Rollback(ctx)
-		return nil, err
-	}
-	return tx, nil
+	return w.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: keptCountBegin})
 }
 
 func (w *KeptCounts) expand(ctx context.Context) (bool, error) {
-	tx, err := w.beginWithSettings(ctx, keptCountWorkerSetting)
+	tx, err := w.begin(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -262,25 +258,11 @@ func (w *KeptCounts) fillNext(ctx context.Context) (bool, error) {
 			return false, nil
 		}
 		w.fillAfter = now.Add(keptCountRoll)
-		storage, err := w.trustedStorage(ctx, w.Pool)
+		fill, err := w.readFill(ctx)
 		if err != nil {
 			return false, err
 		}
-		rows, err := w.Pool.Query(ctx, `
-			select a.id::text from asks a
-			where not exists (
-				select 1 from backlink_counts c
-				where c.target_kind = 'ask' and c.target_id = a.id::text and c.storage = $1
-					and (c.definition = $2 or c.counted_at > now() - $3::interval))
-			order by a.created_at desc, a.id
-			limit $4`, storage, keptAskCountDefinition(), keptCountRoll.String(), keptCountFillList)
-		if err != nil {
-			return false, fmt.Errorf("read the asks with no kept backlink count: %w", err)
-		}
-		if w.fill, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
-			return false, fmt.Errorf("read the asks with no kept backlink count: %w", err)
-		}
-		if len(w.fill) == 0 {
+		if w.fill = fill; len(w.fill) == 0 {
 			return false, nil
 		}
 		w.fillAfter = time.Time{}
@@ -334,6 +316,34 @@ func keptCountTimedOut(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && (pgErr.Code == "25P04" ||
 		pgErr.Code == "57014" && strings.Contains(pgErr.Message, "statement timeout"))
+}
+
+func (w *KeptCounts) readFill(ctx context.Context) ([]string, error) {
+	tx, err := w.begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	storage, err := w.trustedStorage(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `
+		select a.id::text from asks a
+		where not exists (
+			select 1 from backlink_counts c
+			where c.target_kind = 'ask' and c.target_id = a.id::text and c.storage = $1
+				and (c.definition = $2 or c.counted_at > now() - $3::interval))
+		order by a.created_at desc, a.id
+		limit $4`, storage, keptAskCountDefinition(), keptCountRoll.String(), keptCountFillList)
+	if err != nil {
+		return nil, fmt.Errorf("read the asks with no kept backlink count: %w", err)
+	}
+	fill, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the asks with no kept backlink count: %w", err)
+	}
+	return fill, nil
 }
 
 func (w *KeptCounts) count(ctx context.Context, tx pgx.Tx, asks []string) error {
@@ -417,7 +427,8 @@ var keptCountKeysSQL = func() string {
 			case r.from_kind when 'artifact' then (select a.ref_key from artifacts a where a.id::text = r.from_id) else r.from_id end
 			from targets t join refs r on r.to_kind = t.to_kind and r.to_id = t.to_id`,
 		`select 'block', b.from_node from targets t join block_refs b on b.to_kind = t.to_kind and b.to_id = t.to_id`,
-		`select 'block', g.from_id from targets t join graph_tuples g on g.to_kind = t.to_kind and g.to_id = t.to_id and g.from_kind = 'block'`,
+		`select 'block', g.from_id from targets t join graph_tuples g on g.to_kind = t.to_kind and g.to_id = t.to_id
+			and g.from_kind = 'block' collate "C" and g.to_kind <> 'value'`,
 	}
 	for _, kind := range itemKinds {
 		tables, _ := kind.tables()
@@ -431,11 +442,13 @@ var keptCountKeysSQL = func() string {
 		), sources (kind, id) as (
 			` + strings.Join(sources, "\n\t\t\tunion all\n\t\t\t") + `
 		)
-		select distinct keyed.key from (
+		select distinct keyed.key from sources s
+		cross join lateral (
 			select case when n.kind = any($2) then 'c' || (` + graphstore.CredentialKeySQL("n.made_by") + `)::text
 				else 'a' || (` + graphstore.AuthorKeySQL("n.made_by") + `)::text end as key
-			from sources s join graph_nodes n on n.kind = s.kind and n.id = s.id
-			where n.visibility = '` + graphstore.VisibilityAuthor + `'
+			from graph_nodes n
+			where n.kind = s.kind and n.id = s.id and n.visibility = '` + graphstore.VisibilityAuthor + `'
+			offset 0
 		) keyed
 		where keyed.key is not null
 		order by 1`

@@ -598,10 +598,10 @@ func windowReviewer(login string) string {
 }
 
 // ReadWindow answers every open pull_request_heads row of repo whose base_ref is the default
-// branch, whose facts' stack_base_ref is, or whose stack is not known at its head and base, and
-// that has an approval a writers-only read returned (pull_request_reviews.write_access), is queued,
-// has its reviews unread, an approval no writers-only read has returned among the reasons, or has
-// a queue place no read has answered (windowSubject);
+// branch, whose facts' stack_base_ref is, or whose stack is not read now (windowMayLandOnDefault),
+// and that has an approval a writers-only read returned (pull_request_reviews.write_access), is
+// queued, has its reviews unread, an approval no writers-only read has returned among the reasons,
+// or has a queue place no read has answered (windowSubject);
 // and every open row a chain from one of those reaches by head_ref, up to the default branch. A
 // chain steps onto one pull request for each head branch, the one windowLayers chooses, which each
 // answer marks SelectedLayer: never a fork's, since a fork's branch of the same name is no layer.
@@ -716,21 +716,22 @@ func windowSubject(p WindowPullRequest, repository *WindowRepository, check merg
 	if !approved && !reviewsUnread && !queueUnread && (p.Facts == nil || !p.Facts.Queued) && !windowCheckEvidence(p, repository, check) {
 		return false
 	}
-	if repository == nil || p.Head.BaseRef == repository.DefaultBranch {
-		return true
-	}
-	known := p.Facts != nil && p.Facts.StackHead == p.Head.HeadSHA && p.Facts.StackBase == p.Head.BaseRef
-	return !known || (p.Facts.StackBaseRef != nil && *p.Facts.StackBaseRef == repository.DefaultBranch)
+	return windowMayLandOnDefault(p, repository)
 }
 
 func windowEverySubject(p WindowPullRequest, repository *WindowRepository) bool {
 	if p.Facts != nil && p.Facts.Draft != nil && *p.Facts.Draft {
 		return false
 	}
+	return windowMayLandOnDefault(p, repository)
+}
+
+func windowMayLandOnDefault(p WindowPullRequest, repository *WindowRepository) bool {
 	if repository == nil || p.Head.BaseRef == repository.DefaultBranch {
 		return true
 	}
-	known := p.Facts != nil && p.Facts.StackHead == p.Head.HeadSHA && p.Facts.StackBase == p.Head.BaseRef
+	known := p.Facts != nil && p.Facts.StackHead == p.Head.HeadSHA && p.Facts.StackBase == p.Head.BaseRef &&
+		!slices.Contains(p.Facts.Unread, mergewindow.UnreadStack)
 	return !known || (p.Facts.StackBaseRef != nil && *p.Facts.StackBaseRef == repository.DefaultBranch)
 }
 

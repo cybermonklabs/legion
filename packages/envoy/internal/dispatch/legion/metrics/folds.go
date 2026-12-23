@@ -10,7 +10,7 @@ import (
 
 // The series of the six Legion evals before their cut (CutSeries). legion-phase-time's series
 // are its bars' roles: the seven bars' (architect, planner, implementer, tester, reviewer, merger
-// and no_role), and the role of each step of a role the deployment defines that a finished issue
+// and no_role), and the role of each step of a role the issue's plan defines that a finished issue
 // worked (barsOf). legion-idle-time's are the six roles, and legion-splitting's filings
 // FilingSeries.
 const (
@@ -133,7 +133,7 @@ func WorkTimeDay(day time.Time, finished []IssueFacts) []measures.DayPart {
 // sample, zero where no hour of the issue fell on it, so each bar's median is over the same
 // issues (metric 2); the bar's five segments, summed over the issues that hold hours on it, and
 // how many those are (CountIssues) are its counts. The bars of a cut are the seven and one for
-// each role the deployment defines whose step an issue of the cut worked (stepRolesIn, barsOf),
+// each role an issue's plan defines whose step an issue of the cut worked (stepRolesIn, barsOf),
 // so an issue of the cut that worked no step of that role is a zero on its bar too. A day on
 // which no issue of the cut worked such a step builds no part of the role's bar, and the fold
 // counts that day's issues on it as zeros (FoldPhaseTime).
@@ -381,7 +381,7 @@ type PhaseTimeFold struct {
 
 // FoldPhaseTime is legion-phase-time over parts, cut by cut
 // (computed:legion/metrics.FoldPhaseTime): the bars of metric 2, the seven (bars) and one for each
-// role the deployment defines whose bar a part of the cut is of (stepBarsIn, barsOf), each with
+// role the issue's plan defines whose bar a part of the cut is of (stepBarsIn, barsOf), each with
 // its segments summed, and the idle share, the bars' rounded idle hours over their rounded hours;
 // nil when parts hold no part of any bar's series in the cut. parts are the eval's own, so every
 // series of the cut that names none of the seven is such a role's bar.

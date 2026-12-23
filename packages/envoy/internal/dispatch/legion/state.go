@@ -157,7 +157,7 @@ const (
 // so the two never spell one of them differently. A daemon below API contract 86 serves
 // `awaiting_merge` and one at 86 or later never does (packages/daemon/internal/api/version.go, 86),
 // so the board and the metrics read PhaseAwaitingMerge in what the sampler observed of such an
-// earlier daemon. PhaseStep is the phase of a step whose role the deployment defines, of any type
+// earlier daemon. PhaseStep is the phase of a step whose role the issue's plan defines, of any type
 // its settings name, whose role the daemon reports as the issue's `stepRole`. PhaseAwaitingChildren
 // is a parent that an open Dispatch child of it holds (dispatch://INFRA-3320, R11): no worker of it
 // works, and it keeps no slot. PhaseVerifying is a merged issue whose close waits for the checks of

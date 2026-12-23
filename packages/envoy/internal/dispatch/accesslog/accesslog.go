@@ -139,6 +139,7 @@ type recorder struct {
 	kind                  string
 	id                    string
 	credential            string
+	logID                 string
 	messageID             string
 	envoyEnvelopeID       string
 	envoyStoredAt         time.Time
@@ -587,6 +588,21 @@ func RouteOf(ctx context.Context) string {
 		return ""
 	}
 	return rec.route
+}
+
+// LogID names the request on internal diagnostic lines. It is assigned only when the
+// request needs it, and is shared by its concurrent reads.
+func LogID(ctx context.Context) string {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return ""
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if rec.logID == "" {
+		rec.logID = uuid.NewString()
+	}
+	return rec.logID
 }
 
 // MarkedClosedByClient reports whether ctx's request was marked closed by its client
@@ -1088,6 +1104,7 @@ const (
 func (rec *recorder) write(r *http.Request, address string, elapsed time.Duration, returned time.Time, aborted bool) {
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
+	logID := rec.logID
 	searchKey, searchShape, searchFallback, readShape := rec.searchKey, rec.searchShape, rec.searchFallback, rec.readShape
 	messageID := rec.messageID
 	envelopeID, storedAt, elapsedMs := rec.envoyEnvelopeID, rec.envoyStoredAt, rec.pluginReceiptAcceptMS
@@ -1167,6 +1184,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	if rec.browserTimingID != "" && kind == KindUser && !aborted && !rec.closedByClient && rec.request.Err() == nil {
 		attrs = append(attrs, fieldRequestID, rec.browserTimingID)
+	}
+	if logID != "" {
+		attrs = append(attrs, "log_id", logID)
 	}
 	if kind == KindUser && status == http.StatusCreated && !aborted {
 		if uploadArtifactID != "" {

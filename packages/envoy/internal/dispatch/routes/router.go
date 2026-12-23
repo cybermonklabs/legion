@@ -105,6 +105,8 @@ type AppContextOptions struct {
 	Store                        *store.Store
 	AgentTokens                  *auth.SharedAgentTokens
 	CIStamps                     api.CIStamps
+	Admins                       []string
+	AccessAccounts               []api.ServiceSubject
 	NewIssueLabel                string
 	NewIssueSession              string
 	SpecForm                     *api.SpecForm
@@ -127,6 +129,7 @@ type AppContextOptions struct {
 	ResolveWriteDestinations     api.WriteDestinationResolver
 	App                          *auth.AppConfig
 	GitHubAPIBase                string
+	ResultsGitHubTokenSource     githubapp.RepositoryTokenSource
 	OIDC                         api.ServiceTokenVerifier
 	GitHubRate                   *githubrate.Counter
 	BrokerTokens                 *ciphertoken.Verifier
@@ -152,6 +155,7 @@ type AppContextOptions struct {
 	DefineBound                  time.Duration
 	GoingFrozenSearch            *api.GoingFrozenSearch
 	GoingRunEvents               *api.GoingRunEventSignal
+	Decider                      *api.Decider
 	HorizonStallAfter            time.Duration
 	HorizonWarnEvery             time.Duration
 	ListenerRosterUncached       bool
@@ -217,6 +221,8 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		IdentityCache:            opts.IdentityCache,
 		AgentTokens:              opts.AgentTokens,
 		CIStamps:                 opts.CIStamps,
+		Admins:                   opts.Admins,
+		AccessAccounts:           opts.AccessAccounts,
 		NewIssueLabel:            opts.NewIssueLabel,
 		NewIssueSession:          opts.NewIssueSession,
 		SpecForm:                 opts.SpecForm,
@@ -233,6 +239,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Embedder:                 opts.Embedder,
 		Answerer:                 opts.Answerer,
 		AnswerModel:              opts.AnswerModel,
+		Decider:                  opts.Decider,
 		RewriteDefine:            opts.RewriteDefine,
 		TestModels:               opts.TestModels,
 		Events:                   opts.Events,
@@ -242,6 +249,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		ConflictWorker:           opts.ConflictWorker,
 		App:                      opts.App,
 		GitHubAPIBase:            opts.GitHubAPIBase,
+		ResultsGitHubTokenSource: opts.ResultsGitHubTokenSource,
 		GitHubTokenKeys:          opts.SigningKey,
 		GitHubOAuth:              githubOAuth,
 		GitHubRate:               opts.GitHubRate,

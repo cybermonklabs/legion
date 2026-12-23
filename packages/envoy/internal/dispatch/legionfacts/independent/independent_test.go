@@ -110,7 +110,7 @@ func TestEveryFactEqualsTheIndependentReadingOfTheRequirement(t *testing.T) {
 		}
 	}
 	if returned == 0 {
-		t.Errorf("no issue of the %d of the tree whose plan has a step of a role the deployment defines holds hours on that role's bar on both sides and was sent back by a run that returned, so the comparison read no rule of such a step",
+		t.Errorf("no issue of the %d of the tree whose plan has a step of a role the issue's plan defines holds hours on that role's bar on both sides and was sent back by a run that returned, so the comparison read no rule of such a step",
 			len(fixture.Checked))
 	}
 	t.Logf("the independent reading covered scope %s over window %s; the computation covered scope %s over window %s",
@@ -308,7 +308,7 @@ func TestTheIndependentReadingFollowsEachPlanRuleAsTheComputationDoes(t *testing
 			c.worked("implementer", 0)
 			c.status("needs_review", 2)
 		}, true, nil},
-		{"a step of a role the deployment defines stands in the plan's line, and the handoff before it starts nothing", 10, func(c *planCase) {
+		{"a step of a role the issue's plan defines stands in the plan's line, and the handoff before it starts nothing", 10, func(c *planCase) {
 			c.ran(1, 0, []string{"implementer", "reviewer", "tester", "writer"})
 			throughEveryStep(c)
 		}, true, nil},

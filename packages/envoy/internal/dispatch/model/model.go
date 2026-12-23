@@ -239,6 +239,13 @@ const (
 // MemberKinds are the stored kinds of a member. MemberNone means there is no member row.
 var MemberKinds = []MemberKind{MemberFull, MemberRestricted}
 
+// Member is one person Dispatch holds, as the member routes answer it (GET /api/v2/members): the
+// email they signed in with and their member kind.
+type Member struct {
+	Email      string `json:"email"`
+	MemberKind string `json:"member_kind" enum:"full,restricted"`
+}
+
 // Viewer is what one caller may see, resolved once a request (access.Resolve). Sees is every
 // project it sees, sorted. Open is a viewer that is not a restricted member: it reads every row
 // that belongs to no project, as every caller did before projects could be private, whatever its
@@ -341,13 +348,16 @@ type ActorOrigin struct {
 }
 
 // AgentToken is the safely displayable metadata for a human-owned agent token. Scopes is the
-// OAuth scopes the token holds, the set its bearer may act within. ExpiresAt is the moment the
-// token stops working: from then on every request with it is refused 401 TOKEN_EXPIRED.
+// OAuth scopes the token holds, the set its bearer may act within, and Projects the projects it
+// lists, sorted and [] for none (access.CredentialCovers says what a list decides). ExpiresAt is
+// the moment the token stops working: from then on every request with it is refused 401
+// TOKEN_EXPIRED.
 type AgentToken struct {
 	ID         string     `json:"id"`
 	Name       string     `json:"name"`
 	Prefix     string     `json:"prefix"`
 	Scopes     []string   `json:"scopes"`
+	Projects   []string   `json:"projects"`
 	CreatedAt  time.Time  `json:"created_at"`
 	LastUsedAt *time.Time `json:"last_used_at"`
 	RevokedAt  *time.Time `json:"revoked_at"`
@@ -488,18 +498,17 @@ var ProjectVisibilities = []string{ProjectPublic, ProjectPrivate}
 
 // ProjectAccess is who may see one project and who changes that: its owner, its visibility, and
 // the people (lowercase emails) and groups its access list names, each list sorted and never
-// null. The access package's writes answer it (access.SetOwner); a later slice adds the route that
-// reads and writes it.
+// null. The access package's writes answer it (access.SetOwner), and GET and PUT
+// /api/v2/projects/{key}/access read and write it.
 type ProjectAccess struct {
-	Project                 string     `json:"project"`
-	Owner                   string     `json:"owner"`
-	Visibility              string     `json:"visibility" enum:"public,private"`
-	People                  []string   `json:"people"`
-	Groups                  []string   `json:"groups"`
-	SlackChannels           []string   `json:"slack_channels"`
-	SlackChannelsChangedAt  *time.Time `json:"slack_channels_changed_at"`
-	NotSignedIn             []string   `json:"not_signed_in"`
-	PrivateBeforeFullSwitch bool       `json:"private_before_full_switch,omitempty"`
+	Project                string     `json:"project"`
+	Owner                  string     `json:"owner"`
+	Visibility             string     `json:"visibility" enum:"public,private"`
+	People                 []string   `json:"people"`
+	Groups                 []string   `json:"groups"`
+	SlackChannels          []string   `json:"slack_channels"`
+	SlackChannelsChangedAt *time.Time `json:"slack_channels_changed_at"`
+	NotSignedIn            []string   `json:"not_signed_in"`
 }
 
 // AccessGroup is a named list of full members that an access list can name: its one owner, the
@@ -523,8 +532,8 @@ type AccessGroupPage struct {
 	Next   string        `json:"next,omitempty"`
 }
 
-// AccessAnswer is the membership answer the secrets broker is to read, which a later slice
-// serves (access.Answer): one project's owner and visibility, the person's member kind
+// AccessAnswer is the membership answer the secrets broker reads (access.Answer, served by GET
+// /api/v1/projects/{key}/membership): one project's owner and visibility, the person's member kind
 // (MemberAnswerFull, MemberAnswerRestricted or MemberAnswerNone), whether the read rule lets that
 // person see the project at a browser, and the project's Slack channels. It names no
 // repositories: GitHub events carry no project, so no reader needs a project's repositories.
@@ -549,12 +558,12 @@ type PrivateProjectChannels struct {
 	SlackChannelsChangedAt *time.Time `json:"slack_channels_changed_at"`
 }
 
-// PersonAnswer is one person's member kind as the membership answer spells it, which a later
-// slice serves (access.PersonAnswer), with Holder as AccessAnswer carries it. AsOf is the database
-// time of the read the answer rests on. Held, whether Dispatch holds the person's personal tokens
-// and broker credentials until they sign in again, and NotHeldUntil, when an answer that is not
-// held stops being served under IAP identity, are left absent by access.PersonAnswer: the later
-// slice that holds a person's credentials sets them.
+// PersonAnswer is one person's member kind as the membership answer spells it (access.PersonAnswer,
+// served by GET /api/v1/access/person), with Holder as AccessAnswer carries it. AsOf is the
+// database time of the read the answer rests on. Held is whether Dispatch holds the person's
+// personal tokens and broker credentials until they sign in again: the route answers false, since
+// this Dispatch holds no person's. NotHeldUntil, when an answer that is not held stops being
+// served under IAP identity, is left absent.
 type PersonAnswer struct {
 	Person       string     `json:"person"`
 	MemberKind   string     `json:"member_kind" enum:"full,restricted,none"`
@@ -1047,19 +1056,19 @@ type SearchCoverageCounts struct {
 }
 
 // DispatchLimits is what GET /api/v1/limits and GET /api/v2/limit-set answer: the bounds the server
-// holds a write to, each read from the constant that enforces it. BlockUnits and AskUnits are
-// UTF-16 code units, as is EventBodyUnits, the longest body an event carries whole; ItemBlocks is
-// the most blocks one body may hold and AskOptions the most options one ask may have;
-// RequestBytes, DocumentBytes and HandoffBytes are UTF-8 bytes.
+// holds a write to, each read from the constant that enforces it. Fields named Units count
+// UTF-16 code units; fields named Bytes count UTF-8 bytes.
 type DispatchLimits struct {
-	BlockUnits     int   `json:"block_units"`
-	ItemBlocks     int   `json:"item_blocks"`
-	AskOptions     int   `json:"ask_options"`
-	AskUnits       int   `json:"ask_units"`
-	EventBodyUnits int   `json:"event_body_units"`
-	RequestBytes   int64 `json:"request_bytes"`
-	DocumentBytes  int   `json:"document_bytes"`
-	HandoffBytes   int   `json:"handoff_bytes"`
+	BlockUnits           int   `json:"block_units"`
+	ItemBlocks           int   `json:"item_blocks"`
+	AskOptions           int   `json:"ask_options"`
+	AskUnits             int   `json:"ask_units"`
+	AskQuestionUnits     int   `json:"ask_question_units" description:"Maximum length in UTF-16 code units of a question submitted to an ask creation endpoint."`
+	ApprovalSummaryUnits int   `json:"approval_summary_units" description:"Maximum length in UTF-16 code units of a summary submitted to an approval request endpoint."`
+	EventBodyUnits       int   `json:"event_body_units"`
+	RequestBytes         int64 `json:"request_bytes"`
+	DocumentBytes        int   `json:"document_bytes"`
+	HandoffBytes         int   `json:"handoff_bytes"`
 }
 
 // DuplicateCandidate is a potential duplicate issue proposed before creation.

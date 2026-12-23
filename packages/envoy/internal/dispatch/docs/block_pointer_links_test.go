@@ -24,12 +24,6 @@ func claimPointing(id, serves, body string) string {
 	return ":::claim{#" + id + " serves=\"" + serves + "\"}\n" + body + "\n:::\n"
 }
 
-// seedPointerAttribute writes the supertag node of typeName, the attribute node of its attrName
-// pointer and the attribute_of tuple that ties them, as migration 20261109051232 seeds the
-// shipped schema's nodes into graph_nodes. The tuple arm of graph_edges reads a pointer's
-// allowed targets from this attribute node (block_pointer_targets), not from the citing row, so
-// a test over a type the shipped schema does not hold - claim - seeds its node here or the arm
-// finds no targets. targets is the types the pointer may name, null for no limit.
 func seedPointerAttribute(t *testing.T, database *store.Store, typeName, attrName string, targets []string) {
 	t.Helper()
 	updatePointerTargets(t, database, typeName, attrName, targets)
@@ -51,11 +45,6 @@ func seedPointerAttribute(t *testing.T, database *store.Store, typeName, attrNam
 	}
 }
 
-// updatePointerTargets writes the attribute node of typeName's attrName pointer with targets,
-// which is what a schema change and its notify-driven reinstall do in a deployment
-// (pmdoc/schemanodes). It is a write of one node, no pass over any document: the tuple arm
-// reads the new targets at once, which is how a change to an attribute's targets reaches every
-// link of that attribute with no reindex of the documents that cite it.
 func updatePointerTargets(t *testing.T, database *store.Store, typeName, attrName string, targets []string) {
 	t.Helper()
 	attributes := map[string]any{"kind": "block[]", "name": attrName, "store_name": attrName, "position": 0}
@@ -75,8 +64,6 @@ func updatePointerTargets(t *testing.T, database *store.Store, typeName, attrNam
 	}
 }
 
-// writeIndexedDocument creates document slug of CORE-1 holding markdown as its version 1, written
-// and indexed in one transaction as an upload of a new document is, and returns its uuid.
 func writeIndexedDocument(t *testing.T, database *store.Store, service *Service, slug, markdown string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -104,12 +91,6 @@ func writeIndexedDocument(t *testing.T, database *store.Store, service *Service,
 		if err != nil {
 			return err
 		}
-		// The caller of IndexDocumentReferences appends the pass's tuples under the event that
-		// caused the write, as the version-write and reconciliation paths do (block_index.go's
-		// Caused). This helper writes no event, so the tuples carry the store's sentinel, which
-		// is what a version no event recorded leaves. Without this the rows and their nodes are
-		// written but the tuples are not, and the graph_edges tuple arm, which answers every row
-		// that names its node, would answer nothing for this document.
 		return causeInWritePhase(ctx, tx, write, graphstore.NoEvent)
 	}); err != nil {
 		t.Fatalf("write document %s: %v", slug, err)
@@ -117,8 +98,6 @@ func writeIndexedDocument(t *testing.T, database *store.Store, service *Service,
 	return id
 }
 
-// editIndexedDocument applies ops to the document and writes the version they leave, as an agent's
-// edit is.
 func editIndexedDocument(t *testing.T, service *Service, artifactID string, ops ...model.EditOp) {
 	t.Helper()
 	if err := joinedWrite(service, func(ctx context.Context) error {
@@ -135,8 +114,6 @@ func editIndexedDocument(t *testing.T, service *Service, artifactID string, ops 
 	}
 }
 
-// requireLinksTo fails unless the graph lists exactly want ("<kind> <source node id>") pointing at
-// the block node nodeID.
 func requireLinksTo(t *testing.T, database *store.Store, stage, nodeID string, want ...string) {
 	t.Helper()
 	edges, err := refs.Edges(context.Background(), database.Pool, model.Actor{}, refs.Query{Direction: "in", Kind: "block", ID: nodeID})
@@ -154,7 +131,6 @@ func requireLinksTo(t *testing.T, database *store.Store, stage, nodeID string, w
 	}
 }
 
-// pointerRow is one block_refs row, every column a test compares.
 type pointerRow struct {
 	BlockID, Kind, ToKind, ToID string
 	ToTypes                     []string
@@ -183,13 +159,6 @@ func pointerRowsOf(t *testing.T, database *store.Store, artifactID string) []poi
 	return found
 }
 
-// requirePublishedByTheReconciliation fails unless again, the document's block_refs after the
-// reconciliation, holds written, the rows its version write stored, in every column but
-// source_seq, and every row of again has as its source_seq the one references.published event
-// the reconciliation appended for the document. The version write records no event, so every row
-// it stores has no source_seq. The reconciliation publishes those rows at the one event it
-// appends and keeps each row's created_version and created_at. after is the newest event before
-// the reconciliation, and version the version it indexed.
 func requirePublishedByTheReconciliation(t *testing.T, database *store.Store, artifactID string, version int, after int64, written, again []pointerRow) {
 	t.Helper()
 	for _, row := range written {
@@ -273,8 +242,6 @@ func TestATargetsChangeReachesStoredPointersAtOnce(t *testing.T) {
 	editIndexedDocument(t, service, target, model.EditOp{Op: "retype", Block: "r1", Type: "callout"})
 	requireLinksTo(t, database, "r1 retyped to a callout", "CORE-1/target#r1")
 
-	// The attribute now allows callouts. The tuple arm reads this off the attribute node, so the
-	// edge at r1 - a callout - is listed again at once, with no re-index of checks.md.
 	updatePointerTargets(t, database, "claim", "serves", []string{"requirement", "callout"})
 	requireLinksTo(t, database, "serves now allowing callouts, checks.md not re-indexed", "CORE-1/target#r1", "serves CORE-1/checks#c1")
 
@@ -298,9 +265,6 @@ func TestATargetsChangeReachesStoredPointersAtOnce(t *testing.T) {
 	requireLinksTo(t, database, "the attribute gone", "CORE-1/target#r1", "serves CORE-1/checks#c1")
 }
 
-// stateAttributeOf appends an attribute_of tuple from typeName's attrName attribute to its
-// supertag, asserting or retracting it, as a schema change that adds or removes the attribute from
-// the type does.
 func stateAttributeOf(t *testing.T, database *store.Store, typeName, attrName string, asserted bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -320,9 +284,6 @@ func stateAttributeOf(t *testing.T, database *store.Store, typeName, attrName st
 	}
 }
 
-// requirePointerTargets fails unless block_pointer_targets answers want for the pointer attribute
-// of the block at nodeID: the targets graph_edges' tuple arm holds that block's links to, nil for
-// no limit.
 func requirePointerTargets(t *testing.T, database *store.Store, stage, nodeID, attribute string, want []string) {
 	t.Helper()
 	var targets []string
@@ -444,10 +405,8 @@ func TestARepeatedBlockIDWritesPointersOnlyFromItsNode(t *testing.T) {
 	for _, test := range []struct {
 		name     string
 		markdown string
-		// repeat gives the later block the earlier one's id, and returns that id.
-		repeat func(t *testing.T, service *Service, checks string, tree *pmdoc.Node) string
-		// want is the stored rows, each "<kind> <block id> <to id>", given the repeated id.
-		want func(id string) []string
+		repeat   func(t *testing.T, service *Service, checks string, tree *pmdoc.Node) string
+		want     func(id string) []string
 	}{
 		{
 			name:     "a paragraph, then a claim",
@@ -472,8 +431,6 @@ func TestARepeatedBlockIDWritesPointersOnlyFromItsNode(t *testing.T) {
 			name:     "a list item, then a claim",
 			markdown: "- An item.\n\n" + claimPointing("c1", r1, "It holds."),
 			repeat: func(t *testing.T, service *Service, checks string, tree *pmdoc.Node) string {
-				// The list item's id is not written in markdown, so the claim's value changes too,
-				// which the version must write.
 				tree.Children[0].Children[0].Attrs.BlockID = pmdoc.Some("c1")
 				tree.Children[1].Attrs.Block["serves"] = []string{r2}
 				return "c1"

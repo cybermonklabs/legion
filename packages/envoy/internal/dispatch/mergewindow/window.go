@@ -471,13 +471,13 @@ func (w *window) inFlight(i int) bool {
 }
 
 func (w *window) unread(i int) bool {
-	switch w.priority[i] {
-	case rankExcluded:
+	p := w.prs[i]
+	switch {
+	case w.priority[i] == rankExcluded, !w.mayLandOnDefault(i) && !QueuePlaceUnread(p):
 		return false
-	case rankCarryUnread:
+	case w.priority[i] == rankCarryUnread:
 		return true
 	}
-	p := w.prs[i]
 	maybe := p.Queued || w.approvalEvidence(p) || QueuePlaceUnread(p)
 	return maybe && (w.readiness[i].Unread != "" ||
 		w.readiness[i].Ready && (!w.trunkKnown[i] || w.trunk[i] == w.s.DefaultBranch && w.stackUnread(i))) || w.botUnread(i) != ""
@@ -700,15 +700,17 @@ func (f *facts) merge(g facts) {
 
 func (w *window) unreadFact(q int) (string, string) {
 	p := w.prs[q]
-	switch {
-	case w.priority[q] == rankCarryUnread:
-		return w.carryFact(q), ""
-	case w.unread(q) && w.readiness[q].Unread != "":
-		return w.readiness[q].Unread, w.readiness[q].Cause
-	case w.botUnread(q) != "":
-		return w.botUnread(q), ""
-	case w.unread(q) || !QueuePlaceUnread(p):
-		return fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack]
+	if w.mayLandOnDefault(q) {
+		switch {
+		case w.priority[q] == rankCarryUnread:
+			return w.carryFact(q), ""
+		case w.unread(q) && w.readiness[q].Unread != "":
+			return w.readiness[q].Unread, w.readiness[q].Cause
+		case w.botUnread(q) != "":
+			return w.botUnread(q), ""
+		case w.unread(q) || !QueuePlaceUnread(p):
+			return fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack]
+		}
 	}
 	return fmt.Sprintf("the queue of #%d", p.Number), p.UnreadCauses[UnreadQueue]
 }

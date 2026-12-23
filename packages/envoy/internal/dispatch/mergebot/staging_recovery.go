@@ -13,6 +13,8 @@ type Recovery struct {
 	Works   []string
 }
 
+func aggregateFailureJob(name string) bool { return name == CIOKCheck }
+
 func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 	restart, setup, test := false, false, false
 	var setupWorks []string
@@ -30,7 +32,7 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 		if class == cievidence.ClassCancelled || lostStagingRunner(job) {
 			restart = true
 		}
-		if job.Name == CIOKCheck {
+		if aggregateFailureJob(job.Name) {
 			if cievidence.Conclusion(job.Conclusion).IsExactFailure() && failedInSetupOnly(failures, job.CheckRunID) {
 				setup = true
 				setupWorks = append(setupWorks, job.Name)
@@ -63,7 +65,7 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 			continue
 		}
 		if cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled || lostStagingRunner(job) ||
-			(cievidence.Conclusion(job.Conclusion).IsExactFailure() && job.Name != CIOKCheck) {
+			(cievidence.Conclusion(job.Conclusion).IsExactFailure() && !aggregateFailureJob(job.Name)) {
 			works = append(works, job.Name)
 		}
 	}
@@ -129,12 +131,28 @@ var stagingSetupSteps = [...]string{
 	"Warn that this leg's evidence was not kept",
 }
 
-// StagingSetupStep recognizes only the infrastructure steps recovery owns. GitHub lists the
-// cleanup half of a step, an action's post hook, as "Post <step>": it is setup where its step is.
+var oneJobStagingSetupSteps = [...]string{
+	"Set up job",
+	"Complete job",
+	"Run actions/checkout",
+	"Run ./.github/actions/setup-bazel",
+	"Run actions/upload-artifact",
+}
+
+// StagingSetupStep recognizes infrastructure steps of the split CI workflow.
 func StagingSetupStep(name string) bool {
+	return slices.Contains(stagingSetupSteps[:], stagingStepName(name))
+}
+
+// OneJobStagingSetupStep recognizes infrastructure steps of the one-job CI workflow.
+func OneJobStagingSetupStep(name string) bool {
+	return slices.Contains(oneJobStagingSetupSteps[:], stagingStepName(name))
+}
+
+func stagingStepName(name string) string {
 	name = strings.TrimPrefix(name, "Post ")
 	if strings.HasPrefix(name, "Run ") {
 		name, _, _ = strings.Cut(name, "@")
 	}
-	return slices.Contains(stagingSetupSteps[:], name)
+	return name
 }

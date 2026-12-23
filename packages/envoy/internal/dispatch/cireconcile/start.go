@@ -286,7 +286,7 @@ func (r *Reconciler) askRollups(ctx context.Context, asked []rollupHead, c *coun
 			if r.cutShort(ctx, c) {
 				return
 			}
-			if at := r.limited(ctx, scopes(group.scope)...); at != nil {
+			if at := r.queryLimited(ctx, scopes(group.scope)...); at != nil {
 				read.fail(at.endedThe(rollupsRead))
 				return
 			}

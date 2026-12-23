@@ -52,8 +52,6 @@ func TestRepeatedAwarenessFloodsDoNotGrowARoomsAwarenessWithoutLimit(t *testing.
 		t.Errorf("after %d frames of %d invented awareness clients, task A's room tracks %d client entries, want at most %d: each frame grows the room by its clients until a purge two expiries later",
 			frames, perFrame, onA, bound)
 	}
-	// What task B takes in arrives through room sync: read its room until it passes the bound or
-	// the relay has had three seconds, sixty coalescing windows, to land.
 	var onB int
 	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
 		onB, err = pair.taskB.heldAwarenessClients(pair.artifactID)

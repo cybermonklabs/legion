@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -398,6 +399,55 @@ func TestARollupQueryThatFailsLeavesTheFirstPassInTheStartOrderAndDropsNoHead(t 
 				t.Errorf("the rollups line's error is %q, want it to name GitHub's rate limit", text)
 			case row.names != "" && !strings.Contains(text, row.names):
 				t.Errorf("the rollups line's error is %q, want it to name %s", text, row.names)
+			}
+		})
+	}
+}
+
+func TestARESTPrimaryLimitLeavesTheRollupQueryGoing(t *testing.T) {
+	t.Parallel()
+	noCI, completed, uncarried := head(411), head(412), head(413)
+	for _, row := range []struct {
+		name    string
+		record  func(*ratelimit.Store, context.Context, string, time.Duration) error
+		rollups rollupCounts
+	}{{
+		name:    "a REST primary limit",
+		record:  (*ratelimit.Store).RecordRESTPrimary,
+		rollups: rollupCounts{heads: 3, queries: 1, concluded: 2, none: 1},
+	}, {
+		name:    "a limit of another kind",
+		record:  (*ratelimit.Store).Record,
+		rollups: rollupCounts{heads: 3, unread: 3},
+	}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, verdictAppID)
+			h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+			h.staleHead(uncarried, longAgo, h.runningRecord())
+			h.seedHead(gitHubRepository, completed.number, completed.sha, "open", longAgo.Add(time.Hour))
+			h.seedHead(gitHubRepository, noCI.number, noCI.sha, "open", longAgo.Add(2*time.Hour))
+			h.github.setCheckRuns(gitHubRepository, completed.sha,
+				atHead(gitHubRepository, completed.sha, checkRun(2, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")))
+			scope := githubapp.InstallationScope(h.github.installationID())
+			if err := row.record(h.reconciler.Limits, h.ctx, scope, time.Hour); err != nil {
+				t.Fatalf("record a limit of %s: %v", scope, err)
+			}
+
+			h.pass()
+
+			rollups := startRollups(t, h)
+			wantRollups(t, rollups, row.rollups)
+			if text, _ := rollups["error"].(string); (row.rollups.queries == 0) != strings.Contains(text, "rate limit") {
+				t.Errorf("the rollups line's error is %q; want it to name the installation's rate limit only where the query was held", text)
+			}
+			if queried := len(h.github.sincePath(0, graphQLPath)); queried != row.rollups.queries {
+				t.Errorf("the first pass sent GitHub %d GraphQL queries, want %d", queried, row.rollups.queries)
+			}
+			for _, read := range []fakePull{noCI, completed, uncarried} {
+				if asked := h.github.sincePath(0, runsOf(read)); len(asked) != 0 {
+					t.Errorf("the first pass read the check runs of pull request %d %d times inside the installation's limit, want none", read.number, len(asked))
+				}
 			}
 		})
 	}

@@ -44,13 +44,11 @@ type RemovalEvent struct {
 	At     time.Time
 }
 
-// FailedJob keeps a job's evidence and classification together. A nil TargetsFile
-// is unexplained work; SetupOnly identifies a known setup step with no artifact.
 type FailedJob struct {
-	CheckRunID  int64
-	Name        string
-	TargetsFile []byte
-	SetupOnly   bool
+	CheckRunID int64
+	Name       string
+	Evidence   FailedTargetEvidence
+	SetupOnly  bool
 }
 
 // RunFailures retains one entry per failed job, including unexplained work.
@@ -129,7 +127,6 @@ type Bot struct {
 	Builder       StagingBuilder
 	Tokens        StagingTokens
 	Teller        Teller
-	Flaky         FlakyRecord
 	Writes        LandWrites
 	WindowLease   func(context.Context, func(context.Context) error) (bool, error)
 	TimeoutClock  clock.Timeouts
@@ -177,20 +174,6 @@ type StagingAccess struct {
 // Teller tells the issue why a member left a staging, once per staging and head.
 type Teller interface {
 	Tell(ctx context.Context, left StagingLeft) (told bool, err error)
-}
-
-// FailureContext is the staging's first red run, stored once and kept across retries.
-// StartedAt is GitHub's start of that attempt, or its created_at when no start is given.
-// merge_bot_stagings.first_failure stores it under these exact keys; a renamed field must keep them.
-type FailureContext struct {
-	Run       int64     `json:"Run"`
-	Attempt   int       `json:"Attempt"`
-	StartedAt time.Time `json:"StartedAt"`
-}
-
-// FlakyRecord reads confirmations of flaky targets at complete input keys.
-type FlakyRecord interface {
-	Confirmed(ctx context.Context, repo, target, key string, failureRun int64, failedAt time.Time) (bool, error)
 }
 
 type evaluated struct {

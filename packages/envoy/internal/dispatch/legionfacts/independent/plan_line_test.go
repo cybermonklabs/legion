@@ -16,7 +16,7 @@ func TestAJoinedStepWordIsEachOfItsStepsOnThePlansLine(t *testing.T) {
 			[]string{phaseDesign, phaseImplementing, phaseReviewing, phaseTesting, phaseRetro, phaseMerging}},
 		{"a join of keyed steps", []string{"implementer", "tester:t+reviewer:r", "acceptance:owner"},
 			[]string{phaseDesign, phaseImplementing, phaseTesting, phaseReviewing, phaseAccepting, phaseRetro, phaseMerging}},
-		{"a join of a role of the deployment", []string{"implementer", "tester+prober"},
+		{"a join of a role of the issue's plan", []string{"implementer", "tester+prober"},
 			[]string{phaseDesign, phaseImplementing, phaseTesting, phaseStep, phaseRetro, phaseMerging}},
 		{"a join that holds the merger", []string{"implementer", "tester+merger"}, nil},
 	} {

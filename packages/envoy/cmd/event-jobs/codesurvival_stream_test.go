@@ -67,7 +67,6 @@ func TestPatchStreamReadsEachCommitAsParseDiffReadsItsWholeText(t *testing.T) {
 	if stream.next != "" {
 		t.Fatalf("the stream read commit %s past the last one", stream.next)
 	}
-	// The long lines' hunks hold each line once: four added lines, then two removed.
 	long4, _ := codesurvival.ParseDiff([]byte(commits[5].patch))
 	if len(long4) != 2 || long4[0].Hunks[0].Added != 4 || long4[1].Hunks[0].Removed != 2 {
 		t.Fatalf("the long lines' files are %+v, want four added lines and two removed", long4)
@@ -129,6 +128,7 @@ func TestPatchStreamHoldsNoCommitsPatch(t *testing.T) {
 // file kept the slice its hunks were appended to, eight hunks' room for five; a copy rounded up to
 // the allocator's size, as slices.Clone gives, keeps eighteen hunks' room for seventeen.
 func TestPatchStreamKeepsEachFilesHunksAtTheirSize(t *testing.T) {
+	t.Parallel()
 	const files = 20_000
 	counts := [2]int{5, 17}
 	var log strings.Builder
@@ -161,7 +161,6 @@ func TestPatchStreamKeepsEachFilesHunksAtTheirSize(t *testing.T) {
 	}
 }
 
-// repeatReader reads each part's data its times over, in order, holding each part's data once.
 type repeatReader struct {
 	parts []repeatPart
 	at    int

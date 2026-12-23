@@ -52,6 +52,20 @@ func (tx *failAtTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.R
 	return tx.Tx.QueryRow(ctx, sql, args...)
 }
 
+func (tx *failAtTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	if tx.fails() {
+		return failingBatch{}
+	}
+	return tx.Tx.SendBatch(ctx, batch)
+}
+
+type failingBatch struct{ pgx.BatchResults }
+
+func (failingBatch) Exec() (pgconn.CommandTag, error) { return pgconn.CommandTag{}, errDatabaseGone }
+func (failingBatch) Query() (pgx.Rows, error)         { return nil, errDatabaseGone }
+func (failingBatch) QueryRow() pgx.Row                { return failingRow{} }
+func (failingBatch) Close() error                     { return errDatabaseGone }
+
 const (
 	hiddenLocal  = "zq.hidden.person"
 	hiddenDomain = "zq-secret.example"
@@ -146,6 +160,18 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 		{"store.RecordMachineLoginRevocation", func(tx pgx.Tx) error { return store.RecordMachineLoginRevocation(ctx, tx, hiddenEmail) }},
 		{"store.HoldMachineLoginApprovals", func(tx pgx.Tx) error {
 			_, err := store.HoldMachineLoginApprovals(ctx, tx, hiddenEmail)
+			return err
+		}},
+		{"ListMembers", func(tx pgx.Tx) error { _, _, err := ListMembers(ctx, tx, 10, 0); return err }},
+		{"SetMemberKind to restricted", func(tx pgx.Tx) error {
+			_, err := SetMemberKind(ctx, tx, hiddenEmail, model.MemberRestricted)
+			return err
+		}},
+		{"SetMemberKind to full", func(tx pgx.Tx) error {
+			if _, err := tx.(*failAtTx).Tx.Exec(ctx, `update people set member_kind = 'restricted' where email = $1`, hiddenEmail); err != nil {
+				t.Fatalf("make the person restricted: %v", err)
+			}
+			_, err := SetMemberKind(ctx, tx, hiddenEmail, model.MemberFull)
 			return err
 		}},
 		{"LockForAccessWrite of a removal of the person, a restricted member PRIV lists", func(tx pgx.Tx) error {

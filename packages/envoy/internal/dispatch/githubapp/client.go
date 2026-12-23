@@ -108,11 +108,13 @@ func (c *Client) limitRecordContext(ctx context.Context) (context.Context, conte
 	return c.limitClock.WithTimeout(context.WithoutCancel(ctx), LimitRecordTimeout)
 }
 
-func (c *Client) limitWait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
-	read, cancel := clock.Real().WithTimeout(ctx, LimitRecordTimeout)
+func (c *Client) limitWait(ctx context.Context, scope string, read limitRead) (time.Duration, time.Time, error) {
+	bounded, cancel := clock.Real().WithTimeout(ctx, LimitRecordTimeout)
 	defer cancel()
-	return c.limits.Wait(read, scope)
+	return read(c.limits, bounded, scope)
 }
+
+type limitRead func(Limits, context.Context, string) (time.Duration, time.Time, error)
 
 // ResponseTooLargeError reports a response that did not fit inside a caller's configured limit.
 type ResponseTooLargeError struct {
@@ -259,7 +261,9 @@ func (c *ttlCache[K, V]) forget(key K) {
 // UserScope's and GraphQLUserScope's.
 type Limits interface {
 	Wait(ctx context.Context, scope string) (wait time.Duration, recorded time.Time, err error)
+	SharedWait(ctx context.Context, scope string) (wait time.Duration, recorded time.Time, err error)
 	Record(ctx context.Context, scope string, wait time.Duration) error
+	RecordRESTPrimary(ctx context.Context, scope string, wait time.Duration) error
 	Strike(ctx context.Context, scope string, wait time.Duration) (ratelimit.Limit, error)
 }
 
@@ -432,23 +436,24 @@ func WithRequestDeadline(deadline clock.Deadline) Option {
 	return func(c *Client) { c.requestDeadline = deadline }
 }
 
-// Client calls the GitHub App API as the configured App. A nil *Client is the
-// valid "no app credentials yet" state: every method returns ErrNoAppKey.
+// Client reads GitHub as an App or with externally issued repository installation tokens.
+// A nil client answers ErrNoAppKey.
 type Client struct {
-	app             auth.AppConfig
-	key             *rsa.PrivateKey
-	base            string
-	http            *http.Client
-	now             func() time.Time
-	apiOrigin       *url.URL
-	rest            *github.Client
-	limits          Limits
-	rate            *githubrate.Counter
-	rateApp         string
-	limitClock      clock.Clock
-	appScope        string
-	requestTimeout  time.Duration
-	requestDeadline clock.Deadline
+	app              auth.AppConfig
+	key              *rsa.PrivateKey
+	base             string
+	http             *http.Client
+	now              func() time.Time
+	apiOrigin        *url.URL
+	rest             *github.Client
+	repositoryTokens RepositoryTokenSource
+	limits           Limits
+	rate             *githubrate.Counter
+	rateApp          string
+	limitClock       clock.Clock
+	appScope         string
+	requestTimeout   time.Duration
+	requestDeadline  clock.Deadline
 
 	mu                sync.Mutex
 	tokens            map[int64]cachedToken
@@ -528,14 +533,8 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 	if app.ID > 0 {
 		c.rateApp = strconv.FormatInt(app.ID, 10)
 	}
-	for _, option := range options {
-		option(c)
-	}
-	if c.http == nil {
-		c.http = &http.Client{Transport: ownTransport()}
-	}
-	if err := c.buildREST(); err != nil {
-		return nil, fmt.Errorf("configure GitHub REST client: %w", err)
+	if err := c.configureREST(options); err != nil {
+		return nil, err
 	}
 	nowFunc := func() time.Time { return c.now() }
 	c.repositories = newTTLCache[string, int64](installationsCacheTTL, nowFunc, c.sharedFetchContext)
@@ -543,6 +542,45 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 	c.grants = newTTLCache[int64, map[string]string](installationsCacheTTL, nowFunc, c.sharedFetchContext)
 	c.installationRepos = newTTLCache[int64, []string](installationsCacheTTL, nowFunc, c.sharedFetchContext)
 	return c, nil
+}
+
+// RepositoryTokenSource supplies a live installation token for the named repository and
+// its rate-limit scope. The source decides which repositories it can serve.
+type RepositoryTokenSource func(ctx context.Context, owner, repo string) (token string, installationID int64, expiresAt time.Time, err error)
+
+// NewRepositoryReader builds a client that has no App key and cannot mint or list installations.
+func NewRepositoryReader(base string, source RepositoryTokenSource, options ...Option) (*Client, error) {
+	if source == nil {
+		return nil, errors.New("GitHub repository reader needs an installation token source")
+	}
+	if base == "" {
+		base = defaultBase
+	}
+	c := &Client{
+		base:             strings.TrimSuffix(base, "/"),
+		now:              time.Now,
+		limitClock:       clock.Real(),
+		appScope:         AppScope,
+		installationOf:   map[string]mintedToken{},
+		repositoryTokens: source,
+	}
+	if err := c.configureREST(options); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func (c *Client) configureREST(options []Option) error {
+	for _, option := range options {
+		option(c)
+	}
+	if c.http == nil {
+		c.http = &http.Client{Transport: ownTransport()}
+	}
+	if err := c.buildREST(); err != nil {
+		return fmt.Errorf("configure GitHub REST client: %w", err)
+	}
+	return nil
 }
 
 // NewCancelClient builds the merge-group cancel's client for app with New's base and options, which
@@ -569,6 +607,9 @@ func ownTransport() http.RoundTripper {
 }
 
 func (c *Client) appJWT() (string, error) {
+	if c == nil || c.key == nil {
+		return "", ErrNoAppKey
+	}
 	token, err := githubappjwt.Sign(c.app.ClientID, c.key, c.now())
 	if err == nil {
 		c.rate.RegisterApp(token)
@@ -663,6 +704,9 @@ func (c *Client) installation(ctx context.Context, owner, repo string) (Installa
 }
 
 func (c *Client) installationID(ctx context.Context, owner, repo string) (int64, error) {
+	if c == nil || c.key == nil {
+		return 0, ErrNoAppKey
+	}
 	return readInstallation(ctx, c.repositories, owner+"/"+repo, func(ctx context.Context) (int64, error) {
 		installation, err := c.installation(ctx, owner, repo)
 		return installation.ID, err
@@ -742,7 +786,7 @@ const installationsPerPage = 100
 // (ttlCache.fresh tests presence, not a non-nil slice): an App installed nowhere re-fetches at
 // most once per TTL instead of on every call.
 func (c *Client) ListInstallations(ctx context.Context) ([]Installation, error) {
-	if c == nil {
+	if c == nil || c.key == nil {
 		return nil, ErrNoAppKey
 	}
 	return c.installations.get(ctx, installationsCacheKey, installationListCalls, c.listInstallations)
@@ -833,18 +877,31 @@ func (c *Client) AppIdentity(ctx context.Context) (id int64, slug string, err er
 	return payload.ID, payload.Slug, nil
 }
 
-// RepositoryToken returns an installation token of the installation covering owner/repo. The
-// installation a repository resolves to is remembered for installationsCacheTTL; a token that
-// cannot be minted for it forgets it at once, so an App moved between installations is looked up
-// again within the TTL, or sooner when the old installation is gone.
+// RepositoryToken returns a live installation token for owner/repo. With an App key, it
+// caches the repository's installation and forgets it if the mint fails. A repository reader
+// obtains its token from the configured source instead.
 func (c *Client) RepositoryToken(ctx context.Context, owner, repo string) (string, error) {
+	if c != nil && c.repositoryTokens != nil {
+		token, installation, expiry, err := c.repositoryTokens(ctx, owner, repo)
+		if err != nil {
+			return "", err
+		}
+		if token == "" || installation <= 0 || !expiry.After(c.now()) {
+			return "", errors.New("the repository token source returned no live installation token")
+		}
+		c.mu.Lock()
+		if previous, ok := c.installationOf[token]; !ok || previous.installation != installation || !previous.expires.Equal(expiry) {
+			c.rememberTokenLocked(token, installation, expiry)
+		}
+		c.mu.Unlock()
+		return token, nil
+	}
 	token, _, err := c.RepositoryTokenWithStatuses(ctx, owner, repo)
 	return token, err
 }
 
-// RepositoryTokenWithStatuses is RepositoryToken with whether that token holds Commit statuses
-// at read. Both answers come from the one cache entry: the permissions GitHub named for that
-// token are decoded and kept beside it, so a token is never paired with another mint's grant.
+// RepositoryTokenWithStatuses returns the token the App key minted and whether GitHub
+// granted Commit statuses read on that token. A repository-only reader cannot call it.
 //
 // The installation's permissions are remembered separately and can change while a token lives.
 // The token's own permissions decide whether CI reconcile reads commit statuses. A grant taken
@@ -886,7 +943,7 @@ const installationRepositoriesPerPage = 100
 // search's own cost by the installation count for data that changes on human timescales, not
 // every five minutes.
 func (c *Client) ListInstallationRepositoriesByID(ctx context.Context, installationID int64) ([]string, error) {
-	if c == nil {
+	if c == nil || c.key == nil {
 		return nil, ErrNoAppKey
 	}
 	return c.installationRepos.get(ctx, installationID, installationRepositoriesCalls, func(ctx context.Context) ([]string, error) {
@@ -976,15 +1033,16 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 // permission") -- GraphQL's `search` connection does not share that restriction, which is why
 // delivery/github_prs.go's merged-PR search uses this instead of REST search.
 //
-// It is held by three of the shared rate limits. The token's own installation scope holds it as
-// it holds every REST call made with that token; the installation's GraphQL scope
-// (GraphQLInstallationScope) holds it as that installation's GraphQL budget, and GraphQLScope as
-// the App's, which holds a limit no installation names and a secondary limit any installation's
-// query met, for GitHub's own wait: a query sent while any of them is in
-// force is not sent at all and answers a held *RateLimitError, and an answer GraphQLRateLimit
-// reads as a GraphQL limit -- which the REST classifier cannot see, since GitHub answers one with
-// HTTP 200 as readily as with 403 -- is recorded and returned as that error rather than as an
-// answer. The caller therefore never has to tell a rate-limited 200 from a good one.
+// It is held by three of the shared rate limits. The token's own installation scope holds it with
+// every limit recorded there but a REST call's primary limit, which GitHub counts apart from
+// GraphQL points (Limits.SharedWait); the installation's GraphQL scope (GraphQLInstallationScope)
+// holds it as that installation's GraphQL budget, and GraphQLScope as the App's, which holds a
+// limit no installation names and a secondary limit any installation's query met, for GitHub's own
+// wait: a query sent while any of them is in force is not sent at all and answers a held
+// *RateLimitError, and an answer GraphQLRateLimit reads as a GraphQL limit -- which the REST
+// classifier cannot see, since GitHub answers one with HTTP 200 as readily as with 403 -- is
+// recorded and returned as that error rather than as an answer. The caller therefore never has to
+// tell a rate-limited 200 from a good one.
 //
 // Which scope that limit is recorded under is which of GitHub's two limits it is, and whose token
 // met it (recordGraphQLLimit). The REST transport records a limit under the scope that sent the
@@ -1107,7 +1165,7 @@ func (c *Client) heldGraphQL(ctx context.Context, scopes []string) *RateLimitErr
 		return nil
 	}
 	for _, scope := range slices.Compact(scopes) {
-		wait, recorded, err := c.limitWait(ctx, scope)
+		wait, recorded, err := c.limitWait(ctx, scope, Limits.Wait)
 		switch {
 		case err != nil:
 			slog.Warn("dispatch githubapp: the shared GitHub GraphQL rate limit was not read; the query is sent", "scope", scope, "error", err)
@@ -1169,7 +1227,7 @@ func (c *Client) Token(ctx context.Context, installationID int64) (string, error
 }
 
 func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, error) {
-	if c == nil {
+	if c == nil || c.key == nil {
 		return cachedToken{}, ErrNoAppKey
 	}
 	c.mu.Lock()
@@ -1408,18 +1466,19 @@ func (c *Client) SecondaryUntil(installationID int64) time.Time {
 }
 
 // ReadPastHold is Read for the rate reading (githubrate): GET path with an installation token,
-// sent whatever limit the shared ledger holds the token's installation to. The reading reads an
-// installation's counter, and GitHub names the counter in every answer it gives, a refusal at the
-// limit among them, so a hold would keep the reading from the hour it is most needed for: one in
-// which the installation spent its budget, whose reading before the reset would otherwise be an
-// error with no count. GitHub asks that a client send nothing while limited, and this read does
-// send past a primary limit: one core request of a held installation a pass (two at its first pass
-// and after a 404, when its repository is listed again), and a pass every ten minutes and before
-// each counter reset of every installation, so about 6 + 2N core requests of a held installation
-// an hour from each process reading, N being the App's installations. The reading sends nothing
-// while a secondary limit holds the installation (SecondaryUntil), since GitHub may ban an
-// integration that goes on through one. The REST transport still records and notes any limit
-// GitHub answers, and the body, status and headers are returned as data, as in Read.
+// sent past a REST call's primary limit the shared ledger holds the token's installation to. The
+// reading reads an installation's counter, and GitHub names the counter in its answers,
+// a refusal at the limit among them, so that hold would keep the reading from the hour it is most
+// needed for: one in which the installation spent its budget, whose reading before the reset would
+// otherwise be an error with no count. GitHub asks that a client send nothing while limited, and
+// this read does send past a primary limit: one core request of a held installation a pass (two at
+// its first pass and after a 404, when its repository is listed again), and a pass every ten
+// minutes and before each counter reset of every installation, so about 6 + 2N core requests of a
+// held installation an hour from each process reading, N being the App's installations. The part
+// of a hold that holds every transport (Limits.SharedWait), a secondary limit or one whose kind no
+// reader can tell, holds it as it holds Read, since GitHub may ban an integration that goes on
+// through a secondary limit. The REST transport still records and notes any limit GitHub answers,
+// and the body, status and headers are returned as data, as in Read.
 func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, int, http.Header, error) {
 	if c == nil {
 		return nil, 0, nil, ErrNoAppKey
@@ -1430,7 +1489,7 @@ func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, 
 }
 
 func (c *Client) send(ctx context.Context, scope, target, token string, body []byte, limit int64, times *GraphQLTimes) ([]byte, int, http.Header, error) {
-	if held := c.heldLimit(ctx, scope); held != nil {
+	if held := c.heldLimit(ctx, scope, Limits.SharedWait); held != nil {
 		noteFailure(ctx, held)
 		return nil, 0, nil, held
 	}

@@ -1,14 +1,13 @@
 // The tests of daemon-pane.go's own copies of the daemon, compiled with the program as
 // cmd/daemon-pane's main_test.go inside this checkout's daemon module (goInDaemonModule in
-// daemon-pane.ts, run by rows of daemon-pane.test.ts). They hold the deployment role and production
-// check sentences, step prompt parts, plan guidance and prompt composition to the daemon's own
-// functions. An older checkout lacks those functions, so no row compiles the tests in another
-// checkout: they hold each copy to the daemon of the checkout they belong to.
+// daemon-pane.ts, run by rows of daemon-pane.test.ts). They hold the sentences of an owner's roles
+// and of the production check, plan guidance and prompt composition to the daemon's own functions.
+// An older checkout lacks those functions, so no row compiles the tests in another checkout: they
+// hold each copy to the daemon of the checkout they belong to.
 package main
 
 import (
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -18,24 +17,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// TestTheRigsRestatementsAreTheDaemons holds the sentence that tells an architect the roles of
-// its deployment, for a role that names a model and one that names none, the sentence of its
-// production check, for the rig's check and for none, and the parts of a step of a role of the
-// deployment, to the daemon's own. The rig's check is the key table's default, and this checkout's
-// daemon has the key, so the rig tells every architect the sentence.
+// TestTheRigsRestatementsAreTheDaemons holds the sentence that tells an owner the roles a step of
+// its plan may name and the sentence of its production check, for the rig's check and for none, to
+// the daemon's own. The rig's check is the key table's default, and this checkout's daemon has the
+// key, so the rig tells every architect the sentence.
 func TestTheRigsRestatementsAreTheDaemons(t *testing.T) {
-	roles := []rigRole{{name: "checker", typ: "testing", model: "checker-model"}, {name: "critic", typ: "review"}}
-	defined := []config.Role{
-		{Name: "checker", Type: plan.TypeTesting, Model: "checker-model"},
-		{Name: "critic", Type: plan.TypeReview},
-	}
-	if got, want := deploymentRolesLine(roles), daemon.DeploymentRolesFragment(defined); got != want {
-		t.Errorf("deploymentRolesLine = %q, want the daemon's %q", got, want)
+	if got, want := deploymentRolesLine(), daemon.DeploymentRolesFragment(nil); got != want {
+		t.Errorf("deploymentRolesLine() = %q, want the daemon's %q", got, want)
 	}
 
 	for _, check := range []claim.Role{rigProductionCheck, ""} {
@@ -56,16 +47,6 @@ func TestTheRigsRestatementsAreTheDaemons(t *testing.T) {
 	}
 	if want := "`" + string(rigProductionCheck) + "`"; !slices.Equal(defaults, []string{want}) {
 		t.Errorf("the key table's defaults of production_check = %q, want the rig's %q alone", defaults, want)
-	}
-
-	stateDir := t.TempDir()
-	composer, err := prompts.New(stateDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	promptFile := filepath.Join(t.TempDir(), "checker.md")
-	if got, want := stepPromptPaths(composer, promptFile), composer.ComposeStep(promptFile).RolePromptPaths; !slices.Equal(got, want) {
-		t.Errorf("stepPromptPaths = %q, want the daemon's %q", got, want)
 	}
 }
 
@@ -135,10 +116,11 @@ func TestTheToolRestatesTheDaemonsPlanGuidance(t *testing.T) {
 }
 
 // Each architect's addressing carries the daemon's models fragment for a deployment that lists
-// none, exactly once and immediately after the daemon's sentence of the rig's deployment roles
-// (daemon.DeploymentRolesFragment), which follows daemon.AddressingFragment. The root architect's
-// design-gate fragment follows it, as workerSpawnSpec orders them. Later addressing fragments
-// are independent of the models fragment. A reviewer's addressing carries no models fragment.
+// none, exactly once and immediately after the daemon's sentence of the roles a step of its plan
+// may name (daemon.DeploymentRolesFragment), which follows daemon.AddressingFragment. The root
+// architect's design-gate fragment follows it, as workerSpawnSpec orders them. Later addressing
+// fragments are independent of the models fragment. A reviewer's addressing carries no models
+// fragment.
 func TestTheToolGivesModelsToArchitectsAlone(t *testing.T) {
 	repository, err := ghrepo.Parse("the test's repository", "example/widgets")
 	if err != nil {
@@ -147,11 +129,7 @@ func TestTheToolGivesModelsToArchitectsAlone(t *testing.T) {
 	const defaultBranch = "trunk"
 	models := daemon.ModelsFragment(nil)
 	gate := daemon.DesignGateFragment(config.Gates{}.Steps())
-	defined := make([]config.Role, 0, len(rigRoles))
-	for _, role := range rigRoles {
-		defined = append(defined, config.Role{Name: claim.Role(role.name), Type: plan.Type(role.typ), Model: role.model})
-	}
-	roles := daemon.DeploymentRolesFragment(defined)
+	roles := daemon.DeploymentRolesFragment(nil)
 	for _, launch := range []struct {
 		role claim.Role
 		root bool
@@ -183,7 +161,7 @@ func TestTheToolGivesModelsToArchitectsAlone(t *testing.T) {
 		}
 		prefix := fragment + " " + roles + " " + models
 		if !strings.HasPrefix(addressing, prefix) {
-			t.Errorf("the addressing of the %s on %s is\n%q\nwant the daemon's models fragment immediately after its addressing and the roles of its deployment:\n%q", launch.role, c.Issue, addressing, prefix)
+			t.Errorf("the addressing of the %s on %s is\n%q\nwant the daemon's models fragment immediately after its addressing and the step roles:\n%q", launch.role, c.Issue, addressing, prefix)
 		}
 		if launch.root && strings.Index(addressing, gate) < len(prefix) {
 			t.Errorf("the root architect's addressing lacks the daemon's design-gate fragment after its models fragment:\n%q", addressing)

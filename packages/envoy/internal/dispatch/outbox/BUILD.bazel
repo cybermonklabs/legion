@@ -153,9 +153,9 @@ go_test(
         anchored(ALONE + EXPECTS_REPLY),
     ],  # keep
     data = [
-        "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
         "//packages/contracts:fixtures/dispatch-events/plan-recorded.json",  # keep
         "//packages/contracts:fixtures/dispatch-events/step-recorded.json",  # keep
+        "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
     ],
     deadline = 3600,  # keep
     embed = [":outbox"],

@@ -491,7 +491,7 @@ func TestAppIdentityIsTheIDAndSlugGitHubAnswers(t *testing.T) {
 }
 
 func TestReadPastHoldIsSentWhileTheSharedLimitHoldsAndRecordsTheLimitItMeets(t *testing.T) {
-	limits := &holdingLimits{held: InstallationScope(7)}
+	limits := &holdingLimits{held: InstallationScope(7), restOnly: true}
 	fake, client := startRateGitHub(t, WithLimits(limits))
 	fake.limitedPath = "/repos/acme/web/actions/workflows"
 	ctx := context.Background()
@@ -524,6 +524,15 @@ func TestReadPastHoldIsSentWhileTheSharedLimitHoldsAndRecordsTheLimitItMeets(t *
 	body, status, _, err = client.ReadPastHold(ctx, token, "/rate_limit")
 	if err != nil || status != http.StatusOK || string(body) != `{"state":"open"}` {
 		t.Errorf("ReadPastHold of an answer under the limit = %d %q %v, want GitHub's 200 answer", status, body, err)
+	}
+	limits.restOnly = false
+	sent := len(fake.sent())
+	_, _, _, err = client.ReadPastHold(ctx, token, "/rate_limit")
+	if limited, ok := AsRateLimit(err); !ok || !limited.Held || limited.Scope != InstallationScope(7) {
+		t.Errorf("ReadPastHold while the ledger holds every transport of installation 7: %v, want that hold", err)
+	}
+	if after := fake.sent(); len(after) != sent {
+		t.Errorf("ReadPastHold was sent while the ledger held every transport of installation 7: %v", after[sent:])
 	}
 	if _, _, _, err := (*Client)(nil).ReadPastHold(ctx, token, "/rate_limit"); !errors.Is(err, ErrNoAppKey) {
 		t.Errorf("a nil client's ReadPastHold: %v, want ErrNoAppKey", err)
@@ -594,6 +603,7 @@ func TestReadPastHoldRecordsALimitAfterTheTokensScopeIsPruned(t *testing.T) {
 
 type holdingLimits struct {
 	held     string
+	restOnly bool
 	mu       sync.Mutex
 	recorded []string
 	waits    map[string]time.Duration
@@ -606,6 +616,13 @@ func (l *holdingLimits) Wait(_ context.Context, scope string) (time.Duration, ti
 	return 0, time.Time{}, nil
 }
 
+func (l *holdingLimits) SharedWait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+	if l.restOnly {
+		return 0, time.Time{}, nil
+	}
+	return l.Wait(ctx, scope)
+}
+
 func (l *holdingLimits) Record(_ context.Context, scope string, wait time.Duration) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -615,6 +632,10 @@ func (l *holdingLimits) Record(_ context.Context, scope string, wait time.Durati
 	}
 	l.waits[scope] = wait
 	return nil
+}
+
+func (l *holdingLimits) RecordRESTPrimary(ctx context.Context, scope string, wait time.Duration) error {
+	return l.Record(ctx, scope, wait)
 }
 
 func (l *holdingLimits) Strike(ctx context.Context, scope string, wait time.Duration) (ratelimit.Limit, error) {

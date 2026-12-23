@@ -18,5 +18,10 @@ go_test(
     srcs = ["ratelimit_test.go"],
     embed = [":ratelimit"],
     services = ["postgres"],
-    deps = ["//packages/envoy/internal/dispatch/store/storetest"],
+    deps = [
+        "//packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
 )

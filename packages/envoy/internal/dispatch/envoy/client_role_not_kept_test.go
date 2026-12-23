@@ -21,6 +21,7 @@ func TestSendReadsARoleSendThatKeptNothingByItsCode(t *testing.T) {
 		roleNotKept bool
 	}{
 		{"changed: the 404 with code role_not_kept", `{"code":"role_not_kept","error":"` + reason + `","reason":"unclaimed","claim_revision":0}`, true},
+		{"changed: the 404 with code role_not_kept naming a lapsed holder and its holder_epoch", `{"code":"role_not_kept","error":"` + reason + `","reason":"holder_lapsed","holder":"ses_gone","holder_epoch":1764786000000000,"holder_state":"gone","claim_revision":3,"claim_released":false}`, true},
 		{"preserved: the same 404 with no code", `{"error":"` + reason + `","reason":"unclaimed","claim_revision":0}`, false},
 		{"preserved: a 404 for a session the listener does not know", `{"error":"no live session s1"}`, false},
 	} {

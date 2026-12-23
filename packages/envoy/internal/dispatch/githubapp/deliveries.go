@@ -212,11 +212,16 @@ func RateLimit(status int, header http.Header, body []byte) *RateLimitError {
 }
 
 func rateLimitAt(status int, header http.Header, body []byte, now time.Time) *RateLimitError {
+	limited, _ := classifyLimitAt(status, header, body, now)
+	return limited
+}
+
+func classifyLimitAt(status int, header http.Header, body []byte, now time.Time) (*RateLimitError, githubrate.LimitKind) {
 	kind, wait := githubrate.ClassifyLimit(status, header, body, now)
 	if kind == githubrate.NoLimit {
-		return nil
+		return nil, kind
 	}
-	return &RateLimitError{Status: status, Wait: wait, Body: string(body)}
+	return &RateLimitError{Status: status, Wait: wait, Body: string(body)}, kind
 }
 
 // GraphQLRateLimit reads whether the response asks Dispatch to wait before the next query and

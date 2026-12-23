@@ -311,7 +311,6 @@ type Staging struct {
 	Verdict        StagingVerdict
 	Halves         [][]int
 	ConsumedHalves []int
-	FirstFailure   FailureContext
 	StartedAt      time.Time
 	StartedMode    string
 	EndedAt        time.Time
@@ -345,16 +344,17 @@ type StagingPush struct {
 	SentAt      time.Time
 	CompletedAt time.Time
 	Run         int64
+	HasRetry    bool
 	Retry       []RetryPair
 }
 
-// RetryPair is a failed target confirmed flaky at its complete input key, with its members.
-// merge_bot_staging_pushes.retry stores it under these exact keys; a renamed field must keep them.
+func (p StagingPush) isKeyedRetry() bool {
+	return p.Reason == PushRetry || p.HasRetry
+}
+
 type RetryPair struct {
-	Target    string `json:"Target"`
-	Key       string `json:"Key"`
-	Members   []int  `json:"Members"`
-	PassedRun int64  `json:"PassedRun,omitempty"`
+	Target string `json:"Target"`
+	Key    string `json:"Key"`
 }
 
 // StagingLeft is one member's notice. Unknown notices come from staging members,
@@ -380,17 +380,4 @@ type StagingLeftTold struct {
 	StagingLeft
 	Told      bool
 	CommentID string
-}
-
-// ExecutedTarget is a test target's status and spawns in an executed-target file.
-type ExecutedTarget struct {
-	Label  string
-	Status string
-	Spawns []ExecutedSpawn
-}
-
-// ExecutedSpawn is one TestRunner spawn at its complete input key.
-type ExecutedSpawn struct {
-	Key      string
-	CacheHit bool
 }

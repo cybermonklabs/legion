@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -12,6 +13,8 @@ import (
 	"time"
 
 	"github.com/google/go-github/v93/github"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 func (c *Client) readRepositoryJSON(ctx context.Context, token, path, repoFull string, handled ...int) ([]byte, int, error) {
@@ -141,7 +144,14 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 	if err := json.Unmarshal(body, &comparison); err != nil {
 		return false, fmt.Errorf("decode the comparison of %s/%s %s...%s: %w", owner, repo, branch, sha, ShownErr(err))
 	}
-	return comparison.Status == "behind" || comparison.Status == "identical", nil
+	holds := comparison.Status == "behind" || comparison.Status == "identical"
+	if c.repositoryTokens != nil {
+		if id := accesslog.LogID(ctx); id != "" {
+			slog.InfoContext(ctx, "dispatch: broker-backed GitHub comparison answered",
+				"log_id", id, "repository", owner+"/"+repo, "base", branch, "head", sha, "holds", holds)
+		}
+	}
+	return holds, nil
 }
 
 func compareNotAvailable(body []byte) bool {

@@ -63,7 +63,7 @@ func (w Window) String() string {
 }
 
 // Facts is one issue's five facts, as R1 names them, and the hours on the bar of each role the
-// deployment defines that the issue stood at a step of: such a step and its runs "give that role
+// issue's plan defines that the issue stood at a step of: such a step and its runs "give that role
 // a bar of its own" (dispatch://INFRA-5577's spec, R2), which no column of the hours by phase
 // tells apart, since they share the one `step` column.
 type Facts struct {

@@ -1,2 +1,0 @@
-packages/dispatch/web/src/features/project/
-packages/dispatch/web/src/features/issue-map/

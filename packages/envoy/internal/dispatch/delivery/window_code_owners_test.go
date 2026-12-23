@@ -43,6 +43,7 @@ type codeOwnersGitHub struct {
 	failOnce          map[int][]byte
 	fileTimeoutOnce   int
 	moved             map[int]string
+	changed           map[int]int
 	noCommit          bool
 	slow              func()
 	slowFiles         func(number int)
@@ -236,8 +237,12 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 			if moved, ok := g.moved[number]; ok {
 				head = moved
 			}
+			changed, ok := g.changed[number]
+			if !ok {
+				changed = max(len(g.paged[number]), len(g.files[number]))
+			}
 			mustEncode(t, w, map[string]any{"number": number, "state": "open", "head": map[string]any{"sha": head, "ref": pull["headRefName"]},
-				"base": map[string]any{"ref": pull["baseRefName"]}})
+				"base": map[string]any{"ref": pull["baseRefName"]}, "changed_files": changed})
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
@@ -367,8 +372,11 @@ func TestWindowReconcileReadsTheCodeOwners(t *testing.T) {
 			nil, map[int]bool{7: true, 8: true}, owned},
 		{"a file GitHub answers truncated", &codeOwnersGitHub{codeOwners: map[string]string{".github/CODEOWNERS": "<truncated>"}},
 			nil, map[int]bool{7: true, 8: true}, owned},
-		{"more files than GitHub lists", &codeOwnersGitHub{codeOwners: map[string]string{".github/CODEOWNERS": legion}, files: map[int][]any{7: manyFiles(PullRequestFilesMost), 8: legionFiles()[8]}},
+		{"more files than GitHub lists", &codeOwnersGitHub{codeOwners: map[string]string{".github/CODEOWNERS": legion}, files: map[int][]any{7: manyFiles(PullRequestFilesMost), 8: legionFiles()[8]},
+			changed: map[int]int{7: PullRequestFilesMost + 1}},
 			map[int][]mergewindow.CodeOwnerSet{8: sjawharOwns("AGENTS.md")}, map[int]bool{7: true}, owned},
+		{"exactly as many files as GitHub lists", &codeOwnersGitHub{codeOwners: map[string]string{".github/CODEOWNERS": legion}, files: map[int][]any{7: manyFiles(PullRequestFilesMost), 8: legionFiles()[8]}},
+			map[int][]mergewindow.CodeOwnerSet{8: sjawharOwns("AGENTS.md")}, nil, owned},
 		{"no code owner rule", &codeOwnersGitHub{rules: []any{codeOwnersRule(map[string]any{"required_approving_review_count": 2})}, codeOwners: map[string]string{".github/CODEOWNERS": legion}},
 			nil, nil, mergewindow.ReviewRules{Approvals: 2}},
 		{"two rules, the most approvals and each switch", &codeOwnersGitHub{rules: []any{
@@ -635,6 +643,116 @@ func TestAPassListsThirtyPagesOfFilesOnceForEachHead(t *testing.T) {
 	requireOwners(t, "the pass after #7's push", codeOwnersPass(t, r)[7], owned, sjawharOwns("skills/x/SKILL.md"), false)
 	if listed := pages(); listed != 60 {
 		t.Fatalf("the pass after #7's push listed %d pages of its files, want all 30 again", listed-30)
+	}
+}
+
+func TestAListOfThreeThousandFilesIsWholeOnlyWhereGitHubCountsAsMany(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		listed  []any
+		changed int
+		unread  string
+	}{
+		{"no count", manyFiles(PullRequestFilesMost), 0, ""},
+		{"a smaller count", manyFiles(PullRequestFilesMost), PullRequestFilesMost - 1, ""},
+		{"a larger count", manyFiles(PullRequestFilesMost), PullRequestFilesMost + 1, "GitHub lists 3000 of its 3001 files, the most it lists"},
+		{"one file listed twice", append(manyFiles(PullRequestFilesMost-1), file("generated/0000.txt", "")), PullRequestFilesMost, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"},
+				files: map[int][]any{8: {file("README.md", "")}}, paged: map[int][]any{7: row.listed}, changed: map[int]int{7: row.changed}}
+			r := newCodeOwnersReconcile(t, g)
+			pages := func() int {
+				g.mu.Lock()
+				defer g.mu.Unlock()
+				return g.fileReads[7]
+			}
+			stored := func() (lists, paths int, unread string, failures int) {
+				t.Helper()
+				if err := r.pool.QueryRow(t.Context(), `
+					select count(*), coalesce(max(cardinality(files)), 0), coalesce(max(unread), ''),
+						(select count(*) from merge_window_file_failures where repo = 'acme/widgets' and number = 7)
+					from pull_request_window_files where repo = 'acme/widgets' and number = 7 and head_sha = 'head-7'`).
+					Scan(&lists, &paths, &unread, &failures); err != nil {
+					t.Fatal(err)
+				}
+				return lists, paths, unread, failures
+			}
+			codeOwnersPass(t, r)
+			if row.unread == "" {
+				if lists, _, unread, failures := stored(); lists != 0 || failures != 1 {
+					t.Fatalf("with GitHub's count %d, the pass stored %d lists of #7 (unread %q) and %d failures; want none and one", row.changed, lists, unread, failures)
+				}
+				g.mu.Lock()
+				g.changed[7] = PullRequestFilesMost
+				g.paged[7] = manyFiles(PullRequestFilesMost)
+				g.mu.Unlock()
+				codeOwnersPass(t, r)
+				if lists, paths, unread, _ := stored(); lists != 1 || paths != PullRequestFilesMost || unread != "" || pages() != 60 {
+					t.Fatalf("once GitHub counts 3,000, the pass at the same head stored %d lists of #7, %d paths, unread %q, over %d pages in all; want one whole list of 3000 paths, over 60 pages",
+						lists, paths, unread, pages())
+				}
+				return
+			}
+			codeOwnersPass(t, r)
+			if lists, paths, unread, failures := stored(); lists != 1 || paths != 0 || unread != row.unread || failures != 0 || pages() != 30 {
+				t.Fatalf("over two passes at one head #7's list was stored %d times with %d paths, unread %q, beside %d failures, over %d pages; want once, unread %q, no failure, over 30 pages",
+					lists, paths, unread, failures, pages(), row.unread)
+			}
+		})
+	}
+}
+
+func everyVerdict(t *testing.T, r *WindowReconcile, n int) mergewindow.PullRequestVerdict {
+	t.Helper()
+	s, err := windowAttributor().LoadEveryWindowSnapshot(t.Context(), r.pool, "acme/widgets", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.BotHeadChecks = true
+	for _, head := range mergewindow.Evaluate(s, nil).Heads {
+		for _, p := range head.PullRequests {
+			if p.Number == n {
+				return p
+			}
+		}
+	}
+	t.Fatalf("no verdict for #%d", n)
+	return mergewindow.PullRequestVerdict{}
+}
+
+func TestAnUnreadPullRequestOnAnotherTrunkHoldsNothingOnTheDefaultBranch(t *testing.T) {
+	t.Parallel()
+	r, g := newSlowFilesReconcile(t, []string{"acme/widgets"}, 9, 0)
+	r.ci = windowPerHeadCI{clock: r.clock.(*clocktest.Fake)}
+	g.files[7] = []any{file("README.md", "")}
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`update pull_request_heads set checked_at = clock_timestamp() where number = 7`,
+		`update pull_request_heads set base_ref = case number when 8 then 'release' else 'branch-8' end where number in (8, 9)`,
+		`update pull_request_window_facts set stack_head = 'head-8', stack_base = 'release', stack_number = null, stack_base_ref = null where number = 8`,
+		`update pull_request_window_facts set stack_head = 'head-9', stack_base = 'branch-8', stack_number = 33, stack_base_ref = 'main' where number = 9`,
+		`delete from pull_request_reviews where number = 9`,
+		`delete from pull_request_window_files where number in (8, 9)`,
+	} {
+		if _, err := r.pool.Exec(t.Context(), stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, picked, _, err := r.passFileHeads(t.Context(), "acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(picked, func(h PullRequestHead) bool { return h.Number == 8 }) {
+		t.Fatalf("a complete pass would read #8's files (%v); the case needs a layer only the every-pull-request snapshot sees", picked)
+	}
+	v := everyVerdict(t, r, 7)
+	if slices.ContainsFunc(v.Unread, func(fact string) bool { return strings.Contains(fact, "#8") }) {
+		t.Fatalf("#7, its files read, is %v on %v: #8 lands on release and holds nothing on main", v.Kind, v.Unread)
 	}
 }
 

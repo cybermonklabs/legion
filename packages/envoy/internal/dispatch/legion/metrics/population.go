@@ -69,7 +69,7 @@ type Handoff struct {
 	At      time.Time
 }
 
-// StepRun is one run of a step of a role the deployment defines, as Dispatch holds it
+// StepRun is one run of a step of a role the issue's plan defines, as Dispatch holds it
 // (workflowstore's step node): its role, its start and its end, nil while it runs, and whether it
 // failed and returned its task to an earlier step. The fallback timeline reads it as that role's
 // time at `step` (fallbackMarks), since the event log holds no handoff of such a role and the

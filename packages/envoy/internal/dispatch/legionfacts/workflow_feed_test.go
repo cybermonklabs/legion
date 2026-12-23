@@ -255,7 +255,7 @@ func TestARunWriteRecomputesItsIssuesRowAndALostSignalIsFoundLater(t *testing.T)
 	hour := func(hours float64) time.Time { return start.Add(time.Duration(hours * float64(time.Hour))) }
 	run.exec(t, "write the issue "+issue, `
 		insert into issues (key, project_key, number, title, status, rank, created_by, created_at, closed_at)
-		values ($1, $2, 901, 'An issue a role of the deployment checks', 'done', '00000901', '{"kind":"system","id":"test"}', $3, $4)
+		values ($1, $2, 901, 'An issue a role of its plan checks', 'done', '00000901', '{"kind":"system","id":"test"}', $3, $4)
 	`, issue, project, hour(-1), hour(6))
 	run.writeEvent(t, issue, "implementer", "comment.created", `{}`, hour(0))
 	run.writeEventAs(t, issue, `{"kind":"user","id":"alice"}`, "issue.updated", `{"status":"needs_review"}`, hour(4))

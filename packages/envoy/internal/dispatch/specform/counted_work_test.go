@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 const (
@@ -35,14 +36,14 @@ type countedJudgment struct {
 func countedBinary(t *testing.T) string {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), "specform.test")
-	countedCommand(t, "the build of the counted test binary", nil, "go", "test", "-c", "-o", binary,
+	countedGo(t, "the build of the counted test binary", "test", "-c", "-o", binary,
 		"-covermode=atomic", "-coverpkg="+strings.Join(countedPackages(t), ","), ".")
 	return binary
 }
 
 func countedPackages(t *testing.T) []string {
 	t.Helper()
-	listed := countedCommand(t, "go list of the packages this one imports", nil, "go", "list", "-deps",
+	listed := countedGo(t, "go list of the packages this one imports", "list", "-deps",
 		"-f", "{{if not .Standard}}{{.ImportPath}}{{end}}", ".")
 	var packages []string
 	for _, line := range strings.Split(listed, "\n") {
@@ -56,18 +57,34 @@ func countedPackages(t *testing.T) []string {
 	return packages
 }
 
-func countedCommand(t *testing.T, what string, env []string, name string, args ...string) string {
+func countedGo(t *testing.T, what string, args ...string) string {
 	t.Helper()
 	ctx := testwait.Context(t)
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = append(os.Environ(), env...)
-	if name == "go" {
-		cmd.Dir = testcheckout.Dir(t)
+	cmd := exec.CommandContext(ctx, "go", args...)
+	cmd.Dir = testcheckout.Dir(t)
+	out, err := testgo.Output(cmd)
+	if ctx.Err() != nil {
+		if err == nil {
+			err = fmt.Errorf("%s exited 0; its standard output:\n%s", cmd, out)
+		}
+		t.Fatalf("testwait: %s: gave up waiting for %s at the shared wait's margin before the test binary's deadline: %v",
+			t.Name(), what, err)
 	}
+	if err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+	return string(out)
+}
+
+func countedCommand(t *testing.T, what string, env []string, binary string, args ...string) string {
+	t.Helper()
+	ctx := testwait.Context(t)
+	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.Env = append(os.Environ(), env...)
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
-		t.Fatalf("testwait: %s: gave up waiting for %s at the shared wait's margin before the test binary's deadline; its output:\n%s",
-			t.Name(), what, out)
+		t.Fatalf("testwait: %s: gave up waiting for %s at the shared wait's margin before the test binary's deadline: %v; its output:\n%s",
+			t.Name(), what, err, out)
 	}
 	if err != nil {
 		t.Fatalf("%s: %v; its output:\n%s", what, err, out)

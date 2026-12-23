@@ -16,25 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-func itemsOwedWindowsTwoNotExists(kind ItemKind, tables itemTables) string {
-	return `
-		select s.` + tables.item + `::text from ` + tables.state + ` s
-		where s.` + tables.item + ` > $1::uuid
-		  and exists (
-			select 1 from ` + tables.blocks + ` b where b.` + tables.item + ` = s.` + tables.item + ` and b.position is not null
-		  )
-		  and (not exists (
-			select 1 from embedding_window_states w
-			where w.kind = '` + kind.WindowKind() + `' and w.owner_key = '` + string(kind) + `/' || s.` + tables.item + `::text
-			  and w.block_state = ` + itemBlockState + `
-		  ) or not exists (
-			select 1 from embeddings e
-			where e.kind = '` + kind.WindowKind() + `' and split_part(e.id, '#', 1) = '` + string(kind) + `/' || s.` + tables.item + `::text
-		  ))
-		order by s.` + tables.item + ` limit $2
-	`
-}
-
 func itemsOwedWindowsAntiJoins(kind ItemKind, tables itemTables) string {
 	ownerKey := `'` + string(kind) + `/' || s.` + tables.item + `::text`
 	return `
@@ -62,15 +43,14 @@ func itemsOwedWindowsAntiJoins(kind ItemKind, tables itemTables) string {
 }
 
 type windowState struct {
-	name       string
-	block      blockRow
-	sum        *string
-	stamp      *string
-	window     bool
-	marker     bool
-	owed       bool
-	markerOnly bool
-	comment    string
+	name    string
+	block   blockRow
+	sum     *string
+	stamp   *string
+	window  bool
+	marker  bool
+	owed    bool
+	comment string
 }
 
 type blockRow int
@@ -132,25 +112,23 @@ var windowStates = []windowState{{
 	owed:    false,
 	comment: "an older build's write marks both arms at once; the block arm owns this item",
 }, {
-	name:       "marked, and its only block was removed",
-	block:      removedBlock,
-	sum:        new(indexedSum),
-	stamp:      nil,
-	window:     false,
-	marker:     true,
-	owed:       true,
-	markerOnly: true,
-	comment:    "the index holds this item at no block, and its old windows are the arm's to delete",
+	name:    "marked, and its only block was removed",
+	block:   removedBlock,
+	sum:     new(indexedSum),
+	stamp:   nil,
+	window:  false,
+	marker:  true,
+	owed:    true,
+	comment: "the index holds this item at no block, and its old windows are the arm's to delete",
 }, {
-	name:       "marked, and indexed to no block at all",
-	block:      noBlock,
-	sum:        new(indexedSum),
-	stamp:      nil,
-	window:     false,
-	marker:     true,
-	owed:       true,
-	markerOnly: true,
-	comment:    "a comment whose body is empty holds none; the sum says the index has reached it",
+	name:    "marked, and indexed to no block at all",
+	block:   noBlock,
+	sum:     new(indexedSum),
+	stamp:   nil,
+	window:  false,
+	marker:  true,
+	owed:    true,
+	comment: "a comment whose body is empty holds none; the sum says the index has reached it",
 }, {
 	name:    "no stamp",
 	block:   currentBlock,
@@ -206,16 +184,6 @@ var windowStates = []windowState{{
 	owed:    false,
 	comment: "an item the block index has not reached is owed an index, not windows",
 }}
-
-func windowStatesTheShapesBeforeAnswer() []windowState {
-	var states []windowState
-	for _, state := range windowStates {
-		if !state.markerOnly {
-			states = append(states, state)
-		}
-	}
-	return states
-}
 
 const windowFixtureFillers = 200
 
