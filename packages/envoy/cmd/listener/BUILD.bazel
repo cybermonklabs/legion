@@ -1082,6 +1082,8 @@ go_test_part(
 # keep
 go_test_part(
     name = "event_store_containers_test",
+    size = "medium",
+    timeout = "moderate",
     of = "listener_test",
     args = [
         "-test.run",
@@ -1096,8 +1098,6 @@ go_test_part(
         "clickhouse",
         "nats_event_store",
     ],
-    size = "medium",
-    timeout = "moderate",
 )
 
 # These guards read the listener's dependency graph with go list -deps, which they run with the
