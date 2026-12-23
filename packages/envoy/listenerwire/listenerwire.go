@@ -251,6 +251,8 @@ type SendRequest struct {
 	// switch at all, and on every send of a message whose agents-route request set it. Absent,
 	// which is every other sender and every older client, nothing changes.
 	ConnectedOnly bool `json:"connected_only,omitempty"`
+	// DirectSend asks authenticated ingress to enroll an ordinary Send or Aside to a live session.
+	DirectSend *DirectSend `json:"direct_send,omitempty"`
 	// Role marks a send Dispatch makes for a route to a role with that role, which the envelope
 	// then carries (Envelope.Role): the target is the session the role's claim named when
 	// Dispatch resolved the route. The listener takes it from Dispatch's own verified principal
@@ -274,6 +276,12 @@ type SendRequest struct {
 	// bounds. A marked send with no live holder can be handed off or kept (202); ConnectedOnly
 	// instead refuses it with 409 and keeps nothing. An empty value keeps the default.
 	KeepFor string `json:"keep_for,omitempty"`
+}
+
+// DirectSend names the exact Dispatch attempt, independently of its mode's deduplication key.
+type DirectSend struct {
+	MessageID string `json:"message_id"`
+	Attempt   int    `json:"attempt"`
 }
 
 // PublishRequest is the body of POST /v1/messages/publish. With no live role holder and no
