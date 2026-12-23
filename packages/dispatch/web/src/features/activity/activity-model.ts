@@ -21,9 +21,6 @@ function localDate(key: string): Date {
   return new Date(year ?? 1970, (month ?? 1) - 1, day ?? 1);
 }
 
-/** The heading a day falls under, in the reader's own words: Today, Yesterday, or the day
- *  written out. Both arguments are `dateKey` days, and `today` is read once for a whole list,
- *  so a reading that crosses midnight heads two entries of the same day alike. */
 export function dayLabel(date: string, today: string): string {
   if (date === today) return "Today";
 
@@ -40,14 +37,10 @@ export function dayLabel(date: string, today: string): string {
   }).format(localDate(date));
 }
 
-/** Whether two actors are the same writer: one session id, or one human login. */
 function sameActor(left: Actor, right: Actor): boolean {
   return left.kind === right.kind && left.id === right.id;
 }
 
-/** One line of the Activity tab, as `SentencePart`s: an agent it names keeps its identity until
- *  `ActivityLine` draws it through `AgentName`, and a text of the record it quotes - an ask's
- *  question, a resolution's reason - stays a part the one reader draws (`SentenceParts`). */
 export function activityDescription(event: DispatchEvent, previousStatus?: string): SentencePart[] {
   const description = describe(event, previousStatus);
   return typeof description === "string" ? [description] : description;
@@ -57,10 +50,6 @@ function describe(
   event: DispatchEvent,
   previousStatus: string | undefined
 ): string | SentencePart[] {
-  // The issue's events are read as this build's union with no check of the type (`getIssueEvents`
-  // in `api/client.ts`), so an event of a type a later build of Dispatch added reaches here too. It
-  // reads as its type, as the server wrote it; the switch below answers every type this build
-  // knows, and the compiler holds it to the union.
   const type: string = event.type;
   if (!isEventType(type)) {
     return `recorded event ${type}`;
@@ -70,12 +59,8 @@ function describe(
       return `created project ${event.payload.key}`;
     case "project.updated":
       return `updated project ${event.payload.key}`;
-    // No build writes this event now: a project's default repository is on the project. An event
-    // retained from an earlier build keeps its wording.
     case "settings.repo_project.updated":
       return `${event.payload.deleted ? "removed" : "updated"} repository mapping ${event.payload.mapping.repo}`;
-    // No write clears a default now: a project always names the person its unowned work lands
-    // on. An event retained from before that rule can record a clear, and keeps its wording.
     case "settings.project_default_assignee.updated":
       return event.payload.assignee === null
         ? `cleared the default assignee of ${event.payload.project}`
@@ -84,8 +69,6 @@ function describe(
       return `${event.payload.deleted ? "removed" : "updated"} architecture source ${event.payload.source.repo}`;
     case "settings.spec_source.updated":
       return `${event.payload.deleted ? "removed" : "updated"} spec source ${event.payload.source.repo}`;
-    // An event retained from before a project had several sources names no repository and
-    // keeps its original wording.
     case "architecture.synced":
       return event.payload.repo === undefined
         ? `synced the architecture model at ${event.payload.commit.slice(0, 12)}`
@@ -127,9 +110,6 @@ function describe(
         ? "claimed the issue"
         : ["took the claim from ", { actor: event.payload.previous_claim.actor }];
     case "issue.released": {
-      // A release always carries the claim it cleared (the server appends the event only with a
-      // claim in hand), so the only question is whose it was: naming the releaser's own claim
-      // back at them reads as somebody else's.
       if (event.payload.reason === "closed") {
         return "released the claim with the close";
       }
@@ -184,24 +164,14 @@ function describe(
             ];
       }
       if (event.payload.reply_to !== null) return "replied to a comment";
-      // A comment on the issue itself names no document (its `artifact_name` is ""), and one on a
-      // document that chose none of its words quotes nothing.
       const artifact = event.payload.artifact_name;
       const quote = event.payload.anchor?.quote ?? "";
       if (artifact === "") return "commented";
       if (quote === "") return `commented on ${artifact}`;
-      // The quote is the document's own words where the comment was left, shown as the
-      // characters they are: the reading list's `anchor-quote` (`DISPATCH_READING_SURFACES`).
       return `commented on ${artifact}: “${quote}”`;
     }
     case "comment.answered":
       return "answered a comment";
-    // Same rule as the issue timeline's line. A queued mention is the listener holding it for a
-    // session that is not running, or keeping it for a role's next session, which is neither
-    // delivered nor refused, so it reads as queued or kept first, a repeat included; a repeat
-    // the stream recognised says so next. A failure carrying the delete's words is the receipt
-    // the post's delete appended for a send it ended, which says nothing of whether that send
-    // reached the session.
     case "comment.delivery":
       if (event.payload.state === "queued") {
         return keptForRole(event.payload.target, event.payload.session_id)
@@ -251,7 +221,6 @@ function describe(
       ];
     case "ask.rewriting":
     case "ask.rewrite_failed":
-      // The question as the agent wrote it, which the rewrite keeps as its original.
       return [
         event.type === "ask.rewriting"
           ? "asked Dispatch to rewrite the question “"
@@ -269,9 +238,6 @@ function describe(
     case "ask.handed_back":
       return ["handed “", askQuestionProse(event), "” back for approval"];
     case "ask.asked_of":
-      // Who the ask waits on now. The payload names no login where it was handed to the
-      // assignee of its own issue: an ask with no `asked_of` waits on that assignee, or on its
-      // project's default assignee while the issue holds nobody.
       return [
         "handed “",
         askQuestionProse(event),
@@ -287,10 +253,6 @@ function describe(
       return "sent a message";
     case "message.delivery": {
       const target = event.payload.target ?? `session:${event.payload.session_id}`;
-      // A message the listener holds for a session that is not running, or keeps for a role's
-      // next session, is not delivered yet. A failed one reads as a mention's does: the delete's
-      // words mark a send the post's delete ended, and any other failure a send that did not
-      // deliver it.
       if (event.payload.state === "queued") {
         return keptForRole(event.payload.target, event.payload.session_id)
           ? `kept a message for ${event.payload.target}; ${keptForRoleWait}`
@@ -376,21 +338,15 @@ function describe(
       return `recorded ${event.payload.verdict} for check ${event.payload.check_block_id} at ${event.payload.commit_sha} as ${recorder}`;
     }
     case "result.retracted":
-      // The reason is shown as the characters it is, as the result it withdraws is: the reading
-      // list's `check-retraction-reason` (`DISPATCH_READING_SURFACES`).
       return `retracted the result of check ${event.payload.check_block_id} at ${event.payload.commit_sha}: ${event.payload.reason}`;
     case "check.state_changed":
       return `reported that ${checkStateSentence(event.payload)}`;
     case "issue.pull_request_attribution_changed": {
       const { repo, number, from, to, source, reason } = event.payload;
-      // The reason is drawn as characters: the reading list's
-      // `attribution-move-reason` (`DISPATCH_READING_SURFACES`).
       return `moved pull request ${repo}#${number} from ${from ?? "no issue"} to ${to ?? "no issue"}, decided by ${source}${reason ? `: ${reason}` : ""}`;
     }
     case "issue.pull_request_closed":
       return pullRequestCloseLine(event.payload, "closed");
-    // Same rule as the issue timeline's line: the outbox, as a system actor, reports an event's
-    // copy for a role that reached no session, and why it stopped keeping it.
     case "role.undelivered": {
       const head = `did not deliver event ${event.payload.event_id} (${event.payload.event_type}) to role ${event.payload.role}`;
       const keeps = event.payload.keeps;
@@ -398,17 +354,12 @@ function describe(
         ? `${head}: it was kept ${keeps} time${keeps === 1 ? "" : "s"} for an hour and no session took it`
         : `${head}: Envoy no longer held it after ${keeps} keep${keeps === 1 ? "" : "s"}`;
     }
-    // A record of a run is a row of the event log no issue owns, so no issue's events list holds
-    // one and no line of the tab reads it. The case answers the compiler, in the words a type this
-    // build does not know reads in.
     case "step.recorded":
     case "plan.recorded":
       return `recorded event ${event.type}`;
   }
 }
 
-/** One event of the issue's history as the Activity tab lists it, with the dividers that break
- *  the list into days and mark where the reader's watermark falls. */
 export type ActivityItem =
   | {
       kind: "event";
@@ -424,17 +375,10 @@ export type ActivityItem =
 
 export interface ActivityInput {
   events: DispatchEvent[];
-  /** `user_issue_state.last_read_seq`; the Conversation is its only writer. */
   lastReadSeq: number;
-  /** Local YYYY-MM-DD. */
   today: string;
 }
 
-/**
- * Every event of the issue, newest first, one line each: no grouping into turns and no hiding,
- * which is what separates this list from the Conversation's. A line's description is read in
- * sequence order, so `issue.updated` can say what status it reopened from.
- */
 export function buildActivityItems({ events, lastReadSeq, today }: ActivityInput): ActivityItem[] {
   const lines: Extract<ActivityItem, { kind: "event" }>[] = [];
   let previousIssueStatus: string | undefined;
@@ -458,8 +402,6 @@ export function buildActivityItems({ events, lastReadSeq, today }: ActivityInput
     }
   }
 
-  // The divider sits between the newest read line and the oldest unread one, so it is drawn only
-  // when the loaded pages hold both.
   let unreadPlaced = !(
     lines.some((line) => line.seq <= lastReadSeq) && lines.some((line) => line.seq > lastReadSeq)
   );

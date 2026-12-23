@@ -8,10 +8,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 )
 
-// Each window is the age a record may reach, not the age it may not: a record exactly one live
-// window old is still live, and one exactly one gone horizon old is still unresponsive. A
-// boundary that fell the other way would call a session stalled at the instant its own refresh
-// was due, and would release the claims of a session the reaper has not yet decided is gone.
 func TestStateOfAtItsBoundaries(t *testing.T) {
 	t.Parallel()
 	const (
@@ -41,7 +37,6 @@ func TestStateOfAtItsBoundaries(t *testing.T) {
 	}
 }
 
-// A record no registration dates cannot be judged live: there is no moment to measure it from.
 func TestStateOfARecordWithNoRegistrationTimeIsGone(t *testing.T) {
 	t.Parallel()
 	if got := StateOf(SessionEntry{Port: 1}, time.Now(), LiveWindow, GoneHorizon); got != Gone {
@@ -49,10 +44,6 @@ func TestStateOfARecordWithNoRegistrationTimeIsGone(t *testing.T) {
 	}
 }
 
-// statedRegistry is a registry whose bucket keeps records far longer than its live window, which
-// is what the listener runs once the maximum age goes up: no row's deadline is anywhere near, so
-// only its own registration says whether its session is live, unresponsive or gone. Its clock is
-// fixed, so every row's age is the one this test wrote.
 func statedRegistry(t *testing.T, now time.Time) *SessionRegistry {
 	t.Helper()
 	const bucket = 2 * time.Hour
@@ -73,10 +64,6 @@ func statedRegistry(t *testing.T, now time.Time) *SessionRegistry {
 	return r
 }
 
-// The default listing is the live sessions alone, so a caller that cannot tell the states apart —
-// an older plugin, an older Dispatch — never takes a stalled session for a working one; a caller
-// that asks for the unresponsive rows gets them with the state and the last registration that say
-// so. A gone row is listed either way for nobody.
 func TestListCarriesTheStateAndAnswersUnresponsiveRowsOnlyWhenAsked(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC)
@@ -108,10 +95,6 @@ func TestListCarriesTheStateAndAnswersUnresponsiveRowsOnlyWhenAsked(t *testing.T
 	}
 }
 
-// Lookup is the read that tells a session which has stopped answering from one that has ended:
-// the first keeps its claims and has messages stored for it, the second is replaced. Get cannot
-// tell them apart once the bucket keeps a record past the live window — it answers the stalled
-// session's entry, since the row's deadline is the bucket's backstop and nothing else.
 func TestLookupTellsAnUnresponsiveSessionFromAGoneOne(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC)
@@ -138,9 +121,6 @@ func TestLookupTellsAnUnresponsiveSessionFromAGoneOne(t *testing.T) {
 	}
 }
 
-// The envoy_active_sessions gauge counts what LiveCount counts. Once the bucket's maximum age is
-// hours, "has not passed its deadline" is every record the bucket holds, so a count made that way
-// would report a box of stalled sessions as a box of working ones.
 func TestLiveCountCountsOnlyLiveRowsUnderALongBucketMaximumAge(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC)
