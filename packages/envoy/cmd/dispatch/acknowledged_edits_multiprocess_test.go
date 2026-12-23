@@ -105,6 +105,8 @@ func TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsReleased(t *testing.T) {
 	run := newAcknowledgedEditsRun(t, 2)
 	run.sendWhileTheAgentWrites(t)
 	awaitNoSettlementOwed(t, run.pair, run.artifactID)
+	// Control: after the browser has sent its burst, fail its actual database commits.
+	undo := failDocumentUpdateCommits(t, run.pair, run.artifactID, true)
 	gate := holdDocUpdates(t, run.pair)
 	burst := run.sendUnansweredBurst(t)
 	roomAppendsWaitingOnTheLock(t, run.pair)
@@ -115,6 +117,7 @@ func TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsReleased(t *testing.T) {
 		t.Fatalf("release the appends after document shutdown closed the browser: %v", err)
 	}
 	run.pair.a.WaitExit(t, "SIGTERM")
+	undo()
 	stored := countMarkers(storedText(t, run.pair, run.artifactID))
 	for _, edit := range burst {
 		if stored[edit.marker] != 1 {
