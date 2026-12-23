@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -33,25 +34,27 @@ func heldCommentList(issue, statement string) storetest.HeldWaitLock {
 	}
 }
 
-// relayWriter is one transaction of the relay over a rig's attempt. ready brings the relay on
-// served to the point where it makes that transaction, as relayIntent does, and answers the call
-// that makes it, which answers whether it wrote; wrote checks the attempt it left, given the
-// attempt's claim before the call.
+// relayWriter is one transaction of the relay over a rig's attempt, named under the test hooks by
+// prefix. ready brings the relay on served to the point where it makes that transaction, as
+// relayIntent does, and answers the call that makes it under the context it is handed, which
+// answers whether it wrote; wrote checks the attempt it left, given the attempt's claim before the
+// call.
 type relayWriter struct {
-	name  string
-	ready func(t *testing.T, served *server, rig relayRig) func() bool
-	wrote func(t *testing.T, rig relayRig, claimedBefore *time.Time)
+	name   string
+	prefix string
+	ready  func(t *testing.T, served *server, rig relayRig) func(ctx context.Context) bool
+	wrote  func(t *testing.T, rig relayRig, claimedBefore *time.Time)
 }
 
 // claimWriter, settleWriter and their checks are the two transactions every relay makes, of
 // either post kind.
 var (
 	claimWriter = relayWriter{
-		name: "inspectAndClaim",
-		ready: func(t *testing.T, served *server, rig relayRig) func() bool {
+		name: "inspectAndClaim", prefix: RelayClaimApplicationName,
+		ready: func(t *testing.T, served *server, rig relayRig) func(context.Context) bool {
 			attempt := rig.loaded(t, served)
-			return func() bool {
-				state, err := attempt.inspectAndClaim(context.Background())
+			return func(ctx context.Context) bool {
+				state, err := attempt.inspectAndClaim(ctx)
 				if err != nil {
 					t.Errorf("claim the attempt: %v", err)
 				}
@@ -61,11 +64,11 @@ var (
 		wrote: requireClaimRenewed,
 	}
 	settleWriter = relayWriter{
-		name: "settleRelayIntent",
-		ready: func(t *testing.T, served *server, rig relayRig) func() bool {
+		name: "settleRelayIntent", prefix: RelaySettleApplicationName,
+		ready: func(t *testing.T, served *server, rig relayRig) func(context.Context) bool {
 			attempt, claim := rig.claimed(t, served)
-			return func() bool {
-				outcome, err := served.settleRelayIntent(context.Background(), rig.intent, attempt, relaySettle{
+			return func(ctx context.Context) bool {
+				outcome, err := served.settleRelayIntent(ctx, rig.intent, attempt, relaySettle{
 					claim: claim, intentState: model.IntentSent, attemptState: model.DeliveryStateSent, updateAttempt: true,
 				}, model.Fence{})
 				if err != nil {
@@ -103,12 +106,12 @@ func requireSession(want string) func(t *testing.T, rig relayRig, _ *time.Time) 
 var commentRelayWriters = []relayWriter{
 	claimWriter,
 	{
-		name: "recordCommentIntentResolution",
-		ready: func(t *testing.T, served *server, rig relayRig) func() bool {
+		name: "recordCommentIntentResolution", prefix: RelayResolutionApplicationName,
+		ready: func(t *testing.T, served *server, rig relayRig) func(context.Context) bool {
 			attempt, claim := rig.claimed(t, served)
 			comment := attempt.(*commentRelay).comment
-			return func() bool {
-				_, _, held, err := served.recordCommentIntentResolution(context.Background(), rig.intent, comment,
+			return func(ctx context.Context) bool {
+				_, _, held, err := served.recordCommentIntentResolution(ctx, rig.intent, comment,
 					resolvedToS1(rig.intent), claim, nil)
 				if err != nil {
 					t.Errorf("record the resolution: %v", err)
@@ -119,8 +122,8 @@ var commentRelayWriters = []relayWriter{
 		wrote: requireSession("s1"),
 	},
 	{
-		name: "undoStoppedMentionResolution",
-		ready: func(t *testing.T, served *server, rig relayRig) func() bool {
+		name: "undoStoppedMentionResolution", prefix: RelayUndoApplicationName,
+		ready: func(t *testing.T, served *server, rig relayRig) func(context.Context) bool {
 			attempt, claim := rig.claimed(t, served)
 			relay := attempt.(*commentRelay)
 			recorded, _, held, err := served.recordCommentIntentResolution(context.Background(), rig.intent, relay.comment,
@@ -128,8 +131,8 @@ var commentRelayWriters = []relayWriter{
 			if err != nil || !held {
 				t.Fatalf("record the resolution the undo puts back: held %t, %v", held, err)
 			}
-			return func() bool {
-				err := served.undoStoppedMentionResolution(context.Background(), rig.intent, relay.comment, relay.read, recorded)
+			return func(ctx context.Context) bool {
+				err := served.undoStoppedMentionResolution(ctx, rig.intent, relay.comment, relay.read, recorded)
 				if err != nil {
 					t.Errorf("put the resolution back: %v", err)
 				}
@@ -193,7 +196,7 @@ func TestTheCommentRelaysTransactionsWaitForTheirAttemptsWritersOutsideThem(t *t
 				write := row.ready(t, call, rig)
 				before := claimBefore(t, rig)
 				lock := held.lock(t, rig).Writing("comment_deliveries")
-				wrote, samples := storetest.HoldPastTries(t, rig.database, pid, lock, write)
+				wrote, samples := storetest.HoldPastTries(t, rig.database, pid, lock, func() bool { return write(context.Background()) })
 				samples.RequireOutside(t, lock.Statement)
 				if !wrote {
 					t.Fatal("the relay's transaction answered that it wrote nothing once the lock was let go")
@@ -205,10 +208,11 @@ func TestTheCommentRelaysTransactionsWaitForTheirAttemptsWritersOutsideThem(t *t
 }
 
 // relayWriterNames is the prefix of the application_name each relay transaction that holds its
-// attempt shows under the test hooks.
+// attempt, and the claim renewal's and the adoption's, shows under the test hooks.
 var relayWriterNames = []string{
 	RelayClaimApplicationName, RelayPrepareApplicationName, RelayResolutionApplicationName,
-	RelayUndoApplicationName, RelaySettleApplicationName,
+	RelayUndoApplicationName, RelaySettleApplicationName, outbox.RenewalApplicationName,
+	outbox.AdoptionApplicationName,
 }
 
 const namedBoot = "boot-7a"
