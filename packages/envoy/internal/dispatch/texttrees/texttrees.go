@@ -395,7 +395,7 @@ func (t Table) readSlice(ctx context.Context, sums [][]byte, modes []int16, stor
 		return t.sendSlice(ctx, nil, readKeysBoundSetting, readKeysQuery, sums, modes, stored)
 	}
 	err := t.sendSlice(ctx, &sliceConn{}, readKeysBoundStatement, readKeysStatement, sums, modes, stored)
-	if _, cut := store.FailoverCut(err); cut || errors.Is(err, errSliceNamesUnprepared) || namesGone(err) {
+	if _, cut := store.FailoverCut(err); cut || errors.Is(err, errSliceNamesUnprepared) {
 		return t.prepareSlice(ctx, sums, modes, stored)
 	}
 	return err
