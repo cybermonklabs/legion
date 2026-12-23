@@ -213,6 +213,10 @@ private theorem nativeCascade {s t : RuleRunner.State} {p e}
     have stable := worldCascade (‹Move _ _ _ _›)
     unfold world NativeTiming.acceptReady
     split <;> exact stable
+  case recoverReady =>
+    have stable := worldCascade (‹Move _ _ _ _›)
+    unfold world NativeTiming.acceptReady
+    split <;> exact stable
   case drain =>
     have addressed := ‹NativeDrain.Event.cutoverIssue _ = _›
     cases ‹NativeDrain.Step _ _ _ _ _ _› <;> try exact unchangedIssues rfl

@@ -127,6 +127,12 @@ private theorem boundedNativeTables {s t : RuleRunner.State} {p e} (move : RuleR
       unfold world NativeTiming.acceptReady
       split <;> exact stable
     · rw [capturedSources]; exact sources
+  case recoverReady =>
+    constructor
+    · have stable := boundedWorldOwed (‹Move _ _ _ _›) obligations
+      unfold world NativeTiming.acceptReady
+      split <;> exact stable
+    · rw [capturedSources]; exact sources
   case expireQueue =>
     constructor
     · exact obligations
