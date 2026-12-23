@@ -13,6 +13,9 @@ var TextReaders = map[string]map[string]Entry{
 	"cmd/dispatch/connection_budget_test.go": {
 		`msg="dispatch: register this server process"`: {OwnLogger, "rows of outOfConnections, which reads Postgres's refusal by its SQLSTATE in any form of the line; the text rows are its fixtures", 2},
 	},
+	"cmd/dispatch/decision_test.go": {
+		`msg="dispatch: no decision model configured, so the command bar decides nothing"`: ownDefaultLogger,
+	},
 	"cmd/dispatch/decisions_step_test.go": {
 		`msg="dispatch: decisions step counted what it owes"`: {OwnLogger, "the decision step logs through slog's text handler on the test's own buffer (slog.NewTextHandler)", 1},
 	},
@@ -77,16 +80,6 @@ var TextReaders = map[string]map[string]Entry{
 		`msg="dispatch: the DPoP proof store could not record a proof"`:                    ownDefaultLogger,
 		`msg="dispatch: the secrets broker could not be reached to check an access token"`: ownDefaultLogger,
 	},
-	"internal/dispatch/api/comment_mention_held_test.go": {
-		`msg="dispatch outbox: publish event"`:                                                apiTestLogger,
-		`msg="dispatch: a comment mention's send waits behind an earlier event of its owner"`: apiTestLogger,
-	},
-	"internal/dispatch/api/comment_mention_rule_read_test.go": {
-		`msg="dispatch: a comment mention's send waits behind an earlier event of its owner"`: apiTestLogger,
-	},
-	"internal/dispatch/api/comment_mention_warn_test.go": {
-		`msg="dispatch: a comment mention's send waits behind an earlier event of its owner"`: apiTestLogger.admitting(4),
-	},
 	"internal/dispatch/api/credential_requests_test.go": {
 		`msg="dispatch: request"`: apiTestLogger,
 	},
@@ -134,9 +127,6 @@ var TextReaders = map[string]map[string]Entry{
 		`msg="dispatch duty: leased pass ran"`:                 docsTestLogger,
 		`msg="dispatch: marked stale reference excerpts owed"`: docsTestLogger,
 		`msg="dispatch: reconciled reference excerpts"`:        docsTestLogger,
-	},
-	"internal/dispatch/docs/resume_lease_test.go": {
-		`msg="dispatch: resumed owed document settlements"`: docsTestLogger,
 	},
 	"internal/dispatch/docs/room_load_diagnostic_test.go": {
 		`msg="dispatch: a document room failed"`:        docsTestLogger.admitting(2),
@@ -220,12 +210,18 @@ var TextReaders = map[string]map[string]Entry{
 	"loadtest/request_line_test.go": {
 		`msg="dispatch: request"`: {OwnLogger, "a row of readServerLine's refusals, which changes one field of a captured text line of testdata/request-lines-forms.txt; the parser's text fixture", 2},
 	},
+	"loadtest/server_latency_test.go": {
+		`msg="dispatch: request"`:                      mainAddedServerLatency.admitting(3),
+		`msg="dispatch: request closed by its client"`: mainAddedServerLatency.admitting(2),
+	},
 }
 
 // The class and evidence that several entries share, each with a count of one read.
 var (
 	mainAddedInMigrateStep = Entry{ChangesWithTheFormat, "main added it after a159b46f: git grep of the text at a159b46f prints nothing in the file, " +
 		"and git log -S of it over a159b46f..5b70d2ad1add names de27144a9d, the migrate step before rollout, which git merge-base --is-ancestor finds on origin/main", 1}
+	mainAddedServerLatency = Entry{ChangesWithTheFormat, "main added it after 5b70d2ad1add: the file is not in 5b70d2ad1add's tree, and git log --diff-filter=A of it names f2d632fd64, " +
+		"the load generator's regression coverage (#12415), which git merge-base --is-ancestor finds on origin/main", 1}
 	ownDefaultLogger    = Entry{OwnLogger, "the test installs slog's text handler on its own buffer as the default logger (logtest.SetDefault) and reads that buffer", 1}
 	exitReportFixture   = Entry{OwnLogger, "a line the test writes into a stand-in process's output, which the harness's exit report quotes in whatever form it holds: a text fixture of that report", 1}
 	apiTestLogger       = Entry{OwnLogger, "the test reads the logger its package's helpers build on the test's own buffer, a slog text handler, and starts no server process", 1}

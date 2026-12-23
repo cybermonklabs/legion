@@ -1,36 +1,3 @@
-// The driver of results-many-heads.sh (scripts/e2e/docs/results-many-heads.md). The shell script
-// builds the servers and the clients and starts every process; this driver seeds the represented
-// case (results-many-heads-fixture.ts), runs each cell's reads through the packaged `dispatch`
-// command and the capturing proxy (results-many-heads-proxy.ts), sets the fake GitHub's delay,
-// faults and gate for the cell, keeps what each read did in the evidence directory, judges it
-// (results-many-heads-answers.ts), and in the end reports every cell and the checker's own
-// negative controls.
-//
-//   bun results-many-heads.ts cells
-//       prints each cell's id and the server it runs on (base or head), one per line, in order
-//   bun results-many-heads.ts released
-//       prints the label of each released client a cell runs (cell 4's, then cell 5h's), one per
-//       line
-//   RESULTS_MANY_HEADS_AGENT_TOKEN=<token> RESULTS_MANY_HEADS_DATABASE_URL=<dsn> \
-//     RESULTS_MANY_HEADS_WORK=<dir> RESULTS_MANY_HEADS_EVIDENCE=<dir> \
-//     bun results-many-heads.ts seed <stack.json>
-//       seeds the case into the stack's server and writes <work>/manifest.json
-//   ... bun results-many-heads.ts cell <id> <stack.json>
-//       runs one cell against a stack the script started cold for it, into the stack's cell_dir
-//   ... bun results-many-heads.ts report
-//       reads every cell, runs the checker's negative controls (cell 8), writes
-//       <evidence>/summary.json and summary.md, and exits 1 when a head cell failed, an oracle read
-//       failed, or a negative control did not fail
-//
-// stack.json names the stack's URLs (dispatch_url, proxy_url, github_url, nats_url), the server's
-// log (server_log), the proxy's exchanges directory (exchanges_dir) and the cell's directory
-// (cell_dir, <evidence>/cells/<id>). <work>/provenance.json, which the script writes, names each
-// server's commit and binary SHA-256, each client's package directory, version and integrity, and
-// the runner's CPU count. The agent token and the database URL come through the environment and
-// are never printed or written: the proxy redacts every credential header, and a command line is
-// kept with its arguments alone. A seed or a cell whose run fails exits 2, naming the step; a
-// stack.json the driver cannot read, and a report that cannot read what the run kept, throw, and
-// bun exits 1.
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -98,21 +65,9 @@ import {
 
 const session = "results-many-heads-e2e";
 const person = "alice";
-/** The delay the fake GitHub holds each commit-pulls request for in the delayed cells: a stated
- *  control that makes a read of one commit at a time outlast the client's bound (486 commits at
- *  130 ms is past 60 s on its own), never a measured GitHub latency. */
 const controlDelayMs = 130;
-/** The client's own bound on one call, DISPATCH_TOOL_DEADLINE_MS's default, which no cell sets. */
 const clientBoundMs = 60_000;
-/** The released clients cell 4 runs: the registry's `latest`, the client most reads of the route
- *  came from, and the oldest client that read it. results-many-heads.sh downloads each label the
- *  `released` mode prints. */
 const releasedClients = ["latest", "21.93.0", "21.56.0"] as const;
-/** The released client cell 5(h) reads beside the head's packed client. The cell needs a client
- *  that prints the bare tally for a check with heads whose pass is not known and predates the
- *  head's words for it, so the version is fixed: 21.104.0 is the first release that prints the
- *  tally (21.103.0 prints none, and 21.93.0 prints `A pass stands: not known` alone), and it
- *  predates the head's words. */
 const wordsClient = "21.104.0";
 
 const [mode, ...args] = process.argv.slice(2);
@@ -137,8 +92,6 @@ function stopped(step: string, error: unknown): never {
   process.exit(2);
 }
 
-/** A file this run wrote (the manifest, provenance.json, a stack, a cell's record), read back as
- *  the type its writer wrote it with. */
 function readOwn<T>(path: string): T {
   return JSON.parse(readFileSync(path, "utf8")) as T;
 }
@@ -147,27 +100,16 @@ function writeJson(path: string, value: unknown): void {
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
 }
 
-// --- the cells -------------------------------------------------------------------------------
-
 type ServerLabel = "base" | "head";
 type Form = "full" | "brief" | "json" | "at-open" | "at-none" | "v2";
 type FaultName = "5a" | "5b" | "5b2" | "5c" | "5d" | "5e" | "5f" | "5g";
 
-/** One read of a cell: the client that makes it (a label of provenance.json's clients), its form
- *  (the `dispatch results` flags, or `v2` for `GET /api/v2/issues/{key}/checks`), and the issue. */
 interface ReadSpec {
   readonly client: string;
   readonly form: Form;
   readonly issue: IssueRole;
 }
 
-/** How a cell is judged. `oracle` and `client-oracle` are the baseline reads the others are held
- *  to, which must answer for the run to judge anything; `equal` holds a head read to another
- *  cell's; `timeout` is a negative control that must fail at the client's bound; `recorded` is a
- *  base read kept beside its head cell; `fault`, `words`, `concurrent` and `credentials` are the
- *  head cells of cells 5, 5h, 6 and 7 (docs/results-many-heads.md). `words` holds the text the
- *  head's client prints beside the text the `released` client prints, each read on the cell's
- *  one stack. */
 type Judge =
   | { readonly kind: "oracle" }
   | { readonly kind: "client-oracle" }
@@ -181,15 +123,11 @@ type Judge =
 
 interface Cell {
   readonly id: string;
-  /** The cell's number in `docs/results-many-heads.md`: 1 to 7, 5a to 5h, or 5b2. */
   readonly plan: string;
   readonly server: ServerLabel;
   readonly delayMs: number;
   readonly fault?: FaultName;
-  /** Whether the cell's faults are set again before each read after the first, so every read
-   *  meets them rather than a fault the read before it spent. */
   readonly faultsEachRead?: boolean;
-  /** The cell's reads, one after another on its one stack, or all at once (`concurrent`). */
   readonly reads: readonly ReadSpec[];
   readonly concurrent?: boolean;
   readonly credentials?: boolean;
@@ -198,8 +136,6 @@ interface Cell {
 
 const mainRead = (form: Form, client = "head"): ReadSpec => ({ client, form, issue: "main" });
 
-/** Every cell, in the order the script runs them: each oracle before the cells held to it, and
- *  each base cell of cells 5 to 7 before its head cell. */
 function cellsOf(): Cell[] {
   const cells: Cell[] = [];
   const oracleReads: readonly [string, ReadSpec][] = [
@@ -211,7 +147,6 @@ function cellsOf(): Cell[] {
     ["v2", mainRead("v2")],
     ["merged-only", { client: "head", form: "json", issue: "merged_only" }],
   ];
-  // 1, the oracle: the baseline with no delay. 2: the head, the same reads, each equal to it.
   for (const [name, read] of oracleReads) {
     cells.push({
       delayMs: 0,
@@ -232,7 +167,6 @@ function cellsOf(): Cell[] {
       server: "head",
     });
   }
-  // 3: the control delay on every commit-pulls request. The baseline is the negative control.
   for (const form of ["full", "brief"] as const) {
     cells.push({
       delayMs: controlDelayMs,
@@ -253,7 +187,6 @@ function cellsOf(): Cell[] {
       server: "head",
     });
   }
-  // 4: each released client: base and head with no delay, and the head with the delay.
   for (const client of releasedClients) {
     for (const form of ["full", "brief", "at-open"] as const) {
       cells.push({
@@ -284,7 +217,6 @@ function cellsOf(): Cell[] {
       });
     }
   }
-  // 5: the faults, base beside head; (f) reads twice on one server and database.
   for (const fault of ["5a", "5b", "5b2", "5c", "5d", "5e", "5f"] as const) {
     const reads = fault === "5f" ? [mainRead("json"), mainRead("json")] : [mainRead("json")];
     for (const server of ["base", "head"] as const) {
@@ -316,9 +248,6 @@ function cellsOf(): Cell[] {
       });
     }
   }
-  // 5h: the words each client prints for the checks a failed discovery leaves not known, the
-  // head's packed client and a released one read in turn on one cold stack under 5(b)'s fault,
-  // which is set again before the second read.
   cells.push({
     delayMs: 0,
     fault: "5b",
@@ -329,7 +258,6 @@ function cellsOf(): Cell[] {
     reads: [mainRead("brief"), mainRead("brief", wordsClient)],
     server: "head",
   });
-  // 6: two default reads at once, the baseline undelayed beside the head with the delay.
   cells.push(
     {
       concurrent: true,
@@ -350,7 +278,6 @@ function cellsOf(): Cell[] {
       server: "head",
     }
   );
-  // 7: every credential class a process reaches without a broker or an OIDC issuer.
   for (const server of ["base", "head"] as const) {
     cells.push({
       credentials: true,
@@ -364,8 +291,6 @@ function cellsOf(): Cell[] {
   }
   return cells;
 }
-
-// --- what a step reads -----------------------------------------------------------------------
 
 interface Stack {
   readonly dispatch_url: string;
@@ -400,7 +325,6 @@ function requireEnvironment(): void {
   }
 }
 
-/** One fixture route of the fake GitHub, its answer parsed; anything but 2xx stops the step. */
 async function fixture(
   stack: Stack,
   method: string,
@@ -417,7 +341,6 @@ async function fixture(
   return objectOf(parsedJson(text));
 }
 
-/** One request to Dispatch (dispatchCall), its answer as the JSON value dispatchCall parsed. */
 async function callJson(
   base: string,
   method: string,
@@ -429,10 +352,6 @@ async function callJson(
   return objectOf(answer === undefined ? null : parsedJson(JSON.stringify(answer)));
 }
 
-// --- seed ------------------------------------------------------------------------------------
-
-/** Seeds the represented case into the stack's server through its routes, as
- *  verification-results.ts seeds its cases, and writes the manifest every cell reads. */
 async function seed(stack: Stack): Promise<void> {
   const started = Date.now();
   const base = stack.dispatch_url;
@@ -450,8 +369,6 @@ async function seed(stack: Stack): Promise<void> {
       body === undefined ? undefined : { ...body, actor: { id: session, kind: "session" } }
     );
 
-  // The three repositories are installed before anything names one; the whole seed follows once
-  // the issues' keys, which its branches and commit messages name, are known.
   await fixture(
     stack,
     "PUT",
@@ -473,7 +390,7 @@ async function seed(stack: Stack): Promise<void> {
     key: project,
     name: "Ten heads in three repositories",
   });
-  await asSession("PUT", `/api/v1/projects/${project}/default-repository`, { repo: own });
+  await asPerson("PUT", `/api/v1/projects/${project}/default-repository`, { repo: own });
   await awaitDeliveryIntake(nats, 60_000, 250);
 
   const keys: string[] = [];
@@ -502,8 +419,6 @@ async function seed(stack: Stack): Promise<void> {
     });
     await publishRoleHolders(base, agentToken, issue, { tester: session });
   }
-  // A person links the six pull requests of the two linked repositories: the attribution never
-  // gives an issue a pull request of a repository it does not resolve to.
   await asPerson("PATCH", issuePath(key), {
     external_links: pulls
       .filter((pull) => pull.repo !== own)
@@ -570,8 +485,6 @@ async function seed(stack: Stack): Promise<void> {
       reason: "The run it records read the wrong head.",
     });
   }
-  // Recording a result reads its commit's pull requests through, and the record phase's seed named
-  // no pull request that no envelope announced, so neither is stored: the reads must find them.
   for (const pull of pulls.filter((each) => !each.announced)) {
     const stored = await psql(
       databaseUrl,
@@ -594,9 +507,6 @@ async function seed(stack: Stack): Promise<void> {
   await nats.close();
 }
 
-// --- one read --------------------------------------------------------------------------------
-
-/** One exchange the proxy recorded, narrowed from its file. */
 interface Exchange {
   readonly n: number;
   readonly path: string;
@@ -614,7 +524,6 @@ function exchangesOf(dir: string): Exchange[] {
     try {
       record = objectOf(parsedJson(readFileSync(join(dir, name), "utf8")));
     } catch {
-      // A record the proxy is writing at this moment; the next read of the directory has it.
       continue;
     }
     out.push({
@@ -629,7 +538,6 @@ function exchangesOf(dir: string): Exchange[] {
   return out.sort((a, b) => a.n - b.n);
 }
 
-/** The server's access-log line for a read: its status, elapsed_ms, db_calls and bytes. */
 interface AccessLine {
   readonly line: string;
   readonly status: number | null;
@@ -638,11 +546,6 @@ interface AccessLine {
   readonly bytes: number | null;
 }
 
-/** The access line of each read of the results route or the v2 checks route in `log` from byte
- *  `from` on, in either form a Dispatch writes it (`dispatchLogLine`), slog's text line or one
- *  JSON object: the head and the baseline build that serves the oracle cells each write their own,
- *  so each cell's access list, its cell.json, its notes and the summary hold the lines of both
- *  servers. */
 export function accessLinesOf(log: string, from: number): AccessLine[] {
   if (!existsSync(log)) return [];
   const text = readFileSync(log).subarray(from).toString("utf8");
@@ -673,7 +576,6 @@ export function accessLinesOf(log: string, from: number): AccessLine[] {
   });
 }
 
-/** One answer of the results route (or the v2 checks route) a read's client got. */
 interface AnswerRecord {
   readonly exchange: number;
   readonly path: string;
@@ -683,7 +585,6 @@ interface AnswerRecord {
   readonly body_file: string;
 }
 
-/** What one read did, as cell.json keeps it. Its stdout and stderr are files beside it. */
 interface ReadRecord {
   readonly client: { label: string; version: string; integrity: string; source: string };
   readonly form: Form;
@@ -693,7 +594,6 @@ interface ReadRecord {
   readonly wall_ms: number;
   readonly stdout_file: string;
   readonly stderr_file: string;
-  /** Every answer of the reads this read ran with: its own, or both of two concurrent reads. */
   readonly answers: readonly AnswerRecord[];
   readonly access: readonly AccessLine[];
   readonly github: {
@@ -708,7 +608,6 @@ interface ReadRecord {
   };
 }
 
-/** One read loaded back for judging: its record, what it printed, and its answers parsed. */
 interface LoadedRead {
   readonly record: ReadRecord;
   readonly stdout: string;
@@ -716,7 +615,6 @@ interface LoadedRead {
   readonly answers: readonly (JsonValue | undefined)[];
 }
 
-/** The answer a read's client got last, where it was a complete 200, else undefined. */
 function answerOf(read: LoadedRead): JsonValue | undefined {
   return read.answers.at(-1);
 }
@@ -751,8 +649,6 @@ function argvOf(read: ReadSpec, manifest: Manifest): string[] {
   return ["results", "--issue", key, ...flags[read.form]];
 }
 
-/** One read's process: the client's own `bin/dispatch` through the proxy, or for `v2` one
- *  request of the checks route with the shared token, timed the same way. */
 async function runOne(
   stack: Stack,
   manifest: Manifest,
@@ -787,9 +683,6 @@ async function runOne(
   return { ...run, command: `dispatch ${argv.join(" ")}` };
 }
 
-/** Runs one read, or several at once, after the fake's counts are emptied, and keeps each one's
- *  output, the answers, the access-log lines and the GitHub requests under `name`. `during` runs
- *  beside the reads (5(b2)'s release of the gate). */
 async function runReads(
   stack: Stack,
   manifest: Manifest,
@@ -805,8 +698,6 @@ async function runReads(
     Promise.all(reads.map((read) => runOne(stack, manifest, provenance, read))),
     during === undefined ? Promise.resolve() : during(),
   ]);
-  // The server may still be writing an answer its client gave up on: wait, bounded, for every
-  // exchange of these reads to end, so its end is part of the record.
   const settle = Date.now() + 30_000;
   const open = () =>
     exchangesOf(stack.exchanges_dir).some((each) => each.n >= firstExchange && !each.ended);
@@ -872,13 +763,6 @@ async function runReads(
   });
 }
 
-// --- faults ------------------------------------------------------------------------------------
-
-/** The faults each fault cell sets on the fake GitHub before its reads. A 502 is answered until
- *  the three tries of one fetch are spent; a 500 once, since Dispatch retries only a timeout, a
- *  502 and a 504; the unannounced head's commits always, so the second read of 5(f) meets the same
- *  failure. 5(d) fails every comparison of the own repository once, both branch checks' among
- *  them. */
 function faultsOf(fault: FaultName | undefined, manifest: Manifest): Record<string, unknown>[] {
   const t = manifest.targets;
   const pulls = (key: string, status: number, count: number) => ({
@@ -907,14 +791,10 @@ function faultsOf(fault: FaultName | undefined, manifest: Manifest): Record<stri
   }
 }
 
-/** The installation 5(b2)'s gate holds: the own repository's. */
 function heldInstallation(manifest: Manifest): number {
   return manifest.installations[manifest.own] ?? 0;
 }
 
-/** The gate of 5(b2): GitHub's answer to a request past an installation's rate limit, which the
- *  first commit-pulls request under the own repository's installation gets, while every later
- *  request under that installation waits for the release. */
 function rateLimitGate(manifest: Manifest): Record<string, unknown> {
   const installation = heldInstallation(manifest);
   return {
@@ -934,9 +814,6 @@ function rateLimitGate(manifest: Manifest): Record<string, unknown> {
   };
 }
 
-/** Waits, bounded, for the server to record the installation's hold (`github_rate_limits`, the
- *  ledger every process reads before it sends), then releases the requests the gate holds. It
- *  answers what it saw, for the cell's notes. The order is the gate's, not a delay's. */
 async function releaseOnceHeld(stack: Stack, manifest: Manifest): Promise<string> {
   const scope = `installation:${heldInstallation(manifest)}`;
   const deadline = Date.now() + 45_000;
@@ -957,8 +834,6 @@ async function releaseOnceHeld(stack: Stack, manifest: Manifest): Promise<string
     : `the server recorded no hold of ${scope} within 45 s (${seen}); the gate was released anyway`;
 }
 
-// --- credentials -------------------------------------------------------------------------------
-
 const credentialWants: readonly CredentialWant[] = [
   { credential: "a read-only personal token", status: 200 },
   {
@@ -978,11 +853,6 @@ const credentialWants: readonly CredentialWant[] = [
   { code: "UNAUTHORIZED", credential: "a DPoP presentation with no broker", status: 401 },
 ];
 
-/** The credential table of cell 7 on a cold stack: three personal tokens the person mints (one
- *  read-only, one revoked at once), then each class's request through the proxy. The read-only
- *  token's read goes first, so it is the stack's first results read, with the rows of
- *  pull_request_heads, branch_commits and events counted on both sides of it. No token is printed
- *  or kept. */
 async function credentialRows(stack: Stack, manifest: Manifest): Promise<CredentialRow[]> {
   const base = stack.dispatch_url;
   const origin = new URL(base).origin;
@@ -1067,18 +937,11 @@ async function credentialRows(stack: Stack, manifest: Manifest): Promise<Credent
   return rows;
 }
 
-/** A token in a JWT's shape, built at run time from its header and claims and an unsigned third
- *  part, so no token-shaped literal is in the source: no issuer or broker on the server can verify
- *  it, which is what the credential rows that send one need. */
 function jwtShaped(header: Record<string, string>, claims: Record<string, string>): string {
   const part = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
   return `${part(header)}.${part(claims)}.${Buffer.from("signature").toString("base64url")}`;
 }
 
-// --- judging -----------------------------------------------------------------------------------
-
-/** What cell.json holds: the cell, the server and its build, the delay, the faults and the gate it
- *  set, the runner's CPU count, every read's record, the credential table, and the verdict. */
 interface StoredCell {
   readonly id: string;
   readonly plan: string;
@@ -1109,13 +972,11 @@ function loadCell(id: string): StoredCell | undefined {
   return existsSync(file) ? readOwn<StoredCell>(file) : undefined;
 }
 
-/** The first read of a stored cell, loaded, or undefined where the cell or its read is missing. */
 function firstReadOf(id: string): LoadedRead | undefined {
   const record = loadCell(id)?.reads[0];
   return record === undefined ? undefined : loadRead(cellDirOf(id), record);
 }
 
-/** What a healthy read of `read`'s form must answer, by the manifest alone. */
 function contentProblems(read: ReadSpec, answer: JsonValue, manifest: Manifest): string[] {
   if (read.issue === "merged_only") return mergedOnlyHealthyProblems(answer, manifest);
   if (read.form === "at-open") return atAnswerProblems(answer, manifest.at_open);
@@ -1124,11 +985,6 @@ function contentProblems(read: ReadSpec, answer: JsonValue, manifest: Manifest):
   return defaultAnswerProblems(answer, manifest);
 }
 
-/** The origin of each fake GitHub this run's stacks recorded: `new URL(github_url).origin` of the
- *  seed's stack.json and every cell's (results-many-heads.sh writes one in each stack's directory).
- *  Each stack's fake GitHub listens on a port the kernel chose, so the base's and the head's differ,
- *  and a CI detail names the URL it failed on; normalizeAnswer and normalizeText replace exactly
- *  these origins, and any other host or port still compares. Read once per process. */
 let recordedGithubOrigins: readonly string[] | undefined;
 function githubOrigins(): readonly string[] {
   if (recordedGithubOrigins === undefined) {
@@ -1146,9 +1002,6 @@ function githubOrigins(): readonly string[] {
   return recordedGithubOrigins;
 }
 
-/** The differences of two answers once both are normalized (normalizeAnswer) with the fake GitHub
- *  origins `origins`, the run's recorded ones unless a negative control gives its own, `limit` of
- *  them at most. */
 function answerDiff(
   got: JsonValue,
   want: JsonValue,
@@ -1158,9 +1011,6 @@ function answerDiff(
   return jsonDiff(normalizeAnswer(got, origins).value, normalizeAnswer(want, origins).value, limit);
 }
 
-/** The problems of a read held to `want`: its answer, normalized, equal to want's as JSON, and for
- *  a command its printed text equal to want's after the same normalization. Every path and line
- *  that differs goes to `file`. */
 function equalityProblems(
   read: LoadedRead,
   want: LoadedRead,
@@ -1192,15 +1042,12 @@ function equalityProblems(
   return problems;
 }
 
-/** The GitHub counts of one read, by route and key, from its github-requests file. */
 function routesOf(cellDir: string, record: ReadRecord): JsonObject {
   return objectOf(
     objectOf(parsedJson(readFileSync(join(cellDir, record.github.file), "utf8"))).routes
   );
 }
 
-/** What every head read held to a bound shares: exit 0 inside the client's bound, a complete
- *  answer, and, where `once` holds, no key fetched twice. */
 function boundProblems(read: LoadedRead, routes: JsonObject, once: boolean): string[] {
   const problems: string[] = [];
   const printed = read.stderr.trim() || read.stdout.trim();
@@ -1217,9 +1064,6 @@ function boundProblems(read: LoadedRead, routes: JsonObject, once: boolean): str
 
 const commitOf = (key: string) => key.slice(key.indexOf("@") + 1);
 
-/** The commits of 5(b2)'s answer whose discovery failed: the one the gate answered, and each of
- *  the own repository whose results the manifest places at no basis (or at the unannounced head)
- *  and whose commit-pulls the fake was never asked for, since the hold refused it unsent. */
 function heldCommits(routes: JsonObject, record: ReadRecord, manifest: Manifest): Set<string> {
   const asked = objectOf(routes.commit_pulls);
   const commits = new Set<string>();
@@ -1235,19 +1079,6 @@ function heldCommits(routes: JsonObject, record: ReadRecord, manifest: Manifest)
   return commits;
 }
 
-/** What failedDiscoveryProblems holds a head read of a commit-pulls fault to: the commits whose
- *  discovery failed, the repositories those discoveries are of, the own repository, the repository
- *  of each recorded result of a linked repository, and what else the fault may move. 5(a), 5(b)
- *  and 5(c) fail the commits their faults name, each of the own repository, and move nothing but
- *  what a failed discovery of the own repository moves: each `before_merge` check, and each own
- *  result of a branch check with its pass (failedDiscoveryProblems). 5(b2) fails the commits its
- *  gate's hold refused (`held`, heldCommits), in each repository the fake serves under the
- *  installation the gate holds, and may move c-ci's subjects and a branch check's pass. The
- *  fake answers each repository under the installation its seed names (`installation_id`, from
- *  manifest.installations), mints each installation a token of its own, and the gate holds a
- *  request by the installation of the token it carries (fake-github.ts); the manifest gives each
- *  of the three repositories an installation of its own, so 5(b2) fails the own repository's
- *  discoveries alone. Cell 5h's judge and cell 8's plants take 5(b)'s rule from here as well. */
 function failedDiscoveryRuleOf(
   fault: FaultName | undefined,
   manifest: Manifest,
@@ -1291,10 +1122,6 @@ function failedDiscoveryRuleOf(
   };
 }
 
-/** What readFailedWordsProblems holds cell 5h's two texts to, and cell 8's plant of the bare
- *  tally: h-selectors reads yes at each head Dispatch knows, every open head but the unannounced
- *  #404, and the head's text names no linked repository whose discoveries all answered under the
- *  cell's fault. */
 function readFailedWordsRuleOf(
   fault: FaultName | undefined,
   manifest: Manifest
@@ -1307,8 +1134,6 @@ function readFailedWordsRuleOf(
   };
 }
 
-/** The problems of one head read of a fault cell, by the fault it set: the oracle is the
- *  undelayed baseline's healthy answer, `base` the baseline's answer under the same fault. */
 function faultProblems(
   fault: FaultName,
   read: LoadedRead,
@@ -1342,9 +1167,6 @@ function faultProblems(
     }
     const checks = checksOfAnswer(answer);
     if (fault === "5d") {
-      // A failed compare leaves its result not known, never at another commit. A result a stored
-      // fact places, such as the merge commit itself or a commit the merge's record put on its base
-      // branch, stands at its basis with no compare read, as on the base.
       const branchChecks = checks.filter(
         (each) => each.block_id === "c-after" || each.block_id === "c-default"
       );
@@ -1398,7 +1220,6 @@ function faultProblems(
   return problems;
 }
 
-/** Judges one cell from what it kept, and answers its problems and notes. */
 function judge(
   cell: Cell,
   dir: string,
@@ -1528,7 +1349,6 @@ function judge(
     if (want === undefined || wantAnswer === undefined)
       problems.push(`no answer of ${j.to} to compare with`);
     for (const [index, read] of loaded.entries()) {
-      // The two reads' GitHub requests are counted together, so no count is held to one read.
       problems.push(
         ...boundProblems(read, {}, false).map((problem) => `read ${index + 1}: ${problem}`)
       );
@@ -1571,15 +1391,12 @@ function judge(
   return { notes, problems };
 }
 
-/** Runs one cell against the stack the script started cold for it, and writes cell.json. */
 async function runCell(id: string, stack: Stack): Promise<void> {
   const cell = cellsOf().find((each) => each.id === id);
   if (cell === undefined) throw new Error(`no cell ${id}`);
   const manifest = readOwn<Manifest>(join(workDir, "manifest.json"));
   const provenance = readOwn<Provenance>(join(workDir, "provenance.json"));
   mkdirSync(stack.cell_dir, { recursive: true });
-  // The delivery intake's bind is the last thing a booted server does; the second after it lets
-  // the boot's own GitHub calls end before the first read empties the counts.
   const nats = await connect({ name: `results-many-heads-${id}`, servers: stack.nats_url });
   await awaitDeliveryIntake(nats, 60_000, 250);
   await nats.close();
@@ -1646,17 +1463,12 @@ async function runCell(id: string, stack: Stack): Promise<void> {
   else console.log(`FAIL ${id}: ${shown}${more}`);
 }
 
-// --- report ------------------------------------------------------------------------------------
-
-/** One of the checker's own negative controls: the planted input, and what the checker said. */
 interface NegativeControl {
   readonly name: string;
   readonly rejected: boolean;
   readonly problems: readonly string[];
 }
 
-/** The checker's own negative controls, cell 8: each planted input must be rejected, and for the
- *  fault it plants (`names`), not for another the planting left behind. */
 function negativeControls(manifest: Manifest): NegativeControl[] {
   const out: NegativeControl[] = [];
   const answerOfCell = (id: string) => {
@@ -1711,7 +1523,6 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
     for (const check of checksOfAnswer(stalePass).filter(
       (each) => each.block_id === "c-left-behind"
     )) {
-      // The pass alone moves: its subjects, roles and everything else stay as the oracle read them.
       const { reason: _reason, ...pass } = objectOf(check.pass_stands);
       check.pass_stands = { ...pass, answer: "yes" };
       for (const result of objectsOf(check.results)) result.commit_stands = { answer: "at_basis" };
@@ -1729,9 +1540,6 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
     (value) => defaultAnswerProblems(value, manifest),
     (problem) => / bases, want \d+$/.test(problem)
   );
-  // normalizeAnswer puts a URL's query in one normal form (its parameters sorted by name, each value
-  // decoded and encoded again): a value that differs still fails the comparison of a head read with
-  // its baseline.
   const failedUrl = "GET https://api.github.test/repos/o/r/commits/c0ffee/check-runs";
   plant(
     "a CI detail whose GitHub URL differs in a query value, not only in its order",
@@ -1739,10 +1547,6 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
     (value) => answerDiff(value, { detail: `${failedUrl}?filter=all&page=1&per_page=100: 500` }),
     (problem) => problem.startsWith("$.detail")
   );
-  // The fake GitHub origins the stacks recorded become one token, and nothing else does: with two
-  // recorded origins, a detail whose path differs, a detail on a host no stack recorded, and one
-  // on 127.0.0.1 at a port no stack recorded (which a rule for any loopback port would pass), still
-  // fail the comparison.
   const [baseGithub, headGithub] = ["http://127.0.0.1:40001", "http://127.0.0.1:40002"];
   const runsPath = "/repos/acme/many/commits/c0ffee/check-runs?filter=all&page=1&per_page=100";
   plant(
@@ -1777,8 +1581,6 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
       ]),
     (problem) => problem.startsWith("$.detail")
   );
-  // The base's own table where it holds the unknown bearer's refusal, else the table every row
-  // must answer; the head's is the same table with that one row answered 200.
   const kept = loadCell("c7-base")?.credentials ?? [];
   const base: readonly CredentialRow[] = kept.some(
     (row) => row.credential === "an unknown bearer" && row.status === 401
@@ -1803,9 +1605,6 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
       ),
     (problem) => problem.startsWith("an unknown bearer: the base answers 401")
   );
-  // 5(b)'s head answer with one linked result that reads unknown for read_failed naming its own
-  // linked repository, whose discoveries all answered: a client would print that repository as
-  // the one whose read did not answer, where the read that failed was the own repository's.
   const discoveryRule = failedDiscoveryRuleOf("5b", manifest);
   const faulted = answerOfCell("c5b-head");
   let misnamed: JsonValue | undefined;
@@ -1833,9 +1632,6 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
     (problem) =>
       misnamedRepo !== "" && problem.includes(`naming ${misnamedRepo}, want no repository`)
   );
-  // 5(b)'s head answer with c-after's own result and pass put back to the oracle's: the failed
-  // discovery of the own repository could change that repository's merges, so a result of it
-  // that still stands at its basis is a pass the read could not know.
   let ownAtBasis: JsonValue | undefined;
   if (faulted !== undefined && oracle !== undefined) {
     ownAtBasis = structuredClone(faulted);
@@ -1861,7 +1657,6 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
       problem.startsWith("c-after: the result at ") &&
       problem.endsWith(`want unknown:read_failed, since the discovery of ${manifest.own} failed`)
   );
-  // 5h's head text with h-selectors' words replaced by the bare tally a released client prints.
   const wordsCell = loadCell("c5h-head");
   const wordsReads = (wordsCell?.reads ?? []).map((record) =>
     loadRead(cellDirOf("c5h-head"), record)
@@ -1991,10 +1786,6 @@ function report(): number {
   return failures.length === 0 ? 0 : 1;
 }
 
-// --- main --------------------------------------------------------------------------------------
-
-// The modes run only when bun runs this file, so lib/results-many-heads.test.ts can import
-// accessLinesOf.
 if (import.meta.main) {
   if (mode === "cells") {
     for (const cell of cellsOf()) console.log(`${cell.id} ${cell.server}`);

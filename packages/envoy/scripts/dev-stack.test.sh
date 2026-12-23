@@ -18,7 +18,7 @@ readonly project_root
 # shellcheck source=packages/envoy/scripts/lib/rig-banner.sh
 source "${project_root}/packages/envoy/scripts/lib/rig-banner.sh"
 readonly driver="${project_root}/packages/envoy/scripts/dev-stack.sh"
-readonly listening_lines="${project_root}/packages/dispatch/e2e/__tests__/fixtures/dispatch-listening"
+readonly listening_lines="${project_root}/packages/dispatch/e2e/fixtures/dispatch-listening"
 temporary_dir="$(mktemp -d "${TMPDIR:-/tmp}/dev-stack-test.XXXXXX")"
 readonly temporary_dir
 readonly fake_bin_dir="${temporary_dir}/bin"

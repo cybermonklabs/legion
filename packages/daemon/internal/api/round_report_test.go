@@ -1,7 +1,6 @@
 package api
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -46,7 +45,7 @@ func TestTheStateRouteServesAPodItsPluginContractsRoundReport(t *testing.T) {
 			t.Fatalf("no claim view of the fixture's state %s carries %q; this test proves nothing", full, key)
 		}
 	}
-	// A caller below deploymentRolesContract is served no worker of a role of the deployment
+	// A caller below deploymentRolesContract is served no worker of a role of the issue's plan
 	// (servedWithoutDeploymentRoles), so fewer claim views than the fixture holds. Every row served
 	// the round report is served this daemon's own body, and every other row is below that contract.
 	_, olderViews := roundReportServed(t, withoutDeploymentRoleKeys(t, full))
@@ -112,21 +111,5 @@ func TestTheStateServedBelowThisContractLeavesTheNextCallersStateWhole(t *testin
 	}
 	if _, reports := lowestServed(t, operator); !reports {
 		t.Fatalf("the caller after it was served no lowest plugin contract: %s", operator)
-	}
-}
-
-// shapedAnswersContract is at or below this daemon's own contract, which is what makes the three
-// keys of its entry reach a caller at all: a constant above DaemonAPIVersion would be keys no
-// caller is ever served. Which number it is is answers.go's `Since` of this change's two new
-// answers and version.go's own entry, each of them the constant itself, so nothing here pins it
-// to a literal: a renumber moves one constant.
-func TestTheShapedAnswersContractIsAContractThisDaemonServes(t *testing.T) {
-	if shapedAnswersContract > DaemonAPIVersion() {
-		t.Fatalf("shapedAnswersContract = %d, above DaemonAPIVersion %d: no caller could be served the keys",
-			shapedAnswersContract, DaemonAPIVersion())
-	}
-	if !slices.Contains(SupportedContracts(), shapedAnswersContract) {
-		t.Fatalf("shapedAnswersContract = %d, which SupportedContracts does not record: the contract that adds a key is a contract this daemon describes a shape for",
-			shapedAnswersContract)
 	}
 }

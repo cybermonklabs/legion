@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
@@ -91,6 +92,9 @@ var checkKinds = map[string]checkClass{
 	"comment_deliveries.comment_deliveries_state_check":            words("model.DeliveryStates", goWords(&model.DeliveryStates), false),
 	"delivery_changes.delivery_changes_kind_check":                 changeWords("delivery.ChangeKinds", &delivery.ChangeKinds),
 	"delivery_changes_pending.delivery_changes_pending_kind_check": changeWords("delivery.PendingChangeKinds", &delivery.PendingChangeKinds),
+	"delivery_intents.delivery_intents_post_kind_check":            words("model.IntentPostKinds", goWords(&model.IntentPostKinds), false),
+	"delivery_intents.delivery_intents_reason_check":               words("model.IntentReasons", goWords(&model.IntentReasons), false),
+	"delivery_intents.delivery_intents_state_check":                words("model.IntentStates", goWords(&model.IntentStates), false),
 	"delivery_run_jobs.delivery_run_jobs_conclusion_check":         words("delivery.DeliveryJobConclusions", goWords(&delivery.DeliveryJobConclusions), true),
 	"delivery_runs.delivery_runs_conclusion_check":                 words("delivery.DeliveryRunConclusions", goWords(&delivery.DeliveryRunConclusions), true),
 	"delivery_runs.delivery_runs_kind_check":                       words("delivery.DeliveryRunKinds", goWords(&delivery.DeliveryRunKinds), false),
@@ -101,6 +105,8 @@ var checkKinds = map[string]checkClass{
 	"github_repository_visibility.github_repository_visibility_visibility_check": words(
 		"githubauthority.Visibilities, the set ParseVisibility reads, and \"\" for an answer that named no visibility, a decision githubauthority.Judge denies until its minute passes",
 		visibilityWords, false),
+	"going_plan_rows.going_plan_rows_state_check":                              words("goingplan.Row.State's enum", enumWords[goingplan.Row]("State"), false),
+	"going_plans.going_plans_state_check":                                      words("goingplan.Plan.State's enum", enumWords[goingplan.Plan]("State"), false),
 	"going_runs.going_runs_kind_check":                                         words("agentwire.RunKinds", goWords(&agentwire.RunKinds), true),
 	"going_runs.going_runs_level_check":                                        words("goingrun.Run.Level's enum", enumWords[goingrun.Run]("Level"), true),
 	"going_runs.going_runs_line_check":                                         words("agentwire.Lines", goWords(&agentwire.Lines), true),
@@ -217,7 +223,7 @@ var checkKinds = map[string]checkClass{
 	"embedder_active.embedder_active_one_check":                                       singleton,
 	"access_group_members.access_group_members_person_check":                          canonicalText,
 	"access_groups.access_groups_owner_check":                                         canonicalText,
-	"agent_tokens.agent_tokens_projects_check":                                        onlySQL("the mint route does not write this legacy project list or apply its cardinality limit"),
+	"agent_tokens.agent_tokens_projects_check":                                        onlySQL("api.tokenProjects refuses a list past maxTokenProjects inline while handling the mint, with no standalone predicate"),
 	"artifact_deletions.artifact_deletions_deleted_together":                          rowInvariant,
 	"artifact_reviews.artifact_reviews_carries_version_check":                         numericInvariant,
 	"artifact_reviews.artifact_reviews_content_sha256_hex":                            onlySQL("the database's review trigger and hash function produce the digest; no Go writer validates the stored grammar"),
@@ -286,6 +292,9 @@ var checkKinds = map[string]checkClass{
 	"github_repository_generations.github_repository_generations_generation_check":    numericInvariant,
 	"github_snippet_files.github_snippet_files_charge_check":                          onlySQL("GitHubSnippets.Publish charges each kept file the lengths of its repository, commit, path and content plus GitHubSnippetEntryBytes, positive by construction; no Go predicate rechecks the stored charge"),
 	"going_events.going_events_sequence_check":                                        numericInvariant,
+	"going_plan_rows.going_plan_rows_row_check":                                       numericInvariant,
+	"going_plans.going_plans_plan_check":                                              numericInvariant,
+	"going_plans.going_plans_step_check":                                              numericInvariant,
 	"going_request_posts.going_request_posts_one_post":                                rowInvariant,
 	"going_run_events.going_run_events_sequence_check":                                numericInvariant,
 	"going_run_grants.going_run_grants_kind_check":                                    onlySQL("the server selects a private grant kind for each supported identity; the storage package has no separate Go set"),
@@ -339,6 +348,7 @@ var checkKinds = map[string]checkClass{
 	"near_copy_checks.near_copy_checks_check2":                                        rowInvariant,
 	"near_copy_checks.near_copy_checks_check3":                                        rowInvariant,
 	"near_copy_checks.near_copy_checks_read_ms_check":                                 numericInvariant,
+	"new_issue_settings.new_issue_settings_singleton_check":                           singleton,
 	"outbox_kept_expiry_cursor.outbox_kept_expiry_cursor_id_check":                    singleton,
 	"outbox_role_copy_expiries.outbox_role_copy_expiries_check":                       rowInvariant,
 	"outbox_role_copy_expiries.outbox_role_copy_expiries_keep_attempt_check":          numericInvariant,

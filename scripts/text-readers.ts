@@ -128,10 +128,10 @@ const MAIN_CI_RECONCILE_READS: Entry = {
   reads: 1,
 };
 
-const SENDER_CHECK_FIXTURE: Entry = {
-  class: CLASSES.ownLogger,
+const MAIN_WORKFLOW_PRODUCTION_READS: Entry = {
+  class: CLASSES.changesWithTheFormat,
   evidence:
-    "a row of dispatchLogRefusals' test, a line the test writes and feeds the parser: the parser's text fixture",
+    "main added it after 5b70d2ad1add: the file is not in 5b70d2ad1add's tree, and git log -S of the text names faa1c4d6d5, taking work into a running workflow (#11988), which git merge-base --is-ancestor finds on origin/main",
   reads: 1,
 };
 
@@ -155,27 +155,11 @@ export const TEXT_READERS: Record<string, Record<string, Entry>> = {
       reads: 1,
     },
   },
-  "packages/dispatch/e2e/__tests__/harness-control.test.ts": {
-    'console.error(\\`msg="dispatch: listening" addr=127.0.0.1:': {
-      class: CLASSES.ownLogger,
-      evidence:
-        "the stand-in server the test writes prints this line, and the test reads only its own stand-in's output",
-      reads: 1,
-    },
-    'printedPort(/msg="dispatch: listening" addr=': {
-      class: CLASSES.ownLogger,
-      evidence: "the harness's read of the test's own stand-in server, which prints the text line",
-      reads: 2,
-    },
-  },
   "packages/dispatch/e2e/acceptance/ci-reconcile-reads.sh": {
     'msg="ci reconcile pass"': MAIN_CI_RECONCILE_READS,
     'msg="ci reconcile reads a head again later': MAIN_CI_RECONCILE_READS,
     'msg=\\"ci reconcile repaired a head\'s CI record\\"': MAIN_CI_RECONCILE_READS,
     'msg="ci reconcile stamped a head from its read"': { ...MAIN_CI_RECONCILE_READS, reads: 3 },
-  },
-  "scripts/e2e/lib/live-conversation-sender-check.test.ts": {
-    'level=INFO msg="dispatch: request" method=POST route=': SENDER_CHECK_FIXTURE,
   },
   "packages/dispatch/e2e/tools/reference/prof.py": {
     'msg="dispatch: request" method=(\\S+) route=(\\S+)': {
@@ -214,6 +198,12 @@ export const TEXT_READERS: Record<string, Record<string, Entry>> = {
         "the record of the query that read a day's production log, which a build that wrote text lines wrote",
       reads: 1,
     },
+  },
+  "scripts/e2e/workflow-production-judge.ts": {
+    "method=PATCH route=/api/v1/issues/{key} path=/api/v1/issues/": MAIN_WORKFLOW_PRODUCTION_READS,
+  },
+  "scripts/e2e/workflow-production.sh": {
+    "method=PATCH route=/api/v1/issues/{key} path=/api/v1/issues/": MAIN_WORKFLOW_PRODUCTION_READS,
   },
 };
 

@@ -90,6 +90,13 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 			},
 			outOfMode: signInEnvironment,
 		},
+		"DISPATCH_DECISION_MODEL_TOKEN_FILE": {
+			inMode: func(o map[string]string) map[string]string {
+				return signInEnvironment(withOverrides(map[string]string{"DISPATCH_DECISION_MODEL_ENDPOINT": "https://decide.example"}, o))
+			},
+			outOfMode:               signInEnvironment,
+			outOfModeMissingRefusal: "DISPATCH_DECISION_MODEL_ENDPOINT is required when DISPATCH_DECISION_MODEL_TOKEN_FILE is set",
+		},
 		"DISPATCH_AZURE_EMBED_KEY": {
 			inMode:                  azureEmbedWithoutKey,
 			outOfMode:               signInEnvironment,

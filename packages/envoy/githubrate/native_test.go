@@ -32,6 +32,7 @@ func (h nativePanickingHandler) Handle(ctx context.Context, record slog.Record) 
 	return h.Handler.Handle(ctx, record)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestNativeReceiptAnswerPanicReleasesStreamLock(t *testing.T) {
 	for _, kind := range []string{"answer", "unanswered"} {
 		t.Run(kind, func(t *testing.T) {

@@ -395,7 +395,7 @@ func readPasses(t *testing.T, client *githubapp.Client, written *logtest.Buffer,
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		readRates(ctx, client, slog.New(slog.NewJSONHandler(written, nil)), fake, githubrate.BeforeReset)
+		readRates(ctx, client, slog.New(slog.NewJSONHandler(written, nil)), fake, githubrate.BeforeReset, nil)
 	}()
 
 	for handled := 0; handled < c.passes; {
@@ -700,7 +700,7 @@ func TestTheRateReadingSleepsOnItsClockUntilTheNextPass(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		readRates(ctx, rateReadingClient(t, base), slog.New(slog.NewJSONHandler(&written, nil)), fake, githubrate.BeforeReset)
+		readRates(ctx, rateReadingClient(t, base), slog.New(slog.NewJSONHandler(&written, nil)), fake, githubrate.BeforeReset, nil)
 	}()
 
 	if armed := fake.AwaitArmedAt(t, "the reading's wait for its pass before installation 101's core reset", beforeReset); len(armed) != 1 {
@@ -1423,12 +1423,13 @@ func TestARefusedListWritesALineForEachHeldInstallation(t *testing.T) {
 }
 
 // An installation that spent its core budget is the one whose reading before the reset matters
-// most, and it is the one the shared ledger holds (github_rate_limits): every read under the
-// installation's scope fails there with no request sent. The reading is sent past that hold, and
-// takes the counter from GitHub's refusal, which names it as any answer does: the line carries the
-// core counter at its limit and the GraphQL counter, and no error. GitHub refuses the workflows
-// read in one row, and in the other the listing of the installation's repositories before it,
-// where there is no repository to read the counter on and the refusal names it instead.
+// most, and it is the one the shared ledger holds (github_rate_limits) for that REST primary limit:
+// every read under the installation's scope fails there with no request sent. The reading is sent
+// past that hold, and takes the counter from GitHub's refusal, which names it as any answer does:
+// the line carries the core counter at its limit and the GraphQL counter, and no error. GitHub
+// refuses the workflows read in one row, and in the other the listing of the installation's
+// repositories before it, where there is no repository to read the counter on and the refusal
+// names it instead.
 func TestARateReadingOfAnInstallationTheSharedLimitHoldsCarriesTheCounterGitHubAnswered(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1500,9 +1501,51 @@ func TestARateReadingOfAnInstallationTheSharedLimitHoldsCarriesTheCounterGitHubA
 	}
 }
 
+// A hold the shared ledger records on every transport of an installation, a secondary limit
+// another process met or a limit whose kind no reader can tell, holds that installation's reading
+// as a secondary limit this process met does (TestASecondaryLimitHoldsItsInstallationsReadingUntilItEnds):
+// GitHub asks a client to send nothing while a secondary limit holds, and warns that it may ban an
+// integration that goes on. The pass sends the installation's token nothing and writes the
+// installation's line with the hold as its error, while installation 102, which the ledger does
+// not hold, is read. A hold of the REST calls alone, a primary limit, is read past
+// (TestARateReadingOfAnInstallationTheSharedLimitHoldsCarriesTheCounterGitHubAnswered).
+func TestALedgerHoldOfEveryTransportHoldsItsInstallationsReading(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	github, base := newRateReadingGitHub(t, start.Add(time.Hour), start.Add(time.Hour),
+		rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreUsed: 11, coreLimit: 5000, graphQLLimit: 5000},
+		rateInstallation{id: 102, owner: "example-org", repository: "example-org/gadgets", coreUsed: 21, coreLimit: 5000, graphQLLimit: 5000})
+	held := heldInstallation{scope: githubapp.InstallationScope(101), everyTransport: true}
+	client := rateReadingClient(t, base, githubapp.WithLimits(held), githubapp.WithRateCounter(githubrate.NewCounter()))
+	var written logtest.Buffer
+	lines := readPasses(t, client, &written, &steppedClock{at: start, passes: 1})
+	if got := installationsOf(lines); !slices.Equal(got, []string{"101", "102"}) {
+		t.Fatalf("the pass logged installations %v, want 101 and 102:\n%s", got, written.String())
+	}
+	if cause, _ := lines[0]["error"].(string); !strings.Contains(cause, "rate limit on installation:101") || !strings.Contains(cause, "not sent") {
+		t.Errorf("installation 101's line has error %q, want the ledger's hold of installation:101, with nothing sent", cause)
+	}
+	if _, present := lines[0]["core_used"]; present {
+		t.Errorf("the held line carries a counter: %v", lines[0])
+	}
+	if _, failed := lines[1]["error"]; failed || lines[1]["core_used"] != float64(21) {
+		t.Errorf("installation 102's line is %v, want a reading: the hold is 101's alone", lines[1])
+	}
+	github.mu.Lock()
+	defer github.mu.Unlock()
+	if github.tokenCalls[101] != 0 {
+		t.Errorf("installation 101's token made %d calls inside the ledger's hold, want none", github.tokenCalls[101])
+	}
+}
+
 // heldInstallation is the shared ledger of GitHub's rate limits (githubapp.Limits) with a limit
-// in force on scope for the next half hour and on no other scope, and that records nothing.
-type heldInstallation struct{ scope string }
+// in force on scope for the next half hour and on no other scope, and that records nothing. The
+// limit holds REST calls alone, as a REST call's primary limit does, or every transport where
+// everyTransport is set.
+type heldInstallation struct {
+	scope          string
+	everyTransport bool
+}
 
 func (h heldInstallation) Wait(_ context.Context, scope string) (time.Duration, time.Time, error) {
 	if scope == h.scope {
@@ -1511,9 +1554,22 @@ func (h heldInstallation) Wait(_ context.Context, scope string) (time.Duration, 
 	return 0, time.Time{}, nil
 }
 
-func (h heldInstallation) Record(context.Context, string, time.Duration) error { return nil }
+func (h heldInstallation) SharedWait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+	if !h.everyTransport {
+		return 0, time.Time{}, nil
+	}
+	return h.Wait(ctx, scope)
+}
 
-func (h heldInstallation) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
+func (h heldInstallation) Record(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
+	return ratelimit.Limit{}, nil
+}
+
+func (h heldInstallation) RecordRESTPrimary(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
+	return ratelimit.Limit{}, nil
+}
+
+func (h heldInstallation) Strike(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
 	return ratelimit.Limit{}, nil
 }
 
@@ -1672,7 +1728,7 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 }
 
 // intakeKind is the caller kind both delivery intakes tag their calls with (delivery's
-// intakeCaller), which the binary test reads its counts under.
+// IntakeCaller), which the binary test reads its counts under.
 const intakeKind = "webhook_intake"
 
 // The intakes' reads the binary test's GitHub counts: the GitHub intake's of the merged pull

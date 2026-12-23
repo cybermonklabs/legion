@@ -28,7 +28,6 @@ export const LISTENER_SEND = "listener send";
 
 export const DAY = 86_400_000;
 export const ACCEPT_WINDOW = 60_000;
-// A RUM action and the handler exit are stamped by different wall clocks.
 export const PRESS_CLOCK_SKEW_MS = 5_000;
 
 export const ROUTES = {
@@ -62,10 +61,6 @@ function isWritePressName(name: TimingMarkName): name is WritePressName {
   return Object.hasOwn(TIMED_WRITE_ROUTES, name);
 }
 
-// The fields with which a named press's mark names its request. An Inbox open's mark with none of
-// them names no request: its result came from the cache or an untimed read, its own read's first
-// attempt answered with no timing ID, or at the bound its result waited on no thread read
-// still out.
 const pressRequestFields = Object.keys(PRESS_REQUEST_FIELDS);
 
 export interface Window {
@@ -77,7 +72,6 @@ export function namedPressLogWindow({ from, to }: Window): Window {
   return { from: from - PRESS_LIMIT_MS - PRESS_CLOCK_SKEW_MS, to: to + PRESS_CLOCK_SKEW_MS };
 }
 
-/** Only these errors may reach the terminal. They never include raw source responses. */
 export class TimingError extends Error {}
 
 export function fail(message: string): never {
@@ -114,8 +108,6 @@ export function timestamp(value: unknown): number | undefined {
   if (Number.isFinite(ms) && stamp(ms).slice(0, 19) === value.slice(0, 19)) return ms;
 }
 
-// Native listener logs can have a local offset. Shift the calendar time, but keep the
-// original fraction for logElapsed rather than formatting it at millisecond precision.
 function listenerTime(value: string): string | undefined {
   const zone = /([+-])([01]\d|2[0-3]):([0-5]\d)$/.exec(value);
   const local = zone === null ? value : `${value.slice(0, -6)}Z`;
@@ -127,8 +119,6 @@ function listenerTime(value: string): string | undefined {
   if (utc.length === 24) return utc.slice(0, 19) + local.slice(19);
 }
 
-// Use validated log timestamps. Subtract whole seconds before adding the fraction so
-// Unix milliseconds do not lose the precision in the stream's nanosecond stamp.
 export function logElapsed(later: string, earlier: string): number {
   const second = (at: string) => Date.parse(`${at.slice(0, 19)}Z`);
   const nanos = (at: string) => Number(at.slice(20, -1).padEnd(9, "0"));
@@ -182,8 +172,6 @@ export function addIssueAskAttribution(
 interface LogFields {
   fields: Readonly<Record<string, unknown>> | undefined;
   entry: Record<string, unknown> | undefined;
-  /** The line's message: `message` in either form of a Dispatch line once read, and in a
-   *  listener's text line; `msg` in a listener's JSON line. */
   message: unknown;
 }
 
@@ -197,8 +185,6 @@ function unwrapLog(raw: unknown): LogFields {
 
 const DECIMAL = /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i;
 
-// The text form gives every value as text and the JSON form this one as a number: the reader takes
-// the same fields from both, while a JSON line's string here stays malformed.
 function textFields(line: string): Readonly<Record<string, unknown>> | undefined {
   const text = line.trim();
   const fields = logFields(text);
@@ -208,7 +194,6 @@ function textFields(line: string): Readonly<Record<string, unknown>> | undefined
     : fields;
 }
 
-// Only a Cloud Logging envelope names the pod that wrote a line; a bare slog line names none.
 function logPod(entry: Record<string, unknown> | undefined): string | undefined {
   return text(record(record(entry?.resource)?.labels)?.pod_name, podPattern);
 }
@@ -260,7 +245,6 @@ export function projectRequest(raw: unknown): RequestRow | undefined {
 }
 
 function requestSession(segment: string | undefined): string | undefined {
-  // The dashboard percent-encodes a colon in a path parameter.
   return text(segment?.replaceAll(/%3a/gi, ":"), sessionPattern);
 }
 
@@ -317,7 +301,6 @@ function requestLog({ fields, entry, message: lineMessage }: LogFields): Request
       default:
         return;
     }
-    // A 304 can join a named press, but is not a whole read for first-screen or historical rows.
     kind = revalidated ? "revalidation" : "read";
   } else if (method === "POST" && fields.caller_kind === "user") {
     if (route === ROUTES.askAnswer && status === 200) {
@@ -460,11 +443,6 @@ export function projectFleet(raw: unknown): FleetAnnouncement | undefined {
   if (commit && at !== undefined) return { commit, at };
 }
 
-interface LogRows {
-  requests: RequestRow[];
-  listeners: ListenerRow[];
-}
-
 export type LogRow = RequestRow | ListenerRow;
 
 function projectLogEntry(entry: unknown): LogRow | undefined {
@@ -473,9 +451,6 @@ function projectLogEntry(entry: unknown): LogRow | undefined {
   if (log.message === LISTENER_SEND) return listenerLog(log);
 }
 
-// A server line and the listener's slog JSON line go through the shared reader; a Cloud Logging
-// entry, which it refuses for its lack of a string message beside its severity, is read as any JSON
-// object.
 export function projectLogLine(source: string): LogRow | undefined {
   if (!source.startsWith("{")) return projectLogEntry(source);
   return projectLogEntry(
@@ -496,23 +471,6 @@ export function projectLogArray(source: string): Generator<LogRow> {
   const entries = parseJSON(source, "The log file");
   if (!Array.isArray(entries)) throw new TimingError("Expected a log array.");
   return projectLogEntries(entries);
-}
-
-// In-memory fixture input. The CLI projects file lines as it reads them.
-export function logsFromFile(input: string): LogRows {
-  const rows: LogRows = { requests: [], listeners: [] };
-  const append = (row: LogRow | undefined) => {
-    if (row === undefined) return;
-    if ("kind" in row) rows.requests.push(row);
-    else rows.listeners.push(row);
-  };
-  const value = input.trim();
-  if (value.startsWith("[")) {
-    for (const row of projectLogArray(value)) append(row);
-  } else {
-    for (const line of value.split(/\r?\n/)) append(projectLogLine(line.trimStart()));
-  }
-  return rows;
 }
 
 export type JournalEvent = { id: number; at: number; message: string; session: string } & (
@@ -630,15 +588,9 @@ export interface Mark {
   requestRoute: string | undefined;
   requestMs: number | undefined;
   requestlessInbox?: true;
-  // The press's request had not answered at the bound: the mark names its route and no timing ID.
   requestPending?: true;
-  // The press's request was answered with Dispatch's replay of the answer it keeps for a write's
-  // key: the mark names its route and its answering attempt's time, and a timing ID only if the
-  // replay carried one.
   requestReplayed?: true;
   pressToMark: number | undefined;
-  // A first screen or named press that reached `PRESS_LIMIT_MS` from its start with no draw
-  // measured: the mark carries the bound and no draw field.
   overBound?: true;
   render: RenderSource | undefined;
   renderBound: number | undefined;
@@ -648,8 +600,6 @@ export interface Mark {
   presentation: number | undefined;
   eventDuration: number | undefined;
   message: string | undefined;
-  // A `dispatch.send` mark's HTTP attempts. A named press's measured mark names the attempts its
-  // request took when they are more than one or it was replayed; without it, one attempt.
   requestAttempts: number | undefined;
   published: number | undefined;
   publishMissing: boolean;
@@ -667,7 +617,6 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
   const action = record(event?.action);
   const named = record(action?.target)?.name;
   const name = RUM_MARKS.find((mark) => mark === named);
-  // The response can arrive in a different SDK view from the one where the press happened.
   const sdkView = record(event?.view)?.name;
   const namedPress = NAMED_PRESS_NAMES.some((press) => press === name);
   const pressView = namedPress ? context?.press_view : undefined;
@@ -698,8 +647,6 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
       "A matching Dispatch RUM action lacks its ID, UTC time or signed-in login."
     );
   }
-  // A first screen or named press that reached the bound carries `over_bound_ms` and no draw field.
-  // One that names the bound beside a draw field, or names another bound, gives no timing.
   const boundClaim =
     (namedPress || name === TIMING_MARK.firstScreen) && Object.hasOwn(context, "over_bound_ms");
   const overBound =
@@ -717,13 +664,8 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
   const attempts = attemptCount(context.request_attempts);
   const timingId = text(context.request_id, timingIdPattern);
   const inboxPress = name === TIMING_MARK.inboxOpen && isInboxRumView(view);
-  // A rejected claim is not a requestless press, even if none of its fields can be projected.
   const requestlessInbox =
     inboxPress && !pressRequestFields.some((field) => Object.hasOwn(context, field));
-  // A measured mark counts its request's attempts as a positive whole number, and a mark at the
-  // bound counts none. A replay answered its press: it names no pending request, it names its
-  // answering attempt's time, a measured one counts its attempts, and a timing ID it names is a
-  // valid one. A claim that breaks these claims no request at all.
   const validClaim =
     (!attemptsClaim || (attempts !== undefined && !boundClaim)) &&
     (!replayClaim ||
@@ -739,7 +681,6 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
       : isWritePressName(name) &&
         view === WRITE_PRESS_VIEWS[name] &&
         requestRoute === TIMED_WRITE_ROUTES[name]);
-  // A pending claim that also names an answered request's fields claims neither.
   const requestPending =
     namedRequest &&
     context.request_pending === true &&

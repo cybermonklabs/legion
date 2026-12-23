@@ -56,15 +56,16 @@ var staleCensus = map[string]map[string]Entry{
 	"internal/dispatch/gone/gone_test.go":  {`msg="dispatch: listening"`: {OwnLogger, "its package deleted", 1}},
 }
 
-// The package IDs of the stale tree's passes: api's plain pass, its test variant, its external test
-// package, and the stand-ins of messages.txt's writers and of the census's package.
+// The passes of the stale tree, as linttest.Reported names them: api's plain pass, its test
+// variant, its external test package, and the stand-ins of messages.txt's writers and of the
+// census's package.
 const (
-	apiPass         = "github.com/sjawhar/envoy/internal/dispatch/api "
-	apiTestPass     = "github.com/sjawhar/envoy/internal/dispatch/api [github.com/sjawhar/envoy/internal/dispatch/api.test] "
-	apiExternalPass = "github.com/sjawhar/envoy/internal/dispatch/api_test [github.com/sjawhar/envoy/internal/dispatch/api.test] "
-	busPass         = "github.com/sjawhar/envoy/internal/bus "
-	reconcilePass   = "github.com/sjawhar/envoy/internal/dispatch/cireconcile "
-	censusPass      = "github.com/sjawhar/envoy/internal/lint/textreaders "
+	apiPass         = "internal/dispatch/api: "
+	apiTestPass     = "internal/dispatch/api [internal/dispatch/api.test]: "
+	apiExternalPass = "internal/dispatch/api_test [internal/dispatch/api.test]: "
+	busPass         = "internal/bus: "
+	reconcilePass   = "internal/dispatch/cireconcile: "
+	censusPass      = "internal/lint/textreaders: "
 )
 
 // Without the stale mode, a census line that says nothing is not reported (an entry that admits no
@@ -74,7 +75,7 @@ const (
 // tag set compiles and this build leaves out; and the census package's literals are no reads.
 func TestAStaleEntryPassesWithoutTheMode(t *testing.T) {
 	t.Parallel()
-	got, _ := linttest.Diagnostics(t, filepath.Join(analysistest.TestData(), "stale"), newAnalyzer(staleCensus), "github.com/sjawhar/envoy/...")
+	got := linttest.Reported(t, filepath.Join(analysistest.TestData(), "stale"), newAnalyzer(staleCensus), linttest.Unmatched, "github.com/sjawhar/envoy/...")
 	linttest.Expect(t, got,
 		apiTestPass+"internal/dispatch/api/ignored_test.go:16: textreaders: internal/dispatch/api/ignored_test.go reads the server's text form raw",
 		apiPass+"internal/dispatch/api/ignored_test.go:16: textreaders: internal/dispatch/api/ignored_test.go reads the server's text form raw",
@@ -94,7 +95,7 @@ func TestAStaleEntryIsReportedInTheStaleMode(t *testing.T) {
 	if err := analyzer.Flags.Set("stale", "true"); err != nil {
 		t.Fatal(err)
 	}
-	got, _ := linttest.Diagnostics(t, filepath.Join(analysistest.TestData(), "stale"), analyzer, "github.com/sjawhar/envoy/...")
+	got := linttest.Reported(t, filepath.Join(analysistest.TestData(), "stale"), analyzer, linttest.Unmatched, "github.com/sjawhar/envoy/...")
 	linttest.Expect(t, got,
 		busPass+`internal/bus/kv.go:1: textreaders: messages.txt names internal/bus/kv.go as a writer of "envoy nats", and it holds no string with that text`,
 		apiTestPass+`internal/dispatch/api/converted_test.go:1: textreaders: internal/dispatch/api/converted_test.go's entry "msg=\"dispatch: listening\"" of textreaders.TextReaders admits no raw read`,
@@ -184,10 +185,16 @@ func TestEveryEntryHasItsClassEvidenceAndCount(t *testing.T) {
 }
 
 // Each writer messages.txt names is a file or a directory of the module, so a writer that was
-// moved or deleted fails here rather than leaving a message no writer names.
+// moved or deleted fails here rather than leaving a message no writer names. go test runs this in
+// internal/lint/textreaders, and under Bazel a file is there only where the census part's data
+// holds it.
 func TestEveryWriterOfAMessageIsInTheModule(t *testing.T) {
 	t.Parallel()
 	for _, message := range Messages {
-		linttest.RequireFiles(t, "messages.txt's "+message.Text, message.Writers...)
+		for _, writer := range message.Writers {
+			if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(writer))); err != nil {
+				t.Errorf("messages.txt's %s names %s, which is no file or directory of the module: %v", message.Text, writer, err)
+			}
+		}
 	}
 }

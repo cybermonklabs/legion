@@ -12,7 +12,7 @@
 # read can, so a look that counts lines reads n=5; an entry of a session whose user agent carries
 # ` caller_kind=user `; and entries of other routes, one whose user agent carries the comment
 # route's method and route. The JSON lines come from the captured lines of logging.NewCloudHandler
-# in ../__tests__/fixtures/dispatch-cloud-lines.json, stored as Logging stores them (jsonPayload).
+# in ../fixtures/dispatch-cloud-lines.json, stored as Logging stores them (jsonPayload).
 #
 # Usage: bash packages/dispatch/e2e/acceptance/writes-production.test.sh
 
@@ -20,7 +20,7 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly look="$here/writes-production.sh" lines="$here/fixtures/writes-production-entries.json"
-readonly cloud="$here/../__tests__/fixtures/dispatch-cloud-lines.json"
+readonly cloud="$here/../fixtures/dispatch-cloud-lines.json"
 scratch="$(mktemp -d)"
 readonly scratch
 trap 'rm -rf "$scratch"' EXIT
