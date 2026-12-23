@@ -282,12 +282,14 @@ func (r *lacksRoleRuntime) SuspendIssue(ctx context.Context, issue, sandbox stri
 }
 
 // lacksRoleRig is the pause rig over the lacking runtime, with the one issue whose pod was built
-// before the checker: its implementer idle in that pod, its process recorded there.
+// before the checker: its implementer idle in that pod, its process recorded there. trace is what
+// the daemon's statements say of its wake ticks (traced), which advanceTicked reads.
 type lacksRoleRig struct {
 	*pauseDaemonRig
 	pods  *lacksRoleRuntime
 	issue string
 	pod   string
+	trace *rigTrace
 }
 
 // lacksRoleTask is the task each start of the checker carries.
@@ -328,6 +330,7 @@ func newLacksRoleRig(t *testing.T, idleMinutes int, claims ...func(*lacksRoleRig
 		string(r.implementer()), r.clock.Now().UTC()); err != nil {
 		t.Fatalf("record the implementer's activity report: %v", err)
 	}
+	r.trace = r.traced()
 	r.boot()
 	return r
 }
@@ -708,7 +711,7 @@ func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *t
 	t.Run("an idle release", func(t *testing.T) {
 		t.Parallel()
 		r := newLacksRoleRig(t, pauseRigIdleMinutes)
-		r.advance(pauseRigIdleMinutes*time.Minute + time.Minute)
+		r.advanceTicked(r.trace, pauseRigIdleMinutes*time.Minute+time.Minute)
 		if !testwait.Holds(lacksRoleBound, 100*time.Millisecond, func() bool {
 			_, gone := r.pods.podOf(r.issue)
 			return gone

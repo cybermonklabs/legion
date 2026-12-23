@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	goruntime "runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1177,8 +1178,8 @@ func TestAReleaseWaitIsHeldOnlyWhileItsRepositoryIsUnread(t *testing.T) {
 // had taken its set, or committed, and no pass ever read it or told its architect.
 //
 // The call is held at recoveringMu by holding it here, as the pass's own lock is held while it
-// takes its set, and the test goes on once a dump of the call's goroutine shows it waiting there:
-// with the entries read under it, there is nothing the call does before it.
+// takes its set. The test goes on once the call's goroutine waits in that lock under awaitRecovery
+// (goroutineIn), so the writes below are made while the call waits on them.
 func TestAReleaseWaitInFlightAcrossAnAnswerIsRefusedRatherThanStranded(t *testing.T) {
 	t.Parallel()
 	const repo, tree, filed, inFlight = "zeta/tools", "LEGION-1", "LEGION-2", "LEGION-3"
@@ -1189,20 +1190,19 @@ func TestAReleaseWaitInFlightAcrossAnAnswerIsRefusedRatherThanStranded(t *testin
 	}
 
 	w.recoveringMu.Lock()
-	answered := make(chan bool, 1)
-	calling := make(chan string, 1)
+	answered, calling := make(chan bool, 1), make(chan string, 1)
 	go func() {
 		calling <- goroutineHeader()
 		answered <- w.awaitRecovery(repo, tree, inFlight, tree)
 	}()
-	header := testwait.Receive(t, "the in-flight release wait's goroutine to start", calling)
-	testwait.Eventually(t, "the in-flight release wait waiting for recoveringMu", func() bool {
-		status, frames, found := goroutineDump(header)
-		return found && strings.HasPrefix(status, "sync.Mutex.Lock") && strings.Contains(frames, awaitRecoveryFrame)
+	call := testwait.Receive(t, "the release wait's call to start", calling)
+	testwait.Eventually(t, "the release wait's call parked at recoveringMu", func() bool {
+		state, in := goroutineIn(call, frameOf((*workflowRuntime).awaitRecovery), frameOf((*sync.Mutex).Lock))
+		return in && state != "running" && state != "runnable"
 	})
-	// While the call waits: a preparation records zeta/tools on GitHub's answer and moves it to
-	// the repositories to recover (readAnswered, which takes this lock, so it is written here),
-	// and the recovery's pass takes its set and its waits under the same lock
+	// While the call is in flight: a preparation records zeta/tools on GitHub's answer and moves
+	// it to the repositories to recover (readAnswered, which takes this lock, so it is written
+	// here), and the recovery's pass takes its set and its waits under the same lock
 	// (recoverRepositories).
 	w.repositories.fill(ghrepo.MustParse(repo))
 	delete(w.unread, repo)
@@ -1223,7 +1223,32 @@ func TestAReleaseWaitInFlightAcrossAnAnswerIsRefusedRatherThanStranded(t *testin
 	}
 }
 
-var awaitRecoveryFrame = frameOf((*workflowRuntime).awaitRecovery)
+// goroutineIn is the state of the goroutine whose dump starts with header (goroutineHeader), as the
+// dump's first line gives it ("running", "runnable", "chan send", ...), and whether every frame of
+// frames (frameOf) is on its stack. A dump of every goroutine names a frame whether or not the
+// compiler inlined it.
+func goroutineIn(header string, frames ...string) (state string, in bool) {
+	buf := make([]byte, 1<<20)
+	n := goruntime.Stack(buf, true)
+	for n == len(buf) {
+		buf = make([]byte, 2*len(buf))
+		n = goruntime.Stack(buf, true)
+	}
+	for _, g := range strings.Split(string(buf[:n]), "\n\n") {
+		if !strings.HasPrefix(g, header) {
+			continue
+		}
+		state, _, _ = strings.Cut(strings.TrimPrefix(g, header), "]")
+		state, _, _ = strings.Cut(state, ",")
+		for _, frame := range frames {
+			if !strings.Contains(g, frame) {
+				return state, false
+			}
+		}
+		return state, true
+	}
+	return "", false
+}
 
 // An issue the workflow does not record, such as an operator's claim, works the repository Dispatch
 // resolves it to (resolved_repo: its own, its nearest ancestor's, or the project's default), read

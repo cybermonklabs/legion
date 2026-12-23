@@ -73,6 +73,7 @@ type Pull struct {
 	Approvals                           []Review
 	MoreReviewPages                     bool
 	Mergeable                           string
+	ChangedFiles                        *int // nil reports the count from the Git diff when file reads are enabled
 }
 
 // PostedCheckRun is one create (POST) or patch (PATCH) of a check run the fake GitHub took, and
@@ -448,11 +449,24 @@ func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 		if p.Cross {
 			headRepo = "fork/r"
 		}
+		var changed int
+		if p.ChangedFiles != nil {
+			changed = *p.ChangedFiles
+		} else if g.changedFiles != nil {
+			names, err := g.changedFiles(g.base, p.Head)
+			if err != nil {
+				g.t.Errorf("count the files of #%d at %s: %v", n, p.Head, err)
+				g.encode(w, http.StatusInternalServerError, map[string]any{"message": err.Error()})
+				return
+			}
+			changed = len(names)
+		}
 		g.encode(w, http.StatusOK, map[string]any{
 			"number": n, "title": p.Title, "body": p.Body, "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", Repo, n),
 			"state": "open", "merged": false, "updated_at": "2026-01-01T00:00:00Z",
-			"head": map[string]any{"ref": p.HeadRef, "sha": p.Head, "repo": map[string]any{"full_name": headRepo}},
-			"base": map[string]any{"ref": p.BaseRef},
+			"changed_files": changed,
+			"head":          map[string]any{"ref": p.HeadRef, "sha": p.Head, "repo": map[string]any{"full_name": headRepo}},
+			"base":          map[string]any{"ref": p.BaseRef},
 		})
 	}
 }
