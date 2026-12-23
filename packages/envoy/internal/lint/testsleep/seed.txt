@@ -80,7 +80,6 @@ packages/daemon/internal/daemon/left_issue_reads_live_test.go 7
 packages/daemon/internal/daemon/left_session_claims_live_test.go 1
 packages/daemon/internal/daemon/listener_credential_test.go 1
 packages/daemon/internal/daemon/live_agent_proof_test.go 1
-packages/daemon/internal/daemon/lost_role_test.go 1
 packages/daemon/internal/daemon/merge_state_batches_test.go 6
 packages/daemon/internal/daemon/merge_state_gate_test.go 1
 packages/daemon/internal/daemon/merge_state_reads_test.go 4
@@ -101,8 +100,6 @@ packages/daemon/internal/daemon/pause_foreign_test.go 1
 packages/daemon/internal/daemon/pause_held_role_message_test.go 7
 packages/daemon/internal/daemon/pause_rig_test.go 1
 packages/daemon/internal/daemon/pause_test.go 5
-packages/daemon/internal/daemon/plan_production_check_test.go 1
-packages/daemon/internal/daemon/plan_restart_test.go 2
 packages/daemon/internal/daemon/plan_roles_live_test.go 1
 packages/daemon/internal/daemon/pod_wait_rig_test.go 2
 packages/daemon/internal/daemon/production_check_look_id_live_test.go 6
@@ -124,7 +121,6 @@ packages/daemon/internal/daemon/review_permission_test.go 2
 packages/daemon/internal/daemon/rig_smoke_live_test.go 1
 packages/daemon/internal/daemon/role_holders_real_sessions_live_test.go 18
 packages/daemon/internal/daemon/role_profile_live_test.go 10
-packages/daemon/internal/daemon/roles_live_test.go 2
 packages/daemon/internal/daemon/round_read_full_checkout_live_test.go 1
 packages/daemon/internal/daemon/session_conflicts_test.go 2
 packages/daemon/internal/daemon/shared_review_live_test.go 1
@@ -157,7 +153,6 @@ packages/daemon/internal/launcher/volumetrim_test.go 4
 packages/daemon/internal/launcher/volumetrimlifecycle_test.go 2
 packages/daemon/internal/launcher/volumetrimrows_test.go 1
 packages/daemon/internal/leakguard/check_test.go 1
-packages/daemon/internal/leakguard/install_scratch_test.go 1
 packages/daemon/internal/leakguard/prepush_census_test.go 1
 packages/daemon/internal/leakguard/prepush_rig_test.go 1
 packages/daemon/internal/leakguard/progress_foreign_test.go 1
@@ -342,7 +337,6 @@ packages/envoy/internal/dispatch/api/access_log_test.go 1
 packages/envoy/internal/dispatch/api/approval_carry_record_test.go 1
 packages/envoy/internal/dispatch/api/ask_blocks_test.go 2
 packages/envoy/internal/dispatch/api/check_states_ci_test.go 1
-packages/envoy/internal/dispatch/api/comment_mention_park_test.go 1
 packages/envoy/internal/dispatch/api/deleted_document_reads_test.go 1
 packages/envoy/internal/dispatch/api/delivery_live_outbox_test.go 1
 packages/envoy/internal/dispatch/api/issue_closed_at_test.go 1

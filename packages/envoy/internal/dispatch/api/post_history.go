@@ -112,8 +112,7 @@ func queuePostBodyHistory(ledger *docs.Ledger, kind refs.ItemKind, itemID, body 
 // (contracts.DeletedPostDeliveryError, one literal with the dashboard's). It says that the post's
 // delete ended the attempt and nothing about whether a frame reached the session: a sender whose
 // claim the delete settled after its frame left (queueDeletedPostSettlement) never learns which,
-// and one that learns it before its send sends nothing (deliverResolvedCommentMention,
-// deliverMessageResuming).
+// and one that learns it before its send sends nothing (relayIntent, which settles it refused).
 const deletedPostDeliveryError = contracts.DeletedPostDeliveryError
 
 // deleteContendedRetryAfter is the Retry-After, in whole seconds, that a delete's 409
@@ -221,8 +220,8 @@ func (s *server) clearDeletedPostBody(
 // named by its key and carries every column the delete's receipts and answer state that a writer
 // holding no owner lock moves on a pending row. That writer is the attempt's own sender, under
 // the claim it holds: a comment's records, before its send, the resolution it sends with
-// (recordCommentDeliveryResolution: delivery, session_id, resolve_error), and a message's renews
-// its pin before another try (renewMessageDeliveryClaim: session_id).
+// (recordCommentIntentResolution: delivery, session_id, resolve_error), and a message's renews
+// its pin before another try (renewMessageIntentClaimTx: session_id).
 //
 // table is the post's attempts table and owner the column naming the post in it. matches is the
 // SQL that is true of an attempt row d the read found as it stands now, over the arrays args
@@ -286,14 +285,14 @@ func messageAttemptsRead(pending []model.MessageDelivery) pendingAttemptsRead {
 // one still waiting would send the text after the delete, so it is settled here rather than left
 // to the delivery sweep. claimed_at moves with the settle, as every other settle of an attempt
 // moves it. That move tells a sender still holding the old claim that the row is no longer its own
-// only in a statement that matches the claim exactly (claimed_at = the claim it holds:
-// recordCommentDeliveryResolution, holdCommentDeliveryClaim, the first statement of
-// settleDeliveryAttempt, holdMessageDeliveryClaim). A statement that matches it by
-// model.DeliveryClaimSinceSQL counts this settle's claimed_at = now() as that sender's own claim
-// whenever it lands less than a lease after the claim held, so each such statement leaves the
-// settled row alone only because it also requires the attempt pending: state = 'pending' in
-// standDown, supersedeCommentDelivery and rereadMentionClaims, and the state it reads in
-// claimCommentDeliveryAttempt's read of its bound attempt.
+// only in a statement that matches the claim exactly (claimed_at = the claim it holds: the first
+// statement of settleDeliveryAttempt). A statement that matches it by model.DeliveryClaimSinceSQL
+// counts this settle's claimed_at = now() as that sender's own claim whenever it lands less than a
+// lease after the claim held, and a relay's statement on its intent's attempt matches the
+// intent's claim, not claimed_at (intentClaimHeldHere: recordCommentIntentResolution,
+// renewMessageIntentClaimTx), so each such statement leaves the settled row alone only because it
+// also requires the attempt pending: state = 'pending' in supersedeCommentDelivery and in the
+// relay's.
 //
 // The caller read the post's attempts in its read phase, under the post's owner lock, and builds
 // the receipt each settle owes from the pending ones (deliveryOutcome), queued after this
