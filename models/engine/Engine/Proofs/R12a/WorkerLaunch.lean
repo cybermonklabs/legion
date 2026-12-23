@@ -282,11 +282,10 @@ private theorem workerSendStep (merge : OpaqueMerge.State) :
         · subst i
           cases Option.some.inj queued
           exact ⟨rfl, rfl, row, rfl, ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩⟩
-        · change (match (s.native.drain.rows i).effects (.start, 4) with
-            | none => none
-            | some intent => if 0 = i ∧ t.fleet.sent 4 = some () then
-                some { intent with kind := .executionGrant } else none) = some effect at queued
-          cases (s.native.drain.rows i).effects (.start, 4) <;> simp [Ne.symm atIssue] at queued
+        · have prior : (NativeDrain.world s.fleet).daemon.attempts 4 = some pendingWorker := rfl
+          cases saved : (s.native.drain.rows i).effects (.start, 4) with
+          | none => simp [NativeDrain.captureQueue, prior, saved] at queued
+          | some intent => simp [NativeDrain.captureQueue, prior, saved, pendingWorker, key, Ne.symm atIssue] at queued
       · simp [NativeDrain.captureQueue, atId] at queued
     · rintro i ⟨kind, id⟩ taken
       cases kind <;> try cases taken
@@ -515,8 +514,10 @@ private theorem rejectLateReport (merge : OpaqueMerge.State) :
     refine ⟨fun _ x known => ⟨x, known, rfl, rfl⟩, ?_, ?_⟩
     · rintro _ ⟨kind, _⟩ _ impossible
       cases kind <;> cases impossible
-    · rintro _ ⟨kind, _⟩ impossible
-      cases kind <;> cases impossible
+    · rintro i ⟨kind, id⟩ impossible
+      cases kind <;> try cases impossible
+      have absent : (NativeDrain.world t.fleet).dispatch.recordedReports id = none := rfl
+      simp [NativeDrain.captureCommit, reportAnswer, absent] at impossible
   exact .fleet s (.native (.base _ _ _ _ step trivial trivial))
     (by intro _ impossible; cases impossible) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
 
@@ -530,8 +531,10 @@ private theorem acceptUnauthorizedReport (merge : OpaqueMerge.State) :
   let b := Audit.withLateApproval t.fleet approvals
   have core : Move (NativeDrain.world a) .dispatch (.reportRecorded 0) (NativeDrain.world b) :=
     .recordReport _ 0 0 1 workerReport row rfl rfl rfl rfl rfl ⟨rfl, rfl, rfl, rfl, Or.inr rfl⟩
+  have workStep : Fleet.Step a.fleet .dispatch reportAnswer b.fleet :=
+    .work a.fleet _ _ _ (.execute a.fleet.work 8 (.deliver 0) (NativeDrain.world b) rfl rfl core) trivial
   have actual : TimedFleet.Step a .dispatch (.base reportAnswer) b :=
-    .base _ _ _ _ (.work _ _ _ _ (.execute _ 8 (.deliver 0) _ rfl rfl core) trivial) trivial trivial
+    .base a _ _ _ workStep trivial trivial
   have faulty : Audit.MoveWith .acceptsUnapprovedLateReport s.fleet .dispatch (.base reportAnswer) t.fleet :=
     .acceptsUnapprovedLateReport s.fleet b 8 0 workerReport rfl rfl rfl rfl actual
   have drain : ({ fleet := .acceptsUnapprovedLateReport } : Rules).permitsDrainFleet s (.base reportAnswer) t.fleet := by
