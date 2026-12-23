@@ -46,6 +46,7 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		"DocumentClause over a document of no project or session": DocumentClause("document_row", "$1"),
 		"BroadcastClause over a missing broadcast":                BroadcastClause("null::uuid", "$1"),
 		"BroadcastClause over a broadcast nobody sent":            BroadcastClause("'00000000-0000-4000-8000-000000000003'::uuid", "$1"),
+		"ConversationAskPartyClause over no session":              ConversationAskPartyClause("null::text", "$1"),
 	}
 	// Two message rows the MessageClause cases read, neither of which any table holds: one on no
 	// issue whose node was never stated, and one on an issue nobody holds; and a document row that

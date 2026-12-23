@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -20,11 +21,10 @@ import (
 // names to what its caller sees, the rule withinSeenDocument holds a document to: one its caller
 // does not see answers exactly as one that does not exist - the status, every byte of the body and
 // every header - and a write to it changes nothing. Whether the caller sees it is the access
-// package's rule of that row (seenAskStatement, seenIssueStatement): an ask by its issue's or its
-// document's project, and an ask on a file of an agent's conversation, which no project owns, by
-// that conversation's party. The request reaches the route's layers and handler as before, marked
-// with what its path names (seenTargetOf), and every read of it by that name answers it as a name
-// no row has (hidesID, hidesIssue). So every refusal a layer or a handler makes before that read,
+// package's rule of that row. A standalone conversation ask read checks the parties tied to the
+// file's session; it does not require access to the file itself. The request reaches the
+// route's layers and handler marked with what its path names (seenTargetOf), and every read of it
+// by that name answers as a name no row has (hidesID, hidesIssue). So every refusal before that read,
 // of the credential, the body or the input, is the one a missing name gets, and the 404 is the
 // missing name's own, by construction. TestARequestForAPrivateProjectsAskAnswersAsAMissingOne walks
 // every route it holds.
@@ -78,15 +78,18 @@ func viewerSeesEveryRow(viewer model.Viewer) bool {
 	return viewer.All || viewer.Open && !viewer.AnyPrivate
 }
 
-// The statements that judge an ask or an issue for the viewer bound at $2
-// (access.VisibilityArgument), by the access package's rule of that row: an ask
-// (access.ItemOwnerClause) by the project of the issue or the document it belongs to, and on a file
-// of an agent's conversation, which no project owns, by that conversation's party, its session;
-// an issue (access.IssueProjectClause) by its project. Each is a name of its own so the module's
-// static guards read its text (literalText).
+// Keep each statement in a named variable so the module's static guards read its text.
 var (
 	// seenAskStatement is whether the viewer sees the ask $1 names, and no row for an id no ask has.
-	seenAskStatement = `select ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2") + ` from public.asks a where a.id = $1`
+	seenAskStatement     = `select ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2") + ` from public.asks a where a.id = $1`
+	seenAskReadStatement = `select case when ` + access.OpenClause("$2") + ` then ` +
+		inboxsql.InboxAskVisibleByLookup("$2") + ` else coalesce((
+			select ` + access.ConversationAskPartyClause("file.session_id", "$2") + `
+			from public.artifacts file
+			where a.issue_key is null and file.id = a.artifact_id and file.session_id is not null
+		), ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2") + `) end
+		from public.asks a left join public.issues i on i.key = a.issue_key
+		where a.id = $1`
 	// seenIssueStatement is whether the viewer sees the issue $1 names, and no row for a key no
 	// issue has.
 	seenIssueStatement = `select ` + access.IssueProjectClause("i.key", "$2") + ` from public.issues i where i.key = $1`
@@ -102,6 +105,11 @@ type seenResolver func(ctx context.Context, q queryer, r *http.Request, viewer m
 // seenAsk reads whether viewer sees the ask r's path {id} names (readAskSeen).
 func seenAsk(ctx context.Context, q queryer, r *http.Request, viewer model.Viewer) (bool, bool, error) {
 	return readAskSeen(ctx, q, r.PathValue("id"), viewer)
+}
+
+func seenAskRead(ctx context.Context, q queryer, r *http.Request, viewer model.Viewer) (bool, bool, error) {
+	id := r.PathValue("id")
+	return scanSeen(q.QueryRow(ctx, seenAskReadStatement, id, access.VisibilityArgument(viewer)), "the ask "+id)
 }
 
 // seenMarkedAsk reads whether viewer sees the ask a mark's path names, as an ask or as its thread
@@ -150,6 +158,8 @@ func (s *server) seenTargetOf(route apiRoute, handler http.HandlerFunc) (seenRes
 	switch {
 	case route.Method == http.MethodPost && strings.HasSuffix(route.Pattern, "/issues/{key}/comments"):
 		return seenIssue, func(w http.ResponseWriter, r *http.Request) { handler(w, markPathKeyHidden(r)) }
+	case route.Method == http.MethodGet && (route.Pattern == "/api/v1/asks/{id}" || route.Pattern == "/api/v2/asks/{id}"):
+		return seenAskRead, markedByID(handler, missingAskAnswer(route))
 	case route.IDs != nil && route.IDs.Kind == "ask", holdsSegments(route.Pattern, "/me/threads/{id}"):
 		return seenAsk, markedByID(handler, missingAskAnswer(route))
 	case holdsSegments(route.Pattern, "/marks/{kind}/{id}"):

@@ -500,16 +500,16 @@ var (
 	// /api/v1/issues/{key}/comments and its /api/v2 path), a reply in an ask's thread among them.
 	// Who can see an ask or an issue is the access package's rule of that row
 	// (access.ItemOwnerClause, access.IssueProjectClause): an ask by the project of its issue or
-	// its document, and an ask on a file of an agent's conversation, which no project owns, by
-	// that conversation's session. The check marks the request just inside the prefix layer and
-	// runs the route as before; each read of the marked ask or issue by its id or key answers it
+	// its document. The two standalone ask reads by UUID allow a full member or a party of the
+	// file's session to read a projectless ask on a conversation file. Other routes still check
+	// access to the conversation itself. The check marks the request just inside the
+	// prefix layer and runs the route as before; each read of the marked ask or issue answers it
 	// as one no row has, so every refusal made before that read is the missing one's, and the
-	// Idempotency-Key layer records and replays the missing one's 404. A short ask id is held to
-	// the same rule: one only such asks carry answers NotFound as a short id no ask has, and one
-	// it shares with an ask the caller sees names that ask alone, never ID_AMBIGUOUS (refs'
-	// andReads). A body that names the ask answers alike: an ask or a thread item of PATCH
-	// /api/v2/me/marks, a reply: row of POST /api/v1/me/inbox/dismiss (a row the caller does not
-	// hold), and a Define of an ask (POST /definitions with ask_id), which calls no model. A
+	// Idempotency-Key layer records and replays the missing one's 404. A short ask id still resolves
+	// only among the asks the reference lookup shows the caller; a hidden ask never makes a short
+	// id ambiguous (refs' andReads). A body that names the ask answers alike: an ask or a thread
+	// item of PATCH /api/v2/me/marks, a reply: row of POST /api/v1/me/inbox/dismiss (a row the
+	// caller does not hold), and a Define of an ask (POST /definitions with ask_id), which calls no model. A
 	// project-scoped broker token whose person cannot see the project gets [ProjectScope], the
 	// answer that token gets for an ask or an issue that does not exist. The lists are not held
 	// to this check yet: the Inbox lists (GET /api/v1/me/replies, GET /api/v2/me/threads) still

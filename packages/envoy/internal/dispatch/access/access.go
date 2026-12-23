@@ -525,8 +525,7 @@ func RoleClause(roleExpr, viewerParam string) string {
 // server's once one is, as a node naming neither a project nor parties does (refs' unscoped rule).
 func PartyClause(partiesExpr, viewerParam string) string {
 	return clause("PartyClause", fmt.Sprintf(`(%[2]s
-		or ((('person:' || (%[4]s::jsonb->>'person')) = any(%[1]s)
-				or ('session:' || (%[4]s::jsonb->>'session')) = any(%[1]s)
+		or ((%[4]s
 				or (%[3]s and (not %[6]s or coalesce(cardinality(%[1]s), 0) > 0))
 				or (not %[3]s and coalesce(cardinality(%[1]s), 0) > 0 and not exists (
 					select 1 from unnest(%[1]s) party
@@ -536,9 +535,14 @@ func PartyClause(partiesExpr, viewerParam string) string {
 				select 1 from unnest(%[1]s) party
 				where party like 'session:%%' and not (%[5]s and %[7]s)
 				offset 0)))`,
-		partiesExpr, ViewerFlag(viewerParam, "all"), ViewerFlag(viewerParam, "open"), viewerParam,
+		partiesExpr, ViewerFlag(viewerParam, "all"), ViewerFlag(viewerParam, "open"), namedPartySQL(partiesExpr, viewerParam),
 		SessionClause("substr(party, 9)", viewerParam), ViewerFlag(viewerParam, "private"),
 		SessionContentClause("substr(party, 9)", viewerParam)))
+}
+
+func namedPartySQL(partiesExpr, viewerParam string) string {
+	return fmt.Sprintf(`(('person:' || (%[2]s::jsonb->>'person')) = any(%[1]s)
+		or ('session:' || (%[2]s::jsonb->>'session')) = any(%[1]s))`, partiesExpr, viewerParam)
 }
 
 func visibilityCredentialOf(actor model.Actor) (visibilityCredential, error) {

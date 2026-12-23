@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -379,23 +380,7 @@ func TestTheInboxKeepsConversationAsksWithoutASessionOwner(t *testing.T) {
 	privateAsk := openAskAs(t, handler, issue, session, "Which release is ready?")
 	makeInboxFixtureProjectPrivate(t, database, deps)
 
-	// The write route no longer opens asks on conversation files, but the read must handle stored ones.
-	var askID string
-	if err := database.Pool.QueryRow(t.Context(), `
-		with file as (
-			insert into artifacts (session_id, slug, name, kind, created_by, last_seq)
-			values ($1, 'plan', 'plan.md', 'doc', jsonb_build_object('kind', 'session', 'id', $1::text), 1)
-			returning id, created_by
-		), opened as (
-			insert into asks (artifact_id, author, question, asked_of)
-			select id, created_by, 'Which date should I use?', $2 from file
-			returning id, artifact_id, author, question, asked_of, state, created_at
-		)
-		insert into events (artifact_id, seq, type, actor, payload, notify, created_at)
-		select artifact_id, 1, 'ask.opened', author, to_jsonb(opened), false, created_at
-		from opened returning payload->>'id'`, session, "bob").Scan(&askID); err != nil {
-		t.Fatalf("store the conversation ask: %v", err)
-	}
+	askID, _ := seedStoredConversationAsk(t, database, session, "bob")
 	var recipients []model.WriteRecipient
 	if err := server.addRecordedWriteRecipients(t.Context(), model.Event{
 		Type: "ask.opened", Payload: map[string]any{"id": askID},
@@ -471,6 +456,131 @@ func TestTheInboxKeepsConversationAsksWithoutASessionOwner(t *testing.T) {
 			checkConversationAskInUnifiedInbox(t, handler, tc.login, tc.ids, tc.waiting)
 		})
 	}
+}
+
+const storedConversationQuestion = "Which date should I use?"
+
+func seedStoredConversationAsk(t *testing.T, database *store.Store, session, askedOf string) (string, string) {
+	t.Helper()
+	// The write route no longer opens asks on conversation files.
+	var askID, artifactID string
+	var openedAt time.Time
+	var eventID int64
+	if err := database.Pool.QueryRow(t.Context(), `
+		with file as (
+			insert into artifacts (session_id, slug, name, kind, created_by, last_seq)
+			values ($1, 'plan', 'plan.md', 'doc', jsonb_build_object('kind', 'session', 'id', $1::text), 1)
+			returning id, created_by
+		), opened as (
+			insert into asks (artifact_id, author, question, asked_of)
+			select id, created_by, $2, $3 from file
+			returning id, artifact_id, author, question, asked_of, state, created_at
+		)
+		insert into events (artifact_id, seq, type, actor, payload, notify, created_at)
+		select artifact_id, 1, 'ask.opened', author, to_jsonb(opened), false, created_at
+		from opened returning payload->>'id', artifact_id::text, created_at, id`,
+		session, storedConversationQuestion, askedOf).Scan(&askID, &artifactID, &openedAt, &eventID); err != nil {
+		t.Fatalf("store the conversation ask: %v", err)
+	}
+	accessWrite(t, database, "store the conversation ask's node", func(tx pgx.Tx) error {
+		project, parties := graphstore.SessionScope("", session)
+		author := model.Actor{Kind: "session", ID: session}
+		node := graphstore.AskNode(askID, project, parties, author, openedAt)
+		node.SourceEvent = eventID
+		return graphstore.Write(t.Context(), tx, []graphstore.Node{node}, nil)
+	})
+	return askID, artifactID
+}
+
+func TestStoredConversationAskByID(t *testing.T) {
+	t.Parallel()
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
+	createTestProject(t, handler, countsPrivateProject)
+	createTestProject(t, handler, countsPublicProject)
+	makeInboxFixtureProjectPrivate(t, database, deps)
+	seedMember(t, database, deps, "bob", "full", "")
+	seedMember(t, database, deps, "recipient@example.com", "restricted", countsPublicProject)
+	seedMember(t, database, deps, "session-owner@example.com", "restricted", countsPublicProject)
+	const session = "session-conversation-ask-read"
+	askID, artifactID := seedStoredConversationAsk(t, database, session, "recipient@example.com")
+	seedExec(t, database, "tie the session to the limited member",
+		`insert into session_owners (session_id, login) values ($1, $2)`, session, "session-owner@example.com")
+
+	for _, tc := range []struct {
+		name, login string
+		status      int
+	}{
+		{"full_member", "bob", http.StatusOK},
+		{"limited_session_owner", "session-owner@example.com", http.StatusOK},
+		{"limited_recipient_is_not_a_party", "recipient@example.com", http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, version := range []string{"v1", "v2"} {
+				t.Run(version, func(t *testing.T) {
+					path := "/api/" + version + "/asks/" + askID
+					if version == "v2" {
+						path += "?include=thread"
+					}
+					response := dispatchRequest(t, handler, http.MethodGet, path, nil, tc.login)
+					if response.Code != tc.status {
+						t.Fatalf("GET %s: got %d %s, want %d", path, response.Code, response.Body.String(), tc.status)
+					}
+					if tc.status != http.StatusOK {
+						return
+					}
+					type askFields struct {
+						ID       string `json:"id"`
+						Question string `json:"question"`
+					}
+					var got askFields
+					if version == "v1" {
+						got = decodeBody[struct {
+							Ask askFields `json:"ask"`
+						}](t, response).Ask
+					} else {
+						got = decodeBody[askFields](t, response)
+					}
+					if got.ID != askID || got.Question != storedConversationQuestion {
+						t.Errorf("GET %s returned %+v, want %s with question %q", path, got, askID, storedConversationQuestion)
+					}
+				})
+			}
+		})
+	}
+	t.Run("full_member_cannot_answer_or_read_the_file", func(t *testing.T) {
+		answer := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer",
+			map[string]any{"text": "Use Friday.", "expected_edited_at": nil}, "bob")
+		if answer.Code != http.StatusNotFound {
+			t.Errorf("answering the ask: got %d %s, want 404", answer.Code, answer.Body.String())
+		}
+		for _, version := range []string{"v1", "v2"} {
+			path := "/api/" + version + "/artifacts/" + artifactID
+			file := dispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
+			if file.Code != http.StatusNotFound {
+				t.Errorf("GET %s: got %d %s, want 404", path, file.Code, file.Body.String())
+			}
+		}
+	})
+
+	checkInbox := func(t *testing.T) {
+		for _, path := range []string{"/api/v1/inbox", "/api/v2/me/inbox?waiting_on=anyone"} {
+			limited := dispatchRequest(t, handler, http.MethodGet, path, nil, "recipient@example.com")
+			if limited.Code != http.StatusForbidden && (limited.Code != http.StatusOK || strings.Contains(limited.Body.String(), askID)) {
+				t.Errorf("limited non-party GET %s: got %d %s, want 403 or a list without %s",
+					path, limited.Code, limited.Body.String(), askID)
+			}
+			full := dispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
+			if full.Code != http.StatusOK || !strings.Contains(full.Body.String(), askID) {
+				t.Errorf("full member GET %s: got %d %s, want 200 listing %s", path, full.Code, full.Body.String(), askID)
+			}
+		}
+	}
+	t.Run("Inbox_with_a_private_project", checkInbox)
+	accessWrite(t, database, "make "+countsPrivateProject+" public", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, countsPrivateProject, model.ProjectPublic, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+	t.Run("Inbox_without_a_private_project", checkInbox)
 }
 
 func checkConversationAskInUnifiedInbox(t *testing.T, handler http.Handler, login string, wantIDs []string, wantCount int) {

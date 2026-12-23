@@ -251,6 +251,7 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"IssueProjectClause":         IssueProjectClause("i.key", "$1"),
 		"ItemOwnerClause":            ItemOwnerClause("c.issue_key", "c.artifact_id", "$1"),
 		"OwnedRowClause":             OwnedRowClause("p.key", "a.session_id", "$1"),
+		"ConversationAskPartyClause": ConversationAskPartyClause("a.session_id", "$1"),
 		"MessageClause":              MessageClause("m", "$1"),
 		"BroadcastClause":            BroadcastClause("b.id", "$1"),
 		"PersonClause":               PersonClause("u.email", "$1"),
@@ -477,6 +478,10 @@ func TestTheClausesOverTheSeededCallers(t *testing.T) {
 		{"PartyClause of an empty list of parties", PartyClause("$2::text[]", "$1"), []string{}, passes(), openAnd()},
 		{"PartyClause of a direct message whose node Dispatch does not hold", PartyClause(MessagePartiesSQL("$2::text"), "$1"),
 			"00000000-0000-4000-8000-0000000000d1", passes(), openAnd()},
+		{"ConversationAskPartyClause for a tied session", ConversationAskPartyClause("$2::text", "$1"),
+			"ses_priv", passes(byBob, byBobPriv), passes(byBob, byBobPriv)},
+		{"ConversationAskPartyClause for an unowned session", ConversationAskPartyClause("$2::text", "$1"),
+			"ses_neither", passes(), passes()},
 	}
 	read := func(who string, viewer model.Viewer, p probe) bool {
 		t.Helper()

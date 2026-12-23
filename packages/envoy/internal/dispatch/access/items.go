@@ -43,6 +43,16 @@ func OwnedRowClause(projectExpr, sessionExpr, viewerParam string) string {
 		else `+PartyClause(file, viewerParam)+` end)`)
 }
 
+// ConversationAskPartyClause matches the file's session or a person tied to it, without
+// requiring access to the whole conversation. The ask's recipient grants no access.
+func ConversationAskPartyClause(sessionExpr, viewerParam string) string {
+	return clause("ConversationAskPartyClause", ViewerFlag(viewerParam, "all")+" or "+
+		namedPartySQL(`array['session:' || (`+sessionExpr+`)]`, viewerParam)+` or exists (
+			select 1 from public.session_owners tied
+			where tied.session_id = (`+sessionExpr+`) and tied.login = (`+ViewerPerson(viewerParam)+`)
+		)`)
+}
+
 // DocumentClause passes the artifacts row alias names: a document of an issue or of a project when
 // the viewer sees that project (ProjectClause over the row's own project_key, which is its issue's
 // project for an issue's document), and a file of an agent's conversation, which no project owns,
