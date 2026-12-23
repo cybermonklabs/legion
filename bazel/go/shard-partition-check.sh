@@ -36,8 +36,10 @@ trap 'rm -rf "$work"' EXIT
 # where one is given.
 list() {
   local file=$1
+  local status_file=$file.status
+  export GORACE="${GORACE:+$GORACE }atexit_sleep_ms=0"
   if [ "$#" -gt 1 ]; then
-    GO_TEST_WRAP=0 TEST_TOTAL_SHARDS=$shards TEST_SHARD_INDEX=$2 TEST_SHARD_STATUS_FILE=$work/status \
+    GO_TEST_WRAP=0 TEST_TOTAL_SHARDS=$shards TEST_SHARD_INDEX=$2 TEST_SHARD_STATUS_FILE=$status_file \
       "$inner" -test.list "$runnable" > "$file"
   else
     GO_TEST_WRAP=0 env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX "$inner" -test.list "$runnable" > "$file"
@@ -58,9 +60,31 @@ if [ -n "$dupes" ]; then
   failed=1
 fi
 
+for ((first = 0; first < shards; first += 8)); do
+  pids=()
+  for ((index = first; index < first + 8 && index < shards; index++)); do
+    list "$work/shard.$index" "$index" &
+    pids+=("$!")
+  done
+  status=0
+  for i in "${!pids[@]}"; do
+    if wait "${pids[i]}"; then
+      continue
+    else
+      code=$?
+      say "shard $((first + i + 1)) listing failed (exit $code)"
+      if [ "$status" -eq 0 ]; then
+        status=$code
+      fi
+    fi
+  done
+  if [ "$status" -ne 0 ]; then
+    exit "$status"
+  fi
+done
+
 : > "$work/dealt"
 for ((index = 0; index < shards; index++)); do
-  list "$work/shard.$index" "$index"
   count=$(wc -l < "$work/shard.$index")
   say "shard $((index + 1)) of $shards (TEST_SHARD_INDEX=$index): $count tests"
   if [ "$count" -eq "$total" ] && [ "$total" -gt 1 ]; then

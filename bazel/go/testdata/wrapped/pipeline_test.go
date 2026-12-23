@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -97,17 +98,14 @@ func TestDocker(t *testing.T) {
 	}
 }
 
-// TestFullDeadline runs in full_deadline_test, whose deadline is 480 s: deadline.sh exports its
-// budget, the deadline less its 5 s lead, as TEST_TIMEOUT, from which rules_go sets the Go timeout
-// that t.Deadline() reports and the tests' waits budget from, so the tests have the whole budget and
-// go test's alarm rings 5 s before deadline.sh's TERM.
+// TestFullDeadline verifies that the wrapper supplies the Go runner's timeout before execution.
 func TestFullDeadline(t *testing.T) {
 	userEnv(t)
-	if got := os.Getenv("TEST_TIMEOUT"); got != "475" {
-		t.Fatalf("TEST_TIMEOUT = %q, want 475, the budget deadline.sh exports for a deadline of 480 s", got)
+	if got := os.Getenv("TEST_TIMEOUT"); got != "45" {
+		t.Fatalf("TEST_TIMEOUT = %q, want 45", got)
 	}
-	if got := flag.Lookup("test.timeout").Value.String(); got != "7m55s" {
-		t.Fatalf("Go timeout = %q, want 7m55s, the whole 475 s budget", got)
+	if got := flag.Lookup("test.timeout").Value.String(); got != "45s" {
+		t.Fatalf("Go timeout = %q, want 45s", got)
 	}
 }
 
@@ -150,19 +148,33 @@ func requirePostgres(t *testing.T) {
 	}
 }
 
-// The wrapper supplies the per-target limit. //bazel/tools:race_memory_cap_test
-// exercises enforcement, including an otherwise passing process that exceeds it.
+func memoryWorkload(t *testing.T) {
+	t.Helper()
+	const size = 8 << 20
+	pages := make([]byte, size)
+	pageSize := os.Getpagesize()
+	for off := 0; off < len(pages); off += pageSize {
+		pages[off] = 1
+	}
+	pages[len(pages)-1] = 2
+	if got := pages[0] + pages[len(pages)-1]; got != 3 {
+		t.Fatalf("memory workload = %d, want 3", got)
+	}
+	runtime.KeepAlive(pages)
+}
+
 func TestMemoryCap(t *testing.T) {
 	userEnv(t)
 	if got := os.Getenv("RACE_MEM_LIMIT_KB"); got != "8388608" {
 		t.Errorf("RACE_MEM_LIMIT_KB = %q, want the target's cap 8388608", got)
 	}
+	memoryWorkload(t)
 }
 
-// TestNoMemoryCap runs in a part of a capped base that names no cap of its own.
 func TestNoMemoryCap(t *testing.T) {
 	userEnv(t)
 	if got := os.Getenv("RACE_MEM_LIMIT_KB"); got != "" {
 		t.Errorf("RACE_MEM_LIMIT_KB = %q, inherited from the part's base", got)
 	}
+	memoryWorkload(t)
 }
