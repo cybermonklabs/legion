@@ -37,6 +37,9 @@ type Request struct {
 	ToolChoice   agentloop.ToolChoice
 	ToolChanges  []agentloop.ToolChange
 	OutputTokens int
+	// MaxOutputTokens caps the combined answer and thinking allowance when the caller
+	// must leave room in a fixed-size context (for example a compaction summary).
+	MaxOutputTokens int
 	// Time bounds each attempt, its one retry included.
 	Time time.Duration
 	// OnText is given the reply's prose as it streams, for the co-located mode's clients. An
@@ -248,7 +251,7 @@ func (c Client) attempt(ctx context.Context, tracer trace.Tracer, call Caller, r
 		Tools:        req.Tools,
 		ToolChoice:   req.ToolChoice,
 		ToolChanges:  req.ToolChanges,
-		OutputTokens: outputBudget(route, req.OutputTokens),
+		OutputTokens: outputBudget(route, req),
 		StreamLimit:  maxStreamBytes,
 		ReplyLimit:   maxReplyBytes,
 		Time:         req.Time,
@@ -279,19 +282,22 @@ const (
 	maxStreamBytes = 64 << 20
 )
 
-func outputBudget(route Route, fallback int) int {
+func outputBudget(route Route, req Request) int {
 	output := route.Entry.OutputTokens
 	if output == 0 {
-		output = fallback
+		output = req.OutputTokens
 	}
 	switch route.Model.Effort {
 	case "none", "off", agentloop.EffortThinkingOff:
-		return output
 	default:
 		// These APIs enforce a shared generation ceiling, not independent text and reasoning
 		// maxima. Add the catalog's reasoning allowance to reserve space for the answer.
-		return output + route.Entry.ThinkingTokens
+		output += route.Entry.ThinkingTokens
 	}
+	if req.MaxOutputTokens > 0 {
+		output = min(output, req.MaxOutputTokens)
+	}
+	return output
 }
 
 // overflowWords are the ways providers phrase a context-window overflow in a 400, as the model

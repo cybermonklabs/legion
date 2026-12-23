@@ -297,7 +297,7 @@ func (l *PG) create(ctx context.Context, creator event.Actor, s SessionSpec, par
 			if !access.Permits(relation, access.StartChild) {
 				return forbidden(*s.Parent, creator, relation, access.StartChild)
 			}
-			if !parentOpen || closePending {
+			if !parentOpen || parentEpoch != nil && closePending {
 				return ErrEnded
 			}
 			if parentEpoch != nil {

@@ -178,7 +178,7 @@ func refusalFingerprint(plan event.ToolPlanned) (sum [32]byte) {
 
 // spend adds u to the totals and, for a compaction during an open turn, to the turn.
 func (f facts) spend(u event.Usage, compaction bool) facts {
-	f.totals.Tokens += int64(u.Input) + int64(u.Output) + int64(u.CacheRead) + int64(u.CacheWrite)
+	f.totals.Tokens += int64(u.Input + u.Output)
 	f.totals.CostUSD += u.CostUSD
 	if compaction && f.open {
 		f.turn.Usage = addUsage(f.turn.Usage, u)

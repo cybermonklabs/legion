@@ -16,21 +16,45 @@ import (
 	_ "golang.org/x/image/webp"
 )
 
-// TextTokens estimates the input tokens in text for admission and context-window checks.
+// TextTokens is the driver's general estimate for a model request or compaction.
 func TextTokens(s string) int {
-	return max((utf8.RuneCountInString(s)+2)/3, (len(s)+3)/4)
+	return (utf8.RuneCountInString(s) + 3) / 4
 }
 
 // ToolTokens estimates the input cost of a tool's name, description and schema.
 func ToolTokens(name, description string, schema json.RawMessage) int {
-	return TextTokens(name) + TextTokens(description) + max((utf8.RuneCount(schema)+2)/3, (len(schema)+3)/4)
+	return TextTokens(name) + TextTokens(description) + (utf8.RuneCount(schema)+3)/4
 }
 
 // AdmissionTokens estimates the irreducible input on this route. Count images the same way
 // the call will send them, including the text markers for images this route cannot show.
 func AdmissionTokens(req Request, kind agentloop.Kind, entry agentdef.ModelEntry) int {
 	req, _, _ = routeImages(req, Route{Entry: entry, Model: agentloop.Model{Endpoint: agentloop.Endpoint{Kind: kind}}})
-	return RequestTokens(req, kind) + 4*len(req.Input)
+	n := admissionTextTokens(req.System)
+	for _, msg := range req.Input {
+		n += 4
+		for _, b := range msg.Blocks {
+			if b.Kind == agentloop.ImageBlock {
+				n += ImageTokens(b.Data, "", kind)
+			} else {
+				n += admissionTextTokens(b.Text)
+			}
+		}
+	}
+	return n
+}
+
+// Admission has no provider tokenizer. Keep the prose estimate based on byte length,
+// and account for structural delimiters in code or JSON when they dominate it.
+func admissionTextTokens(text string) int {
+	symbols := 0
+	for i := range len(text) {
+		switch text[i] {
+		case '{', '}', '[', ']', '(', ')', '<', '>', ':', ';', ',', '"', '\\', '=', '/':
+			symbols++
+		}
+	}
+	return max((len(text)+3)/4, symbols)
 }
 
 // NoVisionImageTokens estimates the text marker, with room for four ordinal digits.

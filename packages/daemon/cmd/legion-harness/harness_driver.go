@@ -78,7 +78,7 @@ func (f *driverFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringArrayVar(&f.toolEnv, "tool-env", []string{"PATH=/usr/local/bin:/usr/bin:/bin"}, "KEY=VALUE in every tool process's environment; repeatable, and nothing else of this process's environment reaches a tool")
 	cmd.Flags().IntVar(&f.compactAt, "compact-at", driver.CompactAtWindow, "the request size, in estimated tokens, above which the driver compacts before a model call; -1 is 85% of the serving model's context_window, 0 compacts only when a client asks or a reply is cut by the context window")
 	cmd.Flags().IntVar(&f.outputTokens, "output-tokens", driver.DefaultOutputTokens, "the default answer token allowance when a model's catalog entry does not set output_tokens")
-	cmd.Flags().Float64Var(&f.costLimit, "cost-limit", 0, "the most a turn's model calls may cost, in US dollars, before the turn ends with cost_limit; 0 sets none")
+	cmd.Flags().Float64Var(&f.costLimit, "cost-limit", 0, "the USD limit on recorded turn spend; positive limits require input and output prices on serving routes, 0 sets none")
 }
 
 func (f driverFlags) config(log sessionlog.Log, cached, current executorLookup, logger *slog.Logger) (driver.Config, error) {

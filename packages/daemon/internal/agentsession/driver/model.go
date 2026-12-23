@@ -353,6 +353,7 @@ func (s *session) windowItems(method event.Method, coversTo int64) ([]event.Item
 		input := max(0, window-output)
 		items, err := reqctx.Soft(s.ctx(), s.window, coversTo, input, func(ctx context.Context, req modelcall.Request) (string, error) {
 			req.OutputTokens = output
+			req.MaxOutputTokens = output
 			summary, usage, err := s.summarize(ctx, req)
 			spent = addUsage(spent, usage)
 			return summary, err
@@ -382,6 +383,9 @@ func (s *session) summarize(ctx context.Context, req modelcall.Request) (string,
 	}
 	if out.Answer == nil {
 		return "", spent, fmt.Errorf("no model wrote the summary: %s", out.Code)
+	}
+	if out.Answer.Code == event.CodeOutputLimit {
+		return "", spent, errors.New("the model cut the compaction summary at its output limit")
 	}
 	var b strings.Builder
 	for _, block := range out.Answer.Result.Step.Blocks {

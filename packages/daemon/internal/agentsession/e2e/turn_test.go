@@ -176,9 +176,12 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
     account: e2e
     api_version: "2023-06-01"
     models:
+      mock-model:
+        price: {input: 0.01, output: 0.01}
       costly:
-        price: {input: 1000000}
+        price: {input: 1000000, output: 1}
       tiny:
+        price: {input: 0.01, output: 0.01}
         context_window: 8192
 `, r.model.url, filepath.Join(r.dir, "model-token")))
 	for _, name := range []string{"costly", "tiny"} {
@@ -249,6 +252,8 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
 		"cancelled":        {"worker", "e2e-actors"},
 		"cost_limit":       {"costly", "e2e-idle"},
 		"context_overflow": {"tiny", strings.Repeat("oversized context window ", 512)},
+		"output_limit":     {"worker", "e2e-turn-output-limit"},
+		"step_limit":       {"worker", "e2e-turn-step-limit"},
 		"model_refused":    {"worker", "e2e-turn-refusal"},
 		"provider_error":   {"worker", "e2e-turn-provider-error"},
 		"refused_loop":     {"worker", "e2e-turn-refused-loop"},
@@ -263,6 +268,21 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
 				t.Fatalf("no fault drives committed turn code %s", code)
 			}
 			sid := do(t, tc.agent, tc.prompt, code)
+			if code == event.CodeOutputLimit {
+				evs := r.events(sid)
+				replies := ofKind(evs, event.KindModelReply)
+				if len(replies) != 1 {
+					t.Fatalf("cut response recorded %d replies; want one without fallback", len(replies))
+				}
+				reply := decode[event.ModelReply](t, replies[0])
+				if reply.Fault != nil || reply.Finish != string(event.CodeOutputLimit) ||
+					!bytes.Contains(replies[0].Body, []byte("The saved partial answer.")) {
+					t.Fatalf("cut response was not retained as a partial reply: %+v", reply)
+				}
+			}
+			if code == event.CodeStepLimit && len(r.model.forRule(t, "turn-step-limit")) != 128 {
+				t.Fatal("the harness did not stop the provider after its 128th model step")
+			}
 			if code == "refused_loop" {
 				evs := r.events(sid)
 				results := ofKind(evs, event.KindToolResult)

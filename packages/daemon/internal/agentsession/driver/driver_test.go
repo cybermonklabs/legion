@@ -1649,14 +1649,14 @@ func TestChildNoticeSurvivesCoveredRepliesAndSessionEnd(t *testing.T) {
 	f = f.add(mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}), nil)
 	f = f.add(mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{
 		Turn: 1, ServedModel: "m1", Items: []event.Item{event.Text(event.RoleAssistant, "the child found it")},
-		Usage: event.Usage{Input: 10, Output: 5, CacheRead: 1000, CacheWrite: 200},
+		Usage: event.Usage{Input: 10, Output: 5},
 	}), nil)
 	cp := mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{Turn: &f.turn, Totals: f.totals})
 	state := core.State{Parent: "parent", Session: core.SessionEnding, Turn: 1}
 	s := session{d: d, state: state, facts: factsOf(decode[event.Checkpoint](t, cp), state),
 		head: sessionlog.Head{CreatedAt: d.cfg.Clock.Now()}}
 	end := s.sessionEnded(core.CodeDone)
-	if text(end.FinalMessage) != "the child found it" || end.Summary.Model != "m1" || end.Summary.Tokens != 1215 {
+	if text(end.FinalMessage) != "the child found it" || end.Summary.Model != "m1" || end.Summary.Tokens != 15 {
 		t.Fatalf("child end after compacted reply: %+v", end)
 	}
 	f = s.facts.add(mustEvent(t, event.KindSessionEnded, event.AuthorDriver, end), nil)

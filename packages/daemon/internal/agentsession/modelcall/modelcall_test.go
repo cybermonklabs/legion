@@ -279,6 +279,39 @@ func TestModelCatalogBudgetsAnswerAndThinkingSeparately(t *testing.T) {
 	}
 }
 
+func TestCompactionCanCapTheCombinedModelAllowance(t *testing.T) {
+	provider := newStandIn(t, stopsWith("m1", "end_turn"))
+	_, routes := deployment(t, provider)
+	routes[0].Entry.OutputTokens, routes[0].Entry.ThinkingTokens = 3_000, 4_000
+	req := request()
+	req.MaxOutputTokens = 384
+	out, err := (Client{}).Call(t.Context(), routes, 0, same(req), nil)
+	if err != nil || out.Answer == nil {
+		t.Fatalf("bounded summary returned %+v, %v", out, err)
+	}
+	var wire struct {
+		MaxTokens int `json:"max_tokens"`
+	}
+	provider.mu.Lock()
+	defer provider.mu.Unlock()
+	if err := json.Unmarshal(provider.bodies[0], &wire); err != nil || wire.MaxTokens != 384 {
+		t.Fatalf("combined summary max_tokens=%d, want 384 (%v)", wire.MaxTokens, err)
+	}
+}
+
+func TestAdmissionEstimatesStructuralTokensWithoutRaisingTheProseRatio(t *testing.T) {
+	estimate := func(s string) int {
+		req := Request{Input: []agentloop.Message{{Role: agentloop.User,
+			Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Text: s}}}}}
+		return AdmissionTokens(req, agentloop.AnthropicMessages, agentdef.ModelEntry{})
+	}
+	prose := estimate(strings.Repeat("long word ", 100))
+	code := estimate(strings.Repeat("{}[];{}[];", 100))
+	if prose > 300 || code < 750 {
+		t.Fatalf("equal-byte inputs estimated as prose=%d and code=%d; want the syntax-heavy input to cost more", prose, code)
+	}
+}
+
 func TestReplyEventPreservesNativeItemBytes(t *testing.T) {
 	const raw = `[{ "type": "message", "text": "\u0061" },{"literal": "<>"}]`
 	a := Attempt{Result: agentloop.CallResult{Step: agentloop.Step{Native: []json.RawMessage{
@@ -302,6 +335,17 @@ func TestModelCallSuppliesWireAndReplyByteBounds(t *testing.T) {
 	}}
 	if out, err := client.Call(t.Context(), routes, 0, same(request()), nil); err != nil || out.Answer == nil {
 		t.Fatalf("bounded request returned %+v, %v", out, err)
+	}
+}
+
+func TestDollarBudgetSkipsAnUnpricedProviderRoute(t *testing.T) {
+	unpriced := newStandIn(t, textAndCall("unpriced"))
+	priced := newStandIn(t, textAndCall("priced"))
+	_, routes := deployment(t, unpriced, priced)
+	routes[1].Model.Price = agentloop.Price{Input: 1, Output: 1}
+	out, err := (Client{CostLimit: 1}).Call(t.Context(), routes, 0, same(request()), nil)
+	if err != nil || out.Answer == nil || out.Answer.ServedModel() != "priced" || unpriced.requests() != 0 {
+		t.Fatalf("budgeted call returned %+v, %v after %d requests to an unpriced provider", out, err, unpriced.requests())
 	}
 }
 
