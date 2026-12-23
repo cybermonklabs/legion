@@ -41,6 +41,45 @@
         "thread_logins": [],
         "named_targets": ["session:00000000-0000-4000-8000-000000000005"]
       }
+    },
+    {
+      "event_id": "dispatch-56",
+      "event_seq": 56,
+      "type": "ask.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 65,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "ask_id": "00000000-0000-4000-8000-000000000060",
+        "asker_session": "00000000-0000-4000-8000-000000000005",
+        "obligation_id": "00000000-0000-4000-8000-000000000061",
+        "id": "00000000-0000-4000-8000-000000000060",
+        "issue_key": "DEMO-1",
+        "author": { "kind": "session", "id": "00000000-0000-4000-8000-000000000005" },
+        "kind": "question",
+        "question": "Which baseline?",
+        "options": [{ "id": "first", "label": "First" }],
+        "multiple": false,
+        "urgency": "med",
+        "anchor": null,
+        "state": "answered",
+        "answer": {
+          "user": "user",
+          "selected": ["First"],
+          "text": "Choose the first.",
+          "at": "2026-01-01T00:00:00Z"
+        },
+        "opened_event_id": 55,
+        "created_at": "2026-01-01T00:00:00Z",
+        "asked_of": null,
+        "asked_of_by": null,
+        "asked_of_at": null,
+        "edited_at": null
+      }
     }
   ],
   "ask.answered.engine": [
@@ -59,6 +98,23 @@
         "ask_id": "00000000-0000-4000-8000-000000000011",
         "asker_session": null,
         "obligation_id": null
+      }
+    },
+    {
+      "event_id": "dispatch-56",
+      "event_seq": 56,
+      "type": "ask.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 65,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "ask_id": "00000000-0000-4000-8000-000000000060",
+        "asker_session": "00000000-0000-4000-8000-000000000005",
+        "obligation_id": "00000000-0000-4000-8000-000000000061"
       }
     }
   ],
@@ -165,6 +221,28 @@
         "task_id": "build",
         "check_id": "check-build",
         "reporter": { "session": null, "agent_key": null },
+        "summary": "The test exits early.",
+        "evidence_link": "https://example.test/log",
+        "state": "open",
+        "reason": null
+      }
+    },
+    {
+      "event_id": "dispatch-57",
+      "event_seq": 57,
+      "type": "defect.recorded",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 66,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "defect_id": "00000000-0000-4000-8000-000000000062",
+        "task_id": "build",
+        "check_id": "check-build",
+        "reporter": { "session": "00000000-0000-4000-8000-000000000005", "agent_key": "builder" },
         "summary": "The test exits early.",
         "evidence_link": "https://example.test/log",
         "state": "open",
@@ -1017,6 +1095,29 @@
         "result": {
           "defect_id": "00000000-0000-4000-8000-000000000017",
           "obligation_id": null
+        }
+      }
+    },
+    {
+      "event_id": "dispatch-58",
+      "event_seq": 58,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 67,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000063",
+        "request_kind": "defect",
+        "answer": "committed",
+        "reason": null,
+        "current_revision": 66,
+        "result": {
+          "defect_id": "00000000-0000-4000-8000-000000000062",
+          "obligation_id": "00000000-0000-4000-8000-000000000064"
         }
       }
     },
