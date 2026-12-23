@@ -39,9 +39,9 @@ import (
 // o × 1.25^k, and the ladder ends with ceiling. With fanoutproto's proxies adding 2 seconds from
 // rung 2 on, partition 0 stores under 90% of its offered copies there, the ladder ends after rung
 // 2 with behind, and a drain its bound ends owes the backlog, none lost, which fails the whole
-// ladder. With the proxies adding 8 seconds from just before rung 1's end to just after it, which
-// holds partition 0's owner past rung 2's 2-second first part, rung 1 keeps up, and the backlog it
-// leaves is stored in rung 2's window, which stores more copies of partition 0 than it offered.
+// ladder. With the proxies holding back every copy fanoutproto writes from just before rung 1's end
+// until rung 2's window has begun, rung 1 keeps up, copies of sources rung 1 offered are stored in
+// rung 2's window, and that window stores more copies of partition 0 than it offered.
 // With the ladder's publishes capped below its added rate, rung 1 reads driver-limited, stored
 // against what it offered, and the ladder ends with driver_limited, not behind.
 func TestTheRaisedPartitionLadderRaisesOnlyItsPartitionAndStopsWhereItsOwnerFallsBehind(t *testing.T) {
@@ -51,15 +51,20 @@ func TestTheRaisedPartitionLadderRaisesOnlyItsPartitionAndStopsWhereItsOwnerFall
 }
 
 // The ladder test's rungs and load: each rung's span and measured window, the replicas' Batch,
-// the base load's interval, the delay that leaves partition 0's owner behind, and the delay that
-// leaves a backlog across a rung's end.
+// the base load's interval, the delay that leaves partition 0's owner behind, and how long after
+// rung 2's start the proxies release the copies they held back across rung 1's end: past rung 2's
+// 2-second first part, and under the JetStream client's 5-second publish timeout, so that each
+// held copy is stored once released. The backlog row holds copies back rather than delaying the
+// link, since a one-way delay past the owner's pull wait, at most a checkpoint interval of a
+// second, leaves deliveries on pulls the owner gave up, which its durable sends again only after
+// its 30-second AckWait, past the window.
 const (
-	marginTestRung       = 7 * time.Second
-	marginTestWindow     = 5 * time.Second
-	marginTestBatch      = 32
-	marginTestBaseEach   = 100 * time.Millisecond
-	marginTestDelay      = 2 * time.Second
-	marginTestBacklogRTT = 8 * time.Second
+	marginTestRung        = 7 * time.Second
+	marginTestWindow      = 5 * time.Second
+	marginTestBatch       = 32
+	marginTestBaseEach    = 100 * time.Millisecond
+	marginTestDelay       = 2 * time.Second
+	marginTestBacklogHold = 2500 * time.Millisecond
 )
 
 // marginTestCopies is the copies a source of each of the test's two topics gives each partition, as
@@ -393,23 +398,55 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 	})
 	t.Run("a backlog left at a rung is stored in the window of the next rung", func(t *testing.T) {
 		carried := newLadder(2, publish)
-		var slow, fast *time.Timer
+		var heldMu sync.Mutex
+		var held []*testnats.Withheld
+		release := func() {
+			heldMu.Lock()
+			defer heldMu.Unlock()
+			for _, w := range held {
+				w.Release()
+			}
+		}
+		var rung2 time.Time
+		var holdAt, releaseAt *time.Timer
 		climb(t, carried, func(start time.Time) {
-			end := rungStart(start, 2)
-			slow = time.AfterFunc(time.Until(end.Add(-200*time.Millisecond)), func() { delay(marginTestBacklogRTT) })
-			fast = time.AfterFunc(time.Until(end.Add(500*time.Millisecond)), func() { delay(0) })
+			rung2 = rungStart(start, 2)
+			holdAt = time.AfterFunc(time.Until(rung2.Add(-200*time.Millisecond)), func() {
+				heldMu.Lock()
+				defer heldMu.Unlock()
+				for _, proxy := range proxies {
+					held = append(held, proxy.Withhold("", native.HeaderSourceSeq+":"))
+				}
+			})
+			releaseAt = time.AfterFunc(time.Until(rung2.Add(marginTestBacklogHold)), release)
 		})
 		defer func() {
-			slow.Stop()
-			fast.Stop()
-			delay(0)
+			holdAt.Stop()
+			releaseAt.Stop()
+			release()
 			settled(t)
 		}()
 		if len(carried.record.Rungs) != 3 || carried.record.Rungs[1].Behind {
 			t.Fatalf("the ladder climbed %s, want rung 1 kept up and rung 2 measured", rungReadings(carried))
 		}
-		t.Logf("the ladder climbed %s", rungReadings(carried))
-		if r2 := carried.record.Rungs[2]; r2.StoredCopiesPerS <= r2.OfferedCopiesPerS {
+		r2 := carried.record.Rungs[2]
+		var before uint64
+		for _, m := range storedSince(0) {
+			if m.StoredAt.Before(rung2) {
+				before = max(before, m.StreamSeq)
+			}
+		}
+		carriedOver := 0
+		for _, c := range copiesIn(t, r2.From, r2.To) {
+			if c.partition == 0 && c.source <= before {
+				carriedOver++
+			}
+		}
+		t.Logf("the ladder climbed %s and rung 2's window stored %d copies of partition 0 of sources offered before rung 2 began", rungReadings(carried), carriedOver)
+		if carriedOver == 0 {
+			t.Errorf("rung 2's window stored no copy of partition 0 of a source offered before rung 2 began, at or below sequence %d", before)
+		}
+		if r2.StoredCopiesPerS <= r2.OfferedCopiesPerS {
 			t.Errorf("rung 2 stored %g copies a second of partition 0 and was offered %g, want more stored than offered: rung 1's backlog in its window", r2.StoredCopiesPerS, r2.OfferedCopiesPerS)
 		}
 	})
