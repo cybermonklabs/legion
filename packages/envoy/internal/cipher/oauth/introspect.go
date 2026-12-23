@@ -162,6 +162,13 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 	if expires := session.GetExpiresAt(oauth2.AccessToken); !expires.IsZero() {
 		answer.ExpiresAt = expires.Unix()
 	}
+	// The request's own time, which the exchange wrote when it minted this token
+	// (oauth2.NewAccessRequest, MintGrantToken) and the store keeps with it: the token's iat,
+	// to the millisecond, which orders one session's tokens for a reader that keeps the newest
+	// token's word (oauthwire.Introspection.IssuedAt).
+	if issued := request.GetRequestedAt(); !issued.IsZero() {
+		answer.IssuedAt = float64(issued.UTC().UnixMilli()) / 1000
+	}
 	answer.Session, _ = session.Extra[ClaimSession].(string)
 	answer.Person, _ = session.Extra[ClaimPerson].(string)
 	answer.PersonPod, _ = session.Extra[ClaimPersonPod].(bool)

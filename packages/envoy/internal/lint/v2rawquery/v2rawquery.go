@@ -82,6 +82,7 @@ var RawQueryReaders = []Exception{
 	{Function{"internal/dispatch/api/storable_text.go", "unstorableParameter"}, "every route refuses a parameter holding U+0000 or a byte that is not UTF-8 before its handler runs, whatever the route declares"},
 	{Function{"internal/dispatch/api/reference_reads.go", "referenceReadRequest"}, "the query of the single read that one read= value of the decoded query names, which it hands that read's own route unchanged, and no request's query"},
 	{Function{"internal/dispatch/api/server.go", "server.asOfGate"}, "the as_of gate: it runs a route the decoder reads before it reads the query, and reads as_of off the raw query only on a route it does not read (a route of the v1 table, a test hook, a row of the INFRA-979 tree), which keeps its /api/v1 rules"},
+	{Function{"internal/dispatch/api/session_project.go", "server.recordSessionProject"}, "authentication runs before the decoder; it checks only whether as_of is present so a historical read cannot write the session's row"},
 	{Function{"internal/dispatch/api/live_socket.go", "server.serveLiveSocket"}, "GET /ws/live, no /api/v2 route: a browser sets no header on a websocket, so a page names its build in the one query parameter web_build (contracts.LiveSocketWebBuildParam), which retiredBuild reads"},
 }
 

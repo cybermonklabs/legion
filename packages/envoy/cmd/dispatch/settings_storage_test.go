@@ -41,6 +41,13 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if code := runSubcommand(context.Background(), []string{"versions"}, envGetter(unreachable), &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "versions: connect") {
 			t.Errorf("versions with an unreachable DATABASE_URL: exit %d, stderr %q, want a connect failure", code, stderr.String())
 		}
+		stdout.Reset()
+		stderr.Reset()
+		if code := runSubcommand(t.Context(), []string{"key-census"}, envGetter(unreachable), &stdout, &stderr); code != 1 ||
+			stdout.Len() != 0 || !strings.Contains(stderr.String(), "key-census: read which migrations") {
+			t.Errorf("key-census with an unreachable DATABASE_URL: exit %d, stdout %q, stderr %q; want a migration read failure",
+				code, stdout.String(), stderr.String())
+		}
 	},
 	"DISPATCH_FILE_STORE_BUCKET": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_FILE_STORE_BUCKET": " example-files-bucket "}); boot.FileStoreBucket != "example-files-bucket" {

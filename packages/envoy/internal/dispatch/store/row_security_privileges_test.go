@@ -52,10 +52,12 @@ const rlsProbeFunction = "rls_probe_open_definer"
 // (prosecdef) and that no extension owns keeps PUBLIC's EXECUTE, but the ones
 // store.ReadLoginHelpers lists, which stays empty. Postgres gives PUBLIC EXECUTE on every function a
 // migration makes, so the read login, which holds SELECT alone, would run such a function as its
-// owner, past every policy. The migrated catalog holds no owner-run function at all, so the test
-// first shows its enumeration can see one: in a transaction it rolls back, it makes rlsProbeFunction
-// as security definer with PUBLIC's default EXECUTE, and the same query (rlsOwnerRunQuery) must name
-// that function as one PUBLIC may run. Each function ReadLoginHelpers lists is an owner-run function
+// owner, past every policy. So the test first shows its enumeration can see an open one: in a
+// transaction it rolls back, it makes rlsProbeFunction as security definer with PUBLIC's default
+// EXECUTE, and the same query (rlsOwnerRunQuery) must name that function as one PUBLIC may run. It
+// logs how many owner-run functions it read, and fails where it read no key trigger function
+// (dispatch_keys_*, slice 2k's, which revoke PUBLIC's EXECUTE), so a read that found none of the
+// closed ones is not taken for a pass. Each function ReadLoginHelpers lists is an owner-run function
 // PUBLIC may run.
 func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 	t.Parallel()
@@ -85,6 +87,10 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 	functions, err := readOwnerRunFunctions(ctx, database.Pool)
 	if err != nil {
 		t.Fatalf("read the owner-run functions of schema public: %v", err)
+	}
+	t.Logf("read %d owner-run functions of schema public", len(functions))
+	if !slices.ContainsFunc(functions, func(function rlsOwnerRun) bool { return strings.HasPrefix(function.name, "dispatch_keys_") }) {
+		t.Errorf("the enumeration read no key trigger function (dispatch_keys_*) among the %d owner-run functions of schema public, which slice 2k's migrations make, so it cannot see a closed owner-run function", len(functions))
 	}
 	helpers := map[string]bool{}
 	for _, helper := range ReadLoginHelpers {

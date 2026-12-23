@@ -130,6 +130,14 @@ PostgreSQL will not retype a column while a policy depends on it.
 Drop the dependent policies before changing the type or collation and recreate them in the same migration.
 A migration that changes or drops a policy column must sort after the row-security migrations so it works on fresh databases and on databases that already ran them.
 
+**A key migration that adds a foreign key to `issues` takes the parent lock first.**
+Start the one-table migration with `SET LOCAL lock_timeout = '500ms'`, then lock `issues` in `SHARE ROW EXCLUSIVE` mode before locking the child table.
+An issue create can lock the parent before the child; a handoff can lock the child before updating the parent. Either migration lock order can therefore meet a request going the other way.
+The timeout bounds each wait, including the wait for the child while the migration holds the parent lock.
+With PostgreSQL's default 1 s deadlock timeout, the migration gives up first with `55P03` and the runner retries within its budget.
+If every attempt times out, startup fails without applying the migration.
+`TestEveryOneTableMigrationIsItsShape` and `TestAKeyMigrationGivesUpBeforeAHandoffWriteThatWritesIssuesDeadlocks` cover this case.
+
 **Record each public view's `security_invoker` setting.**
 Update `TestEveryPublicViewHasItsSecurityInvokerSetting` when adding a public view or changing its setting.
 An owner-rights view can read past its tables' row security, so a policy that needs to hold the view's caller must also set the view to invoker rights.

@@ -76,6 +76,7 @@ var checkKinds = map[string]checkClass{
 		values: goWords(&model.ReadTokenScopes), unmirroredClause: "'read' = any(scopes)",
 		clauseReason: "the mint route selects this table inline when the request includes read",
 	},
+	"agent_sessions.agent_sessions_id_check": canonicalText,
 	"agent_tokens.agent_tokens_scopes_check": {
 		kind: enumeration, reason: "model.Scopes names personal write-token scopes; legion-status and read are stored elsewhere",
 		values: goWords(&model.Scopes), unmirroredClause: "'approve' <> all(scopes) or 'person' = any(scopes)",

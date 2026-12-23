@@ -390,7 +390,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"check_state_serials":        {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue_key, project_key) to issues (key, project_key)", "", "issue_key", nil},
 	"check_state_sets":           {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue_key, project_key) to issues (key, project_key)", "", "issue_key", nil},
 	"check_states":               {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue_key, project_key) to issues (key, project_key)", "", "issue_key", nil},
-	"design_gate_changes":         {RowSecurityIssue, "the design-gate journal records changes to an issue; flip slice 2 keys it by the project of issue, which has an FK to issues", "", "issue", nil},
+	"design_gate_changes":         {RowSecurityIssue, "the design-gate journal stores issue's project_key, held by FK (issue, project_key) to issues (key, project_key); the admitting wrappers stay in place until flip slice 2", "", "issue", nil},
 	"design_gate_publications":   {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue, project_key) to issues (key, project_key)", "", "issue", nil},
 	"design_gates":               {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue, project_key) to issues (key, project_key)", "", "issue", nil},
 	"embedding_issue_sources":    {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by trigger alone: main has no FK, so the row may outlive its issue", "", "key", nil},
@@ -409,7 +409,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 
 	// L: two issues.
 	"issue_links":                {RowSecurityTwoIssues, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, target_project_key, not null, held by two FKs to issues (key, project_key); the reader sees both", "", "issue_key, target_key", nil},
-	"merge_window_stack_lending": {RowSecurityTwoIssues, "a rank loan is readable only where the caller sees both the lower issue and the lender issue; flip slice 2 keys both issues through their respective projects", "", "lower_issue, lender_issue", nil},
+	"merge_window_stack_lending": {RowSecurityTwoIssues, "stores lower_issue's project_key and lender_issue's target_project_key without foreign keys; either is null if its issue is missing. The admitting wrappers stay in place until flip slice 2, when the reader must see both projects", "", "lower_issue, lender_issue", nil},
 
 	// O: an issue or a document.
 	"asks":                     {RowSecurityIssueOrDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 5 keys it by project_key, owner, parties, held by trigger (two kinds of parent); check num_nonnulls(project_key, owner) = 1", "", "issue_key, artifact_id", nil},
@@ -535,6 +535,11 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"broadcasts": {RowSecurityBroadcasts, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 6 keys it by project_key, owner, parties, target_project_keys text[], held by trigger on the copies' insert; the reader sees every target", "", "id, author", nil},
 
 	// S: a session's rows.
+	"agent_sessions": {RowSecuritySessions, "the session's own row (slice 2k): the one project a proven token holds the session to, or none; made in its stored-key form, the owner form with the session as its row's owner, so its Live policy holds before class S's flip slice 6", "", "id", &RowSecurityPolicy{
+		Form:      "owner",
+		Columns:   "project_key, id",
+		Predicate: `((project_key = ANY (( SELECT dispatch_viewer_projects() AS dispatch_viewer_projects)::text[])) OR ((project_key IS NULL) AND (( SELECT dispatch_viewer_open() AS dispatch_viewer_open) OR (ARRAY[('session:'::text || id)] && ( SELECT dispatch_viewer_parties() AS dispatch_viewer_parties)))))`,
+	}},
 	"delivery_session_group_members": {RowSecuritySessions, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 6 keys it by project_key, owner, parties, held by FK (session_id, project_key) to agent_sessions (id, project_key), checked where the key is set; trigger copies owner, parties", "", "session_id", nil},
 	"session_owners":                 {RowSecuritySessions, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 6 keys it by project_key, owner, parties, held by FK (session_id, project_key) to agent_sessions (id, project_key), checked where the key is set; trigger copies owner, parties", "", "session_id", nil},
 	"session_projects":               {RowSecuritySessions, "slice 1a's policies admit every row (the class wrapper is select true); slice rm2 drops the table", "", "session_id", nil},
@@ -629,6 +634,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"issue_facts_computed":            {RowSecurityWithheld, "per-project bookkeeping of the Legion facts consumer, so a row names a project key", "", "", nil},
 	"issue_resolved_fill":             {RowSecurityWithheld, "the fill's cursor: the issue key it reached", "", "", nil},
 	"issue_sessions_fill":             {RowSecurityWithheld, "the fill's cursor: the issue key it reached", "", "", nil},
+	"key_fills":                       {RowSecurityWithheld, "a key fill's cursor: the keyset of the last row it keyed, an issue key or a session id among them (slice 2k)", "", "", nil},
 	"meaning_vectors_fill":            {RowSecurityWithheld, "the fill's cursor: an item's kind and id", "", "", nil},
 	"meaning_vectors_owner_repairs":   {RowSecurityWithheld, "the kind and owner id of the item whose meaning vectors a worker owes a repair of", "", "", nil},
 	"merge_window_dispatch_changes":   {RowSecurityWithheld, "request writes can enqueue a change through their event, design-gate or workflow trigger; the evaluator reads the issue keys and pull request identities from the queue", "", "", nil},

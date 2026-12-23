@@ -50,9 +50,9 @@ func TestAnActiveAnswerWithoutAReadableSessionHasZeroValidity(t *testing.T) {
 			request.GrantedScope = oauth2.Arguments{"example"}
 			provider := &Provider{strategy: strategy, oauth: checkedIntrospection{request: request}}
 			answer, err := provider.IntrospectAs(t.Context(), token, sessionTestReader)
-			want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Scope: "example", ValidFor: new(int64(0))}
+			want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Scope: "example", ValidFor: new(int64(0)), IssuedAt: 0}
 			if err != nil || !reflect.DeepEqual(answer, want) {
-				t.Fatalf("a successful library check with %s = %+v, %v, want %+v: no readable expiry can authorize a duration", row.name, answer, err, want)
+				t.Fatalf("a successful library check with %s = %+v, %v, want %+v: no readable session can supply a mint time or authorize a duration", row.name, answer, err, want)
 			}
 		})
 	}

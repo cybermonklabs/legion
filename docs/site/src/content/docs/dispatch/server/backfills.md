@@ -1,6 +1,24 @@
 ---
 title: Backfills
 ---
+
+### Checking the project key backfill
+
+Dispatch fills project keys on existing rows in the background after the embeddings project-key fill.
+The `key-fill` lease lets one process fill at a time. The fill logs `dispatch: key fill <table>: <rows> rows, cursor <cursor>` during a pass and `dispatch: key fill <table> done: <rows> rows in <duration>` when it records completion in `key_fills`.
+
+Run these commands in a Dispatch pod with the server's `DATABASE_URL`. Its database login owns the tables, so row-level security does not filter the counts.
+
+```sh
+envoy-dispatch key-census
+envoy-dispatch key-census --count issue_sessions
+```
+
+`key-census` reports each registered fill's completion time and, where the table has a key check, the number of rows missing a key or holding one that differs from its source or target.
+Wait for exit status 0 on the deployed release before enabling a policy that reads the new keys.
+`--count` reports the total rows in each named table. Use it to size a backfill before deployment.
+Both forms are read-only and refuse a database with pending migrations for this build. Exit status 1 means unfinished fills, missing or mismatched keys, or a database error; 2 means invalid arguments.
+
 ### Backfilling the node and tuple store
 
 `envoy-dispatch backfill-graph-store` writes the nodes and tuples of the comments, document blocks and block references written before the store existed — every row of the three projected tables that names no node, since migration `20261109022248` added the columns and filled none of them.
