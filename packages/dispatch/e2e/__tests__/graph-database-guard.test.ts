@@ -88,11 +88,6 @@ const refusals = [
 ];
 
 const loopback = "postgres://user@127.0.0.1:5433/mine?sslmode=disable";
-// The hostaddr and service rows below name the host localhost: this row shows that the host
-// passes, so those two are refused for their override.
-// Every driver hands DATABASE_URL unchanged to lib.sh's one loopback_database_url, so
-// node-projects.sh's rows hold each shape the guard refuses, and each other driver's one row
-// shows that it calls the guard before its first HTTP request.
 const rows = {
   "node-projects.sh": { accepts: [loopback, "postgresql://localhost/mine"], refuses: refusals },
   "graph-store.sh": { accepts: [loopback], refuses: [hostOverride] },

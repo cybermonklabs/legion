@@ -1721,21 +1721,6 @@ func allShapeProblems(records map[shapeKey]contractShape, served map[shapeKey]an
 	return problems
 }
 
-// One record for each answer the table names, at each contract of SupportedContracts from the
-// later of the floor and that answer's arrival up to this daemon's own, and no record for any
-// other pair. The records are this build's: the frozen ones and those the entry fixtures compose
-// (shapeRecordsOfBuild), each held to its own contract's rows, since an entry
-// may undo an earlier one. An answer nobody recorded fails here rather than passing unseen, and an
-// answer no plugin parses — the operator's claim answers, the controller's secret and credential —
-// is no row of the table and has no record to keep.
-//
-// Each domain a record carries is one of an enumerated field of its answer, and holds the values
-// whose arrival is at or below that contract (answers.go's EnumeratedFields, domainsOf). A field
-// whose values a contract admits any of has its domain on that contract's record. A record that
-// holds no domain for a field admits no value of it, as one holding an empty domain does, so a
-// field whose every value arrived above a contract needs no domain on that contract's record:
-// the records of older contracts stay as they are when an entry adds a field. A domain of a field
-// the table dropped or renamed is red here rather than left standing.
 func TestTheRecordSetIsOneRecordPerAnswerPerContract(t *testing.T) {
 	if rewritingFixtures() {
 		t.Skip("the fixtures are being rewritten; run the suite again without -update")

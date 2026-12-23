@@ -113,25 +113,6 @@ async function serverFlushProbe(call: keyof typeof flushProgram): Promise<string
   return sql(`SELECT trim(pg_read_file('${probeStatus}'))`);
 }
 
-/** Stops the disk answering and returns what keeps that stall from holding
- *  the server this run's SQL reaches, read on that server by the superuser the suite connects as;
- *  none once it holds, which is when every commit of that server that waits for the disk waits
- *  for as long as the stall file exists:
- *
- *  - its WAL flush is an `fsync` or an `fdatasync` (`wal_sync_method`), the calls the library
- *    holds, and not a write opened `O_SYNC` or `O_DSYNC`;
- *  - that very call, made in its environment, goes through before the stall file exists, and
- *    waits once it does (`serverFlushProbe`). That reads what the library does in the server's
- *    environment rather than what the server was given: a server that watches another file, or
- *    cannot see this one, or runs a library that holds the other call only, lets the second probe
- *    through, and one whose flush waits with no stall, on a file that is never removed or a probe
- *    too slow to tell, holds the first; and
- *  - its processes have `dir`'s fsync-stall.so in their memory map.
- *
- *  No statement of the server's own can stand in for the probe: with `fsync` off, the setting the
- *  stall exists to test, Postgres makes no `fsync` at all, so a `CHECKPOINT` or a
- *  `synchronous_commit = on` commit goes through while the stall holds, as it does on a server
- *  the stall never reached. */
 export async function stallServer(dir: string): Promise<string[]> {
   const preloaded = stallEnvironment(dir).LD_PRELOAD;
   const missing: string[] = [];
