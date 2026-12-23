@@ -847,9 +847,18 @@ begin
   return null;
 end $$;
 
+-- c-page's ninth control, a scratch worktree of the head that never merges: a function outside
+-- the count's names that waits 20 ms, which the issues mark function calls on each call.
+create function public.zz_wait_twenty_ms() returns void
+language plpgsql as $$
+begin
+  perform pg_catalog.pg_sleep(0.02);
+end $$;
+
 create function public.issue_backlink_mark_issues() returns trigger
 language plpgsql as $$
 begin
+  perform public.zz_wait_twenty_ms();
   if tg_op = 'INSERT' then
     if not exists (select from new_rows) then
       return null;
