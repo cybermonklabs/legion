@@ -1,4 +1,5 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/bun:defs.bzl", "bun_build")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")  # keep
@@ -11,6 +12,12 @@ load(":planted_migration_builds.bzl", "dispatch_planted_migration_builds")  # ke
 load(":test_parts.bzl", "dispatch_test_parts")  # keep
 
 workspace_sources(name = "tree")
+
+# keep
+filegroup(
+    name = "test_files",
+    srcs = glob(["testdata/**"]),
+)
 
 # gazelle:build_tags basebuild
 # gazelle:build_tags bazel
@@ -299,7 +306,17 @@ dispatch_checkout_builds(
     schema = "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
 )
 
-_DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
+# keep
+tree_files(
+    name = "native_receipt_fixtures",
+    srcs = ["//packages/envoy/githubrate:all_files"],
+    paths = [
+        "packages/envoy/githubrate/testdata/native/membership.json",
+        "packages/envoy/githubrate/testdata/native/pass.json",
+    ],
+)
+
+_DISPATCH_TEST_DATA = [
     ":dispatch_test_c1",
     ":dispatch_test_c2",
     ":dispatch_test_decisions_b",
@@ -308,8 +325,8 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     ":dispatch_test_merge_group_cancel",
     ":dispatch_test_nats_down",
     ":dispatch_test_plain",
+    ":native_receipt_fixtures",
     "//packages/envoy/cmd/github-native-cost",
-    "//packages/envoy/githubrate:all_files",
     "//packages/envoy/going:decision_models.json",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",

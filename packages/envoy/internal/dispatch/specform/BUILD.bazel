@@ -2,6 +2,9 @@ load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
 
+# keep
+filegroup(name = "test_files")
+
 # The test that builds this package's tests again with coverage counters, with the declared Go SDK
 # in the checkout (counted_work_test.go's countedBinary): specform_counted_test.
 # keep
@@ -59,7 +62,7 @@ go_test(
         "-test.skip",
         anchored(COUNTED),
     ],  # keep
-    data = glob(["testdata/**"]),
+    data = ["testdata/level-one-components.md"],  # keep
     embed = [":specform"],
     deps = [
         "//packages/envoy/internal/dispatch/pmdoc",
@@ -81,7 +84,7 @@ go_test_part(
         "-test.run",
         anchored(COUNTED),
     ],
-    data = glob(["testdata/**"]) + [":specform_counted_binary"],
+    data = [":specform_counted_binary"],
     env = {"SPECFORM_COUNTED_BINARY": "$(rlocationpath :specform_counted_binary)"},
 )
 
