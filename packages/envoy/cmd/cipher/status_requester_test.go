@@ -9,8 +9,6 @@ import (
 // TestStatusSaysWhoseRequestItIs checks the requester details printed by status. Older brokers
 // omit the fields and print none of these lines (as covered by the status rows in main_test.go).
 func TestStatusSaysWhoseRequestItIs(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (forgedBroker and the
-	// session variables below, t.Setenv).
 	const legacy, displayed = "legacy\u200b", `"legacy\u200b"`
 	for _, c := range []struct {
 		name, session, state, display, label string

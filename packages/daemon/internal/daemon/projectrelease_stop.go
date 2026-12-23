@@ -29,7 +29,7 @@ import (
 // a turn is the machine's to end, at the turn's end or at the bound, so a held one is waited for
 // like any other.
 func (r *projectReleaser) stopClaims(ctx context.Context, run *releaseRun, tokens []claim.Token, reason string) map[claim.Token]string {
-	refused := r.suspend(ctx, tokens, supervise.RequestSuspend{By: supervise.SuspendedByProjectRelease, Deadline: run.bound, Reason: reason},
+	refused := r.suspend(ctx, tokens, supervise.RequestSuspend{By: supervise.SuspendedByProjectRelease, Deadline: r.wallBound(run.bound), Reason: reason},
 		newRefusals())
 	return r.awaitSettled(ctx, tokens, false, r.stopDeadline(run), refused)
 }
@@ -41,8 +41,8 @@ func (r *projectReleaser) stopClaims(ctx context.Context, run *releaseRun, token
 // and the runtime's stop of the process takes up to the stop timeout after that.
 func (r *projectReleaser) stopDeadline(run *releaseRun) time.Time {
 	from := time.Now()
-	if run.bound.After(from) {
-		from = run.bound
+	if bound := r.wallBound(run.bound); bound.After(from) {
+		from = bound
 	}
 	return from.Add(r.stopTimeout)
 }

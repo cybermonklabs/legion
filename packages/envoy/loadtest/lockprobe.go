@@ -9,10 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// lockSample is one 20 ms look at Dispatch's database-wide commit-order advisory lock
-// (internal/dispatch/events/broker.go:18, taken at :85; key 0x4449535041544348 = classid
-// 1145656144, objid 1096041288): who holds it, what that backend is doing, and how many backends
-// wait for it. pid is 0 when nobody holds it.
 type lockSample struct {
 	at      time.Time
 	pid     int32
@@ -25,16 +21,14 @@ type lockSample struct {
 
 type lockProbe struct {
 	samples []lockSample
-	errors  int // failed reads (pollPG)
+	errors  int
 }
 
-// The commit-order lock's advisory key, split as pg_locks shows it.
 const (
 	commitOrderLockClassID uint32 = 1145656144
 	commitOrderLockObjID   uint32 = 1096041288
 )
 
-// lockProbeQuery reads pg_locks once per sample: $1 and $2 are the lock's classid and objid.
 const lockProbeQuery = `
 with l as materialized (
   select pid, granted from pg_locks where locktype = 'advisory' and classid = $1 and objid = $2)
@@ -48,16 +42,8 @@ left join (
   where l.granted
   limit 1) h on true`
 
-// lockProbeInterval is how often the lock probe reads. One second, because this read is not free
-// on the instance it measures: lockProbeQuery joins pg_locks to pg_stat_activity, and at 300
-// connections one call costs about 43 ms of database time. Measured over INFRA-988's 1x hour at
-// the 20 ms this was before, the probe alone ran 68,062 times for 2,938 s of database time - 7.3%
-// of every statement the window ran, about 0.82 of one of the instance's 8 cores, spent measuring
-// rather than serving. A second still gives 3,600 samples an hour, which is what the waiter curve
-// and the holder report need, at a fiftieth of that cost.
 const lockProbeInterval = time.Second
 
-// loop samples every lockProbeInterval from from to to over a direct Postgres connection.
 func (p *lockProbe) loop(ctx context.Context, url string, from, to time.Time, lg *log.Logger) {
 	p.errors = pollPG(ctx, url, from, to, lockProbeInterval, "lockprobe", lg, func(ctx context.Context, conn *pgx.Conn) error {
 		s := lockSample{at: time.Now()}
@@ -69,10 +55,6 @@ func (p *lockProbe) loop(ctx context.Context, url string, from, to time.Time, lg
 	})
 }
 
-// holdDurations segments samples into holds: consecutive samples with one (pid, transaction
-// start) are one hold, which a change of holder, or a sample with no holder, ends. A hold's
-// duration runs from its first sample to the sample that ended it, in ms; a hold still open at
-// the last sample has no known end and is not counted.
 func holdDurations(samples []lockSample) []float64 {
 	var holds []float64
 	var cur *lockSample
@@ -90,8 +72,7 @@ func holdDurations(samples []lockSample) []float64 {
 }
 
 type lockSummary struct {
-	Samples int `json:"samples"`
-	// Errors counts the probe's failed reads, a failed connect included; samples miss them.
+	Samples       int           `json:"samples"`
 	Errors        int           `json:"errors"`
 	HeldFraction  float64       `json:"held_fraction"`
 	Waiters       stat          `json:"waiters"`
@@ -105,7 +86,6 @@ type holderDoing struct {
 	Share float64 `json:"share_of_held_samples"`
 }
 
-// summarizeLock reduces the probe's samples; failedReads is its failed reads.
 func summarizeLock(samples []lockSample, failedReads int) lockSummary {
 	out := lockSummary{Samples: len(samples), Errors: failedReads, HolderDoing: []holderDoing{}}
 	if len(samples) == 0 {

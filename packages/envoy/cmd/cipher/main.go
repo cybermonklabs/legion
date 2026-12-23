@@ -324,10 +324,6 @@ func runWithSessionAncestors(args []string, stdout, stderr io.Writer, ancestorOw
 	case "self":
 		return cmdSelf("self", args[1:], stdout, stderr)
 	case "whoami":
-		// whoami is GET /v1/enrollments/self, but must always print the broker's raw JSON body
-		// (scripts/agentbox's box-doctor and host-doctor both pipe bare `agent-secrets whoami`
-		// straight into jq): identical to self --json, so it aliases cmdSelf with --json forced
-		// on rather than duplicating it.
 		return cmdSelf("whoami", append([]string{"--json"}, args[1:]...), stdout, stderr)
 	case "sign":
 		return cmdSign(args[1:], stdout, stderr)
@@ -448,8 +444,6 @@ func cmdGroup(group string, args []string, stdout, stderr io.Writer) int {
 	case "container set":
 		return cmdContainerSet(args[1:], stdout, stderr)
 	}
-	// The argument is not printed: a word that is no form is where a credential pasted in the
-	// wrong place lands.
 	fmt.Fprintf(stderr, "agent-secrets %s: unknown form (not printed); the forms are %s\n", group, strings.Join(verbs, ", "))
 	return exitUsageError
 }
@@ -756,8 +750,6 @@ func sessionFailed(stderr io.Writer, prefix string, err error) int {
 // enrollment registered on the way, since the renewer that held the one before it may have ended
 // when the broker refused it.
 func signInSigner(record cipherclient.SignInRecord, key *ecdsa.PrivateKey, keep func(person string)) (*fileSigner, error) {
-	// The box key is the sign-in's own, recorded at the broker with it, so it is the key a
-	// registration made again signs with too.
 	register := func(ctx context.Context, _ string) (*ecdsa.PrivateKey, string, error) {
 		record.EnrollmentID = ""
 		fresh, err := registerSignInSession(ctx, record, key)
@@ -849,19 +841,12 @@ var pollNow = time.Now
 // read held for its whole wait in a second; nothing else changes it.
 var pollWaitLimit = record.MaxRequestWaitSeconds
 
-// ---------------------------------------------------------------------------
-// keygen
-// ---------------------------------------------------------------------------
-
 func cmdKeygen(args []string, stdout, stderr io.Writer) int {
 	flagArgs, positional := splitArgs(args, map[string]bool{"out": true})
 	if len(positional) > 0 {
 		return refuseUnexpectedArgument(stderr, "keygen")
 	}
 	flags := newFlagSet("keygen", stderr)
-	// --out's default, AGENT_SECRETS_KEY_DIR, is read after Parse rather than given to the flag,
-	// as enroll's is: PrintDefaults, which -h and every usage error print, would print it, and it
-	// is the directory of key.pem, a file that holds a credential.
 	out := flags.String("out", "", "directory to write key.pem into; AGENT_SECRETS_KEY_DIR when not given")
 	if err := flags.Parse(flagArgs); err != nil {
 		return exitUsage(err)
@@ -883,8 +868,6 @@ func cmdKeygen(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "agent-secrets keygen: %v\n", err)
 		return 1
 	}
-	// The directory and the key are named by the flag and the variable, never by their path
-	// (outDir, outKeyFile): key.pem holds the session key.
 	if err := os.MkdirAll(*out, 0o700); err != nil {
 		fmt.Fprintf(stderr, "agent-secrets keygen: make %s: %v\n", outDir, redact.File(err))
 		return 1
@@ -901,10 +884,6 @@ func cmdKeygen(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintln(stdout, thumb)
 	return 0
 }
-
-// ---------------------------------------------------------------------------
-// renew
-// ---------------------------------------------------------------------------
 
 // renewTestSecondVar is the setting that gives agent-secrets renew's loop a test's time unit: a
 // duration from 1ms to 1s that stands in for each second of the waits it keeps (renewModel). Only
@@ -988,9 +967,6 @@ func cmdRenew(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "agent-secrets renew: a machine session's lease is renewed by agent-secrets-helper; agent-secrets renew is for agent boxes and pods")
 		return 1
 	}
-	// Only renew --sign-in trades the person's identity. This release's broker refuses to renew a
-	// sign-in session with no trade once its credential lapses, about an hour after the last trade.
-	// A plain renew would then let the sign-in's grants end with its lease.
 	if *podTokenFile == "" {
 		if person, ok := signInPerson(signer); ok {
 			fmt.Fprintf(stderr, "agent-secrets renew: this is %s's sign-in. Their own agent-secrets commands keep it renewed by starting agent-secrets renew --sign-in. agent-secrets renew is for agent boxes and pods.\n", redact.OneLine(person))
@@ -1000,8 +976,6 @@ func cmdRenew(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if *podTokenFile != "" {
-		// A pod given a token file that cannot be read now never starts: a bodyless renewal of
-		// such an enrollment is refused anyway, and would hide the fault.
 		if _, err := readPodToken(*podTokenFile); err != nil {
 			fmt.Fprintf(stderr, "agent-secrets renew: %s\n", tokenUnreadable(enrollmentID, err))
 			return exitUsageError
@@ -1083,10 +1057,6 @@ func renewLoop(ctx context.Context, c *client, signer Signer, enrollmentID, podT
 	}
 }
 
-// ---------------------------------------------------------------------------
-// request
-// ---------------------------------------------------------------------------
-
 func cmdRequest(args []string, stdout, stderr io.Writer) int {
 	flagArgs, names := splitArgs(args, map[string]bool{"reason": true, "ttl": true})
 	flags := newFlagSet("request", stderr)
@@ -1111,7 +1081,6 @@ func cmdRequest(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx := context.Background()
 	c := newClient(base)
-	// `request` takes no --target: it asks for each name as its profile stands.
 	result, raw, err := c.CreateRequest(ctx, signer, names, *reason, ttl, requestSessionID(), nil)
 	if err != nil {
 		refuse(stderr, "agent-secrets request", c.source(ctx), err)
@@ -1124,12 +1093,6 @@ func cmdRequest(args []string, stdout, stderr io.Writer) int {
 	if *asJSON {
 		writeVerbatim(stdout, raw)
 	} else {
-		// Every value on these lines is the broker's, so each prints as the broker's address
-		// lets its answer print (cipheraddr.Address.Words): on one line beside a clean address,
-		// and not at all beside one that carries a credential, which whoever answers there can
-		// repeat in any value. It was redact.OneLine alone until the values beside a
-		// credentialed address were found to print whole; --json still prints the body as it
-		// came, since it is asked for by name.
 		fmt.Fprintf(stdout, "request_id: %s\nstate: %s\nsource: %s\n", idWords(c.baseURL, result.RequestID), c.baseURL.Words(result.State), c.source(ctx))
 		printDetail(stdout, c.baseURL, result.Detail)
 		if result.State == "pending" {
@@ -1147,10 +1110,6 @@ func cmdRequest(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 }
-
-// ---------------------------------------------------------------------------
-// status
-// ---------------------------------------------------------------------------
 
 func cmdStatus(args []string, stdout, stderr io.Writer) int {
 	flagArgs, positional := splitArgs(args, nil)
@@ -1229,10 +1188,6 @@ func printRequester(stdout io.Writer, addr cipheraddr.Address, result RequestSta
 	}
 }
 
-// ---------------------------------------------------------------------------
-// cancel
-// ---------------------------------------------------------------------------
-
 func cmdCancel(args []string, stdout, stderr io.Writer) int {
 	flagArgs, positional := splitArgs(args, nil)
 	if err := newFlagSet("cancel", stderr).Parse(flagArgs); err != nil {
@@ -1255,10 +1210,6 @@ func cmdCancel(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "cancelled at %s\n", brokerSource(base))
 	return 0
 }
-
-// ---------------------------------------------------------------------------
-// revoke
-// ---------------------------------------------------------------------------
 
 func cmdRevoke(args []string, stdout, stderr io.Writer) int {
 	flagArgs, positional := splitArgs(args, nil)
@@ -1295,10 +1246,6 @@ func revokeAsSession(grantID string, stderr io.Writer) (c *client, failed, err e
 	c = newClient(base)
 	return c, nil, c.RevokeGrant(context.Background(), signer, grantID)
 }
-
-// ---------------------------------------------------------------------------
-// self
-// ---------------------------------------------------------------------------
 
 // cmdSelf is self, and whoami as self --json; name is which, for its help and its messages.
 func cmdSelf(name string, args []string, stdout, stderr io.Writer) int {
@@ -1352,10 +1299,6 @@ func cmdSelf(name string, args []string, stdout, stderr io.Writer) int {
 	}
 	return 0
 }
-
-// ---------------------------------------------------------------------------
-// NAME... -- <command> [args...]
-// ---------------------------------------------------------------------------
 
 // cmdExec implements the default "agent-secrets NAME... [--reason TEXT]
 // [--wait DURATION] -- <command> [args...]" form: it requests the named secrets, waits out a
@@ -1414,16 +1357,12 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "agent-secrets: %v; nothing was asked\n", err)
 		return exitUsageError
 	}
-	// The request, the target, the check of what was released and the source line take the bare
-	// names: a VARIABLE says where a value goes in the command, never what is asked for.
 	names := bareNames(nameArgs)
 	locations, err := record.TargetLocations(names, targets)
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-secrets: %v\n", err)
 		return exitUsageError
 	}
-	// The command is looked up before the broker is asked anything: a command that is not on
-	// PATH could never run, and a request for it would wait on an approver all the same.
 	path, err := exec.LookPath(command[0])
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-secrets: %v\n", err)
@@ -1436,10 +1375,6 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	}
 	c := newClient(base)
 	ctx := context.Background()
-	// Every line below names where the values come from, and the broker's store is read once for
-	// all of them: the injection line, and each refusal, whether the request is refused, waits
-	// out its decision, or releases no value. A run that names a dotted name reads the settings
-	// before it asks anything, for the kinds (readKinds), and its lines name that answer.
 	src := sync.OnceValue(func() source { return c.source(ctx) })
 	var kinds []SettingsKind
 	if dotted := firstDottedName(nameArgs); dotted != "" {
@@ -1457,10 +1392,6 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "agent-secrets: %v; nothing was asked\n", err)
 		return exitUsageError
 	}
-	// The command asks, or joins a request already pending for these names, and waits for its
-	// decision (askAndWait). requestID is the request it ended on, which the polls asked after;
-	// shownID is that id as the lines below print it (idWords); pollErr is the last poll's failure
-	// while the polls failed in a way a retry can cure (awaitDecision).
 	got, end := askAndWait(ctx, c, signer, names, locations, *reason, ttl, *wait, src, stderr)
 	switch end {
 	case askRefused:
@@ -1499,19 +1430,10 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		refuse(stderr, "agent-secrets", src(), err)
 		return 1
 	}
-	// A broker from before the target reads no locations and releases the whole profile, so a
-	// targeted run takes only a release that answers the target its request signed; anything else
-	// is dropped before any value is read.
 	if len(locations) > 0 && !slices.Equal(values.Locations, locations) {
 		fmt.Fprintf(stderr, "agent-secrets: %s released %s without its --target, as a broker from before --target does; nothing was run: the broker is too old for --target\n", src(), names[0])
 		return exitUsageError
 	}
-	// A name behind the airlock is released too: the broker hands over a placeholder and the
-	// proxy that stands behind it (values.Airlock.Names) instead of the value, so only a name
-	// in neither is one nothing was released for. A CLI from before the airlock finds such a
-	// name in neither "values" nor anything it knows and refuses here, which is what makes a
-	// broker with rules safe to deploy ahead of its clients: no old CLI runs a command with a
-	// placeholder it cannot reach the value behind.
 	var missing []string
 	for _, name := range names {
 		_, released := values.Values[name]
@@ -1526,23 +1448,13 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "agent-secrets: the grant from %s released no value for %s; nothing was run\n", src(), strings.Join(missing, ", "))
 		return 1
 	}
-	// The variable rule (releasedVariables): which variable each released name fills, which
-	// inherited ones the command loses, and each release the rule refuses, before anything is
-	// written.
 	released, err := releasedVariables(environ, nameArgs, values.Values, values.Airlock)
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-secrets: %v; nothing was run\n", err)
 		return exitUsageError
 	}
-	// What each GitHub profile's token leaves out is said before anything runs, and never a token.
 	reportLeftOut(stderr, values.GitHubLeftOut)
 
-	// The airlock's files, where the command needs them (prepareProxyTrustForCommand), are written before
-	// the line that names the released secrets and before the command runs: without the trust
-	// bundle such a command cannot verify the proxy, and a command that cannot reach its secret is
-	// better refused here than failed halfway through its own work. They are decided and built on
-	// the environment the command will have, the release's variables in it, and a release that
-	// fills a variable the bundle is named in is refused where the command needs the bundle.
 	var files airlockFiles
 	if values.Airlock != nil {
 		if files, err = prepareProxyTrustForCommand(environ, released, values.Airlock, *grantID, values.ExpiresAt, stderr); err != nil {
@@ -1560,16 +1472,12 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	// The one line the injected command's own output is preceded by: which names this process
-	// puts in its environment, and that this CLI's broker and a store of which kind gave them,
-	// never a value. A reader of the command's log can tell these values from another secrets
-	// CLI's for the same names.
 	fmt.Fprintf(stderr, "agent-secrets: %s from %s\n", strings.Join(names, ", "), src())
 	if err := syscall.Exec(path, command, childEnv); err != nil {
 		fmt.Fprintf(stderr, "agent-secrets: exec %s: %v\n", command[0], err)
 		return 1
 	}
-	return 0 // unreachable: syscall.Exec replaces this process on success
+	return 0
 }
 
 // waitClock is the use form's --wait: its deadline is set when the command first waits, on its
@@ -1598,36 +1506,24 @@ func (w *waitClock) deadline() time.Time {
 // held the request when the command found it.
 func awaitDecision(ctx context.Context, c *client, signer Signer, requestID, shownID string, judging bool, deadline time.Time, src func() source, stderr io.Writer) (status RequestStatus, pollErr, err error) {
 	status.State, status.JudgeDeciding = "pending", judging
-	// backoff is the sleep before the next read after one that came back undecided before the
-	// wait it asked had run out. The broker holds a read until the request is decided or that
-	// wait passes, so a pending answer that comes sooner is from a broker before ?wait=, which
-	// answers every read at once; a failed read that comes back sooner gets the same sleep.
-	// Without it the loop would ask such a broker as fast as it answers.
 	backoff := 2 * time.Second
 	for status.State == "pending" {
 		remaining := deadline.Sub(pollNow())
 		if remaining <= 0 {
 			break
 		}
-		// Each read asks the broker to hold it for what is left of --wait, in whole seconds
-		// rounded up so the last read covers the deadline, at most pollWaitLimit
-		// (record.MaxRequestWaitSeconds): the broker answers within a step of a decision, so the
-		// command learns of it at once rather than at its next poll.
 		asked := min(pollWaitLimit, int((remaining+time.Second-1)/time.Second))
 		sent := pollNow()
 		read, _, readErr := c.GetRequest(ctx, signer, requestID, asked)
 		switch {
 		case readErr == nil:
 			pollErr = nil
-			// The judge held the request and has given it up: it is its person's now, and the
-			// agent is told who that is and where they decide it, once.
 			if judging && !read.JudgeDeciding && read.State == "pending" {
 				fmt.Fprintf(stderr, "agent-secrets: the model judge could not decide it; %s\n", waitingOn(c.baseURL, read.Approver, read.ApproveURL, false))
 				judging = false
 			}
 			status = read
 		case retryable(readErr):
-			// Said once per run of failed polls, not once per poll.
 			if pollErr == nil {
 				fmt.Fprintf(stderr, "agent-secrets: %s; still waiting for request %s\n", refusalText(src(), readErr), shownID)
 			}
@@ -1667,7 +1563,6 @@ func readKinds(ctx context.Context, c *client, dotted string, stderr io.Writer) 
 	case err == nil:
 		read = read.withSettings(settings)
 	case errors.As(err, &refused) && refused.Status == http.StatusNotFound:
-		// A broker from before the settings route names no kinds either.
 	default:
 		fmt.Fprintf(stderr, "agent-secrets: %s could not say which kinds it declares (GET /v1/settings), which the dotted name %s needs: %v; nothing was asked\n", read, dotted, err)
 		return source{}, nil, kindsUnread
