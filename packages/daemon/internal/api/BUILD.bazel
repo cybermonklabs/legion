@@ -151,6 +151,7 @@ go_library(
         "defects.go",
         "escalation.go",
         "fact_apply.go",
+        "flow_holds.go",
         "freshsession.go",
         "gate_basis.go",
         "handoff.go",

@@ -759,7 +759,11 @@ func (s *source) flowState(ctx context.Context, tx pgx.Tx, at time.Time) (*api.F
 		snapshot.Runs = []record.FlowRun{}
 	}
 	snapshot.SetTargetHours(s.flowTargets)
-	return &api.FlowAdmission{Repositories: snapshot.Readings, Runs: snapshot.Runs}, nil
+	holds, err := store.FlowHoldsTx(ctx, tx, s.project)
+	if err != nil {
+		return nil, err
+	}
+	return &api.FlowAdmission{Holds: holds, Repositories: snapshot.Readings, Runs: snapshot.Runs}, nil
 }
 
 func (s *source) StateSnapshotVersion() [2]uint64 {

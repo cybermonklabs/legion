@@ -48,12 +48,19 @@ func TestFlowFieldsAreServedToEachContract(t *testing.T) {
 		if !shown {
 			continue
 		}
-		var members map[string][]map[string]json.RawMessage
-		if err := json.Unmarshal(flow, &members); err != nil {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(flow, &fields); err != nil {
 			t.Fatalf("contract %d: %v", contract, err)
 		}
-		if keys := slices.Sorted(maps.Keys(members)); !slices.Equal(keys, []string{"repositories", "runs"}) {
-			t.Fatalf("contract %d flow members: got %v, want repositories and runs", contract, keys)
+		wantFields := []string{"repositories", "runs"}
+		if contract >= limitAdded {
+			wantFields = []string{"holds", "repositories", "runs"}
+			if string(fields["holds"]) != "false" {
+				t.Fatalf("contract %d flow holds: got %s, want false", contract, fields["holds"])
+			}
+		}
+		if keys := slices.Sorted(maps.Keys(fields)); !slices.Equal(keys, wantFields) {
+			t.Fatalf("contract %d flow members: got %v, want %v", contract, keys, wantFields)
 		}
 		repositoryKeys := []string{"delivered", "inFlight", "reasons", "repo"}
 		if contract >= limitAdded {
@@ -66,16 +73,20 @@ func TestFlowFieldsAreServedToEachContract(t *testing.T) {
 			{"repositories", repositoryKeys},
 			{"runs", []string{"admittedAt", "deliveredAt", "deliveryRepo", "endedAt", "id", "issue", "repo"}},
 		} {
-			if rows := members[tc.member]; len(rows) != 1 {
+			var rows []map[string]json.RawMessage
+			if err := json.Unmarshal(fields[tc.member], &rows); err != nil {
+				t.Fatalf("contract %d flow %s: %v", contract, tc.member, err)
+			}
+			if len(rows) != 1 {
 				t.Fatalf("contract %d flow %s: got %d rows, want 1", contract, tc.member, len(rows))
 			} else if got := slices.Sorted(maps.Keys(rows[0])); !slices.Equal(got, tc.keys) {
 				t.Fatalf("contract %d flow %s fields: got %v, want %v", contract, tc.member, got, tc.keys)
 			}
-		}
-		if contract >= limitAdded {
-			repository := members["repositories"][0]
-			if string(repository["targetHours"]) != `"85.5"` || string(repository["limit"]) != "3" {
-				t.Fatalf("contract %d: got target=%s and limit=%s, want 85.5 and 3", contract, repository["targetHours"], repository["limit"])
+			if tc.member == "repositories" && contract >= limitAdded {
+				repository := rows[0]
+				if string(repository["targetHours"]) != `"85.5"` || string(repository["limit"]) != "3" {
+					t.Fatalf("contract %d: got target=%s and limit=%s, want 85.5 and 3", contract, repository["targetHours"], repository["limit"])
+				}
 			}
 		}
 	}

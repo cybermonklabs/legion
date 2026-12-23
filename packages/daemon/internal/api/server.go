@@ -818,6 +818,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/project/resume", s.projectResume},
 		{"POST /legion/v1/project/p0-bound", s.projectP0Bound},
 		{"POST /legion/v1/project/p0-bound/clear", s.projectP0BoundClear},
+		{"POST " + ProjectFlowHoldsRoute, s.projectFlowHolds},
 		{"POST /legion/v1/issues/pod-release-confirmation", s.issuePodReleaseConfirmation},
 		{"GET /legion/v1/issues/pod-release-records", s.stateReader(s.podReleaseRecords)},
 
@@ -840,6 +841,7 @@ func (s *server) routes() []route {
 		{"GET " + ProjectReleaseRoute, s.operator(s.readProjectRelease)},
 		{"POST /legion/v1/operator/project/p0-bound", s.operator(s.operatorProjectP0Bound)},
 		{"POST /legion/v1/operator/project/p0-bound/clear", s.operator(s.operatorProjectP0BoundClear)},
+		{"POST " + OperatorFlowHoldsRoute, s.operator(s.operatorProjectFlowHolds)},
 		{"POST /legion/v1/operator/issues/pod-release-confirmation", s.operator(s.operatorIssuePodReleaseConfirmation)},
 		{"GET /legion/v1/operator/issues/pod-release-records", s.operator(s.podReleaseRecords)},
 

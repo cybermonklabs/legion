@@ -697,6 +697,7 @@ type ContractView struct {
 }
 
 type FlowAdmission struct {
+	Holds        bool                 `json:"holds"`
 	Repositories []record.FlowReading `json:"repositories"`
 	Runs         []record.FlowRun     `json:"runs"`
 	beforeLimit  bool

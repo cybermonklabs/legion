@@ -30,6 +30,7 @@ func newProjectCommand(stdout, stderr io.Writer) *cobra.Command {
 		projectCommand("set-p0-bound", "set how many P0 issues may hold a slot outside the cap, or none, with no restart",
 			projectSetP0Bound, stdout, stderr),
 		projectCommand("clear-p0-bound", "return the P0 bound to legion.yaml's admission_p0_bound", projectClearP0Bound, stdout, stderr),
+		projectCommand("flow-holds", "turn the project's flow holds on or off", projectFlowHolds, stdout, stderr),
 	)
 }
 
@@ -154,6 +155,34 @@ func projectClearP0Bound(c *projectCall) action {
 		}
 		return c.send(ctx, "/p0-bound/clear", api.OperatorP0BoundClearRequest{Reason: *reason}, printP0BoundAnswer)
 	}
+}
+
+func projectFlowHolds(c *projectCall) action {
+	on := c.flags.Bool("on", false, "enable flow holds")
+	off := c.flags.Bool("off", false, "disable flow holds")
+	reason := c.flags.String("reason", "", "why the flow holds change (required)")
+	return func(ctx context.Context, _ []string) int {
+		if code, ok := c.check("operator-token-file", "reason"); !ok {
+			return code
+		}
+		if *on == *off {
+			return refuse(c.cmd, "give exactly one of --on or --off")
+		}
+		return c.send(ctx, "/flow-holds", api.OperatorFlowHoldsRequest{Holds: on, Reason: *reason}, printFlowHoldsAnswer)
+	}
+}
+
+func printFlowHoldsAnswer(w io.Writer, answer []byte) error {
+	var result api.FlowHoldsAnswer
+	if err := decodeAnswer(answer, &result); err != nil {
+		return err
+	}
+	switchWord := "off"
+	if result.Holds {
+		switchWord = "on"
+	}
+	_, err := fmt.Fprintf(w, "Flow holds: %s\n", switchWord)
+	return err
 }
 
 // printP0BoundAnswer is the P0 bound the daemon admits under after a change, as one line.
