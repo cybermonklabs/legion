@@ -1081,6 +1081,11 @@ export function createChannelDelivery(input: {
    *  shows Dispatch holding the attempt's outcome, which `bridgeWithdrew` reads in its place, or
    *  the record's own bound dropped the settled withdrawal: no later Stop's names evict it. */
   const namedByStops = new Map<string, UserTurnState>()
+  /** The attempts whose withdrawal a Stop of this process recorded (`finish`), kept as
+   *  `namedByStops` is. One no answer named gets the Stop's error reply from `bridgeWithdrew`,
+   *  never the bridge's reason: the router records the bridge's own withdrawal too, so the turn
+   *  state alone cannot tell the two apart. */
+  const recordedByStops = new Map<string, UserTurnState>()
   /** The attempts whose frame's closed relay answered them with the moved Send's reply, which says
    *  the Send can reach the agent if this session resumes: each is marked under the attempt's
    *  owner, once no withdrawal stands, before the reply is posted, and stays marked for as long
@@ -1341,7 +1346,7 @@ export function createChannelDelivery(input: {
           const owed = stopAnswerOwed(routing.state.stopAnswerDue(key), routing.state.now())
           return owed ? routing.router : "withdrawn"
         }
-        if (state?.withdrawal(key) !== undefined) {
+        if (recordedByStops.has(key)) {
           await refuse(delivery, recipient, "Stop's withdrawal", STOP_WITHDREW_SEND)
         } else {
           await refuse(delivery, recipient, "bridge's withdrawal", bridgeWithdrewReply(reason))
@@ -2362,6 +2367,13 @@ export function createChannelDelivery(input: {
               ...fromHost,
               ...[...fromBridge, ...fromQueue, ...fromRestored].map((record) => ({ record })),
             ]
+            if (routing !== undefined) {
+              for (const entry of ordered) {
+                if (!("record" in entry)) continue
+                const { id, attempt } = entry.record
+                recordedByStops.set(handledAttemptKey(id, attempt), routing.state)
+              }
+            }
             // The answer waits for every record of this Stop to be on disk, a save that fails
             // going again until one lands (`UserTurnState.withdraw`): Dispatch marks Not run each
             // Send the answer names, and a restart after it must find each withdrawal, cover and
@@ -2415,21 +2427,27 @@ export function createChannelDelivery(input: {
               if (record.settle(isNamed)) answerOwed = true
             }
             if (late) {
+              const replies =
+                unnamed === 0
+                  ? ""
+                  : `; each of the ${unnamed} withdrawals it recorded is answered with the Stop's error reply`
               const rows =
                 givenUnnamed.length === 0
                   ? ""
                   : `, and no answer names the rows the mod withdrew of messages ${givenUnnamed.join(", ")}`
               input.stderr(
-                `envoy-channel: a Stop's records were on disk only past its switch point, after which Dispatch may no longer take its answer, so it sends none; each of the ${unnamed} withdrawals it recorded is answered with the Stop's error reply${rows}\n`,
+                `envoy-channel: a Stop's records were on disk only past its switch point, after which Dispatch may no longer take its answer, so it sends none${replies}${rows}\n`,
               )
             } else if (unnamed > 0) {
               input.stderr(
                 `envoy-channel: a Stop withdrew ${unnamed} more messages than the ${AGENT_STREAM_LIMITS.withdrawnMessages} its answer can name; each is answered with the Stop's error reply\n`,
               )
             }
-            for (const [key, state] of namedByStops) {
-              if (state.receiptConfirmed(key) || state.withdrawal(key) === undefined) {
-                namedByStops.delete(key)
+            for (const known of [namedByStops, recordedByStops]) {
+              for (const [key, state] of known) {
+                if (state.receiptConfirmed(key) || state.withdrawal(key) === undefined) {
+                  known.delete(key)
+                }
               }
             }
             if (answerOwed) void routing?.router.recover()
