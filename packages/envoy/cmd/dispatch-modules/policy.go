@@ -25,7 +25,7 @@ type policy struct {
 	// package that Go can import.
 	importable map[string]bool
 	// libNotes holds each path that a note of dispatch-lib's depends_on that is no module note
-	// claims, such as internal/clock.
+	// claims, such as clock.
 	libNotes map[string]bool
 	// wireFamilies are the prefixes, each a claim's path and a slash, of the directory claims by
 	// which a module claims its own wire family, packages/envoy/dispatchwire/<module>.

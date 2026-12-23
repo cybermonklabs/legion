@@ -5,7 +5,7 @@ import (
 	"container/heap"
 	"time"
 
-	envoyclock "github.com/sjawhar/envoy/internal/clock"
+	envoyclock "github.com/sjawhar/envoy/clock"
 )
 
 // expiryKind names what an expiry deadline ends for a session id.

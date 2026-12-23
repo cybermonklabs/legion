@@ -3,7 +3,7 @@
 
 package main
 
-import "github.com/sjawhar/envoy/internal/clock"
+import "github.com/sjawhar/envoy/clock"
 
 // helperVersionSuffix adds nothing where there is no helper: a machine session and its helper run
 // on Linux only (the helper's peer pinning is Linux-only), so no non-Linux client has a helper

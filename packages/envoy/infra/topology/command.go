@@ -14,8 +14,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/redact"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natscred"
@@ -68,9 +68,9 @@ const admissionInterval = 10 * time.Second
 
 // admissionTimer starts each wait between refusals. A test plants a recorder in it to judge the
 // spacing the loop chose, which the connect attempt after each wait does not change however long a
-// loaded machine takes over it. It is a function, not a clock.Clock (internal/clock): the test
-// records real waits against a real callout service and needs no fake, and Command has no struct to
-// hold a clock.
+// loaded machine takes over it. It is a function, not a clock.Clock
+// (github.com/sjawhar/envoy/clock): the test records real waits against a real callout service and
+// needs no fake, and Command has no struct to hold a clock.
 var admissionTimer = time.NewTimer
 
 // Command runs `envoy-infra topology` with args, the words after "topology", and returns its

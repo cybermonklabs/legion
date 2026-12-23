@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
 // mutantVariable names the mutant TestStoreContractOnMutant's store carries; unset is "none".

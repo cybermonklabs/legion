@@ -100,7 +100,7 @@ var censusContextDerivations = map[string]bool{
 	"WithTimeout": true, "WithTimeoutCause": true, "WithDeadline": true, "WithDeadlineCause": true,
 }
 
-// censusClockDerivations are the methods of the repository's clock interfaces (internal/clock's
+// censusClockDerivations are the methods of the repository's clock interfaces (package clock's
 // Clock, Timeouts and Bounded) that make a context bounded on that clock from the context they are
 // given first. Clock's contract says each ends when that context ends.
 var (
@@ -195,7 +195,7 @@ const censusOriginRounds = 100
 // function literal, literalParam), and through a local, an assignment (= or :=, read where it
 // stands, so ctx, cancel := context.WithTimeout(ctx, d) reads the parameter), a function literal a
 // local is declared with, or a function or method of the module that returns it. A function of
-// package context or a clock method of internal/clock derives it from the context it is given
+// package context or a clock method of package clock derives it from the context it is given
 // first; WithoutCancel detaches it, and only a timeout or a deadline set after that bounds it
 // again. Every way a variable may hold when the call is reached is joined (censusOriginRank):
 // each definition before it, each inside a function literal, which can run at any time, each
@@ -613,7 +613,7 @@ func (o *censusOrigins) call(in censusScope, call *ast.CallExpr, index int, at t
 			if !mod {
 				return censusOrigin(originUnknown, c.text(fun)+" at "+where+" is a function of another module, "+path)
 			}
-			if dir == "internal/clock" && fun.Sel.Name == "WithShownDeadline" {
+			if dir == "clock" && fun.Sel.Name == "WithShownDeadline" {
 				return first()
 			}
 			return o.helpers(in, call, dir, fun.Sel.Name, "", index, at, f)
@@ -623,7 +623,7 @@ func (o *censusOrigins) call(in censusScope, call *ast.CallExpr, index int, at t
 		switch {
 		case !mod || name == "":
 			return censusOrigin(originUnknown, c.text(fun)+" at "+where+" is a method of a value the census cannot type")
-		case dir == "internal/clock" && censusClockInterfaces[name]:
+		case dir == "clock" && censusClockInterfaces[name]:
 			if index != 0 || !censusClockDerivations[fun.Sel.Name] {
 				return censusOrigin(originUnknown, c.text(fun)+" at "+where+" makes no context the census reads")
 			}
@@ -635,7 +635,7 @@ func (o *censusOrigins) call(in censusScope, call *ast.CallExpr, index int, at t
 			return o.literalHelpers(in, call, fun, index, at, f)
 		}
 		if fun.Obj == nil || fun.Obj.Kind == ast.Fun {
-			if in.dir == "internal/clock" && fun.Name == "WithShownDeadline" {
+			if in.dir == "clock" && fun.Name == "WithShownDeadline" {
 				return first()
 			}
 			return o.helpers(in, call, in.dir, fun.Name, "", index, at, f)

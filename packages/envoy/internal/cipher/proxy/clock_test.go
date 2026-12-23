@@ -9,7 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
 // systemStepClock is systemClock's wait, sleepUntil with systemSleepStep, on a clocktest.Held fake

@@ -1,5 +1,5 @@
-// Package clocktest is Envoy's one fake clock: a clock.Clock that moves only when the test
-// moves it, and that tells the test what the code has armed on it.
+// Package clocktest is the fake shared by the repository's Go modules: a clock.Clock that moves
+// only when the test moves it, and that tells the test what the code has armed on it.
 //
 // # Two fakes
 //
@@ -99,7 +99,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 

@@ -11,10 +11,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -207,7 +207,7 @@ func wantEventID(t *testing.T, apply owedPassApply, boot string, count uint64, e
 // the last pass of any kind ended has passed, the larger of owedPassRest and twice the summed
 // duration of the passes of its cycle (owedPassTimer.Passed). Admission's side of each row is
 // played by the test, through the reports admission's commit hooks send (admit.OwedPassTimer), on
-// internal/clock's fake, with a counting fact applier in place of intake.ApplyFact.
+// packages/envoy/clock/clocktest's fake, with a counting fact applier in place of intake.ApplyFact.
 func TestTheOwedPassTimer(t *testing.T) {
 	t.Parallel()
 	const tick = "intake.ControllerTick"
