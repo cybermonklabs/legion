@@ -23,8 +23,6 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -517,7 +515,7 @@ func readEventRows(ctx context.Context, pgURL string, ids []int64) (map[int64]ef
 		if err := json.Unmarshal(payload, &decoded); err != nil {
 			return nil, fmt.Errorf("decode event %d's payload: %w", id, err)
 		}
-		row.Quiet = events.Quiet(model.Event{Type: typ, Payload: decoded})
+		row.Quiet = quietEvent(typ, decoded)
 		if publishedAt != nil {
 			row.OutboxPublishedAt = new(publishedAt.UTC().Format(effectsFaultsTimeLayout))
 		}
