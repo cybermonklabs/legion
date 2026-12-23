@@ -285,6 +285,10 @@ func main() {
 	retry := secrets.NewRetry(registry)
 	kms := newKMS()
 	loader := policyLoader(cfg, st, secretStore, profiles, registry, groupReader, newGitHubApp(cfg, retry, kms))
+	address, err := servingAddress(cfg.PublicURL)
+	fatal(err)
+	replica := newPolicyReplica(st, address)
+	loader.Activation = replica
 	if persons != nil {
 		cfg.Identity = cfg.Identity.WithPersonPods(persons)
 	}
@@ -462,7 +466,6 @@ func main() {
 		}
 	}
 	sweeper := newBrokerSweeper(cfg, enr, reqMachine, mach, oauthStore, waker)
-	go sweeper.Run(ctx)
 	if page != nil {
 		go runClientChecks(ctx, cfg.SignIn, st)
 	}
@@ -503,6 +506,7 @@ func main() {
 	if airlockCA != nil {
 		deps.ProxyReady = airlockCA.Ready
 	}
+	deps.PolicyReady = replica.Ready
 	api.Register(mux, deps)
 	answers := answer.NewAnswers(registry)
 	srv := &http.Server{
@@ -559,31 +563,6 @@ func main() {
 		WriteTimeout:      srv.WriteTimeout,
 		IdleTimeout:       srv.IdleTimeout,
 	}
-	close(serveStarted)
-	clock := newServingClock(cfg, enr, rereadRate.SetReplicas)
-	go clock.Run(serving)
-	go func() {
-		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			slog.Error("broker: serve", "error", err)
-			stopNotify()
-		}
-	}()
-	if proxyServer != nil {
-		go func() {
-			if err := proxyServer.Serve(started.AirlockListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				slog.Error("broker: airlock proxy serve", "error", err)
-				stopNotify()
-			}
-		}()
-	}
-	if edgeServer != nil {
-		go func() {
-			if err := edgeServer.Serve(started.EdgeListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				slog.Error("broker: edge serve", "error", err)
-				stopNotify()
-			}
-		}()
-	}
 	go func() {
 		if err := metricsServer.Serve(started.MetricsListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("broker: metrics serve", "error", err)
@@ -619,6 +598,54 @@ func main() {
 		slog.Info("NATS auth service", "state", "off", "edge_listeners", len(edgeListeners),
 			"detail", "BROKER_NATS_URLS is unset, so the broker answers no hub; GET /v1/project-repositories reads the edge-listener entries of BROKER_NATS_SERVICES")
 	}
+	replica.serving = serving
+	if current.Staged() && airlockCA != nil {
+		for airlockCA.Ready() != nil && ctx.Err() == nil {
+			pause := time.NewTimer(time.Second)
+			select {
+			case <-ctx.Done():
+				pause.Stop()
+			case <-pause.C:
+			}
+		}
+	}
+	if err := current.Activate(serving, ctx); err != nil {
+		started.EndServing()
+		replica.Ended()
+		if errors.Is(err, policy.ErrActivationStopped) {
+			slog.Info("broker: signalled while waiting to activate its profile generation, before it served", "error", err)
+			return
+		}
+		fatal(err)
+	}
+	go sweeper.Run(ctx)
+	close(serveStarted)
+	clock := newServingClock(cfg, enr, rereadRate.SetReplicas)
+	go clock.Run(serving)
+	go func() {
+		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("broker: serve", "error", err)
+			stopNotify()
+		}
+	}()
+	go replica.HandOver(ctx, listener.Addr().String())
+	context.AfterFunc(ctx, func() { replica.Draining(serving) })
+	if proxyServer != nil {
+		go func() {
+			if err := proxyServer.Serve(started.AirlockListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				slog.Error("broker: airlock proxy serve", "error", err)
+				stopNotify()
+			}
+		}()
+	}
+	if edgeServer != nil {
+		go func() {
+			if err := edgeServer.Serve(started.EdgeListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				slog.Error("broker: edge serve", "error", err)
+				stopNotify()
+			}
+		}()
+	}
 
 	<-ctx.Done()
 	if service := callout.Load(); service != nil {
@@ -634,7 +661,7 @@ func main() {
 	stop(context.Background(), brokerStop{
 		Drain: drain, DrainNow: drainNow, Draining: draining.Store,
 		Shutdown: srv.Shutdown, WaitDetached: detached.Wait, ShutdownAirlock: airlockShutdown, ShutdownEdge: edgeShutdown, ShutdownMetrics: metricsServer.Shutdown,
-		EndServing: started.EndServing, CloseStore: st.Close,
+		EndServing: func() { started.EndServing(); replica.Ended() }, CloseStore: st.Close,
 		Log: slog.Default(),
 	})
 }
@@ -1749,13 +1776,21 @@ func appOperationsCheckTimeout(cfg config.Config) time.Duration {
 // live policy current and the store secretStore at every operation, and signed and sent by
 // githubApp, the releases' GitHub App minter (newGitHubApp). It checks the bindings beside
 // serving (checkAppOperations), logging to logger: the check only logs, and a slow store must not
-// delay the start of a broker whose sockets are already bound.
+// delay the start of a broker whose sockets are already bound. The check starts once current has
+// a set of a committed revision (policy.Current.Activated): a staged process's set serves nothing,
+// so every binding would read as unresolved against it.
 func newAppOperations(serving context.Context, cfg config.Config, current *policy.Current, secretStore secretstore.Store, githubApp secrets.GitHubApp, logger *slog.Logger) *appops.Executor {
 	executor := &appops.Executor{Policy: current, Store: secretStore, GitHub: githubApp, Bindings: cfg.AppOperations}
 	for _, account := range unscopedAppAccounts(cfg) {
 		logger.Warn(AppOperationUnscopedMessage, "account", account)
 	}
-	go checkAppOperations(serving, cfg, executor, logger)
+	go func() {
+		select {
+		case <-current.Activated():
+			checkAppOperations(serving, cfg, executor, logger)
+		case <-serving.Done():
+		}
+	}()
 	return executor
 }
 
@@ -1951,13 +1986,15 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return runPolicyConfig(args[1:], stdout, stderr)
 	case policyHeadCommand:
 		return runPolicyHead(ctx, args[1:], stdout, stderr)
+	case policyAddressesCommand:
+		return runPolicyAddresses(ctx, args[1:], stdout, stderr)
 	case removedAirlockCheckCommand:
 		fmt.Fprintf(stderr, "broker: %s is removed: the airlock's rules are the kinds of the profiles file now; check that file with broker %s\n",
 			removedAirlockCheckCommand, profilesCheckForm)
 		return 2
 	}
-	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
-		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, profilesCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm)
+	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
+		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, profilesCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm, policyAddressesForm)
 	return 2
 }
 

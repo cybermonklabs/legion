@@ -74,7 +74,7 @@ func TestTheTokenFileVerifiesAgainstTheIssuerAndIsRewrittenBeforeItLapses(t *tes
 	})
 
 	issuerURL := awaitListening(t, &stderr)
-	pods, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: issuerURL}}, Clock: fake})
+	pods, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: issuerURL}}, Clock: fake, WaitArm: testwait.BoundArm(t)})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
 	}
@@ -677,7 +677,6 @@ func askActions(t *testing.T, requestURL, audience, bearer string) (int, string,
 // With no audience the token is for https://github.com/<owner>, as GitHub's is. With another
 // bearer, or none, the answer is GitHub's 401 shape, with this issuer as its source, and holds no
 // token.
-// If this test fails because it is brittle, delete it.
 func TestTheActionsTokenRequestAnswersInGitHubsShapes(t *testing.T) {
 	ctx := testwait.Context(t)
 	fake := clocktest.New(testStart)

@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# The selection-cost timing's 12 alternating pairs. For pair p and mode index i (0 Mod+A, 1 caret)
-# the two builds run in the order (base, fixed) when p + i is even, else (fixed, base), so neither
-# build always runs first. Each pair writes pairs-<p>.json.
-# A pair in which a case recorded no reading (a failed case) runs again whole, at most three
-# attempts; each failed attempt stays as pairs-<p>.attempt<n>.json.
 set -u
 : "${T:?T is the run directory job-browser.sh makes}"
 cd "$T" || exit 1
@@ -22,7 +17,6 @@ for p in $(seq 0 11); do
     if jq -e 'length == 4 and all(.[]; .exit == 0)' "pairs-$p.json" > /dev/null 2>&1; then
       break
     fi
-    # The third attempt stays as pairs-<p>.json, so its readings and failures reach the analysis.
     [ "$attempt" -lt 3 ] || break
     echo "pair=$p attempt=$attempt incomplete; running the pair again whole"
     [ -f "pairs-$p.json" ] && mv "pairs-$p.json" "pairs-$p.attempt$attempt.json"
