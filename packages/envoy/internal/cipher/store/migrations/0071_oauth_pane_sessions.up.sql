@@ -1,4 +1,4 @@
--- packages/envoy/internal/cipher/store/migrations/0070_oauth_pane_sessions.up.sql
+-- packages/envoy/internal/cipher/store/migrations/0071_oauth_pane_sessions.up.sql
 -- Which pane of a box may trade under which session name: the row a box's own daemon writes at
 -- POST /v1/oauth/exchange/pane-sessions, with the box's machine token, for each role pane it
 -- starts under the tmux runtime, which the token exchange reads before it admits the pane's trade
