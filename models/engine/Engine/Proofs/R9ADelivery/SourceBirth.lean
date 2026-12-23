@@ -197,4 +197,17 @@ theorem dutySourceKeepsKeyAndClock (r : Runner Original) (boot : Boots r) (n m :
 
 #print axioms dutySourceKeepsKeyAndClock
 
+/-- A source absent at its writer could not have existed at an earlier fence. -/
+theorem absentDutySourceWasAbsent (r : Runner Original) (boot : Boots r) {first last : Nat} (duty : DutyId)
+    (later : first ≤ last) (missing : NativeDutyDrain.source (timed (r.state last)) duty.native = none) :
+    NativeDutyDrain.source (timed (r.state first)) duty.native = none := by
+  cases saved : NativeDutyDrain.source (timed (r.state first)) duty.native with
+  | none => rfl
+  | some debt =>
+    obtain ⟨_, present, _⟩ := dutySourceKeepsKeyAndClock r boot first last duty debt saved later
+    rw [missing] at present
+    cases present
+
+#print axioms absentDutySourceWasAbsent
+
 end Engine.V7.Contracts.Proofs.R9ADelivery

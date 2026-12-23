@@ -1,0 +1,106 @@
+import Engine.Proofs.R9BSilent.TypedWindow
+import Engine.Proofs.R9ADelivery.DrainAlignment
+import Engine.Proofs.R9ADelivery.SwitchExit
+
+namespace Engine.V7.Contracts.Proofs.R9ADelivery
+
+open Engine.V6 TimedFleet
+open OpaqueModeDrain (Mode)
+
+/-- No edge inside the drain can replace its frozen snapshot. The
+interval ends before the installing edge, not at the end of the run. -/
+theorem typedSnapshotStaysInBoundedDrain (r : Runner Original) {limits : Limits}
+    (configured : (r.state 0).native.limits = some limits)
+    (first last issue old : Nat) (owner target : Mode) (duty : NativeDuties.Duty)
+    (later : first ≤ last) (draining : ∀ k, first ≤ k → k < last → IssueDrainPhase (r.state k) issue owner target) :
+    (r.state last).native.dutyDrain.snapshots (issue, old, duty) =
+      (r.state first).native.dutyDrain.snapshots (issue, old, duty) := by
+  have through (offset : Nat) (upper : first + offset ≤ last) :
+      (r.state (first + offset)).native.dutyDrain.snapshots (issue, old, duty) =
+        (r.state first).native.dutyDrain.snapshots (issue, old, duty) := by
+    induction offset with
+    | zero => rfl
+    | succ off ih =>
+      let k := first + off
+      have previous := ih (by omega)
+      cases sender : r.senderEvent k with
+      | some action =>
+        change (r.state (k + 1)).native.dutyDrain.snapshots _ = _
+        rw [((r.senderMoveAt k action).mp sender).2.1]
+        exact previous
+      | none =>
+        have valid := r.valid k
+        rw [sender] at valid
+        have step : RuleRunner.Step Original (r.state k) (r.owner k) (r.event k) (r.state (k + 1)) :=
+          by simpa only [Runner.policy, ite_self] using valid.1
+        have cfg := (r.configurationIsImmutable k).trans configured
+        cases Outbox.typedChange step cfg with
+        | stable snapshots _ => exact (congrFun snapshots _).trans previous
+        | record _ _ _ rec _ wrote =>
+          rw [wrote]
+          cases conclusion : rec.conclusion <;> simpa [NativeDutyDrain.State.record, conclusion] using previous
+        | fence i prior into _ _ label _ _ _ wrote =>
+          by_cases same : issue = i
+          · subst i
+            obtain ⟨_, active⟩ := Outbox.fenceRequiresActive r k issue into cfg label
+            have phase := draining k (by omega) (by omega)
+            exact OpaqueModeDrain.Phase.noConfusion (phase.symm.trans active)
+          · rw [wrote]
+            cases prior <;> simpa [NativeDutyDrain.State.fence, same] using previous
+  obtain ⟨offset, eq⟩ := Nat.exists_eq_add_of_le later
+  rw [eq]
+  exact through offset (by omega)
+
+/-- An actual native fence takes eligibility from its prestate, including
+when the exact source did not yet exist. The result is stable until switch. -/
+theorem a2FenceSnapshotAtDrainCut (r : Runner Original) (boot : Boots r) {limits : Limits}
+    (configured : (r.state 0).native.limits = some limits) {fence last issue old : Nat}
+    (fenced : IssueFenceAt r issue old fence .a2 .a1) (later : fence < last)
+    (draining : ∀ k, fence < k → k < last → IssueDrainPhase (r.state k) issue .a2 .a1)
+    (duty : NativeDuties.Duty) :
+    (r.state last).native.dutyDrain.snapshots (issue, old, duty) =
+      NativeDutyDrain.eligible (timed (r.state fence)) issue duty := by
+  let cfg (k : Nat) := (r.configurationIsImmutable k).trans configured
+  obtain ⟨row, seen, stamp⟩ := fenceReadsAlignedRow r (cfg fence) fenced
+  exact (typedSnapshotStaysInBoundedDrain r configured (fence + 1) last issue old .a2 .a1 duty (by omega)
+    (fun k lo hi => draining k (by omega) hi)).trans
+    (R9BSilent.typedSnapshotAtWorkFence r boot limits cfg fence issue old row seen stamp fenced.1 fenced.2.1 fenced.2.2 duty)
+
+#print axioms typedSnapshotStaysInBoundedDrain
+
+/-- An A2 fence does not capture legacy worker nudges, and no earlier
+A1 fence could have used the new fence's old epoch. -/
+theorem a2DrainHasNoLegacyWorkerCut (r : Runner Original) (boot : Boots r) {limits : Limits}
+    (configured : (r.state 0).native.limits = some limits) {fence last issue old : Nat}
+    (fenced : IssueFenceAt r issue old fence .a2 .a1) (later : fence < last)
+    (draining : ∀ k, fence < k → k ≤ last → IssueDrainPhase (r.state k) issue .a2 .a1)
+    (epochs : ∀ k, fence < k → k ≤ last →
+      ((r.state k).native.drain.ledger (timed (r.state k)) issue).epoch = old + 1)
+    (duty : NativeDuties.Duty) :
+    (r.state last).native.dutyDrain.legacyWorkerCuts (issue, old, duty) = none := by
+  let cfg (k : Nat) := (r.configurationIsImmutable k).trans configured
+  obtain ⟨row, seen, stamp⟩ := fenceReadsAlignedRow r (cfg fence) fenced
+  have before : (r.state fence).native.dutyDrain.legacyWorkerCuts (issue, old, duty) = none := by
+    cases h : (r.state fence).native.dutyDrain.legacyWorkerCuts (issue, old, duty) with
+    | none => rfl
+    | some entry =>
+      obtain ⟨actual, found, past⟩ :=
+        R9BSilent.legacyCutHasOlderModeEpoch r boot limits configured fence issue old duty entry h
+      have same := Option.some.inj (found.symm.trans seen)
+      subst actual
+      omega
+  have first : (r.state (fence + 1)).native.dutyDrain.legacyWorkerCuts (issue, old, duty) = none := by
+    rw [fenceWritesTypedCut r (cfg fence) fenced]
+    exact before
+  have same := R9BSilent.legacyCutsStayThroughLaterEpoch r limits cfg (fence + 1) last issue old duty
+    (by omega) (by
+      intro k lo hi
+      obtain ⟨row, seen, stamp⟩ := drainingUsesIssueEpoch r boot limits configured k issue .a2 .a1
+        (draining k (by omega) (by omega))
+      exact ⟨row, seen, by rw [stamp, epochs k (by omega) (by omega)]; omega⟩)
+  exact same.trans first
+
+#print axioms a2DrainHasNoLegacyWorkerCut
+#print axioms a2FenceSnapshotAtDrainCut
+
+end Engine.V7.Contracts.Proofs.R9ADelivery

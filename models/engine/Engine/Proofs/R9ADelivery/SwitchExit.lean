@@ -120,8 +120,39 @@ theorem dutyOpenHasSource {before : RuleRunner.State} {key : EscalationKey} {dut
 
 #print axioms dutyOpenHasSource
 
-/-- An A2 fence takes its exact open debt from the old source table.
-This is the old typed-duty arm, not a late-source handoff. -/
+/-- The actual fence writes the old decider's typed cut on either route. -/
+theorem fenceWritesTypedCut (r : Runner Original) {fence issue old : Nat}
+    {owner target : OpaqueModeDrain.Mode} {limits : NativeTiming.Limits}
+    (configured : (r.state fence).native.limits = some limits)
+    (fenced : IssueFenceAt r issue old fence owner target) :
+    (r.state (fence + 1)).native.dutyDrain =
+      (r.state fence).native.dutyDrain.fence (timed (r.state fence)) issue owner old false := by
+  let before := r.state fence
+  obtain ⟨phase, modeEpoch, event⟩ := fenced
+  rcases event with taken | ⟨attachment, taken⟩
+  · have step := r.nativeStepAt fence _ taken (by intro _ h; cases h)
+    have uniform : r.policy fence = Original := by simp [Runner.policy]
+    rw [uniform] at step
+    rw [nativeDrainWritesDutyLedger step rfl]
+    change Original.afterDutyDrain before issue
+      (before.native.drain.ledger before.fleet issue).phase
+      (before.native.drain.ledger before.fleet issue).epoch (some none) = _
+    rw [phase, modeEpoch]
+    have beforeConfig : before.native.limits = some limits := configured
+    simp [RuleRunner.Rules.afterDutyDrain, beforeConfig]
+  · have step := r.nativeStepAt fence _ taken (by intro _ h; cases h)
+    have uniform : r.policy fence = Original := by simp [Runner.policy]
+    rw [uniform] at step
+    have agree := step.attachedControlAgreesAtPhaseEdge configured attachment rfl
+    rw [attachedDrainWritesDutyLedger step attachment]
+    change Original.afterDutyDrain before issue before.mode.phase before.mode.epoch (some none) = _
+    rw [← agree.1, ← agree.2.1, phase, modeEpoch]
+    have beforeConfig : before.native.limits = some limits := configured
+    simp [RuleRunner.Rules.afterDutyDrain, beforeConfig]
+
+#print axioms fenceWritesTypedCut
+
+/-- An A2 fence takes its exact open debt from the old source table. -/
 theorem nativeFenceSnapshotsExactDuty (r : Runner Original) {fence old : Nat}
     {key : EscalationKey} {duty : DutyId} {limits : NativeTiming.Limits}
     (configured : (r.state fence).native.limits = some limits)
@@ -130,37 +161,15 @@ theorem nativeFenceSnapshotsExactDuty (r : Runner Original) {fence old : Nat}
     (owed : DutyOpen (r.state fence) key duty) :
     ∃ debt, debt.key = key ∧ DutyClock (r.state fence) duty = some (debt.since, debt.deadline) ∧
       (r.state (fence + 1)).native.dutyDrain.snapshots (key.issue, old, duty.native) = some debt := by
-  let before := r.state fence
   obtain ⟨debt, keyEq, clock, stored⟩ := dutyOpenHasSource owed
-  have nativeOwed : NativeDuties.Open before.fleet debt.key duty.native := by
+  have nativeOwed : NativeDuties.Open (timed (r.state fence)) debt.key duty.native := by
     rw [keyEq]
     cases duty <;> exact owed
-  have eligible : NativeDutyDrain.eligible before.fleet key.issue duty.native = some debt :=
-    NativeDutyDrain.eligibleOfSource stored (congrArg EscalationKey.issue keyEq)
-      (keyEq.symm ▸ current) nativeOwed
+  have eligible := NativeDutyDrain.eligibleOfSource stored (congrArg EscalationKey.issue keyEq)
+    (keyEq.symm ▸ current) nativeOwed
   obtain ⟨phase, modeEpoch, target, event⟩ := fenced
-  have frame : (r.state (fence + 1)).native.dutyDrain =
-      before.native.dutyDrain.fence before.fleet key.issue .a2 old false := by
-    rcases event with taken | ⟨attachment, taken⟩
-    · have step := r.nativeStepAt fence _ taken (by intro _ h; cases h)
-      have uniform : r.policy fence = Original := by simp [Runner.policy]
-      rw [uniform] at step
-      rw [nativeDrainWritesDutyLedger step rfl]
-      change Original.afterDutyDrain before key.issue
-        (before.native.drain.ledger before.fleet key.issue).phase
-        (before.native.drain.ledger before.fleet key.issue).epoch (some none) = _
-      rw [phase, modeEpoch]
-      have beforeConfig : before.native.limits = some limits := configured
-      simp [RuleRunner.Rules.afterDutyDrain, beforeConfig]
-    · have step := r.nativeStepAt fence _ taken (by intro _ h; cases h)
-      have uniform : r.policy fence = Original := by simp [Runner.policy]
-      rw [uniform] at step
-      have agree := step.attachedControlAgreesAtPhaseEdge configured attachment rfl
-      rw [attachedDrainWritesDutyLedger step attachment]
-      change Original.afterDutyDrain before key.issue before.mode.phase before.mode.epoch (some none) = _
-      rw [← agree.1, ← agree.2.1, phase, modeEpoch]
-      have beforeConfig : before.native.limits = some limits := configured
-      simp [RuleRunner.Rules.afterDutyDrain, beforeConfig]
+  have frame := fenceWritesTypedCut r configured
+    (show IssueFenceAt r key.issue old fence .a2 target from ⟨phase, modeEpoch, event⟩)
   refine ⟨debt, keyEq, clock, ?_⟩
   rw [frame]
   simp [NativeDutyDrain.State.fence, eligible]

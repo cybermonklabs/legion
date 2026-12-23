@@ -20,3 +20,4 @@ import Engine.Proofs.R9ADelivery.CoveredTypedDuty
 import Engine.Proofs.R9ADelivery.LiveEntry
 import Engine.Proofs.R9ADelivery.InstalledCutover
 import Engine.Proofs.R9ADelivery.TypedService
+import Engine.Proofs.R9ADelivery.FrozenHistory
