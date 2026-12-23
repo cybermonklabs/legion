@@ -280,7 +280,7 @@ func TestWindowAndBotReadThePinnedVerificationAppAfterCutover(t *testing.T) {
 		}
 		wantWindow := "approved at " + w.head[:7]
 		if !wantReady {
-			wantWindow = "not ready: the required check Dispatch verification has no successful run at " + w.head[:7]
+			wantWindow = "not ready: the required check Dispatch verification failed at " + w.head[:7]
 		}
 		if got := evaluation.Admissions[0].Readiness; got != wantWindow {
 			t.Errorf("window readiness = %q, want %q", got, wantWindow)
