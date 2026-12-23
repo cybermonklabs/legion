@@ -1100,7 +1100,7 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 	if err != nil {
 		return refusedRow(supervise.RuleJSONEncode, "put delivery %s on %s: %w", d.ID, token, err)
 	}
-	ownerStep, err := ownerStepColumn(d)
+	ownerStep, err := supervise.OwnerStepColumn(d)
 	if err != nil {
 		return refusedRow(supervise.RuleJSONEncode, "put delivery %s on %s: %w", d.ID, token, err)
 	}
@@ -1516,7 +1516,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		if err != nil {
 			return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)
 		}
-		step, err := ownerStepOf(ownerStep, *deliveryID)
+		step, err := supervise.OwnerStepOf(ownerStep, *deliveryID)
 		if err != nil {
 			return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)
 		}
@@ -1673,43 +1673,6 @@ func pluginContractFloorOf(column []byte, delivery string) (int, error) {
 		return 0, fmt.Errorf("invalid floor %d for delivery %s", stored.Minimum, delivery)
 	}
 	return stored.Minimum, nil
-}
-
-// storedOwnerStep is pending_task_deliveries.owner_step (20261223015237_delivery_plugin_contract_floor):
-// the run of the acceptance whose owner step the delivery carries (supervise.Delivery.OwnerStep),
-// under that delivery's id, for the reason storedPluginContractFloor names its delivery: an earlier
-// daemon can replace the row without writing this column, and a run read under another delivery's
-// id is that leftover and says nothing.
-type storedOwnerStep struct {
-	Delivery string                 `json:"delivery"`
-	Step     supervise.OwnerStepRun `json:"step"`
-}
-
-// ownerStepColumn is d's owner-step run as the column holds it, nil where d carries none.
-func ownerStepColumn(d supervise.Delivery) ([]byte, error) {
-	if d.OwnerStep == nil {
-		return nil, nil
-	}
-	if d.OwnerStep.Task == "" || d.OwnerStep.Kind == "" || d.OwnerStep.Starts <= 0 {
-		return nil, fmt.Errorf("an owner-step run with no task, no kind or no start: %+v", *d.OwnerStep)
-	}
-	return json.Marshal(storedOwnerStep{Delivery: d.ID, Step: *d.OwnerStep})
-}
-
-// ownerStepOf is the owner-step run the column holds for the delivery with id, nil for none: a
-// null column, and one written under another delivery's id (storedOwnerStep).
-func ownerStepOf(column []byte, id string) (*supervise.OwnerStepRun, error) {
-	if len(column) == 0 {
-		return nil, nil
-	}
-	var stored storedOwnerStep
-	if err := json.Unmarshal(column, &stored); err != nil {
-		return nil, fmt.Errorf("decode the delivery's owner-step run: %w", err)
-	}
-	if stored.Delivery != id {
-		return nil, nil
-	}
-	return &stored.Step, nil
 }
 
 type storedShimRecord struct {

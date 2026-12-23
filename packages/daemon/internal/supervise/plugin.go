@@ -2,6 +2,7 @@ package supervise
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -184,6 +185,45 @@ type OwnerStepRun struct {
 	Kind   string `json:"kind"`
 	Place  int    `json:"place"`
 	Starts int64  `json:"starts"`
+}
+
+// storedOwnerStep is pending_task_deliveries.owner_step
+// (20261223015237_delivery_plugin_contract_floor): the run of the acceptance whose owner step the
+// delivery carries (Delivery.OwnerStep), under that delivery's id. An earlier daemon can replace
+// the row without writing this column, and a run read under another delivery's id is that
+// leftover and says nothing. The store writes and reads the column, and record's role-run read
+// reads it too, so both decode it here.
+type storedOwnerStep struct {
+	Delivery string       `json:"delivery"`
+	Step     OwnerStepRun `json:"step"`
+}
+
+// OwnerStepColumn is d's owner-step run as pending_task_deliveries.owner_step holds it, nil where
+// d carries none.
+func OwnerStepColumn(d Delivery) ([]byte, error) {
+	if d.OwnerStep == nil {
+		return nil, nil
+	}
+	if d.OwnerStep.Task == "" || d.OwnerStep.Kind == "" || d.OwnerStep.Starts <= 0 {
+		return nil, fmt.Errorf("an owner-step run with no task, no kind or no start: %+v", *d.OwnerStep)
+	}
+	return json.Marshal(storedOwnerStep{Delivery: d.ID, Step: *d.OwnerStep})
+}
+
+// OwnerStepOf is the owner-step run that column, pending_task_deliveries.owner_step, holds for the
+// delivery with id, nil for none: a null column, and one written under another delivery's id.
+func OwnerStepOf(column []byte, id string) (*OwnerStepRun, error) {
+	if len(column) == 0 {
+		return nil, nil
+	}
+	var stored storedOwnerStep
+	if err := json.Unmarshal(column, &stored); err != nil {
+		return nil, fmt.Errorf("decode the delivery's owner-step run: %w", err)
+	}
+	if stored.Delivery != id {
+		return nil, nil
+	}
+	return &stored.Step, nil
 }
 
 // floorHoldReason says why no relaunch of this daemon can bring the claim's session onto a plugin

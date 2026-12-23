@@ -320,6 +320,7 @@ go_test(
         "retry_outbox_nul_test.go",
         "review_assignments_test.go",
         "role_entries_test.go",
+        "role_run_owner_step_test.go",
         "role_runs_order_test.go",
         "role_runs_two_roles_test.go",
         "roles_fixture_test.go",

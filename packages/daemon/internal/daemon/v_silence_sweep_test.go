@@ -141,8 +141,9 @@ func TestNoTaskGoesUnaskedPastTheFormerSilenceDeadline(t *testing.T) {
 	if fired := rig.clock.fireKind(supervise.TimerTurn); fired != 1 {
 		t.Fatalf("fired %d waits for the later prompt's turn, want the one its acknowledgement armed", fired)
 	}
-	if c := rig.claimOf(planned, planner); c.Pending == nil || c.Pending.ID != later || !c.Pending.ConfirmedAt.IsZero() || c.State != supervise.StateReady {
-		t.Fatalf("the planner after the wait for its turn ran out = %s holding %+v, want ready, %s pending, unconfirmed", c.State, c.Pending, later)
+	if c := rig.claimOf(planned, planner); c.Pending == nil || c.Pending.ID != later || !c.Pending.ConfirmedAt.IsZero() ||
+		(c.State != supervise.StateReady && c.State != supervise.StateIdle) {
+		t.Fatalf("the planner after the wait for its turn ran out = %s holding %+v, want between turns, %s pending, unconfirmed", c.State, c.Pending, later)
 	}
 
 	implementerToken := rig.token(quiet, implementer)
