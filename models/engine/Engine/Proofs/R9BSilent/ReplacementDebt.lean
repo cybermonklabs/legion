@@ -105,8 +105,11 @@ theorem competingReplacementPreservesOpenDuty (r : Runner Original) (boot : Boot
   obtain ⟨obligations, decisions, nudges⟩ := replacementFramesOtherDebt edge
   have next := selectedReplacementOwesArchitect r boot n selected attempt cause label known
     (currentArchitectHasAdmittedSlot r boot n attempt cause.key current live) live
-  exact ⟨(congrFun obligations queried).trans stored, (congrFun decisions queried).trans pending,
-    congrFun nudges queried, sameKey ▸ next⟩
+  refine ⟨(congrFun obligations queried).trans stored, (congrFun decisions queried).trans pending,
+    congrFun nudges queried, ?_⟩
+  change cause.key = owed.key at sameKey
+  rw [← sameKey]
+  exact next
 
 #print axioms competingReplacementPreservesOpenDuty
 
