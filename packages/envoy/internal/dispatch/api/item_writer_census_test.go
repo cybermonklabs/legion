@@ -106,7 +106,19 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"shiftTableTimes":  itemRowNoOwnerLock,
 		"writeDeferred":    itemRowNoOwnerLock,
 	},
-	"loadtest/copy_scrub.go": {"scrubTableTextCols": itemRowNoOwnerLock},
+	"loadtest/copy_private_ids.go": {
+		"dropOldKeyRows": itemRowNoOwnerLock,
+		"rewriteRows":    itemRowNoOwnerLock,
+	},
+	"loadtest/copy_private_text.go": {
+		"scrubPrivateNodeAttributes": itemRowNoOwnerLock,
+		"scrubPrivateValueTuples":    itemRowNoOwnerLock,
+	},
+	"loadtest/copy_rename.go": {"renameWholeNames": itemRowNoOwnerLock},
+	"loadtest/copy_scrub.go": {
+		"reseedOneDocumentRoomTx": itemRowNoOwnerLock,
+		"scrubTableTextCols":      itemRowNoOwnerLock,
+	},
 }
 
 // TestTheLockTablePlacesEveryWriterTheCensusNames holds the lock table and the census to each
