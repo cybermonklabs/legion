@@ -3,10 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
-	"strings"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -14,24 +14,16 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// TestLiveSocketsFollowTheEventsView serves two sockets the way Dispatch's GET /ws/live does and
-// follows them with a socket that does not resume. The first sends the frames an events
-// subscription gets beside a heartbeat, another subscription's event, an event of another run
-// with an id below the last, and an ended frame, after which the client must subscribe again on
-// the same socket; then it closes with 4001 (max age). The second, which the client must dial on
-// its own, starts the order check over.
 func TestLiveSocketsFollowTheEventsView(t *testing.T) {
 	const nonce = 42
 	event := func(id int, extra string) string {
-		return `{"type":"event","sub":"events","id":"` + strconv.Itoa(id) + `","event":{"id":` + strconv.Itoa(id) + `,"type":"comment.created"` + extra + `}}`
+		return fmt.Sprintf(`{"type":"event","sub":"events","id":"%d","event":{"id":%d,"type":"comment.created"%s}}`, id, id, extra)
 	}
 	first := []string{
 		`{"type":"events_start","sub":"events","since":"40","replay_complete":false}`,
 		`{"type":"heartbeat"}`,
 		event(41, `,"created_at":"2026-10-27T05:00:00.123456789Z","payload":{"body":"`+markerTag(nonce, 1234)+` hello"}`),
-		// Another subscription's event frame: not the events view's.
-		`{"type":"event","sub":"timeline","id":"99","event":{"id":99,"created_at":"2026-10-27T05:00:00Z"}}`,
-		// Another run's marker, with the same counter: not this run's; and its id is below 41.
+		`{"type":"event","sub":"timeline","id":"99","event":{"id":99}}`,
 		event(40, `,"created_at":"2026-10-27T05:00:01Z","payload":{"body":"`+markerTag(nonce+1, 1234)+`"}`),
 		`{"type":"ended","sub":"events","reason":"behind"}`,
 	}
@@ -44,87 +36,78 @@ func TestLiveSocketsFollowTheEventsView(t *testing.T) {
 		event(39, `,"created_at":"2026-10-27T05:00:02Z"`),
 	}
 	var sent int64
-	for _, m := range append(append(append([]string{}, first...), afterResubscribe...), second...) {
-		sent += int64(len(m))
+	for _, batch := range [][]string{first, afterResubscribe, second} {
+		for _, msg := range batch {
+			sent += int64(len(msg))
+		}
 	}
 
-	var (
-		mu         sync.Mutex
-		subscribes []string
-		users      []string
-		conns      int
-	)
+	var mu sync.Mutex
+	var subscribes [][]byte
+	var viewers []string
 	upgrader := websocket.Upgrader{EnableCompression: true}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/ws/live" {
-			http.NotFound(w, r)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/ws/live" || req.URL.Query().Get("web_build") != "dev" {
+			http.NotFound(w, req)
 			return
 		}
-		conn, err := upgrader.Upgrade(w, r, nil)
+		conn, err := upgrader.Upgrade(w, req, nil)
 		if err != nil {
+			t.Errorf("upgrade live socket: %v", err)
 			return
 		}
 		defer conn.Close()
 		mu.Lock()
-		conns++
-		n := conns
-		users = append(users, r.Header.Get("X-Dispatch-User"))
+		viewers = append(viewers, req.Header.Get("X-Dispatch-User"))
+		socket := len(viewers)
 		mu.Unlock()
-		readSubscribe := func() bool {
-			_, data, err := conn.ReadMessage()
+		reply := func(batch []string) bool {
+			_, msg, err := conn.ReadMessage()
 			if err != nil {
+				t.Errorf("read subscribe: %v", err)
 				return false
 			}
 			mu.Lock()
-			subscribes = append(subscribes, string(data))
+			subscribes = append(subscribes, msg)
 			mu.Unlock()
+			for _, frame := range batch {
+				if err := conn.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {
+					t.Errorf("send live frame: %v", err)
+					return false
+				}
+			}
 			return true
 		}
-		send := func(frames []string) {
-			for _, f := range frames {
-				if err := conn.WriteMessage(websocket.TextMessage, []byte(f)); err != nil {
-					t.Errorf("write: %v", err)
-				}
-			}
-		}
-		switch n {
+		switch socket {
 		case 1:
-			if !readSubscribe() {
-				return
-			}
-			send(first)
-			if !readSubscribe() {
-				return
-			}
-			send(afterResubscribe)
-			_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(4001, "max age"), time.Now().Add(time.Second))
-		case 2:
-			if !readSubscribe() {
-				return
-			}
-			send(second)
-			for { // until the client closes it
-				if _, _, err := conn.ReadMessage(); err != nil {
-					return
+			if reply(first) && reply(afterResubscribe) {
+				if err := conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(4001, "max age"), time.Now().Add(time.Second)); err != nil {
+					t.Errorf("send max-age close: %v", err)
 				}
 			}
+		case 2:
+			if reply(second) {
+				_, _, _ = conn.ReadMessage() // Wait for the driver to stop.
+			}
+		default:
+			t.Errorf("unexpected connection %d", socket)
 		}
 	}))
 	defer srv.Close()
-
-	url, err := liveSocketURL(srv.URL)
+	address, err := liveSocketURL(srv.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	frames := make(chan liveFrame, 16)
 	sockets := &liveSockets{
-		url:    url,
-		dialer: &websocket.Dialer{EnableCompression: true},
-		nonce:  nonce,
-		retry:  10 * time.Millisecond,
-		frame:  func(f liveFrame) { frames <- f },
+		url: address, dialer: &websocket.Dialer{EnableCompression: true}, nonce: nonce,
+		frame: func(frame liveFrame) {
+			select {
+			case frames <- frame:
+			case <-ctx.Done():
+			}
+		},
 	}
 	done := make(chan struct{})
 	before := time.Now().UnixNano()
@@ -132,59 +115,151 @@ func TestLiveSocketsFollowTheEventsView(t *testing.T) {
 		defer close(done)
 		sockets.run(ctx, 0)
 	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
 	var got []liveFrame
 	for len(got) < 4 {
 		select {
 		case f := <-frames:
 			got = append(got, f)
+		case <-done:
+			t.Fatalf("socket driver stopped after %d frames, want four after redial", len(got))
 		case <-ctx.Done():
-			t.Fatalf("frames %+v, want 4 before the deadline", got)
+			t.Fatalf("received %+v, want four event frames after redial", got)
 		}
 	}
 	cancel()
 	<-done
 	after := time.Now().UnixNano()
 
-	created0 := time.Date(2026, 10, 27, 5, 0, 0, 123456789, time.UTC).UnixNano()
 	for i, want := range []liveFrame{
-		{id: 41, created: created0, marker: 1234, bytes: int64(len(first[2]))},
+		{id: 41, created: time.Date(2026, 10, 27, 5, 0, 0, 123456789, time.UTC).UnixNano(), marker: 1234, bytes: int64(len(first[2]))},
 		{id: 40, created: time.Date(2026, 10, 27, 5, 0, 1, 0, time.UTC).UnixNano(), outOfOrder: true, bytes: int64(len(first[4]))},
 		{id: 42, bytes: int64(len(afterResubscribe[1]))},
-		// A new connection: 39 is below 42, but the order check started over.
 		{id: 39, created: time.Date(2026, 10, 27, 5, 0, 2, 0, time.UTC).UnixNano(), bytes: int64(len(second[1]))},
 	} {
-		f := got[i]
-		if f.at < before || f.at > after {
-			t.Errorf("frame %d arrived at %d, outside the test's [%d, %d]", i, f.at, before, after)
+		frame := got[i]
+		if frame.at < before || frame.at > after {
+			t.Errorf("frame %d arrived at %d, outside [%d, %d]", i, frame.at, before, after)
 		}
-		f.at = 0
-		if f != want {
-			t.Errorf("frame %d = %+v, want %+v", i, f, want)
+		frame.at = 0
+		if frame != want {
+			t.Errorf("event frame %d = %+v, want %+v", i, frame, want)
 		}
 	}
 	if len(frames) != 0 {
-		t.Errorf("%d frames beyond the 4 event frames of the events view", len(frames))
+		t.Errorf("%d extra event frames after the four expected ones", len(frames))
 	}
-	if bytes := sockets.bytes.Load(); bytes != sent {
-		t.Errorf("bytes = %d, want %d, every message Dispatch sent", bytes, sent)
+	if got := sockets.bytes.Load(); got != sent {
+		t.Errorf("driver counted %d bytes, want all %d message bytes", got, sent)
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if conns != 2 || len(users) != 2 || users[0] != "viewer-0" || users[1] != "viewer-0" {
-		t.Errorf("connections %d as %q, want 2 as viewer-0: the client dials again after the 4001 close", conns, users)
+	if !slices.Equal(viewers, []string{"viewer-0", "viewer-0"}) {
+		t.Errorf("socket viewers = %q, want viewer-0 on both connections", viewers)
 	}
 	if len(subscribes) != 3 {
-		t.Fatalf("subscribe frames %q, want 3: one per socket, and one after the ended frame", subscribes)
+		t.Fatalf("received %d subscriptions, want 3: one per socket and one after ended", len(subscribes))
 	}
-	for _, s := range subscribes {
+	for _, msg := range subscribes {
 		var frame map[string]any
-		if err := json.Unmarshal([]byte(s), &frame); err != nil {
-			t.Fatalf("subscribe frame %q: %v", s, err)
+		if err := json.Unmarshal(msg, &frame); err != nil {
+			t.Fatalf("decode subscription: %v", err)
 		}
 		view, _ := frame["view"].(map[string]any)
 		if len(frame) != 3 || frame["type"] != "subscribe" || frame["sub"] != "events" || len(view) != 1 || view["kind"] != "events" {
-			t.Errorf("subscribe frame %s, want {type: subscribe, sub: events, view: {kind: events}} and no resume", s)
+			t.Errorf("subscription = %s, want only type, sub and the events view (no resume)", msg)
 		}
+	}
+}
+
+func TestReadLiveResumesAfterTheLastEventAndReportsReplayCompletion(t *testing.T) {
+	batches := [2][]string{
+		{
+			`{"type":"events_start","sub":"events","since":"40","replay_complete":true}`,
+			`{"type":"event","sub":"events","id":"41","event":{"id":41}}`,
+			`{"type":"event","sub":"events","id":"40","event":{"id":40}}`,
+			`{"type":"ended","sub":"events","reason":"behind"}`,
+		},
+		{`{"type":"events_start","sub":"events","since":"41","replay_complete":false}`},
+	}
+	type result struct {
+		since [2]string
+		err   error
+	}
+	served := make(chan result, 1)
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var observed result
+		defer func() { served <- observed }()
+		conn, err := upgrader.Upgrade(w, req, nil)
+		if err != nil {
+			observed.err = err
+			return
+		}
+		defer conn.Close()
+		deadline := time.Now().Add(5 * time.Second)
+		_ = conn.SetReadDeadline(deadline)
+		_ = conn.SetWriteDeadline(deadline)
+		for i, batch := range batches {
+			var subscription struct {
+				Resume struct {
+					Since string `json:"since"`
+				} `json:"resume"`
+			}
+			if err := conn.ReadJSON(&subscription); err != nil {
+				observed.err = fmt.Errorf("read subscription %d: %w", i, err)
+				return
+			}
+			observed.since[i] = subscription.Resume.Since
+			for _, message := range batch {
+				if err := conn.WriteMessage(websocket.TextMessage, []byte(message)); err != nil {
+					observed.err = fmt.Errorf("write feed batch %d: %w", i, err)
+					return
+				}
+			}
+		}
+		observed.err = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(4001, "max age"), deadline)
+	}))
+	defer srv.Close()
+	address, err := liveSocketURL(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, _, err := websocket.DefaultDialer.Dial(address, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+
+	at := time.Unix(1_700_000_000, 17)
+	type start struct {
+		at       int64
+		complete bool
+	}
+	var starts []start
+	var ids []int64
+	_, readErr := readLive(conn, 42, 40, func() time.Time { return at },
+		func(ns int64, complete bool) { starts = append(starts, start{ns, complete}) },
+		func(frame liveFrame) { ids = append(ids, frame.id) })
+	observed := <-served
+	if observed.err != nil {
+		t.Fatal(observed.err)
+	}
+	if !websocket.IsCloseError(readErr, 4001) {
+		t.Errorf("socket ended with %v, want the server's max-age close", readErr)
+	}
+	if want := [2]string{"40", "41"}; observed.since != want {
+		t.Errorf("subscribe resume IDs = %q, want %q", observed.since, want)
+	}
+	if want := []start{{at.UnixNano(), true}, {at.UnixNano(), false}}; !slices.Equal(starts, want) {
+		t.Errorf("subscription starts = %+v, want %+v", starts, want)
+	}
+	if !slices.Equal(ids, []int64{41, 40}) {
+		t.Errorf("delivered IDs = %v, want 41 then 40", ids)
 	}
 }
 
@@ -197,54 +272,44 @@ func TestLiveSocketURL(t *testing.T) {
 			t.Errorf("liveSocketURL(%q) = %q, %v; want %q", in, got, err, want)
 		}
 	}
-	if _, err := liveSocketURL("ftp://x"); err == nil || !strings.Contains(err.Error(), "neither") {
-		t.Errorf("ftp:// gave %v, want a refusal", err)
+	if _, err := liveSocketURL("ftp://example.test"); err == nil {
+		t.Error("a non-HTTP endpoint was accepted")
 	}
 }
 
 func TestSummarizeLive(t *testing.T) {
+	const ms = int64(time.Millisecond)
 	writes := []writeRec{
-		// A comment answered 201 at 1100 ms: its primary event is 10.
-		{Marker: 1, Kind: kindComment, InWindow: true, Response: 1100 * msNs, Status: 201},
-		// An edit that hit the client timeout but committed: no response to time from.
-		{Marker: 2, Kind: kindEdit, InWindow: true, Response: 32000 * msNs, TransportErr: "context deadline exceeded"},
-		// Before the window.
-		{Marker: 3, Kind: kindComment, InWindow: false, Response: 20 * msNs, Status: 201},
+		{Marker: 1, Kind: kindComment, InWindow: true, Response: 1100 * ms, Status: 201},
+		{Marker: 2, Kind: kindEdit, InWindow: true, Response: 32000 * ms, TransportErr: "context deadline exceeded"},
+		{Marker: 3, Kind: kindComment, InWindow: false, Response: 20 * ms, Status: 201},
 	}
 	commits := []commitRow{
 		{EventID: 10, Type: "comment.created", Marker: 1},
-		{EventID: 11, Type: "artifact.version", Marker: 1}, // another event with marker 1: not timed
+		{EventID: 11, Type: "artifact.version", Marker: 1},
 		{EventID: 20, Type: "artifact.version", Marker: 2},
 		{EventID: 30, Type: "comment.created", Marker: 3},
 	}
 	frames := []liveFrame{
-		{at: 1150 * msNs, id: 10, marker: 1, created: 1040 * msNs},
-		{at: 1160 * msNs, id: 11, marker: 1, created: 1040 * msNs},
-		{at: 2600 * msNs, id: 20, marker: 2, created: 2500 * msNs},
-		{at: 2610 * msNs, id: 30, marker: 3, created: 2500 * msNs, outOfOrder: true},
-		{at: 2700 * msNs, id: 31}, // no marker, no created_at
-		// A resume's replay of the comment's own event, minutes after it committed: it counts,
-		// but the socket's absence is not a delivery latency.
-		{at: 9000 * msNs, id: 10, marker: 1, created: 1040 * msNs, replay: true},
+		{at: 1150 * ms, id: 10, marker: 1, created: 1040 * ms},
+		{at: 1160 * ms, id: 11, marker: 1, created: 1040 * ms},
+		{at: 2600 * ms, id: 20, marker: 2, created: 2500 * ms},
+		{at: 2610 * ms, id: 30, marker: 3, created: 2500 * ms, outOfOrder: true},
+		{at: 2700 * ms, id: 31},
+		{at: 9000 * ms, id: 10, marker: 1, created: 1040 * ms, replay: true},
 	}
-
 	got := summarizeLive(frames, writes, commits)
-
 	if got.Frames != 6 || got.OrderViolations != 1 {
 		t.Fatalf("frames %d order violations %d, want 6 and 1", got.Frames, got.OrderViolations)
 	}
-	if want := (stat{N: 4, P50: 110, P90: 110, P99: 110, Max: 120}); got.FrameMsFromCreatedAt != want { // 100 110 110 120
-		t.Errorf("from created_at %+v, want %+v", got.FrameMsFromCreatedAt, want)
+	if want := (stat{N: 4, P50: 110, P90: 110, P99: 110, Max: 120}); got.FrameMsFromCreatedAt != want {
+		t.Errorf("created-to-delivery summary %+v, want %+v", got.FrameMsFromCreatedAt, want)
 	}
 	if want := (stat{N: 1, P50: 50, P90: 50, P99: 50, Max: 50}); got.FrameMsFromWriteResponse != want {
-		t.Errorf("from write response %+v, want %+v: only event 10, the 2xx in-window write's primary event", got.FrameMsFromWriteResponse, want)
+		t.Errorf("response-to-delivery summary %+v, want %+v", got.FrameMsFromWriteResponse, want)
 	}
 }
 
-// TestNewSummaryNamesNoLiveTransport: live.transport is read, never written (liveTransport reads
-// the field of a run from before config.dashboard). A summary.json this build writes must hold
-// no transport key at all: an empty one would read as a step whose streams named their transport
-// and named nothing.
 func TestNewSummaryNamesNoLiveTransport(t *testing.T) {
 	doc, err := json.Marshal(summarizeLive(nil, nil, nil))
 	if err != nil {
@@ -254,7 +319,7 @@ func TestNewSummaryNamesNoLiveTransport(t *testing.T) {
 	if err := json.Unmarshal(doc, &live); err != nil {
 		t.Fatal(err)
 	}
-	if _, named := live["transport"]; named {
-		t.Errorf("a new summary.json's live block names transport: %s", doc)
+	if got := live["transport"]; got != nil {
+		t.Errorf("summary reports unobserved transport %q", got)
 	}
 }

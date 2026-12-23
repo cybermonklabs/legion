@@ -3,7 +3,7 @@
 //
 //	runtime-inputs runner
 //	runtime-inputs services [--services-json JSON] [--images-json JSON] [--settings-json JSON] [--bazelrc PATH]
-//	runtime-inputs browser <lane>
+//	runtime-inputs browser
 //
 // runner prints LEGION_RUNNER_TOOLS, the identity of this runner's tools, then the service
 // identities of a job with no services. services prints LEGION_SERVICE_IMAGES and
@@ -14,8 +14,8 @@
 // `test:ci --test_env=NAME=value` of a file that `bazel --bazelrc=PATH test --config=ci` reads.
 //
 // browser prints LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS as services does, for the one
-// service "dispatch-browser" that a Dispatch browser shard of <lane> (full or pull-request)
-// starts itself (runtimeinputs.BrowserService). It runs from the checkout's root and
+// service "dispatch-browser" that a Dispatch browser shard starts itself
+// (runtimeinputs.BrowserService). It runs from the checkout's root and
 // reads the environment: BROWSER_IMAGE and BROWSER_CONTAINER_OPTIONS, the shard job's container
 // image and options, and PATH, for the leg's tools. The PostgreSQL server is
 // runtimeinputs.PostgreSQLServerBinaries. It takes none of the JSON options, which name services.
@@ -31,14 +31,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/sjawhar/legion/tools/bazelci/inputidentity"
 	"github.com/sjawhar/legion/tools/bazelci/runtimeinputs"
 )
 
-const usage = "usage: runtime-inputs {runner,services,browser <lane>} [--services-json JSON] [--images-json JSON] [--settings-json JSON] [--bazelrc PATH]"
+const usage = "usage: runtime-inputs {runner,services,browser} [--services-json JSON] [--images-json JSON] [--settings-json JSON] [--bazelrc PATH]"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -55,7 +54,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 	imagesJSON := flags.String("images-json", "{}", "the images of the services the job starts itself, by name, as JSON")
 	settingsJSON := flags.String("settings-json", "{}", "the settings of the services the job starts itself, by name, as JSON")
 	bazelrc := flags.String("bazelrc", "", "services only: write the identities to this absolute path as test:ci --test_env lines instead of printing them")
-	// The kind may come before, between or after the options.
 	var kinds []string
 	for {
 		if err := flags.Parse(args); err != nil {
@@ -76,12 +74,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "runtime-inputs: --bazelrc writes the service identities, so it goes with services\n%s\n", usage)
 		return 2
 	}
-	browserLane := len(kinds) == 2 && kinds[0] == "browser" && slices.Contains(runtimeinputs.BrowserLanes[:], kinds[1])
-	if !browserLane && (len(kinds) != 1 || (kinds[0] != "runner" && kinds[0] != "services")) {
-		fmt.Fprintf(stderr, "runtime-inputs: want one kind, runner, services or browser <lane> (full or pull-request); got %q\n%s\n", kinds, usage)
+	if len(kinds) != 1 || (kinds[0] != "runner" && kinds[0] != "services" && kinds[0] != "browser") {
+		fmt.Fprintf(stderr, "runtime-inputs: want one kind, runner, services or browser; got %q\n%s\n", kinds, usage)
 		return 2
 	}
-	if browserLane {
+	if kinds[0] == "browser" {
 		jsonOption := ""
 		flags.Visit(func(f *flag.Flag) {
 			if strings.HasSuffix(f.Name, "-json") {
@@ -93,15 +90,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
-	// Under `bazel run` the working directory is the program's runfiles, not the caller's.
 	if writeFile && !filepath.IsAbs(*bazelrc) {
 		fmt.Fprintf(stderr, "runtime-inputs: --bazelrc %q: want an absolute path\n%s\n", *bazelrc, usage)
 		return 2
 	}
 	var assignments []string
 	var err error
-	if browserLane {
-		assignments, err = browser(kinds[1])
+	if kinds[0] == "browser" {
+		assignments, err = browser()
 	} else {
 		assignments, err = identities(kinds[0], *servicesJSON, *imagesJSON, *settingsJSON)
 	}
@@ -121,11 +117,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// browserService reads the inputs of a browser shard's service; tests replace it.
 var browserService = runtimeinputs.BrowserService
 
-// browser returns the service identities of a browser shard of lane.
-func browser(lane string) ([]string, error) {
+func browser() ([]string, error) {
 	required := func(name string) (string, error) {
 		value, ok := os.LookupEnv(name)
 		if !ok {
@@ -142,7 +136,6 @@ func browser(lane string) ([]string, error) {
 		return nil, err
 	}
 	images, settings, err := browserService(runtimeinputs.Browser{
-		Lane:             lane,
 		Root:             ".",
 		Path:             os.Getenv("PATH"),
 		Image:            image,
@@ -155,17 +148,6 @@ func browser(lane string) ([]string, error) {
 	return serviceIdentities(nil, images, settings)
 }
 
-// writeBazelrc writes each NAME=value assignment to path as the line `test:ci --test_env=NAME=value`.
-//
-// The lines are test:ci, not test: a CI step passes --config=ci on its command line, and Bazel
-// expands that config after every rc file's plain test lines, so .bazelrc's
-// `test:ci --test_env=NAME`, which takes the client's value, would come later than a plain test
-// line and win. Within the expansion of --config=ci, Bazel reads .bazelrc's test:ci lines before
-// those of a --bazelrc file, so this file's value is the one a test sees; and so the file applies
-// only to a command that passes --config=ci. A target whose env_inherit names NAME still takes the
-// client's value over the file's, so no target that reads these keys inherits them.
-//
-// It writes a file beside path and renames it over path, so a failure leaves path as it was.
 func writeBazelrc(path string, assignments []string) error {
 	var text strings.Builder
 	for _, assignment := range assignments {
@@ -192,7 +174,6 @@ func writeBazelrc(path string, assignments []string) error {
 	return nil
 }
 
-// identities returns the NAME=value assignments kind prints. runner reads no option.
 func identities(kind, servicesJSON, imagesJSON, settingsJSON string) ([]string, error) {
 	var assignments []string
 	var services, extraImages, extraSettings map[string]any
@@ -229,8 +210,6 @@ func identities(kind, servicesJSON, imagesJSON, settingsJSON string) ([]string, 
 	return append(assignments, identities...), nil
 }
 
-// serviceIdentities returns the LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS assignments of
-// the job's service containers and the services it starts itself.
 func serviceIdentities(services, extraImages, extraSettings map[string]any) ([]string, error) {
 	images, settings, err := runtimeinputs.Services(services, runtimeinputs.DockerInspect, extraImages, extraSettings)
 	if err != nil {

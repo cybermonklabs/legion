@@ -1,13 +1,21 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 
 # Job test-arm64: the package's test script (`bun run test`): the design rules over the files each
-# row writes, compiled against checks/fixtures/app.css with the install's Tailwind.
+# row writes, compiled against checks/fixtures/app.css with the install's Tailwind; and the
+# consumer tests: import boundary, design rules, and instruments over its sources and Vite build.
 bun_test(
     name = "bun_test",
-    srcs = glob(["**/*.test.ts"]),
+    srcs = glob([
+        "**/*.test.ts",
+        "**/*.test.tsx",
+    ]),
     data = glob(
         ["**"],
-        exclude = ["**/*.test.ts"],
+        exclude = [
+            "**/*.test.ts",
+            "**/*.test.tsx",
+        ],
     ),
 )
 
@@ -17,8 +25,46 @@ bun_script_test(
     data = glob(["**"]),
 )
 
-# The sources a package that imports @legion/design reads: the checks and the theme, the manifest,
-# whose exports map names them, and its tsconfig.json.
+# Chromium's browser tree also holds the ffmpeg Playwright uses for both projects.
+# The WebKit project launches from its own declared tree, with its own libraries and fonts.
+bun_script_test(
+    name = "consumer_browser",
+    size = "medium",
+    command = [
+        "scripts/consumer-browser.sh",
+        "$(rlocationpath @playwright_webkit_linux_amd64//:fonts.conf)",
+    ],
+    data = glob([
+        "consumer/**",
+        "src/**",
+    ]) + [
+        "package.json",
+        "playwright.config.ts",
+        "scripts/consumer-browser.sh",
+        "scripts/row-lists.ts",
+        "tsconfig.json",
+        "@playwright_webkit_linux_amd64//:browsers",
+        "@playwright_webkit_linux_amd64//:fonts.conf",
+    ],
+    deadline = 285,
+    directory = "packages/design",
+    env_inherit = [
+        "LANG",
+        "LC_ALL",
+    ],
+    tags = [
+        "browser",
+        "cpu:16",
+        "e2e-lane:design-consumer",
+        "e2e-shard:1",
+        "exclusive-if-local",
+        "x86_64",
+    ],
+    tools = ["playwright_chromium"],
+)
+
+# The sources a package that imports @legion/design reads: the checks, theme, controls, manifest
+# and tsconfig.json.
 filegroup(
     name = "srcs",
     srcs = glob(
@@ -28,6 +74,7 @@ filegroup(
         ],
         exclude = [
             "**/*.test.ts",
+            "**/*.test.tsx",
             "checks/fixtures/**",
         ],
     ) + [
@@ -37,15 +84,27 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+filegroup(
+    name = "contrast_inputs",
+    srcs = [
+        "checks/contrast.ts",
+        "package.json",
+    ],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
 # //:bun_install_inputs holds the manifest of every workspace package.
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
+# The listener image's web stage copies the theme alone (packages/envoy/docker/Dockerfile), so
+# //packages/envoy:smoke_image holds this file and no other of the package.
+exports_files(
+    ["src/theme.css"],
+    visibility = ["//packages/envoy:__pkg__"],
 )
+
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()

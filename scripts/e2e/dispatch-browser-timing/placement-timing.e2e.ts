@@ -1,13 +1,5 @@
 /** @stack real two readers share one document's live room: one types while the other's page times
  *  every callback of the margin's placement work */
-// The block-place timing's timed rows, run by the dispatch-browser-timing driver alone:
-// job-browser.sh copies this file into the measured checkout's packages/dispatch/e2e/ and runs it
-// there, so its imports are that directory's. It is not a row of the browser suite and asserts no
-// bound: analyze.mjs reads each row's `OBS timed.<mode>` line.
-// Each row opens the 1804-block document of `selection-in-view-cost.e2e.ts` and
-// `block-places.e2e.ts` in two readers, holds a caret or Mod+A in one, and times, for each of the
-// twenty characters the other types, every placement callback the page runs, both card-stack
-// passes included on a timed dashboard (time-card-stack.cjs).
 import { createIssue, createProject } from "./api";
 import { bigDocument, FIRST, LAST, TYPED } from "./big-document";
 import { documentEditor, openSpec, placeCaret } from "./editor";
@@ -16,17 +8,6 @@ import { median } from "./shard-split";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-/** Times, with `performance.now`, every callback of the margin's placement work as the page runs
- *  it, whichever build: a ResizeObserver or MutationObserver callback whose source calls
- *  `.changed()` (block-places.ts's size and DOM watchers, whose size callback runs `publish`, and
- *  with it the card stacks' report pass), and an animation-frame callback whose source calls
- *  `.settle()` (block-places.ts's frame) or `withdrawPlacements` (a frame that reads the placements:
- *  the older frame, which reads every block, and the editor reader's frame in `LiveDocumentBody`,
- *  which calls `readPlacements()` and publishes or reports what it read, whose own ResizeObserver
- *  and fragment observer only schedule that frame). Minifying keeps property names, so the source
- *  text names them in any of these builds.
- *  While one runs, `__placementTimedDepth` is above zero, so a card-stack pass that a timed dashboard
- *  records inside it (`__cardStackWork`, time-card-stack.cjs) is marked nested and counted once. */
 function timePlacementWork(): void {
   type Timed = { kind: string; ms: number };
   const times: Timed[] = [];
@@ -67,8 +48,6 @@ function timePlacementWork(): void {
 type Work = { kind: string; ms: number; nested?: boolean };
 type PerChar = { total: number; kinds: Record<string, number>; nestedCard: Record<string, number> };
 
-/** Every timed callback so far: the observers and frames, then each card-stack pass of a timed
- *  build, its kind prefixed `card-`. */
 function readWork(page: Page): Promise<{ placement: Work[]; card: Work[] }> {
   return page.evaluate(() => {
     const w = window as unknown as {
@@ -79,9 +58,6 @@ function readWork(page: Page): Promise<{ placement: Work[]; card: Work[] }> {
   });
 }
 
-/** One remote character's placement work: the timed callbacks, plus each card-stack pass that ran
- *  outside them, which nothing else counted. A nested pass is already inside a callback's time,
- *  and is listed apart, by kind, so the report shows what the two card-stack passes cost. */
 function charWork(placement: Work[], card: Work[]): PerChar {
   const kinds: Record<string, number> = {};
   const nestedCard: Record<string, number> = {};
@@ -105,16 +81,20 @@ function charWork(placement: Work[], card: Work[]): PerChar {
 async function settleFrames(page: Page): Promise<void> {
   await page.evaluate(async () => {
     await document.fonts.ready;
-    for (let frame = 0; frame < 30; frame += 1) {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      requestAnimationFrame(() => setTimeout(resolve, 0));
-      await promise;
+    const channel = new MessageChannel();
+    try {
+      for (let frame = 0; frame < 30; frame += 1) {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        channel.port1.onmessage = () => resolve();
+        requestAnimationFrame(() => channel.port2.postMessage(undefined));
+        await promise;
+      }
+    } finally {
+      channel.port1.close();
     }
   });
 }
 
-/** Types TYPED one character at a time in `other`, waits for each to reach `page` and settle,
- *  and answers each character's placement work. */
 async function timeCharacters(
   page: Page,
   other: Page,
@@ -168,8 +148,6 @@ for (const mode of ["caret", "select-all"] as const) {
       await settleFrames(page);
       const perChar = await timeCharacters(page, other, (typed) => `${LAST}${typed}`);
       console.log(`OBS timed.${mode} ${JSON.stringify(summary(perChar))}`);
-      // A build whose observer and frame callbacks no longer match the source text above would be
-      // timed as its card-stack passes alone, so each character must have timed one of them.
       expect(
         perChar.every((c) =>
           Object.keys(c.kinds).some((kind) => /^(resize|mutation|frame-)/.test(kind))

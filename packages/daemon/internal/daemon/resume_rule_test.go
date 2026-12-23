@@ -23,9 +23,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -71,7 +73,7 @@ func launchedClaim(t *testing.T, sup *supervisor, tree, issue string, role claim
 // claim token (a role's own or a keyed agent's); it answers the machine it launched.
 func launchedClaimAs(t *testing.T, sup *supervisor, tree, issue string, role claim.Role, session string, token claim.Token) *supervise.Machine {
 	t.Helper()
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role, State: supervise.StateQueued,
 	}, "")
 	if err != nil {
@@ -94,19 +96,6 @@ func resumesOf(rt *fake.Runtime, token claim.Token) []fake.Call {
 		}
 	}
 	return of
-}
-
-// adoptionsOf is the App git name of every adoption of the working copy rt was asked to make for
-// token's claim, in order. An adoption runs in the claim's own process, so the locator it is made
-// over names that claim.
-func adoptionsOf(rt *fake.Runtime, token claim.Token) []string {
-	var made []string
-	for _, call := range rt.CallsOf("AdoptWorkingCopy") {
-		if call.Locator.Claim == token {
-			made = append(made, call.Identity.Name)
-		}
-	}
-	return made
 }
 
 // resumeTaskOf is the resume task engine sends the worker of key's phase, as the record holds
@@ -157,9 +146,9 @@ func TestABootRuleResumeThatSpendsTheLaunchBudgetFinishes(t *testing.T) {
 	}
 	clock := time.Now()
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion",
-		now: func() time.Time { return clock }}
+		now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 	// The row the boot's resume by rule writes, carrying the task the engine composes for it.
-	engine := workflow.New(records, workflow.Config{Project: issue.Project}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: issue.Project}, quietLogger(), workflowtest.Core)
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester,
 		Generation: 1, Phase: phase.Testing, Task: resumeTaskOf(t, pool, engine, issue.Key), ResumeTask: true, RuleResume: true}, clock))
 
@@ -167,7 +156,7 @@ func TestABootRuleResumeThatSpendsTheLaunchBudgetFinishes(t *testing.T) {
 		if err := runner.RunOnce(context.Background()); err != nil {
 			t.Fatalf("tick %d: %v", tick, err)
 		}
-		machine.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 		clock = clock.Add(2 * time.Minute)
 	}
 	limit := sup.deps.Limits.LaunchFailures
@@ -198,7 +187,7 @@ func TestTheLingersSuspensionWaitsForTheArchitectsTurnToEnd(t *testing.T) {
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: architect}); err != nil {
 		t.Fatalf("the architect's turn: %v", err)
 	}
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", now: time.Now}
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "suspend", Tree: root.Tree, Role: claim.RoleArchitect,
 		Generation: 1, Reason: "the tree of LEGION-208 lingers"}, time.Now()))
 
@@ -244,7 +233,7 @@ func TestAStartWaitsForTheOperatorToResumeAClaimItSuspended(t *testing.T) {
 	clock := time.Now()
 	var logged bytes.Buffer
 	runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion",
-		now: func() time.Time { return clock }}
+		now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester,
 		Generation: 1, Phase: phase.Testing, Task: "Test it."}, clock))
 	ctx := context.Background()
@@ -253,7 +242,7 @@ func TestAStartWaitsForTheOperatorToResumeAClaimItSuspended(t *testing.T) {
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the start: %v", err)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if resumes := resumesOf(rt, tester); len(resumes) != 0 || machine.Claim().State != supervise.StateSuspended || outboxRows(t, pool) != 1 {
 		t.Fatalf("after the start the tester is %s with %d resumes and %d rows, want it suspended, never resumed, the start waiting",
 			machine.Claim().State, len(resumes), outboxRows(t, pool))
@@ -284,7 +273,7 @@ func suspendedBefore0038(t *testing.T, sup *supervisor, tree, issue string, role
 	if role != claim.RoleController {
 		token = mustClaimToken(t, issue, role)
 	}
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role,
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role,
 		Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByUnknown,
 		Session: "ses-" + string(role), SessionFile: "/tmp/" + string(role) + ".jsonl"}, ""); err != nil {
 		t.Fatalf("create the pre-0038 suspended %s: %v", role, err)
@@ -307,7 +296,7 @@ func TestAStartResumesAClaimSuspendedBeforeItsSourceWasRecorded(t *testing.T) {
 	tester := suspendedBefore0038(t, sup, issue.Tree, issue.Key, claim.RoleTester)
 	clock := time.Now()
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion",
-		now: func() time.Time { return clock }}
+		now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester,
 		Generation: 1, Phase: phase.Testing, Task: "Test it."}, clock))
 
@@ -315,7 +304,7 @@ func TestAStartResumesAClaimSuspendedBeforeItsSourceWasRecorded(t *testing.T) {
 		t.Fatalf("run the start: %v", err)
 	}
 	machine, _ := sup.Machine(tester)
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if got := machine.Claim(); len(resumesOf(rt, tester)) != 1 || got.State != supervise.StateLaunching || outboxRows(t, pool) != 0 ||
 		got.Pending == nil || got.Pending.Task != "Test it." {
 		t.Fatalf("after the start the tester is %s with %d resumes, %d rows and pending %+v; want its session relaunched once, the start run and its task held",
@@ -349,7 +338,7 @@ func TestTheControllerKeeperResumesEveryControllerButOneTheOperatorSuspended(t *
 			if err := keeper.keep(); err != nil {
 				t.Fatalf("keep the controller: %v", err)
 			}
-			machine.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 			if resumed := len(resumesOf(rt, token)) == 1 && machine.Claim().State == supervise.StateLaunching; resumed != tc.resumed {
 				t.Fatalf("the keeper left the controller %s after %d resumes, want resumed %t", machine.Claim().State, len(resumesOf(rt, token)), tc.resumed)
 			}
@@ -377,7 +366,7 @@ func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *f
 	implementer = launchedClaim(t, sup, root.Key, "LEGION-209", claim.RoleImplementer)
 	suspend(sup, architect)
 	suspend(sup, implementer)
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "LEGION", quietLogger())
 	var clock time.Time
 	runner := &outbox{
@@ -391,6 +380,7 @@ func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *f
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 			},
 		},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 	}
 	tick = func(by time.Duration) {
 		t.Helper()
@@ -400,7 +390,7 @@ func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *f
 		}
 		for _, token := range []claim.Token{architect, implementer} {
 			machine, _ := sup.Machine(token)
-			machine.Wait()
+			testwait.Returns(t, "the decisions in flight of "+string(token)+"'s machine to end", machine.Wait)
 		}
 	}
 	readmit = func() {
@@ -541,7 +531,7 @@ func TestReadmissionWaitsForTheOperatorToResumeTheClaimsItSuspended(t *testing.T
 // so a test may seed more than one running tree.
 func seedWorkflowTree(t *testing.T, dsn, project string, root record.Issue, claims ...supervise.Claim) {
 	t.Helper()
-	st, err := store.Open(context.Background(), dsn)
+	st, err := testpg.OpenStore(context.Background(), dsn)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}

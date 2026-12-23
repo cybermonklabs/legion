@@ -145,28 +145,28 @@ func sendHeld(t *testing.T, d *daemon, path string, body any) <-chan routeAnswer
 
 // heldAfterReads waits until the registration sendHeld sent is held after its Dispatch reads
 // (reached), and fails t if it answered first. Its one bound is the request's own
-// (testwait.Context, 30 s before the test binary's deadline): a registration never held answers
-// that context's end, so the wait never races a second bound that ends at the same moment.
+// (testwait.Context): a registration never held answers that context's end, so the wait never races
+// a second bound that ends at the same moment.
 func heldAfterReads(t *testing.T, reached <-chan struct{}, answered <-chan routeAnswer) {
 	t.Helper()
 	select {
 	case <-reached:
 	case answer := <-answered:
 		if errors.Is(answer.err, context.DeadlineExceeded) {
-			t.Fatalf("the registration was never held after its Dispatch reads before its request's bound (testwait.Context, 30 s before the test binary's deadline) ended: %v", answer.err)
+			t.Fatalf("the registration was never held after its Dispatch reads before its request's bound (testwait.Context) ended: %v", answer.err)
 		}
 		t.Fatalf("the registration answered %d %s before it was held: %v", answer.status, answer.body, answer.err)
 	}
 }
 
 // releasedAnswer waits for the answer of the registration sendHeld sent once the test released
-// it, and returns it. Its one bound is the request's own (testwait.Context, 30 s before the test
-// binary's deadline), so the wait never races a second bound that ends at the same moment.
+// it, and returns it. Its one bound is the request's own (testwait.Context), so the wait never
+// races a second bound that ends at the same moment.
 func releasedAnswer(t *testing.T, answered <-chan routeAnswer) routeAnswer {
 	t.Helper()
 	answer := <-answered
 	if errors.Is(answer.err, context.DeadlineExceeded) {
-		t.Fatalf("the released registration never answered before its request's bound (testwait.Context, 30 s before the test binary's deadline) ended: %v", answer.err)
+		t.Fatalf("the released registration never answered before its request's bound (testwait.Context) ended: %v", answer.err)
 	}
 	return answer
 }
@@ -216,6 +216,18 @@ func (r *personHandoverRig) outboxCount(key string, kind record.OutboxKind) int 
 		r.t.Fatalf("count the %s rows of %s: %v", kind, key, err)
 	}
 	return count
+}
+
+// waitPendingBasisSeeds waits until no pending-basis seed of key remains in the outbox.
+func (r *personHandoverRig) waitPendingBasisSeeds(key, after string) {
+	r.t.Helper()
+	var seeds int
+	if !testwait.Holds(testwait.Remaining(r.t), testwait.Poll, func() bool {
+		seeds = r.outboxCount(key, record.OutboxKindPendingBasisSeed)
+		return seeds == 0
+	}) {
+		r.t.Fatalf("the outbox still holds %d pending-basis seeds of %s after %s", seeds, key, after)
+	}
 }
 
 // openOnBasisRow fails unless root's spec row stands open at root's own version rootVersion, on
@@ -1066,9 +1078,9 @@ func onBasis(issue string, version int, served ...string) func(record.DesignGate
 // TestBasisGateRefusals and TestBasisGateOpenings (internal/api), where the view is judged at the
 // approved version and not at the live text.
 //
-// The drop seam (overrides.dropConsumedEvent) is used once: the person's approval of R's latest
-// version reaches the daemon as an event it drops, and the registration's own read carries that
-// approval, opening the step on it and recording no basis.
+// The drop seam (overrides.dropConsumedEvent) makes each registration's read the approval's only
+// carrier: the latest approval opens the step with no basis, and an older approval is kept by a
+// registration on a basis and by one with none. Each drop is counted after the event is consumed.
 func TestBasisGateRefusals(t *testing.T) {
 	t.Parallel()
 	drop := &consumerDrop{}
@@ -1238,15 +1250,45 @@ func TestBasisGateRefusals(t *testing.T) {
 	r.requestApproval(root.PrimaryArtifactID, "The beacon names its fallback now.")
 	cases.refused("a changes request on R's last version followed by a version with an open approval request", call(), http.StatusConflict,
 		"ROOT_CHANGES_REQUESTED", fmt.Sprintf("changes request on version %d by user:smoke", rv-1), "whatever its approval shows")
-	// The next registration must keep this approval, so let the daemon apply it before editing
-	// the document again. Otherwise registration can advance the gate past the pending event.
-	laterApproval := r.approve(root.PrimaryArtifactID)
-	r.applied(r.newestEvent(root.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == laterApproval.Version }))
+	// Drain the earlier registrations' seeds before approving, then drop and count the live
+	// event. Only the next registration's read can carry the approval of this older version.
+	approvedWithTheEventDropped := func() scratchReview {
+		r.dispatchRowsDone(root.Key)
+		before := drop.count()
+		drop.arm(func(fact intake.Fact) bool {
+			artifact, ok := fact.(intake.DispatchArtifact)
+			return ok && artifact.ArtifactID == root.PrimaryArtifactID && artifact.Kind == intake.DispatchArtifactApproved
+		})
+		approved := r.approve(root.PrimaryArtifactID)
+		r.applied(r.newestEvent(root.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == approved.Version }))
+		if dropped := drop.count(); dropped != before+1 {
+			t.Fatalf("the consumer dropped %d facts, want %d: the person's approval of %s's version %d", dropped, before+1, root.Key, approved.Version)
+		}
+		return approved
+	}
+	approvedWithTheEventDropped()
 	rv = r.editDocument(root.PrimaryArtifactID, insertParagraph("The old lamp is tested weekly."))
 	cases.opens("a changes request on one version followed by the person's approval of the next, with R one past it", call(), func(gate record.DesignGate) bool {
 		kept := gate.ApprovedByPerson()
 		return onBasis(parent.Key, pv, pinned("p2"))(gate) && kept != nil && kept.Version == rv-1
 	})
+	// The same approval, kept by a registration that names no basis: its read is the only
+	// carrier here too, since a late event below the step's latest changes no gate state.
+	approved := approvedWithTheEventDropped()
+	rv = r.editDocument(root.PrimaryArtifactID, insertParagraph("The beacon's lens is cleaned each spring."))
+	ownCall := plainCall(grant(), root, rv)
+	if status, failure := r.gateCall(ownCall); status != http.StatusOK {
+		t.Fatalf("the registration of %s with no basis = %d %+v, want 200", root.Key, status, failure)
+	}
+	gate := r.gates(root.Key)[record.DesignStepSpec]
+	kept := gate.ApprovedByPerson()
+	if gate.Basis != nil || record.GateOpen(gate) || kept == nil || kept.Version != approved.Version {
+		t.Fatalf("after a registration with no basis at version %d, the spec step of %s = %+v keeping %+v, want it closed with no basis, keeping the person's approval of version %d",
+			rv, root.Key, gate, kept, approved.Version)
+	}
+	t.Logf("a registration with no basis keeps the person's approval of version %d, whose event the consumer dropped", approved.Version)
+	// Restore the basis for the later cases.
+	cases.opens("the step back on P's approval after the registration with no basis", call(), onBasis(parent.Key, pv, pinned("p2")))
 
 	// The chain: R under P under G, where only G is approved and marks requirements.
 	grandparent := r.create(asSession, "Maritime safety initiative", map[string]any{"labels": []string{"legion"}, "spec": requirementsMarkdown("Safety", "g1", "g2")})
@@ -1380,7 +1422,11 @@ func (r *personHandoverRig) mustLinkAcross(child, parent string) {
 func (r *personHandoverRig) controllerTick(ticks chan<- time.Time) {
 	r.t.Helper()
 	before := controllerTicks(r.t, r.pool)
-	ticks <- time.Now()
+	select {
+	case ticks <- time.Now():
+	case <-testwait.Context(r.t).Done():
+		r.t.Fatal("the daemon took no controller tick before testwait.Context ended")
+	}
 	testwait.Eventually(r.t, "the daemon to apply the controller tick", func() bool {
 		return controllerTicks(r.t, r.pool) > before
 	})
@@ -1715,8 +1761,8 @@ func repairTickInsideSignOff(r *personHandoverRig, ticks chan<- time.Time, key s
 	}
 	select {
 	case ticks <- time.Now():
-	case <-ctx.Done():
-		return fmt.Errorf("hand OTHR's daemon the controller tick: %w", ctx.Err())
+	case <-time.After(time.Until(giveUp)):
+		return fmt.Errorf("OTHR's daemon took no controller tick before %s, when the test's own wait gives up", giveUp.Format(time.RFC3339Nano))
 	}
 	if !testwait.Holds(time.Until(giveUp), testwait.Poll, func() bool {
 		now, err := ticked()
@@ -1760,11 +1806,11 @@ func repairTickInsideSignOff(r *personHandoverRig, ticks chan<- time.Time, key s
 // triage, is then put under it and no tick runs. LEGION-2 stands at admitted, and OTHR-2, in
 // triage, is put under it after the tick. Only LEGION's daemon runs: OTHR is a project of the same
 // Dispatch whose daemon this proof needs no part of. The close is taken over the iceboxed child
-// with Dispatch's parent status rule off (DISPATCH_PARENT_STATUS_RULE), as the scratch Dispatch
-// runs it. With that rule on, Dispatch refuses a done over any child that is not done, an
-// iceboxed one included (PARENT_STATUS_CONFLICT), and close_root answers SIGNOFF_CHILD_OPEN
-// naming that child, which TestACloseRootRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt
-// (internal/api) holds.
+// with Dispatch's parent status rule in no project (DISPATCH_PARENT_STATUS_RULE_PROJECTS), as the
+// scratch Dispatch runs it. With the rule in LEGION, Dispatch refuses a done over any issue below
+// that is not done, an iceboxed one included (PARENT_STATUS_CONFLICT), and close_root answers
+// SIGNOFF_CHILD_OPEN naming that issue, which
+// TestACloseRootRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt (internal/api) holds.
 func TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick(t *testing.T) {
 	t.Parallel()
 	ticks := make(chan time.Time)
@@ -1942,12 +1988,15 @@ func TestPendingBasisOnAnotherProjectOpensAtTheTick(t *testing.T) {
 		return step.Status == api.GatedStepPendingOnBasis && step.Basis != nil && step.Basis.Issue == ancestor.Key && step.Basis.AskID == ask
 	})
 
+	r.waitPendingBasisSeeds(root.Key, "registration")
+
 	// The person approves OTHR-1. A later event of LEGION-1, applied, follows the approval's own
 	// events, which the daemon dropped; no tick has run, and the step still waits.
 	ticked := controllerTicks(t, r.pool)
 	approval := r.approve(ancestor.PrimaryArtifactID)
 	r.patch(root.Key, asSession, map[string]any{"title": "Ledger export rewrite, phase one"})
 	r.quiet(root.Key)
+	r.waitPendingBasisSeeds(root.Key, "the approval")
 	if step := stepOf(r.d.state(), root.Key); step.Status != api.GatedStepPendingOnBasis || controllerTicks(t, r.pool) != ticked {
 		t.Fatalf("after the person's approval of %s and before a tick, the spec step of %s = %+v (ticks %d, were %d), want it pending",
 			ancestor.Key, root.Key, step, controllerTicks(t, r.pool), ticked)

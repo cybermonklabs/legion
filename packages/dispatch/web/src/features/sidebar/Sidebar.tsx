@@ -380,22 +380,11 @@ export function Sidebar({
               selected={location.pathname === "/delivery"}
               to="/delivery"
             />
-            <RailRow
-              badge={undefined}
-              detail="CI and deploy step timings"
-              detailUnder
-              label="Pipeline"
-              onNavigate={onNavigate}
-              selected={location.pathname === "/pipeline"}
-              to="/pipeline"
-            />
           </ul>
         </section>
         {pinned.data.length === 0 ? null : (
           <section>
-            <h2 className={`px-2 text-xs font-semibold tracking-wide uppercase ${railMutedText}`}>
-              Pinned
-            </h2>
+            <h2 className={`px-2 text-xs font-semibold ${railMutedText}`}>Pinned</h2>
             <ul className="mt-1 space-y-0.5">
               {pinned.data.map((issue) => (
                 <RailRow
@@ -412,9 +401,7 @@ export function Sidebar({
           </section>
         )}
         <section>
-          <h2 className={`px-2 text-xs font-semibold tracking-wide uppercase ${railMutedText}`}>
-            Projects
-          </h2>
+          <h2 className={`px-2 text-xs font-semibold ${railMutedText}`}>Projects</h2>
           <ul className="mt-1 space-y-0.5">
             {projects.data.map((project) => (
               <RailRow

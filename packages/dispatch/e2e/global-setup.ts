@@ -66,6 +66,7 @@ import { chromium, type FullConfig, type FullProject, firefox, webkit } from "@p
 
 import { resetFakeEnvoy, setLiveSessions } from "./agents";
 import { baseUrlOf, devSignInPath, listAgents, sessionCookieFrom } from "./api";
+import { buildChromiumNetlinkLibrary } from "./chromium-network";
 import { openCliTranspilerCache } from "./cli-transpiler-cache";
 import { askCardPicturesProject, busRunOf, stubProjectNames } from "./configurations";
 import { githubEventsRun } from "./harness-github-events";
@@ -156,9 +157,8 @@ async function refuseMissingBrowsers(projects: readonly FullProject[]): Promise<
 // built it dies with `Cannot find module @legion/contracts/dist/index.js`. This hook cannot cure
 // that: `e2e/playwright.config.ts` imports `e2e/api.ts`, which imports the package, and
 // Playwright loads the config before it runs any hook, so the run is already dead when this file
-// is reached. The build belongs to whoever starts Playwright: `bun run e2e` and the package's
-// other e2e scripts carry `build:contracts`, and every CI job that runs the suite itself carries
-// a `Build contracts for dispatch e2e` step (.github/workflows/dispatch-browser.yaml).
+// is reached. The Bazel full shards declare //packages/contracts:dist; local e2e scripts
+// such as `bun run e2e` build it before starting Playwright.
 
 /** The environment a reader of `stack` reads: this process's, with the index that selects that
  *  stack's record out of the manifest. `TEST_PARALLEL_INDEX` is the one place a reader picks its
@@ -241,6 +241,11 @@ async function requireOneCookieKey(url: string): Promise<void> {
 }
 
 export default async function globalSetup(config: FullConfig): Promise<(() => void) | undefined> {
+  // First, before any return below: every run launches its Chromium with this library preloaded
+  // (e2e/chromium-network.ts), the stubbed layer's and one against servers a person started
+  // included, and a loader that finds no library there preloads nothing and says so only on the
+  // browser's own stderr.
+  buildChromiumNetlinkLibrary();
   // The two runs that address servers this one does not start. The stub-only answer is read
   // exactly as the config reads it (`e2e/stub/selection.ts`): the config ran first, in this
   // process, so this asks the same question of the same command line and the same environment.

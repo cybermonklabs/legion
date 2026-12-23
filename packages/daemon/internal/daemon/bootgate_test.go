@@ -635,10 +635,10 @@ func TestTheLoadProbeRunsWhatAPaneRunsAndPassesOnTheLoadedMarker(t *testing.T) {
 // running) holds the probe's output pipe open past procgroup.WaitDelay, but the probe already
 // answered before that, and must neither be retried for it nor wait for it. Attempts is capped at
 // 1 so a reintroduced regression (treating the lingering child as a transient non-answer) fails
-// fast with this test's own message, instead of retrying until go test's own timeout ends the run,
-// and the child must still be running when the gate returns. The child is held, so it never ends
-// on a timer of its own: a gate that waited for it to close the pipe would not return while it is
-// held, and fails at the test binary's deadline.
+// fast with this test's own message, and the child must still be running when the gate returns.
+// The child is held, so it never ends on a timer of its own: a gate that waited for it to close
+// the pipe would not return while it is held, and the row's testwait.Context fails it at the end
+// of testwait's span.
 //
 // Main's form gives the attempt a 10 s budget on the gate's own clock, from before the probe
 // started, and the row keeps it: a gate that spends that long on an attempt whose Oh My Pi answered
@@ -666,7 +666,7 @@ func TestTheLoadProbePassesOnTheFirstAttemptEvenWhenALingeringChildHoldsTheOutpu
 	t.Cleanup(func() { killPIDFile(t, filepath.Join(f.dir, "lingering.pid")) })
 
 	called := testexec.SinceBoot(t)
-	if err := gate.verify(context.Background()); err != nil {
+	if err := gate.verify(testwait.Context(t)); err != nil {
 		t.Fatalf("the gate refused a plugin that answered yes before a lingering child outlived it: %v", err)
 	}
 	returned := testexec.SinceBoot(t)
@@ -883,7 +883,7 @@ func TestTheLoadProbeRefusesAPluginLoadedFromAnotherRoot(t *testing.T) {
 // A probe that ran and did not see the plugin load is an answer, not a failure to retry: the
 // plugin is installed and disabled, or not registered. no-then-hang answers and then hangs, and
 // only the gate's budget ends it. Each row runs under testwait.Context, so a budget that never
-// fires fails the row by name before the test binary's deadline, and does not hang the binary.
+// fires fails the row by name at the end of testwait's span, and does not hang the binary.
 func TestTheLoadProbeRefusesAPluginOhMyPiDidNotLoad(t *testing.T) {
 	t.Parallel()
 	for _, step := range []string{"no", "silent", "no-then-hang"} {
@@ -1422,13 +1422,9 @@ func TestTheGateIsToldTheOperatorsSpendAttributesAlone(t *testing.T) {
 // request's directory under the helper's environment with the request's additions over it. A
 // field the daemon leaves out of a request therefore fails the row that needs it.
 type theHelpersWork struct {
-	t *testing.T
-	// refusal is what the gate op answers in place of running the gate, where a row sets one,
-	// and logs is what it says it logged before that.
-	refusal string
-	logs    []string
-	mu      sync.Mutex
-	ops     []string
+	t   *testing.T
+	mu  sync.Mutex
+	ops []string
 	// gateEnv is the environment the gate op's request carried, and dirs and envs the working
 	// directory and the environment additions of each run op, in the order the daemon made them.
 	gateEnv map[string]string
@@ -1465,15 +1461,12 @@ func (h *theHelpersWork) gate(ctx context.Context, raw []byte, answer func(line 
 	h.mu.Lock()
 	h.gateEnv = asked.Env
 	h.mu.Unlock()
-	done := paneuser.ActLine{Kind: paneuser.LineDone, Error: h.refusal}
-	logged := h.logs
-	if h.refusal == "" {
-		var said bytes.Buffer
-		if err := VerifyBootGate(ctx, asked, slog.New(slog.NewTextHandler(&said, nil))); err != nil {
-			done.Error = err.Error()
-		}
-		logged = strings.Split(strings.TrimSpace(said.String()), "\n")
+	done := paneuser.ActLine{Kind: paneuser.LineDone}
+	var said bytes.Buffer
+	if err := VerifyBootGate(ctx, asked, slog.New(slog.NewTextHandler(&said, nil))); err != nil {
+		done.Error = err.Error()
 	}
+	logged := strings.Split(strings.TrimSpace(said.String()), "\n")
 	for _, line := range logged {
 		if line == "" {
 			continue
@@ -1534,8 +1527,7 @@ func (h *theHelpersWork) took() []string {
 // directory and under the environment the daemon named. That the daemon runs none of them in its
 // own process is the inventory's
 // (TestEveryWorkspaceActUnderAPaneUserRunsThroughTheSwitch); what this reads is that the gate
-// the helper runs is the gate the daemon would have run, and that its answer, its refusal and
-// its log come back.
+// the helper runs is the gate the daemon would have run, and that its answer and log come back.
 func TestTheBootGateRunsOhMyPiThroughTheSwitch(t *testing.T) {
 	t.Parallel()
 
@@ -1558,26 +1550,6 @@ func TestTheBootGateRunsOhMyPiThroughTheSwitch(t *testing.T) {
 		// The gate's own pass line, logged in the helper, is the daemon's own log line.
 		if want := "boot gate: pi-legion speaks this daemon's contract and loads with pi-envoy"; !strings.Contains(logged.String(), want) {
 			t.Errorf("the daemon's log lacks what the gate logged in the helper (%q):\n%s", want, logged.String())
-		}
-	})
-
-	t.Run("a refusal the helper answers is the boot's, and what it logged is logged here", func(t *testing.T) {
-		t.Parallel()
-		f := newFakeOmp(t, "yes")
-		gate, logged := gateUnder(t, f, contractCurrent)
-		const refusal = "boot gate: pi-legion is installed but Oh My Pi did not load it"
-		helper := &theHelpersWork{t: t, refusal: refusal, logs: []string{"boot gate: the probe is on its second attempt"}}
-		gate.pane = paneUserOf(t, rigPaneUser, helper)
-
-		err := gate.verify(context.Background())
-		if err == nil || err.Error() != refusal {
-			t.Errorf("the gate answered %v, want the helper's refusal %q", err, refusal)
-		}
-		if n := f.attempts(t); n != 0 {
-			t.Errorf("Oh My Pi ran %d times in this process; under a pane user every run is the helper's", n)
-		}
-		if want := "boot gate: the probe is on its second attempt"; !strings.Contains(logged.String(), want) {
-			t.Errorf("the daemon's log lacks the line the act logged (%q):\n%s", want, logged.String())
 		}
 	})
 

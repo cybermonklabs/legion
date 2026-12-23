@@ -103,15 +103,14 @@ const startName = "legion-start"
 // worse than racing — an unserialised cold fill fails the launch anyway.
 //
 // The other half of the bound is the queue the lock itself creates, and it is why the wait may
-// not shrink freely: the last of the six roles of a pod whose deployment defines none of its own
-// waits for the five installs before it, which the defaults' 120 seconds allows 24 seconds each,
-// and each role of the deployment queues one install more, which the wait, a third of the
-// deadline whatever the pod's roles, does not grow for. That lower bound is held by
+// not shrink freely: the last of the six roles of a pod waits for the five installs before it,
+// which the defaults' 120 seconds allows 24 seconds each, and each slot of an agent of the issue's
+// plan queues one install more, which the wait, a third of the deadline whatever the pod's roles,
+// does not grow for. That lower bound is held by
 // TestTheInstallLockWaitIsABoundInProportionToTheRegistrationDeadline for Legion's six alone
 // (its five queued installs), against the installs themselves rather than against this
 // derivation, so a divisor that made the wait too small to cover that queue fails there rather
-// than passing as a different proportion; no test holds the queue of a pod with roles of the
-// deployment.
+// than passing as a different proportion; no test holds the queue of a pod with slots of a plan.
 //
 // The sum at the defaults is the sanity check: worker_boot_timeout_seconds (120) times
 // worker_boot_registration_deadline_intervals (3) is a 360 second deadline, two waits take two
@@ -177,7 +176,7 @@ func installLockWait(boot time.Duration, intervals int) int {
 // `--backend=copyfile` governs only how files leave the cache. How many of the six fail is not a
 // property to rely on: four runs of the rendered pair left 3, 4, 2 and 3 of six failed, so the
 // failure is reliable and its rate is not (the one probe whose rate was measured, over chalk and
-// lodash, is scoped where it belongs, under "Sharing BUN_INSTALL_CACHE_DIR" in docs/kubernetes.md).
+// lodash, is scoped where it belongs, under "Sharing BUN_INSTALL_CACHE_DIR" in docs/kubernetes/anatomy-of-a-sandbox-pod.md).
 // This script is exposed to that race because the issue's roles share one install cache
 // (roleEnvironment, manifest.go) and an installing launch renders it for every role of a kept pod
 // whose recorded contract differs from the daemon's, so a plugin-version bump makes the pair cold

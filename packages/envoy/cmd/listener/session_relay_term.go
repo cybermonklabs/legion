@@ -148,6 +148,7 @@ func (m *sessionRelays) ownershipMoved(owned bool) {
 	if owned {
 		m.sweep.termGained()
 	} else {
+		m.delivery.registrations.clear()
 		m.sweep.termLost()
 	}
 	m.logger.Info("session relays follow the receive term", slog.Bool("relaying", owned))

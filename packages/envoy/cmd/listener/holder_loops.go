@@ -49,12 +49,10 @@ type holderLoops struct {
 	publisher    cistore.Publisher
 	ciDebounce   time.Duration
 	ciLegacyHeld *metrics.Gauge
-	// summaryDone closes once the last term's CI summary loop has detached from the CI store; nil
-	// before the first term's. A store feeds one summary loop at a time, and a loop's pass in
-	// flight can outlast the end of its term's wait (holderLoopsStopWait), so each term's loop
-	// starts only after it. Only the receive loop calls start, one term at a time, so it needs no
-	// lock.
-	summaryDone <-chan struct{}
+	// Only the receive loop advances these waits, one term at a time.
+	summaryDone    <-chan struct{}
+	mergeState     *mergeStateReadiness
+	mergeStateDone <-chan struct{}
 }
 
 // start starts a term's loops under ctx, which the term's end cancels, and returns a channel per
@@ -100,6 +98,8 @@ func (h *holderLoops) start(ctx context.Context) []<-chan struct{} {
 			Client:              d.client,
 			Reaped:              h.sessionsReaped,
 			StoredAfterLastSeen: h.storedAfterLastSeen,
+			Known:               d.known,
+			KnownWrites:         d.checkCounters.KnownSessionReapWrites,
 			// The pass runs in a loop of its own, and the delete confirms the session is gone
 			// against the leader of the session bucket's stream before it removes anything, so a
 			// session that registered between the pass's decision and its delete keeps the
@@ -187,18 +187,31 @@ func (h *holderLoops) start(ctx context.Context) []<-chan struct{} {
 	// GitHub envelope like any other, and a subscriber of a renamed repository's former name waits
 	// on its checks as much as on its comments.
 	if d.ciStore != nil {
-		previous, loopDone := h.summaryDone, make(chan struct{})
-		h.summaryDone = loopDone
-		go func() {
-			defer close(loopDone)
-			if previous != nil {
-				<-previous
-			}
-			if ctx.Err() == nil {
-				<-cistore.StartSummaryLoop(ctx, d.ciStore, h.publisher, h.ciDebounce, listenerCISummaryTick, h.ciLegacyHeld, h.logger)
-			}
-		}()
-		done = append(done, loopDone)
+		done = append(done, startHolderLoop(ctx, &h.summaryDone, func(ctx context.Context) {
+			<-cistore.StartSummaryLoop(ctx, d.ciStore, h.publisher, h.ciDebounce, listenerCISummaryTick, h.ciLegacyHeld, h.logger)
+		}))
 	}
+	if h.mergeState != nil {
+		done = append(done, startHolderLoop(ctx, &h.mergeStateDone, func(ctx context.Context) {
+			h.mergeState.run(ctx, h.logger.Slog())
+		}))
+	}
+	return done
+}
+
+// An operation in flight can outlast the term's shutdown wait. Do not let the next
+// term use the same process-local scanner until that operation returns.
+func startHolderLoop(ctx context.Context, previous *<-chan struct{}, run func(context.Context)) <-chan struct{} {
+	last, done := *previous, make(chan struct{})
+	*previous = done
+	go func() {
+		defer close(done)
+		if last != nil {
+			<-last
+		}
+		if ctx.Err() == nil {
+			run(ctx)
+		}
+	}()
 	return done
 }

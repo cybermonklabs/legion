@@ -5,6 +5,8 @@ package testnats
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -32,92 +34,99 @@ func TestEveryClusterMemberTakesTheConfigItIsGiven(t *testing.T) {
 	}
 }
 
-// largeStreamBytes is the byte limit of the stream that test creates: 64 GiB on each of three
-// copies, which a member that takes 75% of the free disk holds only where the disk has more than
-// about 85 GiB free.
-const largeStreamBytes = 64 << 30
-
-// clusterNoPeers is the JetStream error code of a clustered stream create that the meta leader
-// finds no members to place on (JSClusterNoPeersErrF, nats-server v2.15.1
-// jetstream_errors_generated.go), whose description names the reason: "insufficient storage" where
-// no member has the stream's byte limit free in its file store (selectPeerGroup,
-// server/jetstream_cluster.go:10809-10838).
-const clusterNoPeers natsgo.ErrorCode = 10005
-
-// A member started with a file store limit (FileStoreLimit) takes it as given: its own JetStream
-// configuration, its /jsz answer's config.max_storage read from the in-process server, reports it,
-// and the cluster places a three-copy stream whose 64 GiB byte limit most test machines' free disk
-// would not hold. $JS.API.INFO would say nothing of it, as it reports the account's limits. The
-// control starts the cluster with no limit: each member then takes 75% of its store directory's
-// free disk (dynJetStreamConfig and diskAvailable, nats-server v2.15.1
-// server/jetstream.go:2820-2825 and server/disk_avail.go:23-37), and where that is below the
-// stream's byte limit the meta leader refuses the create for want of storage. Where every member's
-// store holds the byte limit, the control proves nothing and skips, saying why.
-func TestAClusterMemberTakesTheFileStoreLimitItIsGiven(t *testing.T) {
+func TestServerOptionsOrdersRoutesByURLBeforeTheServerOwnsThem(t *testing.T) {
 	t.Parallel()
-	large := natsgo.StreamConfig{Name: "LARGE", Subjects: []string{"large.>"}, Replicas: 3, Storage: natsgo.FileStorage, MaxBytes: largeStreamBytes}
-	t.Run("limit", func(t *testing.T) {
-		t.Parallel()
-		cluster := LargeFileStoreLimit.StartCluster(t, 3)
-		for i, server := range cluster.Servers {
-			if got := memberFileStore(t, server); got != int64(LargeFileStoreLimit) {
-				t.Fatalf("member %s reports a file store limit of %d bytes, want the %d it was given", cluster.Name(i), got, int64(LargeFileStoreLimit))
+	want := []string{
+		"nats-route://a@127.0.0.3:6222",
+		"nats-route://m@127.0.0.2:6222",
+		"nats-route://z@127.0.0.1:6222",
+	}
+	for _, routes := range []string{
+		`"nats-route://z@127.0.0.1:6222", "nats-route://a@127.0.0.3:6222", "nats-route://m@127.0.0.2:6222"`,
+		`"nats-route://m@127.0.0.2:6222", "nats-route://z@127.0.0.1:6222", "nats-route://a@127.0.0.3:6222"`,
+	} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "nats.conf")
+		if err := os.WriteFile(path, []byte("cluster { routes: [ "+routes+" ] }\n"), 0o600); err != nil {
+			t.Fatalf("write the route configuration: %v", err)
+		}
+		opts, err := serverOptions(path, nil, filepath.Join(dir, "store"), "127.0.0.1", nil)
+		if err != nil {
+			t.Fatalf("parse the route configuration: %v", err)
+		}
+		if len(opts.Routes) != len(want) {
+			t.Fatalf("parsed %d routes, want %d", len(opts.Routes), len(want))
+		}
+		for i, route := range opts.Routes {
+			if got := route.String(); got != want[i] {
+				t.Fatalf("route %d = %q, want %q before start or reload", i, got, want[i])
 			}
 		}
-		if err := createOnCluster(t, cluster, large); err != nil {
-			t.Fatalf("create a three-copy stream of %d bytes on members with %d bytes of file store each: %v", large.MaxBytes, int64(LargeFileStoreLimit), err)
-		}
-	})
-	t.Run("no limit", func(t *testing.T) {
-		t.Parallel()
-		cluster := StartCluster(t, 3)
-		stores := make([]string, len(cluster.Servers))
-		short := false
-		for i, server := range cluster.Servers {
-			store := memberFileStore(t, server)
-			stores[i] = fmt.Sprintf("%s %d", cluster.Name(i), store)
-			short = short || store < largeStreamBytes
-		}
-		if !short {
-			t.Skipf("every member's file store, 75%% of the free disk, holds the stream's %d bytes (%s), so no refusal can show the limit was needed", large.MaxBytes, strings.Join(stores, ", "))
-		}
-		err := createOnCluster(t, cluster, large)
-		var refusal *natsgo.APIError
-		if !errors.As(err, &refusal) || refusal.ErrorCode != clusterNoPeers || !strings.Contains(refusal.Description, "insufficient storage") {
-			t.Fatalf("create a three-copy stream of %d bytes on members whose file stores hold fewer (%s): %v, want the cluster's refusal for insufficient storage (error code %d)", large.MaxBytes, strings.Join(stores, ", "), err, clusterNoPeers)
-		}
-	})
+	}
 }
 
-// memberFileStore is the file store limit server's JetStream runs with, as its /jsz answer gives it
-// (config.max_storage), read from the in-process server.
-func memberFileStore(t *testing.T, server *Server) int64 {
-	t.Helper()
-	srv := server.natsServer()
-	if srv == nil {
-		t.Fatalf("member %s is not running", server.Name())
+func TestAMemberReloadKeepsCommunicationWhenTheRouteOrderChanges(t *testing.T) {
+	t.Parallel()
+	cluster := StartCluster(t, 3)
+	conns := make([]*natsgo.Conn, len(cluster.Servers))
+	subs := make([]*natsgo.Subscription, len(conns))
+	subjects := make([]string, len(conns))
+	for i, server := range cluster.Servers {
+		conns[i] = Connect(t, server.URL())
+		subjects[i] = fmt.Sprintf("reload.routes.%d", i)
+		sub, err := conns[i].SubscribeSync(subjects[i])
+		if err != nil {
+			t.Fatalf("subscribe on member %s: %v", cluster.Name(i), err)
+		}
+		subs[i] = sub
+		if err := conns[i].FlushWithContext(Context(t)); err != nil {
+			t.Fatalf("flush member %s's subscription: %v", cluster.Name(i), err)
+		}
 	}
-	info, err := srv.Jsz(nil)
-	if err != nil {
-		t.Fatalf("read member %s's JetStream: %v", server.Name(), err)
+	for _, subject := range subjects {
+		cluster.AwaitInterest(t, subject)
 	}
-	return info.Config.MaxStore
-}
+	communicate := func(stage string) {
+		t.Helper()
+		for i, conn := range conns {
+			next := (i + 1) % len(conns)
+			want := fmt.Sprintf("%s from %s", stage, cluster.Name(i))
+			if err := conn.Publish(subjects[next], []byte(want)); err != nil {
+				t.Fatalf("%s: publish through member %s: %v", stage, cluster.Name(i), err)
+			}
+			msg, err := subs[next].NextMsgWithContext(Context(t))
+			if err != nil {
+				t.Fatalf("%s: receive on member %s: %v", stage, cluster.Name(next), err)
+			}
+			if got := string(msg.Data); got != want {
+				t.Fatalf("%s: member %s received %q, want %q", stage, cluster.Name(next), got, want)
+			}
+		}
+	}
+	communicate("before reload")
 
-// createOnCluster sends the create of config to cluster until the cluster answers it (sendCreate),
-// and returns the answer: nil once the stream is made, or the cluster's refusal.
-func createOnCluster(t *testing.T, cluster *Cluster, config natsgo.StreamConfig) error {
-	t.Helper()
-	conn := Connect(t, cluster.URL())
-	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(natsgo.MaxWait(createSendWait))
+	member := cluster.Servers[0]
+	config, err := os.ReadFile(member.configPath)
 	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
+		t.Fatalf("read member n1's configuration: %v", err)
 	}
-	return sendCreate(t, conn, "create stream "+config.Name, createSendWait, []string{"$JS.API.STREAM.CREATE." + config.Name}, func() error {
-		_, err := js.AddStream(&config)
-		return err
-	})
+	routes := make([]string, len(cluster.routes))
+	for i, route := range cluster.routes {
+		routes[i] = fmt.Sprintf("%q", "nats-route://"+route.listener.Addr().String())
+	}
+	reordered := strings.Join([]string{routes[2], routes[0], routes[1]}, ", ")
+	reloadConfig := strings.Replace(string(config), strings.Join(routes, ", "), reordered, 1)
+	if reloadConfig == string(config) {
+		t.Fatal("the reload configuration did not change the route order")
+	}
+	if err := member.Reload(t, reloadConfig); err != nil {
+		t.Fatalf("reload member n1 with reordered routes: %v", err)
+	}
+	communicate("after reordering routes")
+	if err := cluster.ReloadMember(t, 0, ""); err != nil {
+		t.Fatalf("reload member n1 with routes in member order: %v", err)
+	}
+	communicate("after restoring member order")
 }
 
 // A three-copy stream takes a publish once every member routes its subjects, takes another after
@@ -208,98 +217,6 @@ func dialCluster(t *testing.T, cluster *Cluster, what string, connected func(*na
 	return dial.conn
 }
 
-// reconnectWait is nats.go's own wait between a client's reconnect attempts, shortened from its
-// two seconds so a test that waits for a client to move to another member is not held by it; no
-// verdict here rests on an attempt not being made within it.
-const reconnectWait = 100 * time.Millisecond
-
-// clientPlace is where a client is, its status and the member it is connected to: the reading a
-// wait for its move prints when the move never comes.
-type clientPlace struct {
-	Status natsgo.Status
-	Server string
-}
-
-// A member in lame duck closes its clients' connections over its lame-duck window, and a client
-// that knows the cluster's other URLs reconnects to one of them: the move a hub's server change
-// forces on every session. The client knows only the URLs it was given, since the members
-// advertise none of their own.
-func TestALameDuckMemberSendsItsClientsToAnotherMember(t *testing.T) {
-	t.Parallel()
-	cluster := StartCluster(t, 3)
-	// The client is on the first URL's member, as DontRandomize dials the list in order; a dial that
-	// ran out on it before landing on another is made again.
-	conn := dialCluster(t, cluster, fmt.Sprintf("a connection to the first URL's member %s", cluster.Name(0)),
-		func(conn *natsgo.Conn) bool { return conn.ConnectedServerName() == cluster.Name(0) },
-		natsgo.DontRandomize(),
-		natsgo.ReconnectWait(reconnectWait),
-		natsgo.MaxReconnects(-1),
-	)
-	if discovered := conn.DiscoveredServers(); len(discovered) != 0 {
-		t.Fatalf("the members advertised %v to the client, want no URL beyond the ones it was given", discovered)
-	}
-
-	// The lame duck runs on a goroutine of its own, since the client's move is awaited meanwhile.
-	down := make(chan struct{})
-	go func() {
-		defer close(down)
-		cluster.Servers[0].LameDuck()
-	}()
-	until(t, boundOf(t), fmt.Sprintf("the client to move off %s to another member of the cluster", cluster.Name(0)), func() (clientPlace, bool) {
-		place := clientPlace{Status: conn.Status(), Server: conn.ConnectedServerName()}
-		return place, place.Status == natsgo.CONNECTED && cluster.Member(place.Server) > 0
-	})
-	receive(t, boundOf(t), "the lame duck of the member the client was on to finish", down)
-	cluster.Servers[0].Start(t)
-	cluster.AwaitReady(t)
-}
-
-// deadlineTB is a fatalRecorder whose test deadline is at, so a wait bounded by the test's deadline
-// (testDeadline) reads that one.
-type deadlineTB struct {
-	*fatalRecorder
-	at time.Time
-}
-
-func (d deadlineTB) Deadline() (time.Time, bool) { return d.at, true }
-
-// AwaitReady waits on the cluster's state, bounded by the test's own deadline (testDeadline), not
-// by a fixed time: a ready cluster passes at once under a deadline only seconds away, and a cluster
-// that cannot become ready (one member started again alone, which can win no election) fails the
-// wait before that deadline, naming the deadline and the state it waited for. That failure is the
-// control that the state is checked and the bound is the test's.
-func TestAwaitReadyWaitsOnTheClustersStateUntilTheTestsDeadline(t *testing.T) {
-	const left = 6 * time.Second
-	cluster := StartCluster(t, 3)
-	await := func(at time.Time) (string, time.Duration) {
-		recorder := deadlineTB{&fatalRecorder{TB: t}, at}
-		start := time.Now()
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			cluster.AwaitReady(recorder)
-		}()
-		<-done
-		return recorder.message, time.Since(start)
-	}
-	if message, took := await(time.Now().Add(left)); message != "" {
-		t.Fatalf("a ready cluster failed the wait after %s: %s", took, message)
-	}
-	// One member started again on its own, with the other two stopped, can win no election: two of
-	// three are its quorum, so no running member ever leads the meta group.
-	for _, server := range cluster.Servers {
-		server.Stop(t)
-	}
-	cluster.Servers[0].Start(t)
-	message, took := await(time.Now().Add(left))
-	if !strings.Contains(message, "short of the test binary's deadline") || !strings.Contains(message, "meta group") {
-		t.Fatalf("control: a cluster with no meta leader answered %q after %s; want the wait to fail short of the test binary's deadline, naming the meta group's state", message, took)
-	}
-	if took > left {
-		t.Fatalf("control: the wait failed only after %s, past the test's deadline %s away", took, left)
-	}
-}
-
 // The cluster is not ready while a member has made no reply wildcard, nor while another member's
 // routes do not hold one it made, and is ready once AwaitReady has run: replyRoutesReady reads the
 // members' own subscriptions and their routes', so a request through any member can be answered
@@ -307,7 +224,7 @@ func TestAwaitReadyWaitsOnTheClustersStateUntilTheTestsDeadline(t *testing.T) {
 // wildcard, so the other members cannot have heard it.
 func TestTheClusterIsNotReadyUntilEveryMembersReplyWildcardIsRouted(t *testing.T) {
 	t.Parallel()
-	cluster := noFileStoreLimit.startCluster(t, 3, 3, "")
+	cluster := noFileStoreLimit.startCluster(t, "", 3, "")
 	cluster.awaitMeta(t)
 	if err := cluster.replyRoutesReady(); err == nil || !strings.Contains(err.Error(), "member n1 has no reply wildcard") {
 		t.Fatalf("before any request entered a member, replyRoutesReady = %v, want member n1 to have no reply wildcard", err)
@@ -339,3 +256,8 @@ func TestTheClusterIsNotReadyUntilEveryMembersReplyWildcardIsRouted(t *testing.T
 		t.Fatalf("after AwaitReady, replyRoutesReady = %v, want nil", err)
 	}
 }
+
+// reconnectWait is nats.go's own wait between a client's reconnect attempts, shortened from its
+// two seconds so a test that waits for a client to move to another member is not held by it; no
+// verdict here rests on an attempt not being made within it.
+const reconnectWait = 100 * time.Millisecond

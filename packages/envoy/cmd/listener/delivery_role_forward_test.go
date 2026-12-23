@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -48,7 +49,7 @@ func TestARoleForwardIsStoredOncePerMessageAndTwoUnderOneChosenKeyTwice(t *testi
 			if err := harness.sessions.Put(tc.holder, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 				t.Fatalf("register the holder: %v", err)
 			}
-			if _, err := harness.registry.SetRole(tc.holder, "test-machine", role, false); err != nil {
+			if _, _, err := harness.registry.SetRole(tc.holder, "test-machine", role, false); err != nil {
 				t.Fatalf("claim the role: %v", err)
 			}
 			subject := contracts.LegacyAgentSubject(tc.holder)
@@ -59,9 +60,9 @@ func TestARoleForwardIsStoredOncePerMessageAndTwoUnderOneChosenKeyTwice(t *testi
 				cfg.ledger = dedupe.NewMemory(deliveryHandlingLimit + ledgerTakeoverMargin)
 				var forwardErr error
 				forwards := 0
-				cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+				cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 					forwards++
-					wait, err := forwardThrough(subject, item, msgID, timeout, keep)
+					wait, err := forwardThrough(ctx, subject, item, msgID, timeout, keep)
 					if err != nil {
 						forwardErr = err
 						return nil, err

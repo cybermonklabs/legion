@@ -21,10 +21,10 @@ import {
 } from "./client";
 import { ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
+import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import type {
   DeliveryLiveView,
-  DeliveryMeasuresResponse,
-  DeliveryPipelineResponse,
+  DeliveryLiveWindow,
   DeliveryTimelineWithMeasures,
   InboxRow,
   IssueDetails,
@@ -423,6 +423,42 @@ export const projectArchitectureSourcesQuery = (project: string) =>
     queryFn: () => api.listProjectArchitectureSources(project),
   });
 
+/** How often a shown project Delivery or Pipeline tab reads its numbers again. They come from
+ *  telemetry views that no Dispatch event announces, so the tab asks on this interval, which
+ *  TanStack runs only while the page is visible. */
+const PROJECT_FLOW_POLL_MS = 60_000;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** One project's Delivery numbers over `window` (`GET /api/v2/projects/{key}/delivery`), as the
+ *  project page's Delivery tab draws them. A preset is keyed by its days and sent as the window
+ *  ending at the moment of each read, so every interval read covers the latest days; a custom
+ *  range is sent as it is. The key's first part is no `"project"`, so a project's issue events
+ *  leave it alone (`api/event-refresh.ts`): the interval keeps it current. */
+export const projectDeliveryQuery = (project: string, window: DeliveryLiveWindow) =>
+  queryOptions({
+    queryKey: ["project-flow", project, "delivery", window],
+    queryFn: () => {
+      if ("from" in window) return api.getProjectDelivery(project, window);
+      const to = Date.now();
+      return api.getProjectDelivery(project, {
+        from: new Date(to - window.preset * DAY_MS).toISOString(),
+        to: new Date(to).toISOString(),
+      });
+    },
+    refetchInterval: PROJECT_FLOW_POLL_MS,
+  });
+
+/** One project's Pipeline numbers for the seven UTC days ending today
+ *  (`GET /api/v2/projects/{key}/pipeline`), as the project page's Pipeline tab draws them. Kept
+ *  current by the interval, as `projectDeliveryQuery` is. */
+export const projectPipelineQuery = (project: string) =>
+  queryOptions({
+    queryKey: ["project-flow", project, "pipeline"],
+    queryFn: () => api.getProjectPipeline(project),
+    refetchInterval: PROJECT_FLOW_POLL_MS,
+  });
+
 /** Every project with the person it defaults to, one row per project: every project names one,
  *  and this read is the one place the page learns who, since the project list carries no default.
  *  Read by the Settings page's Projects table, and refreshed by the event a default write appends
@@ -476,7 +512,7 @@ export const projectIssuesQuery = (project: string, labels: readonly string[], o
 function boardMovesSettled(context: QueryFunctionContext, project: string): Promise<void> {
   const { client } = context;
   const filters = { mutationKey: boardMoveMutationKey(project) };
-  if (client.isMutating(filters) === 0) {
+  if (!anyPendingMutation(client, filters)) {
     return Promise.resolve();
   }
   // Read only here: once a fetch reads its signal, query-core cancels it when the last observer
@@ -491,8 +527,10 @@ function boardMovesSettled(context: QueryFunctionContext, project: string): Prom
     stop();
     settled.reject(signal.reason);
   };
-  const unsubscribe = client.getMutationCache().subscribe(() => {
-    if (client.isMutating(filters) === 0) {
+  // Told of each change of a board move on the project alone, which is every change that can
+  // leave none of them pending.
+  const unsubscribe = subscribeToPendingMutations(client, filters, () => {
+    if (!anyPendingMutation(client, filters)) {
       stop();
       settled.resolve();
     }
@@ -637,16 +675,14 @@ const GITHUB = {
 /** The body each delivery view's kind is answered with: the GET route's it mirrors. */
 interface DeliveryLiveBodies {
   readonly timeline: DeliveryTimelineWithMeasures;
-  readonly measures: DeliveryMeasuresResponse;
-  readonly pipeline: DeliveryPipelineResponse;
   /** One issue's Legion state, `GET /api/v1/issues/{key}/legion`'s body: not a delivery view,
    *  but served by the same hub, so `api/legion-issue.ts` subscribes it through `subscribeLive`. */
   readonly legion_issue: LegionIssueResponse;
 }
 
 /** The live view's answer, which is the body of the GET route its kind mirrors. Only the views
- *  this page subscribes — timeline, measures and pipeline — are keyed here; the socket serves
- *  other kinds this page does not read. */
+ *  the app subscribes — the timeline and an issue's Legion state — are keyed here; the socket
+ *  serves other kinds the app does not read. */
 function subscribeLive<K extends keyof DeliveryLiveBodies>(
   context: QueryFunctionContext,
   view: DeliveryLiveView & { readonly kind: K }
@@ -672,30 +708,12 @@ export const deliveryTimelineQuery = (view: DeliveryLiveView & { kind: "timeline
     queryFn: (context) => subscribeLive(context, view),
   });
 
-/** The measures panel's own read for a brushed window, live, under `["delivery"]` beside the
- *  timeline and by the same search and facets. */
-export const deliveryMeasuresQuery = (view: DeliveryLiveView & { kind: "measures" }) =>
-  queryOptions({
-    ...LIVE,
-    placeholderData: keepPreviousData,
-    queryKey: ["delivery", "measures", view],
-    queryFn: (context) => subscribeLive(context, view),
-  });
-
 /** One deploy-repository run with every job it ran, read by GET. A live delta that changes the
  *  run invalidates this key, so an open drill-down reads it again. */
 export const deliveryRunQuery = (id: number) =>
   queryOptions({
     queryKey: ["delivery", "run", id],
     queryFn: () => api.getDeliveryRun(id),
-  });
-
-/** The Pipeline page, live, by `at` so a pinned day is its own subscription. */
-export const deliveryPipelineQuery = (view: DeliveryLiveView & { kind: "pipeline" }) =>
-  queryOptions({
-    ...LIVE,
-    queryKey: ["delivery", "pipeline", view],
-    queryFn: (context) => subscribeLive(context, view),
   });
 
 /** The delivery timeline's configuration record, or `null` until someone sets it: the Settings

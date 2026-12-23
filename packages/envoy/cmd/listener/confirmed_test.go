@@ -106,6 +106,7 @@ func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 		messagesDelivered:   metrics.New().NewCounter("test_messages_delivered", "test"),
 		roleKeptExpired:     metrics.New().NewCounter("test_role_kept_expired", "test"),
 		roleDeadLetters:     metrics.New().NewCounter("test_role_dead_letters", "test"),
+		roleReceipts:        metrics.New().NewCounter("test_role_receipts", "test"),
 		roleKeptUndecodable: metrics.New().NewCounter("test_role_kept_undecodable", "test"),
 		publishDeadLetter:   d.client.PublishStoredAs,
 		publishExpiryNotice: d.client.PublishKeptCopyExpiry,
@@ -204,10 +205,10 @@ func startStandIn(t *testing.T, uri, sessionID string) <-chan contracts.Envelope
 // gives it role.
 func claimRoleFor(t *testing.T, registry *store.Registry, sessions *session.SessionRegistry, sessionID, role string, capabilities []string) {
 	t.Helper()
-	if _, err := sessions.PutWithin(testwait.Context(t), sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: capabilities}); err != nil {
+	if _, _, err := sessions.PutWithin(testwait.Context(t), sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: capabilities}, nil); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
-	if _, err := registry.SetRoleWithPrevious(testwait.Context(t), store.RoleClaimRequest{SessionID: sessionID, MachineID: "test-machine", Role: role}); err != nil {
+	if _, _, err := registry.SetRoleWithPrevious(testwait.Context(t), store.RoleClaimRequest{SessionID: sessionID, MachineID: "test-machine", Role: role}); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, sessionID, err)
 	}
 }
@@ -458,9 +459,9 @@ func TestPublishRouteStoresOneCopyOfARoleForwardSentTwice(t *testing.T) {
 // connection, ends the send's first resolution at sendRequestBudget with the answer GET
 // /v1/roles/<role> gives the same stalled read - the bus-unavailable 503 with Retry-After: 1,
 // naming the read - rather than holding the sender past its window.
+//
+//nolint:paralleltest // it requires the 503 at sendRequestBudget (3.5 s) and inside 4.5 s, a bound one second past what it waits for.
 func TestPublishRouteAnswersBusUnavailableWhenTheClaimReadStalls(t *testing.T) {
-	// Not parallel: it requires the 503 at sendRequestBudget (3.5 s) and inside 4.5 s, a bound
-	// one second past what it waits for.
 	srv, uri := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {

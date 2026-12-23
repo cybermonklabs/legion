@@ -1,9 +1,9 @@
 # A test in `packages/envoy/internal/store` runs beside the others
 
-Every top-level test of `packages/envoy/internal/store` calls `t.Parallel()` as its first statement, or says on its first line, in a `// Not parallel:` comment, why it cannot: it changes something the whole test process shares (the environment, the default logger, a package variable, the GC, goroutine counts), or it holds a wall-clock span that the parallel tests' load could make it miss, which the comment names.
+Every top-level test of `packages/envoy/internal/store` calls `t.Parallel()` as its first statement, or states why it cannot, as [A test in a package whose tests run beside each other](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other) says: it changes something the whole test process shares (the environment, the default logger, a package variable, the GC, goroutine counts), or it holds a wall-clock span that the parallel tests' load could make it miss, which the reason names.
 A subtest with a server, an account and a registry of its own calls `t.Parallel()` too.
 Subtests that share one fixture run in order, and a `// Sequential:` comment above each `t.Run` names the fixture they share.
-Nothing checks the marker in this package.
+Nothing checks the `// Sequential:` comment.
 
 Each test owns what it uses.
 The package's tests share one NATS server per test binary (`testnats.Main` in `TestMain`), and each test that asks takes an account of its own on it.
@@ -20,7 +20,7 @@ A request deadline that is the input of a case, whose end the code under test an
 
 A timer of this module's own code that a test depends on runs on a clock the test moves, and no verdict reads the wall clock:
 
-- Every `Open` of the package's tests goes through `openOnScanClock`, which gives the registry a timer clock that nothing moves and the time left to the shared give-up as its request wait (`untilGiveUp`, `WithRequestWait`).
+- Tests that open a registry use `openOnScanClock`, which gives the registry a timer clock that nothing moves and uses the time remaining to the shared test deadline as its request wait (`untilGiveUp`, `WithRequestWait`).
 
 - The reapers (`StartReaper`, `StartRoleClaimReaper`) and the interest marker collector tick on the registry's timer clock (`WithTimerClock`, `Registry.timers` on a registry built without `Open`), and the collector's scan and the role claim listing's scan (`roleClaimsUntil`, which the deregistration's fallback, `ReleaseRefusedRoleClaims`' fallback and the role claim reaper's pass run) run their idle bounds on it.
   Each tick after a pass is armed only once that pass returned, so a test that sees the next tick armed on its fake knows the pass is done.
@@ -33,6 +33,8 @@ A timer of this module's own code that a test depends on runs on a clock the tes
   The watcher's `WaitCaughtUp` barrier uses the same `WithAfterFunc` seam: a stalled interest chunk collection keeps the production `kvchunk.WriteBound` in `kvwatchtest.Waits` and fires it once the barrier has armed it, with the manifest still held.
 
 - Each stamp a verdict or a staged window reads (an interest's `UpdatedAt`, a role claim's `ClaimedAt`) comes from the clock the registry reads (`WithClock`, `Registry.now`), a fake.
+  A role claim's holder epoch comes from the registry's epoch clock (`WithEpochClock`, `Registry.epochNow`), the wall clock unless a test sets one: a raise waits for it to pass the epoch it replaces, so a registry whose `Registry.now` stands still still raises.
+  `coldRegistry` points its epoch clock at `Registry.now`, so a test that steers `Registry.now` steers its epochs too.
 
 Connections used by these tests follow [Envoy bus clients and their connections](a-go-test-that-opens-a-nats-client.md#envoy-bus-clients-and-their-connections).
 

@@ -2,6 +2,7 @@ package mergewindow_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -40,6 +41,21 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 				verdicts := mergewindow.Evaluate(s, answer(s, conflicting...)).Heads
 				requireKind(t, verdicts, 1, mergewindow.Held, "Held by #2", 2)
 			})
+		}
+	})
+	t.Run("link advice is omitted for a queued holder", func(t *testing.T) {
+		// window is a public repository's, so #2's rank reads as no public Dispatch issue (rankText).
+		s := window(pull(1, issueAt("ACME", 20)), pull(2, noIssue, queued))
+		verdicts := mergewindow.Evaluate(s, answer(s, conflicting...)).Heads
+		requireKind(t, verdicts, 1, mergewindow.Held, "Held by #2", 2)
+		requireKind(t, verdicts, 2, mergewindow.Queued, queuedTitle(2))
+		held, _ := verdictOf(t, verdicts, 1)
+		holder, _ := verdictOf(t, verdicts, 2)
+		if !strings.Contains(held.Summary, "#2 (no public Dispatch issue; queued)") || strings.Contains(held.Summary, "--external-link") {
+			t.Errorf("the held check should name #2 without link guidance:\n%s", held.Summary)
+		}
+		if !strings.Contains(holder.Summary, "#2 (no public Dispatch issue; queued)") || strings.Contains(holder.Summary, "--external-link") {
+			t.Errorf("the queued pull request's check should omit link guidance:\n%s", holder.Summary)
 		}
 	})
 	t.Run("a non-conflicting pull request is not held by a queued entry", func(t *testing.T) {
@@ -161,9 +177,9 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 			requireKind(t, mergewindow.Evaluate(s, answer(s)).Heads, 1, mergewindow.Free, freeTitle(1))
 		})
 		t.Run("a higher-ranked entry ready by approval whose queue head is its head", func(t *testing.T) {
-			// #1 is approved only at an older head, so it is no top of its head, and its verdict
-			// keeps every unread fact its own questions found.
-			s := window(pull(1, issueAt("ACME", 35), approvedEarlier), pull(2, issueAt("ACME", 20), func(p *mergewindow.PullRequest) {
+			// #1's changes are requested, so it is not ready and no top of its head, and its
+			// verdict keeps every unread fact its own questions found.
+			s := window(pull(1, issueAt("ACME", 35), changesRequested), pull(2, issueAt("ACME", 20), func(p *mergewindow.PullRequest) {
 				p.Queued = true
 				p.QueueHead = headOf(2)
 				p.Unread = []string{mergewindow.UnreadQueue}

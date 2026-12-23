@@ -22,10 +22,15 @@
 #     when the explicit receipt path's parent is a file, not a directory;
 #   - a --web-only build, and a --web-only run on a directory that holds a full build, list only
 #     the digests of web/index.html and its entry chunk;
+#   - a full build from --repo builds a commit of that repository alone, outside this checkout's
+#     history and without its floor tag, and lists every part; without --repo the same commit is
+#     refused as no commit of this checkout;
+#   - --node-modules extracts the caller's install and runs no bun install; --archive builds the
+#     commit from a tar with no git on PATH;
 #   - a run on a directory whose web/index.html names no entry chunk, or two, fails naming that
 #     page: it prints no receipt line and writes no receipt file;
-#   - a --receipt with no value, and --receipt '', exit 2 with the usage before any work: they
-#     print no receipt and create no file.
+#   - a --receipt with no value, --receipt '', --repo with --resolve, and --archive with --repo,
+#     exit 2 with the usage before any work: they print no receipt and create no file.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -77,7 +82,7 @@ cat >"$work/bin/bun" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
 'install --frozen-lockfile --ignore-scripts' | 'run gen:go' | 'run build') ;;
-'run build:web')
+'--bun run build:web')
   mkdir -p web/dist/assets/sub
   printf '%s\n' '<!doctype html>' \
     '<script type="module" crossorigin src="/assets/index-fixture.js"></script>' \
@@ -313,6 +318,85 @@ snapshot_written web-held "$out" "$work/outputs-web-held/build-dispatch-build-re
 printf 'PASS: a web-only request on a held full build snapshots exactly the immediate JavaScript files with unchanged bytes\n'
 printf 'PASS: a --web-only run on a directory that holds a full build lists only the digests of web/index.html and its entry chunk\n'
 
+# --- A full build from --archive reads the commit's tree from a tar (git archive's output), with
+# no repository and no git on PATH: a pinned commit fetched alone (dispatch_release_source). It
+# needs neither the floor release nor this checkout's history. Without --archive, the same commit
+# is refused as no commit of this checkout. ---
+readonly other="$work/other.git"
+git clone -q --bare "$fx" "$other"
+git -C "$other" tag -d legion-envoy-v30.11.0 >/dev/null
+git clone -q "$other" "$work/other-work"
+git -C "$work/other-work" -c user.name=fixture -c user.email=fixture@example.invalid \
+  commit -q --allow-empty -m "a commit this checkout lacks"
+git -C "$work/other-work" push -q origin HEAD:refs/heads/pinned
+other_sha="$(git -C "$work/other-work" rev-parse HEAD)"
+readonly other_sha
+git -C "$other" archive --format=tar "$other_sha" > "$work/source.tar"
+mkdir "$work/outputs-archived"
+run archive-built - --commit "$other_sha" --archive "$work/source.tar" --out "$work/archive-out" \
+  --receipt "$work/outputs-archived/build-dispatch-build-receipt"
+[[ "$status" -eq 0 && "$(<"$work/archive-out/COMMIT")" == "$other_sha" ]] ||
+  fail "the full build from --archive exited $status, or wrote no COMMIT $other_sha" archive-built
+want "$work/want-archive-built" "$work/archive-out" "built $other_sha ($other_sha) in $work/archive-out" "${full_parts[@]}"
+receipt_written archive-built "$work/want-archive-built" "$work/outputs-archived/build-dispatch-build-receipt"
+printf 'PASS: a full build from --archive builds a commit outside this checkout without its floor tag, and lists every part\n'
+run repo-unnamed - --commit "$other_sha" --out "$work/repo-unnamed-out"
+[[ "$status" -eq 1 ]] && grep -q "^build-dispatch-build: $other_sha is not a commit of " "$work/repo-unnamed.err" ||
+  fail "the same commit without --archive exited $status without naming it as no commit of this checkout" repo-unnamed
+printf 'PASS: without --archive, a commit outside this checkout is refused\n'
+
+# --- --node-modules extracts the caller's install into the archive and runs no bun install: a
+# stand-in bun that refuses install and finds the install's marker from the contracts' codegen. ---
+mkdir -p "$work/bin-installed" "$work/install/node_modules"
+printf 'the install\n' >"$work/install/node_modules/marker"
+tar -cf "$work/install.tar" -C "$work/install" node_modules
+cat >"$work/bin-installed/bun" <<EOF
+#!/usr/bin/env bash
+case "\$*" in
+install*) echo "stand-in bun: --node-modules gave the install, so no bun install runs" >&2; exit 3 ;;
+'run gen:go') [[ -f ../../node_modules/marker ]] || { echo "stand-in bun: no node_modules/marker in the archive" >&2; exit 3; } ;;
+esac
+exec "$work/bin/bun" "\$@"
+EOF
+chmod +x "$work/bin-installed/bun"
+# installed <name> <argument>...: run's call with the refusing stand-in bun first on PATH.
+installed() {
+  local name=$1
+  shift
+  mkdir -p "$work/cwd/$name"
+  status=0
+  (cd "$work/cwd/$name" && env "PATH=$work/bin-installed:$work/bin:$PATH" bash "$fx/packages/envoy/scripts/build-dispatch-build.sh" "$@") \
+    >"$work/$name.out" 2>"$work/$name.err" || status=$?
+}
+installed installed --commit "$other_sha" --archive "$work/source.tar" --node-modules "$work/install.tar" --out "$work/installed-out"
+[[ "$status" -eq 0 && "$(<"$work/installed-out/COMMIT")" == "$other_sha" ]] ||
+  fail "the build with --node-modules exited $status, or wrote no COMMIT $other_sha" installed
+installed not-installed --commit "$other_sha" --archive "$work/source.tar" --out "$work/not-installed-out"
+[[ "$status" -eq 1 ]] && grep -q "^build-dispatch-build: bun install --frozen-lockfile --ignore-scripts failed" "$work/not-installed.err" ||
+  fail "without --node-modules the refusing stand-in's install exited $status without failing the run" not-installed
+printf 'PASS: --node-modules extracts the given install and runs no bun install; without it the build installs\n'
+
+# --- --archive needs no git at all: the same build with a PATH that holds none. ---
+mkdir -p "$work/nogit-bin"
+ln -sf "$work/bin/bun" "$work/nogit-bin/bun"
+ln -sf "$work/bin/go" "$work/nogit-bin/go"
+for c in tar sha256sum bash sed grep find cp mkdir rm readlink printf cat ls env dirname basename chmod; do
+  p=$(command -v "$c") && ln -sf "$p" "$work/nogit-bin/$c"
+done
+nogit() {
+  local name=$1
+  shift
+  mkdir -p "$work/cwd/$name"
+  status=0
+  (cd "$work/cwd/$name" && env -i "PATH=$work/nogit-bin" bash "$fx/packages/envoy/scripts/build-dispatch-build.sh" "$@") \
+    >"$work/$name.out" 2>"$work/$name.err" || status=$?
+}
+nogit archived --commit "$other_sha" --archive "$work/source.tar" --node-modules "$work/install.tar" --out "$work/archived-out"
+[[ "$status" -eq 0 && "$(<"$work/archived-out/COMMIT")" == "$other_sha" ]] ||
+  fail "the build from --archive with no git exited $status, or wrote no COMMIT $other_sha" archived
+! [ -e "$work/nogit-bin/git" ] || fail "the no-git PATH holds git" archived
+printf 'PASS: --archive builds the commit from a tar with no git on PATH\n'
+
 # --- A web/index.html that does not name exactly one entry chunk fails the run. ---
 # page_refused <name> <page>: a run on $work/<name>, a copy of the full build whose web/index.html
 # holds <page>, fails naming that file, prints no line of a receipt and writes no receipt file.
@@ -350,3 +434,12 @@ printf 'PASS: a --receipt with no value exits 2 with the usage, printing no rece
 run receipt-empty - --commit HEAD --out "$work/usage-out" --receipt ''
 usage_refused receipt-empty "--receipt ''"
 printf "PASS: --receipt '' exits 2 with the usage, printing no receipt and creating no file\n"
+run repo-resolve - --commit "$other_sha" --repo "$other" --resolve
+usage_refused repo-resolve "--repo with --resolve"
+printf 'PASS: --repo with --resolve exits 2 with the usage: a commit outside this checkout has no history to resolve against\n'
+run repo-full - --commit "$other_sha" --repo "$other" --out "$work/repo-full-out"
+usage_refused repo-full "--repo without --web-only"
+printf 'PASS: --repo without --web-only exits 2 with the usage: a full build of a commit outside this checkout goes through --archive\n'
+run archive-and-repo - --commit "$other_sha" --archive "$work/source.tar" --repo "$other" --out "$work/aar-out"
+usage_refused archive-and-repo "--archive with --repo"
+printf 'PASS: --archive with --repo exits 2 with the usage\n'

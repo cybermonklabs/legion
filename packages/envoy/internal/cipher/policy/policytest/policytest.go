@@ -81,16 +81,21 @@ const FixtureMaxGrant = "1h"
 // tag. A google-service-account or anthropic-federation secret carries the requesters its own
 // rules demand — its owner alone — and the max-grant its type must set (FixtureMaxGrant), so the
 // fixture loads for an owner who is a person or a group; a test of those refusals edits the
-// tags. An anthropic-federation secret is human tier only, so it loads only for tier human.
+// tags. An anthropic-federation secret is human tier only, so it loads only for tier human. A
+// userdata secret carries its owner as its one requester too, since its rules demand a list that
+// names no service, so it loads for an owner who is a person or a group.
 func TypeSecret(name, owner, tier, secretType, value string) memory.Secret {
 	secret := Secret(name, owner, tier, value)
 	secret.Tags[policy.TagType] = secretType
 	if policy.TypeNeedsGitHubOwners(secretType) {
 		secret.Tags[policy.TagGitHubOwners] = FixtureGitHubOwners
 	}
-	if secretType == policy.TypeGoogleServiceAccount || secretType == policy.TypeAnthropicFederation {
+	switch secretType {
+	case policy.TypeGoogleServiceAccount, policy.TypeAnthropicFederation:
 		secret.Tags[policy.TagRequesters] = owner
 		secret.Tags[policy.TagMaxGrant] = FixtureMaxGrant
+	case policy.TypeUserData:
+		secret.Tags[policy.TagRequesters] = owner
 	}
 	return secret
 }
@@ -122,6 +127,10 @@ func TypeValue(secretType string) string {
 	case policy.TypeAnthropicFederation:
 		fields["organization_id"], fields["federation_rule_id"] = "00000000-0000-4000-8000-000000000000", "fdrl_01examplerule"
 		fields["service_account_id"], fields["service_account"] = "svac_01exampletarget", "robot-1@acme-deployment.iam.gserviceaccount.com"
+	case policy.TypeSlackLogin:
+		return `{"client_id":"c","token_url":"https://slack.com/api/oauth.v2.user.access","refresh_token":"xoxe-1-fixture"}`
+	case policy.TypeUserData:
+		fields["service_account"], fields["bucket"], fields["domain"] = "robot-1@acme-deployment.iam.gserviceaccount.com", "acme-user-data", "example.com"
 	default:
 		panic(fmt.Sprintf("policytest.TypeValue: no value of type %q", secretType))
 	}
@@ -226,9 +235,10 @@ func mustSlug(name string) string {
 	return slug
 }
 
-// Loader is the policy.Loader over store, with services registered.
+// Loader is the policy.Loader over store, its configuration the namespace under Prefix with
+// services registered.
 func Loader(store secretstore.Store, services ...string) policy.Loader {
-	return policy.Loader{Store: store, Prefix: Prefix, Services: services}
+	return policy.Loader{Store: store, Configuration: policy.Configuration{Prefix: Prefix, RegisteredServices: services}}
 }
 
 // Current loads store's policy, as the broker does at boot; Refresh rereads it after store
@@ -329,10 +339,11 @@ func Narrowed(s memory.Secret) memory.Secret {
 	return s
 }
 
-// MeteredCurrent is Current with the policy's two metrics on registry, as cmd/cipherd/main.go
+// MeteredCurrent is Current with the policy's metrics on registry, as cmd/cipherd/main.go
 // registers them: broker_policy_store_reads_total counted from the first load on
-// (policy.NewStoreReads), and broker_unservable_secrets once that load answered
-// (policy.NewUnservableSecrets).
+// (policy.NewStoreReads), and broker_policy_revision, broker_policy_age_seconds and
+// broker_unservable_secrets once that load answered (policy.NewPolicyGauges,
+// policy.NewUnservableSecrets).
 func MeteredCurrent(t testing.TB, store secretstore.Store, registry *metrics.Registry, services ...string) *policy.Current {
 	t.Helper()
 	return MeteredProfiledCurrent(t, store, registry, "", services...)
@@ -349,13 +360,14 @@ func MeteredProfiledCurrent(t testing.TB, store secretstore.Store, registry *met
 	return Metered(t, loader, registry)
 }
 
-// Metered is loader's policy with the policy's two metrics on registry, as MeteredCurrent says,
+// Metered is loader's policy with the policy's metrics on registry, as MeteredCurrent says,
 // for a caller that sets more of the loader than Loader does, as cmd/cipherd/main.go sets its
 // ProjectChecks.
 func Metered(t testing.TB, loader policy.Loader, registry *metrics.Registry) *policy.Current {
 	t.Helper()
 	loader.StoreReads = policy.NewStoreReads(registry)
 	cur := current(t, loader)
+	policy.NewPolicyGauges(registry, cur)
 	policy.NewUnservableSecrets(registry, cur)
 	return cur
 }

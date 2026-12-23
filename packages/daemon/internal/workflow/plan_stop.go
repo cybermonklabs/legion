@@ -63,10 +63,19 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 	if passed {
 		from = s.workPhase()
 	}
-	if step, ok := standingStep(s); ok && !passed {
+	step, inStep := standingStep(s)
+	if inStep && !passed {
 		if err := e.nameEnd(ctx, s.issue, step, end); err != nil {
 			return nil, err
 		}
+	}
+	// The run of the step the stop ends, ended once the stop has read its worker from it
+	// (taskWorkerNamed), which an ended run no longer names.
+	endStopped := func() error {
+		if !inStep || passed {
+			return nil
+		}
+		return e.endStoppedRun(ctx, tx, s, step)
 	}
 	// The task held for its children moves running to that phase's place, its retro's (Walk.PlaceOf,
 	// which reads the retro's place on the line of the retro beside the merge too), since a move of
@@ -118,25 +127,31 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 	e.logOnCommit(ctx, "workflow: a task is stopped", "issue", issue.Key, "tree", issue.Tree, "task", w.Task, "from", from, "reason", why,
 		"wait", waited)
 	if waited != record.StepWaitNone || passed || held {
-		return nil, nil
+		return nil, endStopped()
 	}
 	role, err := StoppedStepRole(ctx, e.store, tx, issue, w.Task)
 	if err != nil || role == "" {
-		return nil, err
+		if err != nil {
+			return nil, err
+		}
+		return nil, endStopped()
 	}
 	named, err := e.taskWorkerNamed(ctx, tx, s, role)
 	if err != nil {
 		return nil, err
 	}
-	return nil, e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "step_stop", Tree: issue.Tree, Role: role, Claim: named,
-		Generation: issue.Generation, Reason: said})
+	if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "step_stop", Tree: issue.Tree, Role: role, Claim: named,
+		Generation: issue.Generation, Reason: said}); err != nil {
+		return nil, err
+	}
+	return nil, endStopped()
 }
 
 // StoppedStepRole is the role whose process the stop of task, a task of issue's run, stopped
 // (stopTask's step_stop): the role that works the step the task stands at while it stands stopped
 // (record.Store.StoppedStep of that task, read in tx on s, since a stopped task's step is no
 // running step), and for task "" the step of the first stopped task while a task-stopped hold holds
-// the issue, at step the role of the deployment that runs it, and no role for a task that is not
+// the issue, at step the role of the plan that runs it, and no role for a task that is not
 // stopped, for a stop at no act, and for a stop at accepting, whose architect is the owner itself
 // and runs no process of Legion's for the step. That role starts again only when its task does: a
 // later version of the plan that starts the task again, or a person's todo on a stopped root,
@@ -302,12 +317,15 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 		}
 		return intake.Result{Refusal: intake.TaskNotFound(issue.Key, fact.Task, tasks)}, nil
 	}
+	var first *firstPlanChoice
 	switch {
 	case !target.walk.Stored && beforeItsWork(*issue):
-		waiting, err := e.ownersPlanForFirstStep(ctx, tx, *issue)
+		var work issueWork
+		choice, err := e.selectFirstPlan(ctx, tx, issue, false, &work)
 		if err != nil {
 			return intake.Result{}, err
 		}
+		waiting := choice.plan
 		tasks := []string{defaultTask}
 		if waiting != nil {
 			tasks = tasks[:0]
@@ -318,6 +336,7 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 		if !slices.Contains(tasks, fact.Task) {
 			return intake.Result{Refusal: intake.TaskNotFound(issue.Key, fact.Task, tasks)}, nil
 		}
+		first = &choice
 		target.walk.Task = fact.Task
 	case !target.walk.Stored:
 		return intake.Result{Refusal: intake.TaskNotFound(issue.Key, fact.Task, nil)}, nil
@@ -349,6 +368,17 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	why := fmt.Sprintf("task %s of %s was stopped by its owner", w.Task, issue.Key)
 	if disposes {
 		why += fmt.Sprintf(", which ends the wait of its start of %s on the open Dispatch children of %s and starts no other task in its place", from, issue.Key)
+	}
+	if first != nil {
+		if refusal := stopRefusal(target); refusal != nil {
+			return intake.Result{Refusal: refusal}, nil
+		}
+		if err := e.applyFirstPlan(ctx, tx, target.issue, *first); err != nil {
+			return intake.Result{}, err
+		}
+		if target, err = e.scopeOf(ctx, tx, target.issue, w.Task); err != nil {
+			return intake.Result{}, err
+		}
 	}
 	refusal, err := e.stopTask(ctx, tx, target, why, why, stepStopped, disposes)
 	if err != nil || refusal != nil {
@@ -403,9 +433,10 @@ func othersRun(key string, stored *record.StoredPlan, task string) bool {
 // Where its work ran (record.TaskPlace.Started) its pass is raised, so a completion of this run
 // takes a key of its own (the completion key names the task and its pass), and no pair, round or
 // hook is counted, since no step failed; a task stopped before its first step went out, and a new
-// task, keep their counts. Where a task it needs is not done, it waits at no act, its stop's reason
-// gone (moveTask), keeping its start's reason on its own row (waitAtNoAct); the reports it carries
-// stay on their own rows.
+// task, keep their counts. A task that stood at its merge leaves it whether it starts or waits, so
+// the open retro beside that merge ends first, as a restart (endRetroBesideMerge). Where a task it
+// needs is not done, it waits at no act, its stop's reason gone (moveTask), keeping its start's
+// reason on its own row (waitAtNoAct); the reports it carries stay on their own rows.
 // It starts when its needs are done (startReady); the issue stands where its tasks then put it
 // (putScope). Else it takes its branch (startTaskCopy: the one it was given at its first
 // start, or its first), the hold is cleared, the task runs at step 1 with its stop's reason gone
@@ -466,6 +497,14 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 			return err
 		}
 	}
+	// Before the needs are read: a task that waits for a need leaves its merge too, and must not
+	// wait at no act under an open run of that merge's retro.
+	from := s.standsAt()
+	if from == phase.Merging {
+		if err := e.endRetroBesideMerge(ctx, tx, issue, record.RetroEndRestart); err != nil {
+			return err
+		}
+	}
 	if !needsDone(s.plan, row) {
 		if _, err := e.waitAtNoAct(ctx, tx, &s, reason); err != nil {
 			return err
@@ -477,12 +516,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	if err := e.startTaskCopy(ctx, tx, &s); err != nil {
 		return err
 	}
-	from, first := s.standsAt(), steps[0]
-	if from == phase.Merging {
-		if err := e.endRetroAtReturn(ctx, tx, issue); err != nil {
-			return err
-		}
-	}
+	first := steps[0]
 	pull, err := e.startPull(ctx, tx, s, taskPull{})
 	if err != nil {
 		return err

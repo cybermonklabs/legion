@@ -123,8 +123,8 @@ func deliveryExceptionEnvelope(item contracts.Envelope, reason, recipientSession
 // (bus.ErrDuplicateInProcess), which applyDeliveryOutcome logs apart from a failure
 // (exceptionPublishInProcessLine) and settles as a failure, never as a stored report.
 //
-// It runs inside a delivery handler, which has no request deadline of its own, so it keeps the
-// publish's own bound and carries the original payload whatever its size.
+// The publish keeps its own connection wait and carries the original payload. A kept-lane
+// walk makes this report outside the role's keep guard so a lost connection cannot hold the lock.
 func publishDeliveryException(client *bus.Client, item contracts.Envelope, reason, recipientSession string) error {
 	exception, err := deliveryExceptionEnvelope(item, reason, recipientSession, 0)
 	if err != nil {

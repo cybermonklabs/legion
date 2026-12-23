@@ -525,8 +525,8 @@ func TestAGapMarkWriteLeavesTheSessionsLastSeenAndARenewalMovesIt(t *testing.T) 
 		write func() error
 		mark  string
 	}{
-		{"a gap mark (SetRepositoryGap)", func() error { return reg.SetRepositoryGap(t.Context(), sessionID, mark) }, mark},
-		{"the mark's clear (ClearRepositoryGap)", func() error { return reg.ClearRepositoryGap(t.Context(), sessionID, mark) }, ""},
+		{"a gap mark (SetRepositoryGap)", func() error { return reg.SetRepositoryGap(t.Context(), sessionID, mark, nil) }, mark},
+		{"the mark's clear (ClearRepositoryGap)", func() error { return reg.ClearRepositoryGap(t.Context(), sessionID, mark, nil) }, ""},
 	} {
 		clock.Add(time.Second.Milliseconds())
 		if err := write.write(); err != nil {
@@ -542,7 +542,7 @@ func TestAGapMarkWriteLeavesTheSessionsLastSeenAndARenewalMovesIt(t *testing.T) 
 	}
 
 	clock.Add(time.Second.Milliseconds())
-	if err := reg.RenewWithin(t.Context(), sessionID, func(SessionEntry) bool { return true }); err != nil {
+	if err := reg.RenewWithin(t.Context(), sessionID, func(SessionEntry) bool { return true }, nil); err != nil {
 		t.Fatalf("renew %s: %v", sessionID, err)
 	}
 	if seen, renewed := reg.LastSeen(t.Context(), sessionID), clock.Load(); seen != renewed {

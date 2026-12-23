@@ -1,0 +1,5 @@
+kind: Changed
+body: A pod update round's message tells each role to attach every other file it wants to keep (code and scripts still go on the branch) to its issue in Dispatch, with text that someone must find by search in a Markdown document, and, only for a file larger than 25 MiB, the most Dispatch takes for any file, to put it in the storage the deployment names, linked from Dispatch; it no longer sends every log and evidence file to that storage.
+time: 2026-12-18T02:32:12.347347209Z
+custom:
+    Issue: pr10271

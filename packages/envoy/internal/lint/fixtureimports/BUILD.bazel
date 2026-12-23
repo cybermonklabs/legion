@@ -15,12 +15,12 @@ go_library(
 
 go_analysis_test(
     name = "fixtureimports_test",
+    size = "small",
     srcs = ["fixtureimports_test.go"],
     data = glob(["testdata/**"]),
     embed = [":fixtureimports"],
     deps = [
         "//packages/envoy/internal/lint/internal/linttest",
-        "//packages/envoy/internal/lint/issuecolumns",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )

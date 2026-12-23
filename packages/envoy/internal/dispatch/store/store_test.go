@@ -19,6 +19,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -34,7 +35,7 @@ func testDatabaseURL(t *testing.T) string {
 	t.Helper()
 	databaseURL := os.Getenv("DISPATCH_TEST_DATABASE_URL")
 	if databaseURL == "" {
-		t.Skip("DISPATCH_TEST_DATABASE_URL must be set to run Postgres store tests")
+		testdb.SkipOutsideCI(t, "DISPATCH_TEST_DATABASE_URL must be set to run Postgres store tests")
 	}
 	return databaseURL
 }
@@ -293,6 +294,31 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("first migrate: %v", err)
 	}
+	// The first migrate of an empty database, which starts from the baseline where the set holds one,
+	// records every version the set holds, the baseline's and those of the files it covers among
+	// them, and nothing the next run refuses.
+	assertRecordsEveryVersion(t, store)
+	read, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the read of the unapplied migrations: %v", err)
+	}
+	unapplied, err := UnappliedRequiredMigrations(ctx, read)
+	_ = read.Rollback(ctx)
+	if err != nil {
+		t.Fatalf("read the unapplied migrations: %v", err)
+	}
+	if len(unapplied) != 0 {
+		t.Errorf("after the first migrate the database owes the versions %v, want none", unapplied)
+	}
+	check, err := CheckVersions(ctx, store.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("check the recorded versions: %v", err)
+	}
+	if !check.OK() {
+		var report strings.Builder
+		check.Write(&report)
+		t.Errorf("after the first migrate the version check is not OK:\n%s", report.String())
+	}
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("second migrate: %v", err)
 	}
@@ -305,6 +331,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"issue_external_links",
 		"artifacts",
 		"artifact_versions",
+		"artifact_version_forms",
 		"doc_updates",
 		"doc_snapshots",
 		"doc_checkpoints",
@@ -315,6 +342,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"refs",
 		"reference_excerpt_freshness",
 		"reference_excerpt_owed",
+		"server_process_version_forms",
 		"server_process_excerpts_owed_by_document",
 		"server_process_keyword_spec_vectors",
 		"server_process_rank_lock_order",
@@ -641,6 +669,19 @@ func TestTheFirstLockOfEveryMigrationTakesEachTableItLocksInAModeAnAutovacuumBlo
 	}
 }
 
+// The first-lock check runs no baseline: it applies each file of a set on an empty database in
+// version order, and a baseline, which builds again what the files it covers built, runs only on a
+// version table that records nothing. Over failingBaselineSet, whose baseline fails where it runs,
+// the check passes.
+func TestTheFirstLockCheckRunsNoBaseline(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connectForTest(t, ctx, openEmptyTestStore(t))
+	if err := pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, failingBaselineSet(t), "migrations"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The migrations that move meaning search onto windows of blocks take one table's ACCESS
 // EXCLUSIVE lock each, as 0073-0077 took one each to add the triggers they drop: a migration
 // that dropped two tables' triggers would hold the first table's lock while it waited for the
@@ -876,7 +917,7 @@ func openTestStoreWithPool(t *testing.T, configure func(*pgxpool.Config)) *Store
 	t.Helper()
 	admin := adminDatabaseURL(t)
 	template := migratedTemplates.template(t, admin, latestVersion)
-	return storeWithPool(t, copyOfTemplate(t, admin, "dispatch_test_"+randomDatabaseSuffix(t), template), configure)
+	return storeWithPool(t, copyOfTemplate(t, admin, template), configure)
 }
 
 // storeWithPool is a store on databaseURL whose pool is built as the shared pool is (PoolConfig),
@@ -925,14 +966,14 @@ func connectForTest(t *testing.T, ctx context.Context, store *Store) *pgx.Conn {
 
 // A migration whose own text runs a session SET - one without LOCAL - leaves that setting on the
 // connection it ran on. The runner resets each connection it used before it goes back to the pool
-// (pgmigrate.ResetSession through unlockMigrations), so no connection the pool can give carries the
+// (pgmigrate.ResetSession through unlockSessionKey), so no connection the pool can give carries the
 // migration's statement_timeout or search_path after migrate returns. The test holds every
 // connection the pool can give and reads each, since the pool may hold several and the migration
 // ran on one of them. The control runs the same SET in a committed transaction on a connection of
 // its own and reads it back, which shows the SET is a session SET that survives a commit, so the
 // row proves the reset did the clearing.
 //
-// Control: remove pgmigrate.ResetSession from unlockMigrations' FreeSessionLockThenReset call (give
+// Control: remove pgmigrate.ResetSession from unlockSessionKey's FreeSessionLockThenReset call (give
 // the connection back with duty.FreeSessionLock) and this fails, a pooled connection reading 77s
 // and the leak schema.
 func TestMigrateResetsSessionSettingsAMigrationLeftOnThePooledConnection(t *testing.T) {
@@ -1081,8 +1122,9 @@ func TestMigrateClearsThePgxStatementCacheItReset(t *testing.T) {
 // limit: the wait for the runner's first pause gives up at the test binary's deadline less
 // testwait's margin, naming it. Remove the retry, and the third row fails on the first attempt's
 // timeout, and the first two find no pause armed.
+//
+//nolint:paralleltest // it holds prepareVersionTable's give-up to a bound on the database's clock, every attempt's lock_timeout and 5 s more, which the package's tests beside it could stretch; its three rows, each idle in a lock wait, run beside each other.
 func TestMigratePrepareVersionTableBoundsItsAlterLock(t *testing.T) {
-	// Not parallel: it holds prepareVersionTable's give-up to a bound on the database's clock, every attempt's lock_timeout and 5 s more, which the package's tests beside it could stretch; its three rows, each idle in a lock wait, run beside each other.
 	attempts := time.Duration(threeAttemptCount)
 	// Every attempt waits out the lock timeout, which the server counts from the moment that
 	// attempt's wait began; the pauses between them run on the store's fake clock.
@@ -1142,9 +1184,8 @@ func TestMigratePrepareVersionTableBoundsItsAlterLock(t *testing.T) {
 			movePastEveryPause(t, fake)
 			err := testwait.Receive(t, "prepareVersionTable to give up after its last attempt", prepared)
 			waited := waitedSince(t, store, began)
-			var pgErr *pgconn.PgError
-			if !errors.As(err, &pgErr) || pgErr.Code != "55P03" || !strings.Contains(err.Error(), fmt.Sprintf("after %d attempts", threeAttemptCount)) {
-				t.Fatalf("prepareVersionTable returned %v %v after its first wait for the lock began, on the database's clock; want a lock-timeout error (SQLSTATE 55P03) after %d attempts: the alter was not bounded", err, waited, threeAttemptCount)
+			if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) || !strings.Contains(err.Error(), fmt.Sprintf("after %d attempts", threeAttemptCount)) {
+				t.Fatalf("prepareVersionTable returned %v %v after its first wait for the lock began, on the database's clock; want a lock-timeout error (SQLSTATE %s) after %d attempts: the alter was not bounded", err, waited, pgerrcode.LockNotAvailable, threeAttemptCount)
 			}
 			if pgmigrate.IsRefusal(err) {
 				t.Errorf("prepareVersionTable = %v; a lock timeout reads as a refusal of the recorded rows", err)
@@ -1386,10 +1427,11 @@ func openMigratedTestStore(t *testing.T, version int) *Store {
 
 // adminDatabaseURL is DISPATCH_TEST_DATABASE_URL with its path set to the postgres database,
 // where create database and drop database run, and its connect_timeout set to the test binary's
-// deadline less testwait's margin (testdb.WithConnectDeadline), as on every URL testdb.DatabaseOn
-// hands out: so each admin connect of the template ladder and of each copy (execOnAdmin), and each
-// pool a template or a copy opens on a URL built from it (databaseOn), ends at the shared give-up
-// rather than after pgx's own two minutes or never.
+// deadline less testwait's margin (testdb.WithConnectDeadline): so each admin connect of the
+// template ladder (execOnAdmin), and each pool a template opens on a URL built from it
+// (databaseOn), ends at the shared give-up rather than after pgx's own two minutes or never.
+// testdb.DatabaseOn, which makes each copy (copyOfTemplate), bounds the copy's connects the same
+// way.
 func adminDatabaseURL(t *testing.T) url.URL {
 	t.Helper()
 	admin, err := url.Parse(testdb.WithConnectDeadline(t, testDatabaseURL(t)))
@@ -1485,25 +1527,20 @@ func (l *templateLadder) publish(rung *templateRung, published bool) {
 	close(rung.built)
 }
 
-// dropAll drops every template database the ladder created, on the server admin names, and
-// returns an error that names each one it could not drop.
-func (l *templateLadder) dropAll(admin url.URL) error {
+// dropAll drops every template database the ladder created, on the server admin names, before
+// deadline, and returns an error that names each one it could not drop (dropTemplates).
+func (l *templateLadder) dropAll(admin url.URL, deadline time.Time) error {
 	l.mu.Lock()
 	made := slices.Clone(l.made)
 	l.mu.Unlock()
-	var failures []error
-	for _, name := range made {
-		if err := execOnAdmin(admin, "drop database if exists "+name+" with (force)"); err != nil {
-			failures = append(failures, fmt.Errorf("drop template database %s: %w", name, err))
-		}
-	}
-	return errors.Join(failures...)
+	return dropTemplates(admin, made, deadline)
 }
 
-// openDatabaseCopy is a store on name, a copy of template (copyOfTemplate).
-func openDatabaseCopy(t *testing.T, admin url.URL, name, template string) *Store {
+// openTemplateCopy is a store on a copy of template under a name of the test's own,
+// dispatch_test_<random> (copyOfTemplate).
+func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
 	t.Helper()
-	store, err := Open(context.Background(), copyOfTemplate(t, admin, name, template))
+	store, err := Open(context.Background(), copyOfTemplate(t, admin, template))
 	if err != nil {
 		t.Fatalf("open the copy of %s: %v", template, err)
 	}
@@ -1513,21 +1550,11 @@ func openDatabaseCopy(t *testing.T, admin url.URL, name, template string) *Store
 	return store
 }
 
-// copyOfTemplate creates name as a copy of template's files (strategy file_copy, as
-// testdb.DatabaseOn's empty databases are), drops it when the test ends, and returns its URL.
-func copyOfTemplate(t *testing.T, admin url.URL, name, template string) string {
+// copyOfTemplate creates a copy of template's files with JIT off, drops it when the test ends,
+// and returns its URL. testdb.DatabaseOn bounds its connections and cleanup as every test's are.
+func copyOfTemplate(t *testing.T, admin url.URL, template string) string {
 	t.Helper()
-	adminExec(t, admin, "create database "+name+" template "+template+" strategy file_copy")
-	t.Cleanup(func() { adminExec(t, admin, "drop database if exists "+name+" with (force)") })
-	adminExec(t, admin, testdb.WithoutJIT(name))
-	return databaseOn(admin, name)
-}
-
-// openTemplateCopy is openDatabaseCopy of template under a name of the test's own,
-// dispatch_test_<random>.
-func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
-	t.Helper()
-	return openDatabaseCopy(t, admin, "dispatch_test_"+randomDatabaseSuffix(t), template)
+	return testdb.DatabaseOn(t, admin.String(), template, "dispatch_test")
 }
 
 // databaseOn is the server admin names with its path set to database.
@@ -1541,13 +1568,13 @@ func databaseOn(admin url.URL, database string) string {
 // failure names the statement, never the URL, which carries a credential.
 func adminExec(t testing.TB, admin url.URL, statement string) {
 	t.Helper()
-	if err := execOnAdmin(admin, statement); err != nil {
+	if err := execOnAdmin(context.Background(), admin, statement); err != nil {
 		t.Fatalf("%s: %v", statement, err)
 	}
 }
 
-func execOnAdmin(admin url.URL, statement string) error {
-	ctx := context.Background()
+// execOnAdmin runs statement on a connection of its own to admin, made and used under ctx.
+func execOnAdmin(ctx context.Context, admin url.URL, statement string) error {
 	conn, err := pgx.Connect(ctx, admin.String())
 	if err != nil {
 		return fmt.Errorf("connect to the Postgres server at %s: %w", admin.Host, err)
@@ -1555,6 +1582,24 @@ func execOnAdmin(admin url.URL, statement string) error {
 	defer conn.Close(ctx)
 	_, err = conn.Exec(ctx, statement)
 	return err
+}
+
+// dropTemplates drops each of names, the templates openMigratedTestStore built, on the server
+// admin names, each on a connection of its own made and used before deadline. TestMain gives it
+// testdb.TeardownDeadline: go test's alarm stops once m.Run returns, so a drop with no bound of its
+// own on a server that stops answering would hold the binary until cmd/go kills it ("ran too
+// long"), naming no template. It tries every name, past a failure too, and its error names each
+// template it could not drop.
+func dropTemplates(admin url.URL, names []string, deadline time.Time) error {
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	var failed []error
+	for _, name := range names {
+		if err := execOnAdmin(ctx, admin, "drop database if exists "+name+" with (force)"); err != nil {
+			failed = append(failed, fmt.Errorf("drop template database %s: %w", name, err))
+		}
+	}
+	return errors.Join(failed...)
 }
 
 // storeTestParallelism is how many of this package's tests run at once when the command line names
@@ -1570,17 +1615,22 @@ func execOnAdmin(admin url.URL, statement string) error {
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const storeTestParallelism = 8
 
-// TestMain sets the package's default -parallel, runs its tests, then drops every template the
-// package's ladder built (migratedTemplates.dropAll), and fails the run when a drop fails.
+// TestMain sets the package's default -parallel, takes its slots of the server's test connection
+// budget (testdb.MainSlots), then runs its tests. It drops every template the package's ladder
+// built by testdb.TeardownDeadline counted from the tests' start, failing the run on a drop error.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(storeTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	code := m.Run()
+	if _, ok := testdb.MainSlots(os.Getenv("DISPATCH_TEST_DATABASE_URL"), 0, 0); !ok {
+		os.Exit(1)
+	}
+	started := time.Now()
+	code := testwait.Run(m)
 	if admin, err := url.Parse(os.Getenv("DISPATCH_TEST_DATABASE_URL")); err == nil {
 		admin.Path = "/postgres"
 		// Each template the drop failed on is a line of its own.
-		if err := migratedTemplates.dropAll(*admin); err != nil {
+		if err := migratedTemplates.dropAll(*admin, testdb.TeardownDeadline(started)); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			if code == 0 {
 				code = 1
@@ -1767,6 +1817,52 @@ func TestMigrate0009DropsMalformedArtifactReferences(t *testing.T) {
 	}
 	if count != 1 {
 		t.Errorf("0009 migration record count = %d, want 1", count)
+	}
+}
+
+// The first deployment cannot know which saved file lists preceded a base move.
+func TestMigrateInvalidatesPreviouslySavedWindowFileLists(t *testing.T) {
+	t.Parallel()
+	const version = 20261222175400
+	ctx := t.Context()
+	store := openMigratedTestStore(t, version-1)
+	if _, err := store.Pool.Exec(ctx, `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ('acme/widgets', 'main', 'replacement-tip', '{}', clock_timestamp());
+		insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at) values
+			('acme/widgets', 7, 'head-7', 'stack/base', array['README.md'], '', clock_timestamp()),
+			('acme/widgets', 8, 'head-8', 'stack/base', array['README.md'], '', clock_timestamp()),
+			('acme/widgets', 9, 'head-9', 'Stack/base', array['README.md'], '', clock_timestamp()),
+			('acme/other', 7, 'head-7', 'stack/base', array['README.md'], '', clock_timestamp()),
+			('acme/widgets', 10, 'head-10', 'main', array['README.md'], '', clock_timestamp() - interval '1 second');
+		insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
+		values ('acme/widgets', 0, 'replacement-tip', 'main_push', 'github', 'replacement-tip', clock_timestamp(), clock_timestamp())`); err != nil {
+		t.Fatalf("seed saved file lists: %v", err)
+	}
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate saved file lists: %v", err)
+	}
+	var marked, saved, current int
+	if err := store.Pool.QueryRow(ctx, `
+		select
+			(select count(*) from merge_window_base_force_pushes),
+			(select count(*) from pull_request_window_files),
+			(select count(*) from merge_window_current_file_lists)`).Scan(&marked, &saved, &current); err != nil {
+		t.Fatal(err)
+	}
+	if marked != 4 || saved != 5 || current != 0 {
+		t.Fatalf("after migrating a repository with a recorded default-branch push: %d marked bases, %d saved lists, %d current; want 4, 5, 0", marked, saved, current)
+	}
+	if _, err := store.Pool.Exec(ctx, `
+		update pull_request_window_files set read_at = clock_timestamp()
+		where repo = 'acme/widgets' and number = 7`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Pool.QueryRow(ctx, `select count(*) from merge_window_current_file_lists`).Scan(&current); err != nil {
+		t.Fatal(err)
+	}
+	if current != 1 {
+		t.Fatalf("after one fresh listing: %d current lists, want 1", current)
 	}
 }
 
@@ -2016,9 +2112,9 @@ func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 				}
 				return
 			}
-			var refusal *pgconn.PgError
-			if !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != "asks_approval_kind_check" {
-				t.Fatalf("insert error = %v, want SQLSTATE 23514 naming asks_approval_kind_check", err)
+			state := ReadSQLState(err)
+			if !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "asks_approval_kind_check" {
+				t.Fatalf("insert error = %v, want SQLSTATE %s naming asks_approval_kind_check", err, pgerrcode.CheckViolation)
 			}
 		})
 	}
@@ -2389,5 +2485,223 @@ func TestMigrateLegionCurrentHoldsTheNewestRowOfEachFieldAlreadyStoredAndKeepsIt
 	kept := []string{`INFRA-1/claim.planner=null@2`, `INFRA-1/phase="reviewing"@4`, `INFRA-2/phase=null@3`}
 	if got := current(); !slices.Equal(got, kept) {
 		t.Fatalf("legion_current after two more rows = %v, want %v", got, kept)
+	}
+}
+
+// legionCurrentChangedAtVersion is 20261222194300_legion_current_changed_at, which gives
+// legion_current and legion_observations changed_at and replaces the trigger's function so every
+// insert after it keeps it. 20261222194310_legion_current_changed_at_fill, after it, fills the rows
+// legion_current held before it.
+const legionCurrentChangedAtVersion = 20261222194300
+
+// The two migrations' files, which a test reads from migrations/ so it runs what ships.
+const (
+	legionCurrentChangedAtFile     = "20261222194300_legion_current_changed_at.up.sql"
+	legionCurrentChangedAtFillFile = "20261222194310_legion_current_changed_at_fill.up.sql"
+)
+
+// TestMigrateLegionCurrentChangedAtIsTheNewestChangeOfEachField: a database that held
+// observations before 20261222194300, a history the intake could write (no row repeats the value
+// before it: legion's recordObservations and recordEvents write a row only where the value moved),
+// reads after the fill (20261222194310) each field's newest row's moment, its newest change or its
+// first sight; and every insert after it moves changed_at only where the value moves or the field
+// is first seen: a first row takes its moment, a moved value takes its row's moment, a repeated
+// value keeps the moment it began at, a row older than the one held moves nothing, a statement that
+// moves a field and back takes the moment it came back, and a state event's row takes the
+// message's `at` it carries.
+func TestMigrateLegionCurrentChangedAtIsTheNewestChangeOfEachField(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, legionCurrentChangedAtVersion-1)
+	hour := func(hours int) time.Time { return time.Date(2026, 12, 21, hours, 0, 0, 0, time.UTC) }
+	observe := func(issue, field, value string, at time.Time) {
+		t.Helper()
+		if _, err := store.Pool.Exec(ctx, `
+			insert into legion_observations (project, issue_key, field, value, observed_at)
+			values ('INFRA', $1, $2, $3::jsonb, $4)
+		`, issue, field, value, at); err != nil {
+			t.Fatalf("record %s's %s at %s: %v", issue, field, at, err)
+		}
+	}
+	if _, err := store.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('INFRA', 'Infra', 'alice@d.example')`); err != nil {
+		t.Fatalf("seed the project: %v", err)
+	}
+	// INFRA-1's phase moved twice, the newest at hour 3; its slot was observed once; its claim went
+	// to `null` and back, so it began again at hour 4; INFRA-2's phase moved once, at hour 5. The
+	// rows are inserted out of order, so legion_current holds each field's newest by its moment.
+	observe("INFRA-1", "phase", `"implementing"`, hour(3))
+	observe("INFRA-1", "phase", `"planning"`, hour(1))
+	observe("INFRA-1", "phase", `"design"`, hour(2))
+	observe("INFRA-1", "slot", `0`, hour(1))
+	observe("INFRA-1", "claim.planner", `"working"`, hour(1))
+	observe("INFRA-1", "claim.planner", `null`, hour(2))
+	observe("INFRA-1", "claim.planner", `"working"`, hour(4))
+	observe("INFRA-2", "phase", `"testing"`, hour(1))
+	observe("INFRA-2", "phase", `"reviewing"`, hour(5))
+
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate through legion_current's changed_at and its fill: %v", err)
+	}
+	current := func() []string {
+		t.Helper()
+		rows, err := store.Pool.Query(ctx, `
+			select issue_key || '/' || field || '=' || value::text
+				|| '@' || extract(hour from observed_at at time zone 'UTC')
+				|| ' changed ' || coalesce(extract(hour from changed_at at time zone 'UTC')::text, 'null')
+			from legion_current where project = 'INFRA' order by issue_key, field
+		`)
+		if err != nil {
+			t.Fatalf("read legion_current: %v", err)
+		}
+		listed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read legion_current: %v", err)
+		}
+		return listed
+	}
+	filled := []string{
+		`INFRA-1/claim.planner="working"@4 changed 4`,
+		`INFRA-1/phase="implementing"@3 changed 3`,
+		`INFRA-1/slot=0@1 changed 1`,
+		`INFRA-2/phase="reviewing"@5 changed 5`,
+	}
+	if got := current(); !slices.Equal(got, filled) {
+		t.Fatalf("legion_current after the migration = %v, want the newest change of each field the history holds, %v", got, filled)
+	}
+
+	// Each statement below is the trigger's: a moved value, a repeated one, an older row, a new
+	// field, and one statement that moves a field and back.
+	observe("INFRA-1", "phase", `"testing"`, hour(6))
+	observe("INFRA-1", "slot", `0`, hour(6))
+	observe("INFRA-2", "phase", `"accepting"`, hour(0))
+	observe("INFRA-3", "phase", `"queued"`, hour(6))
+	if _, err := store.Pool.Exec(ctx, `
+		insert into legion_observations (project, issue_key, field, value, observed_at)
+		values ('INFRA', 'INFRA-1', 'claim.planner', 'null'::jsonb, $1), ('INFRA', 'INFRA-1', 'claim.planner', '"working"'::jsonb, $2)
+	`, hour(7), hour(8)); err != nil {
+		t.Fatalf("record INFRA-1's claim leaving and coming back in one statement: %v", err)
+	}
+	kept := []string{
+		`INFRA-1/claim.planner="working"@8 changed 8`,
+		`INFRA-1/phase="testing"@6 changed 6`,
+		`INFRA-1/slot=0@6 changed 1`,
+		`INFRA-2/phase="reviewing"@5 changed 5`,
+		`INFRA-3/phase="queued"@6 changed 6`,
+	}
+	if got := current(); !slices.Equal(got, kept) {
+		t.Fatalf("legion_current after five more statements = %v, want %v", got, kept)
+	}
+
+	// A state event's row, as the intake writes it (legion's recordEvents): the message's `at` in
+	// changed_at, and observed_at 1 µs after the held row, since the daemon's `at`, hour 4, is
+	// before the moment of the row legion_current holds, hour 5. The field changed at the message's
+	// `at`, which is the moment the trigger keeps; the row's order is its observed_at.
+	if _, err := store.Pool.Exec(ctx, `
+		insert into legion_observations (project, issue_key, field, value, observed_at, changed_at)
+		values ('INFRA', 'INFRA-2', 'phase', '"accepting"'::jsonb, $1, $2)
+	`, hour(5).Add(time.Microsecond), hour(4)); err != nil {
+		t.Fatalf("record INFRA-2's state event at hour 4: %v", err)
+	}
+	var observedAt, changedAt time.Time
+	if err := store.Pool.QueryRow(ctx, `
+		select observed_at, changed_at from legion_current where project = 'INFRA' and issue_key = 'INFRA-2' and field = 'phase'
+	`).Scan(&observedAt, &changedAt); err != nil {
+		t.Fatalf("read INFRA-2's phase row: %v", err)
+	}
+	if !observedAt.Equal(hour(5).Add(time.Microsecond)) || !changedAt.Equal(hour(4)) {
+		t.Fatalf("INFRA-2's phase after a state event at hour 4 observed at %s and changed at %s, want observed 1 µs after hour 5 and changed at the event's hour 4", observedAt, changedAt)
+	}
+}
+
+// TestTheChangedAtFillHoldsOffNoReadOfLegionCurrent: while the fill (20261222194310) runs in its
+// transaction, after its schema migration (20261222194300) committed in a transaction of its own,
+// a read of legion_current under a 100 ms statement_timeout answers, the rows as they stood before
+// the fill; and once the fill commits, each row holds its observed_at as its changed_at, the field
+// that moved and the field seen once alike. Control: the two files' statements in one transaction,
+// as the one migration they replace ran them, hold the read past its timeout, behind the schema
+// migration's ACCESS EXCLUSIVE locks. Each runs the files migrations/ holds.
+func TestTheChangedAtFillHoldsOffNoReadOfLegionCurrent(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		open    []string
+		blocked bool
+	}{
+		{"the fill in its own transaction", []string{legionCurrentChangedAtFillFile}, false},
+		{"control: the schema migration and the fill in one transaction", []string{legionCurrentChangedAtFile, legionCurrentChangedAtFillFile}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			store := openMigratedTestStore(t, legionCurrentChangedAtVersion-1)
+			hour := func(hours int) time.Time { return time.Date(2026, 12, 21, hours, 0, 0, 0, time.UTC) }
+			if _, err := store.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('INFRA', 'Infra', 'alice@d.example')`); err != nil {
+				t.Fatalf("seed the project: %v", err)
+			}
+			// The history the intake wrote before the schema migration: INFRA-1's phase moved at
+			// hour 2, and INFRA-2's was observed once.
+			for _, seeded := range []struct {
+				issue, value string
+				at           time.Time
+			}{{"INFRA-1", `"planning"`, hour(1)}, {"INFRA-1", `"implementing"`, hour(2)}, {"INFRA-2", `"testing"`, hour(1)}} {
+				if _, err := store.Pool.Exec(ctx, `
+					insert into legion_observations (project, issue_key, field, value, observed_at)
+					values ('INFRA', $1, 'phase', $2::jsonb, $3)
+				`, seeded.issue, seeded.value, seeded.at); err != nil {
+					t.Fatalf("record %s's phase at %s: %v", seeded.issue, seeded.at, err)
+				}
+			}
+			if !row.blocked {
+				applyMigrationFile(t, store, legionCurrentChangedAtFile)
+			}
+
+			tx, err := store.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the migrations' transaction: %v", err)
+			}
+			defer tx.Rollback(ctx)
+			for _, name := range row.open {
+				statements, err := migrationFiles.ReadFile("migrations/" + name)
+				if err != nil {
+					t.Fatalf("read %s: %v", name, err)
+				}
+				if _, err := tx.Exec(ctx, string(statements)); err != nil {
+					t.Fatalf("run %s in the open transaction: %v", name, err)
+				}
+			}
+
+			read, err := store.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the read: %v", err)
+			}
+			defer read.Rollback(ctx)
+			if _, err := read.Exec(ctx, `set local statement_timeout = 100`); err != nil {
+				t.Fatalf("bound the read: %v", err)
+			}
+			var rows int
+			err = read.QueryRow(ctx, `select count(*) from legion_current where project = 'INFRA'`).Scan(&rows)
+			var pgErr *pgconn.PgError
+			switch {
+			case row.blocked && (!errors.As(err, &pgErr) || pgErr.Code != pgerrcode.QueryCanceled):
+				t.Fatalf("the read beside the open transaction answered %d rows, %v, want it held past its 100 ms timeout", rows, err)
+			case row.blocked:
+				return
+			case err != nil || rows != 2:
+				t.Fatalf("the read beside the open fill answered %d rows, %v, want both rows within 100 ms", rows, err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatalf("commit the fill: %v", err)
+			}
+			var first, second *time.Time
+			if err := store.Pool.QueryRow(ctx, `
+				select (select changed_at from legion_current where project = 'INFRA' and issue_key = 'INFRA-1' and field = 'phase'),
+					(select changed_at from legion_current where project = 'INFRA' and issue_key = 'INFRA-2' and field = 'phase')
+			`).Scan(&first, &second); err != nil {
+				t.Fatalf("read the filled rows: %v", err)
+			}
+			if first == nil || !first.Equal(hour(2)) || second == nil || !second.Equal(hour(1)) {
+				t.Fatalf("after the fill INFRA-1 changed at %v and INFRA-2 at %v, want hour 2 and hour 1, each row's observed_at", first, second)
+			}
+		})
 	}
 }

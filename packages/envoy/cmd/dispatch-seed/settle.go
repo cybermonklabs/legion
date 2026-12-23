@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -25,14 +26,15 @@ import (
 // A server that drained owed work would rewrite the seeded rows: its boot's document_search fill
 // (store.FillDocumentSearch) would rewrite every document's document_search row and so queue
 // every document for the search table again, RunBlockIndexReconciliation would reindex every
-// document, RunTaskProgressReconciliation would count every issue again,
-// RunReferenceExcerptReconciliation would rewrite every mention's excerpt and
+// document, RunTaskProgressReconciliation would read the spec of every issue left owed its task
+// count, RunReferenceExcerptReconciliation would rewrite every mention's excerpt and
 // RunSearchItemsWorker would write the search table's row of every item. A before-and-after
-// measurement taken across that churn would be two readings of two data sets. And a server whose
-// boot found an asks or ask_followers row naming no node would state every such row on its ask's
-// node before it served (checkNoAsksOwed), and one whose boot found a closed issue holding an open
-// ask, or an open issue holding a withdrawn one, would withdraw or restore those asks, or log the
-// issue and leave it, before it served (checkNoIssueAsksOwed). And a server whose keyword fill
+// measurement taken across that churn would be two readings of two data sets. And a release step
+// (envoy-dispatch migrate, or a step-off boot) that found an asks or ask_followers row naming no
+// node would state every such row on its ask's node before the server served (checkNoAsksOwed),
+// and a server's ask repair (api.RunIssueAskRepair) that found a closed issue holding an open ask,
+// or an open issue holding a withdrawn one, would withdraw or restore those asks, or log the issue
+// and leave it, while the server served (checkNoIssueAsksOwed). And a server whose keyword fill
 // found its cursor before the newest event would write the keyword table over the seeded log from
 // its boot (checkKeywordFillCaughtUp); settleKeywordFill, the step before this one, leaves the
 // cursor at the newest event.
@@ -50,12 +52,19 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	// truncate added here would only duplicate that drain.
 	//
 	// The document_search fill runs before the search table's drain: each row it rewrites queues
-	// its document in search_items_queue, which the drain empties.
+	// its document in search_items_queue, which the drain empties. Both are the server's own store
+	// passes, run over the database's form (seedRun.form): a database seeded with --no-migrate
+	// holds the previous release's schema, which has no version form table.
 	if err := r.settleDocumentSearchFill(ctx); err != nil {
 		return err
 	}
 	if r.searchItems {
 		if err := r.settleSearchItems(ctx); err != nil {
+			return err
+		}
+	}
+	if r.taskProgressOwed {
+		if err := r.settleTaskProgressOwed(ctx); err != nil {
 			return err
 		}
 	}
@@ -87,9 +96,11 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 // then read a database the server was still writing. It is a step of its own, after every step
 // that writes an event and before the settle step's checks, so that settleOwedWork's check
 // (checkKeywordFillCaughtUp) refuses a cursor it finds behind rather than fill it again.
+// The fill uses seedRun.form, including when --no-migrate leaves the database without the version
+// form's table.
 func (r *seedRun) settleKeywordFill(ctx context.Context) error {
 	started := time.Now()
-	if err := textversions.FillToHorizonUnpaced(ctx, r.database, events.NewHorizon(r.database.Pool)); err != nil {
+	if err := textversions.FillToHorizonUnpaced(ctx, r.database, events.NewHorizon(r.database.Pool), r.form); err != nil {
 		return fmt.Errorf("run the keyword fill: %w", err)
 	}
 	cursor, newest, err := r.keywordFillStanding(ctx)
@@ -156,18 +167,18 @@ func (r *seedRun) checkNoAsksOwed(ctx context.Context) error {
 // checkNoIssueAsksOwed refuses a data set holding an issue whose asks a server's repair would
 // withdraw or restore, asked with the repair's own probe (api.IssueAsksOwed) rather than with a
 // copy of its predicates: a closed issue holding an open ask, or an open issue holding a withdrawn
-// one. A server's boot runs api.RepairIssueAsks over every such issue before it serves, and the
-// seed writes no issue.closed event, so the boot would log each closed one ("dispatch: leave the
+// one. A serving process's ask repair (api.RunIssueAskRepair) runs over every such issue, and the
+// seed writes no issue.closed event, so the repair would log each closed one ("dispatch: leave the
 // asks of a closed issue with no issue.closed event as they are") and leave it. planAsks writes no
 // ask of the one kind or the other, so a writer of the seed that left one fails here, by the
-// probe's name, rather than in a server's boot.
+// probe's name, rather than in a server's repair.
 func (r *seedRun) checkNoIssueAsksOwed(ctx context.Context) error {
 	closedWithOpen, openWithWithdrawn, err := api.IssueAsksOwed(ctx, r.database)
 	if err != nil {
 		return fmt.Errorf("ask api.IssueAsksOwed whether the seed left an issue whose asks a repair would withdraw or restore: %w", err)
 	}
 	if closedWithOpen > 0 || openWithWithdrawn > 0 {
-		return fmt.Errorf("the seed left asks a server's repair would act on: api.IssueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask, so a server's boot would run api.RepairIssueAsks over them before it served",
+		return fmt.Errorf("the seed left asks a server's repair would act on: api.IssueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask, so a server's ask repair (api.RunIssueAskRepair) would act on them while it served",
 			closedWithOpen, openWithWithdrawn)
 	}
 	return nil
@@ -182,10 +193,11 @@ func (r *seedRun) checkNoIssueAsksOwed(ctx context.Context) error {
 // an equal number. Each of those writes fires 20261201082432's trigger, which queues the document
 // for the search table (settleSearchItems drains it), and 20261101182522's, which queues its
 // terms for the related-terms refresh (buildTermStatistics empties it). A server whose boot found
-// the record not done would make those writes, and fill those queues, itself.
+// the record not done would make those writes, and fill those queues, itself. The fill runs over
+// the database's form (seedRun.form).
 func (r *seedRun) settleDocumentSearchFill(ctx context.Context) error {
 	started := time.Now()
-	written, err := r.database.FillDocumentSearch(ctx)
+	written, err := r.database.FillDocumentSearch(ctx, r.form)
 	if err != nil {
 		return fmt.Errorf("run the document_search fill: %w", err)
 	}
@@ -200,7 +212,7 @@ func (r *seedRun) settleDocumentSearchFill(ctx context.Context) error {
 // row of every searchable item, as the server's batch reads and writes it, and a server started
 // on the seeded database finds the queue empty. Its fill finds nothing either: the migration that
 // made the fill's record ran on the empty database, which holds no searchable item, and recorded
-// the fill done (20261201082431).
+// the fill done (20261201082431). The drain runs over the database's form (seedRun.form).
 func (r *seedRun) settleSearchItems(ctx context.Context) error {
 	var total int
 	if err := r.database.Pool.QueryRow(ctx, searchItemsOwed).Scan(&total); err != nil {
@@ -208,7 +220,7 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 	}
 	started := time.Now()
 	for done := 0; ; {
-		taken, err := r.database.DrainSearchItemsQueue(ctx)
+		taken, err := r.database.DrainSearchItemsQueue(ctx, r.form)
 		if err != nil {
 			return fmt.Errorf("drain the search items queue after %d of its %d rows: %w", done, total, err)
 		}
@@ -219,6 +231,27 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 			return nil
 		}
 	}
+}
+
+// taskProgressOwedSettled deletes every row of task_progress_owed whose issue's count is current
+// (docs.TaskProgressDrift), or whose issue is gone: the issue inserts' trigger (20261222175308) owes
+// each issue the seed writes, since its spec comes in a later transaction, and the spec's writer then
+// records the count and its stamp, which leaves the issue owed and its count current. A server's
+// loop would read each such issue's spec once and delete its rows, however many owe it. A row whose
+// issue is still drift stays, for checkNoOwedWork to refuse.
+const taskProgressOwedSettled = `
+	delete from task_progress_owed o
+	where not exists (select 1 from issues i where i.key = o.issue_key and ` + docs.TaskProgressDrift + `)`
+
+// settleTaskProgressOwed runs taskProgressOwedSettled and reports how many rows it deleted.
+func (r *seedRun) settleTaskProgressOwed(ctx context.Context) error {
+	started := time.Now()
+	tag, err := r.database.Pool.Exec(ctx, taskProgressOwedSettled)
+	if err != nil {
+		return fmt.Errorf("settle the issues owed their task count: %w", err)
+	}
+	fmt.Fprintf(r.out, "  task progress owed rows settled %d in %s\n", tag.RowsAffected(), time.Since(started).Round(time.Millisecond))
+	return nil
 }
 
 // owedWorkCounts is five of the counts that must all be zero for the data set to be settled: the
@@ -296,12 +329,18 @@ const staleExcerptCountsBeforeFreshness = `
 // is not there fails whole.
 const searchItemsOwed = `select count(*) from search_items_queue`
 
+// taskProgressOwedIssues is the issues owed their task count, each of which a server's loop
+// would count (docs.Service.RunTaskProgressReconciliation) however many rows owe it, a statement
+// of its own for the same reason as searchItemsOwed (seedRun.taskProgressOwed).
+const taskProgressOwedIssues = `select count(distinct issue_key) from task_progress_owed`
+
 // checkNoOwedWork holds the database to the counts of owedWorkCounts, to staleExcerptCounts or,
 // where the run found no reference_excerpt_freshness (seedRun.excerptFreshness),
-// staleExcerptCountsBeforeFreshness, and to searchItemsOwed where the run found the search table's
-// queue (seedRun.searchItems).
+// staleExcerptCountsBeforeFreshness, to searchItemsOwed where the run found the search table's
+// queue (seedRun.searchItems), and to taskProgressOwedIssues where it found task_progress_owed
+// (seedRun.taskProgressOwed).
 func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
-	var blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search int
+	var blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search, tasks int
 	if err := r.database.Pool.QueryRow(ctx, owedWorkCounts).Scan(&blocks, &grammar, &items, &excerpts, &docSearchFill); err != nil {
 		return fmt.Errorf("count the owed work: %w", err)
 	}
@@ -317,9 +356,14 @@ func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
 			return fmt.Errorf("count the items owed a search table row: %w", err)
 		}
 	}
-	if blocks|grammar|items|excerpts|docSearchFill|stale|staleDocuments|search != 0 {
-		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d document_search fills not finished, %d mentions holding an excerpt older than their document's latest version that would be owed again, %d documents holding a mention whose excerpt freshness is behind their latest version and %d items owed a search table row",
-			blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search)
+	if r.taskProgressOwed {
+		if err := r.database.Pool.QueryRow(ctx, taskProgressOwedIssues).Scan(&tasks); err != nil {
+			return fmt.Errorf("count the issues owed their task count: %w", err)
+		}
+	}
+	if blocks|grammar|items|excerpts|docSearchFill|stale|staleDocuments|search|tasks != 0 {
+		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d document_search fills not finished, %d mentions holding an excerpt older than their document's latest version that would be owed again, %d documents holding a mention whose excerpt freshness is behind their latest version, %d items owed a search table row and %d issues owed their task count",
+			blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search, tasks)
 	}
 	return nil
 }

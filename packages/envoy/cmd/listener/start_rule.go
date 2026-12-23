@@ -570,21 +570,14 @@ type storeTry struct {
 	before, after error
 }
 
-// startCredentialRefused reports whether err, the error a try of the main connect ended with
-// (connectListenerBus), is the server refusing the listener's credential at that try, which ends
-// the start (connectListener): the connect's last try refused (bus.FinalTryRefused), or an edge
-// listener's read of the stream at that try ending on a connection whose last error is the
-// refusal, which the read's error wraps beside the read's own (edgeStreamPresent,
-// edgeStreamReadFailed). Both read err along the connect's last try's chain (bus.FinalTryChain),
-// so a refusal an earlier try met, which a start that waited it out names after its last try's
-// error (bus.WithCredentialWait), is not one, and that last error picks the class; a credential
-// wait that ended on a refusal of the dial or of the read is one.
+// Only the last attempt decides whether the server still refuses the credential.
+// A dial refused earlier in the wait must not mask the final stream-read error.
 func startCredentialRefused(err error) bool {
 	if bus.FinalTryRefused(err) {
 		return true
 	}
 	for err := range bus.FinalTryChain(err) {
-		if read, ok := err.(edgeStreamReadFailed); ok {
+		if read, ok := err.(streamReadFailed); ok {
 			return bus.AuthorizationRefused(read.err)
 		}
 	}

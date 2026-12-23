@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const sharedReviewLiveIssue = "REVIEW-1"
@@ -96,8 +97,9 @@ func sharedReviewAgent(opts *sandbox.Options) {
 // pod from sessions recorded elsewhere (resumeDirectoryInPod), and the unsupported route runs once
 // in a second issue pod (unsupportedResumeDirectory). The driver's final wait is essential: a
 // shim cannot start its agent without the still-live worker stream acknowledging its hello.
+//
+//nolint:paralleltest // fixtureenv.Live restores the operator's explicit live-proof inputs.
 func TestSharedReviewerInKindLive(t *testing.T) {
-	// Not parallel: fixtureenv.Live restores the operator's explicit live-proof inputs.
 	fixtureenv.Live(t)
 	env := map[string]string{}
 	for _, name := range []string{"LEGION_E2E_KUBECONFIG", "LEGION_E2E_KUBE_CONTEXT", "LEGION_E2E_IMAGE", "LEGION_E2E_STREAM_HOST", "LEGION_E2E_WORK",
@@ -273,8 +275,8 @@ func (l *liveRoots) resumeDirectoryInPod(dir string, pod *corev1.Pod, prev runti
 // configured image, on a worker stream of its own, and starts the architect and a stand-in
 // reviewer there, so the template records that maker. The pod is below this daemon's floor too,
 // which only a supervisor's sweep reads, and the driver runs none.
-// The stage uses the issue's own branch and no merged heads: lacking task-branch adoption
-// and merged-head handling therefore holds no launch (taskBranchWaitsForItsPod, mergedHeadsDrift).
+// The stage uses the issue's own branch and no merged heads, so merged-head handling holds no
+// launch (mergedHeadsDrift).
 // Then the daemon restarts as a later release configured on another worker image would: the
 // maker and its stream end, so the pod's launchers and shims dial again, and a resumer runtime,
 // with the daemon's own contracts (sandboxContracts) and the same image under another reference
@@ -292,6 +294,9 @@ func (l *liveRoots) unsupportedResumeDirectory(cfg config.Config, log *slog.Logg
 	issue := sharedReviewUnsupportedIssue
 	entry := api.DaemonAPITaskBranchAdoption()
 	maker := entry - 1
+	if maker < 1 {
+		t.Fatalf("the task-branch-adoption entry is %d: no contract stands one below it", entry)
+	}
 	listening, endListener := context.WithCancel(l.ctx)
 	defer endListener()
 	makerStream, makerStreamEnded := l.listen(listening, cfg, log, "tcp://"+cfg.Bind+":0")
@@ -319,7 +324,7 @@ func (l *liveRoots) unsupportedResumeDirectory(cfg config.Config, log *slog.Logg
 	address := makerStream.Addr()
 	endMaker()
 	endListener()
-	<-makerStreamEnded
+	testwait.Receive(t, "the maker's stream to end", makerStreamEnded)
 	resuming, endResumer := context.WithCancel(l.ctx)
 	defer endResumer()
 	resumerStream, _ := l.listen(resuming, cfg, log, address)

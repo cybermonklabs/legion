@@ -1,7 +1,9 @@
 // Package pgmigrate holds what Envoy's two PostgreSQL migration runners share:
 // Dispatch's (internal/dispatch/store) and the secrets broker's (internal/cipher/store).
 // Both record applied migrations by version and file identity, apply every pending version
-// in numeric order, and bound the waits for locks that can hold up reads and writes.
+// in numeric order, and bound the waits for locks that can hold up reads and writes. Dispatch's
+// starts a database that records no version from its set's baseline instead, as Baselines below
+// says.
 //
 // # Loading a migration set
 //
@@ -34,6 +36,35 @@
 // rebuilt. Symlinks, .git and names that Go's embed rules exclude never reach the loader;
 // the stores check those separately with pgmigratetest.CheckEmbedsEveryFile.
 //
+// # Baselines
+//
+// A baseline is a file of a set whose first line is -- pgmigrate:baseline: it holds the schema and
+// rows a prefix of the set builds, for a database whose version table records no version. Its
+// next two lines name the commit of main whose files it was cut from (-- pgmigrate:from) and the
+// release its proof migrates first (-- pgmigrate:release), and each -- pgmigrate:covers line after
+// them names one file it covers, in version order, with the identity and applied text a runner
+// records of that file ([CoveredRecord]). The files it covers stay in the set, unchanged: it names
+// them, never a range of versions, so a file merged later with a lower version stays an ordinary
+// file it does not cover. [Load] refuses a header out of that form, any of its directives on
+// another line of any file, a covered file the set lacks or whose file refuses its pinned identity
+// or applied text, a covered version at or above the baseline's own, and a newer baseline that does
+// not cover each file an older one covers with the same pinned record. All are directive lines, so
+// the statement rule (below) holds them byte for byte once the baseline lands.
+//
+// [PlanRun] decides a run over the versions it selects: those through a target, exactly the
+// versions a caller lists, or every version but those a serving start defers (dispatch's
+// Store.MigrateForServing). Where the version table records no version, the newest baseline the run
+// selects with every version it records runs: its statements, the record of each file it covers,
+// each older baseline and its own, in one transaction ([Locking.ExecBaseline], [RecordBaseline]),
+// then each selected file it does not cover in version order. Every other table never runs a
+// baseline's statements: it applies each selected file it lacks, as before, and records each
+// selected baseline once every file the baseline covers is recorded. The version table decides,
+// never a look at the schema, so a table that records only a version a later release wrote runs no
+// baseline. Dispatch's runner reads the table again under its advisory lock before it runs a
+// baseline, and, once the baseline's transaction commits, vacuums each table it rewrote under that
+// lock ([Locking.RetryTableLockTimeouts], dispatch's store.applyPending). [Exec] refuses a
+// baseline, so the broker's runner, which plans none, applies none.
+//
 // # Recording versions and identities
 //
 // Dispatch records each applied version in schema_migrations; the broker uses
@@ -42,7 +73,23 @@
 // An [Identity] consists of the file name without its directory and the SHA-256 of its
 // whole text in lower-case hex. [Migration.RecordedIdentity] uses the file's own identity
 // if it has no replaces lines; otherwise it uses the first line's identity, the version's
-// first file. The applied checksum is still that of the file that actually ran.
+// first file. The applied checksum is that of the file that ran ([Migration.AppliedChecksum]),
+// but where its store names an earlier text of the version whose statements the file's are. A
+// baseline's covered rows hold the values it pins, which mean what an ordinary run's rows mean.
+//
+// A comment edit of a shipped file changes no statement, so a database that applied the edit
+// holds what one that applied the earlier text holds. A release before the edit cannot name the
+// edit's text, so it would refuse a database the edit's runner created from empty, as a rolling
+// update, a rollback and the two-build checks need it to boot on, if that runner recorded the
+// edit's own text. So each store's runner records, for its embedded set, the earlier text its
+// [EarlierTexts] names ([RecordEarlierTexts], [Migration.AppliedAs]), a text the file's replaces
+// lines name, and every release whose file is that text, or names it, accepts the row. A runner
+// holds only the checksums its replaces lines name, not those texts, so the store says which text
+// has the file's statements. Dispatch's pre-merge check refuses an edit of a landed migration that
+// changes a statement (StatementRule, below), so its runner records each edited file's first text,
+// but for the few files edited in a statement before that rule, which it lists with the earliest
+// text of their chain whose statements they hold. The broker's check keeps the replaces rule
+// alone, so its runner records a file's own text but where it lists an earlier one.
 //
 // Under the runner's advisory lock, the runner creates the version table if missing.
 // [EnsureIdentityColumns] reads the existing columns before adding any missing ones in
@@ -241,6 +288,11 @@
 // transactions or attempts. The concurrent operations do not block plain reads or writes on
 // the table, but can make vacuum, ANALYZE, other builds and DDL wait.
 //
+// [Locking.ExecNonTransactionalWaiting] keeps this bound for leftover drops, but runs the
+// optional CREATE without lock_timeout and reports its holders while it waits.
+// It is for a build that does not gate serving: keeping it alive avoids starting over with
+// a different set of older snapshots.
+//
 // Before the transactional statements, [Exec] first takes SHARE UPDATE EXCLUSIVE on each
 // eligible existing table that the migration may lock against autovacuum. The runner orders
 // the tables, including partitions, and takes each lock under [FirstLockTimeout], then restores
@@ -341,6 +393,7 @@
 // pgx's DeallocateAll then clears the local statement
 // cache to avoid SQLSTATE 26000 on the next query. This prevents a migration's session SET, such
 // as a statement_timeout override, from affecting later pool callers. A connection whose reset
-// fails is closed instead of reused. Dispatch's non-transactional path closes its owned
-// connection without returning it to the pool, so that path needs no session reset.
+// fails is closed instead of reused. Dispatch's path that applies a non-transactional migration
+// closes its owned connection without returning it to the pool, so that path needs no session
+// reset; Dispatch's vacuum after a baseline gives its connection back through this reset.
 package pgmigrate

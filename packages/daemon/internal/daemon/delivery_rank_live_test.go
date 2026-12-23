@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -56,8 +58,9 @@ type rankStep struct {
 }
 
 // TestDeliveryRankLive runs each selected step with a fresh line, and stops at the first failure.
+//
+//nolint:paralleltest // it is a live proof on the one NATS server LEGION_E2E_NATS_URL names, and each selected step owns its daemons until that step's cleanup completes.
 func TestDeliveryRankLive(t *testing.T) {
-	// Not parallel: it is a live proof on the one NATS server LEGION_E2E_NATS_URL names, and each selected step owns its daemons until that step's cleanup completes.
 	broker := os.Getenv(liveNATSURLEnv)
 	if broker == "" {
 		t.Skip("scripts/e2e/delivery-rank.sh starts the proof's broker")
@@ -100,6 +103,7 @@ func TestDeliveryRankLive(t *testing.T) {
 		{"c-rank-readers-tie", false, false, (*deliveryRankProof).readersTie},
 		{"c-rank-readers-edit", false, true, (*deliveryRankProof).readersEdit},
 		{"c-rank-readers-chain", false, false, (*deliveryRankProof).readersChain},
+		{"c-rank-readers-bot", false, false, (*deliveryRankProof).readersBot},
 		// c-clients: the Codex plugin's dispatch tool and a session's own dispatch command read the rank as Dispatch answers it.
 		{"c-clients", false, false, (*deliveryRankProof).clients},
 		// c-rank-source: exact dependency explanations, private done boundaries and stored stack lending.
@@ -164,7 +168,7 @@ func TestDeliveryRankLive(t *testing.T) {
 	}
 	if slices.ContainsFunc(steps, func(s rankStep) bool { return s.cli }) {
 		p.legion = filepath.Join(t.TempDir(), "legion")
-		rankRun(t, filepath.Join(root, "packages/daemon"), "env", "GOFLAGS=", "go", "build", "-p=1", "-o", p.legion, "./cmd/legion")
+		rankGo(t, filepath.Join(root, "packages/daemon"), []string{"GOFLAGS="}, "build", "-p=1", "-o", p.legion, "./cmd/legion")
 	}
 	if slices.ContainsFunc(steps, func(s rankStep) bool { return s.base }) {
 		p.buildBase()
@@ -232,6 +236,7 @@ func (b *rankBoardRig) projectOn(server *scratchDispatch, letter string, cap int
 	p0Bound := 1
 	cfg.AdmissionP0Bound = &p0Bound
 	cfg.EnvoyURL = "http://" + testport.Refused(t)
+	cfg.StateTokenFile = writeSecret(t, "state-token", "rank-state-"+randomSuffix(t)+randomSuffix(t))
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(server.token+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +256,7 @@ func (r *rankProject) useDatabase(dsn string) {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	pool := store.NewPool(raw)
+	pool := testpg.ForProject(raw).(*store.Pool)
 	r.t.Cleanup(pool.Close)
 	r.cfg.PostgresDSN, r.pool = dsn, pool
 }
@@ -491,7 +496,7 @@ func (r *rankProject) seedTree(issue scratchIssue, at phase.Phase) {
 	if at == phase.Admitted {
 		r.approve(issue.PrimaryArtifactID)
 	}
-	st, err := store.Open(t.Context(), r.cfg.PostgresDSN)
+	st, err := testpg.OpenStore(t.Context(), r.cfg.PostgresDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -718,7 +723,7 @@ func (p *deliveryRankProof) cliLineOf(legion string, r *rankProject, setting rec
 func (p *deliveryRankProof) orderHolders() {
 	board := p.board()
 	r := board.project("A", 2)
-	proxy := newRankProxy(p.t, board.server.base, nil)
+	proxy := board.dispatchProxy(nil)
 	r.cfg.DispatchURL = proxy.url
 	r.boot()
 	h := r.putHolder("H: prerequisite holding a slot")

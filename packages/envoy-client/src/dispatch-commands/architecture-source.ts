@@ -12,9 +12,6 @@ function sourceLine(source: ArchitectureSource): string {
   return `${source.repo}@${source.branch}: ${commit}, ${components}${error}`;
 }
 
-/** `dispatch architecture-source`: add, list or remove the repositories whose
- *  `.dispatch/architecture/` files make a project's component model. An add imports nothing:
- *  the server's schedule, or `dispatch architecture-sync`, does. */
 export async function architectureSourceCommand(
   context: CommandContext
 ): Promise<DispatchToolResult> {

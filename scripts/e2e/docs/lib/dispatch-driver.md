@@ -18,6 +18,7 @@ A dirty checkout or mismatched driver hash is refused unless `allow_dirty` is no
 It derives the driver's error prefix from `PATH` and passes it explicitly to `dispatch_driver_refuse PREFIX MESSAGE...`, which prints it and exits `2`.
 
 `dispatch_driver_isolate_work` sets `work` to `$out/work` and puts `HOME`, `TMPDIR`, the XDG directories, Go and Bun caches and `PLAYWRIGHT_BROWSERS_PATH` under it.
+Before it moves `HOME` it puts links to the real `bun`, `bunx` and `python3` first on `PATH` ([`lib/host-tools.sh`](./host-tools.md#libhost-toolssh)), which it sources there, since every later step starts them by name under that `HOME`.
 It preserves supplied `GOMAXPROCS`, `GOGC` and `GOFLAGS`, defaulting to `6`, `60` and `-p=6`.
 It unsets inherited database URLs, deployed-server selection and alternate-process builds.
 It defaults an empty `pg_bin` to `pg_config --bindir` and exports it as `DISPATCH_E2E_PG_BIN`.
@@ -39,8 +40,3 @@ The task-form caller intersects its fixed row pattern with the user's pattern be
 A failed creation of `DEST` or a failed copy returns nonzero, which the caller records.
 The task-form driver chooses `results/<name>/`; the witness driver chooses `results/`.
 Each caller runs it before another Playwright run can replace the results.
-`dispatch-driver.test.ts` runs it as the drivers' check function does, on the left of `||`, over a temporary package's results, a `DEST` path through a regular file and a `DEST/e2e` that is a regular file.
-
-Every function has a driver-specific or helper-specific prefix so the settings reader's single shell namespace does not combine it with another proof's function.
-The settings reader's exception at `scripts/e2e/lib/start-settings.test.ts` describes the check runner's literal programs and the absence of secret-named settings in their arguments.
-It reads the in-directory runner through its callers' literal `bun`, `bunx`, `go` and `env` programs, so that site needs no exception.

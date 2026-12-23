@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -67,7 +68,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 		t.Helper()
 		sup := shared(t, lookup)
 		token := claim.ControllerToken("legion")
-		if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController,
+		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController,
 			Generation: 1, State: supervise.StateFailed, Session: taken, SessionFile: "/tmp/controller.jsonl"}, ""); err != nil {
 			t.Fatalf("create the failed controller: %v", err)
 		}
@@ -173,7 +174,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 		runtime := sup.deps.Runtime.(*fake.Runtime)
 		sup.deps.Limits.LaunchFailures = 1
 		token := claim.ControllerToken("legion")
-		if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController,
+		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController,
 			Generation: 1, State: supervise.StateFailed, Session: taken, SessionFile: "/tmp/controller.jsonl"}, ""); err != nil {
 			t.Fatalf("create the failed controller: %v", err)
 		}
@@ -232,13 +233,13 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 				putOutboxIssue(t, pool, records, issue)
 				sup := shared(t, tc.lookup)
 				tester := mustClaimToken(t, issue.Key, claim.RoleTester)
-				if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: tester, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleTester,
+				if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: tester, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleTester,
 					Generation: 1, State: supervise.StateFailed, Session: taken, SessionFile: "/tmp/tester.jsonl"}, ""); err != nil {
 					t.Fatalf("create the failed tester: %v", err)
 				}
 				clock := time.Now()
 				runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion",
-					now: func() time.Time { return clock }}
+					now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 				row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester,
 					Generation: 1, Phase: phase.Testing, Task: "Test it.", FreshSession: true}, clock)
 				err := runner.execute(context.Background(), row)
@@ -273,7 +274,7 @@ func TestTheControllerKeeperAsksForANewSessionOnlyForASessionHeldElsewhere(t *te
 	retried := func(t *testing.T, file string) (*supervisor, *fake.Runtime, error) {
 		t.Helper()
 		sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-		if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController,
+		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController,
 			Generation: 1, State: supervise.StateFailed, Session: recorded, SessionFile: file}, ""); err != nil {
 			t.Fatalf("create the failed controller: %v", err)
 		}
@@ -286,7 +287,7 @@ func TestTheControllerKeeperAsksForANewSessionOnlyForASessionHeldElsewhere(t *te
 		clock = clock.Add(time.Hour)
 		err := k.keep()
 		m, _ := sup.Machine(token)
-		m.Wait()
+		testwait.Returns(t, "the controller's machine's decisions in flight to end", m.Wait)
 		return sup, rt, err
 	}
 

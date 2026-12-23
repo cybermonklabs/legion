@@ -18,14 +18,16 @@ import { sqlLiteral } from "./seed";
 // holds, under a lock that lets the server's index builds run on; it deletes the rows a scenario
 // wrote from the store's own two tables (`storeDeletes`); it writes back the rows of `rewrites`;
 // and it leaves each table of `kept`, for the reason written beside the table's name. A table in
-// none of the five, a partition of a table the reset empties aside, is one whose rows a scenario
-// would leave to the next, whether or not it holds any now: e2e/reset.e2e.ts reads the schema the
-// server migrated and fails naming each such table (`tablesTheResetMisses`).
+// none of the five, a partition of a table the reset empties or keeps aside, is one whose rows a
+// scenario would leave to the next, whether or not it holds any now: e2e/reset.e2e.ts reads the
+// schema the server migrated and fails naming each such table (`tablesTheResetMisses`).
 const tables = [
   "agent_tokens",
   // The read-only personal tokens (migration 20261120023712), a table of their own beside
   // agent_tokens that no foreign key reaches.
   "agent_read_tokens",
+  // Run steps, events and grants follow their run through foreign keys.
+  "going_runs",
   "architecture_sources",
   "legion_current",
   "legion_observations",
@@ -54,10 +56,23 @@ const tables = [
   // named here.
   "branch_commits",
   "ci_merged_head_runs",
+  // The CI record of check runs, the CI-lane messages the intake parked, the stream ranges it never
+  // read and the held claims pending their holder's acknowledgement (migration
+  // 20261222141718_ci_check_runs): no foreign key reaches them, and a row a scenario left would serve
+  // as the next scenario's run of the same id or head, replay into it, read its statuses as
+  // incomplete, or take its delivery's copy as live work.
+  "ci_check_runs",
+  "ci_event_parked",
+  "ci_event_gaps",
+  "ci_event_held",
   // The issues whose check states are due to settle (migration 20261206090012_check_states). No
   // foreign key reaches it, since a mark takes no lock on its issue's row, so the closure below
   // does not find it: a mark a row left would settle the next row's issue that takes the same key.
   "check_states_owed",
+  // The issues owed their task count (migration 20261222175304_task_progress_owed), appended rows
+  // that no foreign key ties to an issue, so the closure below does not find it: a row a scenario
+  // left would owe the next scenario's issue that takes the same key.
+  "task_progress_owed",
   "user_issue_state",
   "user_agent_state",
   // The agents a person pinned (migration 20261106215223), a table of its own that no foreign
@@ -107,6 +122,10 @@ const tables = [
   "doc_snapshots",
   "doc_updates",
   "artifact_versions",
+  // Each version's form row (migration 20261222010748_artifact_versions_text_form), keyed by the
+  // version's id. No foreign key reaches it, so the closure below does not find it: it goes with
+  // artifact_versions, whose rows it describes, or a row's form rows would outlive its versions.
+  "artifact_version_forms",
   "artifacts",
   "issue_external_links",
   "issues",
@@ -116,6 +135,12 @@ const tables = [
   // find it: a row a scenario left would refuse the next scenario's create of the same project key
   // with 409 PROJECT_EXISTS.
   "project_rank_orders",
+  // Each project's Legion outage (migration 20261217230838_core_outage_items), keyed by a project
+  // key and an item, which no foreign key reaches, so the closure below does not find it; the
+  // closure takes core_outage_effects, which references it, with it. A row a scenario left would
+  // answer the next scenario's outage join of the same project and item with an issue this reset
+  // deleted, and its open row would refuse that project's next outage.
+  "core_outage_items",
   // The delivery-rank revisions of each issue and each project (migrations
   // 20261212070412_delivery_rank_revisions and 20261212070437_delivery_rank_project_revisions),
   // which triggers write when a rank input changes. No foreign key reaches either, so the closure
@@ -236,23 +261,33 @@ const tables = [
   "github_read_claims",
   "pull_request_attribution_moves",
   "pull_request_link_reads",
+  // A queued parent pull request move left by one scenario would send the next
+  // scenario's pass to GitHub for a row it never wrote.
+  "pull_request_moves_owed",
   "pull_request_reads_owed",
   "pull_request_reviews",
   "pull_request_window_checks",
   "pull_request_window_facts",
   "pull_request_window_files",
   "merge_window_merge_groups",
+  "merge_window_base_force_pushes",
+  "merge_window_file_bootstrap_budget",
   "merge_window_code_owners",
   "merge_window_decision_inputs",
   "merge_window_decisions",
   "merge_window_dispatch_changes",
   "merge_window_events",
+  "merge_window_file_failures",
+  "merge_window_mergeable_attempts",
   "merge_window_passes",
   "merge_window_post_attempts",
+  "check_run_post_attempts",
   "merge_window_queues",
+  "merge_window_reconcile_attempts",
   "merge_window_repositories",
   "merge_window_stack_lending",
   "merge_window_verdicts",
+  "check_run_verdicts",
   // The merge-group cancel's calls, events and recorded runs (migrations
   // 20261206044103_merge_group_cancel and 20261216092429_merge_group_cancel_runs): no foreign key
   // reaches them, and a row a scenario left would make the next scenario's merge-group delivery of
@@ -304,7 +339,6 @@ const tablesIfPresent = [
   "merge_bot_judgements",
   "merge_bot_outcome_claims",
   "merge_bot_outcomes",
-  "merge_bot_person_order_journal",
   "merge_bot_queue_reads",
   "merge_bot_run_causes",
   // Staging state is optional for older schemas; list dependent rows before stagings.
@@ -317,6 +351,13 @@ const tablesIfPresent = [
   "merge_bot_tree_claims",
   "merge_bot_tree_checks",
   "merge_bot_stagings",
+  // The merge-bot runner's event log and durable positions (migration 20261222054128): no
+  // foreign key reaches them, and an event or position a scenario left would be read by the next
+  // scenario's runner. Optional, since an older server schema has none of them.
+  "merge_bot_runner_event_failures",
+  "merge_bot_runner_events_parked",
+  "merge_bot_runner_events",
+  "merge_bot_runner_event_positions",
 ];
 
 // `tables`, `rowLocked` and `kept` also cover older server builds. A version in
@@ -431,6 +472,8 @@ const keptCoverageCounts =
   "the search coverage counts (migration 20261124011834): the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed";
 const keptQuestionRevisions =
   "a key's kept question-map revision (migration 20261203165018_question_map_revisions): the sum of the key's rows, which rises with each write of what the key names and keeps rising from where it stood when the key is deleted and taken again, as the next scenario takes an issue key or a project key again, since no row is deleted but by a fold. A reader holding a question-map tag, as a page an earlier scenario left open can, is answered unchanged while the revisions the tag holds stand (internal/dispatch/api/question_map_etag.go): emptied, a key taken again would count up from 0 through the revisions an earlier scenario's tag holds";
+const keptAskCounts =
+  "the kept ask counts and the marks and pending rows that say which of them no longer hold (migration 20261221015400_backlink_counts): the reset empties each of the twelve tables the count reads by DELETE, never TRUNCATE (the closure's deletes, and storeDeletes for graph_nodes and graph_tuples), and each DELETE fires that table's statement or row marking trigger (ENABLE ALWAYS), which marks each ask the deleted rows name or leaves a pending row that reaches it, so each count the reset changes is marked, a read answers it live, and the server's worker counts it again; a delete here would take the marks the reset wrote and leave a count of the rows it removed standing as exact, and the guards refuse any delete but the worker's (internal/dispatch/refs/kept_counts.go)";
 const kept: Readonly<Record<string, string>> = {
   dashboard_builds: keptBuildAssets,
   dashboard_assets: keptBuildAssets,
@@ -445,16 +488,22 @@ const kept: Readonly<Record<string, string>> = {
     "each live server process's registration that it takes the owner locks of a board move between equal neighbours before it tries the rank keys (migration 20261217112819), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each move between equal neighbours would answer 409 RANK_CONTENDED (internal/dispatch/processes)",
   server_process_mergeable_barriers:
     "each live print server process's mergeability cutoff (migration 20261210080924), written with its server_processes row at boot and kept with it (internal/dispatch/processes)",
+  server_process_version_forms:
+    "each live server process's registration that it reads delta rows (migration 20261222010750), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, which reads a delta row as a file version (internal/dispatch/processes)",
   server_build_announcements:
     "the one announcement of each build the whole fleet serves, a row each time the commit every live server process serves changes (internal/dispatch/startup/started.go): the fleet's, not a scenario's",
   owner_lock_legacy_mark:
-    "written by the boot triggers of dashboard_builds and server_processes, both kept (migration 20261115200014_owner_lock_legacy_gate)",
+    "kept for one release by migration 20261221082654_owner_lock_gate_retired for in-flight last-release owner_lock calls; after retirement, the server's owner-lock statements and protocol-0 refusal functions do not use this marker",
   duty_holds:
     "a live process's leases, keyed by no row a scenario writes: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go)",
   duty_passes:
     "the period each leased loop of a live process last served, keyed by no row a scenario writes",
   ci_reconcile_passes:
     "a live process's CI reconcile passes, keyed by no row a scenario writes, whose identity a restart would hand to a pass still running (internal/dispatch/cireconcile/passes.go)",
+  ci_event_positions:
+    "a live process's position on its CI-lane durable (migration 20261222141718_ci_check_runs), keyed by no row a scenario writes: emptied, the intake's next gap check would read the stream it already read as one it never read",
+  ci_event_projections:
+    "the version of each CI-lane kind's handler whose rederive a live process ran (migration 20261222141718_ci_check_runs), keyed by no row a scenario writes: emptied, the next bind would run each one again",
   embedder_active: "a live process's embedder, keyed by no row a scenario writes",
   embeddings_rate_limit:
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
@@ -480,6 +529,8 @@ const kept: Readonly<Record<string, string>> = {
   access_events_scrubbed:
     "a marker no code reads yet (migration 20261116085957_project_access_changes)",
   schema_migrations: "the schema's own rows: boot applies every version it does not hold",
+  release_pass_receipts:
+    "written only by release passes, at a step-off boot or by `migrate`, never by a scenario, as schema_migrations is written only by migrations: a reset empties the rows the passes work on, so nothing is owed after it, and emptied it would hold `migrate wait`, and a step-on process started without a migrate run, at not ready (internal/dispatch/readiness)",
   search_coverage_counts: keptCoverageCounts,
   search_coverage_deltas: keptCoverageCounts,
   text_trees:
@@ -488,6 +539,11 @@ const kept: Readonly<Record<string, string>> = {
     "its deferred triggers on comments write a list's row again at the reset's commit, so a delete here would not hold; the comment list's validator hashes the issue's created_at for that reason (internal/dispatch/api/comment_queries.go)",
   comment_list_marks:
     "its deferred triggers on comments write a comment's mark again at the reset's commit, as they write comment_watermarks, so a delete here would not hold; a list a server kept is built whole again for an issue under a key taken again, since its created_at differs (internal/dispatch/api/comment_list_rows.go)",
+  backlink_counts: keptAskCounts,
+  backlink_marks: keptAskCounts,
+  backlink_pending: keptAskCounts,
+  backlink_count_epochs:
+    "the kept ask counts' one epoch row, which its migration inserts and the storage identity hashes (migration 20261221015400_backlink_counts): emptied, the identity would be empty and every ask read would count live from then on, and its guard refuses any write but the worker's rise",
   question_document_revisions: keptQuestionRevisions,
   question_owner_revisions: keptQuestionRevisions,
   question_project_revisions: keptQuestionRevisions,
@@ -831,7 +887,10 @@ ${rewrites
  * at generation 0, so their cookies authenticate again and e2e/api.ts keeps those two
  * (`forgetSessions`, which also forgets every other login's and every browser sign-in since the
  * last reset); a context signing in as one of them carries the kept cookie instead of minting
- * (e2e/users.ts).
+ * (e2e/users.ts). That puts a generation back, which no server does, and each server process keeps
+ * the generation it last read for a few seconds (its identity cache), which would refuse the next
+ * row's cookie as older than its own: so once the delete has committed, the quiesce hook runs again,
+ * and its action on each process drops that process's identity cache.
  *
  * The two sides are the timing fixture's parts `reset-sql` and `reset-fakes` (e2e/measure.ts):
  * the fakes are one part, settled together so one failing still lets the others finish.
@@ -847,7 +906,11 @@ export async function resetDatabase(): Promise<void> {
     await restoreProcesses();
   }
   const resets = await Promise.allSettled([
-    measured("reset-sql", () => quiesceDocuments().then(resetDatabaseOnce)),
+    measured("reset-sql", () =>
+      quiesceDocuments()
+        .then(resetDatabaseOnce)
+        .then(() => quiesceDocuments())
+    ),
     measured("reset-fakes", async () => {
       const fakes = await Promise.allSettled([
         resetFakeEnvoy(),
@@ -870,25 +933,28 @@ export async function resetDatabase(): Promise<void> {
  * entries the schema holds, as the reset walks it), not a partitioned table it empties under ROW
  * EXCLUSIVE (`rowLocked`), not a store table it deletes a scenario's rows from (`storeDeletes`),
  * not written back (`rewrites`), not kept with its reason (`kept`), and not a partition of a table
- * the reset empties, the closure's or rowLocked's: a DELETE of a partitioned table empties each of
- * its partitions, which the server attaches under names it makes at run time
- * (meaning_vectors_p_<project>), so no list can name them. Whether a table holds rows now does not
+ * the reset empties, the closure's or rowLocked's, or keeps: a DELETE of a partitioned table
+ * empties each of its partitions, and a kept table's reason holds for each of its partitions, which
+ * the server attaches under names it makes at run time (meaning_vectors_p_<project>,
+ * text_trees_v<version>), so no list can name them. Whether a table holds rows now does not
  * matter: an empty table is one the next scenario can write. Direct store and write-back targets
  * stay mandatory even on an older server, since the reset touches them without a migration guard.
  * e2e/reset.e2e.ts holds the reset to an empty answer.
  */
 export async function tablesTheResetMisses(): Promise<string[]> {
   const emptiedParents = recordedTables(rowLocked);
+  const keptTables = recordedTables(Object.keys(kept));
   const missed = await sql(
     `${truncated()}
         SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
           WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
             AND c.oid NOT IN (SELECT rel::oid FROM truncated)
             AND c.oid <> ALL ((ARRAY[${scopedTables.map(sqlLiteral).join(", ")}]::regclass[]
-              || ${emptiedParents} || ${recordedTables(Object.keys(kept))})::oid[])
+              || ${emptiedParents} || ${keptTables})::oid[])
             AND NOT EXISTS (SELECT 1 FROM pg_partition_ancestors(c.oid::regclass) ancestor
               WHERE ancestor.relid <> c.oid::regclass
-                AND (ancestor.relid IN (SELECT rel FROM truncated) OR ancestor.relid = ANY (${emptiedParents})))
+                AND (ancestor.relid IN (SELECT rel FROM truncated) OR ancestor.relid = ANY (${emptiedParents})
+                  OR ancestor.relid = ANY (${keptTables})))
           ORDER BY c.relname`
   );
   return missed === "" ? [] : missed.split("\n");

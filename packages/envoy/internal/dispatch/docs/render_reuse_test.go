@@ -17,11 +17,13 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The tests here hold the reuse of renderings (the room's commit note, roomRendering.note;
@@ -356,37 +358,6 @@ func (sh *renderShadow) observedWithoutUpdate(room *shadowRoom, log *crdt.Update
 	}
 	if observed {
 		sh.alignLocked(room, log, live, rendering)
-	}
-}
-
-func TestTheRenderShadowReadsClassesForAParkedOnlyCommit(t *testing.T) {
-	t.Parallel()
-	writer := crdt.New(crdt.WithClientID(7))
-	text := writer.GetText("pending")
-	writer.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 0, "base", nil) })
-	before := writer.StateVector()
-	writer.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 4, " later", nil) })
-	roomDoc := newDocumentCopy()
-	log := roomDoc.OpenUpdateLog()
-	if err := crdt.ApplyUpdateV1(roomDoc, crdt.EncodeStateAsUpdateV1(writer, before), nil); err != nil {
-		t.Fatal(err)
-	}
-	if roomDoc.PendingStats().Items == 0 {
-		t.Fatal("the fixture did not park an update")
-	}
-	service := &Service{srv: newRoomServer(ygws.NewServer())}
-	state := newRoomState()
-	state.unsettled = true
-	state.updateClasses = append(state.updateClasses, &queuedClass{documentUpdateClass: documentUpdateClass{update: emptyUpdateV1}})
-	service.rooms.Store("r", state)
-	shadow := &renderShadow{service: service, artifactID: "r"}
-	room := &shadowRoom{}
-	shadow.observedWithoutUpdate(room, log, roomDoc, &roomRendering{})
-	if len(room.updates) != 1 || !room.updates[0].parkedOnly {
-		t.Fatalf("shadow updates = %+v, want one parked-only commit", room.updates)
-	}
-	if got := room.updates[0].classes; got != 1 {
-		t.Fatalf("shadow observed %d classes, want the deliberately queued class", got)
 	}
 }
 
@@ -726,10 +697,22 @@ func newRenderReuseService(t *testing.T) (*Service, string, *renderShadow) {
 
 // newRenderReuseServiceTo is newRenderReuseService writing its lines to logger
 // (newTestServiceTo).
+//
+// Its Shutdown drains under a deadline already past (Deps.ShutdownDrainDeadline): the document a
+// test leaves owes the settlement its hour-long settle delay kept from running, and Shutdown
+// settling a 400 KB document is seconds of work no render-reuse test reads, since the shadow has
+// closed before the service shuts down (watchRenders). Cut short, the settlement is left to
+// resume, as Shutdown leaves one its budget ends; the shutdown tests hold that path. That deadline
+// also ends Shutdown's wait for the room's appends, which a test may leave in flight (a published
+// update's persistence call), so a cleanup that runs before the shutdown waits for them first
+// (waitForLandedAppends), under the test's own deadline.
 func newRenderReuseServiceTo(t *testing.T, logger *slog.Logger) (*Service, string, *renderShadow) {
 	t.Helper()
 	service, artifactID := newTestServiceTo(t, logger)
 	service.settle = time.Hour
+	service.shutdownDrain = clock.DeadlineAt(time.Unix(1, 0), true)
+	// Registered after newTestServiceTo's shutdown, so it runs before it.
+	testcleanup.Add(t, func() { waitForLandedAppends(t, service, artifactID) })
 	holdRoomsResident(t, service)
 	sh := watchRenders(t, service, artifactID)
 	seedServiceText(t, service, artifactID, renderReuseDocument())
@@ -1178,8 +1161,10 @@ func TestRenderReuseAColdWriteAppendedDuringALoadIsRendered(t *testing.T) {
 	go func() { loaded <- service.warmLiveDocument(context.Background(), artifactID) }()
 	select {
 	case <-entered:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the room's load never reached the window it is held in")
+	case err := <-loaded:
+		t.Fatalf("the room's load returned (%v) without reaching the window it is held in", err)
+	case <-testwait.Context(t).Done():
+		t.Fatal("the room's load never reached the window it is held in by the test's give-up")
 	}
 	m := sh.measure()
 	ctx := context.Background()

@@ -15,6 +15,7 @@ go_library(
 go_test(
     name = "pgstore_test",
     srcs = [
+        "main_test.go",
         "memdb_test.go",
         "pg_test.go",
         "pgstore_test.go",
@@ -24,7 +25,9 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/envoy/consumernames",
+        "//packages/envoy/consumernames/consumernamestest",
         "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],

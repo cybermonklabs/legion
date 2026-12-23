@@ -103,7 +103,12 @@ var ListenerLogSignals = []LogSignal{
 		// expressions have no parentheses, so the union repeats the anchor in each branch, and \s+
 		// splits the words on any run of whitespace, as a field pattern does. A GitHub delivery's
 		// refusals after its first in a listener task are logged `redelivery <delivery>: …`,
-		// which no filter matches.
+		// which no filter matches. A held CI write, of a check run or suite that names no pull
+		// request, logs `github ci record refused` (a run) or `github ci suite record refused` (a
+		// suite) for a record past its bound and goes on: the refusal alone does not fail the
+		// delivery. A later failure of it, such as a failed envelope publish, still answers 503 and
+		// Dispatch asks for it again; the refusal it meets then is logged `redelivery <delivery>: …`
+		// and not counted (internal/webhook/github.go).
 		alarm:  "webhook-refused",
 		metric: "WebhookRefusals",
 		filters: []struct{ name, pattern string }{
@@ -120,7 +125,8 @@ var ListenerLogSignals = []LogSignal{
 			"envelope past what NATS takes or a CI record past its bound needs a cap in legion's normalizer or " +
 			"a CI bound deployed within those hours, not larger NATS limits. `X-GitHub-Delivery is no GUID` " +
 			"means a signed body was replayed under a forged header: if the GitHub App's recent deliveries " +
-			"hold none at that time, rotate the webhook secret.",
+			"hold none at that time, rotate the webhook secret. A held CI refusal counts too; the refusal " +
+			"alone does not fail its delivery.",
 	},
 	{
 		// A rebuild of the listener's KV watches that has not succeeded within bus.RepairGrace of

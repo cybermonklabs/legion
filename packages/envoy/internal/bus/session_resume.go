@@ -80,16 +80,20 @@ type SessionResumeRecord struct {
 //
 // The floor recorded is floor itself unless floor is past the stream's end: above the stream's last
 // sequence, as the stream read this call makes reads it (streamState, whose read begins after this
-// call, and so after the read of the consumer the caller took floor from). A floor past the end is
-// recorded as the sequence before the stream's first (firstStart minus one, the stream's first
-// sequence minus one: 0 for a stream that has stored nothing or whose first sequence is still 1,
-// and the stream's last sequence for a stream that age or a purge has emptied, whose first sequence
-// is then its last plus one). Such a floor is the ack floor of a consumer the
-// stream's sequences went back under (ackFloor reads no lower than the floor the server reports,
-// and at least the sequence before the start of a consumer that has acked nothing): one an earlier
-// build created past the end, before create reset every start past the end, or one a one-copy
-// stream's loss of every message left unreconciled (RestartAtFloor); or it is the sequence before
-// the pending start a restart of such a consumer left when its create failed (recordDroppedStart).
+// call, and so after the read of the consumer the caller took floor from), and as the later reads
+// read it that pastStreamEnd makes until one catches floor up or the wait's bound has passed: a
+// read can come from a copy of the stream that trails the one the consumer's floor came from
+// (pastEndWait), and a floor such a read alone put past the end is recorded as it is. A floor still
+// past the end after that wait is recorded as the sequence before the stream's first (firstStart
+// minus one, the stream's first sequence minus one: 0 for a stream that has stored nothing or whose
+// first sequence is still 1, and the stream's last sequence for a stream that age or a purge has
+// emptied, whose first sequence is then its last plus one). Such a floor is the ack floor of a
+// consumer the stream's sequences went back under (ackFloor reads no lower than the floor the
+// server reports, and at least the sequence before the start of a consumer that has acked
+// nothing): one an earlier build created past the end, before create reset every start past the
+// end, or one a one-copy stream's loss of every message left unreconciled (RestartAtFloor); or it
+// is the sequence before the pending start a restart of such a consumer left when its create
+// failed (recordDroppedStart).
 // Every message the stream holds is then at a sequence below that consumer's next one, so none of
 // them was ever handed to it, the ones stored after its start was fixed among them. From the
 // sequence before the stream's first, the next create of the session starts at the stream's first
@@ -114,7 +118,11 @@ func (s *SessionConsumers) recordResumeFloorAt(ctx context.Context, sessionID st
 	if err != nil {
 		return 0, err
 	}
-	recorded, pastTheEnd := floor, floor > state.lastSeq
+	state, pastTheEnd, err := s.pastStreamEnd(ctx, sessionID, state, floor+1)
+	if err != nil {
+		return 0, err
+	}
+	recorded := floor
 	if pastTheEnd {
 		recorded = state.firstStart() - 1
 	}
@@ -129,7 +137,7 @@ func (s *SessionConsumers) recordResumeFloorAt(ctx context.Context, sessionID st
 		err = fault(sessionID)
 	}
 	if err == nil {
-		_, err = s.client.publishStoredRaw(ctx, SessionResumeSubject(sessionID), record, id.New(), nil)
+		_, err = s.client.publishStoredRaw(ctx, SessionResumeSubject(sessionID), record, msgIDHeader(id.New()))
 	}
 	if err != nil {
 		return 0, fmt.Errorf("bus: record the resume floor of session %q: %w", sessionID, err)

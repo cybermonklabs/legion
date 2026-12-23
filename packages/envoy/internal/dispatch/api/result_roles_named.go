@@ -4,9 +4,8 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// A result's stored role is the role its session holds on the recording issue, taken only from a
-// credential that proves the session while the project records proven sessions (resultRoleOf),
-// never the role the request names (dispatch://INFRA-3994). Until every caller stops sending one,
+// A result's stored role is the role its session can use on the recording issue
+// (readIssueActorRole), never the role the request names. Until every caller stops sending one,
 // a request may still name a role: Dispatch does not store it and refuses nothing for it, and it
 // counts each such write here and logs it, by whether the named role is the role Dispatch stored.
 // A later release refuses a body that names a role, once this counter and this log line show that

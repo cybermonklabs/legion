@@ -1,6 +1,8 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
 
+# gazelle:build_tags natslive
+
 _STORM = ["TestACalloutStormAfterAServerRestartAdmitsEveryConnection"]
 
 # The tests that read config's and natsgrant's declared values with go list -deps -export, the
@@ -9,7 +11,10 @@ _STORM = ["TestACalloutStormAfterAServerRestartAdmitsEveryConnection"]
 # keep
 GO_LIST = [
     "TestOnlyTheDispatchServiceGetsTheRoomSubjects",
+    "TestOnlyTheServiceGrantsDispatchAndTheListenersThePrivateProjectsBucket",
+    "TestOnlyTheStreamOwnersTheServiceAdmitsMayCreateUpdateOrRestoreAStream",
     "TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject",
+    "TestTheServiceAdmitsNoClientThatMaySubscribeTheCILane",
 ]
 
 _HUB_TIMEOUT = _STORM + [
@@ -64,6 +69,7 @@ go_test(
         "callout_test.go",
         "clickhouse_test.go",
         "close_report_test.go",
+        "consumer_drill_test.go",
         "deadline_test.go",
         "decide_test.go",
         "deny_test.go",
@@ -72,6 +78,7 @@ go_test(
         "holdview_test.go",
         "hubclock_test.go",
         "hubrecord_test.go",
+        "intake_test.go",
         "issuers_test.go",
         "jsread_test.go",
         "liveness_test.go",
@@ -83,7 +90,7 @@ go_test(
         "operator_test.go",
         "operator_unknown_test.go",
         "ossv_find_test.go",
-        "parallel_rule_test.go",
+        "private_projects_test.go",
         "proof_frontier_test.go",
         "publishers_test.go",
         "queue_test.go",
@@ -97,6 +104,8 @@ go_test(
         "stepdown_test.go",
         "storm_process_test.go",
         "storm_test.go",
+        "stream_owners_test.go",
+        "testmain_test.go",
         "tokens_test.go",
     ],
     # The storms that hold a hub to its real authorization timeout (_HUB_TIMEOUT) run in
@@ -108,15 +117,29 @@ go_test(
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = [
+        "//packages/envoy/internal/testnats/cmd/hubprocess:hubprocess_test_plain",  # keep
         "//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json",  # keep
     ],
     deadline = 1800,  # keep
     embed = [":natscallout"],
+    # The restart storm's hub (stormHub, with its flags): the hubprocess Bazel built with no race
+    # detector, whatever this test's own build.
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "hubprocess",
+        "binaries": [{
+            "flags": ["-race=false"],
+            "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/hubprocess:hubprocess_test_plain)",
+        }],
+    })},  # keep
     race = "on",  # keep
     # Its hold and budget tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL);
     # storetest skips each when that variable is unset.
     services = ["postgres"],  # keep
+    # resources:memory: its processes held 1,608 MB at once (run 50592398535's test-arm64 (11),
+    # its leg's `ci-leg: machine` line at 06:57:41Z), with a tenth more (INFRA-6469).
+    tags = ["resources:memory:1800"],  # keep
     deps = [
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testnats",
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nkeys//:nkeys",
@@ -155,7 +178,7 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testparallel",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -197,7 +220,7 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testparallel",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -239,7 +262,7 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testparallel",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -281,7 +304,7 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testparallel",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -323,7 +346,7 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testparallel",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -365,7 +388,7 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testparallel",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -407,7 +430,7 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testparallel",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -449,7 +472,7 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testparallel",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -491,7 +514,7 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testparallel",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -533,7 +556,7 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testparallel",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -575,7 +598,7 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testparallel",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -605,7 +628,7 @@ go_tagged_test(
 )
 
 # The storms that hold a hub to its real 2 s authorization timeout on the wall clock, in the race
-# build, in a part of their own: natscallout_test skips them (-test.skip). Exclusive, so Bazel runs
+# build, in a part of their own: natscallout_test skips them (-test.skip). Exclusive-if-local, so Bazel runs
 # them alone in their leg: the leg's other tests can take the CPU the hub, its clients and the
 # returning service need inside that timeout.
 # keep
@@ -621,11 +644,14 @@ go_test_part(
     race = "on",
     # The storms read no database, so they start none of natscallout_test's servers.
     services = [],
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
 
 # The hub-timeout storms, the auth service's at its full 500 connections among them, alone
-# (exclusive) in the plain build.
+# (exclusive-if-local) in the plain build.
 # keep
 go_test_part(
     name = "natscallout_alone_test",
@@ -637,7 +663,10 @@ go_test_part(
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 600,
     services = [],
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
 
 # Every test of the package but the hub-timeout storms, which natscallout_alone_test runs alone in
@@ -672,6 +701,9 @@ go_test_part(
         ":go_list_go_srcs",
         "//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json",
     ],
+    # Its data replaces natscallout_test's and leaves out the hub binary, which no go list test
+    # runs, so it gives up the env that names that binary too.
+    env = {},
     race = "off",
     services = [],
     tags = [],

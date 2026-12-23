@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test"
+import { afterEach, expect, jest, spyOn, test } from "bun:test"
 import * as fsPromises from "node:fs/promises"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
@@ -6,6 +6,8 @@ import { agentStreamControlSubject } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
 import { createEnvoyClient, EnvoyApiError } from "@legion/envoy-client/transport"
 import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
+import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import pkg from "../package.json" with { type: "json" }
 import { LIVE_VIEW_READ_FAILED } from "../src/agent-stream-runner"
 import {
@@ -36,19 +38,25 @@ import {
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
-import { type FakeMod, startFakeMod } from "./fake-mod"
+import { startFakeMod } from "./fake-mod"
 import { sessionModSocket } from "./mod-socket-scratch"
 import { isolatePaneEnvironment } from "./pane-environment"
-import { PROCESS_WAIT_MS, ROW_TIMEOUT_MS, startReopenServer } from "./reopen-server"
+import { ROW_TIMEOUT_MS, startReopenServer } from "./reopen-server"
+import { reportReleaseFailures, rowReleases } from "./row-release"
 
 // A session whose stop has begun registers, unsubscribes and claims nothing, and writes no role
 // record (R24 of dispatch://INFRA-3589), whichever path is still running when the stop begins:
 // the Legion claim's first-turn bound, `unfollow`, a role restore whose removal of the old record
 // the stop overtakes, and the rest of a start the stop overtakes.
 
+const releases = rowReleases()
 isolatePaneEnvironment()
 
 const scratchState = useScratchState()
+afterEach(() => {
+  jest.useRealTimers()
+})
+reportReleaseFailures(releases)
 
 /** Holds a call on the wire until the row resolves what this answers. */
 function held(): { readonly promise: Promise<void>; readonly resolve: () => void } {
@@ -130,23 +138,20 @@ async function boundClaim() {
 // the claim sends no role claim and writes no role record. The control row after it is the same
 // claim with no stop begun.
 test("the Legion claim's bound firing during shutdown() sends no claim and writes no role record", async () => {
+  jest.useFakeTimers()
   const { session, stateDirectory, booting, deleting, calls, channel, claim } = await boundClaim()
   let stopping: Promise<void> | undefined
   try {
     await claim.booted
-    // The boot armed the bound before it settled, so this timer, armed after it with the same
-    // delay, runs after the bound would have. The bound is a real timer of the claim core, which
-    // the row does not fake.
-    const pastBound = Promise.withResolvers<void>()
-    setTimeout(pastBound.resolve, BOUND_MS)
-    // The server's stop: the abort first, then the shutdown, whose DELETE is held.
+    // The boot armed the bound on the fake clock before it settled; the server's stop aborts the
+    // boot's signal and holds its shutdown's DELETE on the wire while the clock moves past it.
     booting.abort()
     stopping = channel.shutdown()
-    await waitFor(async () => calls.includes(`unregister ${session}`), "the stop's DELETE")
+    await turnsUntil("the stop's DELETE", () => calls.includes(`unregister ${session}`))
+    // The DELETE is still on the wire when the bound's time comes.
+    jest.advanceTimersByTime(BOUND_MS)
     // The claim step answers once it ran, or once the stop took it off.
     await claim.claimed
-    // The DELETE is still on the wire when the bound's time comes.
-    await pastBound.promise
     await settled()
 
     expect(calls.filter((call) => call.startsWith("setRole"))).toEqual([])
@@ -156,6 +161,7 @@ test("the Legion claim's bound firing during shutdown() sends no claim and write
     deleting.resolve()
     await stopping
     await channel.shutdown()
+    jest.useRealTimers()
   }
 })
 
@@ -647,6 +653,7 @@ test("control: inbound-off: an envoy_role_set claim the listener answers with no
 test(
   "the live view's reads the stop's close of the mod link ends say nothing on stderr",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const sessionId = "ses_view_at_stop"
     const run = await startReopenServer({
       sessionId,
@@ -654,39 +661,32 @@ test(
         CLAUDE_CODE_SESSION_ID: sessionId,
         CLAUDE_PLUGIN_DATA: stateDirectory,
       }),
+      releases,
     })
-    let mod: FakeMod | undefined
-    try {
-      const socketPath = sessionModSocket(sessionId, { XDG_RUNTIME_DIR: run.stateDirectory })
-      const never = new Promise<never>(() => undefined)
-      mod = await startFakeMod(socketPath, {
-        sessionId,
-        answers: { "session.model": () => never, "command.list": () => never },
-      })
-      await waitFor(
-        async () => run.broker.subscribed.includes(agentStreamControlSubject(sessionId)),
-        "the live view started",
-        run.state,
-        PROCESS_WAIT_MS,
-      )
-      await mod.send({ kind: "turn-start", turnId: "turn-at-stop" })
-      const asked = mod
-      await waitFor(
-        async () => asked.madeOf("session.model").length > 0,
-        "the live view's read of the model on the wire",
-        run.state,
-        PROCESS_WAIT_MS,
-      )
+    const socketPath = sessionModSocket(sessionId, { XDG_RUNTIME_DIR: run.stateDirectory })
+    const never = new Promise<never>(() => undefined)
+    const mod = await startFakeMod(socketPath, {
+      sessionId,
+      answers: { "session.model": () => never, "command.list": () => never },
+    })
+    releases.push(mod.stop)
+    await waitFor(
+      async () => run.broker.subscribed.includes(agentStreamControlSubject(sessionId)),
+      "the live view started",
+      run.state,
+    )
+    await mod.send({ kind: "turn-start", turnId: "turn-at-stop" })
+    await waitFor(
+      async () => mod.madeOf("session.model").length > 0,
+      "the live view's read of the model on the wire",
+      run.state,
+    )
 
-      run.server.kill("SIGTERM")
-      await run.server.exited
-      await run.stderrEnded
+    run.server.kill("SIGTERM")
+    await run.server.exited
+    await run.stderrEnded
 
-      expect(run.stderr()).not.toContain(LIVE_VIEW_READ_FAILED)
-    } finally {
-      await mod?.stop()
-      await run.stop()
-    }
+    expect(run.stderr()).not.toContain(LIVE_VIEW_READ_FAILED)
   },
   ROW_TIMEOUT_MS,
 )
@@ -694,6 +694,7 @@ test(
 test(
   "control: a live view read that fails with no stop begun says so on stderr",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const sessionId = "ses_view_no_stop"
     const run = await startReopenServer({
       sessionId,
@@ -701,35 +702,29 @@ test(
         CLAUDE_CODE_SESSION_ID: sessionId,
         CLAUDE_PLUGIN_DATA: stateDirectory,
       }),
+      releases,
     })
-    let mod: FakeMod | undefined
-    try {
-      const socketPath = sessionModSocket(sessionId, { XDG_RUNTIME_DIR: run.stateDirectory })
-      mod = await startFakeMod(socketPath, {
-        sessionId,
-        answers: {
-          "session.model": () => Promise.reject(new Error("the session's model is unreadable")),
-        },
-      })
-      await waitFor(
-        async () => run.broker.subscribed.includes(agentStreamControlSubject(sessionId)),
-        "the live view started",
-        run.state,
-        PROCESS_WAIT_MS,
-      )
-      await mod.send({ kind: "turn-start", turnId: "turn-no-stop" })
-      await waitFor(
-        async () => run.stderr().includes(LIVE_VIEW_READ_FAILED),
-        "the live view's warning on stderr",
-        run.state,
-        PROCESS_WAIT_MS,
-      )
+    const socketPath = sessionModSocket(sessionId, { XDG_RUNTIME_DIR: run.stateDirectory })
+    const mod = await startFakeMod(socketPath, {
+      sessionId,
+      answers: {
+        "session.model": () => Promise.reject(new Error("the session's model is unreadable")),
+      },
+    })
+    releases.push(mod.stop)
+    await waitFor(
+      async () => run.broker.subscribed.includes(agentStreamControlSubject(sessionId)),
+      "the live view started",
+      run.state,
+    )
+    await mod.send({ kind: "turn-start", turnId: "turn-no-stop" })
+    await waitFor(
+      async () => run.stderr().includes(LIVE_VIEW_READ_FAILED),
+      "the live view's warning on stderr",
+      run.state,
+    )
 
-      expect(run.stderr()).toContain(`envoy-channel: ${LIVE_VIEW_READ_FAILED}model — `)
-    } finally {
-      await mod?.stop()
-      await run.stop()
-    }
+    expect(run.stderr()).toContain(`envoy-channel: ${LIVE_VIEW_READ_FAILED}model — `)
   },
   ROW_TIMEOUT_MS,
 )

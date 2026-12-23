@@ -49,15 +49,24 @@ func TestTheResumesPassIsAFactOfItsOwnAppliedOnce(t *testing.T) {
 }
 
 // openLegionPause opens a pause of project LEGION at at, as the operator's pause writes its row
-// (store's Pause, project_pauses), and answers its id.
+// (store's Pause, project_pauses), and answers its id (insertLegionPause).
 func openLegionPause(t *testing.T, pool *store.Pool, at time.Time) int64 {
 	t.Helper()
-	var id int64
-	if err := pool.QueryRow(context.Background(), `insert into project_pauses (project, began_at, by_kind, reason)
-		values ('LEGION', $1, 'operator', 'the model provider is down') returning id`, at).Scan(&id); err != nil {
+	id, err := insertLegionPause(pool, at)
+	if err != nil {
 		t.Fatalf("pause LEGION: %v", err)
 	}
 	return id
+}
+
+// insertLegionPause writes the row of a pause of project LEGION opened at at, as the operator's
+// pause writes it (store's Pause, project_pauses), and answers its id or the error of the write
+// rather than failing a test, so a hook on a machine's goroutine may call it.
+func insertLegionPause(pool *store.Pool, at time.Time) (int64, error) {
+	var id int64
+	err := pool.QueryRow(context.Background(), `insert into project_pauses (project, began_at, by_kind, reason)
+		values ('LEGION', $1, 'operator', 'the model provider is down') returning id`, at).Scan(&id)
+	return id, err
 }
 
 // endLegionPause ends pause id at at, as the operator's resume ends it (store's Resume).
@@ -197,7 +206,7 @@ func TestAPodHoldEndsWhenTheIssuesSuspensionDeletesThePod(t *testing.T) {
 			holdLegionPod(t, st, pause, "LEGION-208", time.Now().Add(-time.Hour))
 			rt := &releaseRuntime{Runtime: fake.NewRuntime()}
 			runner := &outbox{supervisor: &supervisor{deps: supervise.Deps{Runtime: rt}}, trees: closeAuthorizingTrees{outboxTrees: st, act: tc.act},
-				project: "legion", dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
+				project: "legion", dispatchProject: "LEGION", log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 			if err := runner.suspendIssue(ctx, record.OutboxRow{ID: 7, Issue: "LEGION-208"},
 				record.IssueSuspend{Tree: "LEGION-208", Generation: 1, TreeGeneration: 1}); err != nil {

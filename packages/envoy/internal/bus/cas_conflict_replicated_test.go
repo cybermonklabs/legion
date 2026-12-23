@@ -1,7 +1,10 @@
 package bus
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -67,12 +70,13 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 		}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			revision, err := kv.Put(row.key, []byte("v"))
-			if err != nil {
-				t.Fatalf("put %s: %v", row.key, err)
-			}
+			// The fixture put goes through the bucket's own jetstream handle, sent until a stream
+			// takes it (testnats.PutFixture), and not through kv, whose half-second wait is for the
+			// raced write's read-back alone: sent once with that wait just after the move of the
+			// leader, the put fails on an answer later than half a second, and on none.
+			revision := testnats.PutFixture(t, row.key, opened.WatchHandle(), row.key, []byte("v"))
 			release := cluster.HoldReplicatingWrite(t, "KV_"+bucket, "$KV."+bucket+"."+row.key)
-			err = row.write(row.key, revision)
+			err := row.write(row.key, revision)
 			release()
 			if !errors.Is(err, replicatedConflict) {
 				t.Fatalf("the write = %v, want the replicated stream's wrong last sequence, 10164", err)
@@ -92,12 +96,10 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 // its write at revision 0, reads the key back on that write's refusal, and, finding the delete
 // marker (nats.ErrKeyDeleted), sends the write again at the marker's revision and returns that
 // write's error as it is (kv.go:737-738): neither nats.ErrKeyExists nor nats.ErrKeyRevisionMismatch
-// wraps it, so the leader's 10164 is caught by IsCASConflict's code alone. The delivery ledger's
-// Attempt takes this path when it creates a pair's record over the delete marker a Clear left
-// (dedupe.KV). The store's interest write and role claim do not: each writes with an Update at the
-// revision of the entry its read found, a delete marker's included (putInterestAt,
-// roleClaimToWrite), and nats.go names that Update's lost race nats.ErrKeyRevisionMismatch, which
-// IsCASConflict matches by class.
+// wraps it, so the leader's 10164 is caught by IsCASConflict's code alone. The delivery
+// ledger's Attempt takes this path after Clear leaves a delete marker. Interest writes and
+// role claims instead update at the revision of the entry they read, including a marker
+// (putInterestAt, readRoleRecordFromLeader); nats.go names that lost race ErrKeyRevisionMismatch.
 //
 // The read must be answered while the routes are frozen. A direct get, which every bucket of this
 // build reads by, goes to whichever copy's queue subscriber the server picks, a remote one as
@@ -132,10 +134,14 @@ func TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *t
 		t.Fatalf("open the bucket with no direct gets: %v", err)
 	}
 	kv := NewKeyValue(legacy, opened.WatchHandle(), opened.Streams())
-	if _, err := kv.Put("marked", []byte("v")); err != nil {
-		t.Fatalf("put the key: %v", err)
-	}
-	if err := kv.Delete("marked"); err != nil {
+	// The key's record and its delete marker are fixture writes, each sent until a stream takes it
+	// (testnats.AwaitWrite): sent once on the move of the leader just above, with a wait of the
+	// test's give-up, one that draws no answer would hold the row there. A delete sent again writes
+	// another delete marker, and the key stays deleted.
+	testnats.PutFixture(t, "the key", opened.WatchHandle(), "marked", []byte("v"))
+	if err := testnats.AwaitWrite(t, "the delete of the key", func(ctx context.Context) error {
+		return opened.WatchHandle().Delete(ctx, "marked")
+	}); err != nil {
 		t.Fatalf("delete the key: %v", err)
 	}
 	cluster.AwaitReplicated(t, "KV_"+bucket)
@@ -196,10 +202,10 @@ func TestACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *testing.T) {
 	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	ctx := testwait.Context(t)
 	subject := KeptRoleCursorSubject("replicated-cursor")
-	first, err := client.PublishCursorAt(ctx, subject, []byte(`{"kept":1}`), 0)
-	if err != nil {
-		t.Fatalf("the first cursor write: %v", err)
-	}
+	data := []byte(`{"kept":1}`)
+	first := firstWrite(t, client, "the first cursor write", subject, data, func(ctx context.Context) (uint64, error) {
+		return client.PublishCursorAt(ctx, subject, data, 0)
+	}, ErrCursorMoved)
 
 	release := cluster.HoldReplicatingWrite(t, Stream, subject)
 	_, err = client.PublishCursorAt(ctx, subject, []byte(`{"kept":2}`), first)
@@ -215,8 +221,9 @@ func TestACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *testing.T) {
 // A takeover record write over a sequence that loses to a write of its subject still being
 // replicated, on a stream of three copies, is ErrTakeoverRecordMoved: the leader answers it 10164,
 // not the 10071 a stream of one copy answers, and a lost race is a lost race whichever it answers.
+//
+//nolint:paralleltest // routes frozen past the 4 s election timeout let a follower campaign.
 func TestATakeoverRecordWriteThatLosesToAReplicatingWriteIsMoved(t *testing.T) {
-	// Not parallel: routes frozen past the 4 s election timeout let a follower campaign.
 	cluster := testnats.StartCluster(t, 3)
 	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, WithReplicas(3))
 	if err != nil {
@@ -227,10 +234,13 @@ func TestATakeoverRecordWriteThatLosesToAReplicatingWriteIsMoved(t *testing.T) {
 	ctx := testwait.Context(t)
 	subject := TakeoverSubject("replicated-takeover", "ses_previous", "attempt")
 	record := TakeoverRecord{Role: "replicated-takeover", Previous: "ses_previous", ClaimedAt: 1}
-	first, err := client.WriteTakeoverRecordAt(ctx, StoredTakeoverRecord{Subject: subject}, record)
+	body, err := takeoverBody(subject, record)
 	if err != nil {
-		t.Fatalf("the first takeover record write: %v", err)
+		t.Fatalf("encode the first takeover record: %v", err)
 	}
+	first := firstWrite(t, client, "the first takeover record write", subject, body, func(ctx context.Context) (uint64, error) {
+		return client.WriteTakeoverRecordAt(ctx, StoredTakeoverRecord{Subject: subject}, record)
+	}, ErrTakeoverRecordMoved)
 
 	read := StoredTakeoverRecord{Subject: subject, Sequence: first, Record: record}
 	record.Next = 2
@@ -243,4 +253,43 @@ func TestATakeoverRecordWriteThatLosesToAReplicatingWriteIsMoved(t *testing.T) {
 	if !errors.Is(err, ErrTakeoverRecordMoved) {
 		t.Fatalf("the takeover record write = %v, want an error wrapping ErrTakeoverRecordMoved", err)
 	}
+}
+
+// firstWrite sends write, a fixture's write of data on subject while the subject holds no message,
+// until a stream takes it (testnats.AwaitWrite), and returns the sequence it stored. These rows
+// send it just after the move of the stream's leader, around which a write can draw no answer at
+// all. A send again after a first that landed unanswered finds the subject holding that first
+// write, or still writing it, and is refused as moved (moved): the newest message on subject is
+// then read back until a read answers, within the send's wait. A message that holds data is the
+// write this sent, and its sequence is returned; any other message leaves the refusal standing.
+// A read-back that answered nothing by the send's end ends the send as one with no answer, which
+// AwaitWrite sends again.
+func firstWrite(t *testing.T, client *Client, what, subject string, data []byte, write func(context.Context) (uint64, error), moved error) uint64 {
+	t.Helper()
+	var sequence uint64
+	if err := testnats.AwaitWrite(t, what, func(ctx context.Context) error {
+		stored, err := write(ctx)
+		if !errors.Is(err, moved) {
+			sequence = stored
+			return err
+		}
+		for {
+			last, readErr := client.LastStoredMessage(ctx, subject)
+			if readErr == nil {
+				if !bytes.Equal(last.Data, data) {
+					return err
+				}
+				sequence = last.Sequence
+				return nil
+			}
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("%w: the send was refused as moved (%w), and no read-back of the subject answered: %w", ctx.Err(), err, readErr)
+			case <-time.After(testwait.Poll):
+			}
+		}
+	}); err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+	return sequence
 }

@@ -176,7 +176,14 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // before the settings are read, the session is pinned, a leftover is dropped or a watch starts, so
 // the session is left as it was found and nothing is built or dropped.
 func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
-	return l.execNonTransactional(ctx, conn, migration, signIn, nil)
+	return l.execNonTransactional(ctx, conn, migration, signIn, nil, false)
+}
+
+// ExecNonTransactionalWaiting builds an optional index without abandoning its
+// snapshot cutoff and logs the blockers while waiting. The caller must run it
+// outside readiness. A leftover's drop still has the ordinary lock timeout.
+func (l Locking) ExecNonTransactionalWaiting(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
+	return l.execNonTransactional(ctx, conn, migration, signIn, nil, true)
 }
 
 // ExecNonTransactionalOutlivingCancel runs migration as ExecNonTransactional does, except that a
@@ -199,7 +206,7 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 // that then succeeds gives the session's settings back past ctx's end too, within
 // diagnosisCleanupTimeout on l's Clock, since no version record waits for that restore.
 func (l Locking) ExecNonTransactionalOutlivingCancel(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
-	return l.execNonTransactional(ctx, conn, migration, signIn, sent)
+	return l.execNonTransactional(ctx, conn, migration, signIn, sent, false)
 }
 
 // IndexBuild is a concurrent build of one non-unique index whose names its caller learns at run
@@ -245,10 +252,61 @@ func (l Locking) ExecIndexBuildOutlivingCancel(ctx context.Context, conn *pgx.Co
 	if conn.PgConn().TxStatus() != 'I' {
 		return fmt.Errorf("migration %s must run outside a transaction", migration.Name)
 	}
-	return l.execConcurrent(ctx, conn, migration, statement, signIn, sent)
+	return l.execConcurrent(ctx, conn, migration, statement, signIn, sent, nil, false)
 }
 
-func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
+// IndexDrop is a concurrent drop of one index whose name its caller holds as data, such as an index
+// a release retires. The runner writes the statement from these parts, DROP INDEX CONCURRENTLY IF
+// EXISTS Schema.Index, so it reads no text with libpg_query, whose cost to a serving process
+// IndexBuild states.
+type IndexDrop struct {
+	// Name names the drop in its errors and log lines, as a migration's file name does.
+	Name string
+	// Schema and Index are unquoted names: the index's schema and the index. An empty Schema finds
+	// the index on the search_path that RESET gives (resetSettings).
+	Schema, Index string
+	// Before, when set, runs on the drop's session once its settings are pinned and its lock_timeout
+	// is the drop's bound, just before the drop is sent, so a caller's last check of the catalog
+	// comes after every other step of the call. Its error is ExecIndexDrop's answer, which errors.Is
+	// and errors.As find, joined to any error of the settings' restore, and the drop is not sent; the
+	// session's settings are given back either way. Only one round trip, the drop's own, comes
+	// between it and the drop.
+	Before func(ctx context.Context, conn *pgx.Conn) error
+}
+
+// migration is drop as the marked migration that holds its statement, and that statement as
+// concurrentIndex reads it.
+func (d IndexDrop) migration() (Migration, concurrentStatement) {
+	index := pgx.Identifier{d.Index}
+	if d.Schema != "" {
+		index = pgx.Identifier{d.Schema, d.Index}
+	}
+	sql := "drop index concurrently if exists " + index.Sanitize()
+	return Migration{Name: d.Name, SQL: sql, NonTransactional: true}, concurrentStatement{Drop: true}
+}
+
+// ExecIndexDrop runs drop as ExecNonTransactional runs a marked migration that drops one index: the
+// same pinned session, each lock wait bounded by l's IndexBuildTimeout, the same lock watch, a
+// timed-out wait answered as a *LockTimeoutError marked Drop, and the session's settings given
+// back. It calls no parser (IndexDrop). Its caller tries a timed-out drop again itself, so the
+// error is marked CallerRetries too, and says so rather than that the service must start again.
+func (l Locking) ExecIndexDrop(ctx context.Context, conn *pgx.Conn, drop IndexDrop, signIn func(context.Context, *pgx.ConnConfig) error) error {
+	migration, statement := drop.migration()
+	if err := l.timeoutRefusal(); err != nil {
+		return fmt.Errorf("migration %s: %w", migration.Name, err)
+	}
+	if conn.PgConn().TxStatus() != 'I' {
+		return fmt.Errorf("migration %s must run outside a transaction", migration.Name)
+	}
+	err := l.execConcurrent(ctx, conn, migration, statement, signIn, nil, drop.Before, false)
+	var timedOut *LockTimeoutError
+	if errors.As(err, &timedOut) {
+		timedOut.CallerRetries = true
+	}
+	return err
+}
+
+func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func(), waits bool) error {
 	if err := l.timeoutRefusal(); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
@@ -262,12 +320,15 @@ func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	if err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
-	return l.execConcurrent(ctx, conn, migration, statement, signIn, sent)
+	if waits && (statement.Drop || statement.Build.Unique) {
+		return fmt.Errorf("migration %s: waiting requires a non-unique index build", migration.Name)
+	}
+	return l.execConcurrent(ctx, conn, migration, statement, signIn, sent, nil, waits)
 }
 
-// execConcurrent runs migration's one statement, read as statement, on conn: the steps
-// ExecNonTransactional describes after its refusals.
-func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration Migration, statement concurrentStatement, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) (err error) {
+// execConcurrent runs migration's one statement, read as statement, on conn.
+// The drop's final catalog check, when given, runs just before the statement.
+func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration Migration, statement concurrentStatement, signIn func(context.Context, *pgx.ConnConfig) error, sent func(), before func(context.Context, *pgx.Conn) error, waits bool) (err error) {
 	// The settings are set before the leftover check so the drop below is bounded by l's
 	// IndexBuildTimeout for every caller, whatever bound the caller's session carries (the
 	// server's default is none at all), and resolves the index's names as the build does.
@@ -341,7 +402,23 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 	if statement.Drop {
 		sent = nil
 	}
-	execErr := l.execWatched(ctx, conn, migration, signIn, sent)
+	// An IndexDrop's caller checks the catalog last, here, after every other step of the call.
+	if before != nil {
+		if err := before(ctx, conn); err != nil {
+			return err
+		}
+	}
+	var execErr error
+	if waits {
+		if _, err := conn.Exec(ctx, `set lock_timeout = 0`); err != nil {
+			return fmt.Errorf("migration %s: remove the lock timeout for the optional build: %w", migration.Name, err)
+		}
+		// This CREATE holds no lock that blocks ordinary reads or writes.
+		l.run = nil
+		execErr = l.execWatched(ctx, conn, migration, signIn, sent, waitingIndexBuild(migration.Name))
+	} else {
+		execErr = l.execWatched(ctx, conn, migration, signIn, sent)
+	}
 	// execWatched knows the migration and not its statement, so a drop's timed-out wait is marked
 	// here, and LockTimeoutError names its bound as the concurrent drop's.
 	var timedOut *LockTimeoutError

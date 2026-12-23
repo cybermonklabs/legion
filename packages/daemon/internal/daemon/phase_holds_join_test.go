@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -140,7 +141,7 @@ func TestPhaseHoldsDropsATaskOfAJoinsStepThatReported(t *testing.T) {
 		gatedSteps: config.DesignGateOff.Steps(), now: time.Now,
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + key}, nil
-		}}}
+		}}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	start := func(id int64, task string) {
 		t.Helper()
 		row, err := record.NewOutboxRow(key, record.SuperviseRequest{Op: "start", Tree: key, Role: claim.RoleTester,
@@ -163,7 +164,7 @@ func TestPhaseHoldsDropsATaskOfAJoinsStepThatReported(t *testing.T) {
 	if !found {
 		t.Fatal("work-free start did not bring back the reported tester")
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if calls := rt.CallsOf("Spawn"); len(calls) != 1 {
 		t.Fatalf("work-free start made %d spawns, want one", len(calls))
 	}

@@ -120,7 +120,8 @@ type keptRoleSweep struct {
 	// a pass set from by (the held copy, else the last copy its walk read) or a drain cursor a head
 	// read returned that found a walked copy finished (keptSweepHold.finishedBy), whose write follows
 	// the dead letter, expiry notice or forward that ended the copy. Nothing deletes a message under
-	// the kept prefix and messages leave only by age, so a stream that holds mark holds every message
+	// the kept prefix and messages leave only by age, also under interest retention, where the
+	// stream's retention durable covers the kept lane, so a stream that holds mark holds every message
 	// from rests on, and a restore that dropped one of them dropped mark too. mark never goes back
 	// within one stream, and is zero while from is 0. It leaves the stream at the stream's age, 72
 	// hours, on a stream that stored no kept message since or behind a lane that held the walk that
@@ -801,7 +802,7 @@ func keptLaneWakesItsRole(ctx context.Context, client *bus.Client, lane keptLane
 			return false, fmt.Errorf("read role %s's kept lane from %d: %w", lane.role, next, err)
 		}
 		next = stored.Sequence + 1
-		if now.Sub(stored.Time) > max(0, keptCopyWindow(stored)-roleKeepWakeMargin) {
+		if now.Sub(keptCopyStart(stored)) > max(0, keptCopyWindow(stored)-roleKeepWakeMargin) {
 			continue
 		}
 		frame, err := readRoleFrame(stored.Data)

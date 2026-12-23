@@ -13,7 +13,7 @@ function exclusions(...groups: (readonly [fields: string, reason: string])[]) {
 }
 
 const ACTOR_MEMBERS =
-  "act.scopes.[] act.session act.token_id act.token_name id kind origin.cwd origin.host origin.machine origin.pane origin.session_title origin.tmux owner project service";
+  "act.agent act.run act.scopes.[] act.session act.token_id act.token_name id kind origin.cwd origin.host origin.machine origin.pane origin.session_title origin.tmux owner project service";
 const under = (prefix: string, members: string) =>
   members
     .split(" ")
@@ -33,7 +33,7 @@ const BODY = exclusions(
     "routing or membership",
   ],
   [
-    "advances.[] artifact artifact_id ask_id blocked_by.[] check components.ids.[] id issue key needs.[] needs_add.[] needs_remove.[] parent project project.[]",
+    "advances.[] artifact artifact_id ask_id blocked_by.[] check components.ids.[] id issue key needs.[] needs_add.[] needs_remove.[] parent project project.[] projects.[]",
     "references to other records",
   ],
   [
@@ -49,7 +49,7 @@ const BODY = exclusions(
     "keys, selectors or scope codes",
   ],
   [
-    "components.mode delivery kind kind.[] phase priority.[] role route state status type type.[] urgency urgency.[] visibility",
+    "components.mode delivery kind kind.[] member_kind phase priority.[] role route state status type type.[] urgency urgency.[] visibility",
     "state or routing tags",
   ],
   ["command_outcome", "terminal-outcome enum metadata, not person-written prose"],
@@ -58,7 +58,7 @@ const BODY = exclusions(
     "enum choices for workflow steps, results or plan source",
   ],
   [
-    "cleared_before deployed_at dismiss_through ended_at expected_answer_at expected_edited_at newest_reply read_through snoozed_until started_at",
+    "cleared_before deployed_at dismiss_through ended_at expected_answer_at expected_edited_at expires_at newest_reply read_through snoozed_until started_at",
     "timestamps and cursors",
   ],
   [
@@ -114,6 +114,30 @@ const SCOPED_BODY = [
     fields: exclusions([
       "profile",
       "the role profile the daemon launched the run's agent with (legacy or rebuilt), not person-written prose",
+    ]),
+  },
+  {
+    match: routes([
+      ["PUT", "/api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
+      ["PUT", "/api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
+    ]),
+    fields: exclusions(
+      [
+        "step report",
+        "the attesting run's step record id and its handoff id, references to other records",
+      ],
+      ["source_head read_head", "commit ids, references to code"],
+      ["verdict", "pass, fail or read, a state tag the daemon writes, not person-written prose"]
+    ),
+  },
+  {
+    match: routes([
+      ["PUT", "/api/v1/issues/{key}/plans/{id}"],
+      ["PUT", "/api/v2/issues/{key}/plans/{id}"],
+    ]),
+    fields: exclusions([
+      "tasks.[].attesters.[].task",
+      "the id of a plan task that attests another, a task identifier",
     ]),
   },
   {
@@ -309,6 +333,26 @@ const SCOPED_BODY = [
         "words.[]",
         "the person's selection of words already in that ask or document, addressing the passage to define",
       ]
+    ),
+  },
+  {
+    // The project daemon's outage write: its `last_error` is the start error the outage issue's
+    // comment quotes, a text field of the route (dispatch-routes.ts).
+    match: routes([["POST", "/api/v2/projects/{key}/legion-outages"]]),
+    fields: exclusions(
+      ["action", "state or routing tags (join or end)"],
+      ["subject", "references to other records (the obligation's subject)"]
+    ),
+  },
+  {
+    // A command-bar run: its `words` is a text field of the route (dispatch-routes.ts).
+    match: routes([["POST", "/api/v2/going-runs"]]),
+    fields: exclusions(
+      [
+        "continues context.block context.issue context.path context.project",
+        "references to other records (the run it follows, and the page, project, issue and block it was asked from)",
+      ],
+      ["level line mode", "state or routing tags"]
     ),
   },
 ];

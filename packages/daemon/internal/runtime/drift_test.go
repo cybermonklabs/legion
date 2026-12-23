@@ -13,7 +13,7 @@ var (
 		DriftLeakCheck, DriftGhOwner, DriftExchangeIdentityServed, DriftRoles,
 	}
 	breakingKinds = []DriftKind{
-		DriftAccount, DriftGhRepositoryDir, DriftGhNoPairs, DriftEnrollment, DriftExchangeIdentity,
+		DriftAccount, DriftGhRepositoryDir, DriftGhNoPairs, DriftGhNarrowedOwner, DriftEnrollment, DriftExchangeIdentity,
 		DriftSessionStore, DriftUnreadableShape, DriftFloor, DriftRepository, DriftMergedHeads,
 	}
 	// startWaitKinds are the kinds a start waits on, which open a round at once whether or not
@@ -26,16 +26,13 @@ var (
 // mounts, the disk, the sandbox class, the role overlays, the leak check digest, a GitHub owner
 // the pod lacks, an exchange identity its roles are still served a credential under and the roles
 // a pod was built without (every role it was built with keeps working in it) drain. The account,
-// the two gh layouts from before contract 152, the enrollment, the exchange identity a launch into
-// the pod is refused
-// for (R7 of #5285, spec v26), the session store, a recorded shape that cannot be read, the floor,
-// a repository the issue's record has left and a pod made below the workspace-merged-heads entry
-// whose issue's record names a merged head break. The roles a pod was built without (a role of
-// the deployment defined since cannot start in the pod, nor can a start on a task's own branch in
-// a pod that lacks task-branch adoption, whose reason is of this kind too) are the kind a start
-// waits on, so they open a round (DriftReasons.OpensRound) though they drain, and that round's read
-// keeps a pod that holds work. A kind no declaration names breaks, and no start waits on it, since
-// nothing shows its roles can keep working under it.
+// the two gh layouts from before contract 152, a GitHub owner a pod made under the
+// narrowed-github-credentials window lacks although its slot's App reaches it, the enrollment,
+// an exchange identity a launch is refused for, the session store, an unreadable recorded shape,
+// the floor, a repository the issue has left, and a pod below the workspace-merged-heads entry
+// whose issue records a merged head break. A start waits for a slot its issue's plan now names,
+// which opens a round even though existing roles can keep working. A kind no declaration names
+// breaks, because nothing shows its roles can keep working under it.
 func TestTheDriftKindDeclarations(t *testing.T) {
 	seen := map[DriftKind]bool{}
 	for _, d := range DriftDeclarations() {
@@ -124,7 +121,7 @@ func TestDriftReasonsAreReadByKind(t *testing.T) {
 			mixed.String(), Breaks(mixed.String()), draining.String(), Breaks(draining.String()))
 	}
 	if BreakingDrift != "[breaks the pod] " {
-		t.Errorf("BreakingDrift = %q, want the marker INFRA-3271's R7 reads, %q", BreakingDrift, "[breaks the pod] ")
+		t.Errorf("BreakingDrift = %q, want the marker the round's terms read, %q", BreakingDrift, "[breaks the pod] ")
 	}
 }
 

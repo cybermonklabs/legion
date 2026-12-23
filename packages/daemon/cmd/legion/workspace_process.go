@@ -36,6 +36,10 @@ type workspaceProcess struct {
 	// writer of it the command is known to start, the cache's HTTP server, is handed a logger on
 	// stderr of its own (repocache.Options.ErrorLog).
 	standardLog bool
+	// vwsRun and virtualRoot are where `provision --virtual` reaches vwsd's sockets and mounts the
+	// workspace: vwsclient.RunDir and workspace.VirtualRoot when empty, as in a pod. A test names
+	// directories of its own.
+	vwsRun, virtualRoot string
 }
 
 // processWorkspace is this process's own: its environment as it started, the real clock, the
@@ -44,10 +48,9 @@ func processWorkspace() workspaceProcess {
 	return workspaceProcess{environ: os.Environ(), clock: clock.Real(), newRunner: noReaperRunner, standardLog: true}
 }
 
-// noReaperRunner is workspace.NewRunnerIn with procgroup.NoReaper: `legion workspace-init`
-// reaps no child it did not start itself.
+// workspace-init is a Kubernetes entry point; its children must read the container's Git settings.
 func noReaperRunner(environ []string, timeout time.Duration, tools map[string]string) workspace.Runner {
-	return workspace.NewRunnerIn(procgroup.NoReaper, environ, timeout, tools)
+	return workspace.NewPodRunner(procgroup.NoReaper, environ, timeout, tools)
 }
 
 // logs points the standard logger at stderr when the process does (standardLog), and answers

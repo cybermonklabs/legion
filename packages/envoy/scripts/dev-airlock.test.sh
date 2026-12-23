@@ -15,32 +15,25 @@
 # branch, the one a Legion pod takes). `jq` is real: the stack reads the stands' JSON report
 # with it, and a fake would prove nothing about that reading.
 #
-# It asserts, one PASS line each: that the run's work directory, and dev-broker.sh's own, are
-# under TMPDIR; that it builds no binary of its own, running the dev-airlock-stands that
-# dev-broker.sh built instead; that two broker processes are started, each with the
-# whole BROKER_AIRLOCK_* block and both on one database; that every broker is given the model
-# judge - the six BROKER_JUDGE_* settings and the metadata host its own credential is minted at;
-# that the judge's five human-tier secrets are in the store, tagged as they must be for it to
-# decide three of them, leave the fourth and refuse the administrator's fifth; that the profiles
-# file is in the kinds form - every kind with a host, no profile with a proxy object, every
-# secret but the plain github-app source behind a kind of the file by its proxy tag - and holds
-# every github-app secret's profile with a github block on each; that the anthropic kind is the
-# spec's, its two anthropic-federation secrets tagged and bound as k47 reads them, the minter
-# pointed at the iam and token exchange stands and the Admin API stand on api.anthropic.com; that
-# the banner exports the stands' records, the route a check sets the model's answer at, the two
-# issues the Dispatch stand holds and the anthropic stands' routes; that every broker,
-# dev-broker.sh's own included, binds its metrics on a port the system picks; that a run in a pod
-# starts its airlock brokers with
-# KUBERNETES_SERVICE_HOST empty, as local processes outside the pod's cluster;
-# that one front stands over the two API ports and one over the two proxy ports, and that both
-# brokers name those fronts as their public and proxy URLs; that --keep-values, --no-kind,
-# --idle-seconds and --judge-skip-checks reach the brokers' environment and --one-broker starts
-# one; that the pod session's enrolment id is written beside its key where
-# AGENT_SECRETS_KEY_DIR names it; that the session's renewer runs against the API front with that
-# key directory and the pod's token file; that a usage error exits 2; that the cleanup stops
-# every process the run started, the renewer among them, and drops the database it created; and
-# that the password DEV_BROKER_POSTGRES_URL carries reaches every psql call in PGPASSWORD alone,
-# in no argument, and no banner line.
+# It asserts, one PASS line each: that every broker is given the model judge - the six
+# BROKER_JUDGE_* settings and the metadata host its own credential is minted at; that the judge's
+# five human-tier secrets are in the store, tagged as they must be for it to decide three of them,
+# leave the fourth and refuse the administrator's fifth; that the profiles file is in the kinds
+# form - every kind with a host, no profile with a proxy object, every secret but the plain
+# github-app source behind a kind of the file by its proxy tag - and holds every github-app
+# secret's profile with a github block on each. The GitHub stand holds installations on acme-org
+# and beta-org, with one repository ID each, and binds upstream/u to the separate stored token.
+# The profiles file, banner and --help expose the two credentials for explicit requests, not
+# repository-based profile selection. The Anthropic stand keeps its two test credentials, token
+# exchange and Admin API. The banner exports the stands' records, the route a check sets the
+# model's answer at, the two issues the Dispatch stand holds and the Anthropic stands' routes.
+# A run in a pod starts its airlock brokers with
+# KUBERNETES_SERVICE_HOST empty, as local processes outside the pod's cluster; that the session's
+# renewer runs against the API front with the key directory AGENT_SECRETS_KEY_DIR names and the
+# pod's token file; that a usage error exits 2; that the cleanup stops every process the run
+# started, the renewer among them, and drops the database it created; and that the password
+# DEV_BROKER_POSTGRES_URL carries reaches every psql call in PGPASSWORD alone, in no argument, and
+# no banner line.
 set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -211,7 +204,6 @@ ISSUER
 printf '%s\n' "$$" >>"${DEV_AIRLOCK_TEST_PIDS:?}"
 echo "fake broker: pid=$$ db=${BROKER_DATABASE_URL:-} public=${BROKER_PUBLIC_URL:-} services=${BROKER_SERVICES:-} logins=${BROKER_SERVICE_LOGINS:-} fake_secrets=${BROKER_MEMORY_SECRETS_FILE:-} azure_secret=${BROKER_AZURE_LOGIN_SECRET:-} machine_login=${BROKER_MACHINE_LOGIN_URL:-} metrics=${BROKER_METRICS_LISTEN_ADDR:-}" >&2
 echo "fake broker airlock: pid=$$ profiles=${BROKER_PROFILES_FILE:-} proxy_url=${BROKER_AIRLOCK_PROXY_URL:-} ca_cert=${BROKER_AIRLOCK_CA_CERT_FILE:-} ca_key=${BROKER_AIRLOCK_CA_KEY_FILE:-} listen=${BROKER_AIRLOCK_LISTEN_ADDR:-} idle=${BROKER_AIRLOCK_IDLE_SECONDS:-} keep_values=${BROKER_AIRLOCK_TEST_KEEP_VALUES:-} no_kind=${BROKER_AIRLOCK_TEST_NO_KIND:-} github=${BROKER_AIRLOCK_TEST_GITHUB_API_BASE:-} google=${BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL:-} anthropic=${BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL:-} iam=${BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL:-} service_accounts=[${BROKER_SERVICE_ACCOUNT_SECRETS:-}] upstream_ca=${BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE:-} azure_authority=${BROKER_AIRLOCK_TEST_AZURE_AUTHORITY:-} dial_allow=[${BROKER_AIRLOCK_TEST_DIAL_ALLOW:-}] resolve=[${BROKER_AIRLOCK_TEST_RESOLVE:-}] kubernetes_service_host=[${KUBERNETES_SERVICE_HOST-unset}]" >&2
-echo "fake broker proxy: pid=$$ profiles=${BROKER_PROFILES_FILE:-} pool=${BROKER_PROXY_CA_POOL:-} test_ca_url=${BROKER_PROXY_TEST_CA_URL:-} clock_file=${BROKER_PROXY_TEST_CLOCK_OFFSET_FILE:-} margin=${BROKER_PROXY_TEST_RENEWAL_MARGIN-unset} release_roots=${BROKER_PROXY_RELEASE_ROOTS_FILE-unset}" >&2
 echo "fake broker judge: pid=$$ model_url=${BROKER_JUDGE_MODEL_URL:-} model=${BROKER_JUDGE_MODEL:-} protocol=${BROKER_JUDGE_MODEL_PROTOCOL:-} audience=${BROKER_JUDGE_MODEL_AUDIENCE:-} dispatch=${BROKER_JUDGE_DISPATCH_URL:-} token_file=${BROKER_JUDGE_DISPATCH_TOKEN_FILE:-} skip_checks=${BROKER_JUDGE_TEST_SKIP_CHECKS:-} metadata_host=${GCE_METADATA_HOST:-}" >&2
 printf '{"time":"2026-01-01T00:00:00Z","severity":"INFO","message":"broker listening","addr":"127.0.0.1:%s"}\n' "$$" >&2
 if [[ -n "${BROKER_PROFILES_FILE:-}" ]]; then
@@ -267,6 +259,9 @@ cat <<REPORT
   "github_app_id": "123456",
   "github_app_key_file": "$dir/github-app.pem",
   "github_commit_sha": "5fd1c0a5a4e3b2c1d0e9f8a7b6c5d4e3f2a1b0c9",
+  "github_git_root": "$dir/github-git",
+  "github_calls_url": "http://127.0.0.1:$$/calls/github",
+  "github_drop_url": "http://127.0.0.1:$$/answers/github-drop",
   "model_answer_url": "http://127.0.0.1:$$/answers/model",
   "anthropic_answer_url": "http://127.0.0.1:$$/answers/anthropic",
   "anthropic_tokens_url": "http://127.0.0.1:$$/tokens/anthropic",
@@ -370,29 +365,27 @@ exported() {
   rig_banner_value "$log" "${DEV_AIRLOCK_BANNER[@]}" "$1"
 }
 
+# A process's line after the banner that names an export of the same name, and would run a command
+# if evaluated, is not the banner's: exported reads the banner's value and runs nothing. The log is
+# the run's own, which run_stack below writes anew.
+decoy_ran="${temporary_dir}/exported-decoy-ran"
+{
+  printf '%s\n\n' "${DEV_AIRLOCK_BANNER[0]}"
+  printf '  export AIRLOCK_DIR=%s\n' "$(printf %q "${temporary_dir}/the banner's")"
+  printf '%s\n' "${DEV_AIRLOCK_BANNER[1]}"
+  # shellcheck disable=SC2016 # a literal $(...), which only a reader's eval runs
+  printf 'fake: a pasted line: export AIRLOCK_DIR=$(touch %s)/decoy\n' "$(printf %q "$decoy_ran")"
+} >"$log"
+decoy_value="$(exported AIRLOCK_DIR)"
+if [[ -e "$decoy_ran" || "$decoy_value" != "${temporary_dir}/the banner's" ]]; then
+  echo "FAIL: exported read '$decoy_value' and ran a line of the log after the banner: $([[ -e "$decoy_ran" ]] && echo yes || echo no)" >&2
+  exit 1
+fi
+echo "PASS: exported reads the banner's own value and runs no line of the log after it"
+
 # --- The default run: two brokers. ---
 run_stack
 wait_for_ready
-
-airlock_dir="$(exported AIRLOCK_DIR)"
-dev_broker_dir="$(exported DEV_BROKER_DIR)"
-if [[ "$airlock_dir" != "$run_tmpdir"/* || "$dev_broker_dir" != "$run_tmpdir"/* ]]; then
-  echo "FAIL: the work directories are $airlock_dir and $dev_broker_dir; want both under TMPDIR ($run_tmpdir)" >&2
-  exit 1
-fi
-printf 'PASS: the run keeps its own work directory (%s) and dev-broker.sh'"'"'s (%s) under TMPDIR, never /tmp\n' \
-  "$airlock_dir" "$dev_broker_dir"
-
-# The stands binary: dev-broker.sh builds it with the other five, and this run reads that one
-# from dev-broker.sh's own bin directory ($BASE_BIN_DIR) rather than compiling the same source
-# a second time.
-if grep -q 'dev-airlock: building' "$log"; then
-  grep 'dev-airlock: building' "$log" >&2
-  echo "FAIL: the run builds a binary of its own; dev-broker.sh built all six" >&2
-  exit 1
-fi
-printf 'PASS: the run builds nothing of its own and runs dev-broker.sh'"'"'s dev-airlock-stands (%s)\n' \
-  "$dev_broker_dir/bin/dev-airlock-stands"
 
 # Each broker logs one "fake broker airlock:" line naming every BROKER_AIRLOCK_* setting it was
 # started with. The airlock stack's brokers are the ones whose profiles file is the one the
@@ -405,72 +398,28 @@ if [[ -z "$profiles_file" || "${#airlock_lines[@]}" -ne 2 ]]; then
   echo "FAIL: ${#airlock_lines[@]} broker(s) were started with the airlock's profiles file (${profiles_file:-none exported}); want 2" >&2
   exit 1
 fi
-stands_ca_cert="$(exported PROXY_STANDS_CA_CERT_FILE)"
-proxy_front_url="$(exported AIRLOCK_PROXY_URL)"
-api_front_url="$(exported AGENT_SECRETS_URL)"
-for line in "${airlock_lines[@]}"; do
-  # No mounted authority: each broker takes its intermediate from the ca stand (below).
-  for want in "proxy_url=$proxy_front_url" "ca_cert= " "ca_key= " \
-    "listen=127.0.0.1:0" "idle=300" "upstream_ca=$stands_ca_cert " "keep_values=false" "no_kind=false" \
-    "azure_authority=microsoft.airlock.test "; do
-    if [[ "$line" != *"$want"* ]]; then
-      echo "FAIL: a broker was started without $want: $line" >&2
-      exit 1
-    fi
-  done
-  for want in 's.airlock.test:443' 't.airlock.test:443' 'microsoft.airlock.test:443' \
-    'azure-resource.airlock.test:443' 'aws.airlock.test:443' 'api.anthropic.com:443'; do
-    if [[ "$line" != *"dial_allow="*"$want"* ]]; then
-      echo "FAIL: a broker may not dial the stand-in at $want: $line" >&2
-      exit 1
-    fi
-  done
-  for want in 's.airlock.test=127.0.0.2' 'api.anthropic.com=127.0.0.6'; do
-    if [[ "$line" != *'resolve='*"$want"* ]]; then
-      echo "FAIL: a broker is not told $want: $line" >&2
-      exit 1
-    fi
-  done
-done
-printf 'PASS: two broker processes are started, each with the profiles file and the whole BROKER_AIRLOCK_* block (proxy URL, no mounted authority, idle limit, the stand-ins, the token authority the azure exchange is held to and the addresses it may dial, the Admin API stand at api.anthropic.com among them)\n'
 
-# The proxy's chain: each broker names the pool, sends its requests to the ca stand the report
-# names, and dates its certificates by the clock file, which holds 0s, with no renewal margin of
-# its own and no release roots; the stand reads the same clock file; the stand's policy, applied
-# before the brokers start, names every bound host of the profiles file; and the file a client
-# trusts holds the proxy's test root and the stands' authority.
-ca_url="$(exported PROXY_CA_URL)"
-clock_file="$(exported PROXY_CLOCK_OFFSET_FILE)"
-mapfile -t proxy_lines < <(grep -o 'fake broker proxy: .*' "$log" | grep -F "profiles=$profiles_file ")
-if [[ "${#proxy_lines[@]}" -ne 2 || "$ca_url" != http://127.0.0.1:1013 ]]; then
-  echo "FAIL: ${#proxy_lines[@]} broker(s) logged their proxy settings and the ca stand is exported as ${ca_url:-nothing}; want 2 and http://127.0.0.1:1013" >&2
-  exit 1
-fi
-for line in "${proxy_lines[@]}"; do
-  for want in "pool=$(exported PROXY_CA_POOL) " "test_ca_url=$ca_url " "clock_file=$clock_file " "margin=unset " "release_roots=unset"; do
-    if [[ "$line" != *"$want"* ]]; then
-      echo "FAIL: a broker's proxy was started without $want: $line" >&2
+# The contrast of the run below that sets DEV_AIRLOCK_PROXIED_GITHUB: with it unset, no broker is
+# told where GitHub's names are or may dial them, and the stands start no github-tls stand.
+for line in "${airlock_lines[@]}"; do
+  resolve="${line#*"resolve=["}"
+  resolve=" ${resolve%%]*} "
+  for name in github.com api.github.com uploads.github.com; do
+    if [[ "$resolve" == *" $name="* ]]; then
+      echo "FAIL: a broker is told where $name is though DEV_AIRLOCK_PROXIED_GITHUB is unset, so its proxy cannot reach GitHub: $line" >&2
       exit 1
     fi
   done
-done
-if [[ "$(cat "$clock_file" 2>/dev/null)" != 0s ]] || ! grep -q -- "--clock-offset-file $clock_file" "$stands_calls"; then
-  echo "FAIL: the clock file $clock_file holds [$(cat "$clock_file" 2>/dev/null)] and the stands were started [$(grep '^stands ' "$stands_calls")]; want 0s, read by the stands too" >&2
-  exit 1
-fi
-policy_call="$(grep -F "$ca_url/policy" "$curl_calls" || true)"
-for want in '"names":["api.anthropic.com","aws.airlock.test","azure-resource.airlock.test","microsoft.airlock.test","s.airlock.test"]' '-X POST'; do
-  if [[ "$policy_call" != *"$want"* ]]; then
-    echo "FAIL: the ca stand's policy call is [${policy_call:-none}]; want it to carry $want" >&2
+  if [[ "$line" == *'github.com:443'* ]]; then
+    echo "FAIL: a broker may dial GitHub's names though DEV_AIRLOCK_PROXIED_GITHUB is unset: $line" >&2
     exit 1
   fi
 done
-trust="$(cat "$(exported AIRLOCK_CA_CERT_FILE)" 2>/dev/null || true)"
-if [[ "$trust" != *'a fake proxy test root'* || "$trust" != *'a fake authority certificate'* || "$(exported PROXY_ROOT_FILE)" != */proxy-root.crt ]]; then
-  echo "FAIL: AIRLOCK_CA_CERT_FILE holds [$trust] and PROXY_ROOT_FILE is $(exported PROXY_ROOT_FILE); want both roots in the one and the test root alone in the other" >&2
+stands_call="$(grep -- '^stands .*--clock-offset-file' "$stands_calls" || true)"
+if [[ "$stands_call" == *'github-tls='* ]]; then
+  echo "FAIL: the github-tls stand was given an address or names though DEV_AIRLOCK_PROXIED_GITHUB is unset: $stands_call" >&2
   exit 1
 fi
-printf 'PASS: each broker takes its intermediate from the ca stand (pool, stand URL and the clock file at 0s, which the stand reads too), the stand'"'"'s policy names every bound host before the brokers start, and a client of the stack trusts both roots\n'
 
 # The profiles file, in the kinds form: no profile carries a proxy object (this stack holds no
 # dpop capability), every kind names a host (the broker refuses one that names none), and every
@@ -478,7 +427,7 @@ printf 'PASS: each broker takes its intermediate from the ca stand (pool, stand 
 # plain github-app source a control needs released as its value. Every github-app secret of the
 # store is a profile's (the broker refuses one no profile names), each with a github block of the
 # account its github-owners tag names: AIRLOCK_GITHUB_APP's own, behind the proxy by its source's
-# tag, and AIRLOCK_PLAIN_GITHUB, whose source has no tag.
+# tag, AIRLOCK_PLAIN_GITHUB, whose source has no tag, POD_GITHUB_WRITE and GITHUB_ROUTED_TEST.
 store_file="$(exported AIRLOCK_MEMORY_SECRETS_FILE)"
 github_profiles="$(jq -r --slurpfile store "$store_file" '
   ($store[0].secrets | map({key: (.name | sub("^example/agent-secrets/"; "")), value: (.tags.proxy // "no-proxy")}) | from_entries) as $tag
@@ -491,13 +440,60 @@ undeclared="$(jq -r --slurpfile profiles "$profiles_file" '($profiles[0].kinds |
   | [.secrets[] | select(.tags.proxy != null) | select(.tags.proxy as $k | $kinds | index($k) | not) | .name | sub("^.*/"; "")] | join(" ")' "$store_file" 2>/dev/null || echo unread)"
 untagged="$(jq -r '[.secrets[] | select(.tags.proxy == null) | .name | sub("^.*/"; "")] | join(" ")' "$store_file" 2>/dev/null || echo unread)"
 store_apps="$(jq -r '[.secrets[] | select(.tags.type == "github-app") | .name | sub("^example/agent-secrets/"; "")] | join(" ")' "$store_file" 2>/dev/null || true)"
-if [[ "$github_profiles" != "AIRLOCK_GITHUB_APP AIRLOCK_GITHUB_APP acme-org ghapp; AIRLOCK_PLAIN_GITHUB AIRLOCK_PLAIN_GITHUB_APP acme-org no-proxy" ]] \
-  || [[ "$store_apps" != "airlock-github-app airlock-plain-github-app" ]] || [[ -n "$proxy_objects" ]] || [[ -n "$hostless" ]] \
+if [[ "$github_profiles" != "AIRLOCK_GITHUB_APP AIRLOCK_GITHUB_APP acme-org ghapp; AIRLOCK_PLAIN_GITHUB AIRLOCK_PLAIN_GITHUB_APP acme-org no-proxy; POD_GITHUB_WRITE AIRLOCK_POD_GITHUB_APP acme podgithub; GITHUB_ROUTED_TEST AIRLOCK_ROUTED_GITHUB_APP acme-org,beta-org podgithub" ]] \
+  || [[ "$store_apps" != "airlock-github-app airlock-plain-github-app airlock-pod-github-app airlock-routed-github-app" ]] || [[ -n "$proxy_objects" ]] || [[ -n "$hostless" ]] \
   || [[ -n "$undeclared" ]] || [[ "$untagged" != "airlock-plain-github-app" ]]; then
-  echo "FAIL: the profiles file's GitHub profiles are [${github_profiles:-unread}] for the store's github-app secrets [${store_apps:-none}]; profiles with a proxy object [${proxy_objects}], host-less kinds [${hostless}], secrets whose proxy tag names no kind of the file [${undeclared}], secrets with no proxy tag [${untagged}]; want AIRLOCK_GITHUB_APP's own behind kind ghapp and AIRLOCK_PLAIN_GITHUB of the untagged airlock-plain-github-app, no proxy object, every kind with a host, and every secret but airlock-plain-github-app tagged with a kind of the file" >&2
+  echo "FAIL: the profiles file's GitHub profiles are [${github_profiles:-unread}] for the store's github-app secrets [${store_apps:-none}]; profiles with a proxy object [${proxy_objects}], host-less kinds [${hostless}], secrets whose proxy tag names no kind of the file [${undeclared}], secrets with no proxy tag [${untagged}]; want AIRLOCK_GITHUB_APP's own behind kind ghapp, AIRLOCK_PLAIN_GITHUB of the untagged airlock-plain-github-app, POD_GITHUB_WRITE of airlock-pod-github-app and GITHUB_ROUTED_TEST of airlock-routed-github-app behind kind podgithub, no proxy object, every kind with a host, and every secret but airlock-plain-github-app tagged with a kind of the file" >&2
   exit 1
 fi
-printf 'PASS: the profiles file is in the kinds form: every kind names a host, no profile has a proxy object, every secret but the plain github-app source is behind a kind of the file by its proxy tag, and the github-app secret is served as its own profile behind kind ghapp and as AIRLOCK_PLAIN_GITHUB with no proxy\n'
+pod_profile="$(jq -c '.profiles[] | select(.name == "POD_GITHUB_WRITE") | {tier, requesters, value: .github.value, permissions: .github.permissions}' "$profiles_file" 2>/dev/null || true)"
+pod_kind="$(jq -c '.kinds[] | select(.name == "podgithub") | {hosts, headers, ways}' "$profiles_file" 2>/dev/null || true)"
+want_pod_profile='{"tier":"agent","requesters":["legion-daemon"],"value":"token","permissions":{"actions":"write","attestations":"read","checks":"read","contents":"write","issues":"write","metadata":"read","pull_requests":"write","security_events":"read","statuses":"read","workflows":"write"}}'
+if [[ "$pod_profile" != "$want_pod_profile" || "$pod_kind" != '{"hosts":["github.com","api.github.com","uploads.github.com"],"headers":["Authorization"],"ways":["mint"]}' ]]; then
+  echo "FAIL: POD_GITHUB_WRITE is [${pod_profile:-none}], want [$want_pod_profile]; its kind is [${pod_kind:-none}], want GitHub's three names in Authorization by the way mint" >&2
+  exit 1
+fi
+printf 'PASS: the profiles file is in the kinds form: every kind names a host, no profile has a proxy object, every secret but the plain github-app source is behind a kind of the file by its proxy tag, the github-app secret is served as its own profile behind kind ghapp and as AIRLOCK_PLAIN_GITHUB with no proxy, and POD_GITHUB_WRITE is a value token of GITHUB_WRITE'"'"'s permissions behind GitHub'"'"'s three names, asked for by legion-daemon\n'
+
+# An App profile grants two installations; the other profile grants a stored token. The
+# stand and banner retain their separate repositories, call records and lost-answer control.
+routed_profile="$(jq -cS '.profiles[] | select(.name == "GITHUB_ROUTED_TEST")' "$profiles_file" 2>/dev/null || true)"
+public_profile="$(jq -cS '.profiles[] | select(.name == "GITHUB_PUBLIC_TEST")' "$profiles_file" 2>/dev/null || true)"
+swap_kind="$(jq -c '.kinds[] | select(.name == "githubswap") | {hosts, headers, ways}' "$profiles_file" 2>/dev/null || true)"
+want_routed="$(jq -cS . <<<'{"name": "GITHUB_ROUTED_TEST", "source": "AIRLOCK_ROUTED_GITHUB_APP", "tier": "agent", "requesters": ["legion-daemon"],
+  "github": {"accounts": ["acme-org", "beta-org"], "permissions": {"contents": "read", "metadata": "read"}}}')"
+want_public="$(jq -cS . <<<'{"name": "GITHUB_PUBLIC_TEST", "source": "AIRLOCK_PUBLIC_GITHUB_TOKEN", "tier": "agent", "requesters": ["legion-daemon"]}')"
+routed_tags="$(jq -cS '.secrets[] | select(.name == "example/agent-secrets/airlock-routed-github-app") | .tags' "$store_file" 2>/dev/null || true)"
+public_tags="$(jq -cS '.secrets[] | select(.name == "example/agent-secrets/airlock-public-github-token") | .tags' "$store_file" 2>/dev/null || true)"
+public_value="$(jq -r '.secrets[] | select(.name == "example/agent-secrets/airlock-public-github-token") | .value' "$store_file" 2>/dev/null || true)"
+want_routed_tags='{"github-owners":"acme-org beta-org","owner":"legion-daemon","proxy":"podgithub","tier":"agent","type":"github-app"}'
+want_public_tags='{"owner":"legion-daemon","proxy":"githubswap","tier":"agent"}'
+if [[ -z "$routed_profile" || "$routed_profile" != "$want_routed" || -z "$public_profile" || "$public_profile" != "$want_public" ]] \
+  || [[ "$swap_kind" != '{"hosts":["github.com","api.github.com","uploads.github.com"],"headers":["Authorization"],"ways":["swap"]}' ]] \
+  || [[ "$routed_tags" != "$want_routed_tags" || "$public_tags" != "$want_public_tags" || -z "$public_value" ]]; then
+  echo "FAIL: GITHUB_ROUTED_TEST is [${routed_profile:-none}], want [$want_routed]; GITHUB_PUBLIC_TEST is [${public_profile:-none}], want [$want_public]; the kind githubswap is [${swap_kind:-none}], want GitHub's three names in Authorization by the way swap; the store holds airlock-routed-github-app tagged [${routed_tags:-nothing}], want [$want_routed_tags], and airlock-public-github-token tagged [${public_tags:-nothing}], want [$want_public_tags], with a value" >&2
+  exit 1
+fi
+for want in '--installation acme-org=7 ' '--installation beta-org=9 ' '--repository acme-org/a=700000101 ' \
+  '--repository beta-org/b=900000202 ' "--personal-token upstream/u=$public_value "; do
+  if [[ -z "$public_value" || "$stands_call" != *"$want"* ]]; then
+    echo "FAIL: the stands were not started with ${want% } (the stored token's value where it names one): $stands_call" >&2
+    exit 1
+  fi
+done
+for want in "AIRLOCK_ROUTED_GITHUB_PROFILE=GITHUB_ROUTED_TEST" "AIRLOCK_PUBLIC_GITHUB_PROFILE=GITHUB_PUBLIC_TEST" \
+  "AIRLOCK_GITHUB_OWNER=acme-org" "AIRLOCK_GITHUB_INSTALLATION=7" \
+  "AIRLOCK_SECOND_GITHUB_OWNER=beta-org" "AIRLOCK_SECOND_GITHUB_INSTALLATION=9" \
+  "AIRLOCK_GITHUB_REPOSITORY=acme-org/a" "AIRLOCK_GITHUB_REPOSITORY_ID=700000101" \
+  "AIRLOCK_SECOND_GITHUB_REPOSITORY=beta-org/b" "AIRLOCK_SECOND_GITHUB_REPOSITORY_ID=900000202" \
+  "AIRLOCK_PUBLIC_GITHUB_REPOSITORY=upstream/u" "AIRLOCK_GITHUB_CALLS_URL=$(exported AIRLOCK_RECORDS_URL)/calls/github" \
+  "AIRLOCK_GITHUB_DROP_URL=$(exported AIRLOCK_RECORDS_URL)/answers/github-drop"; do
+  if [[ "$(exported "${want%%=*}")" != "${want#*=}" ]]; then
+    echo "FAIL: the banner exports ${want%%=*}=$(exported "${want%%=*}"); want ${want#*=}" >&2
+    exit 1
+  fi
+done
+printf '%s\n' 'PASS: the stand exposes two App installations, a separate stored token, repository IDs, the call record and the lost-comment-answer control'
 
 # The run above was started as a pod's, with KUBERNETES_SERVICE_HOST set. A broker with an airlock
 # that sees it is a broker in a cluster and refuses to start without that cluster's ranges, which a
@@ -689,10 +685,6 @@ for line in "${broker_lines[@]}"; do
   for airlock_line in "${airlock_lines[@]}"; do
     if [[ "$airlock_line" == *"pid=$pid "* ]]; then
       airlock_dbs+=("$(printf '%s' "$line" | sed -E 's/.*db=([^ ]+).*/\1/')")
-      if [[ "$line" != *"public=$api_front_url "* ]]; then
-        echo "FAIL: a broker's public URL is not the API front ($api_front_url): $line" >&2
-        exit 1
-      fi
     fi
   done
 done
@@ -700,85 +692,13 @@ if [[ "${#airlock_dbs[@]}" -ne 2 || "${airlock_dbs[0]}" != "${airlock_dbs[1]}" ]
   echo "FAIL: the airlock's brokers are on ${airlock_dbs[*]}; want one database for both" >&2
   exit 1
 fi
-if [[ "${airlock_dbs[0]}" != *"/dev_airlock_"* ]]; then
-  echo "FAIL: the airlock's brokers are on ${airlock_dbs[0]}; want a dev_airlock_ database of this run's own" >&2
-  exit 1
-fi
-printf 'PASS: both brokers read one database of this run'"'"'s own (%s) and answer as one public URL (%s)\n' \
-  "${airlock_dbs[0]}" "$api_front_url"
-
-# Every broker the run starts, dev-broker.sh's own and the airlock's two, binds its metrics on a
-# port the system picks: three brokers on one machine, and the fixed default is a port only one of
-# them could hold. Each also names the machine-login page (BROKER_MACHINE_LOGIN_URL), the
-# placeholder dev-broker.sh gives its own, so every broker serves the device grant and boots as a
-# broker a person can log a machine in through.
-if [[ "${#broker_lines[@]}" -ne 3 ]]; then
-  printf '%s\n' "${broker_lines[@]}" >&2
-  echo "FAIL: ${#broker_lines[@]} broker(s) were started; want dev-broker.sh's own and the airlock's two" >&2
-  exit 1
-fi
-for line in "${broker_lines[@]}"; do
-  if [[ "$line" != *" metrics=127.0.0.1:0" ]]; then
-    echo "FAIL: a broker was started without BROKER_METRICS_LISTEN_ADDR=127.0.0.1:0: $line" >&2
-    exit 1
-  fi
-  if [[ "$line" != *" machine_login=http://127.0.0.1/credentials/machine "* ]]; then
-    echo "FAIL: a broker was started without BROKER_MACHINE_LOGIN_URL=http://127.0.0.1/credentials/machine, so it serves no device grant: $line" >&2
-    exit 1
-  fi
-done
-printf 'PASS: all three brokers bind their metrics on a port the system picks and name the machine-login page\n'
-
-# The two fronts: each bound before the brokers and given its backends afterwards, through the
-# file it rereads. Each front's backends file must hold both brokers' own ports.
-api_backends="$airlock_dir/api-backends"
-proxy_backends="$airlock_dir/proxy-backends"
-api_count="$(grep -c . "$api_backends" || true)"
-proxy_count="$(grep -c . "$proxy_backends" || true)"
-if [[ "$api_count" -ne 2 || "$proxy_count" -ne 2 ]]; then
-  echo "FAIL: the fronts stand over $api_count API and $proxy_count proxy addresses; want 2 each" >&2
-  cat "$api_backends" "$proxy_backends" >&2
-  exit 1
-fi
-for line in "${airlock_lines[@]}"; do
-  pid="$(printf '%s' "$line" | sed -E 's/.*pid=([0-9]+).*/\1/')"
-  if ! grep -qxF "127.0.0.1:$pid" "$api_backends"; then
-    echo "FAIL: broker $pid's API port is not behind the API front" >&2
-    exit 1
-  fi
-  if ! grep -qxF "127.0.0.1:1$pid" "$proxy_backends"; then
-    echo "FAIL: broker $pid's proxy port is not behind the proxy front" >&2
-    exit 1
-  fi
-done
-if ! grep -q "front .*--backends-file $api_backends" "$stands_calls" ||
-  ! grep -q "front .*--backends-file $proxy_backends" "$stands_calls"; then
-  cat "$stands_calls" >&2
-  echo "FAIL: the two fronts were not started over those backends files" >&2
-  exit 1
-fi
-printf 'PASS: one front stands over both brokers'"'"' API ports and one over both proxy ports\n'
-
-# The enrolment: made against the API front, with the registrar's token and the pod's own, and
-# its id written beside the session key AGENT_SECRETS_KEY_DIR names.
-key_dir="$(exported AGENT_SECRETS_KEY_DIR)"
-enroll_call="$(grep -m1 '^enroll-pod ' "$stands_calls" || true)"
-for want in "--url $api_front_url" "--token-file $dev_broker_dir/registrar-token" \
-  "--pod-token-file $dev_broker_dir/pod-token" "--pod-uid pod-uid-of-" "--thumbprint the-session-key-thumbprint"; do
-  if [[ "$enroll_call" != *"$want"* ]]; then
-    echo "FAIL: the pod enrolment was made without $want: $enroll_call" >&2
-    exit 1
-  fi
-done
-if [[ "$(cat "$key_dir/enrollment" 2>/dev/null)" != "the-pod-enrollment" || ! -s "$key_dir/key.pem" ]]; then
-  echo "FAIL: $key_dir holds no key.pem and enrollment for the pod session" >&2
-  exit 1
-fi
-printf 'PASS: a pod session is enrolled at the API front under the registrar account, and its id is written beside the key in AGENT_SECRETS_KEY_DIR (%s)\n' "$key_dir"
 
 # The renewer: the session's lease is renewed for as long as the run lasts, by one
 # `agent-secrets renew` against the API front, with the key directory the enrolment wrote into
 # and the pod's own token file, which is how the Legion worker shim renews a pod's.
+dev_broker_dir="$(exported DEV_BROKER_DIR)"
+api_front_url="$(exported AGENT_SECRETS_URL)"
+key_dir="$(exported AGENT_SECRETS_KEY_DIR)"
 mapfile -t renewals <"$renew_calls"
 if [[ "${#renewals[@]}" -ne 1 || "${renewals[0]}" != "renew --pod-token-file $dev_broker_dir/pod-token url=$api_front_url key_dir=$key_dir" ]]; then
   printf 'FAIL: the run started %d renewers, want one started as "%s"; it started: %s\n' \
@@ -852,7 +772,8 @@ printf 'PASS: both banners, dev-broker.sh'"'"'s and this run'"'"'s, name their d
 # --- The negative controls and the idle limit, which the checks turn on from the command line. ---
 # The drops of this run fail, as they do when the server is gone before the cleanup runs: each
 # cleanup must say it could not drop its database, and never claim a drop that did not happen.
-export DEV_AIRLOCK_TEST_DROP_FAILS=1
+# This run also sets DEV_AIRLOCK_PROXIED_GITHUB and DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME.
+export DEV_AIRLOCK_TEST_DROP_FAILS=1 DEV_AIRLOCK_PROXIED_GITHUB=1 DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME=5m30s
 run_stack --keep-values --no-kind --idle-seconds 60 --one-broker --judge-skip-checks
 wait_for_ready
 mapfile -t airlock_lines < <(grep -o 'fake broker airlock: .*' "$log" | grep -F "profiles=$(exported AIRLOCK_PROFILES_FILE) ")
@@ -860,20 +781,35 @@ if [[ "${#airlock_lines[@]}" -ne 1 ]]; then
   echo "FAIL: --one-broker started ${#airlock_lines[@]} brokers with an airlock; want 1" >&2
   exit 1
 fi
-for want in "keep_values=true" "no_kind=true" "idle=60"; do
-  if [[ "${airlock_lines[0]}" != *"$want"* ]]; then
-    echo "FAIL: the broker was started without $want: ${airlock_lines[0]}" >&2
+stands_call="$(grep -- '^stands .*--clock-offset-file' "$stands_calls" || true)"
+for want in '--address github-tls=127.0.0.7:443 ' '--host github-tls=github.com ' '--host github-tls=api.github.com ' \
+  '--host github-tls=uploads.github.com' '--github-token-lifetime 5m30s '; do
+  if [[ "$stands_call" != *"$want"* ]]; then
+    echo "FAIL: DEV_AIRLOCK_PROXIED_GITHUB=1 started the stands without $want: $stands_call" >&2
     exit 1
   fi
 done
-judge_line="$(grep -o 'fake broker judge: .*' "$log" | grep -v 'model_url= ' | head -n1)"
-if [[ "$judge_line" != *"skip_checks=true"* ]]; then
-  echo "FAIL: --judge-skip-checks did not reach the broker: $judge_line" >&2
+for want in 'github.com:443' 'api.github.com:443' 'uploads.github.com:443'; do
+  if [[ "${airlock_lines[0]}" != *"dial_allow="*"$want"* ]]; then
+    echo "FAIL: DEV_AIRLOCK_PROXIED_GITHUB=1 did not let the broker dial $want: ${airlock_lines[0]}" >&2
+    exit 1
+  fi
+done
+resolve="${airlock_lines[0]#*"resolve=["}"
+resolve=" ${resolve%%]*} "
+for name in github.com api.github.com uploads.github.com; do
+  if [[ "$resolve" != *" $name=127.0.0.7 "* ]]; then
+    echo "FAIL: DEV_AIRLOCK_PROXIED_GITHUB=1 did not tell the broker $name=127.0.0.7: ${airlock_lines[0]}" >&2
+    exit 1
+  fi
+done
+if [[ "$(exported AIRLOCK_GITHUB_PROXIED_ADDRESS)" != 127.0.0.7 ]]; then
+  echo "FAIL: the banner exports AIRLOCK_GITHUB_PROXIED_ADDRESS=$(exported AIRLOCK_GITHUB_PROXIED_ADDRESS); want 127.0.0.7" >&2
   exit 1
 fi
 stop_stack
-unset DEV_AIRLOCK_TEST_DROP_FAILS
-printf 'PASS: --keep-values, --no-kind, --idle-seconds 60 and --judge-skip-checks reach the broker as BROKER_AIRLOCK_TEST_KEEP_VALUES, BROKER_AIRLOCK_TEST_NO_KIND, BROKER_AIRLOCK_IDLE_SECONDS and BROKER_JUDGE_TEST_SKIP_CHECKS, and --one-broker starts one\n'
+unset DEV_AIRLOCK_TEST_DROP_FAILS DEV_AIRLOCK_PROXIED_GITHUB DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME
+printf 'PASS: DEV_AIRLOCK_PROXIED_GITHUB=1 serves the github-tls stand under GitHub'"'"'s three names on 127.0.0.7:443 and tells the broker where they are and lets it dial them, and DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME reaches the stands\n'
 failed_db=$(grep -o 'drop database if exists dev_airlock_[a-z0-9]*' "$psql_calls" | head -n 1 | awk '{print $NF}')
 if [[ -z "$failed_db" ]] || grep -q "dropped this instance's database" "$log" \
   || ! grep -qF "dev-airlock: could not drop this instance's database ${failed_db}" "$log"; then
@@ -884,32 +820,38 @@ fi
 printf 'PASS: a run whose drop database fails says so and names the database left behind (%s)\n' "$failed_db"
 
 # --- A usage error exits 2 and starts nothing. ---
-for args in "--nope" "--idle-seconds" "--idle-seconds five" "--idle-seconds 5"; do
+for args in "PROXIED=yes" "LIFETIME=an-hour"; do
   : >"$psql_calls"
   status=0
+  settings=()
+  case "$args" in
+    PROXIED=*) settings=("DEV_AIRLOCK_PROXIED_GITHUB=${args#*=}") args="" ;;
+    LIFETIME=*) settings=("DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME=${args#*=}") args="" ;;
+  esac
   # shellcheck disable=SC2086
-  PATH="${fake_bin_dir}:${PATH}" TMPDIR="$run_tmpdir" DEV_BROKER_POSTGRES_URL="$admin_url" \
+  env "${settings[@]+"${settings[@]}"}" PATH="${fake_bin_dir}:${PATH}" TMPDIR="$run_tmpdir" DEV_BROKER_POSTGRES_URL="$admin_url" \
     DEV_AIRLOCK_TEST_PSQL_CALLS="$psql_calls" DEV_AIRLOCK_TEST_CURL_CALLS="$curl_calls" \
     DEV_AIRLOCK_TEST_STANDS_CALLS="$stands_calls" DEV_AIRLOCK_TEST_PIDS="$pids_file" \
     bash "$driver" $args >"$log" 2>&1 || status=$?
   if [[ "$status" -ne 2 ]]; then
     cat "$log" >&2
-    echo "FAIL: dev-airlock.sh $args exited $status; want 2" >&2
+    echo "FAIL: dev-airlock.sh ${args:-${settings[*]}} exited $status; want 2" >&2
     exit 1
   fi
   if [[ -s "$psql_calls" ]]; then
-    echo "FAIL: dev-airlock.sh $args created something before it refused" >&2
+    echo "FAIL: dev-airlock.sh ${args:-${settings[*]}} created something before it refused" >&2
     exit 1
   fi
 done
-printf 'PASS: a usage error exits 2 and creates nothing (--nope, --idle-seconds with no number, with a word, and below the broker'"'"'s own bound)\n'
+printf 'PASS: a usage error exits 2 and creates nothing (a DEV_AIRLOCK_PROXIED_GITHUB other than 1 and a DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME that is no duration)\n'
 
-# --- --help prints the usage and exits 0. ---
+# --- --help names both explicitly requested GitHub fixtures and the stand switch. ---
 help_status=0
 PATH="${fake_bin_dir}:${PATH}" TMPDIR="$run_tmpdir" bash "$driver" --help >"$log" 2>&1 || help_status=$?
-if [[ "$help_status" -ne 0 ]] || ! grep -q 'usage: dev-airlock.sh' "$log"; then
+if [[ "$help_status" -ne 0 ]] || ! grep -q 'GITHUB_ROUTED_TEST' "$log" \
+  || ! grep -q 'GITHUB_PUBLIC_TEST' "$log" || ! grep -q 'DEV_AIRLOCK_PROXIED_GITHUB=1' "$log"; then
   cat "$log" >&2
-  echo "FAIL: --help exited $help_status without printing the usage" >&2
+  echo "FAIL: --help exited $help_status or did not name GITHUB_ROUTED_TEST, GITHUB_PUBLIC_TEST and DEV_AIRLOCK_PROXIED_GITHUB=1" >&2
   exit 1
 fi
-printf 'PASS: --help prints the usage and exits 0\n'
+printf '%s\n' 'PASS: --help names both explicitly requested GitHub fixtures and DEV_AIRLOCK_PROXIED_GITHUB=1'

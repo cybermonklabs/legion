@@ -75,7 +75,7 @@ func tokenRoleBeforeTheRoles(token string) bool {
 
 // mergeForwardBeforeTheRoles is record.MergeForwardMessage as the release before declares it: every
 // field of this release's shape but Checks, which the release before does not decode. The way back
-// to it strips `checks` from the queued rows first (docs/kubernetes.md, "Rolling back the release
+// to it strips `checks` from the queued rows first (docs/rollbacks/sections/rolling-back-the-release-that-names-the-checks-a-merge-forward-waits-on.md, "Rolling back the release
 // that names the checks a merge forward waits on").
 type mergeForwardBeforeTheRoles struct {
 	Role        claim.Role              `json:"role"`

@@ -11,19 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// openOnScanClock opens the registry on conn as Open does, with options, and returns what Open
-// returned; a registry it returns is stopped when the test ends. Every Open of this package's tests
-// goes through it.
+// The default fake keeps scan idle timers and claim cleanup windows from expiring under
+// parallel test load. Use the remaining test budget for JetStream requests so a late answer
+// does not incur a separate 10 s timeout. A test can override either bound with its own options.
 //
-// Before options it gives the registry a timer clock (WithTimerClock) that nothing moves: the clock
-// the registry's key scans arm their idle bound on (kvwatch.ScanExistingKeysOn, roleClaimsUntil,
-// the interest marker collector) and a claim's cleanup window (claimCleanupWindow) runs on, so
-// neither ends under the parallel tests' load. It gives the time left to the shared give-up
-// (untilGiveUp) as the JetStream MaxWait of its handles and watchers (WithRequestWait), the span the
-// bus client of the connection waits (bustest.Answered), so a call the server answers late is not
-// ended at 10 s. A case that starts one of the registry's loops passes a WithTimerClock of its own,
-// which it moves, and a case that needs another wait passes a WithRequestWait of its own: options
-// come after both, so the case's own wins.
+// The registry's watchers are tied to the test, even if the test uses a shorter context for Open.
 func openOnScanClock(t testing.TB, ctx context.Context, conn *natsgo.Conn, options ...OpenOption) (*Registry, error) {
 	t.Helper()
 	withTimers := append([]OpenOption{WithTimerClock(clocktest.New(registryClockStart)), WithRequestWait(untilGiveUp(t))}, options...)

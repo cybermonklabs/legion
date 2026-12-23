@@ -404,7 +404,7 @@ func TestTheOperatorsRevokeOfAGrantThatAlreadyEndedStillWithholds(t *testing.T) 
 	if err != nil || len(listed) != 1 || listed[0].GrantID != *auto.GrantID {
 		t.Fatalf("GrantsForApprover(%s) = %+v, %v; want the automatic grant", operator, listed, err)
 	}
-	if err := m.RevokeGrant(ctx, *auto.GrantID, enr); err != nil {
+	if err := m.RevokeGrant(ctx, *auto.GrantID, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant by its session: %v", err)
 	}
 	for range 2 {
@@ -945,7 +945,7 @@ func TestTheJudgeSettlesNoProfileOfAWithheldSource(t *testing.T) {
 		t.Fatalf("RevokeByApprover: %v", err)
 	}
 	req := pendingJudgeable(t, m, enr, key, "ACME-1353 wants it", 600, "APP_KEY_ADA")
-	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"})
+	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, m.scopeForDecision(t.Context(), *req.RecordID))
 	if !errors.Is(err, record.ErrNotApprover) {
 		t.Fatalf("the judge's approval of a profile of a withheld source = %+v, %v; want record.ErrNotApprover", dec, err)
 	}

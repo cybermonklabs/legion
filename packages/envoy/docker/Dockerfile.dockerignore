@@ -10,6 +10,13 @@
 **/dist
 **/build
 **/coverage
+# The Dispatch API aggregates that a developer's root `bun install` writes (its postinstall runs
+# packages/contracts/scripts/gen-api.ts), which no build of this image reads; the root .dockerignore
+# leaves them out too.
+packages/contracts/schemas/dispatch-openapi.json
+packages/contracts/schemas/dispatch-openapi-v2.json
+packages/contracts/src/dispatch-api.generated.ts
+packages/contracts/src/dispatch-api-v2.generated.ts
 *.log
 # An operator's untracked environment files (.env, .env.local and the like, which .gitignore
 # ignores anywhere), at the root and under every directory a COPY takes whole.
@@ -40,14 +47,15 @@ packages/envoy/deploy/
 # The envoy-infra command needs its module files and non-test Go sources, not its guides, scripts
 # or the held-port wrapper's Dockerfile. Excluding those files by name avoids wildcard
 # negations, which make BuildKit walk otherwise excluded .git and node_modules directories.
-# check-image-trigger-paths.sh refuses a new context input that release-envoy-listener.yaml's
-# push paths do not cover.
 packages/envoy/infra/*.md
 packages/envoy/infra/check-plugin-schema.sh
 packages/envoy/infra/docs/
 packages/envoy/infra/scripts/
 packages/envoy/infra/host/heldportwrapper/Dockerfile
 packages/envoy/infra/host/heldportwrapper/Dockerfile.dockerignore
+# The front-door Tailscale image's recipe, which no build of this image compiles: its servetest is
+# a Go module of its own, and frontdoor-tailscale-image.yaml builds that image.
+packages/envoy/infra/frontdoor-tailscale/
 # The NATS chart the Pulumi plugin's gcp package embeds, with its licence: envoy-infra does not
 # import package natschart (go list -deps ./cmd/envoy-infra), so no build of this image reads them.
 packages/envoy/infra/internal/natschart/LICENSE
@@ -58,6 +66,15 @@ packages/envoy/infra/**/BUILD.bazel
 packages/envoy/infra/aws/dispatch_bootstrap.sh.tmpl
 packages/envoy/infra/aws/rds-global-bundle.pem
 packages/envoy/infra/aws/secretsbroker_bootstrap.sql
+# The corrected AWS plugin's build inputs and the pin file package awsprovider embeds: only package
+# aws imports awsprovider, and envoy-infra imports neither (go list -deps ./cmd/envoy-infra), so no
+# build of this image reads them.
+packages/envoy/infra/aws-provider/build.sh
+packages/envoy/infra/aws-provider/cloudmap-computed.patch
+packages/envoy/infra/aws-provider/controls.json
+packages/envoy/infra/aws-provider/pins.json
+packages/envoy/infra/aws-provider/schema-tools.json
+packages/envoy/infra/aws-provider/schema.jq
 
 # Every package's changelog fragments, which no build reads.
 packages/*/.changes/

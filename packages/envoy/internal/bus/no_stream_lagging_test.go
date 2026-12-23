@@ -126,8 +126,9 @@ func (r *routingStreams) reads() []streamInfoRead {
 // before it thaws the routes and releases the hold, and requires the put still to be sent again,
 // stored and read back, which the meta leader's STREAM.NAMES listing of the recreated stream
 // allows.
+//
+//nolint:paralleltest // armPreferredMemberHold can arm a process-wide preferred-member hold gate.
 func TestAPutNoStreamTookOnAThreeMemberClusterIsSentAgainOnceItsStreamIsRecreated(t *testing.T) {
-	// Not parallel: armPreferredMemberHold can arm a process-wide preferred-member hold gate.
 	c := testnats.StartCluster(t, 3)
 
 	const bucket = "envoy_lagging_member_test"
@@ -190,14 +191,9 @@ func TestAPutNoStreamTookOnAThreeMemberClusterIsSentAgainOnceItsStreamIsRecreate
 	}
 	sendsBefore := counted.sends.Load()
 
-	// Delete the initial bucket stream and wait until all three members drop route interest
-	// and report the stream gone so the next real write draws ErrNoStreamResponse directly.
-	// The delete is answered by the stream's leader once that member has applied the removal, and
-	// the meta leader, another member, can apply it later; until it does, a read of the stream can
-	// draw no answer from any member (nats-server v2.15.1 jsStreamInfoRequest;
-	// testnats.Cluster.AwaitMetaApplied). So each read waits RequestTimeout for its answer and is
-	// sent again: on adminJS's own wait, what was left of the test's deadline when it was opened,
-	// one unanswered read would hold this wait past Eventually's minute, to that deadline.
+	// The stream leader may have applied the delete before the meta leader has. Bound each
+	// STREAM.INFO request so testwait can retry it if neither answers during that gap.
+	// Wait for route interest to disappear too, so the next write sees no stream.
 	if err := adminJS.DeleteStream(stream); err != nil {
 		t.Fatalf("setup failed: delete initial bucket stream %s: %v", stream, err)
 	}

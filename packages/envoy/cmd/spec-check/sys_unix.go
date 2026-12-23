@@ -35,17 +35,21 @@ func renameReplacing(from, to string) error {
 // a mount point (on another device than its parent), the way out of a mount point, which a parent
 // that the process may write would meet next, when the system refuses the exchange.
 func writable(dir string) error {
-	if err := unix.Access(dir, unix.W_OK); err != nil {
+	return writableWith(dir, unix.Access, unix.Stat)
+}
+
+func writableWith(dir string, access func(string, uint32) error, stat func(string, *unix.Stat_t) error) error {
+	if err := access(dir, unix.W_OK); err != nil {
 		return &fs.PathError{Op: "write", Path: dir, Err: err}
 	}
 	parent := filepath.Dir(dir)
-	err := unix.Access(parent, unix.W_OK)
+	err := access(parent, unix.W_OK)
 	if err == nil {
 		return nil
 	}
 	wayOut := "give this process write permission on " + parent + ", or run print as a user who may write there, then run print again"
 	var at, above unix.Stat_t
-	if unix.Stat(dir, &at) == nil && unix.Stat(parent, &above) == nil && at.Dev != above.Dev {
+	if stat(dir, &at) == nil && stat(parent, &above) == nil && at.Dev != above.Dev {
 		wayOut = dir + " is a mount point, which print cannot put another directory in the place of: " + mountPointWayOut
 	}
 	return fmt.Errorf("print builds the directory that takes the place of %s beside it, in %s, and this process may not write there (%w): %s",
@@ -61,12 +65,13 @@ func writable(dir string) error {
 // directory", and of names the entry that old describes. A system that refuses what the process
 // may give gets the way out.
 func sameOwner(fsys fileSystem, path, what, of string, old fs.FileInfo) error {
-	info, err := os.Lstat(path)
+	info, err := fsys.lstat(path)
 	if err != nil {
 		return err
 	}
 	have, want := info.Sys().(*syscall.Stat_t), old.Sys().(*syscall.Stat_t)
-	uid, gid := mayGive(int(want.Uid), int(want.Gid))
+	identity := fsys.ownerIdentity()
+	uid, gid := identity.mayGive(int(want.Uid), int(want.Gid))
 	if uid == int(have.Uid) {
 		uid = -1
 	}
@@ -77,7 +82,7 @@ func sameOwner(fsys fileSystem, path, what, of string, old fs.FileInfo) error {
 		return nil
 	}
 	if err := fsys.lchown(path, uid, gid); err != nil {
-		asked, wayOut := refusedOwner(of, uid, gid, os.Geteuid() == 0)
+		asked, wayOut := refusedOwner(of, uid, gid, identity.uid == 0)
 		return fmt.Errorf("print gives %s %s, and the system refused it (%w): %s, then run print again", what, asked, err, wayOut)
 	}
 	return nil
@@ -111,15 +116,15 @@ func refusedOwner(of string, uid, gid int, root bool) (asked, wayOut string) {
 // owner uid and the group gid, -1 for one that it may not give: a process as root may give any;
 // another may give only its own user, and any group that it belongs to, as chown(2) lets the
 // owner of an entry give it a group of its own.
-func mayGive(uid, gid int) (int, int) {
-	if os.Geteuid() == 0 {
+func (who processIdentity) mayGive(uid, gid int) (int, int) {
+	if who.uid == 0 {
 		return uid, gid
 	}
-	if uid != os.Geteuid() {
+	if uid != who.uid {
 		uid = -1
 	}
-	if gid != os.Getegid() {
-		if groups, err := os.Getgroups(); err != nil || !slices.Contains(groups, gid) {
+	if gid != who.gid {
+		if groups, err := who.groups(); err != nil || !slices.Contains(groups, gid) {
 			gid = -1
 		}
 	}

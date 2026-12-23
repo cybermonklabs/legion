@@ -13,6 +13,9 @@ type Recovery struct {
 	Works   []string // sorted job names
 }
 
+// Only the split layout has an aggregate failure which can be skipped during recovery.
+func aggregateFailureJob(name string) bool { return name == CIOKCheck }
+
 func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 	restart, setup, test := false, false, false
 	var setupWorks []string
@@ -34,7 +37,7 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 		if class == cievidence.ClassCancelled || lostStagingRunner(job) {
 			restart = true
 		}
-		if job.Name == CIOKCheck {
+		if aggregateFailureJob(job.Name) {
 			if cievidence.Conclusion(job.Conclusion).IsExactFailure() && failedInSetupOnly(failures, job.CheckRunID) {
 				setup = true
 				setupWorks = append(setupWorks, job.Name)
@@ -68,7 +71,7 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 			continue
 		}
 		if cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled || lostStagingRunner(job) ||
-			(cievidence.Conclusion(job.Conclusion).IsExactFailure() && job.Name != CIOKCheck) {
+			(cievidence.Conclusion(job.Conclusion).IsExactFailure() && !aggregateFailureJob(job.Name)) {
 			works = append(works, job.Name)
 		}
 	}
@@ -85,13 +88,9 @@ func lostStagingRunner(job RunJob) bool {
 	return cievidence.Conclusion(job.Conclusion).IsExactFailure() && (job.Steps == 0 || job.FailedSteps == 0)
 }
 
-// These are workflow step identities, not words searched in a failure message.
-// Unnamed actions use GitHub's "Run <uses>" name, with the pinned ref removed.
-// Each is a step the bot's push run of ci.yaml runs, in ci.yaml or a workflow it calls, that
-// prepares the runner, its tools, caches, images or service, reads what the run already
-// selected, or uploads evidence earlier steps wrote: its failure comes from outside the members'
-// change. ci-route.test.sh (StagingSetupSteps) places every step that push run runs here or in its
-// own work, the runner's own steps included.
+// These are step names GitHub lists on a staging push using the split CI workflow.
+// A setup step prepares the runner or its services, reads the run's selection, or uploads
+// evidence. ci-route.test.sh checks each workflow's setup and work inventories against its push.
 var stagingSetupSteps = [...]string{
 	// GitHub's own steps: it starts a job's services in Initialize containers, logging in to their
 	// image registry there, stops them in Stop containers and cleans the runner in Complete job.
@@ -100,12 +99,11 @@ var stagingSetupSteps = [...]string{
 	"Stop containers",
 	"Complete job",
 	"Run actions/checkout",
-	"Run actions/setup-go",
+	"Read the Go version go.work names",
 	"Run actions/setup-node",
 	"Run ./.github/actions/setup-bun",
 	"Set up Bazel",
-	"Set up Bazel and bazel-diff",
-	"Set up Go for the graph checks",
+
 	"Set up Bazel for the graph checks",
 	"Run actions/cache/restore",
 	"Make the module cache writable for the go-envoy-test restore",
@@ -114,9 +112,10 @@ var stagingSetupSteps = [...]string{
 	"Point the darwin vet at its build cache",
 	"Fetch HEAD's and main's history, without their files",
 	"Resolve the earlier Dispatch builds",
-	"Keep the restored rollback build apart from the previous release",
 	"Download this run's selection",
 	"Read what this leg's part needs",
+	"Read whether this leg runs a test that reads the build graph",
+	"Write the build graph for this leg's tests that read it",
 	"Run ./.github/actions/install-changie",
 	"Run ./.github/actions/install-crane",
 	"Run ./.github/actions/install-docker-plugin",
@@ -129,6 +128,7 @@ var stagingSetupSteps = [...]string{
 	"Run ./.github/actions/install-uv",
 	"Run ./.github/actions/install-zsh",
 	"Run docker/setup-buildx-action",
+	"Give the worker image build its restored tar cache",
 	"Hand the live tests the docker provider plugin",
 	"Generate en_US.UTF-8 where the runner lacks it",
 	"Install the prepush strace recorder",
@@ -146,12 +146,29 @@ var stagingSetupSteps = [...]string{
 	"Warn that this leg's evidence was not kept",
 }
 
-// StagingSetupStep recognizes only the infrastructure steps recovery owns. GitHub lists the
-// cleanup half of a step, an action's post hook, as "Post <step>": it is setup where its step is.
+var oneJobStagingSetupSteps = [...]string{
+	"Set up job",
+	"Complete job",
+	"Run actions/checkout",
+	"Run ./.github/actions/setup-bazel",
+	"Run actions/upload-artifact",
+}
+
+// StagingSetupStep recognizes infrastructure steps of the split CI workflow.
 func StagingSetupStep(name string) bool {
+	return slices.Contains(stagingSetupSteps[:], stagingStepName(name))
+}
+
+// OneJobStagingSetupStep recognizes infrastructure steps of the one-job CI workflow.
+func OneJobStagingSetupStep(name string) bool {
+	return slices.Contains(oneJobStagingSetupSteps[:], stagingStepName(name))
+}
+
+// GitHub prefixes cleanup steps with "Post " and may append a ref to an unnamed action.
+func stagingStepName(name string) string {
 	name = strings.TrimPrefix(name, "Post ")
 	if strings.HasPrefix(name, "Run ") {
 		name, _, _ = strings.Cut(name, "@")
 	}
-	return slices.Contains(stagingSetupSteps[:], name)
+	return name
 }

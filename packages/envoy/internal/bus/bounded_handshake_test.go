@@ -133,8 +133,9 @@ func untilPending(t *testing.T, sub *nats.Subscription, what string) {
 // hold is released and the connection is back, so the answers are the hold's. Every answer comes
 // within the handshake attempt held when the calls began. The negative control makes Bounded's
 // reads on the caller's goroutine: then no call answers within the bound and the margin.
+//
+//nolint:paralleltest // each answer has a wall-clock bound, heldBound and heldMargin.
 func TestABoundedCallAnswersAtItsBoundDuringAHeldHandshake(t *testing.T) {
-	// Not parallel: each answer has a wall-clock bound, heldBound and heldMargin.
 	client, hold := heldHandshakeClient(t, answered(t)...)
 	conn := client.Connection()
 	runs := func(t *testing.T, when string) {
@@ -209,8 +210,9 @@ func TestABoundedCallAnswersAtItsBoundDuringAHeldHandshake(t *testing.T) {
 // publish is confirmed, and the stream read answers. Every answer during the hold comes within the
 // handshake attempt held when the calls began. The negative control makes the reads on the
 // caller's goroutine: then no call answers within the bound and the margin.
+//
+//nolint:paralleltest // each answer has a wall-clock bound, heldBound and heldMargin.
 func TestAClientsWaitForItsConnectionAnswersAtItsBoundDuringAHeldHandshake(t *testing.T) {
-	// Not parallel: each answer has a wall-clock bound, heldBound and heldMargin.
 	client, hold := heldHandshakeClient(t, answered(t)...)
 	conn := client.Connection()
 	consumers := sessionConsumersOn(client, 0, nil)
@@ -289,8 +291,9 @@ func TestAClientsWaitForItsConnectionAnswersAtItsBoundDuringAHeldHandshake(t *te
 // still waiting when the sends have answered, so the sends answered beside them; and each read
 // answers once the hold is released. The negative control holds the client's lock across the
 // status read of each of the two reads: then no send answers within the bound and the margin.
+//
+//nolint:paralleltest // each answer has a wall-clock bound, heldBound and heldMargin.
 func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) {
-	// Not parallel: each answer has a wall-clock bound, heldBound and heldMargin.
 	client, hold := heldHandshakeClient(t, answered(t)...)
 	conn := client.Connection()
 	if !client.Connected() || !client.subscriptionsHealthy() {
@@ -377,8 +380,9 @@ func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) 
 // read under a live ctx answers that the key is not there. The negative control makes the name's
 // read at once on the caller's goroutine, whatever the request's context: then no call answers
 // within the bound and the margin.
+//
+//nolint:paralleltest // each answer has a wall-clock bound, heldBound and heldMargin.
 func TestARequestWhoseContextEndedIsNamedWithinItDuringAHeldHandshake(t *testing.T) {
-	// Not parallel: each answer has a wall-clock bound, heldBound and heldMargin.
 	const key = "never-written"
 	client, hold := heldHandshakeClient(t, answered(t)...)
 	conn := client.Connection()
@@ -440,8 +444,9 @@ func TestARequestWhoseContextEndedIsNamedWithinItDuringAHeldHandshake(t *testing
 // no later handshake attempt has reached the hold and RequireLockHeld still finds the lock held.
 // Once released, the connection has its original subscription count: all inboxes were removed.
 // The negative control unsubscribes on the caller's goroutine and misses the 1 s bound.
+//
+//nolint:paralleltest // each answer has a wall-clock bound, heldBound and heldMargin.
 func TestARequestWaitingForItsReplyAnswersAtItsEndWhenAHandshakeIsHeldUnderIt(t *testing.T) {
-	// Not parallel: each answer has a wall-clock bound, heldBound and heldMargin.
 	const forwardWindow = 4 * time.Second
 	client, hold := heldHandshakeClient(t, answered(t)...)
 	conn := client.Connection()
@@ -580,8 +585,9 @@ func (d *doneWatch) Done() <-chan struct{} {
 // confirmed and calls its publish once each; and the answer is not ErrReconnecting, so the read
 // answered after ctx ended rather than leaving the publish unsent at the floor. The negative
 // control has publishConfirmed read ctx only before the read: then it publishes.
+//
+//nolint:paralleltest // it changes readFloor, which every readWithin in the process reads.
 func TestAPublishWhoseContextEndsInItsLockWaitPublishesNothing(t *testing.T) {
-	// Not parallel: it changes readFloor, which every readWithin in the process reads.
 	const raisedFloor = 3 * time.Second
 	floor := readFloor.Swap(int64(raisedFloor))
 	t.Cleanup(func() { readFloor.Store(floor) })
@@ -665,8 +671,9 @@ func TestAPublishWhoseContextEndsInItsLockWaitPublishesNothing(t *testing.T) {
 // still held, and no later attempt has reached the hold, when the request answers. The negative
 // control calls observe on the caller's goroutine (with the seam kept): then the request answers
 // only when the attempt ends.
+//
+//nolint:paralleltest // each answer has a wall-clock bound, heldBound and heldMargin.
 func TestAWindowRequestAnswersAtItsDeadlineWhenAHandshakeIsHeldBeforeItsSend(t *testing.T) {
-	// Not parallel: each answer has a wall-clock bound, heldBound and heldMargin.
 	client, hold := heldHandshakeClient(t, answered(t)...)
 	conn := client.Connection()
 	silent := testnats.Connect(t, testnats.URL(t))
@@ -759,8 +766,9 @@ func TestAWindowRequestAnswersAtItsDeadlineWhenAHandshakeIsHeldBeforeItsSend(t *
 // The controls: the lock is still held, and no later attempt has reached the hold, when the
 // request answers. The negative control takes every answer the wait reads for a reply over a live
 // link: then the request answers only when the attempt ends.
+//
+//nolint:paralleltest // each answer has a wall-clock bound, heldBound and heldMargin.
 func TestAWindowRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *testing.T) {
-	// Not parallel: each answer has a wall-clock bound, heldBound and heldMargin.
 	client, hold := heldHandshakeClient(t, answered(t)...)
 	conn := client.Connection()
 	subject := contracts.LegacyAgentSubject(fmt.Sprintf("ses_held_handshake_window_answer_%d", time.Now().UnixNano()))

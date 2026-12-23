@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -77,8 +78,7 @@ const storeStepWait = 20 * time.Second
 //     they create - the document's, and the issue's and its spec's - before the row that names
 //     it, and so before the version whose insert writes the fence row, which names that row.
 //
-// The order they are held to is the one written on api/inbox_read.go's markInboxReadThreads, which
-// the code-rule analyzer lockorderdoc (internal/lint/lockorderdoc) reads: the owner's lock comes first; a
+// The order is written on api/inbox_read.go's markInboxReadThreads: the owner's lock comes first; a
 // node's graph_nodes row is written before any projection row whose foreign key names it; the
 // event is appended before the tuples whose cause it is; a write of several nodes takes them in
 // ascending (kind, id); and a writer under the revision fence takes the document's
@@ -1694,6 +1694,10 @@ func firstTakers(steps []storeStep) map[tableLock]int {
 type storeWriterRig struct {
 	handler  http.Handler
 	database *store.Store
+	// broker decides a broker-issued token a request presents (ciphertokentest), so a test can
+	// write as a project's proven Legion daemon (asProjectDaemon), the one caller the outage
+	// route takes.
+	broker *ciphertokentest.StubBroker
 	// call serves the routes, and direct calls the delivery steps, on callStore's one connection.
 	call      http.Handler
 	direct    *server
@@ -1731,11 +1735,14 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 	// The issue's spec and the project document settle an hour on, never inside the test: a
 	// settlement locks its owner's row and writes its blocks' nodes, and one that ran under a hold
 	// would stand in front of the write under test.
-	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, settle: time.Hour})
+	broker := ciphertokentest.NewStubBroker(t)
+	handler, database, deps := newTestServer(t, testServerOptions{
+		envoyURL: listener.URL, settle: time.Hour, brokerTokens: stubBrokerTokens(t, broker),
+	})
 	issue := createInteractionIssue(t, handler, "LOCK", "The store writers' lock steps", "# Spec\n\nWhat the writers write.\n")
 	document := createProjectDocument(t, handler, "LOCK", "Lock steps", "# Lock steps\n\nWhat the writers write.\n")
 	rig := &storeWriterRig{
-		handler: handler, database: database,
+		handler: handler, database: database, broker: broker,
 		project: "LOCK", issue: issue.Key, spec: issue.PrimaryArtifactID, document: document.ID,
 	}
 

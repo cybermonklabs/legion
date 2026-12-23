@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { DispatchGatewayError, DispatchServiceError } from "../dispatch-http";
-import { messageFor } from "../errors";
+import { bearerCredential } from "../bearer";
+import {
+  DispatchClient,
+  DispatchGatewayError,
+  DispatchServiceError,
+  DispatchUnreachableError,
+} from "../dispatch-http";
+import { fetchFailed, messageFor, reachedNothing } from "../errors";
 
 describe("messageFor", () => {
   test("returns the message from Error values", () => {
@@ -13,9 +19,6 @@ describe("messageFor", () => {
     expect(messageFor(null)).toBe("null");
   });
 
-  // The tree of dispatch://INFRA-1523 read three refusals through curl because the command printed
-  // no code, while skill://using-dispatch has every agent branch on the code. A Node errno error carries
-  // a `code` of its own and is none of Dispatch's business, which is why `fromDispatch` decides.
   test("a refusal Dispatch decided prints its code before its message", () => {
     expect(
       messageFor(new DispatchServiceError("NOT_AUTHOR", 403, "only the author may edit"))
@@ -38,4 +41,58 @@ describe("messageFor", () => {
     );
     expect(messageFor(refusal)).toBe("ISSUE_CLOSED: the issue is closed");
   });
+});
+
+const bun14 = (code: string) => Object.assign(new TypeError("Unable to connect"), { code });
+const bun13 = (code: string) => Object.assign(new Error("Unable to connect"), { code });
+
+describe("fetchFailed", () => {
+  test.each([
+    ["Bun 1.4, refused", bun14("ECONNREFUSED")],
+    ["Bun 1.3, refused", bun13("ConnectionRefused")],
+    ["Bun 1.3, a name that did not resolve, looked up again", bun13("FailedToOpenSocket")],
+    ["Bun 1.3, reset", bun13("ECONNRESET")],
+  ])("a request that got no answer (%s) is a fetch failure", (_, error) => {
+    expect(fetchFailed(error)).toBe(true);
+  });
+
+  test("a deadline, and an error that carries no code, are not", () => {
+    expect(fetchFailed(new DOMException("The operation timed out.", "TimeoutError"))).toBe(false);
+    expect(fetchFailed(new Error("a bug of this client"))).toBe(false);
+  });
+});
+
+describe("reachedNothing", () => {
+  test.each([
+    ["Bun 1.4, refused", bun14("ECONNREFUSED")],
+    ["Bun 1.3, refused", bun13("ConnectionRefused")],
+    ["Bun 1.3, a name that did not resolve, looked up again", bun13("FailedToOpenSocket")],
+  ])("a fetch that opened no connection (%s) reached no server", (_, error) => {
+    expect(reachedNothing(error)).toBe(true);
+  });
+
+  test.each([
+    ["Bun 1.4", bun14("ECONNRESET")],
+    ["Bun 1.3", bun13("ECONNRESET")],
+  ])(
+    "a connection reset after the request went out (%s) may have reached the server",
+    (_, error) => {
+      expect(reachedNothing(error)).toBe(false);
+    }
+  );
+});
+
+test("a read its caller stopped with a coded reason is not told Dispatch is unreachable", async () => {
+  const stop = new AbortController();
+  const reason = Object.assign(new Error("the session is ending"), { code: "SESSION_ENDING" });
+  const fetchImpl = (async (_input: unknown, init?: RequestInit) => {
+    stop.abort(reason);
+    throw init?.signal?.reason;
+  }) as unknown as typeof fetch;
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl, {
+    signal: stop.signal,
+  });
+  const error = await client.getIssue("DSP-1").catch((caught: unknown) => caught);
+  expect(error).not.toBeInstanceOf(DispatchUnreachableError);
+  expect(String((error as Error).message)).not.toContain("unreachable");
 });

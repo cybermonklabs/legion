@@ -96,7 +96,7 @@ func (pod stateTestPod) getLapsedRole(t *testing.T, role string) (string, lapsed
 
 func (pod stateTestPod) claim(t *testing.T, role, holder string) {
 	t.Helper()
-	if _, err := pod.deps.registry.SetRole(holder, "box-a", role, false); err != nil {
+	if _, _, err := pod.deps.registry.SetRole(holder, "box-a", role, false); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, holder, err)
 	}
 }

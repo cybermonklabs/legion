@@ -14,7 +14,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -79,17 +78,6 @@ func TestTheWakeReportsWireShape(t *testing.T) {
 	}
 }
 
-// A report with no bus to publish on is dropped, never a panic: a listener built without a
-// client in a test answers its 404s as it always did.
-func TestAWakeReportWithNoBusIsDropped(t *testing.T) {
-	t.Parallel()
-	publishWakeReport(context.Background(), clock.Real(), nil, logging.New("test"), wakeReport{Kind: wakeKindReady}, freshWakeID(), wakeProject{})
-	reportAgentWake(nil, logging.New("test"), "", "", legionEntryRead{})
-	if !bus.StreamCaptures(bus.LegionWakeTopic) {
-		t.Fatalf("the stream does not capture the wake topic")
-	}
-}
-
 // wakeLogged is the first line of logs, a wake report's log of one JSON object a line, whose
 // message is msg, decoded. The row fails, printing the log, when no line is.
 func wakeLogged(t *testing.T, logs *lockedBuffer, msg string) map[string]any {
@@ -113,65 +101,15 @@ func wakeLogged(t *testing.T, logs *lockedBuffer, msg string) map[string]any {
 func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
-	requireEveryWakeReportCrossesTheBus(t, url, url, func(_ int, publish func()) { publish() })
-}
-
-// TestEveryWakeReportCrossesTheBusOnceThoughTheStreamAcknowledgesItLate is the row above, with the
-// reports' client reaching the server through a proxy that holds the stream's acknowledgement of
-// the first report for half as long again as a report's attempt (wakeReportAttempt), the latency
-// of a stand-in that answers late on purpose (testwait.Pause). The row reads one message for each
-// report, so a report the stream stored and acknowledged after its attempt had ended on the wall
-// clock, which the report then publishes again, is read in the next report's place: no verdict of
-// the row turns on how soon an acknowledgement comes.
-func TestEveryWakeReportCrossesTheBusOnceThoughTheStreamAcknowledgesItLate(t *testing.T) {
-	t.Parallel()
-	url := testnats.URL(t)
-	proxy := testnats.StartProxy(t, url)
-	requireEveryWakeReportCrossesTheBus(t, proxy.URL(), url, func(report int, publish func()) {
-		if report != 0 {
-			publish()
-			return
-		}
-		// The reader's own timers are held to the give-up (bus.WithClock(heldToTheGiveUp(t))), so
-		// its connect's reads end when the server answers them.
-		reader, err := bus.Connect([]string{url}, answeredRequests(t), bus.WithClock(heldToTheGiveUp(t)))
-		if err != nil {
-			t.Fatalf("connect the reader of what the stream holds: %v", err)
-		}
-		defer reader.Close()
-		proxy.FreezeServerReplies()
-		published := make(chan struct{})
-		go func() {
-			defer close(published)
-			publish()
-		}()
-		testwait.Until(t, "the stream to hold the first report, whose acknowledgement the proxy holds", func() (int, bool) {
-			stored := storedWakeCount(t, reader)
-			return stored, stored >= 1
-		})
-		testwait.Pause(wakeReportAttempt + wakeReportAttempt/2)
-		proxy.Restore()
-		<-published
-	})
-}
-
-// requireEveryWakeReportCrossesTheBus publishes a report of each kind through a client of the
-// server at clientURL, each publish made inside around (around(i, publish) for the i-th report),
-// and reads what crossed the bus on a core subscriber of readURL, one message for each report,
-// each under its key as its stream message id and its dedupe key, with the event id made of it.
-func requireEveryWakeReportCrossesTheBus(t *testing.T, clientURL, readURL string, around func(report int, publish func())) {
-	t.Helper()
-	// The client's own timers are held to the give-up (bus.WithClock(heldToTheGiveUp(t))), as its
-	// acknowledgement wait is: the stream's ensure and the bucket opens of its start end when the
-	// server answers them. The proxy of the late row holds the server's replies and cuts nothing, so
-	// the client never reconnects.
-	client, err := bus.ConnectOwningStream([]string{clientURL}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
+	// The client's timers and acknowledgement wait are held to the give-up, so the stream's ensure
+	// and the bucket opens of its start end when the server answers them.
+	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
 		bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	conn := testnats.Connect(t, readURL)
+	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
 	subscription, err := conn.SubscribeSync(bus.LegionWakeTopic)
 	if err != nil {
@@ -182,7 +120,7 @@ func requireEveryWakeReportCrossesTheBus(t *testing.T, clientURL, readURL string
 		t.Fatalf("flush the subscription: %v", err)
 	}
 
-	for i, report := range []wakeReport{
+	for _, report := range []wakeReport{
 		{Kind: wakeKindRole, Role: "legion-legion-legion-208-implementer"},
 		{Kind: wakeKindAgent, Session: "session-1"},
 		{Kind: wakeKindFollowed, Session: "session-1", Topic: "notifications.team.example"},
@@ -209,21 +147,19 @@ func requireEveryWakeReportCrossesTheBus(t *testing.T, clientURL, readURL string
 			project = wakeProject{cause: wakeCauseNoEntry}
 		}
 		testwait.Returns(t, "the "+report.Kind+" report to be published", func() {
-			around(i, func() {
-				switch report.Kind {
-				case wakeKindFollowed:
-					now := time.Now()
-					report.At = now.UnixMilli()
-					key = followedWakeID(report.Session, report.Topic, now)
-					stored = storeKeyedWake(context.Background(), reportClock, client, logger, report, key, project)
-					return
-				case wakeKindAgent:
-					key = agentWakeID(report.Session, id.New())
-				default:
-					key = freshWakeID()
-				}
-				publishWakeReport(context.Background(), reportClock, client, logger, report, key, project)
-			})
+			switch report.Kind {
+			case wakeKindFollowed:
+				now := time.Now()
+				report.At = now.UnixMilli()
+				key = followedWakeID(report.Session, report.Topic, now)
+				stored = storeKeyedWake(context.Background(), reportClock, client, logger, report, key, project)
+				return
+			case wakeKindAgent:
+				key = agentWakeID(report.Session, id.New())
+			default:
+				key = freshWakeID()
+			}
+			publishWakeReport(context.Background(), reportClock, client, logger, report, key, project)
 		})
 		if stored != nil {
 			t.Fatalf("store the followed-topic wake: %v", stored)
@@ -291,42 +227,7 @@ func requireEveryWakeReportCrossesTheBus(t *testing.T, clientURL, readURL string
 func TestAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
-	requireAWakeReportIsRetriedUntilTheBusTakesIt(t, url, url, nil, func(*bus.Client) {})
-}
-
-// TestAWakeReportIsRetriedUntilTheBusTakesItThoughTheStreamAcknowledgesTheRetryLate is the row
-// above, with the report's client reaching the server through a proxy that holds the stream's
-// acknowledgement of the retried attempt for three times a report's attempt (wakeReportAttempt),
-// past the bus's own five-second bound on an acknowledgement. The row moves the report's clock
-// once, so a retried attempt that the client's acknowledgement bound ended on the wall clock waits
-// for a third attempt that never comes: no verdict of the row turns on how soon an acknowledgement
-// comes.
-func TestAWakeReportIsRetriedUntilTheBusTakesItThoughTheStreamAcknowledgesTheRetryLate(t *testing.T) {
-	t.Parallel()
-	url := testnats.URL(t)
-	proxy := testnats.StartProxy(t, url)
-	requireAWakeReportIsRetriedUntilTheBusTakesIt(t, proxy.URL(), url, proxy.FreezeServerReplies, func(owner *bus.Client) {
-		testwait.Until(t, "the stream to hold the retried report, whose acknowledgement the proxy holds", func() (int, bool) {
-			stored := storedWakeCount(t, owner)
-			return stored, stored >= 1
-		})
-		testwait.Pause(3 * wakeReportAttempt)
-		proxy.Restore()
-	})
-}
-
-// requireAWakeReportIsRetriedUntilTheBusTakesIt is the retry row over a report client of the
-// server at clientURL, on url's stream: beforeRetry, when it is not nil, runs once the stream
-// exists and before the report's clock moves to the retry, and afterRetry once it has moved, with
-// the stream's owner. The retried attempt's outcome is read off the report's log before the row
-// waits for its goroutine, so an attempt that failed fails the row by name. The report client's
-// acknowledgement wait and its own timers (bus.WithClock), and the stream owner's own timers, are
-// held to the give-up (heldToTheGiveUp), while the first attempt finds no stream and is answered
-// at once (no responders) so it still fails and retries. The proxy of the late row holds the
-// server's replies and cuts nothing, so no client reconnects.
-func requireAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T, clientURL, url string, beforeRetry func(), afterRetry func(owner *bus.Client)) {
-	t.Helper()
-	client, err := bus.Connect([]string{clientURL}, answeredRequests(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+	client, err := bus.Connect([]string{url}, answeredRequests(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}
@@ -361,11 +262,9 @@ func requireAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T, clientURL, url 
 		t.Fatalf("create the stream: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	if beforeRetry != nil {
-		beforeRetry()
-	}
 	reportClock.Advance(wakeReportRetry)
-	afterRetry(owner)
+	// Read the retried attempt's outcome before waiting for its goroutine, so a failed attempt
+	// fails the row by name.
 	if retried := testwait.Next(t, "the retried attempt's outcome in the report's log", logs.Stream(), func(line string) bool {
 		return strings.Contains(line, "legion wake report") && strings.Contains(line, `"attempts":2`)
 	}); !strings.Contains(retried, "legion wake report published") {

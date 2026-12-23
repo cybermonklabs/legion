@@ -407,12 +407,12 @@ func TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *
 	const window = time.Hour
 	deadline := clk.Now().Add(window)
 	firstForwardOnClock := startRoleForward(rig.d.client, clk)
-	rig.d.delivery.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+	rig.d.delivery.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 		n := forwards.Add(1)
 		if n != 2 {
-			return forward(subject, item, msgID, timeout, keep)
+			return forward(ctx, subject, item, msgID, timeout, keep)
 		}
-		wait, err := firstForwardOnClock(subject, item, msgID, window, keep)
+		wait, err := firstForwardOnClock(ctx, subject, item, msgID, window, keep)
 		if err != nil {
 			first <- err
 			return nil, err
@@ -470,15 +470,16 @@ const inProcessBudget = time.Second
 // under earlierAttemptInProcessPrefix and the outcome earlier_attempt_in_process: the stream may
 // yet store that earlier attempt, and it does once the members hear each other again. It is never
 // the 503 "the message bus did not answer", nor a role send's 504 "was not stored". The earlier
-// attempt, whose own acknowledgement never came, is answered as main answers it: 503 maybe_stored
-// for the send and the topic publish, 504 for a role send, charged.
+// attempt, whose own acknowledgement never came, may have stored the message too, and is answered
+// 503 maybe_stored, a role send's as the send and the topic publish's, charged.
 //
 // What the resend costs turns on its own sends. A resend whose every send was answered, the last
 // one refused, before its budget ended stored nothing of its own and costs nothing: the rig ends
 // its request once its second send has returned its refusal. A resend whose last send went out
 // unanswered may have stored the copy itself, so it costs one: a separate relay sees and withholds
 // that send, then the test ends the request on its clock. A role send whose window ends while its
-// forward is still in process costs one, as main charges its 504 (sendToRole).
+// forward is still in process costs one, as a forward that may have stored the message costs one
+// (sendToRole).
 func TestAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMaybeStored(t *testing.T) {
 	t.Parallel()
 	rig := newInProcessRig(t)
@@ -560,13 +561,13 @@ func TestAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMa
 			expireEarlier()
 			earlier := testwait.Receive(t, "the earlier attempt to answer without an acknowledgement", first)
 			thaw()
+			// The earlier attempt's publish, a role forward or a topic publish alike, went out and
+			// was never acknowledged, so the stream may hold it: the 503 maybe_stored, never a 504
+			// that would tell its sender nothing was stored.
 			earlierStatus, earlierOutcome := http.StatusServiceUnavailable, outcomeBusUnavailable
-			if row.path.role {
-				earlierStatus, earlierOutcome = http.StatusGatewayTimeout, outcomeDeliveryFailed
-			}
 			if earlier.Code != earlierStatus {
 				t.Errorf("the earlier attempt was answered %d %s, want %d", earlier.Code, strings.TrimSpace(earlier.Body.String()), earlierStatus)
-			} else if !row.path.role {
+			} else {
 				var refusal listenerwire.APIError
 				if err := json.Unmarshal(earlier.Body.Bytes(), &refusal); err != nil || refusal.Code != listenerwire.CodeMaybeStored {
 					t.Errorf("the earlier attempt answered %s, want code %q: it was sent but never acknowledged", earlier.Body.String(), listenerwire.CodeMaybeStored)

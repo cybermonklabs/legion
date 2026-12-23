@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"sync"
 	"time"
 
@@ -29,20 +30,14 @@ const roleForwardWaitLimit = 4096
 // to log (watchRoleLaneSlowConsumers).
 const roleLaneSlowConsumerInterval = 5 * time.Second
 
-// roleForward is one role message the role lane resolved to its holder, every guard passed: item is
-// the message as it arrived, sessionID its holder, and attempt the pair's delivery-ledger attempt
-// the lane claimed for it (settled by finishRoleForward). Every forward it makes waits for the
-// stream's acknowledgement that it stored the message, at most roleForwardTimeout: a role message
-// is forwarded only to a holder that reads live (sendToRole, roleTopicDelivery), and the holder's
-// own receipt is no longer waited for, since nothing answers one. resolvedAt is when the resolution
-// that chose that holder started, on the listener's clock, which the forward is judged by when its
-// publish starts (roleForwarder.publish, roles.ForwardFenceAge); the kept lane's walk, which reads
-// the role's claim before each copy, leaves it zero.
+// roleForward binds the holder and its epoch to the same claim read. The delivery-ledger
+// attempt belongs to that forward until finishRoleForward settles it.
 type roleForward struct {
-	item       contracts.Envelope
-	sessionID  string
-	attempt    dedupe.Attempt
-	resolvedAt time.Time
+	item        contracts.Envelope
+	sessionID   string
+	holderEpoch uint64
+	attempt     dedupe.Attempt
+	resolvedAt  time.Time
 }
 
 // roleForwarder runs the role lane's forwards off its NATS handler, so a forward the stream is slow
@@ -83,11 +78,29 @@ func newRoleForwarder(cfg listenerDeliveryHandlerConfig) *roleForwarder {
 // claims the role is the one whose host drops the copy. Dispatch's outbox keys its own forwards
 // by the same rule
 // (internal/dispatch/outbox/role.go, roleForward.forward), so the two writers of a role's kept
-// lane forward one copy under one key, and so under one msgID.
+// lane forward one copy under one key, and so under one msgID. It carries the holder epoch of the
+// claim the read that chose its holder read (envelopeHolderEpoch), whatever epoch the message
+// carried as it arrived.
 func (f roleForward) forwarded() contracts.Envelope {
 	forwarded := f.item
 	forwarded.DedupeKey = contracts.RoleForwardDedupeKey(f.item, f.sessionID)
+	forwarded.HolderEpoch = envelopeHolderEpoch(f.holderEpoch)
 	return forwarded
+}
+
+// envelopeHolderEpoch is epoch, a role claim's holder epoch (store.RoleClaim.HolderEpoch), as the
+// envelope carries it in holder_epoch: nil, the field left out, for 0, which is no epoch. Each
+// forward onto a holder's own agent subject writes it, and each copy written onto a role's kept
+// lane leaves it out: a kept copy is no forward, and the walk that forwards it writes the epoch of
+// the claim that walk reads. An epoch past math.MaxInt64, which no clock reading in microseconds
+// reaches before the year 292,277 and only a record written by hand can hold, is left out as no
+// epoch rather than wrapped to a negative number.
+func envelopeHolderEpoch(epoch uint64) *int64 {
+	if epoch == 0 || epoch > math.MaxInt64 {
+		return nil
+	}
+	value := int64(epoch)
+	return &value
 }
 
 // msgID is the forward's Nats-Msg-Id on subject: the name under which the stream keeps one copy
@@ -103,7 +116,7 @@ func (f roleForward) forwarded() contracts.Envelope {
 // both of.
 func (f roleForward) msgID(subject string) string {
 	if contracts.DedupeKeyNamesTheUpstreamEvent(f.item) {
-		return bus.ForwardMsgID(f.forwarded().DedupeKey, subject)
+		return bus.ForwardMsgID(contracts.RoleForwardDedupeKey(f.item, f.sessionID), subject)
 	}
 	return bus.ForwardMsgID(f.item.EventID, subject)
 }
@@ -153,7 +166,7 @@ func (f *roleForwarder) publish(sessionID string) {
 			forward = refreshed
 		}
 		subject := contracts.LegacyAgentSubject(forward.sessionID)
-		wait, err := f.cfg.forwardRole(subject, forward.forwarded(), forward.msgID(subject), listenerLaneForwardTimeout, bus.Keep{})
+		wait, err := f.cfg.forwardRole(context.Background(), subject, forward.forwarded(), forward.msgID(subject), listenerLaneForwardTimeout, bus.Keep{})
 		if err != nil {
 			f.finish(forward, err)
 			continue
@@ -181,15 +194,8 @@ func lateForwardFailure(cfg listenerDeliveryHandlerConfig, forward roleForward, 
 		roles.ErrForwardStoredTooLate, cfg.now().Sub(forward.resolvedAt), roles.ForwardFenceAge, listenerLaneForwardTimeout)
 }
 
-// refreshStaleRoleForward resolves the holder of forward's role again, for a forward whose
-// resolution was roles.ForwardFenceAge old when its publish started, by the rules the lane's own
-// delivery resolves and judges by (resolveRoleForward), and reports the forward to make and
-// whether to make one. The forward's own ledger attempt is given up first (clearLedgerAttempt), so
-// the fresh resolution's ask for the pair is not skipped as this process's own attempt in flight;
-// the ask is a core lane's, since the role lane's message was settled when it was handed over. A
-// role with no live holder now has the message kept as the lane keeps it, and a holder
-// beforeForward refuses has it refused as the lane refuses it, each with the lane's own outcome,
-// and no forward is made.
+// A stale role forward gives up its delivery-ledger attempt before it reads a new holder
+// and epoch. Otherwise the ledger would treat the fresh attempt as this pod's own duplicate.
 func refreshStaleRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForward) (roleForward, bool) {
 	item := forward.item
 	clearLedgerAttempt(cfg, item, forward.attempt)
@@ -240,7 +246,12 @@ func (f *roleForwarder) wait(ctx context.Context) bool {
 // Each forward's window, timeout from the call, is armed on clk, and the publish, its
 // confirmation and the read of the stream's acknowledgement all end with it: the real clock in
 // production (main passes clock.Real()), and a clock a test holds, on which no loaded machine
-// ends the window.
+// ends the window. The window is made from ctx without its cancellation or its deadline
+// (context.WithoutCancel), so all it takes of the caller's context is its values: a kept lane's
+// walk marks its own as made under the role's guard (bus.WithLockHeld, handOverKeptRole), so a
+// forward the walk makes while the main connection is down sends nothing and answers the loss at
+// once (bus.Client.StartRequestStoredWithin) rather than wait for the connection with the guard
+// held.
 //
 // The wait answers a clustered stream's refusal of the forward as still in process under an
 // earlier forward under msgID through publishPastInProcess, inside the forward's own window: it
@@ -251,8 +262,8 @@ func (f *roleForwarder) wait(ctx context.Context) bool {
 // and a forward whose window a test holds on a fake clock is still sent again between the stream's
 // refusals until the test ends it.
 func startRoleForward(client *bus.Client, clk clock.Timeouts) roleForwardStart {
-	return func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
-		ctx, cancel := clock.WithShownTimeout(clk, context.Background(), timeout)
+	return func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+		ctx, cancel := clock.WithShownTimeout(clk, context.WithoutCancel(ctx), timeout)
 		forward, err := client.StartRequestStoredWithin(ctx, subject, item, msgID, keep)
 		if err != nil {
 			cancel()
@@ -277,8 +288,9 @@ func startRoleForward(client *bus.Client, clk clock.Timeouts) roleForwardStart {
 	}
 }
 
-// roleForwardStart publishes a frame and returns its acknowledgement wait.
-type roleForwardStart func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error)
+// roleForwardStart publishes a frame and returns its acknowledgement wait. ctx is the caller's
+// context, whose values the forward carries (startRoleForward).
+type roleForwardStart func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error)
 
 // roleLane is the listener's role lane at shutdown: its own client (bus.ConnectRoleLane), the
 // forwards its handler hands over, and stopWatch, which ends watchRoleLaneSlowConsumers. An edge

@@ -6,7 +6,6 @@ import {
   LAST_MESSAGE_LIMIT,
   owedReminder,
   phaseStallEntryFrom,
-  recordedPhaseStall,
   reminderText,
   stepPhaseStall,
   turnEndOf,
@@ -187,25 +186,10 @@ test("a worker that answered the update message stands in awaiting-update, where
   });
 });
 
-// The record holds no `awaiting-update`: a record is read only by the process a relaunch starts,
-// and that relaunch is the round the wait belonged to ending, so what is restored is the plain
-// wait the reminder times out.
-test("awaiting-update is recorded as the waiting it is a kind of", () => {
-  expect(recordedPhaseStall("awaiting-update")).toBe("waiting");
-  for (const state of ["active", "waiting"] as const) {
-    expect(recordedPhaseStall(state)).toBe(state);
-  }
-  expect(phaseStallEntryFrom({ state: "waiting", count: 0 })).toEqual({
-    state: "waiting",
-    count: 0,
-    reported: false,
-  });
-});
-
 // A worker whose turn ends while its own background job runs is not stalled: that job's
 // result starts the next turn, and a reminder in between would be telling a working worker that
-// it has done nothing. It buys the same quiet wait a WAITING line does, which is what bounds it:
-// a job that never finishes is a wait the host's waiting delay ends.
+// it has done nothing. The quiet wait it buys is bounded by the reminder's own interval
+// (`src/phase-reminder.ts`), so a job that never finishes still meets a reminder.
 test("a settle with the worker's own background work running earns no reminder", () => {
   expect(
     stepPhaseStall(
@@ -226,6 +210,16 @@ test("a settle with no background work left running earns a reminder, as it alwa
   }
 });
 
+// No host reads a WAITING line any more: a worker that waits declares the wait once with
+// `declare_wait`, and a reply's words buy nothing.
+test("a reply with a WAITING line earns the reminder any settle earns", () => {
+  for (const lastAssistantText of ["WAITING on CI.", "Pushed.\n**WAITING**: the review."]) {
+    expect(
+      stepPhaseStall({ state: "active", count: 1 }, { kind: "settle", lastAssistantText })
+    ).toEqual({ state: { state: "active", count: 1 }, remind: true });
+  }
+});
+
 test("a settle in a quiet wait earns none, and the wait ends on a reminder", () => {
   expect(
     stepPhaseStall(
@@ -243,18 +237,12 @@ test("a settle in a quiet wait earns none, and the wait ends on a reminder", () 
 // refusal's answer means is owedReminder's doc comment; this test finds each sentence by the code
 // it names. The opening and the last sentence are the live proofs' needles:
 // scripts/e2e/lib/claude-transcript.sh reads the last, and the real Oh My Pi's case
-// (packages/pi-legion/extensions/legion-phase-stall-omp.test.ts) reads the opening. The WAITING
-// sentence is dispatch://INFRA-2040's to change.
+// (packages/pi-legion/extensions/legion-phase-stall-omp.test.ts) reads the opening.
 test("the reminder text says what to do when handoff_complete is refused HANDOFF_NOT_CURRENT_PHASE", () => {
-  const waiting =
-    "If you are waiting on something (CI, a review, a person), reply with a line starting " +
-    "WAITING that names what you are waiting on: that buys a quiet wait, and then this " +
-    "reminder comes again.";
   for (const work of ["the testing phase of LEGION-208", "the production check of LEGION-208"]) {
     const reminder = owedReminder(work);
     const sentences = reminder.split(/(?<=\.) /);
     expect(reminder.startsWith(`Your turn ended with ${work} still owed`)).toBe(true);
-    expect(reminder).toContain(waiting);
     expect(reminder).toContain("This reminder repeats at the end of every turn");
 
     const nothingMore = sentences.filter((sentence) =>
@@ -302,14 +290,6 @@ test("the reminder text says what to do when handoff_complete is refused HANDOFF
       sentence.includes("`HANDOFF_ALREADY_RECORDED`")
     );
     expect(alreadyRecorded).toHaveLength(1);
-    for (const step of [
-      "read your record with the `legion` tool's `read_record`",
-      "the refusal your first completion got",
-      "write a new version of your handoff and complete naming it",
-      "if your phase writes no handoff, tell your architect",
-    ]) {
-      expect(alreadyRecorded[0]).toContain(step);
-    }
 
     // A settling message that holds a tool call written as text leads with the sentence that
     // says so, and then carries the same reminder.

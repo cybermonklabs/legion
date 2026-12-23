@@ -175,7 +175,7 @@ func TestALastStartFailureCarriesItsTimeUntilReady(t *testing.T) {
 	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, "LEGION-209", treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the lifecycle of LEGION-209: %v", err)
 	}
-	m, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
+	m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 		Token: token, Project: testProject, Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleImplementer, State: supervise.StateQueued,
 	}, "role prompt")
 	if err != nil {
@@ -296,8 +296,7 @@ func TestAnOlderContractIsServedNoCauseTimes(t *testing.T) {
 	// A caller below causeTimesContract is below dispatchCredentialContract too, the one frozen row
 	// above it, so its log holds the cause times' line first and the Dispatch credential's second,
 	// then the line of each band above them (narrowingsExpected), which is that band's test's to
-	// name; the slots reading's band (slotsReadingContract) is among them. It reads carriedState, as
-	// TestAnOlderPluginContractGetsTheStateWithoutIntakeGiveUps does.
+	// name.
 	carried := carriedState(t)
 	_, narrowings := stateNarrowedStating(t, carried, statePodAddr+":41000", podClaims(0), causeTimesContract-1)
 	const dropped = "the claim views' lastDeathAt and lastStartFailureAt"

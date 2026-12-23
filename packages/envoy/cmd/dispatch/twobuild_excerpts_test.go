@@ -89,9 +89,9 @@ type excerptSide struct {
 
 // newExcerptSide prepares a database migrated by binary alone and a dedicated NATS server,
 // starting nothing yet.
-func newExcerptSide(t *testing.T, name, templateKey string, binary twoBuildExecutable, webDist string) *excerptSide {
+func newExcerptSide(t *testing.T, name string, binary twoBuildExecutable, webDist string) *excerptSide {
 	t.Helper()
-	database := soloDatabase(t, templateKey, binary)
+	database := soloDatabase(t, binary)
 	_, natsURL := multiprocessNATS(t)
 	return &excerptSide{
 		name:        name,
@@ -103,33 +103,22 @@ func newExcerptSide(t *testing.T, name, templateKey string, binary twoBuildExecu
 	}
 }
 
-// soloDatabase returns a clone of a template database migrated by binary alone, with any
-// owner_lock_legacy_mark cleared if the schema binary migrated holds that table.
-func soloDatabase(t *testing.T, key string, binary twoBuildExecutable) *store.Store {
+// soloDatabase gives each test its own writable clone of the cold migration template.
+// The legacy mark is cleared only on the clone, not on the source used for rollouts.
+func soloDatabase(t *testing.T, binary twoBuildExecutable) *store.Store {
 	t.Helper()
-	return storetest.OpenFrom(t, key, func(rawURL string) error {
-		migrateInOrder(t, rawURL, binary)
-		ctx := context.Background()
-		config, err := store.ConnConfig(rawURL)
-		if err != nil {
-			return err
+	database := storetest.OpenBuilt(t, soloMigrationTemplate(t, binary))
+	ctx := context.Background()
+	var hasLegacyMark bool
+	if err := database.Pool.QueryRow(ctx, `select to_regclass('owner_lock_legacy_mark') is not null`).Scan(&hasLegacyMark); err != nil {
+		t.Fatalf("find the solo database's legacy owner lock mark: %v", err)
+	}
+	if hasLegacyMark {
+		if _, err := database.Pool.Exec(ctx, `delete from owner_lock_legacy_mark`); err != nil {
+			t.Fatalf("clear the solo database's legacy owner lock mark: %v", err)
 		}
-		conn, err := pgx.ConnectConfig(ctx, config)
-		if err != nil {
-			return err
-		}
-		defer conn.Close(ctx)
-		var hasLegacyMark bool
-		if err := conn.QueryRow(ctx, `select to_regclass('owner_lock_legacy_mark') is not null`).Scan(&hasLegacyMark); err != nil {
-			return err
-		}
-		if hasLegacyMark {
-			if _, err := conn.Exec(ctx, `delete from owner_lock_legacy_mark`); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	}
+	return database
 }
 
 func (s *excerptSide) start(t *testing.T) {
@@ -944,10 +933,9 @@ func largeListTail(items int) string {
 // (alice) and one who may not see the citing document (bob):
 //   - a target no document mentions;
 //   - a recorded mention, a version changing no excerpt, and a version changing an excerpt;
-//   - an upload of a version over 2,000 blocks before and after its drains (held by taking the
-//     advisory leases of the reference-excerpts, block-index and forms drains);
+//   - a large upload (over 2,000 blocks) and an identical markdown replacement on different
+//     documents, each checked before and after releasing the same worker leases;
 //   - an edit of a document over 2,000 blocks through POST /api/v1/artifacts/{id}/edits;
-//   - an unrendered upload (identical markdown replacement) before and after its drains;
 //   - an owed mention inserted by rebuild-refs before and after its drains;
 //   - a deleted target block (before deletion, unpinned 404 after deletion, pinned @v1 removed);
 //   - a document behind its latest version: before restart (older text), after restart with
@@ -964,9 +952,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	prevBuild := openPreviousBuild(t)
 	currBinary := currentTwoBuildExecutable(t)
 
-	prev := newExcerptSide(t, "previous build ("+shortCommit(prevBuild.commit)+")",
-		"solo previous "+prevBuild.dir, prevBuild.executable(), prevBuild.path("web"))
-	curr := newExcerptSide(t, "current build", "solo current", currBinary, "")
+	prev := newExcerptSide(t, "previous build ("+shortCommit(prevBuild.commit)+")", prevBuild.executable(), prevBuild.path("web"))
+	curr := newExcerptSide(t, "current build", currBinary, "")
 	// Resolve both shared templates before reserving slots, so their migrations can start a
 	// process without a reservation held by another test waiting for the same template.
 	dispatchSlots.reserve(t, 2)
@@ -1110,7 +1097,10 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	releaseReadyPrev()
 	releaseReadyCurr()
 
-	// State 5: an upload of a version over 2,000 blocks, before and after its drains.
+	// State 5, 7: a large upload and an identical markdown replacement on separate
+	// documents. Hold the same worker leases for both before-drain checks, then let the
+	// workers settle both documents in one window. The large edit below still starts
+	// only after the large upload has settled.
 	tLargeKeep := newTarget("large-keep")
 	tLargeEdit := newTarget("large-edit")
 	largeKeepRef := "dispatch://" + tLargeKeep
@@ -1119,6 +1109,21 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	largeEditBefore := "Initial passage cites " + largeEditRef + "."
 	largeEditAfter := "Edited passage cites " + largeEditRef + "."
 	heavyMarkdown := "# Heavy\n\n" + largeKeepText + "\n\n" + largeEditBefore + "\n\n" + largeListTail(excerptItemsOverBlockBound)
+
+	tUnrendered := newTarget("unrendered")
+	unrenderedRef := "dispatch://" + tUnrendered
+	unrenderedText := "Unrendered line cites " + unrenderedRef + "."
+	samePrev := uploadExcerptDoc(t, prev.process, holderKey, "same.md", "# Same\n\n"+unrenderedText+"\n")
+	sameCurr := uploadExcerptDoc(t, curr.process, holderKey, "same.md", "# Same\n\n"+unrenderedText+"\n")
+	var sameMarkdownPrev, sameMarkdownCurr string
+	if err := prev.database.Pool.QueryRow(ctx,
+		`select markdown from artifact_versions where artifact_id = $1::uuid and number = 1`, samePrev.ID).Scan(&sameMarkdownPrev); err != nil {
+		t.Fatalf("%s: read stored v1 markdown of same.md: %v", prev.name, err)
+	}
+	if err := curr.database.Pool.QueryRow(ctx,
+		`select markdown from artifact_versions where artifact_id = $1::uuid and number = 1`, sameCurr.ID).Scan(&sameMarkdownCurr); err != nil {
+		t.Fatalf("%s: read stored v1 markdown of same.md: %v", curr.name, err)
+	}
 
 	releasePrev := holdExcerptWorkerLeases(t, prev.name, prev.database, prev.process)
 	releaseCurr := holdExcerptWorkerLeases(t, curr.name, curr.database, curr.process)
@@ -1161,10 +1166,43 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantNodeKind:    "artifact",
 		wantExcerptText: "heavy.md",
 	})
+
+	// Remove v1's block_refs while leases are held so the artifact mentions edge is visible before
+	// drains (falling back to the document's name) and replaced by the block edge after drains.
+	for _, s := range []struct {
+		side *excerptSide
+		doc  uploadedExcerptDoc
+		md   string
+	}{{prev, samePrev, sameMarkdownPrev}, {curr, sameCurr, sameMarkdownCurr}} {
+		if _, err := s.side.database.Pool.Exec(ctx, `delete from block_refs where artifact_id = $1::uuid`, s.doc.ID); err != nil {
+			t.Fatalf("%s: delete block_refs before unrendered upload: %v", s.side.name, err)
+		}
+		uploadExcerptDoc(t, s.side.process, holderKey, "same.md", s.md)
+		if idx := readDocumentBlockIndexVersion(t, s.side.name, s.side.database, s.doc.ID); idx != nil {
+			t.Fatalf("%s: unrendered upload indexed at %d before drains, want nil", s.side.name, *idx)
+		}
+		withOwed := hasTable(t, s.side.database, "reference_excerpt_owed")
+		if !excerptRowOwed(t, s.side.name, s.side.database, withOwed, s.doc.ID, tUnrendered) {
+			t.Fatalf("%s: unrendered upload left the mention of %s served, want it owed: a null stamp, or its document owed whole", s.side.name, tUnrendered)
+		}
+	}
+	compareAcrossSides(t, prev, curr, crossSideCheck{
+		stage:           "unrendered upload before drains",
+		toRef:           unrenderedRef,
+		targetKind:      "issue",
+		targetID:        tUnrendered,
+		citingRefKey:    sameCurr.RefKey,
+		prevDocID:       samePrev.ID,
+		currDocID:       sameCurr.ID,
+		insertVersion:   1,
+		wantNodeKind:    "artifact",
+		wantExcerptText: "same.md",
+	})
+
 	releasePrev()
 	releaseCurr()
-	waitForExcerptSettlement(t, prev.name, prev.database, []string{notesPrev.ID, heavyPrev.ID}, prev.process)
-	waitForExcerptSettlement(t, curr.name, curr.database, []string{notesCurr.ID, heavyCurr.ID}, curr.process)
+	waitForExcerptSettlement(t, prev.name, prev.database, []string{notesPrev.ID, heavyPrev.ID, samePrev.ID}, prev.process)
+	waitForExcerptSettlement(t, curr.name, curr.database, []string{notesCurr.ID, heavyCurr.ID, sameCurr.ID}, curr.process)
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "large upload after drains (keep)",
 		toRef:           largeKeepRef,
@@ -1188,6 +1226,19 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		insertVersion:   1,
 		wantNodeKind:    "block",
 		wantExcerptText: largeEditBefore,
+	})
+
+	compareAcrossSides(t, prev, curr, crossSideCheck{
+		stage:           "unrendered upload after drains",
+		toRef:           unrenderedRef,
+		targetKind:      "issue",
+		targetID:        tUnrendered,
+		citingRefKey:    sameCurr.RefKey,
+		prevDocID:       samePrev.ID,
+		currDocID:       sameCurr.ID,
+		insertVersion:   1,
+		wantNodeKind:    "block",
+		wantExcerptText: unrenderedText,
 	})
 
 	// State 6: an edit of a document over 2,000 blocks through POST /api/v1/artifacts/{id}/edits.
@@ -1234,71 +1285,6 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	if fresh := readFreshnessVersion(t, curr.name, curr.database, heavyCurr.ID); fresh == nil || *fresh != 2 {
 		t.Fatalf("current build large edit freshness = %v, want 2", fresh)
 	}
-
-	// State 7: an unrendered upload (identical markdown replacement), before and after its drains.
-	tUnrendered := newTarget("unrendered")
-	unrenderedRef := "dispatch://" + tUnrendered
-	unrenderedText := "Unrendered line cites " + unrenderedRef + "."
-	samePrev := uploadExcerptDoc(t, prev.process, holderKey, "same.md", "# Same\n\n"+unrenderedText+"\n")
-	sameCurr := uploadExcerptDoc(t, curr.process, holderKey, "same.md", "# Same\n\n"+unrenderedText+"\n")
-	var sameMarkdownPrev, sameMarkdownCurr string
-	if err := prev.database.Pool.QueryRow(ctx,
-		`select markdown from artifact_versions where artifact_id = $1::uuid and number = 1`, samePrev.ID).Scan(&sameMarkdownPrev); err != nil {
-		t.Fatalf("%s: read stored v1 markdown of same.md: %v", prev.name, err)
-	}
-	if err := curr.database.Pool.QueryRow(ctx,
-		`select markdown from artifact_versions where artifact_id = $1::uuid and number = 1`, sameCurr.ID).Scan(&sameMarkdownCurr); err != nil {
-		t.Fatalf("%s: read stored v1 markdown of same.md: %v", curr.name, err)
-	}
-	releasePrev = holdExcerptWorkerLeases(t, prev.name, prev.database, prev.process)
-	releaseCurr = holdExcerptWorkerLeases(t, curr.name, curr.database, curr.process)
-	// Remove v1's block_refs while leases are held so the artifact mentions edge is visible before
-	// drains (falling back to the document's name) and replaced by the block edge after drains.
-	for _, s := range []struct {
-		side *excerptSide
-		doc  uploadedExcerptDoc
-		md   string
-	}{{prev, samePrev, sameMarkdownPrev}, {curr, sameCurr, sameMarkdownCurr}} {
-		if _, err := s.side.database.Pool.Exec(ctx, `delete from block_refs where artifact_id = $1::uuid`, s.doc.ID); err != nil {
-			t.Fatalf("%s: delete block_refs before unrendered upload: %v", s.side.name, err)
-		}
-		uploadExcerptDoc(t, s.side.process, holderKey, "same.md", s.md)
-		if idx := readDocumentBlockIndexVersion(t, s.side.name, s.side.database, s.doc.ID); idx != nil {
-			t.Fatalf("%s: unrendered upload indexed at %d before drains, want nil", s.side.name, *idx)
-		}
-		withOwed := hasTable(t, s.side.database, "reference_excerpt_owed")
-		if !excerptRowOwed(t, s.side.name, s.side.database, withOwed, s.doc.ID, tUnrendered) {
-			t.Fatalf("%s: unrendered upload left the mention of %s served, want it owed: a null stamp, or its document owed whole", s.side.name, tUnrendered)
-		}
-	}
-	compareAcrossSides(t, prev, curr, crossSideCheck{
-		stage:           "unrendered upload before drains",
-		toRef:           unrenderedRef,
-		targetKind:      "issue",
-		targetID:        tUnrendered,
-		citingRefKey:    sameCurr.RefKey,
-		prevDocID:       samePrev.ID,
-		currDocID:       sameCurr.ID,
-		insertVersion:   1,
-		wantNodeKind:    "artifact",
-		wantExcerptText: "same.md",
-	})
-	releasePrev()
-	releaseCurr()
-	waitForExcerptSettlement(t, prev.name, prev.database, []string{notesPrev.ID, heavyPrev.ID, samePrev.ID}, prev.process)
-	waitForExcerptSettlement(t, curr.name, curr.database, []string{notesCurr.ID, heavyCurr.ID, sameCurr.ID}, curr.process)
-	compareAcrossSides(t, prev, curr, crossSideCheck{
-		stage:           "unrendered upload after drains",
-		toRef:           unrenderedRef,
-		targetKind:      "issue",
-		targetID:        tUnrendered,
-		citingRefKey:    sameCurr.RefKey,
-		prevDocID:       samePrev.ID,
-		currDocID:       sameCurr.ID,
-		insertVersion:   1,
-		wantNodeKind:    "block",
-		wantExcerptText: unrenderedText,
-	})
 
 	// State 8: an owed mention inserted by rebuild-refs, before and after its drains.
 	futureKey := fmt.Sprintf("%s-%d", targetProject, targetCount+1)
@@ -1717,8 +1703,7 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	// alone, which also decides directly from the binary itself whether it holds
 	// reference_excerpt_freshness (distinguishing a previous release from the merge group's
 	// same-build pairing in any test order).
-	twin := newExcerptSide(t, "rollback twin ("+shortCommit(builds.build.commit)+")",
-		"solo previous "+builds.build.dir, builds.build.executable(), builds.build.path("web"))
+	twin := newExcerptSide(t, "rollback twin ("+shortCommit(builds.build.commit)+")", builds.build.executable(), builds.build.path("web"))
 	prevHasFreshness := hasTable(t, twin.database, "reference_excerpt_freshness")
 	t.Logf("previous build (%s) migrated reference_excerpt_freshness = %t", shortCommit(builds.build.commit), prevHasFreshness)
 	// The lane and twin templates are ready; neither can hold a slot while another test waits
@@ -2124,8 +2109,7 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 	// The twin, migrated and served by the previous binary alone. Its schema says whether that
 	// build reads the owed row: a release before migration 20261205112557 holds no
 	// reference_excerpt_owed, and the same-build pairing does.
-	twin := newExcerptSide(t, "rollback twin ("+shortCommit(builds.build.commit)+")",
-		"solo previous "+builds.build.dir, builds.build.executable(), builds.build.path("web"))
+	twin := newExcerptSide(t, "rollback twin ("+shortCommit(builds.build.commit)+")", builds.build.executable(), builds.build.path("web"))
 	prevReadsOwed := hasTable(t, twin.database, "reference_excerpt_owed")
 	t.Logf("previous build (%s) migrated reference_excerpt_owed = %t", shortCommit(builds.build.commit), prevReadsOwed)
 	dispatchSlots.reserve(t, 2)

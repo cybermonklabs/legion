@@ -304,10 +304,10 @@ func keyedAnswerPost(stored []byte) string {
 // replayKeptMembers are the members of a write's first answer a replay keeps beside the resource
 // as it stands now: what the write's answer carried that a read of the resource does not - a
 // write's advice, a reply's ask_waiting_on, whether an accept's text was already gone from the
-// live document (lost), and whether a reply route posted nothing (duplicate). A recovery replay
+// live document (lost), whether a reply route posted nothing (duplicate), and which people the write reached. A recovery replay
 // keeps none of them from an answer a delete ended (answerHeldKey); a reread keeps them
 // from any, as none of a reread route's holds the text of a post.
-var replayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "duplicate"}
+var replayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "duplicate", "people"}
 
 // writeRefreshed answers a keyed replay with fresh, the resource as it stands now, in the first
 // answer's shape: the replayKeptMembers stored holds and fresh does not kept, and nothing else of
@@ -376,9 +376,10 @@ func keyedMethod(route apiRoute) bool {
 }
 
 // answerHoldsSecret is every route whose answer carries a credential, by method and pattern. A key
-// never keeps such an answer: request_keys would hold the plaintext for a day where the route's own
-// table holds only its hash. The request is released as a 5xx's is, so a write it committed answers
-// a repeat with 409 KEY_COMMITTED - made, and not shown again - and one it did not runs again.
+// never keeps such an answer: request_keys would hold the plaintext for contracts.IdempotencyKeyTTL
+// where the route's own table holds only its hash. The request is released as a 5xx's is, so a
+// write it committed answers a repeat with 409 KEY_COMMITTED - made, and not shown again - and one
+// it did not runs again.
 var answerHoldsSecret = map[string]bool{
 	http.MethodPost + " /api/v1/me/agent-tokens": true,
 }
@@ -746,6 +747,8 @@ func requestKeyLogin(actor model.Actor, human bool) string {
 	switch {
 	case human:
 		return model.CanonicalLogin(actor.ID)
+	case actor.Credential != nil && actor.Credential.Delegated:
+		return "delegation:" + strconv.Quote(actor.Credential.Session) + ":" + strconv.Quote(actor.Credential.ActingSession)
 	case actor.Credential != nil && actor.Credential.ResultsOnly && actor.Credential.CI != nil:
 		return "ci-run:" + actor.Credential.CI.Repository + "#" + strconv.FormatInt(actor.Credential.CI.CheckRun, 10)
 	case actor.Owner != nil:
@@ -1588,7 +1591,7 @@ const answerEndedQuery = `
 // writes nothing to any key. It is ended when it holds:
 //
 //   - an object whose own id is a comment or a message that is deleted: the post itself, or a
-//     related-item check's hit standing for it with its snippet (model.WriteSuggestion), in a
+//     related-item check's hit standing for it with its snippet (displaymodel.WriteSuggestion), in a
 //     check of its own or in a write's advice;
 //   - a version, listed in its document's versions, that a delete renamed
 //     (artifact_versions.renamed_by_delete, renameAcceptedVersion): an accept named it after the
@@ -1885,7 +1888,7 @@ func outlivingTheClient(r *http.Request) context.Context {
 // the point finished in the transaction that ends it, with the comment on the named issue where it
 // owes one (statusChangeRun.finish, markStatusChangeFinished).
 type recoveryPoint interface {
-	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery
+	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery
 }
 
 // recoveryPointRead is a request_keys row's recovery point as every reader of it reads it: the

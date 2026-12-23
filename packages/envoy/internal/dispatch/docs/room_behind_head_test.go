@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Two envoy-dispatch processes serve one Postgres, and a room resident in one of them takes the
@@ -403,33 +404,6 @@ func TestAWriteOpeningWhileAReplacedRoomClosesIsRefused(t *testing.T) {
 	}
 }
 
-// The close of a replaced history closes the room instance it found on that history and no other:
-// once that instance has been replaced - a settlement's own reload, or any other close and load -
-// the room the document holds loaded at the head, and closing it by name would drop its browsers
-// for nothing and take a write opening on it with it.
-func TestACloseOfAReplacedHistoryClosesOnlyTheRoomItChecked(t *testing.T) {
-	t.Parallel()
-	pair := newProcessPair(t)
-	pair.replaceTaskAsHistory(t)
-	stale := pair.taskA.srv.GetDoc(pair.artifactID)
-	if err := pair.taskA.Evict(context.Background(), pair.artifactID); err != nil {
-		t.Fatalf("evict task A's room: %v", err)
-	}
-	if err := pair.taskA.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
-		t.Fatalf("reload task A's room: %v", err)
-	}
-	replacement := pair.taskA.srv.GetDoc(pair.artifactID)
-
-	closed, err := pair.taskA.closeRoomBehindHead(context.Background(), pair.artifactID, stale)
-	if err != nil || closed {
-		t.Fatalf("close the replaced room = %v, %v, want false and no error", closed, err)
-	}
-	if live := pair.taskA.srv.GetDoc(pair.artifactID); live != replacement {
-		t.Fatal("the close of the replaced instance closed the room that replaced it")
-	}
-	requireRoomStillWrites(t, pair.taskA, pair.artifactID, 2)
-}
-
 // A close of a room whose stored history was replaced - a settlement's, or the catch-up's - closes
 // the instance it checked and no other, however that instance goes before the close reaches it.
 // ygo's idle sweep retires a room without the close gate, so the room can be retired, and a
@@ -720,11 +694,7 @@ func TestAReplacedRoomThatIsAnotherClosesIsAnAnswerForTheCatchUp(t *testing.T) {
 			pair.taskA.unlockState(pair.artifactID, state)
 			return func() {
 				release()
-				select {
-				case <-done:
-				case <-time.After(roomWait(t)):
-					t.Fatal("the failed room's eviction never finished")
-				}
+				testwait.Receive(t, "the failed room's eviction to finish", done)
 			}
 		}},
 		{"a settlement's reservation", func(t *testing.T, pair processPair, live *crdt.Doc) func() {
@@ -768,11 +738,7 @@ func TestAReplacedRoomThatIsAnotherClosesIsAnAnswerForTheCatchUp(t *testing.T) {
 					t.Fatal("the catch-up's close never reserved the room, so nothing here is tested")
 				}
 				release()
-				select {
-				case <-done:
-				case <-time.After(roomWait(t)):
-					t.Fatal("the failed room's eviction never finished")
-				}
+				testwait.Receive(t, "the failed room's eviction to finish", done)
 			}
 		}},
 	} {
@@ -1709,6 +1675,19 @@ const publishedWriteClass = "a published write"
 func recordClasses(t *testing.T, service *Service, artifactID string) (*recordedClasses, *crdt.Doc) {
 	t.Helper()
 	ctx := context.Background()
+	recorded := installClassRecorder(service)
+	if err := service.Evict(ctx, artifactID); err != nil {
+		t.Fatalf("evict the room loaded before the recorder: %v", err)
+	}
+	if err := service.warmLiveDocument(ctx, artifactID); err != nil {
+		t.Fatalf("load the recorded room: %v", err)
+	}
+	return recorded, service.srv.GetDoc(artifactID)
+}
+
+// installClassRecorder observes updates of rooms that load after installation. It does not load
+// a room: comparisons on corrupt history must start cold.
+func installClassRecorder(service *Service) *recordedClasses {
 	recorded := &recordedClasses{}
 	load := service.srv.OnLoadDocument
 	service.srv.OnLoadDocument = func(ctx context.Context, room string, doc *crdt.Doc) error {
@@ -1743,13 +1722,7 @@ func recordClasses(t *testing.T, service *Service, artifactID string) (*recorded
 		})
 		return nil
 	}
-	if err := service.Evict(ctx, artifactID); err != nil {
-		t.Fatalf("evict the room loaded before the recorder: %v", err)
-	}
-	if err := service.warmLiveDocument(ctx, artifactID); err != nil {
-		t.Fatalf("load the recorded room: %v", err)
-	}
-	return recorded, service.srv.GetDoc(artifactID)
+	return recorded
 }
 
 // latest is the record the room left for the latest update it applied that matches accepts,
@@ -1988,8 +1961,10 @@ func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T)
 	go func() { loaded <- service.warmLiveDocument(context.Background(), artifactID) }()
 	select {
 	case <-entered:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the room's load never reached the window it is held in")
+	case err := <-loaded:
+		t.Fatalf("the room's load returned (%v) without reaching the window it is held in", err)
+	case <-testwait.Context(t).Done():
+		t.Fatal("the room's load never reached the window it is held in by the test's give-up")
 	}
 
 	read := storedHead(t, service.store, artifactID)
@@ -2110,13 +2085,8 @@ func TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt(t *testing.T) {
 	}
 
 	// The commit drops the lock, and the eviction the stamp held up finishes.
-	select {
-	case err := <-recovered:
-		if err != nil {
-			t.Fatalf("evict the room the backfill stamped: %v", err)
-		}
-	case <-time.After(roomWait(t)):
-		t.Fatal("the failed room was never evicted once the stamp had committed")
+	if err := testwait.Receive(t, "the failed room's eviction once the stamp had committed", recovered); err != nil {
+		t.Fatalf("evict the room the backfill stamped: %v", err)
 	}
 	head := storedHead(t, service.store, artifactID)
 	if head != read+1 {

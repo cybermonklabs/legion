@@ -53,25 +53,11 @@ func healthzRoleViewRig(t *testing.T, machineID string) (func() (int, map[string
 	return get, registry, client, rig.consumer
 }
 
-// /healthz names the process's consumer naming mode (ENVOY_CONSUMER_NAMES): the rig's client was
-// connected with no mode, so it runs, and reports, the fixed default.
-func TestHealthzReportsTheConsumerNamingMode(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
-	get, _, client, _ := healthzRoleViewRig(t, "healthz-naming-mode")
-	code, body := get()
-	if code != http.StatusOK || body["consumer_names"] != "fixed" || string(client.ConsumerNames()) != "fixed" {
-		t.Fatalf("/healthz = %d %v (client mode %s); want 200 with consumer_names fixed", code, body, client.ConsumerNames())
-	}
-}
-
-// A /healthz whose read of the durable fails cannot say how the process's consumers are named on
-// the server, so the active pod reports consumer_names UNKNOWN and says why, beside the durable's
-// own error. The control is the same pod before the durable was removed, which reports its mode.
+//nolint:paralleltest // A delayed renewal can lapse the test lease before the durable is removed.
 func TestHealthzReportsTheConsumerNamesUnknownWhenTheDurableReadFails(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	get, _, client, consumer := healthzRoleViewRig(t, "healthz-names-unknown")
-	if code, body := get(); code != http.StatusOK || body["consumer_names"] != "fixed" {
-		t.Fatalf("control: /healthz = %d %v; want 200 with consumer_names fixed", code, body)
+	if code, body := get(); code != http.StatusOK || body["consumer_names"] != "fixed" || string(client.ConsumerNames()) != "fixed" {
+		t.Fatalf("control: /healthz = %d %v (client mode %s); want 200 with consumer_names fixed", code, body, client.ConsumerNames())
 	}
 	if err := client.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
 		t.Fatal(err)

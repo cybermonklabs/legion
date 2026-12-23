@@ -2,7 +2,8 @@ import { z } from "zod";
 import type { IssueCollaboratorPerson } from "./dispatch-api.generated";
 import { ActorSchema, ExternalLinkSchema } from "./dispatch-api-core";
 import { referenceChangesFields } from "./dispatch-api-refs";
-import { ISSUE_COMPONENTS_MODES, type ISSUE_ROUTE_STATUSES } from "./dispatch-tools";
+import type { ISSUE_ROUTE_STATUSES } from "./dispatch-tools";
+import { ISSUE_COMPONENTS_MODES } from "./dispatch-tools-constants";
 import { legionStepRole } from "./legion-claim-recovery";
 
 /**
@@ -236,12 +237,22 @@ export const issueEventChangesFields = {
     .optional(),
   /** Present when the write used the registered controller's authority to make work P0. */
   p0_role: z.literal("controller").optional(),
+  /** A protected status move Dispatch authorized: a Legion child's, or a Legion root's move to backlog. */
+  status_rights: z.literal(true).optional(),
+  /** A real status transition was written using the project's proven status-controller binding. */
+  status_role: z.literal("controller").optional(),
   /** Present only on the `issue.updated` or `issue.closed` of a marked status write
    *  (`POST /api/v2/issues/{key}/status-writes`): the UUID its caller sent, which names the one
    *  write that made the event. No other event of that write carries it, and no event of any
    *  other write does. A Dispatch older than the route sends no member, and the bus's reading
    *  (`IssueEventPayloadSchema`) drops it. */
   write_id: z.uuid().optional(),
+  /** The status that a project's proven Legion daemon can restore when it undoes this close. */
+  acceptance_previous_status: issueFields.status.optional(),
+  /** Present only on a close whose writer's credential held the person scope and was no person's
+   *  pod's token: a person's close that the proven daemon's undo keeps, though a bearer records
+   *  its actor as a session. */
+  closed_by_person: z.literal(true).optional(),
   /** Revision of this issue's delivery-rank inputs at the event. */
   rank_revision: z.number().int().nonnegative().optional(),
   /** The board move that rewrote this issue's rank without changing its place. */
@@ -283,6 +294,8 @@ export const IssueEventPayloadSchema = z.object({
   ancestors: issueEventChangesFields.ancestors,
   thread_logins: issueEventChangesFields.thread_logins,
   p0_role: issueEventChangesFields.p0_role,
+  status_rights: issueEventChangesFields.status_rights.catch(undefined),
+  status_role: issueEventChangesFields.status_role.catch(undefined),
   forced: z.object({ past: z.array(z.string()) }).optional(),
 });
 
@@ -322,7 +335,7 @@ export type IssueReleasedEventPayload = z.output<typeof IssueReleasedEventPayloa
 
 /** One pair of an issue's role holders as Dispatch stores it (`IssueRoleHolderRecord` of the
  *  route table, which `dispatch-api-owned.ts` holds this schema to): a role of an issue's claim,
- *  one of Legion's six or a role the deployment defines (`legionStepRole`), the session that holds
+ *  one of Legion's six or a role the issue's plan defines (`legionStepRole`), the session that holds
  *  it, and the time Dispatch first stored the pair. */
 export const IssueRoleHolderRecordSchema = z
   .strictObject({ role: legionStepRole, session: z.string(), recorded_at: z.iso.datetime() })
@@ -334,8 +347,8 @@ export type IssueRoleHolderRecord = z.output<typeof IssueRoleHolderRecordSchema>
  * `issue.role_holders_changed`: the Legion daemon's publication of an issue's role holders
  * (`PUT /api/v1/issues/{key}/role-holders`) changed the fold, one session per role. `holders` is
  * the fold it stored and `previous_holders` the fold it replaced, each in the route's order
- * (Legion's six in workflow order, then each other role by name, a role the deployment or the
- * issue's plan defines); the event's actor is the daemon's session and its `created_at` the time of
+ * (Legion's six in workflow order, then each other role by name, a role the issue's plan
+ * defines); the event's actor is the daemon's session and its `created_at` the time of
  * the write, so the issue's log says which session held each role at a past time. A publication
  * that leaves the fold as it stands appends none, and the log holds no change made before the
  * release that writes the event. Quiet: it wakes nobody. Strict: the Go writer
@@ -465,7 +478,10 @@ export const CHECK_CI_CASES_ENDED = [
 ] as const;
 
 /** The cases of such a check whose job has not ended at the head, or whose end could not be read:
- *  its run has not concluded, no run of its name is on the head, no head is held to read at,
+ *  its run has not concluded, no run of its name that can prove the check is on the head (a run
+ *  of ci-ok's that started at or after 2026-12-19T02:00:00Z counts as none, since a check names
+ *  the job or the test target that proves it, and ci-ok, which judges every job of its run, names
+ *  neither), no head is held to read at,
  *  GitHub did not answer, a result of the job named no repository that could be resolved, or the
  *  read had not started when its batch's bound ended. Generated into Go as
  *  `contracts.CheckCICasesNotEnded`. */
@@ -481,8 +497,9 @@ export const CHECK_CI_CASES_NOT_ENDED = [
 /** `check.state_changed`: the state of one `before_merge` check at one head, appended on the
  *  **check's** issue by the system actor `dispatch-check-states` each time that state changes. The
  *  head is open, or one an open pull request has left (a former head, which keeps its states while
- *  that pull request is open, since its tester may have tested it); `pull_requests` names the open
- *  pull requests at the head, or that were at it.
+ *  that pull request is open, since its tester may have tested it); `head` is its full commit id
+ *  as GitHub names it, 40 lowercase hex digits in a SHA-1 repository and 64 in a SHA-256 one, and
+ *  `pull_requests` names the open pull requests at the head, or that were at it.
  *  `checks` is the head's whole set of checks. In the set form `check`, `check_version` and
  *  `state` are null: it tells a head's set of checks where no check's own event tells it (a head
  *  with no check, a check removed). `check_artifact_id` is null where the issue has no
@@ -491,16 +508,23 @@ export const CHECK_CI_CASES_NOT_ENDED = [
  *  `ci_case` the `ci.case` of a check CI proves, one of `CHECK_CI_CASES_ENDED` and
  *  `CHECK_CI_CASES_NOT_ENDED`, and empty for every other check; `serial` counts the issue's
  *  `check.state_changed` events from 1, one counter across all its heads; and `quiet`, present
- *  and true only then, marks the event of a state a release that withheld the event stored
- *  before the publishing process started, unchanged since: the backlog the first start of a
- *  release that appends it publishes, which reaches no follower of the issue as a card.
+ *  and true only then, marks an event that tells a follower of no change it can act on, which
+ *  reaches no follower of the issue as a card: a state a release that withheld the event stored
+ *  before the publishing process started, unchanged since (the backlog the first start of a
+ *  release that appends it publishes); a state `no` for `no_result` before any CI run of its
+ *  check ended, where the check held no state at the head (each check of a push's new head, a
+ *  check a version of the Verification document adds) or after a state of no result there; the
+ *  `yes` of a check new at a head that already holds states, since a check added alone makes no
+ *  head ready; or the set form of a head whose set lost checks, unless the loss made the head
+ *  ready: every state it still holds is `yes`, and a check it lost was not `yes` there. At a head
+ *  a removal made ready no event is quiet, an added check's `yes` included.
  *  `fixtures/dispatch-events/check-state-changed.json` holds both forms as Go writes them. */
 export const CheckStateChangedEventPayloadSchema = z
   .strictObject({
     issue: z.string(),
     check_artifact_id: z.string().nullable(),
     repo: z.string(),
-    head: z.string(),
+    head: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
     pull_requests: z.array(z.number().int()),
     checks: z.array(z.string()),
     check: z.string().nullable(),

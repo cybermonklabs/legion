@@ -349,6 +349,20 @@ func chainBinary(t *testing.T) string {
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "agent-secrets"})
 }
 
+// chainPeerPatience is the budget a chain row whose stand-in helper, metadata server and broker
+// run in this test process gives each of the child's waits on them (peerPatienceEnv), in place of
+// production's 1.5 s, 2 s, 5 s and 30 s. The test runner's own deadline (go test -timeout) is
+// separate and bounds the whole row. A stand-in that this process leaves unanswered for longer
+// than the budget still fails the row.
+const chainPeerPatience = "5m"
+
+// chainPatientBinary builds agent-secrets with backoffTag, the hooked build that takes
+// peerPatienceEnv (buildRecordingBackoff says why every hooked row shares one link).
+func chainPatientBinary(t *testing.T) string {
+	t.Helper()
+	return buildRecordingBackoff(t)
+}
+
 // writeProjectedToken writes a projected service-account token minted for aud at path.
 func writeProjectedToken(t *testing.T, path string, aud ...string) {
 	t.Helper()
@@ -426,6 +440,25 @@ func (r *chainRig) run(args ...string) (code int, stdout, stderr string) {
 		}
 	}
 	return cmd.ProcessState.ExitCode(), out.String(), errOut.String()
+}
+
+func TestTheCLIKeepsItsKeyDirSigner(t *testing.T) {
+	t.Parallel()
+	broker := newChainBroker(t, storeSettings("gcp", "agent-secrets-vm"))
+	rig := newChainRig(t, chainBinary(t), broker)
+	rig.env["AGENT_SECRETS_MACHINE_IDENTITY"] = "token-file"
+	rig.env["CIPHER_TOKEN_FILE"] = filepath.Join(t.TempDir(), "missing")
+	if code, _, _ := rig.use(); code == 0 || len(broker.requestsSignedBy()) != 0 {
+		t.Fatal("the CLI used a credential before the key-directory signer was installed")
+	}
+	writeSessionFiles(t, rig.keyDir(), "launcher-enrollment")
+	rig.mustUse()
+	if signed := broker.requestsSignedBy(); !slices.Equal(signed, []string{"launcher-enrollment"}) {
+		t.Fatalf("request signers = %v, want the key-directory enrollment", signed)
+	}
+	if exchanges := len(broker.exchanged()); exchanges != 0 {
+		t.Fatalf("key-directory signer made %d exchanges", exchanges)
+	}
 }
 
 // useArgs is the use command whose child prints the length of the value it was given.
@@ -570,9 +603,13 @@ func TestAUnitWithNoEnvironmentReadsTheConfigFile(t *testing.T) {
 // and reaches the machine, which trades its own identity, registers one enrollment and keeps it in
 // the machine cache. Each backend's row reads the injection line its own store names. The broker
 // is one of this release, whose settings list its declared kinds beside the exchange audience.
+// The stand-in helper, metadata server and broker run in this test process, so the child is the
+// hooked build with peerPatienceEnv set: each of its waits on them, which production holds to
+// 2 s (helper probe), 1.5 s (metadata probe), 5 s (the settings read that names the store) or
+// 30 s (broker calls), gets chainPeerPatience instead.
 func TestUseCommandOutsideASessionReachesTheMachineSource(t *testing.T) {
 	t.Parallel()
-	binary := chainBinary(t)
+	binary := chainPatientBinary(t)
 	for _, b := range backends.All() {
 		store := b.ID()
 		t.Run(store, func(t *testing.T) {
@@ -583,6 +620,7 @@ func TestUseCommandOutsideASessionReachesTheMachineSource(t *testing.T) {
 			r.withMetadata()
 			sock, _ := fakeHelper(t, helper.Response{Code: helper.CodeNotASession, Error: "pid 5 is not inside a registered machine session"})
 			r.env["AGENT_SECRETS_HELPER_SOCK"] = sock
+			r.env[peerPatienceEnv] = chainPeerPatience
 
 			assertInjectedFromStore(t, store, r.mustUse())
 			if got := machineExchanges(broker); len(got) != 1 {
@@ -596,6 +634,34 @@ func TestUseCommandOutsideASessionReachesTheMachineSource(t *testing.T) {
 			}
 			r.assertMachineCache()
 		})
+	}
+}
+
+// TestUseCommandUnderTheServiceBrokerNamingNoSessionStopsBeforeTheMachine: a process under omp's
+// service broker for which the helper names no session (its OMP_SERVICE_REQUESTER names no live
+// omp process in a registered session) is refused with SERVICE_SESSION_UNKNOWN, which stops the
+// command, unlike NOT_A_SESSION above: the machine source, which this rig's metadata server and
+// broker would serve, is never asked, so a service of one session never acts as the machine either.
+func TestUseCommandUnderTheServiceBrokerNamingNoSessionStopsBeforeTheMachine(t *testing.T) {
+	t.Parallel()
+	binary := chainBinary(t)
+	settings := storeSettings("gcp", "agent-secrets-vm")
+	settings["kinds"] = fakeSettingsKinds
+	broker := newChainBroker(t, settings)
+	r := newChainRig(t, binary, broker)
+	metadata := r.withMetadata()
+	says := `pid 5 runs under omp's service broker (pid 4), which runs the services of every omp session in its project, so it signs only as the session of the omp process that asked for the service, which its own OMP_SERVICE_REQUESTER names, and that process (pid 3) is in no session registered with this helper`
+	sock, _ := fakeHelper(t, helper.Response{Code: helper.CodeServiceSession, Error: says})
+	r.env["AGENT_SECRETS_HELPER_SOCK"] = sock
+	code, stdout, stderr := r.use()
+	if code == 0 || stdout != "" {
+		t.Fatalf("exit %d, stdout %q; want the command stopped and nothing run (stderr %q)", code, stdout, stderr)
+	}
+	if !strings.Contains(stderr, helper.CodeServiceSession) || !strings.Contains(stderr, says) {
+		t.Fatalf("stderr %q; want the helper's %s and its reason", stderr, helper.CodeServiceSession)
+	}
+	if got := machineExchanges(broker); len(got) != 0 || broker.enrolled() != 0 || metadata.TotalRequests() != 0 {
+		t.Fatalf("the broker saw machine exchanges %v and %d enrollments, the metadata server %d requests; want none", got, broker.enrolled(), metadata.TotalRequests())
 	}
 }
 

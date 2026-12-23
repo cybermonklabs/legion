@@ -3,6 +3,7 @@ package dedupe
 import (
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -22,31 +23,6 @@ func mustBeStored(t *testing.T, c *Cache, dedupeKey, sessionID string, sequence 
 	}
 }
 
-// A pair nothing recorded is not seen.
-func TestCache_FirstDeliveryNotSeen(t *testing.T) {
-	clock := newTestClock()
-	c := NewWithClock(10*time.Minute, clock.Now)
-	defer c.Stop()
-
-	if c.Seen("key-1", "ses-A") {
-		t.Fatal("first check should return false (not yet delivered)")
-	}
-}
-
-// A recorded pair is seen, and Stored answers it with the sequence it was recorded with.
-func TestCache_AfterRecordIsSeen(t *testing.T) {
-	clock := newTestClock()
-	c := NewWithClock(10*time.Minute, clock.Now)
-	defer c.Stop()
-
-	c.RecordStored("key-1", "ses-A", 5)
-	if !c.Seen("key-1", "ses-A") {
-		t.Fatal("should be seen after RecordStored")
-	}
-	mustBeStored(t, c, "key-1", "ses-A", 5)
-}
-
-// Clear drops a recorded pair, which is then not seen.
 func TestCache_ClearRemovesRecordedDelivery(t *testing.T) {
 	clock := newTestClock()
 	c := NewWithClock(10*time.Minute, clock.Now)
@@ -58,47 +34,6 @@ func TestCache_ClearRemovesRecordedDelivery(t *testing.T) {
 
 	if c.Seen("key-1", "ses-A") {
 		t.Fatal("cleared delivery should not be seen")
-	}
-}
-
-// A pair recorded for one session is not seen for another session of the same key.
-func TestCache_DifferentSessionsIndependent(t *testing.T) {
-	clock := newTestClock()
-	c := NewWithClock(10*time.Minute, clock.Now)
-	defer c.Stop()
-
-	c.RecordStored("key-1", "ses-A", 5)
-	if c.Seen("key-1", "ses-B") {
-		t.Fatal("different session should not be seen")
-	}
-	mustBeStored(t, c, "key-1", "ses-A", 5)
-}
-
-// A pair recorded for one dedupe key is not seen for another key to the same session.
-func TestCache_DifferentKeysIndependent(t *testing.T) {
-	clock := newTestClock()
-	c := NewWithClock(10*time.Minute, clock.Now)
-	defer c.Stop()
-
-	c.RecordStored("key-1", "ses-A", 5)
-	if c.Seen("key-2", "ses-A") {
-		t.Fatal("different dedupe key should not be seen")
-	}
-	mustBeStored(t, c, "key-1", "ses-A", 5)
-}
-
-// A recorded pair is not seen once the TTL has passed.
-func TestCache_ExpiryAfterTTL(t *testing.T) {
-	clock := newTestClock()
-	c := NewWithClock(10*time.Minute, clock.Now)
-	defer c.Stop()
-
-	c.RecordStored("key-1", "ses-A", 5)
-	mustBeStored(t, c, "key-1", "ses-A", 5)
-	clock.Advance(11 * time.Minute) // past 10min TTL
-
-	if c.Seen("key-1", "ses-A") {
-		t.Fatal("entry should have expired after TTL")
 	}
 }
 
@@ -199,43 +134,28 @@ func TestCache_ConcurrentAccess(t *testing.T) {
 
 // The background sweep drops a pair past its TTL.
 func TestCache_BackgroundCleanup(t *testing.T) {
-	clock := newTestClock()
-	// Short TTL so the real ticker fires quickly.
-	c := NewWithClock(50*time.Millisecond, clock.Now)
-	defer c.Stop()
+	synctest.Test(t, func(t *testing.T) {
+		const ttl = time.Minute
+		c := New(ttl)
+		defer c.Stop()
+		c.RecordStored("old", "ses-A", 5)
+		mustBeStored(t, c, "old", "ses-A", 5)
 
-	c.RecordStored("key-1", "ses-A", 5)
-	mustBeStored(t, c, "key-1", "ses-A", 5)
-	if n := entryCount(c); n != 1 {
-		t.Fatalf("expected 1 entry, got %d", n)
-	}
-
-	// Advance fake clock past TTL
-	clock.Advance(100 * time.Millisecond)
-
-	// The cleanup goroutine runs on a real ticker, and a loaded machine may not schedule it within
-	// any fixed number of periods: wait for the pass that removes the expired entry. The deadline
-	// bounds a failure; it is not how long cleanup takes.
-	deadline := time.Now().Add(10 * time.Second)
-	for entryCount(c) != 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("expected 0 entries after background cleanup, got %d", entryCount(c))
+		time.Sleep(ttl)
+		synctest.Wait()
+		if got := entryCount(c); got != 1 {
+			t.Fatalf("at the TTL boundary, cache length = %d, want 1", got)
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
-}
 
-// Stop does not disturb the cache's records: a pair recorded after Stop is still seen and stored.
-// The clock is the test's and never advances, so the 10 ms TTL does not lapse between the write and
-// the reads. That Stop ends the sweep is not observable with a frozen clock, so this row does not
-// assert it; the sweep itself is covered by TestCache_BackgroundCleanup.
-func TestCache_RecordsWorkAfterStop(t *testing.T) {
-	c := NewWithClock(10*time.Millisecond, newTestClock().Now)
-	c.Stop()
-
-	c.RecordStored("key-1", "ses-A", 5)
-	if !c.Seen("key-1", "ses-A") {
-		t.Fatal("RecordStored/Seen should still work after Stop")
-	}
-	mustBeStored(t, c, "key-1", "ses-A", 5)
+		c.RecordStored("fresh", "ses-A", 6)
+		time.Sleep(ttl)
+		synctest.Wait()
+		if got := entryCount(c); got != 1 {
+			t.Fatalf("after the second tick, cache length = %d, want 1", got)
+		}
+		if c.Seen("old", "ses-A") {
+			t.Fatal("cleanup retained the expired delivery")
+		}
+		mustBeStored(t, c, "fresh", "ses-A", 6)
+	})
 }

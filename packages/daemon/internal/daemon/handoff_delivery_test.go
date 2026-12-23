@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // A conflict notice to the tester, and a merge-forward ask to the merger, whose role's one
@@ -74,7 +75,7 @@ func TestConflictMessageToAStoppedSessionWaitsForALiveHolder(t *testing.T) {
 					Why: record.ConflictMergeNext, AskedAt: time.Now()}
 			}
 			runner, sup, pool, _ := mergeForwardRunnerAt(t, notify.New(server.URL, ""), at, status, record.PullRequestOpen, asked)
-			engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
+			engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 			token := launchedClaim(t, sup, key, key, role)
 			machine, ok := sup.Machine(token)
 			if !ok {
@@ -150,6 +151,7 @@ func TestConflictMessageToAStoppedSessionWaitsForALiveHolder(t *testing.T) {
 			if attempts != 0 {
 				t.Fatalf("before the first drain: notice row %d has %d attempts, want 0", waiting, attempts)
 			}
+			waitingKey := rowKey(t, pool, waiting)
 			for i, ahead := range []time.Duration{0, 4 * time.Minute} {
 				drainAt(t, runner, ahead, "the registered session is stopped, so the notice waits")
 				if id, attempts := queued("stopped session"); id != waiting || attempts != i+1 {
@@ -174,8 +176,8 @@ func TestConflictMessageToAStoppedSessionWaitsForALiveHolder(t *testing.T) {
 				if sent.Topic != notify.RoleTopicPrefix+string(token) || sent.Handoff == nil || *sent.Handoff {
 					t.Errorf("publish %+v, want this role's topic with handoff: false", sent)
 				}
-				if sent.DedupeKey != record.OutboxKey(waiting) {
-					t.Errorf("publish carried dedupe key %q, want %q, the waiting row's, on every attempt", sent.DedupeKey, record.OutboxKey(waiting))
+				if sent.DedupeKey != waitingKey {
+					t.Errorf("publish carried dedupe key %q, want %q, the waiting row's, on every attempt", sent.DedupeKey, waitingKey)
 				}
 			}
 		})

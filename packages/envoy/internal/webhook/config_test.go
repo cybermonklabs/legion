@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/ghrename"
 )
@@ -299,6 +300,47 @@ func TestLoadWebhookConfigReadsTheCILaneSwitch(t *testing.T) {
 	}
 }
 
+// ENVOY_GITHUB_BODIES has the GitHub route publish GitHub's body on each non-CI envelope: "on"
+// does, unset or blank leaves the envelopes as they were, and any other value refuses the start.
+func TestLoadWebhookConfigReadsTheBodiesSwitch(t *testing.T) {
+	for _, tc := range []struct {
+		value, err string
+		unset, on  bool
+	}{
+		{unset: true},
+		{value: ""},
+		{value: "on", on: true},
+		{value: "yes", err: `ENVOY_GITHUB_BODIES "yes" is neither on nor unset`},
+	} {
+		name := fmt.Sprintf("%q", tc.value)
+		if tc.unset {
+			name = "unset"
+		}
+		t.Run(name, func(t *testing.T) {
+			clearEnvoyEnvironment(t)
+			t.Setenv("ENVOY_WEBHOOKS", "github")
+			t.Setenv("ENVOY_GITHUB_WEBHOOK_SECRET", "s")
+			t.Setenv("ENVOY_VERDICT_APP_ID", "5341240")
+			if !tc.unset {
+				t.Setenv(BodiesEnvVar, tc.value)
+			}
+			cfg, err := LoadWebhookConfig()
+			if tc.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.err) {
+					t.Fatalf("LoadWebhookConfig() error = %v, want one holding %q", err, tc.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LoadWebhookConfig() error = %v, want none", err)
+			}
+			if cfg.GitHub.Bodies != tc.on {
+				t.Fatalf("GitHub.Bodies = %t, want %t", cfg.GitHub.Bodies, tc.on)
+			}
+		})
+	}
+}
+
 // ENVOY_REVIEWER_APP_ID, the verdict App's former name, is read while ENVOY_VERDICT_APP_ID is unset,
 // and ENVOY_VERDICT_APP_ID wins where both are set. A former value that is no GitHub App id starts
 // the listener, matching no App, with a warning naming it; a value of ENVOY_VERDICT_APP_ID that is
@@ -423,8 +465,8 @@ func TestLoadWebhookConfigReadsTheBodyBudget(t *testing.T) {
 		want        int64
 		refused     bool
 	}{
-		{name: "unset", want: DefaultBodyBudget},
-		{name: "blank", value: " \t", set: true, want: DefaultBodyBudget},
+		{name: "unset", want: bodybudget.DefaultBodyBudget},
+		{name: "blank", value: " \t", set: true, want: bodybudget.DefaultBodyBudget},
 		{name: "a whole number of bytes", value: " 1048576 ", set: true, want: 1 << 20},
 		{name: "zero", value: "0", set: true, refused: true},
 		{name: "negative", value: "-1", set: true, refused: true},
@@ -456,7 +498,7 @@ func TestLoadWebhookConfigReadsTheBodyBudget(t *testing.T) {
 			})
 		}
 	}
-	if got, want := DescribeBodyBudget(DefaultBodyBudget), "listener webhook body budget: 67108864 bytes (64.0 MiB) held at once across every webhook route"; got != want {
+	if got, want := DescribeBodyBudget(bodybudget.DefaultBodyBudget), "listener webhook body budget: 67108864 bytes (64.0 MiB) held at once across every webhook route"; got != want {
 		t.Fatalf("start line %q, want %q", got, want)
 	}
 }

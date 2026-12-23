@@ -9,7 +9,7 @@
  *  the width beside navigation (`fillsWidth`).
  *
  *  `e2e/layout-rule.stub.e2e.ts` reads them all, against a recording of their HTTP answers and of
- *  the document and live sockets they draw from (`e2e/layout-sockets.ts`), on every pull request.
+ *  the document and live sockets they draw from (`e2e/layout-sockets.ts`), in every merge group.
  *
  *  Data and locators only, as `e2e/review-routes.ts` is, so `e2e/__tests__/layout-routes.test.ts`
  *  reads it without a browser or a harness: it imports Playwright, a key builder of the app's
@@ -504,7 +504,11 @@ const additions: Readonly<
   "credentials-machine": { fillsWidth: true, minElements: shortPage(24), reuseWide: true },
   // The editor that holds the session-group chips draws only once "Edit groups" opens it, so
   // the group is required of those states and not of the plain page.
-  delivery: { fillsWidth: true, states: [sessionGroupsEdited, sessionGroupsOpened] },
+  delivery: {
+    fillsWidth: true,
+    minElements: shortPage(86),
+    states: [sessionGroupsEdited, sessionGroupsOpened],
+  },
   // Done's answered ask opened, whose record draws the chosen option of 160 characters. Its own
   // region drew 111 elements at 360 px on the stress seed, and 108 at 900 px, close to
   // MIN_ELEMENTS (measured: builds Job infra-8121-done-e2e-measure-done-floor-979vk).
@@ -525,7 +529,6 @@ const additions: Readonly<
   machines: { minElements: shortPage(15), reuseWide: true },
   "not-found": { minElements: shortPage(4), reuseWide: true },
   person: { minElements: shortPage(27), reuseWide: true },
-  pipeline: { fillsWidth: true, reuseWide: true },
   // The priority page's issues table opens with Labels hidden, so the page as it loads draws no
   // labels list; the reader who ticks Labels under Columns gets one.
   priority: { states: [priorityLabelsShown] },
@@ -559,6 +562,10 @@ export const layoutUnread: Readonly<Record<string, string>> = {
     "It sends its reader on to Done (`/?show=done`, ROUTES, web/src/route-data.ts), which the done route reads.",
   credentials:
     "It draws InboxPage, the same component as / (the inbox entry of ROUTES, web/src/route-data.ts), which the inbox route reads.",
+  "project-delivery":
+    "Its numbers come from the telemetry store, which a layout browser's stack runs without, so the tab would read the words telemetry not configured alone; the tab's unit tests draw its tables.",
+  "project-pipeline":
+    "Its numbers come from the telemetry store, which a layout browser's stack runs without, so the tab would read the words telemetry not configured alone; the tab's unit tests draw its tables.",
   "replies-redirect":
     "It sends its reader on to the Inbox's Reply rows (ROUTES, web/src/route-data.ts), InboxPage, which the inbox route reads.",
   "unsent-edits":

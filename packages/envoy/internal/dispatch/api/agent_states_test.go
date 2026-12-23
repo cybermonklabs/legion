@@ -18,6 +18,21 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
+// tmuxPlaceWire is a whole ten-member place object as the listener sends it: the agents list
+// carries it, and the states read leaves it out.
+const tmuxPlaceWire = `{` +
+	`"socket":"/tmp/tmux-1000/default",` +
+	`"server_pid":"4242",` +
+	`"session_name":"legion",` +
+	`"window_id":"@7",` +
+	`"window_index":3,` +
+	`"window_name":"infra-883",` +
+	`"pane_id":"%12",` +
+	`"pane_index":1,` +
+	`"layout":"a1b2,180x44,0,0,7",` +
+	`"zoomed":true` +
+	`}`
+
 // The full agents list must keep listener fields and heartbeat ordering independently of the
 // states read's smaller, heartbeat-stable representation.
 func TestTheAgentsListStillAnswersAsBefore(t *testing.T) {
@@ -271,6 +286,9 @@ func TestTheStatesReadChangesOnlyWithItsSessions(t *testing.T) {
 			change: sessionSet("ses-named-b", "dir", "/w/elsewhere"), moves: true, shows: holds("ses-named-b", "dir", "/w/elsewhere")},
 		{name: "a named session changes its host", target: named, seed: seeds(a, b),
 			change: sessionSet("ses-named-b", "host", "host-elsewhere"), moves: true, shows: holds("ses-named-b", "host", "host-elsewhere")},
+		{name: "a named session's registration names a machine label", target: named, seed: seeds(a, b),
+			change: sessionSet("ses-named-b", "machine_label", "example-devpods"), moves: true,
+			shows: holds("ses-named-b", "machine_label", "example-devpods")},
 		{name: "a session takes up a named role", target: "/api/v1/agents/states?id=ses-named-a&role=" + statesRole, seed: seeds(a, other),
 			change: sessionSet("ses-other", "roles", []string{statesRole}), moves: true, shows: lists("ses-named-a", "ses-other")},
 		{name: "the holder of a role named alone is replaced", target: roleAlone,

@@ -274,22 +274,24 @@ func (cfg listenerDeliveryHandlerConfig) agentWait() time.Duration {
 // offered it, and any other session's wake is reported. A message that has no wait to take is
 // decided at once: under a window at or below zero; on a core delivery, or a durable one whose
 // metadata does not parse, since nothing bounds its wait; and on a first delivery that finds
-// unplaceableDeferralCap messages already waiting. Every later delivery is decided at once too:
-// the one wait is spent, whether it was this path's or the one an unanswered read took
-// (unreadAgentDelivery). The first delivery is the stream's count (NumDelivered): a delivery a
-// stopping pod handed back before its handler ran counts too, so the message its successor
-// receives has spent its one wait.
-//
-// attempt is the delivery-ledger attempt decideAgentMessage took for the pair, which the wait
-// gives up and the decision settles (decideNoRecordAgentMessage).
+// unplaceableDeferralCap messages already waiting. A stop can hand a message back
+// before its handler runs; the stream still counts the delivery against its one wait.
 func noRecordAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, attempt dedupe.Attempt) {
-	if metadata := message.metadata; metadata != nil && metadata.NumDelivered == 1 && cfg.agentWait() > 0 &&
-		cfg.deferredUnplaceable.take(metadata.Sequence.Stream) {
-		sendAgentMessageBack(cfg, message, item, sessionID, attempt)
-		return
+	if metadata := message.metadata; metadata != nil && metadata.NumDelivered == 1 && cfg.agentWait() > 0 {
+		if cfg.deferredUnplaceable.take(metadata.Sequence.Stream) {
+			sendAgentMessageBack(cfg, message, item, sessionID, attempt)
+			return
+		}
+		cfg.logger.DeliveryLog(slog.LevelWarn, agentWaitUnheldLine, sessionID, item.Topic, item.EventID, "deferral_cap",
+			slog.String("reason", "deferral_cap"), slog.Int("cap", unplaceableDeferralCap))
 	}
 	decideNoRecordAgentMessage(cfg, message, item, sessionID, attempt)
 }
+
+// agentWaitUnheldLine is the WARN a first delivery to a session with no record writes when the
+// cap leaves it no slot for the agent wait, before its wake is decided at once. A deployment that
+// logs it often is one whose agent-subject traffic is past what the cap bears.
+const agentWaitUnheldLine = "listener could not hold a message for the agent wait"
 
 // decideNoRecordAgentMessage decides a message on the agent subject of a session with no record
 // whose one wait is spent, or that has none to take. The stopped Legion agent's daemon is offered
@@ -307,24 +309,14 @@ func noRecordAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMe
 // Before any of that, a stored copy is checked against the session's consumer
 // (consumerTookCopy): a session whose consumer took the copy before the session went owes no
 // hand-off and no wake for it, so the copy is acknowledged as a skip, as one a live consumer
-// took is (acknowledgeConsumerCopy), and its ledger attempt given up. That is the order a copy
-// reaches here in when the session's process read it and the session's stop then landed before
-// this listener's durable delivered it. A read of the consumer that did not answer is no evidence
-// that it took the copy, and is logged and decided on as one it did not take. A core delivery, or
-// a durable one whose metadata will not parse, has no sequence to read the consumer against, and
-// a listener that may not read session consumers (readsSessionConsumers) makes no read: an edge
-// listener decides nothing a read could change (reportNoRecordWake), and the listener beside
-// envoy-dispatch, whose NATS user holds none of the session consumers' calls
-// (natsgrant.Dispatch), decides the copy as it did before this read. That listener decides every
-// message whose row names no listener, as every shared listener does, so for a session that read
-// its message before its stop the listeners that hold the calls report no wake and it still
-// reports one under the message's key: the dedupe holds on those listeners alone, and the role is
-// resumed for that message, as it was before the read. Leaving the message to those listeners
-// instead would lose its wake wherever none decides it.
-//
-// attempt is the delivery-ledger attempt decideAgentMessage took for the pair, which the
-// acknowledgement gives up and the hand-off or the wake report settles.
+// took is (acknowledgeConsumerCopy), giving up its ledger attempt. If this listener's grant
+// cannot read consumers, it still offers a hand-off or reports a wake. Leaving a row with no
+// assigned listener for another pod would lose the wake wherever no other pod decides it.
 func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, attempt dedupe.Attempt) {
+	if envoyReceipt(item) {
+		acknowledgeConsumerCopy(cfg, message, item, sessionID, nil, attempt)
+		return
+	}
 	if metadata := message.metadata; metadata != nil && readsSessionConsumers(cfg) {
 		took, err := consumerTookCopy(cfg, sessionID, metadata.Sequence.Stream)
 		if err != nil {

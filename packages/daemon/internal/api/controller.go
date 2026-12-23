@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/controller"
@@ -20,6 +22,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
+
+// controllerCredentialCaller is the caller kind (githubrate.WithCaller) of the GitHub calls the
+// controller's credential route makes (controllerGitHubCredential): its read of the review App's
+// installations and its mints of the controller's tokens, which the daemon's rate reading counts
+// on each installation by it.
+const controllerCredentialCaller = "controller_credential"
 
 // ControllerStore is the project's controller record: the capability `legion controller start`
 // was last issued, and the session that registered with it (`store.Store`).
@@ -267,10 +275,8 @@ func (s *server) revokeReplacedControllers(generation uint64) {
 }
 
 // controllerGitHubCredential is `legion controller start`'s refresh call: proving the current
-// controller capability buys the review App's fresh read-only tokens of the project's
-// repositories (Options.ProjectRepositories), one directory for each owner of one that App is
-// installed on, each lease naming that owner's repositories (appauth.ControllerCredential), each
-// rendered as the two files `gh` reads. The capability
+// controller capability buys the review App's fresh read-only tokens for its installed owners,
+// each rendered as the two files `gh` reads. The capability
 // compare runs under controllerMu, the same lock the mint and the controller-session grant take,
 // so a capability a concurrent mint just replaced is never matched; the token mints run after the
 // lock is released, since GitHub is the slow step and holding the lock across it would block every
@@ -336,10 +342,10 @@ func (s *server) controllerGitHubCredential(w http.ResponseWriter, r *http.Reque
 	// and reaches a `legion controller start` that rewrites its own gh directory every minute,
 	// so no pod's fixed projection is ever compared against it.
 	read := appauth.NewInstalled()
-	bundle, err := appauth.ControllerCredential(s.tokens, s.served, s.renames, read, nil, s.projectRepositories, s.log)(r.Context(), req.Default)
+	bundle, err := appauth.ControllerCredential(s.tokens, s.served, s.renames, read, nil, s.log)(githubrate.WithCaller(r.Context(), controllerCredentialCaller), req.Default)
 	switch {
 	case errors.Is(err, runtime.ErrNoGitHubOwner):
-		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_OWNER_UNCONFIGURED", "the review App is installed on no account a repository of the project is of, so the controller has no GitHub owner")
+		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_OWNER_UNCONFIGURED", "the review App is installed on no account, so the controller has no GitHub owner")
 		return
 	case errors.Is(err, appauth.ErrDefaultOwnerNotInstalled):
 		s.log.Warn("api: refused a controller GitHub credential: DEFAULT_OWNER_NOT_INSTALLED", "default", strings.ToLower(req.Default))
@@ -354,7 +360,7 @@ func (s *server) controllerGitHubCredential(w http.ResponseWriter, r *http.Reque
 		s.writeFailure(w, r, http.StatusBadGateway, "GITHUB_TOKEN_FAILED", "GitHub token exchange failed")
 		return
 	}
-	app, err := appauth.AppRoleFor(claim.RoleController, nil, appauth.Planned{})
+	app, err := appauth.AppRoleFor(claim.RoleController, appauth.Planned{})
 	if err != nil {
 		s.logRequestFailure(r, err, "api: the controller's GitHub App")
 		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", err.Error())
@@ -579,7 +585,7 @@ func (s *server) refuseIfStaleController(w http.ResponseWriter, r *http.Request,
 		return false
 	}
 	c := m.Claim()
-	got, stale := s.staleClaim(r.Context(), c)
+	got, stale := s.staleClaim(c)
 	if !stale {
 		return false
 	}

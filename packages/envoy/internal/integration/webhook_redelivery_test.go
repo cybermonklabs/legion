@@ -16,6 +16,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -32,7 +33,7 @@ const redeliverySecret = "redelivery-secret"
 func TestWebhookRedelivery_AGitHubRedeliveryLandsOnceAndAnotherDeliveryLands(t *testing.T) {
 	t.Parallel()
 	env := setupTestEnv(t)
-	handler := webhook.GitHubHandler(redeliverySecret, "@legion", "", env.client, refusingRecorder{t}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	handler := webhook.GitHubHandler(redeliverySecret, "@legion", "", env.client, refusingRecorder{t}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	body := `{
 		"action": "submitted",
 		"repository": {"name": "widgets", "owner": {"login": "acme"}, "full_name": "acme/widgets"},
@@ -56,7 +57,7 @@ func TestWebhookRedelivery_AGitHubRedeliveryLandsOnceAndAnotherDeliveryLands(t *
 func TestWebhookRedelivery_AGitHubFanOutLandsOncePerTopic(t *testing.T) {
 	t.Parallel()
 	env := setupTestEnv(t)
-	handler := webhook.GitHubHandler(redeliverySecret, "@legion", "", env.client, refusingRecorder{t}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	handler := webhook.GitHubHandler(redeliverySecret, "@legion", "", env.client, refusingRecorder{t}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	body := `{
 		"action": "created",
 		"repository": {"name": "widgets", "owner": {"login": "acme"}, "full_name": "acme/widgets"},
@@ -82,7 +83,7 @@ func TestWebhookRedelivery_AGitHubFanOutLandsOncePerTopic(t *testing.T) {
 func TestWebhookRedelivery_ASlackRetryLandsOnceAndAnotherEventLands(t *testing.T) {
 	t.Parallel()
 	env := setupTestEnv(t)
-	handler := webhook.SlackHandler(redeliverySecret, env.client, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	handler := webhook.SlackHandler(redeliverySecret, env.client, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	event := func(eventID string) string {
 		return fmt.Sprintf(`{"type":"event_callback","team_id":"T1","event_id":%q,"event":{"type":"message","channel":"C1","user":"U1","text":"hello","ts":"1700000000.000100"}}`, eventID)
 	}
@@ -103,7 +104,7 @@ func TestWebhookRedelivery_ASlackRetryLandsOnceAndAnotherEventLands(t *testing.T
 func TestSlackAttachmentWordsReachTheStream(t *testing.T) {
 	t.Parallel()
 	env := setupTestEnv(t)
-	handler := webhook.SlackHandler(redeliverySecret, env.client, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	handler := webhook.SlackHandler(redeliverySecret, env.client, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	body := `{"type":"event_callback","team_id":"T1","event_id":"Ev_attachment_1","event":{"type":"message","subtype":"bot_message","channel":"C1","bot_id":"B1","username":"datadog","ts":"1700000000.000100","text":"","attachments":[{"title":"[Triggered] CPU load high","text":"host web-1 is at 97% for 10 minutes","fallback":"[Triggered] CPU load high"}]}}`
 
 	postSlack(t, handler, body)
@@ -141,6 +142,10 @@ func (r refusingRecorder) Record(context.Context, contracts.CIObservation) error
 
 func (r refusingRecorder) RecordSuite(context.Context, contracts.CIObservation) error {
 	return r.refuse("suite")
+}
+
+func (r refusingRecorder) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error) {
+	return nil, r.refuse("held")
 }
 
 func postGitHub(t *testing.T, handler http.Handler, event, delivery, body string) {
@@ -258,7 +263,7 @@ func TestWebhookRedelivery_AFanOutThatFailedPartWayIsCompletedByTheRedelivery(t 
 
 	// The first attempt publishes the first topic and fails on the second.
 	failing := &failAfter{inner: env.client, after: 1}
-	partial := webhook.GitHubHandler(redeliverySecret, "@legion", "", failing, refusingRecorder{t}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	partial := webhook.GitHubHandler(redeliverySecret, "@legion", "", failing, refusingRecorder{t}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	postGitHubExpecting(t, partial, "issue_comment", "delivery-partial", body, http.StatusServiceUnavailable)
 	if failing.published != 1 {
 		t.Fatalf("the first attempt published %d envelopes, want the one before the failure", failing.published)
@@ -273,7 +278,7 @@ func TestWebhookRedelivery_AFanOutThatFailedPartWayIsCompletedByTheRedelivery(t 
 	}
 
 	// GitHub redelivers the failed delivery, now against a listener whose publishes all succeed.
-	whole := webhook.GitHubHandler(redeliverySecret, "@legion", "", env.client, refusingRecorder{t}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	whole := webhook.GitHubHandler(redeliverySecret, "@legion", "", env.client, refusingRecorder{t}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	postGitHub(t, whole, "issue_comment", "delivery-partial", body)
 
 	for _, topic := range topics {
@@ -300,4 +305,8 @@ func (p *failAfter) PublishEachWithin(ctx context.Context, item contracts.Envelo
 	}
 	p.published++
 	return nil
+}
+
+func (p *failAfter) MaxPayload(ctx context.Context) (int64, bool) {
+	return p.inner.MaxPayload(ctx)
 }

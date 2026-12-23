@@ -27,6 +27,11 @@ type Migration struct {
 	// one an earlier text or name of this version had: a database that records one of them is
 	// accepted, and its row left as it is, so the release that recorded it still boots (Reconcile).
 	Replaces []Identity
+	// AppliedAs, where not empty, is the checksum a runner records as the text it applied
+	// (Recorded.Applied) in place of the file's own (AppliedChecksum): that of an earlier text of the
+	// version, which a replaces line names and whose statements the file's are. Load leaves it empty;
+	// a store's runner sets it on its embedded set (RecordEarlierTexts).
+	AppliedAs string
 	// NonTransactional says the file's first line is -- pgmigrate:non-transactional, which selects
 	// execution outside a transaction. Load checks that the statement is a single idempotent
 	// concurrent index statement, a CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS or a DROP
@@ -35,6 +40,11 @@ type Migration struct {
 	// reads the marker alone. Runners without that execution mode must refuse it before applying
 	// anything.
 	NonTransactional bool
+	// Baseline is what a baseline's header names, nil for an ordinary file: the file's first line is
+	// -- pgmigrate:baseline, and it holds the schema and rows the files it covers build, for a
+	// database whose version table records no version (PlanRun). A runner that plans no baseline
+	// applies none: Exec refuses it.
+	Baseline *Baseline
 	// Down is the text of <version>_<name>.down.sql when the set holds one: the rollback script an
 	// operator runs by hand to take the migration back. Empty when the set holds none. No runner
 	// applies it; the store's down-file test applies it right after its migration and compares the
@@ -65,11 +75,22 @@ type Migration struct {
 //     a CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS or a DROP INDEX CONCURRENTLY IF EXISTS
 //     of one index with RESTRICT (concurrentIndex), or the marker stands, as a comment of its
 //     own, on any other line (misplacedMarker);
-//   - a rollback script has no forward migration of its name;
+//   - a rollback script has no forward migration of its name, or its forward migration is a
+//     baseline, which no rollback script takes back;
 //   - an entry is a .census.sql file: the pre-deploy migration census was removed;
 //   - a -- replaces: line is not written as `-- replaces: <version>_<name>.up.sql sha256:<hex>`,
 //     alone on its line with 64 lower-case hex digits, names a file of another version, or stands
 //     where Postgres reads it as part of a literal rather than as a comment (readReplaces);
+//   - a baseline's header is not its first line's marker, then `-- pgmigrate:from <commit>` and
+//     `-- pgmigrate:release <commit>`, each 40 lower-case hex digits, then one or more
+//     `-- pgmigrate:covers <version>_<name>.up.sql sha256:<hex> applied sha256:<hex>` lines in
+//     version order, or any of those directives stands on another line of any file (readBaseline,
+//     misplacedMarker);
+//   - a baseline covers a version the set holds no ordinary file of, pins an identity the file
+//     neither is nor names in a replaces line or an applied text the file does not accept, covers a
+//     version at or above its own, or, where an older baseline stands, does not cover each file that
+//     one covers with the same pinned record (checkBaselines). A file merged later with a version
+//     below a baseline's stays an ordinary file the baseline does not cover;
 //   - a forward migration or a rollback script cannot be read.
 //
 // It reports every problem it finds and returns no migration when it finds one, so a runner that
@@ -169,7 +190,14 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 			problems = append(problems, err)
 			continue
 		}
-		if err := misplacedMarker(name, migration.SQL); err != nil {
+		header := 0
+		if IsBaselineText(migration.SQL) {
+			if migration.Baseline, header, err = readBaseline(name, migration.SQL); err != nil {
+				problems = append(problems, err)
+				continue
+			}
+		}
+		if err := misplacedMarker(name, migration.SQL, header); err != nil {
 			problems = append(problems, err)
 			continue
 		}
@@ -185,6 +213,10 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 	for i := range migrations {
 		stem := strings.TrimSuffix(migrations[i].Name, ".up.sql")
 		if text, ok := downs[stem]; ok {
+			if migrations[i].Baseline != nil {
+				problems = append(problems, fmt.Errorf("rollback script %s.down.sql belongs to a baseline, which no runner applies to a database that records a version, so no rollback script takes it back", stem))
+				continue
+			}
 			migrations[i].Down = text
 			migrations[i].DownName = stem + ".down.sql"
 		}
@@ -207,6 +239,7 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 		}
 		start = end
 	}
+	problems = append(problems, checkBaselines(migrations)...)
 	if len(problems) > 0 {
 		return nil, errors.Join(problems...)
 	}

@@ -3,6 +3,7 @@
 package api
 
 import (
+	"container/heap"
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
@@ -133,7 +134,8 @@ func (r *cmRun) key() []byte {
 	// Each attempt's lost count is keyed as how many re-reads in flight named it under another
 	// count, which is all claimKnown and rereadUnsure compare. The sender holds only the two
 	// comments' attempts, so each is keyed in the comments' order.
-	reads := r.readsInFlight()
+	var readBuffer [8]*cmRead
+	reads := r.readsInFlight(readBuffer[:0])
 	k.int(len(r.sender.held))
 	written := 0
 	for c := range cmComments {
@@ -402,6 +404,41 @@ type cmNode struct {
 	road         int32
 	digest       uint64
 	steps, taken uint8
+	pending      int32 // index in the heap, or -1 once all steps are reserved
+}
+
+// cmPending orders states with unreserved steps by replay length, then by discovery order.
+// The model has to replay a road to resume a state, so give the cheaper roads a worker first.
+type cmPending struct {
+	ids   []int32
+	nodes *[]cmNode
+}
+
+func (p *cmPending) Len() int { return len(p.ids) }
+
+func (p *cmPending) Less(i, j int) bool {
+	a, b := p.ids[i], p.ids[j]
+	nodes := *p.nodes
+	return nodes[a].road < nodes[b].road || nodes[a].road == nodes[b].road && a < b
+}
+
+func (p *cmPending) Swap(i, j int) {
+	p.ids[i], p.ids[j] = p.ids[j], p.ids[i]
+	(*p.nodes)[p.ids[i]].pending, (*p.nodes)[p.ids[j]].pending = int32(i), int32(j)
+}
+
+func (p *cmPending) Push(value any) {
+	id := value.(int32)
+	(*p.nodes)[id].pending = int32(len(p.ids))
+	p.ids = append(p.ids, id)
+}
+
+func (p *cmPending) Pop() any {
+	last := len(p.ids) - 1
+	id := p.ids[last]
+	p.ids = p.ids[:last]
+	(*p.nodes)[id].pending = -1
+	return id
 }
 
 // cmEdge is one step a state may take: the state it reaches, -1 until a run takes it, and the
@@ -412,22 +449,26 @@ type cmEdge struct {
 }
 
 // cmSearch is one variant's search under way: every state reached, by its key's SHA-256, with its
-// steps; the states with a step no run has taken yet, oldest first; how many walks are under way
-// and how many workers wait for a state to walk from; and what stopped the search early, if
-// anything did, with the steps of the run that met it.
+// steps; the states with a step no run has taken yet, shortest replay first; how many walks are
+// under way and how many workers wait for a state to walk from; and what stopped the search early.
 type cmSearch struct {
 	t       *testing.T
 	v       cmVariant
 	periods int
+	// A negative control needs one replayable witness, not a census of the broken state space.
+	stopAt  string
+	witness bool
 	mu      sync.Mutex
 	more    sync.Cond
 	ids     map[[sha256.Size]byte]int32
 	nodes   []cmNode
 	edges   []cmEdge
-	queue   []int32
+	pending cmPending
 	walking int
 	idle    int
 	stopped bool
+
+	walks, replayed int64
 	// failure is the model's own fault, which fault says, or a run that reached another state than
 	// the one it retraced; key is the faulting run's.
 	failure struct {
@@ -447,9 +488,8 @@ func (s *cmSearch) stop(message string, fault bool, steps []cmStep, key [sha256.
 	s.more.Broadcast()
 }
 
-// path is the steps from the start to state id that every replay of it takes.
-func (s *cmSearch) path(id int32) []cmStep {
-	var steps []cmStep
+// path appends the replay steps to the caller's empty scratch slice.
+func (s *cmSearch) path(id int32, steps []cmStep) []cmStep {
 	for ; id != 0; id = s.nodes[id].parent {
 		steps = append(steps, s.nodes[id].step)
 	}
@@ -476,6 +516,9 @@ func (s *cmSearch) reach(parent int32, step cmStep, visit cmVisit, road []cmStep
 				road, visit.key)
 		case length < node.road:
 			node.parent, node.step, node.road = parent, step, length
+			if node.pending >= 0 {
+				heap.Fix(&s.pending, int(node.pending))
+			}
 		}
 		return id
 	}
@@ -487,12 +530,12 @@ func (s *cmSearch) reach(parent int32, step cmStep, visit cmVisit, road []cmStep
 	id := int32(len(s.nodes))
 	s.ids[visit.key] = id
 	s.nodes = append(s.nodes, cmNode{parent: parent, step: step, edges: int32(len(s.edges)), road: length,
-		digest: visit.digest, steps: uint8(len(visit.enabled))})
+		digest: visit.digest, steps: uint8(len(visit.enabled)), pending: -1})
 	for range visit.enabled {
 		s.edges = append(s.edges, cmEdge{to: -1})
 	}
 	if len(visit.enabled) > 0 {
-		s.queue = append(s.queue, id)
+		heap.Push(&s.pending, id)
 		if s.idle > 0 {
 			s.more.Signal()
 		}
@@ -507,25 +550,26 @@ func (s *cmSearch) take(id int32) (int, bool) {
 		return 0, false
 	}
 	node.taken++
+	if node.taken == node.steps {
+		heap.Remove(&s.pending, int(node.pending))
+	}
 	return int(node.taken) - 1, true
 }
 
-// next is the oldest state with a step no run has taken, and that step. It waits while a walk
-// under way may still reach one, and answers false once none can, or once the search stopped.
+// next is the state with the shortest road and a step no run has taken, and that step. It waits
+// while a walk under way may still reach one, and answers false when none can or the search stops.
 func (s *cmSearch) next() (int32, int, bool) {
 	for !s.stopped {
-		for len(s.queue) > 0 {
-			id := s.queue[0]
+		if s.pending.Len() > 0 {
+			id := s.pending.ids[0]
 			j, ok := s.take(id)
-			if !ok || s.nodes[id].taken == s.nodes[id].steps {
-				s.queue = s.queue[1:]
+			if !ok {
+				panic("the claim model: no step remains at the head of the pending heap")
 			}
-			if ok {
-				if len(s.queue) > 0 && s.idle > 0 {
-					s.more.Signal()
-				}
-				return id, j, true
+			if s.pending.Len() > 0 && s.idle > 0 {
+				s.more.Signal()
 			}
+			return id, j, true
 		}
 		if s.walking == 0 {
 			return 0, 0, false
@@ -537,18 +581,24 @@ func (s *cmSearch) next() (int32, int, bool) {
 	return 0, 0, false
 }
 
-// work walks from the oldest state with a step no run has taken until no state has one. It holds
+// work walks from the cheapest state with a step no run has taken until no state has one. It holds
 // the search's lock except while it walks, and takes no deferred unlock: a walk that panics, as a
 // bubble that deadlocks does, would have it unlock a mutex it does not hold and hide the panic.
 func (s *cmSearch) work() {
 	s.mu.Lock()
+	var walks, replayed int64
+	var steps []cmStep
 	for {
 		from, j, ok := s.next()
 		if !ok {
+			s.walks += walks
+			s.replayed += replayed
 			s.mu.Unlock()
 			return
 		}
-		steps := s.path(from)
+		steps = s.path(from, steps[:0])
+		walks++
+		replayed += int64(len(steps))
 		s.walking++
 		s.mu.Unlock()
 		s.walk(from, steps, j)
@@ -602,6 +652,12 @@ func (s *cmSearch) walk(from int32, steps []cmStep, j int) {
 				s.mu.Unlock()
 				return
 			}
+			if s.stopAt != "" && slices.Contains(visit.fresh, s.stopAt) {
+				s.witness = true
+				s.stop("found the control's violation", false, road, visit.key)
+				s.mu.Unlock()
+				return
+			}
 			to := s.reach(cur, step, visit, road)
 			if s.stopped {
 				s.mu.Unlock()
@@ -651,7 +707,9 @@ func cmTracedPicks(t *testing.T, v cmVariant, periods int, picks []int) (visit c
 // are counted where that search would count them. The search keeps a state's SHA-256 rather than
 // its key, and replays with its trace on only the run that first breaks a check, or that fails
 // the model; the replay must reach the same state.
-func cmExplore(t *testing.T, v cmVariant, periods int) cmResult {
+// With stopAt set, a negative control can stop before the census once a traced replay confirms
+// its violation. Positive runs always examine the complete reachable graph.
+func cmExplore(t *testing.T, v cmVariant, periods int, stopAt string) cmResult {
 	began := time.Now()
 	if len(cmKinds) > 8 {
 		t.Fatalf("the model has %d kinds of check, and a step's edge keeps them in 8 bits (cmEdge.fresh)", len(cmKinds))
@@ -661,16 +719,26 @@ func cmExplore(t *testing.T, v cmVariant, periods int) cmResult {
 	if root.fault != "" {
 		t.Fatalf("%s, at the start", cmVisitOf(t, v, periods, nil, true).fault)
 	}
-	s := &cmSearch{t: t, v: v, periods: periods, ids: map[[sha256.Size]byte]int32{}}
+	s := &cmSearch{t: t, v: v, periods: periods, stopAt: stopAt, ids: map[[sha256.Size]byte]int32{}}
 	s.more.L = &s.mu
+	s.pending.nodes = &s.nodes
 	s.reach(-1, cmStep{}, root, nil)
 	var workers sync.WaitGroup
 	for range min(runtime.GOMAXPROCS(0), 16) {
 		workers.Go(s.work)
 	}
 	workers.Wait()
+	t.Logf("%s: %d walks replayed %d steps", v.name, s.walks, s.replayed)
 	if f := s.failure; f.message != "" {
 		visit := cmVisitOf(t, v, periods, f.steps, true)
+		if s.witness {
+			if visit.key != f.key || visit.fault != "" || !slices.Contains(visit.fresh, stopAt) {
+				t.Fatalf("%s: replay did not reproduce its %s violation:\n\t%s", v.name, stopAt, strings.Join(visit.trace, "\n\t"))
+			}
+			result.found[stopAt], result.first[stopAt] = 1, visit.trace
+			result.duration = time.Since(began)
+			return result
+		}
 		if f.fault && visit.key != f.key {
 			t.Fatalf("the model is not deterministic: a replay with its trace on reached another state, after:\n\t%s",
 				strings.Join(visit.trace, "\n\t"))
@@ -774,8 +842,8 @@ func TestTheMentionSenderClaimModel(t *testing.T) {
 		breaks []string
 	}
 	runs := []modelRun{
-		{v: cmAsBuilt, periods: 3},
 		{v: cmBlindRepair, periods: 3, breaks: []string{"stale"}},
+		{v: cmAsBuilt, periods: 3},
 	}
 	if os.Getenv("ENVOY_MENTION_ORDER_MODEL") == "full" {
 		// A claim lapses only after a lease with no committed refresh, and the sweep then takes
@@ -790,8 +858,16 @@ func TestTheMentionSenderClaimModel(t *testing.T) {
 	t.Logf("| sender | periods | states | longest run | stale claims | dropped sends | A-2 before A-1 | sent twice | held behind event 0 | A-2 first after the sweep took a lapsed claim | time |")
 	t.Logf("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
 	for _, run := range runs {
-		result := cmExplore(t, run.v, run.periods)
-		t.Logf("%s", result)
+		stopAt := ""
+		if len(run.breaks) == 1 {
+			stopAt = run.breaks[0]
+		}
+		result := cmExplore(t, run.v, run.periods, stopAt)
+		if stopAt != "" && result.found[stopAt] != 0 {
+			t.Logf("%s: found a replayable %s violation in %s (stopped at the first witness)", run.v.name, stopAt, result.duration)
+		} else {
+			t.Logf("%s", result)
+		}
 		if run.breaks == nil {
 			for _, kind := range cmChecks {
 				if trace := result.first[kind]; trace != nil {

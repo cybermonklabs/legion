@@ -15,12 +15,11 @@ go_library(
 
 go_analysis_test(
     name = "v2rawquery_test",
+    size = "small",
     srcs = ["v2rawquery_test.go"],
-    data = glob(["testdata/**"]) + [
-        # A census test stats each module file or package directory the analyzer's data names.
-        "//packages/envoy:go_tree",  # keep
-    ],
+    data = glob(["testdata/**"]),
     embed = [":v2rawquery"],
+    tags = ["resources:memory:1800"],  # keep
     deps = [
         "//packages/envoy/internal/lint/internal/linttest",
         "@org_golang_x_tools//go/analysis/analysistest",

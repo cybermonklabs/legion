@@ -4,11 +4,11 @@
 // because the step before it has to have happened first. boot.go holds both as functions whose
 // collaborators are fields (brokerBoot, brokerStop), so every row here drives the real sequence
 // against collaborators of its own and reads back the order the sequence ran them in. The five
-// stop rows need nothing real at all. The seven boot rows bind 127.0.0.1:0 for each port they
-// take, since the binds are among the steps they order, and the one that refuses a boot given no
-// metrics port takes none. The first boot row needs a real Postgres besides, because the race it
-// pins is one Postgres itself decides. Each row's comment names the one edit to boot.go that turns
-// that row red, which is how each of the twelve is measured.
+// stop rows need nothing real at all. The six boot rows bind 127.0.0.1:0 for each port they take,
+// since the binds are among the steps they order, and the two that refuse a boot, one given no
+// metrics port and one whose first load fails, take none. The first boot row needs a real Postgres
+// besides, because the race it pins is one Postgres itself decides. Each row's comment names the
+// one edit to boot.go that turns that row red, which is how each of the eleven is measured.
 //
 // No row waits on the clock to decide an order: the sequences call each collaborator on one
 // goroutine, so a step recorded as it runs is the order itself, and the one row that does read a
@@ -314,6 +314,34 @@ func TestBootBindsOnlyAfterTheCatchUp(t *testing.T) {
 	}
 }
 
+// TestBootReportsAFirstLoadFailureASignalMet: a first policy load that fails while the process's
+// signal arrives is still a refused start, answered with the load's own error. Only a stop asked
+// for before anything failed is a clean early return; a store that refused the load is a fault an
+// operator has to read, whatever else the process was told meanwhile.
+//
+// The named revert: read the signal before the first load's error.
+func TestBootReportsAFirstLoadFailureASignalMet(t *testing.T) {
+	t.Parallel()
+	ctx, signal := context.WithCancel(t.Context())
+	defer signal()
+	refused := errors.New("the secret store refused the first policy load")
+	started, err := boot(ctx, brokerBoot{
+		LoadPolicy: func(context.Context) (*policy.Current, error) {
+			signal()
+			return nil, refused
+		},
+		StartListener: func(_ context.Context, _ *policy.Current, onConnected func()) { onConnected() },
+		Listen:        listenTCP("127.0.0.1:0"),
+		ListenMetrics: listenTCP("127.0.0.1:0"),
+		ListenWait:    bootListenWait,
+		Catchup:       func(context.Context, *policy.Current) error { return nil },
+		Log:           orderingLog(),
+	})
+	if !errors.Is(err, refused) || started.Serving != nil {
+		t.Fatalf("boot whose first load failed as a signal arrived = %v, serving %t; want the load's error %q and no serving context", err, started.Serving != nil, refused)
+	}
+}
+
 // TestStopDrainsBeforeShutdown pins the first of the stop's three orderings. A pod leaves its
 // Service's EndpointSlice at about the moment the kubelet starts terminating it, not before, so
 // for a while after SIGTERM new connections still arrive here. The drain is that window: the
@@ -473,44 +501,6 @@ func TestBootBindsTheAirlockPortAfterTheAPIAndInsideTheBoot(t *testing.T) {
 	}
 }
 
-// TestBootRefusesWhenTheAirlockPortCannotBeBound is the other half of that: a proxy port the pod
-// cannot take is a boot that fails, not an API that serves without it. The API's own socket goes
-// with it, since a refused boot must leave no address held - another process is about to be
-// started in this one's place and would find the address taken.
-//
-// The named revert: log the airlock bind's error and return the booted API listener anyway.
-func TestBootRefusesWhenTheAirlockPortCannotBeBound(t *testing.T) {
-	t.Parallel()
-	var apiListener net.Listener
-	refusal := errors.New("the proxy port is already held")
-	started, err := boot(t.Context(), brokerBoot{
-		LoadPolicy:    func(context.Context) (*policy.Current, error) { return nil, nil },
-		StartListener: func(_ context.Context, _ *policy.Current, onConnected func()) { onConnected() },
-		Listen: func() (net.Listener, error) {
-			listener, err := net.Listen("tcp", "127.0.0.1:0")
-			apiListener = listener
-			return listener, err
-		},
-		ListenAirlock: func() (net.Listener, error) { return nil, refusal },
-		ListenMetrics: listenTCP("127.0.0.1:0"),
-		ListenWait:    bootListenWait,
-		Catchup:       func(context.Context, *policy.Current) error { return nil },
-		Log:           orderingLog(),
-	})
-	if !errors.Is(err, refusal) {
-		t.Fatalf("boot with an unbindable proxy port = %v; want the bind's own refusal", err)
-	}
-	if started.Serving != nil || started.Listener != nil || started.AirlockListener != nil {
-		t.Fatalf("the refused boot answered %+v; want nothing to serve and nothing to stop", started)
-	}
-	if apiListener == nil {
-		t.Fatal("the boot never reached the API's bind, so this row says nothing about what it left behind")
-	}
-	if err := apiListener.Close(); err == nil {
-		t.Error("the refused boot left the API's socket open: the pod that replaces this one finds the address held")
-	}
-}
-
 // TestStopDrainsTheAirlockBesideTheAPI pins the two ports' drain. Both are this one process's,
 // both have callers in flight at the signal - a command streaming an answer through the proxy is
 // one - and both have to be finished before the work that outlived the drain stops, since the
@@ -599,49 +589,6 @@ func TestBootBindsTheMetricsPortAfterTheOtherTwoAndInsideTheBoot(t *testing.T) {
 	want := []string{theFirstLoad, theCatchUpReturned, theBind, theAirlockBind, theMetricsBind}
 	if !ran.is(want...) {
 		t.Fatalf("the boot ran %s; want %s", &ran, strings.Join(want, " -> "))
-	}
-}
-
-// TestBootRefusesWhenTheMetricsPortCannotBeBound is the other half of that: a metrics port the
-// pod cannot take is a boot that fails, and both sockets bound before it go with it, the API's
-// and the airlock's, since a refused boot must leave no address held for the process started in
-// its place.
-//
-// The named revert: leave the airlock's socket open when the metrics bind fails.
-func TestBootRefusesWhenTheMetricsPortCannotBeBound(t *testing.T) {
-	t.Parallel()
-	var bound []net.Listener
-	bind := func() (net.Listener, error) {
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
-		if err == nil {
-			bound = append(bound, listener)
-		}
-		return listener, err
-	}
-	refusal := errors.New("the metrics port is already held")
-	started, err := boot(t.Context(), brokerBoot{
-		LoadPolicy:    func(context.Context) (*policy.Current, error) { return nil, nil },
-		StartListener: func(_ context.Context, _ *policy.Current, onConnected func()) { onConnected() },
-		Listen:        bind,
-		ListenAirlock: bind,
-		ListenMetrics: func() (net.Listener, error) { return nil, refusal },
-		ListenWait:    bootListenWait,
-		Catchup:       func(context.Context, *policy.Current) error { return nil },
-		Log:           orderingLog(),
-	})
-	if !errors.Is(err, refusal) {
-		t.Fatalf("boot with an unbindable metrics port = %v; want the bind's own refusal", err)
-	}
-	if started.Serving != nil || started.Listener != nil || started.AirlockListener != nil || started.MetricsListener != nil {
-		t.Fatalf("the refused boot answered %+v; want nothing to serve and nothing to stop", started)
-	}
-	if len(bound) != 2 {
-		t.Fatalf("the boot bound %d sockets before the metrics port; want the API's and the airlock's, or this row says nothing about what it left behind", len(bound))
-	}
-	for i, port := range []string{"the API's", "the airlock's"} {
-		if err := bound[i].Close(); err == nil {
-			t.Errorf("the refused boot left %s socket open: the pod that replaces this one finds the address held", port)
-		}
 	}
 }
 

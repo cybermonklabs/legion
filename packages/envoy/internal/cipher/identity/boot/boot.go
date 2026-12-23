@@ -57,6 +57,9 @@ type Settings struct {
 	// configOf hands each configuration that reads any of it on every question (identity.Shared,
 	// identity.SharingConfig).
 	shared identity.Shared
+	// arm is the wait arm configOf hands each configuration that reads its issuers itself
+	// (identity.ArmedConfig), as WithWaitArm set it.
+	arm oidc.WaitArm
 }
 
 // entry is one provider's registration: its kind, its rank (the order the broker reads the
@@ -86,6 +89,14 @@ type entry struct {
 	parsePodPrincipal   func(setting, text, principal string) (string, error)
 	parseServiceAccount func(setting, text, account string) (string, error)
 	accountForm         string
+	// bindingSettings, parseBindings and loadWithBindings are a provider's service bindings, the
+	// part of its settings that registers policy services (identity.ServicingConfig):
+	// bindingSettings are the settings parseBindings alone reads, and loadWithBindings is load
+	// given that parse rather than a second one. A provider that registers no service leaves all
+	// three empty.
+	bindingSettings  []string
+	parseBindings    func(getenv func(string) string) (Bindings, error)
+	loadWithBindings func(getenv func(string) string, bindings Bindings) (identity.ProviderConfig, error)
 }
 
 // entries are the providers of this build, in rank order.
@@ -101,6 +112,11 @@ func register(e entry) {
 	}
 	if _, names := e.zero().(identity.IssuerNamingConfig); e.parseAccount != nil && !names {
 		panic("identity/boot: the " + string(e.kind) + " provider reads accounts and its configuration answers no EntryIssuers (identity.IssuerNamingConfig)")
+	}
+	// A provider whose configuration registers services hands their parse to the policy
+	// descriptor (LoadServiceBindings), so no registered service is left out of it.
+	if _, servicing := e.zero().(identity.ServicingConfig); servicing && (e.parseBindings == nil || e.loadWithBindings == nil || len(e.bindingSettings) == 0) {
+		panic("identity/boot: the " + string(e.kind) + " provider registers services (identity.ServicingConfig) and gives no service bindings (bindingSettings, parseBindings, loadWithBindings)")
 	}
 	entries = append(entries, e)
 	slices.SortStableFunc(entries, func(a, b entry) int { return a.rank - b.rank })
@@ -128,9 +144,24 @@ func Kinds() []identity.Kind {
 // with; the first provider that refuses stops the load, so a configuration with faults of two
 // kinds is refused for the kubernetes one, then the google one, then github's.
 func Load(getenv func(string) string) (Settings, error) {
+	return LoadWithServiceBindings(getenv, ServiceBindings{})
+}
+
+// LoadWithServiceBindings is Load given the providers' service bindings already parsed
+// (LoadServiceBindings), as config.Load gives the parse its policy descriptor read: each provider
+// with bindings loads on them rather than parsing its binding settings again, keeping every other
+// refusal, those that need an audience among them, in its order. A provider bindings holds nothing
+// of loads as Load does.
+func LoadWithServiceBindings(getenv func(string) string, bindings ServiceBindings) (Settings, error) {
 	s := Settings{configs: make(map[identity.Kind]identity.ProviderConfig, len(entries))}
 	for _, e := range entries {
-		cfg, err := e.load(getenv)
+		var cfg identity.ProviderConfig
+		var err error
+		if parsed, ok := bindings.byKind[e.kind]; ok {
+			cfg, err = e.loadWithBindings(getenv, parsed)
+		} else {
+			cfg, err = e.load(getenv)
+		}
 		if err != nil {
 			return Settings{}, err
 		}
@@ -148,9 +179,28 @@ func (s Settings) WithShared(shared identity.Shared) Settings {
 	return s
 }
 
+// WithPersonPods is s carrying persons as the broker's decision of whom a person's pod acts for
+// (identity.Shared.PersonPods). cipherd calls it with the decision enrollment reads, just before
+// it opens the providers, so the token exchange of a person's pod and that pod's login and
+// enrollment ask one decision.
+func (s Settings) WithPersonPods(persons identity.PersonPods) Settings {
+	s.shared.PersonPods = persons
+	return s
+}
+
+// WithWaitArm is s with arm as the wait arm of each provider that reads its issuers itself
+// (identity.ArmedConfig, oidc.WithWaitArm), handed over as WithShared hands over what config
+// knows. A test calls it on the settings Load answered, since it cannot set a provider's
+// configuration itself. It reaches no issuer the boot reads through its KeysFunc, which a test
+// arms itself.
+func (s Settings) WithWaitArm(arm oidc.WaitArm) Settings {
+	s.arm = arm
+	return s
+}
+
 // ConfigOf is kind's own parsed configuration, as every question of that provider reads it
-// (configOf: the shared fields merged in), and false for a kind this build does not hold or one
-// whose settings were never loaded.
+// (configOf: the shared fields and the wait arm merged in), and false for a kind this build does
+// not hold or one whose settings were never loaded.
 func ConfigOf[T any](s Settings, kind identity.Kind) (T, bool) {
 	if _, held := s.configs[kind]; !held {
 		var zero T
@@ -161,9 +211,10 @@ func ConfigOf[T any](s Settings, kind identity.Kind) (T, bool) {
 }
 
 // configOf is kind's parsed configuration, carrying the fields config hands every provider
-// (WithShared), and the provider's own zero value for a Settings that was never loaded: a zero
-// Settings is a broker told nothing, which every provider reads as trusting no issuer and
-// listing nothing, rather than a nil no question of a provider's could be asked of.
+// (WithShared) and, for a provider that reads its issuers itself, the wait arm (WithWaitArm), and
+// the provider's own zero value for a Settings that was never loaded: a zero Settings is a broker
+// told nothing, which every provider reads as trusting no issuer and listing nothing, rather than
+// a nil no question of a provider's could be asked of.
 func (s Settings) configOf(kind identity.Kind) identity.ProviderConfig {
 	for _, e := range entries {
 		if e.kind != kind {
@@ -175,6 +226,9 @@ func (s Settings) configOf(kind identity.Kind) identity.ProviderConfig {
 		}
 		if shares, ok := cfg.(identity.SharingConfig); ok {
 			cfg = shares.WithShared(s.shared)
+		}
+		if armed, ok := cfg.(identity.ArmedConfig); ok {
+			cfg = armed.WithWaitArm(s.arm)
 		}
 		return cfg
 	}
@@ -226,6 +280,29 @@ func (s Settings) PodsServed(setting string) error {
 		}
 	}
 	return fmt.Errorf("%s names a pod's account, and this build of cipherd holds no identity provider that verifies a pod's token", setting)
+}
+
+// PodAudiences is every audience the pod provider takes a pod's token for
+// (identity.PodAudiencesConfig), nil in a build with no pod provider.
+func (s Settings) PodAudiences() []string {
+	for _, e := range entries {
+		if pods, ok := s.configOf(e.kind).(identity.PodAudiencesConfig); ok {
+			return pods.PodAudiences()
+		}
+	}
+	return nil
+}
+
+// PodEntryIssuers is EntryIssuers for the pod provider's accounts: the issuers of names, a
+// setting's field naming the issuers a pod's token may come from. A build with no pod provider
+// refuses it.
+func (s Settings) PodEntryIssuers(setting, text, names string) ([]string, error) {
+	for _, e := range entries {
+		if e.parsePodAccount != nil {
+			return s.EntryIssuers(identity.Account{Kind: e.kind}, setting, text, names)
+		}
+	}
+	return nil, fmt.Errorf("%s names a pod's issuer, and this build of cipherd holds no identity provider that verifies a pod's token", setting)
 }
 
 // Check is each provider's own rule against what config owns, in rank order. A provider reads
@@ -528,4 +605,57 @@ func (s Settings) logExchange() {
 		fields = append(fields, s.configOf(e.kind).ExchangeFields()...)
 	}
 	slog.Info("token exchange", fields...)
+}
+
+// Bindings is one provider's own parse of its service bindings. Only the service names it
+// registers are policy input; the accounts it binds them to stay the provider's.
+type Bindings interface {
+	Services() []string
+}
+
+// ServiceBindings is every provider's service bindings parsed (LoadServiceBindings), which
+// config's policy parse reads the registered services from and config.Load hands the full load
+// (LoadWithServiceBindings). Its zero value holds none, so each provider parses its own.
+type ServiceBindings struct {
+	byKind map[identity.Kind]Bindings
+}
+
+// ServiceBindingSettings are the settings LoadServiceBindings reads in this build, sorted and each
+// once: no issuer, audience, exchange or credential setting.
+func ServiceBindingSettings() []string {
+	settings := []string{}
+	for _, e := range entries {
+		settings = append(settings, e.bindingSettings...)
+	}
+	slices.Sort(settings)
+	return slices.Compact(settings)
+}
+
+// LoadServiceBindings parses each provider's service bindings alone (ServiceBindingSettings),
+// each refused in its provider's words. It loads no provider, requires no audience and reads no
+// file or credential: the audience-dependent refusals stay the full load's, which
+// LoadWithServiceBindings runs on this parse.
+func LoadServiceBindings(getenv func(string) string) (ServiceBindings, error) {
+	bindings := ServiceBindings{byKind: map[identity.Kind]Bindings{}}
+	for _, e := range entries {
+		if e.parseBindings == nil {
+			continue
+		}
+		parsed, err := e.parseBindings(getenv)
+		if err != nil {
+			return ServiceBindings{}, err
+		}
+		bindings.byKind[e.kind] = parsed
+	}
+	return bindings, nil
+}
+
+// Services is the services every provider's bindings register, sorted and each once.
+func (b ServiceBindings) Services() []string {
+	services := []string{}
+	for _, bindings := range b.byKind {
+		services = append(services, bindings.Services()...)
+	}
+	slices.Sort(services)
+	return slices.Compact(services)
 }

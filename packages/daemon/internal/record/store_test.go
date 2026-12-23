@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -678,11 +680,10 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		},
 	}
 	phase := PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "legion-208-implementer", HandoffCommit: "aabbcc",
-		HandoffRecord: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", HandoffVersion: 3, Pass: 3, Rounds: 2, Verdict: "pass",
-		// The counts of two kinds of move and the cap the row told for read back as they were
-		// written: the map keeps a count for each pair it holds, and nothing of either is lost to
-		// the column the other rides in.
-		BackwardMoves: map[string]int{"testing-implementing": 2, "reviewing-implementing": 1}, CapTold: 3, StepTask: "a", StepPlace: 2}
+		HandoffRecord: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", HandoffVersion: 3, Pass: 3, Verdict: "pass",
+		// The counts of two kinds of move read back as they were written: the map keeps a count
+		// for each pair it holds.
+		BackwardMoves: map[string]int{"testing-implementing": 2, "reviewing-implementing": 1}, StepTask: "a", StepPlace: 2}
 	gate := DesignGate{Issue: issue.Key, Step: DesignStepSpec, ArtifactID: "artifact-208", LatestVersion: 7, ApprovedVersion: &approved}
 	slot := Slot{Issue: issue.Key, Index: 0, AdmittedAt: updatedAt}
 
@@ -1609,8 +1610,8 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 		inTx(t, st, func(tx pgx.Tx) {
 			seedAt(t, tx, issue, issue.Phase)
 			// The release before names each column it writes, and reviewed_head is none of them.
-			_, err := tx.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, decision)
-				values ($1, 'reviewer', 'reviewer', '', 0, '', '{"state": "approved", "head": "bbb222"}')`, issue.Key)
+			_, err := tx.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, verdict, decision)
+				values ($1, 'reviewer', 'reviewer', '', '', '{"state": "approved", "head": "bbb222"}')`, issue.Key)
 			must(t, err)
 		})
 		row := reviewerOf(t, st, issue.Key)
@@ -1753,7 +1754,7 @@ func TestClaimRowLeasesADueRowExactlyOnceUntilItsLeaseLapses(t *testing.T) {
 		second <- attempt{ok: ok, err: err}
 	}()
 	must(t, tx1.Commit(ctx))
-	if got := <-second; got.err != nil || got.ok {
+	if got := testwait.Receive(t, "the second claim to return", second); got.err != nil || got.ok {
 		t.Fatalf("second claim of the leased row = %+v, want nothing claimed", got)
 	}
 
@@ -1790,6 +1791,97 @@ func TestClaimRowLeasesADueRowExactlyOnceUntilItsLeaseLapses(t *testing.T) {
 		}
 		if _, ok, err := records.ClaimRow(ctx, tx, row.ID, now.Add(3*time.Minute), time.Minute); err != nil || ok {
 			t.Fatalf("claim of the finished row = %v, %v, want nothing claimed", ok, err)
+		}
+	})
+}
+
+func TestHoldOutboxPutsARowBackWithoutCountingAnAttempt(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	now := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
+	var id int64
+	inTx(t, st, func(tx pgx.Tx) {
+		row, err := NewOutboxRow("LEGION-208", MergeQueueRead{Number: 86, Head: "sha-1"}, now)
+		must(t, err)
+		must(t, records.Enqueue(ctx, tx, row))
+		must(t, tx.QueryRow(ctx, "select id from outbox").Scan(&id))
+	})
+	claim := func(at time.Time) OutboxRow {
+		t.Helper()
+		var claimed OutboxRow
+		inTx(t, st, func(tx pgx.Tx) {
+			row, ok, err := records.ClaimRow(ctx, tx, id, at, time.Minute)
+			must(t, err)
+			if !ok {
+				t.Fatalf("the row is not claimable at %s", at.Format(time.RFC3339))
+			}
+			claimed = row
+		})
+		return claimed
+	}
+
+	first := claim(now)
+	now = now.Add(time.Second)
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.RetryOutbox(ctx, tx, id, first.LeaseToken, now, "GitHub answered 502", nil))
+	})
+
+	const held = "the project release holds every start until the daemon's next boot"
+	for hold := 1; hold <= 3; hold++ {
+		leased := claim(now)
+		if leased.Attempts != 1 {
+			t.Fatalf("hold %d: the claimed row has %d attempts, want the one its retry counted", hold, leased.Attempts)
+		}
+		due := now.Add(30 * time.Second)
+		inTx(t, st, func(tx pgx.Tx) {
+			must(t, records.HoldOutbox(ctx, tx, id, leased.LeaseToken, due, held))
+			early, err := records.DueRows(ctx, tx, "LEGION", "", nil, due.Add(-time.Second))
+			must(t, err)
+			if len(early) != 0 {
+				t.Fatalf("hold %d: rows due before the hold's moment = %#v, want none", hold, early)
+			}
+			rows, err := records.DueRows(ctx, tx, "LEGION", "", nil, due)
+			must(t, err)
+			if len(rows) != 1 || rows[0].ID != id {
+				t.Fatalf("hold %d: rows due at the hold's moment = %#v, want the held row alone", hold, rows)
+			}
+			if got := rows[0]; got.Attempts != 1 || !got.NextAt.Equal(due) || got.LastError != held || got.LeaseToken != "" || got.LeaseUntil != nil {
+				t.Fatalf("hold %d: the row has %d attempts, is due at %s on %q, and is leased %q until %v; want its one attempt, due at %s on the hold's error, unleased",
+					hold, got.Attempts, got.NextAt.UTC().Format(time.RFC3339), got.LastError, got.LeaseToken, got.LeaseUntil, due.Format(time.RFC3339))
+			}
+		})
+		now = due
+	}
+
+	leased := claim(now)
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.HoldOutbox(ctx, tx, id, "stale-lease", now.Add(24*time.Hour), "stale"))
+		var token, lastError string
+		var nextAt time.Time
+		must(t, tx.QueryRow(ctx, "select lease_token, last_error, next_at from outbox where id = $1", id).Scan(&token, &lastError, &nextAt))
+		if token != leased.LeaseToken || lastError != held || !nextAt.Equal(now) {
+			t.Fatalf("after a stale lease's hold the row is leased %q with %q, due at %s; want it untouched under the lease %q",
+				token, lastError, nextAt.Format(time.RFC3339), leased.LeaseToken)
+		}
+	})
+
+	// A row an enqueue queued again while the run held it (queuedAgainMark) is still that run's
+	// to put back, as its retry and its renewal are (heldUnder): the hold frees it, due at the
+	// hold's moment with the one attempt its retry counted.
+	inTx(t, st, func(tx pgx.Tx) {
+		if _, err := tx.Exec(ctx, `update outbox set lease_token = lease_token || '+queued-again' where id = $1`, id); err != nil {
+			t.Fatalf("queue the row again while its run holds it: %v", err)
+		}
+		due := now.Add(30 * time.Second)
+		must(t, records.HoldOutbox(ctx, tx, id, leased.LeaseToken, due, held))
+		var token string
+		var attempts int
+		var nextAt time.Time
+		must(t, tx.QueryRow(ctx, "select lease_token, attempts, next_at from outbox where id = $1", id).Scan(&token, &attempts, &nextAt))
+		if token != "" || attempts != 1 || !nextAt.Equal(due) {
+			t.Fatalf("after the hold of a row queued again under its run's lease, the row is leased %q with %d attempts, due at %s; want it unleased with its one attempt, due at %s",
+				token, attempts, nextAt.Format(time.RFC3339), due.Format(time.RFC3339))
 		}
 	})
 }
@@ -2342,7 +2434,7 @@ func TestTwoDaemonsClaimingDifferentLifecycleRowsOfOneIssueAtOnceLeaseOnlyOne(t 
 	})
 	must(t, txA.Commit(ctx))
 	if !returned {
-		got = <-second
+		got = testwait.Receive(t, "the second daemon's claim to return", second)
 	}
 	if got.err != nil {
 		t.Logf("the second daemon's claim was refused by an error: %v", got.err)
@@ -2519,7 +2611,7 @@ func TestDroppingCatchUpsLeavesTheRowALaneIsLeasing(t *testing.T) {
 	})
 	must(t, txLane.Commit(ctx))
 	if !returned {
-		err = <-dropped
+		err = testwait.Receive(t, "the drop to return", dropped)
 	}
 	must(t, err)
 
@@ -2604,7 +2696,7 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 		t.Fatalf("drop the catch-ups of LEGION-1 while a lane finishes one: %v; want no wait on the finishing row", err)
 	}
 	must(t, txAdopt.Commit(ctx))
-	if err := <-finished; err != nil {
+	if err := testwait.Receive(t, "the finish to return", finished); err != nil {
 		t.Fatalf("finish the catch-up once the adoption committed: %v", err)
 	}
 
@@ -2691,7 +2783,7 @@ func TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued(t *testing.T) {
 		return err == nil && waiting > 0
 	})
 	must(t, txDrop.Commit(ctx))
-	must(t, <-claimed)
+	must(t, testwait.Receive(t, "the claim of the copy to return", claimed))
 	if took := <-leased; took {
 		t.Fatalf("the lane leased the copy %d the drop had deleted; want it to claim nothing, since its publish would name "+
 			"the decisions the deletion released and the fresh catch-up names them", copyID)
@@ -3100,7 +3192,7 @@ func TestRecordMigrationAppliesOverAPopulatedStageTwoDatabase(t *testing.T) {
 	if applied != len(all)-3 {
 		t.Fatalf("migrations applied = %d, want every one after the Stage 2 three (%d)", applied, len(all)-3)
 	}
-	claims, err := st.EveryClaimOfProject(ctx, stageTwo.Project)
+	claims, err := testpg.ClaimSnapshot(ctx, st, stageTwo.Project)
 	must(t, err)
 	if len(claims) != 1 || claims[0].Token != stageTwo.Token {
 		t.Fatalf("Stage 2 claim after record migration = %#v, want %#v", claims, stageTwo)
@@ -3138,9 +3230,11 @@ func TestReviewOrderMigrationCarriesTheReviewersMarkToThePullRequest(t *testing.
 				reconciled, pushes, head_counted, planned_red, state)
 				values ('LEGION-208', 'sjawhar/legion', 42, 'legion/LEGION-208', 'head', now(), 'webhook', '', '[]', '[]',
 				0, 0, '[]', 0, '', false, '[]', '', false, 'open')`,
-			`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, last_handoff, decision, review_seen)
-				values ('LEGION-208', 'reviewer', 'review-claim', '', 0, '', '',
-				'{"state": "approved", "body": "ship it", "head": "head", "id": 12}', 12)`,
+			// The phases table of that schema holds the review round count (dropped by
+			// 20261217084908), not null with no default, so the row names it.
+			`insert into phases (issue, role, claim, handoff_commit, verdict, last_handoff, decision, review_seen, rounds)
+				values ('LEGION-208', 'reviewer', 'review-claim', '', '', '',
+				'{"state": "approved", "body": "ship it", "head": "head", "id": 12}', 12, 0)`,
 		} {
 			_, err := tx.Exec(ctx, statement)
 			must(t, err)
@@ -4327,7 +4421,7 @@ func TestTheConfirmationIsUsedOnce(t *testing.T) {
 }
 
 // changeGenerationSeed records a tree root and its child, each with a merged pull request, an
-// implementer's phases row with its handoff and rounds, an architect's phases row, a spec gate,
+// implementer's phases row with its handoff and pass, an architect's phases row, a spec gate,
 // and a holder's told row, and the root an architect's told row: what a next change of either
 // meets.
 func changeGenerationSeed(t *testing.T, tx pgx.Tx, root, child Issue, at time.Time) {
@@ -4339,9 +4433,9 @@ func changeGenerationSeed(t *testing.T, tx pgx.Tx, root, child Issue, at time.Ti
 		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 40 + i, Branch: "legion/" + issue.Key,
 			HeadSHA: "head-" + issue.Key, HeadUpdatedAt: at.Add(time.Duration(i) * time.Minute), State: PullRequestMerged}))
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: claim.Token("implementer-" + issue.Key),
-			HandoffCommit: "handoff-" + issue.Key, Pass: 2, Rounds: 3, Verdict: "pass", Summary: "the work"}))
+			HandoffCommit: "handoff-" + issue.Key, Pass: 2, Verdict: "pass", Summary: "the work"}))
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleArchitect, Claim: claim.Token("architect-" + issue.Key),
-			Entry: 4, EntryTask: "Decompose the tree. Issue: " + issue.Key + ".", Rounds: 1}))
+			Entry: 4, EntryTask: "Decompose the tree. Issue: " + issue.Key + "."}))
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: issue.Key, Step: DesignStepSpec, ArtifactID: "doc-" + issue.Key,
 			LatestVersion: 3, ApprovedVersion: new(3)}))
 		must(t, records.RaiseTold(ctx, tx, issue.Key, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepSpec: 3}), at))
@@ -4351,7 +4445,7 @@ func changeGenerationSeed(t *testing.T, tx pgx.Tx, root, child Issue, at time.Ti
 
 // A next change of an issue clears the facts of the generation it leaves and keeps the gate:
 // the merged pull request goes, with its clock kept in cleared_pull_requests, and the implementer's
-// handoff and rounds go, while the design gate's rows and what the holders took of the gate stay,
+// handoff goes, while the design gate's rows and what the holders took of the gate stay,
 // so the change asks no person for a new approval and owes nobody news. For a tree root, the tree's
 // architect's phases row and its told row stay whole too: the architect runs on the tree's
 // generation, which a next change leaves. A child's own architect runs on the child's generation,
@@ -4368,7 +4462,7 @@ func TestAChangeGenerationKeepsTheGate(t *testing.T) {
 	parent := root.Key
 	child.Parent = &parent
 	const kept = `select table_name || ' ' || row_text from (
-			select 'phases' as table_name, issue, row(issue, role, claim, handoff_commit, pass, rounds, verdict, summary, entry, entry_task)::text as row_text from phases
+			select 'phases' as table_name, issue, row(issue, role, claim, handoff_commit, pass, verdict, summary, entry, entry_task)::text as row_text from phases
 			union all select 'design_gates', issue, row(issue, step, artifact_id, latest_version, approved_version)::text from design_gates
 			union all select 'design_news_told', issue, row(issue, audience, versions)::text from design_news_told
 			union all select 'pull_requests', issue, row(issue, repo, number, state)::text from pull_requests) facts
@@ -4405,9 +4499,9 @@ func TestAChangeGenerationKeepsTheGate(t *testing.T) {
 					switch {
 					case strings.HasPrefix(row, "pull_requests "):
 					case strings.HasPrefix(row, "phases ") && strings.Contains(row, ",implementer,"):
-						want = append(want, "phases ("+tc.cleared.Key+`,implementer,implementer-`+tc.cleared.Key+`,"",2,0,"","",0,"")`)
+						want = append(want, "phases ("+tc.cleared.Key+`,implementer,implementer-`+tc.cleared.Key+`,"",2,"","",0,"")`)
 					case strings.HasPrefix(row, "phases ") && strings.Contains(row, ",architect,") && !tc.architectKept:
-						want = append(want, "phases ("+tc.cleared.Key+`,architect,architect-`+tc.cleared.Key+`,"",0,0,"","",4,"")`)
+						want = append(want, "phases ("+tc.cleared.Key+`,architect,architect-`+tc.cleared.Key+`,"",0,"","",4,"")`)
 					default:
 						want = append(want, row)
 					}

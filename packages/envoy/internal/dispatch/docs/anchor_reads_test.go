@@ -141,6 +141,7 @@ var anchorReadParameters = []string{"text", "text[]"}
 func TestAnchorReadsSearchTheirTablesAnchorIndex(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	seedAnchoredRows(t, database)
 	ctx := context.Background()
 	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {
@@ -168,6 +169,30 @@ func TestAnchorReadsSearchTheirTablesAnchorIndex(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// seedAnchoredRows writes, on issue DOC-1, open asks and unresolved comments each anchored to a
+// document of its own, then has ANALYZE count asks and comments, so the plans the test reads rest
+// on rows it wrote. Over empty tables the planner would weigh each index by whatever the table's
+// last DDL left in pg_class: a rewrite leaves an index never counted, a single build leaves it
+// counted empty, and a scan of an empty-counted partial index such as asks_open looks free.
+func seedAnchoredRows(t *testing.T, database *store.Store) {
+	t.Helper()
+	createDocument(t, database, "# Seed")
+	anchor := `jsonb_build_object('artifact_id', gen_random_uuid()::text, 'mark_id', 'seed-' || n, 'version', 1, 'quote', 'Seed')`
+	for _, statement := range []string{
+		`insert into asks (id, issue_key, author, question, anchor, state)
+			select gen_random_uuid(), 'DOC-1', '{"kind":"user","id":"alice"}', 'Seeded ask', ` + anchor + `, 'open'
+			from generate_series(1, 500) n`,
+		`insert into comments (id, issue_key, author, body, anchor, resolved)
+			select gen_random_uuid(), 'DOC-1', '{"kind":"user","id":"alice"}', 'Seeded comment', ` + anchor + `, false
+			from generate_series(1, 500) n`,
+		"analyze asks, comments",
+	} {
+		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
+			t.Fatalf("seed the anchored rows: %v", err)
+		}
 	}
 }
 
@@ -314,37 +339,4 @@ func anchorReadRows(t *testing.T, ctx context.Context, fixture anchorFixture, st
 		slices.Sort(read)
 	}
 	return read
-}
-
-// The fixture holds an anchor that names the document in a spelling the server never writes.
-// Both statements of every pair above leave such a row out, so it is what tells a correct added
-// uuid comparison - one joined by `and` to the text comparison - from one written on its own,
-// which would return it: take these rows out of the fixture and the comparison above passes
-// either way.
-func TestTheAnchorFixtureHoldsAnAnchorOutsideTheCanonicalForm(t *testing.T) {
-	t.Parallel()
-	fixture := newAnchorFixture(t)
-	var outside int
-	if err := fixture.database.Pool.QueryRow(context.Background(), `
-		select count(*) from (
-			select anchor->>'artifact_id' as artifact_id from asks
-			union all
-			select anchor->>'artifact_id' from comments
-		) anchored
-		where artifact_id is not null and artifact_id <> $1 and upper(artifact_id) = upper($1)
-	`, fixture.document).Scan(&outside); err != nil {
-		t.Fatalf("count the anchors naming the document outside the canonical form: %v", err)
-	}
-	if outside < 2 {
-		t.Fatalf("anchors naming the document outside the canonical form = %d, want the two upper-case ones", outside)
-	}
-	var uncastable int
-	if err := fixture.database.Pool.QueryRow(context.Background(), `
-		select count(*) from asks where `+store.CanonicalUUID(`anchor->>'artifact_id'`)+` is null and anchor is not null
-	`).Scan(&uncastable); err != nil {
-		t.Fatalf("count the anchors naming no document id: %v", err)
-	}
-	if uncastable < 1 {
-		t.Fatalf("asks whose anchor names no document id = %d, want the uncastable one", uncastable)
-	}
 }

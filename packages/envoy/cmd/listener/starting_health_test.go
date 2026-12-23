@@ -39,7 +39,7 @@ func startingSentinelRig(t *testing.T, sentinel func(t *testing.T, conn *natsgo.
 	if sentinel == nil {
 		return client, conn
 	}
-	js, err := jetstream.New(conn)
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func writeSentinelState(family, cutover string) func(t *testing.T, conn *natsgo.
 		if err != nil {
 			t.Fatal(err)
 		}
-		js, err := conn.JetStream()
+		js, err := conn.JetStream(testnats.MaxWait(t))
 		if err != nil {
 			t.Fatal(err)
 		}

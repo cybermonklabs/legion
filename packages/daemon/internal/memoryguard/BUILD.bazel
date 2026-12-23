@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "memoryguard",
     srcs = [
+        "census.go",
         "group.go",
         "guest.go",
         "guest_cgroup.go",
@@ -26,10 +27,12 @@ go_library(
 
 go_test(
     name = "memoryguard_test",
+    size = "small",
     timeout = "long",  # keep
     srcs = [
         "aftergiveup_test.go",
         "agent_test.go",
+        "census_test.go",
         "group_test.go",
         "guest_linux_test.go",
         "guest_processes_test.go",

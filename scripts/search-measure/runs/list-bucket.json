@@ -1,0 +1,4 @@
+{
+  "source": { "kind": "export", "night": null, "list_only": true },
+  "record_issue": "${env.COPY_RUN_RECORD_ISSUE}"
+}

@@ -16,7 +16,15 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/lint/keyedwrite"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
+
+// moduleRoot is the envoy module's root, from this package.
+const moduleRoot = "../../.."
+
+// sqlWhitespace collapses the whitespace of a statement, so a clause written across several
+// lines of a raw string reads as one line.
+var sqlWhitespace = regexp.MustCompile(`\s+`)
 
 // sqlFunctionDefinition is a migration's create function: its name, and its dollar-quoted body.
 var sqlFunctionDefinition = regexp.MustCompile(
@@ -24,7 +32,9 @@ var sqlFunctionDefinition = regexp.MustCompile(
 
 // writingFunctions is every SQL function the module's migrations create whose body, as the latest
 // migration to define it leaves it, writes a row - a write statement of its own, or a call of
-// another such function - read from the migrations under root.
+// another such function - read from the migrations under root. A baseline defines no function of
+// its own: it creates again, as pg_dump writes it, each function the files it covers left, so it is
+// not read, and the last file that defines a function stays the one that does.
 func writingFunctions(root string) ([]string, error) {
 	paths, err := filepath.Glob(filepath.Join(root, "internal", "dispatch", "store", "migrations", "*.up.sql"))
 	if err != nil {
@@ -39,6 +49,9 @@ func writingFunctions(root string) ([]string, error) {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return nil, err
+		}
+		if pgmigrate.IsBaselineText(string(data)) {
+			continue
 		}
 		for _, definition := range sqlFunctionDefinition.FindAllStringSubmatch(string(data), -1) {
 			bodies[strings.ToLower(definition[1])] = sqlWhitespace.ReplaceAllString(strings.ToLower(definition[2]), " ")

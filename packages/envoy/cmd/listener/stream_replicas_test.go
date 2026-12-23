@@ -4,7 +4,6 @@ import (
 	"errors"
 	"strconv"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -87,21 +86,12 @@ func TestRaisingTheStreamMovesTheListenersDurableToThreeCopies(t *testing.T) {
 	first := listenerSettings(t, cluster.URLs(), nil)
 	client := startListenerStream(t, first)
 	durable := bus.ListenerDurable(first.MachineID)
-	// The durable is created as the lease holder creates it (ensureListenerDurable), and the
-	// creation is retried, as the receive loop retries it: a lookup of the durable is answered by
-	// whichever member of the cluster the client is connected to, and for a moment after the
-	// stream is created that member can be one whose applied metadata does not hold the new
-	// stream's assignment yet, which is answered "stream not found". With nothing lagging it is
-	// created on the first attempt.
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-		_, err := ensureListenerDurable(testwait.Context(t), client, durable)
-		if err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("create the listener's durable: %v", err)
-		}
-	}
+	// A member serving the lookup may still be applying the stream assignment.
+	ctx := testwait.Context(t)
+	testwait.Until(t, "the lease holder to create "+durable, func() (error, bool) {
+		_, err := ensureListenerDurable(ctx, client, durable)
+		return err, err == nil
+	})
 	if info := testnats.AwaitSettledStream(t, js, bus.Stream); info.Config.Replicas != 1 || testnats.Copies(info.Cluster) != 1 {
 		t.Fatalf("the default start's stream has replicas %d with %d copies, want 1", info.Config.Replicas, testnats.Copies(info.Cluster))
 	}
@@ -114,27 +104,20 @@ func TestRaisingTheStreamMovesTheListenersDurableToThreeCopies(t *testing.T) {
 	testnats.AwaitConsumerCopies(t, js, bus.Stream, durable, 3)
 }
 
-// On a single server with the default settings, the listener binary creates the stream, the
-// Legion agent registry's bucket, the spent-proof bucket (every listener opens it), the listener
-// state bucket its lease and ledger live in and the last-seen bucket at one copy, and its next
-// start creates and updates nothing. The buckets it copies (interests, role claims, sessions,
-// known sessions, CI state; the GitHub route opens the last) it creates no more than a
-// deployment's listener does: the server is provisioned with them before the first start
-// (provisionListenerServer), as `envoy-infra buckets` provisions a deployment's, and the first
-// start's writes are read from there on, so a create of one of them fails the test.
 func TestADefaultListenerOnASingleServerCreatesEverythingAtOneCopyAndItsNextStartWritesNothing(t *testing.T) {
 	t.Parallel()
 	const machineID = "replicas-default"
 	uri := testnats.URL(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	provisionListenerServer(t, uri, nil)
-	streams := []string{bus.Stream, "KV_" + bus.LegionAgentBucket, "KV_" + bus.DPoPProofBucket, "KV_" + bus.ListenerStateBucket, "KV_" + bus.LastSeenBucket}
+	streams := []string{bus.Stream, "KV_" + bus.LegionAgentBucket, "KV_" + bus.MergeStateBucket, "KV_" + bus.DPoPProofBucket, "KV_" + bus.ListenerStateBucket, "KV_" + bus.LastSeenBucket}
 
 	bustest.RequireFirstStartAtOneCopyAndNoSecondWrite(t, uri, streams, func() {
 		t.Helper()
 		listener := startListenerProcess(t, binary, uri, machineID,
 			"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=replicas-secret", "ENVOY_REVIEWER_APP_ID=1")
 		listener.waitHealthy(t)
+		listener.WaitForOutput(t, "listener merge state ready")
 		listener.Terminate(t)
 		listener.WaitExit(t, "SIGTERM")
 	})

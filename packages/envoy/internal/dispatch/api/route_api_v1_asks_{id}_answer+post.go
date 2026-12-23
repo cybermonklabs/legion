@@ -15,6 +15,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/asks/{id}/answer",
 	Auth:    authAny,
+	Sight:   sightPath,
 	Description: "Answer an ask with selected options and/or text. The answer's ask.answered event reaches whoever asked, each follower of the ask, and each agent and role the text names, recorded on the event as named_targets: a reference inside code names nobody, a named person is not told, nothing the text names refuses the answer, and an approve-only token's answer names nobody. An Approve of an approval request is 409 SPEC_FORM when a text of a covered document breaks the form of The Spec." +
 		" Answering an approval ask also requires the approve scope. Answer an open ask or replace your " +
 		"answer with expected_answer_at set to its current at. An answered ask without that precondition " +
@@ -44,7 +45,8 @@ var _ = declareRoute(routeDecl{
 		"before recording role.undelivered. If the role holder is unresponsive, delivery stays pending " +
 		"until the holder responds. A replacement answer notifies the parties its new text names. An " +
 		"approve-only answer, an approval from the review route, a settlement restore or a carried approval " +
-		"does not record named_targets.",
+		"does not record named_targets. A token the secrets broker minted for a person's pod acts for its " +
+		"person but does not answer or approve for them: it is 403 PERSON_POD_TOKEN and writes nothing.",
 	Handler:     (*server).answerAsk,
 	Successor:   successorIs(http.MethodPut, "/asks/{id}/state"),
 	WriteClass:  scopeProject,
@@ -57,7 +59,7 @@ var _ = declareRoute(routeDecl{
 	ApproveState:        "answered",
 	ApproveApprovalAsks: true,
 	Shape: routeShape{
-		Status: http.StatusOK, Response: shapedAsk{}, Request: answerAskInput{},
+		Status: http.StatusOK, Response: askMentionResponse{}, Request: answerAskInput{},
 		Refusals: []routeAnswer{{Status: http.StatusConflict, Body: specFormError{}}},
 	},
 })

@@ -208,6 +208,18 @@ index 25ceed6..03b7e27 100644
  	// Process the actual message here.
  	err = mset.processJetStreamMsg(subject, reply, hdr, msg, lseq, ts, mt, sourced, needIsolation)
  
+diff --git a/server/raft.go b/server/raft.go
+index 07813a7..2581241 100644
+--- a/server/raft.go
++++ b/server/raft.go
+@@ -6330,6 +6330,7 @@ func (n *raft) processVoteRequest(vr *voteRequest) error {
+ 	if vr == nil {
+ 		return nil
+ 	}
++	measureVote(n, "vote.request")
+ 	n.debug("Received a voteRequest %+v", vr)
+ 
+ 	n.Lock()
 diff --git a/server/server.go b/server/server.go
 index 4f08e7e..e12f68b 100644
 --- a/server/server.go

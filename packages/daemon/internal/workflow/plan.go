@@ -37,38 +37,42 @@ func PlanID(issue string, generation uint64) string {
 // serves, which refuses a need naming a task the node does not hold. The node is written at the
 // start of work and again, whole, at each later version Legion takes. Both read every task's walk
 // with its plan rows. A run with no plan rows has the default task of record.TodaysSteps.
-func planNode(issue record.Issue, walks []Walk) record.PlanRecord {
+func planNode(issue record.Issue, walks []Walk, stored *record.StoredPlan) record.PlanRecord {
 	node := record.PlanRecord{ID: PlanID(issue.Key, issue.Generation), Generation: issue.Generation, Source: record.PlanSourceDefault}
 	if len(walks) > 0 && walks[0].Version.Source == record.PlanSourceOwner {
 		version := walks[0].Version
 		node.Source, node.PlanDocument = record.PlanSourceOwner, &record.PlanDocument{ArtifactID: version.ArtifactID, Version: version.Version}
 	}
+	var attestersByTask map[string][]record.PlanAttester
+	var attesterLists [][]record.PlanAttester
+	// An empty list means no attesters are required. A run that does not take attestations
+	// must omit the list so Dispatch treats the requirement as unrecorded.
+	if stored != nil && stored.TaskAttestations {
+		attestersByTask = stored.PlanAttesters()
+		attesterLists = make([][]record.PlanAttester, len(walks))
+	}
 	node.Tasks = make([]record.PlanRecordTask, len(walks))
 	for i, w := range walks {
 		needs := append([]string{}, w.Needs...)
 		node.Tasks[i] = record.PlanRecordTask{ID: w.Task, Steps: plan.Words(record.NamedSteps(w.Steps)), Needs: &needs}
+		if attesterLists != nil {
+			attesterLists[i] = attestersByTask[w.Task]
+			if attesterLists[i] == nil {
+				attesterLists[i] = []record.PlanAttester{}
+			}
+			node.Tasks[i].Attesters = &attesterLists[i]
+		}
 	}
 	return node
 }
 
-// passOverEarlierOwners deletes each plan of issue that only earlier owners gave, before its first
-// step reads its plan, so the walk never takes one, and answers the versions it passed over: the
-// version in force of each generation of which no giver is an architect of the issue's tree now
-// (record.PlansOfEarlierOwners, record.GivenByEarlierOwners), judged through the engine's store,
-// the one a give of a plan before this step judges through too (versionRefusal), so the two read
-// one tree. The rows go in this transaction, so the next first step finds none. An issue with no
-// plan rows, or only its owners', is read and nothing is written.
-func (e *Engine) passOverEarlierOwners(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.PlanVersion, error) {
-	earlier, err := record.PlansOfEarlierOwners(ctx, e.store, tx, issue)
-	if err != nil {
-		return nil, err
-	}
-	for _, version := range earlier {
-		if err := e.store.DeletePlan(ctx, tx, issue.Key, version.Generation); err != nil {
-			return nil, err
+func (e *Engine) passOverPlans(ctx context.Context, tx pgx.Tx, issue string, passed []record.PlanVersion) error {
+	for _, version := range passed {
+		if err := e.store.DeletePlan(ctx, tx, issue, version.Generation); err != nil {
+			return err
 		}
 	}
-	return earlier, nil
+	return nil
 }
 
 // groupOf is the group of issue: the row of its experiment assignments that says how it is done
@@ -94,55 +98,55 @@ func takesNoPlan(group record.Assignment) bool {
 	return config.PlanGroup(group.Plan) == config.PlanGroupDefault
 }
 
-// planFirstStep settles the plan the first step of issue's run walks, in the transaction that
-// starts it (gateOpened) and before the start reads it, so each run that starts its work in this
-// release has plan rows. A plan an earlier owner gave is passed over first
-// (passOverEarlierOwners), so nothing below carries one. A run whose generation then holds plan
-// rows, the owner's own or a hand-over's carried plan, keeps them. Except on a next change
-// (ownersPlanForFirstStep), one whose generation holds none takes the newest plan its owner gave,
-// of any generation, including generation 0 for a plan given before the daemon recorded the issue
-// (record.OwnersNewestPlan), carried from
-// its start (CarryPlan without carried): each task waits at no act, and the gate's opening starts
-// each task whose needs are done at the first step of its line (startReady). Where the owner gave
-// none, the run takes the project's default steps (defaultRows). Nothing is passed over in silence,
-// and the plan the run takes is the one the telling names (tellPassedOver). Each task takes its
-// branch in the transaction that moves it into its first step (startReady, startTaskCopy), whatever
-// the plan's count of tasks.
-//
-// An issue whose group runs the project's default steps (groupOf, takesNoPlan) takes the default
-// steps: the owner's plans are passed over too (passOverOwners), and the one notice that tells
-// what it passed over names the group (tellNotTaken).
+// planFirstStep settles the chosen plan before the gate starts its workers.
 func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	group, err := e.groupOf(ctx, tx, issue.Key)
+	var work issueWork
+	choice, err := e.selectFirstPlan(ctx, tx, &issue, false, &work)
 	if err != nil {
 		return err
 	}
-	earlier, err := e.passOverEarlierOwners(ctx, tx, issue)
-	if err != nil {
+	return e.applyFirstPlan(ctx, tx, issue, choice)
+}
+
+func (e *Engine) applyFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issue, choice firstPlanChoice) error {
+	if err := e.passOverPlans(ctx, tx, issue.Key, choice.passed); err != nil {
 		return err
 	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return err
-	}
-	if takesNoPlan(group) {
-		owners, stored, err := e.passOverOwners(ctx, tx, issue, stored)
-		if err != nil {
+	if len(choice.kept) != 0 {
+		if choice.current != nil && choice.current.Version.Generation != choice.plan.Version.Generation &&
+			!slices.ContainsFunc(choice.passed, func(version record.PlanVersion) bool { return version.Generation == issue.Generation }) {
+			// The gate has not started. Discard the unused offer, not the plan that holds work.
+			if err := e.store.DeletePlan(ctx, tx, issue.Key, issue.Generation); err != nil {
+				return err
+			}
+		}
+		if err := e.takeFirstPlan(ctx, tx, issue, choice.plan, nil); err != nil {
 			return err
 		}
-		// The group's one notice tells the earlier owners' versions with its owner's, so the plans of
-		// earlier owners go to tellNotTaken and none to tellPassedOver, whose text offers register_plan.
-		if err := e.takeFirstPlan(ctx, tx, issue, stored, nil); err != nil {
+		reasons := make([]string, 0, len(choice.kept))
+		for _, reason := range choice.kept {
+			reasons = append(reasons, reason.Reason)
+		}
+		why := "Legion did not pass over the earlier owner's plan."
+		if takesNoPlan(choice.group) && choice.plan.Version.Source == record.PlanSourceOwner {
+			if err := e.store.MarkOwnerPlanSelected(ctx, tx, issue.Key, issue.Generation); err != nil {
+				return err
+			}
+			why = "Legion kept the owner plan instead of taking the experiment's default steps."
+		}
+		if len(choice.passed) != 0 {
+			why += " It passed over " + namedOnce(choice.passed) + "."
+		}
+		return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "plan-not-taken", Role: claim.RoleArchitect,
+			Reason: why + " " + strings.Join(reasons, " ")})
+	}
+	if takesNoPlan(choice.group) {
+		if err := e.takeFirstPlan(ctx, tx, issue, choice.plan, nil); err != nil {
 			return err
 		}
-		return e.tellNotTaken(ctx, tx, issue, group, append(earlier, owners...))
+		return e.tellNotTaken(ctx, tx, issue, choice.group, choice.passed)
 	}
-	if stored == nil {
-		if stored, err = e.ownersPlanForFirstStep(ctx, tx, issue); err != nil {
-			return err
-		}
-	}
-	return e.takeFirstPlan(ctx, tx, issue, stored, earlier)
+	return e.takeFirstPlan(ctx, tx, issue, choice.plan, choice.passed)
 }
 
 // ownersPlanForFirstStep reads the owner's fallback plan when issue's current generation holds
@@ -189,33 +193,8 @@ func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return e.tellPassedOver(ctx, tx, issue, earlier, stored.Version)
 }
 
-// passOverOwners deletes every plan of issue's owner that its first step could take, for an issue
-// whose group runs the project's default steps, and answers the versions it passed over, in the
-// order they were given, and the plan of the run's generation that stands after it (stored, as the
-// caller read it): the owner's plan in force at each generation (record.PlansOfOwners), the
-// run's own, generation 0, which holds a plan given before the daemon recorded and drew the issue,
-// and each copy a carry wrote to a later generation. A run that passed over the newest alone would
-// leave the copies before it to the next run's first step, which would tell the same version again.
-// A plan of the run's generation that no owner gave, a hand-over's carried default, stands. The
-// rows go in this transaction.
-func (e *Engine) passOverOwners(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan) ([]record.PlanVersion, *record.StoredPlan, error) {
-	passed, err := record.PlansOfOwners(ctx, e.store, tx, issue)
-	if err != nil {
-		return nil, nil, err
-	}
-	for _, version := range passed {
-		if err := e.store.DeletePlan(ctx, tx, issue.Key, version.Generation); err != nil {
-			return nil, nil, err
-		}
-		if stored != nil && version.Generation == stored.Version.Generation {
-			stored = nil
-		}
-	}
-	return passed, stored, nil
-}
-
 // defaultRows is the plan of issue's run whose owner gave none, or whose experiment's group takes
-// no plan from its owner (passOverOwners): version 0 of the source default, given now, with no
+// no plan from its owner: version 0 of the source default, given now, with no
 // document and no giver, and one task, default, whose block names no steps and so runs the
 // project's default steps (Config.DefaultSteps), waiting at no act. Its steps are named from
 // earlier plan steps, held key names and claim sessions (record.NameAgents). A retained key keeps
@@ -232,7 +211,7 @@ func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep, held
 // planSteps is steps as the rows of the steps of task of issue's plan at generation: each at its
 // place from 1, with its agent key, the type its role has in roles, the roles the plan's steps
 // can name as plan.RolesOf answers them over the engine's deployment (Config.Deployment): Legion's,
-// the deployment's and the plan's own, so a role the deployment or the plan defines is stored with
+// and the plan's own, so a role the plan defines is stored with
 // its own type, and whether it runs together with the step before it. It is the one writer of a
 // stored step's type, which the step record names and the return of a failed step, the count of a
 // review round and the commit of a review step read.
@@ -246,7 +225,7 @@ func planSteps(roles map[string]plan.RoleDef, issue string, generation uint64, t
 }
 
 // tellPassedOver says what the first step of issue passed over, the plans of earlier owners
-// (passOverEarlierOwners): one log line for each copy it deleted, with its generation, naming the
+// (passOverPlans): one log line for each copy it deleted, with its generation, naming the
 // plan the first step runs (runs, the version in force of its generation: the owner's, or the
 // default steps), and one plan-not-taken notice to the issue's architect, which names each version
 // once (namedOnce). Nothing passed over tells nothing.
@@ -269,8 +248,8 @@ func (e *Engine) tellPassedOver(ctx context.Context, tx pgx.Tx, issue record.Iss
 }
 
 // tellNotTaken says what the first step of issue, whose group runs the project's default steps
-// (group), passed over: every plan of an earlier owner (passOverEarlierOwners) and of its owner
-// (passOverOwners), in that order. One log line for each copy it deleted, with its generation, and
+// (group), passed over: plans of earlier owners and of its owner, in that order (passOverPlans).
+// One log line for each copy it deleted, with its generation, and
 // one plan-not-taken notice to the issue's architect, which names each version once (namedOnce)
 // and the group, so the owner learns why no plan of its own is taken. Unlike the notice of an
 // earlier owner's plan alone (tellPassedOver), it offers no register_plan: no plan given for this
@@ -368,31 +347,34 @@ func listed(words []string, conjunction string) string {
 }
 
 // WritePlan queues the plan node of issue's run (planNode), the plan it carries out, read from the
-// walk of each task of its plan (readWalks), where the run's work starts: at the run's move out of
-// admitted (startReady at the gate's opening, which queues it on the walks of the plan as the
-// first task it starts left them, after that task's status, writePlanOn; and transition's
-// TriggerGateOpened for a run with no plan rows), after the first step has settled the plan
-// (planFirstStep), and at a hand-over's carry, which re-admits an orphan at a new generation in
-// the phase it ran in elsewhere (admit's readmit), so that run never leaves admitted, after the
+// walk of each task of its plan (walksOf over record.Store.Plan), where the run's work starts: at
+// the run's move out of admitted (startReady at the gate's opening, which queues it on the walks
+// of the plan as the first task it starts left them, after that task's status, writePlanOn; and
+// transition's TriggerGateOpened for a run with no plan rows), after the first step has settled the
+// plan (planFirstStep), and at a hand-over's carry, which re-admits an orphan at a new generation
+// in the phase it ran in elsewhere (admit's readmit), so that run never leaves admitted, after the
 // carry has written its plan rows (record.Store.CarryPlan). A record key that is no issue key
 // writes nothing (recordsSteps), and reads no walk.
 func (e *Engine) WritePlan(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if !recordsSteps(issue) {
 		return nil
 	}
-	walks, err := readWalks(ctx, e.store, tx, issue)
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return err
 	}
-	return e.writePlanOn(ctx, tx, issue, walks)
+	return e.writePlanOn(ctx, tx, issue, stored)
 }
 
-// writePlanOn is WritePlan on walks, the walk of each task of issue's run as its caller read them.
-func (e *Engine) writePlanOn(ctx context.Context, tx pgx.Tx, issue record.Issue, walks []Walk) error {
+func (e *Engine) writePlanOn(ctx context.Context, tx pgx.Tx, issue record.Issue, finalStoredPlan *record.StoredPlan) error {
+	return e.writePlanOnWalks(ctx, tx, issue, walksOf(issue.Key, finalStoredPlan), finalStoredPlan)
+}
+
+func (e *Engine) writePlanOnWalks(ctx context.Context, tx pgx.Tx, issue record.Issue, walks []Walk, stored *record.StoredPlan) error {
 	if !recordsSteps(issue) {
 		return nil
 	}
-	return e.enqueue(ctx, tx, issue.Key, planNode(issue, walks))
+	return e.enqueue(ctx, tx, issue.Key, planNode(issue, walks, stored))
 }
 
 // rateRetro writes the rating the retro of s's task gave the plan onto that retro's record, in
@@ -415,11 +397,18 @@ func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, s TaskScope, rating r
 	if err != nil {
 		return err
 	}
+	return e.rateRunOf(ctx, tx, issue, step, latest, rating)
+}
+
+// rateRunOf writes rating onto the record of run, a run of step of issue's run: a step record row
+// whose id is the run's (StepID, from its count of starts), carrying the identity fields rateRetro
+// names and the rating, and no moment and no result.
+func (e *Engine) rateRunOf(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, run record.Run, rating record.PlanRating) error {
 	drawn, err := e.variantOf(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
-	write := stepWrite(issue, drawn, step.place, step.role, step.typ, string(latest.Claim), latest.Ref.Starts())
+	write := stepWrite(issue, drawn, step.place, step.role, step.typ, string(run.Claim), run.Ref.Starts())
 	write.PlanRating = &rating
 	return e.enqueue(ctx, tx, issue.Key, write)
 }
@@ -432,6 +421,15 @@ func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, s TaskScope, rating r
 // todo on a root ends a task's stop (startAtFirstStep, or waitForFirstStep for a task stopped
 // before its first step), and the parent's retro starts once nothing holds it (StartHeldRetro). A
 // run with no plan rows holds no task, so no plan holds it.
+//
+// The hold of an issue for its plan's unrecorded needs (record.HoldPlanSinks) is not one:
+// it is the issue's, and each task of it stands at its step with its run open, its worker keeping
+// its work for the version that ends the hold. A task here stands in no step (standingStep), so a
+// plan-sinks hold here would end those runs (runOver) and open none at the boot
+// (OpenUncountedRuns). A release of that hold is refused on the issue's hold, which reads the plan
+// rows, before a held task is chosen: sinksHeldCall for a retry or escalation, the architect's or
+// the operator's of a held issue, and restartPhase for the operator's restart of a role. A todo on
+// such a root keeps it (releaseHeldRoot).
 func planHold(s TaskScope) bool {
 	if !s.walk.Stored {
 		return false
@@ -441,11 +439,13 @@ func planHold(s TaskScope) bool {
 }
 
 // planHoldRefusal is the answer to a release of the hold of s's task — the architect's retry or
-// escalation (retryOrEscalate), the operator's restart (restartPhase) — where its plan holds it
-// (planHold), and nil for any other hold. A retry would start the role of the phase the hold is
-// from and an escalation would overwrite the reason, so each is refused with what starts the work
-// again: for a stopped task a later version of its plan (RetryOfStoppedTask), for a parent held
-// for its children why it still waits (heldParentWait's refusal).
+// escalation (retryOrEscalate), the operator's restart (restartPhase) — where its plan holds it,
+// and nil for any other hold. A retry would start the role of the phase the hold is from and an
+// escalation would overwrite the reason, so each is refused with what starts the work again: for a
+// stopped task a later version of its plan (RetryOfStoppedTask), and for a parent held for its
+// children why it still waits (heldParentWait's refusal). An issue held for its plan's unrecorded
+// needs never reaches it: each caller refuses that hold first (sinksHeldCall,
+// restartPhase).
 func (e *Engine) planHoldRefusal(ctx context.Context, tx pgx.Tx, s TaskScope) (*intake.Refusal, error) {
 	issue, w := s.issue, s.walk
 	if !planHold(s) {
@@ -461,112 +461,8 @@ func (e *Engine) planHoldRefusal(ctx context.Context, tx pgx.Tx, s TaskScope) (*
 	return intake.RetryOfStoppedTask(issue.Key, w.Task, w.StoppedReason), nil
 }
 
-// pastReport is the run that a completion of a phase its issue no longer stands in reports, which
-// pastReportOf decides once: a run of a phase the daemon moved the issue on from, the run of the
-// step that the stop of its task ended, or no run that handoff answers.
-type pastReport int
-
-const (
-	// noRunReported is a completion of no run: handoff refuses it as one of a phase the issue
-	// does not stand in (NotCurrentPhase).
-	noRunReported pastReport = iota
-	// leftPhaseReported is the first report of a run of a phase the daemon moved the issue on from
-	// without it (leftItsPhase), whatever event moved it, which handoff records on the role's row
-	// and writes onto the ended step (reportEndedStep), moving nothing.
-	leftPhaseReported
-	// stoppedStepReported is a completion of the phase the issue is held from because its task
-	// was stopped there (record.HoldTaskStopped).
-	stoppedStepReported
-)
-
-// pastReportOf is the run that role's completion of reported, a phase issue no longer stands in,
-// reports. A held issue stands where no role works, so no role has left its phase there
-// (leftItsPhase), but a hold of an owner's plan, which stands where its issue stands: a parent held
-// for its children at its retro, and a stopped task at the step the stop ended, whose own role's
-// report is the run the stop ended and is no left phase's, so a run of a left phase is never also
-// that run.
-// A left phase is reported only if its row holds this run's started task (ranUnreported), not
-// merely a claim that may have been created to look at a production check. row is the role's row
-// where s's task stands, as the caller read it.
-func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, entry record.Run, fact intake.HandoffComplete, reported phase.Phase) (pastReport, error) {
-	left, err := e.leftItsPhase(ctx, tx, s, row, entry, fact.Role, fact.Claim)
-	if err != nil {
-		return noRunReported, err
-	}
-	switch {
-	case left:
-		return leftPhaseReported, nil
-	case s.heldFor(record.HoldTaskStopped) && s.placedAt() == reported:
-		if !planHold(s) {
-			return noRunReported, nil
-		}
-		return stoppedStepReported, nil
-	}
-	return noRunReported, nil
-}
-
-// lateReport is the refusal of fact, role's report of reported, a phase issue no longer stands in,
-// where issue's run has plan rows and a stop of its task ended the run the report is of. past is
-// the run the report is of (pastReportOf). The report of the phase a stop holds the issue from is
-// late only where its row still holds this run's started task (ranUnreported); its first sentence
-// is the reason the task stores (LateReportOfStoppedTask). Every other report gets nil: the first report of a run an
-// event ended, whatever step the task stands at now, which handoff takes as it takes one on an
-// issue with no plan rows (leftPhaseReported); one of no run; one of a run whose plan rows are
-// gone; one of the retro or the merge; one of a task whose issue left the workflow
-// (HANDOFF_NOT_CURRENT_PHASE); and one of a step other than the one the stop ended. The refusal
-// writes nothing itself: the caller answers it after the lingering tree's and keeps the report's
-// handoff record (spendLateHandoff). row is the role's row where s's task stands, as the caller
-// read it, and entry the run of the role's entry there (entryRunIn).
-func (e *Engine) lateReport(s TaskScope, row record.PhaseRow, entry record.Run, fact intake.HandoffComplete, reported phase.Phase, past pastReport) *intake.Refusal {
-	issue, w := s.issue, s.walk
-	if past != stoppedStepReported || !w.Stored {
-		return nil
-	}
-	// The report is of the role's own step, so of two steps that run as step, only the one the stop
-	// ended (the task keeps its place at its stop) is late.
-	at, ok := w.placeOfRole(fact.Role)
-	if !ok || at != w.Place || at.Kind != record.PlaceStep || !e.ranUnreported(issue, row, entry, fact.Claim) {
-		return nil
-	}
-	return intake.LateReportOfStoppedTask(issue.Key, w.Task, w.StoppedReason, at.Position, w.Steps[at.Position-1].Role, fact.HandoffRecord != "")
-}
-
-// spendLateHandoff keeps the handoff record fact names, a late report lateReport refused, as its
-// role's last one (record.PhaseRow.LastHandoff), and writes nothing else: the issue, its task and
-// the rest of the row stand as they were, and no movement is marked. The record counts as used, so
-// the step's next run is refused it (HANDOFF_NOT_NEW) and writes a handoff of its own, as the
-// refusal tells the agent. A report that names no record writes nothing. row is the role's phases
-// row as handoff read it in this transaction, which nothing has written since.
-func (e *Engine) spendLateHandoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete, row record.PhaseRow) error {
-	if fact.HandoffRecord == "" || row.LastHandoff == fact.HandoffRecord {
-		return nil
-	}
-	row.LastHandoff = fact.HandoffRecord
-	return e.store.PutPhase(ctx, tx, row)
-}
-
 // beforeItsWork says whether issue stands before its first step: admitted, or a root waiting
 // there on a person (enterAwaiting). Its task has not started, so a first plan takes it.
 func beforeItsWork(issue record.Issue) bool {
 	return issue.Phase == phase.Admitted || issue.Phase == phase.AwaitingPerson
-}
-
-// planRatingRefusal is the rule of which completion carries the rating of the plan, judged where
-// the retro ends: handoff reads it on the issue as the completion's own transaction reads it, under
-// the lock every fact applies under, which is the read its TriggerRetroCompleted ends the retro on.
-// The route held what no state of the issue changes: the rating's form (api's planRatingOf) and
-// whether the caller must rate (intake.HandoffComplete.MustRate). endsRetro is whether this
-// completion ends the retro, and reported the phase it is of, which the refusal names. The
-// completion that ends the retro with no rating from a caller that must rate is refused
-// PLAN_RATING_REQUIRED, and any other completion that carries one PLAN_RATING_UNEXPECTED; nil is
-// no refusal.
-func planRatingRefusal(fact intake.HandoffComplete, endsRetro bool, reported phase.Phase) *intake.Refusal {
-	what := fmt.Sprintf("this completion of phase %s of %s", reported, fact.Issue)
-	switch {
-	case endsRetro && fact.PlanRating == nil && fact.MustRate:
-		return intake.PlanRatingRequired(what)
-	case !endsRetro && fact.PlanRating != nil:
-		return intake.PlanRatingUnexpected(what)
-	}
-	return nil
 }

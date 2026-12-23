@@ -53,14 +53,10 @@ const (
 	holdNone
 )
 
-// holdOptions are what a row changes of the rig: the session it registers, the copy's subject
-// when it is not the copy's topic (a role forward's copy), the slots the set starts with, a
-// handler put in front of the listener's that sees each delivery first, the consumer-grant
-// answer the handler reads in place of the harness's (readsSessionConsumers), and the delivery
-// ledger it asks in place of the harness's, the machine's shared one (dedupe.KV).
 type holdOptions struct {
 	session holdSession
 	item    *contracts.Envelope
+	header  natsgo.Header
 	preload int
 	front   func(ctx context.Context, msg *natsgo.Msg, handler durableHandler)
 	grant   *consumerGrantAnswer
@@ -120,7 +116,7 @@ func startHold(t *testing.T, target string, opts holdOptions) *holdRig {
 	if opts.item != nil {
 		item = *opts.item
 	}
-	rig.unplaceableDeliveryRun = startStoredDeliveryThrough(t, harness, handler, target, subject, item)
+	rig.unplaceableDeliveryRun = startStoredDeliveryThrough(t, harness, handler, target, subject, item, opts.header)
 	return rig
 }
 
@@ -271,7 +267,7 @@ func startDispatchGrantHold(t *testing.T, target string, live bool) *holdRig {
 	rig := &holdRig{target: target, consumers: consumers, name: start.Name, wakes: agentWakeProbe(t, harness),
 		acks: watchAcks(t, listenerURL), held: held, server: server}
 	rig.unplaceableDeliveryRun = startStoredDeliveryThrough(t, harness, jetStreamDeliveryHandler(cfg), target, subject,
-		listenerTestEnvelope(subject, "dispatch-grant-"+target))
+		listenerTestEnvelope(subject, "dispatch-grant-"+target), nil)
 	return rig
 }
 
@@ -703,7 +699,7 @@ func TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt(t *testing.
 		cfg.deferredUnplaceable = held
 		rig := &holdRig{target: target, consumers: consumers, name: start.Name, wakes: agentWakeProbe(t, harness), acks: watchAcks(t, uri), held: held}
 		rig.unplaceableDeliveryRun = startStoredDeliveryThrough(t, harness, jetStreamDeliveryHandler(cfg), target, subject,
-			listenerTestEnvelope(subject, "hold-refused-report-"+target))
+			listenerTestEnvelope(subject, "hold-refused-report-"+target), nil)
 		first := rig.requireHeld(t, 1)
 		rig.acks.redeliverNow(t, first)
 		second := rig.acks.answer(t, rig.consumer, rig.seq, 2)

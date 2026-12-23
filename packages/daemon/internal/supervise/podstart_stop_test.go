@@ -64,7 +64,7 @@ func (h *harness) wantNoStartsAfter(roles ...*podRole) {
 	}
 	h.clock.Advance(podLoadBound + podLoadSettle)
 	for i, r := range roles {
-		r.m.Wait()
+		testwait.Returns(h.t, "the decisions in flight of "+string(r.token)+"'s machine to end", r.m.Wait)
 		if got := h.starts(r.token); got != before[i] {
 			h.t.Fatalf("the runtime was asked to start %s %d times, want %d: nothing is left to start", r.token, got, before[i])
 		}
@@ -138,7 +138,7 @@ func aRetirementOfTheWaitingClaim(t *testing.T) {
 
 	// Nothing waits on the retired claim to launch it again.
 	h.clock.Advance(testProbe)
-	second.m.Wait()
+	testwait.Returns(t, "the second role's machine's decisions in flight to end", second.m.Wait)
 	h.wantClaimState(second, StateRetired)
 	h.wantStarts(second.token, 0)
 	h.loadEnds(first)
@@ -367,7 +367,7 @@ func aGrantedStartCutBeforeItRan(t *testing.T) {
 			testwait.Eventually(t, "the second's grant to reach its machine", func() bool {
 				return len(h.podRecords("supervise: dropped a stale event", second.token)) == 1
 			})
-			second.m.Wait()
+			testwait.Returns(t, "the second role's machine's decisions in flight to end", second.m.Wait)
 			h.wantStarts(second.token, 0)
 			h.wantClaimState(second, tc.state)
 		})
@@ -450,17 +450,14 @@ func aResumeParkedOverARefusedStop(t *testing.T) {
 
 // pausedPodWithAWaitingStart is a pod whose first role has started and loads, and whose second
 // role's start waits at the gate for that load, in a project that has just paused (pause 7): the
-// first role's load ending grants the second's start during the pause. secondWorker, when not nil,
-// is the second machine's Deps.Worker, through which each of its timers and its grant run (fire).
-func pausedPodWithAWaitingStart(t *testing.T, secondWorker func(context.Context) context.Context) (h *harness, first, second *podRole, flag *pauseFlag, stops *stopTransaction) {
+// first role's load ending grants the second's start during the pause.
+func pausedPodWithAWaitingStart(t *testing.T) (h *harness, first, second *podRole, flag *pauseFlag, stops *stopTransaction) {
 	t.Helper()
 	h = podHarness(t, "")
 	flag, stops = &pauseFlag{}, &stopTransaction{store: h.store}
 	h.deps.Paused, h.deps.PauseStopped = flag.Paused, stops.PauseStopped
 	first = h.podRole(claim.RoleArchitect, StateSuspended)
-	h.deps.Worker = secondWorker
 	second = h.podRole(claim.RoleImplementer, StateSuspended)
-	h.deps.Worker = nil
 	h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
 	h.wantStarts(first.token, 1)
 	h.parks(second, RequestResume{Claim: second.token, By: SuspendedByOperator}, 0)
@@ -484,12 +481,12 @@ func pauseStopPosted(r *podRole) bool {
 // pauseGate; decision 7 of dispatch://INFRA-3759), which the harness's clock fires when it moves.
 func grantedDuringAPause(t *testing.T) (h *harness, second *podRole, flag *pauseFlag, stops *stopTransaction) {
 	t.Helper()
-	h, first, second, flag, stops := pausedPodWithAWaitingStart(t, nil)
+	h, first, second, flag, stops := pausedPodWithAWaitingStart(t)
 	h.loadEnds(first)
 	testwait.Eventually(t, "the second's grant, during the pause, to start its process or to post its stop for the pause", func() bool {
 		return h.starts(second.token) > 0 || pauseStopPosted(second)
 	})
-	second.m.Wait()
+	testwait.Returns(t, "the second role's machine's decisions in flight to end", second.m.Wait)
 	if n := h.starts(second.token); n != 0 {
 		t.Fatalf("the runtime was asked to start the second %d times, want none: its start was granted while the project was paused", n)
 	}
@@ -510,7 +507,7 @@ func aGrantWhileTheProjectIsPaused(t *testing.T) {
 	h, second, _, stops := grantedDuringAPause(t)
 
 	h.clock.Advance(0)
-	second.m.Wait()
+	testwait.Returns(t, "the second role's machine's decisions in flight to end", second.m.Wait)
 	if c := second.m.View().Claim; c.State != StateSuspended || c.SuspendedBy != SuspendedByReleased || c.Locator != nil {
 		t.Fatalf("the second is %s by %q recording %+v, want it stopped for the pause with no process", c.State, c.SuspendedBy, c.Locator)
 	}

@@ -322,40 +322,39 @@ func newGatedProc(t *testing.T, pids ...int) *gatedProc {
 	return g
 }
 
-// beforeDeadline is how long a wait that begins now may last: testwait.Remaining (#4792), until
-// 30 s before the test binary's deadline, which leaves a failing row's cleanups and its failure
-// time to run (cleanupBeforeDeadline gives the cleanups their part of it), and 1<<60 ns, about 36
-// years, under -timeout 0. Each wait for something the sweep or the launcher will do is bounded by
-// it rather than by a fixed span, so a pass or a goroutine that is merely slow on a loaded machine
-// still passes its row, and one that never comes still fails it, naming what it waited for. One
-// that never comes thus costs the rest of the binary's -timeout. With 30 s or less left there is no
-// span a wait could run on, so it fails t there, on one line naming the deadline and the margin,
-// rather than handing back a bound that asks the fact once and blames it. It calls t.Fatalf, so it
-// is called on the goroutine running the test.
+// waitBound is how long a wait that begins now may last: testwait.Remaining (#4792), which leaves a
+// failing row's cleanups and its failure time to run (cleanupBound gives the cleanups their part of
+// it). Each wait for something the sweep or the launcher will do is bounded by it rather than by a
+// span of the row's own, so a pass or a goroutine that is merely slow on a loaded machine still
+// passes its row, and one that never comes still fails it, naming what it waited for. With 30 s or
+// less left of the test binary's deadline there is no span a wait could run on, so it fails t
+// there, on one line naming the deadline and the margin, rather than handing back a bound that asks
+// the fact once and blames it. It calls t.Fatalf, so it is called on the goroutine running the
+// test.
 //
 // Every wait of the package's tests for a fact whose span is not the claim is bounded by it, or by
-// cleanupBeforeDeadline in a cleanup, in the test process and in every process the test binary
-// re-enters alike (a *Helper test, the role stage, role-init, the session-peer stand-ins, the PID 1
-// helpers). The exceptions are main's own: the sites #4901 wrote bound their waits with
-// testwait.Bounded of three years and a margin of their own, 30 s at reaperBound (the waits on PID
-// 1's reaper), at pidNamespace's probe, at runAsPIDOne's wait for sudo and at the put-back case's
-// checks of the restored workspaces, and 15 s at the put-back helper's wait for a put-back, which
-// must give up after the waits on the reaper. Each is the same bound as beforeDeadline's, or
-// ordered against it, but hands back a bound already spent where beforeDeadline fails t; each site
-// names its margin in its own failure. A re-entered process is given a -test.timeout that ends
-// reentryMargin before its starter's own deadline (reentry), or
-// helperDeadlineGap before it for runAsPIDOne's helpers, so beforeDeadline there ends before the
-// starter's own beforeDeadline. A starter's wait for a child's end ends no sooner than the child's
-// own deadline, so the child's failure, its cleanups and its alarm all come while the starter still
-// waits (reentry). A child started with too little time for a wait of its own fails at that wait,
-// on the line above, which its starter prints with the rest of what it said. The re-entries whose
-// argv the test does not write wait on nothing of their own: the session peer's shim (roleShim's
-// `worker-shim`) hands its agent the deadline its plan carries (peerPlan.End), and mainHelpers,
-// the controller guard's shim, agent and eval kernel, which TestMain runs with no testing.T, live
-// until their parent's pipe ends (untilStdinEnds), with two minutes as a cap on what a failed run
-// leaves behind, never a wait a case reads. The role stage and its agents wait to the Deadline
-// their plan carries (stagePlan): the case's beforeDeadline, read once in the case, which ends
-// before the stage's own.
+// cleanupBound in a cleanup, in the test process and in every process the test binary re-enters
+// alike (a *Helper test, the role stage, role-init, the session-peer stand-ins, the PID 1 helpers).
+// The exceptions bound their waits with testwait.Bounded and a margin of their own: 30 s at
+// reaperBound (the waits on PID 1's reaper, whose span is testwait.DefaultSpan), and 15 s at the
+// leak-check PID 1 helper's wait for an install, whose span is 15 s longer, so it gives up after
+// the waits on the reaper. Each hands back a bound already spent where waitBound fails t, and each
+// site names its end in its own failure. runAsPIDOne's wait for sudo has no span: its backstop,
+// 30 s before the test binary's deadline, must end after its helper's own deadline. A re-entered
+// process is given a -test.timeout that ends reentrySpan from its start, or reentryMargin before
+// its starter's own deadline where that is sooner (reentry), or helperDeadlineGap before it for
+// runAsPIDOne's helpers, so waitBound there ends before the starter's own waitBound where the
+// starter's deadline, not testwait.DefaultSpan, sets that end. A starter's wait for a child's end
+// ends no sooner than the child's own deadline, so the child's failure, its cleanups and its alarm
+// all come while the starter still waits, within reentrySpan of the child's start (reentry). A
+// child started with too little time for a wait of its own fails at that wait, on the line above,
+// which its starter prints with the rest of what it said. The re-entries whose argv the test does
+// not write wait on nothing of their own: the session peer's shim (roleShim's `worker-shim`) hands
+// its agent the end its plan carries (peerPlan.End), and mainHelpers, the controller guard's shim,
+// agent and eval kernel, which TestMain runs with no testing.T, live until their parent's pipe
+// ends (untilStdinEnds), with two minutes as a cap on what a failed run leaves behind, never a wait
+// a case reads. The role stage and its agents wait to the Deadline their plan carries (stagePlan):
+// the case's waitBound, read once in the case, which ends before the stage's own.
 //
 // Not hang guards, so not bounded by it: a span that is part of a case's claim, or an answer a
 // re-entered process prints and then goes on from. These are the race cases' two-minute search
@@ -364,17 +363,18 @@ func newGatedProc(t *testing.T, pids ...int) *gatedProc {
 // live measurement's bounds (memoryguard_live_test.go's controllerLive…Bound), each a part of that
 // measurement's verdict, run only where a person or a measurement Job asks for it.
 // removeWhileFilling's writer is no span at all: it runs until the removal answers, and only the
-// wait for that answer is bounded, by beforeDeadline.
-func beforeDeadline(t *testing.T) time.Duration {
+// wait for that answer is bounded, by waitBound.
+func waitBound(t *testing.T) time.Duration {
 	t.Helper()
 	return testwait.Remaining(t)
 }
 
-// cleanupBeforeDeadline is beforeDeadline for a wait in a cleanup: it ends 10 s before the test
-// binary's deadline, so a cleanup that runs after its row gave up at beforeDeadline still has 20 s
-// to see its own wait out before the binary's alarm.
-func cleanupBeforeDeadline(t *testing.T) time.Duration {
-	return testwait.Bounded(t, 1<<60, 10*time.Second)
+// cleanupBound is waitBound for a wait in a cleanup (testwait.Bounded): testwait.DefaultSpan, or
+// what is left of the test binary's deadline less 10 s where that is sooner. A cleanup that runs
+// after its row gave up at waitBound thus has a span of its own, and where the deadline less 30 s
+// ended waitBound the cleanup still has 20 s to see its own wait out before the binary's alarm.
+func cleanupBound(t *testing.T) time.Duration {
+	return testwait.Bounded(t, testwait.DefaultSpan, 10*time.Second)
 }
 
 // through lets one of the sweep's holder reads past both gates and answers once it has read every
@@ -391,14 +391,14 @@ func (g *gatedProc) through(t *testing.T, which string) {
 			}
 			opened <- err
 		}()
-		bound := beforeDeadline(t)
+		bound := waitBound(t)
 		select {
 		case err := <-opened:
 			if err != nil {
 				t.Fatal(err)
 			}
 		case <-time.After(bound):
-			t.Fatalf("the sweep's %s holder read never reached %s in %s, to 30 s before the test binary's deadline", which, gate, bound.Round(time.Second))
+			t.Fatalf("the sweep's %s holder read never reached %s in %s", which, gate, bound.Round(time.Second))
 		}
 		g.renew(t, gate)
 	}
@@ -472,14 +472,14 @@ func requireRemoved(t *testing.T, log *lockedBuffer, path string) {
 }
 
 // awaitPass fails the row unless the pass running in a goroutine of its own has returned before
-// beforeDeadline runs out, with the sweep's own log for what it was doing.
+// waitBound runs out, with the sweep's own log for what it was doing.
 func awaitPass(t *testing.T, done <-chan struct{}, log *lockedBuffer) {
 	t.Helper()
-	bound := beforeDeadline(t)
+	bound := waitBound(t)
 	select {
 	case <-done:
 	case <-time.After(bound):
-		t.Fatalf("the pass did not return in %s, to 30 s before the test binary's deadline; its log:\n%s", bound.Round(time.Second), log.String())
+		t.Fatalf("the pass did not return in %s; its log:\n%s", bound.Round(time.Second), log.String())
 	}
 }
 
@@ -600,7 +600,7 @@ func roleNamespaceHolder(t *testing.T, dir, lock string) int {
 		_ = process.status.Close()
 	})
 	var holder int
-	testwait.WithinPolling(t, beforeDeadline(t), testwait.Poll, "the role's shim to open "+lock, func() bool {
+	testwait.WithinPolling(t, waitBound(t), testwait.Poll, "the role's shim to open "+lock, func() bool {
 		if !strings.Contains(out.String(), "holding") {
 			return false
 		}
@@ -797,8 +797,8 @@ func TestTheFirstPassRunsBeforeTheFirstRoleStarts(t *testing.T) {
 			if path != lock {
 				t.Fatalf("the pass held at the removal of %s, not of %s; the launcher's log:\n%s", path, lock, f.stderr.String())
 			}
-		case <-time.After(beforeDeadline(t)):
-			t.Fatalf("the launcher's pass never reached the removal of %s before 30 s ahead of the test binary's deadline; its log:\n%s", lock, f.stderr.String())
+		case <-time.After(waitBound(t)):
+			t.Fatalf("the launcher's pass never reached the removal of %s before its testwait bound expired; its log:\n%s", lock, f.stderr.String())
 		}
 		answersNothingFor(t, conn, 300*time.Millisecond)
 		if swept(lock) {
@@ -958,8 +958,8 @@ func TestTheSweepStopsWithTheContainerContextBeforeRunReturns(t *testing.T) {
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(beforeDeadline(t)):
-			t.Fatalf("the sweep's ticker outlived the container's context to 30 s before the test binary's deadline; its log:\n%s", log.String())
+		case <-time.After(waitBound(t)):
+			t.Fatalf("the sweep's ticker outlived the container's context, and had not returned before its testwait bound expired; its log:\n%s", log.String())
 		}
 	})
 
@@ -979,15 +979,15 @@ func TestTheSweepStopsWithTheContainerContextBeforeRunReturns(t *testing.T) {
 		t.Cleanup(func() { gitLockServed = previous })
 		f := newFleet(t, 2*time.Second, "tester")
 		running := c.lock("refs/heads/running.lock", "stale", time.Hour)
-		testwait.WithinPolling(t, beforeDeadline(t), testwait.Poll, "the sweep's clock to remove "+running, func() bool { return swept(running) })
+		testwait.WithinPolling(t, waitBound(t), testwait.Poll, "the sweep's clock to remove "+running, func() bool { return swept(running) })
 
 		f.cancel()
 		select {
 		case err := <-f.result:
 			// Put it back: newFleet's own cleanup waits for this same send.
 			f.result <- err
-		case <-time.After(beforeDeadline(t)):
-			t.Fatalf("Run did not return after its context ended, to 30 s before the test binary's deadline; the launcher's log:\n%s", f.stderr.String())
+		case <-time.After(waitBound(t)):
+			t.Fatalf("Run did not return after its context ended, before its testwait bound expired; the launcher's log:\n%s", f.stderr.String())
 		}
 		var ticker <-chan struct{}
 		select {
@@ -1059,7 +1059,7 @@ func TestTheSweepStopsWithTheContainerContextBeforeRunReturns(t *testing.T) {
 			if path != running {
 				t.Fatalf("the sweep's clock held at the removal of %s, not of %s; the launcher's log:\n%s", path, running, f.stderr.String())
 			}
-		case <-time.After(beforeDeadline(t)):
+		case <-time.After(waitBound(t)):
 			t.Fatalf("the sweep's clock never reached the removal of %s; the launcher's log:\n%s", running, f.stderr.String())
 		}
 
@@ -1074,7 +1074,7 @@ func TestTheSweepStopsWithTheContainerContextBeforeRunReturns(t *testing.T) {
 		}()
 		f.cancel()
 		conn := f.role("tester")
-		if err := conn.conn.SetReadDeadline(time.Now().Add(beforeDeadline(t))); err != nil {
+		if err := conn.conn.SetReadDeadline(time.Now().Add(waitBound(t))); err != nil {
 			t.Fatal(err)
 		}
 		for {
@@ -1098,7 +1098,7 @@ func TestTheSweepStopsWithTheContainerContextBeforeRunReturns(t *testing.T) {
 			if !taken {
 				t.Fatalf("Run returned before the pass of its sweep it was ended inside had taken its lock: it did not wait for its sweep; the launcher's log:\n%s", f.stderr.String())
 			}
-		case <-time.After(beforeDeadline(t)):
+		case <-time.After(waitBound(t)):
 			t.Fatalf("Run did not return after its context ended and its sweep's pass was let go; the launcher's log:\n%s", f.stderr.String())
 		}
 		if !swept(running) {
@@ -1128,7 +1128,7 @@ func TestTheSweepRunsAgainOnItsClockForTheLifeOfThePod(t *testing.T) {
 	s.interval = 20 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	done := s.serve(ctx)
-	t.Cleanup(func() { cancel(); <-done })
+	t.Cleanup(func() { cancel(); testwait.Receive(t, "the sweep's ticker to return", done) })
 	// Each of these is planted after the pass before it has run, so each goes on a clock pass of
 	// its own, and the last two are passes the sweep ran with nothing but its ticker to run them.
 	// The wait is for the line and not for the file: the pass removes the lock and writes its
@@ -1137,7 +1137,7 @@ func TestTheSweepRunsAgainOnItsClockForTheLifeOfThePod(t *testing.T) {
 	for _, name := range []string{"index.lock", "refs/heads/one.lock", "refs/heads/two.lock"} {
 		path := c.lock(name, "stale", time.Hour)
 		line := "removed the git lock " + strconv.Quote(path) + ","
-		testwait.WithinPolling(t, beforeDeadline(t), testwait.Poll, "the clock pass that removes "+path, func() bool {
+		testwait.WithinPolling(t, waitBound(t), testwait.Poll, "the clock pass that removes "+path, func() bool {
 			return strings.Contains(log.String(), line)
 		})
 		if !swept(path) {
@@ -1293,11 +1293,10 @@ func TestAClockPassKeepsALockAProcessHoldsOpen(t *testing.T) {
 		// An hour's recheck this pass must never reach: a lock the first read found a holder
 		// for is decided there and never read again. A lock that reached the second read would
 		// hold the pass for that hour, which fails the row at the hang guard awaitPass waits
-		// under only when that guard ends inside the hour: when the binary's -timeout is under
-		// about an hour, as CI's 30 minutes is. Under a longer -timeout, or none, such a pass
-		// returns after the hour with the same keep line, and the row passes it. A row that gave
-		// the sweep its usual millisecond would read the same keep line whichever of the two
-		// reads wrote it, under any -timeout.
+		// under (waitBound): that guard ends inside the hour under any -timeout, as
+		// testwait.DefaultSpan is shorter than an hour. A row that gave the sweep its usual
+		// millisecond would read the same keep line whichever of the two reads wrote it, under
+		// any -timeout.
 		s.recheck = time.Hour
 		// The pass runs under a context of its own, which the row's end cancels before it waits for
 		// the pass, as startPass's cleanup waits: a row that fails while the pass still runs, in its
@@ -1310,7 +1309,7 @@ func TestAClockPassKeepsALockAProcessHoldsOpen(t *testing.T) {
 			cancel()
 			select {
 			case <-done:
-			case <-time.After(cleanupBeforeDeadline(t)):
+			case <-time.After(cleanupBound(t)):
 				t.Errorf("the sweep's pass did not return after the row cancelled it, by the teardown's bound")
 			}
 		})
@@ -1387,9 +1386,9 @@ func TestAClockPassKeepsALockAProcessHoldsOpen(t *testing.T) {
 // through the container's own /proc, so a lock a role is writing is kept whatever namespace its
 // writer is in. A comparison by the path the descriptor's link prints would be a comparison of
 // two different mount namespaces' names for one file.
+//
+//nolint:paralleltest // it writes the package variable roleHome (roleNamespaceHolder), which parallel tests read.
 func TestAClockPassKeepsALockAGitOfARoleNamespaceHoldsOpen(t *testing.T) {
-	// Not parallel: it writes the package variable roleHome (roleNamespaceHolder), which parallel
-	// tests read.
 	requireRoleNamespaces(t)
 	scratch := namespaceScratch(t, "")
 	c := newLockCloneUnder(t, filepath.Join(scratch, "issue"))
@@ -1659,10 +1658,27 @@ func TestAClockPassRemovesALockWhileAnotherGitRunsInTheContainer(t *testing.T) {
 		_ = git.Wait()
 	})
 	// What the walk reads that process as, so a row whose git had already exited would fail here
-	// rather than pass for the wrong reason.
-	comm, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(git.Process.Pid), "comm"))
-	if err != nil || strings.TrimSpace(string(comm)) != "git" {
+	// rather than pass for the wrong reason. Start can return as soon as the exec has closed the
+	// child's close-on-exec files, and Linux names the process after the file it runs only later in
+	// that exec, so the row waits for the name. Its exit is read from its stat, as the walk reads it
+	// (liveTask): a git that has exited and that nothing has waited on is a zombie whose comm still
+	// reads git.
+	pid := git.Process.Pid
+	var comm []byte
+	var state string
+	var listed, exited bool
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
+		comm, err = os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "comm"))
+		state, _, _, listed = statStateParentAndGroup("/proc", pid)
+		exited = listed && liveTask("/proc", pid, state) == 0
+		return exited || (err == nil && strings.TrimSpace(string(comm)) == "git")
+	}) {
 		t.Fatalf("the row's own git reads its comm as %q (%v)", comm, err)
+	}
+	if exited {
+		_ = git.Wait()
+		t.Fatalf("the row's own git exited before the pass (%v): its stat reads state %q, its comm %q",
+			git.ProcessState, state, comm)
 	}
 	log := &lockedBuffer{}
 	s := c.sweep(log, procRoot(t, git.Process.Pid, os.Getpid()))
@@ -1719,7 +1735,7 @@ func TestTheSweepLeavesAnotherWorkspacesWorktreeEntryAlone(t *testing.T) {
 		mine := c.lock("packed-refs.lock", "ours", time.Hour)
 		t.Chdir(c.dir)
 		log := &lockedBuffer{}
-		s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{})
+		s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
 		s.proc = procRoot(t, os.Getpid())
 		s.recheck = time.Millisecond
 		s.pass(context.Background(), false)
@@ -1781,7 +1797,7 @@ func TestTheSweepLeavesAnotherWorkspacesWorktreeEntryAlone(t *testing.T) {
 			mine := d.lock("index.lock", "ours", time.Hour)
 			t.Chdir(d.dir)
 			log := &lockedBuffer{}
-			s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{})
+			s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
 			s.proc = procRoot(t, os.Getpid())
 			s.pass(context.Background(), true)
 			// The sibling directory first: a reverted derivation empties it, and that is the
@@ -1795,7 +1811,7 @@ func TestTheSweepLeavesAnotherWorkspacesWorktreeEntryAlone(t *testing.T) {
 			mine := d.lock("index.lock", "ours", time.Hour)
 			t.Chdir(t.TempDir())
 			log := &lockedBuffer{}
-			s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{})
+			s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
 			s.proc = procRoot(t, os.Getpid())
 			s.learn(context.Background(), d.dir)
 			untouched(t, d, log)
@@ -1955,7 +1971,7 @@ func TestTheSweepSkipsAWorktreeEntryWhoseGitdirIsNoFileGitWrote(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{})
+				s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
 				s.proc, s.recheck = proc, time.Millisecond
 				s.pass(context.Background(), false)
 			}()
@@ -2164,7 +2180,7 @@ func TestTheSweepNamesThisWorkspacesUnreadableWorktreeEntryOnceAndSweepsTheRest(
 			c := newLockClone(t)
 			t.Chdir(c.dir)
 			log := &lockedBuffer{}
-			s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{})
+			s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
 			if s.ws.Dir == "" {
 				t.Fatalf("the launcher derived no workspace from a sound clone; its log:\n%s", log.String())
 			}
@@ -2227,7 +2243,7 @@ func TestTheDerivationNamesThisWorkspacesUnreadableWorktreeEntry(t *testing.T) {
 				entry := c.worktreeLock("index.lock", "ours", time.Hour)
 				t.Chdir(c.dir)
 				log := &lockedBuffer{}
-				s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{})
+				s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
 				requireLine(t, log, fmt.Sprintf("launcher: the git lock sweep works the workspace %q, which is the launcher's own working directory, and its clone %q", c.dir, c.clone))
 				if s.ws.Dir != c.dir {
 					t.Fatalf("a launcher whose own worktree entry is unreadable gave its sweep the workspace %q, want %q; log:\n%s", s.ws.Dir, c.dir, log.String())
@@ -2255,7 +2271,7 @@ func TestTheDerivationNamesThisWorkspacesUnreadableWorktreeEntry(t *testing.T) {
 				stale := c.lock("refs/heads/main.lock", "stale", time.Hour)
 				t.Chdir(t.TempDir())
 				log := &lockedBuffer{}
-				s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{})
+				s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
 				s.proc = procRoot(t, os.Getpid())
 				s.learn(context.Background(), c.dir)
 				requireLine(t, log, fmt.Sprintf("launcher: the git lock sweep works the workspace %q, which the first role start named, and its clone %q", c.dir, c.clone))
@@ -2266,6 +2282,57 @@ func TestTheDerivationNamesThisWorkspacesUnreadableWorktreeEntry(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// A launcher told its workspace (Config.Workspace, --workspace), as a pod that mounts a virtual
+// workspace tells it while its container works in /legion, sweeps that workspace's clone, not its
+// working directory's. The control is the same launcher told nothing: its working directory, which
+// is no workspace, gives it none, and it waits for the first role start.
+func TestTheSweepWorksTheWorkspaceItIsToldOverItsWorkingDirectory(t *testing.T) {
+	// Not parallel: it changes the whole process's working directory.
+	c := newLockClone(t)
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	log := &lockedBuffer{}
+	s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, c.dir)
+	requireLine(t, log, fmt.Sprintf("launcher: the git lock sweep works the workspace %q, which --workspace names, and its clone %q", c.dir, c.clone))
+	if s.ws.Dir != c.dir || s.ws.Clone != c.clone {
+		t.Fatalf("a launcher told the workspace %s in the working directory %s sweeps %+v; log:\n%s", c.dir, cwd, s.ws, log.String())
+	}
+
+	control := &lockedBuffer{}
+	untold := newGitLockSweep((&roleLog{stdout: control, stderr: control}).linef, procgroup.NoReaper, RoleCover{}, "")
+	if untold.ws.Dir != "" || !strings.Contains(control.String(), fmt.Sprintf("the git lock sweep's working directory %q is no jj workspace it can sweep", cwd)) {
+		t.Fatalf("the control, a launcher told no workspace in the working directory %s, sweeps %+v; log:\n%s", cwd, untold.ws, control.String())
+	}
+}
+
+// A launcher told the virtual workspace of a pod that got a checkout in its place, which
+// workspace-init left a symbolic link to that checkout (workspace.ProvisionVirtual), sweeps the
+// checkout's clone: it follows that one link to that one checkout. The control is the same virtual
+// workspace linked to a path that itself reaches the checkout: the derivation refuses it as a link,
+// and the sweep waits for the first role start.
+func TestTheSweepWorksAFallbackPodsCheckoutThroughItsWorkspaceLink(t *testing.T) {
+	// Not parallel: it writes the package variables virtualRoot and virtualStateDir.
+	c := newLockClone(t)
+	useVirtualPaths(t, filepath.Join(t.TempDir(), "vws", "workspaces"), c.root)
+	link := linkFallback(t, c.dir, c.dir)
+	log := &lockedBuffer{}
+	s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, link)
+	if s.ws.Dir != c.dir || s.ws.Clone != c.clone {
+		t.Fatalf("a launcher told the fallback's link %s sweeps %+v, want the checkout %s and its clone %s; log:\n%s", link, s.ws, c.dir, c.clone, log.String())
+	}
+
+	elsewhere := filepath.Join(t.TempDir(), "elsewhere")
+	if err := os.Symlink(c.dir, elsewhere); err != nil {
+		t.Fatal(err)
+	}
+	linkFallback(t, c.dir, elsewhere)
+	control := &lockedBuffer{}
+	refused := newGitLockSweep((&roleLog{stdout: control, stderr: control}).linef, procgroup.NoReaper, RoleCover{}, link)
+	if refused.ws.Dir != "" || !strings.Contains(control.String(), link+" is a symlink") {
+		t.Fatalf("the control, %s linked to %s, sweeps %+v; log:\n%s", link, elsewhere, refused.ws, control.String())
 	}
 }
 
@@ -2386,11 +2453,11 @@ func (c *lockClone) breakPointer(t *testing.T, plant func(*testing.T, *lockClone
 	return plant(t, c, pointer)
 }
 
-// withinBound runs fn in a goroutine of its own and fails the row unless it returns before the
-// test binary's deadline (testwait.Receive), the only bound on the wait, or if a read of
-// /dev/zero, or of watched past a mebibyte, had to be ended (endRunawayReads). unstick runs once
-// as the row ends and lets go one read it can; a second read can then wait on until the binary
-// ends. fn calls nothing that fails the row.
+// withinBound runs fn in a goroutine of its own and fails the row unless it returns before
+// testwait.Receive gives up, the only bound on the wait, or if a read of /dev/zero, or of watched
+// past a mebibyte, had to be ended (endRunawayReads). unstick runs once as the row ends and lets go
+// one read it can; a second read can then wait on until the binary ends. fn calls nothing that
+// fails the row.
 func withinBound(t *testing.T, log *lockedBuffer, watched string, unstick func(), fn func()) {
 	t.Helper()
 	stop := make(chan struct{})
@@ -2434,7 +2501,7 @@ func TestTheDerivationRefusesAPointerThatNamesNoEntryItCanRead(t *testing.T) {
 			proc := procRoot(t, os.Getpid())
 			var s *gitLockSweep
 			withinBound(t, log, filepath.Join(c.dir, ".git"), unstick, func() {
-				s = newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{})
+				s = newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
 				s.proc, s.recheck = proc, time.Millisecond
 				s.learn(context.Background(), c.dir)
 			})
@@ -2465,7 +2532,7 @@ func TestTheSweepNamesAPointerThatNamesNoEntryOnceAndSweepsTheGitDirectory(t *te
 			c := newLockClone(t)
 			t.Chdir(c.dir)
 			log := &lockedBuffer{}
-			s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{})
+			s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
 			if s.ws.Dir == "" {
 				t.Fatalf("the launcher derived no workspace from a sound clone; its log:\n%s", log.String())
 			}
@@ -2504,7 +2571,7 @@ func TestTheSweepKeepsTheLocksOfTheEntryItsPointerNamesWhenNoEntryIsItsOwn(t *te
 	c := newLockClone(t)
 	t.Chdir(c.dir)
 	log := &lockedBuffer{}
-	s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{})
+	s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
 	if s.ws.Dir == "" {
 		t.Fatalf("the launcher derived no workspace from a sound clone; its log:\n%s", log.String())
 	}
@@ -2572,7 +2639,7 @@ func TestTheSweepReadsNoPointerWhileThisWorkspacesEntryIsSound(t *testing.T) {
 			entry := c.worktreeLock("index.lock", "ours", time.Hour)
 			t.Chdir(c.dir)
 			log := &lockedBuffer{}
-			s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{})
+			s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
 			s.proc, s.recheck = procRoot(t, os.Getpid()), time.Millisecond
 			s.pass(context.Background(), true)
 			requireRemoved(t, log, entry)
@@ -2609,7 +2676,7 @@ func TestTheSweepReadsNoPointerWhileThisWorkspacesEntryIsSound(t *testing.T) {
 			proc := procRoot(t, os.Getpid())
 			var s *gitLockSweep
 			withinBound(t, log, filepath.Join(c.dir, ".git"), unstick, func() {
-				s = newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{})
+				s = newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
 				s.proc, s.recheck = proc, time.Millisecond
 				s.pass(context.Background(), false)
 			})
@@ -2788,7 +2855,7 @@ func TestTheDerivationRefusesACloneThatIsASymlinkBeforeTheSweepStarts(t *testing
 	planted := filepath.Join(elsewhere, ".git", "refs", "heads", "main.lock")
 	t.Chdir(c.dir)
 	log := &lockedBuffer{}
-	s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{})
+	s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
 	refusal := fmt.Sprintf("launcher: the git lock sweep's working directory %q is no jj workspace it can sweep (%q); it takes its workspace from the first role start",
 		c.dir, fmt.Sprintf("refusing workspace operation in %s: %s is a symlink, and no directory of the workspace layout below the state directory is one", c.dir, c.clone))
 	requireLine(t, log, refusal)

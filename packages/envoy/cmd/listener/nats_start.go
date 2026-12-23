@@ -30,22 +30,8 @@ import (
 // listener inside it: one whose startup and liveness probes read /livez restarts none.
 const listenerCredentialWait = 180 * time.Second
 
-// natsStart is the listener's start on NATS as its probe routes report it: its connects, the main
-// client's (Phase 5, connectListener's tries of connectListenerBus), an owning client's or, on an
-// edge listener, the client bus.Connect returns, then the delivery lease's own connection
-// (openDeliveryLease), the session-consumer connection's (startSessionDelivery), an edge
-// listener's relay sockets' and the role lane's (startRoleLane), each on a connection of its own
-// and each tried again by the start rule (start_rule.go) but for a refusal of the credential that
-// outlasts wait, which ends the start. wait is the credential wait of the whole start, counted
-// from began, the first connect's first try (options), and refusal the last refusal of the
-// credential a connect is waiting out: nil before the first refusal and from the moment that
-// connect gets in (admitted), whatever the step it belongs to does after. clock is the clock the
-// start counts its bound by, and on which an edge listener's read of the stream arms its deadline
-// (edgeStreamPresent), and extra the options each of its connects takes after its wait:
-// clock.Real and none in main's start (newNATSStart). A test of the start gives it a
-// clocktest.Fake and the environment its nkey seed is in (heldStart), and hands the same fake to
-// each connect (bus.WithStartClock), so it reads and moves past each wait the start asks for, and
-// the read's deadline.
+// natsStart shares one credential-wait budget across the listener's connections. A test can
+// put the retry and stream-read deadlines on the same clock without waiting on wall time.
 type natsStart struct {
 	wait    time.Duration
 	once    sync.Once

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -60,13 +59,7 @@ func (j runJob) checkRunID() int64 {
 
 func collectUntouched(ctx context.Context, c *apiClient, o options, r *untouchedRecord) error {
 	r.Repo, r.Run, r.Self, r.Staging = o.repo, o.run, o.self, o.staging
-	// Under `bazel run` the working directory is the binary's runfiles, and the checkout is
-	// BUILD_WORKSPACE_DIRECTORY.
-	dir := os.Getenv("BUILD_WORKSPACE_DIRECTORY")
-	if dir == "" {
-		dir = "."
-	}
-	change, err := diffChange(dir, o.base, o.head)
+	change, err := diffChange(checkoutDir(), o.base, o.head)
 	if err != nil {
 		return err
 	}
@@ -172,12 +165,12 @@ func checkUntouched(r *untouchedRecord, _ options) result {
 			names[name] = true
 		}
 		return names, nil
-	}, func(name string) ([]byte, error) {
+	}, func(name string) (mergebot.FailedTargetEvidence, error) {
 		b, ok := r.FailedTargets[strings.TrimPrefix(name, mergebot.FailedTargetsArtifactPrefix)]
 		if !ok {
-			return nil, fmt.Errorf("the run lists the artifact %s, and its failed-target file was not read", name)
+			return mergebot.FailedTargetEvidence{}, fmt.Errorf("the run lists the artifact %s, and its failed-target file was not read", name)
 		}
-		return b, nil
+		return mergebot.DecodeFailedTargets(b), nil
 	})
 	if err != nil {
 		out.unread("%v", err)
@@ -188,14 +181,17 @@ func checkUntouched(r *untouchedRecord, _ options) result {
 	verdict, _ := cause.Verdict()
 	for _, job := range failures.Jobs {
 		explained := "explained by its failed-target file"
-		if job.TargetsFile == nil {
+		if !job.Evidence.Present() {
 			explained = "not explained: it failed outside its verdict step, or uploaded no failed-target file"
 		}
 		out.summary = append(out.summary, fmt.Sprintf("failed job %s: %s", job.Name, explained))
 	}
 	for _, t := range cause.Targets {
 		reached := "the group's change does not reach it"
-		if len(t.Members) > 0 {
+		switch {
+		case t.Unknown != "":
+			reached = "it names no member: it failed to build " + t.Unknown
+		case len(t.Members) > 0:
 			reached = "the group's change reaches it"
 		}
 		out.summary = append(out.summary, fmt.Sprintf("failed target %s (%s): %s", t.Label, t.Status, reached))

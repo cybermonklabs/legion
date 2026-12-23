@@ -4,6 +4,7 @@
 import { afterAll, afterEach, beforeEach, expect, jest } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { themeTokenDeclarations } from "@legion/design/checks/built-css-tokens";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { configure, getConfig } from "@testing-library/react";
 // happy-dom has no IndexedDB; the store of a document's unsent edits (`@legion/proof-editor`'s
@@ -26,7 +27,8 @@ import { resetOpenedHits } from "../features/search/opened-hits";
 import { resetQuotes } from "../features/threads/quote-reply";
 import { resetWriteStorage } from "../features/writes/write-storage";
 import { type Writes, watchWriteStores } from "../features/writes/write-store";
-import { themeTokenDeclarations } from "../theme/built-css-tokens";
+import { resetFirstLoads } from "../lib/first-load";
+import { resetReadObservation } from "../lib/read-observation";
 import {
   failOnActMessages,
   installActMessageRecorder,
@@ -50,9 +52,7 @@ expect.extend(reportableJestDomMatchers());
 // `jest.useFakeTimers()` takes the real-clock path and polls timers the test is holding still:
 // a wait whose node is already there passes by its first synchronous check, and a wait that
 // needs the clock to move can never end. That is what dispatch://INFRA-983 measured on a 2-core
-// pod, where four of its files fail 16 tests without this line; on the pod this line was written
-// in, nothing discriminates it, so `testing-library-fake-timers.test.tsx` holds it in place by
-// asserting the global rather than by timing a wait, and says so.
+// pod, where four of its files fail 16 tests without this line.
 (globalThis as unknown as { jest: typeof jest }).jest = jest;
 
 // Two budgets, because a 2-core pod with its cores busy is slower than either default and a suite
@@ -299,6 +299,11 @@ afterEach(resetWhereThePageLeftIt);
 // which a thread's id names. Rows draw their threads under the same ids, so a quote one row handed
 // to a box that never mounted would land in the next row's box of that name.
 afterEach(resetQuotes);
+// What the page received (`read-observation.ts`) and its first loads (`first-load.ts`) are kept at
+// module level: a row that counts reads in a window would count another row's, a press one row
+// made would start the next row's load, and a load one row left open would send into the next.
+afterEach(resetFirstLoads);
+afterEach(resetReadObservation);
 // Each text a row reads is kept in one module-level cache (`row-references.ts`), and so is the id of
 // each list of keys it was read against. A rerun of the file keeps both with the module: a row that
 // counts the readings it makes found its texts read by the run before and counted fewer reads than

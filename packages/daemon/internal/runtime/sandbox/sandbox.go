@@ -1,7 +1,7 @@
 // Package sandbox runs each issue in one Agent Sandbox (agents.x-k8s.io/v1beta1 Sandbox,
 // kubernetes-sigs/agent-sandbox v1.0.3). Its pod's one container, `roles`, runs one launcher that
-// serves every role of the issue (Legion's six workflow roles, then each role the deployment
-// defines), each role's generation in namespaces of its own (`legion launcher
+// serves every role of the issue (Legion's six workflow roles, then each slot of an agent of the
+// issue's plan), each role's generation in namespaces of its own (`legion launcher
 // role-init`), and the roles share the issue's workspace and network. The project controller
 // (`controller: daemon`) runs in a Sandbox of its own whose pod has the controller's launcher
 // alone. The two are the runtime's two kinds of pod (podKind): one supervision path runs both, and
@@ -36,6 +36,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -66,6 +67,7 @@ import (
 )
 
 var _ runtime.Runtime = (*Runtime)(nil)
+var _ runtime.RepositoryCacheSweeper = (*Runtime)(nil)
 
 // apiTimeout bounds one call the runtime makes: each request of its requests' Kubernetes client,
 // from the moment the client's rate limiter lets it go (requestConfig), and any call its clients do
@@ -79,6 +81,16 @@ const recheckInterval = 500 * time.Millisecond
 // Runtime is the Agent Sandbox runtime. Build one with New.
 type Runtime struct {
 	namespace, project, image, storageClass string
+	// dispatchProject is Options.DispatchProject, the project the issues of project are recorded
+	// under, which the gateway-class mapping's read of the shown claims names (sandboxIssueKey).
+	dispatchProject string
+
+	retireProjectRulesConfigMap string
+	retireProjectRulesApply     bool
+	// Only one preview pass advances the cursor. Concurrent sweeps do not wait for it.
+	rulesPreviewMu    sync.Mutex
+	rulesPreviewAfter string
+
 	// probeRun tells this runtime's image probe Sandbox from every other creator's (probeName): ""
 	// for the daemon's runtime, whose probe is one per project and image, and a suffix drawn for
 	// each run by a Prober (newProber), so a probe-boot and a booting daemon never take each other's
@@ -92,15 +104,12 @@ type Runtime struct {
 	dispatchURL                    string
 	dispatch                       DispatchCredential
 	listenerBroker                 bool
-	controllerOnlyExchange         bool
 	natsURLs                       []string
 	tools                          Tools
 	pod                            Pod
-	// issueRoles are the runtime's issue roles: Legion's six (claim.Roles), then each role the
-	// deployment defines, sorted by name (issueRolesOf over Options.RoleApps.Deployed). roleApps
-	// is Options.RoleApps, whose Deployed holds the App each role of the deployment acts as. Both
-	// are set once in configureProber and only read after, and no package variable holds either:
-	// two runtimes of one process keep their own.
+	// issueRoles are the runtime's issue roles, Legion's six (claim.Roles), as a list of its own.
+	// roleApps is Options.RoleApps. Both are set once in configureProber and only read after, and
+	// no package variable holds either: two runtimes of one process keep their own.
 	issueRoles      []claim.Role
 	roleApps        appauth.RoleApps
 	roleConfigFiles map[claim.Role][]string
@@ -116,6 +125,7 @@ type Runtime struct {
 	providersSecrets        []string
 	natsUser                string
 	sessionStore            ompsessions.Store
+	captureSessionEvidence  bool
 	agentSecrets            *AgentSecrets
 	controllerSlackChannels []string
 	agent                   []string
@@ -124,6 +134,7 @@ type Runtime struct {
 	bootTimeout             time.Duration
 	registrationIntervals   int
 	busyBackoff             time.Duration
+	markRowBound            time.Duration
 	provisionBound          time.Duration
 	launchBound             time.Duration
 	terminationGrace        time.Duration
@@ -137,6 +148,7 @@ type Runtime struct {
 	conns                   runtime.Conns
 	launchers               *launchers
 	launcherAuth            launcherCredentials
+	projectReleaseHolds     func() bool
 	now                     func() time.Time
 	log                     *slog.Logger
 	// launchedMu guards slotFences and the state of each entry.
@@ -153,6 +165,12 @@ type Runtime struct {
 	// keptVolumeBound is how long a launch gives a pod with a kept volume to start where the boot
 	// timeout is shorter (startBound): keptVolumeAttachWait, which a test sets short.
 	keptVolumeBound time.Duration
+	// cacheStartBound is how long a launch's wait gives a repository cache that its pod's fill can
+	// only be waiting for to leave starting (cacheWontServe): workspace.CacheStartTimeout, which a
+	// test sets short.
+	cacheStartBound time.Duration
+	// renames is Options.RepositoryRenames.
+	renames ghrepo.Renames
 	// clock is what the runtime's polled waits run on: each await's budget and recheck (every wait
 	// of the probe, a role launcher's, a pod's end, a new pod's, a Sandbox's deletion and a
 	// repository cache's Service), the deadlines awaitRoleLauncher, ensureSandbox and
@@ -203,6 +221,22 @@ type Runtime struct {
 	// issue pod, with what the read of its workspace found (relaunch, R7 of
 	// #5285), nil for a runtime that tells nobody.
 	launchTook runtime.LaunchTook
+	// pauseStopCovers is Options.PauseStopCovers: the daemon's reading of whether a stop of a
+	// project's pause covers a pod of the issue that a launch would end for a reason of its own,
+	// live or not (relaunch, ensureSandbox, pauseStopRead), nil for a runtime that reads no pod as
+	// covered.
+	pauseStopCovers runtime.PauseStopCovers
+	// pauseStopKept is Options.PauseStopKept: the daemon's record of a launch's keep of a pod a
+	// stop of a project's pause covers over a read of every head that found work or could not be
+	// made (pauseStopRead), nil for a runtime that records nothing.
+	pauseStopKept runtime.PauseStopKept
+	// launchMarkRefused is Options.LaunchMarkRefused: the daemon's word that a launch's pod's
+	// gateway-class mark is due (relaunch, setLaunchRunning), nil for a runtime that tells nobody.
+	launchMarkRefused func(ctx context.Context, target runtime.GatewayClassTarget)
+	// launchAfterTemplate and launchBeforeRunning are Options.LaunchAfterTemplate and
+	// LaunchBeforeRunning: the live proof's holds of a launch at either side of its mark's
+	// passes, nil in production.
+	launchAfterTemplate, launchBeforeRunning func(ctx context.Context, target runtime.GatewayClassTarget)
 	// podShapes is the configuration each kind of pod is built from now in each sandbox it can
 	// run in (podShape), by kind and sandbox (podShapeKey), encoded once here (podShapes). Every
 	// input of a shape — the image, the kind's reservation, the operator's volumes and mounts, the
@@ -226,6 +260,9 @@ type Runtime struct {
 	// withGitOriginCA); "" and nil add nothing to either pod.
 	gitBaseURL string
 	gitCA      []byte
+	// originTips is Options.OriginTips, which every workspace read that lists work is weighed
+	// against (leaveOutOriginHeld); nil weighs none.
+	originTips workspace.OriginTips
 
 	// lifetime is the informers' context; a read no single caller waits for
 	// (readLauncherCredential) ends with it.
@@ -266,6 +303,14 @@ type Runtime struct {
 	// the process is let go or the claim's next launch begins (forget, forgetIf). Kept under
 	// dispatch_token_broker alone (keepDispatchToken), the one setting it is read under.
 	dispatchTokenClaims map[claim.Token]string
+	// dispatchTokenUnread is, by claim, the incarnation a reconciliation adopted whose generation no
+	// observation has yet read running (adopt, observeDispatchToken): until it is read, its claim's
+	// entry of dispatchTokenClaims is unknown. A launch's join, forget and forgetIf drop it with the
+	// rest of the claim's entries. dispatchTokensReconciled is whether a reconciliation has adopted
+	// every known claim that names a process (ReconcileOrphans). Both say whether LiveLaunches is
+	// complete (DispatchTokens' Complete), under dispatch_token_broker alone.
+	dispatchTokenUnread      map[claim.Token]string
+	dispatchTokensReconciled bool
 	// transitionLaunches counts the launches since this runtime was built whose start carried the
 	// transition token, and lastTransitionLaunch is when the latest was sent, zero before the first
 	// (launchedDispatchToken). Memory only: they count this daemon's own boot.
@@ -295,6 +340,10 @@ type Runtime struct {
 	// its record would read the same before a strand and after its unstrand; a write for another
 	// issue's name costs a read of this one an Uncertain, answered again a tick later.
 	strandedGen uint64
+	// lostCreates names each Sandbox a read by its name found after a create whose answer was lost
+	// (foundCreated), until the launch's try takes it (takeLostCreate). Written and read under mu,
+	// under the pod's launch turn.
+	lostCreates map[string]bool
 	// intendedEnds is, by pod uid, the act of the daemon's own that is about to end that pod
 	// (meanToEndPod), written before the Sandbox patch or delete that carries it out. endReadings
 	// is, by pod uid, what the daemon read about the cause of a pod's end (captureEndReading),
@@ -324,11 +373,24 @@ type Runtime struct {
 	// occupiedCaches are the cache names RepositoryCache found held by another repository's cache and
 	// has logged, so each is logged once.
 	occupiedCaches map[string]bool
+	// cacheSweepAfter is the last Sandbox attempted by a cache pass that ran out of time.
+	// The next pass starts after this name. Read and written under mu.
+	cacheSweepAfter string
 	// cacheHealth is each Ready cache's last health read (readCacheHealth), by its Sandbox's name.
 	cacheHealth map[string]cacheHealthRead
 	// cacheBearers is each cache's bearer token as its Secret last held it (writeCacheSecret), by its
 	// Sandbox's name: what the health read presents, and what an issue pod's Secret is given.
 	cacheBearers map[string]string
+	// gatewayClassBoot is the running daemon's boot id (RecordBoot / RecordWorkflowBoot), which
+	// the daemon tells the runtime once it has recorded its boot, through GatewayClassDifferences.
+	// It is the fencing counter every write of the project controller pod's gateway-class mark
+	// carries (gatewayClassSeqAnnotation), so each daemon boot writes a newer counter than any
+	// earlier boot. Zero means unset; a controller launch, and a write of the controller's mark,
+	// fails until a positive id is set.
+	gatewayClassBoot atomic.Int64
+	// marks is the REST client of the gateway-class mark's requests (Options.MarkClient, or the
+	// one New builds, markClient): each sent once, its answer returned to the writer.
+	marks rest.Interface
 }
 
 // New builds the runtime from opts, starts its Sandbox and pod informers for ctx's lifetime, and
@@ -342,6 +404,9 @@ func New(ctx context.Context, rc *rest.Config, opts Options) (*Runtime, error) {
 	c, err := clients(rc)
 	if err != nil {
 		return nil, err
+	}
+	if r.marks == nil {
+		r.marks = c.marks
 	}
 	if err := r.start(ctx, c); err != nil {
 		return nil, err
@@ -359,6 +424,8 @@ func configure(opts Options) (*Runtime, error) {
 	if err := checkSupervision(opts); err != nil {
 		return nil, err
 	}
+	r.retireProjectRulesConfigMap = opts.RetireProjectRulesConfigMap
+	r.retireProjectRulesApply = opts.RetireProjectRulesApply
 	return r, nil
 }
 
@@ -424,6 +491,8 @@ func configureProber(opts Options) (*Runtime, error) {
 		return refuse("no namespace")
 	case opts.Project == "":
 		return refuse("no project")
+	case opts.DispatchProject == "":
+		return refuse("no Dispatch project: the project the issues of project %q are recorded under", opts.Project)
 	case !strings.Contains(opts.Image, "@sha256:"):
 		return refuse("image %q is not pinned by digest (…@sha256:…)", opts.Image)
 	case opts.StorageClass == "":
@@ -437,6 +506,8 @@ func configureProber(opts Options) (*Runtime, error) {
 		return refuse("no runtime class for the pods that run in a microVM: the RuntimeClass they run under")
 	case opts.Sandbox.AnyMicroVM() && opts.Sandbox.MicroVM.DefaultMemory <= 0:
 		return refuse("no guest memory for the pods that run in a microVM: %d MiB is not a positive amount", opts.Sandbox.MicroVM.DefaultMemory)
+	case opts.Sandbox.Virtual != nil && opts.Sandbox.Virtual.DiskSize.Sign() <= 0:
+		return refuse("no disk size for the virtual workspaces' block devices: %s is not a positive quantity", opts.Sandbox.Virtual.DiskSize.String())
 	case opts.IssueVolume.Sign() <= 0:
 		return refuse("no issue volume size: %s is not a positive quantity", opts.IssueVolume.String())
 	// An issue pod's disk is the pod's own ephemeral volume, created with the pod and deleted with
@@ -447,6 +518,9 @@ func configureProber(opts Options) (*Runtime, error) {
 	// built by hand from reaching a launch at all).
 	case !opts.SessionStore.InDatabase():
 		return refuse("no session store that keeps sessions in a database (runtime.kubernetes.session_store): an issue pod's disk is deleted with the pod, so no session can live on it")
+	case opts.CaptureSessionEvidence && (opts.SessionStore.Kind != ompsessions.StorePostgres ||
+		opts.AgentSecrets == nil || opts.AgentSecrets.ExchangeAudience == ""):
+		return refuse("capture_session_evidence requires the PostgreSQL session store and a broker exchange audience")
 	case opts.BootTimeout <= 0 || opts.TerminationGrace <= 0 || opts.ProbeInterval <= 0 || opts.SlowCommandTimeout <= 0:
 		return refuse("the boot timeout, termination grace, probe interval, and slow command timeout must be positive")
 	case opts.RegistrationIntervals <= 0:
@@ -455,11 +529,9 @@ func configureProber(opts Options) (*Runtime, error) {
 		return refuse("the busy backoff %s is not positive", opts.BusyBackoff)
 	case opts.GitHubRefreshInterval < 0:
 		return refuse("the GitHub refresh interval %s is negative", opts.GitHubRefreshInterval)
-	case (opts.DispatchURL == "") != (opts.Dispatch.Bearer == "" && !opts.Dispatch.Broker):
-		return refuse("the Dispatch URL and its credential are configured together (URL %q, Dispatch.Bearer given: %t, Dispatch.Broker: %t)",
-			opts.DispatchURL, opts.Dispatch.Bearer != "", opts.Dispatch.Broker)
-	case opts.Dispatch.Bearer != "" && opts.Dispatch.Broker:
-		return refuse("Dispatch.Bearer is given beside Dispatch.Broker: a launch's Dispatch credential is the shared bearer or its role's own trade at the secrets broker, never both")
+	case (opts.DispatchURL == "") != !opts.Dispatch.Broker:
+		return refuse("the Dispatch URL and Dispatch.Broker are configured together (URL %q, Dispatch.Broker: %t): a launch's Dispatch credential is its role's own trade at the secrets broker",
+			opts.DispatchURL, opts.Dispatch.Broker)
 	case opts.Dispatch.Transition != "" && !opts.Dispatch.Broker:
 		return refuse("Dispatch.Transition is given without Dispatch.Broker: it is the shared token a launch into a pod built before the broker carries, which only Dispatch.Broker hands out")
 	case opts.Dispatch.Broker && (opts.AgentSecrets == nil || opts.AgentSecrets.ExchangeAudience == ""):
@@ -468,14 +540,6 @@ func configureProber(opts Options) (*Runtime, error) {
 		return refuse("ListenerBroker is set but AgentSecrets names no exchange audience: with no Envoy bearer a role reaches the listener only by trading its pod's exchange identity, which no pod carries without one")
 	case opts.ListenerBroker && slices.Contains(opts.LaunchSecrets, envoyTokenKey):
 		return refuse("ListenerBroker is set but LaunchSecrets names %s: a daemon that holds no Envoy bearer hands no launch one", envoyTokenKey)
-	case opts.ControllerOnlyExchange && (opts.AgentSecrets == nil || opts.AgentSecrets.ExchangeAudience == ""):
-		return refuse("ControllerOnlyExchange is set but AgentSecrets names no exchange audience: the setting gives that audience's identity to the controller's pod alone and names none of its own")
-	case opts.ControllerOnlyExchange && opts.Dispatch.Broker:
-		return refuse("ControllerOnlyExchange is set beside Dispatch.Broker: under the broker every pod carries the exchange identity and every role trades it already")
-	case opts.ControllerOnlyExchange && opts.Dispatch.Bearer == "":
-		return refuse("ControllerOnlyExchange is set with no Dispatch.Bearer: under the setting every launch but the controller's carries the shared bearer")
-	case opts.ControllerOnlyExchange && opts.ListenerBroker:
-		return refuse("ControllerOnlyExchange is set beside ListenerBroker: with no Envoy bearer every role reaches the listener by trading its pod's exchange identity, which no issue pod carries under the setting")
 	case poolSet:
 		return refuse("scheduling node selector sets %s=%q: Legion's pods share the cluster's general nodes, and the retired Legion pool's label would set them apart on nodes of their own",
 			poolKey, pool)
@@ -526,9 +590,9 @@ func configureProber(opts Options) (*Runtime, error) {
 			return refuse("agent secrets: the exchange audience is the Workload Identity pool's, %q, which the metadata endpoint's token holds; the cluster projects one volume per audience", workloadPool)
 		}
 	}
-	issueRoles := issueRolesOf(opts.RoleApps.Deployed)
+	issueRoles := slices.Clone(claim.Roles)
 	if err := CheckPod(opts.Pod, issueRoles, opts.ProviderKeys, opts.Tools, opts.LaunchSecrets, opts.ProvidersSecrets, opts.SessionStore,
-		exchangeOf(opts.AgentSecrets, opts.Dispatch.Broker, opts.ControllerOnlyExchange)); err != nil {
+		exchangeOf(opts.AgentSecrets, opts.Dispatch.Broker)); err != nil {
 		return refuse("%v", err)
 	}
 	for _, name := range opts.ProvidersSecrets {
@@ -564,31 +628,34 @@ func configureProber(opts Options) (*Runtime, error) {
 		earlierMemoryGuard = &earlier
 	}
 	r := &Runtime{
-		namespace: opts.Namespace, project: opts.Project, image: opts.Image, storageClass: opts.StorageClass,
+		namespace: opts.Namespace, project: opts.Project, dispatchProject: opts.DispatchProject, image: opts.Image, storageClass: opts.StorageClass,
 		volumeSize: opts.IssueVolume, scheduling: opts.Scheduling, sandboxConfig: opts.Sandbox, resources: opts.Resources,
 		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
-		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, controllerOnlyExchange: opts.ControllerOnlyExchange, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
+		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
 		pod: opts.Pod, issueRoles: issueRoles, roleApps: opts.RoleApps,
 		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
 		providerKeys: opts.ProviderKeys, providersSecrets: slices.Sorted(slices.Values(opts.ProvidersSecrets)), natsUser: opts.NATSUser,
-		sessionStore: opts.SessionStore, controllerSlackChannels: slices.Clone(opts.ControllerSlackChannels),
-		bootTimeout: opts.BootTimeout, keptVolumeBound: keptVolumeAttachWait, clock: clock.Real(), helloBindBound: apiTimeout, registrationIntervals: opts.RegistrationIntervals,
-		busyBackoff: opts.BusyBackoff, provisionBound: provisionBound, terminationGrace: opts.TerminationGrace, gitHubRefresh: cmp.Or(opts.GitHubRefreshInterval, gitHubRefreshInterval),
+		sessionStore: opts.SessionStore, captureSessionEvidence: opts.CaptureSessionEvidence, controllerSlackChannels: slices.Clone(opts.ControllerSlackChannels),
+		bootTimeout: opts.BootTimeout, keptVolumeBound: keptVolumeAttachWait, cacheStartBound: workspace.CacheStartTimeout, renames: opts.RepositoryRenames, clock: clock.Real(), helloBindBound: apiTimeout, registrationIntervals: opts.RegistrationIntervals,
+		busyBackoff: opts.BusyBackoff, markRowBound: markRowAttemptBound, provisionBound: provisionBound, terminationGrace: opts.TerminationGrace, gitHubRefresh: cmp.Or(opts.GitHubRefreshInterval, gitHubRefreshInterval),
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace, len(issueRoles)),
 		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup),
 		testPostgres: opts.TestPostgres, testPostgresDisk: opts.TestPostgresDisk, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
-		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook,
+		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook, pauseStopCovers: opts.PauseStopCovers, pauseStopKept: opts.PauseStopKept,
+		launchMarkRefused: opts.LaunchMarkRefused, launchAfterTemplate: opts.LaunchAfterTemplate, launchBeforeRunning: opts.LaunchBeforeRunning,
 		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
 		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, controllerCredential: opts.ControllerCredential, prepushRepositories: ghconfig.RenderPrepushRepositories(opts.PrepushRepositories),
 		gitHubDirs: opts.GitHubDirs,
-		store:      opts.Store, conns: opts.Conns, now: opts.Now, log: opts.Log,
+		store:      opts.Store, conns: opts.Conns, projectReleaseHolds: opts.ProjectReleaseHolds, now: opts.Now, log: opts.Log, marks: opts.MarkClient,
 		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
 		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},
-		slotFences:  map[slotKey]*slotFence{},
-		cacheConfig: opts.RepositoryCache, cacheRepositories: opts.CacheRepositories, paused: opts.Paused, gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),
-		cacheDial: (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
+		dispatchTokenUnread: map[claim.Token]string{},
+		slotFences:          map[slotKey]*slotFence{},
+		cacheConfig:         opts.RepositoryCache, cacheRepositories: opts.CacheRepositories, paused: opts.Paused, gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),
+		originTips: opts.OriginTips,
+		cacheDial:  (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
 	}
 	if len(r.agent) == 0 {
 		r.agent = []string{defaultAgent}
@@ -613,14 +680,6 @@ func configureProber(opts Options) (*Runtime, error) {
 	// read afterwards.
 	r.podShapes = podShapes(r)
 	return r, nil
-}
-
-// issueRolesOf are the roles of an issue pod under a deployment that defines the roles of
-// deployed: Legion's six, then each role of deployed, in the one order Legion lists an issue's
-// roles (claim.InRoleOrder), so every reader of the list and every pod built from it sees the same
-// order whatever order the map gives.
-func issueRolesOf(deployed appauth.DeploymentApps) []claim.Role {
-	return claim.InRoleOrder(slices.AppendSeq(slices.Clone(claim.Roles), maps.Keys(deployed)))
 }
 
 // checkRequirements is why requirements, what's (an issue pod's, the controller's pod's, or the
@@ -1247,6 +1306,19 @@ func (r *Runtime) sendSuspended(ctx context.Context, s *sandbox) (*sandbox, erro
 	return r.patch(ctx, s, suspendedMode)
 }
 
+// releaseHolds is the refusal of act, an act that would make a pod of the project — a Sandbox
+// created, one patched to Running, a repository cache or an image probe made, a pod replaced —
+// while the daemon's project release holds every pod (Options.ProjectReleaseHolds), and nil while
+// it holds none. Each such act asks it immediately before its first write, so a release whose mark
+// is set while a launch is on its way (provisioning, waiting out a previous pod) still stops that
+// launch short of the pod.
+func (r *Runtime) releaseHolds(act string) error {
+	if r.projectReleaseHolds == nil || !r.projectReleaseHolds() {
+		return nil
+	}
+	return fmt.Errorf("sandbox runtime: %s: %w", act, runtime.ErrProjectReleased)
+}
+
 // Release is a claim-scoped operation: it ends at most the recorded role process and forgets the
 // claim from this runtime. It never suspends or deletes an issue Sandbox, even when this runtime
 // sees no sibling role: the issue's Sandbox, Secrets, pod and that pod's disk go by the tree cleanup
@@ -1275,13 +1347,59 @@ func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 	return r.releaseControllerSandbox(ctx, k.Claim)
 }
 
-// releaseControllerSandbox deletes token's Sandbox when the store holds it as this project's
-// controller pod (podKindOf), which only the controller's claim names; its Secrets and volume go
-// with it through their owner references. Any other Sandbox, an issue's above all, is left as it
-// is, and the decision costs no API read and takes no turn. One the store does not hold is the
-// orphan sweep's once the claim has retired. The delete runs under the pod's launch turn and is
-// fenced to the Sandbox the store showed (deleteFenced): a relaunch of the controller that holds the
-// turn meanwhile writes the Sandbox (recordAddresses), so the delete conflicts and leaves the
+// ReleaseProjectController is Release of the controller's claim token for a project release,
+// which records the controller's Sandbox deleted once this answers nil: the controller's process
+// is already stopped, its claim stored suspended, so there is no locator to suspend, and the delete
+// refuses a Sandbox written since it was decided (deleteFencedOrRefuse) where Release keeps it for
+// the orphan sweep, which the release holds until the daemon's next boot. Under the pod's launch
+// turn it reads the Sandbox from the API server rather than the informer's store, as
+// DeleteProjectSandbox does, because the fence is the object's resourceVersion: a write that
+// ended before the release's delete, whose watch event the store has not applied yet, would
+// otherwise make the delete a conflict and leave the controller standing, and a controller the
+// store has not heard of yet would answer as gone while it stands.
+// A Sandbox already gone, being deleted, of another project or of another kind than the
+// controller's is left as it is and answers nil, as Release leaves it. The session-volume guard
+// runs on that copy too, inside the fenced delete, and not on the store's first: the controller's
+// process is already stopped, so no suspension waits on it.
+func (r *Runtime) ReleaseProjectController(ctx context.Context, token claim.Token) error {
+	r.forget(token)
+	name := SandboxName(token)
+	release, err := r.lockPod(ctx, name)
+	if err != nil {
+		return fmt.Errorf("release %s: %w", token, err)
+	}
+	defer release()
+	u, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
+	if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("release %s: read its Sandbox: %w", token, err)
+	}
+	if u.GetLabels()[labelProject] != r.project || u.GetDeletionTimestamp() != nil {
+		return nil
+	}
+	kind, err := podKindOf(u.GetLabels())
+	if _, controller := kind.(controllerPod); err != nil || !controller {
+		return nil
+	}
+	s, err := decodeSandbox(u)
+	if err != nil {
+		return fmt.Errorf("release %s: %w", token, err)
+	}
+	if err := r.deleteFencedOrRefuse(ctx, s, "sandbox runtime: deleted a released claim's sandbox", "claim", token); err != nil {
+		return fmt.Errorf("release %s: %w", token, err)
+	}
+	return nil
+}
+
+// releaseControllerSandbox deletes token's Sandbox with del when the store holds it as this
+// project's controller pod (podKindOf), which only the controller's claim names; its Secrets and
+// volume go with it through their owner references. Any other Sandbox, an issue's above all, is
+// left as it is, and the decision costs no API read and takes no turn. One the store does not hold
+// is the orphan sweep's once the claim has retired. The delete runs under the pod's launch turn and
+// is fenced to the Sandbox the store showed (deleteFenced): a relaunch of the controller that holds
+// the turn meanwhile writes the Sandbox (recordAddresses), so the delete conflicts and leaves the
 // Sandbox to the orphan sweep, which judges it again on the claims known then, and a relaunch that
 // begins after waits for the delete and creates the Sandbox afresh.
 func (r *Runtime) releaseControllerSandbox(ctx context.Context, token claim.Token) error {
@@ -1334,69 +1452,76 @@ func (r *Runtime) controllerSandbox(ctx context.Context, token claim.Token) (*sa
 	return s, nil
 }
 
-// AdoptWorkingCopy has the agent's shim set the author of the working copy of the task whose branch
-// is branch, "" for the issue's own (the shared `jj metaedit --update-author`, run in that working
-// copy on the issue's volume), over the claim's connection. The recorded process must still be the
-// claim's running pod: the connection is its. That is the one rule for a request a role's shim
-// answers in the issue's workspace (runningProcessConn), and each of its refusals opens with
-// "adopt <claim>'s working copy".
-func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
-	conn, err := r.runningProcessConn(loc)
+// ReadUnpushed uses the same live connection checks as WorkspaceWork. A reviewer from
+// an earlier deployment may still use a private clone, so never count its workspace
+// as the issue's shared workspace.
+func (r *Runtime) ReadUnpushed(ctx context.Context, read runtime.UnpushedRead, token claim.Token) (runtime.UnpushedWork, error) {
+	if _, agent, ok := token.Cut(); ok && agent == claim.Agent(claim.RoleReviewer) {
+		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace for unpushed work: a reviewer an earlier own-clone deployment started may still work in its private clone of the issue, not the issue workspace", read.Issue)
+	}
+	conn, held, err := r.runningClaimConn(ctx, read.Issue, token)
 	if err != nil {
-		return fmt.Errorf("adopt %s's working copy: %w", loc.Claim, err)
+		return runtime.UnpushedWork{}, err
 	}
-	if err := conn.AdoptWorkingCopy(ctx, id, branch, r.slowCommandTimeout); err != nil {
-		return fmt.Errorf("adopt %s's working copy for %s <%s>: %w", loc.Claim, id.Name, id.Email, err)
+	if held.Role == claim.RoleReviewer {
+		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace for unpushed work: a reviewer an earlier own-clone deployment started may still work in its private clone of the issue, not the issue workspace", read.Issue)
 	}
-	return nil
-}
-
-// StartAtBranch has the agent's shim start the working copy of the pod's own workspace, on the
-// issue's volume, at the issue's branch (workspace.StartAtBranch, which the shim runs) over the
-// claim's connection, bounded by runtime.StartAtBranchTimeout. The recorded process must still be
-// the claim's running pod, by the one rule for a request a role's shim answers in the issue's
-// workspace (runningProcessConn), and each of its refusals opens with "start <claim>'s working copy".
-func (r *Runtime) StartAtBranch(ctx context.Context, loc runtime.Locator, at runtime.StartAt) (runtime.StartedAt, error) {
-	conn, err := r.runningProcessConn(loc)
+	work, err := conn.ReadUnpushed(ctx, read, runtime.UnpushedReadTimeout)
 	if err != nil {
-		return runtime.StartedAt{}, fmt.Errorf("start %s's working copy at %s: %w", loc.Claim, at.Bookmark, err)
+		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace for unpushed work over %s: %w", read.Issue, token, err)
 	}
-	started, err := conn.StartAtBranch(ctx, at, runtime.StartAtBranchTimeout)
-	if err != nil {
-		return runtime.StartedAt{}, fmt.Errorf("start %s's working copy at %s: %w", loc.Claim, at.Bookmark, err)
-	}
-	return started, nil
+	return work, nil
 }
 
 var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 
 // WorkspaceWork asks the shim of the claim token names to read unpushed work in the issue's
-// workspace, within SlowCommandTimeout. The claim must have a connection and locator in the
-// recorded running pod. A refused read is not an answer that no work exists. The caller supplies
-// merged heads to exclude. The answer names the pod the claim records
-// (runtime.WorkspaceWork.PodUID).
+// workspace. A round may give the read a longer budget than SlowCommandTimeout. A read that lists
+// work is weighed against what origin holds now (leaveOutOriginHeld), which can read the workspace
+// again. A refused read is not an answer that no work exists. The caller supplies merged heads to
+// exclude. The answer names the pod the claim records (runtime.WorkspaceWork.PodUID).
+func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
+	work, err := r.claimWorkspaceWork(ctx, issue, token, mergedHeads)
+	if err != nil {
+		return work, err
+	}
+	return r.leaveOutOriginHeld(ctx, issue, mergedHeads, work, func(heads []string) (runtime.WorkspaceWork, error) {
+		return r.claimWorkspaceWork(ctx, issue, token, heads)
+	}), nil
+}
+
+// claimWorkspaceWork is WorkspaceWork's read through the claim token names. The claim must have a
+// connection and locator in the recorded running pod.
 //
 // A shim built before the read cannot make it (runtime.ErrShimCannotReadWorkspace), and that read
-// goes to another reader of the same pod (podWorkspaceWork), with the same mergedHeads. The built-in
+// goes to another reader of the same pod (podWorkspaceWork), with the same mergedHeads. An older
+// shim that answers clean without affirming side-head coverage is supplemented by the launcher's
+// all-head read; where that cannot be made, the read fails and the pod is kept. The built-in
 // reviewer's shim works in the ordinary issue workspace as every other role's does, so a
 // known-current reviewer (PluginContract equal to this daemon's contract) answers by its own read.
 // An already-running built-in reviewer generation from an earlier own-clone deployment can still
 // hold LEGION_WORKSPACE pointed at its retired private clone, where a clean reply would hide
 // uncommitted work in the ordinary issue workspace: for a legacy or unrecorded-contract reviewer
 // whose shim reports no work, the read goes to another reader of the same pod (podWorkspaceWork),
-// with the same mergedHeads, before clean is answered. Each role of type review that the deployment
-// or the issue's plan defines (the plan's type decides for a name both define) always used the
+// with the same mergedHeads, before clean is answered. Each role of type review that the issue's
+// plan defines always used the
 // shared workspace, so its clean answer returns directly. A shim read that finds work is the
 // answer, without counts read across stores, and every other error of the claim's shim is the
 // answer, and the caller asks again later.
-func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) claimWorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	conn, held, err := r.runningClaimConn(ctx, issue, token)
 	if err != nil {
 		return runtime.WorkspaceWork{}, err
 	}
 	pod := held.Locator.Sandbox.PodUID
-	work, err := conn.WorkspaceWork(ctx, issue, r.slowCommandTimeout, mergedHeads)
+	work, err := conn.WorkspaceWork(ctx, issue, runtime.WorkspaceReadBudget(ctx, r.slowCommandTimeout), mergedHeads)
 	switch {
+	case errors.Is(err, runtime.ErrWorkspaceSideHeadsNotRead):
+		work, fallbackErr := r.launcherWorkspaceRead(ctx, issue, pod, true, mergedHeads)
+		if errors.Is(fallbackErr, runtime.ErrNoWorkspaceReader) {
+			return work, fmt.Errorf("read %s's workspace in pod %s: the shim did not count side heads and the launcher cannot read them: %w", issue, pod, runtime.ErrWorkspaceSideHeadsNotRead)
+		}
+		return work, fallbackErr
 	case errors.Is(err, runtime.ErrShimCannotReadWorkspace):
 		return r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, []string{shimCannotRead(token, err)})
 	case err != nil:
@@ -1409,12 +1534,12 @@ func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.T
 	return r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, nil)
 }
 
-// podWorkspaceWork is WorkspaceWork's read of the issue workspace in pod, the pod that the claim
-// asked records, through a reader other than the shim of asked. Each reader is sent mergedHeads,
-// the heads the read through asked was sent, so each leaves out the same merged heads. shims is the
-// evidence of each shim that refused the read by its frame so far. The pod's launchers are read
-// once (launchers.podLaunchers), and the readers are asked in this order; the first that answers
-// decides:
+// podWorkspaceWork is claimWorkspaceWork's read of the issue workspace in pod, the pod that the
+// claim asked records, through a reader other than the shim of asked. Each reader is sent
+// mergedHeads, the heads the read through asked was sent, so each leaves out the same merged
+// heads. shims is the evidence of each shim that refused the read by its frame so far. The pod's
+// launchers are read once (launchers.podLaunchers), and the readers are asked in this order; the
+// first that answers decides:
 //
 //   - the launcher of pod whose hello said it reads a workspace, with the ordinary scope
 //     (launcherRead);
@@ -1425,7 +1550,7 @@ func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.T
 //     in any other way, is the answer. A shim that cannot read (runtime.ErrShimCannotReadWorkspace)
 //     adds a sentence to shims, and no other shim is asked. Every role of a pod runs one image, so
 //     after one shim refused the read by its frame, every other shim of the pod refuses it too,
-//     and each ask can wait up to the slow-command budget;
+//     and each ask can wait up to the read's budget;
 //   - noLauncherRead's answer for a pod with no launcher that reads a workspace, given the pod's
 //     silent launchers, shims and the claims whose shim podRoleConns could not ask: a
 //     *runtime.NoWorkspaceReaderError where it knows the pod has no reader, or an ordinary error
@@ -1449,7 +1574,7 @@ func (r *Runtime) podWorkspaceWork(ctx context.Context, issue, pod string, asked
 		var conns []podRoleConn
 		conns, unasked = r.podRoleConns(claims, issue, pod, asked)
 		for _, other := range conns {
-			work, err := other.conn.WorkspaceWork(ctx, issue, r.slowCommandTimeout, mergedHeads)
+			work, err := other.conn.WorkspaceWork(ctx, issue, runtime.WorkspaceReadBudget(ctx, r.slowCommandTimeout), mergedHeads)
 			if errors.Is(err, runtime.ErrShimCannotReadWorkspace) {
 				shims = append(shims, shimCannotRead(other.token, err))
 				break
@@ -1501,12 +1626,13 @@ func (r *Runtime) podRoleConns(claims []supervise.Claim, issue, pod string, exce
 	return conns, unasked
 }
 
-// runningClaimConn finds the process of the claim token names for the workspace read its shim
-// answers in the issue's workspace (WorkspaceWork), and makes the one rule for such a request
+// runningClaimConn finds the process of the claim token names for a read its shim answers in the
+// issue's workspace (WorkspaceWork, ReadUnpushed), and makes the one rule for such a request
 // (runningProcessConn) of it. It answers the connection to that claim's shim and the claim as the
-// store records it, its process's locator set. A claim with no locator is a refusal, and so is each
-// refusal of the rule. Every refusal opens with "read <issue>'s workspace: ", and a claim with no
-// locator holds "no role process to read it".
+// store records it, its process's locator set, read from the store with that one claim read alone
+// (Store.ReadClaim). A claim with no locator is a refusal, and so is each refusal of the rule.
+// Every refusal opens with "read <issue>'s workspace: ", and a claim with no locator holds "no
+// role process to read it".
 func (r *Runtime) runningClaimConn(ctx context.Context, issue string, token claim.Token) (runtime.Conn, supervise.Claim, error) {
 	stored, found, err := r.store.ReadClaim(ctx, token)
 	if err != nil {
@@ -1523,12 +1649,8 @@ func (r *Runtime) runningClaimConn(ctx context.Context, issue string, token clai
 }
 
 // runningProcessConn is the one rule for a request a role's shim answers in the issue's workspace
-// (AdoptWorkingCopy, StartAtBranch, and WorkspaceWork through runningClaimConn and podRoleConns):
-// the process loc records must run in the issue's own running pod, since the shim of loc's claim
-// works in that workspace. It answers the connection to that claim's shim. A locator this runtime
-// did not mint, a pod that is not the recorded one or not running, and a claim with no connection
-// are each a refusal, which names what failed and, for the last two, loc's claim. Each caller
-// opens the refusal with its own prefix.
+// (WorkspaceWork and ReadUnpushed through runningClaimConn, and WorkspaceWork through podRoleConns).
+// It refuses an invalid locator, a different or non-running pod, or a claim without a connection.
 func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) {
 	if err := r.checkLocator(loc); err != nil {
 		return nil, err
@@ -1571,9 +1693,9 @@ func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) 
 // next sweep judges it again. The image probe's Sandbox (labelled legion.dev/probe) is no claim's
 // and never an orphan: the probe deletes it, and its shutdown time has the controller delete it
 // otherwise (probe.go). A repository cache's Sandbox (labelled legion.dev/cache) is no claim's
-// either: the claim path passes over it, and sweepCaches keeps, repairs or retires it after the
-// claim path. known's located claims join the watch, unless it already holds a newer incarnation
-// of the claim, and are evaluated at once: all of them in one hold of r.mu, in which the line of
+// either: reconciliation skips it, and SweepRepositoryCaches keeps, repairs or retires it
+// separately. Known claims with locators join the watch unless it already holds a newer
+// incarnation, and are evaluated at once: in one hold of r.mu, in which the line of
 // each pod end read while no claim of its pod was watched is written too (adopt, tellEndReadings).
 // A pod's event reads its end under r.mu as well (captureEndReading), so at a boot, whose
 // informers read every end that came while no daemon ran before that hold, an event before the
@@ -1616,21 +1738,27 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 		}
 		located = append(located, *k.Locator)
 	}
-	r.adopt(located)
+	r.adopt(located, len(errs) == 0)
+	var retirementCandidates []*unstructured.Unstructured
 	for _, obj := range r.sandboxes.GetStore().List() {
 		u := obj.(*unstructured.Unstructured)
 		if u.GetLabels()[labelProbe] != "" || u.GetLabels()[labelCache] != "" || u.GetDeletionTimestamp() != nil {
 			continue
 		}
 		r.warnPodDrift(u)
-		if age := r.now().Sub(u.GetCreationTimestamp().Time); age < grace {
-			continue
+		if age := r.now().Sub(u.GetCreationTimestamp().Time); age >= grace {
+			if err := r.sweep(ctx, u, controllers); err != nil {
+				errs = append(errs, err)
+				continue
+			}
 		}
-		if err := r.sweep(ctx, u, controllers); err != nil {
-			errs = append(errs, err)
+		if target := r.retireProjectRulesConfigMap; target != "" && projectRulesCandidate(u, target) {
+			retirementCandidates = append(retirementCandidates, u)
 		}
 	}
-	r.sweepCaches(ctx)
+	if len(retirementCandidates) != 0 {
+		r.retireProjectRulesTemplates(ctx, retirementCandidates)
+	}
 	return errors.Join(errs...)
 }
 
@@ -1647,9 +1775,8 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 // controller's pod, which no round covers, is replaced by its next launch that installs no plugin.
 // A Sandbox whose labels name no kind (podKindOf) is held to no account, since there is none its
 // kind takes; the sweep names it instead. A same-named pod u does not own is an earlier Sandbox's,
-// on its way out, and is nothing of u's to warn about. No cache Sandbox is ever warned of, for the
-// account as for the image: ReconcileOrphans passes over it before the call, since its own sweep
-// replaces its pod for either drift without a relaunch to wait for.
+// on its way out, and is nothing of u's to warn about. ReconcileOrphans skips cache Sandboxes:
+// SweepRepositoryCaches replaces their pods for either drift without waiting for a launch.
 func (r *Runtime) warnPodDrift(u *unstructured.Unstructured) {
 	pod := r.storedPod(u.GetName())
 	if !ownedBy(pod, u.GetUID()) {
@@ -1795,6 +1922,23 @@ func (r *Runtime) controllerOwned(ctx context.Context, name string) (bool, error
 // guard runs immediately before the same fence prevents a newer Sandbox from
 // being reaped.
 func (r *Runtime) deleteFenced(ctx context.Context, s *sandbox, msg string, attrs ...any) error {
+	err := r.deleteFencedOrRefuse(ctx, s, msg, attrs...)
+	if !errors.Is(err, errWrittenSinceRead) {
+		return err
+	}
+	r.log.Info("sandbox runtime: kept a sandbox written since its delete was decided; the orphan sweep decides it again",
+		append([]any{"sandbox", s.Name, "uid", s.UID, "error", err}, attrs...)...)
+	return nil
+}
+
+// errWrittenSinceRead is deleteFencedOrRefuse's refusal of a Sandbox written since the read its
+// delete was fenced to (the API's conflict), which keeps the Sandbox.
+var errWrittenSinceRead = errors.New("it was written since its delete was decided, so it was kept")
+
+// deleteFencedOrRefuse is deleteFenced, except that a Sandbox written since the read is answered
+// as errWrittenSinceRead, wrapping the API's conflict, rather than kept in silence: the project
+// release's deletes, which no orphan sweep follows while the release holds the daemon, report it.
+func (r *Runtime) deleteFencedOrRefuse(ctx context.Context, s *sandbox, msg string, attrs ...any) error {
 	if err := r.guardSessionVolumeReap(ctx, s); err != nil {
 		return err
 	}
@@ -1815,8 +1959,7 @@ func (r *Runtime) deleteFenced(ctx context.Context, s *sandbox, msg string, attr
 		r.forgetLauncherCredentials(s)
 		r.noteTaken(name, sandboxTaken{uid: uid})
 	case failure.RecognizedTransient():
-		r.log.Info("sandbox runtime: kept a sandbox written since its delete was decided; the orphan sweep decides it again",
-			append([]any{"sandbox", name, "uid", uid, "error", err}, attrs...)...)
+		return fmt.Errorf("delete sandbox %s: %w: %w", name, errWrittenSinceRead, err)
 	default:
 		return fmt.Errorf("delete sandbox %s: %w", name, err)
 	}

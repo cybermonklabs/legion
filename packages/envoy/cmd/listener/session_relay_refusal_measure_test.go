@@ -336,9 +336,8 @@ func TestARefusedFrameOfARelayThatEndedOnItsOwnIsLoggedWhenTheSessionLeaves(t *t
 	})
 }
 
-// A restart at the ack floor drops the refused messages its consumer can no longer hand back, as it
-// drops the passed ones (relayPassedSet.prune): those of another stream, and those at or below the
-// floor, which the consumer holds acknowledged by a path this relay did not see. No answer of the
+// A restart at the ack floor drops the refused messages its consumer can no longer hand back:
+// those of another stream, and those at or below the floor, which the consumer holds acknowledged by a path this relay did not see. No answer of the
 // session's would end them, and each would wait for the session to leave and then be logged with
 // every second since its nak. The messages above the floor stay, adopted by the run that restarted
 // (relayRefused.owner), and so does every other session's; a session left with none keeps no empty
@@ -496,9 +495,9 @@ func TestARefusedMessageKeepsItsRefusalsAcrossANewEpoch(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("%d refused-frame lines name session %s, want 1, at the done after the new epoch:\n%v", len(lines), sessionID, lines)
 	}
-	delivered, err := strconv.ParseUint(taken.msg.Header.Get(relayHeaderDelivered), 10, 64)
+	delivered, err := strconv.ParseUint(taken.msg.Header.Get(bus.RelayHeaderDelivered), 10, 64)
 	if err != nil {
-		t.Fatalf("the taken frame carries %s %q: %v", relayHeaderDelivered, taken.msg.Header.Get(relayHeaderDelivered), err)
+		t.Fatalf("the taken frame carries %s %q: %v", bus.RelayHeaderDelivered, taken.msg.Header.Get(bus.RelayHeaderDelivered), err)
 	}
 	requireRecord(t, lines[0], map[string]any{
 		"stream_seq": float64(seq),
@@ -988,39 +987,6 @@ func TestAnOldRunsSettleLeavesTheRefusedMessagesItsReplacementOwns(t *testing.T)
 		}
 		requireRecord(t, lines[0], map[string]any{"stream_seq": float64(30), "end": "session_gone"})
 	})
-}
-
-// A refused message the relay acknowledges because its frame is too large to relay
-// (passTooLarge) is logged then, naming too_large, with the time since its first nak: no answer of
-// the session's ends it. An acknowledgement that fails leaves the entry and writes no line, since
-// the restart it brings hands the message back.
-func TestARefusedMessageTooLargeToRelayIsLoggedOnceAcknowledged(t *testing.T) {
-	t.Parallel()
-	const sessionID, streamID = "ses_refused_too_large", "stream-1"
-	fake := clocktest.New(time.Unix(0, 0))
-	m, logs := newUnitRelays(fake)
-	refused := relayRefused{firstNak: fake.Now(), lastActive: fake.Now(), naks: 3, delivered: 3}
-	m.refusals = map[string]map[relayRefusal]relayRefused{sessionID: {
-		{streamID: streamID, seq: 7}: refused,
-		{streamID: streamID, seq: 8}: refused,
-	}}
-	fake.Advance(900 * time.Millisecond)
-	run := &relayRun{sessionID: sessionID}
-	acked, refusedAck := &countingAcker{}, &failingAcker{}
-	if !m.passTooLarge(run, bus.SessionMessage{SessionAcker: acked, StreamSeq: 7, Data: []byte(`{}`)}, streamID, bus.ErrTooLarge) {
-		t.Fatal("passTooLarge reports its acknowledgement failed, want it passed")
-	}
-	if m.passTooLarge(run, bus.SessionMessage{SessionAcker: refusedAck, StreamSeq: 8, Data: []byte(`{}`)}, streamID, bus.ErrTooLarge) {
-		t.Fatal("passTooLarge reports a failed acknowledgement passed")
-	}
-	if got, want := slices.Collect(maps.Keys(m.refusals[sessionID])), []relayRefusal{{streamID: streamID, seq: 8}}; !slices.Equal(got, want) {
-		t.Fatalf("session %s keeps refused messages %v, want %v: the message at 7 was acknowledged, the one at 8 was not", sessionID, got, want)
-	}
-	lines := linesIn(logs.String(), refusedFrameEndLine, nil)
-	if len(lines) != 1 {
-		t.Fatalf("%d refused-frame lines, want 1, the acknowledged message's:\n%v", len(lines), lines)
-	}
-	requireRecord(t, lines[0], map[string]any{"stream_seq": float64(7), "naks": float64(3), "refused_ms": float64(900), "delivered": float64(3), "end": "too_large"})
 }
 
 // A refusal past the cap drops the session's stalest refused message, and writes that message's

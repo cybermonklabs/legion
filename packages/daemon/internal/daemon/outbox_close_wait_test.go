@@ -112,6 +112,9 @@ func (d *closeWaitBoard) UploadArtifactOver(_ context.Context, key, name, conten
 // stored wait.
 func waitingIssue(t *testing.T, since time.Time, wait record.StoredWait) record.Issue {
 	t.Helper()
+	if !wait.Entered.IsZero() && wait.EnteredGeneration == 0 {
+		wait.EnteredGeneration = 3
+	}
 	stored, err := json.Marshal(wait)
 	if err != nil {
 		t.Fatalf("encode the stored wait: %v", err)
@@ -154,7 +157,7 @@ func TestTheCloseWaitDocumentIsWrittenOverItsToken(t *testing.T) {
 	putOutboxIssue(t, pool, records, waitingIssue(t, since, first))
 	board := &closeWaitBoard{outboxDispatch: &outboxDispatch{}}
 	var logs bytes.Buffer
-	runner := &outbox{log: slog.New(slog.NewJSONHandler(&logs, nil)), pool: pool, records: records, dispatch: board}
+	runner := &outbox{log: slog.New(slog.NewJSONHandler(&logs, nil)), pool: pool, records: records, dispatch: board, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	run := func() error {
 		t.Helper()
 		row := mustOutboxRow(t, "LEGION-208", record.CloseWaitPublish{Generation: 3}, time.Now())
@@ -261,7 +264,7 @@ func TestACloseWaitWriteThatRetryingCannotFixFinishesTheRow(t *testing.T) {
 		}, attempts: closeWaitStaleAttempts - 1},
 	} {
 		var logs bytes.Buffer
-		runner := &outbox{log: slog.New(slog.NewJSONHandler(&logs, nil)), pool: pool, records: records, dispatch: tc.board()}
+		runner := &outbox{log: slog.New(slog.NewJSONHandler(&logs, nil)), pool: pool, records: records, dispatch: tc.board(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 		row := mustOutboxRow(t, "LEGION-208", record.CloseWaitPublish{Generation: 3}, time.Now())
 		row.ID, row.Attempts = 81, tc.attempts
 		err := runner.execute(context.Background(), row)
@@ -321,7 +324,7 @@ func TestAVersionThatShowsAWithdrawalClearsIt(t *testing.T) {
 	}
 	putOutboxIssue(t, pool, records, waitingIssue(t, since, wait(first)))
 	board := &closeWaitBoard{outboxDispatch: &outboxDispatch{}}
-	runner := &outbox{log: slog.New(slog.NewTextHandler(io.Discard, nil)), pool: pool, records: records, dispatch: board}
+	runner := &outbox{log: slog.New(slog.NewTextHandler(io.Discard, nil)), pool: pool, records: records, dispatch: board, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	run := func(id int64) error {
 		t.Helper()
 		row := mustOutboxRow(t, "LEGION-208", record.CloseWaitPublish{Generation: 3}, time.Now())
