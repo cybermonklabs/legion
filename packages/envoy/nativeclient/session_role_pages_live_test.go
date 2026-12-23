@@ -165,19 +165,21 @@ func (r *roleLive) overflows() []string {
 	return out
 }
 
-// go-v-role-pages case 1 on real NATS: the holder's position 10 is below a role backlog of three
-// pages, 250 stored copies with a retention gap (110, 130] between pages one and two, the frame
-// bound at 100 frames, the live buffer at 120 frames and the reserve at 20. The stand-in pushes one
-// live role frame of the mailbox, stored above the backlog's tail 280, during each of the first two
-// requests, and 25 during the third, more than the reserve holds beside the two that wait. The
-// library asks from 10, then from each page's last_seq, 110 and 230, and then from 300, its
-// released head once the live frames that waited were released after the third page; that fourth
-// page brings the 7 live frames the reserve discarded. The session's start is a hold, whose read
-// asks once more, from 307, and ends on that answer, which brings no frame. Each
-// request carries both bounds; the host gets nothing of a page before its answer, and every copy
-// once in stored order with the retention gap before 131. Catches: a library that ignores the page
-// bound, gives the host a copy of a page before the answer, lets a live frame displace a page's
-// frame or restarts the read when one is discarded, or ends the read at the tail it started from.
+// go-v-role-pages case 1 on real NATS, first run: the holder's position 10 is below a role backlog
+// of three pages, 250 stored copies with a retention gap (110, 130] between pages one and two, the
+// frame bound at 100 frames, the live buffer at 120 frames and the reserve at 20. The stand-in
+// pushes one live role frame of the mailbox, stored above the backlog's tail 280, during each of
+// the first two requests, and 25 during the third, more than the reserve holds beside the two that
+// wait. The library asks from 10, then from each page's last_seq, 110 and 230, and then from 300,
+// its released head once the live frames that waited were released after the third page; that
+// fourth page brings the 7 live frames the reserve discarded. The session's start is a hold, whose
+// read asks once more, from 307, and ends on that answer, which brings no frame. Each request
+// carries both bounds; the host gets nothing of a page before its answer, and every copy once in
+// stored order with the retention gap before 131. Catches: a library that ignores the page bound,
+// gives the host a copy of a page before the answer, lets a live frame displace a page's frame or
+// restarts the read when one is discarded (either asks again from where the third page started,
+// which waits for a clock the case never moves), or ends a hold's read before a page brings no
+// frame.
 func TestGoVRolePagesCase1ABacklogOfThreePagesIsReadPageByPagePastEveryDiscardedLiveFrame(t *testing.T) {
 	t.Parallel()
 	b := nativeclient.RoleBuffer{Frames: 120, Bytes: 4 << 20, PageFrames: 100, PageBytes: 2 << 20, ReserveFrames: 20, ReserveBytes: 2 << 20}
@@ -211,7 +213,16 @@ func TestGoVRolePagesCase1ABacklogOfThreePagesIsReadPageByPagePastEveryDiscarded
 			}
 		}
 	})
+	since := r.clock.Now()
 	for n := 1; n <= 5; n++ {
+		// Read 1 can come before the view shows the read. A later read stays unsent when the read
+		// has ended or its next page would ask again from where the last one started, which waits
+		// for a clock the case never moves; settle sees both.
+		if n > 1 {
+			if v := r.settle(fmt.Sprintf("role read %d", n), n-1, since); len(r.svc.reads.all()) < n {
+				t.Fatalf("role view %+v after role reads %v: want role read %d, not a read that ended or waits to ask again from where a page started", v, positionsOf(r.svc.requests()), n)
+			}
+		}
 		read := r.svc.read(n)
 		shown = len(r.lines(false))
 		r.svc.serve(read)
@@ -238,6 +249,96 @@ func TestGoVRolePagesCase1ABacklogOfThreePagesIsReadPageByPagePastEveryDiscarded
 	}
 	if !slices.Equal(pages[3].seqs, seqRange(301, 307)) || len(pages[4].seqs) != 0 {
 		t.Fatalf("the fourth page brought %v and the fifth %v, want the discarded live frames 301 to 307, then no frame", pages[3].seqs, pages[4].seqs)
+	}
+}
+
+// go-v-role-pages case 1 on real NATS, second run: the session starts holding the role at 10 with
+// nothing stored above it, so its hold's read ends on its first answer, which brings no frame. The
+// stand-in then stores the first run's backlog and pushes live copy 281, whose predecessor 280 is
+// above the position, and that frame starts a read. The stand-in pushes live copy 282 during the
+// read's second request and 283 to 307 during its third, as the first run does. The library asks
+// from 10, 110 and 230, then from 300, its released head, whose page brings the 7 live frames the
+// reserve discarded; once the stored order is passed through them, it ends the read with no further
+// request, since no hold owes this read a page that brings no frame. The pages, the host's order
+// and the discards are the first run's. Catches: a library that ends the read at the tail it
+// started from, or does not read on past a discarded live frame; either sends no fourth request.
+func TestGoVRolePagesCase1AReadALiveFrameStartsEndsOncePastEveryDiscardedLiveFrame(t *testing.T) {
+	t.Parallel()
+	b := nativeclient.RoleBuffer{Frames: 120, Bytes: 4 << 20, PageFrames: 100, PageBytes: 2 << 20, ReserveFrames: 20, ReserveBytes: 2 << 20}
+	r := startRoleSession(t, liveHeldRole(1, 7, 10), roleBufferOf(b), func(svc *roleService) { svc.holdReads = true })
+	// shown is how many copies and gaps the host had been shown when the stand-in took the page it
+	// serves: the session asks for a page only once the host has answered all it was given.
+	shown := 0
+	r.svc.set(func(svc *roleService) {
+		svc.during = func(n int, _ native.RoleCatchupRequest) {
+			var live []stored
+			switch n {
+			case 3:
+				live = copyChain(282, 282, 281)
+			case 4:
+				live = copyChain(283, 307, 282)
+			}
+			svc.store(live...)
+			svc.pushNow(live...)
+			// The session takes the stand-in's frames in the order it sent them, so once this frame of
+			// an older pair is counted, it has taken each frame of the page.
+			svc.send(svc.roleFrameAt(roleCopy(1000, 999), svc.stream, 1, 6))
+			r.countOf(nativeclient.CountWrongPair, n)
+			if got := r.lines(false); len(got) != shown {
+				t.Fatalf("the host was shown %q of page %d before its answer", got[shown:], n)
+			}
+		}
+	})
+	since := r.clock.Now()
+	r.svc.serve(r.svc.read(1))
+	if v := r.settle("the hold's read to end", 1, since); v.Reading || len(r.svc.reads.all()) != 1 {
+		t.Fatalf("role view %+v after role reads %v: want the hold's read from 10 ended on its answer, which brought no frame", v, positionsOf(r.svc.requests()))
+	}
+	r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, r.svc.live)
+	r.svc.set(func(svc *roleService) {
+		svc.items = append(copyChain(11, 110, 10), copyChain(131, 281, 130)...)
+		svc.gaps = []native.FrameGap{rangeGap(110, 130)}
+	})
+	r.svc.push(roleCopy(281, 280))
+	for n := 2; n <= 5; n++ {
+		// Read 2, the first of the read live copy 281 starts, can come before the view shows that
+		// read. A later read stays unsent when the read has ended or waits to ask again from where
+		// the last page started; settle sees both.
+		if n > 2 {
+			if v := r.settle(fmt.Sprintf("role read %d", n), n-1, since); len(r.svc.reads.all()) < n {
+				t.Fatalf("role view %+v after role reads %v: want role read %d, not a read that ended or waits to ask again from where a page started", v, positionsOf(r.svc.requests()), n)
+			}
+		}
+		read := r.svc.read(n)
+		shown = len(r.lines(false))
+		r.svc.serve(read)
+	}
+	if v := r.settle("the read past the last discarded live frame to end", 5, since); v.Reading || v.Passed != 307 {
+		t.Fatalf("role view %+v after role reads %v: want the read ended with the stored order passed through 307", v, positionsOf(r.svc.requests()))
+	}
+	wantBounds(t, r.svc.requests(), 100, 2<<20, b.Bytes, b.ReserveBytes)
+	reqs := r.svc.requests()[1:]
+	if got := positionsOf(reqs); !slices.Equal(got, []uint64{10, 110, 230, 300}) {
+		t.Fatalf("after the hold's read, the role reads asked from %v, want 10, then each page's last_seq 110 and 230, then the released head 300, each position once and none once the read passed 307", got)
+	}
+	all := r.svc.servedPages(5)
+	if len(all[0].seqs) != 0 {
+		t.Fatalf("the hold's page brought %v, want no frame", all[0].seqs)
+	}
+	pages := all[1:]
+	var last []uint64
+	for _, p := range pages {
+		last = append(last, p.lastSeq)
+	}
+	if !slices.Equal(last, []uint64{110, 230, 282, 307}) {
+		t.Fatalf("the pages' last_seq were %v, want 110, 230, 282 and 307", last)
+	}
+	r.wantShown(slices.Concat(copyLines(11, 110), []string{"gap retention (110,130]"}, copyLines(131, 307))...)
+	if got := r.overflows(); !slices.Equal(got, []string{"reserve", "reserve", "reserve", "reserve", "reserve", "reserve", "reserve"}) {
+		t.Fatalf("the session discarded %q, want the 7 live frames past the reserve during the third page", got)
+	}
+	if !slices.Equal(pages[3].seqs, seqRange(301, 307)) {
+		t.Fatalf("the fourth page brought %v, want the discarded live frames 301 to 307", pages[3].seqs)
 	}
 }
 
@@ -416,7 +517,8 @@ func TestGoVRolePagesCase5ACopyWhoseGapEvidenceTheAnswerLeftOutIsAskedForAgain(t
 // sends it in the third. Each request that repeats the last one's start goes only once the session's
 // clock has moved Periods.Retry past the answer before it, and the host gets the expired gap of 15,
 // then copy 16, from the third answer. Catches: a library that asks again from the same start at
-// once, or ends the read when an answer reaches the tail while its released head is below copy 16.
+// once, ends the read when an answer reaches the tail while its released head is below copy 16, or
+// ends a read once no live frame waits, short of the last frame it discarded, 16.
 func TestGoVRolePagesCase5ARepeatedStartWaitsItsRetryPeriodUntilTheEvidenceComes(t *testing.T) {
 	t.Parallel()
 	r := startRoleLiveWith(t, liveHeldRole(1, 7, 10), roleBufferOf(nativeclient.RoleBuffer{Frames: 3, PageFrames: 3}))
