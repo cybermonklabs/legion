@@ -157,14 +157,17 @@ func (s *Store) DayStagings(ctx context.Context, repo string, day time.Time) ([]
 	return s.stagingList(ctx, stagingHistorySelect+`where s.repo=$1 and s.started_at >= $2 and s.started_at < $3 order by s.started_at,s.id`, repo, from, to)
 }
 
-// StartStaging starts staging where the repository has no staging in flight, and where it is a
-// half, consumes that half of its split parent in the same transaction. Starts of one repository
-// are admitted in turn by its staging key, so the one in-flight row and the parent are only taken
-// from a transaction that holds it, and an earlier build's writer of either is waited for before
-// BEGIN.
-func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging) (bool, error) {
+// StartStaging starts staging. A half's start (HalfOf) consumes its half of the split and records
+// drops, each a member the half's selection or a read of its head left out, as departures of the
+// split, in the same transaction (consumeStartedHalfTx). Any other start takes no drops. Starts of
+// one repository are admitted in turn by its staging key, and an earlier build's writer of the
+// in-flight row or of the parent is waited for before BEGIN.
+func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drops []mergebot.StagingDrop) (bool, error) {
 	if staging.ID.Version() != 7 || len(staging.Members) == 0 {
 		return false, errors.New("staging needs a version-7 id and members")
+	}
+	if staging.HalfOf == uuid.Nil && len(drops) > 0 {
+		return false, errors.New("only a half's start records drops of its split")
 	}
 	hold := store.HoldKeys(StagingKey(staging.Repo)).AwaitingRows(inFlightWait, inFlightTake, staging.Repo)
 	if staging.HalfOf != uuid.Nil {
@@ -206,7 +209,7 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging) (boo
 			return false, err
 		}
 		if staging.HalfOf != uuid.Nil {
-			return consumeStartedHalfTx(ctx, tx, staging)
+			return consumeStartedHalfTx(ctx, tx, staging, drops)
 		}
 		return true, nil
 	})

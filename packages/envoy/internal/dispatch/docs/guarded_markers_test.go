@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -24,11 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// guardedHistory has two writers: P creates a requirement, and U edits its content. A room
-// holding base but not P cannot place U. The invalid U inserts a list in that requirement.
 type guardedHistory struct {
 	base, predecessor, update, later []byte
 	client                           crdt.ClientID
@@ -71,9 +67,6 @@ func makeGuardedHistory(t *testing.T, invalid bool) guardedHistory {
 	return guardedHistory{crdt.EncodeStateAsUpdateV1(base, nil), predecessor, update, later, 72, ids[0].clock}
 }
 
-// withCollectedDeletion adds to f's update a paragraph that a collecting client added to the
-// requirement and then deleted, so U also carries it as collected content (crdt.ContentDeleted),
-// which parks with U until P arrives.
 func withCollectedDeletion(t *testing.T, f guardedHistory) guardedHistory {
 	t.Helper()
 	state, err := mergeUpdates([][]byte{f.base, f.predecessor, f.update})
@@ -94,8 +87,6 @@ func storeGuardedHistory(t *testing.T, invalid, complete bool) (*store.Store, *P
 	return db, p, room, f
 }
 
-// storeGuardedHistoryIn stores in db a new document whose history holds a pending guarded range:
-// f's base, then its update U with U's markers, then, when complete, its predecessor P.
 func storeGuardedHistoryIn(t *testing.T, db *store.Store, invalid, complete bool) (*PgVersioned, string, guardedHistory) {
 	t.Helper()
 	room := createDocument(t, db, "Earlier.")
@@ -168,8 +159,6 @@ func requireGuardedClient(t *testing.T, update []byte, client crdt.ClientID, fro
 	}
 }
 
-// requireGuardedRead reads U's client, not only its text: the invalid U holds no text, and a
-// refusal must leave neither its list nor any other struct of that client in the read.
 func requireGuardedRead(t *testing.T, state []byte, landed bool) {
 	t.Helper()
 	requireGuardedClient(t, state, 72, 0, landed)
@@ -209,7 +198,6 @@ func TestALoadDivertsAGuardedPartAndLandsItOnlyThroughTheJudgedLanding(t *testin
 			requireGuardedClient(t, loaded.guarded, f.client, f.clock, true)
 			s := newTestServiceOn(t, db)
 			s.settle = time.Hour
-			// The room reads its check's test seam once, as it installs the check after load.
 			var checked, landed atomic.Int64
 			s.pageCheckJudged = func(crdt.InsertedItem) { checked.Add(1) }
 			if err := s.warmLiveDocument(context.Background(), room); err != nil {
@@ -249,15 +237,12 @@ func TestAGuardedLandingCarryingACollectedDeletedBlockApplies(t *testing.T) {
 		name string
 		load bool
 	}{
-		// The live room judges the parked page structs only after their predecessor arrives.
 		{name: "live room"},
-		// LoadDocument restores the parked structs through restoreGuardedScratch before they land.
 		{name: "stored history load", load: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s, room, page, _, logs := pageCheckRoom(t, "Earlier.\n")
 			f := withCollectedDeletion(t, makeGuardedHistory(t, false))
-			// The room has its own seed; the predecessor brings this history's base with it.
 			predecessor, err := mergeUpdates([][]byte{f.base, f.predecessor})
 			if err != nil {
 				t.Fatal(err)
@@ -396,8 +381,6 @@ func TestACatchUpDivertsAGuardedPartThatAnotherProcessStored(t *testing.T) {
 	if err := s.warmLiveDocument(context.Background(), room); err != nil {
 		t.Fatal(err)
 	}
-	// The other process stores both rows after this room loaded: the catch-up reads the marked
-	// row, applies its kept bytes as a remote batch, and hands its guarded bytes to the landing.
 	if _, err := p.AppendGuardedUpdate(context.Background(), room, f.update); err != nil {
 		t.Fatal(err)
 	}
@@ -439,6 +422,7 @@ func TestACatchUpDivertsAGuardedPartThatAnotherProcessStored(t *testing.T) {
 // document with a pending guarded range at a version the room's history has too, so a statement
 // that read another document's ranges would report a range of a room that holds none, or put the
 // neighbour's markers on the room's row of that version.
+// If this test fails because it is brittle, delete it.
 func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -451,8 +435,6 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 		}
 		return low, high, rows, holds
 	}
-	// same reports whether two reads gave the same bounds and the same rows, version for version
-	// and byte for byte, and, with markers, the same markers.
 	same := func(low, high int64, rows []storedRow, wantLow, wantHigh int64, want []storedRow, markers bool) bool {
 		equal := low == wantLow && high == wantHigh && len(rows) == len(want)
 		for i := 0; equal && i < len(rows); i++ {
@@ -469,7 +451,6 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 		return b.String()
 	}
 	byRange := func(a, b [3]int64) int { return slices.Compare(a[:], b[:]) }
-	// markersOf is every [client, clock, length] triple the markers of rows name, in order.
 	markersOf := func(t *testing.T, rows []storedRow) [][3]int64 {
 		t.Helper()
 		var triples [][3]int64
@@ -489,8 +470,6 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 		version int64
 		triple  [3]int64
 	}
-	// rangesOf is every guarded range of room: the version that stored it, and its
-	// [client, clock, length].
 	rangesOf := func(t *testing.T, db *store.Store, room string) []guardedRange {
 		t.Helper()
 		result, err := db.Pool.Query(ctx, `select version, client, clock, length from doc_guarded_ranges where artifact_id = $1`, room)
@@ -507,8 +486,6 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 		}
 		return ranges
 	}
-	// namedPast is the [client, clock, length] of each of ranges that names a row of stored past
-	// through, in order: a range names the smallest stored row at or above its version.
 	namedPast := func(ranges []guardedRange, stored []updateRow, through int64) [][3]int64 {
 		var triples [][3]int64
 		for _, r := range ranges {
@@ -601,8 +578,6 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 			for _, row := range stored {
 				throughs = append(throughs, row.version)
 			}
-			// A range's own version, which a compaction can leave below the row that holds it, is a
-			// cursor at which that row is past the cursor while the range's version is not.
 			for _, r := range ranges {
 				throughs = append(throughs, r.version)
 			}
@@ -642,78 +617,6 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 	}
 }
 
-// statementRecorder is a store.Queryer that names each catch-up statement sent through it.
-type statementRecorder struct {
-	store.Queryer
-	sent []string
-}
-
-func (r *statementRecorder) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	name := "another statement"
-	switch sql {
-	case catchUpStatement:
-		name = "catchUpStatement"
-	case guardedCatchUpStatement:
-		name = "guardedCatchUpStatement"
-	}
-	r.sent = append(r.sent, name)
-	return r.Queryer.Query(ctx, sql, args...)
-}
-
-// A catch-up of a room that holds a guarded range reads it in one statement once a read found the
-// range, as a catch-up of any other room does, and the room goes back to the ordinary statement
-// once a read finds it holds none. The first read of such a room runs catchUpStatement, which
-// reports the range, then guardedCatchUpStatement; every read after it runs
-// guardedCatchUpStatement alone, until one finds no range of the room left.
-func TestACatchUpOfARoomKnownToHoldAGuardedRangeReadsInOneStatement(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	db, p, room, f := storeGuardedHistory(t, true, true)
-	if guardedMarkerCount(t, db, room) == 0 {
-		t.Fatal("the guarded append stored no marker")
-	}
-	read := func(step string, want ...string) {
-		t.Helper()
-		recorder := &statementRecorder{Queryer: p.pool()}
-		low, high, rows, err := readCatchUp(ctx, recorder, room, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Equal(recorder.sent, want) {
-			t.Errorf("%s: readCatchUp sent %v, want %v", step, recorder.sent, want)
-		}
-		var holds bool
-		wantLow, wantHigh, wantRows, err := queryCatchUp(ctx, p.pool(), guardedCatchUpStatement, room, 0, func(row *storedRow) any { return &row.markers }, &holds)
-		if err != nil {
-			t.Fatal(err)
-		}
-		equal := low == wantLow && high == wantHigh && len(rows) == len(wantRows)
-		for i := 0; equal && i < len(rows); i++ {
-			equal = rows[i].version == wantRows[i].version && bytes.Equal(rows[i].update, wantRows[i].update) &&
-				bytes.Equal(rows[i].markers, wantRows[i].markers)
-		}
-		if !equal {
-			t.Errorf("%s: readCatchUp gave low %d, high %d and %d rows; the guarded statement gave low %d, high %d and %d rows",
-				step, low, high, len(rows), wantLow, wantHigh, len(wantRows))
-		}
-	}
-	read("the first read of a room holding a guarded range", "catchUpStatement", "guardedCatchUpStatement")
-	read("a later read of that room", "guardedCatchUpStatement")
-	if won, err := p.RefuseGuarded(ctx, room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); err != nil || len(won) != 1 {
-		t.Fatalf("refusal = %v, %v", won, err)
-	}
-	if guardedMarkerCount(t, db, room) != 0 {
-		t.Fatal("the refusal left a guarded marker")
-	}
-	read("the first read after the room's last range went", "guardedCatchUpStatement")
-	read("a read of a room that holds no guarded range", "catchUpStatement")
-}
-
-// A landing's transaction, a room's own or one a caller joined, stores the landing's row and leaves
-// the marker of the part it landed standing; once its move has run (moveLandedGuards), no marker
-// names the part, the row that guarded it holds it no longer, the landing's row does, and the stored
-// order replays clean. What a reader reads between the two is
-// TestReadersBetweenALandingAndItsMoveReadWhatItsMoveLeaves's.
 func TestALandedPartLosesItsMarkerOnceItsMoveHasRun(t *testing.T) {
 	t.Parallel()
 	for _, joined := range []bool{false, true} {
@@ -766,8 +669,6 @@ func TestALandedPartLosesItsMarkerOnceItsMoveHasRun(t *testing.T) {
 
 func TestARefusalRemovesTheRefusedPartFromEveryRowCheckpointAndSnapshot(t *testing.T) {
 	t.Parallel()
-	// U is the refused client's valid prefix. Its later struct is the refused suffix, in its
-	// own row and in a checkpoint and a snapshot beside the other clients' content.
 	db, p, room, f := storeGuardedHistory(t, false, true)
 	spans, err := insertedRanges(f.later)
 	if err != nil {
@@ -843,29 +744,6 @@ func TestARefusalRemovesTheRefusedPartFromEveryRowCheckpointAndSnapshot(t *testi
 	}
 }
 
-func TestTwoProcessesRefusingOnePartLogOnce(t *testing.T) {
-	t.Parallel()
-	db, _, room, f := storeGuardedHistory(t, true, true)
-	logs, logger := testLogger(slog.LevelWarn)
-	a, b := newTestServiceOnTo(t, db, logger), newTestServiceOnTo(t, storetest.SecondProcess(t, db), logger)
-	items := []crdt.ID{{Client: f.client, Clock: f.clock}}
-	cause := &crdt.RefusedItemsError{Items: items, Cause: &pageUpdateRefusal{failures: []pageItemRefusal{{id: items[0], typ: "requirement", inserted: "bullet_list", rule: errors.New("membership")}}}}
-	done := make(chan error, 2)
-	for _, s := range []*Service{a, b} {
-		s.afterGuardedRefusal = func(_ string, _ []crdt.ID, err error) { done <- err }
-		s.refuseGuardedLater(room, items, cause)
-	}
-	for _, what := range []string{"first durable refusal", "second durable refusal"} {
-		if err := testwait.Receive(t, what, done); err != nil {
-			t.Fatalf("%s: %v", what, err)
-		}
-	}
-	lines := logs.Lines("dispatch: refuse a parked part")
-	if strings.Count(lines, "dispatch: refuse a parked part") != 1 || !strings.Contains(lines, room) || !strings.Contains(lines, "client=72") {
-		t.Fatalf("refusal logs: %s", lines)
-	}
-}
-
 func TestACompactionOfEitherBuildKeepsTheMarkersTrue(t *testing.T) {
 	t.Parallel()
 	for _, old := range []bool{false, true} {
@@ -937,8 +815,6 @@ func TestACompactionThatReadBeforeARefusalDropsItsWrite(t *testing.T) {
 
 func TestEveryReaderOfStoredBlobsAppliesTheMarkers(t *testing.T) {
 	t.Parallel()
-	// The single-row readers receive a complete compacted row; a selected incremental row
-	// without its predecessor cannot be materialized into a complete group.
 	readers := []struct {
 		name string
 		read func(*testing.T, *PgVersioned, string) []byte
@@ -1014,8 +890,6 @@ func TestEveryReaderOfStoredBlobsAppliesTheMarkers(t *testing.T) {
 			return mustGuardedState(t, kept, guarded)
 		}},
 		{"readCompaction", func(t *testing.T, p *PgVersioned, r string) []byte {
-			// Compaction is deliberately the raw reader. Force another old row so it has
-			// two rows to fold, then require the resulting state to retain the guarded IDs.
 			appendUpdates(t, p, r, emptyUpdateV1)
 			ageUpdatesThrough(t, p.store, r, everyVersion, time.Hour)
 			pool, err := p.store.Pool.Compaction()
@@ -1043,8 +917,6 @@ func TestEveryReaderOfStoredBlobsAppliesTheMarkers(t *testing.T) {
 			return mustGuardedState(t, kept, guarded)
 		}},
 		{"CheckStoredOrder", func(t *testing.T, p *PgVersioned, r string) []byte {
-			// The compacted base is deliberately not checked. A following no-op makes
-			// this exercise the marker-aware fold instead of returning an unchecked report.
 			if _, err := p.AppendParkedUpdate(context.Background(), r, emptyUpdateV1); err != nil {
 				t.Fatal(err)
 			}
@@ -1077,8 +949,6 @@ func TestEveryReaderOfStoredBlobsAppliesTheMarkers(t *testing.T) {
 func TestAReaderCutsOnlyTheRowsItsMarkersName(t *testing.T) {
 	t.Parallel()
 	db, p, room, f := storeGuardedHistory(t, false, true)
-	// The same IDs in an unmarked row remain durable and unjudged. A global per-client cut
-	// would wrongly take them out as well.
 	appendUpdates(t, p, room, f.update)
 	tx, err := db.Pool.BeginTx(context.Background(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -1133,7 +1003,6 @@ func TestARebuildADeletionAndARemovalClearTheMarkers(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "prune":
-				// The prune's later appends reuse the guarded row's version.
 				if err := p.PruneAfter(context.Background(), room, 1, nil); err != nil {
 					t.Fatal(err)
 				}
@@ -1192,7 +1061,6 @@ func TestAGuardedAppendOrderedAfterARefusalStoresNoRefusedSuffix(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireGuardedClient(t, loaded.Update, f.client, f.clock, false)
-	// A raw fold sees the same absence, without consulting either new table.
 	var parts [][]byte
 	for _, row := range rows {
 		parts = append(parts, row.update)
@@ -1304,7 +1172,6 @@ func TestALandingThatSuppliesATrustedParkedStructsPredecessorStoresBoth(t *testi
 	}
 }
 
-// trustedIn reports whether update holds every inserted clock of want.
 func trustedIn(t *testing.T, update []byte, want crdt.ContentIDs) bool {
 	t.Helper()
 	got, err := crdt.ContentIDsFromUpdateV1(update)

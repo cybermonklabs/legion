@@ -48,10 +48,6 @@ func RecordTaskProgress(ctx context.Context, tx pgx.Tx, artifactID string, tree 
 	return recordTaskProgress(ctx, tx, artifactID, pmdoc.CountTasks(tree))
 }
 
-// recordTaskProgress writes progress onto the issue owning artifactID, when that artifact is its
-// primary document, naming the document's latest version, which the caller has written already:
-// the statement goes through write, so a joined transaction runs it in its write phase, after the
-// version's insert, and its subquery reads the version there.
 func recordTaskProgress(
 	ctx context.Context, tx pgx.Tx, artifactID string, progress pmdoc.TaskProgress,
 ) error {
@@ -59,11 +55,6 @@ func recordTaskProgress(
 		artifactID, progress.Done, progress.Total)
 }
 
-// recordTaskProgressStatement writes the count $2 of $3 onto the issue whose primary document is
-// $1, naming that document's latest version, and stamps the issue's count in the same statement
-// (stampTaskProgress): the stamp takes the version from the update's own returning, so it names
-// the version the update wrote and no version read before it, and a document that is no issue's
-// primary updates no row and stamps none.
 const recordTaskProgressStatement = `
 	with counted as (
 		update issues i
@@ -73,27 +64,11 @@ const recordTaskProgressStatement = `
 		returning i.key, i.tasks_version
 	)` + stampTaskProgress
 
-// stampTaskProgress is the insert that ends a statement whose CTE `counted` returns the key and
-// the tasks_version of each issue it wrote a count onto: it stamps each one's row of
-// issue_task_progress_rules with that version and TaskProgressRule, in place of the row any
-// earlier count left. An insert, so its command tag counts the issues it stamped.
 const stampTaskProgress = `
 	insert into issue_task_progress_rules as r (issue_key, counted_version, rule)
 	select key, tasks_version, '` + TaskProgressRule + `' from counted
 	on conflict (issue_key) do update set counted_version = excluded.counted_version, rule = excluded.rule`
 
-// latestPrimaryVersion is the number of the latest version of the primary document of the issue
-// whose key is i.key, in a query where i is in scope: that document's greatest
-// artifact_versions.number, or 0 for an issue whose document has no version row, which a count
-// taken from no version matches. It reads each of two tables through one index probe, so it costs
-// the same for a document of one version as for one of thousands: the primary document's id through
-// the unique partial index artifacts_one_primary, which also holds the scalar subquery to one row,
-// and its newest version through the unique (artifact_id, number) index, read from the top and
-// stopped at its first row. A max() over a join of the two tables would read every version of the
-// document, since Postgres reads a min or max through an index only of one table. The drift
-// predicate, the reconciliation's snapshot and its publish all read it, so they never disagree on
-// which version a count names; the owing trigger function (migration 20261222175306) spells the
-// same read.
 const latestPrimaryVersion = `coalesce((
 	select v.number from artifact_versions v
 	where v.artifact_id = (select a.id from artifacts a where a.issue_key = i.key and a.is_primary)
@@ -119,16 +94,8 @@ const TaskProgressDrift = `(i.tasks_version is distinct from ` + latestPrimaryVe
 		where r.issue_key = i.key and r.counted_version = i.tasks_version and r.rule = '` + TaskProgressRule + `'
 	))`
 
-// taskProgressBatch is the most owed issues one reconciliation batch counts: what its snapshot
-// reads and its publish writes, each in a transaction of its own.
 const taskProgressBatch = 50
 
-// The due times of the loop (RunTaskProgressReconciliation) after a pass that left an owed issue
-// it could not lock or record: taskProgressRetryFirst after the first such pass, each later one
-// twice as long after the one before, never more than taskProgressRetryCeiling
-// (retryBackoffInForce), until a pass leaves none. A writer that holds an issue and then
-// writes nothing announces nothing, so these due times are what counts the issue once it lets go;
-// the ceiling holds an issue held for long to one pass a minute.
 const (
 	taskProgressRetryFirst   = time.Second
 	taskProgressRetryCeiling = time.Minute
@@ -217,21 +184,8 @@ func (s *Service) RunTaskProgressReconciliation(ctx context.Context, owed, membe
 	})
 }
 
-// taskProgressOweBatch is the most stamps one transaction of the step that owes the stamps of
-// another rule reads (oweOtherRules).
 const taskProgressOweBatch = 1000
 
-// The statement of one page of the step that owes the stamps of another rule: the stamps whose rule
-// is in one range of rules beside TaskProgressRule, below it (taskProgressOweBelow) or above it
-// (taskProgressOweAbove), after the stamp ($1, $2) in (rule, issue_key) order, at most $3 of them,
-// which the index of the stamps by rule and key (migration 20261222175305) reads in that order and
-// stops at. Of those candidates it owes each whose issue exists and that no row of task_progress_owed
-// owes already; a stamp has no foreign key, so its issue may be gone. It answers how many stamps it
-// read, the rule and key of the last, or the empty texts, and how many issues it owed. The page is
-// cut before the tests of the issue and of the owed rows, so a page reads at most $3 stamps however
-// many of their issues are owed already or gone. The rule is written into the statement rather than
-// bound, so the planner weighs the range by the stamps' statistics in every plan, the generic one
-// included.
 const (
 	taskProgressOwePageHead = `
 	with candidates as (
@@ -255,12 +209,6 @@ const (
 	taskProgressOweAbove = taskProgressOwePageHead + ">" + taskProgressOwePageTail
 )
 
-// oweOtherRules owes every issue a stamp of another rule vouches for: it walks the stamps below
-// TaskProgressRule and then those above it a page at a time (taskProgressOweBelow,
-// taskProgressOweAbove), each page in a bounded transaction of its own (runTaskProgressTransaction)
-// from the last stamp the page before it read, until a page reads fewer stamps than it may; logs how
-// many issues it owed where it owed any; and reports whether every page ran. A failure is logged,
-// the pages before it stay committed, and the caller runs the step again on its next pass.
 func (s *Service) oweOtherRules(ctx context.Context) bool {
 	batch := s.taskProgressTest.oweBatchInForce()
 	var owed int64
@@ -295,21 +243,12 @@ func (s *Service) oweOtherRules(ctx context.Context) bool {
 	return true
 }
 
-// taskProgressPassRetries is how many failed or short batches one reconciliation pass retries
-// before it gives up, the attempt'th retry waiting taskProgressPassBackoff's Ceiling(attempt):
-// taskProgressPassRetryFirst before the first, doubling up to taskProgressPassRetryCeiling. A
-// retry follows a batch that failed or a pass that reached the end of the owed issues with an owed
-// issue left, and the five wait 3.4 s in all before the pass leaves what is left to the loop's due
-// time (retryBackoffInForce). Five retries halve a batch of taskProgressBatch down to one
-// issue (ReconcileTaskProgress).
 const (
 	taskProgressPassRetries      = 5
 	taskProgressPassRetryFirst   = 200 * time.Millisecond
 	taskProgressPassRetryCeiling = time.Second
 )
 
-// taskProgressPassBackoff is how long a reconciliation pass waits before its attempt'th retry of a
-// failed or short batch, read by attempt (Ceiling(attempt)).
 var taskProgressPassBackoff = retry.Backoff{Base: taskProgressPassRetryFirst, Cap: taskProgressPassRetryCeiling}
 
 // ReconcileTaskProgress runs one reconciliation pass: batches (reconcileTaskProgressBatch) over
@@ -330,7 +269,6 @@ func (s *Service) ReconcileTaskProgress(ctx context.Context) (driftLeft bool) {
 	counted, retries := 0, 0
 	var after int64
 	page := taskProgressBatch
-	// remaining is what the latest publish found: an issue owed anywhere in task_progress_owed.
 	remaining := false
 pass:
 	for ctx.Err() == nil {
@@ -353,8 +291,6 @@ pass:
 			continue
 		default:
 			counted += len(batch.written)
-			// A snapshot that found nothing from the first owed issue found none owed; one that
-			// found nothing after a later cursor leaves what the last publish read standing.
 			switch {
 			case len(batch.keys) > 0:
 				remaining = batch.remaining
@@ -383,15 +319,8 @@ pass:
 	return driftLeft
 }
 
-// taskProgressBatchCommitted is the line ReconcileTaskProgress writes, at INFO, once a batch's
-// publish has committed: how many issues it wrote (written) and their keys (issues), at most a
-// page, the pass's retries before it (retry, 0 for its first try), and the cursor and page it read
-// from (after, page). A retry after a failed batch shows here by its retry count.
 const taskProgressBatchCommitted = "dispatch: issue task progress batch committed"
 
-// taskProgressBatchResult is what one batch did: the keys of the issues its publish wrote. full is
-// whether its snapshot read a whole page of rows, so the pass reads on after last; remaining is
-// whether its publish found an issue still owed anywhere, behind the cursor included.
 type taskProgressBatchResult struct {
 	keys      []string
 	last      int64
@@ -400,20 +329,6 @@ type taskProgressBatchResult struct {
 	remaining bool
 }
 
-// reconcileTaskProgressBatch counts one batch of the issues that at most page owed rows after the
-// row id after owe, in three phases, none of which waits, parses or backs off while a transaction
-// is open:
-//   - the snapshot (snapshotTaskProgress), one short transaction that reads the page of owed rows
-//     and the issues they owe, each with the rows of the page that owe it and its primary document's
-//     latest version number and markdown, and takes no owner lock;
-//   - the count (countTaskProgress), with no transaction and no owner lock open;
-//   - the publish (publishTaskProgress), one short transaction that tries each issue's owner lock,
-//     writes the counts and stamps of the issues it took that are still drift at the version the
-//     snapshot read, deletes the rows the snapshot read of each issue it took that it wrote or found
-//     no longer drift or gone, and leaves every other row owed, for the next pass or for the writer
-//     that moved it.
-//
-// Each transaction is bounded (taskProgressBounds), and a failure of either writes nothing.
 func (s *Service) reconcileTaskProgressBatch(ctx context.Context, after int64, page int) (taskProgressBatchResult, error) {
 	var result taskProgressBatchResult
 	snapshot, last, read, err := s.snapshotTaskProgress(ctx, after, page)
@@ -434,10 +349,6 @@ func (s *Service) reconcileTaskProgressBatch(ctx context.Context, after int64, p
 	return result, nil
 }
 
-// taskProgressIssue is one issue of a snapshot, and the count taken of it: its key, the ids of the
-// rows of the snapshot's page that owe it, the latest version of its primary document, that
-// version's markdown (empty where it holds none or the issue is gone), and the count the count
-// phase takes of that markdown.
 type taskProgressIssue struct {
 	key      string
 	owedRows []int64
@@ -446,18 +357,6 @@ type taskProgressIssue struct {
 	progress pmdoc.TaskProgress
 }
 
-// taskProgressSnapshot reads the page of at most $2 rows of task_progress_owed after the row id $1,
-// in id order through the table's primary key, which it reads no further than the page, and answers
-// each issue those rows owe once, in the order of its first row of the page: its key, the ids of the
-// page's rows that owe it, the latest version of its primary document, the markdown of its newest
-// text version (versions.IsDocument, versions.TextOf) or the empty text, and, on each row alike,
-// the id of the page's last row and how many rows the page holds. A later page reads the rows
-// that lie past this one. The snapshot reads documents by owed key without reading the issues
-// table, so it still finds a gone issue's owed rows, with no version and no markdown. The
-// publish deletes those rows.
-// The snapshot reads no drift: the publish tests it under owner locks, and an issue counted since it
-// was owed costs one markdown read before the publish deletes its rows. The owed issues are named
-// i, as the issues are where latestPrimaryVersion reads.
 var taskProgressSnapshot = `
 	with page as (
 		select o.id, o.issue_key from task_progress_owed o
@@ -479,9 +378,6 @@ var taskProgressSnapshot = `
 	from i
 	order by i.first`
 
-// snapshotTaskProgress is a batch's snapshot: taskProgressSnapshot in a transaction of its own,
-// whose rows are read whole and closed before it commits. It answers the issues, the id of the last
-// row of the page, and how many rows the page held: none where it read no issue.
 func (s *Service) snapshotTaskProgress(ctx context.Context, after int64, page int) (snapshot []taskProgressIssue, last int64, read int, err error) {
 	err = s.runTaskProgressTransaction(ctx, "snapshot", page, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, taskProgressSnapshot, after, page)
@@ -501,17 +397,12 @@ func (s *Service) snapshotTaskProgress(ctx context.Context, after int64, page in
 	return snapshot, last, read, err
 }
 
-// countTaskProgress is a batch's count phase: each snapshot issue's task items, read from its
-// markdown alone, with no transaction open.
 func (s *Service) countTaskProgress(snapshot []taskProgressIssue) []taskProgressIssue {
 	for index := range snapshot {
 		issue := &snapshot[index]
 		if issue.markdown == "" {
 			continue
 		}
-		// The markdown is read for its task items alone, so a spec the Proof schema refuses
-		// elsewhere (a table row wider than its header) is still counted, and only markdown the
-		// reader cannot read at all is counted as none.
 		progress, err := pmdoc.CountTasksMarkdown(issue.markdown)
 		if err != nil {
 			s.log().Warn("dispatch: issue task progress reconciliation cannot read the spec; counting none",
@@ -523,18 +414,6 @@ func (s *Service) countTaskProgress(snapshot []taskProgressIssue) []taskProgress
 	return snapshot
 }
 
-// taskProgressPublish writes the counts $3 of $4 at the versions $2 onto the issues $1 whose
-// primary document's latest version is still that version and whose count is still drift, stamps
-// each of them (stampTaskProgress), and deletes each owed row of $5, the rows the snapshot read of
-// the issues of $1, whose issue it wrote, or whose issue's count is no longer drift or whose issue
-// is gone, in one statement that answers the keys it stamped. A row that committed after the
-// snapshot is not of $5, and stays for the next pass. Every part of the statement reads one
-// snapshot, so an issue it did not write is no longer drift only where another writer counted it
-// before that snapshot; one whose version moved after the batch's snapshot, with no count, stays
-// drift and keeps its rows. It runs under the caller's owner locks of every issue of $1, so no
-// writer that takes them moves an issue between the parts. It runs no separate locking select: its
-// update takes the rows' locks, and it is sent as a try (store.TryWriteRows), so a row another
-// transaction holds without that lock ends it at once.
 const taskProgressPublish = `
 	with batch(key, version, done, total) as (
 		select * from unnest($1::text[], $2::int[], $3::int[], $4::int[])
@@ -554,20 +433,10 @@ const taskProgressPublish = `
 	)
 	select issue_key from stamped`
 
-// taskProgressRemaining is whether any issue is still owed, read after the publish's write, which
-// its own transaction sees.
 const taskProgressRemaining = `select exists(select 1 from task_progress_owed)`
 
-// publishTaskProgress is a batch's publish, in a transaction of its own: it tries the owner lock of
-// each counted issue without waiting (store.TryLockOwners, the advisory form of `for no key update
-// skip locked`), so an issue another writer holds stays owed for the next pass. It writes the
-// counts and stamps and deletes the owed rows read by the snapshot in one statement
-// (taskProgressPublish). An issue that moved after the snapshot or still has drift stays owed.
-// The pass reads whether anything is still owed before committing and returns the keys it wrote.
-// The write is a try (store.TryWriteRows): a lock it would wait for, a row a writer holds without
-// the owner lock or a table a migration holds, rolls the publish back, is logged with the issues,
-// and leaves the batch owed for the next pass.
 func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgressIssue) (written []string, remaining bool, err error) {
+	// The write is a try (store.TryWriteRows), so a lock it would wait for rolls the publish back and leaves the batch owed.
 	err = s.runTaskProgressTransaction(ctx, "publish", len(counted), func(ctx context.Context, tx pgx.Tx) error {
 		owners := make([]store.Owner, len(counted))
 		for index, issue := range counted {
@@ -623,31 +492,8 @@ func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgres
 	return written, remaining, nil
 }
 
-// taskProgressPublishRefused is the line a publish writes, at INFO with its site and issues, when
-// its write was refused a lock (publishTaskProgress).
 const taskProgressPublishRefused = "dispatch: issue task progress: the publish was refused a lock; the batch is left for the next pass"
 
-// The bounds of each transaction a reconciliation batch or step opens, which keep it inside the
-// five seconds a transaction of Dispatch may last, on the work the server does in it (it cannot
-// end a commit whose flush the storage holds, which no timeout ends):
-//   - taskProgressTransactionTimeout is its transaction_timeout, which ends the whole
-//     transaction's work on the server;
-//   - taskProgressClientMargin puts its client deadline, at which pgx closes the connection
-//     (pgconn's DeadlineContextWatcherHandler) and the server rolls the transaction back once it
-//     finds the client gone, that far past the transaction bound: the server's timer ends the work
-//     first, so a client waiting for a statement reads the server's FATAL 25P04 and its refusal
-//     line names that code, and the deadline is left for a commit whose flush no timeout ends;
-//     4.25 s in all, inside the five seconds;
-//   - taskProgressStatementTimeout is its statement_timeout (store.StatementTimeoutSetting);
-//   - taskProgressLockTimeout is its lock_timeout, 1 ms, a try: it ends any wait for a lock the
-//     owner lock's try does not prevent, a row another transaction holds without the issue's owner
-//     lock or a table a migration holds, and the publish leaves its batch drift for the next pass;
-//   - taskProgressIdleTimeout is its idle_in_transaction_session_timeout, which ends the session
-//     when the client stops between two statements.
-//
-// taskProgressRollbackTimeout bounds the rollback of a transaction that failed, which runs on a
-// context ctx's end does not end, so a pass ctx stopped mid-statement still hands its connection
-// back to the pool.
 const (
 	taskProgressTransactionTimeout = 4 * time.Second
 	taskProgressClientMargin       = 250 * time.Millisecond
@@ -657,10 +503,6 @@ const (
 	taskProgressRollbackTimeout    = 500 * time.Millisecond
 )
 
-// taskProgressBounds are the bounds of the reconciliation's transactions
-// (runTaskProgressTransaction): the server's are taskProgressLimits, and a test sets others
-// (taskProgressTest.bounds) to drive one bound past another. An idle of zero turns the
-// idle-in-transaction bound off, as Postgres reads it.
 type taskProgressBounds struct {
 	transaction, statement, lock, idle time.Duration
 }
@@ -672,16 +514,11 @@ var taskProgressLimits = taskProgressBounds{
 	idle:        taskProgressIdleTimeout,
 }
 
-// beginQuery is the begin of a reconciliation transaction with every bound armed in it, before any
-// other statement: one query of the simple protocol, which pgx sends for a begin query that carries
-// no argument (pgx.TxOptions.BeginQuery), so the bounds take one round trip and no statement of the
-// transaction runs before they hold. transaction_timeout is set to 0 first: PostgreSQL leaves
-// running the timer a session default armed at the begin when a positive value replaces it, and
-// arms one anew only from 0.
 func (b taskProgressBounds) beginQuery() string {
 	millis := func(d time.Duration) string { return strconv.FormatInt(d.Milliseconds(), 10) }
 	return strings.Join([]string{
 		"begin isolation level read committed",
+		// PostgreSQL keeps a timer armed at BEGIN running when a positive value replaces it, and arms one anew only from 0.
 		"set local transaction_timeout = 0",
 		"set local transaction_timeout = " + millis(b.transaction),
 		store.StatementTimeoutSetting(b.statement),
@@ -690,12 +527,6 @@ func (b taskProgressBounds) beginQuery() string {
 	}, "; ")
 }
 
-// taskProgressTransaction is what a test is told of one transaction the reconciliation opened,
-// once it has ended (taskProgressTest.afterTransaction): its phase ("snapshot", "publish", or
-// "owe" for the step that owes the stamps of other rules), the issues it read or wrote for (the
-// snapshot's limit, the publish's counted issues, the step's batch), its backend (0 where it never
-// began), the moments by this process's clock just before its begin and just after its end, and
-// what it answered.
 type taskProgressTransaction struct {
 	phase        string
 	page         int
@@ -704,10 +535,6 @@ type taskProgressTransaction struct {
 	err          error
 }
 
-// runTaskProgressTransaction runs fn in a transaction of the reconciliation, opened by the bounds'
-// begin query (taskProgressBounds.beginQuery) under a client deadline taskProgressClientMargin past
-// the transaction bound, and commits it when fn answers nil. The rollback of a transaction that did
-// not commit runs on a context ctx's end does not end, within taskProgressRollbackTimeout.
 func (s *Service) runTaskProgressTransaction(
 	ctx context.Context, phase string, page int, fn func(context.Context, pgx.Tx) error,
 ) (err error) {
@@ -741,18 +568,6 @@ func (s *Service) runTaskProgressTransaction(
 	return nil
 }
 
-// taskProgressTest is what a test sets on a service to drive its reconciliation's loop and
-// batches (Service.taskProgressTest); nil, as every server leaves it, runs them under
-// retryBackoffInForce's schedule, taskProgressLimits and taskProgressOweBatch with no hook. firstRetry,
-// when set, replaces taskProgressRetryFirst as the loop's first retry wait, bounds, when set,
-// replaces taskProgressLimits, and oweBatch, when set, replaces taskProgressOweBatch. inCount runs
-// in a batch's count phase, once its snapshot has committed and before it counts, with no
-// transaction and no owner lock of the batch open; inPublish in its publish transaction, on that
-// transaction's backend, between the owner locks and the write; and publishWritten in the same
-// transaction after its write and its read of what is left, before its commit: a test parks the
-// batch in any of them. afterTransaction is told of each transaction the reconciliation opened once
-// it has ended. waiting is told each time the loop is about to wait (duty.WokenLoop.Waiting), and
-// rulesOwed each time the loop has owed the stamps of other rules (oweOtherRules).
 type taskProgressTest struct {
 	firstRetry       time.Duration
 	bounds           *taskProgressBounds
@@ -765,9 +580,6 @@ type taskProgressTest struct {
 	rulesOwed        func()
 }
 
-// retryBackoffInForce is the loop's schedule of due times after a pass that left an owed issue:
-// taskProgressRetryFirst, or firstRetry where a test set it, doubling up to
-// taskProgressRetryCeiling.
 func (t *taskProgressTest) retryBackoffInForce() duty.Backoff {
 	backoff := duty.Backoff{First: taskProgressRetryFirst, Max: taskProgressRetryCeiling}
 	if t != nil && t.firstRetry != 0 {

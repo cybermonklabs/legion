@@ -32,10 +32,11 @@ func (s *Store) RecordedStagingPull(ctx context.Context, repo string, number int
 }
 
 // RetireStagingHalf fences the observation, including a missing head row, with
-// the same publication locks as delivery. No network call occurs in this transaction.
-// It holds those locks, in their key order, and then the repository's staging key before its
-// transaction begins, and waits there for each member's head row and the parent's row, which a
-// one-statement head stamp or an earlier build's writer can hold without either key.
+// the same publication locks as delivery. No network call occurs in this transaction. In the same
+// transaction it records the drop of each member whose fact shows a new head as a departure of
+// the split (mergebot.RetiredStagingHalfDrops, insertHalfDropsTx). The locks and the staging key
+// are held, and the member head rows and the parent's row waited for, before BEGIN, so it waits
+// inside for neither a head stamp nor an earlier build's writer.
 func (s *Store) RetireStagingHalf(ctx context.Context, repo string, id uuid.UUID, half []int, facts []mergebot.StagingPullFact) (bool, error) {
 	numbers := make([]int64, len(facts))
 	for i, f := range facts {
@@ -115,9 +116,16 @@ func retireStagingHalfIn(ctx context.Context, tx pgx.Tx, repo string, id uuid.UU
 	if ordinal == 0 || slices.Contains(consumed, ordinal) {
 		return false, nil
 	}
-	if !mergebot.StagingHalfObsolete(mergebot.StagingHalfMembers(membersOf(stored), half), facts) {
+	members := mergebot.StagingHalfMembers(membersOf(stored), half)
+	if !mergebot.StagingHalfObsolete(members, facts) {
 		return false, nil
 	}
 	tag, err := tx.Exec(ctx, `update merge_bot_stagings set consumed_halves=array_append(consumed_halves,$3) where repo=$1 and id=$2 and not $3=any(consumed_halves)`, repo, id, ordinal)
-	return err == nil && tag.RowsAffected() == 1, err
+	if err != nil || tag.RowsAffected() != 1 {
+		return false, err
+	}
+	if err := insertHalfDropsTx(ctx, tx, repo, id, half, mergebot.RetiredStagingHalfDrops(members, facts)); err != nil {
+		return false, err
+	}
+	return true, nil
 }

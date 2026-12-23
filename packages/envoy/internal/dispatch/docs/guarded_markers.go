@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// guardedRange is a half-open Yjs client-clock range. Client ids retain all their bits when
-// written to bigint, as doc_retired_clients does; clocks fit Yjs's safe-integer bound.
 type guardedRange struct {
 	client crdt.ClientID
 	clock  uint64
@@ -46,9 +44,6 @@ func rangeColumns(ranges []guardedRange) (clients, clocks, lengths []int64) {
 	return
 }
 
-// guardedCuts resolves a marker to the smallest retained row at or above its recorded version,
-// inside the snapshot that reads that row. Compaction deliberately does not use the cuts: its
-// raw fold keeps the marked bytes, and the marker then resolves to the retained fold-point row.
 type guardedCuts struct {
 	rows  map[int64]map[crdt.ClientID][]crdt.ClockRange
 	parts map[int64][]byte
@@ -68,19 +63,15 @@ func (c *guardedCuts) add(version int64, client int64, clock, length int64) {
 	addClockRange(c.rows[version], client, clock, length)
 }
 
-// addClockRange adds the range a marker's bigint columns hold to ranges, under its client.
 func addClockRange(ranges map[crdt.ClientID][]crdt.ClockRange, client, clock, length int64) {
 	id := crdt.ClientID(uint64(client))
 	ranges[id] = append(ranges[id], crdt.ClockRange{Clock: uint64(clock), Len: uint64(length)})
 }
 
-// refusedSuffix is the range of a refused client's clocks from clock to the end of the clock
-// space, every struct of that client a refusal removes.
 func refusedSuffix(clock uint64) []crdt.ClockRange {
 	return []crdt.ClockRange{{Clock: clock, Len: yjsClockEnd - clock}}
 }
 
-// cutRanges is crdt.CutUpdateV1 of update by ranges, with cut nil when it holds no struct.
 func cutRanges(update []byte, ranges map[crdt.ClientID][]crdt.ClockRange) (kept, cut []byte, err error) {
 	kept, cut, err = crdt.CutUpdateV1(update, ranges)
 	if err != nil {
@@ -121,10 +112,6 @@ func readGuardedCuts(ctx context.Context, q store.Queryer, room string, through 
 	return &cuts, nil
 }
 
-// rowMarkersSQL is the JSON array of the [client, clock, length] triples of room $1's guarded
-// ranges that name the doc_updates row aliased stored, null for none: each range whose smallest
-// retained row at or above its version is that row, as readGuardedCuts resolves it. A reader of
-// single rows selects it beside each row it reads, in the same statement (splitGuardedBlob).
 const rowMarkersSQL = `(
 		select jsonb_agg(array[g.client, g.clock, g.length])
 		from doc_guarded_ranges g
@@ -135,7 +122,6 @@ const rowMarkersSQL = `(
 		  )
 	)`
 
-// split is one row's kept and guarded bytes; guarded is nil when the row's markers name nothing.
 func (c *guardedCuts) split(version int64, update []byte) (kept, guarded []byte, err error) {
 	if c == nil || len(c.rows[version]) == 0 {
 		return update, nil, nil
@@ -160,7 +146,6 @@ func (c *guardedCuts) cut(version int64, update []byte) ([]byte, error) {
 	if c.parts == nil {
 		c.parts = make(map[int64][]byte)
 	}
-	// A fold can replay its source. Retain each row's cut once, not once per replay.
 	c.parts[version] = guarded
 	return kept, nil
 }
@@ -199,9 +184,6 @@ func (c *guardedCuts) guarded() ([]byte, error) {
 	return mergeUpdates(parts)
 }
 
-// guardedLoadResult keeps raw guarded bytes beside, not inside, a room's kept state. A cold
-// admission judges them on a scratch document but passes the raw pair to the live room, whose
-// OnRoomReady landing must be persisted after its observers exist.
 type guardedLoadResult struct {
 	persistence.LoadResult
 	guarded []byte
@@ -209,10 +191,6 @@ type guardedLoadResult struct {
 
 type guardedLoadKey struct{}
 
-// loadRoomHistory loads room with its guarded bytes beside the kept state. The context carries a
-// sink of its own for those bytes, never a field of the result: whatever keeps that context after
-// the load would otherwise keep the loaded history reachable with it, as a losing socket preload's
-// must not be (TestALosingPreloadIsReleasedAtOnce). The sink is emptied once read.
 func loadRoomHistory(ctx context.Context, store VersionedStore, room string) (guardedLoadResult, error) {
 	sink := new([]byte)
 	result, err := store.Load(context.WithValue(ctx, guardedLoadKey{}, sink), room)
@@ -221,8 +199,6 @@ func loadRoomHistory(ctx context.Context, store VersionedStore, room string) (gu
 	return guardedLoadResult{LoadResult: result, guarded: guarded}, err
 }
 
-// stateWithGuarded is a read-only materialization, not a durable landing. Legacy, unmarked bytes
-// are applied unjudged. Only the marked bytes enter the guarded queue and membership check.
 func stateWithGuarded(state, guarded []byte, maxPending int) ([]byte, error) {
 	if len(guarded) == 0 {
 		return state, nil
@@ -248,8 +224,6 @@ func (p *PgVersioned) AppendGuardedUpdate(ctx context.Context, room string, upda
 	return p.appendUpdates(ctx, room, []BrowserUpdate{{Update: update, guarded: ranges}}, false)
 }
 
-// cutRefusedGuards runs under the append's durable room lock, in a statement after that lock's
-// acquisition. A refusal that committed first can therefore never be undone by a held append.
 func cutRefusedGuards(ctx context.Context, q store.Queryer, room string, updates []BrowserUpdate) ([]BrowserUpdate, error) {
 	if !slices.ContainsFunc(updates, func(update BrowserUpdate) bool { return len(update.guarded) > 0 }) {
 		return updates, nil
@@ -294,7 +268,6 @@ func cutRefusedGuards(ctx context.Context, q store.Queryer, room string, updates
 	return kept, nil
 }
 
-// yjsClockEnd is the exclusive end of the clock space ygo's decoder accepts (2^53).
 const yjsClockEnd uint64 = 1 << 53
 
 const insertGuardedRangesStatement = `
@@ -303,19 +276,6 @@ const insertGuardedRangesStatement = `
 	from unnest($3::bigint[], $4::bigint[], $5::bigint[]) as ranges(client, clock, length)
 	on conflict do nothing`
 
-// RefuseGuarded durably removes the refused clients' suffixes from every stored blob of room - its
-// stored rows, its prune checkpoint and its snapshots - and returns the first refused clock of each
-// client it refused first. Only a client's first refusal reports it.
-//
-// It records the clients first, in a transaction of their inserts alone (refuseClients), and
-// leaves every blob and marker as it stands: a reader goes on cutting a refused part out by its
-// marker and judging it, which refuses it again. It then rewrites the blobs in batches
-// (refusalBatch), each holding the room's lock and dropping, in the transaction that rewrites its
-// rows, the markers of those rows, so a row's bytes and its markers change together and no
-// transaction grows with the document's history. A refusal of a client recorded already whose
-// markers past its clock still stand finishes the rewrite an earlier one began and did not end.
-// A rewrite of a folded row changes its xmin, so a compaction that read the row before drops its
-// write.
 func (p *PgVersioned) RefuseGuarded(ctx context.Context, room string, items []crdt.ID, cause error) ([]crdt.ID, error) {
 	won, refused, err := p.refuseClients(ctx, room, items, cause)
 	if err != nil || len(refused) == 0 {
@@ -656,8 +616,6 @@ func refusedClocks(items []crdt.ID) map[crdt.ClientID]uint64 {
 	return clocks
 }
 
-// lowerRefusedClocks lowers each client's clock in into to the smallest clock of items it holds,
-// adding a client items name that into lacks.
 func lowerRefusedClocks(into map[crdt.ClientID]uint64, items []crdt.ID) {
 	for _, id := range items {
 		if before, found := into[id.Client]; !found || id.Clock < before {

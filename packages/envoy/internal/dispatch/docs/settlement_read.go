@@ -7,26 +7,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// documentRemovedStatement reads whether a document's artifacts row has gone or is marked deleted
-// (its row of artifact_deletions): either way the document owes no settlement this process can run.
 const documentRemovedStatement = `select not exists(select 1 from artifacts a where a.id = $1
 	and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null))`
 
-// documentRemoved reports whether the document this settlement is about has been deleted or
-// removed (settleRoomWithin): a settlement that stopped short asks it. A settlement that holds the
-// document owner's lock, which a removal and an earlier build's delete take too, reads the same
-// mark in the statement sent with that lock (lockArtifactOwner's Removed) instead. A deleted
-// document's settlement ends there without a word: its transaction rolls back, so the document's
-// pending-settlement row stands, and no route of this build restores the document to arm it. A
-// room of a deleted document no longer loads (issueOpen), so a settlement that has to load one
-// stops short on the load and is answered here; one that took a room the delete had not closed
-// yet, and waited for the owner lock the delete held, is answered once it holds that lock, before
-// it reads the document or writes anything. The read runs through the settlement's own
-// transaction once it has one, since a pooled read beside it is the second connection that
-// deadlocks the pool, and through the pool before. In that transaction it is a statement of its
-// own, so it reads a delete or a removal that committed while an earlier statement waited behind
-// it. A read that fails, as every statement of a transaction an error aborted does, answers false,
-// and the settlement stops short as it would have.
 func (st *settlement) documentRemoved(ctx context.Context) bool {
 	var q store.Queryer = st.service.store.Pool
 	if st.tx != nil {
@@ -39,10 +22,6 @@ func (st *settlement) documentRemoved(ctx context.Context) bool {
 	return removed
 }
 
-// readLocked reads the latest version, fence-protected cursor, document tree and authors under
-// the owner's and document's locks. A lagging room sets needsCatchUp and ends this read-only
-// attempt: settleRoomWithin rolls it back before catchUpOutside runs, then reads everything again
-// in a fresh transaction.
 func (st *settlement) readLocked(ctx context.Context) (settleStep, settleOutcome) {
 	s, room, state, tx := st.service, st.room, st.state, st.tx
 	latest, err := latestVersion(ctx, tx, room)
@@ -60,11 +39,6 @@ func (st *settlement) readLocked(ctx context.Context) (settleStep, settleOutcome
 	if s.afterSettleLock != nil {
 		s.afterSettleLock(room)
 	}
-	// The first read of a refused update's second order (roomRefusedUpdate): the room's
-	// persistence worker met the append gate's refusal before this settlement took the
-	// document's advisory lock, so the room's tree holds an update no store write of this
-	// settlement will meet. Read once the lock is held, since from here to the commit no append
-	// of the room is refused.
 	if st.roomRefusedUpdate() {
 		return settleDone, st.endOnRefusedUpdate()
 	}
@@ -72,50 +46,15 @@ func (st *settlement) readLocked(ctx context.Context) (settleStep, settleOutcome
 	if err != nil {
 		return settleDone, st.stoppedShort(err)
 	}
-	// The document's count of deletes, read with the head under the same lock, says whether the
-	// room this settlement holds was loaded before a delete the document has had since, which a
-	// restore may have cleared the mark of: its tree can hold what a browser typed while the
-	// document was deleted, and the gate refuses every run of that instance (gateAppend,
-	// roomCursor.outlivedDelete). It is marked as one that dropped an update and the settlement
-	// ends as it ends on one (closeStaleRoom, the core of the one door to a room; endOnRefusedUpdate).
 	if s.closeStaleRoom(room, s.instanceOf(st.doc), deletes) {
 		return settleDone, st.endOnRefusedUpdate()
 	}
 	st.readHead = head
-	// The gate, before this settlement reads the document or writes anything. The room it holds
-	// must stand at that head: with two envoy-dispatch processes on one Postgres, an update the
-	// other process appended can be stored before this room's catch-up has taken it in, and
-	// settling from it corrupts three things at once. Its version would record a
-	// doc_update_version at or past that head over text that is missing the other process's
-	// update, so contentChangedSinceVersion then reports nothing past that cursor and those words
-	// are never versioned; clearSettlementPending would delete the one durable record that the
-	// work is still owed; and reconcileAskBlocks would retract every open ask whose block this
-	// stale tree cannot see.
-	//
-	// Catch-up must not run in this transaction: it can wait behind a large follower apply,
-	// and applying the missing history can itself be slow. This attempt has written nothing.
-	// Its caller rolls back, catches up without any locks, and starts a fresh attempt. The
-	// ordinary supersession check still decides whether this settlement or the re-armed one
-	// versions the caught-up room; Shutdown still versions it itself. readCursor is what the
-	// room held here, by which catchUpOutside tells a catch-up that brought it nothing.
+	// Catch-up can wait behind a large follower apply, so it runs outside this transaction (catchUpOutside).
 	if st.cursor != nil && st.cursor.heldThrough() != head {
 		st.needsCatchUp, st.readCursor = true, st.cursor.heldThrough()
 		return settleDone, settleOutcome{}
 	}
-	// The settlement reads the document three times, and each read has its own name: read is this
-	// one, before the database work; reconciled is the tree the ask blocks are reconciled on, the
-	// stamp's when it stamped ids; versioned is the one the version is rendered from, read again
-	// after the repairs when the settlement wrote any. A browser's edit made in between is in a
-	// later one and not an earlier one. read and versioned are each the room at an exact commit
-	// position (readSettlementTree), every update through which this transaction stores before it
-	// versions, and the stamp reads inside its own transaction: the room's peers and the service
-	// can write it while a walk of the live tree, which takes no lock, reads it, and a torn read
-	// would be versioned as the document. Each bounds the in-flight credits its authors take before
-	// it reads, so a normal credit, which follows its room update, is for a change the read holds.
-	// The one change a read can lack whose author it takes is a committed transaction's write,
-	// credited at its commit and published after the read; the supersession check in applyStamp
-	// then writes no version, since the write still holds its slot or its publish moved the
-	// generation.
 	first, err := s.readSettlementTree(state, st.doc, room, s.afterSettleAuthorsTake, false)
 	if err != nil {
 		if skipUnreadableSettlement(s.logger, room, err) {
@@ -127,20 +66,12 @@ func (st *settlement) readLocked(ctx context.Context) (settleStep, settleOutcome
 	if s.afterSettleTreeRead != nil {
 		s.afterSettleTreeRead(room, st.read)
 	}
-	// Whom the ask blocks' reconciliation names, as the document's pending authors stand before
-	// this settlement stores anything. It stores nothing until it has reconciled them: the copy
-	// lock that reconciliation can take (copiedAskSources, owedCopiesOf) comes before any
-	// pending-settlement row, which each append writes (updateOwedStatement), in every transaction
-	// (lockProjectCopies). Its version's authors are taken again once it has stored the room's
-	// updates it holds (settlementCredit).
 	credit, err := settlementCredit(ctx, tx, state, room, first)
 	if err != nil {
 		return settleDone, st.stoppedShort(err)
 	}
 	st.credit = credit
 
-	// What the document renders as read. The version reuses this rendering, offsets included,
-	// when it is rendered from this same tree unchanged (commitVersion).
 	st.markdown, st.offsets, st.renderErr = renderTreeWithOffsets(st.read)
 	if s.afterSettleRead != nil {
 		s.afterSettleRead(room)

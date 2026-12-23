@@ -31,8 +31,6 @@ func TestATickLocksNoOwnerOfACommentThatNamesANode(t *testing.T) {
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 
-	// This build's first tick that reads a proven horizon starts the build's cursor at it, so the
-	// comment's event below is after the cursor.
 	appendIssueEvent(t, database)
 	awaitedBlockIndexTick(t, service)
 	cursor := blockIndexEventCursor(t, database, "")
@@ -99,22 +97,11 @@ func TestATickLocksNoOwnerOfACommentThatNamesANode(t *testing.T) {
 	}
 }
 
-// TestATickWaitsForTheOwnerOfACommentNamingNoNodeOutsideItsTransaction holds the owner of a
-// comment the release before this one wrote, whose row names no node, and runs the block-index
-// tick's read of the events after its build's cursor (readEventsAfterCursor), which locks that
-// owner before it gives the comment its node. The hold is another session's, kept for
-// storetest.HeldWaitSpan once the tick's backend queues behind it (requireHeldDocumentRunOutside):
-// the tick waits on the hold's statement with no transaction older than
-// storetest.HeldWaitTransactionBound, its wait and its write in different virtualtransactions, and
-// once the lock is given back gives the comment its node.
 func TestATickWaitsForTheOwnerOfACommentNamingNoNodeOutsideItsTransaction(t *testing.T) {
 	// Not parallel: it checks the 2.25 s HeldWaitTransactionBound over a 5.5 s hold.
 	requireHeldDocumentRunOutside(t, storetest.HeldWaitSpan, readyHeldTickComment)
 }
 
-// readyHeldTickComment is a comment of CORE-1 the release before this one wrote after this build's
-// cursor, whose row names no node, and the tick's read of the events after that cursor, which gives
-// it its node (readEventsAfterCursor).
 func readyHeldTickComment(t *testing.T) heldDocumentRun {
 	t.Helper()
 	database, service := blockIndexService(t)
@@ -150,10 +137,6 @@ func readyHeldTickComment(t *testing.T) heldDocumentRun {
 	}
 }
 
-// giveTheCommentItsNode gives comment its node, the facts its row projects and who wrote it, with
-// event, the event that stored it, as their cause, in a transaction of its own and under the
-// comment's owner lock, as the tick and the backfill give a comments row that names no node its
-// node (refs.LockCommentOwners, refs.CommentsNamingNoNode, refs.CommentWrite's Queue).
 func giveTheCommentItsNode(t *testing.T, database *store.Store, comment string, event int64) {
 	t.Helper()
 	ctx := context.Background()

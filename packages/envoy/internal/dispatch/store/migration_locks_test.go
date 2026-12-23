@@ -492,6 +492,22 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"github_rate_limits": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
 		},
 		"20261222194500_going_plans": {},
+		// Main's migrations that the eleventh merge brings in. The nullable columns and the NOT VALID
+		// check take ACCESS EXCLUSIVE for the catalog write alone; new_issue_settings and
+		// delivery_intents are new tables, and merge_bot_groups is newer than the older release, so
+		// no lock of theirs is logged on an existing relation.
+		"20261222194900_github_rate_limits_cause": {
+			"github_rate_limits": {"AccessExclusiveLock"},
+		},
+		"20261222194901_new_issue_settings": {},
+		"20261222194902_agent_token_scopes_settings": {
+			"agent_tokens": {"AccessExclusiveLock"},
+		},
+		"20261222210717_delivery_intents": {
+			"comment_deliveries": {"AccessExclusiveLock"},
+			"comment_mentions":   {"AccessExclusiveLock"},
+		},
+		"20261222213930_merge_bot_groups_verdicts": {},
 	}
 
 	for _, m := range pending {

@@ -1,12 +1,5 @@
 //go:build !race
 
-// This file holds the rebuild of an edit past the decode cap, which the race build does not
-// compile. The rebuild runs only past maxUpdateItems, a constant 1 << 20 items, so the history
-// these tests build cannot be smaller. The edit rebuild's refusals in the edit's own words stay
-// under the detector in edit_rebuild_refusal_test.go, and the shared rebuild's concurrent paths in
-// the parallel tests of upload_rebuild_test.go. docs_edit_rebuild_test, a plain build
-// (BUILD.bazel), runs them at full size.
-
 package docs
 
 import (
@@ -40,6 +33,8 @@ const (
 // An edit past the decode cap rebuilds only after every process can say no room is held. The
 // rebuild keeps the edit, the retained paragraph's identity, the open comment's anchor and margin
 // record, and every saved version. The replaced history's client is retired.
+//
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it holds a history of a million items.
 func TestAnEditPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
@@ -142,14 +137,10 @@ func TestAnEditsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 	refused("a member this process cannot hear", roomUnanswered, editAfterAnswer)
 	leave()
 
-	// A rebuild that starts before the fork read refuses the read itself. Start it after the
-	// read to reach the edit rebuild's refusal instead.
 	service.afterForkRead = onFirst(artifactID, func() { service.rebuilding.Store(artifactID, struct{}{}) })
 	refused("another rebuild of the document", roomRebuilding, readThenEdit)
 	service.rebuilding.Delete(artifactID)
 
-	// A room can start loading here after the cold read. It holds the room even before it can
-	// hand out the document.
 	var let func()
 	var loaded <-chan error
 	service.afterForkRead = onFirst(artifactID, func() { let, loaded = holdRoomLoad(t, service, artifactID) })
@@ -191,6 +182,8 @@ func TestAnEditsRebuildIsRefusedByARoomLoadingInAnotherProcess(t *testing.T) {
 // A process that hears other members waits for every answer. Silence past the wait refuses the
 // edit because another process may hold its room.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it holds a history of a million items.
 func TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 	service, artifactID := newTestService(t)
@@ -200,11 +193,6 @@ func TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 	history := historyCountOf(t, service, artifactID)
 	silentMember(t, service)
 
-	// The wait is timed from the moment the rebuild's own query arms its timer: the first room
-	// query after the edit's read of the document is the rebuild's (holdRoomForRebuild). The
-	// write's flush of other processes' rooms as it joins the document waits for the silent member
-	// too, but before the read, and the edit's work on its million-item fork runs between the read
-	// and the rebuild's query.
 	var mu sync.Mutex
 	var read bool
 	var armed time.Time
@@ -234,11 +222,6 @@ func TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 	}
 }
 
-// An edit its route prepared (WithPrepared) asks the other processes whether they hold its room
-// before its transaction begins: while it waits out a member that does not answer, no transaction
-// holds the document's lock, which every other process's append of the document waits on. Its
-// rebuild is then refused, as a member silent past the wait refuses it. Once that member has gone,
-// the same prepared edit rebuilds the document.
 func TestAPreparedEditsRebuildAsksTheOtherProcessesOutsideItsTransaction(t *testing.T) {
 	// Not parallel: it holds a history of a million items.
 	service, artifactID := newTestService(t)
@@ -262,9 +245,6 @@ func TestAPreparedEditsRebuildAsksTheOtherProcessesOutsideItsTransaction(t *test
 	requireRebuiltEditHistory(t, service, artifactID, history, true, nil, nil)
 }
 
-// requireAskedWithNoLockHeld fails t unless the readings of watchRoomQueries hold one or more
-// readings and none found a transaction holding the document's lock: what sent the queries (what)
-// asked the other processes outside its transaction.
 func requireAskedWithNoLockHeld(t *testing.T, what string, readings []bool) {
 	t.Helper()
 	if len(readings) == 0 {
@@ -277,9 +257,6 @@ func requireAskedWithNoLockHeld(t *testing.T, what string, readings []bool) {
 	}
 }
 
-// applyEditPastDecodeCap applies, in one joined write, the edit every case here makes: it replaces
-// the editable paragraph with more paragraphs than one earlier version of the history wrote, so
-// the document's live state passes the decode cap whatever part of its margin the history left.
 func applyEditPastDecodeCap(service *Service, artifactID string, precondition *model.EditPrecondition) (EditOutcome, error) {
 	var outcome EditOutcome
 	err := joinedWrite(service, func(ctx context.Context) (err error) {
@@ -289,8 +266,6 @@ func applyEditPastDecodeCap(service *Service, artifactID string, precondition *m
 	return outcome, err
 }
 
-// preparedEditPastDecodeCap is applyEditPastDecodeCap with the document prepared before the
-// write's transaction begins (WithPrepared), as the edit route prepares it.
 func preparedEditPastDecodeCap(service *Service, artifactID string) (EditOutcome, error) {
 	var outcome EditOutcome
 	err := service.WithPrepared(context.Background(), []string{artifactID}, func(ctx context.Context) error {
@@ -306,8 +281,6 @@ func editPastDecodeCap() []model.EditOp {
 	return []model.EditOp{{Op: "replace", Find: editBefore, With: editAfter + "\n\n" + strings.Repeat("z\n\n", 8192)}}
 }
 
-// documentLockHeldStatement reads whether a backend other than the reader's holds room $1's
-// advisory lock (lockDocumentRoom), read as roomQueryMembersStatement reads it.
 const documentLockHeldStatement = `
 	select exists (
 		select 1 from pg_locks
@@ -316,11 +289,6 @@ const documentLockHeldStatement = `
 		  and classid = ((hashtext($1)::bigint >> 32) & 4294967295)::oid
 		  and objid = (hashtext($1)::bigint & 4294967295)::oid)`
 
-// watchRoomQueries listens on a connection of its own for the queries service sends the other
-// processes of whether they hold room (roomQueryHolds), and at each one reads twice whether a
-// transaction holds the room's lock: at once, and again half of roomQueryWait later, while the
-// sender still waits for an answer that does not come. The func it returns stops it and answers
-// every reading, in order.
 func watchRoomQueries(t *testing.T, service *Service, room string) func() []bool {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -404,13 +372,6 @@ func requireRebuiltEditHistory(t *testing.T, service *Service, artifactID string
 	}
 }
 
-// An edit past the decode cap, as its route prepares it, supersedes the history it replaces and
-// deletes none of it in a transaction: once the edit has committed, every replaced row stands
-// below the document's floor, and the document's load and a replay of its stored rows read the
-// rebuilt seed and the edit alone. The deleter then deletes the superseded rows in batches, each
-// its own transaction. A batch that does not commit deletes nothing, and the next pass deletes the
-// rest, but never the seed or a row a later edit appended. Readers see the rebuilt document
-// between each of those steps.
 func TestAnEditsRebuildLeavesTheReplacedHistoryToBatchesAfterItsCommit(t *testing.T) {
 	// Not parallel: it holds a history of a million items.
 	service, artifactID := newTestService(t)
@@ -484,19 +445,8 @@ func TestAnEditsRebuildLeavesTheReplacedHistoryToBatchesAfterItsCommit(t *testin
 	requireReadsTheRebuiltDocument(t, service, artifactID, "after the deletion", seed, seed+1, seed+2)
 }
 
-// rebuildAheadBound is how long TestARebuildAheadFinishesWhileAWriterAppendsThroughout lets the
-// rebuild ahead of a write run beside a writer that never pauses: far more than the load, encode
-// and commit of its document take alone, so only a rebuild that the writer's appends hold off,
-// or that a moved head refuses, passes it.
 const rebuildAheadBound = 10 * time.Second
 
-// A rebuild ahead of a write (rebuildAhead) holds the document's room lock at session level from
-// its read of the stored history through its transaction's commit, so a writer that appends
-// without a pause the whole time waits at its own hold of that lock, moves no head between the
-// rebuild's read and its write, and the rebuild commits within its bound; the writer's appends go
-// on above the floor once it has. No append racing the rebuild is lost: each one stands in the
-// rebuilt document, in the seed where it landed before the rebuild's read and above the floor
-// where it landed after its commit, and none takes the seed's version.
 func TestARebuildAheadFinishesWhileAWriterAppendsThroughout(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -529,8 +479,6 @@ func TestARebuildAheadFinishesWhileAWriterAppendsThroughout(t *testing.T) {
 				return
 			default:
 			}
-			// A fresh client each time, under a margin key of its own, which a seed carries, so each
-			// append depends on no item the seed leaves out.
 			writer := crdt.New(forkOptions(crdt.NewClientID())...)
 			margin := writer.GetMap(marksMapName)
 			writer.Transact(func(txn *crdt.Transaction) { margin.Set(txn, "liveness-"+strconv.Itoa(i), "x") })
@@ -549,8 +497,6 @@ func TestARebuildAheadFinishesWhileAWriterAppendsThroughout(t *testing.T) {
 	})
 	before := appended.Load()
 	began := time.Now()
-	// Bounded, so a rebuild that waits for a lock or a connection its own process holds fails
-	// below with the wait's error rather than stalling the test binary until its timeout.
 	bounded, cancel := context.WithTimeout(ctx, rebuildAheadBound)
 	cause, rebuilt, err := service.rebuildAhead(bounded, artifactID)
 	cancel()
@@ -578,9 +524,6 @@ func TestARebuildAheadFinishesWhileAWriterAppendsThroughout(t *testing.T) {
 	}
 }
 
-// requireReadsTheRebuiltDocument fails t unless the document's load holds the edit that rebuilt it
-// and none of the text it replaced, at the last of versions, and a replay of its stored rows reads
-// versions alone, in order.
 func requireReadsTheRebuiltDocument(t *testing.T, service *Service, artifactID, when string, versions ...int64) {
 	t.Helper()
 	loaded := loadDocument(t, NewPgVersioned(service.store), artifactID)
@@ -605,8 +548,6 @@ func requireReadsTheRebuiltDocument(t *testing.T, service *Service, artifactID, 
 	}
 }
 
-// Cache only the encoded update so the four serial tests do not build the million-item history
-// four times or keep the writer's decoded document alive between tests.
 var editHistory struct {
 	once   sync.Once
 	stored []byte

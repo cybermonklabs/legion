@@ -25,15 +25,6 @@ type BlockRef struct {
 	BlockID    string
 }
 
-// logUnindexedAskBlocks logs each ask block with no ask row that a write to issueKey's
-// documents marked resolved: it is not an ask yet, so it has no record to show. A settlement
-// while the issue is closed keeps it resolved and opens no ask for it, and once the issue
-// reopens, which marks its document owed (MarkReopenOwedAskDocuments), a settlement indexes it
-// as a new open ask. WriteIssueAskStates and RebuildDocument each log the blocks they mark
-// themselves, to logger, their service's (logTo), so every caller sees them logged once, whatever
-// it does with them. Only a write while another build serves marks a block
-// (readIssueAskStateWrites).
-//
 // kept for one release: roll-window-attributes
 func logUnindexedAskBlocks(logger *slog.Logger, issueKey string, blocks []BlockRef) {
 	for _, block := range blocks {
@@ -42,23 +33,10 @@ func logUnindexedAskBlocks(logger *slog.Logger, issueKey string, blocks []BlockR
 	}
 }
 
-// errSettleJoined refuses SettleIssueDocuments inside a transaction: each settlement opens a
-// transaction of its own and takes the issue's owner lock, which a caller's open transaction can
-// hold.
 var errSettleJoined = errors.New("docs: an issue's documents settle outside every transaction")
 
-// issueDocumentIDs lists the documents of the issue $1 that are neither deleted nor retired, in
-// id order: the order WriteIssueAskStates writes them. A document an earlier build marked deleted
-// is left unchanged, and no route of this build restores it. WriteIssueAskStates reads each
-// document's retirement again under its owner's lock before it writes into it
-// (retiredUnderOwnerLock).
 const issueDocumentIDs = `select a.id::text from artifacts a where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null) and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) order by a.id`
 
-// IssueDocuments lists issueKey's documents that are not retired, read on q, in the order
-// WriteIssueAskStates writes them (issueDocumentIDs). A route that writes the issue's ask states
-// reads it on the pool before its transaction, to prepare those documents for its first attempt
-// (Service.WithPrepared); WriteIssueAskStates reads it again under the owner's lock, and that read
-// decides.
 func IssueDocuments(ctx context.Context, q store.Queryer, issueKey string) ([]string, error) {
 	rows, err := q.Query(ctx, issueDocumentIDs, issueKey)
 	if err != nil {
@@ -71,26 +49,10 @@ func IssueDocuments(ctx context.Context, q store.Queryer, issueKey string) ([]st
 	return documents, nil
 }
 
-// issueDocumentRooms lists the non-deleted documents of the issue $1, a retired one too, in id
-// order: the order SettleIssueDocuments settles them. A retired document's settlement stores the
-// updates it reads and writes no version (commitVersion, which reads artifactOwner.Retired under
-// the owner's lock the settlement takes). A document an earlier build marked deleted keeps its
-// pending settlement, and no route of this build restores it.
 const issueDocumentRooms = `select a.id::text from artifacts a where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null) order by a.id`
 
 type lifecycleWriteContextKey struct{}
 
-// withLifecycleWrite marks the live writes made with ctx as server lifecycle writes
-// (WriteIssueAskStates): the server writing into an ask's blocks the state an issue's close or
-// reopen gave it. Such a write is no edit of the document, so it credits no pending author and
-// leaves the document's latest edit source (roomState.lastActor) as it was (applyLive). A
-// settlement then names the person who last edited the document, as the author of an ask block it
-// indexes with no author of its own and on its derived events, never the closer or the reopener,
-// however the room is released and loaded between the close and the reopen: where a settlement
-// while the issue was closed deleted the pending row that named that person, the row the reopen's
-// write inserts names the editor that settlement kept (doc_closed_edit_sources,
-// settlementPendingStatement). A settlement while the issue is closed indexes no ask block, and
-// gives its derived events the settlement's own actor (reconcileAskBlocks, planRepairs).
 func withLifecycleWrite(ctx context.Context) context.Context {
 	return context.WithValue(ctx, lifecycleWriteContextKey{}, true)
 }
@@ -225,7 +187,6 @@ func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks
 	return unindexed, nil
 }
 
-// asksByID is asks by id, the asks the ask-state writes are given (writeDocumentAskStates).
 func asksByID(asks []model.Ask) map[string]model.Ask {
 	given := make(map[string]model.Ask, len(asks))
 	for _, ask := range asks {
@@ -234,8 +195,6 @@ func asksByID(asks []model.Ask) map[string]model.Ask {
 	return given
 }
 
-// writeDocumentAskStates is WriteIssueAskStates for one document, artifactID, in one live write,
-// as the fleet stands (twoBuilds), and returns the unindexed blocks it marked resolved.
 func (s *Service) writeDocumentAskStates(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -252,7 +211,6 @@ func (s *Service) writeDocumentAskStates(
 	var writes *issueAskStateWrites
 	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
 		if current.Node() == nil {
-			// Settlement reads none of its ask blocks either (settleRoomWithin).
 			s.log().Warn("dispatch: leave the ask blocks of a document outside Proof schema as they are", "artifact", artifactID)
 			return nil
 		}
@@ -261,19 +219,12 @@ func (s *Service) writeDocumentAskStates(
 		if err != nil || writes.empty() {
 			return err
 		}
-		// The writes are made on the fork as it stands (rewriteLive), each on the block carrying its
-		// id, as settlement makes its repairs (repairLive), and each repeat on the block at its place
-		// (markRepeatedAskBlocks), all in one rewrite of the fork, whose tree is the one current read.
-		// A document none of them changes is left as it was, and applyLive writes nothing for it.
 		_, err = rewriteLive(doc, nil, writes.apply)
 		return err
 	})
 	switch {
 	case err == nil, errors.Is(err, websocket.ErrNoChanges):
 	case errors.Is(err, ErrDocumentUnloadable) && !errors.Is(err, ErrServiceUnavailable):
-		// Nothing can load the document, so no reader sees its blocks open, and a retry meets the
-		// same history: the close, reopen or repair writing it goes on without it. The rebuild
-		// that makes it load again writes its closed issue's states itself (RebuildDocument).
 		logged := []any{"project", owner.Project, "artifact", artifactID, "error", LoggedError(err)}
 		if owner.IssueKey != nil {
 			logged = []any{"issue", *owner.IssueKey, "artifact", artifactID, "error", LoggedError(err)}
@@ -290,17 +241,6 @@ func (s *Service) writeDocumentAskStates(
 	return writes.marked, nil
 }
 
-// reopenOwedAskDocuments lists, in id order, the live documents of the issue $1 whose ask blocks a
-// settlement after the issue's reopen has to reconcile: one that holds an ask block no settlement
-// has indexed, the blocks doc_ask_block_authors keeps an author for, or will once the write phase
-// has run ($6, the documents whose authors the reopen's own writes queued); one that is the block
-// document (asks.block_artifact_id) of an open ask, the asks the reopen restores among them ($5,
-// whose rows the table still reads withdrawn); and one that is the block document of an ask a
-// settlement retracted. The retraction is settlementRetraction's rule in SQL, read off the stored
-// resolution: kind "retracted", and an actor $2 (kind) and $3 (id) or a reason that opens with $4
-// (SettlementActor, SettlementRetractionReason), so the two change together. A document marked
-// deleted is left out, as issueDocumentIDs leaves it out: no settlement of it runs, and no route of
-// this build restores it.
 const reopenOwedAskDocuments = `
 	select a.id::text from artifacts a
 	where a.issue_key = $1 and a.kind = 'doc'
@@ -567,17 +507,11 @@ func (s *Service) FollowClosedIssueVersions(ctx context.Context, issueKey string
 	return writeExec(ctx, tx, "delete the closed edit sources of the issue's settled documents", dropSettledClosedEditSources, issueKey)
 }
 
-// closedEditSource is one document of an issue as issueDocumentEditSources lists it: its id and
-// the editor a settlement while the issue was closed kept for it, the stored jsonb, nil for none.
 type closedEditSource struct {
 	artifactID string
 	lastActor  []byte
 }
 
-// issueDocumentEditSources lists the non-deleted documents of the issue $1 in id order, a retired
-// one too, each with its kept closed edit source (doc_closed_edit_sources), null for none. The
-// reopen follows no version of a deleted document; ClosedIssueVersions checks retirement under
-// the owner's lock before it follows one.
 const issueDocumentEditSources = `
 	select a.id::text, kept.last_actor
 	from artifacts a left join doc_closed_edit_sources kept on kept.artifact_id = a.id
@@ -585,25 +519,13 @@ const issueDocumentEditSources = `
 		and not exists (select from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)
 	order by a.id`
 
-// dropSettledClosedEditSources deletes the kept closed edit source of each document of the issue
-// $1 that owes no settlement (FollowClosedIssueVersions).
 const dropSettledClosedEditSources = `
 	delete from doc_closed_edit_sources kept
 	using artifacts a
 	where a.id = kept.artifact_id and a.issue_key = $1 and a.kind = 'doc'
 		and not exists (select from doc_settlements_pending p where p.artifact_id = kept.artifact_id)`
 
-// followVersion is FollowClosedIssueVersions for one document's version. Each parse of the
-// version's stored markdown, the keep-turn rule's (changesAskAttributesAlone) and the carry's,
-// admits it first by the schema version it declares, so one that declares a version this build
-// does not read is refused as newer content (skipUnreadableVersion) before it is parsed.
 func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIssueVersion) error {
-	// A latest version the request does not name yet was written while the issue was closed,
-	// since every version written while it was open moved the request: by a settlement, or by a
-	// comment anchor's snapshot (SnapshotVersion under WithCommentMarks), the one route that writes
-	// a closed issue's version. No stored version says which wrote it, so the move reads it as a
-	// settlement's and keeps the person's turn where that settlement's own version write would
-	// have kept it.
 	if err := moveApprovalAsk(ctx, tx, s.events, latest.artifactID, latest.version, latest.stored, nil, latest.mover, nil, true, s.origins); err != nil {
 		return err
 	}
@@ -614,8 +536,6 @@ func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIss
 	if err != nil || newest == nil || newest.State != "approved" || newest.Version >= latest.version.Number {
 		return err
 	}
-	// The answer carry reads the version's blocks from its tree, as the version's own write reads
-	// the live tree it rendered: the stored text's read-back is that tree.
 	tree, err := latest.stored.Tree()
 	if err != nil {
 		return skipUnreadableVersion(s.logger, latest.artifactID, latest.version.Number, err)
@@ -623,46 +543,15 @@ func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIss
 	return s.carryStandingApproval(ctx, tx, latest.artifactID, latest.version.Number, renderedTree{tree: tree, markdown: latest.stored.Text}, *newest, decisionStepCases{}, eventSink(ctx))
 }
 
-// issueAskStateWrites is what WriteIssueAskStates writes into one document of an issue, read off
-// one tree of it (readIssueAskStateWrites) and made on a tree by apply.
 type issueAskStateWrites struct {
 	artifactID string
-	// writes are the attribute writes to the blocks carrying their ids (repairLive).
-	writes settlementReconciliation
-	// repeats are the blocks repeating an earlier ask block's id, each marked resolved at its
-	// place (markRepeatedAskBlocks).
+	writes     settlementReconciliation
 	// kept for one release: roll-window-attributes
 	repeats []repeatedAskBlock
-	// marked are the unindexed blocks apply changed to read state="resolved".
 	// kept for one release: roll-window-attributes
 	marked []BlockRef
 }
 
-// readIssueAskStateWrites reads, in tx, the writes WriteIssueAskStates makes to tree, the document
-// artifactID of owner, an issue whose row the caller holds, as the fleet stands (twoBuilds, as
-// anotherBuildServes read it). For each readable ask block that an ask of the document indexes,
-// or that readCopiedAskSources classifies as a copy of an ask on another document, wanted is
-// handed that ask's row and answers the ask whose state the block is to show and whether it is to
-// be written at all. An answered ask's own block is never written; its copies are written as
-// settlement writes any copy (askReadableWrite), but while another build serves, a copy of an
-// answered ask gets its answer's words only where it already holds them (answeredCopyWrite). With
-// markUnindexed, every other readable ask block is written as settlement writes a closed issue's
-// block no row indexes (unindexedAskResolution), and while another build serves every one
-// repeating an earlier ask block's id that does not read resolved is marked resolved. So while another build serves, each
-// block gets the attributes the release before's pages read its state from
-// (rollWindowAskAttributes, resolveUnindexedAskBlock), and once the fleet is one build the ones a
-// version keeps (keptAskState), written from the node of the block's ask, or of a copy's source,
-// as this transaction's commit leaves it (askNodeAnswers, keptFromItsNode), as settlement writes
-// them. wanted hands back the row as it stands for a block it shows as the store holds it - the
-// close's final sweep, a closed issue's rebuild - and that row can be ahead of its node where a
-// process of the release before wrote it alone: such a
-// block is written from the row (keptFromItsNode). An ask wanted hands back in another state than
-// its row's is one whose change the caller plans after this write in the same transaction - the
-// close's withdrawal (api's planWithdrawal) - and is written as wanted gives it. It changes
-// nothing in tree.
-//
-// The one-build writes are R5's and stay; each branch on twoBuilds is the roll window's and goes
-// with it.
 func readIssueAskStateWrites(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -681,8 +570,6 @@ func readIssueAskStateWrites(
 	if len(blocks) == 0 {
 		return found, nil
 	}
-	// An issue's documents take no copy lock (lockProjectCopies): the caller holds the issue's
-	// owner lock, as every transaction reading or marking the copies among its documents does.
 	read, err := readBlockAsks(ctx, tx, artifactID, &owner, blocks, readCopiedAskSources)
 	if err != nil {
 		return nil, err
@@ -736,7 +623,6 @@ func readIssueAskStateWrites(
 	return found, nil
 }
 
-// empty reports whether w has nothing to write.
 func (w *issueAskStateWrites) empty() bool {
 	// kept for one release: roll-window-attributes
 	if len(w.repeats) > 0 {
@@ -745,8 +631,6 @@ func (w *issueAskStateWrites) empty() bool {
 	return len(w.writes.repairs) == 0
 }
 
-// apply makes w's writes on live, a tree of w's document, recording each unindexed block it marks
-// resolved, and reports whether any changed it.
 func (w *issueAskStateWrites) apply(live *pmdoc.Node) bool {
 	repaired := w.writes.repairLive(live)
 	// kept for one release: roll-window-attributes
@@ -756,22 +640,10 @@ func (w *issueAskStateWrites) apply(live *pmdoc.Node) bool {
 	return repaired || len(repeated) > 0
 }
 
-// closedIssueAskState is the ask a block showing row shows once row's issue has closed, as the
-// close's final sweep writes it: the row as it stands, for a resolved ask - among them every ask
-// the close withdrew - and for an answered one. An open row is none: no close leaves one, and the
-// repair that withdraws the asks a close by an older release left open writes their blocks.
 func closedIssueAskState(row model.Ask) (model.Ask, bool) {
 	return row, row.State == "resolved" || row.State == "answered"
 }
 
-// answeredCopyWrite is the write the close's final sweep and a closed issue's rebuild make, while
-// another build serves, to a copy of ask, an answered ask, on the document whose address is copied
-// (readIssueAskStateWrites): the copy is made to agree with ask with the answer's words left out
-// (askReadableWriteWithheld), since neither write is weighed for size. A copy that already agrees
-// with ask, words and all, as a settlement before the close wrote it where its document had room,
-// is left as it is: leaving the words out would take from the closed issue's document an answer
-// its settlement weighed and kept.
-//
 // kept for one release: roll-window-attributes
 func answeredCopyWrite(ask model.Ask, copied string) func(*pmdoc.Node) bool {
 	whole := askReadableWith(rollWindowAskAttributes(true, ask, copied))
@@ -784,17 +656,6 @@ func answeredCopyWrite(ask model.Ask, copied string) func(*pmdoc.Node) bool {
 	}
 }
 
-// resolveUnindexedAskBlock writes state="resolved" into node, a readable ask block that is no ask
-// yet - no ask row indexes it, or it repeats the id an earlier ask block of its document holds,
-// and it is no copy of another document's ask - and reports whether that changed it: the state
-// such a block shows while its issue is closed, since the close withdrew every ask of the issue.
-// It is the one write of that state. The close's final sweep makes it (WriteIssueAskStates with
-// markUnindexed: readIssueAskStateWrites, markRepeatedAskBlocks), and so does a settlement of a
-// closed issue's document, which opens no ask for such a block (reconcileAskBlocks). The block
-// stays without a row, and a settlement after the issue reopens opens its ask. Once the fleet is
-// one build, the close's sweep and settlement write unindexedAskResolution instead, which takes
-// every attribute a version can store off the block.
-//
 // kept for one release: roll-window-attributes
 func resolveUnindexedAskBlock(node *pmdoc.Node) bool {
 	view := pmdoc.AskOf(node)
@@ -805,13 +666,6 @@ func resolveUnindexedAskBlock(node *pmdoc.Node) bool {
 	return true
 }
 
-// unindexedAskResolution is the write to a readable ask block that is no ask and no copy of one,
-// on a closed issue's document, as the fleet stands (twoBuilds): resolveUnindexedAskBlock while
-// another build serves, whose pages read the block's state from it, and once the fleet is one
-// build none of the seven attributes a version can store (withoutStoredAskAttributes), since a
-// block that has no ask row and is no copy keeps none of them (R5); the text routes answer it
-// resolved in their asks (textAsks). It reports whether it changed the block. The one-build write
-// is R5's and stays; the roll window's branch goes with it.
 func unindexedAskResolution(twoBuilds bool) func(*pmdoc.Node) bool {
 	// kept for one release: roll-window-attributes
 	if twoBuilds {
@@ -820,16 +674,6 @@ func unindexedAskResolution(twoBuilds bool) func(*pmdoc.Node) bool {
 	return withoutStoredAskAttributes
 }
 
-// readableAskBlocks is every ask block of tree settlement reads (parseAskBlock), each id's first
-// holder alone: a write addressed by id lands on the first block carrying it (repairLive), and a
-// later block repeating it is no ask until settlement stamps it an id of its own. Unlike
-// collectAskBlocksForSettlement, a repeated id leaves the rest of the document readable, so a
-// browser's paste does not stop an issue from closing.
-//
-// It returns apart, as repeats, every later holder settlement reads that carries a non-empty id an
-// earlier ask block of tree already holds and does not read state="resolved", each with its place
-// among tree's ask blocks in document order: the address a write to it takes, which its id is not
-// (markRepeatedAskBlocks).
 func readableAskBlocks(tree *pmdoc.Node) ([]askBlock, []repeatedAskBlock) {
 	var blocks []askBlock
 	// kept for one release: roll-window-attributes
@@ -860,23 +704,12 @@ func readableAskBlocks(tree *pmdoc.Node) ([]askBlock, []repeatedAskBlock) {
 	return blocks, repeats
 }
 
-// repeatedAskBlock is an ask block that repeats the id an earlier ask block of its document holds
-// (readableAskBlocks): index is its place among the document's ask blocks in document order, and
-// id the id it repeats.
-//
 // kept for one release: roll-window-attributes
 type repeatedAskBlock struct {
 	index int
 	id    string
 }
 
-// markRepeatedAskBlocks writes state="resolved" into each of repeats in live, the tree of the
-// document artifactID that readableAskBlocks read them from: into the ask block at the repeat's
-// place among live's ask blocks, while that block still carries the id the repeat names and does
-// not read resolved already. It returns a BlockRef, under the repeated id, for each block it
-// changed. repeats are in document order, as readableAskBlocks returns them. Only the close's
-// sweep while another build serves hands it any (readIssueAskStateWrites).
-//
 // kept for one release: roll-window-attributes
 func markRepeatedAskBlocks(live *pmdoc.Node, artifactID string, repeats []repeatedAskBlock) []BlockRef {
 	if len(repeats) == 0 {
@@ -902,16 +735,6 @@ func markRepeatedAskBlocks(live *pmdoc.Node, artifactID string, repeats []repeat
 	return marked
 }
 
-// The bounds on SettleIssueDocuments' retries. Every settlement it runs is one the close of an
-// issue waits for before it opens its transaction, and the request that closes the issue waits
-// with it, so the retries are few and short: a settlement that stopped short because the room's
-// updates had not landed yet, or because the room had to be reloaded at its durable head, settles
-// on the next attempt, and one that has not settled in three is not going to settle while a person
-// waits on the close. The budget is for the whole issue, not each document. It bounds the waits for
-// the rooms' durable appends and whether a retry starts, not a settlement already running, and
-// every document gets its first attempt whatever is left of it. The pause is a few times the
-// millisecond the room's own waits poll at, long enough for a persistence worker to store the
-// update an attempt met.
 const (
 	issueSettleAttempts   = 3
 	issueSettleBudget     = 3 * time.Second
@@ -976,17 +799,6 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 	return errors.Join(failures...)
 }
 
-// settleOwedNow settles room, when its document owes a settlement, on the calling goroutine, and
-// reports why the document still owes one afterwards: the reason a settlement that stopped short
-// gives (settleOutcome), whatever stopped it, in place of the retry or re-arming a timer's
-// settlement would do (followUpSettlement); or, for one that ended with no reason - among them one
-// another write superseded and one the gate refused on a room behind its durable head, which leave
-// the debt to the pending-settlement row - that the row still stands. Its caller decides whether to
-// run it again (SettleIssueDocuments). It waits for the room's durable appends to land first, but
-// not past deadline, so no attempt hangs past its caller's budget waiting for them; the settlement
-// itself runs under ctx alone. It takes the settles count of the timer it runs in place of, or one
-// of its own, so Shutdown joins it as it would the timer's settlement, and holds the room's state
-// across it, so the state the settlement looks up is the one whose generation it runs at.
 func (s *Service) settleOwedNow(ctx context.Context, room string, deadline time.Time) error {
 	waitCtx, cancel := s.clock.WithDeadline(ctx, deadline)
 	err := s.waitForDurableAppends(waitCtx, room)

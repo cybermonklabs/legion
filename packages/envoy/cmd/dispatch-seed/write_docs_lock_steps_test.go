@@ -48,6 +48,7 @@ import (
 // first paragraph (holdBlockNode), and the graph_tuples row whose seq the index's first tuple
 // draws (holdIndexTuple). A lock on a table an earlier step wrote says nothing of a later step
 // that writes it too, so that table is not read for the later step.
+// If this test fails because it is brittle, delete it.
 func TestTheSeedsDocumentWriteTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -71,8 +72,6 @@ func TestTheSeedsDocumentWriteTakesTheStoreLockOrder(t *testing.T) {
 		f.requireDocumentWritten(t, documents, index)
 	})
 
-	// The steps the write takes, in the order it takes them, each with the statement that takes
-	// it, the table a lock on which says it has run, and how it is held for document index.
 	holdTable := func(table string) func(*testing.T, pgx.Tx, int) {
 		return func(t *testing.T, holder pgx.Tx, _ int) {
 			t.Helper()
@@ -86,15 +85,9 @@ func TestTheSeedsDocumentWriteTakesTheStoreLockOrder(t *testing.T) {
 		hold                   func(t *testing.T, holder pgx.Tx, index int)
 	}{
 		{"the document's node", "graph_nodes", "insert into graph_nodes (", holdTable("graph_nodes")},
-		// The append that follows a node write starts with the nodes it reads back, and its
-		// insert into graph_tuples comes after them (graphstore's queueAppend).
 		{"the document's tuples", "graph_tuples", "with written as (", holdTable("graph_tuples")},
 		{"the document's row", "artifacts", "insert into artifacts (", holdTable("artifacts")},
-		// The history names the document's row (doc_updates' foreign key), so it follows it, and
-		// the latest version records the history's version, so the versions follow it.
 		{"the document's history", "doc_updates", "insert into doc_updates (", holdTable("doc_updates")},
-		// The version rows' write: the one statement that moves the rows copied into a temporary
-		// table into artifact_versions with their form rows (versions.Form.CopyVersions).
 		{"the revision fence", "document_block_versions",
 			"with copied as ( delete from pg_temp.artifact_versions_copied returning * ), written as ( insert into artifact_versions (",
 			holdTable("document_block_versions")},
@@ -121,8 +114,6 @@ func TestTheSeedsDocumentWriteTakesTheStoreLockOrder(t *testing.T) {
 				t.Errorf("the document write held at %s waits on %q, which is not the statement that takes it (%q)", step.name, running, step.statement)
 			}
 			for position, other := range steps {
-				// A table this step or an earlier one writes is locked whether or not a later
-				// step that writes it too has run.
 				written := slices.Contains(tables[:at+1], other.table)
 				switch has := slices.Contains(locked, other.table); {
 				case position < at && !has:
@@ -141,12 +132,6 @@ func TestTheSeedsDocumentWriteTakesTheStoreLockOrder(t *testing.T) {
 	}
 }
 
-// holdBlockNode holds the node row of the first paragraph of document index (firstParagraphBlock,
-// a block of every latest version the seed lays out) as a row another transaction inserted and
-// has not committed. The document's own node write touches no block's row, so the write waits on
-// it at the block index's node statement, after the document's node, its tuples, its row and the
-// fence. The row is held at the address the index writes a block's node at: the document's
-// ref_key, '#' and the block's id.
 func (f *seedLockFixture) holdBlockNode(t *testing.T, holder pgx.Tx, index int) {
 	t.Helper()
 	holdNewSeedLockNode(t, holder, graphstore.Node{
@@ -156,15 +141,6 @@ func (f *seedLockFixture) holdBlockNode(t *testing.T, holder pgx.Tx, index int) 
 	})
 }
 
-// holdIndexTuple holds the graph_tuples row the block index's first tuple takes for document
-// index, as a row another transaction inserted and has not committed. Every tuple the write
-// appends carries the sentinel, which no repeat key covers, and the document's node write appends
-// to graph_tuples before the index does, so the one row of the index's append a holder can name
-// before the write runs is its primary key: the seq the index's first tuple draws. Nothing else
-// draws from the sequence while the write runs, and the write draws one seq for each base attribute
-// its document's node write states of that new node - its visibility, its state and its project -
-// before the index appends, so the index's first tuple draws the next seq past those, and its
-// insert waits on this row to learn whether it commits.
 func (f *seedLockFixture) holdIndexTuple(t *testing.T, holder pgx.Tx, index int) {
 	t.Helper()
 	ctx := context.Background()
@@ -188,16 +164,11 @@ func (f *seedLockFixture) holdIndexTuple(t *testing.T, holder pgx.Tx, index int)
 	}
 }
 
-// documentRefKey is the ref_key of document index as writeDocument addresses its node
-// (graphstore.ArtifactRefKey): its issue's key and its slug.
 func (f *seedLockFixture) documentRefKey(index int) string {
 	document := f.run.plan.documents[index]
 	return graphstore.ArtifactRefKey(f.run.plan.issues[document.Issue].Key, f.run.plan.projects[document.Project].Key, "", document.Slug)
 }
 
-// nextDocument plans one more document of the issue, holding a single version, which is its
-// latest and the one the block index records, and answers its index in the plan. Every earlier
-// document stays in the plan, so each index, and the version row ids drawn from it, is new.
 func (f *seedLockFixture) nextDocument() int {
 	f.batches++
 	f.run.plan.documents = append(f.run.plan.documents, documentPlan{
@@ -208,9 +179,6 @@ func (f *seedLockFixture) nextDocument() int {
 	return len(f.run.plan.documents) - 1
 }
 
-// startDocument runs writeDocument over the planned document in a transaction of its own on the
-// run's one connection, as writeDocuments runs a batch of them, and answers that connection's
-// backend and the channel the write's result arrives on.
 func (f *seedLockFixture) startDocument(t *testing.T, index int) (uint32, chan error) {
 	t.Helper()
 	ctx := context.Background()
@@ -227,11 +195,6 @@ func (f *seedLockFixture) startDocument(t *testing.T, index int) (uint32, chan e
 	return uint32(pid), done
 }
 
-// seedLockWrites names every table one backend holds a lock on above a plain read's, in name
-// order, leaving indexes and sequences out: the tables its transaction has written, or locked rows
-// of, so far. A plain read takes the access share mode, which names no step - the block index
-// reads the document's block rows before it writes its nodes - and a lock the backend still waits
-// for is the step it is stopped at, which it has not run.
 func seedLockWrites(t *testing.T, database *store.Store, pid uint32) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -249,12 +212,6 @@ func seedLockWrites(t *testing.T, database *store.Store, pid uint32) []string {
 	return tables
 }
 
-// requireDocumentWritten holds a write to what it writes: every block row of the document naming
-// its block's node, a node of the store for each, and the in_document tuple of each; and its
-// history, one doc_updates row, a content change at documentHistoryVersion, which its version
-// records and which the server's document service reads as that version's markdown with the
-// blocks the index holds. So the write the test followed is the one that committed, history and
-// all.
 func (f *seedLockFixture) requireDocumentWritten(t *testing.T, documents *docs.Service, index int) {
 	t.Helper()
 	ctx := context.Background()

@@ -1,9 +1,6 @@
 package main
 
 import (
-	"context"
-
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -19,14 +16,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
 func (state *startupState) configureWakes() {
-	database, documentService := state.database, state.documentService
 	embedder, natsClient, appCtx := state.embedder, state.natsClient, state.appCtx
 	appCfg, mergeWindow := state.appCfg, state.mergeWindow
-	// This process's one shared LISTEN connection. Its name is what makes this process a member:
+	// This is the shared LISTEN connection built by buildAppContext, where the server also
+	// registers the relay's settle notices. Its name is what makes this process a member:
 	// the other envoy-dispatch processes read it in pg_stat_activity (docs/room_sync.go), and only
 	// one connection per process can answer for that, so the woken loops' wakes and the document
 	// rooms' room sync are registered on the one hub. The delivery hub and the event stream relay
@@ -37,12 +33,7 @@ func (state *startupState) configureWakes() {
 	// delivery settings, without NATS no Legion state intake starts to read a project's daemon on
 	// a write of its Legion setting, and without the GitHub App this process keeps no copy of the
 	// GitHub reads' record (startGitHubLoops), so none of those channels is LISTENed on.
-	listenerHub := &pglisten.Hub{
-		Owner: "dispatch",
-		Dial: func(ctx context.Context) (*pgx.Conn, error) {
-			return database.Pool.Dedicated(ctx, docs.ListenerApplicationPrefix+documentService.ProcessID())
-		},
-	}
+	listenerHub := state.listenerHub
 	var embeddingsWake, settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
 	var gitHubAuthorityWake, privateProjectsWake <-chan struct{}
 	if embedder != nil {
@@ -125,7 +116,6 @@ func (state *startupState) configureWakes() {
 	// since a wake has one reader.
 	announcerMembershipWake := listenerHub.Wake(processes.MembershipChannel)
 	announcerAnnouncedWake := listenerHub.Wake(startup.AnnouncedChannel)
-	state.listenerHub = listenerHub
 	state.wakes = startupWakes{
 		embeddings:             embeddingsWake,
 		settings:               settingsWake,

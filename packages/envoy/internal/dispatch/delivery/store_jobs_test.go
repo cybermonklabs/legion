@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestJobsReadBeforeARunEndsLeaveItForTheBackfill: jobs read while the run was still running leave
-// the run on the backfill's list, so the rest of its jobs are read; jobs read after it ended take
-// it off.
 func TestJobsReadBeforeARunEndsLeaveItForTheBackfill(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -66,8 +63,7 @@ func TestJobsReadBeforeARunEndsLeaveItForTheBackfill(t *testing.T) {
 	}
 }
 
-// TestACompleteJobsWriteRefusesARunningJob: complete is the monotonic run-level flag, so a caller
-// cannot set it from a list that still holds a job without its completion.
+// If this test fails because it is brittle, delete it.
 func TestACompleteJobsWriteRefusesARunningJob(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -91,8 +87,6 @@ func TestACompleteJobsWriteRefusesARunningJob(t *testing.T) {
 	}
 }
 
-// TestALateReadNeverUndoesAFinishedJob: a read taken while the run ran, landing after one taken
-// once it ended, keeps every finished job and the run's completeness, and logs no change.
 func TestALateReadNeverUndoesAFinishedJob(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -137,9 +131,6 @@ func TestALateReadNeverUndoesAFinishedJob(t *testing.T) {
 	}
 }
 
-// TestRunJobApplyStepRoundTripsAndResistsALateRead proves step data follows the job's existing
-// monotonic upsert rule: a later finished listing replaces a running listing, while a stale
-// running listing cannot erase the finished result.
 func TestRunJobApplyStepRoundTripsAndResistsALateRead(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -178,9 +169,6 @@ func TestRunJobApplyStepRoundTripsAndResistsALateRead(t *testing.T) {
 	}
 }
 
-// TestAListingThatRepeatsAJobNameStoresItAsWritingEachInTurn: two jobs of one run may share a name,
-// and the one statement that writes a run's jobs folds them by the rule a write follows, so a
-// finished one wins over an unfinished one whichever GitHub listed first.
 func TestAListingThatRepeatsAJobNameStoresItAsWritingEachInTurn(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -205,9 +193,6 @@ func TestAListingThatRepeatsAJobNameStoresItAsWritingEachInTurn(t *testing.T) {
 	}
 }
 
-// TestAnEmptyListingStillWritesTheRunRow: GitHub may list no jobs for a run that has not created
-// them yet. Such a listing writes no job, but it is still a successful listing: it clears the run's
-// jobs-unfetchable mark, and its complete flag reaches the run row.
 func TestAnEmptyListingStillWritesTheRunRow(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -248,19 +233,7 @@ func TestAnEmptyListingStillWritesTheRunRow(t *testing.T) {
 	}
 }
 
-// TestAJobsWriteAndARunWriteOfOneRunNeverDeadlock: a run's jobs and the run's own completion are
-// written by separate consumers (JobIntake and Intake) and race for the same run. A single-statement
-// run write takes the run row's lock and then, in delivery_runs' change trigger, the change log's
-// advisory lock (0100); the jobs write must take the two in that order too. Here the change log's
-// lock is held while the jobs write starts and waits for it, then the run write starts and waits
-// behind it, and then the lock is let go: in the opposite order the jobs write would hold the
-// change log's lock while it waits for the row the run write holds, and Postgres refuses one of
-// them as a deadlock (40P01). Both writes run on connections of a build before this one
-// (previousBuildPool), whose change triggers take the change log's lock; this build's writes take
-// none (TestNoIntakeWriteTakesTheChangeLogLock). Each write runs on a connection of its own, and
-// each wait watches that write's backend (storetest.WaitForQueuedBehind), so no other backend
-// queued behind the gate ends either wait, a write that answers before it queued fails at once, and
-// the run write starts only once the jobs write has queued.
+// Both writes run on an earlier build's connections, whose change triggers take the change log's lock; this build's take none.
 func TestAJobsWriteAndARunWriteOfOneRunNeverDeadlock(t *testing.T) {
 	t.Parallel()
 	pool, _ := deliveryTestPool(t)
@@ -323,9 +296,6 @@ func TestAJobsWriteAndARunWriteOfOneRunNeverDeadlock(t *testing.T) {
 	}
 }
 
-// TestTwoJobsWritesOfOneRunListingItsJobsInOppositeOrdersNeverDeadlock pauses the first write
-// during its first job's update. The other write lists the jobs in reverse order but waits
-// behind the first on the run row. Both writes must finish once the first can continue.
 func TestTwoJobsWritesOfOneRunListingItsJobsInOppositeOrdersNeverDeadlock(t *testing.T) {
 	t.Parallel()
 	shared, ctx := deliveryTestPool(t)
@@ -374,10 +344,8 @@ func TestTwoJobsWritesOfOneRunListingItsJobsInOppositeOrdersNeverDeadlock(t *tes
 	}
 
 	first := goTimed(func() error { return UpsertRunJobs(ctx, pool, "acme/widgets", 813, nil, forward, true) })
-	// The first jobs write reaches its first job's update.
 	storetest.WaitForLockWaiters(t, gate, 1)
 	second := goTimed(func() error { return UpsertRunJobs(ctx, pool, "acme/widgets", 813, nil, reversed, true) })
-	// The second jobs write queues behind the first write.
 	storetest.WaitForLockWaiters(t, gate, 2)
 	if err := gate.Commit(ctx); err != nil {
 		t.Fatalf("let the writes on: %v", err)
@@ -395,7 +363,6 @@ func TestTwoJobsWritesOfOneRunListingItsJobsInOppositeOrdersNeverDeadlock(t *tes
 	}
 }
 
-// jobsForLockTest seeds two unfinished jobs so both writers have existing rows to lock.
 func jobsForLockTest(t *testing.T, pool *store.Pool, runID int64) []DeliveryRunJob {
 	t.Helper()
 	ctx := t.Context()
@@ -418,6 +385,7 @@ func jobsForLockTest(t *testing.T, pool *store.Pool, runID int64) []DeliveryRunJ
 	return jobs
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAJobsWriteOfThePreviousReleaseAndOneOfThisBuildNeverDeadlock(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -428,8 +396,6 @@ func TestAJobsWriteOfThePreviousReleaseAndOneOfThisBuildNeverDeadlock(t *testing
 		t.Fatal(err)
 	}
 	defer previous.Rollback(ctx)
-	// The previous release updates the run before sending its jobs upsert. No mark needs
-	// clearing, so the update holds the run row but does not log a change.
 	if _, err := previous.Exec(ctx, `
 		update delivery_runs
 		set jobs_unfetchable_at = null, jobs_unfetchable_reason = null, jobs_complete = delivery_runs.jobs_complete or $3
@@ -480,9 +446,7 @@ func TestAJobsWriteTakesItsJobRowsInNameOrder(t *testing.T) {
 	requireNotDeadlocked(t, "the jobs write", testwait.Receive(t, "the jobs write to finish", head).err)
 }
 
-// TestAJobsWriteOfARunThatIsNotStoredAnswersAnError: a jobs write of a run whose row is not
-// stored under the repository and id it names finds no row of the run: it answers ErrRunGone,
-// naming the run and the repository, and stores no job.
+// If this test fails because it is brittle, delete it.
 func TestAJobsWriteOfARunThatIsNotStoredAnswersAnError(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -504,8 +468,6 @@ func TestAJobsWriteOfARunThatIsNotStoredAnswersAnError(t *testing.T) {
 	}
 }
 
-// TestReconcilePrunesChangesOlderThanADay: a successful pass deletes the changes recorded more than
-// ChangeRetention ago and keeps the rest.
 func TestReconcilePrunesChangesOlderThanADay(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

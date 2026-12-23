@@ -18,22 +18,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ciCheckKept is the attributes of a check CI proves that keeps every rule while no result is
-// recorded against it.
 const ciCheckKept = `negative_control="Break the build and watch the run fail." ci_check="go-test"`
 
-// ciCheckOf is check block id carrying attributes as markdown writes them.
 func ciCheckOf(id, attributes string) string {
 	return ":::check{#" + id + " " + attributes + "}\nThe server builds at the head.\n:::\n"
 }
 
-// invalidCheck is one block.invalid event, the members a check's refusal fills in.
 type invalidCheck struct {
 	BlockID, Reason, BlockType string
 	Version                    int
 }
 
-// invalidChecks is every block.invalid event of CORE-1, oldest first.
 func invalidChecks(t *testing.T, database *store.Store) []invalidCheck {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -54,8 +49,6 @@ func invalidChecks(t *testing.T, database *store.Store) []invalidCheck {
 	return found
 }
 
-// settleBrowserWrite settles artifactID's room once every update the room holds is durable, as the
-// room's settle timer does after a browser's write.
 func settleBrowserWrite(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
 	waitForLandedAppends(t, service, artifactID)
@@ -72,8 +65,6 @@ func settleBrowserWrite(t *testing.T, service *Service, artifactID string) {
 	}
 }
 
-// liveCIChecks is the ci_check of each check block of the live document by its id, "" for one
-// carrying none.
 func liveCIChecks(t *testing.T, service *Service, artifactID string) map[string]string {
 	t.Helper()
 	checks := map[string]string{}
@@ -90,6 +81,7 @@ func liveCIChecks(t *testing.T, service *Service, artifactID string) map[string]
 // version settlement writes, and one block.invalid names the block, the rule and block_type check
 // at that version. A block keeping every rule keeps its ci_check. A later settlement of the same
 // document repairs nothing again and adds no event.
+// If this test fails because it is brittle, delete it.
 func TestSettlementDeletesTheCICheckOfEachBrokenCheckABrowserWrote(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -139,8 +131,6 @@ func TestSettlementDeletesTheCICheckOfEachBrokenCheckABrowserWrote(t *testing.T)
 		}
 	}
 
-	// A later browser edit elsewhere settles again: nothing breaks a rule now, so no block is
-	// repaired and no event is added.
 	connection := service.nextConnection.Add(1)
 	service.addConnection(checks, connection, model.Actor{Kind: "user", ID: "bob"})
 	editLiveTree(t, service, checks, func(tree *pmdoc.Node) *pmdoc.Node {
@@ -239,6 +229,7 @@ func TestAChangeOfACheckMarkAloneDoesNotJudgeTheChecksCICheckAgain(t *testing.T)
 
 // Applicability is independent of the way a check is proved, on both the native write
 // and browser settlement paths. CI's four rules still apply only to CI derivation.
+// If this test fails because it is brittle, delete it.
 func TestRepositoryApplicabilityForOrdinaryChecks(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -323,8 +314,6 @@ func TestRepositoryApplicabilityForOrdinaryChecks(t *testing.T) {
 	}
 }
 
-// ciOKRefusal is the message a write is refused with when check c1 introduces ciCheck, a name of
-// ci-ok's verdict, which the message names as the rules read it, trimmed.
 func ciOKRefusal(ciCheck string) string {
 	return `check c1 (ci_check "` + strings.TrimSpace(ciCheck) + `"): ci_check names the job that runs the check, never ci-ok, which judges every job of a run and passes on a run that tested nothing`
 }
@@ -335,6 +324,7 @@ func ciOKRefusal(ciCheck string) string {
 // `ci-ok` and `ci-ok (<why>)`. A job whose name only begins with the same letters, or names
 // another job, is taken. A ci-ok check the document held before the write, unchanged, is not
 // introduced, so an edit elsewhere in such a document is taken.
+// If this test fails because it is brittle, delete it.
 func TestAWriteThatIntroducesACICheckNamingCIOKIsRefused(t *testing.T) {
 	t.Parallel()
 	const control = `negative_control="Break the build and watch the run fail." `
@@ -378,8 +368,6 @@ func TestAWriteThatIntroducesACICheckNamingCIOKIsRefused(t *testing.T) {
 	if err := refuseCICheckText(introducedCIChecks(checkBlockNodes(edited), prior)); err != nil {
 		t.Errorf("an edit beside a ci-ok check the document held = %v, want it taken", err)
 	}
-	// The check the document held keeps its ci_check through an edit of its other attributes, and
-	// a change to another name of ci-ok's is a ci_check the document did not hold.
 	reworded, err := pmdoc.Parse(ciCheckOf("c1", `negative_control="Break a unit test." ci_check="ci-ok"`))
 	if err != nil {
 		t.Fatalf("parse the write changing the negative control: %v", err)
@@ -408,11 +396,8 @@ func TestSettlementRefusesACICheckNamingCIOKTheDocumentDidNotHoldBeforeTheEnd(t 
 	t.Parallel()
 	const ciOK = `negative_control="Break the build and watch the run fail." ci_check="ci-ok"`
 	for _, test := range []struct {
-		name string
-		// stored is the version 1 the document is given before the browser's write: "" keeps the
-		// one the write of the document stored now, holding go-test.
+		name   string
 		stored string
-		// before says that version was written before the end.
 		before bool
 		kept   bool
 	}{

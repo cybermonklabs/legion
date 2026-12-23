@@ -13,7 +13,6 @@ import (
 
 var groupTestActor = model.Actor{Kind: "user", ID: "alice"}
 
-// createCommittedGroup creates and commits a group named name holding sessions.
 func createCommittedGroup(t *testing.T, ctx context.Context, pool *store.Pool, name string, sessions ...string) SessionGroup {
 	t.Helper()
 	group, err := CreateSessionGroup(ctx, pool, name, sessions, groupTestActor)
@@ -23,10 +22,6 @@ func createCommittedGroup(t *testing.T, ctx context.Context, pool *store.Pool, n
 	return group
 }
 
-// renameAndCommit renames the group id to name in tx, which it commits, and answers the rename's
-// answer. It writes as a group write of the build before this one does, inside a transaction that
-// began before it takes the session groups' lock, with this build's reads and statements
-// (planSessionGroupUpdate, sendSessionGroupWrite).
 func renameAndCommit(t *testing.T, ctx context.Context, tx pgx.Tx, id, name string) SessionGroup {
 	t.Helper()
 	key := sessionGroupsKey()
@@ -50,14 +45,7 @@ func renameAndCommit(t *testing.T, ctx context.Context, tx pgx.Tx, id, name stri
 	return renamed
 }
 
-// Two renames of one group whose transactions begin in one order and commit in the other. A
-// group write of the build before this one begins its transaction before it takes the group
-// writers' lock (sessionGroupsKey), and renameAndCommit writes as it does, so the rename that
-// began first can take the lock second and commit last, and the row keeps its name. That rename
-// holds the later updated_at, in its answer and in the row: a reader that keeps whichever version
-// of a group has the later updated_at, as a client holding a rename's answer beside a read of the
-// timeline does, would otherwise keep the version the row no longer holds. Stamped with the
-// transaction's start, now(), it held the earlier time of the two.
+// An earlier build's group write takes the group writers' lock after BEGIN, so the rename that began first can commit last.
 func TestARenameThatBeganFirstAndCommittedLastHoldsTheLaterUpdatedAt(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -98,10 +86,6 @@ func TestARenameThatBeganFirstAndCommittedLastHoldsTheLaterUpdatedAt(t *testing.
 	}
 }
 
-// The statement's clock is a floor, not the value: a group whose updated_at is already past the
-// clock (a clock that stepped back) never moves backwards, and each rename still holds a later
-// updated_at than the version before it, one microsecond past it, so no two versions tie. Two
-// renames in a row while the stored value is ahead stamp it plus one microsecond, then plus two.
 func TestEachRenameOfAGroupAheadOfTheClockHoldsALaterUpdatedAt(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

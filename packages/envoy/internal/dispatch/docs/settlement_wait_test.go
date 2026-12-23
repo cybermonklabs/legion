@@ -23,14 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Shutdown's drain waits for each room's appends to land before it settles the room, and a
-// shutdown's settlement tries its document's lock and waits for it not at all. Neither is the
-// settlement's own work, so what each costs is the question here: a wait that polls costs the
-// process a wake-up every millisecond for as long as the room's appends lag, and a lock wait costs
-// the database a request that holds the settlement's transaction open behind the lock's holder.
-// (A timer's settlement waits for no append: it stores the room's unstored updates itself,
-// Ledger.flushThrough.)
-
 // A room's append held while Shutdown drains the room: the drain waits for it
 // (waitForDurableAppends) and settles the document once it lands. Its wait wakes when the append
 // lands and on nothing else, and the drain's settlement starts on the wake the landing gives it.
@@ -66,8 +58,6 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 	appends := &heldStore{VersionedStore: persist, room: artifactID, entered: make(chan struct{}), release: make(chan struct{})}
 	serviceClock := clocktest.Held()
 	service := newShutdownTestServiceOn(t, database, appends, serviceClock, nil)
-	// Registered after the service, so it runs before its shutdown: a row that fails while the
-	// room's append is held lets it go rather than leave that shutdown waiting on it.
 	testcleanup.Add(t, appends.let)
 	service.settlementWoke = func(room string) {
 		if room == artifactID && counting.Load() {
@@ -350,9 +340,6 @@ func sampleDocumentLockWaits(t *testing.T, database *store.Store, room string) (
 	}
 }
 
-// armedBeyond is the deadlines of armed that before does not hold, each as often as armed holds
-// it more times than before does: what a fake's timers gained since before was read, whatever
-// it lost meanwhile.
 func armedBeyond(before, armed []time.Time) []time.Time {
 	left := slices.Clone(before)
 	var gained []time.Time
@@ -366,8 +353,6 @@ func armedBeyond(before, armed []time.Time) []time.Time {
 	return gained
 }
 
-// appendWaiters is how many waits for room's appends its record counts (waitForRoomIdle,
-// askRoomAppends), read under the record's lock; none when the room has no record.
 func appendWaiters(service *Service, room string) int {
 	state := service.lockExistingState(room)
 	if state == nil {

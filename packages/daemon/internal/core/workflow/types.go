@@ -474,7 +474,8 @@ type Report struct {
 	Read     AttestationRead
 	// Place is the step of Task whose run r reports, as the route resolved that run: the run whose
 	// start raised the entry r's claim serves (record.Store.RunOfEntry), else the claim's open or
-	// latest run; 0 where that run is no step's or the claim runs none. The attestation fence holds
+	// latest run; 0 where that run is no step's or the claim runs none. The report is judged at that
+	// step where it is a step of Task whose role is Role (reportPlace), and the attestation fence holds
 	// a read behind its step's run to that step (otherStepOfEntry).
 	Place int64
 }

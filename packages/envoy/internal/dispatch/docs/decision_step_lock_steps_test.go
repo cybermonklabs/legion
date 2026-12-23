@@ -55,8 +55,6 @@ func TestTheDecisionsStepsWritersTakeTheStoreLockOrder(t *testing.T) {
 	}
 }
 
-// issueOwnerStep is the owner lock of *issue, the run's issue, which the step's passes take first
-// (lockArtifactOwner): a transaction advisory lock, held as every writer of the issue takes it.
 func issueOwnerStep(issue *string) docsStep {
 	return docsStep{
 		name: "the owner lock", order: docsOwnerStep,
@@ -70,9 +68,6 @@ func issueOwnerStep(issue *string) docsStep {
 	}
 }
 
-// decisionStepRig is a database of its own and a document service over it that settles an hour
-// on, so no timer settles a document under a hold, and no write of another path is a write the
-// step reads.
 func decisionStepRig(t *testing.T) *docsWriterRig {
 	t.Helper()
 	database := storetest.Open(t)
@@ -81,48 +76,8 @@ func decisionStepRig(t *testing.T) *docsWriterRig {
 	return &docsWriterRig{database: database, service: service}
 }
 
-// conversionPath is the second phase's conversion of one issue (restoreIssueDecisions), run as the
-// step runs it (RestoreAndConvert) over a project of its own for each run: an issue whose spec
-// holds a requirement and whose decisions document holds one section, which a person kept. The
-// pass versions the decisions document without the section and the spec with the section as a
-// decision, carries the move and the Keep onto the decision's node, and retires the decisions
-// document, which holds no section any more.
-//
-// The decisions document's block nodes, block rows, tie rows, version event and tuples are the
-// pass's first writes of their tables, so each is held as its table, and its fence row, which its
-// first version wrote, is held as a row; so is the spec's. The spec's decision is a new node, whose
-// address is the spec's ref_key and the section's heading id, which the decision keeps, and the
-// keeper is new to each run: each is held as a row another transaction inserted and has not
-// committed. The decision_keeps row is the pass's first write of that table. Every other step
-// comes after a write of its table and is held by its gate.
-//
-// A version's insert takes the document's fence row and, through the insert's triggers, the
-// document's search row and the search build it owes, its question-map revisions, its re-index
-// mark and its version count (document_search, document_search_owed, question_document_revisions,
-// question_version_revisions, refs_grammar_owed and artifact_version_counts, whose row the
-// statement trigger artifact_versions_version_count_insert stores or adds to); the decisions
-// document's version event takes the issue's row, which its append locks and moves the last_seq
-// of. Those are the rows the spec's fence finds taken since the decisions document's fence.
-//
-// The revisions are the insert's trigger artifact_versions_question_revisions_written, which
-// Postgres fires after the triggers that take the fence row and the search row and before the one
-// that takes the re-index mark, as it fires one event's triggers in the order of their names. It
-// folds the document's earlier question_document_revisions rows, which it locks and deletes, into
-// one row of this transaction, and adds the question_version_revisions row of the version's
-// number, which no stored row holds. The fence's step declares both tables, since the fence's
-// statement takes them: a gate on a revision row would stop that statement before the re-index
-// mark the fence declares. No other write of the pass moves a revision: the issue holds no ask for
-// it to move, the document's block rows find the row this transaction wrote and bump nothing, the
-// retirement clears a role, which no revision trigger reads, and the pass changes no node's
-// visibility, writes none reserved for its author and appends no copied_from tuple.
-//
-// Each version's write records its reference excerpts (refs' QueueRecordExcerpts), which raises
-// the document's row of reference_excerpt_freshness to the version, under its fence, after its
-// block and tie rows and before its version event. Each is held by a gate on the document's own
-// row, which stops the record's insert whether it adds the row or raises it.
 func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 	r := decisionStepRig(t)
-	// What the run under way wrote, which its steps' holds and gates name.
 	var issue, project, spec, decisions, specRefKey, decisionsRefKey string
 	const decisionsFence, specFence, specEvent, retirement = "the decisions document's fence", "the spec's fence",
 		"the spec's version event", "the retirement's event"
@@ -139,10 +94,6 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 				{"document_search", docsRowExclusiveMode}, {"document_search_owed", docsRowExclusiveMode},
 				{"refs_grammar_owed", docsRowExclusiveMode},
 				{"artifact_version_counts", docsRowExclusiveMode},
-				// Every lock of a revision row is a bump's `for update skip locked`, which takes only
-				// the rows it can lock at once and passes over the others, and no unique key makes its
-				// insert wait, so a revision lock neither waits nor makes another transaction wait,
-				// and taking it at the fence closes no cycle with any writer.
 				{"question_document_revisions", docsRowExclusiveMode}, {"question_version_revisions", docsRowExclusiveMode},
 			},
 		}
@@ -291,8 +242,6 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 				}
 			}
 			spec = r.issueDocument(t, ctx, issue, project, "spec", "spec.md", true, "", model.Actor{Kind: "user", ID: "alice"}, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
-			// The agent's session wrote the section, so the conversion credits its decision to that
-			// session (creditSectionAuthors), which is the tie row the spec's tie step waits at.
 			decisions = r.issueDocument(t, ctx, issue, project, "decisions-md", "decisions.md", false, "decisions", agentOfTheReleaseBefore,
 				"# Decisions\n\n## Files stay out of the corpus\n\nWe write no file beside the database.\n")
 			for document, refKey := range map[string]*string{spec: &specRefKey, decisions: &decisionsRefKey} {
@@ -348,14 +297,8 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 	}
 }
 
-// excerptRecordStatement is how both of refs' recorders of a version's reference excerpts start
-// (RecordExcerpts, QueueRecordExcerpts: unnestedExcerpts), the statement that raises the
-// document's reference_excerpt_freshness row.
 const excerptRecordStatement = "with e(kind, id, block_id, text) as (select * from unnest("
 
-// issueDocument creates document slug of issue in project holding markdown as its version 1,
-// written by author and indexed as an upload of a new document is, and settles it, as the decisions
-// step's tests write the documents of DOC-1 (restoreIssue.document).
 func (r *docsWriterRig) issueDocument(t *testing.T, ctx context.Context, issue, project, slug, name string, primary bool, role string, author model.Actor, markdown string) string {
 	t.Helper()
 	var id string

@@ -43,13 +43,6 @@ type windowChecksWriter struct {
 	ask       bool
 }
 
-var windowChecksWriters = []windowChecksWriter{
-	{name: "this build's settlement"},
-	{name: "this build's settlement with its approval check ask", ask: true},
-	{name: "the preceding build's settlement", preceding: true},
-	{name: "the preceding build's settlement with its approval check ask", preceding: true, ask: true},
-}
-
 type windowMoment int
 
 const (
@@ -107,26 +100,48 @@ func (o windowChecksOrder) infeasible(w windowChecksWriter, a windowChecksAnswer
 	return ""
 }
 
-// An unchanged observation is no answer until it finds a row the failed read marked unread.
 func (o windowChecksOrder) leavesUnread(a windowChecksAnswer) bool {
 	return o.end == windowBeforeCapture || o.rollback ||
 		!a.writes && (o.end == windowDuringCIRead || o.end == windowOnceReadWaits)
 }
 
-func testWindowChecksOrders(t *testing.T) {
-	for _, w := range windowChecksWriters {
-		for _, a := range windowChecksAnswers() {
-			for _, o := range windowChecksOrders {
-				if o.infeasible(w, a) != "" {
-					continue
-				}
-				t.Run("against "+w.name+" that "+a.name+", "+o.name, func(t *testing.T) {
-					t.Parallel()
-					testWindowChecksOrder(t, w, a, o)
-				})
+func TestWindowChecksOrdersWithCurrentWriter(t *testing.T) {
+	t.Parallel()
+	testWindowChecksOrders(t, windowChecksWriter{name: "this build's settlement"})
+}
+
+func TestWindowChecksOrdersWithCurrentWriterAndAsk(t *testing.T) {
+	t.Parallel()
+	testWindowChecksOrders(t, windowChecksWriter{name: "this build's settlement with its approval check ask", ask: true})
+}
+
+func TestWindowChecksOrdersWithPrecedingWriter(t *testing.T) {
+	t.Parallel()
+	testWindowChecksOrders(t, windowChecksWriter{name: "the preceding build's settlement", preceding: true})
+}
+
+func TestWindowChecksOrdersWithPrecedingWriterAndAsk(t *testing.T) {
+	t.Parallel()
+	testWindowChecksOrders(t, windowChecksWriter{name: "the preceding build's settlement with its approval check ask", preceding: true, ask: true})
+}
+
+func testWindowChecksOrders(t *testing.T, w windowChecksWriter) {
+	t.Helper()
+	for _, a := range windowChecksAnswers() {
+		for _, o := range windowChecksOrders {
+			if o.infeasible(w, a) != "" {
+				continue
 			}
+			t.Run("against "+w.name+" that "+a.name+", "+o.name, func(t *testing.T) {
+				t.Parallel()
+				testWindowChecksOrder(t, w, a, o)
+			})
 		}
 	}
+}
+
+func testWindowChecksFailuresPreserveReason(t *testing.T) {
+	t.Helper()
 	testWindowChecksVersions(t)
 	t.Run("a successful CI record read whose answer fails keeps the earlier failure's reason", func(t *testing.T) {
 		t.Parallel()
@@ -153,9 +168,6 @@ func testWindowChecksOrders(t *testing.T) {
 	})
 }
 
-// A full pass writes facts before it reads CI, so a settlement holding the facts row could not
-// begin before a pass's capture. The real read, called after a healthy pass, takes no facts lock
-// before its capture, and no hook in production is needed to place a settlement there.
 func seedWindowChecksOrder(t *testing.T, before string) (*WindowReconcile, *windowTestCI) {
 	t.Helper()
 	ci := &windowTestCI{present: true}
@@ -176,9 +188,6 @@ func seedWindowChecksOrder(t *testing.T, before string) (*WindowReconcile, *wind
 	return r, ci
 }
 
-// windowChecksConnection is a pool of one connection and its backend's pid. The read and this
-// build's settlement each run on one, its COMMIT and deferred triggers included, so a lock wait
-// read by that pid is theirs and no other session's.
 func windowChecksConnection(t *testing.T, pool *store.Pool) (*store.Pool, uint32) {
 	t.Helper()
 	one := storetest.Reopened(t, &store.Store{Pool: pool}, func(config *pgxpool.Config) {
@@ -271,8 +280,6 @@ func (s *windowChecksSettlement) hold(tx pgx.Tx) error {
 		}
 	case <-s.ctx.Done():
 	}
-	// A cancelled context fails recordWindowObservation's savepoint rollback, so it rolls back
-	// the whole observation rather than commit it without its callback.
 	s.cancel()
 	return s.ctx.Err()
 }
@@ -356,10 +363,6 @@ func waitForWindowChecksBackend(t *testing.T, pool *store.Pool, pid, blocker uin
 		if !state.Waiting || !slices.Contains(state.Blockers, int32(blocker)) {
 			return state, false
 		}
-		// A select copies pg_stat_activity's query from the backends' status when it first reads
-		// it, and reads pg_locks later, so one select can see the wait beside the statement before
-		// the one that waits. The backend stays blocked until its blocker ends, so a second select
-		// names the waiting statement.
 		if err := pool.QueryRow(context.Background(), `select query from pg_stat_activity where pid = $1`, pid).Scan(&state.Statement); err != nil {
 			t.Fatal(err)
 		}
@@ -367,8 +370,6 @@ func waitForWindowChecksBackend(t *testing.T, pool *store.Pool, pid, blocker uin
 	})
 }
 
-// Pause after the reason write so the clearing trigger must wait for a reason invisible to its
-// first snapshot, rather than encounter a reason that was already committed.
 func parkWindowChecksReason(t *testing.T, pool *store.Pool) (unpark func(), pid uint32) {
 	t.Helper()
 	conn, err := pool.Acquire(t.Context())
@@ -499,8 +500,6 @@ func testWindowChecksOrder(t *testing.T, w windowChecksWriter, a windowChecksAns
 		}
 		if o.end == windowWhileReadHolds {
 			s.endAsync(false)
-			// A clearing trigger that does not lock the facts row first commits at once, blind to
-			// the uncommitted reason. Either way the read is then let go, and the stored key decides.
 			waitForWindowChecksBackend(t, r.pool, s.pid, readPID, s.done, nil)
 		} else {
 			s.begin()

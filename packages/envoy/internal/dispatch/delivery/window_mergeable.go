@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// writeWindowMergeableRead records only this read's answer. started is the database clock read
-// immediately before its GitHub query, never a row-wide update time. The caller holds the facts
-// row lock and has checked its event fence. No other production write changes mergeable_read_at.
 func writeWindowMergeableRead(ctx context.Context, tx pgx.Tx, repo string, number int, head, base, answer string, started time.Time) error {
 	_, err := tx.Exec(ctx, `
 		update pull_request_window_facts
@@ -28,8 +25,6 @@ func writeWindowMergeableRead(ctx context.Context, tx pgx.Tx, repo string, numbe
 	return err
 }
 
-// windowMergeableReads is the most stale heads one repair reads. Unattempted stale heads come
-// first, then the least recently attempted, so refused answers do not starve other heads.
 const windowMergeableReads = 20
 
 type windowMergeableTarget struct {
@@ -47,7 +42,6 @@ func (r *WindowReconcile) WithMergeableReadSince(since time.Time, liveWindow tim
 	return r
 }
 
-// readBoundedStaleMergeability reserves part of a pass or refresh for the other reads.
 func (r *WindowReconcile) readBoundedStaleMergeability(ctx context.Context, cost *windowPassCost) error {
 	repairCtx, cancel := r.clock.WithTimeout(ctx, windowMergeableTimeout)
 	defer cancel()
@@ -98,8 +92,6 @@ func (r *WindowReconcile) readStaleMergeability(ctx context.Context, cost *windo
 	}
 	r.mergeableMore = len(targets) > windowMergeableReads
 	targets = targets[:min(len(targets), windowMergeableReads)]
-	// Each repository's batch goes in the order of its first selected head, so a repository
-	// whose batch takes the repair's whole time cannot keep one selected before it from a turn.
 	byRepo := make(map[string][]windowMergeableTarget)
 	var order []string
 	for _, target := range targets {
@@ -133,10 +125,6 @@ func (r *WindowReconcile) readMergeableTargets(ctx context.Context, repo windowR
 	for i, target := range targets {
 		numbers[i], heads[i] = target.number, target.head
 	}
-	// One write records the whole batch without marking any failed or omitted answer fresh. A
-	// pull request with head rows under two spellings of its repository is two targets of one
-	// facts row at one commit; it records one attempt, since one statement may not update a row
-	// twice.
 	if _, err := r.pool.Exec(ctx, `
 		insert into merge_window_mergeable_attempts (repo, number, head_sha, attempted_at)
 		select distinct on (target.number) $1, target.number, target.head, clock_timestamp()
@@ -169,12 +157,10 @@ func (r *WindowReconcile) readMergeableTargets(ctx context.Context, repo windowR
 	for i, target := range targets {
 		alias := "p" + strconv.Itoa(i)
 		p, present := data.Repository.Pulls[alias]
-		// Absence is no observation. An explicit null retains the UNKNOWN handling below.
 		if !present {
 			cost.missingPullAliases++
 			continue
 		}
-		// Nor is a pull request GitHub refused a part of; the others are read all the same.
 		if failure := data.Repository.failures[alias]; failure != nil {
 			failed = append(failed, fmt.Errorf("the mergeability read of #%d: %w", target.number, failure))
 			continue

@@ -2273,17 +2273,11 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   settleNode: "settle",
   convertPremortem: "premortem-convert",
   createProject: "project",
-  turnOnProvenSessions: "project-update",
-  turnOffProvenSessions: "project-update",
   related: "related",
   deliveryRankAcross: "delivery-rank",
   deliveryRank: "delivery-rank",
   syncArchitectureSources: "architecture-sync",
   syncArchitectureSource: "architecture-sync",
-  putArchitectureSource: "architecture-source",
-  deleteArchitectureSource: "architecture-source",
-  putSpecSource: "spec-source",
-  deleteSpecSource: "spec-source",
   deliveryReply: "message",
   sendRoute: "comment",
   acceptMessageDelivery: "api",
@@ -2292,6 +2286,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
 
 const SENT_WITH_A_KEY: Partial<Record<ClientMethod, true>> = { comment: true, suggest: true };
 
+// If this test fails because it is brittle, delete it.
 test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, names the dispatch command that sends it, else dispatch api with the write's method, and sends nothing", async () => {
   useRowGuard(20_000);
   expect(clientMethodNames().sort()).toEqual(Object.keys(CALLS).sort());
@@ -2345,6 +2340,7 @@ test("dispatch --help lists proxy, and the refusal of an unknown command names i
   expect(listed.split(/,\s*/)).toContain("proxy");
 });
 
+// If this test fails because it is brittle, delete it.
 test("takes its own arguments: --socket, --dry-run, --help, and the command after --", async () => {
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();

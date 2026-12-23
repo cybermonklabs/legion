@@ -10,19 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The deploy recorder waits for its issue's owner lock before its transaction begins
-// (recordDeployedEvent), so when another writer of the issue holds that lock the pass queues
-// behind it in session-level tries of store.SessionLockTry, each an implicit transaction of its
-// own, and holds no transaction open for the wait.
-//
-// Neither the pass's transaction id nor TestXidWindowDeployedEventRecorded tells that apart from a
-// pass that begins first and then waits inside its transaction: a transaction-level advisory lock
-// assigns no transaction id, so such a waiter holds none, and with nobody holding the lock both
-// run the same statements inside their window. Only holding the lock past several tries and
-// sampling how old the waiter's transaction is does (storetest.HoldPastTries): a wait inside the
-// transaction grows for the holder's whole hold. The recorder runs on a connection of its own,
-// and the test watches that backend alone, so another backend queued on the lock answers for
-// nothing.
+// Only a hold past several tries tells a wait before BEGIN from one inside the transaction (storetest.HoldPastTries).
 func TestTheDeployRecorderWaitsForTheIssuesOwnerLockOutsideItsTransaction(t *testing.T) {
 	// Not parallel: checks storetest.HeldWaitTransactionBound over the 5.5 s HeldWaitSpan.
 	pool, ctx := deliveryTestPool(t)

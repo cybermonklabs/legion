@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// judgedOrigin selects only page applies and guarded landings for the bounded, checked path.
-// Loads, catch-ups, relays and server writes stay on the unbounded, unjudged path. A
-// landing's drain of the ordinary pending queue runs inside the landing's commit, where the check
-// passes it (ApplyView.Drained), so those trusted bytes are not judged either.
 func (s *Service) judgedOrigin(origin any) bool {
 	if isGuardedLanding(origin) {
 		return true
@@ -37,9 +33,6 @@ func isGuardedLanding(origin any) bool {
 	return landing
 }
 
-// installPageUpdateCheck runs after the room's trusted load. The judged-origin predicate, guarded
-// queue and membership check therefore never see that load. It answers the counts the check admits
-// as held (heldSizes), which the room's commit note keeps current (roomRendering.note).
 func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc) *heldSizes {
 	fragment := doc.GetXmlFragment(fragmentName)
 	holds := heldSizesOf(doc, fragment)
@@ -50,24 +43,13 @@ func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc) *heldSizes 
 	return holds
 }
 
-// heldSizes is each count outside the bound of a `minutes` attribute this build creates
-// (pmdoc.SetOutsideBound) that a typed block of a document held when its check was installed, by
-// the block's id and type, and then by the attribute's name. The check admits such a count where an
-// update writes it on a block of that id and type: that write leaves the block's count unchanged,
-// as when a browser moves a block, which it does by writing the block again with every attribute
-// it held. The check refuses every other such count, as a write that sets or changes the
-// attribute. The index gains no entry after the install, and the document's commit note drops an
-// entry once a block of its id and type holds no count or one inside the bound (noteCommit), so no
-// write sets a count back once a write has changed it. A nil index holds no entry.
 type heldSizes struct {
 	mu     sync.Mutex
 	counts map[heldBlock]map[string][]float64
 }
 
-// heldBlock is a typed block's id and type, under which heldSizes keeps its counts.
 type heldBlock struct{ id, typ string }
 
-// heldSizesOf reads fragment, doc's, once for its heldSizes.
 func heldSizesOf(doc *crdt.Doc, fragment *crdt.YXmlFragment) *heldSizes {
 	holds := &heldSizes{counts: map[heldBlock]map[string][]float64{}}
 	doc.View(func(view *crdt.ApplyView) {
@@ -90,7 +72,6 @@ func heldSizesOf(doc *crdt.Doc, fragment *crdt.YXmlFragment) *heldSizes {
 	return holds
 }
 
-// holds reports whether a block of id and type typ held count under attribute name.
 func (h *heldSizes) holds(id, typ, name string, count float64) bool {
 	if h == nil || id == "" {
 		return false
@@ -100,11 +81,6 @@ func (h *heldSizes) holds(id, typ, name string, count float64) bool {
 	return slices.Contains(h.counts[heldBlock{id: id, typ: typ}][name], count)
 }
 
-// noteCommit drops each entry whose attribute a block of its id and type, in the state view reads
-// of fragment, holds no count outside the bound under: no value, or a count a write may set. A
-// block that no element of the fragment is keeps its entries, so a block that a commit deletes and
-// a later one writes again, as an undo does, keeps its count. It reads the whole fragment, each
-// element against its own block's entries alone, and only while the index holds an entry.
 func (h *heldSizes) noteCommit(view *crdt.ApplyView, fragment *crdt.YXmlFragment) {
 	if h == nil {
 		return
@@ -129,8 +105,6 @@ func (h *heldSizes) noteCommit(view *crdt.ApplyView, fragment *crdt.YXmlFragment
 	})
 }
 
-// eachTypedElement calls fn for each typed block of fragment, at any depth, that carries a block
-// id, with that id, read through view.
 func eachTypedElement(view *crdt.ApplyView, fragment *crdt.YXmlFragment, fn func(*crdt.YXmlElement, string)) {
 	pending := []*crdt.YXmlFragment{fragment}
 	for len(pending) > 0 {
@@ -152,11 +126,6 @@ func eachTypedElement(view *crdt.ApplyView, fragment *crdt.YXmlFragment, fn func
 	}
 }
 
-// onRoomReady restores guarded bytes the load cut out. Persistence is registered by now, so a
-// complete group's landing commit is stored as an ordinary durable update, whose move takes the
-// landed bytes out of their guarded rows once it has committed (moveLandedGuards). A part the
-// load's kept state holds already landed in a row stored before, whose move did not finish: it is
-// moved now (moveHeldGuardsLater), and its restore below skips what the room holds.
 func (s *Service) onRoomReady(room string, doc *crdt.Doc) {
 	value, ok := s.roomLoads.Load(room)
 	if !ok {
@@ -176,16 +145,12 @@ func (s *Service) onRoomReady(room string, doc *crdt.Doc) {
 	}
 }
 
-// refusePageUpdate is the closing answer for an immediate membership refusal. Every other apply
-// error returns unchanged, including decode failures and pending-queue overflow.
 func (s *Service) refusePageUpdate(info websocket.PeerUpdateInfo, err error) error {
-	// A RefusedItemsError wraps ErrApplyCheck: one in err makes err an apply check's refusal.
 	var refused *crdt.RefusedItemsError
 	if !errors.As(err, &refused) || len(refused.Items) == 0 {
 		return err
 	}
 	pairs := refusedClientClocks(refused.Items)
-	// A slice of uint64 pairs always marshals.
 	payload, _ := json.Marshal(pairs)
 	var connection uint64
 	var actor any
@@ -214,12 +179,6 @@ func refusedClientClocks(items []crdt.ID) [][2]uint64 {
 	return pairs
 }
 
-// refusalLogFields is the block, type, insertion and rule of client's first item that err's
-// membership refusal (pageUpdateRefusal) names, all empty when err holds no such refusal or it
-// names no item of client. The rule is the item's refusal as its message words it, which names
-// only the schema's elements and bounds, except for a refused attribute value
-// (pmdoc.ErrAttributeValue): that message quotes the value the page wrote, so the rule is its
-// refusal class (RefusalClass) instead.
 func refusalLogFields(err error, client uint64) (block, typ, inserted, rule string) {
 	var cause *pageUpdateRefusal
 	if !errors.As(err, &cause) {
@@ -237,12 +196,6 @@ func refusalLogFields(err error, client uint64) (block, typ, inserted, rule stri
 	return "", "", "", ""
 }
 
-// refuseGuardedLater runs on the landing's goroutine outside the document lock. The durable
-// rewrite is moved off that goroutine and closes no peer: the parked part's page was already
-// answered when its predecessor was absent. If shutdown is closing, a later judged load refuses
-// the still-marked part again. items holds every struct the landing dropped, across both of its
-// attempts. Each client's suffix from its first dropped clock can never integrate again, because a
-// Yjs client's later clocks wait for that one.
 func (s *Service) refuseGuardedLater(room string, items []crdt.ID, cause error) {
 	if !s.admit(&s.refusals) {
 		return
@@ -266,8 +219,6 @@ func (s *Service) refuseGuardedLater(room string, items []crdt.ID, cause error) 
 	}()
 }
 
-// pageUpdateRefusal describes the inserted items the membership check refused. It holds no
-// document handles: a guarded refusal is written to the store after the apply has returned.
 type pageUpdateRefusal struct {
 	failures []pageItemRefusal
 }
@@ -292,16 +243,9 @@ func (r *pageUpdateRefusal) Error() string {
 	return out.String()
 }
 
-// insertedMembershipCheck is shared by live page applies and scratch reads of guarded history.
-// It reads only inserted items and their parent chains, never a block's children or the whole
-// document. A count an update writes outside the bound of a `minutes` attribute this build creates
-// (pmdoc.SetOutsideBound) is refused unless holds says the block held it (heldSizes). judged is nil
-// in production; a test records exactly the items the check visits.
 func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, judged func(crdt.InsertedItem)) func(any, *crdt.ApplyView) error {
 	return func(_ any, view *crdt.ApplyView) error {
 		if view.Drained() {
-			// An ordinary drain contains only legacy or already durable, unjudged bytes. Guarded
-			// content lands in a separate transaction, whose view is not a drain.
 			return nil
 		}
 		locations := membershipLocations{view: view, root: fragment, memo: make(map[crdt.SharedType]membershipLocation)}
@@ -325,7 +269,6 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, judg
 				if judged != nil {
 					judged(item)
 				}
-				// inserted, the description a refusal names, is built only for a refused item.
 				var rule error
 				var inserted string
 				switch node := parent.(type) {
@@ -345,13 +288,12 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, judg
 					inserted, rule = checkInsertedChild("", place.depth, item)
 				case *crdt.YXmlText:
 					if item.Key != "" {
-						// The reader ignores keyed entries on a text.
 						continue
 					}
 					switch content := item.Content.(type) {
 					case *crdt.ContentFormat:
 						if content.Val == nil {
-							continue // A null format ends a mark; it inserts no mark.
+							continue
 						}
 						if rule = pmdoc.CheckMark(place.typ, content.Key, content.Val); rule != nil {
 							inserted = fmt.Sprintf("mark %q", content.Key)
@@ -371,11 +313,10 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, judg
 							inserted = fmt.Sprintf("text embed %T", content.Val)
 						}
 					default:
-						// As readUnsharedText does, ignore non-text content wrappers.
 						continue
 					}
 				default:
-					continue // The fragment's reader does not descend into other shared types.
+					continue
 				}
 				if rule != nil {
 					refusal.failures = append(refusal.failures, pageItemRefusal{
@@ -383,8 +324,6 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, judg
 					})
 				}
 				if item.Type != nil && item.Key == "" {
-					// Newly inserted types need not be in ChangedTypes. Their own inserted items
-					// belong to this apply too, including a child of a newly inserted typed block.
 					parents = append(parents, item.Type)
 				}
 			}
@@ -400,16 +339,6 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, judg
 	}
 }
 
-// arrivesDeleted reports whether item is deleted as the apply leaves it: such an item inserts
-// nothing, and the check refuses only what an update inserts, never a deletion. The fork applies
-// the update's delete set before the check runs. The view tells deletion for collected content
-// (crdt.ContentDeleted, always deleted), for a node by its containing item, and for a plain
-// attribute value by the element's live value for that key. It gives none for a raw content
-// child, a content wrapper set as an attribute, or an uncollected item that holds no type under a
-// text, such as a mark's format item or an embed: a text is not a *crdt.YXmlElement, so this
-// function never reads such an item as a plain attribute value. Those items are still judged, and
-// an invalid one is refused (TestAPageUpdateStillJudgesDeletedItemsWithoutDeletionState): no Yjs
-// XML type writes the first two, and the editor writes no embed and no invalid mark.
 func arrivesDeleted(view *crdt.ApplyView, parent crdt.SharedType, item crdt.InsertedItem) bool {
 	if _, deleted := item.Content.(*crdt.ContentDeleted); deleted {
 		return true
@@ -421,7 +350,6 @@ func arrivesDeleted(view *crdt.ApplyView, parent crdt.SharedType, item crdt.Inse
 	if !ok || item.Key == "" {
 		return false
 	}
-	// XMLAttribute reads plain values, not content wrappers. A live wrapper must still be judged.
 	if _, wrapped := item.Content.(crdt.Content); wrapped {
 		return false
 	}
@@ -429,11 +357,6 @@ func arrivesDeleted(view *crdt.ApplyView, parent crdt.SharedType, item crdt.Inse
 	return !live || !sameAttributeValue(value, item.Content)
 }
 
-// sameAttributeValue reports whether a and b, two values ygo decoded for one key, are the same
-// value. A NaN is never equal to itself, and ygo decodes one as it was sent, so two NaNs are the
-// same value here; otherwise a live NaN would read as replaced, and the check would skip it. A map
-// or a slice read twice from one item is the same reference, which reflect.DeepEqual takes as
-// equal at once.
 func sameAttributeValue(a, b any) bool {
 	if reflect.DeepEqual(a, b) {
 		return true
@@ -449,8 +372,6 @@ func sameAttributeValue(a, b any) bool {
 	return false
 }
 
-// checkInsertedChild judges item, a child inserted under a node of type parent at depth, and
-// describes it for a refusal; the description is empty when the child is admitted.
 func checkInsertedChild(parent string, depth int, item crdt.InsertedItem) (string, error) {
 	var child string
 	switch node := item.Type.(type) {
@@ -490,8 +411,6 @@ type membershipLocations struct {
 	memo map[crdt.SharedType]membershipLocation
 }
 
-// of remembers every type on a parent walk. In particular, a nested deletion is visited once,
-// not once per deleted descendant, even when legacy content is far deeper than the read bound.
 func (m *membershipLocations) of(node crdt.SharedType) membershipLocation {
 	var chain []crdt.SharedType
 	var place membershipLocation
@@ -526,19 +445,8 @@ func (m *membershipLocations) of(node crdt.SharedType) membershipLocation {
 	return place
 }
 
-// scratchSizes lists the heldSizes of each scratch document restoreGuardedScratch has judged a
-// landing on, under the document, weakly (listResident): a fold replays many rows onto one
-// document and restores each row's guarded part, and the counts held and dropped at the first
-// must outlast the calls after it, or a later call would admit a count an earlier one revoked.
 var scratchSizes sync.Map
 
-// restoreGuardedScratch judges only guarded landings, against the counts doc held when this first
-// restored a part onto it (heldSizesOf), kept as a room keeps them: doc's commit note drops a
-// count each commit changes, so a landing that a later durable row unblocks is judged against the
-// counts that row left. Every later call on doc judges against that one index, which the note has
-// kept (scratchSizes). Durable bytes applied before or after it stay unjudged, and an incomplete
-// group stays out of the scratch document's encodes. doc is a copy no room serves, so it has no
-// commit note of its own.
 func restoreGuardedScratch(doc *crdt.Doc, guarded []byte) error {
 	if len(guarded) == 0 {
 		return nil

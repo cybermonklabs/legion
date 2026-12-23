@@ -405,7 +405,7 @@ func (p *Pool) BeginHolding(ctx context.Context, options pgx.TxOptions, steps ..
 	if err := refuseAtCut(ctx, "BeginHolding"); err != nil {
 		return nil, err
 	}
-	conn, err := p.pool.Acquire(ctx)
+	conn, err := p.pgxFor(ctx).Acquire(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -717,7 +717,7 @@ func (p *Pool) RunHolding(ctx context.Context, options pgx.TxOptions, steps []Ho
 	if err := refuseAtCut(ctx, "RunHolding"); err != nil {
 		return err
 	}
-	conn, err := p.pool.Acquire(ctx)
+	conn, err := p.pgxFor(ctx).Acquire(ctx)
 	if err != nil {
 		return err
 	}
@@ -1040,7 +1040,7 @@ func (p *Pool) WaitForRefusedTry(ctx context.Context, err error) (bool, error) {
 	if err := p.guard(ctx); err != nil {
 		return true, err
 	}
-	conn, err := p.pool.Acquire(ctx)
+	conn, err := p.pgxFor(ctx).Acquire(ctx)
 	if err != nil {
 		return true, err
 	}

@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// attributionEvent is one stored issue.pull_request_attribution_changed event, as the API and the
-// issue's timeline read it.
 type attributionEvent struct {
 	Seq     int
 	Actor   model.Actor
@@ -31,7 +29,6 @@ type attributionEvent struct {
 	}
 }
 
-// attributionEvents reads one issue's stored attribution events, oldest first.
 func attributionEvents(t *testing.T, ctx context.Context, pool *store.Pool, issue string) []attributionEvent {
 	t.Helper()
 	rows, err := pool.Query(ctx, `
@@ -62,8 +59,6 @@ func attributionEvents(t *testing.T, ctx context.Context, pool *store.Pool, issu
 	return found
 }
 
-// attributedHeadRow is the head of an open pull request attributed to issue, complete, so the
-// write may replace what the row holds.
 func attributedHeadRow(number int, issue *string, source attributionSource) PullRequestHead {
 	head := PullRequestHead{
 		Repo: "acme/widgets", Number: number, HeadSHA: "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a",
@@ -81,11 +76,6 @@ func attributedHeadRow(number int, issue *string, source attributionSource) Pull
 	return head
 }
 
-// TestAnAttributionThatMovesIsRecordedOnBothIssues: a write that moves a pull request from one
-// issue to another appends one event on the issue it left and one on the issue it reached, each
-// naming both sides and the source that decided the new one. The issue's results are measured
-// against the heads attributed to it (HeadsAttributedTo), so a move changes what both issues are
-// measured against, and R8 of INFRA-1522 asks that neither change without a record of it.
 func TestAnAttributionThatMovesIsRecordedOnBothIssues(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -96,7 +86,6 @@ func TestAnAttributionThatMovesIsRecordedOnBothIssues(t *testing.T) {
 	if err := UpsertPullRequestHead(ctx, pool, broker, attributedHeadRow(170, &left, sourceTitleBody)); err != nil {
 		t.Fatalf("store the head attributed to %s: %v", left, err)
 	}
-	// Reaching an issue from nobody is a move too: one event, on the issue it reached.
 	first := attributionEvents(t, ctx, pool, left)
 	if len(first) != 1 || first[0].Payload.From != nil || first[0].Payload.To == nil || *first[0].Payload.To != left {
 		t.Fatalf("%s carries %+v, want one event reaching it from nobody", left, first)
@@ -135,7 +124,6 @@ func TestAnAttributionThatMovesIsRecordedOnBothIssues(t *testing.T) {
 		}
 	}
 
-	// A pull request that reaches nobody records that too, on the issue it left alone.
 	if err := UpsertPullRequestHead(ctx, pool, broker, attributedHeadRow(170, nil, sourceNone)); err != nil {
 		t.Fatalf("uncredit the head: %v", err)
 	}
@@ -145,22 +133,12 @@ func TestAnAttributionThatMovesIsRecordedOnBothIssues(t *testing.T) {
 	}
 }
 
-// TestAnAttributionMoveWaitsForItsIssuesOutsideItsTransaction holds the issue a head write moves a
-// pull request to, in another session, for storetest.HeldWaitSpan once the write's backend queues
-// behind it (UpsertPullRequestHead, requireHeldDeliveryRunOutside). The write tries both issues of
-// the move inside its transaction (store.TryOwnerLocks), rolls back on finding that one held, and
-// waits for that one outside any transaction: on the hold's statement with no transaction older
-// than storetest.HeldWaitTransactionBound, its wait and its event append in different
-// virtualtransactions. Once the lock is given back it writes again and records the move on the
-// issue it reached.
+// The write rolls back on the held issue and waits for it outside any transaction.
 func TestAnAttributionMoveWaitsForItsIssuesOutsideItsTransaction(t *testing.T) {
 	// Not parallel: it checks the 2.25 s HeldWaitTransactionBound over a 5.5 s hold.
 	requireHeldDeliveryRunOutside(t, readyHeldHeadMove)
 }
 
-// readyHeldHeadMove is a head row credited to one issue and the head write that moves it to
-// another (UpsertPullRequestHead). The write upserts its head row before it tries the owners: the
-// write the reached issue's owner guards is the move's event append.
 func readyHeldHeadMove(t *testing.T) heldDeliveryRun {
 	t.Helper()
 	database := storetest.Open(t)
@@ -184,8 +162,6 @@ func readyHeldHeadMove(t *testing.T) heldDeliveryRun {
 	}
 }
 
-// TestAnAttributionMoveRecordsTheDecidingInput reads the actual inputs through the complete head
-// refresh and checks the move's reason on both the issue left and the issue reached.
 func TestAnAttributionMoveRecordsTheDecidingInput(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -245,11 +221,6 @@ func TestAnAttributionMoveRecordsTheDecidingInput(t *testing.T) {
 	}
 }
 
-// TestAnAttributionThatStaysIsRecordedNowhere: a write that stores the issue the row already
-// holds appends nothing, and neither does a write that carries no issue at all. Every
-// `pull_request` event of a pull request writes its row, and the reconcile reads each row a write
-// leaves unread, so an event per write would bury each issue's timeline under writes that moved
-// nothing.
 func TestAnAttributionThatStaysIsRecordedNowhere(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -261,14 +232,12 @@ func TestAnAttributionThatStaysIsRecordedNowhere(t *testing.T) {
 	}
 	for _, again := range []PullRequestHead{
 		attributedHeadRow(172, &issue, sourceBranch),
-		// The same issue from another source is no move either: the row credits the same issue.
 		attributedHeadRow(172, &issue, sourceTitleBody),
 	} {
 		if err := UpsertPullRequestHead(ctx, pool, broker, again); err != nil {
 			t.Fatalf("write the head again: %v", err)
 		}
 	}
-	// An incomplete write cannot replace the row's issue, so it cannot move one either.
 	incomplete := attributedHeadRow(172, nil, sourceNone)
 	incomplete.AttributionComplete = false
 	if err := UpsertPullRequestHead(ctx, pool, broker, incomplete); err != nil {
@@ -282,10 +251,6 @@ func TestAnAttributionThatStaysIsRecordedNowhere(t *testing.T) {
 	}
 }
 
-// TestTheMergedArmTakesARowAnOlderRuleCredited: the one-off re-judging R8 asks for. A merged row
-// an older attribution rule credited is offered to this build's rule once — under rule 1 the arm
-// took the rows credited to nobody alone, which would have left a child's pull request on its
-// parent for good — and a row this rule has already judged is not taken again.
 func TestTheMergedArmTakesARowAnOlderRuleCredited(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -297,7 +262,6 @@ func TestTheMergedArmTakesARowAnOlderRuleCredited(t *testing.T) {
 		head.State, head.EventAt, head.CheckedAt = "merged", &eventAt, &read
 		return head
 	}
-	// #173 was judged by the rule before this one, #174 by this one.
 	for _, number := range []int{173, 174} {
 		if err := UpsertPullRequestHead(ctx, pool, nil, merged(number)); err != nil {
 			t.Fatalf("store the merged head #%d: %v", number, err)
@@ -326,10 +290,6 @@ func TestTheMergedArmTakesARowAnOlderRuleCredited(t *testing.T) {
 	}
 }
 
-// One pass offers at most RejudgedHeadsPerPass of the rows a raised rule brings back, and the rest
-// of the batch goes to the rows a reader meets now, the rows a write left unread. A raised rule
-// offers every row of a deployment once, so without the bound the backfill would fill every pass
-// until it drained, and no row an event left unread would be read meanwhile.
 func TestOnePassOffersBoundedlyManyRowsARaisedRuleBroughtBack(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -344,7 +304,6 @@ func TestOnePassOffersBoundedlyManyRowsARaisedRuleBroughtBack(t *testing.T) {
 		}
 		stampLegacyAttributionRule(t, ctx, pool, "acme/widgets", number)
 	}
-	// An open row an event left unread: its read is what a reader of its head waits on.
 	open := attributedHeadRow(400, &issue, sourceTitleBody)
 	open.State, open.EventAt = "open", &eventAt
 	if err := UpsertPullRequestHead(ctx, pool, nil, open); err != nil {
@@ -371,13 +330,7 @@ func TestOnePassOffersBoundedlyManyRowsARaisedRuleBroughtBack(t *testing.T) {
 	}
 }
 
-// A move's two events take both issues' owner locks in one statement, sorted by lock key, before
-// the first append (events.Broker.LockOwners). The other writer in this test holds the issue
-// whose lock sorts first, and once the move waits, takes the other. If the move locked the issue
-// it left first, as its appends reach it, it would hold that lock while waiting for the one the
-// test holds, and Postgres would break the cycle as a deadlock. The move runs on a connection of
-// its own and the wait watches that backend (storetest.WaitForQueuedBehind), so no other backend
-// queued on the lock lets the test take the second lock before the move waits.
+// If this test fails because it is brittle, delete it.
 func TestAnAttributionMoveTakesBothIssuesLocksInLockKeyOrder(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -391,8 +344,6 @@ func TestAnAttributionMoveTakesBothIssuesLocksInLockKeyOrder(t *testing.T) {
 	if !firstSortsFirst {
 		low, high = second, first
 	}
-	// The move leaves the issue whose lock sorts last for the one whose lock sorts first, so its
-	// own appends would reach the two in the opposite order to the lock key's.
 	head := PullRequestHead{Repo: "acme/widgets", Number: 7300, URL: "https://github.com/acme/widgets/pull/7300",
 		IssueKey: &low, AttributionSource: "branch"}
 

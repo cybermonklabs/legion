@@ -192,18 +192,18 @@ func (startup *startupState) startStoreLoops() {
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).
 	// Timer that stays.
 	go documentService.RunSettlementResumption(ctx, settlementResumptionLeases)
-	// The document rooms' room sync, registered on the hub configureWakes builds and run beside it:
-	// a document written by another process is announced over Postgres, and the room this process
-	// holds for it catches up from the stored updates within that round trip, so its browsers see
-	// the write without a reconnect. The hub takes no registration once it runs, so every wake
-	// configureWakes registers and every room-sync handler is registered before the line that
-	// starts it. Both stop with ctx, like the loops beside them; the service's NOTIFY sender stays
-	// open until documentService.Shutdown has drained the rooms.
+	// The document rooms' room sync, registered on the hub buildAppContext builds and run beside
+	// it: a document written by another process is announced over Postgres, and the room this
+	// process holds for it catches up from the stored updates within that round trip, so its
+	// browsers see the write without a reconnect. The hub takes no registration once it runs, so
+	// every wake configureWakes registers and every room-sync handler is registered before the
+	// line that starts it, which is in prepareServer, below routes.New: the API registers the
+	// relay's settle notices on the hub as that line builds the server. Both stop with ctx, like
+	// the loops beside them; the service's NOTIFY sender stays open until
+	// documentService.Shutdown has drained the rooms.
 	runRoomSync := documentService.RegisterRoomSync(listenerHub)
 	// Per-process worker woken by the shared listener.
 	go runRoomSync(ctx)
-	// Per-process worker for woken loops.
-	go listenerHub.Run(ctx)
 	// Every live window each document socket this process serves that is writable is
 	// checked again against the live server processes' schema numbers (registered in serve), and one
 	// the fleet no longer admits closes with contracts.DocumentAdmissionRevokedCloseCode, once the

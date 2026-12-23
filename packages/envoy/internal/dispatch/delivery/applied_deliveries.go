@@ -13,18 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A GitHub delivery can reach the intake more than once: NATS hands an envelope back after a
-// handler error, and Dispatch's redelivery sweep asks GitHub to send the deliveries of the last
-// three days again. applied_deliveries records each effect a delivery applied, keyed by GitHub's
-// delivery id (the envelope's SourceEventID) and the effect's name, in the transaction of the
-// effect: a delivery seen again writes none of the effects it applied, and a failed apply records
-// nothing, so its redelivery applies it again. The reconcile's own writes carry no delivery and
-// are not keyed.
-
-// The effects a delivery applies, each one write of its own: a pull request's head row with the
-// attribution event it appends, its delivery row, a run, its jobs, each issue.deployed a delivery
-// writes, the production deploys it records, and the authority a GitHub authority event ends
-// (applyGitHubAuthority).
 const (
 	effectPullRequestHead = "pull_request_head"
 	effectAttribution     = "attribution_event"
@@ -59,8 +47,6 @@ func PullRequestEventsArrive(ctx context.Context, q store.Queryer) (bool, error)
 
 type deliveryIDKey struct{}
 
-// withDeliveryID is ctx carrying the GitHub delivery whose envelope the intake handles: every
-// effect written under it is written once for that delivery (appliedOnce, claimEffect).
 func withDeliveryID(ctx context.Context, delivery string) context.Context {
 	if delivery == "" {
 		return ctx
@@ -68,33 +54,17 @@ func withDeliveryID(ctx context.Context, delivery string) context.Context {
 	return context.WithValue(ctx, deliveryIDKey{}, delivery)
 }
 
-// deliveryIDOf is the delivery ctx carries, "" for none.
 func deliveryIDOf(ctx context.Context) string {
 	delivery, _ := ctx.Value(deliveryIDKey{}).(string)
 	return delivery
 }
 
-// dbWriter is what a write of one effect runs on: the pool, or the transaction that records the
-// effect beside it.
 type dbWriter interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// A claim waits for no other writer inside the transaction of its effect. An older writer's claim
-// of the same delivery and effect, not yet committed or rolled back, makes the claim's insert wait
-// for that writer's end, and PostgreSQL has no NOWAIT form of `insert ... on conflict do nothing`.
-// So the claim is a try (claimEffect): it runs under a lock_timeout of claimLockTry and, where it
-// finds the claim held, answers claimBusy. The caller's whole effect transaction then rolls back,
-// with every lock it took before the claim, and waitForClaim waits for the older writer in
-// rollback-only probe transactions that hold nothing else. Then the effect runs again from its
-// start: it takes its earlier locks again in their order, and then the claim (retryClaim). A probe
-// that waited while it held a lock of the rolled-back attempt could close a cycle with an older
-// writer that holds the claim and waits for that lock, a cycle Postgres breaks only after
-// deadlock_timeout.
-
-// claimLockTry is the lock_timeout a claim tries under: an internal try, never a refusal a caller
-// sees.
+// A held claim rolls its effect's transaction back and is waited for outside it (retryClaim), so no claim waits inside one.
 const claimLockTry = time.Millisecond
 
 const (
@@ -105,9 +75,6 @@ const (
 	claimRestoreTimeout = `select set_config('lock_timeout', current_setting('dispatch.claim_lock_timeout'), true)`
 )
 
-// claimBusy is a claim try (claimEffect) that found the claim of effect for delivery held by
-// another transaction that has not ended. The transaction of the try must roll back whole before
-// waitForClaim waits for that claim. retryClaim does both.
 type claimBusy struct {
 	delivery, effect string
 }
@@ -116,17 +83,6 @@ func (b *claimBusy) Error() string {
 	return fmt.Sprintf("another transaction holds the claim of effect %q of delivery %s", b.effect, b.delivery)
 }
 
-// claimEffect records in tx that the delivery ctx carries applied effect, and answers whether tx
-// is to write the effect: false where the delivery applied it before. A ctx with no delivery claims
-// nothing and answers true. It saves the exact current lock_timeout and sets claimLockTry in a
-// round trip of their own, so the bound is in force when the insert is parsed (pgx describes a
-// statement its connection has not prepared in a round trip before the batch that runs it, and
-// that parse takes the insert's table lock), then inserts the claim and restores the saved setting
-// in the next, so the effect's later statements wait under the setting they had before the claim.
-// Where another transaction holds the claim, it answers *claimBusy after a wait of no more than the
-// try. A successful claim stays atomic with the effect. A busy claim makes the caller roll back
-// the entire effect transaction and wait outside it (retryClaim), and no caller sees it as a
-// refusal.
 func claimEffect(ctx context.Context, tx pgx.Tx, effect string) (bool, error) {
 	delivery := deliveryIDOf(ctx)
 	if delivery == "" {
@@ -236,9 +192,6 @@ func probeClaim(ctx context.Context, pool *store.Pool, busy *claimBusy, bound ti
 	return tx.SendBatch(ctx, probe).Close()
 }
 
-// effectClaimed reports whether the delivery ctx carries recorded effect before: false for a ctx
-// with no delivery. A claim commits with its effect's write (claimEffect), so true says the write
-// landed.
 func effectClaimed(ctx context.Context, q dbWriter, effect string) (bool, error) {
 	delivery := deliveryIDOf(ctx)
 	if delivery == "" {
@@ -250,10 +203,6 @@ func effectClaimed(ctx context.Context, q dbWriter, effect string) (bool, error)
 	return claimed, err
 }
 
-// appliedOnce runs write as effect of the delivery ctx carries, once: in one transaction with the
-// effect's claim, and not at all where the delivery applied the effect before. A claim another
-// transaction holds rolls that transaction back, and the claim and write run again once the claim
-// is free (retryClaim). A ctx with no delivery runs write on the pool.
 func appliedOnce(ctx context.Context, pool *store.Pool, effect string, write func(q dbWriter) error) error {
 	if deliveryIDOf(ctx) == "" {
 		return write(pool)

@@ -68,9 +68,7 @@ go_binary(
 
 go_test(
     name = "dispatch-seed_test",
-    # Its seeds run near the 300 s a medium test is given, so the leg it lands in decides whether
-    # it ends; a long test's 900 s does not depend on the leg.
-    timeout = "long",  # keep
+    size = "small",
     srcs = [
         "ask_nodes_test.go",
         "decision_step_tick_test.go",
@@ -98,8 +96,8 @@ go_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":dispatch-seed_lib"],
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
+    shards = 6,  # keep
     deps = [
         "//packages/envoy/cipheroauth",
         "//packages/envoy/internal/dispatch/access",
@@ -128,6 +126,7 @@ go_test(
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgtype",
         "@org_golang_x_sync//errgroup",

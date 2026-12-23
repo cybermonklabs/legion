@@ -309,7 +309,7 @@ func (p *Pool) queryOnce(ctx context.Context, sql string, args []any, readOnly b
 	if readOnly {
 		return p.queryReadOnly(ctx, sql, args)
 	}
-	rows, err := p.pool.Query(ctx, sql, args...)
+	rows, err := p.pgxFor(ctx).Query(ctx, sql, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -327,7 +327,7 @@ func (p *Pool) queryRowOnce(ctx context.Context, sql string, args []any, readOnl
 	if readOnly {
 		return p.queryRowReadOnly(ctx, sql, args)
 	}
-	return p.pool.QueryRow(ctx, sql, args...)
+	return p.pgxFor(ctx).QueryRow(ctx, sql, args...)
 }
 
 // execOnce is one run of Exec's statement.
@@ -338,7 +338,7 @@ func (p *Pool) execOnce(ctx context.Context, sql string, args []any, readOnly bo
 	if readOnly {
 		return p.execReadOnly(ctx, sql, args)
 	}
-	return p.pool.Exec(ctx, sql, args...)
+	return p.pgxFor(ctx).Exec(ctx, sql, args...)
 }
 
 // sendBatchOnce is one send of SendBatch's batch. Run again as a read, it sends its statements one
@@ -354,7 +354,7 @@ func (p *Pool) sendBatchOnce(ctx context.Context, batch *pgx.Batch, readOnly boo
 		}
 		return p.sendBatchReadOnly(ctx, statements)
 	}
-	return p.pool.SendBatch(ctx, batch)
+	return p.pgxFor(ctx).SendBatch(ctx, batch)
 }
 
 // rerunRows are Query's rows: the rows of the run they read. Until they hand their caller a row, or

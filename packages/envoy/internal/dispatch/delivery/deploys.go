@@ -18,7 +18,6 @@ import (
 const deployColumns = `id, repo, program, commit_sha, deployed_at, source, run_id, run_attempt, url, recorded_at, recorded_by,
 	generation, image_digest, config_fingerprint`
 
-// scanDeploy reads one row of deployColumns, and of each column after them into extra.
 func scanDeploy(row pgx.Row, extra ...any) (displaymodel.Deploy, error) {
 	var deploy displaymodel.Deploy
 	var actor []byte
@@ -75,12 +74,6 @@ func (e *DeployNotNewest) Error() string {
 	return fmt.Sprintf("the current deploy is %s at %s", e.Current.Commit, e.Current.DeployedAt.Format(time.RFC3339Nano))
 }
 
-// deployProgramKey is the lock that orders the deploy writes of one program of repo. Two programs
-// of one repository record their deploys side by side. A deploy write waits for it before its
-// transaction begins (store.Pool.BeginHolding), in session-level tries on the connection that then
-// runs the transaction, and the transaction takes it again at once (lockDeployProgram), as the
-// build before this one takes it inside its transaction, so a deploy write of either build waits
-// for the other's.
 func deployProgramKey(repo, program string) store.AdvisoryKey {
 	const lock = `hashtextextended('deploy:' || $1 || ':' || $2, 0)`
 	return store.AdvisoryKey{
@@ -92,8 +85,6 @@ func deployProgramKey(repo, program string) store.AdvisoryKey {
 	}
 }
 
-// lockDeployProgram takes, for the rest of tx, the program lock of repo's program
-// (deployProgramKey).
 func lockDeployProgram(ctx context.Context, tx pgx.Tx, repo, program string) error {
 	key := deployProgramKey(repo, program)
 	_, err := tx.Exec(ctx, key.Xact, key.Args...)
@@ -121,21 +112,10 @@ func notifyDeployFanOut(ctx context.Context, tx pgx.Tx) error {
 // quiet (events.Quiet): it records a fact for the log's readers and wakes nobody.
 const DeployWrittenEventType = "deploy.written"
 
-// errDeployProjectsMoved is a deploy write's read, under its hold, of the projects that name its
-// repository finding them other than the ones it holds (heldDeployProjects): the write rolls back
-// and is held again, at most deployHoldAttempts times in all.
 var errDeployProjectsMoved = fmt.Errorf("%w: the projects that name the deploy's repository moved", store.ErrHoldStale)
 
-// deployHoldAttempts is how many times a deploy write reads and takes its hold before it answers
-// errDeployProjectsMoved: the projects that name a repository move only where a project's default
-// repository or an issue's repository is written between the read and the hold.
 const deployHoldAttempts = 3
 
-// deployHold is the hold of a deploy write of repo's program, taken before its transaction
-// begins: the program's lock (deployProgramKey), then the owners of the projects that name repo
-// (events.RepositoryProjects), which Broker.AppendOnProjects takes in the same order inside it
-// (appendDeployWritten). It answers the projects it holds, which the write reads again under the
-// hold (heldDeployProjects).
 func deployHold(ctx context.Context, pool *store.Pool, repo, program string) ([]store.HoldStep, []string, error) {
 	projects, err := events.RepositoryProjects(ctx, pool, repo)
 	if err != nil {
@@ -152,8 +132,6 @@ func deployHold(ctx context.Context, pool *store.Pool, repo, program string) ([]
 	return steps, projects, nil
 }
 
-// heldDeployProjects is the projects that name repo, read in tx, or errDeployProjectsMoved where
-// they are not held, the ones deployHold held.
 func heldDeployProjects(ctx context.Context, tx pgx.Tx, repo string, held []string) ([]string, error) {
 	projects, err := events.RepositoryProjects(ctx, tx, repo)
 	if err != nil {
@@ -165,9 +143,6 @@ func heldDeployProjects(ctx context.Context, tx pgx.Tx, repo string, held []stri
 	return projects, nil
 }
 
-// appendDeployWritten appends one deploy.written of each of deploys, the rows as their writes left
-// them, on each of projects, in tx (Broker.AppendOnProjects), and answers the events, which the
-// caller publishes once tx commits. The writer the event names is the deploy's own (recorded_by).
 func appendDeployWritten(ctx context.Context, tx pgx.Tx, broker *events.Broker, projects []string, deploys ...displaymodel.Deploy) ([]model.Event, error) {
 	written := make([]model.Event, 0, len(projects)*len(deploys))
 	for _, deploy := range deploys {
@@ -307,8 +282,6 @@ func RepeatedDeploy(ctx context.Context, q store.Queryer, deploy displaymodel.De
 	return current, true, nil
 }
 
-// productionDeployCandidatesQuery selects completed production jobs by the same class-derived
-// literal set as shippingJobs and Production.Conclusion.
 var productionDeployCandidatesQuery = `select r.run_id, r.head_sha, r.run_attempt, r.url, job.completed_at
 		from delivery_runs r
 		join lateral (select j.completed_at from delivery_run_jobs j
@@ -370,8 +343,6 @@ func recordProductionDeploysOnce(ctx context.Context, pool *store.Pool, broker *
 		return 0, err
 	}
 	production := settings.Production()
-	// Production.Job selects the earliest successful production job, breaking ties by name;
-	// Production.Conclusion excludes a configured apply step that did not succeed (model.go).
 	rows, err := tx.Query(ctx, productionDeployCandidatesQuery, settings.DeployRepo, production.JobNames, production.ApplyStep)
 	if err != nil {
 		return 0, err
@@ -409,9 +380,6 @@ func recordProductionDeploysOnce(ctx context.Context, pool *store.Pool, broker *
 		if same {
 			deploy.DeployedAt = current.DeployedAt
 		}
-		// A row that owes no events is written fanned out; a rerun that moves a row to a new
-		// build owes them again from the first issue, and one that does not keeps the row's
-		// fan-out as it stands.
 		owes := !boot && !same
 		owed = owed || owes
 		row, err := scanDeploy(tx.QueryRow(ctx, `insert into deploys

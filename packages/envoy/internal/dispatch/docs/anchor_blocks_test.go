@@ -132,9 +132,6 @@ func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 	askID := insertAnchoredAsk(t, service, artifactID, "Other passage")
 	commentID := insertAnchoredComment(t, service, artifactID, "Target passage")
 
-	// Both rows are stale: their marks are live but their anchors say orphaned, so the refresh
-	// has a reason to write each one. The ask's block is already pinned, which is what keeps the
-	// backfill off the row the settlement locks first.
 	if _, err := service.store.Pool.Exec(context.Background(), `
 		update asks
 		set anchor = jsonb_set(jsonb_set(anchor, '{orphaned}', to_jsonb(true)), '{block_id}', to_jsonb('already-pinned'::text), true)
@@ -175,8 +172,6 @@ func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 		_, _ = service.store.Pool.Exec(context.Background(), `drop function if exists dispatch_test_hold_anchor_refresh()`)
 	})
 
-	// A content change is what makes the settlement write a version, and a version write is what
-	// refreshes the anchors.
 	editLiveTree(t, service, artifactID, replaceRun("Introduction.", "Intro."))
 	settleCtx := testwait.Context(t)
 	if err := service.waitForPendingUpdates(settleCtx, artifactID); err != nil {
@@ -206,10 +201,6 @@ func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 	}()
 	waitForHeldAnchorRefresh(t, service, holdKey, settled)
 
-	// The backfill runs beside the held settlement, in a goroutine: it takes the comment's owner
-	// lock, which the settlement's version write holds (lockArtifactOwner, refs.LockItemOwner), so
-	// it parks there until the settlement commits. Its own wait is the proof, read off pg_locks
-	// rather than off a clock.
 	backfilled := make(chan backfillResult, 1)
 	go func() {
 		report, err := service.BackfillAnchorBlocks(context.Background())
@@ -247,11 +238,6 @@ func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 	}
 }
 
-// waitForHeldAnchorRefresh returns once the settlement is inside its anchor refresh, waiting on
-// the advisory lock the test holds. The lock's own wait queue is the settlement's observable
-// position; nothing here assumes how long a step takes. A closed settled means settleRoom
-// returned, which it cannot do while the test's lock holds it in the refresh, so the test fails
-// at once.
 func waitForHeldAnchorRefresh(t *testing.T, service *Service, key int64, settled <-chan struct{}) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the settlement to reach its anchor refresh: a transaction waiting on the test's advisory lock %d", key), func() (int, bool) {
@@ -273,18 +259,11 @@ func waitForHeldAnchorRefresh(t *testing.T, service *Service, key int64, settled
 	})
 }
 
-// backfillResult is what a BackfillAnchorBlocks run on a goroutine of its own returned.
 type backfillResult struct {
 	report AnchorBlockBackfill
 	err    error
 }
 
-// waitForHeldOwnerLock returns once a transaction is waiting on owner's lock, which is where a
-// writer that takes it parks while another transaction holds it (store.LockOwner). The lock's own
-// wait queue is that writer's observable position, read as waitForHeldAnchorRefresh reads the
-// test's own key, so nothing here waits a fixed length for a step to happen. A value on returned
-// means the call under test returned before it waited on the lock, so the test fails at once with
-// that value.
 func waitForHeldOwnerLock[T any](t *testing.T, service *Service, owner store.Owner, returned <-chan T) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("a transaction to wait on %s %s's owner lock", owner.Kind, owner.Key), func() (int, bool) {

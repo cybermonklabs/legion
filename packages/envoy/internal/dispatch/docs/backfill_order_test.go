@@ -63,9 +63,6 @@ func TestStoredOrderBackfillDoesNotStoreTheRoomsCommittedEditTwice(t *testing.T)
 	if !ok {
 		t.Fatalf("the service appends through %T, which holds no window between a commit and its mark", service.persistence)
 	}
-	// The worker is held between its commit and the mark that makes the edit stored, with the
-	// document's advisory lock in its hand. Released before the service's own cleanup, which
-	// cannot shut down while an append is held here.
 	committed, release := make(chan persistence.Version, 1), make(chan struct{})
 	var opened, closed sync.Once
 	releaseWorker := func() { closed.Do(func() { close(release) }) }
@@ -82,8 +79,6 @@ func TestStoredOrderBackfillDoesNotStoreTheRoomsCommittedEditTwice(t *testing.T)
 		<-release
 	}
 
-	// Bob's paragraph repeats the first block's id, which is what gives the backfill something
-	// to stamp at all.
 	first := liveTree(t, service, artifactID).Children[0].ID()
 	if first == "" {
 		t.Fatal("the document's first block has no id to repeat")
@@ -98,9 +93,6 @@ func TestStoredOrderBackfillDoesNotStoreTheRoomsCommittedEditTwice(t *testing.T)
 		report = service.backfillBlockIDs(context.Background(), artifactID)
 		backfilled <- report.Err
 	}()
-	// The backfill waits for the worker's room lock before BEGIN, in the session-level
-	// hold statement. The transaction-level spelling would never be waiting here.
-	// It must hold this key before reading the room's queue, not just at its first append.
 	waitForLockWait(t, context.Background(), service.store, store.RoomKey(artifactID).Session, backfilled)
 	releaseWorker()
 	if err := testwait.Receive(t, "backfillBlockIDs to return once the worker was released", backfilled); err != nil {

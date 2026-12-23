@@ -1,40 +1,4 @@
 #!/usr/bin/env bash
-# The runner of a two-build scenario's public test (dispatch_build_test, packages/envoy/scripts/defs.bzl):
-# it names each earlier build the scenario reads, a Bazel output the target holds or one it prepares
-# in a directory of this test's own under $TEST_TMPDIR, then runs the scenario's inner test binary
-# (the go_test compiled with the scenario's build tag, go_tagged_inner) through bazel/go/wrapper.sh,
-# the runner of every tagged or checked Go wrapper.
-#
-#   dispatch-build-test.sh [--build <VARIABLE>=<build>]... [--declare <VARIABLE>=<runfile>]... [--base-build <runfile>]
-#                          [--tool <runfile>]... --wrapper <wrapper.sh>
-#                          (--tagged <tagged-tests> <tag> <package> | --check <check> --test <Test>)
-#                          <inner> [<argument>...]
-#
-# --build prepares <build> (previous or first-rollout, as
-#   packages/envoy/scripts/dispatch-build-prepare.sh names them) into $TEST_TMPDIR/dispatch-<build>
-#   and exports <VARIABLE> naming that directory: DISPATCH_PREVIOUS_BUILD and
-#   DISPATCH_FIRST_ROLLOUT_BUILD are what cmd/dispatch's twobuild tests read.
-# --declare exports <VARIABLE> naming <runfile>, a path from the runfiles root ($(rlocationpath) of
-#   a file or a directory the target holds, or a path in such a directory), as its absolute path,
-#   and fails unless it exists: a build the target holds, or a file of this tree's current side.
-# --base-build links the server of <runfile>, a base release the target holds, as
-#   $TEST_TMPDIR/tmp/base-dispatch and runs the tests with TMPDIR=$TEST_TMPDIR/tmp, where
-#   baseRelease (base_release_test.go) reads it.
-# --tool puts <runfile>, an executable the target holds, first on the inner's PATH under its own
-#   name: the Bun the rows run each build's `dispatch` command with.
-# --tagged runs the tests of <package>'s files constrained by //go:build <tag> alone, the names
-#   <tagged-tests> prints (wrapper.sh --tagged).
-# --test runs the one top-level test <Test> (-test.run ^<Test>$), and wrapper.sh runs <check>
-#   over the inner's output once the inner passed: Bazel passes a target whose test skipped or
-#   whose filter matched no test, so the check fails the target unless <Test> passed alone
-#   (require-one-go-test-pass.sh).
-# <argument>s go to the inner after the filter.
-#
-# Only a build it prepares reads the checkout: the declared .bazelversion runfile links to the
-# checkout, whose git history the build script reads. Refuse a missing or copied runfile instead of
-# using the runfiles tree as a repository. Such a target is no-sandbox and external. The working
-# directory stays the runfiles root, from which the $(rootpath) arguments are found; rules_go
-# changes to the inner's package directory itself.
 set -euo pipefail
 
 usage() {
@@ -148,7 +112,6 @@ if ((${#builds[@]} > 0)); then
   }
   prepare=$root/packages/envoy/scripts/dispatch-build-prepare.sh
 
-  # Each build once, however many variables name it.
   declare -A prepared=()
   prepare_build() {
     if [[ -z "${prepared[$1]:-}" ]]; then

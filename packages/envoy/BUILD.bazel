@@ -3,9 +3,10 @@ load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("@rules_shell//shell:sh_library.bzl", "sh_library")  # keep
 load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel:tree_names.bzl", "tree_names")  # keep
-load("//bazel/go:defs.bzl", "all_files", "go_code_rules_vet", "go_vet_darwin")  # keep
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
+load("//bazel/go:vet.bzl", "go_vet", "vet_subpackages")  # keep
 load("//bazel/sh:defs.bzl", "step_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
@@ -343,250 +344,64 @@ step_test(
     ],
 )
 
-# Job test-arm64: the modellive vet of agentloop's live proof (no model call) and the moto vet of
-# agent-secrets' moto run in cmd/cipher (no moto), each a go vet with its analyzers: no compile-only
-# build stands in for them, and no nogo, which would run in every Go compile of every job. Each runs
-# the declared go and module proxy over the tree of :go_vet_command's declared files (source_tree),
-# in the sandbox, as go_vet_linux does, so Bazel reuses its result until an input changes.
-# go_vet_modellive_agentloop's resources and cpu (the moto vet's go stayed below 1.5 GB): what its
-# go vet's compiles hold, which Bazel would otherwise count as one test's 100 MB and one CPU:
-# 2,137 MB resident at once in run 50592398535's test-arm64 (7) (its leg's `ci-leg: machine` line,
-# 06:53:24Z), with margin; cpu:2 counts it as two of the leg's four CPUs, though its go may compile
-# more packages at once, since Bazel admits a cpu:4 request beside at most one running action.
-# keep
-with_tools_test(
-    name = "go_vet_modellive_agentloop",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "-tags",
-        "modellive",
-        "./agentloop/",
-    ],
-    deadline = 900,
-    tags = [
-        "cpu:2",
-        "resources:memory:2400",
-    ],
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
-    ],
-)
+_CIPHER_VET_INPUTS = [
+    "//packages/envoy/cmd/cipher:vet_inputs",
+    "//packages/envoy/cmd/cipher-helper:vet_inputs",
+    "//packages/envoy/cmd/cipherd:vet_inputs",
+    "//packages/envoy/internal/cipherclient:vet_inputs_tree",
+] + vet_subpackages("internal/cipher")
+
+_VET_TAG_SETS = [
+    "basebuild,capture,cipher_test_backoff,cipher_test_time_unit,e2e,failover,farm,gcplive,memory,moto,multiprocess,natslive,onepasswordlive,serverchange,smoke,taskprogressroll,twobuild",
+    "basebuild,capture,cipher_test_backoff,cipher_test_time_unit,e2e,failover,farm,memory,moto,multiprocess,natslive,serverchange,smoke,taskprogressroll,twobuild",
+]
 
 # keep
-with_tools_test(
+go_vet(
     name = "go_vet_moto_cipher",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "-tags",
-        "moto",
-        "./cmd/cipher/",
-    ],
-    deadline = 900,
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
-    ],
+    data = ["//packages/envoy/cmd/cipher:vet_inputs"],
+    variants = {"host": ["moto"]},
 )
 
-# Job test-arm64: a vet of the build with no <kind> identity provider, one for each kind a build can
-# leave out with -tags cipher_no_<kind>, which drops that kind's file of
-# internal/cipher/identity/boot: each keeps every consumer of the registry compiling without it.
-# resources and cpu, as go_vet_modellive_agentloop's: their compiles held 2,837 MB
-# (cipher_no_kubernetes, run 50601219288's test-arm64 (3), 08:29:19Z), 2,698 MB (cipher_no_google,
-# run 50592398535's test-arm64 (11), 06:54:38Z) and 3,122 MB (cipher_no_github, run 50592398535's
-# test-arm64 (3), 06:54:27Z) at once, each with margin.
 # keep
-with_tools_test(
+go_vet(
     name = "go_vet_cipher_no_kubernetes",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "-tags",
-        "cipher_no_kubernetes",
-        "./cmd/cipherd/",
-        "./cmd/cipher/",
-        "./cmd/cipher-helper/",
-        "./internal/cipher/...",
-        "./internal/cipherclient/...",
-    ],
-    deadline = 900,
-    tags = [
-        "cpu:2",
-        "resources:memory:3200",
-    ],
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
-    ],
+    data = _CIPHER_VET_INPUTS,
+    variants = {"host": ["cipher_no_kubernetes"]},
 )
 
 # keep
-with_tools_test(
+go_vet(
     name = "go_vet_cipher_no_google",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "-tags",
-        "cipher_no_google",
-        "./cmd/cipherd/",
-        "./cmd/cipher/",
-        "./cmd/cipher-helper/",
-        "./internal/cipher/...",
-        "./internal/cipherclient/...",
-    ],
-    deadline = 900,
-    tags = [
-        "cpu:2",
-        "resources:memory:3000",
-    ],
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
-    ],
+    data = _CIPHER_VET_INPUTS,
+    variants = {"host": ["cipher_no_google"]},
 )
 
 # keep
-with_tools_test(
+go_vet(
     name = "go_vet_cipher_no_github",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "-tags",
-        "cipher_no_github",
-        "./cmd/cipherd/",
-        "./cmd/cipher/",
-        "./cmd/cipher-helper/",
-        "./internal/cipher/...",
-        "./internal/cipherclient/...",
-    ],
-    deadline = 900,
-    tags = [
-        "cpu:2",
-        "resources:memory:3500",
-    ],
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
-    ],
+    data = _CIPHER_VET_INPUTS,
+    variants = {"host": ["cipher_no_github"]},
 )
 
-# Job test-x86_64: "Vet envoy for darwin, its tagged tests included", as the step runs it
-# (bazel/go/defs.bzl, go_vet_darwin). Its GOCACHE is LEGION_DARWIN_VET_GOCACHE, which the leg sets
-# after restoring go-envoy-darwin-vet, else the unit's own (--test_env=GOCACHE).
-# exclusive-if-local: its go vet compiles the module's packages for darwin several at once, the dispatch
-# API's among them, and held 11.5 GB in two compiles in a test-x86_64 leg, so it runs alone, as
-# //packages/envoy/infra:go_vet_darwin does.
-# deadline: over a line below internal/dispatch/api, the two tag sets took 243.3 s and 251.5 s on
-# go-envoy-darwin-vet (run 49643268094, jobs 152895658012 and 152895658132), and cold, with no
-# darwin objects, 384.8 s, 506.6 s (jobs 152895658103, 152895658425) and 545.8 s (run 49611523548,
-# job 152793902218). Cold still happens: after a Go bump, or when GitHub evicts the entry. A runner
-# of ubuntu-24.04-arm that ran leg 3 of run 49582773724 (job 152680636316) took 2.08 to 2.16 times
-# the time of three runs of the same leg that day (49556314839, 49559487974, 49560278571), summed
-# over the packages of 5 s or more they share. At 1.15 times a 2.16-times-slower run, 1,800 s
-# covers a vet of up to 724 s, so the cold vet with room.
 # keep
-go_vet_darwin(
+go_vet(
     name = "go_vet_darwin",
-    deadline = 1800,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "x86_64",
-    ],
+    tags = ["x86_64"],
+    variants = {"darwin_arm64": _VET_TAG_SETS},
 )
 
-# rules_go's go_test runs no vet, so the analysis native go test ran before each package's tests
-# needs its own target: the full untagged go vet ./... of the module on Linux, with the declared Go
-# SDK and module proxy, run by checkout.sh in the tree of its declared files (source_tree): the
-# module's every file (:tree) and the workspace and module files (//:go_work). A file it does not
-# declare is not in the tree, so it runs in the sandbox and Bazel can reuse its result. The tag
-# vets above and the code-rule vet below run the same command over the same tree.
 # keep
-sh_binary(
-    name = "go_vet_command",
-    srcs = ["//bazel/sh:checkout.sh"],
-    data = [
-        ":tree",
-        "//:bazel_pins",
-        "//:go_work",
-    ],
-)
-
-# resources and cpu, as go_vet_modellive_agentloop's: its go vet's compiles held 6,421 MB at once
-# (run 50592398535's test-arm64 (2), 06:54:48Z; 5,506 MB in one compile in run 50601219288's
-# test-arm64 (11), where the leg's load reached 30 on 4 CPUs), with margin. Not exclusive-if-local:
-# Bazel runs those tests after all the others, so its 9.5 minutes would be its leg's serial tail.
-# keep
-with_tools_test(
+go_vet(
     name = "go_vet_linux",
-    timeout = "long",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "./...",
-    ],
-    env = {"GOOS": "linux"},
-    tags = [
-        "cpu:2",
-        "resources:memory:7100",
-    ],
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
-    ],
+    variants = {"host": [""]},
 )
 
-# Job test-arm64: the code rules of internal/lint, cmd/code-rules run by go vet over the module for
-# linux, once for each tag set .github/scripts/go_build_tags.py prints, in one test that loops over
-# them with one build cache, so the packages the sets share compile once. bazel/go/defs.bzl
-# (go_code_rules_vet) says how it runs and why from an empty build cache.
-# exclusive-if-local: its go vet compiles the module's packages several at once, the dispatch API's among
-# them, as go_vet_darwin's does, whose compiles held 11.5 GB at once in a leg (its comment above),
-# so it runs alone.
 # keep
-go_code_rules_vet(
+go_vet(
     name = "code_rules_vet",
-    command = ":go_vet_command",
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-    ],
-)
-
-# The Go sources read by //packages/envoy/testwait:testwait_test.
-# keep
-tree_files(
-    name = "gofmt_files",
-    srcs = [":tree"],
-    name_suffixes = [".go"],
-    visibility = ["//packages/envoy/testwait:__pkg__"],
+    derived_host = True,
+    variants = {"host": _VET_TAG_SETS},
 )
 
 # keep
@@ -638,10 +453,10 @@ step_test(
 # each file's header to classify it), whatever their build tags: each Go, cgo, assembly, SWIG or
 # syso file, and each go.mod and go.sum, since a go.mod below a directory moves it out of the
 # module (bazel/tree_files.bzl). With :go_tree, which holds the files the module's packages embed,
-# they are what a go command reads of this module to load and build a package of it: the vets of
-# envoy-infra, which import its packages through go.work (//packages/envoy/infra:go_vet_live and
-# go_vet_darwin), and the daemon module's go commands that load envoy packages through go.work (its
-# vets, api_census_test, fault_boundary_inventory_test and textcheck_go_list_test).
+# they are what a go command reads of this module to load and build a package of it: the
+# operating-limits check and the daemon module's go commands that load envoy packages through
+# go.work (api_census_test, fault_boundary_inventory_test and textcheck_go_list_test). Every
+# operating_limits.go file the check lists is among them.
 # keep
 tree_files(
     name = "go_list_files",
@@ -891,12 +706,10 @@ filegroup(
 # or in its runfiles (a Go test). Some of the commands' targets, natsd's among them, are visible
 # inside this module alone, so the go_srcs live here.
 
-# The listener alone, for pack_envoy_binaries and gcp_natslive_test (infra/gcp), which build it with
-# the host go.
+# The listener, which pack_envoy_binaries builds with the host go for each release target.
 # keep
 go_srcs(
     name = "listener_go_srcs",
-    visibility = ["//packages/envoy/infra/gcp:__pkg__"],
     deps = ["//packages/envoy/cmd/listener"],
 )
 

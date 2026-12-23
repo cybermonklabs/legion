@@ -6,13 +6,16 @@ import (
 	"log/slog"
 	"os"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -83,6 +86,21 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	built.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, recipientDeps, ids)
 	}
+	// This process's one shared LISTEN connection (configureWakes registers the loops' wakes and
+	// startStoreLoops the document rooms' room sync on it). It is built here, before the app
+	// context, because the server hears the relay's settle notices on it (api.Deps.Notices,
+	// through appContextOptions): a message create's and a Retry's wait for the relay's outcome
+	// answers within the second spec R5 asks (dispatch://INFRA-7343). The API registers its
+	// handler as routes.New builds the server, so prepareServer runs the hub after that line - a
+	// hub takes no registration once it runs.
+	listenerHub := &pglisten.Hub{
+		Owner: "dispatch",
+		Dial: func(ctx context.Context) (*pgx.Conn, error) {
+			return database.Pool.Dedicated(ctx, docs.ListenerApplicationPrefix+startup.documentService.ProcessID())
+		},
+	}
+	built.Notices = listenerHub
+	startup.listenerHub = listenerHub
 	appCtx, err := routes.BuildAppContext(appContextOptions(boot, built))
 	if err != nil {
 		slog.Error("dispatch: build app context", "error", err)

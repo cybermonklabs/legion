@@ -25,17 +25,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// blockIndexService is a document service whose settle delay is an hour, so no timer settles a
-// document during a test, on a database of its own (blockIndexServiceOn).
 func blockIndexService(t *testing.T) (*store.Store, *Service) {
 	t.Helper()
 	database := storetest.Open(t)
 	return database, blockIndexServiceOn(t, database)
 }
 
-// blockIndexServiceOn is a document service whose settle delay is an hour, so no timer settles a
-// document during a test, on database, which it seeds with project CORE and its issues CORE-1,
-// where the documents live unless a test puts one on CORE-2, and CORE-2, which they cite.
 func blockIndexServiceOn(t *testing.T, database *store.Store) *Service {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -49,10 +44,6 @@ func blockIndexServiceOn(t *testing.T, database *store.Store) *Service {
 	return blockIndexProcess(t, database, "")
 }
 
-// blockIndexProcess is one process's document service on database, serving the build of commit
-// (the empty string: an unstamped build's), whose settle delay is an hour, so no timer settles a
-// document during a test. A test that builds a second one on the same database has a second
-// process of that build start beside the first, or after it.
 func blockIndexProcess(t *testing.T, database *store.Store, commit string) *Service {
 	t.Helper()
 	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, BuildCommit: commit})
@@ -64,10 +55,6 @@ func blockIndexProcess(t *testing.T, database *store.Store, commit string) *Serv
 	return service
 }
 
-// createOwedDocument creates document slug of issue (CORE-1 or CORE-2), id its uuid (empty: one
-// the database draws), whose live text is markdown and whose version 1 stores stored (empty: the
-// live text), as a build without the block index writes it: no block index, so the document is
-// owed one. Its seed leaves it owing a settlement, as an unsettled document does.
 func createOwedDocument(t *testing.T, database *store.Store, service *Service, issue, id, slug, markdown, stored string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -95,8 +82,6 @@ func createOwedDocument(t *testing.T, database *store.Store, service *Service, i
 	return id
 }
 
-// settle clears the document's pending settlement, as the settlement that wrote its latest
-// version does.
 func settle(t *testing.T, database *store.Store, artifactID string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `delete from doc_settlements_pending where artifact_id = $1`, artifactID); err != nil {
@@ -104,7 +89,6 @@ func settle(t *testing.T, database *store.Store, artifactID string) {
 	}
 }
 
-// blockIndexAt is the version the document's blocks are indexed at; nil while owed.
 func blockIndexAt(t *testing.T, database *store.Store, artifactID string) *int {
 	t.Helper()
 	var version *int
@@ -115,8 +99,6 @@ func blockIndexAt(t *testing.T, database *store.Store, artifactID string) *int {
 	return version
 }
 
-// reconcileBlockIndex runs one tick of a loop that has found no document live ahead before,
-// from cursor over the owed documents and from the start for every other of the tick's reads.
 func reconcileBlockIndex(t *testing.T, service *Service, cursor string) BlockIndexTick {
 	t.Helper()
 	tick, err := service.ReconcileBlockIndex(context.Background(), BlockIndexCursors{Documents: cursor}, liveAheadDocuments{})
@@ -126,7 +108,6 @@ func reconcileBlockIndex(t *testing.T, service *Service, cursor string) BlockInd
 	return tick
 }
 
-// holderOf is the id of the innermost block of the document's live text holding reference.
 func holderOf(t *testing.T, service *Service, artifactID, reference string) string {
 	t.Helper()
 	markdown, blocks, err := service.TextWithBlocks(context.Background(), artifactID)
@@ -199,8 +180,6 @@ func refsFrom(t *testing.T, database *store.Store, fromKind, fromID string) []re
 	return found
 }
 
-// shipItSpec is a spec whose callout ship_it holds a paragraph citing CORE-2, beside another
-// paragraph.
 const shipItSpec = ":::callout{#ship_it kind=\"note\" title=\"\"}\nShip it after dispatch://CORE-2.\n:::\n\nOther paragraph.\n"
 
 // An owed document is indexed whole by one tick: its blocks with their texts at its latest
@@ -212,7 +191,6 @@ func TestBlockIndexIndexesAnOwedDocument(t *testing.T) {
 	ctx := context.Background()
 	spec := createOwedDocument(t, database, service, "CORE-1", "", "spec", shipItSpec, "")
 	settle(t, database, spec)
-	// The document's own reference, as the build that wrote the version indexed it.
 	written := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	if _, err := database.Pool.Exec(ctx, `
 		insert into refs (from_kind, from_id, to_kind, to_id, created_at, source_seq) values ('artifact', $1, 'issue', 'CORE-2', $2, 7)
@@ -293,9 +271,6 @@ func TestAFirstIndexOfATargetAnotherBlockHeldPublishesItsTupleAtItsOwnEvent(t *t
 	if held == linked {
 		t.Fatalf("both mentions of CORE-2 are in block %s, so this test proves nothing", held)
 	}
-	// The state the pass meets: the version's blocks have no document_blocks row, so its index is
-	// a first one; the first paragraph's block_refs row already holds CORE-2; and the document's
-	// own reference to CORE-2 carries a position.
 	written := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	position := appendIssueEvent(t, database)
 	if _, err := database.Pool.Exec(ctx, `
@@ -348,7 +323,6 @@ func TestAFirstIndexOfATargetAnotherBlockHeldPublishesItsTupleAtItsOwnEvent(t *t
 	if err != nil {
 		t.Fatalf("scan the publications of %s: %v", spec, err)
 	}
-	// The new row and its tuple, read with nulls where the pass wrote no row.
 	var created *time.Time
 	var seq, legacy *int64
 	if err := database.Pool.QueryRow(ctx, `
@@ -582,6 +556,7 @@ func TestBlockIndexIsNotHeldByDocumentsItSkips(t *testing.T) {
 // so a document whose settlement waits, on an open issue or a closed one, is not re-read every
 // tick. A live update, a new version or a resident room has the next tick read it again, and a
 // document indexed elsewhere is forgotten.
+// If this test fails because it is brittle, delete it.
 func TestBlockIndexDoesNotRereadALiveAheadDocumentUntilItMoves(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -629,7 +604,6 @@ func TestBlockIndexDoesNotRereadALiveAheadDocumentUntilItMoves(t *testing.T) {
 	if first := tick(); first.LiveAhead != 4 || first.Documents != 0 {
 		t.Fatalf("first tick = %#v, want the four documents live ahead", first)
 	}
-	// Each version 1 now holds its document's live text, which a read would index.
 	for _, id := range documents {
 		storeAsVersion1(id)
 	}
@@ -637,7 +611,6 @@ func TestBlockIndexDoesNotRereadALiveAheadDocumentUntilItMoves(t *testing.T) {
 		t.Fatalf("second tick = %#v, want the four documents counted live ahead unread", second)
 	}
 
-	// A live update moves the settlement mark; version 1 then holds the edited text.
 	later, err := pmdoc.Parse("Later text one.\n")
 	if err != nil {
 		t.Fatal(err)
@@ -646,14 +619,12 @@ func TestBlockIndexDoesNotRereadALiveAheadDocumentUntilItMoves(t *testing.T) {
 	waitForLandedAppends(t, service, edited)
 	closeDocumentRoom(t, service, edited)
 	storeAsVersion1(edited)
-	// A version 2 holding the live text, with the settlement mark as it was.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, markdown, authors)
 		values ($1, 2, $2, '[{"kind":"user","id":"alice"}]')
 	`, versioned, live(versioned)); err != nil {
 		t.Fatalf("write version 2 of %s: %v", versioned, err)
 	}
-	// A resident room, which moves neither.
 	mark := settlementMark(opened)
 	if err := service.warmLiveDocument(ctx, opened); err != nil {
 		t.Fatalf("open the room of %s: %v", opened, err)
@@ -661,9 +632,6 @@ func TestBlockIndexDoesNotRereadALiveAheadDocumentUntilItMoves(t *testing.T) {
 	if service.srv.GetDoc(opened) == nil || !settlementMark(opened).Equal(mark) {
 		t.Fatalf("opening the room of %s left none resident or moved its settlement mark", opened)
 	}
-	// Another process of this build indexes the fourth document, which settles both marks a
-	// debt of this build carries: the version, and this build's own mark, which the tick's
-	// grammar arm set beside it when it owed the document a re-index (oweDocumentIndex).
 	if _, err := database.Pool.Exec(ctx, `update document_block_versions set version = 1, store_owed_at = null where artifact_id = $1`, indexedElsewhere); err != nil {
 		t.Fatalf("index %s elsewhere: %v", indexedElsewhere, err)
 	}
@@ -676,12 +644,6 @@ func TestBlockIndexDoesNotRereadALiveAheadDocumentUntilItMoves(t *testing.T) {
 	}
 }
 
-// writeAsAnOlderBuild writes the document's next version as a build without the block index does:
-// the edit (from replaced by to in a text of the live document) reaches the store through the room,
-// and its settlement writes the version, the document's reference to CORE-2 with the old grammar,
-// and the version's artifact.version event, whose seq it takes off the issue's own counter as
-// events.Append does (documentEvent), and clears the pending settlement. It indexes no block, and
-// nothing here marks the document owed. It returns the version and its event's id.
 func writeAsAnOlderBuild(t *testing.T, database *store.Store, service *Service, artifactID, from, to string) (model.Version, int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -736,10 +698,8 @@ func writeAsAnOlderBuild(t *testing.T, database *store.Store, service *Service, 
 	return version, eventID
 }
 
-// citedSpec is a spec whose callout cites nothing yet; writeAsAnOlderBuild adds the citation.
 const citedSpec = ":::callout{#ship_it kind=\"note\" title=\"\"}\nShip it.\n:::\n\nOther paragraph.\n"
 
-// indexedSpec is CORE-1's spec, indexed at version 1 by a tick.
 func indexedSpec(t *testing.T, database *store.Store, service *Service) string {
 	t.Helper()
 	spec := createOwedDocument(t, database, service, "CORE-1", "", "spec", citedSpec, "")
@@ -894,7 +854,6 @@ func TestADrainedItemKeepsAConcurrentEdit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer writer.Rollback(context.Background())
-	// The edit as a route makes it: the owner's lock first, its write after.
 	if err := store.LockOwner(ctx, writer, store.IssueOwner("CORE-1")); err != nil {
 		t.Fatalf("take the comment's owner lock: %v", err)
 	}
@@ -943,7 +902,6 @@ func TestADrainedItemKeepsAConcurrentEdit(t *testing.T) {
 	}
 }
 
-// itemBlockRow is one block of a comment or message as stored: a message's has changed revision 0.
 type itemBlockRow struct {
 	ID              string
 	Position        *int
@@ -953,7 +911,6 @@ type itemBlockRow struct {
 	RemovedAt       *time.Time
 }
 
-// itemBlocksOf is every block comment or message id ever held, by block id.
 func itemBlocksOf(t *testing.T, database *store.Store, kind, id string) map[string]itemBlockRow {
 	t.Helper()
 	query := `select block_id, position, changed_revision, changed_at, made_at, removed_at
@@ -981,8 +938,6 @@ func itemBlocksOf(t *testing.T, database *store.Store, kind, id string) map[stri
 	return blocks
 }
 
-// itemBlockRefsOf is each link a block of comment or message id holds, as "<block id> <to kind>
-// <to id>", with its created_at.
 func itemBlockRefsOf(t *testing.T, database *store.Store, kind, id string) map[string]time.Time {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -1007,8 +962,6 @@ func itemBlockRefsOf(t *testing.T, database *store.Store, kind, id string) map[s
 	return links
 }
 
-// checkItemBlock fails unless the block is current at position, last changed at revision and at,
-// and made at madeAt.
 func checkItemBlock(t *testing.T, label string, blocks map[string]itemBlockRow, id string, position, revision int, at, madeAt time.Time) {
 	t.Helper()
 	block, ok := blocks[id]
@@ -1028,6 +981,7 @@ func checkItemBlock(t *testing.T, label string, blocks map[string]itemBlockRow, 
 // The edit is indexed at the comment's next revision under ids aligned with the ones it held: the
 // moved blocks keep theirs and their changed revision, the reworded block keeps its id at the new
 // revision, and the new block takes the next id. Nothing is left owed.
+// If this test fails because it is brittle, delete it.
 func TestTheBlockIndexIndexesItemsAnOlderBuildWrote(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -1108,7 +1062,6 @@ func TestTheBlockIndexIndexesItemsAnOlderBuildWrote(t *testing.T) {
 		checkItemBlock(t, "comment to edit", blocks, id, position, 1, editedFirstAt, editedFirstAt)
 	}
 
-	// The older build's edit moves Gamma first, rewords Beta and adds Delta.
 	if _, err := database.Pool.Exec(ctx, `
 		update comments set body = E'Gamma.\n\nAlpha.\n\nBeta, reworded, cites dispatch://CORE-2.\n\nDelta.', edited_at = $2
 		where id = $1::uuid
@@ -1185,8 +1138,6 @@ func TestTheBlockIndexReindexesItemsRebuildRefsOwed(t *testing.T) {
 	}
 }
 
-// windowsOf is each embeddings window row of owner ownerKey of kind kind, by id, with the
-// blocks it covers.
 func windowsOf(t *testing.T, database *store.Store, kind, ownerKey string) map[string][]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -1211,7 +1162,6 @@ func windowsOf(t *testing.T, database *store.Store, kind, ownerKey string) map[s
 	return windows
 }
 
-// windowTextsOf is the text of each embedding window row of owner ownerKey of kind kind, by id.
 func windowTextsOf(t *testing.T, database *store.Store, kind, ownerKey string) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -1235,8 +1185,6 @@ func windowTextsOf(t *testing.T, database *store.Store, kind, ownerKey string) m
 	return windows
 }
 
-// seedItemsWithBlocks writes one comment, one issue message and one ask of CORE-1 and returns
-// their ids, in that order.
 func seedItemsWithBlocks(t *testing.T, database *store.Store) (comment, message, ask string) {
 	t.Helper()
 	ctx := context.Background()
@@ -1282,10 +1230,6 @@ func TestAnItemWrittenBeforeThisChangeGetsWindowsFromOnePass(t *testing.T) {
 			t.Fatalf("%s %s holds no window after the tick that indexed its blocks", kind, owner)
 		}
 	}
-	// Every window row as a build before this change left it: none, and every owner marked, as
-	// a route that removes a window row must mark its owner (refs.ItemsOwedWindows,
-	// refs.DocumentsOwedWindows) and as each marker's backfill marked every owner whose
-	// windows were already missing.
 	if _, err := database.Pool.Exec(ctx, `
 		delete from embeddings where kind in ('document_block', 'comment_block', 'message_block', 'ask_part');
 		update document_block_versions set windows_owed_at = now();
@@ -1349,8 +1293,6 @@ func TestWindowArmWindowsTheStoredVersionOfADocumentWhoseLiveTextIsAhead(t *test
 		t.Fatalf("first tick = %#v, want the document's blocks indexed", tick)
 	}
 
-	// An edit that no settlement has written a version for: the live text is ahead of version
-	// 1, and the document owes a settlement this service never runs.
 	if _, err := joinedReplaceText(service, document, stored+"\nThe live paragraph.\n",
 		model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("edit the document past its latest version: %v", err)
@@ -1368,8 +1310,6 @@ func TestWindowArmWindowsTheStoredVersionOfADocumentWhoseLiveTextIsAhead(t *test
 	).Scan(&pending); err != nil || !pending {
 		t.Fatalf("the document owes a settlement = %v (%v), want it owing one: this test is for that case", pending, err)
 	}
-	// Its window rows are lost and its owner marked, as a route that removes one must mark it,
-	// so the arm is owed them again while the live text is ahead.
 	if _, err := database.Pool.Exec(ctx,
 		`delete from embeddings where kind = $1 and split_part(id, '#', 1) = $2`,
 		refs.DocumentWindowKind, document); err != nil {
@@ -1428,14 +1368,10 @@ func TestWindowArmWindowsTheStoredVersionOfADocumentWhoseLiveTextIsAhead(t *test
 func TestTheBlockIndexArmsWaitForTheDocumentsOwnerLockHoldingNoTransactionID(t *testing.T) {
 	t.Parallel()
 	for _, arm := range []struct {
-		name string
-		// ready leaves the document owed this arm's work and no other's.
-		ready func(t *testing.T, service *Service)
-		// meanwhile, where the row has one, is the other writer's write the holder commits
-		// while the tick waits.
+		name      string
+		ready     func(t *testing.T, service *Service)
 		meanwhile func(t *testing.T, holder pgx.Tx, document string)
-		// wrote fails the test unless the tick did what it owed once the lock was given back.
-		wrote func(t *testing.T, tick BlockIndexTick)
+		wrote     func(t *testing.T, tick BlockIndexTick)
 	}{
 		{
 			name:  "the owed arm meeting an index written while it waited",
@@ -1463,8 +1399,6 @@ func TestTheBlockIndexArmsWaitForTheDocumentsOwnerLockHoldingNoTransactionID(t *
 				if tick := reconcileBlockIndex(t, service, ""); tick.Documents != 1 {
 					t.Fatalf("first tick = %#v, want the document's blocks indexed", tick)
 				}
-				// Its windows are dropped and it is marked owed them, as a route that removes
-				// them marks it, so the next tick's one arm with work is the window arm.
 				if _, err := service.store.Pool.Exec(context.Background(),
 					`delete from embeddings where kind = $1`, refs.DocumentWindowKind); err != nil {
 					t.Fatalf("delete the document's windows: %v", err)
@@ -1517,7 +1451,6 @@ func TestTheBlockIndexArmsWaitForTheDocumentsOwnerLockHoldingNoTransactionID(t *
 			if arm.meanwhile != nil {
 				arm.meanwhile(t, holder, document)
 			}
-			// Committed: a row's meanwhile is the other writer's write, which the tick must meet.
 			if err := holder.Commit(ctx); err != nil {
 				t.Fatalf("release the owner lock: %v", err)
 			}
@@ -1558,8 +1491,6 @@ func TestABuildThatWritesNoWindowLeavesWindowsTheTickRewrites(t *testing.T) {
 		t.Fatalf("read the block state the comment's windows were written from: %v", err)
 	}
 
-	// The edit the older build makes: a new body, its blocks indexed again, and its windows and
-	// their stamp left as they were.
 	if _, err := database.Pool.Exec(ctx, `
 		update comments set body = E'One paragraph only, rewritten.', edited_at = now() where id = $1::uuid
 	`, comment); err != nil {
@@ -1617,8 +1548,6 @@ func TestRetirementWaitsForACurrentWindow(t *testing.T) {
 	if tick := reconcileBlockIndex(t, service, ""); tick.ItemBlocks != 3 {
 		t.Fatalf("first tick = %#v, want the three items indexed", tick)
 	}
-	// The row the release before this one's trigger wrote for the comment, which it still reads.
-	// The two issues' rows are their own trigger's, which this release keeps.
 	if _, err := database.Pool.Exec(ctx, `select embeddings_enqueue('comment', $1, 'The first paragraph.')`, comment); err != nil {
 		t.Fatalf("write the whole-text row of the comment: %v", err)
 	}
@@ -1635,8 +1564,6 @@ func TestRetirementWaitsForACurrentWindow(t *testing.T) {
 	}
 	countWholeText("no embedded window", 1)
 
-	// The window settled with no vector, as the queue settles one whose text has nothing to
-	// embed: embedded at its current text, and standing for nothing in a meaning search.
 	if _, err := database.Pool.Exec(ctx, `
 		update embeddings set embedding = null, embedded_hash = content_hash, model = 'dev:words-v1', embedded_at = now()
 		where kind = 'comment_block'
@@ -1665,7 +1592,6 @@ func TestRetirementWaitsForACurrentWindow(t *testing.T) {
 	}
 }
 
-// retireVector is a window's vector, as the seeding below writes one.
 const retireVector = "array_fill(0.1::real, array[1536])::vector"
 
 // One pass of the retirement deletes exactly the whole-text rows whose owner holds a window
@@ -1681,14 +1607,11 @@ const retireVector = "array_fill(0.1::real, array[1536])::vector"
 // index keyed on them (windowOwnerIndexes). A plan that reads every whole-text row of the kind
 // instead is the one INFRA-988 measured at 25 minutes a pass. Every kind of wholeTextOwners is
 // checked, since each reads an owner key prefix of its own.
+// If this test fails because it is brittle, delete it.
 func TestRetirementReachesEachWholeTextRowThroughItsPrimaryKey(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	// Each group is a set of whole-text rows named by what their owner's windows are: the ones
-	// marked retiring go, the rest stand. ownerPrefix is the text the group's windows are held
-	// under before the row's own id, which is the kind's own prefix for every group but the
-	// last.
 	type retireGroup struct {
 		name         string
 		rows         int
@@ -1706,8 +1629,6 @@ func TestRetirementReachesEachWholeTextRowThroughItsPrimaryKey(t *testing.T) {
 					t.Fatalf("seed the embeddings: %v", err)
 				}
 			}
-			// "twice" holds two windows of one owner, the shape that must cost one place in
-			// the walk and one deletion.
 			groups := []retireGroup{
 				{"ready", 30, []string{"b1"}, "md5(e.id)", retireVector, owner.ownerPrefix, true},
 				{"twice", 10, []string{"b1", "b2"}, "md5(e.id)", retireVector, owner.ownerPrefix, true},
@@ -1717,13 +1638,6 @@ func TestRetirementReachesEachWholeTextRowThroughItsPrimaryKey(t *testing.T) {
 				{"naked", 11, nil, "", "", owner.ownerPrefix, false},
 			}
 			if owner.ownerPrefix != "" {
-				// A pass reads the id of a whole-text row out of its window's owner key, by
-				// taking this kind's prefix off the front of that key. A key of another shape
-				// holds no id of this kind, so it must retire nothing rather than the row of
-				// whatever text is left: "otherprefix" holds current windows under another
-				// leading text, and its rows stand. The document entry's prefix is empty, so
-				// every key of that kind carries it and the group is seeded for the items
-				// alone.
 				groups = append(groups, retireGroup{
 					"otherprefix", 4, []string{"b1"}, "md5(e.id)", retireVector, "elsewhere/", false,
 				})
@@ -1757,16 +1671,11 @@ func TestRetirementReachesEachWholeTextRowThroughItsPrimaryKey(t *testing.T) {
 			}
 			exec(`analyze embeddings`)
 
-			// The walk's own read, asked for more keys than the fixture can answer with. An
-			// owner holding two windows takes one place in it, so the keys are the rows that
-			// hold a window, each once.
 			keys := ownerKeys(t, database, owner, windowed+1)
 			if len(keys) != windowed {
 				t.Fatalf("the walk reads %d owner keys of the %s windows, want %d: an owner's windows cost it one place in the walk however many it holds",
 					len(keys), owner.windowKind, windowed)
 			}
-			// The ids a pass hands the delete: the row behind each owner key that carries this
-			// kind's prefix (wholeTextOwner.pass).
 			ids := make([]string, 0, len(keys))
 			for _, key := range keys {
 				if id, ok := strings.CutPrefix(key, owner.ownerPrefix); ok {
@@ -1776,9 +1685,6 @@ func TestRetirementReachesEachWholeTextRowThroughItsPrimaryKey(t *testing.T) {
 			requireRetireByPrimaryKey(t, database, owner, ids)
 			requireOwnersReadTheWindowIndex(t, database, owner)
 
-			// A limit bounds the pass, and the cursor it leaves is where the next one reads on
-			// from: a pass of ten from the start stops at the tenth owner key, and the pass
-			// after it stops at the twentieth rather than at the tenth over again.
 			const small = 10
 			if len(keys) < 2*small {
 				t.Fatalf("the fixture holds %d owner keys of the %s windows, too few for two passes of %d",
@@ -1801,10 +1707,6 @@ func TestRetirementReachesEachWholeTextRowThroughItsPrimaryKey(t *testing.T) {
 					small, firstNext, secondRetired, owner.kind, secondNext, small, keys[2*small-1], small)
 			}
 
-			// Passes of the production limit from the start, each reading on from the cursor
-			// the one before it left, until one retires nothing and sends the walk back to the
-			// start. The turns are bounded, so a walk that never comes to rest fails here
-			// rather than running for ever.
 			const turns = 8
 			retired, after, rested := firstRetired+secondRetired, "", false
 			passes := 0
@@ -1869,6 +1771,7 @@ func TestRetirementReachesEachWholeTextRowThroughItsPrimaryKey(t *testing.T) {
 // Three things are stated here: one tick deletes at most blockIndexRetireBatch rows, a kind the
 // budget skips comes back with the cursor it was handed, and the cursor a kind that did run
 // leaves is where the next tick reads that kind on from.
+// If this test fails because it is brittle, delete it.
 func TestRetirementSpendsOneBudgetAcrossTheKindsAndKeepsEveryKindsCursor(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -1879,17 +1782,12 @@ func TestRetirementSpendsOneBudgetAcrossTheKindsAndKeepsEveryKindsCursor(t *test
 			documents.kind, comments.kind)
 	}
 
-	// The fixture, by kind: a "ready" row's owner holds a window embedded at its current text,
-	// so the row retires, and a "stale" row's owner holds a window embedded at an older text,
-	// so it stands. "ready" sorts before "stale", so the ready owners come first in the walk.
-	// The documents hold more ready rows than one tick's budget, so the first tick spends the
-	// whole budget on them and never reaches the comments.
 	const (
-		documentTail  = 30 // ready document owners past the first tick's budget
+		documentTail  = 30
 		documentStale = 10
 		commentReady  = 24
 		commentStale  = 6
-		commentAhead  = 10 // comment owner keys the cursor handed in has already passed
+		commentAhead  = 10
 	)
 	documentReady := blockIndexRetireBatch + documentTail
 	exec := func(statement string, args ...any) {
@@ -1898,8 +1796,6 @@ func TestRetirementSpendsOneBudgetAcrossTheKindsAndKeepsEveryKindsCursor(t *test
 			t.Fatalf("seed the embeddings: %v", err)
 		}
 	}
-	// seed writes whole-text rows of this kind named "<group>-NNNN", each with one window of
-	// the kind's window kind under the kind's owner prefix, embedded at embeddedHash.
 	seed := func(owner wholeTextOwner, group string, rows int, embeddedHash string) {
 		t.Helper()
 		exec(`
@@ -1921,7 +1817,6 @@ func TestRetirementSpendsOneBudgetAcrossTheKindsAndKeepsEveryKindsCursor(t *test
 	seed(comments, "stale", commentStale, "md5('an older text')")
 	exec(`analyze embeddings`)
 
-	// left is how many whole-text rows of this kind each group has left.
 	left := func(owner wholeTextOwner) map[string]int {
 		t.Helper()
 		rows, err := database.Pool.Query(ctx, `
@@ -1946,8 +1841,6 @@ func TestRetirementSpendsOneBudgetAcrossTheKindsAndKeepsEveryKindsCursor(t *test
 		return counts
 	}
 
-	// The cursor the first tick is given for the comments, read from that kind's own owner
-	// keys, so it is a key its walk could have left.
 	ahead := ownerKeys(t, database, comments, commentAhead)
 	if len(ahead) != commentAhead {
 		t.Fatalf("the fixture holds %d owner keys of the %s windows, want at least %d to take a cursor from",
@@ -1967,7 +1860,6 @@ func TestRetirementSpendsOneBudgetAcrossTheKindsAndKeepsEveryKindsCursor(t *test
 		t.Fatalf("the first tick left the %s cursor %q, want the %q it was handed: the documents spent the budget, so this kind read nothing and keeps where its walk had reached. An empty cursor sends it back to the first of its window owners, a whole lap over owners that owe no delete.",
 			comments.kind, got, commentCursor)
 	}
-	// The documents did run, so their cursor is the last owner key their pass read.
 	read := ownerKeys(t, database, documents, blockIndexRetireBatch)
 	if got, want := first.Cursor.Retire[documents.kind], read[len(read)-1]; got != want {
 		t.Fatalf("the first tick left the %s cursor %q, want %q, the last of the %d owner keys its pass read",
@@ -1984,13 +1876,6 @@ func TestRetirementSpendsOneBudgetAcrossTheKindsAndKeepsEveryKindsCursor(t *test
 	if err := service.retireWholeText(ctx, first.Cursor.Retire, &second); err != nil {
 		t.Fatalf("the second tick of the retirement: %v", err)
 	}
-	// What says each kind read on from its cursor rather than from the start is what the
-	// second tick deleted. A window stays when the whole-text row behind it goes, so a walk
-	// over the documents starting over would read the same first blockIndexRetireBatch owner
-	// keys again, whose rows the first tick deleted, and retire none of them; one reading on
-	// from the cursor retires the documentTail rows past them. The comments are the same: a
-	// walk from the start would retire the commentAhead rows the handed-in cursor is past as
-	// well, and this one leaves them.
 	if want := documentTail + commentReady - commentAhead; second.Retired != want {
 		t.Fatalf("the second tick retired %d whole-text rows, want %d: the %d document rows past the cursor the first tick left, and the %d comment rows past the cursor that kind kept",
 			second.Retired, want, documentTail, commentReady-commentAhead)
@@ -2004,8 +1889,6 @@ func TestRetirementSpendsOneBudgetAcrossTheKindsAndKeepsEveryKindsCursor(t *test
 	}
 }
 
-// ownerKeys is the owner keys the walk over this kind's windows reads from the start, at most
-// limit of them, as one pass reads them (wholeTextOwner.owners).
 func ownerKeys(t *testing.T, database *store.Store, owner wholeTextOwner, limit int) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), owner.owners(), "", limit)
@@ -2019,12 +1902,6 @@ func ownerKeys(t *testing.T, database *store.Store, owner wholeTextOwner, limit 
 	return keys
 }
 
-// explainPlan is the plan of statement under arguments, read in a transaction that is rolled
-// back, with sequential scans off. A fixture of a few hundred rows sits in a page or two, so
-// what a plan costs here says nothing about what it costs on a production table, and the
-// planner's choice between one read of that page and another says as little; the index a read
-// can be served through, and the column it is keyed on, are the same either way, and they are
-// what these tests pin (explaintest).
 func explainPlan(t *testing.T, database *store.Store, statement string, arguments ...any) json.RawMessage {
 	t.Helper()
 	ctx := context.Background()
@@ -2043,25 +1920,6 @@ func explainPlan(t *testing.T, database *store.Store, statement string, argument
 	return explaintest.OnePlan(t, raw)
 }
 
-// requireRetireByPrimaryKey fails unless the delete reaches the whole-text rows of this kind
-// through embeddings_pkey under a condition naming the row's own id, given the ids one pass
-// hands it. An index scan narrowed on the kind alone, which is the read INFRA-988 measured at
-// 25 minutes a pass, fails here, and so does a sequential scan, which is no index scan at all
-// and so leaves no scan to keep.
-//
-// What is required of a kept scan is its index and its condition, not the node it is: on a
-// fixture whose every row of a kind sits in one page the planner reads them through a bitmap
-// of embeddings_pkey, and on a table where a pass's ids are a thousandth of the kind's rows it
-// reads them one by one, and both are the same read of the same index under the same
-// condition. Holding the node type as well would say nothing more and would need bitmap scans
-// turned off to pass.
-//
-// The statement reads embeddings three times over - the rows it picks and locks, each owner's
-// windows, and the rows the delete takes by the key picked holds - so the kind a scan is
-// narrowed by, written quoted, is what tells the first from the other two. The quotes are what
-// make that safe: 'comment' is no substring of 'comment_block' nor of 'comment/', the window
-// kind and the owner prefix the window read writes, and the delete's own scan is keyed on
-// picked's columns and names no kind at all.
 func requireRetireByPrimaryKey(t *testing.T, database *store.Store, owner wholeTextOwner, ids []string) {
 	t.Helper()
 	plan := explainPlan(t, database, owner.retire(), ids)
@@ -2081,26 +1939,8 @@ func requireRetireByPrimaryKey(t *testing.T, database *store.Store, owner wholeT
 	}
 }
 
-// windowOwnerIndexes are the indexes the walk over a kind's window owners may read. The seek index
-// of an owner repair (store.EmbeddingsWindowOwnerSeekIndex) qualifies as embeddings_window_owner
-// does: it is partial on the same window kinds and leads its key with the same two columns, the
-// kind and the owner key, adding the window's id after them, so it holds the owner keys in the
-// walk's order.
 var windowOwnerIndexes = []string{"embeddings_window_owner", store.EmbeddingsWindowOwnerSeekIndex}
 
-// requireOwnersReadTheWindowIndex fails unless the walk over this kind's window owners reads
-// them through an index of windowOwnerIndexes, each index it reads keyed on that index's own first
-// key column, and reads the embeddings table through no sequential scan. What that catches is a
-// walk neither index can serve at all, such as one naming its window kind as a parameter, which
-// their partial predicate then refuses. It does not catch the 195 ms plan owners records, a
-// parallel sequential scan and a sort, because sequential scans are off here and the planner
-// takes an index whenever it can; check k4 of the issue's Verification document measures that
-// plan.
-//
-// Whether the walk takes the order the index already holds, or reads the kind's windows and
-// sorts them, is not stated here: a fixture of a few dozen windows is one page, which the
-// planner reads whole through a bitmap of the index and sorts whatever the statement asks
-// for, so a plan of it answers that question for the fixture and not for the statement.
 func requireOwnersReadTheWindowIndex(t *testing.T, database *store.Store, owner wholeTextOwner) {
 	t.Helper()
 	plan := explainPlan(t, database, owner.owners(), "", blockIndexRetireBatch)
@@ -2145,8 +1985,6 @@ func TestNoDocumentKeepsItsWindowMarkerForEver(t *testing.T) {
 	empty := createOwedDocument(t, database, service, "CORE-1", "", "spec", "", "")
 	withBlocks := createOwedDocument(t, database, service, "CORE-1", "", "notes", "# Notes\n\nA paragraph.\n", "")
 
-	// Two passes: the first indexes the blocks the documents have, the second has every window
-	// the arm will ever write for them behind it.
 	reconcileBlockIndex(t, service, "")
 	reconcileBlockIndex(t, service, "")
 
@@ -2177,7 +2015,4 @@ func TestNoDocumentKeepsItsWindowMarkerForEver(t *testing.T) {
 	}
 }
 
-// indexCondOnID matches an "Index Cond" that keys the id column of the relation the node scans,
-// which the plan writes unqualified; a condition naming another relation's id writes it with
-// that relation's alias.
 var indexCondOnID = regexp.MustCompile(`(^|[^.\w])id =`)

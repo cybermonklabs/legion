@@ -62,190 +62,57 @@ import (
 // transaction or runs in the transaction of one of those three writers. A background pass with no
 // document operation queues its writes on a bare ledger (queueWrites).
 type Ledger struct {
-	service *Service
-	tx      pgx.Tx
-	// writer is the transaction whose writes this ledger queues: the joined transaction, a
-	// writer's own transaction, or a background pass's (queueFor). It is nil on a ledger whose
-	// writes run at once: the block-id backfill's and the decisions step's restore's (joinAtOnce).
-	writer pgx.Tx
-	// ownTx marks a ledger whose operations run inside a transaction of the writer's own, which
-	// no caller joined: a settlement's (settleRoomWithin) and the block-id backfill's
-	// (backfillBlockIDs).
-	ownTx  bool
-	events []model.Event
-	// live holds, per document, the writes this transaction made to it; order is the order it
-	// first wrote them in.
-	live     map[string]*liveWrite
-	order    []string
-	versions []ledgerVersion
-	// seeds holds, per document this transaction seeded (SeedText), the actor that wrote its
-	// first text, the tree it wrote and whether the seed owes the document no settlement, which
-	// credit records and registers as that actor's ask blocks once the transaction has committed.
-	seeds map[string]ledgerSeed
-	// rebuilds are the documents this transaction rebuilds (RebuildDocument), whose rooms refuse
-	// loads until it ends, committed or not.
-	rebuilds []string
-	// readBacks holds, per document this transaction wrote whole (SeedText, ReplaceText), the
-	// read-back its parse already made of the markdown it stores (pmdoc.ParseWritten), so a step
-	// of the same request that reads that markdown again shares the parse (ReadBackOf). Discard
-	// drops them when the request ends: each is a whole parsed tree of its document.
-	readBacks map[string]pmdoc.WrittenReadBack
-	// wholeTexts holds, per document this transaction wrote whole (SeedText, ReplaceText), the
-	// rendering that write stores and the schema version that reads it, pmdoc.DocumentSince of
-	// the tree it was rendered from, which the version its caller queues of that rendering
-	// records (SchemaVersionOf, QueueVersion), and whether the write repaired a tree outside the
-	// Proof schema (wroteWholeText, WrittenText.Repaired). Discard drops them: each holds its
-	// document's whole markdown.
-	wholeTexts map[string]wholeText
-	// owedSettlements are the documents whose settlement this transaction marked owed, which
-	// Commit arms once it has committed: each document showing a copy of an ask this transaction
-	// answered or resolved (SettleCopiesOf).
+	service         *Service
+	tx              pgx.Tx
+	writer          pgx.Tx
+	ownTx           bool
+	events          []model.Event
+	live            map[string]*liveWrite
+	order           []string
+	versions        []ledgerVersion
+	seeds           map[string]ledgerSeed
+	rebuilds        []string
+	readBacks       map[string]pmdoc.WrittenReadBack
+	wholeTexts      map[string]wholeText
 	owedSettlements []string
-	// announced is, for each document this transaction appended to, the last version it appended,
-	// in the order it first appended to each: what its commit announces to every process, once
-	// per document (announceAppends), rather than once per append (appendUpdateTxClass).
-	announced []ledgerAnnouncement
-	// flushes are the room updates this transaction stored ahead of its own appends, one flush
-	// per document (flushThrough), which its commit marks stored.
-	flushes []*RoomFlush
-	// removals holds, per document, each answered ask a person's own write of this transaction
-	// took the block of out of that document, by ask id (answerDroppedAnsweredAsks), which the
-	// version the write leaves states on the ask's node (removalsOf).
-	removals map[string]map[string]heldRemoval
-	// stepRebuilt is each document whose history a decisions step write of this transaction
-	// rebuilt past the decode cap (rebuildUpload), which the step reports once its pass has
-	// committed, or ended as a dry run (DecisionStep.restoreIssue).
-	//
+	announced       []ledgerAnnouncement
+	flushes         []*RoomFlush
+	removals        map[string]map[string]heldRemoval
 	// kept for one release: decisions-step
-	stepRebuilt []RebuiltDocument
-	// queue is the transaction's write phase (WriteStep): every write its operations and its
-	// caller made, in the order they made them, which Commit sends as one batch before it commits.
-	// sealed is set once the write phase has begun or the ledger was discarded, after which
-	// nothing more is queued (Queue, AfterWrites). batch is the write phase's batch while runQueue
-	// builds it, on which a write made meanwhile in the ledger's transaction puts its statements
-	// (write). afterWrites are the steps the caller registered to run once that batch has run and
-	// before the commit (AfterWrites), in the order it registered them.
-	queue       []WriteStep
-	sealed      bool
-	batch       *store.WriteBatch
-	afterWrites []WriteStep
-	// artifacts is the address of each artifacts row this transaction creates and has not
-	// written yet, by artifact id (RegisterPendingArtifact), and issues the key of each issues
-	// row it creates and has not written yet (RegisterPendingIssue): the two rows a write
-	// indexing its own new issue's spec cites before either exists (refs.Pending).
-	artifacts map[string]refs.DocumentAddress
-	issues    map[string]struct{}
-	// rooms holds, per document whose stored history this transaction has queued a write to, the
-	// state its queued writes leave it in (pendingRoom).
-	rooms map[string]*pendingRoom
-	// lockedRooms holds, per document whose advisory lock this transaction took to read the
-	// document's head before it queued any write of the document's history
-	// (headUnderDocumentLock), the append gate's read it made under that lock: the transaction's
-	// first append of the document takes the lock as held, and a derived append the read as its
-	// gate's, rather than sending either statement again (appendUpdatesTx). The read is nil once
-	// that append has taken it or a write to the document's history has been queued
-	// (recordPendingRoom), whose state the appends meet from then on (rooms). Both are the read
-	// phase's: the write phase drops them (runQueue).
-	lockedRooms map[string]*appendGateRead
-	// numbers is, per document this transaction has numbered a version of, the number it gave the
-	// last one (NextVersion), and latest that version as it will stand once written, which
-	// latestVersion answers for it; now is the transaction's start, read once (Now). latest is read
-	// only while the ledger is unsealed (PendingVersionMarkdown, PendingMarkdown, queueFor), and
-	// Discard drops it: each entry holds its version's whole markdown.
-	numbers map[string]int
-	latest  map[string]latestVersionRow
-	now     *time.Time
-	// anchors holds, per document, the anchored ask and comment rows this transaction writes, as
-	// they will stand (RegisterPendingAnchor), in the order they were first registered.
-	anchors map[string][]*PendingAnchor
-	// approvals holds, per document, its approval request as this transaction's queued writes
-	// leave it (recordPendingApproval): the row its version write moved to that version
-	// (MoveApprovalAsk), edited_at included, and the answered row where its carry answered the
-	// request (answerApprovalAsk). It is what the carry that reads it next moves nothing of
-	// (openApprovalAsk answers none for an answered row) and what the write's own report of the
-	// request it moved reads (PendingApproval, api.movedApprovalRequestAdvice), neither of which
-	// the asks table answers for before the write phase has run.
-	approvals map[string]*model.Ask
-	// reviews holds, per document, the newest review this transaction has queued, which the
-	// table answers only once the write phase has run (PendingReview). The carry's own review is
-	// the only one recorded here (writeCarriedReview, through recordPendingReview), and
-	// refuseSecondCarry reads an entry's presence as proof that this transaction has carried an
-	// approval of that document already: a write path that starts recording a review here would
-	// refuse the carry of any later version of the same document in the same transaction.
-	reviews map[string]model.ArtifactReview
-	// referenced is, per source, the targets its references cite once this transaction's queued
-	// reconciliation of them is written, and blockIndexes, per document, what its block index holds
-	// once its queued indexing is written: what a later reconciliation of the same source in this
-	// transaction plans against (planReplaceCounted, planBlockIndex).
+	stepRebuilt  []RebuiltDocument
+	queue        []WriteStep
+	sealed       bool
+	batch        *store.WriteBatch
+	afterWrites  []WriteStep
+	artifacts    map[string]refs.DocumentAddress
+	issues       map[string]struct{}
+	rooms        map[string]*pendingRoom
+	lockedRooms  map[string]*appendGateRead
+	numbers      map[string]int
+	latest       map[string]latestVersionRow
+	now          *time.Time
+	anchors      map[string][]*PendingAnchor
+	approvals    map[string]*model.Ask
+	reviews      map[string]model.ArtifactReview
 	referenced   map[refs.Target][]refs.Target
 	blockIndexes map[string]refs.BlockIndex
-	// askParts holds, per ask this transaction has planned the parts of, what its part index
-	// holds once that plan is written: what a later plan of the same ask's parts in this
-	// transaction runs against (planAskPartIndex).
 	askParts map[string]refs.ItemIndex
-	// askBlocks holds, per document, the block asks whose rows this transaction has queued writes
-	// of, by block id, as they will stand (recordAskBlock, loadAskBlocks).
 	askBlocks map[string]map[string]model.Ask
-	// owedAuthors holds, per document, the pending authors this transaction has queued writes of
-	// (queuePendingAuthors, which every writer of doc_pending_authors' insert queues through),
-	// by actorKey: the appends it makes for a room credit the browser edits they store, and
-	// doc_pending_authors holds none of those rows until the write phase has run, so the
-	// versions this transaction writes read them from here as well as from the table
-	// (transactionPendingAuthors).
 	owedAuthors map[string]map[string]model.Actor
-	// askAuthors holds, per document, the durable ask block authors this transaction has queued
-	// writes of (queueAskAuthors, which every writer of doc_ask_block_authors' insert queues
-	// through), by block id: doc_ask_block_authors holds none of those rows until the write
-	// phase has run, so what this transaction reads of them it reads from here as well as from
-	// the table (transactionRecordedAskAuthors).
 	askAuthors map[string]map[string]model.Actor
-	// restored holds the ids of the asks this transaction writes back open from the withdrawal of
-	// their issue's close (WriteRestoredAsks), each of which its caller opens again with an
-	// ask.opened queued after that write (api.recordRestoredAsksTx). The asks table reads them
-	// withdrawn, and the events table holds no such ask.opened, until the write phase has run, so
-	// the reopen's reads that must see them restored take them from here (restoredAsksOf): its
-	// mark (MarkReopenOwedAskDocuments), and its follow's request (openApprovalAsk).
 	restored []string
-	// settledAsks holds, per ask, the last change of its answer state this transaction has planned
-	// and queued (PlanSettle): the asks row and the ask's node hold none of it until the write
-	// phase has run, so a later change of the same ask in this transaction is planned from it
-	// (asks.PlanSettleAfter) rather than from the tables.
 	settledAsks map[string]asks.Settled
-	// preparation is the route's preparation of the documents this transaction reads
-	// (WithPrepared), which its first prepared read bound to it (preparedDocumentFor): what it
-	// read and its admission go when this transaction ends (endPreparation).
 	preparation *Preparation
-	// settleReads and partReads hold, per ask, the reads its first settle and the first plan of its
-	// parts would make, which the caller's read phase sent ahead of them with its own reads
-	// (QueueAskReads). Each is taken by the plan that uses it, and only by a plan that would read
-	// the tables: one that settledAsks or askParts answers takes none.
 	settleReads map[string]*asks.HeldAnswerRead
 	partReads   map[string]*refs.ItemIndexRead
-	// owners holds, per document whose artifacts row the caller's read phase read under the
-	// owner's lock beside an ask (RegisterArtifactOwner), that row's issue, project, slug and name,
-	// and whether it is its issue's spec, which documentOwner and lockArtifactOwner take rather
-	// than reading the row. lockedOwners holds, per document, what lockArtifactOwner answered once
-	// it took the document owner's lock and read the issue's state and the retirement beside it,
-	// which a later call answers from here with no statement (lockArtifactOwner says why that
-	// holds).
 	owners       map[string]artifactOwner
 	lockedOwners map[string]lockedOwner
-	// liveAhead and membersAhead are what the copies read of an answered or resolved block ask
-	// read ahead of the write of the ask's block that follows it (SettleCopiesOf,
-	// blockWriteReads): the live processes anotherBuildServes reads, and, per document, the
-	// room-sync members its flush reads (flushOtherRooms). Each is taken by the first read it
-	// stands in for.
-	//
 	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
 	liveAhead    *[]processes.Process
 	membersAhead map[string]roomMembersRead
 }
 
-// logger is the logger of the service this ledger belongs to as that service holds it
-// (Service.logger), for a write that logs later and resolves it at its line (logTo): nil for a
-// ledger of no service (queueWrites) and for no ledger, either of which writes where the default
-// points.
 func (l *Ledger) logger() *slog.Logger {
 	if l == nil || l.service == nil {
 		return nil
@@ -315,10 +182,6 @@ func (l *Ledger) AfterWrites(step WriteStep) error {
 	return nil
 }
 
-// queueFor is the ledger whose write queue a write made in tx joins: ctx's, when it queues tx's
-// writes (writer) and its write phase has not begun. Nil means the write runs at once: in a
-// transaction no ledger queues (a durable writer's own, a test's), or while the write phase's
-// batch is being built (batchFor).
 func queueFor(ctx context.Context, tx pgx.Tx) *Ledger {
 	ledger := ledgerFrom(ctx)
 	if ledger == nil || ledger.writer == nil || ledger.sealed || ledger.writer != tx {
@@ -327,8 +190,6 @@ func queueFor(ctx context.Context, tx pgx.Tx) *Ledger {
 	return ledger
 }
 
-// batchFor is the write phase's batch of the ledger that queues tx's writes while runQueue builds
-// it, nil at any other time.
 func batchFor(ctx context.Context, tx pgx.Tx) *store.WriteBatch {
 	ledger := ledgerFrom(ctx)
 	if ledger == nil || ledger.writer != tx {
@@ -337,10 +198,6 @@ func batchFor(ctx context.Context, tx pgx.Tx) *store.WriteBatch {
 	return ledger.batch
 }
 
-// write runs step in tx: queued on ctx's ledger (queueFor), so its statements join the write
-// phase's batch in the order the transaction made its writes; on that batch at once while the
-// write phase builds it (batchFor); or else at once, as a batch of its own (store.RunWrite), where
-// nothing queues it. Every write a document operation makes goes through it.
 func write(ctx context.Context, tx pgx.Tx, step WriteStep) error {
 	if ledger := queueFor(ctx, tx); ledger != nil {
 		ledger.queue = append(ledger.queue, step)
@@ -352,8 +209,6 @@ func write(ctx context.Context, tx pgx.Tx, step WriteStep) error {
 	return store.RunWrite(ctx, tx, step)
 }
 
-// execStep is a write step of one statement whose result nothing reads, its failure wrapped as
-// what failed.
 func execStep(what, sql string, args ...any) WriteStep {
 	return func(b *store.WriteBatch) error {
 		b.Queue(what, sql, args...)
@@ -361,29 +216,15 @@ func execStep(what, sql string, args ...any) WriteStep {
 	}
 }
 
-// writeExec writes one statement whose result nothing reads (write, execStep).
 func writeExec(ctx context.Context, tx pgx.Tx, what, sql string, args ...any) error {
 	return write(ctx, tx, execStep(what, sql, args...))
 }
 
-// queueWrites marks ctx so the writes document code makes in tx queue (write) on a ledger of their
-// own, for a background pass that decides everything before it writes anything: it does its reads
-// and its work under the returned context, then runs the ledger's queue (runQueue) and commits.
-// The ledger joins nothing and runs no document operation.
 func queueWrites(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
 	ledger := &Ledger{writer: tx}
 	return withLedger(ctx, ledger), ledger
 }
 
-// runQueue runs the write phase. Each queued step puts its statements on one batch, in order, and
-// then, when the caller passes it, after runs with a context under which the writes it makes in
-// the ledger's transaction join the same batch (write, batchFor): Commit's settlement credit. The
-// batch then goes to the server in one round trip (store.WriteBatch.Send), so the statements run
-// back to back, and its results are read in order. The first statement or callback that fails -
-// or a step that fails before it has queued its statements, once those queued before it have run
-// - stops it, and runQueue returns that error as it came, so a caller still tells a typed error -
-// a unique violation, ErrDocumentTooLarge, a guarded update's refusal - apart with errors.Is and
-// errors.As. It seals the queue first.
 func (l *Ledger) runQueue(ctx context.Context, after func(context.Context) error) error {
 	l.sealed = true
 	l.lockedRooms = nil
@@ -393,8 +234,6 @@ func (l *Ledger) runQueue(ctx context.Context, after func(context.Context) error
 	l.membersAhead = nil
 	queue := l.queue
 	l.queue = nil
-	// The batch is built for ctx, so the write phase is made for the run of the command bar ctx
-	// carries (store.WithRun), and the store's writers that queue on it name what it changed.
 	batch := store.NewWriteBatch(ctx)
 	for _, step := range queue {
 		if err := step(&batch); err != nil {
@@ -412,10 +251,6 @@ func (l *Ledger) runQueue(ctx context.Context, after func(context.Context) error
 	return batch.Send(ctx, l.writer)
 }
 
-// eventSink is where an event a document operation appends goes once appended: ctx's ledger, which
-// publishes it after its commit (Ledger.Commit) and whose settlement reads it back, in the order
-// the appends ran. It is taken when the operation runs, so a step appending later reaches the same
-// ledger whatever context the write phase runs under.
 func eventSink(ctx context.Context) func(model.Event) {
 	ledger := ledgerFrom(ctx)
 	return func(event model.Event) {
@@ -454,8 +289,6 @@ func (l *Ledger) SeedNow(now time.Time) {
 	}
 }
 
-// transactionNow is tx's now(): through the ledger that queues tx's writes (Ledger.Now), which
-// reads it once, or read at once.
 func transactionNow(ctx context.Context, tx pgx.Tx) (time.Time, error) {
 	if ledger := queueFor(ctx, tx); ledger != nil {
 		return ledger.Now(ctx)
@@ -463,7 +296,6 @@ func transactionNow(ctx context.Context, tx pgx.Tx) (time.Time, error) {
 	return readNow(ctx, tx)
 }
 
-// readNow reads the transaction's now() through q.
 func readNow(ctx context.Context, q store.Queryer) (time.Time, error) {
 	var now time.Time
 	if err := q.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
@@ -532,8 +364,6 @@ func QueuedVersionMarkdown(ctx context.Context, tx pgx.Tx, artifactID string, nu
 	return ledger.PendingVersionMarkdown(artifactID, number)
 }
 
-// queuedVersion records pending as the latest version of artifactID, which this transaction has
-// queued and not yet written (latestVersion, PendingVersionMarkdown).
 func (l *Ledger) queuedVersion(artifactID string, pending latestVersionRow) {
 	if l.latest == nil {
 		l.latest = make(map[string]latestVersionRow)
@@ -541,15 +371,6 @@ func (l *Ledger) queuedVersion(artifactID string, pending latestVersionRow) {
 	l.latest[artifactID] = pending
 }
 
-// queuedAuthors records authors as pending authors of artifactID this transaction has queued the
-// write of: until its write phase has run, doc_pending_authors holds no row of theirs, and the
-// versions this transaction writes read them from here instead (transactionPendingAuthors). Its
-// one caller is queuePendingAuthors, which queues that write, so every queue of it is here. A
-// queued delete of them (deleteCapturedPendingAuthors) is queued after the insert, so it takes
-// the rows back out in the write phase; nothing of this transaction reads R between the two.
-// Each author merges every row queued of them (mergeAuthor), as readPendingAuthors merges the
-// rows the write phase leaves and the upsert merges a row written again: Proven only when every
-// queued row is.
 func (l *Ledger) queuedAuthors(artifactID string, authors []pendingAuthor) {
 	if l.owedAuthors == nil {
 		l.owedAuthors = make(map[string]map[string]model.Actor, 1)
@@ -564,15 +385,6 @@ func (l *Ledger) queuedAuthors(artifactID string, authors []pendingAuthor) {
 	}
 }
 
-// queuedAskAuthors records authors, by block id, as durable ask block authors of artifactID this
-// transaction has queued the write of: until its write phase has run, doc_ask_block_authors
-// holds no row of theirs, and the reads this transaction makes of them take them from here as
-// well as from the table (transactionRecordedAskAuthors). Its one caller is queueAskAuthors,
-// which queues that write, so every queue of it is here. The insert keeps the author a row
-// already recorded has (askAuthorsStatement), so a row the table holds wins over one recorded
-// here, and so does the first entry recorded for a block. A settlement's queued delete of them
-// (deleteSettledAskAuthors) is queued after the insert, so it takes the rows back out in the
-// write phase; nothing of this transaction reads them between the two.
 func (l *Ledger) queuedAskAuthors(artifactID string, authors map[string]model.Actor) {
 	if l.askAuthors == nil {
 		l.askAuthors = make(map[string]map[string]model.Actor, 1)
@@ -617,16 +429,6 @@ func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, 
 	return queueVersionInsert(withLedger(ctx, l), l.writer, artifactID, markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown), schemaVersion)
 }
 
-// pendingRoom is a document's stored history (doc_updates) as the writes this transaction has
-// queued to it leave it. A transaction that queues a write to it holds its document lock from
-// before it read the history to the end, so nothing else changes it meanwhile, and these are
-// exact: head is the version the history stands at; deletes, the document's count of deletes
-// (artifact_deletions.delete_count) as read under that lock, which no write of this transaction changes
-// and nothing else can while it holds the lock; recovered, the ceiling of an interrupted prune
-// whose recovery the transaction queued, above which the table's rows are deleted first; rebuilt
-// says a queued rebuild raised the document's floor above every row the table holds; appended
-// counts the rows queued since, appends and a rebuild's seed, and changed says one of them changed
-// the document's content.
 type pendingRoom struct {
 	head      int64
 	deletes   int64
@@ -636,8 +438,6 @@ type pendingRoom struct {
 	changed   bool
 }
 
-// pendingRoomOf is room's pendingRoom in the ledger ctx queues tx's writes on, nil when there is
-// no such ledger or it has queued no write to room's history.
 func pendingRoomOf(ctx context.Context, tx pgx.Tx, room string) *pendingRoom {
 	if ledger := queueFor(ctx, tx); ledger != nil {
 		return ledger.rooms[room]
@@ -651,22 +451,11 @@ func pendingRoomOf(ctx context.Context, tx pgx.Tx, room string) *pendingRoom {
 // open anchors of a document (openAnchoredMarks), take it from here instead
 // (RegisterPendingAnchor).
 type PendingAnchor struct {
-	// ID is the row's id, and Kind the mark it anchors: MarkAsk for an ask, MarkComment or
-	// MarkSuggestion for a comment.
-	ID   string
-	Kind MarkKind
-	// Anchor is the row's anchor; its ArtifactID names the document it anchors.
+	ID     string
+	Kind   MarkKind
 	Anchor model.Anchor
-	// Open says whether a refresh refreshes the row: an open ask, an unresolved comment.
-	Open bool
-	// Event prepares the row's anchor-refresh event (ask.anchor_refreshed,
-	// comment.anchor_refreshed). A refresh that moves the row's anchor calls it in the read phase,
-	// in tx, to read what the event needs, and calls the builder it returns while the write phase
-	// builds its batch, with the anchor refreshed to. That is before any queued statement has run,
-	// so the builder uses only what the read phase read and does only the light work of a step.
-	// Nil reads the row from the table in the read phase, as the refresh reads a stored row, which
-	// only a row the table already holds can be.
-	Event func(ctx context.Context, tx pgx.Tx) (func(refreshed model.Anchor) (model.Event, error), error)
+	Open   bool
+	Event  func(ctx context.Context, tx pgx.Tx) (func(refreshed model.Anchor) (model.Event, error), error)
 }
 
 // RegisterPendingAnchor records row, an anchored ask or comment row the caller has queued a write
@@ -688,8 +477,6 @@ func (l *Ledger) RegisterPendingAnchor(row PendingAnchor) {
 	l.anchors[artifactID] = append(l.anchors[artifactID], &row)
 }
 
-// pendingAnchorsOf is the anchored rows registered on ctx's ledger for artifactID
-// (RegisterPendingAnchor), none once its write phase has begun, when the table holds them.
 func pendingAnchorsOf(ctx context.Context, artifactID string) []*PendingAnchor {
 	ledger := ledgerFrom(ctx)
 	if ledger == nil || ledger.sealed {
@@ -736,8 +523,6 @@ func (l *Ledger) RegisterArtifactOwner(artifactID string, row ArtifactOwnerRow) 
 	l.owners[artifactID] = artifactOwner{IssueKey: row.IssueKey, Project: row.Project, Slug: row.Slug, Name: row.Name, Primary: row.Primary}
 }
 
-// registeredOwner is the owner registered for artifactID (RegisterArtifactOwner), false where
-// none is.
 func (l *Ledger) registeredOwner(artifactID string) (artifactOwner, bool) {
 	if l == nil {
 		return artifactOwner{}, false
@@ -746,16 +531,11 @@ func (l *Ledger) registeredOwner(artifactID string) (artifactOwner, bool) {
 	return owner, registered
 }
 
-// lockedOwner is what lockArtifactOwner answered for a document once it held the document owner's
-// lock: the owner, its retirement read beside the lock among it, and whether the owner's issue is
-// open.
 type lockedOwner struct {
 	owner artifactOwner
 	open  bool
 }
 
-// heldOwner is what lockArtifactOwner answered for artifactID in this transaction (holdOwner),
-// false where it has not taken that document owner's lock yet.
 func (l *Ledger) heldOwner(artifactID string) (lockedOwner, bool) {
 	if l == nil {
 		return lockedOwner{}, false
@@ -764,8 +544,6 @@ func (l *Ledger) heldOwner(artifactID string) (lockedOwner, bool) {
 	return held, locked
 }
 
-// holdOwner records what lockArtifactOwner answered for artifactID under the owner's lock it
-// took, for a later call in the same transaction (heldOwner). It records nothing on a nil ledger.
 func (l *Ledger) holdOwner(artifactID string, owner artifactOwner, open bool) {
 	if l == nil {
 		return
@@ -776,8 +554,6 @@ func (l *Ledger) holdOwner(artifactID string, owner artifactOwner, open bool) {
 	l.lockedOwners[artifactID] = lockedOwner{owner: owner, open: open}
 }
 
-// forgetHeldOwner drops what holdOwner recorded for artifactID, for a write that changes what it
-// read and runs at once rather than in the write phase (retireDocument).
 func (l *Ledger) forgetHeldOwner(artifactID string) {
 	if l != nil {
 		delete(l.lockedOwners, artifactID)
@@ -794,13 +570,6 @@ func (l *Ledger) RegisterPendingIssue(key string) {
 	}
 	l.issues[key] = struct{}{}
 }
-
-// The ledger is the refs.Pending of the transaction whose writes it queues: every context
-// carrying it carries that too (withLedger), and the reads of a write run under the context
-// that write queues on (ReadContext), so a reference read made anywhere in the transaction
-// answers for the rows it has queued as it does for the stored ones. Each answer below is the
-// overlay the write that queued the row recorded it in, so a row is registered once and read
-// here.
 
 // PendingIssue reports whether this transaction writes the issues row of key
 // (RegisterPendingIssue).
@@ -873,8 +642,6 @@ func (l *Ledger) PendingAsk(id string) (refs.PendingBlockAsk, bool) {
 	return refs.PendingBlockAsk{}, false
 }
 
-// pendingBlockAsk is one askBlocks entry in the shape its readers read it by: the owner columns
-// the row carries, and the block it is the ask of.
 func pendingBlockAsk(blockID string, ask model.Ask) refs.PendingBlockAsk {
 	return refs.PendingBlockAsk{BlockID: blockID, ID: ask.ID, IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID}
 }
@@ -914,14 +681,7 @@ func (l *Ledger) QueueAskParts(
 	if l.sealed {
 		return model.ReferenceChanges{}, ErrQueueSealed
 	}
-	// Every read below runs under this ledger's context, so a `#id` naming a question block
-	// this transaction has only queued resolves to the ask it will name (refs.Pending); the
-	// route's own context carries no ledger where the route passed the request's, and a caller
-	// that derived its own from this ledger already hands one that does (ReadContext).
 	ctx = l.ReadContext(ctx)
-	// The parts are the only text of the ask this call holds, so the reader is its own: a route
-	// that reconciles the question too builds one and reconciles through it
-	// (refs.NewReaderInScope).
 	reader := refs.NewReaderInScope(ctx, l.writer, ask.Author, "ask", ask.ID, origins, document)
 	changes, parts, err := planAskPartsCounted(ctx, l.writer, reader, ask, at, questionReconciled, beside)
 	if err != nil {
@@ -933,9 +693,6 @@ func (l *Ledger) QueueAskParts(
 	return changes, nil
 }
 
-// pendingArtifact is the address registered for artifactID on ctx's ledger
-// (RegisterPendingArtifact), false when none is and the artifacts row is the only place to read
-// it.
 func pendingArtifact(ctx context.Context, artifactID string) (refs.DocumentAddress, bool) {
 	ledger := ledgerFrom(ctx)
 	if ledger == nil {
@@ -945,15 +702,6 @@ func pendingArtifact(ctx context.Context, artifactID string) (refs.DocumentAddre
 	return address, pending
 }
 
-// recordPendingApproval records ask as artifactID's approval request as this transaction's queued
-// writes leave it, on the ledger ctx queues tx's writes on: the open row a version write's move
-// leaves (MoveApprovalAsk), or the answered row the same write's carry leaves
-// (answerApprovalAsk). The caller has queued the write that leaves it so, and a reader before the
-// write phase takes the request from here (PendingApproval, api.movedApprovalRequestAdvice). The
-// row is recorded under every document the request names, beside artifactID, since it is one row
-// whichever of them a later read finds it by: the reopen's follow moves and carries each document
-// of the issue in one transaction (FollowClosedIssueVersions), so the move of a request's second
-// document goes on from the row its first document's move or carry left.
 func recordPendingApproval(ctx context.Context, tx pgx.Tx, artifactID string, ask *model.Ask) {
 	ledger := queueFor(ctx, tx)
 	if ledger == nil {
@@ -970,11 +718,6 @@ func recordPendingApproval(ctx context.Context, tx pgx.Tx, artifactID string, as
 	}
 }
 
-// recordPendingReview records review as the newest review of artifactID on the ledger ctx queues
-// tx's writes on, dated with the transaction's now() (Ledger.Now), the time its row will carry:
-// writeCarriedReview, its one caller, has queued the insert that writes it (QueueReview), and a
-// read of artifact_reviews before the write phase still answers the review before this one. What
-// a later carry makes of the entry's presence is on the field (reviews).
 func recordPendingReview(ctx context.Context, tx pgx.Tx, artifactID string, review model.ArtifactReview) error {
 	ledger := queueFor(ctx, tx)
 	if ledger == nil {
@@ -1029,9 +772,6 @@ func (l *Ledger) PlanSettle(ctx context.Context, askID string, change asks.Chang
 	return settled, nil
 }
 
-// planSettle plans change on the ask askID in tx: through the ledger that queues tx's writes
-// (Ledger.PlanSettle), which plans it after a change of the same ask that ledger already holds,
-// and else from the stored row and node, for a write that runs at once (asks.PlanSettle).
 func planSettle(ctx context.Context, tx pgx.Tx, askID string, change asks.Change) (asks.Settled, error) {
 	if ledger := queueFor(ctx, tx); ledger != nil {
 		return ledger.PlanSettle(ctx, askID, change)
@@ -1102,14 +842,11 @@ func (l *Ledger) PendingApproval(artifactID string) (model.Ask, bool) {
 	return *ask, true
 }
 
-// ledgerAnnouncement is one document a transaction appended to and the last version it appended.
 type ledgerAnnouncement struct {
 	artifactID string
 	head       persistence.Version
 }
 
-// deferAnnouncement records that the transaction appended version to artifactID, for its commit
-// to announce (announceAppends). A later append of the same document replaces the version.
 func (l *Ledger) deferAnnouncement(artifactID string, version persistence.Version) {
 	for index := range l.announced {
 		if l.announced[index].artifactID == artifactID {
@@ -1120,13 +857,6 @@ func (l *Ledger) deferAnnouncement(artifactID string, version persistence.Versio
 	l.announced = append(l.announced, ledgerAnnouncement{artifactID: artifactID, head: version})
 }
 
-// announceAppends announces, in the transaction about to commit, each document it appended to
-// with the last version it appended (announceDocumentHead): one statement for all of them, under
-// the advisory locks the appends took and the transaction still holds, so a listener that hears
-// it reads a head at or past that version, and hears nothing of a transaction that rolls back.
-// It is queued on the write phase's batch (commitWrites), the last statement after every append
-// it announces, so the transaction spends no round trip of its own on it; a transaction whose
-// ledger queues nothing (joinAtOnce) runs it at once, after those appends.
 func (l *Ledger) announceAppends(ctx context.Context) error {
 	if len(l.announced) == 0 {
 		return nil
@@ -1148,18 +878,9 @@ func (l *Ledger) announceAppends(ctx context.Context) error {
 type ledgerVersion struct {
 	artifactID string
 	version    model.Version
-	// capture is whom the version listed (authorCapture): the pending authors its commit deletes
-	// and the in-flight credits it marks consumed.
-	capture authorCapture
+	capture    authorCapture
 }
 
-// ledgerSeed is a document SeedText wrote in this transaction: the actor who wrote its first
-// text, and the tree it wrote with that tree's rendering and its blocks' byte ranges. Credit
-// registers the actor against every ask block the tree introduced (registerAskAuthors) once the
-// transaction has committed, and the seed's version cuts its mentions' excerpts from the
-// rendering. owesNothing marks a seed that owes its document no settlement (SeedText,
-// seedOwesSettlement): its commit records no latest edit source for it and leaves its room no
-// record (recordSettlementCredit, creditRooms), so nothing it commits says a settlement is owed.
 type ledgerSeed struct {
 	actor       model.Actor
 	rendered    renderedTree
@@ -1168,8 +889,6 @@ type ledgerSeed struct {
 
 type ledgerContextKey struct{}
 
-// errUnjoined refuses a transactional operation called outside Join: its writes would reach no
-// ledger, so their authors would never be credited or released.
 var errUnjoined = errors.New("docs: the operation needs a transaction joined with Service.Join")
 
 // Join joins the document operations run with the returned context to tx, recording what they
@@ -1179,43 +898,16 @@ func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger
 	return withLedger(ctx, ledger), ledger
 }
 
-// joinAtOnce joins the document operations run with the returned context to tx, as Join does,
-// and queues none of their writes: the ledger knows tx, so its operations run as inside a
-// transaction (inTransaction) and Commit commits it, and it sets no writer, so each write runs at
-// once, in the order the operations make it (write, store.RunWrite), and Commit's settlement
-// credit runs at once too. It is for the decisions step's restore (DecisionStep.restoreIssue),
-// whose transaction is one issue's restore and no more: a background pass under the step's own
-// advisory lock (takeRestoreLock) whose reads must see its own writes - an ask row it moved, a
-// version it wrote before the event that names it, a node it stated - and which no request waits
-// on, as the block-id backfill is (backfillBlockIDs). Every other caller joins with Join.
-//
 // kept for one release: decisions-step
 func (s *Service) joinAtOnce(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
 	ledger := &Ledger{service: s, tx: tx}
 	return withLedger(ctx, ledger), ledger
 }
 
-// inTransaction reports whether the operations recording into l run inside an open database
-// transaction that this ledger knows about: one a caller joined, or a writer's own, a
-// settlement's or the block-id backfill's. Such an operation fails on a failed room rather than
-// waiting for its recovery (awaitRoomRecovery). An operation that runs inside a transaction
-// without joining it is invisible here and still waits, which is the hang this rule exists to
-// stop, so a handler joins (Docs.Join) and passes the context Join returned.
 func (l *Ledger) inTransaction() bool {
 	return l != nil && (l.tx != nil || l.ownTx)
 }
 
-// withLedger marks ctx with the ledger the writes made under it queue on, and with the rows that
-// ledger has queued (refs.Pending), so every reference read made in the transaction resolves a
-// row it creates as it will stand once the write phase has run.
-//
-// The two marks are one mark, and that is the contract: the context a write queues on
-// (write, queueFor) is the context the reads of that write run under, so a read sees exactly
-// the rows its own transaction has queued. Document code is held to it by construction - a
-// write it makes under a context carrying no ledger does not queue at all - and the callers
-// that hand a ledger over as an argument instead, this package's Ledger methods and api's
-// write-queue helpers, are held to it by taking their reading context from that ledger
-// (ReadContext) rather than from whatever the caller passed.
 func withLedger(ctx context.Context, ledger *Ledger) context.Context {
 	return refs.WithPending(context.WithValue(ctx, ledgerContextKey{}, ledger), ledger)
 }
@@ -1281,22 +973,16 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 	return nil
 }
 
-// publishEvents publishes the events this ledger's document operations appended, in the order
-// they appended them.
 func (l *Ledger) publishEvents() {
 	for _, event := range l.events {
 		l.service.events.Publish(event)
 	}
 }
 
-// commit is Commit up to the publish. Another transaction can run between the two, and tests
-// call them apart to hold that window open.
 func (l *Ledger) commit(ctx context.Context) error {
 	return l.commitReading(ctx, nil)
 }
 
-// commitReading is commit with read, where there is one, run on the transaction once the write
-// phase has (CommitReading).
 func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, pgx.Tx) error) error {
 	err := l.runQueue(ctx, l.commitWrites)
 	if err == nil {
@@ -1306,11 +992,6 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 		err = read(ctx, l.tx)
 	}
 	if err != nil {
-		// The transaction rolls back, so its writes reached neither the store nor a room: what it
-		// leaves behind is what a transaction that never committed leaves (Discard). The rollback
-		// runs on the caller's context: once that has ended, pgx closes the connection rather than
-		// wait on a database that may not answer, and Postgres rolls back the transaction of a
-		// connection that is gone.
 		_ = l.tx.Rollback(ctx)
 		l.Discard()
 		return err
@@ -1322,13 +1003,6 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 	for _, flush := range l.flushes {
 		captures = append(captures, flushCapture(flush))
 	}
-	// Each write leaves its room a shadow (roomShadow), installed by the commit under its state's
-	// lock, after the flushes' classes are marked stored. The shadow's document is the write's
-	// fork, so here is the last point the fork is the write's own, where its rendering is checked
-	// (checkRendering): once the commit drops the document's advisory lock, the room's worker
-	// stores the browser updates that lock held back and measures each on the shadow
-	// (roomShadow.measure), before the publish or after it. A write that has finished released its
-	// fork, so it has none to check.
 	for _, artifactID := range l.order {
 		write := l.live[artifactID]
 		if l.service.checkRendering != nil && !write.finished {
@@ -1338,21 +1012,9 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 			captures = append(captures, roomCapture{room: artifactID, capture: authorCapture{state: write.state}, shadow: shadow})
 		}
 	}
-	// The cursors before the commit, not after it: this transaction holds the document's advisory
-	// lock until the commit drops it, and the writers queued on that lock take it the instant it
-	// goes. Recorded after the commit, a derived write - a settlement - would read the head this
-	// commit wrote against a cursor still standing one version behind it and be refused
-	// (ErrRoomBehindHead), and a browser's append would land past a gap this process's own write
-	// left in its room's cursor. Nothing can read a cursor standing at a version this commit has
-	// not yet made durable and write durable state from it: every durable writer of the document
-	// takes that lock first, and catch-up, which reads the cursor without it, only skips the rows
-	// such a cursor already names (catchUpRoom). A commit that fails fails these rooms (fail), so
-	// the instance holding such a cursor is dropped with them.
 	l.takeRoomCursors()
 	rebuilt := len(l.rebuilds) > 0
 	err = l.service.commitConsuming(ctx, l.tx, captures, func(error) {
-		// The transaction has ended whichever way the commit went, so a rebuild's room reads the
-		// history the commit left from here.
 		l.endRebuilds()
 	})
 	if err == nil && rebuilt {
@@ -1380,10 +1042,6 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 	return nil
 }
 
-// runAfterWrites runs, in the ledger's transaction, each step registered to follow the write
-// phase's batch (AfterWrites), each as a batch of its own (store.RunWrite), in the order they were
-// registered, and returns the first failure as that batch returned it. runQueue has sealed the
-// ledger, so no step is registered meanwhile.
 func (l *Ledger) runAfterWrites(ctx context.Context) error {
 	steps := l.afterWrites
 	l.afterWrites = nil
@@ -1395,11 +1053,6 @@ func (l *Ledger) runAfterWrites(ctx context.Context) error {
 	return nil
 }
 
-// noteAppended notes to the compaction queue (noteStoredUpdates) the last version each append of
-// the committed transaction made durable: each live write's own appends, and the room updates it
-// flushed ahead of them. A document the transaction both wrote and flushed is noted once for
-// each, which asks the queue for the one check a single note would (compactionQueue.note). A
-// seed's row is its document's first, which leaves nothing to fold.
 func (l *Ledger) noteAppended() {
 	for _, artifactID := range l.order {
 		if versions := l.live[artifactID].versions; len(versions) > 0 {
@@ -1413,42 +1066,6 @@ func (l *Ledger) noteAppended() {
 	}
 }
 
-// takeRoomCursors records on each room instance a write was made on, and on the room instance its
-// publish will reach, the versions this commit is about to make durable, before the commit that
-// does (commit) and the publish that applies them to the room (publish). The room does not hold
-// them yet, and nothing in that window renders from it: the write holds its writer slot until the
-// publish has returned, which defers its room's settlement (settleRoomWithin's supersession
-// check) and holds off every other transaction's write and version (awaitLiveWriter). What does
-// run in that window is a browser's append queued on the document's advisory lock, which takes it
-// the instant this commit drops it and lands past the commit's versions, and a catch-up of the
-// room, which skips the rows these versions name, since the publish applies them
-// (TestSettlementBetweenCommitAndPublishWaitsForTheWrite,
-// TestABrowserAppendQueuedBehindThisProcessesWriteIsNotRefused). A catch-up that reads in the
-// moment between this record and the commit sees a head below the cursor, a replaced history, and
-// confirms that verdict under the document's lock before it closes anything
-// (historyReplacedUnderLock), by which time this commit has landed.
-//
-// The two instances are one and the same for a warm write whose room is still resident. They are
-// not for a cold write, which has no cursor of its own at all (coldFork): the room it publishes
-// into is one that loaded, or is loading, while the write ran, and advancing that room here is
-// the only thing that keeps it at the head across this window - a room still loading has no
-// document for ygo to hand out, so the version goes to the record its load leaves the instance
-// (tookResidentVersion, roomLoad). They are not one for a write whose room was replaced since its
-// fork either, where the fork's cursor is the gone instance's. A room that loaded at or past
-// these versions takes nothing in - advanceRoomCursor only advances by the version that follows
-// the one it stands at - and the publish records them again on the room it reaches
-// (publishLiveUpdate).
-//
-// The room updates the transaction flushed (flushThrough) are already in the instance they were
-// made in, and only there: they advance that instance's cursor and reach no other, as a repair's
-// append does (advanceRoomCursor). A flush and a write of one instance interleave their versions
-// (an operation's flush, its append, the next operation's flush), so the instance takes one run
-// of both, in version order (RoomFlush.appended): a cursor advances only by the version after
-// the one it stands at. A write whose room is not the flushed instance - a cold write, or one
-// whose room was replaced since its fork - takes in its own versions alone. Which of the two a
-// write is is decided in one place, the loop over the writes below: a flush of that write's
-// document made on the instance it wrote takes the write's versions in with its own, and a
-// flush no write of this transaction shares an instance with takes in its own alone.
 func (l *Ledger) takeRoomCursors() {
 	taken := make(map[*RoomFlush]bool, len(l.flushes))
 	for _, artifactID := range l.order {
@@ -1470,9 +1087,6 @@ func (l *Ledger) takeRoomCursors() {
 	}
 }
 
-// roomCapture is a version's capture with the document it versions, the room updates a
-// transaction flushed (flush), or the shadow a live write leaves its room (shadow); the last two
-// hold only the state, which the commit locks.
 type roomCapture struct {
 	room    string
 	capture authorCapture
@@ -1480,27 +1094,10 @@ type roomCapture struct {
 	shadow  *roomShadow
 }
 
-// flushCapture is the roomCapture of flush, which locks the state flush took its updates from.
 func flushCapture(flush *RoomFlush) roomCapture {
 	return roomCapture{room: flush.room, capture: authorCapture{state: flush.state}, flush: flush}
 }
 
-// commitConsuming commits tx, which wrote the versions captures lists and the room updates their
-// flushes stored, and once it has committed marks the in-flight credits each version listed
-// consumed and each flushed update stored, its credit held and landed (RoomFlush.markStored), frees
-// a shadow left with nothing to measure (dropDrainedShadowLocked), and installs each live write's
-// shadow (installShadowLocked), in captures' order. Each capture's state is locked (state.mu) from
-// before the commit until then: an append queued behind the document's advisory lock, which tx
-// holds until it commits, takes that lock the instant the commit drops it, and must find its
-// credit consumed when it reads it (UpdateCredit.take), or it writes an author a version listed
-// to the pending authors; and a durable writer that takes it must find the updates this commit
-// stored marked, or it stores them again, and the write's shadow installed, or it stores a class
-// measured without the write (flushThrough). The states are locked in their documents' sorted
-// order, so two transactions versioning the same two documents cannot deadlock. ended runs once
-// the commit returns, with its error and the states still locked; a capture with no state locks
-// nothing. A commit that fails marks nothing: the room's persistence stores the flushed updates
-// later. Once the states are unlocked, the landings the flushes stored (RoomFlush.landings) go to
-// their move (Service.moveLandedLater).
 func (s *Service) commitConsuming(ctx context.Context, tx pgx.Tx, captures []roomCapture, ended func(error)) error {
 	sorted := slices.Clone(captures)
 	slices.SortStableFunc(sorted, func(a, b roomCapture) int { return strings.Compare(a.room, b.room) })
@@ -1539,8 +1136,6 @@ func (s *Service) commitConsuming(ctx context.Context, tx pgx.Tx, captures []roo
 	for _, held := range locked {
 		s.unlockState(held.room, held.capture.state)
 	}
-	// Each shadow the commit dropped lets go of its document here, holding no state lock
-	// (roomShadow.release).
 	for _, shadow := range dropped {
 		shadow.release()
 	}
@@ -1568,20 +1163,8 @@ func (l *Ledger) Discard() {
 	}
 	l.versions = nil
 	l.flushes = nil
-	// The read-backs serve the request that made them and nothing after it (ReadBackOf), while
-	// the ledger outlives the request by a long way: a pooled pgx connection keeps the context of
-	// the queries it last served (liveWrite.releaseFork says why that matters), and this ledger
-	// is a value of that context. Kept, a whole parsed tree of every document the transaction
-	// wrote whole stayed resident beside the document's room
-	// (TestAnUploadsReadBackTreeGoesWhenItsRequestEnds).
 	l.readBacks = nil
-	// So do the renderings its whole-text writes stored (SchemaVersionOf), each its document's
-	// whole markdown.
 	l.wholeTexts = nil
-	// The versions this transaction queued (queuedVersion) and the indexes it planned
-	// (blockIndexes, referenced, askParts, etc.) are read only until its write phase seals the
-	// ledger, when the tables hold them; each holds per-block text or whole markdown that the
-	// same pooled context would otherwise keep alive.
 	l.latest = nil
 	l.blockIndexes = nil
 	l.referenced = nil
@@ -1596,8 +1179,6 @@ func (l *Ledger) Discard() {
 	l.seeds = nil
 	l.rooms = nil
 	l.lockedRooms = nil
-	// A write refused before its plans ran leaves its read phase's reads untaken
-	// (readTransitionAsk's), and the pooled context keeps them as it keeps the rest.
 	l.settleReads = nil
 	l.partReads = nil
 	l.owners = nil
@@ -1633,11 +1214,6 @@ func (l *Ledger) endRebuilds() {
 	l.rebuilds = nil
 }
 
-// recordVersion records a version this transaction wrote, with whom it listed (capture), which
-// its commit takes out of the pending authors (recordSettlementCredit, commitConsuming). The
-// version holds every change the transaction's write to the document has made so far, so the
-// authors it lists leave the write's credits: a change the write makes after it credits its author
-// again (creditLiveWrite), and that author is pending once the transaction commits.
 func (l *Ledger) recordVersion(artifactID string, version model.Version, capture authorCapture) {
 	l.versions = append(l.versions, ledgerVersion{artifactID: artifactID, version: version, capture: capture})
 	if write := l.liveWriteFor(artifactID); write != nil {
@@ -1695,10 +1271,6 @@ func (l *Ledger) addLiveWrite(write *liveWrite) {
 	write.flushed = l.flushFor(write.artifactID)
 }
 
-// commitWrites is the last part of the write phase, queued on its batch after every write the
-// transaction's operations and its caller made (runQueue): the settlement credit's statements,
-// then the one announcement of the documents this transaction appended to, which has to follow
-// each of their appends (announceAppends).
 func (l *Ledger) commitWrites(ctx context.Context) error {
 	if err := l.recordSettlementCredit(ctx); err != nil {
 		return err
@@ -1706,22 +1278,6 @@ func (l *Ledger) commitWrites(ctx context.Context) error {
 	return l.announceAppends(ctx)
 }
 
-// recordSettlementCredit records, in the transaction that wrote the documents, who owes what once
-// it commits. It first deletes the pending authors each version this transaction wrote takes out
-// (deleteCapturedPendingAuthors), then records, in one statement per write, each write's authors no
-// version of the transaction lists (recordVersion), each at the append that recorded that author's
-// latest change (liveWrite.creditedBy), and each write's and seed's latest edit source on the
-// document's pending-settlement row. Deleting first means the write's own authors are recorded
-// after the delete that would otherwise take them out. It records the author of every ask block
-// each seed and write introduced, too (recordAskAuthors), which creditRooms registers in the room
-// once the transaction has committed, so a settlement on any process finds it. All of it commits
-// or rolls back with the content, before the request context can be canceled after commit. A
-// transaction whose every write was a server lifecycle write (withLifecycleWrite) credited no
-// one, so it records nothing here, and a seed that owes no settlement (ledgerSeed.owesNothing)
-// records no edit source: the row that source goes on is the one its append left unwritten
-// (SeedText), and recording it would write that row. Commit runs it as its write phase's last
-// part (commitWrites, runQueue), so its statements join that batch after every queued write:
-// everything they write is known in memory by then.
 func (l *Ledger) recordSettlementCredit(ctx context.Context) error {
 	for _, written := range l.versions {
 		if err := deleteCapturedPendingAuthors(ctx, l.tx, written.artifactID, written.capture); err != nil {
@@ -1762,8 +1318,6 @@ func (l *Ledger) recordSettlementCredit(ctx context.Context) error {
 	return nil
 }
 
-// seededAskAuthors is the author of every ask block seed introduced: its actor, as creditRooms
-// registers it.
 func seededAskAuthors(seed ledgerSeed) map[string]model.Actor {
 	ids := askBlockIDs(seed.rendered.tree)
 	authors := make(map[string]model.Actor, len(ids))
@@ -1773,9 +1327,6 @@ func seededAskAuthors(seed ledgerSeed) map[string]model.Actor {
 	return authors
 }
 
-// writtenAskAuthors is the author of every ask block write introduced or renamed, as creditRooms
-// registers them: the carried-forward author of a renamed id over the write's actor, which gets
-// every id its own before/after diff added.
 func writtenAskAuthors(write *liveWrite) map[string]model.Actor {
 	authors := make(map[string]model.Actor, len(write.addedAskBlockIDs)+len(write.carriedAskAuthors))
 	for id := range write.addedAskBlockIDs {
@@ -1785,8 +1336,6 @@ func writtenAskAuthors(write *liveWrite) map[string]model.Actor {
 	return authors
 }
 
-// releasedAuthors is, per artifact, the keys of the authors this transaction's own versions
-// listed, which a seed of the same transaction does not record as the latest edit source again.
 func (l *Ledger) releasedAuthors() map[string]map[string]struct{} {
 	released := make(map[string]map[string]struct{}, len(l.versions))
 	for _, written := range l.versions {
@@ -1802,15 +1351,6 @@ func (l *Ledger) releasedAuthors() map[string]map[string]struct{} {
 	return released
 }
 
-// creditRooms records, once the transaction has committed and before its live writes publish,
-// each seed's and write's latest edit source in its room, and registers the ask blocks each
-// introduced to its author. The authors themselves, the latest edit sources and the ask blocks'
-// authors are already recorded in the database (recordSettlementCredit), which is where a
-// settlement on any process reads the edit source its events name (settlementAuthors) and, for a
-// block its room did not register, the ask block's author (askBlockSources.author). A seed that
-// owes no settlement (ledgerSeed.owesNothing) is left out: it introduced no ask block, and a
-// source recorded for it would mark its room unsettled, a record that only a settlement clears
-// (unusedLocked), so the record would outlast the room for a settlement nothing owes.
 func (l *Ledger) creditRooms() {
 	for artifactID, seed := range l.seeds {
 		if seed.owesNothing {
@@ -1833,10 +1373,6 @@ func (l *Ledger) creditRooms() {
 		state.lastActor = write.actor
 		state.unsettled = true
 		if write.actor != nil {
-			// The carried-forward author of a renamed id is registered before the ids this
-			// write's own before/after diff adds, so a rename's more specific registration is
-			// never overwritten by the less specific one applyLive's diff would otherwise give
-			// it (registerAskAuthors, registerCarriedAskAuthors).
 			state.registerCarriedAskAuthors(write.carriedAskAuthors)
 			state.registerAskAuthors(write.addedAskBlockIDs, *write.actor)
 		}
@@ -1844,9 +1380,6 @@ func (l *Ledger) creditRooms() {
 	}
 }
 
-// seeded records that this transaction seeded artifactID's first text as actor (SeedText), with
-// the rendering of the tree it wrote, whose ask blocks credit registers to actor once the
-// transaction commits, and whether the seed owes the document a settlement.
 func (l *Ledger) seeded(artifactID string, rendered renderedTree, actor model.Actor, owes bool) {
 	if l.seeds == nil {
 		l.seeds = make(map[string]ledgerSeed)
@@ -1854,16 +1387,10 @@ func (l *Ledger) seeded(artifactID string, rendered renderedTree, actor model.Ac
 	l.seeds[artifactID] = ledgerSeed{actor: actor, rendered: rendered, owesNothing: !owes}
 }
 
-// seedOwes is whether the seed this transaction wrote of artifactID (SeedText) left the document
-// owing a settlement: every seed does but one recorded as owing nothing, and a document this
-// ledger records no seed of is answered as owing one, as every other write leaves it.
 func (l *Ledger) seedOwes(artifactID string) bool {
 	return !l.seeds[artifactID].owesNothing
 }
 
-// writtenRendering is the rendering of the tree this transaction last wrote to artifactID: the one
-// its live write's latest operation recorded (recordLiveOperation, for applyLive and applyMargin
-// alike), else the tree it seeded (SeedText); none when it holds neither.
 func (l *Ledger) writtenRendering(artifactID string) renderedTree {
 	if l == nil {
 		return renderedTree{}
@@ -1874,8 +1401,6 @@ func (l *Ledger) writtenRendering(artifactID string) renderedTree {
 	return l.seeds[artifactID].rendered
 }
 
-// wroteReadBack records the read-back a write of artifactID's whole text already made of the
-// markdown it stores (pmdoc.ParseWritten): the parse ReadBackOf hands to the rest of the request.
 func (l *Ledger) wroteReadBack(artifactID string, read pmdoc.WrittenReadBack) {
 	if l == nil || read.Tree == nil {
 		return
@@ -1902,24 +1427,12 @@ func (l *Ledger) ReadBackOf(artifactID, markdown string) *pmdoc.Node {
 	return read.Tree
 }
 
-// wholeText is the rendering a write of a document's whole text stores, the schema version that
-// reads it, and whether that write repaired a tree outside the Proof schema
-// (Ledger.wroteWholeText).
 type wholeText struct {
 	markdown      string
 	schemaVersion int
 	repaired      bool
 }
 
-// wroteWholeText records that a write of artifactID's whole text (SeedText, ReplaceText) stores
-// markdown, the rendering of tree, with the schema version that reads tree
-// (pmdoc.DocumentSince): what the version its caller queues of that markdown records
-// (SchemaVersionOf). The schema version is kept rather than the tree, which the write lets go.
-// repaired says the write replaced a live tree outside the Proof schema (ReplaceText): a repair,
-// which the upload route counts apart from a replacement that names no token
-// (WrittenText.Repaired). The write knows it under its own locks, from the tree it replaced, so
-// nothing reads the document again to guess it. It replaces the record of an earlier such write
-// of artifactID in this transaction.
 func (l *Ledger) wroteWholeText(artifactID, markdown string, tree *pmdoc.Node, repaired bool) {
 	if l == nil {
 		return
@@ -1947,9 +1460,6 @@ func (l *Ledger) SchemaVersionOf(artifactID, markdown string) int {
 	return written.schemaVersion
 }
 
-// repairedOf reports whether this transaction's write of artifactID's whole text that stores
-// markdown repaired a tree outside the Proof schema (wroteWholeText): false where it made no such
-// write, made one that stores another rendering, or replaced a tree it could read.
 func (l *Ledger) repairedOf(artifactID, markdown string) bool {
 	if l == nil {
 		return false
@@ -1958,9 +1468,6 @@ func (l *Ledger) repairedOf(artifactID, markdown string) bool {
 	return held && written.markdown == markdown && written.repaired
 }
 
-// publish applies the committed transaction's live writes to their rooms and broadcasts them.
-// Each update is already durable, so the room's own persistence of it is suppressed. A room that
-// cannot take its update is failed, and reloads the durable document on its next access.
 func (l *Ledger) publish() {
 	for _, artifactID := range l.order {
 		if write := l.live[artifactID]; !write.finished {
@@ -1969,10 +1476,6 @@ func (l *Ledger) publish() {
 	}
 }
 
-// fail fails the rooms a transaction wrote when its commit returned an error. The commit may
-// have gone through, so the rooms cannot tell whether they should hold the writes, or the room
-// updates the transaction flushed, whose versions their cursors already took in (takeRoomCursors);
-// failed, they reload the durable document, whichever way the commit went.
 func (l *Ledger) fail(cause error) {
 	for _, flush := range l.flushes {
 		if write := l.live[flush.room]; len(flush.versions) > 0 && (write == nil || len(write.updates) == 0) {

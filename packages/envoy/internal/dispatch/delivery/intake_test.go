@@ -1,8 +1,5 @@
 package delivery
 
-// The delivery package's test harness: its NATS server, its Postgres pool, and the helpers the
-// intake's tests (intake_route_test.go, intake_consumer_test.go) and the reconcile's share.
-
 import (
 	"context"
 	"encoding/json"
@@ -31,27 +28,11 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// tunings holds each running test's intake tuning, by the test's name (tuningFor).
 var tunings = struct {
 	sync.Mutex
 	byTest map[string]*intakeTuning
 }{byTest: map[string]*intakeTuning{}}
 
-// tuningFor is the tuning (intakeTuning) of every intake test t builds, and the one t changes to
-// shorten a timer, hook a step or read the lines of those intakes: made for t on its first use and
-// dropped when t ends, as a copy of its nearest ancestor test's when one has a tuning and
-// production's (newIntakeTuning) otherwise. Each test has its own, so a test that changes it runs
-// beside tests that do not, and every intake one test builds shares it, as they shared the package
-// variables it replaces. Set its durations, createDurable and log before the intakes start; its
-// atomics at any time.
-//
-// It holds one value production's does not: callWait is no bound (math.MaxInt64), so every call
-// to NATS a test's intake makes is waited for whatever its time (callNATS), and no row depends on a
-// timer of callNATS: on the real clock a loaded machine could have the wait fire before the call
-// answered, and on an intake's own fake a move made for another timer once did
-// (intakeTuning.callClock). A row that asserts the give-up sets production's callWait and a fake
-// call clock of its own (fakeCallClock), as INFRA-3149 ruled
-// (dispatch://INFRA-3149/comment/f4f5a56b-7336-4b86-8475-fee649287192).
 func tuningFor(t testing.TB) *intakeTuning {
 	tunings.Lock()
 	defer tunings.Unlock()
@@ -77,8 +58,6 @@ func tuningFor(t testing.TB) *intakeTuning {
 	return tuning
 }
 
-// copyTuning is a tuning holding what from holds now: its fields copied one by one, since its
-// atomics cannot be copied with it.
 func copyTuning(from *intakeTuning) *intakeTuning {
 	to := &intakeTuning{
 		messageTimeout:          from.messageTimeout,
@@ -107,40 +86,18 @@ func copyTuning(from *intakeTuning) *intakeTuning {
 	return to
 }
 
-// deliveryTestPool returns the pool of a database of the test's own, with the test's context:
-// storetest.Open's clone of the template migrated once on the server, dropped after the test,
-// which skips the test (not fails it) when DISPATCH_TEST_DATABASE_URL is unset. A clone holds no
-// row another test or an earlier run wrote, so nothing is truncated or repaired first.
-//
-// The database is never the one DISPATCH_TEST_DATABASE_URL names. Migrating that one runs each
-// CREATE INDEX CONCURRENTLY there, and a concurrent build waits for every session of its own
-// database holding a snapshot older than the build's (PostgreSQL's WaitForOlderSnapshots). In CI
-// and on a shared machine that database is the server's postgres, where every other package's
-// harness creates and drops its databases, so another package's create database could hold the
-// build past its lock bound and fail whichever test migrated first (dispatch://INFRA-3904).
 func deliveryTestPool(t *testing.T) (*store.Pool, context.Context) {
 	t.Helper()
 	return storetest.Open(t).Pool, t.Context()
 }
 
-// branchCommitsMigration is the migration that creates branch_commits, the one table a test of
-// this package drops to make a write of it fail the way a write fails (withoutBranchCommits).
-// Putting the table back replays it, rather than keeping a second copy of its `create table`
-// here and in step with it by hand: Migrate skips every version schema_migrations already
-// records, so forgetting the version makes the table exactly as the migration does.
 const branchCommitsMigration = 20261107234701
 
-// deliveryTestLeases is the lease pool an intake takes its durable's hold and consumer lease on
-// (intakeHoldName, consumerLease), taken from the test's own pool. Each lease is held on a
-// connection of its own, so a test can hold the lease from one caller while an intake tries for it
-// from another.
 func deliveryTestLeases(t *testing.T, pool *store.Pool) DurableLeases {
 	t.Helper()
 	return storetest.RawLeases(t, pool)
 }
 
-// deliveryTestIntakeLeases is the reservation StartIntakes takes in the server, made here on the
-// test's own pool (ReserveIntakeLeases).
 func deliveryTestIntakeLeases(t *testing.T, pool *store.Pool) IntakeLeases {
 	t.Helper()
 	callers, err := pool.Leases()
@@ -154,10 +111,6 @@ func deliveryTestIntakeLeases(t *testing.T, pool *store.Pool) IntakeLeases {
 	return leases
 }
 
-// oneConnectionPool is a pool of one connection on pool's database (storetest.SingleConnection),
-// and the backend that connection holds, for a row that runs the call under test on it: the row
-// then watches that one backend (storetest.WaitForQueuedBehind, storetest.HoldPastTries), so a
-// session of any other pool queued behind the same lock is never taken for the call.
 func oneConnectionPool(t *testing.T, pool *store.Pool) (*store.Pool, uint32) {
 	t.Helper()
 	one := storetest.SingleConnection(t, &store.Store{Pool: pool}).Pool
@@ -168,7 +121,6 @@ func oneConnectionPool(t *testing.T, pool *store.Pool) (*store.Pool, uint32) {
 	return one, pid
 }
 
-// seedDeliverySettings writes a delivery_settings row with acme/widgets-shaped placeholders.
 func seedDeliverySettings(t *testing.T, ctx context.Context, pool *store.Pool) DeliverySettings {
 	t.Helper()
 	settings, err := PutSettings(ctx, pool, DeliverySettings{
@@ -185,28 +137,17 @@ func seedDeliverySettings(t *testing.T, ctx context.Context, pool *store.Pool) D
 	return settings
 }
 
-// deliveryProject is the project this package's issue fixtures write their issues in, and
-// deliveryRepo its default repository. The attribution holds a pull request's issue to the
-// repository the pull request is in (delivery's attributionHeld): an issue of a project with no
-// default resolves to no repository and would attribute nobody. The key is a neutral one, since
-// the head, the attribution and the deployed fixtures all seed into it.
 const (
 	deliveryProject = "DLVY"
 	deliveryRepo    = "acme/widgets"
 )
 
-// Each fixture numbers its issues in a band of its own: they share deliveryProject and an issue
-// is unique on (project_key, number) (migration 0001_init), while the keys a failure names —
-// HEAD-<n>, ATTR-<n>, DEPL-<n> — stay each fixture's own.
 const (
 	headIssueBand        = 0
 	attributionIssueBand = 1000
 	deployedIssueBand    = 2000
 )
 
-// seedProjectRepository writes project key, named name, with repo as its default repository,
-// which is what makes an issue of the project resolve to repo (refs.IssueRepoTerms).
-// Idempotent: the fixtures that call it run per test, and one test can call it more than once.
 func seedProjectRepository(t *testing.T, ctx context.Context, pool *store.Pool, key, name, repo string) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `
@@ -217,19 +158,11 @@ func seedProjectRepository(t *testing.T, ctx context.Context, pool *store.Pool, 
 	}
 }
 
-// seedDeliveryProject writes deliveryProject with deliveryRepo as its default, so every issue
-// the fixtures seed resolves to the repository their pull requests are in.
-// Idempotent: each fixture calls it, and one test can use several fixtures.
 func seedDeliveryProject(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	seedProjectRepository(t, ctx, pool, deliveryProject, "Delivery", deliveryRepo)
 }
 
-// publishPullRequestEnvelope publishes one notifications.github.<owner>.<repo>.pr.<number>
-// envelope (the shape intake.go's handlePullRequestEnvelope reads), waits for the publish to be
-// acknowledged by JetStream, and answers the stream sequence the stream stored it at. The publish
-// runs on testwait.Context(t) and sets no bound of its own: the acknowledgement wait still ends at
-// the bus's own bound on a publish where that is sooner than the context's deadline.
 func publishPullRequestEnvelope(t *testing.T, natsClient *bus.Client, owner, repo string, number int, fields map[string]string) uint64 {
 	t.Helper()
 	payload, err := json.Marshal(fields)
@@ -253,8 +186,6 @@ func publishPullRequestEnvelope(t *testing.T, natsClient *bus.Client, owner, rep
 	return stored.Sequence
 }
 
-// publishGitHubEnvelope publishes one envelope on topic carrying payload as it stands, for a payload
-// no string map can hold (publishPullRequestEnvelope encodes one).
 func publishGitHubEnvelope(t *testing.T, natsClient *bus.Client, topic, payload string) {
 	t.Helper()
 	id := testID(t)
@@ -266,22 +197,12 @@ func publishGitHubEnvelope(t *testing.T, natsClient *bus.Client, topic, payload 
 	}
 }
 
-// testSerials numbers the ids this package's tests make (testID), so that each is unique in the
-// test process without reading a clock. The process has a NATS server and databases of its own
-// (testnats.Main, storetest.Run), so unique in the process is unique wherever the id is read.
 var testSerials atomic.Uint64
 
-// testID is an id no other call in this test process makes: t's name and the next serial. A
-// stream's message id (bus.ForwardMsgID, from a dedupe key that names the event) and a delivery's
-// id are made from it, so it must not repeat across the runs of one test that -count makes in one
-// process, which share t's name.
 func testID(t testing.TB) string {
 	return fmt.Sprintf("%s-%d", t.Name(), testSerials.Add(1))
 }
 
-// awaitAcknowledged waits for the intake to have acknowledged every message the test's stream
-// holds: the durable's ack floor at the stream's last sequence and nothing outstanding. deliver
-// logs and writes before it acknowledges, so what a message caused is in place by then.
 func awaitAcknowledged(t *testing.T, natsClient *bus.Client) {
 	t.Helper()
 	last := streamLastSeq(t, natsClient)
@@ -297,7 +218,6 @@ func awaitAcknowledged(t *testing.T, natsClient *bus.Client) {
 	})
 }
 
-// streamLastSeq reads the last sequence of the test's stream, as StreamInfo reports it.
 func streamLastSeq(t *testing.T, client *bus.Client) uint64 {
 	t.Helper()
 	stream, err := client.JS().StreamInfo(bus.Stream)
@@ -307,14 +227,6 @@ func streamLastSeq(t *testing.T, client *bus.Client) uint64 {
 	return stream.State.LastSeq
 }
 
-// captureIntakeLogs points the logger of every intake the test builds after it (tuningFor), and
-// of the settings caches it builds for them (loadedSettingsCache), at a buffer of the test's own,
-// as JSON, and answers the records written so far. The duty leases and holds those intakes take
-// write there too. The default logger is left alone, so the test reads its own intakes' lines,
-// none of another test's, and may run beside other tests; what does not take the intake's logger
-// -- a NATS client the test does not give it (captureTestLogs), the store, a duty.Exclusive the
-// test calls itself with a nil logger -- still writes to the default. Call it before the test
-// builds its intakes, which read their logger once they run.
 func captureIntakeLogs(t *testing.T) func() []map[string]any {
 	t.Helper()
 	var buffer lockedBuffer
@@ -322,20 +234,12 @@ func captureIntakeLogs(t *testing.T) func() []map[string]any {
 	return func() []map[string]any { return loggedRecords(&buffer) }
 }
 
-// captureTestLogs is captureIntakeLogs for a test that reads the lines of its NATS clients as well
-// as its intakes', or requires that none of them wrote some line: it answers the intakes' logger
-// beside their records, for the test to give every NATS client it and its helpers build
-// (bus.WithLogger: intakeTestClient, startIntakeProcess, startIntakes' connect) and every lease it
-// takes itself (duty.Exclusive). The default logger is left alone, so such a test may run beside
-// other tests.
 func captureTestLogs(t *testing.T) (logs func() []map[string]any, logger *slog.Logger) {
 	t.Helper()
 	logs = captureIntakeLogs(t)
 	return logs, tuningFor(t).log
 }
 
-// loggedRecords is every JSON record buffer holds, in the order written, skipping a line that does
-// not decode.
 func loggedRecords(buffer *lockedBuffer) []map[string]any {
 	var records []map[string]any
 	for _, line := range strings.Split(strings.TrimSpace(buffer.String()), "\n") {
@@ -347,11 +251,8 @@ func loggedRecords(buffer *lockedBuffer) []map[string]any {
 	return records
 }
 
-// lockedBuffer is a buffer safe to write from one goroutine while another reads it.
 type lockedBuffer = logtest.Buffer
 
-// pathBaseForTest is the workflow file name a workflow subject carries, as intake derives it from
-// the configured workflow path.
 func pathBaseForTest(workflowPath string) string {
 	if i := strings.LastIndex(workflowPath, "/"); i >= 0 {
 		return workflowPath[i+1:]
@@ -359,54 +260,25 @@ func pathBaseForTest(workflowPath string) string {
 	return workflowPath
 }
 
-// capHeadWriteDeliveriesAt lowers the headWriteMaxDeliveries of the intakes this test builds after
-// it (tuningFor) to deliveries: the shipped cap of thirty, at headWriteRedeliverAfter apiece, is
-// nearly five minutes of wall clock, and what a test of the cap measures is that there is one at
-// all, which two deliveries show as well as thirty.
 func capHeadWriteDeliveriesAt(t *testing.T, deliveries uint64) {
 	t.Helper()
 	tuningFor(t).headWriteMaxDeliveries = deliveries
 }
 
-// headWriteRedeliverAfterInTests is the delay the server waits before it delivers again an
-// envelope a test's intake handed back because its head row could not be stored
-// (redeliverHeadWritesSoon): a millisecond, a delayed hand-back still, as production's is.
 const headWriteRedeliverAfterInTests = time.Millisecond
 
-// redeliverHeadWritesSoon sets the headWriteRedeliverAfter of the intakes this test builds after it
-// (tuningFor) to headWriteRedeliverAfterInTests, the way capHeadWriteDeliveriesAt lowers their cap.
-// The delay is the server's own, which no clock of this module reaches, so a row that waits for the
-// hand-back's redelivery passes a short one rather than waiting out the shipped ten seconds
-// (INFRA-3149 allows it where no verdict reads the delay's length and the row waits for its fact,
-// dispatch://INFRA-3149/comment/cc01d314-cbbc-4990-b232-cb40ac523f86, item 7).
 func redeliverHeadWritesSoon(t *testing.T) {
 	t.Helper()
 	tuningFor(t).headWriteRedeliverAfter = headWriteRedeliverAfterInTests
 }
 
-// messageTimeoutPastTheRun is the message timeout (intakeTuning.messageTimeout) ackWaitPastTheRun
-// gives the intakes of a test: six hours.
 const messageTimeoutPastTheRun = 6 * time.Hour
 
-// ackWaitPastTheRun sets the messageTimeout of the intakes this test builds after it (tuningFor)
-// to messageTimeoutPastTheRun. Their ack wait derives from it (intakeTuning.ackWait), so the
-// durable an intake creates (deliveryConsumerConfig, a take-over's takeOverConfig) waits a day for
-// an acknowledgement, and an intake's handler deadline (Intake.deliver) is six hours out. A row
-// whose message must reach a process at once, by a hand-back or by a take-over's recreate at the
-// ack floor, calls it before its intakes start:
-// the server's own redelivery once the ack wait expires then never comes inside the run, so a
-// wait the row leaves to the shared bound fails on a broken hand-back rather than passing on that
-// redelivery.
 func ackWaitPastTheRun(t *testing.T) {
 	t.Helper()
 	tuningFor(t).messageTimeout = messageTimeoutPastTheRun
 }
 
-// loadedSettingsCache is a settings cache holding what delivery_settings holds now, read once and
-// never again: what an intake under test routes by when nothing changes its settings meanwhile.
-// With no row it holds nothing, as a server's cache does before the settings are first written.
-// It logs to the test's intake logger and runs its hooks (tuningFor), as the cache startIntakes
-// builds does.
 func loadedSettingsCache(t *testing.T, ctx context.Context, pool *store.Pool) *SettingsCache {
 	t.Helper()
 	settings := newSettingsCache(pool, nil, tuningFor(t))
@@ -416,13 +288,6 @@ func loadedSettingsCache(t *testing.T, ctx context.Context, pool *store.Pool) *S
 	return settings
 }
 
-// publishWorkflowEnvelope publishes one workflow-run envelope built as Envoy's own GitHub
-// normalizer builds it -- source "github", the delivery GUID as SourceEventID, and the dedupe
-// key that pairs with it ("github.<guid>"), which is what earns the publish a JetStream MsgId
-// (contracts.DedupeKeyNamesTheUpstreamEvent). Publishing through production's own path rather
-// than an ad-hoc envelope is what makes a burst test say anything about production: an envelope
-// carrying another dedupe key is stored under different rules. Reports JetStream's own duplicate
-// verdict, so a caller can tell a message the stream already held from a new one.
 func publishWorkflowEnvelope(t *testing.T, natsClient *bus.Client, owner, repo, workflowPath string, runID int64) bool {
 	t.Helper()
 	payload, err := json.Marshal(map[string]string{
@@ -453,9 +318,6 @@ func publishWorkflowEnvelope(t *testing.T, natsClient *bus.Client, owner, repo, 
 	return duplicate
 }
 
-// startIntake runs intake until the test ends, and waits for Run to return before the test's own
-// cleanups go on, so no Run outlives the test that started it. The wait is the shared one
-// (testwait.Receive), whose give-up names it, as runIntake's is.
 func startIntake(t *testing.T, intake *Intake) {
 	t.Helper()
 	runCtx, cancel := context.WithCancel(t.Context())
@@ -470,32 +332,17 @@ func startIntake(t *testing.T, intake *Intake) {
 	})
 }
 
-// fakeIntakeClock is a clocktest fake that stands at one moment until the row moves it, for any of
-// the clocks a row gives the code under test: an intake's own (heldDurable.clock, or
-// intakeTuning.clock for the intakes startIntakes builds), its hold's (heldDurable.holdClock,
-// duty.HoldOptions.Clock), or the job intake's. A deadline or a wait armed on it passes only where
-// the row moves it, so a row that never moves an intake's own clock has that intake's stop wait for
-// a handler for as long as the row holds the handler at GitHub.
 func fakeIntakeClock() *clocktest.Fake {
 	return clocktest.New(time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC))
 }
 
-// stopDeliveringJoined stops intake's delivery under ctx (Intake.StopDelivering), which returns once
-// the handlers it waits for have, through the shared wait (testwait.Returns), whose give-up names a
-// stop that never returns rather than hanging the binary to its timeout.
 func stopDeliveringJoined(t testing.TB, ctx context.Context, intake *Intake) {
 	t.Helper()
 	testwait.Returns(t, "the intake's stop to return once its handlers have", func() { intake.StopDelivering(ctx) })
 }
 
-// intakeStreamFixtures tracks the one stream provision per test account, even when a test
-// opens several clients as separate Dispatch processes.
-var intakeStreamFixtures sync.Map // *testing.T -> *sync.Once
+var intakeStreamFixtures sync.Map
 
-// intakeTestClient connects one NATS client for an intake test to the package's shared server,
-// under options, as reconnectTestClient connects one, and closes it with the test. The first call
-// of a test provisions the stream there, as a deployment's provisioning step does before Dispatch
-// connects.
 func intakeTestClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
 	url := testnats.URL(t)
@@ -507,10 +354,6 @@ func intakeTestClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 	return reconnectTestClient(t, url, options...)
 }
 
-// awaitBoundDurable waits for the intake to have created its durable and subscribed to it, so a
-// test that means to publish into a bound consumer does not race the bind. It waits as waitFor
-// does: a bind that is merely slow on a loaded machine still passes, and one that never comes
-// fails the row naming the durable's last state.
 func awaitBoundDurable(t *testing.T, natsClient *bus.Client) {
 	t.Helper()
 	var state string
@@ -527,10 +370,6 @@ func awaitBoundDurable(t *testing.T, natsClient *bus.Client) {
 	})
 }
 
-// awaitRuns waits for the intake to have stored want delivery_runs rows, and fails with the
-// stream's message count and the consumer's whole state when it does not -- the numbers that say
-// whether a shortfall is a consumer that stopped being given messages or messages that never
-// reached the stream.
 func awaitRuns(t *testing.T, ctx context.Context, pool *store.Pool, natsClient *bus.Client, want int) {
 	t.Helper()
 	stored := 0
@@ -542,9 +381,6 @@ func awaitRuns(t *testing.T, ctx context.Context, pool *store.Pool, natsClient *
 	})
 }
 
-// waitFor waits through the shared wait (testwait.Until) until done reports true, with no bound of
-// its own. Should the wait give up, its last reading is the text failure builds at that moment --
-// so the message carries the state the wait gave up on, not the state it started from.
 func waitFor(t *testing.T, done func() bool, failure func() string) {
 	t.Helper()
 	testwait.Until(t, "the condition whose failure the last reading names", func() (failureText, bool) {
@@ -552,14 +388,10 @@ func waitFor(t *testing.T, done func() bool, failure func() string) {
 	})
 }
 
-// failureText is a wait's failure text, built only when the wait prints it (fmt calls String),
-// since some (intakeStateReport) ask NATS for what they say.
 type failureText func() string
 
 func (f failureText) String() string { return f() }
 
-// intakeStateReport is the stream's message count per subject and the consumer's delivery state,
-// one line each.
 func intakeStateReport(t *testing.T, natsClient *bus.Client) string {
 	t.Helper()
 	report := ""
@@ -578,10 +410,6 @@ func intakeStateReport(t *testing.T, natsClient *bus.Client) string {
 	return report
 }
 
-// singleFilterProbe reports what a consumer carrying one filter subject sees of the same stream.
-// Read beside the intake consumer's own numbers it separates the two explanations of a shortfall:
-// a stream that does not hold the messages, or a consumer that holds them pending and does not
-// hand them over.
 func singleFilterProbe(t *testing.T, natsClient *bus.Client) string {
 	t.Helper()
 	subject := contracts.GithubWorkflowSubject("acme", "widgets", "deploy.yml", "in_progress")
@@ -596,8 +424,6 @@ func singleFilterProbe(t *testing.T, natsClient *bus.Client) string {
 	return fmt.Sprintf("single-filter probe on %q: pending=%d", subject, probe.NumPending)
 }
 
-// deleteProbeConsumer removes a consumer a test created only to probe the stream, and logs a
-// delete that fails rather than failing the test over its own cleanup.
 func deleteProbeConsumer(t *testing.T, natsClient *bus.Client, name string) {
 	t.Helper()
 	if err := natsClient.JS().DeleteConsumer(bus.Stream, name); err != nil {

@@ -15,13 +15,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// The fan-out of a recorded deploy: each open issue with a live production or graph result of the
-// deploy's repository and program gets one deploy.recorded event, which tells its readers that the
-// deploy a live check compares against moved. The deploy row is the work item: fanned_out_at null
-// says it still owes events, and fan_out_cursor is the last issue key a committed batch reached,
-// so a worker that stopped resumes after it and no issue gets two events. No answer of a read
-// waits on an event: a live check reads the deploys table itself (api's withLiveDeploy).
-
 // DeployFanOutBatch is how many issues one fan-out transaction announces a deploy on, and so how
 // many owner locks it holds at once: a writer of one of those issues waits for at most one
 // batch's appends.
@@ -71,22 +64,6 @@ func FanOutDeploys(ctx context.Context, pool *store.Pool, broker *events.Broker)
 	}
 }
 
-// fanOutBatch announces the oldest deploy that owes events on its next batch of issues, after its
-// cursor, and moves the cursor in the same transaction, or marks the deploy fanned out once a batch
-// reads fewer than DeployFanOutBatch issues. worked is false when no deploy owes events.
-//
-// The batch's issue owner locks are held before its transaction begins (fanOutBatchHolding), so it
-// waits for no writer of those issues inside it. The batch - the deploy, its cursor and the issues
-// after it - is read first on the pool (readFanOutBatch), as the transaction read it before the
-// owner locks it took: no lock guards that list, and the transaction then locks the deploy's row
-// and finds it still the oldest that owes events, at the cursor read. A deploy that moved between
-// the two - fanned out or locked by another worker, or its cursor moved - ends the transaction
-// before it locks any issue, with nothing written, and the batch is read and held again: each such
-// move is another writer's progress, so the fan-out reads on as long as ctx lets it, as it waited.
-//
-// It takes no lease: the transaction's lock of the deploy's row claims the deploy, and the issues
-// liveCheckIssues selects by repository are announced under their owner locks before the same
-// transaction commits the cursor, so two processes never announce one deploy together.
 func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker) (appended int, worked bool, err error) {
 	for {
 		batch, found, err := readFanOutBatch(ctx, pool)
@@ -209,12 +186,6 @@ func fanOutBatchHolding(ctx context.Context, pool *store.Pool, broker *events.Br
 	return len(recorded), true, nil
 }
 
-// liveCheckIssues reads stored result attributes, never a document: the open issues, after the key
-// after and at most limit of them in key order, that hold a live production or graph result of
-// program, as the recording issue or as the check's owner, and that resolve to repo. The
-// repository is resolved in the same statement (refs.IssueRepoTerms), for the open issues after
-// the cursor alone, so a page of issues costs one statement; an issue whose parent chain runs past
-// refs.IssueDepthCap resolves to none.
 func liveCheckIssues(ctx context.Context, q store.Queryer, repo, program, after string, limit int) ([]string, error) {
 	rows, err := q.Query(ctx, `with recursive subjects as (
 			select distinct candidate.issue_key as key
