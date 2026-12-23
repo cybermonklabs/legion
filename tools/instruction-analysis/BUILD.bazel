@@ -27,6 +27,7 @@ deadline_test(
         ["**"],
         exclude = ["**/__pycache__/**"],
     ) + ["//:bazel_pins"],
+    shard_count = 4,
 )
 
 filegroup(
