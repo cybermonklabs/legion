@@ -38,9 +38,12 @@ import {
   address,
   inboxIssue,
   mockIssueReads,
+  PHONE_LAYOUT_WIDTH,
+  pressDrawerRow,
   renderInbox,
   rowIds,
   selectedIds,
+  selectionActions,
   setInboxViewport,
   shortRow,
   widenToReadingPane,
@@ -428,7 +431,7 @@ test("a thread kept beside the list for the reply typed in its box lets the colu
 });
 
 test.each([
-  ["a tablet", 1024],
+  ["a tablet", PHONE_LAYOUT_WIDTH],
   ["a phone", 390],
 ])(
   "below the column's width, on %s, a reading view whose thread leaves the Inbox while the reader types keeps the view, the box, the words and the focus, the next letters land in the box, and Back leaves it for the list",
@@ -508,7 +511,7 @@ test("beside the list, the reader's own Dismiss from the column's head takes a t
 // the commit that drops it is where the reader's own Dismiss must let it go (`leftByReader`).
 test("below the column's width, the bar's Dismiss of the open thread whose box holds words hands the reading view on to the next row", async () => {
   const user = userEvent.setup();
-  const restoreWidth = setInboxViewport({ width: 1024 });
+  const restoreWidth = setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
   const reads = threadAboveAsk();
   const settle = Promise.withResolvers<{ dismissed: number }>();
   const dismisses = answerInboxDismisses().mockReturnValue(settle.promise);
@@ -521,7 +524,11 @@ test("below the column's width, the bar's Dismiss of the open thread whose box h
     await user.click(within(view).getByTestId("inbox-pane-scroller"));
     await user.keyboard("x");
     await screen.findByText("1 selected");
-    await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
+    await user.click(
+      (await selectionActions(user, "Dismiss selected threads")).getByRole("button", {
+        name: "Dismiss selected threads",
+      })
+    );
     await waitFor(() => expect(dismisses).toHaveBeenCalledTimes(1));
     await waitFor(() =>
       expect(screen.getByTestId("inbox-reading-view").dataset.inboxReadingRow).toBe(NEXT)
@@ -739,7 +746,7 @@ function doneThreads() {
 
 // In Done the row the reader is on leaves Done, not the Inbox: Dispatch moved it back into the
 // Inbox. The page's line names the view it left.
-test.each([1440, 1024])(
+test.each([1440, 1024, PHONE_LAYOUT_WIDTH])(
   "in Done at %i px, a dismissed thread whose box holds words keeps its box when a reply of someone else's takes it back into the Inbox, and the page says it left Done",
   async (px) => {
     const user = userEvent.setup();
@@ -751,7 +758,8 @@ test.each([1440, 1024])(
         expect([...rowIds()].sort()).toEqual(["reply:comment-1", "reply:comment-9"])
       );
       await user.click(shortRow(THREAD));
-      const shown = screen.queryByTestId("inbox-pane") ?? screen.getByTestId("inbox-reading-view");
+      const phoneView = screen.queryByTestId("inbox-reading-view");
+      const shown = phoneView ?? screen.getByTestId("inbox-pane");
       const box = await within(shown).findByRole("textbox", { name: "Reply" });
       await user.click(box);
       await user.keyboard("Raise it");
@@ -775,8 +783,8 @@ test.each([1440, 1024])(
 
 // Below the column's width a row that leaves on its own closes its reading view and the page says
 // so (`onOpenRowLeft`): in Done, that it left Done.
-test("in Done at 1024 px, a dismissed thread opened with nothing typed closes its reading view when it goes back into the Inbox, and the page says it left Done", async () => {
-  const restoreWidth = setInboxViewport({ width: 1024 });
+test("in Done below the split width, a dismissed thread opened with nothing typed closes its reading view when it goes back into the Inbox, and the page says it left Done", async () => {
+  const restoreWidth = setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
   const reads = doneThreads();
   const { queryClient, unmount } = renderInbox(
     `/?show=done&group=none&item=${encodeURIComponent(THREAD)}`
@@ -799,16 +807,16 @@ test("in Done at 1024 px, a dismissed thread opened with nothing typed closes it
   }
 });
 
-// The drawer draws every thread as a card with its box, and holds the card the reader's focus is
-// in after its thread left the Inbox (`Inbox.tsx`'s held rows): the card draws Open alone, no
-// Mark read and no Dismiss, and the page says the thread left, as the column and the reading
-// view do.
+// The drawer holds the open card the reader's focus is in after its thread left the Inbox
+// (`Inbox.tsx`'s held rows): the card draws Open alone, no Mark read and no Dismiss, and the
+// page says the thread left, as the column and the reading view do.
 test("in the drawer, a thread card the reader is typing in stays after its thread left the Inbox, draws no Mark read and no Dismiss, and the page says it left", async () => {
   const user = userEvent.setup();
   const reads = threadAboveAsk();
   const { queryClient, unmount } = renderInbox("/?group=none", { pane: false });
   try {
     await waitFor(() => expect(rowIds()).toEqual([THREAD, NEXT]));
+    await pressDrawerRow(user, THREAD);
     const card = shortRow(THREAD);
     const box = await within(card).findByRole("textbox", { name: "Reply" });
     await user.click(box);
@@ -835,6 +843,31 @@ test("in the drawer, a thread card the reader is typing in stays after its threa
   }
 });
 
+test("the drawer restores a thread's reply draft when its card is reopened", async () => {
+  const user = userEvent.setup();
+  const reads = threadAboveAsk();
+  const { unmount } = renderInbox("/?group=none", { pane: false });
+  try {
+    await waitFor(() => expect(rowIds()).toEqual([THREAD, NEXT]));
+    await pressDrawerRow(user, THREAD);
+    const box = await within(shortRow(THREAD)).findByRole("textbox", { name: "Reply" });
+    await user.type(box, "Raise it");
+
+    await pressDrawerRow(user, NEXT);
+    expect(await within(shortRow(NEXT)).findByLabelText("Your answer")).toHaveValue("");
+    expect(within(shortRow(THREAD)).queryByRole("textbox", { name: "Reply" })).toBeNull();
+
+    await pressDrawerRow(user, THREAD);
+    expect(await within(shortRow(THREAD)).findByRole("textbox", { name: "Reply" })).toHaveValue(
+      "Raise it"
+    );
+    expect(reads.createComment).not.toHaveBeenCalled();
+  } finally {
+    unmount();
+    reads.restore();
+  }
+});
+
 // A question's card in the drawer offers Snooze, which defers its row in the Inbox. Held under
 // the reader's hand after the question left the Inbox while still open - someone took it, or it
 // was snoozed elsewhere - the card draws no Snooze, and the page says it left.
@@ -851,6 +884,7 @@ test("in the drawer, an open question's card the reader is answering stays after
   const { queryClient, unmount } = renderInbox("/?group=none", { pane: false });
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", NEXT]));
+    await pressDrawerRow(user, "ask-a");
     const card = shortRow("ask-a");
     const answer = await within(card).findByLabelText("Your answer");
     await user.click(answer);
@@ -892,6 +926,7 @@ test("in the drawer, a question card whose own Answer is out when a read drops i
   const { queryClient, unmount } = renderInbox("/?group=none", { pane: false });
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", NEXT]));
+    await pressDrawerRow(user, "ask-a");
     const card = shortRow("ask-a");
     const answer = await within(card).findByLabelText("Your answer");
     await user.click(answer);
@@ -953,7 +988,7 @@ function openQuestions() {
 // A question kept for the answer typed into it that left the Inbox while still open draws its
 // answer form, not a closed state, so nothing in its card says it left: the page says so, and its
 // head draws no Snooze, which would defer a row the Inbox no longer lists.
-test.each([1440, 1024])(
+test.each([1440, 1024, PHONE_LAYOUT_WIDTH])(
   "at %i px, an open question kept for the answer typed into it after it left the Inbox draws no Snooze, and the page says it left",
   async (px) => {
     const user = userEvent.setup();
@@ -962,7 +997,7 @@ test.each([1440, 1024])(
     const { queryClient, unmount } = renderInbox("/?group=none&item=ask-a");
     try {
       const shown = await waitFor(
-        () => screen.queryByTestId("inbox-pane") ?? screen.getByTestId("inbox-reading-view")
+        () => screen.queryByTestId("inbox-reading-view") ?? screen.getByTestId("inbox-pane")
       );
       const answer = await within(shown).findByLabelText("Your answer");
       await user.click(answer);

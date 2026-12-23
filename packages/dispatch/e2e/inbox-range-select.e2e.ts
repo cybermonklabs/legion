@@ -14,7 +14,7 @@ import {
 import { isDismissedPage, pageIds, seedDismissedThreads } from "./dismissed-seed";
 import { listTrigger, openFilterPanel, pickFromList } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus, tabTo } from "./focus";
-import { drawer } from "./inbox-drawer";
+import { drawer, openDrawerRow } from "./inbox-drawer";
 import { pressDone } from "./inbox-filter";
 import {
   DONE,
@@ -27,6 +27,7 @@ import {
 } from "./inbox-pane";
 import {
   asSession,
+  COMPACT_VIEWPORT_WIDTH,
   replyRowId,
   seedBulkReplyThreads,
   seedCommentThread,
@@ -34,7 +35,7 @@ import {
 } from "./inbox-threads";
 import { bandHeadings, drawnIds } from "./inbox-view";
 import { showLoadedRow } from "./inbox-window";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { SPLIT_WIDTH } from "./reading-pane";
 import { type BrowserContext, expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
 
@@ -55,11 +56,12 @@ const DISMISS_PATH = "/api/v1/me/inbox/dismiss";
 /** The route one ask's snooze is written to. */
 const SNOOZE_PATH = /^\/api\/v1\/me\/asks\/([^/]+)\/snooze$/;
 
-/** The Inbox, 900 pixels tall, by default at a width that draws the reading column. */
+/** The Inbox, 900 pixels tall, by default beside the reading column at 1280 px, the width these
+ *  rows read every band's heading at on `main`. */
 async function inboxPage(
   context: BrowserContext,
   address = "/",
-  width = READING_PANE_WIDTH
+  width = COMPACT_VIEWPORT_WIDTH
 ): Promise<Page> {
   const page = await context.newPage();
   await page.setViewportSize({ height: 900, width });
@@ -71,7 +73,7 @@ async function inboxPage(
 async function dismissedPage(
   context: BrowserContext,
   count: number,
-  width = READING_PANE_WIDTH
+  width = SPLIT_WIDTH
 ): Promise<{ page: Page; loaded: string[] }> {
   const page = await context.newPage();
   await page.setViewportSize({ height: 900, width });
@@ -557,7 +559,7 @@ test("the anchor of a range is the row marked last without the shift key", async
     const page = await alice.newPage();
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(`${error.name}: ${error.message}`));
-    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
     await page.goto("/");
     await expect(rows(page)).toHaveCount(14);
     const drawn = await drawnIds(inboxList(page));
@@ -964,8 +966,8 @@ test("Shift+K back onto the anchor, or at the list's top, keeps the anchor's own
   }
 });
 
-// SLOW(>=2s): twelve seeded rows drawn as cards in the drawer, a shift-click ten rows down, then a
-// scroll back and a five-step pointer drag across one row's words.
+// SLOW(>=2s): twelve seeded drawer rows, a shift-click ten rows down, then a scroll back and
+// a five-step pointer drag across one row's words.
 test("a shift-click selects no text and keeps the focus on its checkbox", async ({ browser }) => {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
@@ -975,9 +977,8 @@ test("a shift-click selects no text and keeps the focus on its checkbox", async 
 
   const alice = await asUser(browser, "alice");
   try {
-    // Drag a drawer card's title to select text. The Inbox page uses links for row titles,
-    // so dragging there would drag the link instead.
-    const page = await inboxPage(alice, "/agents", READING_PANE_WIDTH - 256);
+    // The short title is a link. Open that row for its selectable card title.
+    const page = await inboxPage(alice, "/agents", 1024);
     await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
     await page.locator("body").focus();
     await page.keyboard.press("i");
@@ -986,25 +987,21 @@ test("a shift-click selects no text and keeps the focus on its checkbox", async 
     const drawn = await drawnIds(inboxList(page));
     const selectedText = () => page.evaluate(() => window.getSelection()?.toString() ?? "");
 
-    // The third row's quoted words: the root's words the card quotes.
-    const words = row(page, drawn[2] ?? "")
-      .getByRole("paragraph")
-      .filter({ hasText: /^Mirror root \d+$/ });
-
-    // A click, a click in the third row's quoted words, and a shift-click ten rows from the
-    // first: both checkbox presses landed, and no text is selected. The click in the words puts
-    // the caret in text, as a reader's earlier click does, so the read below sees any text a
-    // shift-click selects from that caret to the checkbox.
     await mark(page, drawn[0] ?? "").click();
-    await words.click();
+    const opened = await openDrawerRow(page, drawn[2] ?? "");
+    const words = opened
+      .locator("[data-inbox-thread-card] [data-markdown-preview]")
+      .filter({ hasText: /^Mirror root 3$/ });
+    // Seed a collapsed browser selection in the title without clicking it: a click now closes
+    // the opened row and removes the text node. The checkbox and drag below use real input.
     const caretInWords = await words.evaluate((element) => {
+      const text = document.createTreeWalker(element, NodeFilter.SHOW_TEXT).nextNode();
       const selection = window.getSelection();
-      const anchor = selection?.anchorNode;
-      return (
-        selection?.isCollapsed && anchor?.nodeType === Node.TEXT_NODE && element.contains(anchor)
-      );
+      if (text === null || selection === null) return false;
+      selection.collapse(text, 0);
+      return selection.isCollapsed && selection.anchorNode === text;
     });
-    expect(caretInWords, "the plain click leaves a collapsed caret in the third row's quote").toBe(
+    expect(caretInWords, "a collapsed browser selection starts in the third row's title").toBe(
       true
     );
     await mark(page, drawn[10] ?? "").click({ modifiers: ["Shift"] });
@@ -1015,22 +1012,42 @@ test("a shift-click selects no text and keeps the focus on its checkbox", async 
       `the shift-clicked checkbox holds the focus; the focus is on ${await describeFocus(page)}`
     ).toBe(true);
 
-    // A drag across one row's text still selects it, and only it: the third row's quoted words.
-    // The shift-click scrolled the eleventh row into view, so the words stand above the window:
+    // A drag across the third row's title still selects it, and only it.
+    // The shift-click scrolled the eleventh row into view, so the words may be above the window:
     // a drag must start where the pointer can reach them, as Firefox finds nothing to select
     // outside the window and Chromium selects everything from the page's top.
-    await words.scrollIntoViewIfNeeded();
-    // The count of eleven above waited for the list's rows, and nothing moves this card between
-    // the scroll and the drag.
-    const box = await words.boundingBox();
-    if (box === null) throw new Error("the row's quoted words are not drawn");
+    await openDrawerRow(page, drawn[2] ?? "");
+    // Avoid the drawer's sticky controls, which can cover an intersecting text box.
+    await words.evaluate((element) =>
+      element.scrollIntoView({ behavior: "instant", block: "center" })
+    );
+    const box = await words.evaluate((element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const { x, y, width, height } = range.getBoundingClientRect();
+      const center = y + height / 2;
+      const hits = [x + 1, x + width - 1].map((at) => document.elementFromPoint(at, center));
+      return {
+        x,
+        y,
+        width,
+        height,
+        uncovered: hits.every((hit) => element.contains(hit)),
+        hits: hits.map((hit) => hit?.tagName ?? "outside viewport"),
+      };
+    });
+    expect(box.uncovered, `both drag endpoints hit the title: ${box.hits.join(", ")}`).toBe(true);
     await page.mouse.move(box.x + 1, box.y + box.height / 2);
     await page.mouse.down();
     await page.mouse.move(box.x + box.width - 1, box.y + box.height / 2, { steps: 5 });
+    expect(await selectedText(), "the native drag selects the title before release").toBe(
+      "Mirror root 3"
+    );
     await page.mouse.up();
     expect(await selectedText(), "the text a drag across the row's words selects").toBe(
-      (await words.textContent()) ?? ""
+      "Mirror root 3"
     );
+    await expect(words, "selecting text keeps the opened drawer row drawn").toBeVisible();
   } finally {
     await alice.close();
   }
@@ -1835,7 +1852,7 @@ test("the drawer makes the same range by click and by key", async ({ browser }) 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await page.setViewportSize({ height: 900, width: 1280 });
     await page.goto("/agents");
     await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
     await page.locator("body").focus();
@@ -2173,7 +2190,7 @@ test("Escape then a step before the Dismissed window draws keeps the latest row 
   }
 });
 
-for (const width of [1000, READING_PANE_WIDTH]) {
+for (const width of [1000, SPLIT_WIDTH]) {
   // SLOW(>=2s): a loaded Dismissed range crosses the drawn boundary, contracts, then restores.
   test(`${width === 1000 ? "" : "beside the reading column, "}Shift+J draws its next row before extending the range, and Shift+K contracts it`, async ({
     browser,
@@ -2195,7 +2212,7 @@ for (const width of [1000, READING_PANE_WIDTH]) {
       const destination = loaded[at + 1] ?? "";
       expect(destination).not.toBe("");
       await expect(row(page, destination)).toHaveCount(0);
-      if (width === READING_PANE_WIDTH) {
+      if (width === SPLIT_WIDTH) {
         const before = await scrollPositions(page);
         await selectRow(page, boundary);
         await page.mouse.move(0, 0);

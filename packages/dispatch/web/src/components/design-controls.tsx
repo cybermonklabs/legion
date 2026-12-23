@@ -9,6 +9,8 @@ import { focusVisibleRing, linkHoverText, linkText } from "../theme/shell-classe
 export const dsHeight = "h-7 pointer-coarse:h-9";
 export const dsMinHeight = "min-h-7 pointer-coarse:min-h-9";
 
+const ghostControlBox = `ds-control inline-flex ${dsHeight} shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 ${focusVisibleRing} ${dsGhostHoverOnHead}`;
+
 /**
  * The design language's controls (the design's Part 3 and Part 5, rule 3): one height at every
  * width, set by the primary pointer, 28 px with a mouse and 36 px with a finger
@@ -18,7 +20,8 @@ export const dsMinHeight = "min-h-7 pointer-coarse:min-h-9";
  * keeps that height under the 44 px floor and gives a finger a 44 px press square that takes no
  * room in the layout (`styles.css`).
  */
-export const dsGhostControl = `ds-control inline-flex ${dsHeight} shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 ${focusVisibleRing} ${dsGhostHoverOnHead} ${dsGhostRefused}`;
+export const dsGhostControl = `${ghostControlBox} ${dsGhostRefused}`;
+export const dsPageGhostControl = `${ghostControlBox} refused:cursor-not-allowed refused:text-page-quiet`;
 
 /** A ghost control that starts a line: the same box, pulled left by its own 8 px of padding, so
  *  its words begin at the content edge with the words under them. A control after something
@@ -36,6 +39,7 @@ export const dsTextAction = `ds-control inline-flex ${dsHeight} items-center tex
 /** The trigger of the shared list (`components/MultiSelect.tsx`) where a ghost control stands:
  *  the same look as `dsGhostControl`, narrowing with the row it is in. */
 export const dsGhostTrigger = `${dsGhostControl} min-w-0`;
+export const dsPageGhostTrigger = `${dsPageGhostControl} min-w-0`;
 
 /** The box a `dsGhostTrigger` holds its own row of a mark and words in (`MultiSelect`'s
  *  `triggerTextClassName`): a flex box, so the row is centred in the 28 px control as the other

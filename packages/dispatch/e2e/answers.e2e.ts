@@ -24,6 +24,7 @@ import {
   inboxPane,
   inboxRow,
   openAnswered,
+  openCardHeadMore,
   pressChangeAnswer,
   selectRow,
 } from "./inbox-pane";
@@ -373,7 +374,7 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
       // The ask's own page stays one press away: the column's Open page.
       await selectRow(page, id);
       await expect(
-        inboxPane(page).getByRole("link", { exact: true, name: "Open page" })
+        (await openCardHeadMore(page)).getByRole("menuitem", { exact: true, name: "Open page" })
       ).toHaveAttribute("href", `/issues/${issue.key}/asks/${id}`);
       await expect(row).toContainText(issue.title);
       await expect(row).toContainText(question);
@@ -392,8 +393,11 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
 
     // Open page lands on the ask: an anchored one selected on its document, an unanchored one
     // on its Conversation turn.
-    const open = inboxPane(page).getByRole("link", { exact: true, name: "Open page" });
     await selectRow(page, anchored.id);
+    const open = (await openCardHeadMore(page)).getByRole("menuitem", {
+      exact: true,
+      name: "Open page",
+    });
     await open.click();
     await expect(page).toHaveURL(`/issues/${anchoredIssue.key}/spec?ask=${anchored.id}`);
     await expectSelectedMarginAsk(page, anchored.id);
@@ -403,6 +407,7 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
     ] as const) {
       await navigateInApp(page, DONE);
       await selectRow(page, id);
+      await openCardHeadMore(page);
       await open.click();
       await expect(page).toHaveURL(`/issues/${issue.key}/asks/${id}`);
       await expectFocusedAskTurn(page, id);

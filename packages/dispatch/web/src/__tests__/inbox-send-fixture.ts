@@ -17,9 +17,11 @@ import {
   address,
   inboxIssue,
   mockIssueReads,
+  PHONE_LAYOUT_WIDTH,
   renderInbox,
   rowIds,
   selectedIds,
+  setInboxViewport,
   shortRow,
   widenToReadingPane,
 } from "../features/inbox/inbox-page-fixture";
@@ -37,8 +39,8 @@ export type OwnSendSize = "one row" | "two rows";
 /** An own Send on row X, alone in the list or beside the other row Y (`size`), its write held
  *  until `land` answers it or `refuse` refuses it: an own Answer on the ask X, whose write takes X
  *  out of the Inbox, or an own Reply on X, the thread of an answered ask, which Dispatch keeps in
- *  the Inbox. `layout` is where it is sent from: the reading column beside the list from 1280 px
- *  (`column`), or the reading view a pick of X opens in the list's place below that width (`view`).
+ *  the Inbox. `layout` is where it is sent from: the reading column beside the list from the split
+ *  width (`column`), or the reading view a pick of X opens in the list's place below it (`view`).
  *  The case puts up its own `getInbox` and `listMyReplies` from what Dispatch lists at first
  *  (`asks`, `threads`; `withoutX` once X has left) before `render` draws the Inbox inside the page's
  *  `main` (`renderInbox`). `pickAndSend` waits for the rows, picks X, sends and answers the rows
@@ -49,7 +51,8 @@ export function heldOwnSend(
   size: OwnSendSize = "two rows"
 ) {
   const user = userEvent.setup();
-  const narrow = layout === "column" ? widenToReadingPane() : () => {};
+  const narrow =
+    layout === "column" ? widenToReadingPane() : setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
   const asked = inboxIssue("ask-a", "CORE-1", "Which approach?", {
     options: [{ label: "Ship" }],
   });
@@ -146,7 +149,7 @@ export function heldOwnSend(
 }
 /** A step of the reader's after an own Send from row X in the reading column or view, its write
  *  held: a pick of the other row Y; a way back to X, a pick of its row or Escape from its pane;
- *  below 1280 px, Back to the Inbox list from X's reading view (`Back`); a live read that leaves
+ *  below the split width, Back to the Inbox list from X's view (`Back`); a live read that leaves
  *  X out; and the write's answer, at which the server drops nothing itself (`land`), or whose
  *  read-back leaves X out as the server's own dismissal at the write does (`land dropping X`), or
  *  whose read-back is held (`answer`) until it answers without X (`read-back dropping X`). */
@@ -380,7 +383,7 @@ export function testOwnSendOrders(readTiming: OwnSendTiming): void {
   );
 }
 
-/** Every order of the reader's steps below 1280 px, where X is sent from its reading view, with
+/** Every order of the reader's steps below the split width, where X is sent from its view, with
  *  what the rules say each step leaves (`ownSendListing`), for an own Answer, with each end of
  *  `OWN_SEND_ENDS`, X the only row or beside Y (`OWN_SEND_SIZES`): the reader stays in the view,
  *  or presses Back to the Inbox list before every read that leaves X out. A read adopted later or
@@ -513,7 +516,7 @@ export async function ownSendThrough(
   let served = own.asks;
   let threadRows = own.threads;
   /** Whether the list is in sight, where the pointer can travel over its rows: beside the column,
-   *  and below 1280 px once Back has closed the reading view. */
+   *  and below the split width once Back has closed the reading view. */
   let listShown = layout === "column";
   /** The reads the write's answer brings, held from `answer` to `read-back dropping X`. */
   let readBack: ReturnType<typeof Promise.withResolvers<void>> | undefined;

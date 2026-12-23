@@ -20,6 +20,7 @@ import { api, NetworkError } from "../../api/client";
 import {
   inboxQuery,
   inboxThreadsQuery,
+  issueQuery,
   myRepliesCountQuery,
   myRepliesOwnerQuery,
   userAgentStateQuery,
@@ -28,7 +29,6 @@ import {
 import type {
   Agent,
   Comment,
-  IssueDetails,
   Message,
   MessageRead,
   MyRepliesResponse,
@@ -39,7 +39,8 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { Inbox } from "./Inbox";
-import { mockCommentThreadReads } from "./inbox-fixture";
+import { cardIssue, mockCommentThreadReads } from "./inbox-fixture";
+import { pressDrawerRow, widenToReadingPane } from "./inbox-page-fixture";
 import { ThreadRowCard } from "./ThreadRowCard";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -121,14 +122,21 @@ function seeded(rows: readonly MyReplyRow[]): QueryClient {
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(inboxQuery().queryKey, []);
   client.setQueryData(inboxThreadsQuery().queryKey, threadsRead(rows));
+  for (const row of rows) {
+    if (row.issue !== undefined) {
+      client.setQueryData(issueQuery(row.issue.key).queryKey, {
+        ...cardIssue(row.issue.key),
+        title: row.issue.title,
+      });
+    }
+  }
   client.setQueryData(myRepliesCountQuery().queryKey, rows.length);
   // The unread set `useMarkThreadRead` watches: without the thread in it nothing is marked.
   client.setQueryData(myRepliesOwnerQuery({ issue: "CORE-1" }).queryKey, threadsRead(rows));
   return client;
 }
 
-/** `pane: false` is the drawer's list of cards, where a thread is read in its own row: the page
- *  reads one row at a time at every width. */
+/** With `pane: false`, pressing a short drawer row opens its card in place. */
 function renderInbox(client: QueryClient, { pane = true }: { pane?: boolean } = {}): void {
   render(
     <MemoryRouter initialEntries={["/"]}>
@@ -149,20 +157,8 @@ function newestTurn(id: string): Element {
   return watched;
 }
 
-/** The width the Inbox shows its reading column from (1280 px); happy-dom answers `matchMedia`
- *  from the window it is given. */
-function widenToReadingPane(): () => void {
-  const window_ = window as unknown as {
-    happyDOM: { setViewport(size: { width: number }): void };
-    innerWidth: number;
-  };
-  const was = window_.innerWidth;
-  window_.happyDOM.setViewport({ width: 1440 });
-  return () => window_.happyDOM.setViewport({ width: was });
-}
-
 function mockCommentReads(): void {
-  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  spy("getIssue", cardIssue("CORE-1"));
   spy("getCredentialPending", { pending: [] });
   restores.push(
     mockCommentThreadReads([
@@ -182,6 +178,7 @@ function mockCommentReads(): void {
 }
 
 test("a card read by the dwell rule stays in the list, drawn as read", async () => {
+  const user = userEvent.setup();
   const viewport = installIntersectionObserver();
   const mark = answerThreadReads().mockResolvedValue(undefined);
   mockCommentReads();
@@ -189,6 +186,7 @@ test("a card read by the dwell rule stays in the list, drawn as read", async () 
   const client = seeded([row]);
   renderInbox(client, { pane: false });
   try {
+    await pressDrawerRow(user, "reply:comment-1");
     await screen.findByTestId("inbox-thread-comment");
     await waitFor(() => expect(document.querySelector('[aria-label="Unread"]')).not.toBeNull());
 
@@ -255,6 +253,8 @@ test("a row read in the column stays in the list after the selection moves off i
     expect(document.querySelector('[data-inbox-row="reply:comment-1"]')).not.toBeNull();
   } finally {
     viewport.restore();
+    // The page goes before the window narrows, which would redraw it outside the row.
+    cleanup();
     narrow();
   }
 });

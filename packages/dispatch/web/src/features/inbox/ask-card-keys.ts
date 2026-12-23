@@ -41,6 +41,29 @@ const cards = new WeakMap<Element, AskCardActions>();
 /** The root of an ask body that draws an ask to answer: what a card's actions are kept by. */
 const ANSWERING = "[data-ask-answering]";
 
+function answeringBody(element: Element | null): Element | null {
+  if (element === null) return null;
+  if (element.matches("[data-ask-card]")) {
+    const body = element.querySelector(ANSWERING);
+    return body?.closest("[data-ask-card]") === element ? body : null;
+  }
+  return element.closest(ANSWERING) ?? element.querySelector(ANSWERING);
+}
+
+/** Finds a control of this question, never one in a decision card nested in its document. */
+export function askAnswerControl(
+  element: Element | null,
+  selector: string,
+  index = 0
+): HTMLElement | null {
+  const body = answeringBody(element);
+  if (body === null) return null;
+  for (const control of body.querySelectorAll<HTMLElement>(selector)) {
+    if (control.closest(ANSWERING) === body && index-- === 0) return control;
+  }
+  return null;
+}
+
 /** Records `actions` as the ask body `element`'s own; the returned function lets them go. */
 export function registerAskCard(element: Element, actions: AskCardActions): () => void {
   cards.set(element, actions);
@@ -53,8 +76,8 @@ export function registerAskCard(element: Element, actions: AskCardActions): () =
  *  one it holds: an `AskCard`'s article, and an Inbox row below 1280 px, which draws its
  *  question's card inside itself. */
 export function askCardActions(element: Element | null): AskCardActions | undefined {
-  const body = element?.closest(ANSWERING) ?? element?.querySelector(ANSWERING);
-  return body === null || body === undefined ? undefined : cards.get(body);
+  const body = answeringBody(element);
+  return body === null ? undefined : cards.get(body);
 }
 
 /** The card's own `1`–`9` and Enter, acting on `card`: an option by its place, and the answer
@@ -67,11 +90,8 @@ export function askCardLeadKeys(card: () => Element | null): KeyBinding[] {
       id: "option",
       keys: ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
       label: "Pick an option",
-      run: (event) => {
-        const options = card()?.querySelectorAll<HTMLElement>("[data-ask-option]");
-        options?.[Number(event.key) - 1]?.click();
-      },
-      when: () => card()?.querySelector("[data-ask-option]") != null,
+      run: (event) => askAnswerControl(card(), "[data-ask-option]", Number(event.key) - 1)?.click(),
+      when: () => askAnswerControl(card(), "[data-ask-option]") !== null,
     },
     {
       // Off the Inbox, Enter belongs to the control holding the focus inside the card (an
@@ -81,7 +101,7 @@ export function askCardLeadKeys(card: () => Element | null): KeyBinding[] {
       id: "answer",
       keys: "Enter",
       label: "Put the cursor in the answer box",
-      run: () => card()?.querySelector<HTMLElement>("[data-ask-answer]")?.focus(),
+      run: () => askAnswerControl(card(), "[data-ask-answer]")?.focus(),
       when: () => {
         const held = card();
         return held !== null && document.activeElement === held;
@@ -114,7 +134,6 @@ export function useAskCardKeys(
   scope: KeymapScope = "ask"
 ): void {
   const actions = () => askCardActions(card());
-  const options = () => card()?.querySelectorAll<HTMLElement>("[data-ask-option]");
   useKeymap(scope, [
     ...lead,
     ...OPTION_PLACES.map(
@@ -123,8 +142,8 @@ export function useAskCardKeys(
         id: `option-${place}`,
         keys: [],
         label: `Pick option ${place}`,
-        run: () => options()?.[place - 1]?.click(),
-        when: () => (options()?.length ?? 0) >= place,
+        run: () => askAnswerControl(card(), "[data-ask-option]", place - 1)?.click(),
+        when: () => askAnswerControl(card(), "[data-ask-option]", place - 1) !== null,
       })
     ),
     {

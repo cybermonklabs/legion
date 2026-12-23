@@ -54,15 +54,15 @@ interface InboxOwnSend {
    *  the Inbox keeps it live (`useInboxComposerHold`), else undefined. */
   readonly composerHold: (thread: string) => WritePress | undefined;
   /** The page's own focus stop as the page draws it now, which a form that the reader's own Send
-   *  took away with no row around it reads (`landAfterOwnSend`): below 1280 px the reading view's
-   *  scroller, beside the list null while the reading column is drawn, and the list wherever the
-   *  page draws neither. */
+   *  took away with no row around it reads (`landAfterOwnSend`): below the split width the
+   *  reading view's scroller, beside the list null while the reading column is drawn, and the
+   *  list wherever the page draws neither. */
   readonly viewStop: () => HTMLElement | null;
 }
 
 export const InboxOwnSendContext = createContext<InboxOwnSend | null>(null);
 
-/** Only an ask form inside the Inbox's own row or pane uses the Inbox read hold. */
+/** Only a form in the Inbox's own row or pane, under its send owner, uses its read hold. */
 export function useInboxAskForm() {
   const host = useContext(InboxOwnSendContext);
   const [inInbox, setInInbox] = useState(false);
@@ -70,7 +70,7 @@ export function useInboxAskForm() {
     host,
     inInbox,
     onAttach: (form: HTMLFormElement) =>
-      setInInbox(form.closest(`${ROW_SELECTOR}, ${INBOX_PANE_SELECTOR}`) !== null),
+      setInInbox(host !== null && form.closest(`${ROW_SELECTOR}, ${INBOX_PANE_SELECTOR}`) !== null),
   };
 }
 
@@ -506,9 +506,10 @@ export function placeAmongRows(list: Element | null, row: Element | null): numbe
  *  stop. An ordinal below 0, a row whose place is not known, lands on the list's own stop. The
  *  browser scrolls nothing on focus; a candidate cut at the edge of sight is scrolled whole into
  *  it (`landFirstInSight`). A focus on a row itself lands on such a row's own stop (`rows`): the
- *  Inbox's hand-off of a focused short row its own Send took away below 1280 px (`Inbox.tsx`). A
- *  focus in a row's form lands on such a row's controls that take no typed text (`controls`): the
- *  first of the row at the place, else the last of each row before it (`landAfterOwnSend`). */
+ *  Inbox's hand-off of a focused short row its own Send took away below the split width
+ *  (`Inbox.tsx`). A focus in a row's form lands on such a row's controls that take no typed text
+ *  (`controls`): the first of the row at the place, else the last of each row before it
+ *  (`landAfterOwnSend`). */
 export function landWhereRowStood(
   list: HTMLElement,
   ordinal: number,
@@ -552,6 +553,11 @@ export function focusEmptyList(list: HTMLElement | null, readerLoss: boolean): v
   }
 }
 
+/** Includes controls whose native `form` attribute associates them with this form. */
+export function formOwnsControl(form: HTMLElement, control: Element): boolean {
+  return form.contains(control) || (control instanceof HTMLInputElement && control.form === form);
+}
+
 /** Lands, once the commit is in, the focus the reader's own Send took away with its form
  *  (`canLand`): where that Send took the row (`tookRow`), or, while the row stays in the Inbox,
  *  where a composer Send of theirs has landed, whose landing can close its composer
@@ -562,20 +568,20 @@ export function focusEmptyList(list: HTMLElement | null, readerLoss: boolean): v
  *  ordinal. A form with no row around it, in the reading view or the reading column, reads the page
  *  as it is drawn then (`viewStop`):
  *
- *  - below 1280 px, a reading view drawn then takes it at its own stop: the commit that takes the
- *    open row off the list draws no view, and where the selection is handed on to another row,
- *    that row's view is drawn in the same task;
+ *  - below the split width, a reading view drawn then takes it at its own stop: the commit that
+ *    takes the open row off the list draws no view, and where the selection is handed on to
+ *    another row, that row's view is drawn in the same task;
  *  - beside the list, while the reading column is drawn or the list holds a row, the column's own
  *    hand-off (`Inbox.tsx`) places it;
- *  - where the page draws neither a column nor a view and the list holds no row, below 1280 px or
- *    beside the list, it lands on the list's own stop (`focusEmptyList`). */
+ *  - where the page draws neither a column nor a view and the list holds no row, below the split
+ *    width or beside the list, it lands on the list's own stop (`focusEmptyList`). */
 function landAfterOwnSend(
   form: HTMLElement,
   oldOrdinal: number | undefined,
   viewStop: () => HTMLElement | null
 ): void {
   const lost = document.activeElement;
-  if (lost === null || !form.contains(lost) || !causedByReader(lost)) return;
+  if (lost === null || !formOwnsControl(form, lost) || !causedByReader(lost)) return;
   const row = form.closest(ROW_SELECTOR);
   if (row === null) {
     queueMicrotask(() => {
@@ -614,7 +620,8 @@ export function useSendFormRef({
   // Ref cleanup can run after React has already removed an earlier sibling from the list.
   useLayoutEffect(() => {
     const form = formRef.current;
-    if (!form?.contains(document.activeElement)) return;
+    const active = document.activeElement;
+    if (form === null || active === null || !formOwnsControl(form, active)) return;
     const row = form.closest(ROW_SELECTOR);
     if (row === null) return;
     const list = row.closest(`[${LIST_ATTRIBUTE}]`);
@@ -622,20 +629,26 @@ export function useSendFormRef({
   });
   const latest = useRef({ host, onAttach, onOtherRemoval });
   latest.current = { host, onAttach, onOtherRemoval };
-  const track = useCallback((form: HTMLFormElement | null) => {
-    formRef.current = form;
-    if (form === null) return;
-    latest.current.onAttach?.(form);
-    return () => {
-      const { host, onOtherRemoval } = latest.current;
-      if (host?.canLand(form)) {
-        landAfterOwnSend(form, ordinal.current, host.viewStop);
-      } else {
-        onOtherRemoval?.(form);
-      }
-      formRef.current = null;
-      ordinal.current = undefined;
-    };
+  const landFocus = useCallback((form: HTMLFormElement) => {
+    const { host, onOtherRemoval } = latest.current;
+    if (host?.canLand(form)) {
+      landAfterOwnSend(form, ordinal.current, host.viewStop);
+    } else {
+      onOtherRemoval?.(form);
+    }
   }, []);
-  return [formRef, track] as const;
+  const track = useCallback(
+    (form: HTMLFormElement | null) => {
+      formRef.current = form;
+      if (form === null) return;
+      latest.current.onAttach?.(form);
+      return () => {
+        landFocus(form);
+        formRef.current = null;
+        ordinal.current = undefined;
+      };
+    },
+    [landFocus]
+  );
+  return [formRef, track, landFocus] as const;
 }

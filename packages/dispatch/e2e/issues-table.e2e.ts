@@ -55,6 +55,7 @@ import {
 import { nextFrames } from "./frames";
 import { inboxPane, selectedRow } from "./inbox-pane";
 import { APPROVAL_FOOT, inboxAt, seedApprovalPlace } from "./inbox-pane-scroll";
+import { openIssueDetails } from "./issue-details";
 import { distinctKeys, dropFirstAnswer, pendingWrites, watchWrites } from "./keyed-writes";
 import { expectConversationInFront } from "./live-view-cost";
 import {
@@ -62,7 +63,6 @@ import {
   holdIssuePatches,
   listRead,
   logReads,
-  pagePicker,
   readAnsweredSince,
   savesEnded,
   watchCell,
@@ -2431,7 +2431,7 @@ test("picker keeps a pick on screen: the assignee in the table of an item of the
     const held = await holdIssuePatches(page, issue.key);
     const reads = logReads(page, listRead("advances", item.id));
     await page.goto(`/issues/${issue.key}`);
-    const picker = pagePicker(page, `Assignee of ${issue.key}`);
+    const picker = listTrigger(await openIssueDetails(page), `Assignee of ${issue.key}`);
     await expect(picker).toHaveAccessibleName(`Assignee of ${issue.key} bob`);
 
     // Its people are read once the reader reaches for the control.

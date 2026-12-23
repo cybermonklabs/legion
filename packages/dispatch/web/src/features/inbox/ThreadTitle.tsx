@@ -83,8 +83,8 @@ export function ThreadLine({
  * they read in the thread itself. `fullTitle` gives a pointer reader the same line as plain
  * text, from the same reader; a deleted root's hover text is the deleted line's words.
  *
- * Below 1280 px a plain click on the short row's link opens the row in place instead of following
- * it (`onOpen`). What unread looks like is this one place.
+ * Below the split width a plain click on the short row's link opens the row in place instead of
+ * following it (`onOpen`). What unread looks like is this one place.
  */
 export function ThreadTitle({
   className,
@@ -98,8 +98,8 @@ export function ThreadTitle({
   className: string;
   /** Where the title links, for the host that draws it as a link; plain text without one. */
   href?: string;
-  /** What a plain click on the link does instead of following it: below 1280 px the Inbox opens
-   *  the row in place. A click with a modifier or another button still follows the link. */
+  /** What a plain click on the link does instead of following it: below the split width the Inbox
+   *  opens the row in place. A click with a modifier or another button still follows the link. */
   onOpen?: (event: MouseEvent<HTMLAnchorElement>["nativeEvent"]) => void;
   thread: MyReplyRow;
 }): ReactNode {

@@ -1,0 +1,16 @@
+{
+  "threads": [
+    {
+      "first": "The mirror's window moved an hour later last night.",
+      "glyph": "❝",
+      "kind": "Comment",
+      "row": "reply:a3a593bf-e07d-4f98-8a0d-a4a9a9db8812"
+    },
+    {
+      "first": "Take the mirror's window back to its old hour tonight.",
+      "glyph": "✦",
+      "kind": "Agent message",
+      "row": "agent:5f39b6ec-8bc2-4ed4-b073-b2deabd70326"
+    }
+  ]
+}

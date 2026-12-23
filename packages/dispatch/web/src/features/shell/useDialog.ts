@@ -25,6 +25,10 @@ export const PHONE_VIEWPORT_QUERY = "(max-width: 767px)";
 /** styles.css's `narrow-or-short` variant, as a query: a phone, or any screen shorter than 500 px
  *  (a phone in landscape). The two say the same pixels, and must keep doing so. */
 export const NARROW_OR_SHORT_VIEWPORT_QUERY = `${PHONE_VIEWPORT_QUERY}, (max-height: 500px)`;
+/** Tailwind's `xl`: from 1280 px the issue page draws its sidebar beside its body; from 761 to
+ *  1279 px the sidebar folds under the header, and at 760 px and below it stands after the body.
+ *  In `rem` for `READING_PANE_QUERY`'s reason. */
+export const SIDEBAR_BESIDE_BODY_QUERY = "(min-width: 80rem)";
 /** Tailwind's `md` itself: true exactly when the `md:` classes apply. A caller that pairs this
  *  query with `md:` classes on the same element must keep the two in step, since a predicate a
  *  pixel out leaves a fractional viewport width - zoom, a fractional device-pixel ratio - with
@@ -34,10 +38,27 @@ export const NARROW_OR_SHORT_VIEWPORT_QUERY = `${PHONE_VIEWPORT_QUERY}, (max-hei
  *  default; at a 20 px one the `md:` classes switch at 960 px while a pixel query still would at
  *  768. */
 export const MD_VIEWPORT_QUERY = "(min-width: 48rem)";
-/** Tailwind's `xl`: from 1280 px the Inbox shows its reading pane beside the list. In `rem`, and
- *  for `MD_VIEWPORT_QUERY`'s reason: it is paired with `xl:` classes, which Tailwind declares at
- *  `80rem`, so only a `rem` query switches with them at any default font size. */
+/** Tailwind's `xl` itself, in `rem` for `MD_VIEWPORT_QUERY`'s reason: it is paired with `xl:`
+ *  classes, which Tailwind declares at `80rem`, so only a `rem` query switches with them at any
+ *  default font size. The Inbox splits at its own width (`INBOX_PHONE_VIEWPORT_QUERY`). */
 export const READING_PANE_QUERY = "(min-width: 80rem)";
+/** The Inbox page's split width, in pixels of window width: from it the list and the reading pane
+ *  stand side by side, and below it the page draws its phone layout. In pixels, not `rem`, so the
+ *  split stays a window width of at most 1100 px at any default font size; no Tailwind class is
+ *  paired with it, and `styles.css`'s rule for the phone layout's rows names the same pixels. */
+export const INBOX_SPLIT_WIDTH = 1024;
+/** Below the Inbox page's split width (`INBOX_SPLIT_WIDTH`): the page's phone layout. One query
+ *  decides both layouts, and range syntax makes the two the exact complement of each other at a
+ *  fractional window width, so they never both hold and no width falls between them. Each query
+ *  is a string literal, which the composer census reads as a width query; `useDialog.test.tsx`
+ *  holds both to `INBOX_SPLIT_WIDTH`. */
+export const INBOX_PHONE_VIEWPORT_QUERY = "(width < 1024px)";
+/** The Inbox page's middle widths: from its split width to where the shell docks its sidebar
+ *  (`COMPACT_VIEWPORT_QUERY`, in `rem` for that query's reason), where the shell draws its compact
+ *  top bar and the window is too short for a tall head. There the page's inset above its head is
+ *  8 px and the head stands 8 px over the columns, so that the list's first row starts near the
+ *  window's top (spec R2, c-fixes row 27). It begins where `INBOX_PHONE_VIEWPORT_QUERY` ends. */
+export const INBOX_TIGHT_HEAD_QUERY = "(width >= 1024px) and (width < 80rem)";
 
 /** Whether `element` is a field the reader types text into: one that takes typed text
  *  (`takesText`) - a `<textarea>`, an `<input>` of a text-entry type, an editable element - or one

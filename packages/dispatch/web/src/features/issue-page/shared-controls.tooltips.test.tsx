@@ -45,6 +45,7 @@ import { ComponentPicker } from "../architecture/ComponentPicker";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { ConnectionDot } from "../doc/ConnectionDot";
 import { AskCard } from "../inbox/AskCard";
+import { cardIssue } from "../inbox/inbox-fixture";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
 import { GitHubLink } from "../issue/GitHubLink";
@@ -216,6 +217,7 @@ interface Stubs {
   readonly getArtifactBlocks: Mock<typeof api.getArtifactBlocks>;
   readonly getArtifactText: Mock<typeof api.getArtifactText>;
   readonly getDocumentRead: Mock<typeof api.getDocumentRead>;
+  readonly getIssue: Mock<typeof api.getIssue>;
   readonly getIssueDecisions: Mock<typeof api.getIssueDecisions>;
   readonly getIssueSubscribers: Mock<typeof api.getIssueSubscribers>;
   readonly getReferences: Mock<typeof api.getReferences>;
@@ -250,6 +252,7 @@ beforeEach(() => {
     getArtifactBlocks: spyOn(api, "getArtifactBlocks"),
     getArtifactText: spyOn(api, "getArtifactText"),
     getDocumentRead: spyOn(api, "getDocumentRead"),
+    getIssue: spyOn(api, "getIssue"),
     getIssueDecisions: spyOn(api, "getIssueDecisions"),
     getIssueSubscribers: spyOn(api, "getIssueSubscribers"),
     getReferences: spyOn(api, "getReferences"),
@@ -305,6 +308,7 @@ function answerDefaults(): void {
     read_at: null,
     version: null,
   }));
+  stubs.getIssue.mockImplementation(async (key) => cardIssue(key));
   stubs.getIssueDecisions.mockResolvedValue({
     decisions: [],
     document: null,
@@ -466,12 +470,12 @@ function pressing(name: string | RegExp) {
 
 /** The roots of what `AskCard`'s children of other files draw (the rule that no shared control
  *  sets a `title` leaves them out, since the new page draws no `AskCard`): each option row
- *  (`AskChoiceRow`, the label inside the options' fieldset), the recipients (`AskRecipients`), the
- *  replies (`AskThread`) and the question's Markdown body. */
+ *  (`AskChoiceRow`, the label in the options' fieldset, whether or not it is inside the form),
+ *  the recipients (`AskRecipients`), the replies (`AskThread`) and the question's Markdown body. */
 function askCardChildren(root: HTMLElement): Element[] {
   return [
     ...root.querySelectorAll(
-      "form fieldset > label, section[aria-label='Recipients'], section[aria-label='Replies'], .dispatch-markdown"
+      "[data-ask-body] fieldset > label, section[aria-label='Recipients'], section[aria-label='Replies'], .dispatch-markdown"
     ),
   ];
 }
@@ -1583,16 +1587,20 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   ],
   [mountNamed("ProofDocument, two open decisions and a block's references"), ["Should we ship?"]],
   [mountNamed("ProofDocument, a history that cannot load"), []],
+  // The issue-first card adds its issue and More menu before the byline and answer controls.
   [
     mountNamed("AskCard, an open blocking question with its session's handles open"),
     [
+      "CORE-1 CORE-1 title",
+      "More for CORE-1: Which release path?",
+      "Copy reference dispatch://CORE-1/ask/ask-1",
+      "Copy session ID session-live-0001",
+      "Copy session title Implementer",
+      "Copy tmux target legion:3",
       RUNNING_READING,
       "Implementer · session-live-0001",
       "Open live conversation with Implementer",
       localTime("2026-10-08T00:00:00Z"),
-      // The ask's reference is the header's, at the end of the first line (`AskHeader`), and the
-      // session's handles open onto their own line under the ask body.
-      "Copy reference dispatch://CORE-1/ask/ask-1",
       // The split button's action - Ask back, as no option is picked - carries its refusal of the
       // empty box as its `title` outside `NoTooltips`, followed by its chevron. The session's
       // handles follow it, in the asker's popover, which is drawn at the end of the page's body.
@@ -1606,11 +1614,16 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   [
     mountNamed("AskCard, an open approval request, compact"),
     [
+      "CORE-1 CORE-1 title",
+      "More for CORE-1: Approve spec.md (version 12)?",
+      "Copy reference dispatch://CORE-1/ask/ask-2",
+      "Copy session ID session-live-0001",
+      "Copy session title Implementer",
+      "Copy tmux target legion:3",
       RUNNING_READING,
       "Implementer · session-live-0001",
       "Open live conversation with Implementer",
       localTime("2026-10-08T00:00:00Z"),
-      "Copy reference dispatch://CORE-1/ask/ask-2",
       // The compact card's box and its split button stand in place: Ask back, as neither Approve
       // nor Request changes is picked, refuses an empty draft with its reason, followed by the
       // chevron.
@@ -1621,12 +1634,11 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   [
     personAsksForApproval,
     [
+      "CORE-1 CORE-1 title",
+      "More for CORE-1: Approve spec.md (version 12)?",
+      "Copy reference dispatch://CORE-1/ask/ask-2",
       "alice",
       localTime("2026-10-08T00:00:00Z"),
-      // The card's reference stands at the end of the ask body's first line, in its one header
-      // (`ask-body/AskHeader.tsx`), and the hint names the split button's action before its
-      // chevron.
-      "Copy reference dispatch://CORE-1/ask/ask-2",
       "Add a reason to send Request changes",
       "More actions",
     ],
@@ -1746,20 +1758,21 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
     ),
     // The default is now the shared list's, from #3729: outside `NoTooltips` each repository,
     // in a row of Details or not, is the list's badge, whose `title` says what it shows - the
-    // issue's own repository, that an inherited one is inherited or the project's default, and
+    // issue's own repository, where an inherited one comes from in the design's words ("from the
+    // project", or "from KEY" where an issue above gives it; 11.2, Code; step 9's review, fix 29), and
     // an empty one where no repository resolves - and no clear control is drawn. The badge's
     // name ends in an ellipsis where its row is too narrow for it, so the badge's own `title`
     // gives back the whole name with what it means; "No repository" draws none.
     [
       "acme/api",
       "acme/api",
-      "Inherited or the project's default",
-      "acme/web, inherited or the project's default",
+      "from the project",
+      "acme/web, from the project",
       "",
       "acme/app",
       "acme/app",
-      "Inherited or the project's default",
-      "acme/site, inherited or the project's default",
+      "from the project",
+      "acme/site, from the project",
     ],
   ],
   // The default is now the shared list's, from #3729: the badge of an issue with no repository

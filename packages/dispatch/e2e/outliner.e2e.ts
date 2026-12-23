@@ -3,12 +3,14 @@
  * Local folds must leave the server's document token unchanged, including on closed issues.
  * @stack real the live document room relays two readers' moves, peer edits and Undo/Redo, and
  * stores the document whose token the rows read back */
+import type { Issue } from "@legion/contracts";
 import { createIssue, createProject, getArtifactText, listComments, patchIssue } from "./api";
 import {
   barAction,
   documentEditor,
   documentTexts,
   marginCard,
+  markSpan,
   openSpec,
   openSpecAndAwaitHeadingIds,
   paste,
@@ -734,36 +736,83 @@ test("on a desktop pointer the block controls sit in the page column's margin, n
   expect(controls.x + controls.width).toBeLessThanOrEqual(text.x);
 });
 
+const REVIEW_PROPERTIES = "[data-margin-sidebar] [data-issue-sidebar]";
+
+async function commentOnQuote(
+  page: Page,
+  issue: Pick<Issue, "key" | "primary_artifact_id">,
+  quote: string,
+  body: string
+) {
+  await selectEditorText(page, quote);
+  await barAction(page, "Comment");
+  const form = page.getByRole("form", { name: "Comment composer" });
+  await form.getByLabel("Comment").fill(body);
+  await form.getByRole("button", { exact: true, name: "Send" }).click();
+  let saved: { id: string; markId: string } | undefined;
+  await expect
+    .poll(async () => {
+      const comment = (await listComments(issue.key, issue.primary_artifact_id)).find(
+        (candidate) => candidate.body === body
+      );
+      const markId = comment?.anchor?.mark_id;
+      if (comment !== undefined && markId) saved = { id: comment.id, markId };
+      return saved?.markId;
+    })
+    .toBeTruthy();
+  if (saved === undefined) throw new Error("The saved comment has no anchor");
+  const mark = markSpan(page, saved.markId);
+  const region = page.getByRole("region", { name: "Anchored comments" });
+  const card = region.locator(marginCard(page, saved.id));
+  await expect(mark).toHaveText(quote);
+  await expect(card).toBeVisible();
+  return { card, mark, region };
+}
+
+const top = async (locator: Locator) =>
+  (await settledValue("box", () => locator.boundingBox()))?.y ?? Number.NaN;
+
 // SLOW(>=2s): Writes a comment through the margin, then folds and unfolds the section it is in.
 test("a comment on a block a fold hides stands at the fold in the margin, not beside the visible blocks below it", async ({
   page,
 }) => {
+  // Keep both the long properties sidebar and the lower quote on screen during selection.
+  await page.setViewportSize({ width: 1440, height: 1800 });
+  const leadIn = Array.from({ length: 24 }, (_, index) => `Intro paragraph ${index + 1}.`);
   const { editor, issue } = await openOutliner(
     page,
-    "Intro words\n\n# Folded\n\n- Item one\n- Item two\n- Item three target words\n\nHidden para\n\n# Next\n\nVisible one\n\nVisible two\n\nVisible three\n",
+    [
+      ...leadIn,
+      "# Folded",
+      "- Item one\n- Item two\n- Item three target words",
+      "Hidden para",
+      "# Next",
+      "Visible one",
+      "Visible two",
+      "Visible three\n",
+    ].join("\n\n"),
     "Visible three"
   );
-  await selectEditorText(page, "target words");
-  await barAction(page, "Comment");
-  const form = page.getByRole("form", { name: "Comment composer" });
-  await form.getByLabel("Comment").fill("A note on a folded item.");
-  await form.getByRole("button", { exact: true, name: "Send" }).click();
-  let commentId: string | undefined;
-  await expect
-    .poll(async () => {
-      commentId = (await listComments(issue.key, issue.primary_artifact_id)).find(
-        (candidate) => candidate.body === "A note on a folded item."
-      )?.id;
-      return commentId;
-    })
-    .toBeTruthy();
-  const card = marginCard(page, commentId ?? "");
+  await expect(page.locator(REVIEW_PROPERTIES)).toBeVisible();
   const item = editor.locator("li", { hasText: "Item three" });
+  await expect(item, "the quote to select is inside the desktop viewport").toBeInViewport({
+    ratio: 1,
+  });
+  const { card, mark, region } = await commentOnQuote(
+    page,
+    issue,
+    "target words",
+    "A note on a folded item."
+  );
   const folded = editor.locator("h1", { hasText: "Folded" });
   const next = editor.locator("h1", { hasText: "Next" });
-  const top = async (locator: Locator) =>
-    (await settledValue("box", () => locator.boundingBox()))?.y ?? Number.NaN;
-  await expect(card).toBeVisible();
+  const regionTop = await top(region);
+  expect(await top(folded), "the fold starts below the anchored comments region").toBeGreaterThan(
+    regionTop
+  );
+  expect(await top(mark), "the anchor starts below the anchored comments region").toBeGreaterThan(
+    regionTop
+  );
   const openCard = await top(card);
   expect(Math.abs(openCard - (await top(item)))).toBeLessThan(8);
 
@@ -771,9 +820,51 @@ test("a comment on a block a fold hides stands at the fold in the margin, not be
   await expect(item).not.toBeVisible();
   // The fold closes above the next visible heading; the card stands there, not beside a block
   // the reader sees below it, and its place is read from the fold rather than the hidden text.
-  await expect.poll(async () => (await top(card)) <= (await top(next)) + 1).toBe(true);
+  await expect
+    .poll(
+      async () => {
+        const cardTop = await top(card);
+        return cardTop > (await top(region)) && cardTop <= (await top(next)) + 1;
+      },
+      { message: "the folded card is below the region start and no lower than the next heading" }
+    )
+    .toBe(true);
 
   await (await blockControl(page, folded, "Unfold block")).click();
   await expect(item).toBeVisible();
   await expect.poll(async () => Math.abs((await top(card)) - openCard) < 4).toBe(true);
+});
+
+// SLOW(>=2s): Writes an anchored comment on a short issue spec through the live document and margin.
+test("an anchored comment above the Review comment region stays below the tabs and issue properties", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1200 });
+  const quote = "Opening target words";
+  const { issue } = await openOutliner(page, `${quote}\n`, quote);
+  const properties = page.locator(REVIEW_PROPERTIES);
+  const tabs = page
+    .getByRole("tablist")
+    .filter({ has: page.getByRole("tab", { name: "Pinned", exact: true }) });
+  await expect(properties).toBeVisible();
+  await expect(tabs.getByRole("tab", { name: "Comments", exact: true })).toBeVisible();
+  const { card, mark, region } = await commentOnQuote(page, issue, quote, "A note on the opening.");
+
+  const [anchorBox, regionBox, cardBox, tabsBox, propertiesBox] = await settledValue(
+    "opening anchor, card and Review bounds",
+    () =>
+      Promise.all([mark, region, card, tabs, properties].map((locator) => locator.boundingBox()))
+  );
+  if (!anchorBox || !regionBox || !cardBox || !tabsBox || !propertiesBox) {
+    throw new Error("Missing opening anchor, card or Review bounds");
+  }
+  expect(anchorBox.y, "the anchor starts above the anchored comments region").toBeLessThan(
+    regionBox.y
+  );
+  expect(cardBox.y, "the card starts beneath the Review tabs").toBeGreaterThanOrEqual(
+    tabsBox.y + tabsBox.height
+  );
+  expect(cardBox.y, "the card does not cover the issue properties").toBeGreaterThanOrEqual(
+    propertiesBox.y + propertiesBox.height
+  );
 });

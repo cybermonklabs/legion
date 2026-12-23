@@ -47,9 +47,13 @@ import {
   mockPeople,
   movableReadingPaneWidth,
   narrowIssueOf,
+  PHONE_LAYOUT_WIDTH,
+  pressDrawerRow,
+  pressHeadAssign,
   renderInbox,
   rowIds,
   selectedIds,
+  setInboxViewport,
   shortRow,
   soon,
   widenToReadingPane,
@@ -87,6 +91,7 @@ test("a later refused Retry of an older question back does not inherit an Answer
     .mockReturnValueOnce(retried.promise);
   const { unmount } = renderInbox("/", { pane: false });
   try {
+    await pressDrawerRow(user, first.id);
     const card = within(await screen.findByTestId("ask-ask-a"));
     await user.click(card.getByLabelText("Ask a question back"));
     await user.paste("Which shipment?");
@@ -317,7 +322,8 @@ test("an own Answer's row the list held past a live read stays listed when the r
 // An own Reply on an ask's thread keeps its row: Dispatch keeps the thread in the reader's Inbox
 // after their reply, so a live read while the write is out and the write's own read-back both
 // list it, the read-back drawing it read. The row stays where the reader saw it, drawn read, with
-// the selection on it and its thread in the reading column, or below 1280 px in the reading view.
+// the selection on it and its thread in the reading column, or below the split width in the
+// reading view.
 test.each(["column", "view"] as const)(
   "an own Reply on an ask's thread from the reading %s keeps its row, drawn read, with the selection on it",
   async (layout) => {
@@ -368,8 +374,8 @@ test.each(["column", "view"] as const)(
 // reader's: here another session reopens the ask, whose open state takes no reply (`AskThread`'s
 // `takesReply`), as the read of the ask that a live update brings says, while the thread stays
 // listed. The focus the Reply's held button had stays on the body and nothing scrolls, in the
-// reading column and below 1280 px in the reading view, whose own stop an own Send that takes its
-// row lands on (`own-send-landing.ts`'s `canLand`).
+// reading column and below the split width in the reading view, whose own stop an own Send that
+// takes its row lands on (`own-send-landing.ts`'s `canLand`).
 test.each(["column", "view"] as const)(
   "an own Reply on an ask's thread from the reading %s, whose form another session's reopening of the ask takes away with the thread still listed, leaves the focus on the body and scrolls nothing",
   async (layout) => {
@@ -408,11 +414,11 @@ test.each(["column", "view"] as const)(
   }
 );
 
-// Below 1280 px the same holds of an own Answer sent from X's reading view, with X the only row or
+// Below the split width the same holds of an own Answer sent from X's view, with X the only row or
 // beside Y: whether the reader stays in the view, or goes Back to the Inbox list, whose return puts
 // the focus on X's row, before the read that takes X away.
 test.each(viewOwnSendOrders)(
-  "an own %s from the reading view below 1280 px with %s listed, its reads adopted %s, places the focus and lists its row by the rules through %s",
+  "an own %s from the reading view below the split width with %s listed, its reads adopted %s, places the focus and lists its row by the rules through %s",
   async (send, size, timing, _title, order, expected) => {
     await ownSendThrough("view", size, send, timing, order, expected);
   }
@@ -528,7 +534,7 @@ test("an own Answer from the reading column, its row taken from the reader's foc
   );
 });
 
-// Below 1280 px, the reader sends an own Answer from X's reading view and goes Back to the Inbox
+// Below the split width, the reader sends an own Answer from X's view and goes Back to the Inbox
 // list, whose return puts the focus on X's row. The read the write's answer brings takes X away
 // under that focus, which goes where X stood: the next row's own stop, else the row before it,
 // else the list's own stop.
@@ -547,8 +553,9 @@ test.each([
     sent: "ask-a",
   },
 ])(
-  "below 1280 px, an own Answer's row that leaves after Back to the Inbox list hands its focus to $at",
+  "below the split width, an own Answer's row that leaves after Back to the Inbox list hands its focus to $at",
   async ({ listed, lands, sent }) => {
+    const restoreViewport = setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
     const user = userEvent.setup();
     const rows = listed.map((id, at) =>
       inboxIssue(id, `CORE-${at + 1}`, `Question ${at + 1}?`, { options: [{ label: "Ship" }] })
@@ -591,6 +598,7 @@ test.each([
       );
     } finally {
       unmount();
+      restoreViewport();
       answerAsk.mockRestore();
       getIssue.mockRestore();
       getAsk.mockRestore();
@@ -832,6 +840,7 @@ test.each([...OWN_SEND_TIMINGS])(
     const { queryClient, unmount } = renderInbox("/?group=none", { pane: false });
     try {
       await waitFor(() => expect(rowIds()).toEqual(["reply:comment-1", "ask-b"]));
+      await pressDrawerRow(user, "reply:comment-1");
       const row = shortRow("reply:comment-1");
       expect(row.querySelector('[aria-label="Unread"]')).not.toBeNull();
       await user.click(await within(row).findByRole("textbox", { name: "Reply" }));
@@ -1172,7 +1181,7 @@ const LIVE_PRESSES: Record<LivePressKind, (ys: readonly InboxRow[]) => LivePress
     return {
       asks: [x, ...ys],
       press: async (user, pane) => {
-        await user.click(within(pane).getByRole("button", { name: "Assign CORE-1 to me" }));
+        await pressHeadAssign(user, pane, "CORE-1");
         await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
       },
       refuse: async () => {
@@ -1356,7 +1365,8 @@ async function livePressThenTakenElsewhere(
   steppedAway = false
 ): Promise<void> {
   const user = userEvent.setup();
-  const narrow = layout === "column" ? widenToReadingPane() : () => {};
+  const narrow =
+    layout === "column" ? widenToReadingPane() : setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
   const ys = size === "two rows" ? [inboxIssue("ask-b", "CORE-2", "Which format?")] : [];
   const live = LIVE_PRESSES[kind](ys);
   let asks = live.asks;
@@ -1460,8 +1470,8 @@ async function livePressThenTakenElsewhere(
   }
 }
 
-// A press of the reader's in X's reading column, or below 1280 px its reading view, with X the
-// only row or above Y, that is still live as another tab takes X out of the Inbox, and that
+// A press of the reader's in X's reading column, or below the split width in its reading view,
+// with X the only row or above Y, that is still live as another tab takes X out of the Inbox, and that
 // records no act of the reader's that takes X (`LivePressKind`): a live press is no cause of that
 // loss, so the focus stays on the body and nothing scrolls, whether X leaves at the live read or,
 // held by its write, as Dispatch answers that write (`components/focus-place.ts`'s doc has the
@@ -1473,7 +1483,7 @@ test.each(
         (size) =>
           [
             kind,
-            layout === "column" ? "reading column" : "reading view below 1280 px",
+            layout === "column" ? "reading column" : "reading view below the split width",
             size,
             layout,
           ] as const
@@ -1554,7 +1564,7 @@ const OWN_TAKES: Record<OwnTakeKind, (twoRows: boolean) => OwnTake> = {
         await save.promise;
       },
       press: async (user, pane) => {
-        await user.click(within(pane).getByRole("button", { name: "Assign CORE-1 to me" }));
+        await pressHeadAssign(user, pane, "CORE-1");
         await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
       },
       readFirst: false,

@@ -14,13 +14,12 @@ import {
 import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { AskApproval, InboxRow } from "../../api/types";
+import type { Artifact, AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
 import { borderDefault } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import { type AskAnswered, getAskThread } from "../ask-body/ask-writes";
-import { ApprovalChip } from "../doc/ApprovalChip";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
 import { documentPlace } from "../doc/document-define";
 import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/ProofDocument";
@@ -33,6 +32,8 @@ import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
 import { useThreadOrder } from "../threads/thread-order";
+import { ApprovalDocumentFloor } from "./ApprovalDocumentFloor";
+import { ApprovalPaneControls } from "./ApprovalPaneControls";
 import {
   RequestAwaits,
   requestDocumentsApproved,
@@ -43,7 +44,7 @@ import { AskThread, askUploadOwner } from "./AskThread";
 import { isDecisionAsk } from "./ask-decision";
 import { AnsweredPane } from "./DonePane";
 import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
-import { type InboxListRow, rowId } from "./list-row";
+import { type InboxListRow, rowApprovalGate, rowId } from "./list-row";
 import {
   artifactQueryOptions,
   DocumentPane,
@@ -51,8 +52,9 @@ import {
   useSettledOnDocument,
 } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
-import { ReadingPaneHead } from "./ReadingPaneHead";
+import { ApprovalLines, openPagePath } from "./ReadingPaneHead";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
+import { isUnassigned } from "./sections";
 import { ThreadPane } from "./ThreadPane";
 import { useAskThreadRead } from "./useAskThreadRead";
 
@@ -92,15 +94,37 @@ interface PaneFlowProps {
   viewer: string | undefined;
 }
 
-/** The question's own card, which the column draws for a question in no document and for one
- *  whose document it could not open. One card per question: the card holds the answer the
- *  reader gave in it, so the next question selected is a card of its own rather than this one
- *  showing that answer. Its hand-on, and the answer or decline it sent, are the Inbox's writes,
- *  by ask, so the card drawn for the question again shows any of them still out or refused. */
-function QuestionCard({ ask, onAnswered }: Pick<PaneFlowProps, "ask" | "onAnswered">): ReactNode {
+/** The Inbox supplies the facts and actions its selected row carries. */
+function columnHead({ ask, viewer }: PaneFlowProps, sectionBlockId?: string) {
+  return {
+    issue: { elementTiming: "inbox-content" },
+    actions: {
+      assigns: true,
+      openPage: openPagePath(ask, sectionBlockId),
+      snoozes: true,
+      unassigned: isUnassigned({ ask, kind: "ask" }),
+      viewer,
+    },
+  };
+}
+
+function QuestionCard({
+  approvalArtifact,
+  ask,
+  onAnswered,
+  viewer,
+}: PaneFlowProps & { approvalArtifact?: Artifact | undefined }): ReactNode {
   return (
     <AskCard
+      approvalState={
+        approvalArtifact === undefined ? (
+          <ApprovalLines gate={rowApprovalGate({ ask, kind: "ask" })} />
+        ) : (
+          <ApprovalPaneControls artifact={approvalArtifact} ask={ask} onAnswered={onAnswered} />
+        )
+      }
       ask={ask}
+      head={columnHead({ ask, onAnswered, viewer })}
       initialThread={{ ask, ...ask.thread }}
       key={ask.id}
       onAnswered={onAnswered}
@@ -109,25 +133,10 @@ function QuestionCard({ ask, onAnswered }: Pick<PaneFlowProps, "ask" | "onAnswer
   );
 }
 
-/** An anchored question, and a question in no document: the card the Inbox has always drawn,
- *  under the head's own controls. */
-function CardBody({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
+function CardBody(flow: PaneFlowProps): ReactNode {
   return (
-    <PaneFrame
-      head={
-        <ReadingPaneHead
-          artifact={undefined}
-          ask={ask}
-          key={ask.id}
-          onAnswered={onAnswered}
-          onNextChange={undefined}
-          onSkipToAnswer={undefined}
-          sectionBlockId={undefined}
-          viewer={viewer}
-        />
-      }
-    >
-      <QuestionCard ask={ask} onAnswered={onAnswered} />
+    <PaneFrame head={null}>
+      <QuestionCard {...flow} />
     </PaneFrame>
   );
 }
@@ -209,81 +218,6 @@ export function ApprovalExchange({ ask }: { ask: InboxRow }): ReactNode {
   );
 }
 
-/**
- * The box under an approval's question and the replies on its ask, held to the tallest it has
- * drawn, so nothing above a reader's place in the column moves while a read of what it draws is
- * out (point 6 of "Layout", `web/src/AGENTS.md`). The box draws its loading skeleton, then the
- * document's own loading line, then the document, and each is shorter than another on some
- * document: a reader at the foot of a long question was pulled up at every step. Its
- * `data-approval-held` attribute names it: the unit and browser rows find it by that.
- *
- * The box holds one block, what it draws. The observer watches that block, whose height is what
- * the box draws without its floor, so no floor is cleared to be measured. A floor raised to what
- * the block draws changes no size, since the box already stands that tall, so it is written at
- * once, inside the notification: nothing can lay out a shorter box, nor clamp the column's scroll
- * to one, before it lands. A floor lowered - only after a width the reader set - shrinks the box,
- * which can take the column's scrollbar away and widen the watched block; written inside the
- * notification, that change can end the browser's observer loop with an error on the window, so
- * it is written on the next frame, and a newer reading of the block replaces it. The floor is
- * measured rather than named, so no height is written down twice. It holds at one width: a width
- * the reader sets reflows the block freely, and the floor starts again from what the block draws
- * there. It holds for one request (`per`), and the next request starts afresh: a later version of
- * the same document that draws shorter than the one before it leaves blank space under it until
- * the reader opens another request, which is the cost of never pulling a reader up while a read
- * they cannot see is out.
- *
- * The observer starts when the box mounts and stops when it unmounts or `per` changes, through
- * the box's own ref, so a box that mounts late - after a document read that failed is read again
- * - is held as one that mounted first is.
- */
-function FloorHeld({ children, per }: { children: ReactNode; per: string }): ReactNode {
-  const hold = useCallback(
-    (box: HTMLDivElement | null) => {
-      const drawn = box?.firstElementChild;
-      if (box === null || drawn === null || drawn === undefined) {
-        return;
-      }
-      /** The tallest the block has drawn at its present width. */
-      let held = 0;
-      /** The floor written on the box. */
-      let written = 0;
-      let width = 0;
-      let lowering = 0;
-      const write = (floor: number) => {
-        written = floor;
-        box.style.minHeight = `${floor}px`;
-      };
-      const watching = new ResizeObserver(() => {
-        const size = drawn.getBoundingClientRect();
-        if (size.width !== width) {
-          width = size.width;
-          held = 0;
-        }
-        held = Math.max(held, size.height);
-        cancelAnimationFrame(lowering);
-        if (held >= written) {
-          write(held);
-        } else {
-          const floor = held;
-          lowering = requestAnimationFrame(() => write(floor));
-        }
-      });
-      watching.observe(drawn);
-      return () => {
-        cancelAnimationFrame(lowering);
-        watching.disconnect();
-        box.style.minHeight = "";
-      };
-    },
-    [per]
-  );
-  return (
-    <div className="min-w-0" data-approval-held="" ref={hold}>
-      <div>{children}</div>
-    </div>
-  );
-}
-
 /** An approval request: the document's latest version - the version Approve approves - with
  *  every word changed since the last approval marked, and "Next change" stepping the marks;
  *  above it the request's own question, and under the question the replies on its ask with the
@@ -312,8 +246,6 @@ function ApprovalBody({
   const approvedVersion = approval.approved?.version;
 
   const user = useQuery(whoAmIQuery()).data;
-  // A phone's reading view has a strip of one line and puts the head's controls under More, so
-  // the item draws the request's state itself, where it wraps.
   const onPhone = useContext(ReadingViewSlotsContext) !== null;
   const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
   // The version the request is marked against: the document's last approval by any person, read
@@ -450,19 +382,17 @@ function ApprovalBody({
     scrollElementToTop(block, column);
   }, [askId]);
 
+  const approvalControls = (
+    <ApprovalPaneControls artifact={artifact} ask={ask} onAnswered={onAnswered} />
+  );
+
   const body = (): ReactNode => {
-    // The card the column falls back to draws the whole question itself, and the question
-    // belongs on screen once: a block above that card would say it twice.
-    if (failed) {
-      return <QuestionCard ask={ask} onAnswered={onAnswered} />;
-    }
-    /** The question the request itself asks, which is the requester's own words about the
-     *  document below it. `AskCard`'s renderer draws it, so a message with a list or a link
-     *  reads as it was written, and a rule tells it from the document's first paragraph. */
+    /** The request's own words about the document, rendered with their Markdown and links. */
     const question = (
       <div
         className={`mb-3 border-b pb-3 ${borderDefault}`}
         data-inbox-approval-question={ask.id}
+        data-ask-question=""
         data-testid="pane-approval-question"
       >
         <MarkdownBody
@@ -485,83 +415,87 @@ function ApprovalBody({
       user === undefined ||
       latestVersion === undefined ||
       (approvedVersion !== undefined && baselineQuery.isPending);
-    // The question stands while the skeleton does: it is the pane's alone to draw, and waits
-    // on none of the document's reads. So do the replies under it, which the row carries. On a
-    // phone the request's state comes with the document, under the replies. Below them stands
-    // one box, `FloorHeld`: what it draws changes as the reads land, and it never grows shorter
-    // for that while the reader is on the request.
+    // The request and its summary stay above the reply exchange even when it wraps on a phone.
+    // Keep the document's own loading floor independent of the height of those replies.
     return (
-      <>
+      <div data-inbox-approval-content="">
         {question}
+        {!opening && onPhone && documents.length > 1 && !requestDocumentsApproved(documents) ? (
+          <div className="mb-3 flex flex-wrap empty:hidden">
+            <RequestAwaits documents={documents} />
+          </div>
+        ) : null}
         <ApprovalExchange ask={ask} key={ask.id} />
-        <FloorHeld per={ask.id}>
+        {onPhone ? approvalControls : null}
+        <ApprovalDocumentFloor per={ask.id}>
           {opening ? (
             <LoadingSkeleton label={`Opening ${approval.name}`} />
           ) : (
-            <>
-              {onPhone ? (
-                <div className="mb-3 flex flex-wrap empty:hidden">
-                  {documents.length === 1 || requestDocumentsApproved(documents) ? (
-                    <ApprovalChip artifact={artifact} size="compact" />
-                  ) : (
-                    <RequestAwaits documents={documents} />
-                  )}
-                </div>
-              ) : null}
-              <VersionView
-                artifactId={artifact.id}
-                // The pane names no asker over a stored version, so it passes no ask rows. Each
-                // block's answer is the server's read of its ask (`servedAsk`).
-                asks={[]}
-                changeBaseline={changeBaseline}
-                createdAt={
-                  (artifact.versions ?? []).find((version) => version.number === latestVersion)
-                    ?.created_at
-                }
-                definePlace={documentPlace(artifact)}
-                highlight={undefined}
-                issueKey={artifact.issue_key}
-                keyScope="inbox"
-                owner={
-                  artifact.issue_key === null
-                    ? { project: artifact.project, slug: artifact.slug }
-                    : undefined
-                }
-                servedAsk={servedAsk}
-                version={latestVersion}
-              />
-            </>
+            <VersionView
+              artifactId={artifact.id}
+              // The pane names no asker over a stored version, so it passes no ask rows. Each
+              // block's answer is the server's read of its ask (`servedAsk`).
+              asks={[]}
+              changeBaseline={changeBaseline}
+              createdAt={
+                (artifact.versions ?? []).find((version) => version.number === latestVersion)
+                  ?.created_at
+              }
+              definePlace={documentPlace(artifact)}
+              highlight={undefined}
+              issueKey={artifact.issue_key}
+              keyScope="inbox"
+              owner={
+                artifact.issue_key === null
+                  ? { project: artifact.project, slug: artifact.slug }
+                  : undefined
+              }
+              servedAsk={servedAsk}
+              version={latestVersion}
+            />
           )}
-        </FloorHeld>
-      </>
+        </ApprovalDocumentFloor>
+      </div>
     );
   };
 
+  const head = columnHead({ ask, onAnswered, viewer });
   return (
-    <PaneFrame
-      content={content}
-      head={
-        <ReadingPaneHead
-          artifact={artifact}
+    <PaneFrame content={content} head={null} scroller={scroller}>
+      {failed ? (
+        <QuestionCard
+          approvalArtifact={artifact}
           ask={ask}
-          key={ask.id}
           onAnswered={onAnswered}
-          onNextChange={marked ? nextChange : undefined}
-          onSkipToAnswer={undefined}
-          sectionBlockId={undefined}
           viewer={viewer}
         />
-      }
-      scroller={scroller}
-    >
-      {body()}
+      ) : (
+        <AskCard
+          ask={ask}
+          documentReading={{
+            content: (
+              <>
+                {onPhone ? null : approvalControls}
+                {body()}
+              </>
+            ),
+          }}
+          head={{
+            ...head,
+            actions: { ...head.actions, onNextChange: marked ? nextChange : undefined },
+          }}
+          initialThread={{ ask, ...ask.thread }}
+          key={ask.id}
+          onAnswered={onAnswered}
+          variant="full"
+        />
+      )}
     </PaneFrame>
   );
 }
 
-/** A question written as a decision block: the live document, drawn by the document page's own
- *  component in its pane surface, scrolled so that the heading of the question's section sits
- *  at the top of the column, with a bar marking the section down to the block. */
+/** A decision block's live document. The wide pane opens at its section; the phone view opens
+ * at the shared card head and keeps the section reachable through Skip to the answer. */
 function DecisionBody({
   artifactId,
   ask,
@@ -569,28 +503,40 @@ function DecisionBody({
   onAnswered,
   viewer,
 }: PaneFlowProps & { artifactId: string; blockId: string }): ReactNode {
+  const phoneReading = useContext(ReadingViewSlotsContext) !== null;
   return (
     <DocumentPane
       anchoredThread={undefined}
+      around={(document, at) => {
+        const head = columnHead({ ask, onAnswered, viewer }, at.sectionBlockId);
+        return (
+          <AskCard
+            approvalState={<ApprovalLines gate={rowApprovalGate({ ask, kind: "ask" })} />}
+            ask={ask}
+            documentLoading={!at.ready}
+            documentPanel={document}
+            head={{
+              ...head,
+              actions: {
+                ...head.actions,
+                onSkipToAnswer: at.showsDocument ? at.skipToBlock : undefined,
+              },
+            }}
+            initialThread={{ ask, ...ask.thread }}
+            onAnswered={onAnswered}
+            variant="full"
+          />
+        );
+      }}
       artifactId={artifactId}
       blockId={blockId}
-      fallback={<QuestionCard ask={ask} onAnswered={onAnswered} />}
-      head={(document) => (
-        <ReadingPaneHead
-          artifact={document.artifact}
-          ask={ask}
-          key={ask.id}
-          onAnswered={onAnswered}
-          onNextChange={undefined}
-          onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}
-          sectionBlockId={document.sectionBlockId}
-          viewer={viewer}
-        />
-      )}
+      fallback={<QuestionCard ask={ask} onAnswered={onAnswered} viewer={viewer} />}
+      hostedBlockId={blockId}
       issueKey={ask.issue_key}
       item={ask.id}
       loadingName={ask.approval?.name ?? ask.document?.name ?? "the document"}
       onAskAnswered={onAnswered}
+      openAt={phoneReading ? "start" : "section"}
     />
   );
 }
@@ -605,9 +551,8 @@ function DecisionBody({
  * page's rebuild or repair prompts. A Reply or an Agent row is one of four thread bodies
  * (`ThreadPane.tsx`), which fall back the same way.
  *
- * Each flow keys its head by the ask, so the next question selected is drawn under a head of its
- * own. The head holds no write: the Inbox holds each snooze and each Assign to me, by ask, and
- * the head shows its own ask's (`useAskSnoozeWrites`, `AskAssignWritesProvider`).
+ * A decision's card stays mounted when the selection moves within its document so the editor
+ * can place the next block without reconnecting. The head and writes follow the selected ask.
  */
 export const ReadingPane = memo(function ReadingPane({
   onAnswered,

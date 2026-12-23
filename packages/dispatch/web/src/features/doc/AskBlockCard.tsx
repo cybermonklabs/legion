@@ -1,4 +1,4 @@
-import { memo, type ReactNode, useLayoutEffect } from "react";
+import { memo, type ReactNode, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
@@ -12,7 +12,15 @@ import { AskOptionList } from "../ask-body/AskOptionList";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { AskCard } from "../inbox/AskCard";
 import { blockFragment } from "../refs/block-reference";
-import { type DocumentOwner, parseNodeReference, referenceHref, shortForm } from "../refs/routes";
+import { CopyRefButton } from "../refs/CopyRefButton";
+import {
+  type DocumentOwner,
+  itemRoute,
+  type PagedReferenceRoute,
+  parseNodeReference,
+  referenceHref,
+  shortForm,
+} from "../refs/routes";
 import { askTextSource } from "../refs/text-references";
 import {
   type AskBlockFacts,
@@ -54,14 +62,14 @@ export interface AskBlockCardProps {
 }
 
 /** The decision block's host for the one ask card every surface shares. It portals into the
- * node view's two slots (see `AskBlockView`): the header names the block type and urgency; the
- * footer is the Inbox's `AskCard` — who asked and when, the exchange, and the composer or the
- * recorded outcome — once the server has indexed the block into an ask row and the surface is
- * live. Until then, and on a read-only surface (closed issue, version view), the block reads its
- * own attributes: the options with the chosen ones ticked and the note, and the header names who
- * answered. The one exception is `rowResolution`: there a block whose attribute and ask row are
- * both resolved shows the row's resolution record (its badge and who resolved it), with no
- * composer. A block copied from another document's ask has no ask of its own: it shows its
+ * node view's two slots (see `AskBlockView`): the header names the block type and urgency, lets
+ * the reader copy the live ask's reference, and holds the card's byline before the question.
+ * The footer draws the exchange and composer or record once the server indexes the block into
+ * an ask row and the surface is live. Until then, and on a read-only surface (closed issue,
+ * version view), the block reads its own attributes: the options with the chosen ones ticked
+ * and the note, and the header names who answered. The `rowResolution` exception shows an ask's
+ * resolution record (its badge and who resolved it) when the block and its ask row are resolved,
+ * with no composer. A block copied from another document's ask has no ask of its own: it shows its
  * source's state, and the header links to the document where that ask is answered. Under all of
  * that, a block standing in a body a reader reads (`inBody`) draws one line: the question is
  * text, and it must be opened as an ask before anyone can answer it. The question itself is the
@@ -79,6 +87,7 @@ export const AskBlockCard = memo(function AskBlockCard({
   served,
 }: AskBlockCardProps): ReactNode {
   const facts = askBlockFacts(host.node, served);
+  const [bylineIn, setBylineIn] = useState<HTMLElement | null>(null);
   // The frame's state stamp (`data-dispatch-ask-state`) is what the document's styles read to keep
   // the source option list folded under the caret once the decision is no longer open. The node
   // view stamps the block's own `state` at every redraw of the shell (`applyAskBlockShell`), and
@@ -95,9 +104,10 @@ export const AskBlockCard = memo(function AskBlockCard({
     !malformed && rowResolution && facts.state === "resolved" && ask?.state === "resolved"
       ? ask
       : undefined;
-  // Whether the footer shows a card naming who asked and how it ended, so the header does not:
-  // that card draws its own header, which carries the provenance and the reference.
+  // The live card supplies its own byline; the block header keeps state and copy without
+  // repeating the provenance. A read-only resolution card still draws its own record.
   const carded = hosted || resolvedRow !== undefined;
+  const reference = hosted ? itemRoute("ask", ask, owner) : undefined;
   return (
     <>
       {createPortal(
@@ -106,11 +116,14 @@ export const AskBlockCard = memo(function AskBlockCard({
             ask={ask}
             block={{ malformed, state: facts.state, urgency: facts.urgency }}
             carded={carded}
+            framed={hosted}
             leading={<strong className={textPrimaryOnSurface}>Decision</strong>}
             owner={owner}
             place="block"
+            showCopy={!hosted}
             trailing={
               <>
+                {reference === undefined ? null : <BlockAskCopy route={reference} />}
                 {!carded && answered ? (
                   // From 36rem of header it follows the header's first line where it fits and
                   // takes the next row where it does not; below 36rem it is a row of its own,
@@ -140,6 +153,7 @@ export const AskBlockCard = memo(function AskBlockCard({
               </>
             }
           />
+          {hosted ? <div data-ask-block-byline="" ref={setBylineIn} /> : null}
           {malformed ? (
             <p className={`mb-2 text-sm font-medium ${dangerText}`}>{facts.malformedReason}</p>
           ) : null}
@@ -157,6 +171,7 @@ export const AskBlockCard = memo(function AskBlockCard({
           ) : hosted ? (
             <AskCard
               ask={ask}
+              bylineIn={bylineIn}
               frame="block"
               markRead
               onAnswered={onAnswered}
@@ -187,6 +202,25 @@ export const AskBlockCard = memo(function AskBlockCard({
     </>
   );
 });
+
+function BlockAskCopy({ route }: { route: PagedReferenceRoute }): ReactNode {
+  const [failureIn, setFailureIn] = useState<HTMLDivElement | null>(null);
+  return (
+    <>
+      <CopyRefButton
+        className="@max-ask-block-line:self-start"
+        copiedMark
+        failureIn={failureIn}
+        route={route}
+      />
+      <div
+        className="order-last basis-full text-xs whitespace-normal [overflow-wrap:anywhere] empty:hidden"
+        data-ask-copy-failure=""
+        ref={setFailureIn}
+      />
+    </>
+  );
+}
 
 /** The read-only card a body shows, for a decision block in a text body (a comment, ask or
  *  message): what the app provides as `TextAskCard`, so `useRenderedMarkdown` mounts it into

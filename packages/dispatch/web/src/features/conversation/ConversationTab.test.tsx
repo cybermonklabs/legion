@@ -70,7 +70,7 @@ import { thePageLeftItThere } from "../doc/readers-place";
 import * as askCard from "../inbox/AskCard";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
-import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
+import { DESKTOP_WIDTH, issue, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import * as postBody from "../refs/PostBody";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -3500,15 +3500,7 @@ const NO_ARTIFACTS: ReadonlyMap<string, Artifact> = new Map();
  *  (`IssuePage`), so a write into that read reaches the tab as it does on the page. */
 function ConversationUnderReadStates(): ReactNode {
   const state = useQuery(userStateQuery()).data;
-  return (
-    <ConversationTab
-      issueArtifacts={NO_ARTIFACTS}
-      isClosed={false}
-      issueKey="CORE-1"
-      state={state}
-      visible
-    />
-  );
+  return <ConversationTab issueArtifacts={NO_ARTIFACTS} issue={issue} state={state} visible />;
 }
 
 // A read of the viewer's issue states that was out when the read mark answered was answered from

@@ -9,7 +9,7 @@ import { MemoryRouter } from "react-router-dom";
 import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import type { Agent, IssueCollaboratorAgent, IssueCollaborators } from "../../api/types";
-import { collaboratorSections } from "../issue/CollaboratorsTab";
+import { collaboratorSections } from "../issue/collaborator-sections";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { IssueCollaboratorList } from "./IssueCollaboratorList";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, STATE_LINES } from "./page-words";

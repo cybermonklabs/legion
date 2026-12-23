@@ -6,8 +6,8 @@
  *
  * Three checks of dispatch://INFRA-8121/artifact/verification-md are rows here:
  *
- * - c-done-items: the rows titled `done items at <width>`, at 1440x900, 1280x900 (the reading
- *   column's width, `READING_PANE_QUERY`), 768x1024 and, in `iphone`, 390x844.
+ * - c-done-items: the rows titled `done items at <width>`, at 1440x900, 1024x900 (the split
+ *   width, `SPLIT_WIDTH`), 768x1024 (the phone layout) and, in `iphone`, 390x844.
  * - c-done-members: the rows titled `done members at <width>`, at 1440x900 and 390x844.
  * - c-nothing-lost: the census row, at 1440x900.
  *
@@ -33,7 +33,7 @@ import {
   seedDoneMembers,
 } from "./done-seed";
 import { frameAndTask } from "./focus";
-import { drawer, peekTrigger } from "./inbox-drawer";
+import { drawer, openDrawerRow, peekTrigger } from "./inbox-drawer";
 import {
   closeAssigneeFilter,
   hidePhoneOptions,
@@ -45,11 +45,12 @@ import {
 } from "./inbox-filter";
 import {
   backToList,
+  cardHead,
   centreRow,
-  headControls,
   inboxList,
   inboxPane,
   listScrollTop,
+  openCardHeadMore,
   paneScroller,
   readingView,
   selectRow,
@@ -57,7 +58,7 @@ import {
 import { replyRowId } from "./inbox-threads";
 import { drawnIds, openField } from "./inbox-view";
 import { loadedDoneIds, showLoadedRow } from "./inbox-window";
-import { hasReadingPane, isPhone } from "./reading-pane";
+import { hasReadingPane, isPhone, SPLIT_WIDTH } from "./reading-pane";
 import { settledState, settledValue } from "./settled";
 import {
   type Browser,
@@ -77,8 +78,8 @@ interface Size {
 }
 
 const WIDE: Size = { height: 900, width: 1440 };
-/** The reading column's own width, `READING_PANE_QUERY` (80rem). */
-const SPLIT: Size = { height: 900, width: 1280 };
+/** The split width, from which the Inbox draws its reading column (`SPLIT_WIDTH`). */
+const SPLIT: Size = { height: 900, width: SPLIT_WIDTH };
 const TABLET: Size = { height: 1024, width: 768 };
 /** A phone's whole screen: `iphone`'s own page is the 664 px a browser's bars leave of it. */
 const PHONE: Size = { height: 844, width: 390 };
@@ -130,17 +131,18 @@ const actLineOf = (item: Locator) => item.locator("[data-done-act-line]");
 /** The time a row's head draws: for an answered ask, the reader's newest act on it. */
 const actedOf = (item: Locator) => item.locator("[data-inbox-row-head] > time");
 
-/** The card an answered ask opens in the reading column, or in the reading view below 1280 px. */
+/** The card an answered ask opens in the reading column, or in the reading view below the split
+ *  width. */
 function answerCard(page: Page, askId: string): Locator {
   return inboxPane(page).locator(`[data-answer-card="${askId}"]`);
 }
 
-/** The Done control where the Inbox's head draws it: at the end of the header line from 768 px,
- *  and on a phone first in the panel Inbox options opens. */
+/** The Done control where the Inbox's head draws it: in the page's one-row head from the split
+ *  width, and in the phone layout first in the panel Inbox options opens. */
 function doneControl(page: Page): Locator {
   return isPhone(page)
     ? page.getByRole("dialog", { name: "Inbox options" }).locator("[data-done-control]")
-    : page.locator("[data-inbox-header-line] [data-done-control]");
+    : page.locator("[data-inbox-head] [data-done-control]");
 }
 
 /** Presses the Done control in the Inbox's head, and holds that the page then shows `shows`. */
@@ -161,7 +163,7 @@ async function pressDone(page: Page, at: string, shows: "done" | "inbox"): Promi
   await hidePhoneOptions(page);
 }
 
-/** Below 1280 px, takes the reader from an open reading view back to the list; on a phone the
+/** Below the split width, takes the reader from an open reading view back to the list; the
  *  view's strip slides away while the item is scrolled down, so it is brought back first. */
 async function leaveReadingView(page: Page): Promise<void> {
   if (hasReadingPane(page)) return;
@@ -183,8 +185,8 @@ async function leaveReadingView(page: Page): Promise<void> {
   await backToList(page);
 }
 
-/** Puts the row in the reader's hand, the row Done's keys act on: from 1280 px the row the
- *  column shows, which a pick selects; below that the focused row. */
+/** Puts the row in the reader's hand, the row Done's keys act on: from the split width the row
+ *  the column shows, which a pick selects; below it the focused row. */
 async function takeInHand(page: Page, id: string): Promise<void> {
   if (hasReadingPane(page)) {
     await selectRow(page, id);
@@ -815,7 +817,7 @@ test("done items at 1440x900", async ({ browser }) => {
 });
 
 // SLOW(>=2s): c-done-items at one width; `doneItems` says what it costs.
-test("done items at 1280x900, the reading column's width", async ({ browser }) => {
+test("done items at 1024x900, the split width", async ({ browser }) => {
   await doneItems(browser, SPLIT);
 });
 
@@ -927,12 +929,6 @@ async function expectBackInInbox(threadId: string): Promise<void> {
     .toBe(true);
 }
 
-/** Where the open row's head stands: in the reading pane or view, and on a phone under the
- *  reading view's More, which this opens (`headControls`). */
-function headOf(page: Page): Promise<Locator> {
-  return isPhone(page) ? headControls(page) : Promise.resolve(inboxPane(page));
-}
-
 /** The row the Inbox's keys act on, by its id: the focused row, else the row the reading column
  *  shows (`aria-current`); null when there is none. */
 function rowInHand(page: Page): Promise<string | null> {
@@ -946,8 +942,8 @@ function rowInHand(page: Page): Promise<string | null> {
   );
 }
 
-/** Presses the selection bar's Select all: in the bar from 768 px, under its More selection
- *  actions on a phone. */
+/** Presses the selection bar's Select all: in the bar from the split width, under its More
+ *  selection actions in the phone layout. */
 async function selectAll(page: Page): Promise<void> {
   const shown = page.getByRole("button", { exact: true, name: "Select all" });
   const folded = page.getByRole("button", { exact: true, name: "More selection actions" });
@@ -1101,10 +1097,10 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
             row(page, seed.oldest).count()
           );
           if (drawn > 0) break;
-          await inboxList(page).evaluate((box) => {
-            if (window.innerWidth >= 1280) box.scrollTop += box.clientHeight / 2;
+          await inboxList(page).evaluate((box, split) => {
+            if (window.innerWidth >= split) box.scrollTop += box.clientHeight / 2;
             else window.scrollBy(0, window.innerHeight / 2);
-          });
+          }, SPLIT_WIDTH);
           await frameAndTask(page);
         }
         await expect(row(page, seed.oldest)).toBeVisible();
@@ -1292,7 +1288,7 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
     {
       action: "a dismissed thread row's title, a link to the thread",
       id: "K7",
-      main: "features/inbox/Inbox.tsx:755-761 (ThreadTitle; below 1280 px it opens the row)",
+      main: "features/inbox/Inbox.tsx:755-761 (ThreadTitle; below the split width it opens the row)",
       reach: async () => {
         await done();
         const { id, threadId } = thread(0);
@@ -1321,7 +1317,9 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
       reach: async () => {
         await done();
         await selectRow(page, thread(0).id);
-        await (await headOf(page)).getByRole("link", { exact: true, name: "Open page" }).click();
+        await (await openCardHeadMore(page))
+          .getByRole("menuitem", { exact: true, name: "Open page" })
+          .click();
         await expect.poll(() => new URL(page.url()).pathname).toMatch(/^\/issues\/CEN-/u);
       },
     },
@@ -1334,7 +1332,7 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
         const { id, threadId } = thread(0);
         await selectRow(page, id);
         await page.evaluate(() => navigator.clipboard.writeText(""));
-        await (await headOf(page)).locator("[data-copy-ref] button").first().click();
+        await (await openCardHeadMore(page)).locator("[data-copy-ref] button").first().click();
         await expect
           .poll(() => page.evaluate(() => navigator.clipboard.readText()))
           .toContain(threadId);
@@ -1350,7 +1348,10 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
         const ref = (rows ?? []).find((answer) => answer.ask_id === seed.opened)?.ref;
         if (ref === undefined) throw new Error("the answers read names no page of the opened ask");
         await selectRow(page, seed.opened);
-        const open = (await headOf(page)).getByRole("link", { exact: true, name: "Open page" });
+        const open = (await openCardHeadMore(page)).getByRole("menuitem", {
+          exact: true,
+          name: "Open page",
+        });
         await expect(open).toBeVisible();
         await open.click();
         await expect
@@ -1507,7 +1508,7 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
         await done();
         const { id, threadId } = thread(2);
         await selectRow(page, id);
-        await (await headOf(page)).locator(`[data-inbox-dismiss="${id}"]`).click();
+        await cardHead(page).locator(`[data-inbox-dismiss="${id}"]`).click();
         await expectBackInInbox(threadId);
       },
     },
@@ -1552,7 +1553,7 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
       reach: async () => {
         await openDrawer();
         const { id, threadId } = thread(0);
-        const card = drawer(page).locator(`[data-inbox-row="${id}"]`);
+        const card = await openDrawerRow(page, id);
         const read = page.waitForResponse(
           (response) =>
             response.request().method() === "PUT" &&
@@ -1570,7 +1571,8 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
       reach: async () => {
         await openDrawer();
         const { id, threadId } = thread(5);
-        await drawer(page).locator(`[data-inbox-row="${id}"] [data-inbox-dismiss="${id}"]`).click();
+        const card = await openDrawerRow(page, id);
+        await card.locator(`[data-inbox-dismiss="${id}"]`).click();
         await expectBackInInbox(threadId);
       },
     },
@@ -1580,7 +1582,7 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
       main: "features/inbox/ThreadRowCard.tsx:81-95",
       reach: async () => {
         await openDrawer();
-        const card = drawer(page).locator(`[data-inbox-row="${threadAskRow}"]`);
+        const card = await openDrawerRow(page, threadAskRow);
         await expect(card.getByRole("link", { exact: true, name: "Open" })).toHaveAttribute(
           "href",
           /\S/
