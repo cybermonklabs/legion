@@ -682,6 +682,29 @@ export async function expectPhoneInboxBar(page: Page, scene: PhoneBarScene): Pro
   const row = controlRow(page);
   await expect(bar).toBeVisible();
   expectControlSizes((await readBar(row, true)).controls, where, true);
+  const firstRow = rows.first();
+  const checkbox = firstRow.locator('[data-row-part="selection"]').getByRole("checkbox");
+  const face = await checkbox.boundingBox();
+  const writer = await firstRow.locator('[data-row-part="writer"]').boundingBox();
+  if (face === null || writer === null) {
+    throw new Error(`${where}: missing row checkbox or writer`);
+  }
+  expect(face.x + face.width, `${where}: checkbox face covers the writer`).toBeLessThanOrEqual(
+    writer.x
+  );
+  const touchTarget = await checkbox.evaluate((button) => {
+    const face = button.getBoundingClientRect();
+    const hit = document.elementFromPoint(face.x + face.width / 2, face.bottom + 3);
+    const extension = getComputedStyle(button, "::before");
+    return {
+      height: Number.parseFloat(extension.height),
+      width: Number.parseFloat(extension.width),
+      hit: hit === button,
+    };
+  });
+  expect(touchTarget.height, `${where}: row checkbox touch height`).toBeGreaterThanOrEqual(44);
+  expect(touchTarget.width, `${where}: row checkbox touch width`).toBeGreaterThanOrEqual(44);
+  expect(touchTarget.hit, `${where}: row checkbox touch area ends at its face`).toBe(true);
   const buttons = bar.getByRole("button");
   const names = ["Open navigation", "Inbox search", "Inbox options", "New message"] as const;
   await expect(buttons).toHaveCount(names.length);
