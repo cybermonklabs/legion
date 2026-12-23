@@ -33,10 +33,13 @@ type Launcher interface {
 // Host is what a launch's command names of the daemon's host: its state directory, the `legion`
 // binary every pane runs, and the mode and group every file and directory a pane reads is
 // written with, which is the zero Modes where the deployment names no pane user
-// (paneuser.ModesFor).
+// (paneuser.ModesFor). Session is the Oh My Pi session a fresh launch starts under
+// (`--session-id`), which the runtime chose to register at the secrets broker before the pane
+// opens (newPaneIdentity); "" lets Oh My Pi choose its own, and the Claude Code launch reads none.
 type Host struct {
 	StateDir, Legion string
 	Modes            paneuser.Modes
+	Session          string
 }
 
 // NewOmpLauncher is Oh My Pi's launch: the configured omp_launch_prefix and the invocation boot
@@ -50,17 +53,18 @@ type ompLauncher struct {
 	invocation string
 }
 
-// Launch is innerCommand on promptFile. An Oh My Pi pane carries one pair of its own, and only when
+// Launch is innerCommand on promptFile, under host's Session where it names one. An Oh My Pi pane
+// carries one pair of its own, and only when
 // it resumes a recorded session: runtime.SessionExclusiveVariable set to 1, so a resume of a
 // session another live process still holds ends the pane's Oh My Pi rather than moving it onto a
 // session id the daemon never recorded. The pair comes after the operator's pane variables, which
 // may not name it (runtime.PaneVariableRefusal). A fresh launch carries no pairs.
-func (l ompLauncher) Launch(spec runtime.SpawnSpec, _ Host, promptFile string) (string, []string, error) {
+func (l ompLauncher) Launch(spec runtime.SpawnSpec, host Host, promptFile string) (string, []string, error) {
 	var pairs []string
 	if spec.ResumeSessionFile != "" {
 		pairs = []string{"-e", runtime.SessionExclusiveVariable + "=" + runtime.SessionExclusiveValue}
 	}
-	return innerCommand(l.prefix, l.invocation, spec, promptFile), pairs, nil
+	return innerCommand(l.prefix, l.invocation, spec, host.Session, promptFile), pairs, nil
 }
 
 // Marker is "omp", which the invocation in an Oh My Pi pane's command line names.

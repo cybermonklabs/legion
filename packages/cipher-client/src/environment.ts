@@ -19,6 +19,7 @@ import {
 } from "./github-actions-identity";
 import { MACHINE_AUDIENCE_VAR } from "./machine-audience";
 import { METADATA_HOST_VAR, metadataIdentity } from "./metadata-identity";
+import { paneIdentity } from "./pane-identity";
 import { personIdentity } from "./person-identity";
 import { poolIdentity } from "./pool-identity";
 import { projectedToken } from "./projected-token";
@@ -99,6 +100,13 @@ export const IDENTITY_GITHUB_ACTIONS = "github-actions";
  *  makes: a machine with no platform identity of its own, such as a person's laptop. Only this
  *  client trades one; the Go client's `MachineIdentity` knows no such kind. */
 export const IDENTITY_DEVICE_LOGIN = "device-login";
+/** A tmux pane's registration: the daemon registered the pane's session and the key in its
+ *  {@link KEY_DIR_VAR} directory at the broker, and the pane, which holds no machine token, trades
+ *  only the registrar's subject that {@link PANE_REGISTRAR_VAR} names (`pane-identity.ts`). */
+export const IDENTITY_PANE = "pane";
+/** The registrar's machine subject a pane trades under, exactly as the broker answered it at the
+ *  pane's registration (its `machine`). */
+export const PANE_REGISTRAR_VAR = "AGENT_SECRETS_PANE_REGISTRAR";
 
 /**
  * The variables this package reads, by name: this module's, `metadata-identity.ts`'s
@@ -120,6 +128,7 @@ export const BROKER_VARIABLES = [
   TOKEN_FILE_VAR,
   MACHINE_TOKEN_FILE_VAR,
   KEY_DIR_VAR,
+  PANE_REGISTRAR_VAR,
   ENROLL_WAIT_VAR,
   MACHINE_AUDIENCE_VAR,
   // metadata-identity.ts reads it from the process's own environment to pick the metadata server.
@@ -205,10 +214,12 @@ export function machineIdentity(env: BrokerEnvironment): TokenSource | undefined
       const brokerUrl = required(env, BROKER_URL_VAR, kind);
       return new DeviceLoginIdentity({ path: deviceLoginFile(env), brokerUrl });
     }
+    case IDENTITY_PANE:
+      return paneIdentity(required(env, PANE_REGISTRAR_VAR, kind), PANE_REGISTRAR_VAR);
     default:
       // Its value is not quoted: a secret pasted into the wrong variable would be printed.
       throw new Error(
-        `${IDENTITY_VAR} names no identity this machine can prove; it takes ${IDENTITY_KUBERNETES}, ${IDENTITY_METADATA}, ${IDENTITY_POOL}, ${IDENTITY_GITHUB_ACTIONS} or ${IDENTITY_DEVICE_LOGIN}`
+        `${IDENTITY_VAR} names no identity this machine can prove; it takes ${IDENTITY_KUBERNETES}, ${IDENTITY_METADATA}, ${IDENTITY_POOL}, ${IDENTITY_GITHUB_ACTIONS}, ${IDENTITY_DEVICE_LOGIN} or ${IDENTITY_PANE}`
       );
   }
 }
@@ -318,7 +329,12 @@ export async function tokenFileClient(
 async function machineKey(env: BrokerEnvironment): Promise<DpopKey> {
   const dir = value(env, KEY_DIR_VAR);
   const identity = value(env, IDENTITY_VAR);
-  if (dir === "" || (identity !== IDENTITY_KUBERNETES && identity !== IDENTITY_METADATA)) {
+  if (
+    dir === "" ||
+    (identity !== IDENTITY_KUBERNETES &&
+      identity !== IDENTITY_METADATA &&
+      identity !== IDENTITY_PANE)
+  ) {
     return await newDpopKey();
   }
   const pem =

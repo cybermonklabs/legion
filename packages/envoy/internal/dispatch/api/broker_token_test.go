@@ -359,6 +359,7 @@ func stubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options 
 			ServesReadOnly:    true,
 			ServesResults:     true,
 			ServesApproveOnly: true,
+			ServesLegionRuntime: true,
 			// The rig's tests read what the broker answers, not the five-second introspection
 			// bound, and a runner busy enough to stall the whole test binary holds the stub's
 			// answer past it.

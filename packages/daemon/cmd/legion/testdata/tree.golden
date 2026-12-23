@@ -25,6 +25,7 @@ legion controller start	--config string	--daemon-url string
 legion engine
 legion engine events	--after int64	--config string	--project string
 legion engine snapshot	--config string	--project string
+legion engine view	--config string	--issue string
 legion gh	hidden	words unread
 legion git	hidden	words unread
 legion git-credential	hidden	words unread
@@ -64,6 +65,8 @@ legion review-read
 legion review-read diff
 legion review-read file	--base bool
 legion review-read ls	--base bool
+legion runtime
+legion runtime resolve	--config string	--handle string
 legion sessions
 legion sessions import	--claims string	--dsn-file string	--tree string	--tree-volume string
 legion start	--config string

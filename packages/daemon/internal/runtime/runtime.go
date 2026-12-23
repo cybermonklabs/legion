@@ -1420,6 +1420,19 @@ func RegistrationDeadline(boot time.Duration, intervals int, grace time.Duration
 	return boot*time.Duration(intervals) + grace
 }
 
+// EngineLaunch identifies the reserved process independently of its launch reply.
+type EngineLaunch struct {
+	Claim                claim.Token
+	Generation           uint64
+	AttemptID, SessionID string
+}
+
+// EngineLaunchFinder reports whether a live process already belongs to this launch.
+// An unreadable process listing is an error, not proof that the launch never happened.
+type EngineLaunchFinder interface {
+	FindEngineLaunch(context.Context, EngineLaunch) (Locator, bool, error)
+}
+
 // Known is one claim as a runtime is told of it — each entry of the orphan sweep's known set, and
 // the claim Release ends: the claim, and its process when one runs.
 type Known struct {
@@ -1531,6 +1544,7 @@ func (k Known) Validate() error {
 // spec it hands a runtime. The Sandbox runtime takes it from the spec and reads it nowhere else: it
 // refuses a spec that carries none. Other runtimes do not read it.
 type SpawnSpec struct {
+	Session           SessionStart
 	Claim             claim.Token
 	Project           string
 	Tree              string
@@ -1774,6 +1788,7 @@ const (
 type PromptParts struct {
 	RolePromptPaths            []string
 	RepositoryRole             string
+	Work                       string
 	Addressing                 string
 	PlanGuidancePath           string
 	DeploymentInstructionsPath string

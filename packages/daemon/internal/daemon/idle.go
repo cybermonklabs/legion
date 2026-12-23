@@ -360,6 +360,15 @@ func (w *workflowRuntime) releaseIdlePods(ctx context.Context) {
 // view, and merged into each view a decision is handed, so a pod such a stop covers is read whole
 // before its release (idleReleaseRows), as one a store's row names is.
 func (w *workflowRuntime) releaseIdlePod(ctx context.Context, issue string) {
+	if w.pool != nil {
+		owns, err := record.EngineOwnsIssue(ctx, w.pool, issue)
+		if err != nil || owns {
+			if err != nil {
+				w.log.Warn("could not determine issue workflow mode for idle release", "issue", issue, "error", err)
+			}
+			return
+		}
+	}
 	now := w.clockNow().UTC()
 	image := w.idleRuntime.IssuePodImage(issue)
 	repositoryDrifted := image != runtime.PodImageUnread && w.idleRepositoryDrifted != nil && w.idleRepositoryDrifted(ctx, issue)

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  cipher-client's `AGENT_SECRETS_MACHINE_IDENTITY` takes `pane`, the identity of a Legion tmux pane under `dispatch_token_broker`, which holds no machine token. The client presents `AGENT_SECRETS_PANE_REGISTRAR`, the machine the broker answered at the pane's registration, as the subject under the type `urn:envoy:params:oauth:token-type:pane-session`, with the caller's session and a DPoP proof of the `key.pem` in `AGENT_SECRETS_KEY_DIR`; a missing `key.pem` fails the call naming the variable, as in a pod. The broker admits the trade only for the session and the key the pane's daemon registered. `pane` without `AGENT_SECRETS_PANE_REGISTRAR` is refused naming it, and `BROKER_VARIABLES` lists the variable. The Go tools refuse `pane` as a kind they do not take.
+time: 2026-12-22T17:25:39Z
+custom:
+  Issue: INFRA-3570

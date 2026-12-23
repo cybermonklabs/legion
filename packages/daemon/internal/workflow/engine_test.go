@@ -95,6 +95,29 @@ func TestGateRegistrationWithDesignGateOffStartsPlanningAndSeedsApprovalRead(t *
 	assertOutboxKinds(t, pool, []string{"design_gates_publish", "gate_seed", "notice", "issue_branch", "plan_record", "notice", "supervise"})
 }
 
+func TestA2DesignGateRegistrationHasNoLegacyEffect(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		_, err := record.PutEngineIssue(t.Context(), tx, record.EngineIssue{
+			IssueKey: root.Key, Project: "LEGION", Status: "in_progress", Mode: "a2",
+			ModeEpoch: 1, RunEpoch: 1, Revision: 4, AppliedEventSeq: 4,
+		})
+		return err
+	})
+	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", "a2-gate-registration", intake.GateRegistered{
+		Issue: root.Key, ArtifactID: "a2-artifact", Version: 4,
+	}, engine, admissionStub{}); err != nil {
+		t.Fatal(err)
+	}
+	var rows int
+	if err := pool.QueryRow(t.Context(), "select count(*) from design_gates where issue = $1", root.Key).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("the A1 design gate recorded %d rows for an A2 issue (error %v)", rows, err)
+	}
+}
+
 // A child entering an open gate is recorded by its own fact and starts planning when the waiting
 // line reaches it, its own architect's start and then its planner's queued behind the row
 // creating the child's branch, which each start waits for, and the in_progress of the phase it

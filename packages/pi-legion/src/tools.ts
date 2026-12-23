@@ -37,6 +37,7 @@ import {
 } from "@legion/pi-shared/daemon-client";
 import {
   type ClaimCapability,
+  createWorkReporter,
   executePhaseOp,
   isPhaseOp,
   legionToolDescription,
@@ -45,7 +46,10 @@ import {
   type PhaseOpRuntime,
   phaseOpParameters,
   pluginBuildOf,
+  REPORT_WORK_DESCRIPTION,
   readBuild,
+  reportWorkParameters,
+  typedWaitParameters,
   unknownFieldsRefusal,
 } from "@legion/pi-shared/legion-phase-ops";
 import type { PiApi, RegisteredTool, SessionContext, ToolResult } from "@legion/pi-shared/pi-types";
@@ -1055,7 +1059,13 @@ export function createLegionTool(deps: {
     dispatch,
     restartClock,
   } = deps;
-  return {
+  const env = deps.env ?? process.env;
+  const { LEGION_ISSUE_MODE: mode, LEGION_ROLE: role } = env;
+  const a2 = mode === "a2" && role !== "controller";
+  const architectOps = ["declare_wait", "read_build"] as const;
+  const workerOps = ["report", ...architectOps] as const;
+  const reportWork = createWorkReporter();
+  const tool: RegisteredTool = {
     name: "legion",
     label: "legion",
     // The shared sentence on read_record, since its name does not say that it reads the caller's
@@ -1513,10 +1523,21 @@ export function createLegionTool(deps: {
       try {
         const active = session(context);
         const operation = requiredString(parameters, "legion", "op");
-        if (!OPERATIONS[active.kind].includes(operation)) {
+        const allowed: readonly string[] =
+          !a2 || active.kind === "controller"
+            ? OPERATIONS[active.kind]
+            : active.kind === "architect"
+              ? architectOps
+              : workerOps;
+        if (!allowed.includes(operation)) {
           throw new Error(
             `${operation} is not available to ${active.kind === "architect" ? "an" : "a"} ${active.kind} session`
           );
+        }
+        if (active.kind === "phase-worker" && operation === "report") {
+          const client = await dispatch();
+          if (client === undefined) throw new Error("This session has no Dispatch connection");
+          return jsonSuccess(await reportWork(client, active.issue, env, parameters));
         }
         if (active.kind !== "controller" && isPhaseOp(operation)) {
           const answer = await executePhaseOp(
@@ -1530,7 +1551,9 @@ export function createLegionTool(deps: {
               onWaitDeclared: (id) => deps.onWaitDeclared?.(context, id),
               ...(deps.env === undefined ? {} : { env: deps.env }),
             },
-            parameters
+            a2 && operation === "declare_wait" && parameters.ends_on === undefined
+              ? { ...parameters, ends_on: [] }
+              : parameters
           );
           // `ready_for_update` answers the pod's update message, and the worker then waits for its
           // process to be replaced rather than working, so the turn it ends after answering earns
@@ -1926,5 +1949,22 @@ export function createLegionTool(deps: {
         return toolFailure(error);
       }
     },
+  };
+  if (!a2) return tool;
+  const reporting = role !== "architect";
+  const z = pi.zod;
+  const phaseOp = phaseOpParameters(z);
+  return {
+    ...tool,
+    description:
+      (reporting ? `${REPORT_WORK_DESCRIPTION} ` : "") +
+      "Use declare_wait when you are waiting for work, or read_build to inspect the plugin and daemon builds.",
+    parameters: z.object({
+      op: z.enum(reporting ? workerOps : architectOps),
+      waiting_on: phaseOp.waiting_on,
+      wake_at: phaseOp.wake_at,
+      ...typedWaitParameters(z),
+      ...(reporting ? reportWorkParameters(z) : {}),
+    }),
   };
 }

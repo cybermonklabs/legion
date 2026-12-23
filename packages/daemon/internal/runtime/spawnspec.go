@@ -59,6 +59,27 @@ func GHConfigDir(stateDir string, token claim.Token) string {
 	return SecretFilePath(stateDir, string(token)+claim.GHDirSuffix)
 }
 
+// AgentSecretsDir is a tmux pane's own agent-secrets directory under dispatch_token_broker, its
+// AGENT_SECRETS_KEY_DIR: `<state_dir>/secrets/<claim>-agent_secrets`, holding the key.pem of the
+// key the pane's `dispatch` proves its trades at the secrets broker with, which each launch makes
+// afresh, and the record of the launch's registration of that key. It is named for its claim token
+// so the daemon prunes it with the claim's other secret files (ClaimOwns); its name holds a "_",
+// which no claim token holds, so it is never another claim's boot token file.
+func AgentSecretsDir(stateDir string, token claim.Token) string {
+	return SecretFilePath(stateDir, ClaimFile(token, agentSecretsDirName))
+}
+
+// agentSecretsDirName follows a claim's token and a "-" in the name of its AgentSecretsDir.
+const agentSecretsDirName = "agent_secrets"
+
+// IsClaimDir reports whether name, a directory of SecretsDir, is named as a claim's directory is:
+// its gh directory (GHConfigDir) or its agent-secrets directory (AgentSecretsDir). Every other
+// directory there is the daemon's own, such as the provider-env directory, and outlives every
+// claim.
+func IsClaimDir(name string) bool {
+	return strings.HasSuffix(name, claim.GHDirSuffix) || strings.HasSuffix(name, "-"+agentSecretsDirName)
+}
+
 // RolePromptFile follows a claim's token and a "-" in the name of the daemon's copy of the prompt of
 // the claim's role, where an owner's plan defines the role (internal/daemon's planRolePromptName).
 const RolePromptFile = "role-prompt.md"
@@ -85,7 +106,8 @@ var claimFiles = func() []string {
 
 // ClaimOwns reports whether name, an entry of SecretsDir that is a directory where dir is true, is
 // one a launch writes for the claim token: the token itself and token, "-" and a name of
-// claimFiles, each a file, and the claim's gh directory (GHConfigDir), a directory. A name is
+// claimFiles, each a file, and the claim's gh directory (GHConfigDir) and agent-secrets directory
+// (AgentSecretsDir), each a directory. A name is
 // matched whole, never by a prefix, since one claim's token can extend another's with a "-": a
 // role of an owner's plan can be named `reviewer-security` beside Legion's `reviewer`, a second
 // agent of a role is named `implementer-2`, and the project controller's token
@@ -98,7 +120,7 @@ func ClaimOwns(token claim.Token, name string, dir bool) bool {
 	case !ok:
 		return false
 	case dir:
-		return rest == claim.GHDirSuffix
+		return rest == claim.GHDirSuffix || rest == "-"+agentSecretsDirName
 	case rest == "":
 		return true
 	}
@@ -127,7 +149,7 @@ func ValidateSpawnSpec(spec SpawnSpec, runtimeOwned map[string]bool) error {
 	} else if err := validateClaimShape(spec, refuse); err != nil {
 		return err
 	}
-	if len(spec.Prompt.RolePromptPaths) == 0 {
+	if len(spec.Prompt.RolePromptPaths) == 0 && spec.Session.Mode != "a2" && spec.Session.RuntimeHandle == "" {
 		return refuse("no role prompt")
 	}
 	for _, instruction := range spec.Prompt.VariantInstructions {

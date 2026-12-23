@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Dispatch records work decisions, task outcomes and pull request bindings in one issue record. Retrying a decision with the same request ID and body returns its recorded answer without creating more work. A project's runtime resolves session handles to their launch brief, checkout and current report inputs.
+time: 2026-12-23T07:59:30Z
+custom:
+    Issue: INFRA-3570

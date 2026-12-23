@@ -79,10 +79,11 @@ func TestTheMetadataDocumentNamesTheBrokersOwnEndpoints(t *testing.T) {
 	if !slices.Contains(document.DPoPSigningAlgValuesSupported, "ES256") {
 		t.Errorf("dpop_signing_alg_values_supported = %v, want the algorithms a DPoP proof may be signed with, ES256 among them: every token this broker issues is bound to one", document.DPoPSigningAlgValuesSupported)
 	}
-	// Registered-session subjects use retained evidence, independently of external issuers.
+	// Registered-session subjects use retained evidence, and pane-session subjects a registration
+	// a daemon wrote, independently of external issuers.
 	wantSubjects := []string{
 		oauthwire.SubjectTokenTypeGitHub, oauthwire.SubjectTokenTypeKubernetes, oauthwire.SubjectTokenTypeAccessToken,
-		oauthwire.SubjectTokenTypeRegisteredSession,
+		oauthwire.SubjectTokenTypeRegisteredSession, oauthwire.SubjectTokenTypePaneSession,
 	}
 	slices.Sort(wantSubjects)
 	if !slices.Equal(document.SubjectTokenTypesSupported, wantSubjects) {

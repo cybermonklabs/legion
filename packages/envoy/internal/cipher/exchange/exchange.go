@@ -219,6 +219,7 @@ type Claims struct {
 	// sets it: a job entry, whose Project is empty, a read entry, a workflow, a machine, a
 	// person's sign-in and a dev box never do, whatever session they carry.
 	LegionStatus bool
+	LegionRuntime bool
 	// IssueCreate is true for the token of the one pod BROKER_EXCHANGE_ISSUE_CREATE_PODS names for
 	// its account, such as a project's controller pod among the project's issue pods: the token's
 	// signed pod name is that pod's, and the account's entry names one project and a person and
@@ -715,6 +716,9 @@ func ResolveSession(fixed, named, identity string) (string, error) {
 	}
 	if DaemonNamed(named) {
 		return "", fmt.Errorf("%w: %s named a session %s", ErrSessionInvalid, identity, DaemonSessionRule)
+	}
+	if strings.HasPrefix(named, oauthwire.LegionRuntimeSessionPrefix) {
+		return "", fmt.Errorf("%w: %s named a fixed runtime session", ErrSessionInvalid, identity)
 	}
 	return named, nil
 }

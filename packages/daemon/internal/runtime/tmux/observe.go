@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -97,7 +99,9 @@ func (r *Runtime) sweep(ctx context.Context, out chan<- runtime.Observation) boo
 //
 // A known claim with no locator holds no pane, so it protects nothing here. The located ones also
 // join the watch: they are the processes the daemon recorded before it restarted, and the sweep
-// reports on them from now on. Under runtime.tmux.take_over, a located claim whose locator the
+// reports on them from now on. Under dispatch_token_broker the runtime takes up each such pane's
+// registration at the secrets broker from the record its launch left (keepAdoptedPaneSessions).
+// Under runtime.tmux.take_over, a located claim whose locator the
 // runtime it takes over recorded (foreign: a Sandbox role process of a daemon that ran the project
 // under kubernetes before this one) names no pane, protects nothing and joins no watch: it becomes
 // displaced, and the next sweep reports it Gone and Displaced, so the claim relaunches here,
@@ -150,6 +154,9 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 		located, identity = r.reconcilePaneUsers(ctx, retained)
 	}
 	r.adoptExactly(located)
+	if r.paneBroker != nil {
+		r.keepAdoptedPaneSessions(located)
+	}
 	r.displaceExactly(foreigners)
 	knownWindows, knownPanes := map[string]bool{}, map[string]bool{}
 	for _, entry := range r.trackedProcesses() {
@@ -274,4 +281,75 @@ func unixSeconds(field string) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return time.Unix(seconds, 0), true
+}
+
+func engineLaunchMarker(launch runtime.EngineLaunch) (string, error) {
+	attempt, err := uuid.Parse(launch.AttemptID)
+	if err != nil {
+		return "", fmt.Errorf("invalid tmux launch attempt ID: %w", err)
+	}
+	session, err := uuid.Parse(launch.SessionID)
+	if err != nil {
+		return "", fmt.Errorf("invalid tmux launch session ID: %w", err)
+	}
+	return fmt.Sprintf(": legion-engine-%x-%s-%s-%d && ", string(launch.Claim), attempt, session, launch.Generation), nil
+}
+
+// FindEngineLaunch reads the command tmux recorded when it created the pane. Unlike a stamp
+// written after new-window returns, the command survives loss of the launch reply.
+func (r *Runtime) FindEngineLaunch(ctx context.Context, launch runtime.EngineLaunch) (runtime.Locator, bool, error) {
+	marker, err := engineLaunchMarker(launch)
+	if err != nil {
+		return runtime.Locator{}, false, err
+	}
+	r.launchMu.Lock()
+	defer r.launchMu.Unlock()
+	panes, err := r.run(ctx, utf8Argv(r.socket, "list-panes", "-a", "-F",
+		"#{pane_id}\t#{window_id}\t#{pane_pid}\t#{pane_dead}\t#{pane_start_command}"))
+	if err != nil {
+		return runtime.Locator{}, false, err
+	}
+	if panes.exitCode != 0 {
+		if targetAbsent(panes) {
+			return runtime.Locator{}, false, nil
+		}
+		return runtime.Locator{}, false, fmt.Errorf("read the panes for engine attempt %s%s", launch.AttemptID, exited(panes))
+	}
+	var found runtime.Locator
+	for _, line := range strings.Split(panes.stdout, "\n") {
+		fields := strings.SplitN(line, "\t", 5)
+		if len(fields) != 5 || fields[3] == "1" || !strings.Contains(fields[4], marker) {
+			continue
+		}
+		pid, err := strconv.Atoi(fields[2])
+		if err != nil || pid <= 0 || !paneID.MatchString(fields[0]) || !windowID.MatchString(fields[1]) {
+			return runtime.Locator{}, false, fmt.Errorf("tmux did not identify the live pane for engine attempt %s", launch.AttemptID)
+		}
+		ticks, alive, err := r.startTicks(pid)
+		if err != nil {
+			return runtime.Locator{}, false, err
+		}
+		if !alive {
+			continue
+		}
+		inc := incarnation{pid: pid, ticks: ticks}
+		verdict, err := r.verifyPane(ctx, fields[0], inc)
+		if err != nil {
+			return runtime.Locator{}, false, err
+		}
+		switch verdict.reason {
+		case reasonPaneGone, reasonPidMismatch, reasonStatUnreadable, reasonStartMismatch:
+			continue
+		case reasonVerified:
+		default:
+			return runtime.Locator{}, false, fmt.Errorf("tmux pane %s for engine attempt %s is not yet verifiable: %s",
+				fields[0], launch.AttemptID, describeVerdict(fields[0], inc, verdict))
+		}
+		if found.Tmux != nil {
+			return runtime.Locator{}, false, fmt.Errorf("multiple live panes claim engine attempt %s", launch.AttemptID)
+		}
+		found = runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: launch.Claim, Incarnation: inc.String(),
+			Tmux: &runtime.TmuxLocator{Pane: fields[0], Window: fields[1]}}
+	}
+	return found, found.Tmux != nil, nil
 }

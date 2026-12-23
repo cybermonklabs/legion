@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// Every deployment takes a wake time at most this far after the daemon's declaration stamp, the
-// bound inclusive. A wake time under a minute ahead is taken, and so is one at or before the
-// declaration: its timer is due at the declaration, so its time comes at once (waitDeclared).
-const MaxWaitAhead = 24 * time.Hour
-
 // StandingWait reads the declaration of the claim's current stored run. Session replacement,
 // task holds and run ends take effect immediately, before a reconciler records their cause.
 func StandingWait(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token) (record.Run, bool, error) {
@@ -60,7 +55,7 @@ func (e *Engine) waitDeclared(ctx context.Context, tx pgx.Tx, fact intake.WaitDe
 	if strings.TrimSpace(fact.WaitingOn) == "" {
 		return refused("WAIT_TEXT_REQUIRED", "waitingOn must say what you wait for")
 	}
-	if fact.WakeAt.Sub(fact.At) > MaxWaitAhead {
+	if fact.WakeAt.Sub(fact.At) > record.MaxWaitAhead {
 		return refused("WAIT_TOO_FAR", "wakeAt must be at most 24 hours after the declaration")
 	}
 	run, found, err := e.store.Run(ctx, tx, fact.Run)
