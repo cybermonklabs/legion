@@ -1,5 +1,5 @@
 import Engine.Proofs.R12b.EarlyAnswerHistory
-import Engine.Proofs.R12b.AdmissionCertificate
+import Engine.Proofs.R12b.AdmissionOriginal
 import Engine.Proofs.R12b.RootShutdown
 import Engine.Proofs.R12b.Quiet
 import Engine.Proofs.R12a2.CloseMail
@@ -34,7 +34,8 @@ private theorem noLiveWorker (id : Nat) (key : EscalationKey) :
   intro found
   by_cases same : id = 3
   · subst id; cases found
-  · change (put (fun _ : SessionId => none) 3
+  · change (put (put (fun _ : SessionId => none) 3
+      (some (⟨RootShutdown.key, .architect, .pending⟩ : Attempt))) 3
       (some (⟨RootShutdown.key, .architect, .running⟩ : Attempt)) id).map _ = some _ at found
     simp [put, same] at found
 
@@ -163,7 +164,8 @@ private theorem ended (faulty : Bool) (id : SessionId) (attempt : Attempt)
       cases faulty <;> exact found
     rw [← Option.some.inj shape]
   · cases faulty <;>
-      change (put (fun _ : SessionId => (none : Option Attempt)) 3
+      change (put (put (fun _ : SessionId => none) 3
+        (some (⟨RootShutdown.key, .architect, .pending⟩ : Attempt))) 3
         (some (⟨RootShutdown.key, .architect, .running⟩ : Attempt)) id).map _ = some attempt at found
     all_goals simp [put, same] at found
 

@@ -2,7 +2,7 @@ import Engine.Proofs.R12b.ReplayHistory
 import Engine.Proofs.R12b.Quiet
 import Engine.Proofs.R12b.RootShutdown
 import Engine.Proofs.R12a2.CloseMail
-import Engine.Proofs.R12b.AdmissionCertificate
+import Engine.Proofs.R12b.AdmissionOriginal
 
 namespace Engine.V7.Proofs.R12b.UncommittedGrant
 
@@ -397,7 +397,8 @@ private theorem tickOriginal (merge : OpaqueMerge.State) :
       (completedGrant merge false) := by
   apply settledClockStep (ReplayTrace.configuredArchitect merge) 0 rfl rfl rfl rfl
   intro id child found
-  change put (fun _ : SessionId => none) 3 (some (⟨key, .architect, .running⟩ : Attempt)) id = _ at found
+  change put (put (fun _ : SessionId => none) 3 (some attempt)) 3
+    (some (⟨key, .architect, .running⟩ : Attempt)) id = _ at found
   by_cases same : id = 3
   · subst id; cases found
   · simp [put, same] at found
@@ -543,7 +544,7 @@ private theorem endedAtCut (merge : OpaqueMerge.State) (faulty : Bool) (id : Ses
     have exactAttempt : some (⟨key, .architect, .ended⟩ : Attempt) = some a := by cases faulty <;> exact found
     rw [← Option.some.inj exactAttempt]
   · cases faulty <;>
-      change (put (fun _ : SessionId => (none : Option Attempt)) 3
+      change (put (put (fun _ : SessionId => none) 3 (some attempt)) 3
         (some (⟨key, .architect, .running⟩ : Attempt)) id).map _ = some a at found
     all_goals simp [put, same] at found
 

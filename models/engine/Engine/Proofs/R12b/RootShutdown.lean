@@ -107,7 +107,7 @@ theorem commitStop {rules s} (ctx : Context rules s) :
     .stop _ key (.person 0) 0 3 working found rfl (Or.inl rfl) rfl rfl (fun _ h => by cases h)
   have actual : TimedFleet.Step a.fleet .dispatch answer f :=
     .base a.fleet .dispatch (.terminal (.answer 4)) f.fleet
-      (.terminal a.fleet.fleet .dispatch (.answer 4) f.fleet
+      (.terminal a.fleet.fleet .dispatch (.answer 4) _
         (.accept a.fleet.fleet.terminal 4 request (world (stopped s)) pending fresh accepted) trivial)
       trivial trivial
   have limits : a.native.limits = some {} := ctx.limits
@@ -156,7 +156,7 @@ theorem releasesObsoleteSlot {rules s} (ctx : Context rules s) (held : res ∈ (
   have obsolete : parked.key 0 ≠ key := by decide
   have actual : TimedFleet.Step old.fleet .daemon release next :=
     .base old.fleet .daemon (.admission (.release 3)) next.fleet
-      (.admission old.fleet.fleet .daemon (.release 3) next.fleet
+      (.admission old.fleet.fleet .daemon (.release 3) _
         (.release old.fleet.fleet.admission res held (Or.inr ⟨parked, stopped, Or.inl obsolete⟩)) trivial trivial)
       trivial trivial
   have config : old.native.limits = some {} := ctx.limits

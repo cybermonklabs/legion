@@ -1,5 +1,5 @@
 import Engine.Proofs.R12b.BlockerFork
-import Engine.Proofs.R12b.AdmissionCertificate
+import Engine.Proofs.R12b.AdmissionOriginal
 import Engine.Proofs.R12a2.CloseMail
 
 namespace Engine.V7.Proofs.R12b.RankVerdict
@@ -563,14 +563,14 @@ theorem rankCutQuiet (faulty : Bool) : Settled.CutQuiet (settled faulty) receive
     noFailure := ?_, noWorkerDue := ?_, noSavedReady := ?_, outcomeRecorded := ?_, recordPublished := ?_,
     ledgerActive := fun i => (ledger i).1, ledgerRunning := fun i => (ledger i).2,
     grantAnswered := grantAnswered faulty, terminalAnswered := ?_, mailReceived := mailComplete faulty,
-    notOffered := ?_, notExpired := ?_ }
+    notOffered := CloseMail.receivedClearsOffers (fun _ => rfl),
+    notExpired := CloseMail.receivedClearsExpirations (fun _ => rfl) }
   all_goals try (cases faulty <;> first
     | rfl
     | exact ⟨0, rfl⟩
     | exact (fun _ => rfl)
     | exact (fun _ _ => rfl)
-    | (intro _ _ missing; cases missing)
-    | (intro req; by_cases same : req = grantRef <;> simp [received, arrived, offered, put, same]))
+    | (intro _ _ missing; cases missing))
   all_goals
     intro key result found
     have same : key = delivery := by
