@@ -28,9 +28,9 @@ type KeyFile struct {
 // DaemonKeyFiles is every file the daemon reads a secret of its own from, which a boot under a
 // pane user asks that user whether it can read (the daemon's readTmux): the configuration file
 // where the file itself holds the database URL or an App key (ConfigFile), each of the daemon's
-// own NATS files that is set, the operator bearer's file, the database connection's password
-// file and client key, the file of the PostgreSQL service the connection is told to read, the
-// Google credentials file a configured alert route selects, and the daemon's own environment
+// own NATS files that is set, the operator bearer's file, the App operations account token files,
+// the database connection's password file and client key, the PostgreSQL service file,
+// the Google credentials file a configured alert route selects, and the daemon's own environment
 // through /proc. The pane seed, the Envoy token and the Dispatch token are every pane's by design
 // and are no keys of the daemon's.
 //
@@ -93,6 +93,8 @@ func DaemonKeyFiles(cfg Config, lookup func(string) (string, bool)) []KeyFile {
 		{"nats_daemon_service_token_file", cfg.NatsDaemonServiceTokenFile},
 		{"NATS_DAEMON_SERVICE_TOKEN_FILE", value("NATS_DAEMON_SERVICE_TOKEN_FILE")},
 		{"operator_token_file", cfg.OperatorTokenFile},
+		{"github_apps.implement.app_operations_token_file", cfg.GitHubApps.Implement.AppOperationsTokenFile},
+		{"github_apps.review.app_operations_token_file", cfg.GitHubApps.Review.AppOperationsTokenFile},
 		service,
 		password,
 		clientKey,

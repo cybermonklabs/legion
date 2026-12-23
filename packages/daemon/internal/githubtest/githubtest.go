@@ -14,6 +14,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // Spec is what a fake GitHub server is made of beyond its own handler.
@@ -34,7 +36,9 @@ func Server(t *testing.T, spec Spec) string {
 }
 
 // Serve is Server for a fake that needs the server itself rather than its URL — its client, its
-// handler, or a close of its own beside the one Serve registers.
+// handler, or a close of its own beside the one Serve registers. The close Serve registers waits
+// for every handler still running to return within testwait's span (testwait.Returns), so a
+// handler a failed test left held fails the test by name rather than holding it.
 func Serve(t *testing.T, spec Spec) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -48,13 +52,13 @@ func Serve(t *testing.T, spec Spec) *httptest.Server {
 		w.Header().Set("Content-Type", "application/json")
 		spec.Handle(w, r)
 	}))
-	t.Cleanup(server.Close)
+	t.Cleanup(func() { testwait.Returns(t, "the fake GitHub's handlers to return as it closes", server.Close) })
 	return server
 }
 
 // Unexpected answers a request the fake did not expect: it fails the test naming the method and
 // path, and answers 404.
-func Unexpected(t *testing.T, w http.ResponseWriter, r *http.Request) {
+func Unexpected(t testing.TB, w http.ResponseWriter, r *http.Request) {
 	t.Helper()
 	t.Errorf("unexpected GitHub request %s %s", r.Method, r.URL.Path)
 	w.WriteHeader(http.StatusNotFound)

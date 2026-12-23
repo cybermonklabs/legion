@@ -162,6 +162,7 @@ func minting(secrets.MintRequest) (secrets.Minted, error) {
 // that refusal as a broker from before github_app. A body that carries no github_app keeps its own
 // route's refusal of a field it does not take. github_app_field_test.go holds the answer the field
 // gets with the setting unset.
+// If this test fails because it is brittle, delete it.
 func TestTheGitHubAppFieldIsRefusedWithItsOwnCode(t *testing.T) {
 	t.Parallel()
 	s := newProfileServerAdjusted(t, policytest.ProfilesFile(policytest.AppProfile("APP_KEY"), policytest.AppProfile("HUMAN_APP_KEY")), minting, appSources(),
@@ -174,8 +175,6 @@ func TestTheGitHubAppFieldIsRefusedWithItsOwnCode(t *testing.T) {
 		body map[string]any
 	}{
 		{"a narrowing", map[string]any{"github_app": map[string]any{"owner": "ada", "read_only": true}}},
-		// encoding/json hands a JSON null to a json.RawMessage field as the bytes "null", so a
-		// null is a github_app the route carries like any other value.
 		{"null", map[string]any{"github_app": nil}},
 		{"a value of no narrowing's shape", map[string]any{"github_app": "ada"}},
 	} {
@@ -202,8 +201,6 @@ func TestTheGitHubAppFieldIsRefusedWithItsOwnCode(t *testing.T) {
 		t.Fatalf("the minter ran %d times for bodies carrying github_app, want none", len(minted))
 	}
 
-	// The accepted trade-off of the one read: github_app beside a field the route does not take
-	// is that route's unknown field, as the same field is without github_app.
 	for _, body := range []map[string]any{
 		{"github_app": map[string]any{"owner": "ada"}, "narrowing": true},
 		{"narrowing": true},
@@ -233,8 +230,11 @@ func TestTheGitHubAppFieldIsRefusedWithItsOwnCode(t *testing.T) {
 // before anybody is asked, as it refuses an account with no installation
 // (secrets.ErrMintNoInstallation). Each is logged at WARN as a refused scope, never as the
 // operator's mint failure, beside the record of the refusal the answer recorder writes for it.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 func TestAProfileMintRefusalIs422ProfileMintRefused(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 	logged := policytest.CaptureLog(t)
 	s := newProfileServer(t, minting)
 	grantID := s.grant(t)
@@ -333,6 +333,7 @@ func TestTheValuesAnswerNamesWhatTheCutLeftOut(t *testing.T) {
 // words, as the release always has, and not the 422 PROFILE_MINT_REFUSED the request route answers
 // for the same cause before the approval: the release wraps that refusal in requests.ErrMintFailed
 // and still carries secrets.ErrMintNoInstallation, which only createRequest answers 422.
+// If this test fails because it is brittle, delete it.
 func TestAReleaseForAnAccountTheAppHasNoInstallationOnIsAMintFailure(t *testing.T) {
 	t.Parallel()
 	s := newProfileServer(t, minting)

@@ -13,10 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// The same session/head identity must survive both a completed send and a crash
-// after storing the send but before the old record acknowledged it.
+//nolint:paralleltest // consumer.Fetch holds a 100 ms quiet window for a repeated receipt after the move.
 func TestMergeStateMoveRetainsSentAndQueuedIdentity(t *testing.T) {
-	// Not parallel: consumer.Fetch holds a 100 ms quiet window for a repeated receipt after the move.
 	for _, acknowledged := range []bool{true, false} {
 		name := "crash-after-publish"
 		if acknowledged {
@@ -73,7 +71,6 @@ func TestMergeStateMoveRetainsSentAndQueuedIdentity(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			// Restart with the configured move. Only the former subscription remains.
 			renames, err := ghrename.Parse("sjawhar/legion=cybermonklabs/legion")
 			if err != nil {
 				t.Fatal(err)

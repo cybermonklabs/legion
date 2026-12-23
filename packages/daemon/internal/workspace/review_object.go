@@ -82,11 +82,12 @@ func (e *reviewObjectError) Unwrap() error { return e.err }
 type reviewObjectStore struct {
 	run      Runner
 	metadata string // the read's own bare Git directory, under a trusted staging root
+	shallow  string
 	objects  string // the workspace's shared object directory
 	repo     ghrepo.Repository
 
 	verified    map[string]bool
-	commits     map[string][]string // verified commit parent headers, bounded by readObjects
+	commits     map[string]reviewCommit // verified commits, bounded by readObjects
 	readBytes   int64
 	readObjects int
 	entries     int
@@ -152,7 +153,10 @@ func newReviewStore(ctx context.Context, run Runner, root string) (*reviewObject
 	if err != nil {
 		return nil, err
 	}
-	store := &reviewObjectStore{run: run, metadata: metadata, verified: make(map[string]bool), commits: make(map[string][]string)}
+	store := &reviewObjectStore{
+		run: run, metadata: metadata, shallow: filepath.Join(metadata, "shallow"),
+		verified: make(map[string]bool), commits: make(map[string]reviewCommit),
+	}
 	if _, err := store.gitOK(ctx, store.own(), "", "init", "--quiet", "--bare", "--template=", "--object-format=sha1", metadata); err != nil {
 		store.close()
 		return nil, fmt.Errorf("initialize review Git metadata: %w", err)
@@ -195,18 +199,14 @@ func (store *reviewObjectStore) own() string {
 	return filepath.Join(store.metadata, "objects")
 }
 
-// env is the Git environment of each command the store runs, over whatever the runner's own
-// environment holds: no system, global or workspace configuration or attributes, the read's own
-// Git directory as both its own and its common directory, and objects from objects alone. So the
-// shallow file, the info/grafts and the replace refs Git would take a commit's parents from are
-// the read's own, of which it makes none, and Git takes no replace ref and fetches no missing
-// object from a promisor either. reviewGit says which files of objects Git is kept from reading,
-// and which it still reads.
+// A review takes no parent edges from a clone's shallow file, grafts or replace refs, and does not
+// ask the clone's promisor for any missing object. Only a fetch may use the read's own shallow file.
 func (store *reviewObjectStore) env(objects string) []string {
 	return []string{
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_ATTR_NOSYSTEM=1",
 		"HOME=" + store.metadata, "XDG_CONFIG_HOME=" + store.metadata,
 		"GIT_DIR=" + store.metadata, "GIT_COMMON_DIR=" + store.metadata,
+		"GIT_SHALLOW_FILE=" + store.shallow,
 		"GIT_CEILING_DIRECTORIES=" + store.metadata, "GIT_DEFAULT_HASH=sha1",
 		"GIT_OBJECT_DIRECTORY=" + objects, "GIT_ALTERNATE_OBJECT_DIRECTORIES=",
 		"GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1",
@@ -225,9 +225,7 @@ func (store *reviewObjectStore) env(objects string) []string {
 // Git still reads the loose objects, each pack and its index, and objects/info/alternates, which
 // names more object directories it reads the same way; no setting of Git's passes over them. None
 // of them decides what the reader answers: every object the reader uses is one Git hashed to its
-// ID (verifyChunk), Git's listing of commits orders the ancestry walk but adds none of its edges
-// (walk), and Git's choice of a merge base is taken only where it is one the verified headers give
-// (mergeBase). Its capacity is its length, so an append to it copies.
+// ID (verifyChunk). The slice's capacity is its length, so an append to it copies.
 var reviewGit = slices.Clip(append(slices.Clone(isolatedGit), "-c", "core.commitGraph=false", "-c", "core.multiPackIndex=false"))
 
 // gitRun runs one Git command through the store's runner, reading objects from objects, and

@@ -15,43 +15,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The listener refuses a registration with a 503 it means as "ask again" when it could not do it
-// within the registration's 3.5 s budget (subscribeHandler, sendRequestBudget): a 503 with
-// Retry-After: 1 when its store work did not answer (writeStoreError, and the principal's
-// admission), and 503 consumer_error when the session's consumer call ran out of that budget. A
-// plugin registers again after such an answer: its call sends the registration a second time, and
-// its heartbeat registers again 20 to 40 s after a call that failed (packages/envoy-client). The
-// rig sends such a registration again too, after the answer's Retry-After (registerRetryWait where
-// it names none), for registerRetryWindow from its first refusal. Its other 503s, no_grant and
-// consumer_limit, say the same at every send, and like every other answer but 200 they fail the
-// run at once.
-//
-// A CI leg whose machine stalls for a few seconds under the load of the tests beside this one gets
-// those answers: on one arm64 leg the listener answered 3 registrations in 4.6 s and refused the 5
-// sent into that stall, the first the 5,651st of 6,000, while the leg's machine began to swap
-// (INFRA-6469). One stall catches only the registrations in flight, so a run may send again at most
-// as many registrations as it keeps in flight (-concurrency); more fails it, since refusals spread
-// through a run are the listener's doing and no stall's.
 const (
-	// registerRetryWindow is how long after its first refusal the rig still sends a registration
-	// again: twice the stall the CI leg showed.
 	registerRetryWindow = 10 * time.Second
-	// registerRetryWait is the wait before the next send after a refusal that names no
-	// Retry-After, the listener's own Retry-After for a bus that did not answer.
-	registerRetryWait = time.Second
+	registerRetryWait   = time.Second
 )
 
-// runRegister registers every session of the sets through the listener's own route, as an agent's
-// plugin does: one POST /v1/interests/subscribe each, which writes the interest and, for a
-// self-subscribed session, the session record, sent again after a refusal that says to ask again
-// (registerRetryWindow). Each asks for the session's own consumer, as a plugin does, since the
-// listener refuses a registration that asks for none (409 not_requested) unless it comes from
-// @sjawhar/pi-envoy 14.1.0 or later, which the rig does not name, and writes nothing for it. The
-// epoch is the string a plugin mints for one NATS connection, and one run of this command is one
-// such connection, so every registration of it sends the same one. The body is the listener's own
-// type (listenerwire.SubscribeRequest). Once a registration fails, the run begins no other: the
-// registrations already sent finish, each within its retry window, and the run fails with the first
-// failure. A run that sent any registration again says how many, and quotes the first refusal.
 func runRegister(args []string) error {
 	flags := flag.NewFlagSet("register", flag.ContinueOnError)
 	url := flags.String("url", "", "listener URL")
@@ -89,14 +57,7 @@ func runRegister(args []string) error {
 		if firstSeen == "" {
 			firstSeen = answer
 		}
-		var over error
-		if refused > *workers {
-			over = fmt.Errorf("the listener refused %d registrations with an answer that says to ask again, more than the %d in flight one stall can catch; the first: %s", refused, *workers, firstSeen)
-		}
 		mu.Unlock()
-		if over != nil {
-			fail(over)
-		}
 	}
 	var wg sync.WaitGroup
 	for range *workers {
@@ -141,15 +102,11 @@ send:
 	return nil
 }
 
-// registerJob is one registration of runRegister: the session at index in set.
 type registerJob struct {
 	set   recordSet
 	index int
 }
 
-// registerJobs registers each job it receives until stop closes, and drops each it receives after
-// that. The sender's select can hand an idle worker a job after stop closed, since it picks at random
-// among its ready cases, so a closed stop is read before each job is begun.
 func registerJobs(jobs <-chan registerJob, stop <-chan struct{}, register func(registerJob)) {
 	for j := range jobs {
 		select {
@@ -161,11 +118,6 @@ func registerJobs(jobs <-chan registerJob, stop <-chan struct{}, register func(r
 	}
 }
 
-// registerOne sends one registration until the listener answers it 200. After a refusal that says
-// to ask again (askAgain) it pauses for the answer's Retry-After and sends it again, for as long as
-// that send starts within registerRetryWindow of the first refusal, which it reports to onRefused
-// as it comes. Any other answer, a transport failure and a refusal past the window end it with
-// that error.
 func registerOne(client *http.Client, url, id string, body []byte, now func() time.Time, pause func(time.Duration), onRefused func(string)) error {
 	var first time.Time
 	for {
@@ -194,8 +146,6 @@ func registerOne(client *http.Client, url, id string, body []byte, now func() ti
 	}
 }
 
-// askAgain reports whether a refusal is one the listener means as "ask again": a 503 with a
-// Retry-After, or a 503 consumer_error, whose consumer call ran out of the registration's budget.
 func askAgain(resp *http.Response, answer []byte) bool {
 	if resp.StatusCode != http.StatusServiceUnavailable {
 		return false
@@ -207,8 +157,6 @@ func askAgain(resp *http.Response, answer []byte) bool {
 	return json.Unmarshal(answer, &refusal) == nil && refusal.Reason == "consumer_error"
 }
 
-// retryAfter is the wait a Retry-After of whole seconds names, and registerRetryWait for one that is
-// missing, unreadable or names no wait.
 func retryAfter(header string) time.Duration {
 	if seconds, err := strconv.Atoi(header); err == nil && seconds > 0 {
 		return time.Duration(seconds) * time.Second

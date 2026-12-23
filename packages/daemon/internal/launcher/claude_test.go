@@ -121,7 +121,7 @@ func (c *claudeRig) awaitRow(path, want string) {
 	c.t.Helper()
 	var got string
 	var ok bool
-	if !testwait.Holds(beforeDeadline(c.t), 20*time.Millisecond, func() bool {
+	if !testwait.Holds(waitBound(c.t), 20*time.Millisecond, func() bool {
 		got, ok = c.row(path)
 		return ok && got == want
 	}) {
@@ -208,17 +208,17 @@ func TestAClaudeResumeRestoresBeforeTheChildStartsAndNeverShortensALongerFile(t 
 // begun and not finished is never in the table, and joins it once finished.
 func TestAClaudeSaveEndsAtANewline(t *testing.T) {
 	t.Parallel()
-	c := newClaudeRig(t, Config{})
-	c.launch(1, "exec sleep 600", false)
+	_, dsnFile := testdb.DSNFile(t, "legion_launcher_claude_test")
+	c := newKeeperRig(t, dsnFile)
 	write(t, c.transcript, "{\"n\":1}\n{\"n\":", time.Now())
-	c.awaitRow(c.transcript, "{\"n\":1}\n")
-	time.Sleep(saveInterval + saveInterval/2)
-	if got, _ := c.row(c.transcript); got != "{\"n\":1}\n" {
-		t.Fatalf("with a line half written the table holds %q, want the lines before it alone", got)
-	}
+	c.save()
+	c.wantRow(c.transcript, "{\"n\":1}\n", "with a line half written")
+	c.save()
+	c.wantRow(c.transcript, "{\"n\":1}\n", "after a second save with the line still half written")
 	appendTo(t, c.transcript, "2}\n")
-	c.awaitRow(c.transcript, "{\"n\":1}\n{\"n\":2}\n")
-	c.stop(1)
+	c.save()
+	c.wantRow(c.transcript, "{\"n\":1}\n{\"n\":2}\n", "once the line was finished")
+	c.finish()
 }
 
 // A launcher saves over only what it last saved: once another writer has moved the row, a writer
@@ -236,7 +236,7 @@ func TestAClaudeSaveStopsWhenAnotherWriterMovedTheRow(t *testing.T) {
 	}
 	appendTo(t, c.transcript, "{\"n\":2}\n")
 	// The keeper says so at its next save; when that comes is not the claim.
-	if !testwait.Holds(beforeDeadline(t), 20*time.Millisecond, func() bool {
+	if !testwait.Holds(waitBound(t), 20*time.Millisecond, func() bool {
 		return strings.Contains(c.stderr.String(), "stops saving "+c.transcript)
 	}) {
 		t.Fatalf("the launcher logged %q, want it to say it stops saving %s", c.stderr.String(), c.transcript)
@@ -306,19 +306,16 @@ func TestAClaudeResumeIsToldWhetherItsWorkspaceWasRecreatedSinceTheLastSave(t *t
 
 // A fresh transcript is marked saved only once the table holds it, which is what claude-envoy
 // waits for before the daemon records it: while the session database refuses the save, here by
-// holding a lock the save waits on, no marker is written and the child runs on; once the save
-// commits the marker follows.
+// holding a lock the save waits on, no marker is written; once the save commits the marker follows.
 func TestAClaudeSaveMarksAFreshTranscriptOnlyAfterItsFirstCommit(t *testing.T) {
 	t.Parallel()
-	c := newClaudeRig(t, Config{})
-	pidFile := filepath.Join(t.TempDir(), "pid")
-	c.launch(1, sleeping(pidFile), false)
-	pid := pidOf(t, pidFile)
+	_, dsnFile := testdb.DSNFile(t, "legion_launcher_claude_test")
+	c := newKeeperRig(t, dsnFile)
 	marker := c.transcript + SavedMarkerSuffix
 	ctx := context.Background()
 	// The lock is the test's own statement, on a connection of its own: the rig's is the package's
 	// Conn, on which no statement but the package's runs.
-	dsn, err := ompsessions.ReadDSN(c.dsnFile)
+	dsn, err := ompsessions.ReadDSN(dsnFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,21 +332,30 @@ func TestAClaudeSaveMarksAFreshTranscriptOnlyAfterItsFirstCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, c.transcript, "{\"n\":1}\n", time.Now())
-	time.Sleep(saveInterval + saveInterval/2)
+	saved := make(chan struct{})
+	go func() {
+		defer close(saved)
+		c.save()
+	}()
+	testwait.Eventually(t, "the save to wait on the test's lock", func() bool {
+		var waiting bool
+		if err := tx.QueryRow(ctx, `select exists(select from pg_locks where relation = 'omp_session_files'::regclass and not granted)`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting
+	})
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the transcript was marked saved while no save could commit (%v)", err)
-	}
-	if !alive(pid) {
-		t.Fatal("the child is not running while its save waits")
 	}
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	waitForFile(t, marker)
-	if got, ok := c.row(c.transcript); !ok || got != "{\"n\":1}\n" {
-		t.Errorf("once the transcript is marked saved the table holds %q (row %t), want the transcript", got, ok)
+	<-saved
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("the transcript is not marked saved once its save committed: %v; the keeper logged %q", err, c.log.String())
 	}
-	c.stop(1)
+	c.wantRow(c.transcript, "{\"n\":1}\n", "once the transcript is marked saved")
+	c.finish()
 }
 
 // sleeping is a child that writes its pid to file, then waits.
@@ -398,8 +404,9 @@ func TestAClaudeFinalSaveAtTheFloorGraceLandsOrKeepsTheLastPeriodicSave(t *testi
 
 // Under a session database of the pod's own the launcher keeps the session through its
 // generation's proxy socket, the one the child's URL file names in the agent's spelling.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (sessionDatabaseAt).
 func TestAClaudeSaveReachesTheTableThroughTheGenerationsProxy(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (sessionDatabaseAt).
 	dsn := testdb.PlainDatabase(t, "legion_launcher_claude_proxy_test")
 	database, dialer := sessionDatabaseAt(t, dsn)
 	g := newSessionRig(t, Config{SessionDatabase: database, SessionDialer: dialer.build})
@@ -425,8 +432,9 @@ const launcherProcessEnv = "LEGION_LAUNCHER_TEST_PROCESS"
 // (processRig), so the end of that pipe, whether the binary returned, panicked at its deadline or
 // was killed, ends the launcher too: no launcher outlives its test to redial the next listener on
 // its port with a hello the daemon end takes.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestLauncherProcess(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	if os.Getenv(launcherProcessEnv) != "1" {
 		return
 	}
@@ -755,8 +763,9 @@ func TestAClaudeSaveTakesEverySaveThatMayHaveLandedAsSavedWhenTheRowMovedToIt(t 
 // is taken as an extension of the row and left as it is, with no more of it read than one byte
 // past the row: the restore allocates a small fraction of what a read of the whole file would
 // hold in memory.
+//
+//nolint:paralleltest // it measures the whole process's heap, which parallel tests allocate on.
 func TestAClaudeRestoreAndSaveRefuseAFifoAndReadNoFurtherThanTheRow(t *testing.T) {
-	// Not parallel: it measures the whole process's heap, which parallel tests allocate on.
 	ctx := context.Background()
 	_, dsnFile := testdb.DSNFile(t, "legion_launcher_keeper_test")
 	conn, err := ompsessions.Connect(ctx, dsnFile)
@@ -847,10 +856,10 @@ func TestAClaudeRestoreAndSaveRefuseAFifoAndReadNoFurtherThanTheRow(t *testing.T
 
 // refusesFifo makes a fifo at path and fails the test unless call, the keeper's step that opens
 // path (what names it in the failures), refuses it in words naming it and leaves it a fifo. The
-// verdict is that refusal, and its wait has no span of its own (testwait.Receive): a call that
-// waits on the fifo, as a plain open of one waits for a writer (a write-only one for a reader),
-// fails the test by name before the test binary's deadline, left blocked in that open, where it
-// touches nothing a later row uses.
+// verdict is that refusal, which it waits for with testwait.Receive: a call that waits on the fifo,
+// as a plain open of one waits for a writer (a write-only one for a reader), fails the test by name
+// before the test binary's deadline, left blocked in that open, where it touches nothing a later
+// row uses.
 func refusesFifo(t *testing.T, path, what string, call func() error) {
 	t.Helper()
 	if err := syscall.Mkfifo(path, 0o600); err != nil {

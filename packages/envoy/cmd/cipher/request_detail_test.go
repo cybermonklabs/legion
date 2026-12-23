@@ -1,9 +1,3 @@
-// request_detail_test.go drives the broker's own sentence about a refusal — the secret that
-// refused the request and the rule that did, which the broker answers as detail on POST
-// /v1/requests and GET /v1/requests/{id} — from the wire to every line of this CLI that says a
-// request was refused: the request form's block, status's human output, and the exec form's
-// denied line on stderr, which is the one an agent reads. A broker that recorded no detail leaves
-// each of those lines exactly as it was.
 package main
 
 import (
@@ -16,8 +10,9 @@ import (
 // methods decode it, and an answer carrying none (DENY_ME, as a broker from before the field
 // answers every denial) decodes as nil rather than as an empty sentence no line could tell from a
 // real one.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69).
 func TestTheClientDecodesARefusalsDetail(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69).
 	broker, _ := fakeBroker(t)
 	defer broker.Close()
 	c, signer, _, _ := renewalSession(t, broker.URL)
@@ -40,6 +35,7 @@ func TestTheClientDecodesARefusalsDetail(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestEveryLineAboutARefusalNamesTheSecretAndTheRule pins the three places this CLI prints a
 // request's outcome, each with the broker's detail added to what it printed before: the request
 // form's block gains a detail line, status prints one after what it already says, and the exec

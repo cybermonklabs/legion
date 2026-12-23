@@ -1,6 +1,7 @@
 package record
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -12,7 +13,7 @@ import (
 )
 
 // Notice is a role-facing workflow observation. A phase-finished notice carries the finishing
-// worker's own summary and, beside it, the verdict it gave (the pass or fail of the tester or of a role of the deployment). A
+// worker's own summary and, beside it, the verdict it gave (the pass or fail of the tester or of a role of the issue's plan). A
 // review-stuck notice's summary names the fact that wrote it, and its topic is the reviewer's role
 // topic, which the architect asks for the decision.
 type Notice struct {
@@ -112,12 +113,10 @@ type Notice struct {
 	PacedLeftAhead int           `json:"paced_left_ahead,omitempty"`
 	PacedLate      time.Duration `json:"paced_late,omitempty"`
 	// ResendOf is the outbox row a re-held copy copies. The copy is published under that row's
-	// dedupe key (OutboxKey), so the listener's report of a failed forward names the original row,
-	// whichever copy failed (exceptionNotice), and the listener's role lane drops a copy that
-	// reaches the holder the original reached within its delivery caches
-	// (packages/envoy/cmd/listener/delivery.go). The stream and the hosts treat the key as no dedupe
-	// key (dedupeKeyNamesItsEvent, packages/contracts/src/envelope.ts). The row is the daemon's own
-	// bookkeeping: the executor publishes the notice without it.
+	// publish key (Notice.PublishKey), which names its id and created_at. A listener's report of a
+	// failed forward therefore names the same source row for each copy (exceptionNotice). A copy
+	// has its own Resends count, so the listener does not mistake its bytes for a retry of the
+	// original. ResendOf is local bookkeeping and is stripped before the publish.
 	ResendOf int64 `json:"resend_of,omitempty"`
 	// CatchUp is a catch-up notice's account of the tree, and absent from every other kind.
 	CatchUp *CatchUp `json:"catch_up,omitempty"`
@@ -166,6 +165,10 @@ type Notice struct {
 	// it, but a notice whose walk ends at a tree root whose architect claim failed, retired or is
 	// gone ends undelivered. The controller holds `fresh_session` and reads the whole project.
 	Silent []SilentIssue `json:"silent,omitempty"`
+	// StalledMerges is the tick's list of merge tasks whose recorded pull request is overdue and open.
+	// The prior release decodes strictly, so its rollback strips this field from unsent ticks first
+	// (docs/rollbacks/sections/rolling-back-the-release-that-lists-overdue-merges.md).
+	StalledMerges []StalledMerge `json:"stalledMerges,omitempty"`
 	// Slots is the project's slots reading at the tick (SlotsReading): what the slots in use are
 	// spent on, the started work that waits without a slot and the holders that rank below the
 	// first issue that waits for one, with the sentence `legion state` prints for it. Only a tick
@@ -607,9 +610,22 @@ func (u UpdateStalled) MarshalJSON() ([]byte, error) {
 // for the wait. It lives here, below both readers, so the tick notice
 // above and the state's `blocked` (api.BlockedIssue, an alias of this type) carry one shape
 // rather than two that could drift.
+//
+// Cycle names the issue above this one on its own Dispatch parent chain that one of its own
+// blocked_by links names while that issue waits for it, a parent's children-first wait or a
+// started parent's wait on its open children (OpenChild.Cycle, ChildWaitRows): a cycle, which
+// no wait of the two ends by itself. A person's act ends it: the link's removal, the child's close,
+// icebox or move to another parent, or the done of the issue above (cycleAncestor). BlockedBy names
+// that issue too, so a reader that knows no cycle still reads the wait. It is empty, and absent
+// from the wire, on every row whose wait is no such cycle, and on every held child of a wave
+// release (api.HeldChild, an alias of this type), which release_children judges from its
+// children's blocked_by links alone (api's releaseOutcome). A release before this field refuses a
+// tick notice row that carries it (DecodeOutboxPayload, DisallowUnknownFields), so a rollback past
+// it first takes the key off each blocked row of every queued controller notice.
 type BlockedIssue struct {
 	Issue     string   `json:"issue"`
 	BlockedBy []string `json:"blockedBy"`
+	Cycle     string   `json:"cycle,omitempty"`
 }
 
 // MarshalJSON keeps `blockedBy` an array on the wire, empty rather than `null`: the plugin's
@@ -621,6 +637,14 @@ func (b BlockedIssue) MarshalJSON() ([]byte, error) {
 		out.BlockedBy = []string{}
 	}
 	return json.Marshal(out)
+}
+
+// StalledMerge identifies a merge the controller should ask its merger to check.
+type StalledMerge struct {
+	Issue  string `json:"issue"`
+	Task   string `json:"task"`
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
 }
 
 // SilentIssue is one issue whose phase worker nothing will prompt, as the tick notice above
@@ -767,7 +791,7 @@ func CatchUpBasisOf(basis GateBasis) *CatchUpBasis {
 
 // CatchUpIssue is one issue of the tree as a catch-up lists it. StepRole is the role that runs the
 // issue's step where it stands at step (Issue.RunWorkerAt over its open runs), a role the
-// deployment defines, which the phase alone does not name; it is absent at every other phase.
+// issue's plan defines, which the phase alone does not name; it is absent at every other phase.
 type CatchUpIssue struct {
 	Key      string      `json:"key"`
 	Parent   string      `json:"parent,omitempty"`
@@ -779,9 +803,10 @@ type CatchUpIssue struct {
 
 func (Notice) OutboxKind() OutboxKind { return OutboxKindNotice }
 
-// Published is the notice the runner publishes for outbox row id, and the dedupe key it goes under:
-// a re-held copy goes under the key of the row it copies, and without ResendOf. The account of
-// the wake pacing goes out with neither (WithPacingOf): it is the daemon's own bookkeeping of the
+// Published is the notice the runner publishes for outbox row id, and the key the daemon keeps its
+// marks of that publish under (OutboxKey): a re-held copy goes out without ResendOf, and its marks
+// are those of the row it copies. The account of the wake pacing goes out with neither
+// (WithPacingOf): it is the daemon's own bookkeeping of the
 // row, and what the pacing did says nothing to the architect that reads the notice (the daemon's
 // wakeRan writes it to the log instead). A re-held copy carries only what the publish carried:
 // the daemon's exceptionNotice decodes the listener's report into a notice and puts nothing back,
@@ -798,6 +823,14 @@ func (n Notice) Published(id int64) (Notice, string) {
 	copied := n.ResendOf
 	n.ResendOf = 0
 	return n, OutboxKey(copied)
+}
+
+// PublishKey is the dedupe key the runner publishes the notice of row under (OutboxPublishKey).
+// A re-held copy uses the source row's id and carries its created_at, since the source may be gone
+// before the copy runs. If a legacy report has no timestamp, the first copy gets its own
+// created_at from the store and subsequent copies keep that timestamp.
+func (n Notice) PublishKey(row OutboxRow) string {
+	return OutboxPublishKey(cmp.Or(n.ResendOf, row.ID), row.CreatedAt)
 }
 
 // WithPacingOf is n carrying from's account of the wake pacing: the moment the pacing let the

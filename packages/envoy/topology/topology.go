@@ -1,9 +1,7 @@
 // Package topology declares JetStream stores of Envoy's hub, each with its consumers and the
-// source of its settings (Declared): the CI revisions stream with Dispatch's durable, the listener
-// state bucket, the measurement job's stream, the Legion task bucket and the CI events stream with
-// ClickHouse's durable. No serving program makes these stores for itself but the webhook listener,
-// which creates the CI events stream and ClickHouse's durable when the hub lacks them. Each call to
-// Declared returns fresh values that callers may change.
+// source of its settings (Declared). No serving program makes these stores for itself but the
+// webhook listener, which creates the CI events stream and ClickHouse's durable when the hub lacks
+// them. Each call to Declared returns fresh values that callers may change.
 //
 // The package imports the standard library, nats.go, cievidence for the CI names and legiontasks
 // for the task bucket's name, and nothing else of the Envoy module. natsgrant builds the topology
@@ -34,6 +32,8 @@ const (
 	// ListenerStateBucket is the bucket of a machine's delivery lease, its stopping pods'
 	// clean-hand-back marks and its delivery ledger (internal/bus names its keys).
 	ListenerStateBucket = "envoy_listener"
+	// PrivateProjectsBucket holds the private-project keys written by Dispatch.
+	PrivateProjectsBucket = "envoy_private_projects"
 	// MeasureStream is the measurement job's stream, on subjects of its own that no grant
 	// publishes on.
 	MeasureStream = "ENVOY_MEASURE"
@@ -51,10 +51,8 @@ const (
 	ClickHouseCIDurable = "clickhouse-ci"
 )
 
-// ciRevisionsSubjects is the one subject of CIRevisionsStream, and the filter of its durable.
 const ciRevisionsSubjects = cievidence.RevisionsSubjects
 
-// measureSubjects is the one subject of MeasureStream.
 const measureSubjects = "envoy-measure.>"
 
 // Version is the version of the table's rules, which CIRevisionsStream carries under
@@ -71,7 +69,6 @@ const (
 	InputsMetadataKey = "envoy.topology.inputs"
 )
 
-// noInputs is the canonical JSON of the inputs an apply of this table takes: none.
 const noInputs = "{}"
 
 // InputsDigest is the value of InputsMetadataKey for an apply that takes no inputs.
@@ -80,54 +77,28 @@ func InputsDigest() string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-// revisionsMaxBytes is CIRevisionsStream's byte limit, ⌈3,600 × 10 × r × s ÷ 0.7⌉ rounded up to a
-// whole MiB (ciRevisionsLimit): r = 84.73025210084033 writes a second and s =
-// 11,652.436880503144 B give 50,776,144,172.96 B, 48,423.90 MiB, so 48,424 MiB, which is
-// 50,776,244,224 bytes.
 const revisionsMaxBytes = 48_424 << 20
 
-// measureMaxBytes is MeasureStream's byte limit: the stream stores nothing, and an account may
-// require a limit.
 const measureMaxBytes = 1 << 20
 
-// ciEventsMaxBytes is CIEventsStream's byte limit, ⌈259,200 × 1 × (r₁ × s₁ + r₂ × s₂) ÷ 0.7⌉
-// rounded up to a whole MiB (ciEventsLimit): workflow_job at r₁ = 27.014722222222222 messages a
-// second of s₁ = 10,615 B and workflow_run at r₂ = 3.099715531705423 messages a second of
-// s₂ = 24,963 B give 134,835,645,676.59 B, 128,589.29 MiB, so 128,590 MiB, which is
-// 134,836,387,840 bytes.
 const ciEventsMaxBytes = 128_590 << 20
 
-// Store is one row of the table: a stream or a bucket, its declared consumers, its owner and the
-// source of its settings. Exactly one of Stream and Bucket is set.
+// Store is one row of the table. Exactly one of Stream, Bucket and Object is set.
 type Store struct {
-	// Stream is a stream's declared configuration, nil for a bucket.
-	Stream *nats.StreamConfig
-	// Bucket is a bucket's declared configuration, as its program opens it, nil for a stream.
-	// Apply and Check work on the bucket's stream, KV_<bucket>, with the configuration nats.go
-	// gives it (Config).
-	Bucket *nats.KeyValueConfig
-	// Consumers are the stream's declared consumers, each a durable.
+	Stream    *nats.StreamConfig
+	Bucket    *nats.KeyValueConfig
+	Object    *nats.ObjectStoreConfig
 	Consumers []Consumer
-	// Owner is the issue whose decision the row's values are.
-	Owner string
-	// Source is where the row's settings come from.
-	Source string
-	// Limit is how the stream's byte limit is sized, for a row whose limit comes from readings,
-	// and nil for every other row.
-	Limit *ByteLimit
+	Owner     string
+	Source    string
+	Limit     *ByteLimit
 }
 
 // Consumer is one declared consumer of a store, with its owner and the source of its settings.
 type Consumer struct {
-	// Config is the consumer's declared configuration. Its Durable names it.
-	Config nats.ConsumerConfig
-	// Owner is the issue whose decision the consumer's values are.
-	Owner string
-	// Source is where the consumer's settings come from.
-	Source string
-	// FreshlyNamed is true for a consumer that its creator names by the hub's consumer-name mode:
-	// under Durable in the fixed mode, and under a fresh name of its own in the fresh mode, where
-	// nothing makes it under Durable. False is a consumer every mode makes under Durable.
+	Config       nats.ConsumerConfig
+	Owner        string
+	Source       string
 	FreshlyNamed bool
 }
 
@@ -139,27 +110,18 @@ type Consumer struct {
 // age limit it is that age, so at those rates and sizes the stream holds each message until it
 // ages out. Larger messages or a higher rate fill it sooner.
 type ByteLimit struct {
-	// Loads are the kinds of message the stream holds, each with its size and rate.
-	Loads []Load
-	// Multiplier is how many times each load's Rate the limit holds.
+	Loads      []Load
 	Multiplier int
-	// Budget is how long the stream holds the writes of Multiplier times the loads' rates.
-	Budget time.Duration
-	// Fill is the share of the limit that Budget's writes fill.
-	Fill float64
-	// Source is where Multiplier, Budget and Fill come from.
-	Source string
+	Budget     time.Duration
+	Fill       float64
+	Source     string
 }
 
 // Load is one kind of message a stream holds, with the bytes of one message and the busiest hour's
 // rate of that kind.
 type Load struct {
-	// Kind names the kind of message; a file of topology/testdata names its readings
-	// <Kind>.size and <Kind>.rate.
 	Kind string
-	// Size is the bytes of one message.
 	Size Reading
-	// Rate is the busiest hour's write rate, in messages a second.
 	Rate Reading
 }
 
@@ -179,26 +141,14 @@ const (
 // Reading is one value a byte limit takes, as a file of topology/testdata records it beside the
 // other readings of its time.
 type Reading struct {
-	// Value is the value as its source returned it, with every digit.
-	Value string
-	// Source is where it was read: FromPrometheus, FromBigQuery, FromLogs or FromModel.
-	Source string
-	// Query is the query that returned it, or for a model the test or the rule that gives it.
-	Query string
-	// EvaluatedAt is the time the query was evaluated at, or the model read.
+	Value       string
+	Source      string
+	Query       string
 	EvaluatedAt time.Time
 }
 
-// readingsTakenAt is the evaluation time of the readings ciRevisionsLimit takes:
-// 2026-12-09T19:46:38Z.
 var readingsTakenAt = time.Unix(1796845598, 0).UTC()
 
-// ciRevisionsLimit is how CIRevisionsStream's byte limit, revisionsMaxBytes, is sized: 1 hour of
-// revisions that Dispatch has not acknowledged, at ten times the busiest hour's rate, fills 70% of
-// the limit. The 1 hour covers a failed rollout of Dispatch's reader and its rollback; past it the
-// stream refuses each new revision with its reason, and the publisher keeps the revision owed.
-// Its one load's size and rate are the readings of topology/testdata/revisions-measured.json named
-// "revision.size" and "revision.rate".
 func ciRevisionsLimit() *ByteLimit {
 	return &ByteLimit{
 		Loads: []Load{{
@@ -223,18 +173,6 @@ func ciRevisionsLimit() *ByteLimit {
 	}
 }
 
-// ciEventsLimit is how CIEventsStream's byte limit, ciEventsMaxBytes, is sized: 72 hours of
-// workflow_job and workflow_run deliveries, of every action, each kind at its busiest hour's rate
-// and its size, fill 70% of the limit, so at those rates and sizes each message ages out (the
-// stream's 72-hour age) before the limit drops it; larger messages or a higher rate make the limit
-// drop the oldest sooner. Each load's size and rate are the readings of
-// topology/testdata/ci-events-readings.json named <kind>.size and <kind>.rate. GitHub's App is not
-// subscribed to workflow_job, so its rate is modelled from GitHub's job records, three deliveries
-// for each job that ran and two for each skipped one, and its size is GitHub's documented
-// completed example, the largest of the four actions, as the webhook route stores it. The App is
-// subscribed to workflow_run, so its rate is the busiest hour's attempts in GitHub's job records
-// times the deliveries per attempt the listener logged, and its size a completed pull request run
-// of the deployment, with its commit message, as the webhook route stores it.
 func ciEventsLimit() *ByteLimit {
 	return &ByteLimit{
 		Loads: []Load{
@@ -276,11 +214,11 @@ func ciEventsLimit() *ByteLimit {
 	}
 }
 
-// Declared is the table, in this order: CIRevisionsStream with its one consumer,
-// DispatchCIRevisionsDurable; the bucket ListenerStateBucket; MeasureStream; the bucket
-// legiontasks.Bucket; and CIEventsStream with its one consumer, ClickHouseCIDurable. Every row is
-// on file storage at 3 replicas. Each call returns fresh values, so a caller may change its copy.
+// Declared returns the hub's ordered topology, including the private-projects bucket and intake's
+// stream and body store. Every row uses file storage at 3 replicas. Each call returns fresh values
+// callers may change.
 func Declared() []Store {
+	intake := Intake(IntakeCopies)
 	return []Store{
 		{
 			Stream: &nats.StreamConfig{
@@ -345,6 +283,16 @@ func Declared() []Store {
 			Source: "cybermonklabs/legion#6707 at a51db471, legiontasks/legiontasks.go:47-49 (Config)",
 		},
 		{
+			Bucket: &nats.KeyValueConfig{
+				Bucket:   PrivateProjectsBucket,
+				History:  1,
+				Storage:  nats.FileStorage,
+				Replicas: 3,
+			},
+			Owner:  "dispatch://INFRA-9386",
+			Source: "internal/bus/private_projects_writer.go, Dispatch's private-projects writer",
+		},
+		{
 			Stream: &nats.StreamConfig{
 				Name:       CIEventsStream,
 				Subjects:   []string{CIEventsSubjects},
@@ -366,9 +314,6 @@ func Declared() []Store {
 					MaxAckPending: 10_000,
 					AckWait:       60 * time.Second,
 					FilterSubject: CIEventsSubjects,
-					// No replica count of its own: the durable takes its stream's, so the webhook
-					// listener can create it on a held stream of fewer copies than this row's,
-					// where nats-server refuses a consumer of more copies than its stream.
 				},
 				Owner:  "dispatch://LINUX-2194",
 				Source: "dispatch://LINUX-2194/artifact/plan-md, task e1-durables; the settings of legion#10056's ClickHouseDurableConfig, internal/bus/clickhouse_durable.go:36-45 at 42879881",
@@ -377,32 +322,33 @@ func Declared() []Store {
 			Source: "dispatch://INFRA-3663/artifact/github-design-md, 5.4 item 2; the byte limit is Limit's",
 			Limit:  ciEventsLimit(),
 		},
+		intake[0],
+		intake[1],
 	}
 }
 
-// Name is the name of the store's stream: Stream's name, or KV_<bucket> for a bucket.
+// Name is the JetStream name, including the KV_ or OBJ_ prefix for a bucket.
 func (s Store) Name() string {
 	if s.Bucket != nil {
 		return "KV_" + s.Bucket.Bucket
 	}
+	if s.Object != nil {
+		return "OBJ_" + s.Object.Bucket
+	}
 	return s.Stream.Name
 }
 
-// Config is the stream configuration the row declares: Stream, or for a bucket the stream nats.go
-// makes for it (bucketStream).
+// Config returns the declared stream configuration, translating buckets as nats.go does.
 func (s Store) Config() nats.StreamConfig {
 	if s.Bucket != nil {
 		return bucketStream(s.Bucket)
 	}
+	if s.Object != nil {
+		return objectStream(s.Object)
+	}
 	return *s.Stream
 }
 
-// bucketStream is the stream nats.go v1.55.0's CreateKeyValue makes for kv, a bucket with no
-// description, placement, republish, mirror, source or compression, on nats-server 2.7.2 or later
-// (kv.go:422-534): one subject, $KV.<bucket>.>; its history, 1 when unset, as the per-subject
-// limit; its TTL as the age; its byte and value-size limits, -1 when unset; roll-ups and direct
-// gets allowed and deletes refused; a duplicate window of 2 minutes, or the TTL where that is
-// shorter; no message or consumer limit; and discard new.
 func bucketStream(kv *nats.KeyValueConfig) nats.StreamConfig {
 	history := int64(1)
 	if kv.History > 0 {
@@ -440,5 +386,35 @@ func bucketStream(kv *nats.KeyValueConfig) nats.StreamConfig {
 		MaxConsumers:      -1,
 		AllowDirect:       true,
 		Discard:           nats.DiscardNew,
+	}
+}
+
+func objectStream(object *nats.ObjectStoreConfig) nats.StreamConfig {
+	replicas := object.Replicas
+	if replicas == 0 {
+		replicas = 1
+	}
+	maxBytes := object.MaxBytes
+	if maxBytes == 0 {
+		maxBytes = -1
+	}
+	var compression nats.StoreCompression
+	if object.Compression {
+		compression = nats.S2Compression
+	}
+	return nats.StreamConfig{
+		Name:        "OBJ_" + object.Bucket,
+		Description: object.Description,
+		Subjects:    []string{"$O." + object.Bucket + ".C.>", "$O." + object.Bucket + ".M.>"},
+		MaxAge:      object.TTL,
+		MaxBytes:    maxBytes,
+		Storage:     object.Storage,
+		Replicas:    replicas,
+		Placement:   object.Placement,
+		Discard:     nats.DiscardNew,
+		AllowRollup: true,
+		AllowDirect: true,
+		Metadata:    object.Metadata,
+		Compression: compression,
 	}
 }

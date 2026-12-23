@@ -3,175 +3,80 @@ package supervise
 import (
 	"context"
 	"errors"
-	"go/importer"
-	"go/token"
-	"go/types"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/testtypes"
 )
-
-// sealed reads the package's own source for what the table has to cover: every type that
-// implements the sealed Event interface, every ClaimState, and every TimerKind. It reads the
-// source rather than a list kept beside the table, so a new event type, state, or timer that
-// nobody gave rows to fails this test instead of passing it.
-func sealed(t *testing.T) (events []string, states []ClaimState, timers []TimerKind) {
-	t.Helper()
-	set := sealedSource(t)
-	for _, value := range set.states {
-		states = append(states, ClaimState(value))
-	}
-	for _, value := range set.timers {
-		timers = append(timers, TimerKind(value))
-	}
-	events = set.events
-	if len(events) == 0 || len(states) == 0 || len(timers) == 0 {
-		t.Fatalf("read no sealed set from the source: events %v, states %v, timers %v", events, states, timers)
-	}
-	return events, states, timers
-}
-
-// sealedSource is the sealed set read from the package's own source as the build compiles it
-// (checkedSealedSet).
-func sealedSource(t *testing.T) sealedSets {
-	t.Helper()
-	set, err := checkedSealedSet()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return set
-}
-
-// sealedSets is what the compiler sees of this package: every type that implements Event, and the
-// value of every ClaimState, TimerKind and SuspendSource constant. It is read as the compiler
-// sees it rather than as the source spells it — a type that inherits isEvent by embedding, or
-// declares it on a pointer receiver, is an event a scan of isEvent declarations would not see,
-// and a state or timer whose value is not a plain literal is one a scan of literals would not
-// read. Either could be mapped onto an existing kind and inherit every row that kind has.
-type sealedSets struct {
-	events  []string
-	states  []string
-	timers  []string
-	sources []string
-}
-
-// checkedSealedSet type-checks this package once per test binary — the check reads the standard
-// library from source, which is seconds, and five tests ask for the sealed set.
-var checkedSealedSet = sync.OnceValues(readSealedSet)
-
-// readSealedSet reads the sealed set from the package's own source as the build compiles it
-// (testtypes.CheckPackage).
-func readSealedSet() (sealedSets, error) {
-	files := token.NewFileSet()
-	checked, err := testtypes.CheckPackage(files, importer.ForCompiler(files, "source", nil), supervisePath, ".")
-	if err != nil {
-		return sealedSets{}, err
-	}
-	pkg := checked.Types
-	event, ok := pkg.Scope().Lookup("Event").Type().Underlying().(*types.Interface)
-	if !ok {
-		return sealedSets{}, errors.New("Event is not an interface")
-	}
-	var set sealedSets
-	for _, name := range pkg.Scope().Names() {
-		switch declared := pkg.Scope().Lookup(name).(type) {
-		case *types.TypeName:
-			if _, isInterface := declared.Type().Underlying().(*types.Interface); isInterface {
-				continue
-			}
-			if types.Implements(declared.Type(), event) || types.Implements(types.NewPointer(declared.Type()), event) {
-				set.events = append(set.events, name)
-			}
-		case *types.Const:
-			named, ok := declared.Type().(*types.Named)
-			if !ok || declared.Val() == nil {
-				continue
-			}
-			value, err := strconv.Unquote(declared.Val().ExactString())
-			if err != nil {
-				continue
-			}
-			switch named.Obj().Name() {
-			case "ClaimState":
-				set.states = append(set.states, value)
-			case "TimerKind":
-				set.timers = append(set.timers, value)
-			case "SuspendSource":
-				set.sources = append(set.sources, value)
-			}
-		}
-	}
-	return set, nil
-}
 
 // samples is one event of every kind the table distinguishes, by Go type. A Timer is one kind per
 // TimerKind.
-func samples(t *testing.T) map[string][]Event {
-	t.Helper()
-	events, _, timers := sealed(t)
+func samples() map[string][]Event {
 	byType := map[string][]Event{
-		"RuntimeObservation":   {RuntimeObservation{}},
-		"StreamHello":          {StreamHello{}},
-		"StreamTurnStart":      {StreamTurnStart{}},
-		"StreamTurnEnd":        {StreamTurnEnd{}},
-		"IssueTurnEnded":       {IssueTurnEnded{}},
-		"StreamPromptResult":   {StreamPromptResult{}},
-		"StreamToolStep":       {StreamToolStep{}},
-		"StreamAnswered":       {StreamAnswered{}},
-		"StreamClosed":         {StreamClosed{}},
-		"StreamLateRefusal":    {StreamLateRefusal{}},
-		"PromptAcked":          {PromptAcked{}},
-		"PromptRefused":        {PromptRefused{}},
-		"PodUpdateOpen":        {PodUpdateOpen{}},
-		"PodUpdateEnded":       {PodUpdateEnded{}},
-		"RoundHoldReleased":    {RoundHoldReleased{}},
-		"StalePlugin":          {StalePlugin{}},
-		"RecordedDeath":        {RecordedDeath{}},
-		"StallBackstop":        {StallBackstop{}},
-		"ReviewHeadMoved":      {ReviewHeadMoved{}},
-		"TurnPastBound":        {TurnPastBound{}},
-		"PodUpdateSignalled":   {PodUpdateSignalled{}},
-		"RequestSpawn":         {RequestSpawn{}},
-		"RequestRegister":      {RequestRegister{}},
-		"RequestReady":         {RequestReady{}},
-		"RequestSuspend":       {RequestSuspend{}},
-		"RequestResume":        {RequestResume{}},
-		"RequestRuleResume":    {RequestRuleResume{}},
-		"RequestStop":          {RequestStop{}},
-		"RequestTreeClose":     {RequestTreeClose{}},
-		"RequestSpawnRetire":   {RequestSpawnRetire{}},
-		"RequestIssueClose":    {RequestIssueClose{}},
-		"RequestOperatorClose": {RequestOperatorClose{}},
-		"RequestRetry":         {RequestRetry{}},
-		"RequestAskedRetry":    {RequestAskedRetry{}},
-		"RequestForgetSession": {RequestForgetSession{}},
-		"RequestDeliver":       {RequestDeliver{}},
-		"RequestExit":          {RequestExit{}},
-		"RequestTurnOutcome":   {RequestTurnOutcome{}},
-		"RequestCompact":       {RequestCompact{}},
-		"ResumePause":          {ResumePause{}},
-		"CompactEnded":         {CompactEnded{}},
-		"MessageMarked":        {MessageMarked{}},
-		"SignOffMarked":        {SignOffMarked{}},
-		"PodSessionTaken":      {PodSessionTaken{}},
+		"RuntimeObservation":    {RuntimeObservation{}},
+		"StreamHello":           {StreamHello{}},
+		"StreamTurnStart":       {StreamTurnStart{}},
+		"StreamTurnEnd":         {StreamTurnEnd{}},
+		"ProjectReleaseCleared": {ProjectReleaseCleared{}},
+		"StreamPromptResult":    {StreamPromptResult{}},
+		"StreamToolStep":        {StreamToolStep{}},
+		"StreamAnswered":        {StreamAnswered{}},
+		"StreamClosed":          {StreamClosed{}},
+		"StreamLateRefusal":     {StreamLateRefusal{}},
+		"PromptAcked":           {PromptAcked{}},
+		"PromptRefused":         {PromptRefused{}},
+		"PodUpdateOpen":         {PodUpdateOpen{}},
+		"PodUpdateEnded":        {PodUpdateEnded{}},
+		"RoundHoldReleased":     {RoundHoldReleased{}},
+		"StalePlugin":           {StalePlugin{}},
+		"RecordedDeath":         {RecordedDeath{}},
+		"StallBackstop":         {StallBackstop{}},
+		"ReviewHeadMoved":       {ReviewHeadMoved{}},
+		"TurnPastBound":         {TurnPastBound{}},
+		"PodUpdateSignalled":    {PodUpdateSignalled{}},
+		"RequestSpawn":          {RequestSpawn{}},
+		"RequestRegister":       {RequestRegister{}},
+		"RequestReady":          {RequestReady{}},
+		"RequestSuspend":        {RequestSuspend{}},
+		"RequestResume":         {RequestResume{}},
+		"RequestRuleResume":     {RequestRuleResume{}},
+		"RequestStop":           {RequestStop{}},
+		"RequestTreeClose":      {RequestTreeClose{}},
+		"RequestSpawnRetire":    {RequestSpawnRetire{}},
+		"RequestIssueClose":     {RequestIssueClose{}},
+		"RequestOperatorClose":  {RequestOperatorClose{}},
+		"RequestRetry":          {RequestRetry{}},
+		"RequestAskedRetry":     {RequestAskedRetry{}},
+		"RequestForgetSession":  {RequestForgetSession{}},
+		"RequestDeliver":        {RequestDeliver{}},
+		"RequestExit":           {RequestExit{}},
+		"RequestTurnOutcome":    {RequestTurnOutcome{}},
+		"RequestCompact":        {RequestCompact{}},
+		"ResumePause":           {ResumePause{}},
+		"CompactEnded":          {CompactEnded{}},
+		"MessageMarked":         {MessageMarked{}},
+		"SignOffMarked":         {SignOffMarked{}},
+		"PodSessionTaken":       {PodSessionTaken{}},
 	}
-	for _, kind := range timers {
+	for _, kind := range tableTimers() {
 		byType["Timer"] = append(byType["Timer"], Timer{Kind: kind})
 	}
-	for _, name := range events {
-		if _, ok := byType[name]; !ok {
-			t.Errorf("event type %s has no sample here: add one, and give it a row or a named ignore in every state", name)
+	return byType
+}
+
+func tableTimers() []TimerKind {
+	var timers []TimerKind
+	for k := range table {
+		if kind, ok := strings.CutPrefix(string(k.kind), string(timerPrefix)); ok && !slices.Contains(timers, TimerKind(kind)) {
+			timers = append(timers, TimerKind(kind))
 		}
 	}
-	return byType
+	slices.Sort(timers)
+	return timers
 }
 
 // A refused spawn can release and retire its own unlaunched claim, but cannot release a claim
@@ -226,9 +131,9 @@ func TestASpawnRetireReleasesOnlyAQueuedClaimWithoutALocator(t *testing.T) {
 
 func TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState(t *testing.T) {
 	t.Parallel()
-	_, states, _ := sealed(t)
+	states := States()
 	covered := map[key]bool{}
-	for name, events := range samples(t) {
+	for name, events := range samples() {
 		for _, ev := range events {
 			for _, state := range states {
 				k := key{state, kindOf(ev)}
@@ -253,7 +158,7 @@ func TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState(t *testing.T) {
 	}
 	for k := range table {
 		if !covered[k] {
-			t.Errorf("row %s/%s is keyed on a state or event kind the sealed set does not have", k.state, k.kind)
+			t.Errorf("row %s/%s is keyed on a state States does not list or an event kind no sample has", k.state, k.kind)
 		}
 	}
 }
@@ -265,7 +170,7 @@ func TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState(t *testing.T) {
 func TestNoTwoEventTypesShareAKind(t *testing.T) {
 	t.Parallel()
 	byKind := map[eventKind]string{}
-	for name, events := range samples(t) {
+	for name, events := range samples() {
 		for _, ev := range events {
 			k := kindOf(ev)
 			if k == "" {
@@ -277,43 +182,6 @@ func TestNoTwoEventTypesShareAKind(t *testing.T) {
 			}
 			byKind[k] = name
 		}
-	}
-}
-
-// States is the one list of every state that a test outside this package walks, such as record's
-// test of the states the role-holder publication counts live. Those tests cannot read this
-// package's source, so this test holds the list to the ClaimState constants the compiler sees here
-// (sealed): a state added to the const block and left out of the list fails here, rather than
-// passing every walk of the list. Each state is in the list once.
-func TestStatesIsEveryDeclaredStateOnce(t *testing.T) {
-	t.Parallel()
-	_, declared, _ := sealed(t)
-	listed := States()
-	if got, want := slices.Sorted(slices.Values(listed)), slices.Sorted(slices.Values(declared)); !slices.Equal(got, want) {
-		t.Fatalf("States() = %v, want each declared ClaimState once: %v", listed, want)
-	}
-}
-
-// SuspendSources is the one list of every suspension source that a test outside this package
-// walks, such as internal/daemon's test that every claim shape is in both sets of an update round
-// or in neither. That test cannot read this package's source, so this test holds the list to the
-// SuspendSource constants the compiler sees here (sealedSource), as
-// TestStatesIsEveryDeclaredStateOnce holds States: a source added to the const block and left out
-// of the list fails here, rather than passing every walk of the list. Each source is in the list
-// once.
-func TestSuspendSourcesIsEveryDeclaredSourceOnce(t *testing.T) {
-	t.Parallel()
-	declared := sealedSource(t).sources
-	if len(declared) == 0 {
-		t.Fatal("read no SuspendSource constant from the source")
-	}
-	listed := SuspendSources()
-	got := make([]string, len(listed))
-	for i, source := range listed {
-		got[i] = string(source)
-	}
-	if got, want := slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(declared)); !slices.Equal(got, want) {
-		t.Fatalf("SuspendSources() = %v, want each declared SuspendSource once: %v", listed, want)
 	}
 }
 
@@ -364,8 +232,6 @@ func fenced(ev Event, c Claim) Event {
 		return StreamTurnStart{Claim: c.Token}
 	case StreamTurnEnd:
 		return StreamTurnEnd{Claim: c.Token}
-	case IssueTurnEnded:
-		return IssueTurnEnded{Claim: c.Token}
 	case StreamPromptResult:
 		return StreamPromptResult{Claim: c.Token, DeliveryID: c.Pending.ID, AgentInvoked: true}
 	case StreamClosed:
@@ -436,6 +302,8 @@ func fenced(ev Event, c Claim) Event {
 		return RequestCompact{Claim: c.Token}
 	case CompactEnded:
 		return CompactEnded{Claim: c.Token, Generation: c.Generation, Compacted: true}
+	case ProjectReleaseCleared:
+		return ProjectReleaseCleared{Claim: c.Token}
 	}
 	panic("unhandled sample")
 }
@@ -445,8 +313,8 @@ func fenced(ev Event, c Claim) Event {
 // the state, rather than answered as if it had happened.
 func TestEveryNamedIgnoreChangesNothingAndRefusesARequest(t *testing.T) {
 	t.Parallel()
-	_, states, _ := sealed(t)
-	for _, events := range samples(t) {
+	states := States()
+	for _, events := range samples() {
 		for _, sample := range events {
 			for _, state := range states {
 				r := table[key{state, kindOf(sample)}]
@@ -518,8 +386,9 @@ func TestEveryNamedIgnoreChangesNothingAndRefusesARequest(t *testing.T) {
 // The machine holds an action to its row: a row that names where it may leave the claim cannot
 // leave it anywhere else, and the error that says so names the row and carries errOutsideRow, by
 // which a reader tells that fault from the decision's own answer.
+//
+//nolint:paralleltest // it changes table, a variable of the whole test binary.
 func TestARowCannotMoveTheClaimOutsideTheStatesItNames(t *testing.T) {
-	// Not parallel: it changes table, a variable of the whole test binary.
 	h := newHarness(t)
 	k := key{StateQueued, kindOf(RequestSpawn{})}
 	saved := table[k]

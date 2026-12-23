@@ -14,7 +14,9 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/testnatsinprocess"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // readerCloseRig is a fresh daemon's creator on the hooked in-process server, with the record of
@@ -26,6 +28,7 @@ type readerCloseRig struct {
 	d       *durableNames
 	github  jetstream.ConsumerConfig
 	logical string
+	clock   *clocktest.Fake
 }
 
 func newReaderCloseRig(t *testing.T) readerCloseRig {
@@ -37,13 +40,15 @@ func newReaderCloseRig(t *testing.T) readerCloseRig {
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
 	spec := freshSpec(t, &lockedBuffer{}, js)
+	clock := clocktest.New(time.Now())
+	spec.Clock = clock
 	d, err := newDurableNames(js, pool, spec, &remadeFailures{})
 	if err != nil {
 		t.Fatalf("the daemon's creator: %v", err)
 	}
 	t.Cleanup(d.close)
 	github := githubConsumerConfig(spec, spec.Repositories)
-	return readerCloseRig{server: server, hooks: hooks, pool: pool, d: d, github: github, logical: github.Durable}
+	return readerCloseRig{server: server, hooks: hooks, pool: pool, d: d, github: github, logical: github.Durable, clock: clock}
 }
 
 // requireOpenConnection fails t unless the daemon still holds candidate's connection, open: a
@@ -80,10 +85,9 @@ func (r readerCloseRig) requireSettled(t *testing.T, err error, abandoned string
 // would be refused. Once the hold is released, the change's read finds the candidate gone, its
 // abandon conflicts with the reader's, and Ensure settles on a fresh name. The control is the code
 // before this row, whose reader closed the connection under the change's read.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnatsinprocess.Hook, through newReaderCloseRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds a consumer info at that hook's hold point (Hooks.Hold at APIWorker).
 func TestForcedOrderARepositoriesChangeOutlivesAReaderThatAbandonsItsCandidate(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnatsinprocess.Hook, through
-	// newReaderCloseRig), a process-wide CompareAndSwap that refuses a second test hooking the
-	// server at once, and holds a consumer info at that hook's hold point (Hooks.Hold at APIWorker).
 	r := newReaderCloseRig(t)
 	abandoned := consumernames.FreshName(r.logical)
 	putRecord(t, r.pool, r.logical, consumernames.Record{Op: &consumernames.Op{Kind: consumernames.OpCreate, Owner: "another boot", Candidate: abandoned, Native: consumernames.NativeNew, ReservedAt: time.Now().Add(-time.Hour)}})
@@ -103,7 +107,7 @@ func TestForcedOrderARepositoriesChangeOutlivesAReaderThatAbandonsItsCandidate(t
 	}
 	r.requireOpenConnection(t, abandoned, "the reader's abandon")
 	held.Release()
-	r.requireSettled(t, <-opened, abandoned)
+	r.requireSettled(t, testwait.Receive(t, "the repositories change's open to end", opened), abandoned)
 }
 
 // Two readers under a repositories change's own create: the change's create of its candidate is
@@ -116,10 +120,9 @@ func TestForcedOrderARepositoriesChangeOutlivesAReaderThatAbandonsItsCandidate(t
 // released, the change's publish conflicts with the abandon's write, and Ensure settles on a fresh
 // name. The control is the code before this row, whose first reader closed the connection under
 // the change's create.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnatsinprocess.Hook, through newReaderCloseRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds a create at that hook's hold point (Hooks.Hold at APIWorker).
 func TestForcedOrderARepositoriesChangeOutlivesTwoReadersAfterItsCreateOutlivesTheSettleAge(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnatsinprocess.Hook, through
-	// newReaderCloseRig), a process-wide CompareAndSwap that refuses a second test hooking the
-	// server at once, and holds a create at that hook's hold point (Hooks.Hold at APIWorker).
 	r := newReaderCloseRig(t)
 	createPrefix := "$JS.API.CONSUMER.CREATE." + notificationStream + "." + r.logical + "~"
 	held := r.hooks.Hold(testnatsinprocess.APIWorker, testnatsinprocess.OnServer(r.server),
@@ -131,7 +134,7 @@ func TestForcedOrderARepositoriesChangeOutlivesTwoReadersAfterItsCreateOutlivesT
 	}()
 	parked := held.Reached(t)
 	candidate := strings.Split(strings.TrimPrefix(parked.Subject, "$JS.API.CONSUMER.CREATE."+notificationStream+"."), ".")[0]
-	time.Sleep(2500 * time.Millisecond)
+	r.clock.Advance(2500 * time.Millisecond)
 	if _, err := r.d.info(context.Background(), r.logical); err == nil {
 		t.Fatalf("the first reader's info of %s, whose record selects no consumer, answered", r.logical)
 	}
@@ -144,5 +147,5 @@ func TestForcedOrderARepositoriesChangeOutlivesTwoReadersAfterItsCreateOutlivesT
 	}
 	r.requireOpenConnection(t, candidate, "the second reader")
 	held.Release()
-	r.requireSettled(t, <-opened, candidate)
+	r.requireSettled(t, testwait.Receive(t, "the repositories change's open to end", opened), candidate)
 }

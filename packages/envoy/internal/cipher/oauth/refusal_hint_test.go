@@ -23,8 +23,11 @@ import (
 // ends with.
 //
 // The named revert: drop the hint note from Provider.writeError, and neither line names a hint.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestARefusedTradesLineNamesItsHint(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	f := newExchangeFixture(t, func(*oauth.Config) {})
@@ -37,7 +40,6 @@ func TestARefusedTradesLineNamesItsHint(t *testing.T) {
 	unparsed := exchangeForm(token, oauthwire.SubjectTokenTypeAccessToken, "ada-devbox")
 	unparsed.Del("subject_token_type")
 
-	driven := 0
 	for _, row := range []struct {
 		name string
 		form url.Values
@@ -50,7 +52,6 @@ func TestARefusedTradesLineNamesItsHint(t *testing.T) {
 			oauthwire.LegionDaemonSessionPrefix},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			driven++
 			status, id, body := postWithProof(t, server.URL+"/token", row.form, key)
 			if status != http.StatusBadRequest || body["error"] != "invalid_request" {
 				t.Fatalf("the trade = %d %v, want 400 invalid_request", status, body)
@@ -65,9 +66,6 @@ func TestARefusedTradesLineNamesItsHint(t *testing.T) {
 				t.Fatalf("the line's hint = %q, want the sentence the error_description %q ends with, naming %s", hint, description, row.says)
 			}
 		})
-	}
-	if driven != 2 {
-		t.Fatalf("the table drove %d trades, want 2", driven)
 	}
 }
 

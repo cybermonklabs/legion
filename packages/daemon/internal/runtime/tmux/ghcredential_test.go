@@ -31,10 +31,10 @@ import (
 // staticCredentialExpiry is the lease expiry every rendered test credential carries.
 var staticCredentialExpiry = time.Date(2026, 10, 8, 13, 0, 0, 0, time.UTC)
 
-// legionApp is the App a role of Legion's acts as (appauth.AppRoleFor, under a deployment that
-// defines no role of its own); it panics on any other role, which no caller hands it.
+// legionApp is the App a role of Legion's acts as (appauth.AppRoleFor, on an issue whose plan
+// defines no role); it panics on any other role, which no caller hands it.
 func legionApp(role claim.Role) appauth.AppRole {
-	app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
+	app, err := appauth.AppRoleFor(role, appauth.Planned{})
 	if err != nil {
 		panic(err)
 	}
@@ -51,7 +51,7 @@ func staticOwnerToken(role claim.Role, owner string) string {
 // (and the repository's owner when different), with the repository selecting only the default.
 // An absent repository selects acme.
 func staticCredential(_ context.Context, _ string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-	app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
+	app, err := appauth.AppRoleFor(role, appauth.Planned{})
 	if err != nil {
 		return ghconfig.Bundle{}, err
 	}
@@ -131,7 +131,7 @@ func newFakeServerRuntimeWith(t *testing.T, credential appauth.RoleCredential, l
 	opts := Options{
 		Project: "omp", StateDir: t.TempDir(), StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 		EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
-		AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=" + bin}, TmuxPath: filepath.Join(bin, "tmux"),
+		Conns: fake.NewConns(), Environ: []string{"PATH=" + bin}, TmuxPath: filepath.Join(bin, "tmux"),
 		Executable: func() (string, error) { return "/opt/legion", nil }, ControllerCredential: staticControllerCredential,
 		GH: fakeGH, ClaimRepository: acmeWidgets, ClaimRole: claimNamedRole, Log: log,
 	}
@@ -416,7 +416,7 @@ func TestNewRefusesACredentialFunctionWithoutTheRealGh(t *testing.T) {
 		_, err := New(Options{
 			Project: "omp", StateDir: t.TempDir(), StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 			EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
-			AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=" + bin},
+			Conns: fake.NewConns(), Environ: []string{"PATH=" + bin},
 			Executable: func() (string, error) { return "/opt/legion", nil }, GitHubBundles: appauth.BundlesOf(staticCredential), GH: gh, ClaimRepository: acmeWidgets,
 			ControllerCredential: staticControllerCredential, ClaimRole: claimNamedRole,
 		})
@@ -435,7 +435,7 @@ func TestNewRefusesGitHubBundlesWithoutClaimRole(t *testing.T) {
 	_, err := New(Options{
 		Project: "omp", StateDir: t.TempDir(), StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 		EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
-		AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=" + bin},
+		Conns: fake.NewConns(), Environ: []string{"PATH=" + bin},
 		Executable: func() (string, error) { return "/opt/legion", nil }, GitHubBundles: appauth.BundlesOf(staticCredential),
 		ControllerCredential: staticControllerCredential, GH: fakeGH, ClaimRepository: acmeWidgets,
 	})
@@ -909,12 +909,11 @@ func TestAPaneOfARoleOfAPlanHoldsTheAppOfItsType(t *testing.T) {
 }
 
 // One walk of the panes builds each App's bundle once for a repository, whichever role asks for it
-// (appauth.Bundles, keyed by the App a role acts as on its issue): a role of the deployment acts as
-// one App on every issue whose plan does not define its name, so the checker's panes of LEGION-43
-// and LEGION-45 are one build, and a role of a plan acts as the App of its type on its own issue,
-// so coder of LEGION-43 (implementation) shares the implement App's build while coder of LEGION-45
-// (review) is the review App's. Each pane holds the App its role acts as on its own issue.
-func TestAWalkBuildsARoleOfTheDeploymentOnceForEveryIssue(t *testing.T) {
+// (appauth.Bundles, keyed by the App a role acts as on its issue): a role of a plan acts as the App
+// of its type on its own issue, so coder of LEGION-43 (implementation) shares the implement App's
+// build with the implementer of LEGION-45, while coder of LEGION-45 (review) is the review App's.
+// Each pane holds the App its role acts as on its own issue.
+func TestAWalkBuildsARoleOfAPlanOnceWithItsAppsRoles(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	widgets := ghrepo.MustParse("acme/widgets")
@@ -924,7 +923,7 @@ func TestAWalkBuildsARoleOfTheDeploymentOnceForEveryIssue(t *testing.T) {
 		}
 		return planOf43(ctx, issue, role)
 	}
-	apps := appauth.RoleApps{Deployed: appauth.DeploymentApps{"checker": appauth.Implement}, Plan: plans}
+	apps := appauth.RoleApps{Plan: plans}
 	credential := appauth.GitHubCredential(appLeaseTokens{}, servesOneOf(widgets), ghrepo.Renames{}, nil, nil, apps, slog.Default())
 	var built []string
 	counting := func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
@@ -939,7 +938,7 @@ func TestAWalkBuildsARoleOfTheDeploymentOnceForEveryIssue(t *testing.T) {
 		issue string
 		role  claim.Role
 		app   string
-	}{{"LEGION-43", "checker", "implement"}, {"LEGION-45", "checker", "implement"}, {"LEGION-43", "coder", "implement"}, {"LEGION-45", "coder", "review"}} {
+	}{{"LEGION-45", claim.RoleImplementer, "implement"}, {"LEGION-43", "coder", "implement"}, {"LEGION-45", "coder", "review"}} {
 		token, err := claim.AgentToken("omp", pane.issue, claim.Agent(pane.role))
 		if err != nil {
 			t.Fatal(err)
@@ -952,7 +951,7 @@ func TestAWalkBuildsARoleOfTheDeploymentOnceForEveryIssue(t *testing.T) {
 	f.refreshGitHubCredentials(ctx)
 
 	if len(built) != 2 || !slices.Contains(built, "LEGION-45/coder") {
-		t.Errorf("the walk built %v, want one build of each App for the repository: the checker at most once for both issues, and the coder of LEGION-45 as the review App", built)
+		t.Errorf("the walk built %v, want one build of each App for the repository: the coder of LEGION-43 in the implementer's build, and the coder of LEGION-45 as the review App", built)
 	}
 	for token, lease := range want {
 		if got := readHostsToken(t, ghconfig.Dir(runtime.GHConfigDir(f.stateDir, token), "acme")); got != lease {
@@ -1101,7 +1100,7 @@ func TestAWalkBuildsOneBundlePerAppRoleAndRepository(t *testing.T) {
 		writeBundle:          ghconfig.WriteBundle,
 	}
 	r.newGitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-		app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
+		app, err := appauth.AppRoleFor(role, appauth.Planned{})
 		if err != nil {
 			return ghconfig.Bundle{}, err
 		}

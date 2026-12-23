@@ -48,14 +48,17 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
 
 - `.github/workflows/ci.yaml`: CI, which runs the Bazel tests a change reaches; its header says how it selects them.
 
+- `.github/workflows/e2e.yaml`: [run named Go tests of a pushed public commit](scripts/e2e/docs/github-hosted-runner.md#named-go-tests).
+  Use [the daemon Go build Job](scripts/e2e/docs/daemon-go-job.md) for private inputs, unpushed commits or worker-image tests.
+
 ## Pull requests and merging
 
 - `CONTRIBUTING.md` holds the pull request process: the title, changelog fragments, the daemon API's version, Bun and the CI images and tools, `bun.lock` after a merge, and where deploys come from.
 
 ## Conventions
 
-- This repository is public: no name of the private infrastructure it deploys into (a private internal host, an account id, IAM role, token audience, secret-store id, bucket or alert channel) goes in a file, a path, a commit or a pull request.
-  Use placeholders (`<name>.internal.example`, `example/<service>/<name>`), and make a value a live script needs a required input.
+- This repository is public: no name of the private infrastructure it deploys into (an account id, IAM role, secret-store id, bucket or alert channel) goes in a file, a path, a commit or a pull request.
+  Use placeholders (`example/<service>/<name>`), and make a value a live script needs a required input.
 
 - A comment says why, and only where the code cannot show it:
   it never restates the code, narrates the change, records history or an incident, quotes a Dispatch issue or leaves a TODO.

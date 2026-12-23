@@ -1,54 +1,3 @@
-// Package answer records each answer a handler of the broker's API port or of its edge writes.
-// Middleware wraps the mux each of them serves (cmd/cipherd puts only the request deadline, which
-// writes no answer, outside it), so it sees the answer of every route, of the OAuth provider's
-// library, of the approval page and of the mux's own 404 and 405, whichever of them wrote it. It
-// never sees the answers net/http writes itself before any handler runs - a 400 for a malformed
-// request, a 431 for headers over its limit, a 417 for an Expect it does not know - so those carry
-// no answer id, are counted nowhere and write no line. For each answer it sees it:
-//
-//   - mints an answer id, which the answer carries in its X-Broker-Answer-Id header and, in a
-//     JSON refusal body, as answer_id, so a refused caller has a thing to quote;
-//   - counts the answer in broker_answers_total by outcome, code and caller class (NewAnswers);
-//   - and, for a refusal, writes one line at WARN under RefusalMessage naming the answer id, the
-//     status, the code, the method, the route, the caller's class and identity, the secret names
-//     the request named (SecretNames: the first of them, up to 32 KiB of names as the line writes
-//     them, and how many it named), the hint its writer noted for it (NoteHint), the caller's
-//     X-Correlation-Id when it sent one, and what the handler noted of why it refused and whom
-//     (NoteRefusal). Those fields are RefusalLine's, which the airlock's proxy port writes its
-//     refusal line by too, and each text field of them is cut to FieldBytes (ClipFields), so
-//     whatever the caller sends, the line stays one Cloud Logging entry.
-//
-// A refusal is an answer with a status from 400 to 499, but for an upstream's own answer a handler
-// carries to its caller (NoteCarried), which is counted served and writes no line. Three of them
-// are counted and write no line, because a caller is told each again and again while nothing
-// changes: a 429, and the OAuth device grant's slow_down and authorization_pending (RFC 8628
-// section 3.5), which a machine polls once an interval for as long as its person has not decided.
-// A 5xx writes no line here either: the writer of each one already logs its cause.
-//
-// The edge is recorded by EdgeMiddleware: its lines name port=edge and its samples carry
-// port="edge", so a reader can leave it out, and the mux's own 404 and 405 there, and the
-// refusals the edge's gates mark (NoteQuiet), which anyone on the internet can send at any rate,
-// are counted and write no refusal line. The edge's access log (cmd/cipherd), outside this
-// recorder, writes a line of its own for every request the edge answers.
-//
-// The line never holds a secret's value. It names the code, and the code is read from the answer
-// (refusalCode), not the words around it, and it holds no refusal's message but for one sentence:
-// a hint its writer noted (NoteHint), for a refusal whose code names dozens of causes, since the
-// OAuth provider's library answers invalid_request to every malformed or refused request. The
-// token route also notes a fixed cause for an invalid_grant (NoteRefusal), whose code alone does
-// not say which of its causes refused the trade; that cause names no value of the request.
-//
-// What a handler knows and the answer does not, it notes on the request's Recorder, which
-// FromContext and FromWriter reach: the caller it authenticated (NoteCaller), the secrets the
-// request named (NoteSecrets), the code of a refusal whose body names none, such as the
-// approval page's HTML (NoteCode), why a refusal was given where its code alone does not say
-// (NoteHint), why it refused and the session and subject the request named (NoteRefusal), an
-// upstream's answer it carries as it came (NoteCarried), and a caller that went away before its
-// answer (NoteCallerEnded). A request with no Recorder notes nothing, so a handler notes whether
-// or not it runs behind Middleware.
-//
-// It is a leaf: the standard library, internal/metrics and internal/clock, so the packages that
-// note on it (api, approval, oauth, requests) take nothing else through it.
 package answer
 
 import (
@@ -265,13 +214,9 @@ func MiddlewareOn(next http.Handler, answers *metrics.Counter, clk clock.Clock) 
 func middleware(next http.Handler, answers *metrics.Counter, port string, clk clock.Clock) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := &Recorder{ResponseWriter: w, id: NewID(), correlation: CorrelationID(r), arrived: clk.Now(), class: CallerPublic, port: port}
-		// The request the mux is handed, whose Pattern names the route once next has returned.
 		r = r.WithContext(context.WithValue(r.Context(), recorderKey{}, rec))
 		completed := false
 		defer func() {
-			// A handler that panicked answers nothing net/http will send - it closes the
-			// connection or resets the stream - so the answer is counted failed, as the 500 it
-			// would have been, and the panic goes on to net/http.
 			if !completed {
 				rec.mu.Lock()
 				class := rec.class
@@ -376,6 +321,9 @@ type RefusalNote struct {
 	// who it named as its subject. The line writes them as session and subject, after
 	// correlation_id, where the airlock's proxy port writes the session of its grant.
 	Session, Subject string
+	// Holder is the principal that holds the session name the request was refused, as the broker
+	// records it, which the line writes as holder after subject.
+	Holder string
 }
 
 // NoteRefusal names, for this answer's refusal line, why the handler refused and whom: the token
@@ -395,7 +343,7 @@ func (rec *Recorder) NoteRefusal(note RefusalNote) {
 
 // fields is the note's fields as a refusal's line writes them: extras, a port's own fields that
 // come before correlation_id, with reason after them, and the fields that come after
-// correlation_id, session and subject; each only where the note names it.
+// correlation_id, session, subject and holder; each only where the note names it.
 func (n RefusalNote) fields(extras []any) ([]any, []any) {
 	if n.Reason != "" {
 		extras = append(extras, "reason", n.Reason)
@@ -406,6 +354,9 @@ func (n RefusalNote) fields(extras []any) ([]any, []any) {
 	}
 	if n.Subject != "" {
 		trailing = append(trailing, "subject", n.Subject)
+	}
+	if n.Holder != "" {
+		trailing = append(trailing, "holder", n.Holder)
 	}
 	return extras, trailing
 }
@@ -640,8 +591,6 @@ func (rec *Recorder) NoteCallerEnded() {
 func (rec *Recorder) WriteHeader(status int) {
 	switch {
 	case rec.status != 0:
-		// A second status: the server's writer reports it as superfluous. One for a held refusal
-		// is dropped here, since the server's writer has been told no status yet.
 		if !rec.holding {
 			rec.ResponseWriter.WriteHeader(status)
 		}
@@ -677,7 +626,6 @@ func (rec *Recorder) ReadFrom(body io.Reader) (int64, error) {
 	}
 	from, ok := rec.ResponseWriter.(io.ReaderFrom)
 	if rec.holding || !ok {
-		// Through Write, which holds or passes on, without handing io.Copy this ReadFrom again.
 		return io.Copy(writerOnly{rec}, body)
 	}
 	return from.ReadFrom(body)
@@ -736,8 +684,6 @@ func (rec *Recorder) release() {
 // and is counted cancelled.
 func (rec *Recorder) finish(r *http.Request, answers *metrics.Counter) {
 	if rec.status == 0 {
-		// A handler that wrote nothing answers 200 with no body, which net/http sends once it
-		// returns.
 		rec.status = http.StatusOK
 		rec.Header().Set(Header, rec.id)
 	}
@@ -780,7 +726,6 @@ func (rec *Recorder) finish(r *http.Request, answers *metrics.Counter) {
 			body = withAnswerID(body, rec.id)
 		}
 	}
-	// The handler's length is the body it wrote, which this may have lengthened.
 	rec.Header().Del("Content-Length")
 	rec.ResponseWriter.WriteHeader(rec.status)
 	_, _ = rec.ResponseWriter.Write(body)
@@ -936,7 +881,6 @@ func stringMember(fields map[string]json.RawMessage, name string) string {
 // space may follow an object.
 func withAnswerID(body []byte, id string) []byte {
 	end := bytes.LastIndexByte(body, '}')
-	// A string always marshals.
 	quoted, _ := json.Marshal(id)
 	var out []byte
 	out = append(out, body[:end]...)
@@ -1023,8 +967,6 @@ func clipValue(value any) any {
 			return Clip(text)
 		}
 	case slog.Attr:
-		// An Attr's error is a KindAny the handler writes as its text, as it writes the error
-		// above, so both are cut to a string of that text.
 		switch held.Value.Kind() {
 		case slog.KindString:
 			if text := held.Value.String(); len(text) > FieldBytes {

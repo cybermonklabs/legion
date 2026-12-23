@@ -29,6 +29,8 @@
 package daemon
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -44,53 +46,30 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testgo"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/modelfake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// ---- the constants every proof reads -------------------------------------------------------------
-
-// liveOmpPathEnv names the Oh My Pi every pane of every such proof runs. It is the pod's own build,
-// which is the fleet's pin rather than this branch's fetch, so a proof prints which build it
-// ran. Unset, the driver skips rather than guess one, as each proof's script refuses to start
-// without it.
 const liveOmpPathEnv = "LEGION_OMP_PATH"
 
-// providerErroredMessage is the daemon's own line for a turn that ended in a provider error
-// (supervise's providerErrored), the record a step reads the reported fields off.
 const providerErroredMessage = "supervise: the turn this task's prompt ran ended in a provider error; the task is kept and sent again"
 
-// paneReady is how long a real pane is given to start Oh My Pi, load the two plugins, register and
-// report ready.
 const paneReady = 3 * time.Minute
 
-// ladderDelays are the waits the ladder arms before each re-send, in order (supervise's
-// promptRetryDelay from attempt 1). The retry proof reads the daemon's own armed wait back
-// against the rung here at every send of its ladder, and the compaction proof measures against
-// the first rung, so a ladder that changed and left this list behind fails a proof rather than
-// passing on the old numbers.
 var ladderDelays = []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute}
 
-// ---- what a proof that drives real panes holds, and the reads it makes ---------------------------
-
-// liveAgentProof is what a live proof that drives real Oh My Pi panes holds beyond liveProof, and
-// the reads such a proof makes: the runtime that started each pane, the daemon's own log as a
-// step reads it back, and the `legion` binary this checkout built, which is both the panes' shim
-// and the operator's command line. providerErrorLive, claimCompactionLive
-// (claim_compaction_live_test.go), rolePromptRuleLive (role_prompt_rule_live_test.go),
-// lateCompletionLive (late_completion_live_test.go) and busyRelaunchLive
-// (busy_relaunch_live_test.go) are each one, so the five proofs read a claim, wait for a pane and
-// run `legion claims` the same way.
 type liveAgentProof struct {
 	liveProof
 	rt     *localRuntime
@@ -99,7 +78,6 @@ type liveAgentProof struct {
 	omp    string
 }
 
-// claim is token as the operator's claim listing shows it now.
 func (r *liveAgentProof) claim(token claim.Token) api.OperatorClaim {
 	r.t.Helper()
 	status, body := r.d.request(http.MethodGet, "/legion/v1/operator/claims", nil, true)
@@ -115,13 +93,10 @@ func (r *liveAgentProof) claim(token claim.Token) api.OperatorClaim {
 			return held
 		}
 	}
-	r.t.Fatalf("the daemon holds no claim %s; it holds %d", token, len(list.Claims))
+	r.t.Fatalf("the operator's inventory does not list claim %s (%d shown)", token, len(list.Claims))
 	return api.OperatorClaim{}
 }
 
-// awaitReady waits for the claim's real pane to start Oh My Pi, register and report ready. A claim
-// that fails meanwhile ends the wait at once, naming the log the worker's own output is in: a pane
-// that cannot start is read from there and nowhere else.
 func (r *liveAgentProof) awaitReady(token claim.Token) {
 	r.t.Helper()
 	var held api.OperatorClaim
@@ -137,8 +112,6 @@ func (r *liveAgentProof) awaitReady(token claim.Token) {
 		token, held.State, held.Session, held.PluginContract, held.Locator.Label())
 }
 
-// await polls until want holds, failing with what it waited for once within has passed: the
-// ladder's waits each name the span they may take.
 func (r *liveAgentProof) await(what string, within time.Duration, want func() bool) {
 	r.t.Helper()
 	deadline := time.Now().Add(within)
@@ -153,16 +126,11 @@ func (r *liveAgentProof) await(what string, within time.Duration, want func() bo
 	}
 }
 
-// awaitLog waits for the daemon to write a log record matching want, and answers the first one it
-// wrote after the wait began.
 func (r *liveAgentProof) awaitLog(what string, within time.Duration, want func(loggedRecord) bool) *loggedRecord {
 	r.t.Helper()
 	return r.awaitLogFrom(what, r.daemon.count(), within, want)
 }
 
-// awaitLogFrom is awaitLog from a mark the step took itself, before whatever it drove: the daemon
-// errors and decides inside milliseconds of each other, so a step that must read both takes one
-// mark ahead of the act rather than a mark per read.
 func (r *liveAgentProof) awaitLogFrom(what string, from int, within time.Duration, want func(loggedRecord) bool) *loggedRecord {
 	r.t.Helper()
 	var found *loggedRecord
@@ -173,12 +141,10 @@ func (r *liveAgentProof) awaitLogFrom(what string, from int, within time.Duratio
 	return found
 }
 
-// logs is every record the daemon has written that matches want, oldest first.
 func (r *liveAgentProof) logs(want func(loggedRecord) bool) []loggedRecord {
 	return r.daemon.matching(want)
 }
 
-// lastLog is the newest record matching want, and nil when there is none.
 func (r *liveAgentProof) lastLog(want func(loggedRecord) bool) *loggedRecord {
 	matched := r.daemon.matching(want)
 	if len(matched) == 0 {
@@ -187,8 +153,6 @@ func (r *liveAgentProof) lastLog(want func(loggedRecord) bool) *loggedRecord {
 	return &matched[len(matched)-1]
 }
 
-// legionClaims runs `legion claims <args>` — the binary this checkout built — against the booted
-// daemon, and answers its output. A non-zero exit fails the step with both streams.
 func (r *liveAgentProof) legionClaims(args ...string) string {
 	r.t.Helper()
 	out, err := r.legionClaimsTry(args...)
@@ -198,42 +162,32 @@ func (r *liveAgentProof) legionClaims(args ...string) string {
 	return out
 }
 
-// legionClaimsTry is legionClaims for a command a step expects the daemon to refuse: it answers
-// both streams and the exit error rather than ending the step, since the refusal is what the
-// step reads (claim_compaction_live_test.go).
 func (r *liveAgentProof) legionClaimsTry(args ...string) (string, error) {
 	r.t.Helper()
 	full := append([]string{"claims", args[0], "--port", strconv.Itoa(r.cfg.Port),
 		"--operator-token-file", r.cfg.OperatorTokenFile}, args[1:]...)
-	cmd := exec.Command(r.legion, full...)
+	cmd := exec.CommandContext(testwait.Context(r.t), r.legion, full...)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + r.t.TempDir()}
 	out, err := cmd.CombinedOutput()
 	return strings.TrimRight(string(out), "\n"), err
 }
 
-// indentOutput puts each line of a command's output under a step's own note.
 func indentOutput(text string) string {
 	return "   " + strings.ReplaceAll(text, "\n", "\n   ")
 }
 
-// ---- what the run builds before the daemon boots -------------------------------------------------
-
-// proofCheckoutEnv and proofLegionEnv are a driver built in one box and run in another (an issue
-// pod, whose memory rules send every build of this package to a build Job): the checkout the run
-// packs the panes' plugins from, since the path compiled into the driver is the build Job's, and
-// the `legion` that Job built from the same commit. Unset, the driver's own checkout and a
-// `legion` built here.
 const (
 	proofCheckoutEnv = "LEGION_E2E_CHECKOUT_ROOT"
 	proofLegionEnv   = "LEGION_E2E_LEGION_BINARY"
 )
 
-// proofCheckoutRoot is the repository this driver was built from, found from this file's own
-// compiled path: the driver runs from a temporary directory, so nothing about its working
-// directory names the checkout. A driver run on another machine is told its checkout through
-// proofCheckoutEnv. Under Bazel the compiled path is relative to the workspace
-// (rules_go trims it), so it names no directory, and the root is four directories above the
-// checkout's directory of this package (testcheckout), which the test's runfiles link to.
+func proofPluginsDir() string {
+	if runfile := os.Getenv("LEGION_TEST_CHAIN_PLUGINS"); runfile != "" {
+		return filepath.Join(os.Getenv("TEST_SRCDIR"), runfile)
+	}
+	return ""
+}
+
 func proofCheckoutRoot(t *testing.T) string {
 	t.Helper()
 	root := os.Getenv(proofCheckoutEnv)
@@ -254,12 +208,13 @@ func proofCheckoutRoot(t *testing.T) string {
 	return root
 }
 
-// buildProofLegion builds the `legion` every pane's shim and every operator command of a live
-// proof is, from this checkout, or takes the one a build Job built from it (proofLegionEnv).
 func buildProofLegion(t *testing.T, root, work string) string {
 	t.Helper()
 	binary := filepath.Join(work, "legion")
 	if prebuilt := os.Getenv(proofLegionEnv); prebuilt != "" {
+		if proofPluginsDir() != "" {
+			return prebuilt
+		}
 		body, err := os.ReadFile(prebuilt)
 		if err != nil {
 			t.Fatalf("%s names %s, which cannot be read: %v", proofLegionEnv, prebuilt, err)
@@ -272,46 +227,47 @@ func buildProofLegion(t *testing.T, root, work string) string {
 	build := exec.Command("go", "build", "-o", binary, "./cmd/legion")
 	build.Dir = filepath.Join(root, "packages", "daemon")
 	build.Env = append(os.Environ(), "GOFLAGS=")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build legion from %s: %v\n%s", build.Dir, err, out)
+	if _, err := testgo.Output(build); err != nil {
+		t.Fatalf("build legion from %s: %v", build.Dir, err)
 	}
 	return binary
 }
 
-// installProofPlugins packs this checkout's two Oh My Pi plugins as the release packs them
-// (scripts/e2e/lib/pack-plugin.sh) and installs each into the run's own profile under its own
-// HOME, as scripts/e2e/lib/install-plugin-profile.sh does for a stage proof — through the Oh My Pi
-// the run's panes run rather than a mise pin, since a pod on a worker image from before
-// dispatch://INFRA-3257 has no mise, and the mise of an image since then holds no Oh My Pi until it
-// downloads one from GitHub. The profile's natives are linked from the shared cache, so no pane
-// downloads a native module.
 func installProofPlugins(t *testing.T, root, work, home, profile, omp string) {
+	t.Helper()
+	t.Cleanup(func() { takeDownOmpHome(t, home) })
+	packProofPlugins(t, root, work, home, profile, omp)
+}
+
+func packProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Join(home, ".omp"), 0o700); err != nil {
 		t.Fatalf("make the run's Oh My Pi home %s: %v", home, err)
 	}
-	t.Cleanup(func() { takeDownOmpHome(t, home) })
 	testbin.OMPHome(t, omp, home)
+	plugins := proofPluginsDir()
 	for _, pkg := range []string{"pi-envoy", "pi-legion"} {
-		packed := filepath.Join(work, "pack-"+pkg)
-		pack := exec.Command("bash", filepath.Join(root, "scripts", "e2e", "lib", "pack-plugin.sh"), pkg, packed)
-		pack.Dir = root
-		tarball, err := pack.Output()
-		if err != nil {
-			// Output keeps the script's stderr in the exit error alone; it holds the cause.
-			var exited *exec.ExitError
-			if errors.As(err, &exited) {
-				t.Fatalf("pack %s: %v\n%s", pkg, err, exited.Stderr)
+		tarball := filepath.Join(plugins, pkg+".tgz")
+		if plugins == "" {
+			packed := filepath.Join(work, "pack-"+pkg)
+			pack := exec.Command("bash", filepath.Join(root, "scripts", "e2e", "lib", "pack-plugin.sh"), pkg, packed)
+			pack.Dir = root
+			out, err := pack.Output()
+			if err != nil {
+				var exited *exec.ExitError
+				if errors.As(err, &exited) {
+					t.Fatalf("pack %s: %v\n%s", pkg, err, exited.Stderr)
+				}
+				t.Fatalf("pack %s: %v", pkg, err)
 			}
-			t.Fatalf("pack %s: %v", pkg, err)
+			tarball = strings.TrimSpace(string(out))
 		}
 		dest := filepath.Join(work, pkg)
 		if err := os.MkdirAll(dest, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		unpack := exec.Command("tar", "xzf", strings.TrimSpace(string(tarball)), "-C", dest, "--strip-components=1")
-		if out, err := unpack.CombinedOutput(); err != nil {
-			t.Fatalf("unpack %s: %v\n%s", pkg, err, out)
+		if err := untarStripped(tarball, dest); err != nil {
+			t.Fatalf("unpack %s: %v", pkg, err)
 		}
 		install := exec.Command(omp, "plugin", "install", dest)
 		install.Dir = dest
@@ -348,19 +304,65 @@ func installProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 	fmt.Printf("   plugins %s in Oh My Pi profile %s under %s\n", strings.Join(installed, " and "), profile, home)
 }
 
-// newPaneListener is the Envoy listener a pane is told through ENVOY_URL, and answers the URL of
-// it. A pane's plugin registers its session with the listener and claims its role topic
-// (pi-shared's legion-claim-core, between claims/register and claims/ready), and a claim boot
-// whose role claim is refused stops the agent, so the pane needs a listener that answers those
-// calls — the fixture's noticeListener, which the daemon itself publishes its notices to, serves
-// the publish route alone and 404s the rest. It answers as the plugins' own pane harness does
-// (packages/pi-shared/test/omp-harness.ts, runLegionPane's stand-in): the session, a machine and
-// no topics, for every path, and on `/v1/interests/subscribe` the consumer delivery too
-// (paneListenerDelivery), which the plugin refuses a registration without.
-//
-// Nothing the proof reads comes from here, and no frame is relayed on that subject. What an
-// architect or the controller is told is read from the daemon's own listener, which is the
-// fixture's and another server.
+func untarStripped(tarball, dest string) error {
+	f, err := os.Open(tarball)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+	r := tar.NewReader(gz)
+	for {
+		h, err := r.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		_, rest, ok := strings.Cut(h.Name, "/")
+		if !ok || rest == "" {
+			continue
+		}
+		target := filepath.Join(dest, filepath.FromSlash(rest))
+		if !strings.HasPrefix(target, filepath.Clean(dest)+string(os.PathSeparator)) {
+			return fmt.Errorf("%s names a path outside %s", h.Name, dest)
+		}
+		switch h.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				return err
+			}
+		case tar.TypeReg:
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(h.Mode)&0o777|0o600)
+			if err != nil {
+				return err
+			}
+			if _, err := io.Copy(out, r); err != nil {
+				out.Close()
+				return err
+			}
+			if err := out.Close(); err != nil {
+				return err
+			}
+		case tar.TypeSymlink:
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			if err := os.Symlink(h.Linkname, target); err != nil {
+				return err
+			}
+		}
+	}
+}
+
 func newPaneListener(t *testing.T) string {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -371,8 +373,6 @@ func newPaneListener(t *testing.T) string {
 		if body, err := io.ReadAll(req.Body); err == nil {
 			_ = json.Unmarshal(body, &sent)
 		}
-		// The plugin reads an answer whose dir is no string as a refusal, so every answer carries
-		// one: the directory the caller named, and the root for a call that named none.
 		dir := sent.Dir
 		if dir == "" {
 			dir = "/"
@@ -393,15 +393,6 @@ func newPaneListener(t *testing.T) string {
 	return server.URL
 }
 
-// paneListenerDelivery is the `delivery` the pane listener answers a registration with: the
-// session's own relay subject, as every stand-in listener of the plugins builds it
-// (packages/envoy-client/test/subscribe-answer.ts, consumerDelivery, with omp-harness.ts's
-// stream id). Since the core receive path was removed (#2603), the plugin refuses a registration
-// answered without one (packages/envoy-client/src/transport.ts, parseSubscribeAnswer), and the
-// claim boot that registration belongs to exits the pane before its claim is ready. The mode and
-// the subject's prefix are the idle rig's constants (idle_rig_agent_test.go), which say whose
-// they are. Nothing is published to the subject: what the proof reads comes from the daemon's own
-// listener.
 func paneListenerDelivery(sessionID string) map[string]any {
 	return map[string]any{
 		"mode":      idleRigDeliveryConsumer,
@@ -411,17 +402,10 @@ func paneListenerDelivery(sessionID string) map[string]any {
 	}
 }
 
-// ---- the model stand-ins -------------------------------------------------------------------------
-
-// standinModelID is the model id every stand-in serves, under its own provider name.
 const standinModelID = "-model"
 
-// standinModel is the one model a stand-in serves, as a selector.
 func standinModel(provider string) string { return provider + "/" + provider + standinModelID }
 
-// standinProviderEntry is the models.yml entry of the stand-in provider name at baseURL: its one
-// model, standinModel(name), with a context window a composed role prompt fits in, and declared to
-// take text input alone where inputText says so.
 func standinProviderEntry(name, baseURL string, inputText bool) string {
 	input := ""
 	if inputText {
@@ -432,10 +416,6 @@ func standinProviderEntry(name, baseURL string, inputText bool) string {
 		name, baseURL, name+standinModelID, name, input)
 }
 
-// modelStandin is what both proofs' provider endpoints hold: the provider name the run's
-// models.yml gives this one, the URL a pane reaches it at, and the body of every model request
-// it has answered, which a step counts. The handler is the proof's own and reads each request
-// through take.
 type modelStandin struct {
 	name string
 	url  string
@@ -444,8 +424,6 @@ type modelStandin struct {
 	requests []string
 }
 
-// serve starts handler as this stand-in's endpoint, closed when the test ends, and records the
-// URL the run's models.yml gives the provider.
 func (s *modelStandin) serve(t *testing.T, handler http.Handler) {
 	t.Helper()
 	server := httptest.NewServer(handler)
@@ -453,10 +431,6 @@ func (s *modelStandin) serve(t *testing.T, handler http.Handler) {
 	s.url = server.URL
 }
 
-// take is what a stand-in's handler does with a request before it answers it: a request that is
-// no model call at all — Oh My Pi lists a provider's models with a GET — is answered an empty
-// listing here and take says there is nothing to answer; every other request has its body read
-// and recorded, and the handler answers that body.
 func (s *modelStandin) take(w http.ResponseWriter, req *http.Request) (string, bool) {
 	if req.Method != http.MethodPost {
 		w.Header().Set("Content-Type", "application/json")
@@ -470,15 +444,12 @@ func (s *modelStandin) take(w http.ResponseWriter, req *http.Request) (string, b
 	return string(body), true
 }
 
-// count is how many model requests the stand-in has answered.
 func (s *modelStandin) count() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.requests)
 }
 
-// requestsHolding is how many of them carried marker, which is how many of them are a turn of the
-// task rather than one of Oh My Pi's own side requests.
 func (s *modelStandin) requestsHolding(marker string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -491,13 +462,6 @@ func (s *modelStandin) requestsHolding(marker string) int {
 	return held
 }
 
-// ---- the answers both proofs' stand-ins write ------------------------------------------------------
-
-// writeOverloaded answers one model request 529 with `retry-after: 3600`. The header is over the
-// Oh My Pi client's own cap for a retry delay (maxRetryDelayMs, 60 s), which declines the retry
-// and surfaces the status untouched (@oh-my-pi/pi-ai src/providers/anthropic-client.ts), so one
-// of the daemon's sends is one request here and the turn ends in a provider error rather than
-// after a round of the host's own retries.
 func writeOverloaded(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Retry-After", "3600")
@@ -505,124 +469,54 @@ func writeOverloaded(w http.ResponseWriter) {
 	_, _ = io.WriteString(w, `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`)
 }
 
-// writeInvalidRequest answers one model request 400 with body, which carries an
-// `invalid_request_error`: no word of such a body is one Oh My Pi reads as transient, so the turn
-// error is reported `retryable: false` with status 400 and is retried by nobody. A 5xx is retried
-// instead, by the summarizer until the daemon's own ten-minute bound runs out, which is why a
-// refused summary is a client error here too. Each proof passes the body its own live run has
-// measured: the retry proof's malformed provider the bare object, and a pane of the compaction
-// proof Anthropic's error envelope (anthropicRefusal).
 func writeInvalidRequest(w http.ResponseWriter, body string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusBadRequest)
 	_, _ = io.WriteString(w, body)
 }
 
-// anthropicRefusal is Anthropic's own error envelope around an `invalid_request_error` of
-// message, which is the shape a request to an `anthropic-messages` provider is refused in.
 func anthropicRefusal(message string) string {
 	return fmt.Sprintf(`{"type":"error","error":{"type":"invalid_request_error","message":%q}}`, message)
 }
 
-// streamAnthropicText answers one Anthropic Messages request with a single text block, in the
-// events the plugins' own pane harness scripts (packages/pi-shared/test/omp-harness.ts:383-448,
-// `messageStream`).
 func streamAnthropicText(w http.ResponseWriter, provider, text string) {
 	streamAnthropicBlocks(w, provider+standinModelID, "end_turn", anthropicText(text))
 }
 
-// anthropicBlock is one content block of a stand-in's answer, as that harness's `messageStream`
-// writes either kind of block. It holds the JSON the block opens as, and the one delta that
-// writes it whole.
-type anthropicBlock struct {
-	open, delta string
-}
+type anthropicBlock func(*modelfake.Turn)
 
-// anthropicText is one text block.
 func anthropicText(text string) anthropicBlock {
-	return anthropicBlock{open: `{"type":"text","text":""}`, delta: fmt.Sprintf(`{"type":"text_delta","text":%q}`, text)}
+	return func(turn *modelfake.Turn) { turn.Text += text }
 }
 
-// anthropicToolUse is one call of the tool name, as the plugins' own pane harness scripts one
-// (packages/pi-shared/test/omp-harness.ts, messageStream's tool_use arm). Its id is id and its
-// input is input. The block opens with an empty input, and one input_json_delta carries the whole
-// input.
 func anthropicToolUse(id, name string, input map[string]any) anthropicBlock {
 	arguments, _ := json.Marshal(input)
-	open, _ := json.Marshal(map[string]any{"type": "tool_use", "id": id, "name": name, "input": map[string]any{}})
-	delta, _ := json.Marshal(map[string]string{"type": "input_json_delta", "partial_json": string(arguments)})
-	return anthropicBlock{open: string(open), delta: string(delta)}
+	return func(turn *modelfake.Turn) {
+		turn.Calls = append(turn.Calls, modelfake.Call{ID: id, Name: name, Input: string(arguments)})
+	}
 }
 
-// standinResponses is the counter standinResponseID raises, one for the whole process. The live
-// proofs run their stand-ins in parallel, and an id is read back across them.
-var standinResponses atomic.Uint64
-
-// standinResponseID is the id of the next response any stand-in of this package writes, each one
-// its own. A reader of a transcript tells one response from the next by this id and counts a call
-// for each. So two responses under one id would be counted as one call.
-func standinResponseID() string {
-	return "msg_standin_" + strconv.FormatUint(standinResponses.Add(1), 10)
-}
-
-// streamAnthropicBlocks answers one Anthropic Messages request with one response of blocks. First
-// comes a message_start carrying an id of its own and the model served. Then each block is opened
-// and written whole at its own index, and the message stops for stop. A text block ends the turn
-// (streamAnthropicText). A tool_use block stops for tool_use, which has the host run the tool and
-// send its result in the next request (streamAnthropicToolUse). served is the model the answer
-// names. It is the model the request asked for in every proof but one. The exception is the
-// capture that measures what a transcript holds of a model that never answered.
-//
-// It answers the id it wrote, which a stand-in that keeps a list of the responses it served
-// needs. A reader of a transcript counts one call for each id. So that list and the transcript
-// are joined by it. A caller with no such list, streamAnthropicText and streamAnthropicToolUse
-// among them, calls this as a statement and drops the id.
 func streamAnthropicBlocks(w http.ResponseWriter, served, stop string, blocks ...anthropicBlock) string {
-	event, id := anthropicHead(w, served)
-	anthropicTail(event, stop, blocks...)
-	return id
+	stream := anthropicHead(w, served)
+	anthropicTail(stream, stop, blocks...)
+	return stream.ID()
 }
 
-// anthropicHead opens a streamed answer of the model served through its message_start, under an
-// id of its own (standinResponseID), and answers the writer of its later events and that id. A
-// stand-in that holds an answer open between its start and its blocks writes the two halves
-// itself (anthropicTail).
-func anthropicHead(w http.ResponseWriter, served string) (func(name, data string), string) {
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.WriteHeader(http.StatusOK)
-	flusher, _ := w.(http.Flusher)
-	event := func(name, data string) {
-		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, data)
-		if flusher != nil {
-			flusher.Flush()
-		}
+func anthropicHead(w http.ResponseWriter, served string) *modelfake.Stream {
+	return modelfake.Open(w, modelfake.Anthropic, served, modelfake.Usage{Input: 1000})
+}
+
+func anthropicTail(stream *modelfake.Stream, stop string, blocks ...anthropicBlock) {
+	turn := modelfake.Turn{Stop: stop, Usage: modelfake.Usage{Output: 16}}
+	for _, block := range blocks {
+		block(&turn)
 	}
-	id := standinResponseID()
-	event("message_start", fmt.Sprintf(`{"type":"message_start","message":{"id":%q,"type":"message","role":"assistant",`+
-		`"model":%q,"content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1000,"output_tokens":1}}}`,
-		id, served))
-	return event, id
+	stream.Finish(turn)
 }
 
-// anthropicTail writes the rest of an answer anthropicHead opened: each block opened and written
-// whole at its own index, then the stop.
-func anthropicTail(event func(name, data string), stop string, blocks ...anthropicBlock) {
-	for index, block := range blocks {
-		event("content_block_start", fmt.Sprintf(`{"type":"content_block_start","index":%d,"content_block":%s}`, index, block.open))
-		event("content_block_delta", fmt.Sprintf(`{"type":"content_block_delta","index":%d,"delta":%s}`, index, block.delta))
-		event("content_block_stop", fmt.Sprintf(`{"type":"content_block_stop","index":%d}`, index))
-	}
-	event("message_delta", fmt.Sprintf(`{"type":"message_delta","delta":{"stop_reason":%q,"stop_sequence":null},"usage":{"output_tokens":16}}`, stop))
-	event("message_stop", `{"type":"message_stop"}`)
-}
-
-// streamAnthropicToolUse answers one Anthropic Messages request with a single call of the tool
-// name (anthropicToolUse), and a message that stops for tool_use.
 func streamAnthropicToolUse(w http.ResponseWriter, provider, id, name string, input map[string]any) {
 	streamAnthropicBlocks(w, provider+standinModelID, "tool_use", anthropicToolUse(id, name, input))
 }
-
-// ---- the overlays a pane is told through PI_CONFIG_FILES -------------------------------------------
 
 func writeProofFile(t *testing.T, path, body string) {
 	t.Helper()
@@ -631,11 +525,6 @@ func writeProofFile(t *testing.T, path, body string) {
 	}
 }
 
-// writeRoleOverlay writes one claim's own pane overlay (`role_config_files`): the single model
-// that claim's stand-in serves, for every model role, so no role of the session reaches a model
-// the run answers nothing for and the claim's chain has no fallback below it. The operator's own
-// overlay, which every pane names before this one, is each proof's own, since the two set
-// different keys in it.
 func writeRoleOverlay(t *testing.T, path, model string) {
 	t.Helper()
 	var body strings.Builder
@@ -646,29 +535,18 @@ func writeRoleOverlay(t *testing.T, path, model string) {
 	writeProofFile(t, path, body.String())
 }
 
-// ---- the daemon's log as a step reads it back ----------------------------------------------------
-
-// loggedRecord is one record the daemon wrote, as a step reads it back: the message, its
-// attributes decoded from JSON, and the moment it was written.
 type loggedRecord struct {
 	Message string
 	Attrs   map[string]any
 	at      time.Time
 }
 
-// recordingLog is the daemon's own log handler with every record also kept in memory, so a step
-// can read what the daemon decided and when. The records still go wherever liveProof.log() sends
-// them, which is the script's evidence file. A handler the daemon derives with WithAttrs or
-// WithGroup is another recordingLog over the derived inner handler, keeping its records on the
-// same keptRecords and carrying the derivation's attributes, so a step reads a claim's `claim`
-// attribute whether the daemon set it per record or on the logger.
 type recordingLog struct {
 	*keptRecords
 	inner slog.Handler
 	attrs []slog.Attr
 }
 
-// keptRecords is the records the root handler and every handler derived from it share.
 type keptRecords struct {
 	mu      sync.Mutex
 	records []loggedRecord
@@ -698,9 +576,6 @@ func (l *recordingLog) Handle(ctx context.Context, record slog.Record) error {
 	return nil
 }
 
-// decodeAttr is one attribute as a step compares it: a number as float64, whatever its Go type, so
-// a step's own literal need not match the daemon's; a duration and every other value as the text
-// the log shows.
 func decodeAttr(value slog.Value) any {
 	switch value.Kind() {
 	case slog.KindInt64:
@@ -745,7 +620,6 @@ func (l *recordingLog) matching(want func(loggedRecord) bool) []loggedRecord {
 	return matched
 }
 
-// firstAfter is the first record written after the first from, matching want.
 func (l *recordingLog) firstAfter(from int, want func(loggedRecord) bool) *loggedRecord {
 	l.mu.Lock()
 	defer l.mu.Unlock()

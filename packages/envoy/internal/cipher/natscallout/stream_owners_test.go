@@ -12,22 +12,16 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// serviceAnswers are the grants the auth service answers each client it admits with, by client:
-// each kind config declares (declaredValues) through serviceGrant, scopeGrant and guard
-// (admittedServiceGrants), the operator once for each phase natsgrant declares, under
-// "operator(<phase>)", a session's token (decideSession answers with natsgrant.Session) and
-// ClickHouse's JWT (decideClickHouse answers with natsgrant.ClickHouse). A kind config gains is
-// walked as soon as it is declared, and each client is answered with exactly one grant, or the
-// walk fails, since a walk that read no grant proves nothing.
+// serviceAnswers walks the grant of every service kind, each operator phase, a session and ClickHouse.
 func serviceAnswers(t *testing.T) map[string]natsgrant.Permissions {
 	t.Helper()
 	answers := map[string][]natsgrant.Permissions{}
-	for _, kind := range declaredValues[config.NATSServiceKind](t, kindConversion) {
+	for _, kind := range config.NATSServiceKinds() {
 		if kind != config.NATSOperator {
 			answers[string(kind)] = admittedServiceGrants(kind, nil)
 			continue
 		}
-		for _, phase := range declaredValues[natsgrant.OperatorPhase](t, noConversion) {
+		for _, phase := range operatorPhases {
 			answers[string(kind)+"("+string(phase)+")"] = admittedServiceGrants(kind, []natsgrant.OperatorPhase{phase})
 		}
 	}
@@ -77,8 +71,7 @@ func TestOnlyTheStreamOwnersTheServiceAdmitsMayCreateUpdateOrRestoreAStream(t *t
 // The auth service admits no client (serviceAnswers) with a grant that may subscribe any subject
 // of the CI lane (testnats.LaneSubscriptions over notifications.ci.>, less the grant's subscribe
 // deny). nats-server delivers a push consumer's messages only while a client subscribes its deliver
-// subject itself, so no client can give a consumer aimed at the lane a subscriber. testnats's own
-// test holds the reader (TestLaneSubscriptionsCountsEachEntryTheDenyLeavesOnTheLane).
+// subject itself, so no client can give a consumer aimed at the lane a subscriber.
 func TestTheServiceAdmitsNoClientThatMaySubscribeTheCILane(t *testing.T) {
 	t.Parallel()
 	const lane = "notifications.ci.>"

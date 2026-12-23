@@ -1,4 +1,3 @@
-// Package buildjob renders one Kubernetes Job for a model's exhaustive stage.
 package buildjob
 
 import (
@@ -38,7 +37,6 @@ exec /scratch/models run "$2" --depth "$3" --stage exhaustive --jobs 1`
 
 type object = map[string]any
 
-// Manifest returns a batch/v1 Job. The caller has validated the model and depth.
 func Manifest(model manifest.Model, budget *big.Int, o Options) map[string]any {
 	seconds, remainder := new(big.Int), new(big.Int)
 	seconds.QuoRem(budget, big.NewInt(int64(time.Second)), remainder)
@@ -88,7 +86,6 @@ func memory(heap string) string {
 	return mib.Add(mib, big.NewInt(2049)).String() + "Mi"
 }
 
-// ParsePlacement accepts repeatable KEY=VALUE flags, with the last value for each key winning.
 func ParsePlacement(entries []string) (map[string]string, error) {
 	values := make(map[string]string, len(entries))
 	for _, entry := range entries {

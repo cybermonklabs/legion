@@ -1,23 +1,32 @@
 # Structural moves and `legion-carry`
 
-A structural move renames files, splits a file into one file per entry, or extracts declarations into a new Go package, and changes no behaviour.
+A structural move renames files, splits a file into one file per entry, extracts declarations into a new Go package, or folds Go modules into a root module.
+A rename, a split or an extraction changes no behaviour.
+A module fold combines the folded modules' build lists and selects one version of each dependency, so code that built against a lower version of a dependency builds against the higher one.
 Each move ships a map, `tools/moves/registry/<id>/manifest.json`, and lands through the merge queue like any other pull request: no queue pause.
 Every open pull request then crosses the move with one local command, `legion-carry`, in its owner's own git checkout or jj workspace.
 
-The carry applies every map the target added since the branch's merge base B to B and to the branch head H, and merges the target U with T(H) over T(B) in one `git merge-tree`.
-The branch's own edits, new files under a moved directory and new callers of a moved package included, end up at the new paths, and nothing the move did conflicts.
+The carry applies every map the target added since the branch's merge base B to B and to the branch head H, and merges the target U with T(H) over T(B) with `git merge-tree`.
+The branch's own edits, new files under a moved directory and new callers of a moved package included, end up at the new paths.
+A branch edit that overlaps a hunk of a map's patch stays a conflict for you to resolve ("Patches after a kind transform", below).
 
-This build handles `file_rename`, `file_split` and `go_decl_extract`.
+This build handles `file_rename`, `file_split`, `go_decl_extract` and `module_merge`.
 A build that parses a kind but has no transform for it refuses that kind's maps as `unsupported-kind`.
 A build older than a map's kind or one of its fields refuses that map as `bad-move-map`, with a reason that says the kind is none of the kinds the build knows, or that the map is not the manifest schema because of an unknown field ("Build `legion-carry`", below).
+A map of any supported kind may also apply full-index diffs with `patches` and `patches_base`.
+A map may also set `bazel_format: true` to run native Gazelle after its kind and patches, with buildozer and buildifier ("Bazel files after a move", below).
 
 ## Build `legion-carry`
 
-The worker image holds `legion-carry` at `/opt/legion/bin/legion-carry`, on `PATH`, built from the `tools/` module at the commit of its build.
-Build it yourself only when the pod has no `legion-carry`, when that binary refuses a map as `unsupported-kind`, or when it refuses a map that `main` holds as `bad-move-map`, with a reason that says the map's kind is none of the kinds it knows, or that the map is not the manifest schema because of an unknown field.
-Build it too when that binary refuses a map that `main` holds as `malformed-split`, with a reason that says the starts name the entries in a list that holds one path twice in a row: a build that reads one start for each entry, not one for each run of an entry, refuses a joiner whose entries hold several runs.
+The worker image holds `legion-carry` at `/opt/legion/bin/legion-carry`, with buildozer and buildifier beside it, all on `PATH` and built from the `tools/` module at the commit of its build.
+It also installs the Bazelisk launcher selected by the `bazelisk` row of `.github/ci-tools.yaml` as `bazel` on `PATH`; it follows the carried checkout's `.bazelversion`.
+Workers use these binaries from their pinned image when that image's source commit includes the required operation.
+The presence of `legion-carry` alone does not prove that.
+Build the tools yourself when the pod has no `legion-carry`, when that binary refuses a map as `unsupported-kind`, or when it refuses a map that `main` holds as `bad-move-map`, with a reason that says the map's kind is none of the kinds it knows, or that the map is not the manifest schema because of an unknown field.
+Build them too when that binary refuses a map that `main` holds as `malformed-split`, with a reason that says the starts name the entries in a list that holds one path twice in a row: a build that reads one start for each entry, not one for each run of an entry, refuses a joiner whose entries hold several runs.
+Also build them when a map needs `bazel_format` and the image lacks matching buildozer or buildifier.
 
-Build it from cybermonklabs/legion's `main`, not from the branch you carry, which may predate the tool or a transform a newer move needs.
+For a developer checkout or an older image, build from cybermonklabs/legion's fetched `main`, not from the branch being carried, which may predate the tool or the required transform.
 When you carry a branch of cybermonklabs/legion, build in a worktree of the fetched `origin/main`:
 
 ```bash
@@ -25,7 +34,7 @@ git fetch origin
 src=$(mktemp -d) && git worktree add --detach "$src" origin/main
 GOWORK=off GOTOOLCHAIN=local go -C "$src/tools" mod download
 bin="$HOME/.local/bin/legion-carry"
-GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$bin" ./moves/cmd/legion-carry
+GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$(dirname "$bin")/" ./moves/cmd/legion-carry tool
 git worktree remove "$src"
 ```
 
@@ -37,7 +46,7 @@ src=$(mktemp -d) && git clone --quiet --depth 1 --filter=blob:none --sparse http
 git -C "$src" sparse-checkout set --no-cone /tools/ /packages/envoy/go.mod
 GOWORK=off GOTOOLCHAIN=local go -C "$src/tools" mod download
 bin="$HOME/.local/bin/legion-carry"
-GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$bin" ./moves/cmd/legion-carry
+GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$(dirname "$bin")/" ./moves/cmd/legion-carry tool
 rm -rf -- "$src"
 ```
 
@@ -51,6 +60,11 @@ Building `legion-carry` needs no Envoy package source.
 `go mod download` checks external modules against `tools/go.sum`.
 The `GOPROXY=off` build then uses the module cache, so a dependency update cannot change a reviewed move.
 Go neither downloads the local Envoy replacement nor records it in `tools/go.sum`.
+The build writes `legion-carry`, `buildozer` and `buildifier` into the directory that holds `$bin`; `tools/go.mod` pins the two buildtools commands with `tool` directives.
+The Go build makes no Gazelle binary.
+The source-build route also needs native Bazel on `PATH`: use the Bazelisk launcher selected by the `bazelisk` row of `.github/ci-tools.yaml` as `bazel`.
+Put the directory that holds `$bin`, buildozer and buildifier on `PATH` before carrying a map with `bazel_format: true`.
+`bazel_format` uses the transformed checkout's own native Gazelle target and configuration.
 
 In a jj workspace of cybermonklabs/legion, set `src` to a temporary directory outside the workspace so jj does not snapshot build files into `@`.
 After `jj git fetch --remote origin --branch main`, extract `main`'s `tools/` and `packages/envoy/go.mod` into `src` with `git --git-dir="$(jj git root)" archive origin/main tools packages/envoy/go.mod | tar -x -C "$src"`.
@@ -60,6 +74,8 @@ Remove the temporary directory when the merge attempt finishes or you stop.
 
 It needs git 2.43 or later, and jj on `PATH` for a jj workspace.
 A `go_decl_extract` carry also needs `go` on `PATH`: it reads the installed standard-library export data to resolve a possible `unresolved-member` refusal.
+A `module_merge` also needs `go` on `PATH`, with support for the folded modules' Go versions and the `go mod edit -tool` and `-ignore` flags.
+A map with `bazel_format: true` also needs `bazel`, buildozer and buildifier on `PATH` ("Bazel files after a move", below).
 A carry or a move that reads TypeScript or JavaScript files needs Bun on `PATH`.
 Its first run installs TypeScript from the `bun.lock` embedded in the binary into `legion-carry/` under your user cache directory, with `bun install --frozen-lockfile`, which checks it against the hash the lock records and reads npm's registry once.
 It computes the merge without your global and system git configuration and attributes, so no merge driver, rename setting or conflict style of yours changes it, and it keeps only the `GIT_SSH*`, `GIT_ASKPASS`, `GIT_TERMINAL_PROMPT`, `GIT_TRACE*` and identity variables of your environment for that.
@@ -88,7 +104,7 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
   The registry directory has the same name.
   Maps apply in the order of `main`'s first-parent history, never by ID; maps one merge brings at once (a stacked parent's carry merge) keep the order of that merge's second parent's history, and one commit that adds two maps is refused (`unordered-move-map`).
 
-- `kind` is `file_rename`, `file_split` or `go_decl_extract`; anything else is refused.
+- `kind` is `file_rename`, `file_split`, `go_decl_extract` or `module_merge`; anything else is refused.
 
 - A `file_rename` pairs each source (a file, or a directory and everything under it) with the destination at the same index.
   It moves every tracked path under the source, rewrites Go imports of the moved package and of the packages below it (the import path comes from the nearest `go.mod`), and, where the directory's last element changes, renames the package clause and names the import in each importer, so qualified references still compile.
@@ -104,10 +120,10 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
   Files that land on one path with the same mode and the same bytes are the move already made.
   `legion-carry specifiers` prints what it reads and resolves ("See what the specifier pass reads", below).
 
-- `non_go_targets` selects the other files whose text it rewrites: each source path, each old import path and each key of `symbols`, matched at path boundaries (`internal/dispatch/asks` inside `internal/dispatch/askstats` is left alone).
+- `non_go_targets` selects the other files whose text it rewrites: each old import path, and for `file_rename` each source path and each key of `symbols`, matched at path boundaries (`internal/dispatch/asks` inside `internal/dispatch/askstats` is left alone).
   It never changes the text inside a relative specifier of a TypeScript or JavaScript file: only the specifier rewrite does.
 
-- `symbols` is for references written relative to a module, such as the package paths of a YAML file keyed by module directory.
+- `symbols` is for a `file_rename`'s references written relative to a module, such as the package paths of a YAML file keyed by module directory.
   Without `symbols_scope`, a key is rewritten at every match at a path boundary in every target, whichever module the text is about.
   With `"symbols_scope": "module"`, a key is rewritten only in text relative to the sources' module: the directory of the nearest `go.mod` at or above the sources.
   Source paths and import paths are rewritten everywhere as before; only the `symbols` keys are scoped.
@@ -127,7 +143,7 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
         - internal/redact
   ```
 
-  In every target, and in a module-keyed file only inside the sources' section, the module that owns a match decides whether the key is rewritten.
+- With `"symbols_scope": "module"`, in every target, and in a module-keyed file only inside the sources' section, the module that owns a match decides whether the key is rewritten.
   The path before the key is the run of ASCII letters, digits, `_`, `-`, `.` and `/` right before it; where that run is empty or does not end with `/`, no module owns the match, and otherwise its last `/` is dropped.
   Of the module directories and module paths (the path each `go.mod` names) that the path before the key passes through as whole segments, the longest owns the match, the sources' own module included; at equal lengths, whichever comes first in the tree's order owns it.
   The root's `.` never counts as a directory, but the root's module path counts.
@@ -136,15 +152,20 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
   In a tree whose only `go.mod` files are a root one that names `github.com/org/repo` and `packages/daemon/go.mod` that names `github.com/org/repo/daemon`, a root-module map rewrites the key in `https://github.com/org/repo/blob/main/packages/daemon/internal/redact`, since `github.com/org/repo` is longer than `packages/daemon`; with a root module path shorter than `packages/daemon` there, the daemon owns that match and the key is left alone.
   A scoped map is refused (`symbols-scope`) where a source sits in no module, where its sources sit in two or more modules, and where a source is a module's root or its `go.mod`, since the map would move that `go.mod`.
   A `symbols_scope` other than `module`, or one on a map with no `symbols`, is refused.
-  A build older than the field refuses a map that has it as an unknown field: build `legion-carry` from `main` ("Build `legion-carry`", above).
+  A build older than the field refuses a map that has it as an unknown field: use a build that has it ("Build `legion-carry`", above).
 
-- `reads` and `writes` are paths or globs (`**` matches any number of segments); a path with no glob character means itself and everything under it.
+- `reads`, `writes` and `non_go_targets` use [Git's pathspec dialect](https://git-scm.com/docs/gitglossary#def_pathspec).
+  A pattern containing `*`, `?` or `[` is a `:(glob)` pathspec; every other pattern is a `:(literal)` pathspec.
+  A literal path selects itself and everything under it, including a literal directory's descendants.
+  In a glob, `**` matches any number of path segments.
+  An empty list selects nothing.
   A `file_rename` reads for their specifiers the TypeScript and JavaScript files `reads` selects, and every moved file whatever `reads` says.
   A TypeScript move names in `reads` each tree whose files may import a moved file (for a file of `packages/dispatch`: `packages/dispatch/**`, `docs/site/media/**`, `packages/pi-legion/scripts/**` and `scripts/e2e/**`), and the same paths in `writes`.
   `writes` is the move's whole write set: the map test refuses any change outside it.
 
 - Paths are repository-relative, clean, and never leave the tree.
-  A destination under its own source, overlapping sources and an unknown field are refused.
+  A `file_rename` refuses a destination under its own source or overlapping sources; an unknown field is refused for every kind.
+  Keys are case-sensitive: a known field spelled in another case, such as `Kind`, is an unknown field.
 
 ### A file split
 
@@ -166,9 +187,9 @@ A `file_split` splits one shared file into one file per entry and a skeleton tha
 - `sources` names the shared file, and only it.
 
 - `destinations` names where the entries go, which hold the entries alone: a tree whose destinations already hold a file the split does not write is refused.
-  A destination is a directory, which selects every file under it, or a glob beside the shared file, `<the shared file's directory>/<pattern>`, which selects each file of that one directory whose name the pattern matches as Go's `path.Match` reads `*`, `?` and `[...]`, the shared file excepted.
+  A destination is a directory, which selects every file under it, or a glob beside the shared file, `<the shared file's directory>/<pattern>`, which selects each file of that one directory whose name the pattern matches as git's `:(glob)` pathspec reads `*`, `?` and `[...]`, the shared file excepted.
   A glob destination puts the entries among the directory's other files: `pkg/model/*_model.go` for `pkg/model/model.go`.
-  A glob in another directory than the shared file's, a glob character outside the pattern's last segment, `**`, a pattern that matches the shared file's own name or that `path.Match` cannot read, and a glob character in `sources` are refused (`bad-move-map`).
+  A glob in another directory than the shared file's, a glob character outside the pattern's last segment, `**`, a pattern that selects the shared file itself as git's glob pathspec reads it or that `path.Match` cannot read, and a glob character in `sources` are refused (`bad-move-map`).
 
 - `splitter` is the command that splits the file.
   It runs from a copy of the map's registry directory as `main` holds it, never as the branch holds it, so the registry directory holds the splitter's source beside `manifest.json`.
@@ -232,7 +253,7 @@ So after the merge, and before the settle rules, the carry merges the shared fil
 
 The carry prints `legion-carry: MERGED WHOLE [clean]: map <id>: <shared path>: base lines <lo>-<hi>`, or `[conflict]`, for each map it merges whole, where `<lo>-<hi>` is the first run of the merge base's lines between two anchors that decided it, or `before base line 1` where that run holds only lines added at the top of the file.
 For a conflict, the last `Next:` line gives the command that finishes the merge once you have resolved it and then splits the shared file ("Carry a branch across the moves", below).
-A map that merges its entries one by one for a reason prints `legion-carry: NOT MERGED WHOLE: map <id>: <reason>`: it names no joiner, a later map of the moves writes its shared file or its destinations, a side holds no copy of the shared file that its split read whole, the target does not join or does not split back to itself, or the clean merge does not split.
+A map that merges its entries one by one for a reason prints `legion-carry: NOT MERGED WHOLE: map <id>: <reason>`: it names no joiner, a later map of the moves writes its shared file or its destinations, a side holds no copy of the shared file that its split read whole, the target does not join or does not split back to itself, a patch conflict's ancestor or postimage does not join, or the clean merge does not split.
 A map whose entry boundaries agree wherever both sides change lines merges its entries one by one and prints nothing.
 The settle rules leave a map merged whole alone.
 
@@ -359,6 +380,284 @@ A part whose header is not the form above, or whose runs and `//carry:part` line
 
 - A tree whose source package holds none of the names, or only the forwarders a move left, is returned as it is: the move is made, or the tree predates the names.
 
+### A `module_merge` map
+
+```json
+{
+  "id": "20261210120000-root-module",
+  "kind": "module_merge",
+  "sources": ["packages/envoy", "packages/daemon", "packages/envoy/infra", "tools", "scripts/nats-census"],
+  "module": "github.com/cybermonklabs/legion",
+  "replace": ["github.com/gorilla/websocket=github.com/gorilla/websocket@v1.5.4-0.20240701034025-d67f41855da4"],
+  "ignore": ["./packages/envoy-client/test/fixtures", "./packages/pi-legion/scripts/skill-scenarios", "./docs/research/internet-of-cognition", "node_modules"],
+  "non_go_targets": ["**/BUILD.bazel", "**/*.bzl"],
+  "patches": ["diffs/configuration.diff"],
+  "patches_base": "e1d913cca477f8dc94e99aa99fec09691b0d4e78",
+  "bazel_format": true,
+  "writes": [
+    "**/*.go", "**/BUILD.bazel", "**/*.bzl",
+    "**/go.mod", "**/go.sum", "**/go.work", "**/go.work.sum",
+    "go.mod", "go.sum", "go.work", "go.work.sum", "MODULE.bazel"
+  ]
+}
+```
+
+This example folds the modules of the Bazel preparation tree at the recorded `patches_base`.
+Create `diffs/configuration.diff` against that commit's kind-transformed tree, as the patch procedure below describes.
+It changes `go_sdk.from_file` and `go_deps.from_file` in `MODULE.bazel` from `go_work = "//:go.work"` to `go_mod = "//:go.mod"`, and the `srcs` of `//:go_work` to `["go.mod", "go.sum"]`.
+Those changes must be in the patch before native Bazel evaluates the merged graph.
+
+- `sources` names the module-root directories to fold.
+  Nested module roots are allowed.
+  Files stay in their directories: module `example.com/old` in `a` becomes `example.com/root/a`.
+  Go imports throughout the tree and references in `non_go_targets` get the new module prefix.
+  A folded module path with no dot in its first element, such as `census`, is also an ordinary word, so in `non_go_targets` it is rewritten only as an `importpath` value, exact or followed by `/`.
+  Where old module paths overlap, the longest prefix wins.
+  Go strings that are not imports stay unchanged.
+
+- `module` is the new repository-root module path.
+  A `module_merge` has no `destinations`.
+  Only `module_merge` accepts `module`, `replace` and `ignore`.
+
+- `replace` holds arguments in the exact dialect of `go mod edit -replace`, `old[@version]=new[@version]`.
+  Go validates them.
+  These apply after the folded modules' remote, version-target replacements.
+  Folded modules that disagree on the target of one `old[@version]` are refused, unless an entry here replaces that `old[@version]` or every version of `old`.
+  Local-directory replacements from the folded modules are dropped.
+  To keep a directory replacement in the root, list its new root-relative form here.
+
+- `ignore` holds paths in the exact dialect of `go mod edit -ignore`.
+  These tell Go which directories to ignore when it finds packages.
+
+The transform deletes `go.mod`, `go.sum`, `go.work` and `go.work.sum` at each folded root, and deletes the repository-root `go.work` and `go.work.sum`.
+Modules not listed in `sources` keep their module and workspace files.
+The new root `go.mod` comes from `go mod edit`, with the highest folded Go and toolchain versions, the maximum required version of each outside module, and no requirement of a folded module.
+The union of the folded `tool` directives survives; tool paths inside a folded module get the same prefix rewrite as imports.
+A tool a branch adds is included when that branch is carried.
+
+`go mod tidy` then writes the final requirements and `go.sum`; old checksum files are not combined.
+The carry uses the module proxy, module cache and checksum settings of the caller's environment, so populate the cache first for an offline carry or supply a reachable proxy.
+A proxy/cache miss or checksum failure stops the carry with Go's diagnostics before writing the checkout.
+An enclosing or explicitly selected `go.work` does not affect this operation.
+The Go commands also ignore `GOFLAGS` and read no `go env -w` file (`GOENV=off`), so an outside `-modfile` cannot redirect their writes.
+Set any proxy or checksum setting they need as an environment variable.
+
+Include every rewritten Go or non-Go path in `writes`, even an importer outside the folded directories.
+A tree with no remaining source `go.mod` is returned unchanged, so applying the same map to its folded result makes no further change.
+When source modules remain, an existing root `go.mod` is refused rather than overwritten.
+
+### Patches after a kind transform
+
+Any kind may add these fields:
+
+```json
+{
+  "patches": ["diffs/configuration.diff", "diffs/build-rules.diff"],
+  "patches_base": "<full commit ID>"
+}
+```
+
+`patches` lists clean paths relative to the map's registry directory, in application order.
+`patches_base` is the full commit ID of the main-branch tree against whose kind-transformed tree the diffs were made.
+Neither a missing base nor a base with no patch files is accepted.
+Each diff section must have exactly one full `index` line, including full zero IDs for new or deleted files.
+The carry reads the files from the target's immutable registry tree, never from the carried branch's replacement files.
+
+The order is always the kind transform, then each patch, then `bazel_format` when the map sets it.
+Before applying the patches, the carry generates the kind transform of `patches_base` in the object store.
+This makes generated preimage blobs available in a fresh clone even when the branch's merge base is older or newer.
+Git applies each diff with `git apply --cached --3way` through a temporary index, without changing the checkout.
+A patch that does not apply cleanly to its declared base is an invalid map.
+A conflict on the transformed merge base also stops the carry before it writes anything.
+`apply` and the registry map test require a clean result.
+
+To create the diffs, start a move branch at the chosen `patches_base` and commit a map with its kind fields alone.
+Apply that kind once, then record its staged tree:
+
+```bash
+base=$(git rev-parse origin/main)
+# Start the move at "$base" and commit the kind-only manifest.
+legion-carry apply <id>
+kind_tree=$(git write-tree)
+mkdir -p tools/moves/registry/<id>/diffs
+# Edit, add or remove the configuration or other files the kind cannot express.
+git add -- <changed-paths>
+git diff --cached --full-index "$kind_tree" -- <changed-paths> > tools/moves/registry/<id>/diffs/configuration.diff
+```
+
+Stage the edits before recording the diff: `git diff` against a tree compares the working tree only at paths the index holds, so it leaves out a new file.
+Add `patches` and `patches_base: "$base"` to the manifest, using the value of `base`, not the literal shell expression.
+Include every patched path in `writes`, then stage the manifest and the diffs and commit the complete move.
+The index and the working tree already hold the kind and patch result: do not apply the kind again.
+For a second diff, set `kind_tree=$(git write-tree)` after you record the first, so it holds the first diff's staged result, then edit, stage and record the second against it: the files apply in their listed order.
+
+A head-side patch conflict is left as exit 2, with Git's real conflict stages, or as a real conflicted jj commit.
+Text conflicts show visible markers.
+A modify/delete conflict keeps the modified working file and leaves the deletion side absent from the index stages, as Git normally does.
+Git applies deletion entries directly even with `--3way`; when that rejects a modified head file, the carry uses Git's native tree merge of the validated preimage, patched tree and head to stage the conflict.
+This recovery applies only to the carried head: a deletion patch that fails on its declared base or the transformed merge base still stops the map.
+Clean patch hunks and independent branch and target edits survive, including edits elsewhere in the conflicted file.
+The conflict ancestor is immediately before the latest patch that conflicts at that path, rather than before all the map's patches or at the already-patched transformed merge base.
+Ordered patch files within one map keep a conflicted file at its final destination when a later patch renames it.
+The carry follows the patch's explicit rename headers even below Git's default rename-detection similarity.
+An ordinary target commit that matches the marker-free head probe does not by itself resolve the native patch conflict.
+At a conflict path that the final merge leaves clean, the carry merges the patch's change against that result with Git, keeping independent target edits and showing the branch-versus-patch conflict.
+This also applies when a `file_split` with a joiner merges its shared file whole: the native patch conflict follows that shared file instead of an entry path whose boundary moved.
+When another hunk conflicts, the conflict also keeps the patch's line if, in each zone where the patch replaces the branch's line, the target holds either the branch's line or the patch's line.
+Where the target had the branch's line in such a zone, the carry repairs the path, and a `legion-carry: PATCH REPAIRED:` line names the map and the path.
+At a repaired path, stage 3 and the target side of the markers hold the target with the patch's change at each patched hunk where the target had your branch's line or already held the patch's change, and stage 2 is still your branch.
+Where the target already held the patch's change in each such zone, the merge's own stages hold every choice, and the carry keeps them.
+
+Every other path that the final merge leaves conflicted with a patch conflict is unresolved: the target has a line of its own in a patched zone, edits next to or across it, or lacks the patch, or the path is a symbolic link, a binary file or a deletion, its sides differ in mode, or it has a `merge` attribute.
+The real path keeps the final conflict of the merge base, your branch and the actual target, with its clean hunks.
+If a `file_split` settle rule then settles the real path (reported by a `legion-carry: SETTLED` line), the real path holds the settled result while the carry still keeps the companion and exits 2 so the patch's choices are not lost.
+Beside it, the carry adds a companion path at the repository root that holds the original patch conflict as Git applied it: each side's blob and mode, any missing side, and the applied clean hunks.
+These repair and companion rules also apply at the shared path of a joined `file_split` that merges whole.
+Its companion retains the original entry's native patch conflict, including when a changed entry boundary puts those patched lines in another entry.
+Native Git renders the companion using the original entry path's attributes, even when the associated real path is the shared file.
+The companion's name is the first `.legion-carry-patch-<n>`, counting `n` from 0, that no tree, index entry or earlier companion of the carry holds and that is not in the working tree, ignored files, directories and symbolic links included, so the carry overwrites nothing.
+A `legion-carry: PATCH COMPANION:` line names the map, the real path, whether the real path kept its conflict or was settled by a settle rule, and its companion.
+At the companion, the base (stage 1, the middle of Git's markers) is the patch preimage, index stage 2 (the last side of Git's markers, and in jj your branch's side) is your branch's input, and index stage 3 (the first side of Git's markers, and in jj the side labelled `legion-carry: the target, <target>`) is the patch postimage, not the target.
+
+To recover, resolve any other conflicted paths, and reconcile the choices and the clean hunks of the companion's conflict (and the real path's conflict, if it was not settled) into the real file.
+In Git, stage the real file with `git add` (or its intended deletion with `git rm`), remove only the named companion with `git rm`, and commit with `git commit --no-edit`.
+The `Next:` line gives the companion's own command, `git rm -q -- <companion>`; add each other path by name, so `git commit` still refuses while any conflicted path is left unstaged.
+In jj, resolve the real file in `@`, delete only the named companion (the `Next:` line gives its `rm` command), describe the merge, and run `jj new`.
+Where the carry names no companion, resolve the markers, stage each resolved file with `git add` and commit with `git commit --no-edit`, or in jj resolve the conflict in `@`, describe the merge, and run `jj new`.
+Run the dependency, build and vet checks the move requires before committing or pushing.
+The completed merge holds no companion.
+The carry pushes nothing, and until each conflict, the companion's included, is resolved, `git commit` and `jj git push` refuse the merge.
+
+If any later map changes a conflicted path on either the base or head side, the carry refuses before checkout writes with `patch-conflict-later-map`.
+The refusal names the path, the map that produced the conflict and the later map.
+A rename, removal, split, module fold, extraction, text rewrite or later patch can cause this refusal.
+A map that changes only other paths does not.
+
+The `Next:` line gives two carries, separated by `&&`.
+Run the first carry to the parent of the commit adding the later map.
+It leaves the earlier patch conflict with exit 2, so the shell does not run the second command.
+Resolve and stage that conflict, run the move's checks, and commit the first carry.
+Then run the second printed command to the original target.
+The first command keeps an explicit `--base`; the second lets the newly committed merge establish its own base.
+When one merge introduced both maps and its parent lacks the earlier map, no such intermediate carry exists.
+The `Next:` line instead gives the Git or jj command to merge the target by hand.
+Run that command, resolve all conflicts, run the required checks, and finish the merge.
+
+### Bazel files after a move
+
+`bazel_format: true` runs the transformed checkout's own `bazel run //:gazelle -- <dirs>`.
+Use the Bazelisk launcher that the `bazelisk` row of `.github/ci-tools.yaml` pins, as `bazel` on `PATH`; it follows that checkout's `.bazelversion`.
+The checkout must include its complete native Bazel inputs: `MODULE.bazel`, the root Gazelle target and directives, its Bazel support files, and its module files.
+Bazel may fetch pinned repositories and toolchains on a cache miss.
+No standalone Gazelle binary or substitute repository configuration is used.
+Each carry runs Gazelle in a new scratch checkout and removes that checkout's output base afterwards.
+A `common --disk_cache=<dir>` line in your own `~/.bazelrc`, not the checkout's, lets later carries reuse Gazelle's build instead of compiling it again.
+Buildozer and buildifier must also be on `PATH`, built by the build step above at the buildtools version that the carry source's `tools/go.mod` selects, or its root `go.mod` once a `module_merge` has folded `tools` into the root module.
+A missing program is a `no-bazel-tool` refusal that names it.
+Heavy native Bazel work uses the deployment's CI/build route, not an issue pod.
+
+The formatter checks out the transformed tree in a scratch directory and makes these changes:
+
+1. In each package a `file_rename` moved, parse its `BUILD.bazel` with buildtools.
+   Select rules of Gazelle v0.54.0's Go kinds (`language/go/kinds.go`): `go_binary`, `go_library`, `go_proto_library`, `go_repository`, `go_test` and `go_tool_library`.
+   Leave a rule alone when Gazelle's `rule.ShouldKeep` finds `# keep` on the rule, its `visibility` or a value of that attribute.
+   Buildozer removes `visibility` from the selected rules, so Gazelle can write it from their new package path.
+   A handwritten rule such as a filegroup keeps its visibility.
+
+2. Buildozer sets the names in `bazel_renames`.
+   That field maps an absolute label at a moved destination package to its new target name.
+   It requires `bazel_format: true` and is not accepted on a declaration extraction.
+   The carry's existing non-Go text rewrite follows each old label throughout `BUILD.bazel` and `.bzl` files, and each old name inside its package, including a kept `of = "old_test"` reference.
+   List every library, binary and test whose name follows a changed last path element.
+
+3. Native Gazelle updates the moved packages and every existing directory of a Go file the kind or patches added, changed or removed.
+   This includes rewritten importers.
+   A `go_decl_extract` moves no package: it skips visibility removal and renaming and updates the source, destination and rewritten importers without resetting their visibility or names.
+
+4. Buildifier formats each changed `BUILD.bazel` or `.bzl` file.
+   Only those Bazel files are read back into the tree.
+   For each moved package whose last path element changed, native Gazelle also generates a fresh `BUILD.bazel` in scratch.
+   Buildozer's `print kind name` lists all Go rules in each file, including rule-level-kept rules: keep markers protect edits, not exemption from this read-only name comparison.
+   Different lists refuse the map with `bad-move-map`, naming the package and both lists: Gazelle's ordinary update and diff keep a library name matched by `importpath`, so those modes alone cannot detect a missing rename.
+   The scratch checkout and its Bazel server/output base are removed afterwards.
+
+For a `file_rename`, include the Bazel files in `non_go_targets` so the kind rewrites package labels and `importpath` before formatting:
+
+```json
+{
+  "id": "20261210130000-stream",
+  "kind": "file_rename",
+  "sources": ["packages/envoy/cmd/listener"],
+  "destinations": ["packages/envoy/cmd/stream"],
+  "non_go_targets": ["**/BUILD.bazel", "**/*.bzl"],
+  "bazel_format": true,
+  "bazel_renames": {
+    "//packages/envoy/cmd/stream:listener_lib": "stream_lib",
+    "//packages/envoy/cmd/stream:listener": "stream",
+    "//packages/envoy/cmd/stream:listener_test": "stream_test"
+  },
+  "writes": ["**/*.go", "**/BUILD.bazel", "**/*.bzl"]
+}
+```
+
+The root-module example above composes all three stages.
+When making its patch, record the diff after the kind-only transform, restore the checkout and index to the kind-only map commit, then commit the complete map and patch and run `legion-carry apply <id>` once.
+Do not apply the patch again to its own output.
+
+### Formatting left pending by a patch conflict
+
+The clean base and each clean patched head receive `bazel_format`.
+If a patch conflicts on the carried head, the carry keeps the conflict stages and clean hunks, skips native formatting on that head and reports `FORMATTING PENDING`, with the map ID.
+A conflicted `MODULE.bazel` is not passed to Bazel after `module_merge` deletes `go.work`.
+The carry still exits 2, not a native evaluation error.
+The later-map refusal described above still applies.
+
+Before committing that conflict recovery:
+
+1. Resolve and stage the patch conflicts (`git add <paths>`; in jj, resolve them in `@`).
+   Reconcile each companion into its real path and remove it, as "Patches after a kind transform" says.
+   Keep the module/configuration inputs consistent with the transformed tree.
+   Do not reapply the kind transform to this already-transformed tree.
+
+2. Finish the standard-tool steps above for each pending map.
+   Remove visibility only from the moved generated rules that hold no keep marker, using `buildozer 'remove visibility' //new/package:target`.
+   Apply each pending name with `buildozer 'set name new_name' //new/package:old_name`.
+   Repair references to that old label throughout BUILD and `.bzl` files and old names inside the package by the edits listed in the map, or standard buildozer commands such as `buildozer 'replace deps //new/package:old_name //new/package:new_name' //importer:target` and `buildozer 'set of new_test' //new/package:test_part`.
+   Keep every other attribute and keep marker.
+   Run `bazel run //:gazelle -- <moved-and-changed-Go-dirs>` and compare fresh-file names when the last path element changed.
+   For a root-module map with no moved package, use `bazel run //:gazelle` over the whole tree.
+   Run buildifier on the changed BUILD and `.bzl` files.
+
+3. Require a clean whole-tree `bazel run //:gazelle -- -mode=diff`, then run the full native dependency, build and vet checks the move requires.
+   Resolve any remaining reference to a name in `bazel_renames` before those checks.
+   Stage the results and finish the git merge commit, or describe the resolved jj merge and run `jj new`.
+
+### Test bazel_format
+
+The five `TestBazelFormat` tests and `TestRegistryComposedMap` use complete fixtures from the pinned public preparation commit `e1d913cca477f8dc94e99aa99fec09691b0d4e78` (#6877), not a copy of a few Gazelle directives.
+Each test fetches that commit into its own git repository, builds this checkout's real `legion-carry`, and runs it with buildozer, the fixture's native Gazelle target and buildifier.
+The visibility test first uses the actual `module_merge` and configuration patch.
+The extraction test prepares a destination package with native Gazelle, then extracts with aliases enabled and disabled.
+The composed-map test checks regeneration, a real configuration-conflict carry and the recovery above.
+
+Put the three native prerequisites on `PATH`, populate the Go module cache as in the build step, and set `LEGION_TEST_BAZEL_GRAPH` to a git repository or URL holding that commit.
+For example, prepare a shallow fixture source outside the checkout:
+
+```bash
+graph=$(mktemp -d)
+git -C "$graph" init -q
+git -C "$graph" fetch --depth=1 --no-tags https://github.com/cybermonklabs/legion e1d913cca477f8dc94e99aa99fec09691b0d4e78
+export LEGION_TEST_BAZEL_GRAPH="$graph"
+go -C tools test ./moves/... -run 'TestBazelFormat|TestRegistryComposedMap' -timeout 60m -p=1 -count=1 -v
+```
+
+Run this on the permitted native build route, never in an issue pod.
+The long package timeout covers repeated complete native checkouts and root-module tidy runs; it does not replace any assertion.
+A shared Bazel disk cache in the runner's own `.bazelrc` avoids recompiling Gazelle in each scratch checkout.
+Run at most two build steps concurrently, through that runner's standard Bazel resource settings.
+Without `bazel`, buildozer, buildifier or the fixture source, the native tests skip with the missing prerequisite and this setup path.
+A verification run must supply all of them and have no FAIL or SKIP.
+
 ## Make a move
 
 1. Write the map, with a split's splitter and the joiner it names beside it, and commit them alone.
@@ -372,7 +671,7 @@ A part whose header is not the form above, or whose runs and `//carry:part` line
 The move's own map test is `TestRegistryMoves` (`tools/moves/registry/registry_test.go`).
 CI runs it as the Bazel target `//tools/moves/registry:registry_test`.
 On a pull request, a local run or a manual run outside `main`, the test checks the whole branch head.
-For each added map, it applies that map to the head's merge-base tree with the base: `origin/main` in a local run, and in CI the commit the run's tree lands onto, which the leg's history step put in the checkout and `.github/scripts/ci-leg.sh` names in `REGISTRY_BASE_SHA`.
+For each added map, it applies that map to the head's merge-base tree with the base: `origin/main` in a native Go run, and in Bazel the commit named by `LEGION_BASE_SHA`, which CI sets to the commit the tested tree lands onto.
 It compares the generated tree with the head, excluding the map's own registry directory.
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
@@ -384,6 +683,9 @@ A manual CI run on `main` is a merged-range run too, whose base is the supplied 
 That base must be on the tested commit's first-parent history.
 The registry test checks each registry-changing commit against its own first parent.
 A map `main` has merged is never edited: fix one with a new move.
+Bazel uses the Go software development kit selected by `go.work` to collect the range's registry facts and complete base and head trees for new maps.
+The test reads these declared inputs in the sandbox, not the live Git checkout.
+Set `CI_COMPARISON_KIND=none` only for a run with no comparison base; it skips the comparison, not the registry unit tests.
 
 ## Take `main` forward in a move
 
@@ -392,7 +694,7 @@ Apply the map again to `main`'s new tree instead:
 
 ```bash
 git fetch origin
-legion-carry apply <id> origin/main     # jj: legion-carry apply <id> main@origin
+legion-carry apply <id> origin/main     # jj: legion-carry apply <id> 'remote_bookmarks(exact:"main", exact:"origin")'
 git commit --no-edit                    # the merge of main into the move: parents the move, then main
 ```
 
@@ -451,7 +753,7 @@ Read its branch name with `gh pr view <n> -R <owner>/<repo> --json baseRefName -
 Set `ref` to that name, and fetch it with `jj git fetch --remote origin --branch "exact:$ref"`.
 Use the Git store from `jj git root` to find the merge base of the issue bookmark and `origin/$ref`.
 From that commit to each tip, list added `tools/moves/registry/*/manifest.json` paths with `git diff --no-renames --name-only --diff-filter=A`.
-For the jj commands below, set `target=$(jq -n --arg ref "$ref" '$ref')@origin` so a branch name with revset punctuation stays quoted.
+For the jj commands below, set `target=$(jq -nr --arg ref "$ref" '"remote_bookmarks(exact:" + ($ref | @json) + ", exact:\"origin\")"')` to select only the branch at origin.
 
 When a case below needs the tool, select the binary on `PATH`:
 
@@ -477,7 +779,7 @@ For any other refusal, failure or conflict, follow the handling below, and do no
   In a Legion merge-forward in jj, run `"$bin" --no-commit "$target"` so the shared procedure can describe and finish the merge at `@`.
 
 ```bash
-"$bin"                       # target: origin/main under git, main@origin under jj
+"$bin"                       # target: origin's main branch
 "$bin" <parent head>         # a stacked branch: onto its parent's carried head
 "$bin" --base <sha>          # a stacked branch whose parent squash-merged: <sha> is the parent's last head this branch holds
 ```
@@ -490,7 +792,7 @@ Outside the Legion procedure, `legion-carry` also makes an ordinary merge if the
 | --- | --- | --- |
 | 0 | Clean: the merge is made with parents H then U (under jj, the merge is `@-` by default) | If you used `--no-commit`, finish the merge; then push it as you push the branch. |
 | 1 | Refused or failed before anything was written | Do what the `Next:` line says, and run it again. |
-| 2 | Conflicts left for you, exactly the paths git's merge leaves conflicted | Resolve them: under git each path is staged with stage 2 your branch (moves applied) and stage 3 the target, and the markers show the target's side first; under jj `@` is the merge and holds a jj conflict at each path, which `jj git push` refuses, whose target side is labelled `legion-carry: the target, <target>` and whose branch side is labelled `legion-carry: your branch with the moves applied` or with the merge's own description (jj picks per conflict which one it shows as the snapshot), and `jj resolve --tool :ours <path>` takes your branch's version and `--tool :theirs` the target's. |
+| 2 | Conflicts left for you: exactly the paths git's merge leaves conflicted, and a companion beside each unresolved patch conflict | Resolve them: under git each path is staged with stage 2 your branch (moves applied) and stage 3 the target, and the markers show the target's side first; under jj `@` is the merge and holds a jj conflict at each path, which `jj git push` refuses, whose target side is labelled `legion-carry: the target, <target>` and whose branch side is labelled `legion-carry: your branch with the moves applied` or with the merge's own description (jj picks per conflict which one it shows as the snapshot), and `jj resolve --tool :ours <path>` takes your branch's version and `--tool :theirs` the target's; at a repaired patch path, stage 3 and the target side hold the target with the patch's change, and at a companion they hold the patch postimage, so reconcile a companion into its real path and remove it ("Patches after a kind transform", above). |
 | 3 | Failed after writing began | Run the commands the `Next:` line names to undo what was written. |
 
 A file split merged whole that conflicts (`legion-carry: MERGED WHOLE [conflict]: map <id>: <shared path>: ...`, "A file split", above) leaves one conflicted file at the shared file's path, as the merge before the move does, and none of the map's entry files.
@@ -500,6 +802,13 @@ Under git that commit may be empty: a resolution that keeps no entry leaves `app
 In a Legion merge-forward, run it with `"$bin"` in place of `legion-carry`.
 If an `apply` in that command refuses, do what its `Next:` line says, ending in the same `apply` command, then run the rest of the command after that `apply`.
 Push nothing before it has run: the merge alone holds the shared file whole, as before the move.
+
+For a map with `patches`, this recovery uses `legion-carry apply --kind-only <id>` instead.
+`--kind-only` runs only the map's kind transform, with no patches and no `bazel_format`; normal `apply` is unchanged.
+The resolved whole file already holds the patch choices you kept, and applying the patch again can conflict at an entry path the new boundary no longer puts that hunk in.
+If that map also sets `bazel_format`, the `Next:` line finishes the merge but leaves its split and commit as separate commands.
+Run the split command, finish the standard buildozer, native Gazelle and buildifier steps and native dependency/build checks in "Formatting left pending by a patch conflict", then run the commit command.
+Repeat the printed steps in map order, and push nothing until every map is in its moved layout and those checks pass.
 
 For a Legion merge-forward, treat exit `2` as a conflict only if a line of output starts with `legion-carry: CONFLICT:`.
 Otherwise, handle it as a failure and read the last `Next:` line.
@@ -528,6 +837,7 @@ Common refusals include:
 
 - The old package uses a private member of a moved type (`private-method`).
   An unresolved selector whose name matches such a member also stops the carry (`unresolved-member`).
+  A moved name the type check cannot bind for certain, such as a key of a literal whose type it cannot read, or a name in a function literal it does not reach, stops the carry too (`unresolved-reference`): qualify the reference or move it by hand.
 
 - The old package constructs a moved struct with positional values (`unkeyed-literal`).
 

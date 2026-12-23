@@ -19,12 +19,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// factLocks counts the statements a pool's connections send that take the fact lock
-// (SerializeFacts), which every transaction ApplyFact opens takes first.
+// factLocks counts the statements a pool's connections send that take the project barrier
+// (treelock.Take, through the tree_locks functions), which every transaction ApplyFact opens takes
+// first.
 type factLocks struct{ taken atomic.Int64 }
 
 func (l *factLocks) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "pg_advisory_xact_lock") {
+	if strings.Contains(data.SQL, "legion_take_exclusive(") || strings.Contains(data.SQL, "legion_take_trees(") {
 		l.taken.Add(1)
 	}
 	return ctx
@@ -34,13 +35,13 @@ func (l *factLocks) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndD
 
 // A repository the daemon hears carries far more GitHub events than Legion's own pull requests: other pull
 // requests opened and pushed to, their reviews and CI settlements, and every workflow its CI runs.
-// A pull request event on a branch that is no issue's and a run of any workflow, which wakes
-// nothing, cannot change a record, so each is acknowledged with no fact transaction, no fact lock
-// and no GitHub read. A review or a checks settlement of a pull request the daemon does not record
-// is kept for the path that records it (kept.go): one fact transaction each, which writes its mark
-// and its kept row and runs no handler, and still no GitHub read. Once the daemon records the pull
-// request, the same review and settlement are applied under the lock, the review's author's
-// permission read first, and so is a pull request event on an issue's branch.
+// A pull request event on a branch that is no issue's or with no matching head repository, a
+// malformed checks settlement, and a workflow run are acknowledged with no fact transaction, no
+// fact lock and no GitHub read. A review or a valid checks settlement of a pull request the daemon
+// does not record is kept for the path that records it (kept.go): one transaction writes its
+// mark and its kept row with no handler or GitHub read. Once the daemon records the pull
+// request, it reads the review author's permission, then applies the review and settlement under
+// the lock. A pull request event on an issue's branch also takes the lock.
 func TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -91,12 +92,13 @@ func TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction(t *testing.T
 	// any fixed window lets the machine decide whether a read is cut: consumerSpec's 200 ms is
 	// about the length of this handler's own work on a loaded runner, and a minute is cut by a
 	// read of 61 s, such as the counted pool's first, which opens its first connection. So the
-	// window, and the row's wait for each acknowledgement (waitAcknowledged), are what is left of
-	// the test binary's deadline less 30 s (testwait.Remaining): a read however slow is waited
-	// out, and only one that never answers fails the row, by name, before the binary's own
-	// timeout. The window is also what makes these counts sound: a redelivery the counts would
-	// see needs the whole window to pass before the handling's acknowledgement reaches the
-	// server. The campaign of dispatch://INFRA-1113 measured that trip at 516.8 ms at its largest,
+	// window, and the row's wait for each acknowledgement (waitAcknowledged), are
+	// testwait.Remaining (testwait.DefaultSpan unless the binary's deadline is nearer): a read a
+	// loaded machine makes slow is waited out, and only one that outlasts the window fails the
+	// row, by name, before the binary's own timeout. The window is also what makes these counts
+	// sound: a redelivery the counts would see needs the whole window to pass before the
+	// handling's acknowledgement reaches the server.
+	// The campaign of dispatch://INFRA-1113 measured that trip at 516.8 ms at its largest,
 	// under 16 busy loops on 2 CPUs, and the handler's own work and that trip together, about
 	// 717 ms, are far below this window. The progress keeper reports nothing here: it ticks at a
 	// third of the window (spec.AckWait/3 in consume.go), and each handling of this row
@@ -133,6 +135,11 @@ func TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction(t *testing.T
 		checksSubject = "notifications.github.sjawhar.legion.pr.42.checks"
 		runSubject    = "notifications.github.sjawhar.legion.workflow.ci_yaml.completed"
 	)
+	badCount := settlementPayload([]record.AttemptRun{{Name: "unit", ID: 2}}, []string{"unit"}, nil)
+	badCount["failed"] = map[string]any{"count": 2, "checks": []string{"unit"}}
+	badGeneration := settlementPayload([]record.AttemptRun{{Name: "build", ID: 1}}, nil, nil)
+	badGeneration["generation"] = "4"
+	badSettlement := settlementEnvelope(t, "checks-refused", badCount)
 	var kept int
 	for _, event := range []struct {
 		name, subject string
@@ -141,6 +148,12 @@ func TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction(t *testing.T
 	}{
 		{"a pull request opened on a branch that is no issue's", prSubject, onOtherBranch("pr-opened.json"), false},
 		{"a push to such a pull request", prSubject, onOtherBranch("pr-synchronized.json"), false},
+		{"a fork's pull request on an issue branch", prSubject, envelopeJSON(t, "fork-pr", "github", string(headRepositoryPayload(t, "sjawhar/legion", "opened", "contributor/legion"))), false},
+		{"a pull request on an issue branch without a head repository", prSubject, envelopeJSON(t, "no-head-pr", "github", string(headRepositoryPayload(t, "sjawhar/legion", "opened", noHeadRepo{}))), false},
+		{"a settlement with a mismatched failure count", checksSubject, badSettlement, false},
+		{"a second delivery of the malformed settlement", checksSubject, badSettlement, false},
+		{"a third delivery of the malformed settlement", checksSubject, badSettlement, false},
+		{"a settlement with an unreadable generation", checksSubject, settlementEnvelope(t, "checks-refused-again", badGeneration), false},
 		{"a review of a pull request the daemon does not record", reviewSubject, capturedGitHubEnvelope(t, "review.json"), true},
 		{"a checks settlement of such a pull request", checksSubject, capturedGitHubEnvelope(t, "checks.json"), true},
 		{"a completed run of a workflow", runSubject, run("ci-run", ".github/workflows/ci.yaml"), false},
@@ -219,12 +232,11 @@ func publishAt(t *testing.T, js jetstream.JetStream, subject string, data []byte
 
 // waitAcknowledged waits until consumer has acknowledged every message up to the stream sequence
 // last, with nothing pending or waiting for its acknowledgement: a nak'd message would still be
-// waiting, so this is every message handled for good. Its bound is what is left of the test
-// binary's deadline less 30 s (testwait.Remaining), so a handling whose store read is slow is
-// waited out, and one that never ends fails the row here, by name, before the binary's own
-// timeout. Its reads of the consumer end there too, in place of the five seconds nats.go gives a
-// request whose context has no deadline, though a read that fails only makes the next poll read
-// again.
+// waiting, so this is every message handled for good. Its bound is testwait.Remaining, so a
+// handling whose store read is slow is waited out, and one that never ends fails the row here, by
+// name, before the binary's own timeout. Its reads of the consumer end there too, in place of the
+// five seconds nats.go gives a request whose context has no deadline, though a read that fails
+// only makes the next poll read again.
 func waitAcknowledged(t *testing.T, stream jetstream.Stream, consumer string, last uint64) {
 	t.Helper()
 	bound := testwait.Remaining(t)

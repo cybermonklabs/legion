@@ -8,6 +8,11 @@ name: Quality Report Post
 # never run, and it is posted only where its provenance.json names the run id, the attempt and the
 # head this event names (.github/scripts/quality-report-post.sh, whose test is
 # .github/scripts/quality-report-post.test.sh).
+# Skipped CI runs start no posting job, and no run does while the repository variable
+# QUALITY_REPORT is `off`: pr-title then uploads no `quality-report` artifact (ci.yaml's upload
+# step reads the same variable), so a job would only find none.
+# A cancelled run still starts one: its pr-title can have uploaded the report, and
+# `gh run rerun --failed` does not run pr-title again, so no later attempt could post it.
 on:
   workflow_run:
     workflows: [CI]
@@ -17,11 +22,13 @@ permissions: {}
 
 jobs:
   post:
-    # Only a pull request's run makes the report, and only a pull request of this repository got a
-    # check before the cut (the lint job's post was limited the same way).
+    # Only a non-skipped pull request run from this repository can post a check, and none while
+    # QUALITY_REPORT is `off` (the header says why).
     if: >-
       github.event.workflow_run.event == 'pull_request' &&
-      github.event.workflow_run.head_repository.full_name == github.repository
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion != 'skipped' &&
+      vars.QUALITY_REPORT != 'off'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     # checks: write posts the check run, actions: read lists and downloads the triggering run's

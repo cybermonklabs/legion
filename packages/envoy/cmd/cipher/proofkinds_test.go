@@ -1,8 +1,3 @@
-// packages/envoy/cmd/cipher/proofkinds_test.go
-//
-// The four kinds of proof one role key signs, put to the five checks that judge a proof of key,
-// with the real broker (ciphertest.NewRig: real handlers, real Postgres) behind the two that ask
-// it. It skips without BROKER_TEST_DATABASE_URL, as every rig test does.
 package main
 
 import (
@@ -81,7 +76,6 @@ func TestARoleKeysProofsAreNotInterchangeable(t *testing.T) {
 		t.Fatalf("MachineKey over the role's directory: %v", err)
 	}
 
-	// The role's access token, traded at the rig's token endpoint and bound to the role's key.
 	subjectFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(subjectFile, []byte(rig.MintSubjectToken(t, ciphertest.ExchangeAccount, uuid.NewString())), 0o600); err != nil {
 		t.Fatal(err)

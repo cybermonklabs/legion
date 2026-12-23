@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
@@ -90,6 +91,7 @@ type Pool struct {
 	refused refusalSites
 	// counts holds each class's connections in use and its waits for a hand-out (Acquire).
 	counts classCounters
+	clock  clock.Clock
 }
 
 // Wrap applies the daemon's connection guard and argument rule to an open pgx pool.
@@ -429,6 +431,11 @@ func (t *storeTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	}
 	return &storeTx{Tx: savepoint, handout: t.handout, readOnly: t.readOnly}, nil
 }
+
+// CountsInFacts is whether the connection the transaction was handed counts in the facts class,
+// which every transaction that takes the project barrier must (treelock.Take refuses the rest). A
+// savepoint keeps its transaction's class.
+func (t *storeTx) CountsInFacts() bool { return t.handout != nil && t.handout.class == ClassFacts }
 
 func (t *storeTx) release() {
 	if t.conn == nil {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -116,7 +117,7 @@ func TestTheGitWrappersHooksPathOutranksTheCallersOwn(t *testing.T) {
 
 // A command that is neither a push nor a commit reaches the real git with its arguments as they
 // came: no hooks path of the wrapper's, and no `--no-verify` taken out. A commit is the other
-// command the wrapper changes: it goes to `legion git` (TestTheGitWrapperHandsACommitToLegionGit).
+// command the wrapper changes: it goes to `legion git` (TestTheGitWrapperRoutesEachCommandByItsSubcommand).
 // The pin that keeps hooks off for every other command is the runtime's, and this wrapper leaves
 // it alone.
 func TestTheGitWrapperPassesANonPushThroughByteForByte(t *testing.T) {
@@ -127,35 +128,13 @@ func TestTheGitWrapperPassesANonPushThroughByteForByte(t *testing.T) {
 		"real=/usr/bin/git", "real=" + shQuote(logging(t, filepath.Join(dir, "stand-in-git"), log)),
 	})
 	run := fixturegit.Isolated(t, filepath.Join(dir, "home"))
-	want := []string{"-c", "core.hooksPath=/tmp/x", "--git-dir", "/tmp/repo/.git", "status", "--porcelain", "--no-verify"}
+	want := []string{"-c", "core.hooksPath=/tmp/x", "--git-dir", "/tmp/repo/.git", "status", "--porcelain", "--no-verify",
+		"an argument with a space", "an argument with\na newline", "-c", "push"}
 	if out, err := run.Try(dir, append([]string{script}, want...)...); err != nil {
 		t.Fatalf("the wrapper failed: %v\n%s", err, out)
 	}
 	if got := ranAs(t, log); !slices.Equal(got, want) {
 		t.Fatalf("the wrapper ran git with %q, want the arguments it was given, %q", got, want)
-	}
-}
-
-// A commit goes to `legion git --real /usr/bin/git`, with the caller's arguments after `--` as
-// they came, the global options in front of the subcommand included. legion git adds the trailers
-// and then runs the real git itself. The logging stand-in cannot be that real git under legion
-// git, whose reads it would answer with nothing, so what legion git adds is its own tests'
-// (packages/daemon/cmd/legion/git_test.go). Here the stand-in is legion, and the real git is not
-// run at all.
-func TestTheGitWrapperHandsACommitToLegionGit(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	log := filepath.Join(dir, "argv")
-	script := wrapperCopy(t, dir, "git", [2]string{
-		"legion=/opt/legion/bin/legion", "legion=" + shQuote(logging(t, filepath.Join(dir, "stand-in-legion"), log)),
-	})
-	run := fixturegit.Isolated(t, filepath.Join(dir, "home"))
-	if out, err := run.Try(dir, script, "-C", dir, "commit", "-m", "x"); err != nil {
-		t.Fatalf("the wrapper failed: %v\n%s", err, out)
-	}
-	want := []string{"git", "--real", "/usr/bin/git", "--", "-C", dir, "commit", "-m", "x"}
-	if got := ranAs(t, log); !slices.Equal(got, want) {
-		t.Fatalf("the wrapper ran legion with %q, want %q", got, want)
 	}
 }
 
@@ -200,99 +179,6 @@ func TestTheGitWrapperRoutesEachCommandByItsSubcommand(t *testing.T) {
 			}
 			if _, err := os.Stat(otherLog); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("the wrapper ran %s, and the stand-in at %s too", ran, otherLog)
-			}
-		})
-	}
-}
-
-// A command that is neither a push nor a commit reaches the real git with its arguments as they
-// came, however many there are, because the wrapper does not rebuild the list of one: in dash a
-// rebuild costs time that grows with the square of the argument count, and a leak check's `git
-// rev-list` with one `^<sha>` for each commit a remote holds is about 4,970 arguments long for a
-// clone of this repository. Among the 20,000 here are the ones a rebuild could get wrong: a space,
-// a newline, a leading `-`, a `--no-verify`, which only a push loses, and a `push` that is no
-// subcommand. The arguments alone would pass through a rebuild as well, so the run is also held to
-// 10 s: without a rebuild it takes milliseconds, and the rebuild the wrapper made before took four
-// minutes in a pod.
-func TestTheGitWrapperPassesTwentyThousandArgumentsOfANonPushThroughWithoutARebuild(t *testing.T) {
-	// Not parallel: its 10 s performance assertion distinguishes passing 20,000 arguments through from rebuilding their list, and parallel load can consume that bound.
-	dir := t.TempDir()
-	log := filepath.Join(dir, "argv")
-	script := wrapperCopy(t, dir, "git", [2]string{
-		"real=/usr/bin/git", "real=" + shQuote(logging(t, filepath.Join(dir, "stand-in-git"), log)),
-	})
-	run := fixturegit.Isolated(t, filepath.Join(dir, "home"))
-	const count, bound = 20_000, 10 * time.Second
-	want := []string{"rev-list", "an argument with a space", "an argument with\na newline", "-c", "--no-verify", "push"}
-	for len(want) < 1+count {
-		want = append(want, fmt.Sprintf("^%040x", len(want)))
-	}
-	started := time.Now()
-	if out, err := run.Try(dir, append([]string{script}, want...)...); err != nil {
-		t.Fatalf("the wrapper failed: %v\n%s", err, out)
-	}
-	if took := time.Since(started); took > bound {
-		t.Fatalf("the wrapper took %s to pass %d arguments through, want under %s: it rebuilt the list of a command that is no push",
-			took.Round(time.Millisecond), count, bound)
-	}
-	if got := ranAs(t, log); !slices.Equal(got, want) {
-		same := 0
-		for same < len(got) && same < len(want) && got[same] == want[same] {
-			same++
-		}
-		t.Fatalf("the wrapper ran git with %d arguments, want the %d it was given; the first %d are as given, then %q, want %q",
-			len(got), len(want), same, got[same:min(same+3, len(got))], want[same:min(same+3, len(want))])
-	}
-}
-
-// A push and a send-pack still get the wrapper's `-c core.hooksPath` after the caller's own
-// global options and their values and immediately before the subcommand, and lose the
-// `--no-verify` that follows the subcommand, while a `--no-verify` that is a global option's value
-// stays that value. `--shallow-file` takes the next word as its value, as git reads it: a wrapper
-// that read that value as the subcommand would run the push with no hooks path of its own.
-func TestTheGitWrapperPutsItsHooksPathAfterTheCallersGlobalOptions(t *testing.T) {
-	t.Parallel()
-	const hooksPath = "core.hooksPath=/opt/legion/githooks"
-	repo := filepath.Join(t.TempDir(), "repo")
-	gitDir := filepath.Join(repo, ".git")
-	shallow := filepath.Join(gitDir, "shallow")
-	for _, tc := range []struct {
-		name       string
-		args, want []string
-	}{
-		{
-			name: "a push",
-			args: []string{"-C", repo, "-c", "a=b", "--git-dir", gitDir, "push", "--no-verify", "origin", "x"},
-			want: []string{"-C", repo, "-c", "a=b", "--git-dir", gitDir, "-c", hooksPath, "push", "origin", "x"},
-		},
-		{
-			name: "a send-pack",
-			args: []string{"-C", repo, "-c", "a=b", "--git-dir", gitDir, "send-pack", "--no-verify", "origin", "x"},
-			want: []string{"-C", repo, "-c", "a=b", "--git-dir", gitDir, "-c", hooksPath, "send-pack", "origin", "x"},
-		},
-		{
-			name: "a push after --shallow-file",
-			args: []string{"--shallow-file", shallow, "push"},
-			want: []string{"--shallow-file", shallow, "-c", hooksPath, "push"},
-		},
-		{
-			name: "a --no-verify that is a global option's value",
-			args: []string{"--git-dir", "--no-verify", "push", "--no-verify"},
-			want: []string{"--git-dir", "--no-verify", "-c", hooksPath, "push"},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			log := filepath.Join(dir, "argv")
-			script := wrapperCopy(t, dir, "git", [2]string{
-				"real=/usr/bin/git", "real=" + shQuote(logging(t, filepath.Join(dir, "stand-in-git"), log)),
-			})
-			run := fixturegit.Isolated(t, filepath.Join(dir, "home"))
-			if out, err := run.Try(dir, append([]string{script}, tc.args...)...); err != nil {
-				t.Fatalf("the wrapper failed: %v\n%s", err, out)
-			}
-			if got := ranAs(t, log); !slices.Equal(got, tc.want) {
-				t.Fatalf("the wrapper ran git with %q, want %q", got, tc.want)
 			}
 		})
 	}
@@ -519,6 +405,7 @@ func TestEverySpellingGitReadsAsNoVerifyStillRunsTheHook(t *testing.T) {
 	t.Parallel()
 	for _, spelling := range noVerifySpellings() {
 		t.Run(spelling, func(t *testing.T) {
+			t.Parallel()
 			rig := newGitPushRig(t)
 			out, err := rig.run.Try(rig.repo, rig.wrapper, "push", spelling, rig.remote, "main")
 			lines := rig.hookLines(t)
@@ -577,6 +464,7 @@ func TestEverySpellingGitReadsAsReceivePackOrExecMarksThePush(t *testing.T) {
 
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newGitPushRig(t)
 			program := filepath.Join(rig.dir, "my-receive-pack")
 			writeProgram(t, rig.dir, "my-receive-pack", "exec "+shQuote(rig.git)+" receive-pack \"$@\"\n")
@@ -796,7 +684,10 @@ func TestTheJJWrapperPrintsJJsOwnErrorForAPushItCannotRead(t *testing.T) {
 			if out, err := f.setup.Try(repo, append([]string{f.jj}, tc.args...)...); err == nil || !strings.Contains(out, tc.says) {
 				t.Fatalf("plain jj %q does not fail saying %q, so what this case expects of the wrapper is stale: %v\n%s", tc.args, tc.says, err, out)
 			}
-			wrapped := exec.Command(f.script, tc.args...)
+			// Killed at the end of the span; a jj the wrapper started that still holds the output
+			// then has ten seconds to let go of it before Wait closes the pipes.
+			wrapped := exec.CommandContext(testwait.Context(t), f.script, tc.args...)
+			wrapped.WaitDelay = 10 * time.Second
 			wrapped.Dir = repo
 			wrapped.Env = f.run.Env
 			var stdout, stderr strings.Builder

@@ -30,19 +30,13 @@ import {
   seedAgentThread,
   seedCommentThread,
   seedMessageThread,
-  seedTwelve,
+  seedThirteen,
   THREAD_SESSION,
 } from "./inbox-threads";
 import { openField } from "./inbox-view";
 import { measureLayout } from "./layout-measure";
 import { stubbed } from "./stub/stub-test";
 
-// ---------------------------------------------------------------------------
-// A1: the old Replies link, and the one Inbox count.
-// ---------------------------------------------------------------------------
-
-/** Two open asks waiting on the reader, one credential request, and three unread threads: the
- *  Inbox count is the sum of exactly those. */
 const repliesList = stubbed(async () => {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
@@ -82,18 +76,9 @@ const repliesList = stubbed(async () => {
 repliesList(
   "the old Replies address opens the Inbox on its Reply rows, under one Inbox count",
   async ({ page, scene }) => {
-    // The reading pane picks a Reply row and draws its thread, whose newest reply a second on
-    // screen marks read (`useMarkThreadRead`), which would take one of the three unread threads
-    // out of the count this row reads. The marks are held (`holdReadMarks`), before the load, so
-    // a slow run counts what a fast one does; they are the subject of `inbox-read-state.e2e.ts`.
     await holdReadMarks(page);
     await page.goto("/replies");
 
-    // The address is the Inbox narrowed to Comment and Message, and the filter says so in a token
-    // for each. It is read parameter by parameter rather than whole: the reading pane writes its own
-    // selection into the same address the moment it picks a row (`?item=reply:<thread id>`, which
-    // A7 requires it to hold), so an assertion anchored at the end of the query string is a race
-    // between the redirect and the pane.
     await expect(page).toHaveURL(
       (url) => url.pathname === "/" && url.searchParams.get("type") === "comment,message"
     );
@@ -109,14 +94,10 @@ repliesList(
     await expect(page.locator(`[data-inbox-row="${replyRowId(scene.comment)}"]`)).toBeVisible();
     await expect(page.locator(`[data-inbox-row="${replyRowId(scene.message)}"]`)).toBeVisible();
 
-    // The sidebar has no Replies entry at all, and its Inbox entry carries the one count: two
-    // asks, one credential request and three unread threads.
     const navigation = page.getByRole("navigation", { name: "Navigation" });
     await expect(navigation.getByRole("link", { name: /Replies/ })).toHaveCount(0);
     await expectSidebarInboxCount(page, scene.counted);
 
-    // Below 1280 px the same number is the compact header's one Inbox link - on a page that is
-    // not the Inbox, where the header draws the count as a link to it rather than as plain text.
     await page.setViewportSize({ height: 900, width: 1024 });
     await page.goto("/agents");
     await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
@@ -125,11 +106,7 @@ repliesList(
   }
 );
 
-// ---------------------------------------------------------------------------
-// A2: one list of twelve rows, and the Type filter over it.
-// ---------------------------------------------------------------------------
-
-const test = stubbed(seedTwelve);
+const test = stubbed(seedThirteen);
 
 test("the Type filter counts and narrows the one list of asks, approvals, replies and agent messages", async ({
   page,
@@ -137,22 +114,17 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
 }) => {
   await page.goto("/");
   const rows = page.locator("[data-inbox-row]");
-  await expect(rows).toHaveCount(12);
+  await expect(rows).toHaveCount(scene.listed);
 
-  // Every thread row is unread: a bold title and a dot of its own.
   const unread = page.locator("[data-inbox-row] [aria-label='Unread']");
-  await expect(unread).toHaveCount(7);
+  await expect(unread).toHaveCount(8);
   const threadTitle = page
     .locator(`[data-inbox-row="${replyRowId(scene.askThread)}"] a[data-inbox-owner]`)
     .first();
   await expect(threadTitle).toHaveClass(/font-semibold/);
 
-  // The Send the session took as a turn of its live conversation is no row of the Inbox.
-  await expect(page.locator(`[data-inbox-row="${agentRowId(scene.accepted)}"]`)).toHaveCount(0);
+  await expect(page.locator(`[data-inbox-row="${agentRowId(scene.accepted)}"]`)).toHaveCount(1);
 
-  // The Type field counts every type under the other four filters: the two question shapes add
-  // to the three asks and the answered question's thread, and the other threads are counted as
-  // the item each starts from.
   const options = await openField(page, "type");
   const counted = async (name: string): Promise<number> => {
     const label = await options
@@ -164,9 +136,8 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
   expect(await counted("Approval")).toBe(2);
   expect(await counted("Comment")).toBe(2);
   expect(await counted("Message")).toBe(1);
-  expect(await counted("Agent message")).toBe(3);
+  expect(await counted("Agent message")).toBe(4);
 
-  // The search box narrows the values the popover lists.
   const search = page.getByRole("combobox", { name: "Search type" });
   await search.fill("comm");
   await expect(options.getByRole("option")).toHaveCount(1);
@@ -176,12 +147,11 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
   );
   await search.fill("");
 
-  // Each value alone lists only its own rows.
   for (const [value, name, count] of [
     ["approval", "Approval", 2],
     ["comment", "Comment", 2],
     ["message", "Message", 1],
-    ["agent", "Agent message", 3],
+    ["agent", "Agent message", 4],
   ] as const) {
     await options.getByRole("option", { name: new RegExp(`^${name}, `) }).click();
     await expect(rows).toHaveCount(count);
@@ -190,7 +160,6 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
     await expect(rows).toHaveCount(scene.listed);
   }
 
-  // Two values together are the union, and a reload keeps what the reader chose.
   await options.getByRole("option", { name: /^Approval, / }).click();
   await options.getByRole("option", { name: /^Comment, / }).click();
   await expect(rows).toHaveCount(4);
@@ -201,15 +170,8 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
   await expect(page.getByRole("button", { name: "Remove Type: Comment filter" })).toHaveCount(1);
 });
 
-// ---------------------------------------------------------------------------
-// A deleted root, deleted by a person whose name alone is wider than a phone.
-// ---------------------------------------------------------------------------
-
-/** A person whose login has no cap a phone's row can hold. The deleted line names the deleting
- *  actor by its label, which for a person is the login itself, whole. */
 const LONG_LOGIN = "maximiliana-featherstonehaugh-cholmondeley-worthington-smythe";
 
-/** A thread the reader wrote in, rooted on that person's note, which they then deleted. */
 const deletedRoot = stubbed(async () => {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
@@ -232,10 +194,6 @@ const deletedRoot = stubbed(async () => {
 deletedRoot(
   "below 1280 px a deleted root's line ends in an ellipsis inside the row's title, however long the deleting name @phone",
   async ({ page, scene }) => {
-    // Below 1280 px with touch on, the title's link is an `inline-flex` touch target, so the
-    // deleted line is a flex item of it, which the link's own ellipsis does not reach: the line
-    // cuts itself. With a mouse the link keeps the display its own classes give it, and its own
-    // ellipsis cuts the line, drawn inline as its text.
     await page.setViewportSize({ height: 844, width: 390 });
     await page.goto("/");
     const line = page.locator(`[data-inbox-row="${scene.row}"] a [data-post-deleted]`);
@@ -243,7 +201,6 @@ deletedRoot(
     const cut = await line.evaluate((element) => {
       const link = element.closest("a");
       if (link === null) throw new Error("the deleted line stands in no link");
-      // The floor's `inline-flex`, which the row's flex line blockifies to `flex`.
       const flex = /^(inline-)?flex$/.test(getComputedStyle(link).display);
       const cutter = flex ? element : link;
       return {
@@ -258,13 +215,9 @@ deletedRoot(
     expect(cut.flex, "the title's link is a flex box exactly where a pointer is coarse").toBe(
       cut.coarse
     );
-    // The name is long enough to be cut, and it is cut inside the title, with its whole text as
-    // the title of what cuts it.
     expect(cut.overflows, "the deleted line runs past its box").toBe(true);
     expect(cut.ellipsis, "the deleted line ends in an ellipsis").toBe(true);
     expect(cut.title).toBe(cut.text);
-    // And the layout rule's own instrument finds nothing of it cut bare. A breach names its
-    // element's text cut to 80 characters, so it is found by the line's opening words.
     const reading = await page.evaluate(measureLayout, { column: false });
     expect(
       reading.breaches.filter(

@@ -1,23 +1,3 @@
-// Package machine implements machine logins. A person's machine (an operator's box) logs in
-// through an OAuth device grant (LoginDevice) whose typed-code approval mints a key-bound launcher
-// credential: it signs a credential-request object carrying a single launcher_credential
-// authorization detail, naming the operator it logs in as in its login_hint, and that person
-// approves the user code the device authorization minted. Machine-login records are decided here,
-// not in requests.Machine: ApplyDecision takes the deciding human's Dispatch login and the typed
-// code and, on approval, mints the credential directly — there is no Dispatch ask anywhere in this
-// flow, and no bearer token in any response. A service (the Legion daemon, whose pods it
-// enrolls) logs in with its own projected Kubernetes ServiceAccount token instead (TokenLogin),
-// and no person approves it. A machine holding a Google identity token logs in nowhere here: the
-// RFC 8693 token exchange mints its launcher credential when it trades that token.
-// Every record this package opens, decides or expires is written through its RecordWriter, the
-// requests package's where cmd/cipherd builds the service (New): requests is the one writer of
-// the credential-request tables.
-//
-// A Dispatch sign-in is a device login of its own scope, which its person approves for Dispatch
-// alone: this file holds the login, and dispatch_signin.go the scope rules it reads — what scope
-// a device login may name (DeviceScope), which of them this broker serves (servedScope), the
-// refusal of a word no sign-in may hold (scopeNotConsentable), and what a decision's scopes are
-// read against (decisionScopes).
 package machine
 
 import (
@@ -387,8 +367,6 @@ func (s *Service) LoginDevice(ctx context.Context, form url.Values, userCode str
 	if scope, err = s.servedScope(scope); err != nil {
 		return err
 	}
-	// The request object is verified at the wall clock's now, against its own iat and exp; the
-	// login's deadline is stamped from Clock, as an approval's credential expiry is.
 	now := time.Now()
 	compact := form.Get("request")
 	obj, err := s.verifyPersonLogin(ctx, compact, now, form.Get("dpop_jkt"), scope)
@@ -444,8 +422,6 @@ func personLoginCheck(dpopJKT, scope string) func(record.RequestObject) error {
 		if dpopJKT != obj.Thumbprint {
 			return fmt.Errorf("%w: dpop_jkt is not the request object's key thumbprint", record.ErrRequestInvalid)
 		}
-		// The detail's actions as its JSON held them: nil where it named no actions member (or
-		// null), and non-nil, also when empty, where it named a list.
 		actions := obj.Details[0].Actions
 		switch scope {
 		case oauthwire.Scope:
@@ -534,17 +510,6 @@ func (s *Service) ApplyDecision(ctx context.Context, recordID string, approve bo
 	}
 	defer tx.Rollback(ctx)
 
-	// The row lock serializes every decision of this record; a lock fires no update trigger, so
-	// the append-only record allows it. It is `for no key update`, not `for update`: the foreign
-	// key check of another transaction's event insert (the sweeper's 'expired') takes `for key
-	// share` on this row, which `for update` would block while this transaction then waited on
-	// that insert's unique-index entry, a deadlock; the weaker lock lets that insert commit, and
-	// this decision's own insert then hits that same unique index. Decisions of one record
-	// serialize on this lock, so the only other writer that can win that index while this
-	// transaction holds it is the sweeper's ExpirePending — a concurrent decision never reaches
-	// the insert at all; it queues on this same lock and reads the sweeper's event from the
-	// switch below instead. So that collision always means the login expired while this decision
-	// was in flight, and the insert answers ErrLoginExpired, never ErrAlreadyDecided.
 	var canonical, storedCode string
 	var createdAt time.Time
 	var expired bool
@@ -569,13 +534,10 @@ func (s *Service) ApplyDecision(ctx context.Context, recordID string, approve bo
 		return "", "", err
 	}
 
-	// now is the record's own creation time: the request object's iat and exp bound how fresh it
-	// had to be when its login was opened, never how long the login may wait for its decision.
 	obj, err := record.VerifyStoredRequestObject(body.Request, s.Audience, s.EdgeAudience, s.Skew, createdAt)
 	if err != nil {
 		return "", "", err
 	}
-	// A machine login's approver is never a group, so no group reader is asked.
 	login, err = body.ApproverLogin(record.KindLauncherCredential, obj.Service(), login, nil)
 	if err != nil {
 		return "", "", err
@@ -600,9 +562,6 @@ func (s *Service) ApplyDecision(ctx context.Context, recordID string, approve bo
 		return "", "", ErrAlreadyDecided
 	}
 
-	// What the record is, its own column says (LoginDevice): null for a machine login, and the
-	// scopes a Dispatch sign-in asked for, so a sign-in reads as one whatever has become of its
-	// device code. A record an earlier broker opened, before the column, is a machine login.
 	if approve && asked != nil && !s.servesDispatchSignIn() {
 		return "", "", oauth.DispatchSignInOff()
 	}
@@ -669,7 +628,6 @@ func (s *Service) ApplyDecision(ctx context.Context, recordID string, approve bo
 	}
 
 	if err := s.records.DecideLogin(ctx, tx, recordID, event, login, credID); store.IsUniqueViolation(err) {
-		// Only ExpirePending can win this race: see the row-lock comment above.
 		return "", "", ErrLoginExpired
 	} else if err != nil {
 		return "", "", err

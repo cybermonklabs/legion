@@ -32,10 +32,10 @@ const idleRigStopLine = "the Envoy session of a role whose process is gone was s
 //
 // Steps 1 to 3 fail without stopping, so a run where the session still reads live says what each
 // sender met before the wait for a resume that never comes ends the subtest. Step 1's wait gives
-// up testwait's margin, 30 s, before the test binary's deadline (testwait.Remaining), and the
-// sends of steps 2 and 3 are requests of the listener, which end only replySpare, 15 s, before it
-// (replyContext): they are answered after step 1 gave up, under any -timeout, and each says what
-// its sender met.
+// up no later than testwait's margin, 30 s, before the test binary's deadline (testwait.Remaining),
+// and the sends of steps 2 and 3 are requests of the listener, which end only replySpare, 15 s,
+// before it (replyContext): they are answered after step 1 gave up, under any -timeout, and each
+// says what its sender met.
 func idleRigWakeJustReleased(t *testing.T, rig *idleWakeRig) {
 	t.Helper()
 	agent, role, routed := rig.issue(idleRigJustReleasedAgent), rig.issue(idleRigJustReleasedRole), rig.issue(idleRigJustReleasedRouted)
@@ -111,8 +111,10 @@ func idleRigWakeJustReleased(t *testing.T, rig *idleWakeRig) {
 	//    agent subject, with no send route to refuse it. The session's interest row still names
 	//    the rig's listener, which finds no record of the session: it waits once for its agent
 	//    wait (idleRigAgentWait) and then reports the wake.
-	const routedMessage = "a person's answer routed to a session just released"
-	rig.publish(idleRigAgentSubjectPrefix+routedSession, "dispatch", "just-released-routed-1", routedMessage)
+	const routedMessage, routedEvent = "a person's answer routed to a session just released", "just-released-routed-1"
+	acks := idleRigWatchAcks(t, rig, "listener-idlerig")
+	rig.publish(idleRigAgentSubjectPrefix+routedSession, "dispatch", routedEvent, routedMessage)
+	idleRigAdvanceListenerWait(t, acks, rig, routedSession, routedEvent, idleRigAgentWait)
 
 	// 5. Each pod comes back for its own message, and its role's task names that wake. The
 	//    routed pod's wake comes after the listener's agent wait (idleRigAgentWait), and its
@@ -209,6 +211,13 @@ func idleRigOutboxWakesJustReleased(t *testing.T, rig *idleWakeRig) {
 	//    The listener log independently counts refusals of publishes to this role.
 	topic := notify.RoleTopicPrefix + string(rig.token(issue))
 	var lastAttempt, refusals [len(rows)]int
+	bringDue := func(id int64, attempts int) {
+		t.Helper()
+		if _, err := rig.pool.Exec(ctx, `update outbox set next_at = now()
+			where id = $1 and attempts = $2 and lease_token = '' and next_at > now()`, id, attempts); err != nil {
+			t.Fatalf("bring hook row %d due after attempt %d: %v", id, attempts, err)
+		}
+	}
 	idleRigEventually(t, "both hook rows of "+issue.key+" retried twice after the listener refused to keep them", func() bool {
 		for i, id := range rows {
 			var attempts int
@@ -221,6 +230,9 @@ func idleRigOutboxWakesJustReleased(t *testing.T, rig *idleWakeRig) {
 				refusals[i]++
 			}
 			lastAttempt[i] = attempts
+			if attempts > 0 && refusals[i] < 2 {
+				bringDue(id, attempts)
+			}
 		}
 		return refusals[0] >= 2 && refusals[1] >= 2 && idleRigNoSessionRefusals(rig, topic) >= 4
 	})
@@ -231,6 +243,14 @@ func idleRigOutboxWakesJustReleased(t *testing.T, rig *idleWakeRig) {
 		t.Fatalf("after two refusals of each prompt, %d hook-prompt rows of %s are left, want both waiting for a session to hold the role", left, issue.key)
 	}
 	rig.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true, ExitsAsReleasedInProduction: true})
+	lookup := notify.New(rig.listener.url, "")
+	idleRigEventually(t, "the woken session to hold the role at the listener", func() bool {
+		holder, state, err := lookup.RoleHolder(ctx, string(rig.token(issue)))
+		return err == nil && holder == session && state == "live"
+	})
+	for i, id := range rows {
+		bringDue(id, lastAttempt[i])
+	}
 	idleRigEventually(t, "the two hook-prompt rows of "+issue.key+" finished", func() bool {
 		return idleRigHookRows(t, rig, issue) == 0
 	})

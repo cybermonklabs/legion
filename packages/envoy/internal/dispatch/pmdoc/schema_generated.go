@@ -71,6 +71,10 @@ type BlockAttributeSchema struct {
 	// other kind carries it.
 	Targets []string            `json:"targets,omitempty"`
 	Scope   BlockAttributeScope `json:"scope,omitempty"`
+	// IssueTreeCreatableSince is the first block schema version whose structured writer may introduce
+	// a reference to another issue of the same parent tree. An attribute without it keeps its ordinary
+	// scope. Earlier readers keep existing references and do not gain permission to introduce them.
+	IssueTreeCreatableSince int `json:"issue_tree_creatable_since,omitempty"`
 	// ChoiceVersions is the versions of each choice that has some, by choice: an enum's choices stay
 	// plain strings, since the editors of earlier builds compare a value against them. A choice the
 	// manifest gives no versions is read and created from version 1.
@@ -109,12 +113,10 @@ type BlockElementVersions struct {
 }
 
 // BlockAttributeScope limits where a `block[]` attribute may point. `document` points only at a
-// block of the document holding it: a plan task's `needs` orders the tasks of one plan, so it names
-// a task of its own document and never another plan's. An attribute declaring no scope points at a
-// block of its document's own issue or of any issue above it, which every pointer is held to
-// anyway. It is a server rule, which the server checks on a write it accepts (pmdoc's
-// CheckBlockPointers), not something an editor draws, so declaring it leaves the schema version
-// alone.
+// block of the document holding it, apart from the cross-issue extension an attribute may declare
+// separately. An attribute declaring no scope points at a block of its document's own issue or of
+// any issue above it. The server checks scope on the structured write, not when the editor draws
+// the pointer.
 type BlockAttributeScope string
 
 const (

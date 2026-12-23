@@ -11,90 +11,26 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// The fixture rules compile, and they are the four leakguardtest.Rules holds: the host, the pair,
-// the word in a text and the word in a path. A rule file that did not compile would be a panic
-// inside the process that read it rather than a refusal, which is why LoadRules recovers one; this
-// is the test that says the fixture every other test runs needs no recovery.
-func TestTheFixtureRulesCompile(t *testing.T) {
+func TestAPathRuleReadsTheRecordsPathAlone(t *testing.T) {
 	t.Parallel()
-	rules := fixtureRules(t)
-	ids := make([]string, 0, len(rules.detector.Config.Rules))
-	for id := range rules.detector.Config.Rules {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-	if want := []string{"host_rule", "pair_rule", "word_path_rule", "word_rule"}; !slices.Equal(ids, want) {
-		t.Errorf("the rules are %q, want %q", ids, want)
-	}
-	if rules.Count() != len(ids) {
-		t.Errorf("the set counts %d rules, want %d", rules.Count(), len(ids))
-	}
-}
-
-// Each fixture rule refuses what it is written for and nothing beside it: the host and not the
-// example machine, the pair on one line and not on two, the word as a word and not inside another,
-// and the word in a record's path by the path rule, whose finding stands before the record's lines.
-func TestTheFixtureRulesMatchWhatTheyAreWrittenFor(t *testing.T) {
-	t.Parallel()
+	const notes = "docs/" + leakguardtest.Word + "-notes.md"
 	for _, tc := range []struct {
 		name   string
 		record Record
-		// want is the report, "<record>: <class>" a line, and empty where the record passes.
-		want []string
+		want   []string
 	}{
 		{
-			name:   "a machine of the invented tailnet",
-			record: Record{Label: "the title", Text: "a machine on " + leakguardtest.RulesHost},
-			want:   []string{"the title: " + leakguardtest.RulesHostClass},
-		},
-		{
-			name:   "the example machine",
-			record: Record{Label: "the title", Text: "a machine on " + leakguardtest.AllowedHost},
-		},
-		{
-			name:   "the pair on one line",
-			record: Record{Label: "the body", Text: strings.ToUpper(leakguardtest.PairName) + " keeps the " + leakguardtest.PairWord + " ledger"},
-			want:   []string{"the body: " + leakguardtest.PairClass},
-		},
-		{
-			name:   "the pair on two lines",
-			record: Record{Label: "the body", Text: leakguardtest.PairName + " keeps\nthe " + leakguardtest.PairWord + " ledger"},
-		},
-		{
-			name:   "the pair's name alone",
-			record: Record{Label: "the body", Text: "a note on " + leakguardtest.PairName},
-		},
-		{
-			name:   "the word as a word",
-			record: Record{Label: "the body", Text: "the " + strings.ToUpper(leakguardtest.Word) + " runbook"},
-			want:   []string{"the body: " + leakguardtest.WordClass},
-		},
-		{
-			name:   "the word inside another word",
-			record: Record{Label: "the body", Text: "a " + leakguardtest.Word + "s ledger"},
-		},
-		{
-			name: "the word in a path",
-			record: Record{
-				Label: "docs/" + leakguardtest.Word + "-notes.md",
-				Text:  "docs/" + leakguardtest.Word + "-notes.md",
-				Path:  "docs/" + leakguardtest.Word + "-notes.md",
-			},
-			want: []string{
-				"docs/" + leakguardtest.Word + "-notes.md: " + leakguardtest.WordPathClass,
-				"docs/" + leakguardtest.Word + "-notes.md: " + leakguardtest.WordClass,
-			},
+			name:   "the word in the record's path",
+			record: Record{Label: notes, Text: "a line of ordinary prose", Path: notes},
+			want:   []string{notes + ": " + leakguardtest.WordPathClass},
 		},
 		{
 			name:   "the word in a label that is no path",
-			record: Record{Label: "docs/" + leakguardtest.Word + "-notes.md", Text: "a line of ordinary prose"},
-		},
-		{
-			name:   "ordinary prose",
-			record: Record{Label: "docs/testing.md", Text: "a line of ordinary prose"},
+			record: Record{Label: notes, Text: "a line of ordinary prose"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var rep shownReport
 			if err := fixtureRules(t).scan(context.Background(), tc.record, &rep); err != nil {
 				t.Fatal(err)

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The copy of Dispatch's issues holds each issue's labels and its rank from every reading that
@@ -60,7 +61,6 @@ func TestTheCopyHoldsLabelsAndRank(t *testing.T) {
 	t.Run("the turn's re-read of one issue", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		w := copyRuntime(t, pool, &copyBoard{issues: map[string]map[string]any{key: boardIssue(key, "in_progress", 7, labels, rank)}}, 1)
-		// A root waits on the issue, so the turn reads it (waitedOn).
 		seedWaitingRoot(t, pool, "CAPTURE-1", "A")
 		seedTickMirror(t, pool, "CAPTURE-1", "todo", 1, key)
 		seedTickMirror(t, pool, key, "todo", 1)
@@ -81,7 +81,6 @@ func TestTheCopyHoldsLabelsAndRank(t *testing.T) {
 			t.Fatalf("write the status of %s: %v", key, err)
 		}
 
-		// The fact api's recordOwnStatusWrite applies for a write Dispatch answered at a sequence.
 		event := intake.OwnStatusWrite(written, "", "")
 		fact := intake.ObservedIssue(written)
 		fact.Delivered = &event
@@ -199,8 +198,6 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 		if recorded == nil || recorded.Tree != tree || recorded.Phase != phase.Admitted {
 			t.Fatalf("%s = %#v, want it in the tree of %s at admitted: its first phase waits on %s", waiter, recorded, tree, blocker)
 		}
-		// The tree's root, in planning, now waits on its open child W in awaiting_children and holds
-		// no slot (dispatch://INFRA-3320 R11), so the one slot this case can show is one W took.
 		if got := recordedPhase(t, w, tree); got != phase.AwaitingChildren {
 			t.Fatalf("%s after the adoption = %s, want awaiting_children: %s is its open child", tree, got, waiter)
 		}
@@ -224,8 +221,6 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	w := copyRuntime(t, pool, &copyBoard{}, 1)
-	// The seeds of admit's children-first tests (cfTree, seedMirrorChild): the root holds its
-	// slot at admitted, its tree runs and its spec's gate is registered and not yet approved.
 	seedTickIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "CAPTURE", Title: root, Tree: root, Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true})
 	holdSlot(t, pool, root)
@@ -238,7 +233,6 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed the copy's row of %s: %v", child, err)
 	}
-	// A person's approval of the root's spec opens its gate (admit's openGate).
 	applyCopyFact(t, w, "dispatch", "gate-approved", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-1",
 		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: time.Now().Add(-time.Hour).UTC()}, Actor: dispatch.Actor{Kind: "user", ID: "alice"}})
 
@@ -259,16 +253,10 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 	}
 }
 
-// copyRuntime is the boot's own workflow runtime (openWorkflow) over pool, as bootedTickWorkflow
-// builds it: its handlers are the production list, the mirror before the engine and admission,
-// and its Dispatch client is the production one (dispatch.HTTPClient) on board, with slots
-// admission slots and the project's controller registered. pool is a database of the test's own
-// (isolatedOutboxPool), never the package's shared run database: a refill mark acts on every row
-// of its project in the database it is in.
 func copyRuntime(t *testing.T, pool *store.Pool, board *copyBoard, slots int) *workflowRuntime {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -277,8 +265,8 @@ func copyRuntime(t *testing.T, pool *store.Pool, board *copyBoard, slots int) *w
 	cfg := config.Config{Project: "CAPTURE", DispatchURL: dispatchBoard(t, board.serve(t)), AdmissionCap: slots,
 		Projects: map[string]config.Project{"CAPTURE": {}}}
 	tokens := loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"}
-	w, err := openWorkflow(ctx, cfg, st, "project-id", sharedScratchBroker().daemonTransport(cfg.Project, nil), nil, newRepositories(cfg.Project, cfg.RepositoryRenames),
-		appauth.NewInstalled(), slog.New(slog.NewTextHandler(io.Discard, nil)), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{})
+	w, err := openWorkflow(ctx, cfg, st, stateTestRun, "project-id", sharedScratchBroker().daemonTransport(cfg.Project, nil), nil, newRepositories(cfg.Project, cfg.RepositoryRenames),
+		appauth.NewInstalled(), slog.New(slog.NewTextHandler(io.Discard, nil)), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, nil)
 	if err != nil {
 		t.Fatalf("open the workflow: %v", err)
 	}
@@ -286,12 +274,6 @@ func copyRuntime(t *testing.T, pool *store.Pool, board *copyBoard, slots int) *w
 	return w
 }
 
-// copyBoard is Dispatch as a copyRuntime reads it, through the daemon's own client: the calls
-// every boot makes (servedBootCall), the project's listing, an empty event-log page for each
-// listed issue, and each issue it serves by key, to the daemon's read of that issue's row
-// (dispatch.Client.IssueRow) and to the daemon's status write on it, which it answers with the
-// issue as the write leaves it. A test fills it before the runtime reads it and never changes it
-// after. Any other request fails the test.
 type copyBoard struct {
 	listing []map[string]any
 	issues  map[string]map[string]any
@@ -312,7 +294,6 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 			body = b.listing
 		case r.Method == http.MethodGet && !v2 && strings.HasSuffix(key, "/events") &&
 			slices.ContainsFunc(b.listing, func(row map[string]any) bool { return row["key"] == strings.TrimSuffix(key, "/events") }):
-			// An empty page supplies no new status-change authority for a listed issue.
 			body = []json.RawMessage{}
 		case r.Method == http.MethodGet && v2 && r.URL.RawQuery == "exclude=artifacts" && issue != nil:
 			body = issue
@@ -338,31 +319,19 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 	}
 }
 
-// boardSummary is key as Dispatch's listing serves it (model.IssueSummary) at seq: in status,
-// carrying labels and rank, waiting on blockedBy, under no parent, claimed by nobody, and on the
-// project's one repository.
 func boardSummary(key, status string, seq int64, labels []string, rank string, blockedBy ...string) map[string]any {
 	return map[string]any{"key": key, "title": key, "status": status, "rank": rank, "labels": labels, "parent": nil,
 		"blocked_by": append([]string{}, blockedBy...), "last_seq": seq, "claim": nil, "resolved_repo": "acme/widgets"}
 }
 
-// boardIssue is key as Dispatch's read of one issue, and its answer to a write, serve it
-// (model.Issue): the summary's fields and the issue's project.
 func boardIssue(key, status string, seq int64, labels []string, rank string, blockedBy ...string) map[string]any {
 	issue := boardSummary(key, status, seq, labels, rank, blockedBy...)
 	issue["project"] = "CAPTURE"
 	return issue
 }
 
-// eventEdit is one change a test makes to the captured event's JSON text: the first from in it
-// becomes to.
 type eventEdit struct{ from, to string }
 
-// capturedDispatchEvent is Dispatch's captured issue.updated event (intake's testdata), as
-// Dispatch's event log serves it, made the event of key at seq on the project's one repository,
-// with each of edits written into its own JSON text, and decoded by the daemon's own decoder. The
-// captured project is this daemon's, and the captured issue is in todo, carries no label and no
-// parent, waits on nothing (the payload has no blocked_by) and is ranked UUU.
 func capturedDispatchEvent(t *testing.T, key string, seq int64, edits ...eventEdit) intake.Fact {
 	t.Helper()
 	captured, err := os.ReadFile("../intake/testdata/dispatch/issue-updated.json")
@@ -394,7 +363,6 @@ func capturedDispatchEvent(t *testing.T, key string, seq int64, edits ...eventEd
 	return fact
 }
 
-// jsonOf is value's JSON text, for an edit of the captured event.
 func jsonOf(t *testing.T, value any) string {
 	t.Helper()
 	encoded, err := json.Marshal(value)
@@ -404,9 +372,6 @@ func jsonOf(t *testing.T, value any) string {
 	return string(encoded)
 }
 
-// applyCopyFact applies fact through the runtime's own handlers, as the daemon applies every fact
-// (intake.ApplyFact), and fails the test on an error or a refusal: no fact here is one a handler
-// refuses.
 func applyCopyFact(t *testing.T, w *workflowRuntime, source, id string, fact intake.Fact) {
 	t.Helper()
 	result, err := intake.ApplyFact(context.Background(), w.pool, source, id, fact, w.handlers...)
@@ -419,8 +384,6 @@ func applyCopyFact(t *testing.T, w *workflowRuntime, source, id string, fact int
 	drainFixtureRank(t, w.pool, w.admission, w.dispatch, w.handlers...)
 }
 
-// copiedValues is a row of the copy of Dispatch's issues as these tests read it by SQL: each of
-// its five values with the sequence of the reading that wrote it, a parent of none read as "".
 type copiedValues struct {
 	status      string
 	statusSeq   int64
@@ -434,7 +397,6 @@ type copiedValues struct {
 	rankSeq     int64
 }
 
-// copied is key's row of the copy, read by SQL.
 func copied(t *testing.T, pool *store.Pool, key string) copiedValues {
 	t.Helper()
 	var row copiedValues
@@ -446,8 +408,6 @@ func copied(t *testing.T, pool *store.Pool, key string) copiedValues {
 	return row
 }
 
-// assertLabelsAndRank requires key's row of the copy to hold labels and rank, each at seq, the
-// sequence of the reading that carried them.
 func assertLabelsAndRank(t *testing.T, pool *store.Pool, key string, labels []string, rank string, seq int64) {
 	t.Helper()
 	got := copied(t, pool, key)
@@ -457,7 +417,6 @@ func assertLabelsAndRank(t *testing.T, pool *store.Pool, key string, labels []st
 	}
 }
 
-// recordedPhase is the phase the daemon's record of key stands in, which must be recorded.
 func recordedPhase(t *testing.T, w *workflowRuntime, key string) phase.Phase {
 	t.Helper()
 	recorded, err := w.recordedIssue(context.Background(), key)
@@ -467,10 +426,6 @@ func recordedPhase(t *testing.T, w *workflowRuntime, key string) phase.Phase {
 	return recorded.Phase
 }
 
-// seedLiveTree records tree as a running root of this project in planning, as api's
-// adoptionHarness records its live tree: holding an admission slot, its tree lifecycle open under
-// the workflow and its spec's gate approved, so a todo child that joins it with a slot free
-// starts planning at once.
 func seedLiveTree(t *testing.T, pool *store.Pool, tree string) {
 	t.Helper()
 	seedTickIssue(t, pool, record.Issue{Key: tree, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",

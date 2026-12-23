@@ -34,11 +34,13 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -449,15 +451,22 @@ func fileHolds(path, want string) error {
 	return nil
 }
 
-// buildLegion is the Go legion built from this commit, which runs every init container of the
-// rig.
+// buildLegion returns the binary that runs every init container of the rig. Only go test
+// builds it here; under Bazel the test must use its declared binary.
 func buildLegion(t *testing.T) string {
 	t.Helper()
+	if root := os.Getenv("TEST_SRCDIR"); root != "" {
+		legion, err := testbuild.Runfile(root, os.Getenv("LEGION_TEST_SANDBOX_LEGION"))
+		if err != nil {
+			t.Fatalf("LEGION_TEST_SANDBOX_LEGION: %v", err)
+		}
+		return legion
+	}
 	legion := filepath.Join(t.TempDir(), "legion")
 	build := exec.Command("go", "build", "-o", legion, "github.com/sjawhar/legion/daemon/cmd/legion")
 	build.Dir = testcheckout.Dir(t)
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build the Go legion: %v\n%s", err, output)
+	if _, err := testgo.Output(build); err != nil {
+		t.Fatalf("build the Go legion: %v", err)
 	}
 	return legion
 }

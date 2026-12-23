@@ -20,25 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// The intake journals each GitHub event of a window repository in merge_window_events (source
-// github) as route takes its envelope, with GitHub's own time and identity where the payload
-// carries them: a pull request's push (opened, synchronize; source_id the head), close, reopen,
-// draft change, label change and change of base branch at pull_request.updated_at; a queue entry
-// and exit at the createdAt of the pull request's newest timeline event of that move, read from
-// GitHub as the envelope arrives, and none where that read fails; an approval and a request for
-// changes, each at its review's submitted_at under its review id; a dismissal under its review id
-// at the time Dispatch recorded it, since the payload carries no time of the dismissal; a push to
-// the default branch as number 0 under its sha at the payload's pushed_at; and a checks
-// settlement's run of a required check at the open pull request's current head under its run id at
-// the run's completed_at, which the listener's CI record holds, or at the time recorded where the
-// bucket holds no record of the head. An edit that keeps the base, a review that only comments, a
-// push of another branch, a run of a check the repository does not require, a run with no
-// conclusion, the bot's and the window's own check by either name, a run at an older head and a
-// run of a closed pull request write none.
-// Each event delivered again writes no second row, and the same event of a repository outside the
-// window writes none. It fails at the intake before the journal, which writes no row at all, where
-// a request for changes writes none, and where a queue move's row takes pull_request.updated_at or
-// the time recorded.
+// If this test fails because it is brittle, delete it.
 func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -49,8 +31,6 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 	}
 	natsClient := intakeTestClient(t)
 	listener, records := openJournalCIStore(t, ctx)
-	// timelines is each pull request's merge-queue timeline as GitHub answers it, oldest first;
-	// GitHub resolves no other pull request.
 	timelines := map[float64][][2]string{
 		7: {{"AddedToMergeQueueEvent", "2026-01-01T00:05:00Z"}, {"RemovedFromMergeQueueEvent", "2026-01-01T00:06:00Z"}, {"AddedToMergeQueueEvent", "2026-01-01T00:07:30Z"}},
 		8: {{"AddedToMergeQueueEvent", "2026-01-01T00:07:45Z"}, {"RemovedFromMergeQueueEvent", "2026-01-01T00:08:30Z"}},
@@ -244,10 +224,71 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 	}
 }
 
-// A journal write that fails changes neither of route's answers, as a failed window write does:
-// an approval whose payload names no review id is answered not handled with no error, and the
-// intake's log names the journal's failure once, at ERROR, with the review and the missing id. It
-// fails at the intake before the journal, which logs no such line.
+func TestMergeWindowEventsJournalTheOlderRunOfAPinnedApp(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	const completedAt = "2026-01-01T00:18:00Z"
+	head := sha("e")
+	pool, ctx := deliveryTestPool(t)
+	if _, err := pool.Exec(ctx, `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, required_check_apps, read_at)
+		values ($1, 'main', 'base', '{lint}', '{"lint":[15368]}', now())`, repo); err != nil {
+		t.Fatal(err)
+	}
+	seedApprovedSeven(t, ctx, pool, head)
+	listener, records := openJournalCIStore(t, ctx)
+	record := func(run contracts.CIObservation) {
+		t.Helper()
+		if err := listener.Record(ctx, run); err != nil {
+			t.Fatalf("record run %d: %v", run.CheckRunID, err)
+		}
+	}
+	journal := func() {
+		t.Helper()
+		st, found, err := records.Head(ctx, "acme", "widgets", "7", head)
+		if err != nil || !found {
+			t.Fatalf("read the listener record: found=%t, err=%v", found, err)
+		}
+		s := cistore.SummaryOf(st)
+		if len(s.CheckRuns) != 1 || s.CheckRuns[0].ID != 200 || len(s.CheckRunsByApp) != 2 {
+			t.Fatalf("want run 200 as the primary and both runs by App: %+v", s)
+		}
+		raw, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			t.Fatal(err)
+		}
+		p := map[string]string{"kind": "checks", "repo": repo, "number": "7", "sha": head}
+		if err := RecordWindowEvents(ctx, pool, nil, records, []string{repo}, p, fields, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	actions := contracts.CIObservation{Owner: "acme", Repo: "widgets", Number: "7", SHA: head, CheckName: "lint",
+		CheckRunID: 100, AppID: "15368", Status: "in_progress", ObservedAt: "2026-01-01T00:16:00Z"}
+	other := actions
+	other.CheckRunID, other.AppID, other.Status, other.Conclusion, other.ObservedAt = 200, "5341240", "completed", "failure", "2026-01-01T00:17:00Z"
+	record(actions)
+	record(other)
+	since := journalLastID(t, ctx, pool)
+	journal()
+	want := "acme/widgets #7 check_run head=" + head + " github:200 at=2026-01-01T00:17:00Z"
+	if got := journalRowsSince(t, ctx, pool, since); got != want {
+		t.Fatalf("before the pinned run completes:\n%s\nwant\n%s", got, want)
+	}
+	actions.Status, actions.Conclusion, actions.ObservedAt = "completed", "success", completedAt
+	record(actions)
+	journal()
+	journal()
+	want += "\nacme/widgets #7 check_run head=" + head + " github:100 at=" + completedAt
+	if got := journalRowsSince(t, ctx, pool, since); got != want {
+		t.Fatalf("after the pinned run completes and the settlement is replayed:\n%s\nwant\n%s", got, want)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
 func TestMergeWindowEventsJournalFailureIsLoggedNotReturned(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -270,9 +311,6 @@ func TestMergeWindowEventsJournalFailureIsLoggedNotReturned(t *testing.T) {
 	}
 }
 
-// openJournalCIStore opens the listener's CI store (cistore.Open) on a fixture's connection of the
-// test's NATS account, which makes envoy_ci_state, and a reader of that bucket (cistore.OpenReader)
-// as the process gives its intake one.
 func openJournalCIStore(t *testing.T, ctx context.Context) (*cistore.Store, *cistore.Reader) {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
@@ -296,7 +334,6 @@ func openJournalCIStore(t *testing.T, ctx context.Context) (*cistore.Store, *cis
 	return listener, records
 }
 
-// journalLastID is the greatest id of merge_window_events, 0 where it holds no row.
 func journalLastID(t *testing.T, ctx context.Context, pool *store.Pool) int64 {
 	t.Helper()
 	var id int64
@@ -306,9 +343,6 @@ func journalLastID(t *testing.T, ctx context.Context, pool *store.Pool) int64 {
 	return id
 }
 
-// journalRowsSince is each row of merge_window_events after the id since, oldest first, one line
-// each: its repository, number, kind, head, source and source_id, and its event_at, "recorded"
-// where that is the time the row was written (recorded_at).
 func journalRowsSince(t *testing.T, ctx context.Context, pool *store.Pool, since int64) string {
 	t.Helper()
 	rows, err := pool.Query(ctx, `

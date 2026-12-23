@@ -1,28 +1,3 @@
-// packages/envoy/cmd/cipher/machinecache.go
-//
-// The machine cache: the session a machine registered for itself under its own cloud identity,
-// kept in ${XDG_STATE_HOME:-$HOME/.local/state}/agent-secrets/machine (a 0700 directory holding
-// key.pem and enrollment, each 0600), so the next use command of this machine signs with it and
-// trades nothing. It is the chain's last source, read below a person's sign-in, so a person who
-// runs `agent-secrets login` acts as themselves from their next command on while the machine's
-// session stays for every process no person signed in for. HOME is homeGetenv's, so a system unit
-// that systemd starts with no HOME keeps its session under its user's home.
-//
-// Every registration makes a key of its own, the first and each one after the broker says the
-// session is not live, so a copy of key.pem (a home backup, a disk kept across a reboot) signs
-// for no enrollment after the one it was registered for. A flock on the directory's lock file
-// pairs the two files: a registration holds it exclusively from its read of the cache to its
-// write, so processes that find the cache empty at once register one session between them, and a
-// read holds it shared, so no process signs with one registration's key and another's enrollment.
-//
-// The directory also keeps the first Google exchange audience the broker named for which this
-// machine found an identity to mint a token (googleAudienceFile, checkGoogleAudience,
-// keepGoogleAudience), since the broker's settings, which are unauthenticated, choose the audience
-// of the identity token this machine mints and hands over.
-//
-// A client before #4143 kept that session in the launcher's key directory, marked with a
-// machine-session file, where the chain's first source would read it as a launcher's.
-// migrateKeyDirMachineSession moves it here once.
 package main
 
 import (
@@ -264,6 +239,7 @@ func registerMachineSession(ctx context.Context, dir string, identity cipherclie
 	client, err := cipherclient.New(cipherclient.Config{
 		BrokerURL: base, Key: key, Subject: identity,
 		Session: cipherclient.TradeSession(os.Getenv, ""), HTTP: cipherclient.HTTPClient(),
+		UserAgent: brokerUserAgent,
 	})
 	if err != nil {
 		return "", err

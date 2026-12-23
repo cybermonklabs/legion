@@ -240,8 +240,8 @@ func TestATasksBranchThatOriginLacksMakesNoWorkingCopy(t *testing.T) {
 // The wait for the clone's lock ends with its caller's context: a provision of a task's working
 // copy while another holder keeps the clone's lock (CloneLock) is refused once its context ends,
 // naming the lock it waited for and the context's reason, and makes nothing; the holder keeps the
-// lock. The answer is waited for with no span of its own (testwait.Receive), so a wait that never
-// reads its context fails the row by name at the test binary's deadline.
+// lock. The answer is waited for with testwait.Receive, so a wait that never reads its context
+// fails the row by name before the test binary's deadline.
 func TestTheWaitForTheClonesLockEndsWithItsContext(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -579,13 +579,24 @@ func (h helperRun) start(t *testing.T, role, who, branch string, env ...string) 
 	t.Helper()
 	command := exec.Command(os.Args[0], "-test.run=^TestHelperProvision$", "-test.count=1")
 	command.Env = append(os.Environ(), helperRoleEnv+"="+role, helperWhoEnv+"="+who, helperHomeEnv+"="+os.Getenv("HOME"), helperLogEnv+"="+h.log,
-		helperReleaseEnv+"="+h.release, helperIssueEnv+"="+h.issue, helperBranchEnv+"="+branch)
+		helperReleaseEnv+"="+h.release, helperIssueEnv+"="+h.issue, helperBranchEnv+"="+branch,
+		"TEST_TOTAL_SHARDS=", "TEST_SHARD_INDEX=", "TEST_SHARD_STATUS_FILE=")
 	command.Env = append(command.Env, env...)
 	command.Stdout, command.Stderr = os.Stdout, os.Stderr
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
 	return command
+}
+
+// exited waits for command, a process start started, to exit, and answers its Wait. Its Stdout and
+// Stderr are the test binary's own, so only its exit ends that Wait: one that has not exited by
+// the end of testwait's span fails t, naming what.
+func exited(t *testing.T, what string, command *exec.Cmd) error {
+	t.Helper()
+	var err error
+	testwait.Returns(t, what+" to exit", func() { err = command.Wait() })
+	return err
 }
 
 // lines is what the row's log holds so far, a line for each line written.
@@ -647,10 +658,10 @@ func TestTwoProvisionsOfOneCloneTakeTurns(t *testing.T) {
 		}
 	}
 	h.letGo(t)
-	if err := first.Wait(); err != nil {
+	if err := exited(t, "the process that held the lock", first); err != nil {
 		t.Errorf("the process that held the lock: %v", err)
 	}
-	if err := second.Wait(); err != nil {
+	if err := exited(t, "the process that provisioned", second); err != nil {
 		t.Errorf("the process that provisioned: %v", err)
 	}
 	lines := h.lines(t)
@@ -728,7 +739,7 @@ func TestASecondProvisionOfATasksWorkingCopyWaitsOutTheFirstsCheckoutAndHoldsUpN
 		name    string
 		command *exec.Cmd
 	}{{"first", first}, {"second", second}, {"other", other}} {
-		if err := process.command.Wait(); err != nil {
+		if err := exited(t, "the "+process.name+" provision", process.command); err != nil {
 			t.Errorf("the %s provision: %v", process.name, err)
 		}
 	}
@@ -802,10 +813,10 @@ func TestAProvisionHoldsNoClonesLockWhileItsUpdateStaleWaitsForTheWorkingCopy(t 
 		clone.Unlock()
 	}
 	h.letGo(t)
-	if err := first.Wait(); err != nil {
+	if err := exited(t, "the process that held the working copy's lock", first); err != nil {
 		t.Errorf("the process that held the working copy's lock: %v", err)
 	}
-	if err := second.Wait(); err != nil {
+	if err := exited(t, "the process that provisioned", second); err != nil {
 		t.Errorf("the process that provisioned: %v", err)
 	}
 	lines := h.lines(t)
@@ -828,9 +839,8 @@ func TestAProvisionHoldsNoClonesLockWhileItsUpdateStaleWaitsForTheWorkingCopy(t 
 // ends, naming the working copy, the lock's file and the context's reason; it runs no git and no
 // jj, which the runner records, and makes nothing. It holds no other lock after: the clone's lock is
 // free, and a provision of another task's working copy of the clone then runs to its end, while the
-// holder keeps the lock of the first. The answer is waited for with no span of its own
-// (testwait.Receive), so a wait that never reads its context fails the row by name at the test
-// binary's deadline.
+// holder keeps the lock of the first. The answer is waited for with testwait.Receive, so a wait
+// that never reads its context fails the row by name before the test binary's deadline.
 func TestTheWaitForATasksWorkingCopysLockEndsWithItsContext(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)

@@ -36,9 +36,7 @@ import (
 // database needs the ordinary Dispatch migration prerequisites, not pg_stat_statements or a
 // server-setting change.
 //
-// The server README does not describe this scenario: its guard refuses a README edit in a change
-// that adds an API route. The route's own contract is its row description in the generated OpenAPI
-// documents; this comment is the run guide.
+// The generated OpenAPI documents describe the route's contract. This comment is the run guide.
 //
 // Generate the OpenAPI entries first, since the scenario validates both generated operations and
 // their response schemas against the real HTTP bodies:
@@ -266,7 +264,7 @@ func observationsBuild(t *testing.T) (string, string) {
 	binary, declared := declaredCheckoutBuild(t, "envoy-dispatch-observations")
 	if !declared {
 		commit := defectsCheckoutCommit(t)
-		return cmdtest.BuildStamped(t, "envoy-dispatch-observations", commit), commit
+		return cmdtest.BuildStamped(t, "envoy-dispatch-observations", commit, serverTag), commit
 	}
 	path, _ := declaredCheckoutBuild(t, "COMMIT")
 	body, err := os.ReadFile(path)

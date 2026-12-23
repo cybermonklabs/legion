@@ -14,8 +14,8 @@ var _ = declareRow(func(s *server) routeRow {
 	least, fallback, most := searchRecordsList.limits()
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/search-records", Auth: authAny,
-		// Reads the records, their opened hits, the nodes they name and the projects the caller sees.
-		Read: readNoHistory,
+		Sight: sightFiltered,
+		Read:  readNoHistory,
 		Description: "The record of each search Dispatch answered whose searched_at is within from and to, RFC3339, from " +
 			"inclusive and to exclusive, each from GET /api/v1/search, GET /api/v1/search/results, GET " +
 			"/api/v2/search-results or the answerer searching for an answer run (its source: one of those paths, " +
@@ -27,7 +27,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"request's), the words (their first " + strconv.Itoa(contracts.SearchQueryMax) + " UTF-16 units) and " +
 			"words_cut (true where the search's words were longer), the filters it narrowed by, keywords_only, " +
 			"page_limit and page_offset, total " +
-			"(null where it failed), broadened, the shape of its statement, fallback_reason (no_embedder, " +
+			"(null where it failed), broadened (true where no item the search kept met the conditions its " +
+			"words write, a phrase, an OR or an exclusion, and it found items when it read those words again " +
+			"with none, as its answer's query.broadened says), the shape of its statement, fallback_reason (no_embedder, " +
 			"embed_timeout, embed_cancelled or embed_failed, the four ways it had no query embedding, or " +
 			"meaning_timeout, its meaning statement ended at its bound and the one keyword read after it ran, " +
 			"whether that read found hits or none; null where its meaning half did not fall back), the vector " +

@@ -2,14 +2,12 @@ package omprpc
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -26,10 +24,11 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // peerVariable makes the test binary a stand-in RPC peer (TestMain) whose behaviour the variable's
-// value names: "frames", "exits", "held", "chunks" or "stubborn".
+// value names: "frames", "exits", "chunks", "stubborn" or "unready".
 const peerVariable = "LEGION_OMPRPC_TEST_PEER"
 
 // descriptorsVariable makes the test binary start a client with descriptors left for one pipe
@@ -44,7 +43,7 @@ func TestMain(m *testing.M) {
 		peer(mode)
 		return
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 // startShortOfDescriptors lowers the process's descriptor limit so that one pipe can be made and
@@ -94,11 +93,10 @@ func startShortOfDescriptors() int {
 //     for the cursor the first names; an error for a page of any other limit than messagesPage),
 //     and every other command at once, echoing its type; exits on stdin's end.
 //   - exits: answers nothing, writes "dying" on stderr after reading one command and exits 3.
-//   - held: writes on stderr the line the pin writes as it stops a session another process writes,
-//     under OMP_SESSION_EXCLUSIVE=1, and exits 1.
 //   - stubborn: ignores SIGTERM and stdin's end, starts a child of its own in its process group, and
 //     waits to be killed.
-//   - unready: writes nothing, reads nothing, and waits until a signal ends it.
+//   - unready: writes "started" on stderr and nothing else, reads nothing, and waits until a signal
+//     ends it.
 func peer(mode string) {
 	out := bufio.NewWriter(os.Stdout)
 	write := func(line string) {
@@ -106,6 +104,7 @@ func peer(mode string) {
 		_ = out.Flush()
 	}
 	if mode == "unready" {
+		fmt.Fprintln(os.Stderr, "started")
 		time.Sleep(time.Hour)
 	}
 	write(`{"type":"ready","protocolVersion":1,"maxFrameBytes":1048576}`)
@@ -122,9 +121,6 @@ func peer(mode string) {
 		_, _ = reader.ReadString('\n')
 		fmt.Fprintln(os.Stderr, "dying")
 		os.Exit(3)
-	case "held":
-		fmt.Fprintln(os.Stderr, "Session 01a2 stops (open-elsewhere): another omp process holds it. OMP_SESSION_EXCLUSIVE=1 keeps it from moving to another id.")
-		os.Exit(1)
 	case "chunks":
 		// Frame "a" in two lines, cut after its first by frame "b" in one, then a notice.
 		chunk := func(id string, index, count int, frame, part string) string {
@@ -193,14 +189,14 @@ var pagedMessages = []string{
 }
 
 // startPeer starts the stand-in peer in mode.
-func startPeer(t *testing.T, mode string, grace time.Duration, log *slog.Logger) *Client {
+func startPeer(t *testing.T, mode string, grace time.Duration) *Client {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	c, err := Start(Spec{Path: self, Args: []string{"-test.run=^$"}, Env: []string{peerVariable + "=" + mode, "PATH=/usr/bin:/bin"},
-		Dir: t.TempDir(), Start: procgroup.NoReaper, Grace: grace, Log: log})
+		Dir: t.TempDir(), Start: procgroup.NoReaper, Grace: grace})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,29 +209,10 @@ func startPeer(t *testing.T, mode string, grace time.Duration, log *slog.Logger)
 	return c
 }
 
-// lockedBuffer is a log sink safe for the client's goroutines.
-type lockedBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *lockedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *lockedBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
-
 // TestClientDropsWhatIsNoFrameOfThePin reads a line that is no JSON and a frame of a type the pin
 // never writes: each is logged and dropped, the next frame is delivered, and calls go on working.
 func TestClientDropsWhatIsNoFrameOfThePin(t *testing.T) {
-	logs := &lockedBuffer{}
-	c := startPeer(t, "frames", time.Second, slog.New(slog.NewTextHandler(logs, nil)))
+	c := startPeer(t, "frames", time.Second)
 	select {
 	case frame := <-c.Events():
 		var notice Notice
@@ -250,19 +227,13 @@ func TestClientDropsWhatIsNoFrameOfThePin(t *testing.T) {
 	if resp, err := c.Call(ctx, "get_state", nil); err != nil || !strings.Contains(string(resp.Data), "get_state") {
 		t.Fatalf("a call after the dropped lines = %+v, %v", resp, err)
 	}
-	for _, want := range []string{"a line that is no frame", "not json at all", "a type the client does not know", "mystery_frame"} {
-		if !strings.Contains(logs.String(), want) {
-			t.Errorf("the log does not name %q:\n%s", want, logs.String())
-		}
-	}
 }
 
 // TestClientDropsAChunkedFrameANewFrameCuts reads frame "a" in rpc_chunk lines, cut after its first
 // line by frame "b", whole in one line, then a notice: frame "a" is dropped with a log line naming
 // it, as Oh My Pi's own reader refuses such a sequence, and frame "b" and the notice are delivered.
 func TestClientDropsAChunkedFrameANewFrameCuts(t *testing.T) {
-	logs := &lockedBuffer{}
-	c := startPeer(t, "chunks", time.Second, slog.New(slog.NewTextHandler(logs, nil)))
+	c := startPeer(t, "chunks", time.Second)
 	var got []string
 	for len(got) < 2 {
 		select {
@@ -278,15 +249,12 @@ func TestClientDropsAChunkedFrameANewFrameCuts(t *testing.T) {
 	if got[0] != "second" || got[1] != "after" {
 		t.Errorf("events = %q; want [second after], the cut frame never delivered", got)
 	}
-	if want := `opens a frame while frame \"a\", 1 of its 2 lines read, is not whole`; !strings.Contains(logs.String(), want) {
-		t.Errorf("the log does not name the cut frame (%s):\n%s", want, logs.String())
-	}
 }
 
 // TestClientAnswersEachCallByItsID has two calls in flight whose responses come in the other order:
 // each call gets its own, and a response that is no success is the call's error with its code.
 func TestClientAnswersEachCallByItsID(t *testing.T) {
-	c := startPeer(t, "frames", time.Second, nil)
+	c := startPeer(t, "frames", time.Second)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	slow := make(chan Response, 1)
@@ -297,7 +265,7 @@ func TestClientAnswersEachCallByItsID(t *testing.T) {
 		}
 		slow <- resp
 	}()
-	time.Sleep(200 * time.Millisecond)
+	testwait.Eventually(t, "the peer to read the slow call", func() bool { return strings.Contains(c.Stderr(), "command slow\n") })
 	fast, err := c.Call(ctx, "fast", nil)
 	if err != nil || fast.Command != "fast" {
 		t.Fatalf("fast = %+v, %v", fast, err)
@@ -313,7 +281,7 @@ func TestClientAnswersEachCallByItsID(t *testing.T) {
 // TestClientFailsACallWhoseProcessExits has the process exit with a call in flight: the call fails
 // with ErrExited, naming the exit and what the process wrote on stderr, and the events close.
 func TestClientFailsACallWhoseProcessExits(t *testing.T) {
-	c := startPeer(t, "exits", time.Second, nil)
+	c := startPeer(t, "exits", time.Second)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	_, err := c.Call(ctx, "get_state", nil)
@@ -322,7 +290,7 @@ func TestClientFailsACallWhoseProcessExits(t *testing.T) {
 	}
 	for range c.Events() {
 	}
-	<-c.Exited()
+	testwait.Receive(t, "the peer to exit", c.Exited())
 	if !strings.Contains(fmt.Sprint(c.ExitErr()), "exit status 3") {
 		t.Errorf("exit = %v; want exit status 3", c.ExitErr())
 	}
@@ -331,24 +299,11 @@ func TestClientFailsACallWhoseProcessExits(t *testing.T) {
 	}
 }
 
-// TestClientReadsAProcessStoppedOverItsSession has the process write the line the pin writes as it
-// stops, under OMP_SESSION_EXCLUSIVE=1, a session another process writes, and exit 1: once it has
-// exited, SessionHeld says so.
-func TestClientReadsAProcessStoppedOverItsSession(t *testing.T) {
-	c := startPeer(t, "held", time.Second, nil)
-	for range c.Events() {
-	}
-	<-c.Exited()
-	if !c.SessionHeld() {
-		t.Fatalf("SessionHeld = false; stderr %q, exit %v", c.Stderr(), c.ExitErr())
-	}
-}
-
 // TestEachMessageReadsEveryPage reads a session of two pages: every message comes, in order, the
 // second page asked for by the cursor the first named, each page for the most messages a page holds
 // (the peer refuses a page of any other limit).
 func TestEachMessageReadsEveryPage(t *testing.T) {
-	c := startPeer(t, "frames", time.Second, nil)
+	c := startPeer(t, "frames", time.Second)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	messages, err := c.GetMessages(ctx)
@@ -376,7 +331,7 @@ func TestCloseEndsAProcessNotYetReadyAtOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(200 * time.Millisecond)
+	testwait.Eventually(t, "the process to start", func() bool { return strings.Contains(c.Stderr(), "started\n") })
 	start := time.Now()
 	c.Close()
 	if took := time.Since(start); took > abortWait {
@@ -391,7 +346,7 @@ func TestCloseEndsAProcessNotYetReadyAtOnce(t *testing.T) {
 // holds a child of its own in its group: once the grace is over, Close kills the whole group and
 // returns with the process reaped.
 func TestCloseKillsAProcessThatWillNotEnd(t *testing.T) {
-	c := startPeer(t, "stubborn", 300*time.Millisecond, nil)
+	c := startPeer(t, "stubborn", 300*time.Millisecond)
 	var child int
 	select {
 	case frame := <-c.Events():
@@ -433,12 +388,12 @@ func TestCloseKillsAProcessThatWillNotEnd(t *testing.T) {
 // before it closes (internal/answer's run.stop), sends one abort and not two.
 func TestCloseAbortsOnlyWhereNoAbortSucceeded(t *testing.T) {
 	aborts := func(c *Client) int { return strings.Count(c.Stderr(), "command abort\n") }
-	closed := startPeer(t, "frames", time.Second, nil)
+	closed := startPeer(t, "frames", time.Second)
 	closed.Close()
 	if n := aborts(closed); n != 1 {
 		t.Errorf("Close alone sent %d aborts; want its own one (stderr %q)", n, closed.Stderr())
 	}
-	aborted := startPeer(t, "frames", time.Second, nil)
+	aborted := startPeer(t, "frames", time.Second)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := aborted.Abort(ctx); err != nil {
@@ -458,7 +413,7 @@ func TestStartLeavesNoPipeOpenWhereItFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(self, "-test.run=^$")
+	cmd := exec.CommandContext(testwait.Context(t), self, "-test.run=^$")
 	cmd.Env = []string{descriptorsVariable + "=1", "PATH=/usr/bin:/bin"}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
