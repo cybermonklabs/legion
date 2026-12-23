@@ -1,8 +1,8 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -187,7 +187,7 @@
+@@ -310,7 +310,7 @@
+ echo "V1SAME-ROUTES $routes"
  
- ref=legion/INFRA-7290.rebuilt-${N:0:8}
  parents=()
 -for t in $(printf '%s\n' "${tips[@]#* }" | awk '!seen[$0]++'); do parents+=(-p "$t"); done
 +for t in $(printf '%s\n' "${tips[@]#* }" | awk '!seen[$0]++' | head -1); do parents+=(-p "$t"); done

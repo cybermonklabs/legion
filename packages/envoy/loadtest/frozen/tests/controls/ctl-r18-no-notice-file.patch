@@ -1,0 +1,11 @@
+--- a/rebuild-on.sh
++++ b/rebuild-on.sh
+@@ -323,7 +323,7 @@
+ cp "$cpage_ctl" "$stem.cpage-controls.txt"
+ cp "$step1_ctl" "$stem.step1-controls.txt"
+ cp "$clag_ctl" "$stem.clag-controls.txt"
+-if [ -s "$work/notices" ]; then cp "$work/notices" "$stem.notices.txt"; else rm -f "$stem.notices.txt"; fi
++rm -f "$stem.notices.txt"
+ tmp=$(mktemp "$out.XXXXXX")
+ awk -v head="$N" -v cpage="$cpage_head" -v measure="$measure" -v cc="$stem.cpage-controls.txt" -v sc="$stem.step1-controls.txt" -v lc="$stem.clag-controls.txt" '
+   /^HEAD=/ { print "HEAD=" head; next }

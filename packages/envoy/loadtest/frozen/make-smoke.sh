@@ -9,12 +9,13 @@
 #   c-page            every untimed part (the shard row, control 7's query), and the timed queue
 #                     line with the smallest est_secs whose plan holds a pair (its preamble in
 #                     CPAGE_DIR, the one render/cpage.sh renders from);
-#   c-write, c-lag    every part.
+#   c-write, c-lag    every part;
+#   c-v1-same         every part (the #6916 pair, its one Job).
 # A part of any other check stops it, so a check added to the manifest is never dropped unseen.
 set -euo pipefail
 cpage_dir=${CPAGE_DIR:-/legion/scratch/tmp/i7290/step2-m9/page}
 manifest=$(jq -c -s 'to_entries | map(.value + {line: .key})')
-others=$(jq -r '[.[].check | select(IN("step1", "c-limits", "c-shaped", "c-page", "c-write", "c-lag") | not)] | unique | join(" ")' <<< "$manifest")
+others=$(jq -r '[.[].check | select(IN("step1", "c-limits", "c-shaped", "c-page", "c-write", "c-lag", "c-v1-same") | not)] | unique | join(" ")' <<< "$manifest")
 [ -z "$others" ] || { echo "make-smoke.sh: no smoke rule for check $others" >&2; exit 1; }
 # The c-page timed lines whose plan holds a pair line, by part id.
 paired=$(jq -r '.[] | select(.check == "c-page" and .timed) | "\(.id)\t\(.render)"' <<< "$manifest" | while IFS=$'\t' read -r id render; do
@@ -25,7 +26,7 @@ done | jq -R . | jq -s .)
   { echo "make-smoke.sh: no timed c-page line holds a pair in $cpage_dir" >&2; exit 1; }
 jq -c --argjson paired "$paired" '
   def first_by_est: sort_by(.est_secs, .line) | .[0];
-  [ (.[] | select(.check == "step1" or .check == "c-write" or .check == "c-lag")),
+  [ (.[] | select(.check == "step1" or .check == "c-write" or .check == "c-lag" or .check == "c-v1-same")),
     (map(select(.check == "c-limits")) | group_by(.render) | map(min_by(.line)) | .[]),
     (map(select(.check == "c-shaped")) | group_by(.role) | map(first_by_est) | .[]),
     (.[] | select(.check == "c-page" and (.timed | not))),

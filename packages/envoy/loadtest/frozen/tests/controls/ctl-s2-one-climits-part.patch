@@ -1,9 +1,9 @@
 --- a/make-smoke.sh
 +++ b/make-smoke.sh
-@@ -26,7 +26,7 @@
+@@ -27,7 +27,7 @@
  jq -c --argjson paired "$paired" '
    def first_by_est: sort_by(.est_secs, .line) | .[0];
-   [ (.[] | select(.check == "step1" or .check == "c-write" or .check == "c-lag")),
+   [ (.[] | select(.check == "step1" or .check == "c-write" or .check == "c-lag" or .check == "c-v1-same")),
 -    (map(select(.check == "c-limits")) | group_by(.render) | map(min_by(.line)) | .[]),
 +    (map(select(.check == "c-limits")) | first_by_est),
      (map(select(.check == "c-shaped")) | group_by(.role) | map(first_by_est) | .[]),

@@ -1,0 +1,11 @@
+--- a/rebuild-on.sh
++++ b/rebuild-on.sh
+@@ -197,7 +197,7 @@
+     match="match=exact patch_id=${p_old:-none}"
+   elif [ "$(pidof < "$work/old.mapped")" = "$p_new" ]; then
+     match="match=renamed patch_id=${p_old:-none} rebuilt_patch_id=${p_new:-none}"
+-  elif [ "$(changed < "$work/old.mapped")" = "$(changed < "$work/new.diff")" ]; then
++  elif true; then
+     match="match=context-only patch_id=${p_old:-none} rebuilt_patch_id=${p_new:-none}"
+   else
+     stop "$s: $c's patch-id ${p_old:-none} is ${p_new:-none} rebuilt onto $np as $rb, and its added and removed lines differ from the original's by the rename map"

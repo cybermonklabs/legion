@@ -2,11 +2,12 @@
 # tests/smoke-test.sh [tools dir]: the smoke's tests, run against the frozen tools in <tools dir>
 # (default: this script's parent), on files and the stub cluster (stub/bin) alone:
 #   selection     make-smoke.sh over today's full manifest (runs/dryrun-m9/manifest.jsonl) with four
-#                 c-limits phase parts and a fifth that repeats one's render line added: every
-#                 step 1, c-write and c-lag part, one part per distinct c-limits render line, for
-#                 each c-shaped role the part with the smallest est_secs, c-page's two untimed lines
-#                 and its shortest timed line that runs a pair (c5), and nothing else, each line as
-#                 it was but for not_a_reading; a part of a check with no rule stops it;
+#                 c-limits phase parts, a fifth that repeats one's render line and c-v1-same's #6916
+#                 part added: every step 1, c-write, c-lag and c-v1-same part, one part per distinct
+#                 c-limits render line, for each c-shaped role the part with the smallest est_secs,
+#                 c-page's two untimed lines and its shortest timed line that runs a pair (c5), and
+#                 nothing else, each line as it was but for not_a_reading; a part of a check with no
+#                 rule stops it;
 #   names         a smoke part's Job is named ...-not-a-reading- and labelled
 #                 infra-7290-reading=not-a-reading on the Job and its pod; a full part's is neither;
 #                 a smoke Job's end runs no analyzer and the poller's end line says not a reading;
@@ -32,7 +33,8 @@ params=$T/params.conf
 {
   cat /legion/scratch/tmp/i7290/frozen/params-m9-dryrun.conf
   printf '%s\n' LIMITS_SCRIPTS=0e6dc71787042d74cf6ec774083e5f2adc372062 "LIMITS_COPY='t/copy.tar.zst 1 $(printf '0%.0s' {1..64})'" \
-    LIMITS_INPUTS=/legion/scratch/tmp/i7290/copy/b1.inputs CSHAPED_DEADLINE=43200
+    LIMITS_INPUTS=/legion/scratch/tmp/i7290/copy/b1.inputs CSHAPED_DEADLINE=43200 "V1SAME6916_COPY='t/copy6916.tar.zst 1 $(printf '0%.0s' {1..64})'" \
+    V1SAME6916_MEASURE=e4054db2fbaaac867fff77292e6e7edd874a7039 V1SAME6916_INPUTS=/legion/scratch/tmp/i7290/copy/c6916/inputs
 } > "$params"
 
 # ---- selection
@@ -44,12 +46,14 @@ params=$T/params.conf
   done
   jq -nc '{id: "climits-lh-again", check: "c-limits", part: "lh", est_secs: 3000, jobs: 2, chain_secs: 6000, timed: true,
     render: "bash $FROZEN/render/climits.sh lh", log: "cloudlog", end_re: "^IR-(DONE|FAILED) "}'
+  jq -nc '{id: "v1same6916", check: "c-v1-same", part: "L-6916", est_secs: 2900, jobs: 2, chain_secs: 5800, timed: false,
+    render: "bash $FROZEN/render/v1same6916.sh", log: "cloudlog", end_re: "^IR-(DONE|FAILED) "}'
 } > "$T/full.jsonl"
 if ! bash "$tools/make-smoke.sh" < "$T/full.jsonl" > "$T/smoke.jsonl" 2> "$T/smoke.err"; then
   f "make-smoke.sh failed: $(cat "$T/smoke.err")"
 else
   kept=$(jq -r .id "$T/smoke.jsonl" | paste -sd' ')
-  want=$(jq -r 'select(.check == "step1" or .check == "c-write" or .check == "c-lag"
+  want=$(jq -r 'select(.check == "step1" or .check == "c-write" or .check == "c-lag" or .check == "c-v1-same"
       or .id == "climits" or (.id | IN("climits-lv", "climits-lb", "climits-lh", "climits-lc"))
       or (.id | IN("cshaped-record-c", "cshaped-control-c", "cshaped-calibration-c", "cpage-c5", "cpage-shard", "cpage-ctl7"))) | .id' "$T/full.jsonl" | paste -sd' ')
   [ "$kept" = "$want" ] || f "selection: kept [$kept], want [$want]"

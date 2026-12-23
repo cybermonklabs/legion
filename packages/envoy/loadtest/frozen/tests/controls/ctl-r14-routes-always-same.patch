@@ -1,11 +1,11 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -139,7 +139,7 @@
+@@ -260,7 +260,7 @@
    fi
    new[$m]=$rb
    records+=("$s $m $p1 $rb $N second_parent=$p2 paths=$n differ=[$(IFS=,; echo "${differ[*]}")]")
 -  if [ "$(g rev-parse -q --verify "$m:$ROUTES" 2> /dev/null)" = "$(g rev-parse -q --verify "$rb:$ROUTES" 2> /dev/null)" ]; then
 +  if true; then
-     routes="the rebuilt measure's $ROUTES is $m's ($(g rev-parse -q --verify "$m:$ROUTES" || echo absent)), so the #6916 pair's measuring commit, which carries $m's list, stands"
+     routes="the #6916 part reads $ROUTES from the rebuilt LIMITS_MEASURE $rb ($(g rev-parse -q --verify "$rb:$ROUTES" || echo absent)), the same list as $m's"
    else
-     routes="the rebuilt measure's $ROUTES ($(g rev-parse -q --verify "$rb:$ROUTES" || echo absent)) differs from $m's ($(g rev-parse -q --verify "$m:$ROUTES" || echo absent)), so the #6916 pair's measuring commit, which carries $m's list, must be rebuilt with this one"
+     routes="the #6916 part reads $ROUTES from the rebuilt LIMITS_MEASURE $rb ($(g rev-parse -q --verify "$rb:$ROUTES" || echo absent)), changed from $m's ($(g rev-parse -q --verify "$m:$ROUTES" || echo absent))"

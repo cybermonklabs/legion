@@ -1,0 +1,11 @@
+--- a/rebuild-on.sh
++++ b/rebuild-on.sh
+@@ -159,7 +159,7 @@
+   map_of "$base"
+   diffof "$p1" "$c" > "$work/old.diff"
+   diffof "$np" "$rb" > "$work/new.diff"
+-  mapped "$map" < "$work/old.diff" > "$work/old.mapped"
++  mapped /dev/null < "$work/old.diff" > "$work/old.mapped"
+   p_old=$(pidof < "$work/old.diff")
+   p_new=$(pidof < "$work/new.diff")
+   resolved=$(paste -sd' ' "$work/resolved-$c")

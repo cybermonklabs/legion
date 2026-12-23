@@ -1,6 +1,6 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -131,7 +131,7 @@
+@@ -252,7 +252,7 @@
      [ -n "$p" ] || continue
      n=$((n + 1))
      [ "${old[$p]:-none}" != "${now[$p]:-none}" ] || continue

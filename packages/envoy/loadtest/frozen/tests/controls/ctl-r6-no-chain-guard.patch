@@ -1,7 +1,7 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -39,7 +39,7 @@
- case ${4:-} in '') push=0 ;; --push) push=1 ;; *) echo "rebuild-on.sh: the fourth word is --push, not $4" >&2; exit 1 ;; esac
+@@ -49,7 +49,7 @@
+ here=$(cd "$(dirname "$0")" && pwd)
  repo=${REPO_GIT:-/legion/repos/github.com/cybermonklabs/legion/.git}
  g() { /usr/bin/git --git-dir="$repo" "$@"; }
 -MAX_CHAIN=5

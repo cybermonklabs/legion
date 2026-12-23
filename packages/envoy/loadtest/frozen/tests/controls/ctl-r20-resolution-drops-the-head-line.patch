@@ -1,0 +1,11 @@
+--- a/resolve-build-list.py
++++ b/resolve-build-list.py
+@@ -73,7 +73,7 @@
+         refuse(f"line {start}: the conflict is not inside a list")
+     if not balanced(ours) or not balanced(theirs):
+         refuse(f"line {start}: a side of the conflict opens or closes a bracket it does not close or open")
+-    out.extend(ours + theirs)
++    out.extend(theirs)
+     conflicts += 1
+     i += 1
+ if not conflicts:

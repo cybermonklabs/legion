@@ -1,0 +1,11 @@
+--- a/analyze/controls.sh
++++ b/analyze/controls.sh
+@@ -52,7 +52,7 @@
+     if not failing and not re.search(r"^\s*--- FAIL: ", text, re.M):
+         return "NO-FAILURE", "no --- FAIL line"
+     file, message = e["line"].split(": ", 1)
+-    others = [t for t in failing if t not in e["test"].split(",")]
++    others = []
+     if others:
+         return "DIFFERENT-FAILURE", f"another test failed: {' '.join(others)}"
+     if not re.search(re.escape(file) + r":\d+: .*" + re.escape(message), text):

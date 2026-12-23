@@ -1,0 +1,11 @@
+--- a/analyze/controls.sh
++++ b/analyze/controls.sh
+@@ -157,7 +157,7 @@
+         job = newest.get(part)
+         end = os.path.join(run, "ends", f"{job}.json") if job else None
+         if not end or not os.path.exists(end):
+-            print(f"{e['control']} {part}: no ended Job, no verdict")
++            print(f"{e['control']} {part}: no ended Job, no verdict"); bad += 1
+             continue
+         log = os.path.join(run, "keep", job, "pod.log")
+         text = open(log, encoding="utf-8", errors="replace").read() if os.path.exists(log) else ""

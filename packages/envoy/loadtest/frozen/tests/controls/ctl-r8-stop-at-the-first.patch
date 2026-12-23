@@ -1,11 +1,11 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -75,7 +75,7 @@
- rebuild_commit() { # rebuild_commit <series> <commit> <rebuilt parent>: 1 after a STOP
-   local s=$1 c=$2 np=$3 p1 rb p_old p_new same
+@@ -155,7 +155,7 @@
+ rebuild_commit() { # rebuild_commit <series> <commit> <rebuilt parent> <series base>: 1 after a STOP
+   local s=$1 c=$2 np=$3 base=$4 p1 rb p_old p_new match resolved p q
    p1=$(g rev-parse "$c^1")
--  rb=$(make_commit "$s" "$c" "$np") || { stops=$((stops + 1)); echo "$rb"; return 1; }
-+  rb=$(make_commit "$s" "$c" "$np") || { stops=$((stops + 1)); echo "$rb"; exit 3; }
-   p_old=$(pid "$p1" "$c")
-   p_new=$(pid "$np" "$rb")
-   if [ "$p_old" != "$p_new" ]; then
+-  rb=$(make_commit "$s" "$c" "$np" resolve) || { stops=$((stops + 1)); echo "$rb"; return 1; }
++  rb=$(make_commit "$s" "$c" "$np" resolve) || { stops=$((stops + 1)); echo "$rb"; exit 3; }
+   map_of "$base"
+   diffof "$p1" "$c" > "$work/old.diff"
+   diffof "$np" "$rb" > "$work/new.diff"

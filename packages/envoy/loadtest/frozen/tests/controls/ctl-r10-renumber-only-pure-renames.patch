@@ -1,0 +1,11 @@
+--- a/rebuild-on.sh
++++ b/rebuild-on.sh
+@@ -78,7 +78,7 @@
+     : > "$f"
+     for c in $(g rev-list --reverse --first-parent --no-merges "$base..$N"); do
+       entries=$(g diff-tree -r -M --name-status --no-commit-id "$c^" "$c" | grep $'^R[0-9]*\t' || true)
+-      grep -q $'\t[^\t]*/migrations/[^/\t]*\t' <<< "$entries" || continue
++      [ -n "$entries" ] && [ "$entries" = "$(g diff-tree -r -M --name-status --no-commit-id "$c^" "$c")" ] || continue
+       printf '%s\n' "${renumbers[@]}" | grep -qx "$c $base" || renumbers+=("$c $base")
+       awk -F'\t' -v OFS='\t' 'FILENAME == ARGV[1] { r[$2] = $3; next }
+         { if ($2 in r) { used[$2] = 1; $2 = r[$2] } print }

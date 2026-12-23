@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# tests/run-rebuild-controls.sh: each control patch applied to a copy of rebuild-on.sh (the tool in
-# place is never changed), rebuild-test.sh run against that copy, which must FAIL on the control's
-# rule. Prints one CONTROL line each.
+# tests/run-rebuild-controls.sh: each control patch applied to a copy of rebuild-on.sh and
+# resolve-build-list.py (the tools in place are never changed), rebuild-test.sh run against that
+# copy, which must FAIL on the control's rule. Prints one CONTROL line each.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 tools=$(dirname "$here")
 status=0
-for c in "ctl-r1-no-patch-id-check.patch patch-id: exit 0" \
+for c in "ctl-r1-context-accepts-any.patch added-line: exit 0" \
   "ctl-r2-conflict-ignored.patch conflict: exit " \
   "ctl-r3-everything-on-the-head.patch clean: " \
   "ctl-r4-merge-loses-parents.patch clean: the rebuilt measure's parents are" \
@@ -14,16 +14,21 @@ for c in "ctl-r1-no-patch-id-check.patch patch-id: exit 0" \
   "ctl-r6-no-chain-guard.patch far: wrote" \
   "ctl-r7-no-child-check.patch child: wrote" \
   "ctl-r8-stop-at-the-first.patch both: " \
-  "ctl-r9-renames-not-named.patch rename: exit 3" \
-  "ctl-r10-context-not-named.patch patch-id: exit 3" \
+  "ctl-r9-map-not-applied.patch renumber: exit 3" \
+  "ctl-r10-renumber-only-pure-renames.patch renumber: exit 3" \
   "ctl-r11-control-files-relative.patch clean: CPAGE_CONTROLS is" \
   "ctl-r12-measure-by-patch-id.patch inside: exit 3" \
   "ctl-r13-outside-paths-allowed.patch outside: exit 0" \
   "ctl-r14-routes-always-same.patch routes: " \
-  "ctl-r15-carrier-one-tip.patch clean: REBUILT-REF"; do
+  "ctl-r15-carrier-one-tip.patch clean: REBUILT-REF" \
+  "ctl-r16-no-list-resolution.patch build-list: exit 3" \
+  "ctl-r17-resolution-outside-lists.patch build-other: exit 0" \
+  "ctl-r18-no-notice-file.patch build-list: no match=resolved REBUILT line, RESOLVED block or NOTICE block" \
+  "ctl-r19-no-expect-check.patch no-expect: exit 0" \
+  "ctl-r20-resolution-drops-the-head-line.patch build-list: the rebuilt kb1's BUILD.bazel lines 5-6"; do
   patch=${c%% *} want=${c#* }
   copy=$(mktemp -d)
-  cp "$tools/rebuild-on.sh" "$copy"/
+  cp "$tools/rebuild-on.sh" "$tools/resolve-build-list.py" "$copy"/
   if ! patch -s -p1 -d "$copy" < "$here/controls/$patch"; then
     echo "CONTROL $patch does not apply"
     status=1

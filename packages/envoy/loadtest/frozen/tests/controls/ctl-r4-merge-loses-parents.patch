@@ -1,8 +1,8 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -66,7 +66,7 @@
-   fi
+@@ -146,7 +146,7 @@
    tree=$(head -1 <<< "$merged")
+   [ ! -s "$work/resolved-$c" ] || tree=$(GIT_INDEX_FILE=$work/index g write-tree)
    others=()
 -  for o in $(g rev-list --parents -n 1 "$c" | cut -d' ' -f3-); do others+=(-p "$o"); done
 +  for o in $(g rev-list --parents -n 1 "$c" | cut -d' ' -f3-); do :; done

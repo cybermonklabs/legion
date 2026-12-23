@@ -1,11 +1,11 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -60,7 +60,7 @@
- make_commit() { # make_commit <series> <commit> <rebuilt parent>: prints the rebuilt commit; 1 after a STOP
-   local s=$1 c=$2 np=$3 p1 tree merged others msg
+@@ -118,7 +118,7 @@
+   local s=$1 c=$2 np=$3 resolve=${4:-} p1 tree merged others msg path blob mode files
    p1=$(g rev-parse "$c^1")
+   : > "$work/resolved-$c"
 -  if ! merged=$(g merge-tree --write-tree --name-only --no-messages --merge-base="$p1" "$np" "$c"); then
 +  if ! merged=$(g merge-tree --write-tree --name-only --no-messages --merge-base="$p1" "$np" "$c" || true); then
-     stop "$s: $c conflicts with $np in $(tail -n +2 <<< "$merged" | sort -u | paste -sd' ')"
-     return 1
-   fi
+     tree=$(head -1 <<< "$merged")
+     files=$(tail -n +2 <<< "$merged" | sort -u)
+     if [ "$resolve" != resolve ]; then

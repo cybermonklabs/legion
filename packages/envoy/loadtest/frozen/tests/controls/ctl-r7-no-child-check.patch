@@ -1,7 +1,7 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -156,7 +156,7 @@
- trap 'rm -f "$cpage_ctl" "$step1_ctl" "$clag_ctl"' EXIT
+@@ -279,7 +279,7 @@
+ : > "$clag_ctl"
  while read -r name c _; do
    [ -n "$name" ] || continue
 -  if [ "$(g rev-parse "$c^1")" != "$(g rev-parse "$(param CPAGE_HEAD)")" ]; then

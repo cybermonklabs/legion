@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# tests/controls-test.sh [tools dir]: analyze/controls.sh's tests over run directories built from kept
+# logs, against <tools dir>/analyze/controls.sh (default: this script's parent):
+#   originals   each control's own last kept failing output (the logs its EXPECT line cites), as the
+#               Job of each of its parts: every control MATCH, exit 0;
+#   assertion   step 1's ckept-2 failing at another assertion of its test, and c-lag's notice-off at
+#               another error of its test: DIFFERENT-FAILURE, exit 1;
+#   other-test  ckept-2 also failing at another test: DIFFERENT-FAILURE;
+#   build       ckept-3's log with a compile error, and a c-page control whose server never built:
+#               BUILD-ERROR;
+#   no-failure  ckept-4 passing, and control 7's query without the tag: NO-FAILURE;
+#   not-ended   a part whose Job has not ended is named and judged at no verdict.
+# Prints PASS or each FAIL; exits non-zero on any.
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+tools=$(cd "${1:-$(dirname "$here")}" && pwd)
+T=$(mktemp -d)
+fails=()
+f() { fails+=("$*"); }
+I=/legion/scratch/tmp/i7290
+S1=$I/step1-m9/ctl
+P9=$I/step2-m9/page/out
+PH=$I/step2-h9/page/out
+declare -A logs=(
+  [step1-csame-1]=$S1/rt-step1-m9-11.pod.log [step1-csame-2]=$S1/rt-step1-m9-12.pod.log [step1-csame-3]=$S1/rt-step1-m9-23.pod.log
+  [step1-csame-4b]=$S1/rt-step1-m9-14.pod.log [step1-ckept-1]=$S1/rt-step1-m9-16.pod.log [step1-ckept-2]=$S1/rt-step1-m9-17.pod.log
+  [step1-ckept-3]=$S1/rt-step1-m9-18.pod.log [step1-ckept-4]=$S1/rt-step1-m9-19.pod.log [step1-ckept-5]=$S1/rt-step1-m9-20.pod.log
+  [step1-cdbcalls-2]=$S1/rt-step1-m9-21.pod.log [clag]=$I/step2-m9/write-lag/infra-7290-m9-clag-zxvgb.log
+  [cpage-c1]=$P9/infra-7290-m9-cpage-m9c1-rr54x.log [cpage-i1]=$P9/infra-7290-m9-cpage-m9i1-ddlvt.log
+  [cpage-c5]=$PH/infra-7290-fz-cpage-h14c5-b4g4p.log [cpage-i5]=$PH/infra-7290-fz-cpage-h14i5-vpbpz.log
+  [cpage-k3c]=$PH/infra-7290-fz-cpage-h13k3c-t9zsw.log [cpage-k3i]=$PH/infra-7290-fz-cpage-h13k3i-5kwww.log
+  [cpage-k8c]=$PH/infra-7290-fz-cpage-h13k8c-n59kn.log [cpage-k8i]=$PH/infra-7290-fz-cpage-h13k8i-bzsnw.log
+  [cpage-k9c]=$PH/infra-7290-fz-cpage-h13k9c-rzwnc.log [cpage-k9i]=$PH/infra-7290-fz-cpage-h13k9i-75ttk.log
+  [cpage-v25w10c]=$PH/infra-7290-fz-cpage-h13v25w10c-2n5h6.log [cpage-v25w10i]=$PH/infra-7290-fz-cpage-h13v25w10i-fvgv2.log
+  [cpage-p]=$PH/infra-7290-fz-cpage-h14p-8sfg4.log [cpage-ctl7]=$PH/rt-H14-ctl7.log
+)
+mkrun() { # mkrun <dir> [part...]: a run dir whose every part (or only the named ones) ended with its kept log
+  local d=$1 part
+  shift
+  mkdir -p "$d/ends" "$d/keep"
+  cp /legion/scratch/tmp/i7290/frozen/params-frozen.conf "$d/run.conf"
+  : > "$d/submitted.jsonl"
+  for part in "${!logs[@]}"; do
+    jq -nc --arg id "$part" --arg job "job-$part" '{id: $id, job: $job}' >> "$d/submitted.jsonl"
+    [ $# = 0 ] || printf '%s\n' "$@" | grep -qx "$part" || continue
+    mkdir -p "$d/keep/job-$part/gcs"
+    cp "${logs[$part]}" "$d/keep/job-$part/pod.log"
+    echo '{}' > "$d/ends/job-$part.json"
+  done
+  cp "$S1/rt-step1-m9-14.artifacts.tar.gz" "$d/keep/job-step1-csame-4b/gcs/artifacts.tar.gz" 2> /dev/null
+}
+judge() { bash "$tools/analyze/controls.sh" "$1" > "$1.out" 2>&1; }
+
+# ---- originals
+mkrun "$T/orig"
+judge "$T/orig"
+rc=$?
+[ "$rc" = 0 ] || f "originals: exit $rc: $(grep -v '^MATCH' "$T/orig.out" | head -3 | paste -sd'|')"
+[ "$(grep -c '^MATCH ' "$T/orig.out")" = 32 ] || f "originals: $(grep -c '^MATCH ' "$T/orig.out") MATCH lines, want 32 (one per control and part)"
+grep -q '^step1-csame-4a: no part runs it$' "$T/orig.out" || f "originals: 4a is not named as run by no part"
+
+# ---- a different assertion, another test, a build error, no failure
+mkrun "$T/bad"
+sed -i 's/as a answers 2, want its Q, 3 (Q(NULL) = 2): off by -1/as a answers 2, want its Q, 2 (Q(NULL) = 2): off by 0/' "$T/bad/keep/job-step1-ckept-2/pod.log"
+sed -i 's/^\(CLAG-G control-notice-off: [^|]*|     \)Error: expect(locator).toHaveAccessibleName(expected) failed/\1Error: expect(locator).toBeVisible() failed/' "$T/bad/keep/job-clag/pod.log"
+judge "$T/bad"
+rc=$?
+[ "$rc" = 1 ] || f "assertion: exit $rc, want 1"
+grep -q '^DIFFERENT-FAILURE step1-ckept-2 step1-ckept-2 job-step1-ckept-2: no backlink_read_parts_test.go:<n>: ' "$T/bad.out" || f "assertion: ckept-2 at another assertion is $(grep 'step1-ckept-2' "$T/bad.out")"
+grep -q '^DIFFERENT-FAILURE clag-notice-off clag job-clag: no line holding Error: expect(locator).toHaveAccessibleName' "$T/bad.out" || f "assertion: notice-off at another error is $(grep 'clag-notice-off' "$T/bad.out")"
+[ "$(grep -c '^MATCH ' "$T/bad.out")" = 30 ] || f "assertion: $(grep -c '^MATCH ' "$T/bad.out") MATCH lines, want 30"
+
+mkrun "$T/other"
+printf -- '--- FAIL: TestSomethingElse (0.01s)\n' >> "$T/other/keep/job-step1-ckept-2/pod.log"
+sed -i 's/^\(\s*backlink_read_parts_test.go:390: GET \)/    x_test.go:1: undefined: foo\n\1/' "$T/other/keep/job-step1-ckept-3/pod.log"
+sed -i '/^--- FAIL\|^\s*--- FAIL\|^FAIL\b/d' "$T/other/keep/job-step1-ckept-4/pod.log"
+sed -i '/^CPF-BUILT .*dispatch-ctl-ctl3 from/d' "$T/other/keep/job-cpage-k3c/pod.log"
+sed -i '/^CTL7-QUERY ctl7   tags/s/"merge-group-excluded", //' "$T/other/keep/job-cpage-ctl7/pod.log"
+judge "$T/other"
+grep -q '^DIFFERENT-FAILURE step1-ckept-2 .*another test failed: TestSomethingElse' "$T/other.out" || f "other-test: ckept-2 is $(grep 'step1-ckept-2' "$T/other.out")"
+grep -q '^BUILD-ERROR step1-ckept-3 ' "$T/other.out" || f "build: ckept-3 is $(grep 'step1-ckept-3' "$T/other.out")"
+grep -q '^BUILD-ERROR cpage-ctl3 cpage-k3c ' "$T/other.out" || f "build: control 3 in k3c is $(grep 'cpage-ctl3 cpage-k3c' "$T/other.out")"
+grep -q '^NO-FAILURE step1-ckept-4 ' "$T/other.out" || f "no-failure: ckept-4 is $(grep 'step1-ckept-4' "$T/other.out")"
+grep -q '^NO-FAILURE cpage-ctl7 ' "$T/other.out" || f "no-failure: control 7 is $(grep 'cpage-ctl7' "$T/other.out")"
+
+# ---- a part whose Job has not ended
+mkrun "$T/partial" clag step1-csame-1
+judge "$T/partial"
+rc=$?
+[ "$rc" = 0 ] && [ "$(grep -c '^MATCH ' "$T/partial.out")" = 6 ] && grep -q '^step1-ckept-5 step1-ckept-5: no ended Job, no verdict$' "$T/partial.out" ||
+  f "not-ended: exit $rc, $(grep -c '^MATCH ' "$T/partial.out") MATCH lines, want 0 and 6 with the rest named as not ended"
+
+if [ "${#fails[@]}" = 0 ]; then
+  echo "PASS controls-test: originals (32 MATCH), assertion, other-test, build, no-failure, not-ended"
+  rm -rf "$T"
+  exit 0
+fi
+printf 'FAIL %s\n' "${fails[@]}"
+echo "work dir $T"
+exit 1

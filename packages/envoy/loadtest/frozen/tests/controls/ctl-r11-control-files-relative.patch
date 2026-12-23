@@ -1,6 +1,6 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -149,7 +149,7 @@
+@@ -270,7 +270,7 @@
  }
  tips=()
  routes=
@@ -8,4 +8,4 @@
 +stem=${out%.conf}
  rebuild cpage-harness "$(param CPAGE_HEAD)"
  cpage_head=$rebuilt_tip
- cpage_ctl=$(mktemp) step1_ctl=$(mktemp) clag_ctl=$(mktemp)
+ cpage_ctl=$work/cpage-ctl step1_ctl=$work/step1-ctl clag_ctl=$work/clag-ctl
