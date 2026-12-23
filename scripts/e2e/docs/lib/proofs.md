@@ -5,6 +5,10 @@ The live proofs of `scripts/e2e` as Bazel tests: each entry script runs whole, a
 
 The live Oh My Pi tests install the release archives built by `//packages/pi-envoy:live_plugin` and `//packages/pi-legion:live_plugin`. Each package runs `pack-plugin.sh` once as a Bazel action. Manual runs use the same script from the checkout.
 
+The first-message tests start the checkout's listener so it can authenticate Dispatch. `live-rig-smoke` and `message-refused-rig` use the Linux amd64 listener from `legion-envoy-v36.7.0`. When the production pin changes, update the archive digest in `MODULE.bazel` from GitHub's release metadata and the extracted binary's SHA-256 in `testenvoy/pinned.go`.
+
+All fourteen use `scripts/e2e/testdata/live-rig-grants.json`. To refresh it, copy `scripts/e2e/lib/live-rig-grants.go` into `packages/envoy/infra` at `testenvoy.PinnedGrantsRevision`. In that directory run `GOWORK=off go run -mod=mod ./live-rig-grants.go legion-rig` and add the full revision as the top-level `revision` field. The driver checks that revision before starting NATS.
+
 ```sh
 bazel test //scripts:conflict_retro_test
 ```

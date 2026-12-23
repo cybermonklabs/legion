@@ -1,8 +1,10 @@
 package testenvoy
 
 import (
+	"crypto/sha256"
 	"debug/buildinfo"
 	"fmt"
+	"io"
 	"os"
 	"runtime/debug"
 	"testing"
@@ -57,11 +59,28 @@ const PinnedListenerEnv = "LEGION_E2E_ENVOY_LISTENER"
 // listenerPackage is the main package a listener binary is built from.
 const listenerPackage = "github.com/sjawhar/envoy/cmd/listener"
 
-// CheckPinned refuses a binary that is not the listener built from PinnedRevision with an
-// unmodified tree, read from the build information Go stamps into it (vcs.revision and
-// vcs.modified, which a build in a git repository carries). A binary with no such information says
-// nothing about where it came from, and is refused as well.
+// The published amd64 tarball is pinned by MODULE.bazel. The release builder
+// stamps the commit with ldflags but does not embed the checkout's VCS fields.
+const releasedListenerSHA256 = "b086839e97152c63a66d5744da65fe967a6ca08e9711b6399c2dda9804f8231d"
+
+// CheckPinned verifies the published binary's digest under Bazel and the
+// clean checkout revision for the listener the manual proof builds.
 func CheckPinned(path string) error {
+	if os.Getenv("LEGION_E2E_RELEASE_LISTENER") != "" {
+		file, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		sum := sha256.New()
+		if _, err := io.Copy(sum, file); err != nil {
+			return err
+		}
+		if got := fmt.Sprintf("%x", sum.Sum(nil)); got != releasedListenerSHA256 {
+			return fmt.Errorf("%s: listener SHA-256 %s, want %s for %s", path, got, releasedListenerSHA256, PinnedRelease)
+		}
+		return nil
+	}
 	info, err := buildinfo.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("%s carries no Go build information, so nothing says it was built from %s: %w", path, PinnedRevision, err)

@@ -301,6 +301,16 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
+filegroup(
+    name = "subreaper",
+    srcs = [
+        "subreaper.py",
+        "subreaper.sh",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+
 exports_files(
     [
         "go-tests-passed.sh",
@@ -314,6 +324,7 @@ exports_files(
     [
         "dispatch-read.sh",
         "host-tools.sh",
+        "live-rig.sh",
         "step-models-check.ts",
     ],
     visibility = [
