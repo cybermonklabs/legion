@@ -49,6 +49,7 @@ func TestGitHubReadinessSweepsDoNotChangeTheCompletedWindowInput(t *testing.T) {
 	const repo = "acme/widgets"
 	ctx := t.Context()
 	r, fake := newReadinessTestReconcile(t)
+	fake.app.permissions["checks"] = "write"
 	p := readinessTestPull("MERGEABLE", "base")
 	p["isDraft"] = true
 	fake.pulls = []map[string]any{p}
