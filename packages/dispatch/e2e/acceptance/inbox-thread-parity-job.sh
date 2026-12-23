@@ -42,7 +42,7 @@ if (($# > 0)) || [[ -z $job || -z $jobs || -z $rounds ]]; then
 fi
 
 cd "$(git rev-parse --show-toplevel)" || exit 3
-base=e8e1d26bdf25f82542a018411663ff985f7d6c7d
+base=7c0c3c940c8b4aee7de2767411485ef80438e094
 judge=e2e/acceptance/inbox-thread-parity-judge.ts
 config=packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.json
 ref=$(git rev-parse HEAD) || exit 3

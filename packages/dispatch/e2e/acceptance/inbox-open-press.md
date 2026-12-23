@@ -184,7 +184,7 @@ The hook forwards the app's original name and context unchanged, including its o
 Only measured completed-result marks count; an over-bound mark is a candidate failure.
 
 At the mark, only a missing decision action named `Skip to the answer` is exempt.
-In `ReadingPane.tsx`, at the frozen base `e8e1d26bdf25f82542a018411663ff985f7d6c7d` as in this tree, `onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}` draws it only with the document shown.
+In `ReadingPane.tsx`, at the frozen base `7c0c3c940c8b4aee7de2767411485ef80438e094` as in this tree, `onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}` draws it only with the document shown.
 `PaneDocument.tsx`'s `skipToBlock` calls `scrollBlockToTop` in `features/doc/scroll-block.ts` to scroll the document column to the answer block.
 The source-named exemption is in `inbox-thread-parity-stage-rules.ts`; it never exempts thread content, ask actions or ask state, and the same action must be present after placement.
 After placement, only the comparison's named content corrections may differ.
@@ -548,7 +548,7 @@ SQL deletion fixtures establish read parity, not live propagation.
 Run the document-stage check beside this driver for document readiness, failed document/facts reads, missing blocks/anchors, placement and interaction continuity.
 
 Build and run in CI or a build Job, never in an issue pod.
-Run the same spec and fixture at the frozen base, `e8e1d26bdf25f82542a018411663ff985f7d6c7d` plus only this harness and test-only hooks, and at the candidate.
+Run the same spec and fixture at the frozen base, `7c0c3c940c8b4aee7de2767411485ef80438e094` plus only this harness and test-only hooks, and at the candidate.
 The branch carrying this check must be present in both checkouts; it changes no product code.
 Set `DISPATCH_E2E_THREAD_PARITY_BUILD=base` for the frozen base recording and `DISPATCH_E2E_THREAD_PARITY_BUILD=candidate` for the candidate.
 The base records only completed results, while the candidate records both open stages.
@@ -628,7 +628,7 @@ In a build Job each web bundle's build needs more than node's default heap, so t
 ```bash
 export NODE_OPTIONS=--max-old-space-size=6144
 packages/envoy/scripts/build-dispatch-build.sh \
-  --commit e8e1d26bdf25f82542a018411663ff985f7d6c7d --out /work/base-dispatch
+  --commit 7c0c3c940c8b4aee7de2767411485ef80438e094 --out /work/base-dispatch
 cd packages/dispatch
 DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_RUM_FIXTURE=1 \
   DISPATCH_E2E_BINARY_B=/work/base-dispatch/envoy-dispatch \
