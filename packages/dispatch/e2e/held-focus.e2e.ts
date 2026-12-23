@@ -1312,3 +1312,32 @@ test("Referenced by Retry keeps keyboard focus while reading references again", 
   const panel = page.getByRole("region", { name: "Referenced by" });
   await checkPress(button(panel, "Retry"), "Referenced by Retry", /Retrying/, "GET", url);
 });
+
+// SLOW(>=2s): The issue's refresh must fail three times, 500 ms apart, before the margin offers
+// Retry.
+test("Margin issue Retry keeps keyboard focus and says it is busy while retrying", async ({
+  page,
+}) => {
+  const title = "Margin with no document";
+  const issue = await seedIssue(title);
+  await page.goto(`/issues/${issue.key}`);
+  const heading = page.getByRole("heading", { exact: true, level: 1, name: title });
+  await expect(heading).toBeVisible();
+  const sheet = page.getByTestId("margin-sheet");
+  await expect(sheet, "Margin issue Retry: the issue page draws its margin").toBeVisible();
+  const read = issueURL(issue.key);
+  const refuse = async (route: Route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    await route.fulfill({ json: { code: "UNAVAILABLE", error: "Dispatch is down." }, status: 503 });
+  };
+  await page.route(read, refuse);
+  await untilRoutesSeeRequests(page);
+  await patchIssue(issue.key, { title: `${title}, renamed` });
+  await expect(
+    sheet.getByText("Could not load this issue's margin."),
+    "Margin issue Retry: the refresh of the issue failed"
+  ).toBeVisible();
+  await expect(heading, "Margin issue Retry: the page keeps the issue it read").toBeVisible();
+  await page.unroute(read, refuse);
+  await checkPress(button(sheet, "Retry"), "Margin issue Retry", /Retrying/, "GET", read);
+});

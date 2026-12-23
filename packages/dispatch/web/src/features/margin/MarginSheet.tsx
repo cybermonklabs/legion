@@ -82,6 +82,7 @@ export interface MarginSheetModel {
     marginRef: RefObject<HTMLElement | null>;
     isClosed: boolean;
     issueError: boolean;
+    issueFetching: boolean;
     owner: MarginOwner | undefined;
     issuePending: boolean;
     keptDrafts: readonly AwayDraft[];
@@ -161,6 +162,7 @@ export function MarginSheet({
       marginRef,
       isClosed,
       issueError,
+      issueFetching,
       owner,
       issuePending,
       keptDrafts,
@@ -386,6 +388,8 @@ export function MarginSheet({
                   <QueryError
                     message="Could not load this issue's margin."
                     onRetry={actions.onRetryIssue}
+                    retryLabel={issueFetching ? "Retrying…" : "Retry"}
+                    retrying={issueFetching}
                   />
                 </div>
               ) : null}

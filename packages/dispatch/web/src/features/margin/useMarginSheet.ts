@@ -661,6 +661,7 @@ export function useMarginSheet(
       marginRef,
       isClosed,
       issueError: issue.isError,
+      issueFetching: issue.isFetching,
       owner,
       issuePending: issue.isPending,
       needsYou,

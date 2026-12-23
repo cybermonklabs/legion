@@ -193,6 +193,47 @@ test("Edit token Save returns focus to its Edit opener once saving lands", async
   await expectHandoff(opener, `Edit ${label}`);
 });
 
+// SLOW(>=2s): The issue's first read must fail three times, 500 ms apart, before the margin offers
+// Retry.
+test("Margin issue Retry of a first failed read hands focus on when its error disappears", async ({
+  page,
+}) => {
+  await seedProject();
+  const issue = await createIssue({ project: "CORE", title: "Margin read refused" });
+  const read = new RegExp(`/api/v1/issues/${issue.key}$`);
+  const refuse = async (route: Route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    await route.fulfill({ json: { code: "UNAVAILABLE", error: "Dispatch is down." }, status: 503 });
+  };
+  await page.route(read, refuse);
+  await page.goto(`/issues/${issue.key}`);
+  const sheet = page.getByTestId("margin-sheet");
+  await expect(
+    sheet.getByText("Could not load this issue's margin."),
+    "the margin's first read of the issue failed"
+  ).toBeVisible();
+  await page.unroute(read, refuse);
+  const retry = sheet.getByRole("button", { exact: true, name: "Retry" });
+  const pressed = await captureControl(retry, "Margin issue Retry");
+  const held = await holdRequests(page, "GET", read);
+  try {
+    await pressed.focus();
+    await expect(retry).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect.poll(held.count, { message: "Retry sends one read" }).toBe(1);
+    await expect(retry, "the read Retry starts takes the error away").toHaveCount(0);
+    await afterPress(page);
+    const focused = await page.evaluate(() => {
+      const at = document.activeElement;
+      if (at === null || at === document.body) return "BODY";
+      return `${at.tagName} ${at.getAttribute("aria-label") ?? at.textContent?.trim() ?? ""}`;
+    });
+    expect(focused, "the focus Retry had goes to a control that stays, not BODY").not.toBe("BODY");
+  } finally {
+    await held.release();
+  }
+});
+
 const inboxWrites = [
   ["button", "Answer pressed from the keyboard"],
   ["box", "Answer by Ctrl+Enter (Cmd+Enter on macOS) in the answer box"],
