@@ -17,15 +17,16 @@ Gazelle reads as false. A step that reads every non-test Go file of a module hol
 the module's directory, which holds the `go_files` of every package under it outside a Go module
 of its own below it, and what those packages' Go targets read besides (`go_tree_srcs`).
 
-all_files() declares the three aggregates of every package, and every package calls it: through
+The checksum check uses `go_import_tree`: Go sources including tests, and every `go.mod`.
+Unlike `go_tree`, it includes nested modules so their `go.mod` files still mark module boundaries.
+
+all_files() declares the aggregates of every package, and every package calls it: through
 these rules, or by hand where no rule of this file declares its targets (a package without Go).
 Each aggregate holds its package's own files and the aggregate of each subpackage directly below
 it, so no file lists the packages of a directory: a package added below one is in its aggregates
 through its own all_files().
 
-Each also declares its package's `test_files`, once: every file of the package but its BUILD file
-and its top-level documents (TEST_EXCLUDED: BUILD, BUILD.bazel, *.md at the package's top; a
-document under testdata or another directory is a fixture and stays).
+Each also declares its package's `test_files`, once: its `.go` files and files under `testdata/`.
 
 Each also declares its package's sleep_rule test, once, where it holds a TypeScript test file the
 sleep rule of the TypeScript tests reads (packages/test-fixtures/sleep-rule/sleep_rule.bzl), so a
@@ -34,16 +35,12 @@ package that gains its first such file gets the test with no edit.
 go_test also holds its package's `test_files` and //:bazel_pins (.bazelversion) in its data.
 rules_go puts no source of the package in a test's runfiles, and a test runs in its package's
 directory of them, so a test that reads a file beside it (its own sources, a fixture, an extract)
-finds it there only through data. The bytes of the package's BUILD file and top-level documents
-are no input of a Go test of the package that does not name them in its data (the file, or
-:all_files): an edit to a document, or to a part of the BUILD file no rule of the test reads (a
-comment, another target), changes no such test's key, while an edit to the test's own attributes
-(its args, deps or data) still does, and an external test still runs on every route that requests
-it. A test that lists its own directory lists only the files it reads (filepath.Glob("*.go") for
-its Go files, which test_files holds), since a listing of everything would see fewer files and
-could pass having read less; a file test_files leaves out, it names in its data. Bazel reads the
-pin as no label, so this is how a change to it reaches every Go test, and its runfile is where a
-test that runs in the checkout finds the checkout (packages/envoy/testcheckout).
+finds it there only through data. Files outside these defaults, such as a fixture alongside the
+test, belong in the data of the test that reads them. A test that lists its own directory lists
+only what it reads (for example, `filepath.Glob("*.go")`), so a narrower runfiles tree cannot make
+it silently pass after reading less. `.bazelversion` has no implicit input edge: declaring
+`//:bazel_pins` makes pin changes reach every Go test and gives tests that run in the checkout a
+way to find it (packages/envoy/testcheckout).
 
 go_test with `services` starts its servers with rules_itest. `<name>_inner` is the manual,
 ci-inner Go test; `<name>_run` runs it after service health checks. The public label is a
@@ -116,6 +113,7 @@ load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_
 load("//bazel/tools:defs.bzl", "image_attributes", "merge_data", "race_memory_attributes", "tool_attributes", "with_tools_test")
 load("//packages/envoy:source_checks.bzl", "envoy_source_checks")
 load("//packages/envoy/internal/lint/testsleep:defs.bzl", "go_sleep_test")
+load("//tools:source_checks.bzl", "tools_source_checks")
 
 # The services a go_test may name (bazel/go/services.bzl, which harness_test and deadline_test
 # read too).
@@ -210,16 +208,12 @@ def _services_of(test):
 # the context keeps, so a package whose kept file this leaves out fails that check.
 CONTEXT_EXCLUDED = ["**/*_test.go", "**/testdata/**"]
 
-# The files of a package that no Go test holds unless it names them in its data: its BUILD file and
-# its top-level documents. A glob's * stops at a slash, so a document under testdata stays a
-# fixture of the package's tests.
-TEST_EXCLUDED = ["BUILD", "BUILD.bazel", "*.md"]
+def all_files(include_sleep_rule = True):
+    """The package's filegroups and their recursive aggregates, once.
 
-def all_files():
-    """The package's `all_files`, `context_files`, `test_files` and `go_files`, each unless an
-    earlier rule of the package declared it, its aggregates `tree`, `context_tree` and `go_tree`,
-    its `go_sleep_test` where it holds a Go file, and its sleep_rule test where it holds a
-    TypeScript test file in the rule's scope, once."""
+    Also declares its `go_sleep_test` where it holds a Go file, and, unless include_sleep_rule is
+    False, the sleep_rule test where it holds a TypeScript test file in the rule's scope.
+    """
     if not native.existing_rule("all_files"):
         native.filegroup(
             name = "all_files",
@@ -233,10 +227,9 @@ def all_files():
             visibility = ["//visibility:public"],
         )
     if not native.existing_rule("test_files"):
-        # Empty where the package holds only its BUILD file and documents.
         native.filegroup(
             name = "test_files",
-            srcs = native.glob(["**"], exclude = TEST_EXCLUDED, allow_empty = True),
+            srcs = native.glob(["*.go", "testdata/**"], allow_empty = True),
             visibility = ["//visibility:public"],
         )
     # The package's Go sleep test (packages/envoy/internal/lint/testsleep/defs.bzl).
@@ -249,12 +242,20 @@ def all_files():
             srcs = native.glob(["**/*.go"], exclude = ["**/*_test.go"], allow_empty = True),
             visibility = ["//visibility:public"],
         )
+    if not native.existing_rule("go_import_files"):
+        native.filegroup(
+            name = "go_import_files",
+            srcs = native.glob(["**/*.go", "**/go.mod"], allow_empty = True),
+            visibility = ["//visibility:public"],
+        )
     if not native.existing_rule("tree"):
         _aggregates()
-    if not native.existing_rule("sleep_rule"):
+    if include_sleep_rule and not native.existing_rule("sleep_rule"):
         sleep_rule_test()
     if (native.package_name() == "packages/envoy" or native.package_name().startswith("packages/envoy/")) and not native.existing_rule("envoy_gofmt_subtree"):
         envoy_source_checks()
+    if (native.package_name() == "tools" or native.package_name().startswith("tools/")) and not native.existing_rule("tools_gofmt_subtree"):
+        tools_source_checks()
 
 def _aggregates():
     """The package's aggregates. Each holds the package's own filegroup and the aggregate of the
@@ -271,6 +272,11 @@ def _aggregates():
     native.filegroup(
         name = "context_tree",
         srcs = [":context_files"] + [prefix + sub + ":context_tree" for sub in below],
+        visibility = ["//visibility:public"],
+    )
+    native.filegroup(
+        name = "go_import_tree",
+        srcs = [":go_import_files"] + [prefix + sub + ":go_import_tree" for sub in below],
         visibility = ["//visibility:public"],
     )
 
@@ -835,7 +841,7 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
         tags = without_docker(tags)
     _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, services = given_services, images = given_images, inherited = inherited, attrs = attrs)
 
-def go_tagged_inner(name, of, tag, data = None):
+def go_tagged_inner(name, of, tag, data = None, visibility = None):
     """Only the inner test of a tagged wrapper, for a wrapper macro of its own: the go_test name
     (`<its public test>_inner`), `of`'s sources, dependencies, embedded library, data, x_defs,
     gc_goopts and target_compatible_with (its inner's, for a wrapper) compiled with
@@ -846,16 +852,18 @@ def go_tagged_inner(name, of, tag, data = None):
       name: the inner go_test's name.
       of: the go_test whose package's tests it compiles.
       tag: the build tag.
-      data: the files the tag's tests read, in place of `of`'s data, with the package's all_files
-        and //:bazel_pins added, as go_tagged_test adds them: `of`'s data serves every tag's tests
-        and makes a test that reads less rerun on a change to what only the others read.
+      data: None inherits `of`'s data. An explicit list always gets //:bazel_pins and gets the
+        package's all_files if nonempty. Use [] when the wrapper supplies the runtime inputs.
+      visibility: the packages allowed to use the inner directly.
     """
     _, build = _of(name, of)
     if data == None:
         data = build["data"]
     else:
-        all_files()
-        data = data + [":all_files", "//:bazel_pins"]
+        if data:
+            all_files()
+            data = data + [":all_files"]
+        data = data + ["//:bazel_pins"]
     _go_test(
         name = name,
         srcs = build["srcs"],
@@ -868,6 +876,7 @@ def go_tagged_inner(name, of, tag, data = None):
         gotags = [tag],
         target_compatible_with = build.get("target_compatible_with", []),
         tags = ["ci-inner", "manual"],
+        visibility = visibility,
     )
 
 def _vet_each_tag_set(goos, goarch, tool):

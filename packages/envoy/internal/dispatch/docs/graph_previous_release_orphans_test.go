@@ -140,8 +140,6 @@ func TestTheFirstTickWithAProvenHorizonOwesTheObjectPassThoughATickBeforeAnyHori
 	requireProjectComplete(t, database, nil, "after the first tick with a proven horizon stated the orphan gone")
 }
 
-// writeDocumentWithItsNode writes a document of CORE-1 at slug with its node, as this build's
-// upload writes them.
 func writeDocumentWithItsNode(t *testing.T, database *store.Store, slug string) {
 	t.Helper()
 	ctx := context.Background()
@@ -160,8 +158,6 @@ func writeDocumentWithItsNode(t *testing.T, database *store.Store, slug string) 
 	}
 }
 
-// uploadAsThePreviousRelease uploads a document of CORE-1 at slug, named name, as the release
-// before this one does: the row alone, with no node. It answers the document's ref_key.
 func uploadAsThePreviousRelease(t *testing.T, database *store.Store, slug, name string) string {
 	t.Helper()
 	var ref string
@@ -175,9 +171,6 @@ func uploadAsThePreviousRelease(t *testing.T, database *store.Store, slug, name 
 	return ref
 }
 
-// removeAsThePreviousRelease removes the document at ref as the release before this one does: the
-// issue's row first, then the row goes and an artifact.removed event naming it is appended, and
-// nothing states its node gone.
 func removeAsThePreviousRelease(t *testing.T, database *store.Store, ref string) {
 	t.Helper()
 	ctx := context.Background()
@@ -204,8 +197,6 @@ func removeAsThePreviousRelease(t *testing.T, database *store.Store, ref string)
 	}
 }
 
-// objectNodesOwed is the time since which the unstamped build owes the object pass, nil where it
-// owes none or holds no cursor row.
 func objectNodesOwed(t *testing.T, database *store.Store) *time.Time {
 	t.Helper()
 	var owed *time.Time

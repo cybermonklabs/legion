@@ -124,8 +124,6 @@ VALUES (1, 'ALPHA', 'example-org/retired', [], '2026-01-01 00:00:00.000'),
 		}
 	}
 
-	// Hold physical rows so merges cannot hide a repeated insert; CommittedVersionsSurviveAMerge
-	// starts them again.
 	for _, table := range []string{"code_line_versions", "code_removals", "code_tips", "code_commit_pulls"} {
 		exec(t, "SYSTEM STOP MERGES events."+table)
 	}
@@ -232,7 +230,6 @@ VALUES (1, 'ALPHA', 'example-org/retired', [], '2026-01-01 00:00:00.000'),
 			t.Fatal("control: keeping rows reachable through the second parent already matches the first-parent result")
 		}
 		h.remote.push(x)
-		// A failed GitHub read must not become a cached answer of zero.
 		github.refuse(x)
 		asked := len(github.commitReads)
 		if err := jobAt(t, 140).run(ctx); err == nil || !slices.Equal(github.commitReads[asked:], []string{x}) {
@@ -280,9 +277,6 @@ VALUES (1, 'ALPHA', 'example-org/retired', [], '2026-01-01 00:00:00.000'),
 	}) {
 		return
 	}
-	// A stopped run's newer row of #1, stamped after every stored row, with no tip, and then a
-	// merge: the stamp is in the key, so the merge keeps both rows, and the job and the readers
-	// read the committed run's row. The control: the newer row is the newest #1 holds.
 	if !t.Run("CommittedVersionsSurviveAMerge", func(t *testing.T) {
 		before, _, _ := read(t)
 		stored, err := store.storedPulls(ctx, survivalRepo)
@@ -316,9 +310,6 @@ VALUES (1, 'ALPHA', 'example-org/retired', [], '2026-01-01 00:00:00.000'),
 	}) {
 		return
 	}
-	// An insert of the job's login that its client left: it reads a row a second, and the store
-	// keeps running it after the client goes. A sync leaves it running (the control), and the next
-	// run's settle ends it before the run stamps, so nothing of it lands.
 	t.Run("AStatementLeftRunningEndsBeforeTheRunStamps", func(t *testing.T) {
 		newest, err := store.newestStamp(ctx, survivalRepo)
 		if err != nil {

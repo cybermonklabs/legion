@@ -64,8 +64,6 @@ import (
 	"strconv"
 )
 
-// testwaitPackage is the package of envoy's tests' shared waits, whose Pause sleeps and whose
-// Bubble runs a function in a synctest bubble.
 const testwaitPackage = "github.com/sjawhar/envoy/internal/testwait"
 
 // Sleep is one real-clock sleep of a file: where it is, and its form as a message names it
@@ -81,14 +79,8 @@ type found struct {
 	Sleep
 }
 
-// referent answers the package path and the name of the function that expr, a name or a selector,
-// parentheses aside, refers to; ok false for a reference to anything else and for any other
-// expression.
 type referent func(expr ast.Expr) (packagePath, name string, ok bool)
 
-// imported reads the function a name or a selector of file refers to on its syntax alone: a
-// selector whose left side is a name file imports a package under, or a bare name of time,
-// testwait or synctest that a dot import of file brings in.
 func imported(file *ast.File) referent {
 	named := map[string]string{}
 	var dotted []string
@@ -126,13 +118,10 @@ func imported(file *ast.File) referent {
 	}
 }
 
-// sleepCall is whether the function name of package packagePath sleeps when called.
 func sleepCall(packagePath, name string) bool {
 	return packagePath == "time" && name == "Sleep" || packagePath == testwaitPackage && name == "Pause"
 }
 
-// timerReceive is whether a statement that only receives from a call of the function name of
-// package packagePath sleeps.
 func timerReceive(packagePath, name string) bool {
 	return packagePath == "time" && (name == "After" || name == "Tick")
 }
@@ -143,20 +132,12 @@ func bubble(packagePath, name string) bool {
 	return packagePath == "testing/synctest" && name == "Test" || packagePath == testwaitPackage && name == "Bubble"
 }
 
-// sleeps returns the real-clock sleeps of file in the order they are written, reading the function
-// each name and selector refers to through referent: each sleep outside a function literal passed
-// to a bubble.
 func sleeps(file *ast.File, referent referent) []found {
 	var all []found
 	var bubbles []*ast.FuncLit
 	cases := map[ast.Stmt]bool{}
-	// called is each call's function, parentheses aside, and noValue each identifier that
-	// valueless answers, so that a reference counts once, as a call or as a value, and a name
-	// that refers to no value counts not at all.
 	called := map[ast.Expr]bool{}
 	noValue := map[*ast.Ident]bool{}
-	// receive answers the form of a receive from a call of time.After or time.Tick that expr is,
-	// parentheses aside.
 	receive := func(expr ast.Expr) (string, bool) {
 		unary, ok := ast.Unparen(expr).(*ast.UnaryExpr)
 		if !ok || unary.Op != token.ARROW {
@@ -172,8 +153,6 @@ func sleeps(file *ast.File, referent referent) []found {
 		}
 		return "<-time." + name, true
 	}
-	// value records expr, a name or a selector that no call calls, where it takes time.Sleep or
-	// testwait.Pause as a value.
 	value := func(expr ast.Expr) {
 		if called[expr] {
 			return
@@ -238,10 +217,6 @@ func sleeps(file *ast.File, referent referent) []found {
 	})
 }
 
-// valueless answers the identifiers of node that refer to no function value: the name a
-// declaration declares, a selector's selected name (the selector itself is the reference), a
-// composite literal's key (a field's name, or a map's key, which no function value can be, since
-// none is comparable) and a label.
 func valueless(node ast.Node) []ast.Expr {
 	switch node := node.(type) {
 	case *ast.SelectorExpr:
@@ -272,7 +247,6 @@ func valueless(node ast.Node) []ast.Expr {
 	return nil
 }
 
-// identifiers answers names as expressions.
 func identifiers(names []*ast.Ident) []ast.Expr {
 	exprs := make([]ast.Expr, len(names))
 	for index, name := range names {
@@ -281,7 +255,6 @@ func identifiers(names []*ast.Ident) []ast.Expr {
 	return exprs
 }
 
-// isNotBlank is whether expr is anything but the blank identifier.
 func isNotBlank(expr ast.Expr) bool {
 	ident, ok := expr.(*ast.Ident)
 	return !ok || ident.Name != "_"
