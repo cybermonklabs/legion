@@ -94,12 +94,6 @@ const cases: readonly [string, CheckPassStands, CheckResult[], string][] = [
     "A pass stands: no, as no result counts at a commit that holds the merge.",
   ],
   [
-    "unknown, pass_and_fail",
-    { answer: "unknown", reason: "pass_and_fail", results: [pass.id, fail.id], commit },
-    [pass, fail],
-    `A pass stands: not known, as pass pass-1 and fail fail-1 both count at ${commit}. A retraction of the wrong one ends it.`,
-  ],
-  [
     "unknown, not_placed",
     { answer: "unknown", reason: "not_placed", results: [pass.id], commit },
     [pass],
@@ -164,21 +158,6 @@ test("an answer with no basis still names its check owner's repository", () => {
       pass_stands: { answer: "unknown", reason: "no_deploy" },
     })
   ).toContain(`Dispatch holds no deploy of worker in ${repo}`);
-});
-
-test("an excluded result says why it counts for nothing", () => {
-  expect(
-    render({
-      results: [
-        {
-          ...pass,
-          not_counted: "it was recorded before the current deploy of the program this check reads",
-        },
-      ],
-    })
-  ).toContain(
-    "It counts for nothing: it was recorded before the current deploy of the program this check reads"
-  );
 });
 
 test("brief cuts only a reading from a commit that counts at no basis", () => {

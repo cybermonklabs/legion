@@ -282,21 +282,22 @@ func p0Patch(prefix string) p0IssueWrite {
 // the operation, as "METHOD path", that each one sends. Each operation of a committed OpenAPI
 // document whose request body takes a priority has its requests here, or its reason in
 // p0PriorityFilters.
-var p0IssueWrites = map[string]p0IssueWrite{}
-
-// AddP0IssueWrites adds entries to p0IssueWrites, each from the module file of its route (addToMap).
-func AddP0IssueWrites(entries map[string]p0IssueWrite) struct{} {
-	return addToMap("p0IssueWrites", p0IssueWrites, entries, servedAsKeyed)
+var p0IssueWrites = map[string]p0IssueWrite{
+	"POST /api/v1/issues":        p0Create("/api/v1"),
+	"PATCH /api/v1/issues/{key}": p0Patch("/api/v1"),
+	"POST /api/v2/issues":        p0Create("/api/v2"),
+	"PATCH /api/v2/issues/{key}": p0Patch("/api/v2"),
 }
 
 // p0PriorityFilters are the operations whose request body takes a priority that is no issue's,
 // each with its reason. The list is closed: an operation found outside it and outside
 // p0IssueWrites fails TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero by name.
-var p0PriorityFilters = map[string]string{}
-
-// AddP0PriorityFilters adds entries to p0PriorityFilters, each from the module file of its route (addToMap).
-func AddP0PriorityFilters(entries map[string]string) struct{} {
-	return addToMap("p0PriorityFilters", p0PriorityFilters, entries, servedAsKeyed)
+var p0PriorityFilters = map[string]string{
+	"POST /api/v1/me/inbox/dismiss":         "its priority is a filter of the Inbox rows the dismissal reaches, and no issue's priority",
+	"POST /api/v1/me/inbox/dismiss-by-type": "its priority is a filter of the Inbox rows the dismissal by type reaches, and no issue's priority",
+	"POST /api/v1/me/inbox/read":            "its priority is a filter of the Inbox rows the mark-all reaches, and no issue's priority",
+	"POST /api/v1/me/inbox/read-by-type":    "its priority is a filter of the Inbox rows the mark-all by type reaches, and no issue's priority",
+	"PATCH /api/v2/me/marks":                "its priority is a filter of the Inbox threads its {filter, set} form marks, and no issue's priority",
 }
 
 // openAPIMethods are the keys of an OpenAPI path item that name an operation.

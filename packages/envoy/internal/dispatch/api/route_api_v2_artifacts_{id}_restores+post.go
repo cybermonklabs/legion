@@ -10,6 +10,7 @@ import (
 var routePostArtifactsIdRestores = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/restores", Auth: authAny,
+		Sight: sightPath,
 		Description: "Restore a deleted document {actor?}. This Dispatch does not restore documents yet: every restore is " +
 			"409 RESTORE_NOT_AVAILABLE, a live document's included, and changes no mark, ask, version or event. A " +
 			"file, an image and a file of an agent's conversation are 400 ARTIFACT_KIND_MISMATCH; a read-only token " +

@@ -12,14 +12,16 @@ import (
 // give the member.
 //
 // Each route of kind answers states its list on its own declaration (the AbsentFields of package
-// api's routeDecl), from the builders and the reasons below. The lists hold the plan's list
+// api's routeDecl, or of its routeRow for a /api/v2 row with a read class of its own), from the
+// builders and the reasons below. The lists hold the plan's list
 // "Absent fields, by route", and beside it the members that the list does not name for a field
 // the records at the cut do not give (decision 5): the delivery mode and the session of a
 // delivery attempt and the text of the block that a reply names (CommentFields, MessageFields),
 // whether the mark of a comment's anchor was gone (CommentFields), the block id of an anchor that
 // the backfill of anchor blocks wrote with no event (CommentFields, AskFields), the wording of an
 // ask that a restore changed with no event, in each answer that gives it (an ask's,
-// AskWordingFields; the question of the ask of an agent's answer; the snippet of an ask hit,
+// AskWordingFields; the question of the ask of an agent's answer, and its tree in an answer with
+// display trees; the snippet of an ask hit,
 // SearchFields), the route's status reason of an ask's reach (RouteReachFields), each reply of an
 // ask's thread (CommentFields), the documents of an approval request in the inbox (AskFields), the
 // content hash of a document's latest review and its source where the fill at boot pinned the
@@ -140,6 +142,11 @@ const (
 	// ReasonCurrentDeploy covers not_counted for results of production or graph checks read
 	// after merge or on the default branch (api's readsTheLiveDeploy).
 	ReasonCurrentDeploy = "This field compares the result with the program's current deploy now. A past-time answer reads no current deploy."
+	// A person's thread marks (user_threads) and agent conversation marks are rows of the present,
+	// rewritten in place, so no record gives a thread entry or its unread count at a cut.
+	ReasonThreadMarks = "user_threads and the agent conversation marks keep only the present state, so no record gives a thread entry at the cut."
+	// An issue's priority membership (priority_members) is rewritten in place.
+	ReasonPriorityRank = "priority_members keeps only the present membership, so no record gives the priority an issue advanced at the cut."
 )
 
 // IssueListingFields are the fields of an issue in the listing, each issue at prefix.

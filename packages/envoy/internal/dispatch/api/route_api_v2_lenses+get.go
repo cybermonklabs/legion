@@ -9,7 +9,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/lenses", Auth: authAny, Versions: onlyV2,
-		Read: s.declaredRead("GET /api/v1/lenses"),
+		Sight: sightUntilPrivate,
+		Read:  s.declaredRead("GET /api/v1/lenses"),
 		Description: "The lenses on one node, on=<address>, with their findings, risks and triggered chains, " +
 			"in invocation order, as GET /api/v1/lenses answers them. Each chain lists at most 50 lenses and names " +
 			"the next in stopped_at. Instead, chain=<lens address> reads only that lens's entire visible chain in " +

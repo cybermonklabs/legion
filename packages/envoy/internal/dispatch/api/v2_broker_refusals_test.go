@@ -29,11 +29,16 @@ import (
 
 // v2BrokerCalls is each /api/v2 credential route, "<method> <pattern>", with the calls of the
 // secrets broker its handler makes.
-var v2BrokerCalls = map[string][]brokerCall{}
-
-// AddV2BrokerCalls adds entries to v2BrokerCalls, each from the module file of its route (addToMap).
-func AddV2BrokerCalls(entries map[string][]brokerCall) struct{} {
-	return addToMap("v2BrokerCalls", v2BrokerCalls, entries, servedAsKeyed)
+var v2BrokerCalls = map[string][]brokerCall{
+	"GET /api/v2/credential-grants":              {brokerGrantsCall},
+	"DELETE /api/v2/credential-grants/{id}":      {brokerRevokeGrantCall},
+	"GET /api/v2/credential-requests":            {brokerPendingCall},
+	"PUT /api/v2/credential-requests/{id}/state": {brokerDecisionCall, brokerDismissalCall, brokerLookupCall},
+	"POST /api/v2/machine-login-lookups":         {brokerLookupCall},
+	"GET /api/v2/machine-logins":                 {brokerMachineLoginsCall},
+	"DELETE /api/v2/machine-logins/{id}":         {brokerRevokeMachineLoginCall},
+	"GET /api/v2/me/signins":                     {brokerSignInsCall},
+	"DELETE /api/v2/me/signins/{id}":             {brokerRevokeSignInCall},
 }
 
 // theBrokerCallsDeclareEveryRefusalTheBrokerAnswers is

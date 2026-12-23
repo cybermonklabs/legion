@@ -22,8 +22,9 @@ import (
 // TestAStoreWriteWhoseAnswerIsLostSaysTheOutcomeIsUnknown: set, delete and restore each say the
 // outcome is open, name the next step, ask the broker to reread, and print no success line. Each
 // store applies the write before losing its answer, so the store must hold the write's result.
+//
+//nolint:paralleltest // awstest.Use, gcptest.UseIdentity and startSecretBrokerWith call t.Setenv; useStdin replaces secretStdin, and runSecretOn can call runChild, which changes runningChildren and signal handling.
 func TestAStoreWriteWhoseAnswerIsLostSaysTheOutcomeIsUnknown(t *testing.T) {
-	// Not parallel: awstest.Use, gcptest.UseIdentity and startSecretBrokerWith call t.Setenv; useStdin replaces secretStdin, and runSecretOn can call runChild, which changes runningChildren and signal handling.
 	type stored struct {
 		value   string
 		deleted bool
@@ -190,8 +191,9 @@ func assertNoClaim(t *testing.T, form, stdout, stderr string) {
 
 // TestAnOpenOutcomeTheBrokerCannotRereadClaimsNothing: a broker that refuses the reread (429)
 // leaves the form saying it could not be asked, with no claim of what the store holds, exit 1.
+//
+//nolint:paralleltest // awstest.Use and startSecretBrokerWith call t.Setenv; useStdin replaces secretStdin, and runSecretOn can call runChild, which changes runningChildren and signal handling.
 func TestAnOpenOutcomeTheBrokerCannotRereadClaimsNothing(t *testing.T) {
-	// Not parallel: awstest.Use and startSecretBrokerWith call t.Setenv; useStdin replaces secretStdin, and runSecretOn can call runChild, which changes runningChildren and signal handling.
 	local := awstest.NewLocal(awstest.Secret("API_KEY", "ada@example.com", policy.TierAgent, "v1"))
 	broker := startSecretBroker(t, servedBy(local))
 	broker.failRereads(http.StatusTooManyRequests)

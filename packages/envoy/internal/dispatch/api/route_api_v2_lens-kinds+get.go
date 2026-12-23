@@ -5,7 +5,8 @@ import "net/http"
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/lens-kinds", Auth: authPublic, Versions: onlyV2,
-		Read: s.declaredRead("GET /api/v1/schema/blocks"),
+		Sight: sightDeployment,
+		Read:  s.declaredRead("GET /api/v1/schema/blocks"),
 		Description: "The lens catalogue by id: each kind's id, ref, words and sources, as lens_kinds on " +
 			"GET /api/v1/schema/blocks. Read from the store on every request, so a new kind needs no restart. " +
 			"Dispatch-Trees: 1 adds the words and source texts' display trees. With no limit, reads the whole " +

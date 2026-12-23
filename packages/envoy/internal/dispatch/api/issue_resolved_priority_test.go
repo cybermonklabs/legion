@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -182,13 +183,13 @@ func readResolved(t *testing.T, handler http.Handler, key string) model.Issue {
 
 // listResolved is GET /api/v1/issues?<query> as it answers a person at a browser. A query that
 // names no status lists the issues of every status.
-func listResolved(t *testing.T, handler http.Handler, query string) []model.IssueSummary {
+func listResolved(t *testing.T, handler http.Handler, query string) []displaymodel.IssueSummary {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?"+query, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/issues?%s: status=%d body=%s", query, response.Code, response.Body.String())
 	}
-	return decodeBody[[]model.IssueSummary](t, response)
+	return decodeBody[[]displaymodel.IssueSummary](t, response)
 }
 
 // requireReadsResolved fails unless the single read and the listing of the issue's project each
@@ -1007,12 +1008,12 @@ func (rig *legionStatusRig) publishSeedRoles(t *testing.T, seed resolvedSeed) {
 // of M0's claim, and by B's architect, which a rule that counts another role, the claim or an
 // architect further up lets write. A new issue of the second project under M0 writes by M0's
 // architect and is refused by another session. With the project's proven-sessions setting on, M0's
-// architect named on the shared token is refused, and a broker token that proves that session
-// writes. A create with its own priority 1 under M0 writes and reads 1, and a credential that holds
-// p0 and no role writes. Under a parent in a private project the credential does not name, the
-// create answers what it answers today, a missing parent's 400 PARENT_INPUT; under a public child of
-// a private project's P0 root, the broker token that names the public project alone is refused 403
-// naming p0, since the check reads the chain whole.
+// architect named on the shared token is refused. A broker token that proves that session writes
+// only when the daemon published the holder. A create with its own priority 1 under M0 writes and
+// reads 1, and a credential that holds p0 and no role writes. Under a parent in a private project
+// the credential does not name, the create answers what it answers today, a missing parent's 400
+// PARENT_INPUT; under a public child of a private project's P0 root, the broker token that names
+// the public project alone is refused 403 naming p0, since the check reads the chain whole.
 func TestANewChildOfAP0IssueNeedsP0UnlessItsParentsArchitectFilesIt(t *testing.T) {
 	t.Parallel()
 	rig := newResolvedRig(t, testServerOptions{})
@@ -1085,10 +1086,22 @@ func TestANewChildOfAP0IssueNeedsP0UnlessItsParentsArchitectFilesIt(t *testing.T
 		proven := newResolvedRig(t, testServerOptions{})
 		seed := proven.freshSeed(t)
 		proven.publishSeedRoles(t, seed)
+		legacy := proven.personIssue(t, map[string]any{"priority": 0}).Key
+		requireTaken(t, "shared token publishes the legacy parent's architect before the switch", putRoleHoldersAs(t, proven.handler, legacy, map[string]any{
+			"actor": daemonSessionOf(brokerTestProject), "holders": []issueRoleHolder{architectOf(architectOfM0)},
+		}), http.StatusOK)
 		requireTaken(t, "a person turns the proven-sessions setting on", proven.asPerson(t, http.MethodPut, "/api/v1/projects/"+brokerTestProject+"/proven-sessions", map[string]any{}), http.StatusOK)
 		t.Run("M0's architect named on the shared token", func(t *testing.T) {
 			title, response := proven.fileChild(t, proven.credential(t, legionSharedToken).send, brokerTestProject, seed.m0, architectOfM0, nil)
 			requireP0Refusal(t, response)
+			requireNoIssueTitled(t, proven.brokerTokenRig, title)
+		})
+		t.Run("a proven session named as architect only by the shared token", func(t *testing.T) {
+			title, response := proven.fileChild(t, proven.provenSession(t, architectOfM0).send, brokerTestProject, legacy, "", nil)
+			requireP0Refusal(t, response)
+			if _, reason := refusalOf(t, response); !strings.Contains(reason, "daemon must republish "+legacy) {
+				t.Errorf("refusal %q does not tell the daemon to republish %s", reason, legacy)
+			}
 			requireNoIssueTitled(t, proven.brokerTokenRig, title)
 		})
 		t.Run("a broker token that proves M0's architect", func(t *testing.T) {
@@ -1247,21 +1260,72 @@ func TestTheRouteIndexSaysWhenAMoveAClearOrANewChildNeedsP0(t *testing.T) {
 // by the operation, as "METHOD path", that each one sends under the shared token on a fresh seed.
 // Each operation of a committed OpenAPI document whose request body takes a priority or a parent
 // has its requests here, or its reason in resolvedP0Filters.
-var resolvedP0Requests = map[string]func(t *testing.T, rig *legionStatusRig){}
-
-// AddResolvedP0Requests adds entries to resolvedP0Requests, each from the module file of its route (addToMap).
-func AddResolvedP0Requests(entries map[string]func(t *testing.T, rig *legionStatusRig)) struct{} {
-	return addToMap("resolvedP0Requests", resolvedP0Requests, entries, servedAsKeyed)
+var resolvedP0Requests = map[string]func(t *testing.T, rig *legionStatusRig){
+	"POST /api/v1/issues": func(t *testing.T, rig *legionStatusRig) {
+		t.Helper()
+		seed := rig.freshSeed(t)
+		title, response := rig.fileChild(t, rig.credential(t, legionSharedToken).send, brokerTestProject, seed.a, holdsNoRole, nil)
+		requireP0Refusal(t, response)
+		requireNoIssueTitled(t, rig.brokerTokenRig, title)
+	},
+	"PATCH /api/v1/issues/{key}": func(t *testing.T, rig *legionStatusRig) {
+		t.Helper()
+		shared := rig.credential(t, legionSharedToken)
+		t.Run("a move of an issue with no priority under A", func(t *testing.T) {
+			seed := rig.freshSeed(t)
+			y, yc := rig.inheritingPair(t, seed, "Y", "")
+			before := rig.readResolvedStates(t, y, yc)
+			requireP0Refusal(t, shared.send(t, http.MethodPatch, "/api/v1/issues/"+y, map[string]any{"parent": seed.a}))
+			rig.requireResolvedStatesKept(t, seed.issueNames, before)
+		})
+		t.Run("a clear of M2's own priority", func(t *testing.T) {
+			seed := rig.freshSeed(t)
+			before := rig.readResolvedStates(t, seed.m2, seed.m2c)
+			requireP0Refusal(t, shared.send(t, http.MethodPatch, "/api/v1/issues/"+seed.m2, map[string]any{"priority": nil}))
+			rig.requireResolvedStatesKept(t, seed.issueNames, before)
+		})
+	},
+	// The /api/v2 issue writes run the /api/v1 routes' work (createIssueFrom, writeIssue), so
+	// the same rows reach them, under the same token, at their /api/v2 paths.
+	"POST /api/v2/issues": func(t *testing.T, rig *legionStatusRig) {
+		t.Helper()
+		seed := rig.freshSeed(t)
+		title := rig.title()
+		response := rig.credential(t, legionSharedToken).send(t, http.MethodPost, "/api/v2/issues", map[string]any{
+			"project": brokerTestProject, "title": title, "parent": seed.a, "force": true,
+			"actor": map[string]any{"kind": "session", "id": holdsNoRole},
+		})
+		requireP0Refusal(t, response)
+		requireNoIssueTitled(t, rig.brokerTokenRig, title)
+	},
+	"PATCH /api/v2/issues/{key}": func(t *testing.T, rig *legionStatusRig) {
+		t.Helper()
+		shared := rig.credential(t, legionSharedToken)
+		t.Run("a move of an issue with no priority under A", func(t *testing.T) {
+			seed := rig.freshSeed(t)
+			y, yc := rig.inheritingPair(t, seed, "Y", "")
+			before := rig.readResolvedStates(t, y, yc)
+			requireP0Refusal(t, shared.send(t, http.MethodPatch, "/api/v2/issues/"+y, map[string]any{"parent": seed.a}))
+			rig.requireResolvedStatesKept(t, seed.issueNames, before)
+		})
+		t.Run("a clear of M2's own priority", func(t *testing.T) {
+			seed := rig.freshSeed(t)
+			before := rig.readResolvedStates(t, seed.m2, seed.m2c)
+			requireP0Refusal(t, shared.send(t, http.MethodPatch, "/api/v2/issues/"+seed.m2, map[string]any{"priority": nil}))
+			rig.requireResolvedStatesKept(t, seed.issueNames, before)
+		})
+	},
 }
 
 // resolvedP0Filters are the operations whose request body takes a priority or a parent that is no
 // issue's, each with its reason. The list is closed: an operation found outside it and outside
 // resolvedP0Requests fails TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows by name.
-var resolvedP0Filters = map[string]string{}
-
-// AddResolvedP0Filters adds entries to resolvedP0Filters, each from the module file of its route (addToMap).
-func AddResolvedP0Filters(entries map[string]string) struct{} {
-	return addToMap("resolvedP0Filters", resolvedP0Filters, entries, servedAsKeyed)
+var resolvedP0Filters = map[string]string{
+	"POST /api/v1/me/inbox/dismiss":         "its priority is a filter of the Inbox rows the dismissal reaches, and it takes no parent",
+	"POST /api/v1/me/inbox/dismiss-by-type": "its priority is a filter of the Inbox rows the dismissal by type reaches, and it takes no parent",
+	"POST /api/v1/me/inbox/read":            "its priority is a filter of the Inbox rows the mark-all reaches, and it takes no parent",
+	"POST /api/v1/me/inbox/read-by-type":    "its priority is a filter of the Inbox rows the mark-all by type reaches, and it takes no parent",
+	"PATCH /api/v2/me/marks":                "its priority is a filter of the Inbox threads its mark-all, dismissal or restore reaches, and it takes no parent",
 }
 
 // TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows is the inventory of J2's last clause

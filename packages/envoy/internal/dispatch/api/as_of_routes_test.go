@@ -28,11 +28,41 @@ import (
 // thePlansAnswersRows is every row of kind asOfAnswers, written out from the plan's table
 // "Routes and their kinds" (INFRA-4620) and not read from the routes' declarations, so a row that
 // joins the kind or leaves it is a decision made here on purpose.
-var thePlansAnswersRows = []string{}
-
-// AddThePlansAnswersRows adds entries to thePlansAnswersRows, each from the module file of its route (addToSlice).
-func AddThePlansAnswersRows(entries []string) struct{} {
-	return addToSlice("thePlansAnswersRows", &thePlansAnswersRows, entries, keyedAsItself, servedAsKeyed)
+var thePlansAnswersRows = []string{
+	"GET /api/v1/issues/{key}",
+	"GET /api/v1/issues",
+	"GET /api/v1/issues/resolve",
+	"GET /api/v1/issues/{key}/events",
+	"GET /api/v1/artifacts/{id}/events",
+	"GET /api/v1/events/log",
+	"GET /api/v1/issues/{key}/comments",
+	"GET /api/v1/artifacts/{id}/comments",
+	"GET /api/v1/comments/{id}",
+	"GET /api/v1/issues/{key}/messages",
+	"GET /api/v1/comments/{id}/history",
+	"GET /api/v1/messages/{id}/history",
+	"GET /api/v1/issues/{key}/messages/{id}",
+	"GET /api/v1/messages/{id}",
+	"GET /api/v1/issues/{key}/asks",
+	"GET /api/v1/artifacts/{id}/asks",
+	"GET /api/v1/asks/{id}",
+	"GET /api/v1/issues/{key}/artifacts",
+	"GET /api/v1/issues/{key}/artifacts/{slug}",
+	"GET /api/v1/projects/{key}/artifacts",
+	"GET /api/v1/projects/{key}/artifacts/{slug}",
+	"GET /api/v1/agents/{session_id}/artifacts/{slug}",
+	"GET /api/v1/artifacts/{id}",
+	"GET /api/v1/artifacts/{id}/text",
+	"GET /api/v1/artifacts/{id}/versions/{number}",
+	"GET /api/v1/issues/{key}/artifacts/{slug}/blocks",
+	"GET /api/v1/projects/{key}/artifacts/{slug}/blocks",
+	"GET /api/v1/issues/{key}/results",
+	"GET /api/v1/search",
+	"GET /api/v1/search/results",
+	"GET /api/v1/agents/{session_id}/answers",
+	"GET /api/v1/asks/open",
+	"GET /api/v1/inbox",
+	"GET /api/v2/me/inbox",
 }
 
 // asOfKindName is kind as a failure names it.
@@ -54,7 +84,8 @@ func asOfKindName(kind asOfKind) string {
 
 // declaredReads is the read class of every GET route of declared, test hooks included, by
 // "<method> <pattern>": each route's own declaration (routeDecl.Read), read off the declarations
-// and not off a mounted row.
+// and not off a mounted row, and each /api/v2 row of kind answers as its row file builds it
+// (v2AnswersRows), named at its /api/v2 pattern.
 func declaredReads(declared []routeDecl) map[string]readEntry {
 	reads := map[string]readEntry{}
 	for _, route := range declared {
@@ -62,14 +93,35 @@ func declaredReads(declared []routeDecl) map[string]readEntry {
 			reads[route.Method+" "+route.Pattern] = route.Read
 		}
 	}
+	for name, route := range v2AnswersRows() {
+		reads[name] = route.Read
+	}
 	return reads
 }
 
-// declared is the declaration of one route file's route by "<method> <pattern>", the zero value
-// for a name no route file declares.
+// declared is the declaration of one route file's route by "<method> <pattern>", or of one
+// /api/v2 row of kind answers (v2AnswersRows), the zero value for a name neither declares.
 func declared(name string) routeDecl {
-	route, _ := declaredRoute(name)
-	return route
+	if route, found := declaredRoute(name); found {
+		return route
+	}
+	return v2AnswersRows()[name]
+}
+
+// v2AnswersRows is each routeRow that answers as_of and is mounted at /api/v2 alone (decision 18
+// of INFRA-1152's plan: GET /api/v2/me/inbox), as a declaration the harnesses read: its method,
+// its /api/v2 pattern, its scopes, its read class and its absent fields, by "<method> <pattern>".
+func v2AnswersRows() map[string]routeDecl {
+	rows := map[string]routeDecl{}
+	for _, row := range (&server{}).routeRows() {
+		if row.Method == http.MethodGet && row.Versions == onlyV2 && row.Read.AsOf == asOfAnswers {
+			pattern := versionPrefix(apiV2) + row.Pattern
+			rows[row.Method+" "+pattern] = routeDecl{
+				Method: row.Method, Pattern: pattern, OAuthScopes: row.OAuthScopes, Read: row.Read, AbsentFields: row.AbsentFields,
+			}
+		}
+	}
+	return rows
 }
 
 // rowAnswersAsOf reports whether the row named name answers as_of. It reads the declarations
@@ -288,9 +340,10 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 // pair does not decode (a % that escapes nothing, an escape that is no hex, a semicolon), which
 // url.ParseQuery drops: such a row refuses every as_of, whatever its value. A row whose query the
 // decoder reads (apiRoute.decoded) declares no as_of, since /api/v2 stands at main's freeze
-// (dispatch://INFRA-4071/spec R2): it answers as_of 400 QUERY_KEY_UNKNOWN, as it answers every key
-// it does not declare, and a query that does not decode 400 INVALID_QUERY, and its handler never
-// runs. Every row of kind answers runs its handler once, with the cut on its context, rounded down
+// (dispatch://INFRA-4071/spec R2), but the one that answers it (GET /api/v2/me/inbox, decision 18 of
+// dispatch://INFRA-1152/artifact/plan-md): it answers as_of 400 QUERY_KEY_UNKNOWN, as it answers
+// every key it does not declare, and a query that does not decode 400 INVALID_QUERY, and its
+// handler never runs. Every row of kind answers runs its handler once, with the cut on its context, rounded down
 // to the microsecond; sent again with no as_of, it runs its handler with no cut. The test identity
 // records the person it resolves, a write, and the store refuses every write under a cut, so a row
 // whose own scopes resolve the caller behind the gate (GET /api/v1/inbox) runs its handler only
@@ -318,7 +371,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 
 		response := httptest.NewRecorder()
 		chain.ServeHTTP(response, asOfProbe(route, query))
-		if route.decoded() {
+		if route.decoded() && !rowAnswersAsOf(route) {
 			unknownKey, _ := renderCode(route.Version, apicode.QueryKeyUnknown, 0)
 			invalidQuery, _ := renderCode(route.Version, apicode.InvalidQuery, 0)
 			if refusal := gateRefusalOf(response); len(recorder.runs) != 0 || response.Code != http.StatusBadRequest || refusal.Code != unknownKey {

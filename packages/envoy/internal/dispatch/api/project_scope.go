@@ -73,7 +73,8 @@ package api
 // this refusal, and so does an object of a private project that the credential does not name. So
 // a scoped caller can tell an object it may write from an id nobody holds, but not an id nobody
 // holds from an object it cannot see. Nothing is read out that way: no GET route is
-// project-scoped.
+// project-scoped. What every caller sees, a credential that names no project included, is the
+// sight gate's to hold, just inside this check on a write and on every read (sight.go).
 //
 // Beside the list, this check holds three kinds of write to what its caller reads now: one whose
 // path names a document by its id (readsDocumentByID), one whose path names an ask by its id, and a
@@ -114,6 +115,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -193,26 +195,36 @@ func (s *server) resolverOf(of projectPath) (projectResolver, bool) {
 	return nil, false
 }
 
-// projectPathOf is the object a /api/v1 pattern names, read from its shape, which routes() copies
-// onto a v1 route's ProjectOf column (v1Route): the issue of /api/v1/issues/{key}, the project of
-// /api/v1/projects/{key}, and the artifact, ask, comment, message or check result of
-// /api/v1/<kind>/{id}, each with anything under it.
+// projectPathOf is the object a pattern names, read from its shape: the issue of /issues/{key},
+// the project of /projects/{key}, and the artifact, ask, comment, message or check result of
+// /<kind>/{id}, each with anything under it, and the session of the upload into its conversation,
+// /agents/{session_id}/artifacts, under /api/v1, under /api/v2 or with no version prefix, as a
+// routeRow states its pattern. v1Route copies it onto a /api/v1 route's ProjectOf column, and
+// mountRow onto a row's that names no object of its own.
 func projectPathOf(pattern string) projectPath {
+	for _, prefix := range []string{versionPrefix(apiV1), versionPrefix(apiV2)} {
+		if after, versioned := strings.CutPrefix(pattern, prefix); versioned {
+			pattern = after
+			break
+		}
+	}
 	switch {
-	case addresses(pattern, "/api/v1/issues/{key}"):
+	case addresses(pattern, "/issues/{key}"):
 		return projectPathIssue
-	case addresses(pattern, "/api/v1/projects/{key}"):
+	case addresses(pattern, "/projects/{key}"):
 		return projectPathProject
-	case addresses(pattern, "/api/v1/artifacts/{id}"):
+	case addresses(pattern, "/artifacts/{id}"):
 		return projectPathArtifact
-	case addresses(pattern, "/api/v1/asks/{id}"):
+	case addresses(pattern, "/asks/{id}"):
 		return projectPathAsk
-	case addresses(pattern, "/api/v1/comments/{id}"):
+	case addresses(pattern, "/comments/{id}"):
 		return projectPathComment
-	case addresses(pattern, "/api/v1/messages/{id}"):
+	case addresses(pattern, "/messages/{id}"):
 		return projectPathMessage
-	case addresses(pattern, "/api/v1/results/{id}"):
+	case addresses(pattern, "/results/{id}"):
 		return projectPathResult
+	case pattern == "/agents/{session_id}/artifacts":
+		return projectPathSession
 	}
 	return projectPathNone
 }
@@ -344,7 +356,7 @@ func (s *server) projectOfAsk(ctx context.Context, q queryer, r *http.Request) (
 func askProject(ctx context.Context, q queryer, id string) (string, bool, error) {
 	return scanProjectKey(q.QueryRow(ctx, `
 		select coalesce(i.project_key, ar.project_key, ''), coalesce(p.visibility = 'private', false)
-		from asks a`+askedOfPersonJoins+`
+		from asks a`+inboxsql.AskedOfPersonJoins+`
 		where a.id = $1
 	`, id))
 }
@@ -360,7 +372,7 @@ func commentProject(ctx context.Context, q queryer, id string) (string, bool, er
 		select coalesce(i.project_key, ar.project_key, ''), coalesce(p.visibility = 'private', false)
 		from comments c
 		left join issues i on i.key = c.issue_key
-		left join artifacts ar on ar.id = c.artifact_id`+ownerProjectJoin+`
+		left join artifacts ar on ar.id = c.artifact_id`+inboxsql.OwnerProjectJoin+`
 		where c.id = $1
 	`, id))
 }
@@ -467,13 +479,15 @@ func unaddressed(err error) bool {
 // fails closed, and an object of a private project that the credential does not name gets that
 // same refusal.
 // A write whose path names a document or an ask by its id, and a comment's create on an issue, is
-// held to its caller's own projects too, as the file comment says.
+// held to its caller's own projects too, as the file comment says. A restricted member's token is
+// read as restricted as a results token is, as its person reads the projects it is listed on
+// alone: its write of a public project's row it does not list is refused as one outside its scope.
 func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	switch route.Scope {
 	case scopeProject:
 		resolve, addressed := s.resolverOf(route.ProjectOf)
 		second := s.secondProjectResolverFor(route)
-		namesDocumentByID := readsDocumentByID(route, documentPathOf(route))
+		namesDocumentByID := readsDocumentByID(route, documentRowOf(route))
 		if !addressed {
 			// Nothing mounts such a row: undecidableWrites names it and register refuses the
 			// table holding it. A project-scoped caller is refused it here all the same, so
@@ -494,10 +508,21 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				handler(w, r)
 				return
 			}
-			// Delegated answer writes and a CI run's results belong to their one project.
-			// A computation remains a read, and an ordinary named credential keeps its public
-			// project access.
-			credential := access.Credential{Listed: []string{covers}, Restricted: resultsOnlyRequest(r) || (delegatedRequest(r) && !route.DelegationRead)}
+			caller, _ := s.brokerCredentialActor(r)
+			r = requestWithViewer(r, caller)
+			viewer, err := s.requestViewer(r.Context())
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			// Delegated answer writes and a CI run's results belong to their one project, so a
+			// results token's or a delegated write's one project narrows every project it reaches,
+			// private or not, as a restricted member's list does (access.CredentialCovers;
+			// routeDecl.ResultsScope, spec_results.go). A restricted member's token narrows them so
+			// too, as its person reads the projects it is listed on alone. A computation remains a
+			// read, and any other named token's list narrows the private projects alone, as the
+			// file comment says.
+			credential := access.Credential{Listed: []string{covers}, Restricted: resultsOnlyRequest(r) || viewer.Restricted || (delegatedRequest(r) && !route.DelegationRead)}
 			belongsTo, private, err := resolve(r.Context(), s.deps.Store.Pool, r)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
@@ -514,20 +539,13 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
 				return
 			}
-			if namesDocumentByID && private {
-				// The file comment's write of a document by its id, held to what its caller reads.
-				// The document check behind reads the projects this reads (withRequestViewer).
-				caller, _ := s.brokerCredentialActor(r)
-				r = requestWithViewer(r, caller)
-				viewer, err := s.requestViewer(r.Context())
-				if err != nil {
-					s.writeHandlerError(w, r, err)
-					return
-				}
-				if !viewerReads(viewer, belongsTo) {
-					s.writeHandlerError(w, r, outsideProjectScopeError(covers))
-					return
-				}
+			if namesDocumentByID && private && !viewerReads(viewer, belongsTo) {
+				// The file comment's write of a document by its id, held to what its caller reads,
+				// answered as a target that resolves to nothing is, a delegated write's refusal
+				// included. The document check behind reads the projects this reads
+				// (withRequestViewer).
+				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
+				return
 			}
 			if second != nil {
 				checkProject, checkPrivate, err := second(r.Context(), s.deps.Store.Pool, r)

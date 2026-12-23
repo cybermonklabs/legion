@@ -13,8 +13,7 @@ import (
 // stays beside the lists and the unexported types it reads, and reports each fault through t.
 
 // GoingMutatingRoutesWithNoTool is the writes no dispatch tool performs, by
-// "<method> <pattern>" (goingMutatingRoutesWithNoTool), read at each call: the module files add
-// to the list as the package initializes, after a package variable here would have copied it.
+// "<method> <pattern>" (goingMutatingRoutesWithNoTool).
 func GoingMutatingRoutesWithNoTool() []string { return goingMutatingRoutesWithNoTool }
 
 // GoingToolsLeftOut is each dispatch tool the catalogue leaves out on purpose (goingToolsLeftOut).

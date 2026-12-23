@@ -154,8 +154,8 @@ var refusedAnswerHeaders = []string{
 // refuse answers 500 INTERNAL, as writeHandlerError answers a failure it does not know, in place
 // of the answer, whose status has not gone out. The writer then drops every byte the handler
 // writes (refused). It calls the server's own writer, so that the 500 does not pass through this
-// writer's own decision, under /api/v1's name: only a /api/v1 route answers at a cut, since no
-// /api/v2 row answers as_of (v2AsOf for a row that takes a route file's class, readNoHistory for the others).
+// writer's own decision, under the name of the route's version: every /api/v1 route of kind
+// answers, and the one /api/v2 row of that kind, GET /api/v2/me/inbox (v2AsOf).
 func (a *pastAnswer) refuse() {
 	a.mu.Lock()
 	a.refused = true
@@ -165,7 +165,11 @@ func (a *pastAnswer) refuse() {
 	for _, name := range refusedAnswerHeaders {
 		header.Del(name)
 	}
-	writeVersionedError(a.ResponseWriter, apiV1, apicode.InternalError, 0, "internal server error")
+	version := apiV1
+	if strings.Contains(a.route, " /api/v2/") {
+		version = apiV2
+	}
+	writeVersionedError(a.ResponseWriter, version, apicode.InternalError, 0, "internal server error")
 }
 
 // isRefused reports whether the answer is refused, so that the writer drops what the handler

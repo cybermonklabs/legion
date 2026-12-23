@@ -23,6 +23,9 @@ type Policy struct {
 	OAuthScopes Scopes
 	// Authorities are the scopes one value of a request needs beside OAuthScopes (R1.8).
 	Authorities []AuthorityRule
+	// Sight is what a caller that does not see a row the route reads or writes reaches, which the
+	// sight gate holds (holdToSight).
+	Sight SightClass
 	// Read is the read class of a GET route (readEntry).
 	Read Read
 	// Scope is the write class of a mutating route, which the project check decides a caller by.
@@ -121,7 +124,7 @@ func (p Policy) WithDefaults(defaults Policy) Policy {
 // module default may set one, since each decides who a route admits or, NoRequestKey, whether
 // register keys it, and the approve-only admission comes from the approve list alone.
 var operationOnlyFields = []string{
-	"Auth", "OAuthScopes", "Read", "Scope", "CallerIntrospection", "ResultsScope",
+	"Auth", "Sight", "OAuthScopes", "Read", "Scope", "CallerIntrospection", "ResultsScope",
 	"ApproveOnly", "ApproveState", "ApproveApprovalAsks", "NoRequestKey",
 	"Delegation", "DelegationState", "DelegationRead",
 }
@@ -139,11 +142,16 @@ func defaultRefusals(module string, defaults Policy) []string {
 	return refused
 }
 
-// policy is the Policy the row states.
+// policy is the Policy the row states, with the object its pattern names where the row names none
+// (projectPathOf), as mountRow mounts it.
 func (row routeRow) policy() Policy {
+	projectOf := row.ProjectOf
+	if projectOf == projectPathNone {
+		projectOf = projectPathOf(row.Pattern)
+	}
 	return Policy{
-		Auth: row.Auth, OAuthScopes: row.OAuthScopes, Authorities: row.Authorities, Read: row.Read,
-		Scope: row.Scope, ProjectOf: row.ProjectOf, SessionPath: row.SessionPath,
+		Auth: row.Auth, Sight: row.Sight, OAuthScopes: row.OAuthScopes, Authorities: row.Authorities, Read: row.Read,
+		Scope: row.Scope, ProjectOf: projectOf, SessionPath: row.SessionPath,
 		DocumentOwner: row.DocumentOwner, IDs: row.IDs, CallerIntrospection: row.CallerIntrospection,
 		CreatesCredential: row.CreatesCredential, CreatesCredentialStates: row.CreatesCredentialStates,
 		VariesOnAsks: row.VariesOnAsks, BodyLimit: row.BodyLimit, NoRequestKey: row.NoRequestKey,
@@ -162,7 +170,7 @@ func (row routeRow) policy() Policy {
 // decides read off the pattern as v1Route reads them.
 func (declaration routeDecl) policy() Policy {
 	policy := Policy{
-		Auth: declaration.Auth, OAuthScopes: declaration.OAuthScopes, Read: declaration.Read,
+		Auth: declaration.Auth, Sight: declaration.Sight, OAuthScopes: declaration.OAuthScopes, Read: declaration.Read,
 		Scope: declaration.WriteClass, ProjectOf: projectPathOf(declaration.Pattern),
 		DocumentOwner: documentOwnerOf(declaration.Pattern), IDs: declaration.ID,
 		ApproveOnly: declaration.ApproveOnly, ApproveState: declaration.ApproveState,
@@ -196,7 +204,7 @@ func (p Policy) admitsDelegation(method string) bool {
 // are the declaration's own and no part of it.
 func routeFromPolicy(method, pattern string, p Policy, query any, body requestBody, out reflect.Type) apiRoute {
 	row := routeRow{
-		Method: method, Pattern: pattern, Auth: p.Auth, VariesOnAsks: p.VariesOnAsks,
+		Method: method, Pattern: pattern, Auth: p.Auth, Sight: p.Sight, VariesOnAsks: p.VariesOnAsks,
 		Versions: p.Versions, OfINFRA979: p.OfINFRA979, Resource: p.Resource, Kind: p.Kind,
 		Key: p.Key, TimeFields: p.TimeFields, Position: p.Position, CrossProject: p.CrossProject,
 		Query: query, Body: body, Refusals: p.Refusals, List: p.List, OAuthScopes: p.OAuthScopes,
