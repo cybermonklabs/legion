@@ -66,7 +66,7 @@ theorem bootToRecordedStop (merge : OpaqueMerge.State) :
           have exactEffect : (⟨2, .terminalRequest, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect :=
             Option.some.inj captured
           subst effect
-          exact ⟨rfl, rfl, row, found, ⟨by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩⟩
+          exact ⟨rfl, rfl, row, found, ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩⟩
         · change (if decide (0 = i) then _ else none) = some effect at captured
           simp [Ne.symm exactIssue] at captured
       · simp [Ne.symm exactId] at captured
@@ -75,7 +75,7 @@ theorem bootToRecordedStop (merge : OpaqueMerge.State) :
   have queued : RuleRunner.Step Original s .agent (.fleet submitted) before :=
     .fleet s (.native submitStep) (by intro _ h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ permit
   have stamp : ReadyTerminalStamp before 2 request :=
-    ⟨⟨2, .terminalRequest, .a2, 0⟩, row, rfl, found, ⟨by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩,
+    ⟨⟨2, .terminalRequest, .a2, 0⟩, row, rfl, found, ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩,
       rfl, rfl⟩
   obtain ⟨edge, after, label, finish, _⟩ := terminalHandlerEnabled before 2 request rfl rfl
     (by intro _ h; cases h) rfl (fun _ => stamp)

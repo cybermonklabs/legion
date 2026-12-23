@@ -25,7 +25,7 @@ private theorem basisOnlyModeFields {f t : TimedFleet.State} {i : IssueId} {x : 
   · subst j
     have eq := Option.some.inj (known.symm.trans before)
     subst row
-    exact ⟨_, by simp [put], rfl, rfl⟩
+    exact ⟨{ x with closeBasis := basis }, by simp [put], rfl, rfl⟩
   · exact ⟨row, by simpa [put, same] using before, rfl, rfl⟩
 
 private theorem finalizationModeFields {allow} {s next : NativeFinalization.State} {f t p e}
@@ -101,14 +101,24 @@ private theorem sameEpochStepWindow {rules : Rules} {s t : RuleRunner.State} {p 
   · obtain ⟨label, seen⟩ := fleetEvent
     obtain ⟨guard, after, _⟩ := move.captureEdge (by simp [configured]) seen
     exact ordinary guard.1 (by rw [after]; rfl) (by rw [after]; rfl)
-  cases move <;> first
+  cases move <;> try solve
   | exact ordinary (sameIssueTableModeFields rfl) rfl rfl
   | exact (fleetEvent ⟨_, rfl⟩).elim
-  | exact ordinary (workerModeFields (by assumption)) rfl rfl
-  | exact ordinary (trainIntakeModeFields (by assumption)) rfl rfl
-  | exact ordinary (dutyIntakeModeFields (by assumption)) rfl rfl
-  | exact ordinary (dutyModeFields (by assumption)) rfl rfl
-  | exact ordinary (finalizationModeFields (by assumption)) rfl rfl
+  case workerDueSource =>
+    expose_names
+    cases move <;> exact ordinary (sameIssueTableModeFields rfl) rfl rfl
+  case trainInput =>
+    expose_names
+    exact ordinary (trainIntakeModeFields move) rfl rfl
+  case dutyInput =>
+    expose_names
+    exact ordinary (dutyIntakeModeFields move) rfl rfl
+  case duties =>
+    expose_names
+    exact ordinary (dutyModeFields move) rfl rfl
+  case finalization =>
+    expose_names
+    exact ordinary (finalizationModeFields move) rfl rfl
   case creditWrongDelivery =>
     expose_names
     have original := dutyModeFields move
@@ -151,17 +161,15 @@ private theorem sameEpochStepWindow {rules : Rules} {s t : RuleRunner.State} {p 
         congrArg (fun l : NativeDrain.Ledger => l.dispositions address) ledger⟩, rfl⟩
   case gap =>
     expose_names
-    cases e <;> try exact (fleetEvent ⟨_, rfl⟩).elim
-    all_goals
-      cases move <;> try exact ordinary (sameIssueTableModeFields rfl)
-        (by simp only [RuleRunner.NativeState.captureGap, configured, RuleRunner.NativeState.afterFleet])
-        (by simp only [RuleRunner.NativeState.captureGap, configured, RuleRunner.NativeState.afterFleet])
+    cases move <;> try solve
+    | exact (fleetEvent ⟨_, rfl⟩).elim
+    | refine ordinary (sameIssueTableModeFields rfl) ?_ ?_ <;>
+        simp [RuleRunner.NativeState.captureGap, configured, RuleRunner.NativeState.afterFleet]
     case retire =>
       have unchanged := TimedFleet.writesOnlyOwnedFacts ‹TimedFleet.Step _ .daemon _ _›
         (.core .issue) (by decide : Part.daemon ≠ .dispatch)
-      exact ordinary (sameIssueTableModeFields unchanged)
-        (by simp only [RuleRunner.NativeState.captureGap, configured, RuleRunner.NativeState.afterFleet])
-        (by simp only [RuleRunner.NativeState.captureGap, configured, RuleRunner.NativeState.afterFleet])
+      refine ordinary (sameIssueTableModeFields unchanged) ?_ ?_ <;>
+        simp [RuleRunner.NativeState.captureGap, configured, RuleRunner.NativeState.afterFleet]
 
 private theorem configuredAt (r : Runner Original) (limits : Limits)
     (initial : (r.state 0).native.limits = some limits) (n : Nat) : (r.state n).native.limits = some limits :=
@@ -230,8 +238,8 @@ theorem pendingReadyTerminalKeepsStamp (r : Runner Original) (boot : Boots r) (l
     have sameRow := Option.some.inj (storedNow.symm.trans nowSeen)
     subst rowNow
     refine ⟨row, stored, Nat.le_antisymm ?_ ?_⟩
-    · exact upper.trans (Nat.le_of_eq nowStamp)
-    · exact (Nat.le_of_eq active.2.2.2.1.symm).trans lower
+    · exact Nat.le_trans upper (Nat.le_of_eq nowStamp)
+    · exact Nat.le_trans (Nat.le_of_eq active.2.2.2.1.symm) lower
   have lifetime (k : Nat) (byNow : author + k ≤ n) :
       ∃ row, (world (r.state (author + k))).dispatch.issues req.key.issue = some row ∧
       row.modeEpoch = effect.epoch ∧ NativeDrain.issueMode row = effect.mode ∧
