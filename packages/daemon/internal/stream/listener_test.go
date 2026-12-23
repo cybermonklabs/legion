@@ -61,6 +61,9 @@ func TestListenRefusesAnAddressItDoesNotSpeak(t *testing.T) {
 		"unix://",
 		"tcp://127.0.0.1",
 		"tcp://127.0.0.1:port",
+		"ws://daemon.example.test:443/stream",
+		"wss://daemon.example.test:443/",
+		"wss://daemon.example.test:443/stream?token=example",
 	} {
 		ctx, cancel := context.WithCancel(context.Background())
 		_, err := Listen(ctx, addr, defaultResolver().resolve, Options{RPCTimeout: time.Second})

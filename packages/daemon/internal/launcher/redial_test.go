@@ -40,7 +40,7 @@ func newRedialRig(t *testing.T) *redialRig {
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
-		end.codeReturned(m.serveUntil(ctx, end.Addr().String()))
+		end.codeReturned(m.serveUntil(ctx, end.Addr().String(), testDialTCP))
 	}()
 	t.Cleanup(func() {
 		cancel()

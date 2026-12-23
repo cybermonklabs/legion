@@ -11,15 +11,15 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 )
 
 // The readers below are the command's refusals, each one naming the flag and the path or value at
 // fault, and each run before the shim dials or spawns anything (worker-shim.ts:630-676). A pane
 // has nothing to show but that one line.
 
-// ParseAddress reads --connect: the daemon's worker stream as `unix:///<absolute path>` or
-// `tcp://<host>:<port>`, the two families the listener accepts. It returns the network and
-// address net.Dial takes. A unix address is read as the listener reads it (stream's parseAddr),
+// ParseAddress reads --connect. WSS keeps its full URL; Unix and TCP use a network and address
+// for net.Dial. A unix address is read as the listener reads it (stream's parseAddr),
 // except that it also refuses a path that ends in `/`. It is read as the daemon writes it
 // (`unix://` and the state directory's socket path): everything after
 // `unix://` is the path as written, so a path holding a '?', '#' or '%', which a URL would read as
@@ -27,8 +27,14 @@ import (
 // shipped ones (worker-shim.ts:544-576): a host, a port in 1..65535, and nothing else — no path
 // beyond "/", no query, fragment, or user.
 func ParseAddress(value string) (network, address string, err error) {
+	if strings.HasPrefix(value, "wss://") {
+		if err := transport.ValidateAddress(value); err != nil {
+			return "", "", fmt.Errorf("--connect: %w", err)
+		}
+		return "wss", value, nil
+	}
 	malformed := func() error {
-		return fmt.Errorf("--connect must be unix:///<path> or tcp://<host>:<port>, got %q", value)
+		return fmt.Errorf("--connect must be unix:///<path>, tcp://<host>:<port> or wss://<host>:<port>"+transport.Path+", got %q", value)
 	}
 	if path, ok := strings.CutPrefix(value, "unix://"); ok {
 		if !strings.HasPrefix(path, "/") || strings.HasSuffix(path, "/") {
