@@ -2206,7 +2206,7 @@ type natsTap struct {
 }
 
 // startNATSTap relays to the NATS URL target on a loopback port and address of its own
-// (testport.LoopbackIP) until the test ends.
+// (testloopback.LoopbackIP) until the test ends.
 func startNATSTap(t *testing.T, target string) *natsTap {
 	t.Helper()
 	server, err := url.Parse(target)

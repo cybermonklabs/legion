@@ -26,7 +26,7 @@ type clientSocket struct {
 
 // clientSockets lists the established TCP sockets of this network namespace whose remote address is
 // server, from /proc/net/tcp: the client ends of the connections to server. It reads IPv4 sockets
-// only, since server is an IPv4 loopback address (testport.LoopbackIP). A kernel that does not
+// only, since server is an IPv4 loopback address (testloopback.LoopbackIP). A kernel that does not
 // report a socket's queues and timers there, as gVisor's does not, lists each with a send queue of 0.
 func clientSockets(server *net.TCPAddr) ([]clientSocket, error) {
 	ip := server.IP.To4()

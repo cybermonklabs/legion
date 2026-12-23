@@ -38,7 +38,7 @@ multiple of the worst value you saw.
   it with `SO_REUSEADDR`, so it can take the gate's address while the gate is closed
   (`testnats.StartGate` picks from the 1000 ports below the machine's range, `gatePorts`). A
   closed gate keeps its port with a socket bound to it with `SO_REUSEADDR` that never listens
-  (`testport.Reserve`), so a dial is still refused and no program that binds without
+  (`testloopback.Reserve`), so a dial is still refused and no program that binds without
   `SO_REUSEADDR` can take it, and with an abstract unix socket per port, so no other gate can
   (`holdGatePort`, `TestAClosedGateKeepsItsPort`). Both hold only on Linux, so `StartGate` refuses
   to run anywhere else.

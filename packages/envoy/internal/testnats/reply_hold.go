@@ -88,7 +88,7 @@ func (r *HeldReplies) Withheld() <-chan struct{} { return r.withheld }
 func (r *HeldReplies) Flushed() <-chan struct{} { return r.flushed }
 
 // StartReplyHold relays to the NATS server at target, a client URL such as URL returns, on a
-// loopback port and address of its own (testport.LoopbackIP) until the test ends. URL is the same
+// loopback port and address of its own (testloopback.LoopbackIP) until the test ends. URL is the same
 // server through the hold.
 func StartReplyHold(t testing.TB, target string) *ReplyHold {
 	t.Helper()

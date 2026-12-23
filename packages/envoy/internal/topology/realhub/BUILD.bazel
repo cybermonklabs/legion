@@ -35,7 +35,7 @@ go_test(
         "//packages/envoy/internal/testnats/cmd/calloutd",
     ],  # keep
     deadline = 600,  # keep
-    # Three servers and calloutd listen on the sandbox's own loopback (testport.LoopbackPorts).
+    # Three servers and calloutd listen on the sandbox's own loopback (testloopback.LoopbackPorts).
     # Admission timing is measured alone (exclusive-if-local), with no other test target running beside it.
     tags = [
         "cpu:16",

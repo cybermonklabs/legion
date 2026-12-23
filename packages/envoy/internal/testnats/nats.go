@@ -12,7 +12,7 @@
 // moving in either direction without dropping a connection (Server.Freeze), or the server's
 // replies alone (Server.FreezeReplies), a reload with no client message in flight
 // (Server.Reload), and a port no other test binary can take while the test runs. The relay
-// listens on a loopback address of its own (testport.LoopbackIP), so a client another test left
+// listens on a loopback address of its own (testloopback.LoopbackIP), so a client another test left
 // dialing its own server's old address cannot reach it after that test.
 //
 // A package's tests share one server rather than start one each, and each test gets it as the user
@@ -468,7 +468,7 @@ type Server struct {
 	log            *logCapture
 	relay          *relay
 	url            string
-	// host is the server's own loopback address (testport.LoopbackIP): the relay listens there,
+	// host is the server's own loopback address (testloopback.LoopbackIP): the relay listens there,
 	// and so do the server's own client and monitoring listeners, which a client that knows their
 	// port could reach as well as the relay's. keepMonitorHost moves the monitoring listener to
 	// the host its configuration names instead (KeepMonitorHost), and keepShortFirstPing keeps the

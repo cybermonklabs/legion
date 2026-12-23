@@ -186,7 +186,7 @@ func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config 
 
 // clusterConfig is the configuration of member i of a cluster whose route relays listen at routes,
 // and whose members take limit as their file store limit (jetStreamConfig). The member's own route
-// listener takes host, the address of its route relay (testport.LoopbackIP).
+// listener takes host, the address of its route relay (testloopback.LoopbackIP).
 func clusterConfig(i int, routes []string, host string, limit FileStoreLimit) string {
 	urls := make([]string, len(routes))
 	for j, route := range routes {

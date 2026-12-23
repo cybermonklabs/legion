@@ -82,7 +82,7 @@ import (
 // Every row's reload onto authorization waits as a rollout's applies do (beforeAuthorization), more
 // than 10 s after each server's start; the check's window opens at that reload's hangup.
 //
-// Each row's client and monitoring listeners use a test-local loopback address (testport.LoopbackIP).
+// Each row's client and monitoring listeners use a test-local loopback address (testloopback.LoopbackIP).
 // On Linux, clients left dialing 127.0.0.1 cannot reach that address.
 // Peers name route ports before startup, so those endpoints must stay reserved.
 func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {

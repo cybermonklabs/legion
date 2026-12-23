@@ -122,7 +122,7 @@ func ProxySmallClientWindow() ProxyOption {
 }
 
 // StartProxy relays to the NATS server at target, a client URL such as Start returns, on a
-// loopback port and address of its own (testport.LoopbackIP), until the test ends. URL is the same
+// loopback port and address of its own (testloopback.LoopbackIP), until the test ends. URL is the same
 // server through the proxy.
 func StartProxy(t testing.TB, target string, options ...ProxyOption) *Proxy {
 	t.Helper()
