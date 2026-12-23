@@ -6149,7 +6149,7 @@ const claimRefusedAfterSend = (error: string): CommandNotice => ({
 /** The warning a session change's re-claim gives when the daemon refuses its registration with
  * `403 capability revoked`: the session has no controller grant. */
 const REGISTRATION_REVOKED_WARNING =
-  "legion: re-claiming the controller for this session failed (POST /legion/v1/claims/register failed with 403: capability revoked). This session gets no controller wakes or merge notices, and operations that need a controller grant fail. Run /legion-claim-controller in this session to restore them.";
+  "legion: re-claiming the controller for this session failed (POST /legion/v1/claims/register failed with 403: capability revoked). Until a re-claim succeeds, controller wakes and merges will not reach this session, and the `legion` tool's operations that call the daemon have no controller grant to mint and fail.";
 
 /** `logger.error` lines while `run` runs, kept off the test's output. */
 async function loggedErrors<T>(
@@ -6887,7 +6887,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       {
         key: "legion-controller-claim",
         lines: [
-          "legion: re-claiming the controller for this session failed (role claims are closed). This session is still registered, so controller tool operations work, but it gets no controller wakes or merge notices. Run /legion-claim-controller in this session to receive them again.",
+          "legion: re-claiming the controller for this session failed (role claims are closed). The session keeps its controller registration, but until a re-claim succeeds controller wakes and merges will not reach this session.",
         ],
       },
     ]);

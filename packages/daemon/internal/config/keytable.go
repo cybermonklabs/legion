@@ -232,7 +232,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "operator_token_file", Default: "none: the boot refuses a daemon that names no operator token", RequiredBy: "yes",
-			Description: "Path to a file containing the operator token. Use a long random token and give only the file's owner permission to read it. Commands such as `legion controller start`, `legion claims`, `legion project`, `legion intake` and `legion issue confirm-pod-release` use it. `legion state` uses it to show who suspended a claim.",
+			Description: "The file holding the operator's bearer token, which the daemon's operator routes authenticate against: `legion controller start`, every `legion claims` command, and every `legion project` and `legion intake` command present it, and `legion state` presents it, since every read of the state needs a credential, and with it names who suspended each claim nothing will wake; make it one long random string readable by its owner alone.",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.OperatorTokenFile = v }),
 		},
 		{

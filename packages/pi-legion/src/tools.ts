@@ -685,9 +685,7 @@ function toolSchema(pi: PiApi): unknown {
     reason: z
       .string()
       .describe(
-        "Explain the action for close_root, request_backward_move, withdraw_defect, pause, set_p0_bound, clear_p0_bound or confirm_pod_release. " +
-          "Give the evidence for escalate or explain the basis for register_gate. " +
-          "For retry_or_escalate the reason is optional. For discard_give_up it is required. Leave it out for other operations."
+        "close_root's and request_backward_move's why, retry_or_escalate's optional why, escalate's evidence, withdraw_defect's why, the controller's pause's why, set_p0_bound's and clear_p0_bound's why, confirm_pod_release's why, register_gate's reason for its basis, and discard_give_up's why, which it requires. No other operation takes it, replay_give_up included."
       )
       .optional(),
     decision: z.enum(["retry", "escalate"]).optional(),
@@ -850,9 +848,7 @@ function namedTask(
 
 function assertOperationInput(parameters: Record<string, unknown>, operation: string): void {
   const fields = OPERATION_FIELDS[operation];
-  if (fields === undefined) {
-    throw new Error(`Unsupported legion operation: ${operation}. Choose an op listed by the legion tool.`);
-  }
+  if (fields === undefined) throw new Error(`Unsupported legion operation: ${operation}`);
   const refused = Object.keys(parameters).filter((name) => name !== "op" && !fields.includes(name));
   if (refused.length === 0) return;
   throw new Error(unknownFieldsRefusal(operation, refused, fields));
@@ -1196,7 +1192,8 @@ export function createLegionTool(deps: {
         "Last, it refuses it while a Dispatch child of the issue is open, one that runs as a tree of its own included " +
         "(SIGNOFF_CHILD_OPEN, naming each one with its Dispatch status): run each one to done, or end one by the same rules, " +
         "and the parent waits for them as it waits for an issue beneath it. " +
-        "Legion admits a child in another project as a root in that project when the child has the legion label and is ready to start. " +
+        "A child of another project runs as the top of a tree of its own, in its own project, once it has the legion label. " +
+        "Its own architect or a person moves it. " +
         "close_root is refused the same way, with the same three codes in the same order, while an issue beneath the root " +
         "is still in the workflow, a root rests on its approval or a Dispatch child of it is open, since closing it would " +
         "stop that work mid-turn or leave it undone. Answer that refusal the same way. " +
@@ -1230,8 +1227,8 @@ export function createLegionTool(deps: {
         "many give-ups each intake consumer has open and the newest stream sequence among them, each " +
         "capability, each repository whose last GitHub read failed or that a role App is not installed on, with why " +
         "(none for one GitHub has not answered yet), one line per recorded issue, and under each issue " +
-        "Legion still runs its slot, hold, gate and each claim's state with its last turn times. " +
-        "Add issue, issues, phase or settings to read_state for full records instead of the summary. " +
+        "Legion still runs its slot, hold, gate and each claim's state with its last turn times — and with issue, issues, " +
+        "phase or settings returns the full records it names. " +
         "Change issue status in Dispatch with dispatch issue-update --issue <KEY> --status <STATUS>. " +
         "For a conditional write, read last_seq with dispatch api --path /api/v1/issues/<KEY> and pass --expected-sequence <last_seq>. " +
         "On ISSUE_CHANGED, read the issue again and decide whether to move it. After three such refusals for one issue in one turn, " +
@@ -1612,7 +1609,7 @@ export function createLegionTool(deps: {
             const { grantId } = await controllerGrant(active.sessionID);
             return jsonSuccess(await client.issuePodUpdate({ grantId, issue }));
           }
-          throw new Error(`Unsupported legion operation: ${operation}. Choose an op listed by the legion tool.`);
+          throw new Error(`Unsupported legion operation: ${operation}`);
         }
         switch (operation) {
           case "register_gate": {
@@ -1831,7 +1828,7 @@ export function createLegionTool(deps: {
             return jsonSuccess({});
           }
           default:
-            throw new Error(`Unsupported legion operation: ${operation}. Choose an op listed by the legion tool.`);
+            throw new Error(`Unsupported legion operation: ${operation}`);
         }
       } catch (error) {
         return toolFailure(error);
