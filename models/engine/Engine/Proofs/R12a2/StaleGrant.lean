@@ -299,6 +299,197 @@ theorem configuredStaleRefusalReadmits (merge : OpaqueMerge.State) :
 
 #print axioms configuredStaleRefusalReadmits
 
+private def stalePolicy (bad : Bool) : Rules := if bad then staleRules else Original
+
+private def activeRow : Issue := { afterRow with row := afterRow.row.edit .in_progress false }
+
+private def staleActive (merge : OpaqueMerge.State) (bad : Bool) :=
+  if bad then staleCommittedAt merge else resumed merge
+
+private def staleStopRequested (merge : OpaqueMerge.State) (bad : Bool) :=
+  StopCleanup.submitted (staleActive merge bad)
+
+private noncomputable def staleStopped (merge : OpaqueMerge.State) (bad : Bool) :=
+  StopCleanup.stopped (staleStopRequested merge bad) activeRow
+
+private def staleHeld (bad : Bool) :=
+  if bad then request else retryRequest
+
+private noncomputable def staleFreed (merge : OpaqueMerge.State) (bad : Bool) :=
+  freeContention (staleStopped merge bad) (staleHeld bad)
+
+theorem configuredStaleGrantStopsBoth (merge : OpaqueMerge.State) (bad : Bool) :
+    RuleRunner.Step (stalePolicy bad) (staleActive merge bad) .agent (.fleet StopCleanup.submit)
+      (staleStopRequested merge bad) ∧
+    RuleRunner.Step (stalePolicy bad) (staleStopRequested merge bad) .dispatch (.fleet StopCleanup.answer)
+      (staleStopped merge bad) ∧
+    RuleRunner.Step (stalePolicy bad) (staleStopped merge bad) .daemon
+      (.fleet (.base (.admission (.release (staleHeld bad).id)))) (staleFreed merge bad) ∧
+    (fleet (staleFreed merge bad)).occupied = [] := by
+  have submit : RuleRunner.Step (stalePolicy bad) (staleActive merge bad) .agent (.fleet StopCleanup.submit)
+      (staleStopRequested merge bad) := by
+    apply StopCleanup.submitStop (x := activeRow)
+    · cases bad <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+    · cases bad <;> exact ⟨activeRow, rfl, rfl, rfl, rfl, by intro _ impossible; cases impossible⟩
+    · cases bad <;> rfl
+    · rfl
+    · cases bad <;> rfl
+    · cases bad <;> exact ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩
+    · cases bad <;> rfl
+  have answer : RuleRunner.Step (stalePolicy bad) (staleStopRequested merge bad) .dispatch (.fleet StopCleanup.answer)
+      (staleStopped merge bad) := by
+    apply StopCleanup.commitStop
+    · cases bad <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+    · cases bad <;> rfl
+    · rfl
+    · exact .inl rfl
+    · rfl
+    · rfl
+    · cases bad <;> rfl
+    · cases bad <;> rfl
+    · cases bad <;> rfl
+    · cases bad <;> exact ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩
+    · cases bad <;> rfl
+    · cases bad <;> rfl
+  have released : RuleRunner.Step (stalePolicy bad) (staleStopped merge bad) .daemon
+      (.fleet (.base (.admission (.release (staleHeld bad).id)))) (staleFreed merge bad) := by
+    apply releaseContentionEdge (x := activeRow.withStop grantKey (.person 0))
+    · cases bad <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+    · cases bad <;> exact List.mem_cons_self ..
+    · cases bad <;> rfl
+    · cases bad <;> decide
+    · cases bad <;> decide
+  exact ⟨submit, answer, released, by cases bad <;> rfl⟩
+
+#print axioms configuredStaleGrantStopsBoth
+
+private theorem transportStaleNative (s t : RuleRunner.State) (e : Fleet.Action) :
+    Original.permitsNativeFleet s (.base e) t.fleet →
+      staleRules.permitsNativeFleet s (.base e) t.fleet := by
+  cases configured : s.native.limits with
+  | none => simp [Rules.permitsNativeFleet, configured, staleRules]
+  | some limits =>
+    simp only [Rules.permitsNativeFleet, configured]
+    cases e <;> try exact id
+    case admission event => cases event <;> exact id
+    case engine event =>
+      cases event <;> try exact id
+      case engine event => cases event <;> exact id
+    case work event => cases event <;> exact id
+
+private theorem transportStaleFleet {s t : RuleRunner.State} {p} {e : Fleet.Action}
+    (edge : RuleRunner.Step Original s p (.fleet (.base e)) t) :
+    RuleRunner.Step staleRules s p (.fleet (.base e)) t := by
+  cases edge with
+  | fleet actual mode gap permits parent schedule drain =>
+    exact .fleet _ actual mode gap permits parent (transportStaleNative _ _ _ schedule) drain
+  | admission actual mode gap permits parent schedule drain =>
+    cases actual with
+    | native raw => exact .admission _ (.native raw) mode gap permits parent (transportStaleNative _ _ _ schedule) drain
+    | observed raw => exact .admission _ (.observed raw) mode gap permits parent (transportStaleNative _ _ _ schedule) drain
+    | _ => contradiction
+  | parent actual mode gap permits schedule drain =>
+    exact .parent _ actual mode gap permits (transportStaleNative _ _ _ schedule) drain
+  | dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
+
+private theorem transportStaleVerdict {s t : RuleRunner.State} {v : EligibilityVerdict}
+    (edge : RuleRunner.Step Original s .dispatch (.eligibility v) t) :
+    RuleRunner.Step staleRules s .dispatch (.eligibility v) t := by
+  cases edge
+  exact .eligibility _ _ (by assumption) (by assumption) (by assumption)
+    (by assumption) (by assumption) (by assumption)
+
+private def staleSharedState (merge : OpaqueMerge.State) : Nat → RuleRunner.State
+  | 0 => grantLaunchState merge 0
+  | 1 => grantLaunchState merge 1
+  | 2 => grantLaunchState merge 2
+  | 3 => reserved merge
+  | 4 => created merge
+  | 5 => moved merge
+  | _ => fork merge
+
+private def staleSharedEvent : Nat → RuleRunner.Event
+  | 0 => grantLaunchEvent 0
+  | 1 => grantLaunchEvent 1
+  | 2 => grantLaunchEvent 2
+  | 3 => .fleet createEvent
+  | 4 => .fleet reparentEvent
+  | _ => .eligibility newVerdict
+
+private def staleSharedOwner : Nat → Part
+  | 2 => .daemon
+  | _ => .dispatch
+
+private theorem staleSharesPrefix (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (before : n < 6) :
+    RuleRunner.Step (stalePolicy bad) (staleSharedState merge n) (staleSharedOwner n)
+      (staleSharedEvent n) (staleSharedState merge (n + 1)) := by
+  rcases n with _ | _ | _ | _ | _ | _ | n
+  · cases bad
+    · exact grantLaunchStep merge 0 (by decide)
+    · exact transportStaleFleet (grantLaunchStep merge 0 (by decide))
+  · cases bad
+    · exact grantLaunchStep merge 1 (by decide)
+    · exact transportStaleVerdict (grantLaunchStep merge 1 (by decide))
+  · cases bad
+    · exact grantLaunchStep merge 2 (by decide)
+    · exact transportStaleFleet (grantLaunchStep merge 2 (by decide))
+  · cases bad
+    · exact createParent merge
+    · exact transportStaleFleet (createParent merge)
+  · cases bad
+    · exact reparent merge
+    · exact transportStaleFleet (reparent merge)
+  · cases bad
+    · exact publish merge
+    · exact transportStaleVerdict (publish merge)
+  · omega
+
+private def staleArmSample (merge : OpaqueMerge.State) (bad : Bool) : Nat → RuleRunner.State
+  | 0 => fork merge
+  | 1 => if bad then staleCommittedAt merge else refusedAt merge
+  | 2 => if bad then staleCommittedAt merge else releasedRefused merge
+  | 3 => if bad then staleCommittedAt merge else retried merge
+  | 4 => staleActive merge bad
+  | 5 => staleStopRequested merge bad
+  | 6 => staleStopped merge bad
+  | _ => staleFreed merge bad
+
+private def staleArmEvent (bad : Bool) : Nat → RuleRunner.Event
+  | 0 => .fleet answerEvent
+  | 1 => .fleet (if bad then releaseSample else staleReleaseEvent)
+  | 2 => .fleet (if bad then releaseSample else .base (.admission (.reserve 4)))
+  | 3 => .fleet (if bad then releaseSample else grantAnswerEvent retryRequest)
+  | 4 => .fleet StopCleanup.submit
+  | 5 => .fleet StopCleanup.answer
+  | _ => .fleet (.base (.admission (.release (staleHeld bad).id)))
+
+private def staleArmOwner (bad : Bool) : Nat → Part
+  | 0 | 5 => .dispatch
+  | 3 => if bad then .daemon else .dispatch
+  | 4 => .agent
+  | _ => .daemon
+
+private theorem staleArmFollows (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (before : n < 7) :
+    RuleRunner.Step (stalePolicy bad) (staleArmSample merge bad n) (staleArmOwner bad n)
+      (staleArmEvent bad n) (staleArmSample merge bad (n + 1)) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | n
+  · cases bad
+    · exact (exactReplyFork merge).1
+    · exact (exactReplyFork merge).2
+  · cases bad
+    · exact releaseRefusedSlot merge
+    · exact releaseSampleStep rfl rfl rfl rfl
+  · cases bad
+    · exact reserveRetry merge
+    · exact releaseSampleStep rfl rfl rfl rfl
+  · cases bad
+    · exact (configuredStaleRefusalReadmits merge).2.1
+    · exact releaseSampleStep rfl rfl rfl rfl
+  · exact (configuredStaleGrantStopsBoth merge bad).1
+  · exact (configuredStaleGrantStopsBoth merge bad).2.1
+  · exact (configuredStaleGrantStopsBoth merge bad).2.2.1
+  · omega
+
 /-- The counterexample is the exact durable commit of the obsolete
 reservation, not a refusal or a missing handler opportunity. -/
 theorem staleCommitRefutesGrantProgress {rules : Rules} (merge : OpaqueMerge.State)

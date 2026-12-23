@@ -689,11 +689,11 @@ private def freeContentionFleet (s : RuleRunner.State) (r : Admission.Reservatio
     engine := { f.engine with world := { w with daemon := { w.daemon with slots := w.daemon.slots.filter (· != i) } } }
     occupied := f.occupied.filter (fun res => res.key.issue != i) } }
 
-private def freeContention (s : RuleRunner.State) (r : Admission.Reservation) : RuleRunner.State :=
+def freeContention (s : RuleRunner.State) (r : Admission.Reservation) : RuleRunner.State :=
   let t := freeContentionFleet s r
   { s with fleet := t, native := s.native.captureFleet s.fleet (.base (.admission (.release r.id))) t }
 
-private theorem releaseContentionEdge {rules : Rules} {s : RuleRunner.State} {r : Admission.Reservation} {x : Issue}
+theorem releaseContentionEdge {rules : Rules} {s : RuleRunner.State} {r : Admission.Reservation} {x : Issue}
     (ctx : StopCleanup.Context rules s) (held : r ∈ (fleet s).occupied)
     (found : (world s).dispatch.issues r.key.issue = some x) (stale : x.key r.key.issue ≠ r.key)
     (keepsRelease : rules.admission ≠ .dropsStoppedSlotRelease := by decide) :
@@ -710,6 +710,9 @@ private theorem releaseContentionEdge {rules : Rules} {s : RuleRunner.State} {r 
       cases kind <;> cases impossible
     · rintro _ ⟨kind, _⟩ impossible
       cases kind <;> cases impossible
+
+#print axioms freeContention
+#print axioms releaseContentionEdge
 
 private noncomputable def contentionChildReleased (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
   let s := contentionStopped merge bad
