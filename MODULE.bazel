@@ -404,9 +404,10 @@ deb_package(
 # (bazel/change_base.bzl), so the test reads them in the sandbox and its key holds them: the
 # Dispatch store's migrations, with which //packages/envoy/internal/dispatch/store:store_test's
 # apply-order test pairs the head's, the rows of .github/ci-images.yaml whose base digest
-# //.github/scripts:check_ci_images_package admits for a row only main builds, and the Bun list of
-# the sleep rule of the TypeScript tests, which //packages/test-fixtures/sleep-rule:policy holds to
-# shrink only: at its path, or at the path a base older than that path holds it.
+# //.github/scripts:check_ci_images_package admits for a row only main builds, the Bun sleep list
+# //packages/test-fixtures/sleep-rule:policy holds to shrink only, and the Envoy module sources
+# and module files from which //packages/envoy/internal/dispatch/pmdoc/gen:differential builds
+# pmdoc's test binary at the base.
 change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
 
 change_base(
@@ -419,6 +420,52 @@ change_base(
     paths = [".github/ci-images.yaml"],
 )
 
+# The envoy module's go.mod and go.sum and the packages pmdoc's test imports, at the change base:
+# //packages/envoy/internal/dispatch/pmdoc/gen:differential builds pmdoc's test binary from them
+# (packages/envoy/internal/dispatch/pmdoc/gen/differential.bzl) and holds the head's reading to it.
+# A directory takes each file below it, its subpackages among them; each holds a BUILD file, so the
+# repository holds them as one archive. The head's build fails where its test imports a package
+# below none of these paths, so the base it becomes holds each; a path stays while the base still
+# imports its package. pmdoc_base_modules holds the same go.mod and go.sum as files, from which the
+# base's module tree is downloaded.
+change_base(
+    name = "pmdoc_base",
+    archive = True,
+    paths = [
+        "packages/envoy/checknames/",
+        "packages/envoy/commitid/",
+        "packages/envoy/go.mod",
+        "packages/envoy/go.sum",
+        "packages/envoy/httpoutage/",
+        "packages/envoy/internal/alonetest/",
+        "packages/envoy/internal/cipher/oauthwire/",
+        "packages/envoy/internal/contracts/",
+        "packages/envoy/internal/cputest/",
+        "packages/envoy/internal/dispatch/bytelru/",
+        "packages/envoy/internal/dispatch/memorybudget/",
+        "packages/envoy/internal/dispatch/model/",
+        "packages/envoy/internal/dispatch/pmdoc/",
+        "packages/envoy/internal/dispatch/text/",
+        "packages/envoy/internal/fold/",
+        "packages/envoy/internal/id/",
+        "packages/envoy/internal/logtest/",
+        "packages/envoy/internal/stacktest/",
+        "packages/envoy/internal/testwait/",
+        "packages/envoy/internal/weborigin/",
+        "packages/envoy/listenerwire/",
+        "packages/envoy/testcheckout/",
+        "packages/envoy/testwait/",
+    ],
+)
+
+change_base(
+    name = "pmdoc_base_modules",
+    paths = [
+        "packages/envoy/go.mod",
+        "packages/envoy/go.sum",
+    ],
+)
+
 change_base(
     name = "sleep_rule_base",
     paths = [
@@ -426,6 +473,22 @@ change_base(
         ".github/biome/bun-sleep-allowlist.json",
     ],
 )
+
+# The list and seed at the change base that //packages/envoy/internal/lint/testsleep:testsleep_test
+# holds the head's list to.
+change_base(
+    name = "testsleep_base",
+    paths = [
+        "packages/envoy/internal/lint/testsleep/seed.txt",
+        "packages/envoy/internal/lint/testsleep/sleeps.txt",
+    ],
+)
+
+# The maps of tools/moves/registry since the change base, in the order main's first-parent history
+# applies them, which the sleep lists' tests follow (packages/envoy/internal/lint/testsleep/moves.bzl).
+moves_since_base = use_repo_rule("//packages/envoy/internal/lint/testsleep:moves.bzl", "moves_since_base")
+
+moves_since_base(name = "moves_since_base")
 
 # The move registry test reads the comparison's directory and history facts in the sandbox.
 registry_inputs = use_repo_rule("//tools/moves/registry:inputs.bzl", "registry_inputs")
