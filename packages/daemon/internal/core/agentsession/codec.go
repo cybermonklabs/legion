@@ -7,10 +7,21 @@ import (
 	"unicode/utf8"
 )
 
-// EncodeState writes a checkpoint's core_state in the format the Lean copy reads:
-// an int64 as 8 bytes little-endian, a bool as one byte, a length as an unsigned
-// varint, a string as its length and UTF-8 bytes, a list as its length and elements, a struct as
-// its fields in declaration order, and an enum as its value in an int64.
+// StateVersion is the core_state layout EncodeState writes, which a checkpoint records beside the
+// bytes (event.Checkpoint's core_state_version). Layout 0 is the first: a checkpoint that records no
+// layout holds it. A change to the layout (a field added, removed or moved) raises StateVersion, and
+// Init keeps reading every earlier layout, so a driver of the new release resumes every session an
+// earlier one checkpointed. A value added at the end of an enum needs no new layout: no earlier state
+// holds it, and an earlier reader refuses it by the enum's bound.
+//
+// Layout 1 adds Shown after Lost. A layout-0 state reads Shown as 0, which only holds compaction
+// back until the session's next answered reply.
+const StateVersion = 1
+
+// EncodeState writes a checkpoint's core_state in layout StateVersion, the format the Lean copy
+// reads: an int64 as 8 bytes little-endian, a bool as one byte, a length as an unsigned varint, a
+// string as its length and UTF-8 bytes, a list as its length and elements, a struct as its fields in
+// declaration order, and an enum as its value in an int64.
 // Every string must be UTF-8, or Init refuses the state.
 func EncodeState(s State) []byte {
 	var w writer
@@ -48,8 +59,18 @@ func EncodeState(s State) []byte {
 	return w.buf
 }
 
-// Init decodes a checkpoint's core_state; an empty one is a new session.
-func Init(state []byte) (State, error) {
+// Init decodes a checkpoint's core_state written in layout version; an empty one is a new session.
+// A field that a later layout added reads as its zero value from an earlier layout. Init refuses a
+// layout newer than StateVersion, which a later release wrote, rather than read the part it knows
+// and drop the rest. A state holds exactly its layout's fields: bytes after them are refused, since
+// no layout writes them.
+func Init(version int, state []byte) (State, error) {
+	switch {
+	case version > StateVersion:
+		return State{}, fmt.Errorf("agentsession: core_state: layout %d is newer than this release reads (0 to %d): a later release wrote it", version, StateVersion)
+	case version < 0:
+		return State{}, fmt.Errorf("agentsession: core_state: layout %d is no layout", version)
+	}
 	if len(state) == 0 {
 		return State{}, nil
 	}
@@ -83,12 +104,14 @@ func Init(state []byte) (State, error) {
 	s.Session = SessionState(r.enum(uint64(SessionClosed)))
 	s.EndCode = TurnCode(r.enum(uint64(CodeClosed)))
 	s.Lost = r.bool()
-	s.Shown = r.int64()
+	if version >= 1 {
+		s.Shown = r.int64()
+	}
 	if s.Code == reservedTurnCode || s.EndCode == reservedTurnCode {
 		r.fail(fmt.Errorf("reserved turn code %d", reservedTurnCode))
 	}
 	if r.err == nil && len(r.buf) > 0 {
-		r.err = fmt.Errorf("%d bytes remain after the state", len(r.buf))
+		r.err = fmt.Errorf("%d bytes remain after the fields of layout %d", len(r.buf), version)
 	}
 	if r.err != nil {
 		return State{}, fmt.Errorf("agentsession: core_state: %w", r.err)

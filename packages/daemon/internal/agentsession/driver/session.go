@@ -219,7 +219,7 @@ func (s *session) resume() error {
 		if err != nil {
 			return fmt.Errorf("checkpoint seq %d: %w", loaded.Checkpoint.Seq, err)
 		}
-		if s.state, err = core.Init(cp.CoreState); err != nil {
+		if s.state, err = core.Init(cp.CoreStateVersion, cp.CoreState); err != nil {
 			return fmt.Errorf("checkpoint seq %d: %w", loaded.Checkpoint.Seq, err)
 		}
 		floor = cp.CoversToSeq

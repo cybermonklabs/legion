@@ -262,17 +262,19 @@ func TurnCodes() []TurnCode { return slices.Clone(turnCodes) }
 func (c TurnCode) Valid() bool { return slices.Contains(turnCodes, c) }
 
 // Checkpoint is the body of KindCheckpoint. CoreState is the core codec's encoding of the core's
-// State at CoversToSeq, WindowItems are the items that open the next context window, and
+// State at CoversToSeq in layout CoreStateVersion (0, the first layout, when the key is absent),
+// WindowItems are the items that open the next context window, and
 // WindowHead is the system prompt and tools that window's requests start with, fixed for the
 // window so a definition or skill file changed mid-window leaves the prompt cache whole. Provider
 // names the provider call that wrote a remote compaction, whose item is the event's Raw.
 type Checkpoint struct {
-	Method      Method       `json:"method"`
-	CoversToSeq int64        `json:"covers_to_seq"`
-	CoreState   []byte       `json:"core_state"`
-	WindowHead  *WindowHead  `json:"window_head,omitempty"`
-	WindowItems []Item       `json:"window_items"`
-	Provider    *ProviderRef `json:"provider,omitempty"`
+	Method           Method       `json:"method"`
+	CoversToSeq      int64        `json:"covers_to_seq"`
+	CoreStateVersion int          `json:"core_state_version"`
+	CoreState        []byte       `json:"core_state"`
+	WindowHead       *WindowHead  `json:"window_head,omitempty"`
+	WindowItems      []Item       `json:"window_items"`
+	Provider         *ProviderRef `json:"provider,omitempty"`
 	// Attempts records the tried methods whose result did not become this checkpoint.
 	Attempts []Attempt `json:"attempts,omitempty"`
 	// Turn is the turn open at CoversToSeq, else the last one that ended, with its served model and

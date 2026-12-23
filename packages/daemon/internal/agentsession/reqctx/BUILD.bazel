@@ -13,6 +13,7 @@ go_library(
         "//packages/daemon/internal/agentsession/agentdef",
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/modelcall",
+        "//packages/daemon/internal/core/agentsession",
         "//packages/envoy/agentloop",
     ],
 )

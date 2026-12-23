@@ -28,8 +28,9 @@
 // returns once the executor's fenced tool_started committed or failed, so the driver reads no later
 // event before the call it runs has started or failed.
 //
-// Acquire. On acquire the driver decodes the newest checkpoint's core_state with Init (an empty
-// one is a new session: it then feeds Opened with the session's parent from the head row), feeds
+// Acquire. On acquire the driver decodes the newest checkpoint's core_state with Init, in the layout
+// the checkpoint records (an empty one is a new session: it then feeds Opened with the session's
+// parent from the head row), feeds
 // every event after the checkpoint's covers_to_seq and discards their effects, since each was
 // carried out by an earlier holder or is still owed. The events it feeds are the log's: each log
 // kind as the event of the same name, compact_requested as ContextFull{Method}, and

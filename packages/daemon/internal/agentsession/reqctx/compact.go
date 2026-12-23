@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
+	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
 // Each window opens with one checkpoint: the session's open checkpoint, or a compaction's. It holds
@@ -19,14 +20,15 @@ import (
 // history tool reads by range.
 
 // Checkpoint is the checkpoint event a compaction by method writes: the window items that cover the
-// log up to coversTo, the core codec's encoding of the core's state there, and head, the head the
-// new window's requests carry (WindowHead of the definition and tools as they are now).
+// log up to coversTo, coreState, the core's state there as core.EncodeState writes it (the checkpoint
+// records that layout, core.StateVersion), and head, the head the new window's requests carry
+// (WindowHead of the definition and tools as they are now).
 func Checkpoint(method event.Method, coversTo int64, items []event.Item, coreState []byte, head event.WindowHead) (event.Event, error) {
 	if items == nil {
 		items = []event.Item{}
 	}
 	return event.New(event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
-		Method: method, CoversToSeq: coversTo, CoreState: coreState, WindowItems: items, WindowHead: &head,
+		Method: method, CoversToSeq: coversTo, CoreStateVersion: core.StateVersion, CoreState: coreState, WindowItems: items, WindowHead: &head,
 	})
 }
 
