@@ -1314,6 +1314,8 @@ var copyRules = map[string]copyTableRule{
 				or exists (select 1 from graph_nodes gn where gn.kind = 'comment' and gn.id = c.id::text and gn.visibility = 'author')
 			)
 		)`,
+		Why: "mention attempts, pending ones included: the relay's adoption pass works those at the copy's start " +
+			"as production's would after a restart, and their sends reach only the copy's listener",
 	},
 	"comment_fallback_copies": {
 		Table:       copyRuleReplicate,
@@ -1451,6 +1453,8 @@ var copyRules = map[string]copyTableRule{
 				or exists (select 1 from graph_nodes gn where gn.kind = 'message' and gn.id = m.id::text and gn.visibility = 'author')
 			)
 		)`,
+		Why: "message attempts, pending ones included: the relay's adoption pass works those at the copy's start " +
+			"as production's would after a restart, and their sends reach only the copy's listener",
 	},
 	"post_body_history": {
 		Table:        copyRuleReplicate,
