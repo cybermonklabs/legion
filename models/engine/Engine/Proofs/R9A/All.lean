@@ -21,3 +21,4 @@ import Engine.Proofs.R9A.AccountableReceipt
 import Engine.Proofs.R9A.PendingDeparture
 import Engine.Proofs.R9A.LaunchProgress
 import Engine.Proofs.R9A.ReadyOrigin
+import Engine.Proofs.R9A.SessionRecovery

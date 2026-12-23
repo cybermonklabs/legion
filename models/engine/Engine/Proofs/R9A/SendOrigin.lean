@@ -149,6 +149,34 @@ theorem startSendOrigin (r : Runner Original) (boot : Boots r) (n id : Nat) (tic
   subst old
   exact ⟨send, before, stored, history⟩
 
+/-- A never-written attempt ID has not been submitted to the runtime. -/
+theorem unusedTicketNeverSent (r : Runner Original) (boot : Boots r) (n id : Nat)
+    (unused : (timed (r.state n)).starts id = none) : (timed (r.state n)).sent id = none := by
+  cases sent : (timed (r.state n)).sent id with
+  | none => rfl
+  | some unit =>
+    cases unit
+    obtain ⟨m, earlier, ticket, written, _⟩ := sendOrigin r boot n id sent
+    have present := startTicketPersists r m id ticket written n (Nat.le_of_lt earlier)
+    cases unused.symm.trans present
+
+/-- Once the runtime outbox send is recorded, the same attempt's sent bit
+cannot be cleared by failure, release, or replay. -/
+theorem sentBitPersists (r : Runner Original) (n id : Nat) (sent : (timed (r.state n)).sent id = some ()) :
+    ∀ m ≥ n, (timed (r.state m)).sent id = some () := by
+  have preserve (offset : Nat) : (timed (r.state (n + offset))).sent id = some () := by
+    induction offset with
+    | zero => exact sent
+    | succ d prior =>
+      rcases sentFrameAt r (n + d) id with same | ⟨_, _, _, actual, _⟩
+      · exact same.trans prior
+      · exact actual
+  intro m after
+  obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le after
+  exact preserve offset
+
+#print axioms unusedTicketNeverSent
+#print axioms sentBitPersists
 #print axioms startSendOrigin
 
 end Engine.V7.Contracts.Proofs.R9A
