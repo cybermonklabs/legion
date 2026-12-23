@@ -534,6 +534,41 @@ for (const [name, labels] of [
   })
 }
 
+// Beside the mod, while the disk refuses saves, the mod refuses a covered Send's write request
+// having written nothing. The failed save posts nothing and leaves the record as the Stop's cover
+// made it, so no frame hands the Send over again, and it gets the cover's cannot-tell reply once
+// its bound has passed. Control: a refusal whose save fails, posted all the same.
+for (const [name, labels] of [
+  ["", []],
+  [", after a redelivered frame", ["redeliver@0.1"]],
+] as const) {
+  test(`beside the mod, a refusal that wrote nothing of a covered Send, whose save the disk refuses, leaves it unknown${name}, and it gets the cannot-tell reply at its bound`, async () => {
+    const variant = { kind: "plain", mode: "mod-prompt" } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      "stop-save-fails@0.1",
+      "request-not-sent@0.1",
+      "saves-land@0.1",
+      "stop-answer@0.1",
+      ...labels,
+      "clock@0.1",
+    ])
+    const driver = await ClaudeOrderDriver.start(variant, directory)
+    const result = await runOrder(order, driver)
+    expect(result.observed).toMatchObject({
+      written: 0,
+      replyPosts: 1,
+      dispatch: { writeReceipt: "none", stored: "stop-error" },
+    })
+    expect(
+      driver.dispatch.posts.filter((post) => post.route === "reply").map(({ body: { reason } }) => reason),
+    ).toEqual(["transcript_unread"])
+    expect(driver.dispatch.handoffs).toEqual(["record 1", "clear 1"])
+  })
+}
+
 // In a pane, a write that ended unanswered leaves the record handed with its write unknown, and a
 // restart keeps it so: a Stop after the restart withdraws nothing and leaves the Send unknown, and
 // the cannot-tell reply posts once the bound has passed. Control: a restart that reads such a
