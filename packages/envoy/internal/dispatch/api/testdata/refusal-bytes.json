@@ -127,6 +127,615 @@
       "pull_request": 11667
     }
   },
+  "v1/broker-fixed/ACCOUNT_LACKS_POWER": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"ACCOUNT_LACKS_POWER\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: it lacks the power this call needs\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/ACCOUNT_NOT_LISTED": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"ACCOUNT_NOT_LISTED\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: its account is not one the broker lists\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/ACCOUNT_TOKENS_OFF": {
+    "status": 401,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"ACCOUNT_TOKENS_OFF\",\"error\":\"the secrets broker accepts no ServiceAccount token from Dispatch\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/ACCOUNT_TOKEN_EXPIRED": {
+    "status": 401,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"ACCOUNT_TOKEN_EXPIRED\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: it has expired\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/ACCOUNT_TOKEN_INVALID": {
+    "status": 401,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"ACCOUNT_TOKEN_INVALID\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: it is not valid\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/ACCOUNT_TOKEN_TOO_LONG_LIVED": {
+    "status": 401,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"ACCOUNT_TOKEN_TOO_LONG_LIVED\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: it lives longer than the broker allows\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/APPROVER_ACCOUNT_INPUT": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"APPROVER_ACCOUNT_INPUT\",\"error\":\"approver_issuer and approver_subject name one account, so both are given or neither is\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n"
+  },
+  "v1/broker-fixed/APPROVER_IS_GROUP": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"APPROVER_IS_GROUP\",\"error\":\"the approver must be a person, not a group\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/APPROVER_REPLACED": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"APPROVER_REPLACED\",\"error\":\"the account that approves this machine login no longer holds the approver's address: approve it again\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/APPROVER_REQUIRED": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"APPROVER_REQUIRED\",\"error\":\"an approver is required\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/BROWSER_SIGN_IN_REQUIRED": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"BROWSER_SIGN_IN_REQUIRED\",\"error\":\"sign in to Dispatch in a browser to confirm or deny this box sign-in\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n"
+  },
+  "v1/broker-fixed/CODE_MISMATCH": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"CODE_MISMATCH\",\"error\":\"the confirmation code does not match\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/CODE_REQUIRED": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"CODE_REQUIRED\",\"error\":\"a confirmation code is required\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/CREDENTIAL_ID_INPUT": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/machine-logins/8c1d5a52-1d6e-4c55-9a43-2f0a7f7b6a10\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"CREDENTIAL_ID_INPUT\",\"error\":\"the credential id is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/DECIDE_ON_BROKER_PAGE": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"DECIDE_ON_BROKER_PAGE\",\"error\":\"a secret request is decided only on the secrets broker's own page, not through Dispatch\",\"approve_url\":\"https://secrets.example.test/approve/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/DISPATCH_SIGNIN_OFF": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"DISPATCH_SIGNIN_OFF\",\"error\":\"Dispatch sign-in is off on the secrets broker, so this decision cannot be made here\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/GRANT_ID_INPUT": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-grants/3f2504e0-4f89-41d3-9a0c-0305e82c3301\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"GRANT_ID_INPUT\",\"error\":\"the grant id is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/GRANT_MOVING": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-grants/3f2504e0-4f89-41d3-9a0c-0305e82c3301\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"GRANT_MOVING\",\"error\":\"the grant moved to another box each time the revoke read it, so nothing was revoked: run the same revoke again\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/INTERNAL": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"INTERNAL\",\"error\":\"the secrets broker failed while it answered this call\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/INVALID_DECISION": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"INVALID_DECISION\",\"error\":\"the decision is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/INVALID_DISMISSAL": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"INVALID_DISMISSAL\",\"error\":\"the dismissal is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/INVALID_LOOKUP": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/machine-login-lookups\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"INVALID_LOOKUP\",\"error\":\"the machine login lookup is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/INVALID_REVOKE": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-grants/3f2504e0-4f89-41d3-9a0c-0305e82c3301\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"INVALID_REVOKE\",\"error\":\"the revoke is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/ISSUER_UNAVAILABLE": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""
+      ],
+      "Retry-After": [
+        "5"
+      ]
+    },
+    "body": "{\"code\":\"ISSUER_UNAVAILABLE\",\"error\":\"the secrets broker could not check Dispatch's own ServiceAccount token, since it could not read the key set of the token's issuer; try again after the Retry-After\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/JUDGE_DECIDES": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"JUDGE_DECIDES\",\"error\":\"the model judge is deciding this secret request: no person approves or denies it unless the judge cannot decide it\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/KEY_BINDS_READ_TOKEN": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"KEY_BINDS_READ_TOKEN\",\"error\":\"a live read token is bound to this machine login's key: make a new key and log in with it\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/KEY_HOLDS_LIVE_CREDENTIAL": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"KEY_HOLDS_LIVE_CREDENTIAL\",\"error\":\"this machine login's key already holds a live launcher credential\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n"
+  },
+  "v1/broker-fixed/MEMBER_KIND_UNCHECKABLE": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-grants/3f2504e0-4f89-41d3-9a0c-0305e82c3301\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"MEMBER_KIND_UNCHECKABLE\",\"error\":\"the secrets broker could not check what kind of member the person is, so nothing was decided: ask again in a minute\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/NOT_APPROVER": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-grants/3f2504e0-4f89-41d3-9a0c-0305e82c3301\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"NOT_APPROVER\",\"error\":\"you may not decide or manage this credential record\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/NO_SUCH_CODE": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/machine-login-lookups\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"NO_SUCH_CODE\",\"error\":\"no pending machine login has this code\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n"
+  },
+  "v1/broker-fixed/PERSON_REQUIRED": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/me/signins\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"PERSON_REQUIRED\",\"error\":\"a person is required\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/PROJECT_ACCESS_UNAVAILABLE": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-grants/3f2504e0-4f89-41d3-9a0c-0305e82c3301\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"PROJECT_ACCESS_UNAVAILABLE\",\"error\":\"the secrets broker could not ask Dispatch about the project of a requested secret, so nothing was decided or released: ask again once Dispatch answers\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/RATE_LIMITED": {
+    "status": 429,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"RATE_LIMITED\",\"error\":\"the secrets broker is limiting the calls Dispatch makes; try again in a minute\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/RECORD_ID_INPUT": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"RECORD_ID_INPUT\",\"error\":\"the credential request id is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/RECORD_PENDING": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"RECORD_PENDING\",\"error\":\"this credential request is still pending, so it cannot be dismissed\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/RECORD_TERMINAL": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"RECORD_TERMINAL\",\"error\":\"this credential request has already ended, so it cannot be decided or dismissed again\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/REQUEST_ENDED": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-grants/3f2504e0-4f89-41d3-9a0c-0305e82c3301\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"REQUEST_ENDED\",\"error\":\"the request ended before the secrets broker finished the read: send it again\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/REQUEST_TOO_LARGE": {
+    "status": 413,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-grants/3f2504e0-4f89-41d3-9a0c-0305e82c3301\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"REQUEST_TOO_LARGE\",\"error\":\"the request body is larger than the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/SCOPES_ON_DENIAL": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"SCOPES_ON_DENIAL\",\"error\":\"a denial grants no scope, so it names none\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/SCOPES_REQUIRED": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"SCOPES_REQUIRED\",\"error\":\"a Dispatch sign-in approval requires scopes\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n"
+  },
+  "v1/broker-fixed/SCOPE_NOT_ASKED": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"SCOPE_NOT_ASKED\",\"error\":\"the decision names a scope the sign-in did not ask for\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n"
+  },
+  "v1/broker-fixed/SCOPE_NOT_CONSENTABLE": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"SCOPE_NOT_CONSENTABLE\",\"error\":\"the decision names a scope that cannot be consented to\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/SERVICE_LOGS_IN_WITH_TOKEN": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"SERVICE_LOGS_IN_WITH_TOKEN\",\"error\":\"a service logs in with its own ServiceAccount token, never through a code a person approves\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/SIGNIN_ID_INPUT": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/me/signins/b9f2a6e4-07c3-4d7e-8e51-6d2f1c4a9e83\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"SIGNIN_ID_INPUT\",\"error\":\"the sign-in id is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/STATE_INPUT": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-requests\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"STATE_INPUT\",\"error\":\"the state is \\\"pending\\\" or \\\"expired\\\", repeated to list both\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
   "v1/broker-gateway-html": {
     "status": 502,
     "content_type": "application/json",
@@ -404,7 +1013,75 @@
       "pull_request": 11667
     }
   },
-  "v1/kept-upstream-refusal-replayed": {
+  "v1/kept-upstream/AGENT_SECRETS_UNAVAILABLE": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {
+      "Idempotency-Replayed": [
+        "?1"
+      ],
+      "Link": [
+        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"AGENT_SECRETS_UNAVAILABLE\",\"error\":\"the secrets broker is unreachable\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/kept-upstream/CHECK_RUN_NOT_SHOWN": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {
+      "Idempotency-Replayed": [
+        "?1"
+      ],
+      "Link": [
+        "\u003c/api/v2\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"CHECK_RUN_NOT_SHOWN\",\"error\":\"GitHub refuses Dispatch the read of the check run this result needs\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/kept-upstream/DELIVERY_SETTINGS_ACCESS": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Idempotency-Replayed": [
+        "?1"
+      ],
+      "Link": [
+        "\u003c/api/v2/projects/FIXD/architecture-syncs\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"DELIVERY_SETTINGS_ACCESS\",\"error\":\"Dispatch cannot read the deploy repository this request named\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/kept-upstream/ENVOY_UNAVAILABLE": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {
+      "Idempotency-Replayed": [
+        "?1"
+      ],
+      "Link": [
+        "\u003c/api/v2/broadcasts\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not answer\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/kept-upstream/ENVOY_UNSUBSCRIBE_FAILED": {
     "status": 502,
     "content_type": "application/json",
     "headers": {
@@ -412,10 +1089,44 @@
         "?1"
       ],
       "Link": [
-        "\u003c/api/v2/issues/GOLD-1/results\u003e; rel=\"successor-version\""
+        "\u003c/api/v2/broadcasts\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"ENVOY_UNSUBSCRIBE_FAILED\",\"error\":\"the Envoy listener did not remove the subscription\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/kept-upstream/GITHUB_UNREADABLE": {
+    "status": 502,
+    "content_type": "application/json",
+    "headers": {
+      "Idempotency-Replayed": [
+        "?1"
+      ],
+      "Link": [
+        "\u003c/api/v2/issues/FIXD-1/results\u003e; rel=\"successor-version\""
       ]
     },
     "body": "{\"code\":\"GITHUB_UNREADABLE\",\"error\":\"GitHub could not be read for this request\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/kept-upstream/SOURCE_ACCESS": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Idempotency-Replayed": [
+        "?1"
+      ],
+      "Link": [
+        "\u003c/api/v2/projects/FIXD/architecture-syncs\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"SOURCE_ACCESS\",\"error\":\"Dispatch cannot read the repository and branch this request named\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
       "pull_request": 11667
@@ -682,6 +1393,480 @@
       "pull_request": 11667
     }
   },
+  "v2/broker-fixed/ACCOUNT_LACKS_POWER": {
+    "status": 502,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#account_lacks_power\",\"title\":\"Bad Gateway\",\"status\":502,\"detail\":\"the secrets broker refused Dispatch's own ServiceAccount token: it lacks the power this call needs\",\"code\":\"ACCOUNT_LACKS_POWER\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: it lacks the power this call needs\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/ACCOUNT_NOT_LISTED": {
+    "status": 502,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#account_not_listed\",\"title\":\"Bad Gateway\",\"status\":502,\"detail\":\"the secrets broker refused Dispatch's own ServiceAccount token: its account is not one the broker lists\",\"code\":\"ACCOUNT_NOT_LISTED\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: its account is not one the broker lists\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/ACCOUNT_TOKENS_OFF": {
+    "status": 502,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#account_tokens_off\",\"title\":\"Bad Gateway\",\"status\":502,\"detail\":\"the secrets broker accepts no ServiceAccount token from Dispatch\",\"code\":\"ACCOUNT_TOKENS_OFF\",\"error\":\"the secrets broker accepts no ServiceAccount token from Dispatch\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/ACCOUNT_TOKEN_EXPIRED": {
+    "status": 502,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#account_token_expired\",\"title\":\"Bad Gateway\",\"status\":502,\"detail\":\"the secrets broker refused Dispatch's own ServiceAccount token: it has expired\",\"code\":\"ACCOUNT_TOKEN_EXPIRED\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: it has expired\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/ACCOUNT_TOKEN_INVALID": {
+    "status": 502,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#account_token_invalid\",\"title\":\"Bad Gateway\",\"status\":502,\"detail\":\"the secrets broker refused Dispatch's own ServiceAccount token: it is not valid\",\"code\":\"ACCOUNT_TOKEN_INVALID\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: it is not valid\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/ACCOUNT_TOKEN_TOO_LONG_LIVED": {
+    "status": 502,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#account_token_too_long_lived\",\"title\":\"Bad Gateway\",\"status\":502,\"detail\":\"the secrets broker refused Dispatch's own ServiceAccount token: it lives longer than the broker allows\",\"code\":\"ACCOUNT_TOKEN_TOO_LONG_LIVED\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: it lives longer than the broker allows\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/APPROVER_ACCOUNT_INPUT": {
+    "status": 400,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#approver_account_input\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"approver_issuer and approver_subject name one account, so both are given or neither is\",\"code\":\"APPROVER_ACCOUNT_INPUT\",\"error\":\"approver_issuer and approver_subject name one account, so both are given or neither is\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n"
+  },
+  "v2/broker-fixed/APPROVER_IS_GROUP": {
+    "status": 400,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#approver_is_group\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"the approver must be a person, not a group\",\"code\":\"APPROVER_IS_GROUP\",\"error\":\"the approver must be a person, not a group\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/APPROVER_REPLACED": {
+    "status": 403,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#approver_replaced\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"the account that approves this machine login no longer holds the approver's address: approve it again\",\"code\":\"APPROVER_REPLACED\",\"error\":\"the account that approves this machine login no longer holds the approver's address: approve it again\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/APPROVER_REQUIRED": {
+    "status": 400,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#approver_required\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"an approver is required\",\"code\":\"APPROVER_REQUIRED\",\"error\":\"an approver is required\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/BROWSER_SIGN_IN_REQUIRED": {
+    "status": 403,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#browser_sign_in_required\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"sign in to Dispatch in a browser to confirm or deny this box sign-in\",\"code\":\"BROWSER_SIGN_IN_REQUIRED\",\"error\":\"sign in to Dispatch in a browser to confirm or deny this box sign-in\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n"
+  },
+  "v2/broker-fixed/CODE_MISMATCH": {
+    "status": 403,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#code_mismatch\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"the confirmation code does not match\",\"code\":\"CODE_MISMATCH\",\"error\":\"the confirmation code does not match\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/CODE_REQUIRED": {
+    "status": 400,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#code_required\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"a confirmation code is required\",\"code\":\"CODE_REQUIRED\",\"error\":\"a confirmation code is required\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/CREDENTIAL_GRANT_NOT_FOUND": {
+    "status": 404,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#credential_grant_not_found\",\"title\":\"Not Found\",\"status\":404,\"detail\":\"the secrets broker holds no credential grant with this id\",\"code\":\"CREDENTIAL_GRANT_NOT_FOUND\",\"error\":\"the secrets broker holds no credential grant with this id\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/CREDENTIAL_ID_INPUT": {
+    "status": 400,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#credential_id_input\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"the credential id is not one the secrets broker accepts\",\"code\":\"CREDENTIAL_ID_INPUT\",\"error\":\"the credential id is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/CREDENTIAL_REQUEST_NOT_FOUND": {
+    "status": 404,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#credential_request_not_found\",\"title\":\"Not Found\",\"status\":404,\"detail\":\"the secrets broker holds no credential request with this id\",\"code\":\"CREDENTIAL_REQUEST_NOT_FOUND\",\"error\":\"the secrets broker holds no credential request with this id\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/DECIDE_ON_BROKER_PAGE": {
+    "status": 403,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#decide_on_broker_page\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"a secret request is decided only on the secrets broker's own page, not through Dispatch\",\"code\":\"DECIDE_ON_BROKER_PAGE\",\"error\":\"a secret request is decided only on the secrets broker's own page, not through Dispatch\",\"answer_id\":\"0123456789abcdef0123456789abcdef\",\"approve_url\":\"https://secrets.example.test/approve/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/DISPATCH_SIGNIN_OFF": {
+    "status": 400,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#dispatch_signin_off\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"Dispatch sign-in is off on the secrets broker, so this decision cannot be made here\",\"code\":\"DISPATCH_SIGNIN_OFF\",\"error\":\"Dispatch sign-in is off on the secrets broker, so this decision cannot be made here\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/GRANT_ID_INPUT": {
+    "status": 400,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#grant_id_input\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"the grant id is not one the secrets broker accepts\",\"code\":\"GRANT_ID_INPUT\",\"error\":\"the grant id is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/GRANT_MOVING": {
+    "status": 409,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#grant_moving\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"the grant moved to another box each time the revoke read it, so nothing was revoked: run the same revoke again\",\"code\":\"GRANT_MOVING\",\"error\":\"the grant moved to another box each time the revoke read it, so nothing was revoked: run the same revoke again\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/INTERNAL": {
+    "status": 500,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#internal\",\"title\":\"Internal Server Error\",\"status\":500,\"detail\":\"the secrets broker failed while it answered this call\",\"code\":\"INTERNAL\",\"error\":\"the secrets broker failed while it answered this call\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/INVALID_DECISION": {
+    "status": 400,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_decision\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"the decision is not one the secrets broker accepts\",\"code\":\"INVALID_DECISION\",\"error\":\"the decision is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/INVALID_DISMISSAL": {
+    "status": 400,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_dismissal\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"the dismissal is not one the secrets broker accepts\",\"code\":\"INVALID_DISMISSAL\",\"error\":\"the dismissal is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/INVALID_LOOKUP": {
+    "status": 400,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_lookup\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"the machine login lookup is not one the secrets broker accepts\",\"code\":\"INVALID_LOOKUP\",\"error\":\"the machine login lookup is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/INVALID_REVOKE": {
+    "status": 400,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_revoke\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"the revoke is not one the secrets broker accepts\",\"code\":\"INVALID_REVOKE\",\"error\":\"the revoke is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/ISSUER_UNAVAILABLE": {
+    "status": 503,
+    "content_type": "application/problem+json",
+    "headers": {
+      "Retry-After": [
+        "5"
+      ]
+    },
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#issuer_unavailable\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"the secrets broker could not check Dispatch's own ServiceAccount token, since it could not read the key set of the token's issuer; try again after the Retry-After\",\"code\":\"ISSUER_UNAVAILABLE\",\"error\":\"the secrets broker could not check Dispatch's own ServiceAccount token, since it could not read the key set of the token's issuer; try again after the Retry-After\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/JUDGE_DECIDES": {
+    "status": 403,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#judge_decides\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"the model judge is deciding this secret request: no person approves or denies it unless the judge cannot decide it\",\"code\":\"JUDGE_DECIDES\",\"error\":\"the model judge is deciding this secret request: no person approves or denies it unless the judge cannot decide it\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/KEY_BINDS_READ_TOKEN": {
+    "status": 409,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#key_binds_read_token\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"a live read token is bound to this machine login's key: make a new key and log in with it\",\"code\":\"KEY_BINDS_READ_TOKEN\",\"error\":\"a live read token is bound to this machine login's key: make a new key and log in with it\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/KEY_HOLDS_LIVE_CREDENTIAL": {
+    "status": 409,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#key_holds_live_credential\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"this machine login's key already holds a live launcher credential\",\"code\":\"KEY_HOLDS_LIVE_CREDENTIAL\",\"error\":\"this machine login's key already holds a live launcher credential\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n"
+  },
+  "v2/broker-fixed/MACHINE_LOGIN_NOT_FOUND": {
+    "status": 404,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#machine_login_not_found\",\"title\":\"Not Found\",\"status\":404,\"detail\":\"the secrets broker holds no machine login with this id\",\"code\":\"MACHINE_LOGIN_NOT_FOUND\",\"error\":\"the secrets broker holds no machine login with this id\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/MEMBER_KIND_UNCHECKABLE": {
+    "status": 503,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#member_kind_uncheckable\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"the secrets broker could not check what kind of member the person is, so nothing was decided: ask again in a minute\",\"code\":\"MEMBER_KIND_UNCHECKABLE\",\"error\":\"the secrets broker could not check what kind of member the person is, so nothing was decided: ask again in a minute\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/NOT_APPROVER": {
+    "status": 403,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#not_approver\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"you may not decide or manage this credential record\",\"code\":\"NOT_APPROVER\",\"error\":\"you may not decide or manage this credential record\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/NO_SUCH_CODE": {
+    "status": 404,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#no_such_code\",\"title\":\"Not Found\",\"status\":404,\"detail\":\"no pending machine login has this code\",\"code\":\"NO_SUCH_CODE\",\"error\":\"no pending machine login has this code\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n"
+  },
+  "v2/broker-fixed/PERSON_REQUIRED": {
+    "status": 400,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#person_required\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"a person is required\",\"code\":\"PERSON_REQUIRED\",\"error\":\"a person is required\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/PROJECT_ACCESS_UNAVAILABLE": {
+    "status": 503,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#project_access_unavailable\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"the secrets broker could not ask Dispatch about the project of a requested secret, so nothing was decided or released: ask again once Dispatch answers\",\"code\":\"PROJECT_ACCESS_UNAVAILABLE\",\"error\":\"the secrets broker could not ask Dispatch about the project of a requested secret, so nothing was decided or released: ask again once Dispatch answers\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/RATE_LIMITED": {
+    "status": 503,
+    "content_type": "application/problem+json",
+    "headers": {
+      "Retry-After": [
+        "1"
+      ]
+    },
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#rate_limited\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"the secrets broker is limiting the calls Dispatch makes; try again in a minute\",\"code\":\"RATE_LIMITED\",\"error\":\"the secrets broker is limiting the calls Dispatch makes; try again in a minute\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/RECORD_ID_INPUT": {
+    "status": 400,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#record_id_input\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"the credential request id is not one the secrets broker accepts\",\"code\":\"RECORD_ID_INPUT\",\"error\":\"the credential request id is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/RECORD_PENDING": {
+    "status": 409,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#record_pending\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"this credential request is still pending, so it cannot be dismissed\",\"code\":\"RECORD_PENDING\",\"error\":\"this credential request is still pending, so it cannot be dismissed\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/RECORD_TERMINAL": {
+    "status": 409,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#record_terminal\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"this credential request has already ended, so it cannot be decided or dismissed again\",\"code\":\"RECORD_TERMINAL\",\"error\":\"this credential request has already ended, so it cannot be decided or dismissed again\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/REQUEST_ENDED": {
+    "status": 503,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#request_ended\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"the request ended before the secrets broker finished the read: send it again\",\"code\":\"REQUEST_ENDED\",\"error\":\"the request ended before the secrets broker finished the read: send it again\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/REQUEST_TOO_LARGE": {
+    "status": 413,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#request_too_large\",\"title\":\"Request Entity Too Large\",\"status\":413,\"detail\":\"the request body is larger than the secrets broker accepts\",\"code\":\"REQUEST_TOO_LARGE\",\"error\":\"the request body is larger than the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/SCOPES_ON_DENIAL": {
+    "status": 400,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#scopes_on_denial\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"a denial grants no scope, so it names none\",\"code\":\"SCOPES_ON_DENIAL\",\"error\":\"a denial grants no scope, so it names none\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/SCOPES_REQUIRED": {
+    "status": 400,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#scopes_required\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"a Dispatch sign-in approval requires scopes\",\"code\":\"SCOPES_REQUIRED\",\"error\":\"a Dispatch sign-in approval requires scopes\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n"
+  },
+  "v2/broker-fixed/SCOPE_NOT_ASKED": {
+    "status": 400,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#scope_not_asked\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"the decision names a scope the sign-in did not ask for\",\"code\":\"SCOPE_NOT_ASKED\",\"error\":\"the decision names a scope the sign-in did not ask for\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n"
+  },
+  "v2/broker-fixed/SCOPE_NOT_CONSENTABLE": {
+    "status": 400,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#scope_not_consentable\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"the decision names a scope that cannot be consented to\",\"code\":\"SCOPE_NOT_CONSENTABLE\",\"error\":\"the decision names a scope that cannot be consented to\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/SERVICE_LOGS_IN_WITH_TOKEN": {
+    "status": 400,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#service_logs_in_with_token\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"a service logs in with its own ServiceAccount token, never through a code a person approves\",\"code\":\"SERVICE_LOGS_IN_WITH_TOKEN\",\"error\":\"a service logs in with its own ServiceAccount token, never through a code a person approves\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/SIGNIN_ID_INPUT": {
+    "status": 400,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#signin_id_input\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"the sign-in id is not one the secrets broker accepts\",\"code\":\"SIGNIN_ID_INPUT\",\"error\":\"the sign-in id is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/SIGNIN_NOT_FOUND": {
+    "status": 404,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#signin_not_found\",\"title\":\"Not Found\",\"status\":404,\"detail\":\"the secrets broker holds no sign-in with this id\",\"code\":\"SIGNIN_NOT_FOUND\",\"error\":\"the secrets broker holds no sign-in with this id\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/STATE_INPUT": {
+    "status": 400,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#state_input\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"the state is \\\"pending\\\" or \\\"expired\\\", repeated to list both\",\"code\":\"STATE_INPUT\",\"error\":\"the state is \\\"pending\\\" or \\\"expired\\\", repeated to list both\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
   "v2/broker-undeclared": {
     "status": 502,
     "content_type": "application/problem+json",
@@ -881,6 +2066,90 @@
     "content_type": "application/problem+json",
     "headers": {},
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#possible_duplicate\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"possible duplicate of GOLD-1: Astrolabe calibration drifts after a reseat\",\"candidates\":[{\"key\":\"GOLD-1\",\"title\":\"Astrolabe calibration drifts after a reseat\",\"status\":\"triage\",\"snippet\":\"\\u003cmark\\u003eAstrolabe\\u003c/mark\\u003e \\u003cmark\\u003ecalibration\\u003c/mark\\u003e \\u003cmark\\u003edrifts\\u003c/mark\\u003e after a \\u003cmark\\u003ereseat\\u003c/mark\\u003e\",\"shared_terms\":17,\"href\":\"/issues/GOLD-1\"}],\"code\":\"POSSIBLE_DUPLICATE\",\"error\":\"possible duplicate of GOLD-1: Astrolabe calibration drifts after a reseat\"}\n"
+  },
+  "v2/kept-upstream/AGENT_SECRETS_REFUSAL_UNDECLARED": {
+    "status": 502,
+    "content_type": "application/problem+json",
+    "headers": {
+      "Idempotency-Replayed": [
+        "?1"
+      ]
+    },
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#agent_secrets_refusal_undeclared\",\"title\":\"Bad Gateway\",\"status\":502,\"detail\":\"the secrets broker answered 503 DATABASE_UNAVAILABLE\",\"code\":\"AGENT_SECRETS_REFUSAL_UNDECLARED\",\"error\":\"the secrets broker answered 503 DATABASE_UNAVAILABLE\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/kept-upstream/AGENT_SECRETS_UNAVAILABLE": {
+    "status": 503,
+    "content_type": "application/problem+json",
+    "headers": {
+      "Idempotency-Replayed": [
+        "?1"
+      ]
+    },
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#agent_secrets_unavailable\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"the secrets broker is unreachable\",\"code\":\"AGENT_SECRETS_UNAVAILABLE\",\"error\":\"the secrets broker is unreachable\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/kept-upstream/ENVOY_UNAVAILABLE": {
+    "status": 503,
+    "content_type": "application/problem+json",
+    "headers": {
+      "Idempotency-Replayed": [
+        "?1"
+      ]
+    },
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#envoy_unavailable\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"the Envoy listener did not answer\",\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not answer\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/kept-upstream/ENVOY_UNSUBSCRIBE_FAILED": {
+    "status": 502,
+    "content_type": "application/problem+json",
+    "headers": {
+      "Idempotency-Replayed": [
+        "?1"
+      ]
+    },
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#envoy_unsubscribe_failed\",\"title\":\"Bad Gateway\",\"status\":502,\"detail\":\"the Envoy listener did not remove the subscription\",\"code\":\"ENVOY_UNSUBSCRIBE_FAILED\",\"error\":\"the Envoy listener did not remove the subscription\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/kept-upstream/GITHUB_UNREADABLE": {
+    "status": 502,
+    "content_type": "application/problem+json",
+    "headers": {
+      "Idempotency-Replayed": [
+        "?1"
+      ]
+    },
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#github_unreadable\",\"title\":\"Bad Gateway\",\"status\":502,\"detail\":\"GitHub could not be read for this request\",\"code\":\"GITHUB_UNREADABLE\",\"error\":\"GitHub could not be read for this request\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/kept-upstream/SOURCE_ACCESS": {
+    "status": 409,
+    "content_type": "application/problem+json",
+    "headers": {
+      "Idempotency-Replayed": [
+        "?1"
+      ]
+    },
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#source_access\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"Dispatch cannot read the repository and branch this request named\",\"code\":\"SOURCE_ACCESS\",\"error\":\"Dispatch cannot read the repository and branch this request named\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
   },
   "v2/key-reused": {
     "status": 422,

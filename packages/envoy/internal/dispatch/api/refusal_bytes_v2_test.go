@@ -107,7 +107,7 @@ func requireStrictProblem(t *testing.T, name string, row apiRefusalBytes) {
 	}
 	var encoded []byte
 	var err error
-	switch body, rich := v2RichRows[name]; {
+	switch body, rich := v2RichRow(name); {
 	case name == "v2/query-key-unknown":
 		var problem dispatchwire.QueryKeyUnknown
 		if !strict([]byte(row.Body), &problem) {

@@ -118,6 +118,8 @@ func TestEachAPIRefusalKeepsItsBytes(t *testing.T) {
 	apiIssueRefusalRows(t, rows, handler, database)
 	apiDocumentRefusalRows(t, rows, handler, served)
 	apiBrokerRefusalRows(t, rows)
+	apiBrokerFixedMessageRows(t, rows)
+	apiKeptUpstreamRefusalRows(t, rows, handler, database)
 	apiBoxSignInRefusalRows(t, rows)
 	apiGitHubRefusalRows(t, rows)
 	apiListenerRefusalRows(t, rows)
@@ -416,12 +418,6 @@ func apiKeyReplayRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Han
 			key, []byte(stored), []byte(`{"Content-Type":["application/json"]}`))
 		return keyedRequest(t, handler, http.MethodPost, target, body, "alice", key)
 	}
-	rows.record(t, "v1/kept-upstream-refusal-replayed", "GITHUB_UNREADABLE", http.StatusBadGateway, keptRefusal(
-		"/api/v1/issues/{key}/results", "/api/v1/issues/GOLD-1/results", map[string]string{"key": "GOLD-1"},
-		"fixed-kept-github-refusal", http.StatusBadGateway, `{"code":"GITHUB_UNREADABLE","error":"GitHub could not be read for whether acme/tools, `+
-			`a repository the issue links a pull request in, holds commit 9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f: `+
-			`GET https://api.github.com/repos/acme/tools/pulls/7: 500 Internal Server Error: Server Error. Nothing was recorded: record the result again"}`+"\n"),
-		&upstreamTextReplaced)
 	rows.record(t, "v1/kept-broker-refusal-replayed", "DECIDE_ON_BROKER_PAGE", http.StatusForbidden, keptRefusal(
 		"/api/v1/credential-requests/{id}/approve", "/api/v1/credential-requests/rec1/approve", map[string]string{"id": "rec1"},
 		"fixed-kept-broker-refusal", http.StatusForbidden, refusalBrokerDeclared), &upstreamTextReplaced)
