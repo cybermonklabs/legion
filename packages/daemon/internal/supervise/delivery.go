@@ -151,6 +151,18 @@ func (p PhaseCompletion) Matches(session string, generation uint64, current phas
 type Delivery struct {
 	ID   string
 	Task string
+	// MinPluginContract is the daemon API contract the task needs its session's plugin to have
+	// registered (record.SuperviseRequest.MinPluginContract), zero for a task any plugin takes. A
+	// session registered below it is not sent the task: it waits for a process on a plugin that
+	// meets it (gatePluginTask), and is never sent to the older plugin instead.
+	MinPluginContract int
+	// OwnerStep is the run of the acceptance whose owner step the task carries: the boot's start
+	// for an architect on an older plugin (record.SuperviseRequest.OwnerStep), nil for every other
+	// task. It binds the task to that exact run, persisted with it: the send drops the task once
+	// that run no longer stands open (Deps.StepStands, internal/daemon's stepStands), and the
+	// workflow's owner-step rule passes over an owner holding it only for that run (workflow's
+	// ownerHoldsAcceptanceTask), so a later acceptance of the same generation is still told.
+	OwnerStep *OwnerStepRun
 	// Branch names the task's working copy. Empty means the issue's own working copy.
 	Branch string
 	// WaitID identifies the declaration whose time produced this task.
@@ -475,9 +487,8 @@ func (d *Delivery) BranchOf(issue string) string {
 // A confirmed task on a claim not working is over: the claim's next decision retires it. A task of
 // news alone (NewsOnly) names the phase and the run but is no task of the phase, so it is never
 // the phase's task a claim still works: a start that retries a failed claim still sends the
-// phase's task (the daemon's keepsStartTask), the silence repair still sees a worker that holds
-// no phase task (workflow's unpromptedPhaseWorker), and the rest of the readers of this rule read
-// it the same way.
+// phase's task (the daemon's keepsStartTask), and admission can classify a worker holding only
+// news as unprompted (workflow's unpromptedPhaseWorker).
 func (d Delivery) StillWorked(generation uint64, p phase.Phase, state ClaimState) bool {
 	return !d.NewsOnly && d.Generation == generation && d.Phase == p && (d.ConfirmedAt.IsZero() || state == StateWorking)
 }
@@ -1020,7 +1031,8 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		id = rand.Text()
 	}
 	role := m.claim.otherRole(request.Role)
-	d := Delivery{ID: id, Task: request.Task, Phase: request.Phase, Generation: request.Generation, Kept: request.Kept,
+	d := Delivery{ID: id, Task: request.Task, MinPluginContract: request.MinPluginContract, OwnerStep: request.OwnerStep,
+		Phase: request.Phase, Generation: request.Generation, Kept: request.Kept,
 		Resume: request.Resume, News: request.News, NewsOnly: request.NewsOnly, Entry: request.Entry, Role: role,
 		PhaseAssignment: request.PhaseAssignment, PhaseAssignmentEntry: request.PhaseAssignmentEntry,
 		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, PlanTask: request.PlanTask, WaitID: request.WaitID,
@@ -1339,6 +1351,12 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	// stale, Deps.NoPluginInstall reads the plan of the claim's issue from the daemon's store, and
 	// every send of a claim holding nothing would otherwise pay for it.
 	if m.staleRefusesClaim(ctx) {
+		return nil
+	}
+	// Nor is a task whose plugin floor the session's registered plugin is below
+	// (gatePluginTask): it is never sent to the older plugin, and waits for a process on one that
+	// meets it.
+	if m.gatePluginTask(ctx, *p) {
 		return nil
 	}
 	// The definition of the claim's role on its issue (reviewsRecordedHead, over roleCommits)

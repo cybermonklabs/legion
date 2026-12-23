@@ -171,9 +171,8 @@ type startMarks struct {
 	// resumeTask says the task is the phase's resume task (ResumeTask), so a claim that
 	// already holds a task of this generation and phase is given it once it is ready and the
 	// start delivers none (record.SuperviseRequest.ResumeTask). The promotion's start of a
-	// mid-phase worker sets it (StartPromotedWorker), and so do the boot's resume, the cutover's
-	// repair and the silence repair of a claim level with the entry its run names
-	// (startSuspendedOwner, which booted and cutoverMergerRepair share, and repairSilence).
+	// mid-phase worker sets it (StartPromotedWorker), as does startSuspendedOwner on a claim
+	// level with its entry (the boot's resume and the merger cutover repair).
 	resumeTask bool
 	// roundNamed says the task ends with the daemon's sentences of the round already
 	// (record.SuperviseRequest.RoundNamed), so the queue adds none (queuedRow). The three starts
@@ -216,11 +215,9 @@ type startMarks struct {
 	// a fact new to the record, so it marks no movement of the issue (reassertion, startOrOwe). It
 	// rides on no request: started reads it to tell startOrOwe which movement the start is, and
 	// the outbox never sees it. sendOwedEntry sets it on every start it writes, which is where
-	// the rule for the sends of an owed entry stands, and the three doors that send a claim level
-	// with its entry the phase's resume task set it too, the boot's resume by rule, the cutover's
-	// repair of a merger the `awaiting_merge` cutover left stopped and the silence repair
-	// (startSuspendedOwner, which booted and cutoverMergerRepair share, and repairSilence), since
-	// that resume is the same work sent again. The other three starts are news of the issue and
+	// the rule for the sends of an owed entry stands. startSuspendedOwner also sets it when
+	// the boot or the merger cutover repair sends a level claim its resume task. Three other starts
+	// are news of the issue and
 	// leave it unset: a transition's start and the promotion's start of a mid-phase worker, each
 	// raising the entry it hands (enter), and the held phase's retry, which an architect's or an
 	// operator's own request brings (restart).
@@ -261,8 +258,11 @@ type startMarks struct {
 // not the role's own token.
 //
 // It is also the one rule of where a start of a phase worker begins its working copy
-// (record.SuperviseRequest.StartAt, startAtOf), read here so every start names it alike whichever
-// door it came through. Every start of an issue on a next change, on the issue's own branch, names
+// (record.SuperviseRequest.StartAt, startAtOf), read here so every start Engine.started builds
+// names it alike whichever door it came through. The one start of a phase worker built elsewhere,
+// the boot's start for a session on an older plugin (olderPluginTask), names none: it is the task
+// the plugin's ask would answer, and the daemon decides nothing on a branch or a head. Every start
+// of an issue on a next change, on the issue's own branch, names
 // the issue's branch, which the merge the change starts from moved (nextChangeStartAt): the task
 // tells its worker to start its working copy there with `legion working-copy` before it changes a
 // file, in its own turn, and that start changes nothing where the working copy already stands at
@@ -277,8 +277,7 @@ type startMarks struct {
 // whose agent has just reported ready while its claim stands below the entry its run
 // names (catch_up.go), which the boot's resume by rule and the cutover's repair call for a
 // suspended claim standing below it (startSuspendedOwner, for booted's claims and for the
-// released mergers of cutoverMergerRepair), and which the silence repair calls for a silent claim
-// standing below it (repairSilence). A ready worker level with that row is given the phase's
+// released mergers of cutoverMergerRepair). A ready worker level with that row is given the phase's
 // resume task instead, and that one start is enqueued directly rather than through startOrOwe, for
 // the reason StartOrOwe's own comment gives, built by the same builder (startRequest); so is the
 // boot's start of a phase owner level with its entry that the project release stopped
@@ -296,7 +295,7 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	if marks.readmission == nil {
 		marks.readmission = readmissionIn(ctx, s.issue.Key)
 	}
-	start := startRequest(s, role, worker, task, entry, marks)
+	start := startRequest(s, role, worker, task, entry, marks, e.cfg.TaskPluginFloor)
 	start.StartAt = startAtOf(s)
 	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue, start, e.now(), move, s.plan)
 }
@@ -361,18 +360,28 @@ func startAtOf(s TaskScope) *record.StartAt {
 // record.Store.StepStands uses to fence delivery. It names the generation the start serves
 // (record.Issue.GenerationOf), worker's claim (record.SuperviseClaimNamed), and the agent of the
 // role's own step (s.of(role), stepAgent), including a later joined step.
-func startRequest(s TaskScope, role claim.Role, worker claim.Token, task string, entry int64, marks startMarks) record.SuperviseRequest {
+//
+// A start with a task names floor as the plugin contract that task needs
+// (record.SuperviseRequest.MinPluginContract, Config.TaskPluginFloor): the daemon sends no task
+// again because an agent is silent, so only a plugin that asks for its agent's task recovers one
+// the agent missed, and a session below it is restarted onto a plugin that asks before it is sent
+// the task (supervise's gatePluginTask).
+func startRequest(s TaskScope, role claim.Role, worker claim.Token, task string, entry int64, marks startMarks, floor int) record.SuperviseRequest {
 	issue := s.issue
 	view := s.of(role)
 	queuedPhase := s.workPhase()
 	if s.join != "" {
 		queuedPhase = s.join
 	}
-	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Claim: worker, Task: task, PlanTask: s.pullRequestTask(),
+	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Claim: worker, Task: task, PlanTask: s.pullRequestTask(),
 		Generation: issue.GenerationOf("start", role), Phase: queuedPhase, Entry: entry, ResendEntry: marks.resend,
 		ResumeTask: marks.resumeTask, RoundNamed: marks.roundNamed && NamesTheRound(role), RuleResume: marks.ruleResume,
 		FreshSession: marks.freshSession, AfterSignOff: marks.afterSignOff && role == claim.RoleMerger, Agent: stepAgent(view),
 		Readmission: marks.readmission, OwedEffect: marks.owedEffect, Obligation: marks.obligation, ObligationGeneration: marks.obligationGeneration}
+	if task != "" {
+		start.MinPluginContract = floor
+	}
+	return start
 }
 
 // movement says whether a start of a phase worker is news of its issue, which startOrOwe marks
@@ -388,9 +397,8 @@ const (
 	newsOfTheIssue movement = true
 	// reassertion is the daemon sending a phase worker again work the record already owes it:
 	// every send of an owed entry (sendOwedEntry) and the phase's resume task sent to a claim
-	// level with its entry by the boot's resume by rule, by the cutover's one-time repair
-	// (cutoverMergerRepair) and by the silence repair. It is no movement of the issue (startOrOwe
-	// says why).
+	// level with its entry by the boot's resume or the merger cutover repair. It is no movement
+	// of the issue (startOrOwe).
 	reassertion movement = false
 )
 
@@ -418,9 +426,8 @@ const (
 // would put a worker to work on an issue holding no slot — where the cap is full that is what
 // it would do — and a worker put to work on an issue the cap has not admitted is what a start
 // of a phase worker may never be. A transition's start, admission's start of a mid-phase member,
-// the boot's resume by rule, the silence repair and the cutover's one-time start of a merger the
-// `awaiting_merge` cutover left released (cutoverMergerRepair) all come through here, and all five
-// come through Engine.started, so each of them waits where the issue keeps a slot at the phase
+// the boot's resume and the cutover repair of a released merger all come through Engine.started,
+// so each waits where the issue keeps a slot at the phase
 // it starts. The mark is this function's and not the caller's: it is the slot rule's reading
 // of the issue's record and the phase the start carries (record.SlotRule.KeepsSlotAt) — the
 // daemon's own here, and the engine's own for every start Engine.started writes (Config.SlotRule)
@@ -458,8 +465,10 @@ const (
 // alone (daemon's outbox, "serves a phase the issue has left"). While every start was marked,
 // validation refused such a row; an unmarked one would now reach a worker with no work and no
 // phase to fence it on. Every start the daemon writes here is built by Engine.started, which
-// writes the phase the issue stands in and a task its caller composed, so the refusal rejects no
-// start the daemon writes today. The task and the phase are also what tells a phase worker's
+// writes the phase the issue stands in and a task its caller composed, or by the boot's start for a
+// session on an older plugin (olderPluginTask), which writes the same with startRequest and
+// startOrOwe and no start at, so the refusal rejects no start the daemon writes today. The task and
+// the phase are also what tells a phase worker's
 // start from the issue's other supervise starts, which is how Store.EnqueueStart finds the one
 // row an issue holds for a wait (record's pendingPhaseStart), so a start written without them
 // would stand beside that row rather than in its place.
@@ -537,11 +546,12 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 	}
 	// Putting a worker to work is a movement of the issue (the rule in workflow's dispatchIssue),
 	// and it is marked here rather than at each caller because this is where every start of a
-	// phase worker is written: every one of them is built by Engine.started, which a transition's
-	// start, the held phase's retry, admission's start of a mid-phase member, the sends of an
-	// owed entry and the three resumes of a claim level with its entry (the boot's, the cutover
-	// repair's and the silence repair's) all go through. The moment
-	// is the one the caller was handed, the fact's own, not a clock read again here.
+	// phase worker is written: a transition's start, the held phase's retry, admission's start of a
+	// mid-phase member, the sends of an owed entry, the boot's resume and the merger cutover repair
+	// build theirs with Engine.started, and the boot's start for a session on an older plugin
+	// (olderPluginTask) builds its own with startRequest and no start at, since it carries no
+	// `legion working-copy` line. The moment is the one the caller was handed, the fact's own, not a
+	// clock read again here.
 	//
 	// It is marked whether or not the row written takes out one the issue already owes: an issue
 	// that has waited for its slot since its first start and takes a later transition's task has
@@ -550,9 +560,8 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 	// A reassertion is not marked. It is the daemon sending a phase worker work the record
 	// already owes it: every send of an owed entry (sendOwedEntry, whose callers are admission's
 	// sweep on every pass and each minute, its slot repair, readyWorkerTask, the boot's resume by
-	// rule, the cutover's one-time repair (cutoverMergerRepair) and the silence repair), and the
-	// phase's resume task the boot's resume, the cutover's repair and the silence repair send a
-	// claim level with its entry. A movement is a fact new to the record, and the
+	// rule and the merger cutover repair), and the phase's resume task the boot and cutover
+	// send a claim level with its entry. A movement is a fact new to the record, and the
 	// daemon's own re-assertions are none (dispatch://INFRA-2560, R3): nothing outside the daemon
 	// happened, and the work is not new to the record. The fact that made it so is the one that
 	// raised the entry, and that fact marked the issue where it raised it: a transition's phase

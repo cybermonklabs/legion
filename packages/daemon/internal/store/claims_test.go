@@ -581,6 +581,88 @@ func TestADeliveryKeepsWhatItKnewOfTheShimsRecordOfItsID(t *testing.T) {
 	}
 }
 
+func TestADeliveryKeepsOnlyItsOwnMinimumPluginContract(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	c := tmuxClaim("legion-LEGION-213-reviewer")
+	if err := store.PutClaim(ctx, c); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	marked := supervise.Delivery{
+		ID: "outbox:43", Task: "Review the commit.", Phase: phase.Reviewing,
+		QueuedAt: at(1), MinPluginContract: 350,
+	}
+	check := func(id string, want int) {
+		t.Helper()
+		got := onlyClaim(t, store).Pending
+		if got == nil || got.ID != id || got.MinPluginContract != want {
+			t.Fatalf("read back delivery = %+v, want %s with minimum plugin contract %d", got, id, want)
+		}
+	}
+	if err := store.PutDelivery(ctx, c.Token, marked); err != nil {
+		t.Fatalf("put marked delivery: %v", err)
+	}
+	check("outbox:43", 350)
+	// A daemon of an older release replaces the delivery of the same claim
+	// without naming this field.
+	if _, err := store.Pool().Exec(ctx, `update pending_task_deliveries
+		set delivery_id = 'outbox:44', task = 'Review it.' where claim_token = $1`, string(c.Token)); err != nil {
+		t.Fatalf("replace delivery as the previous release: %v", err)
+	}
+	check("outbox:44", 0)
+	if err := store.PutDelivery(ctx, c.Token, marked); err != nil {
+		t.Fatalf("put marked delivery again: %v", err)
+	}
+	unmarked := supervise.Delivery{ID: "outbox:45", Task: "Review it.", Phase: phase.Reviewing, QueuedAt: at(2)}
+	if err := store.PutDelivery(ctx, c.Token, unmarked); err != nil {
+		t.Fatalf("replace delivery without a floor: %v", err)
+	}
+	check("outbox:45", 0)
+}
+
+// A delivery keeps the run of the acceptance whose owner step it carries
+// (supervise.Delivery.OwnerStep) under its own id: a daemon of an older release that replaces the
+// claim's delivery without naming the column leaves a delivery with no run, and a delivery that
+// carries none writes none.
+func TestADeliveryKeepsOnlyItsOwnOwnerStepRun(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	c := tmuxClaim("legion-LEGION-213-architect")
+	if err := store.PutClaim(ctx, c); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	run := supervise.OwnerStepRun{Task: "default", Kind: "step", Place: 5, Starts: 2}
+	carried := supervise.Delivery{ID: "outbox:43", Task: "Accept LEGION-213.", Phase: phase.Accepting,
+		QueuedAt: at(1), MinPluginContract: 350, OwnerStep: &run}
+	check := func(id string, want *supervise.OwnerStepRun) {
+		t.Helper()
+		got := onlyClaim(t, store).Pending
+		if got == nil || got.ID != id || !reflect.DeepEqual(got.OwnerStep, want) {
+			t.Fatalf("read back delivery = %+v, want %s with the owner-step run %+v", got, id, want)
+		}
+	}
+	if err := store.PutDelivery(ctx, c.Token, carried); err != nil {
+		t.Fatalf("put the delivery carrying an owner step: %v", err)
+	}
+	check("outbox:43", &run)
+	if _, err := store.Pool().Exec(ctx, `update pending_task_deliveries
+		set delivery_id = 'outbox:44', task = 'Accept it.' where claim_token = $1`, string(c.Token)); err != nil {
+		t.Fatalf("replace delivery as the previous release: %v", err)
+	}
+	check("outbox:44", nil)
+	plain := supervise.Delivery{ID: "outbox:45", Task: "Accept it.", Phase: phase.Accepting, QueuedAt: at(2)}
+	if err := store.PutDelivery(ctx, c.Token, plain); err != nil {
+		t.Fatalf("replace delivery without an owner step: %v", err)
+	}
+	check("outbox:45", nil)
+	if err := store.PutDelivery(ctx, c.Token, supervise.Delivery{ID: "outbox:46", Task: "Accept it.", Phase: phase.Accepting,
+		QueuedAt: at(3), OwnerStep: &supervise.OwnerStepRun{Task: "default", Kind: "step", Place: 5}}); err == nil {
+		t.Fatal("a delivery naming an owner-step run of no start was stored, want it refused")
+	}
+}
+
 // The ladder a provider error puts a task on outlives the daemon that armed it: the count says
 // which step the next send waits, and the sentence is what that send puts in front of the task
 // (dispatch://INFRA-956 R2). The claim's own run of such turns is beside them, because that is
@@ -2199,10 +2281,9 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 // A report belongs to the launch whose secret it was sent with, and a dead process's report can
 // reach the store after the relaunch that replaced it: the route authenticated it just before the
 // launch and wrote it just after the launch's clear. It is refused, so the new process's empty
-// report stands — a Claude Code worker reports only at its Stop hook, and a dead process's
-// background report written over that emptiness would hold its silence repair off for good —
-// and answered as a claim the store does not hold at that launch, which the route answers with
-// claim.InvalidSecret.
+// report stands. A late write from a dead process must not make a new process appear
+// busy. The store answers that it does not hold the claim at the old launch, which the
+// route answers with claim.InvalidSecret.
 func TestAnActivityReportOfALaunchThatIsGoneIsRefused(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2242,10 +2323,9 @@ func TestAnActivityReportOfALaunchThatIsGoneIsRefused(t *testing.T) {
 	}
 }
 
-// The kinds a session names reach the architect's worker-background-stalled notice and the
-// daemon's log, and the session chooses every word it sends, so the write keeps only the three
-// known kinds, in the session's order, and drops every other string. Whether work is running is
-// the session's own flag, and a report whose kinds were all unknown keeps it.
+// Pod-update and idle-release reports only name known kinds, so the store keeps those in the
+// session's order and drops every other string. Whether work is running is the session's own
+// flag, and a report whose kinds were all unknown keeps it.
 func TestAnActivityReportKeepsOnlyTheKnownKinds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

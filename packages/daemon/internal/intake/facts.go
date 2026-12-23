@@ -3282,53 +3282,23 @@ type PodBackstopDue struct {
 
 func (f PodBackstopDue) namedIssue() (string, bool) { return f.Issue, true }
 
-// WorkerSilent is one claim the daemon's minute sweep read as a silent phase worker: up and
-// between turns, in no update round, its last step older than Bound (config.Config.WorkerSilence),
-// and its session's report explaining none of that quiet. The sweep applies it from the live
-// claims, never from an event, and its handler decides in the fact's own transaction
-// (internal/daemon's tellSilentPhaseWorkers says why, workerSilentEventID what its id is). Claim
-// is the claim the sweep read, its token whether or not it is Role's own: two claims of one issue
-// can hold one role (a numbered agent of it beside its own), and the handler judges only the one
-// that works the role's step (its run's, record.Run), so a fact of the other is passed over. The
-// fact is no row, so the token rides it whole, and the role's own claim never reads as a fact that
-// names none, which the handler takes as the step's worker's.
-//
-// Waiting marks the wait notice: a fact the sweep mints for a claim of an issue the daemon
-// records as waiting on another issue (record.Issue.ReleasedForWaitAt) once its last step is
-// older than workflow.WaitSilenceBound. Its handler writes the architect's one `worker-silent`
-// notice of that silence and no start row, and it has an id of its own
-// (internal/daemon's workerSilentWaitEventID). A fact without it is the repair, which writes the
-// start row and the notice, and which its handler leaves unspent while that record stands.
-type WorkerSilent struct {
-	Issue      string
-	Role       claim.Role
-	Claim      claim.Token
-	Generation uint64
-	LastStep   time.Time
-	Bound      time.Duration
-	Waiting    bool
+// OlderPluginTask is the boot's step for one live claim whose session registered a plugin below
+// the floor a phase worker's task needs (workflow.Config.TaskPluginFloor), that is up between
+// turns and holds no task (internal/daemon's raisePluginFloors). Its handler queues the task the
+// Legion plugin's ask for its agent's task would answer the claim — the resume task of the phase it
+// owes, or the owner step of the acceptance it owes — as a start row carrying the floor, so the
+// restart onto a plugin that asks brings that task with it; a claim that owes neither is queued
+// nothing. The daemon applies it from the live claims at its boot, never from an event, and its id
+// names the claim, its launch and the floor, so one launch below one floor is one fact. Run is the
+// issue generation the claim serves (supervise.Claim.ServingRun).
+type OlderPluginTask struct {
+	Issue string
+	Role  claim.Role
+	Claim claim.Token
+	Run   uint64
 }
 
-func (f WorkerSilent) namedIssue() (string, bool) { return f.Issue, true }
-
-// WorkerBackgroundStalled is one claim the daemon's minute sweep read as a phase worker waiting
-// on background work of its own (Kinds, as its newest report named them) whose session first
-// reported that work running at Since, in the stretch of reports that have each said it runs
-// since then, more than Bound ago (config.Config.WorkerBackground, supervise.Claim's
-// ActivityBackgroundSince). The sweep applies it from the live claims, never from an event, and
-// its handler tells the architect and sends nothing (internal/daemon's workerBackgroundEventID
-// says what its id is). Claim is the claim the sweep read, as WorkerSilent's is.
-type WorkerBackgroundStalled struct {
-	Issue      string
-	Role       claim.Role
-	Claim      claim.Token
-	Generation uint64
-	Since      time.Time
-	Kinds      []string
-	Bound      time.Duration
-}
-
-func (f WorkerBackgroundStalled) namedIssue() (string, bool) { return f.Issue, true }
+func (f OlderPluginTask) namedIssue() (string, bool) { return f.Issue, true }
 
 // Handler changes the workflow record inside the caller-owned transaction.
 type Handler interface {

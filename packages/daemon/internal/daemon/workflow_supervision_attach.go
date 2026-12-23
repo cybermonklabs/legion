@@ -134,6 +134,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	if w.engine != nil {
 		w.outbox.deployment = w.engine.Deployment()
 		supervision.finalKept = w.engine.CountLateFinal
+		supervision.olderPluginTasks = w.olderPluginTasks
 	}
 	w.outbox.catchUps = w.catchUps
 	if w.gatewayClassLane.Load() != nil {
@@ -142,8 +143,6 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outboxWake.Store(w.outbox)
 	w.limits = supervision.supervisor.deps.Limits
 	supervision.supervisor.OnDurableState(w.claimDurableState)
-	supervision.applySweepFacts = w.applySweepFacts
-	supervision.openRuns = w.openRuns
 	if w.pauses != nil {
 		// The flag is read again at each sweep, so a pause made or ended through a
 		// daemon of an earlier release during an upgrade, which takes no project hold, reaches this

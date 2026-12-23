@@ -313,14 +313,12 @@ const (
 // has work, and a second task would be a second prompt for work under way. So is a role a queued
 // row already covers (queuedRowCovers).
 //
-// The ready gives an update-round replacement its unfinished task before the silence sweep.
 // A matching completion record suppresses the automatic resume only for the same registered
 // session and assignment. A worker whose phase is over is given nothing: the issue has
 // left the phase for one its role does not work (the step's own task stands elsewhere), or the
 // phase's terminating fact has come (PhaseFinished). The ready does not read a phase row's
-// completion (record.PhaseRow.CompletedAt), which the silence repair reads (PhaseWorkerOwedTurn):
-// a merger that the boot relaunches with a READY completion still on its row is owed its merging
-// task at its ready (cutoverMergerRepair).
+// completion (record.PhaseRow.CompletedAt): a merger the boot relaunches with a READY
+// completion still on its row is owed its merging task at its ready (cutoverMergerRepair).
 //
 // The daemon's own delivery of a relaunch's record is no task (supervise.HoldsTask), so a claim
 // that holds that alone is read as holding nothing. The phase's task that this queues takes that
@@ -483,7 +481,8 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	// its worker, the agent of its step and the generation of its role's start
 	// (record.Issue.GenerationOf) as every other start of the step does; a reviewer's carries its
 	// round named, so the queue adds none (startMarks.roundNamed).
-	if err := e.enqueue(ctx, tx, issue.Key, startRequest(scope, role, worker, resume, entry.Entry.Entry, startMarks{resumeTask: true, resend: true, roundNamed: named})); err != nil {
+	if err := e.enqueue(ctx, tx, issue.Key, startRequest(scope, role, worker, resume, entry.Entry.Entry,
+		startMarks{resumeTask: true, resend: true, roundNamed: named}, e.cfg.TaskPluginFloor)); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a ready worker that holds its issue's phase with no work pending is given its phase's task",

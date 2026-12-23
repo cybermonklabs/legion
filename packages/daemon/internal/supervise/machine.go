@@ -955,10 +955,8 @@ type Claim struct {
 	// into a replacement pod while a background task of its own ran is read as a session that has
 	// reported nothing, not as one still waiting on that task.
 	//
-	// The daemon's minute sweep reads them off the live claim, which is the only reading it has
-	// of what a quiet worker says it is waiting on (internal/daemon's tellSilentPhaseWorkers,
-	// config.Config.WorkerBackground). The rules over a run read the same report from the record
-	// instead (record.RoleClaim).
+	// Pod replacement reads the reports from live claims. Admission reads the same recorded
+	// reports through record.RoleClaim.
 	ActivityAt              time.Time
 	ActivityBackground      bool
 	ActivityBackgroundSince time.Time
@@ -2605,6 +2603,10 @@ type Machine struct {
 	// a claim still stale (refreshStalePlugins in internal/daemon), so a restart that forgets this
 	// mark finds the same claim again, and letGo drops it with the process it was made for.
 	staleRelaunch *string
+	// floorHeld is the id of the pending delivery whose wait for a plugin that meets its floor,
+	// with no relaunch able to bring one, this machine last logged (gatePluginTask), so a task
+	// that waits is logged once rather than at every send it is asked for.
+	floorHeld string
 	// turnRepoint is a stale address held for the agent's turn to end: the runtime's
 	// StaleAddress over a process whose moved address leaves it working, its role profile alone
 	// (runtime.Observation.AfterTurn), which reached the claim in a turn (judge). Its end runs the
@@ -6392,7 +6394,9 @@ func (m *Machine) resumeByID(ctx context.Context, token string, spec runtime.Spa
 // mark equal to the generation. A launch that follows a forget whose resume the runtime refused
 // for a pod that cannot show its Oh My Pi takes --resume-in-cwd (SessionLossResumeDirectoryUnknown)
 // carries runtime.SpawnSpec.InPlaceOfResume, so its Spawn keeps the plugin pair the builder gives
-// it for that cause (start).
+// it for that cause (start). A builder that sets InPlaceOfResume itself keeps it too: the daemon's
+// own never does, and a staging candidate's fault seam does for the launch whose pair it pins
+// (internal/stagefault).
 func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (runtime.SpawnSpec, error) {
 	building := m.claim
 	building.SessionLost = m.lostCause
@@ -6407,7 +6411,7 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	spec.Generation, spec.BootToken = m.claim.Generation, token
 	spec.ResumeSessionFile, spec.ResumeSessionID = "", ""
 	spec.ResumeSession, spec.ResumeByAgent = "", false
-	spec.InPlaceOfResume = m.lostCause == SessionLossResumeDirectoryUnknown
+	spec.InPlaceOfResume = spec.InPlaceOfResume || m.lostCause == SessionLossResumeDirectoryUnknown
 	m.tryOn(spec.RoleProfile(), runtime.Of(spec.Backend))
 	// The head this launch's process will work at, which a build at a later generation replaces.
 	// It reaches the store with the write that records the process the launch started (launchNow);

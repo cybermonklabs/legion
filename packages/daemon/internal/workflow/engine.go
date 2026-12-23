@@ -62,11 +62,15 @@ type Config struct {
 	Steps  []record.DesignStep
 	Linger time.Duration
 	// WorkerSilence is the deployment's `worker_silence_minutes` (config.Config.WorkerSilence):
-	// the bound the fire of an owner's backstop judges the owner silent against, as the periodic
-	// pass judges it with the bound its fact carries (ownerBackstopFired, ownerSilent). Zero, as
-	// in an engine built without it, judges every owner whose report explains no wait silent at
-	// the fire.
+	// how long the backstop of a released pod waits for its owner (ownerBackstopFired).
+	// Zero, as in an engine built without it, imposes no additional delay.
 	WorkerSilence time.Duration
+	// TaskPluginFloor is the daemon API contract a phase worker's task needs its session's plugin
+	// to have registered (record.SuperviseRequest.MinPluginContract, startRequest): the number of
+	// the contract entry that adds the Legion plugin's ask for its agent's task, since the daemon
+	// sends no task again because an agent is silent and only a plugin that asks recovers a task
+	// its agent missed. Zero, as in an engine a test builds without it, marks no task.
+	TaskPluginFloor int
 	// LaunchFailureLimit is the deployment's `launch_failure_limit` (config.Config.LaunchFailureLimit):
 	// the number of times the sessions of one run of a step may end, whenever each ended, before the
 	// workflow core owes that step's entry no more (the core's worker_lost). Zero takes the
@@ -559,10 +563,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.podBackstopDue(ctx, tx, fact)
 	case intake.VolumeNearFull:
 		return e.volumeNearFull(ctx, tx, fact)
-	case intake.WorkerSilent:
-		return e.workerSilent(ctx, tx, fact)
-	case intake.WorkerBackgroundStalled:
-		return e.workerBackgroundStalled(ctx, tx, fact)
+	case intake.OlderPluginTask:
+		return e.olderPluginTask(ctx, tx, fact)
 	case intake.ControllerTick:
 		// The turn's todo readings are judged before the status repair, whose sweep retires the
 		// identities of next changes' todo writes the record has passed.

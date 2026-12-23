@@ -54,6 +54,18 @@ type SuperviseRequest struct {
 	// (DisallowUnknownFields), so a rollback past this field needs no such row queued.
 	Claim claim.Token `json:"claim,omitempty"`
 	Task  string      `json:"task,omitempty"`
+	// MinPluginContract is the numbered daemon API contract the start's task needs its session's
+	// plugin to have registered (api.ContractNumber), or zero for work any plugin can take. Only a
+	// start with a task carries one, and only when it is nonzero, so a rollback past this field
+	// still decodes every row that names none (DisallowUnknownFields).
+	MinPluginContract int `json:"minPluginContract,omitempty"`
+	// OwnerStep is the run of the owner step whose text an architect's start carries, as an
+	// owner-step notice names its run (Notice.OwnerStep): the outbox finishes the start unsent once
+	// that run no longer stands open (internal/daemon's ownerStepRuns), as it finishes such a
+	// notice, so a start queued for one acceptance never reaches the architect after that
+	// acceptance ended and a later one of the same generation opened. Only an architect's start
+	// with a task carries one (workflow's olderPluginOwnerStep, the boot's step for an older plugin).
+	OwnerStep *NoticeStep `json:"ownerStep,omitempty"`
 	// WaitID fences a time-wake task against later declarations on its original run.
 	WaitID string `json:"waitId,omitempty"`
 	// PlanTask is the id of the plan task whose step a phase worker's start starts

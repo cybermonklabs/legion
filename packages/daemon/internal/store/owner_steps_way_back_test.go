@@ -65,15 +65,15 @@ func undoSharedReturnReports(t *testing.T, store *Store) {
 }
 
 // noticeKindsBeforeOwnerSteps is the list of the notice kinds an architect is told in the release
-// this rollback goes back to (its validNoticeKinds): every kind of this release's list but the
-// three it adds and provider-errors, which a later release added.
+// this rollback goes back to (its validNoticeKinds), copied from that release rather than
+// inferred from the current one.
 // superviseOpsBeforeOwnerSteps is that release's list of supervise ops, which has
 // no step_stop. Both are copies because that release's code is not in the tree, and so is its list
 // of the kinds for the controller alone (controllerKindsBeforeOwnerSteps): it names unslotted and
 // awaiting-person by their words, since that release reads both and this one no longer sends either.
 var (
 	noticeKindsBeforeOwnerSteps = []record.NoticeKind{
-		"phase-finished", "worker-died", "worker-stalled", "worker-silent", "worker-background-stalled", "held",
+		"phase-finished", "worker-died", "worker-stalled", obsoleteWorkerSilentNotice, "worker-background-stalled", "held",
 		"pr-blocked", "pr-merged", "pr-closed-unmerged", "pull-request-missing", "message-refused",
 		"design-approved", "design-changes-requested", "carried-gate-opened",
 		"child-closed", "child-status", "children-first", "child-release-stalled", "child-not-recorded",

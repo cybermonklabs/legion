@@ -204,6 +204,23 @@ var contractComparisonRows = []contractComparisonRow{
 		comparedIn("internal/supervise/table.go", "register", "r.PluginContract == m.deps.PluginContract"),
 		comparedIn("internal/supervise/table.go", "reregister", "r.PluginContract == m.deps.PluginContract"),
 	}},
+	// A task's plugin floor (record.SuperviseRequest.MinPluginContract) is a contract number
+	// carried with the work, kept nonnegative where it is written and read, and compared with the
+	// session's registered contract at delivery (supervise's gatePluginTask) and by the boot's raise
+	// of a held task's floor (RaisePluginFloor). Nothing refuses a registration by it.
+	{row: "Work that needs a plugin contract", compares: []comparisonSite{
+		comparedIn("internal/supervise/plugin.go", "Claim.NeedsPluginContract", "c.PluginContract < floor"),
+		comparedIn("internal/supervise/plugin.go", "Machine.pluginRefreshAvailable", "m.deps.PluginContract < floor"),
+		comparedIn("internal/supervise/plugin.go", "Machine.RaisePluginFloor", "p.MinPluginContract >= floor"),
+		comparedIn("internal/record/outbox_validate.go", "validateOutboxPayload", "value.MinPluginContract < 0", "value.MinPluginContract > 0"),
+		comparedIn("internal/store/claims.go", "pluginContractFloorColumn", "d.MinPluginContract == 0", "d.MinPluginContract < 0"),
+	}},
+	// The staging fault seam's plugin pin names the contract of the older plugin pair it installs
+	// (stagefault.PluginPin.Contract), which its parse keeps above zero. The seam links only into a
+	// build with the tag legion_stagefault.
+	{row: "The staging seam's plugin pin", compares: []comparisonSite{
+		comparedIn("internal/stagefault/stagefault.go", "Parse", "p.Contract <= 0"),
+	}},
 	// The secret's refusal says whether the request named a contract at all, which is its second
 	// comparison.
 	{row: "The controller", compares: []comparisonSite{

@@ -4961,6 +4961,21 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				payload = started
 			}
 		}
+		// A start that carries an owner step's text names that step's exact run
+		// (record.SuperviseRequest.OwnerStep), and is fenced on it as an owner-step notice is
+		// (ownerStepRuns): the phase fence above asks only whether some run of the claim stands at
+		// accepting, which a later acceptance of the same generation would answer.
+		if payload.OwnerStep != nil {
+			runs, err := r.ownerStepRuns(ctx, issue.Key, *payload.OwnerStep)
+			if err != nil {
+				return err
+			}
+			if !runs {
+				r.log.Info("outbox start of an owner step whose acceptance no longer runs; finished without acting", "row", row.ID, "issue", issue.Key,
+					"run", *payload.OwnerStep, "role", payload.Role)
+				return r.owedRowDropped(ctx, issue.Key, payload)
+			}
+		}
 		// A start carries the phase entry its task is of (record.SuperviseRequest.Entry), and its
 		// claim stands on the entry the start of its run raised (record.Run.Entry), the run the claim
 		// runs or last ran at the issue's generation (startEntry), and an architect on its phases
@@ -5384,7 +5399,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if payload.RetroWake {
 				generation, id = 0, supervise.RetroWakeTaskID(id)
 			}
-			task = &supervise.RequestDeliver{Claim: token, Task: news.task, Phase: payload.Phase, Generation: generation,
+			task = &supervise.RequestDeliver{Claim: token, Task: news.task, MinPluginContract: payload.MinPluginContract,
+				Phase: payload.Phase, Generation: generation,
 				Entry: payload.Entry, Role: payload.Role, ResendEntry: payload.ResendEntry, RoundNamed: news.roundNamed,
 				LookID:   payload.LookID,
 				RetroRun: supervise.RetroRun(payload.RetroRun), Agent: agent,
@@ -5392,6 +5408,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				StartAt: startAt}
 			if payload.CheckLook > 0 {
 				task.CheckLook = supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}
+			}
+			// The boot's start of an owner step keeps that step's exact run on the delivery it
+			// queues, so the send and the workflow's owner-step rule judge the held task by that
+			// run, not by the phase another acceptance of the generation also stands at.
+			if step := payload.OwnerStep; step != nil {
+				task.OwnerStep = &supervise.OwnerStepRun{Task: step.Task, Kind: step.Kind, Place: step.Place, Starts: step.Starts}
 			}
 			task.PhaseAssignment = payload.Phase != "" && !payload.News && payload.WakeKind == "" &&
 				payload.CheckLook == 0 && payload.RetroRun == 0 && !payload.RetroWake &&
@@ -5716,8 +5738,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// (record.SuperviseRequest.News) is no re-admission of either, and tells the architect its
 		// news and nothing else; nor is the wake of a closed tree's root architect for a finding of
 		// a retro after a close (RetroWake), whose tree runs no work to catch up on and whose task
-		// says what woke it.
-		if !payload.FirstMessage && !payload.News && !payload.RetroWake && supervise.SaidReady(state) && payload.Role == claim.RoleArchitect {
+		// says what woke it; nor is the boot's start of an older plugin's architect, which carries
+		// its acceptance's owner step (OwnerStep, workflow's olderPluginOwnerStep): its task is held
+		// for the relaunch onto a plugin that asks, whose ready runs the catch-up, and a catch-up
+		// here would tell the older plugin that owner step too.
+		if !payload.FirstMessage && !payload.News && !payload.RetroWake && payload.OwnerStep == nil &&
+			supervise.SaidReady(state) && payload.Role == claim.RoleArchitect {
 			if err := r.settleKept(ctx, row, payload, gave); err != nil {
 				return err
 			}

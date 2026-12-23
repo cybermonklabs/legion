@@ -20,83 +20,6 @@ import (
 // it is logged, and the notices it would have released still go on their schedule.
 const readyReleaseTimeout = 30 * time.Second
 
-// sweptFact is one fact a sweep of supervision read and the id it is applied under. It is held
-// here, beside the two that use it, because the sweep that mints them and applySweepFacts are
-// both this package's (silence.go's tellSilentPhaseWorkers).
-type sweptFact struct {
-	ID   string
-	Fact intake.Fact
-}
-
-// applySweepFacts applies each fact of one sweep of supervision that this daemon has not
-// applied already, and is the whole of what supervision is given of the workflow for that
-// (supervision.applySweepFacts), as enqueueOutbox above is the whole of what it is given of the
-// outbox. Every such fact is read off the supervisor's claims, so all of them are applied under
-// the source a claim's own terminal facts take (terminalSource); their ids share none of its
-// ids, and processed_events is keyed on the pair. Each fact is applied on its own, as every
-// fact applies, and the first error is returned once every other fact of the batch has had its
-// turn: one silence the store refused is no reason to leave the rest of the sweep unapplied.
-//
-// Which ids are applied already is read first, in one read-only transaction outside the fact lock
-// (intake.Applied), and that read is the point of taking the batch rather than one fact at a
-// time. A sweep runs every minute over every claim, and a claim that is silent and stays silent
-// mints the same id at every sweep for ever, since the id is the claim token and a last step
-// that does not move. Without this read the pass would open a transaction for each silent claim
-// every minute on the one advisory lock every fact of the daemon takes (intake.ApplyFact), each
-// one only to be told the fact was applied already.
-//
-// A failure of that read takes the whole sweep down with it, no fact of it applied, so it is
-// logged here in the register the failure of one apply below is logged in: its caller discards
-// the error (tellSilentPhaseWorkers) on the strength of every failure being logged where it
-// failed, and a sweep that vanished without a line would make that false.
-func (w *workflowRuntime) applySweepFacts(ctx context.Context, facts []sweptFact) error {
-	ids := make([]string, 0, len(facts))
-	for _, fact := range facts {
-		ids = append(ids, fact.ID)
-	}
-	applied, err := intake.Applied(ctx, w.pool, terminalSource, ids)
-	if err != nil {
-		w.log.Warn("the workflow could not read which facts of a sweep of supervision are applied already; none of the sweep is applied and it is read again at the next sweep",
-			"facts", len(facts), "error", err)
-		return err
-	}
-	var first error
-	for _, fact := range facts {
-		if applied[fact.ID] {
-			continue
-		}
-		if _, err := intake.ApplyFact(ctx, w.pool, terminalSource, fact.ID, fact.Fact, w.handlers...); err != nil {
-			w.log.Warn("the workflow could not apply a fact a sweep of supervision read; it is read again at the next sweep",
-				"id", fact.ID, "error", err)
-			if first == nil {
-				first = err
-			}
-		}
-	}
-	return first
-}
-
-// openRuns is, for each of issues that holds one, the run of a step that started and has not
-// ended whose start wrote the latest moment, read in one read-only transaction: what the silence
-// sweep keys an idle owner's fact on (supervision.openRuns, ownersSilent).
-func (w *workflowRuntime) openRuns(ctx context.Context, issues []string) (map[string]record.Run, error) {
-	open := make(map[string]record.Run, len(issues))
-	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		runs, err := w.records.OpenRuns(ctx, tx, issues)
-		if err != nil {
-			return err
-		}
-		for _, run := range runs {
-			issue := run.Ref.Issue()
-			if kept, ok := open[issue]; !ok || run.StartedAt.After(kept.StartedAt) {
-				open[issue] = run
-			}
-		}
-		return nil
-	})
-	return open, err
-}
-
 // messageMarked is workflow.Config.MessageMarked: the claim token's machine is told the mark a
 // listener's report left on it in the store, so that a wake of the claim waiting in the pacing's
 // second queue moves to the message queue (supervise.MessageMarked). It reaches the supervisor
@@ -233,9 +156,11 @@ func (w *workflowRuntime) claimReady(c supervise.Claim) {
 // taskConfirmed applies the fact that a role's agent took the work the daemon gave it
 // (supervise's Deps.TaskConfirmed): admission owes a pass on it, and that owed pass, within one
 // rest, decides whether a root whose architect owed that task now waits on a person (workflow's
-// ReconcileAwaiting), which otherwise waits for the next tick. The machine calls it inside its
-// own decision, so the fact is applied on a goroutine of its own, bounded by readyReleaseTimeout;
-// a failure is logged and not the daemon's end, since the tick decides the same thing again.
+// ReconcileAwaiting), which otherwise waits for the next tick. The machine calls it inside its own
+// decision, so it is applied on a goroutine of its own, bounded by readyReleaseTimeout; a failure
+// is logged and not the daemon's end, since the tick decides the same thing again. Whom a
+// confirmed owner-step task reached is no part of it: the confirmation's own write records that
+// (ownerToldStore).
 func (w *workflowRuntime) taskConfirmed(c supervise.Claim) {
 	if c.Issue == "" || c.Role == claim.RoleController {
 		return
@@ -258,6 +183,62 @@ func (w *workflowRuntime) taskConfirmed(c supervise.Claim) {
 			w.taskConfirmedApplied(c.Token, delivery, err)
 		}
 	}()
+}
+
+// ownerToldStore is the supervision's store with one write more: the write of a claim with a
+// confirmed delivery that carries an acceptance's owner step (supervise.Delivery.OwnerStep, the
+// boot's start for an architect on an older plugin) records, in that same transaction, whom that
+// step reached, by the one rule of told (ownerToldMark, with the claim's own session as the
+// recipient: the turn that took the task ran in it), as an owner-step notice's publish records it
+// (outbox's ownerStepTold). So no restart and no ready of the same session can come between the
+// confirmation and the mark: the owner's catch-up at a later ready of that session tells the step
+// no second time (workflow's toldThisSession). The mark binds to that exact run while it is open
+// (record.Store.MarkOwnerStepTold); a run that ended marks nothing. Every other write is the
+// store's own.
+type ownerToldStore struct {
+	supervise.Store
+	st      *store.Store
+	records record.Store
+}
+
+// recordingOwnerTold is st as the supervision writes it, with the owner-step receipt of a
+// confirmation written in the confirmation's own transaction (ownerToldStore).
+func recordingOwnerTold(st *store.Store, records record.Store) supervise.Store {
+	return ownerToldStore{Store: st, st: st, records: records}
+}
+
+func (s ownerToldStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) error {
+	if d.OwnerStep == nil || d.ConfirmedAt.IsZero() {
+		return s.Store.PutClaimAndDelivery(ctx, c, d)
+	}
+	return store.Transact(ctx, s.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := s.st.PutClaimAndDeliveryTx(ctx, tx, c, d); err != nil {
+			return err
+		}
+		return markOwnerToldTx(ctx, tx, s.records, c, d)
+	})
+}
+
+// markOwnerToldTx records, in tx, whom the owner step a confirmed delivery d of claim c carries
+// reached (supervise.Delivery.OwnerStep), by the one rule of told (ownerToldMark, with the claim's
+// own session as the recipient), on that exact run while it is open
+// (record.Store.MarkOwnerStepTold). A delivery that carries no owner step, or that no turn has
+// confirmed, records nothing, and so does a run that ended. Every write of a claim with such a
+// confirmed delivery calls it in that write's transaction: the supervision's (ownerToldStore) and
+// a pause's stop (projectPause.stopTx).
+func markOwnerToldTx(ctx context.Context, tx pgx.Tx, records record.Store, c supervise.Claim, d supervise.Delivery) error {
+	if d.OwnerStep == nil || d.ConfirmedAt.IsZero() {
+		return nil
+	}
+	mark, ok := ownerToldMark(c, c.Session)
+	if !ok {
+		return nil
+	}
+	run, found, err := records.RunOfNotice(ctx, tx, c.Issue, record.NoticeStep(*d.OwnerStep))
+	if err != nil || !found {
+		return err
+	}
+	return records.MarkOwnerStepTold(ctx, tx, run.Ref, mark)
 }
 
 // sessionLost applies the fact that a claim forgot its recorded session, for cause (supervise's

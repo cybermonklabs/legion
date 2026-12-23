@@ -231,26 +231,15 @@ type supervision struct {
 	// reportStore persists each report as it arrives (store.Store), so a restart renders the
 	// sessions it re-adopts without waiting for them to report again.
 	reportStore capabilityReportStore
-	// applySweepFacts applies the facts a sweep of supervision read, through the workflow's own
-	// handlers (workflowRuntime.applySweepFacts); nil in a deployment with no workflow, which
-	// records no issue a fact could be about. It is the whole of what the silence sweep needs of
-	// the workflow (tellSilentPhaseWorkers): the sweep filters on the live claims, and every
-	// decision about a silence is the handler's, inside the fact's own
-	// transaction (workflow.(*Engine).workerSilent). The facts of one sweep go in one call so the
-	// ids it minted can be read against what this daemon has applied in one query rather than one
-	// transaction each. The workflow sets it where it attaches, before supervision restores or
-	// launches any claim, as it sets the supervisor's durable-state callback there.
-	applySweepFacts func(ctx context.Context, facts []sweptFact) error
-	// openRuns reads, for each of issues, the latest run of a step that started and has not ended
-	// (workflowRuntime.openRuns), in one read-only transaction; nil in a deployment with no
-	// workflow. The silence sweep reads it for the issues of the architects it finds idle, so the
-	// fact it mints for such an owner is keyed on the run it is silent over (ownerSilentEventID):
-	// a run that starts later is a new fact, and a run that has not started mints none.
-	openRuns func(ctx context.Context, issues []string) (map[string]record.Run, error)
 	// finalKept settles this project's pending counts from stored final totals after a launch's
 	// final is kept (workflow.(*Engine).CountLateFinal). It runs under the fact lock; nil when no
 	// workflow exists. The workflow sets it before the stream pump starts.
 	finalKept func(ctx context.Context, tx pgx.Tx) error
+	// olderPluginTasks queues, for each claim the boot's older-plugin step finds holding no task,
+	// the task the Legion plugin's ask would answer it, with the plugin floor floor
+	// (workflowRuntime.olderPluginTasks, raisePluginFloors); nil in a deployment with no workflow.
+	// The workflow sets it before the stream pump starts.
+	olderPluginTasks func(ctx context.Context, claims []supervise.Claim, floor int)
 	// backstopMu guards backstopOwed: the owner notices of turns the stall backstop ended that
 	// the store has refused, by claim, waiting for the next sweep to write them
 	// (stallBackstopped, tellStallsOwed). A mutex, because the machine's own goroutine records
@@ -396,11 +385,16 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	// The launch's one resolution of a claim's role (resolveClaimRole), the stall backstop and a
 	// role's harness (roleBackends) read the plan through planRole alike.
 	backends := roleBackends(cfg.BackendFor, planRole)
+	// A staging candidate build passes the claims' connections and launches through its fault seam
+	// (stagefault_on.go); every other build hands them on unchanged.
+	conns, specs := stagedSupervision(listener,
+		launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
+		sup, log)
 	sup.deps = supervise.Deps{
 		Runtime:                 rt,
-		Conns:                   listener,
-		Store:                   pruning(gateLaunch(tokens.Recording(st), p.release, p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
-		Specs:                   launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
+		Conns:                   conns,
+		Store:                   pruning(gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
+		Specs:                   specs,
 		RoleCommits:             roleCommits(cfg.Deployment(), planRole),
 		ReviewHead:              p.reviewHead,
 		FirstMessageKeepEnds:    p.firstMessageKeepEnds,
@@ -733,6 +727,10 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		s.reconcileOrphans(pg.Worker(s.supervisor.ctx, pg.ClassSupervise))
 	}()
 	s.endPluginRounds(s.claims)
+	// A session on a plugin below the task floor is given its recorded task with the floor before
+	// any relaunch, so the relaunch that moves it onto a plugin that asks brings that task with it
+	// (raisePluginFloors), the pass bounded as a whole by the boot's budget.
+	s.raisePluginFloors(s.claims, programbound.Of(&bootTimeout))
 	// A claim whose record says its end is decided is relaunched for that end in the boot's pass
 	// over the unfinished launches, in their order (relaunchUnfinished), and that launch is on this
 	// daemon's contract; a stale-plugin relaunch posted to it first would raise its launch outside
