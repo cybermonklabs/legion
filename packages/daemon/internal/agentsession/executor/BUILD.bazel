@@ -1,5 +1,5 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENTIAL_ENV", "CREDENTIAL_IMAGES")  # keep
 
 go_library(
@@ -30,6 +30,20 @@ TOOLWRAP = "//packages/daemon/cmd/legion-toolwrap"
 TOOLWRAP_ENV = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath %s)" % TOOLWRAP}
 
 # keep
+BURST_TEST = "TestA64MiBBurstReachesTheLogExactlyInBoundedMemory"
+
+# keep
+RECOVERY_TESTS = [
+    "TestACallWhoseResultIsInTheLogLeavesNoRecord",
+    "TestADroppedStartingRecordDoesNotLoseTheExecutor",
+    "TestAnExecutorRemovesOutputItHasNoRecordOf",
+    "TestAnExecutorStopsWhenItsRecordDirIsLost",
+    "TestNoStopAfterRecordLoss",
+    "TestReconcileFromRecords",
+    "TestRemoveRetiredWaitsForItsTools",
+]
+
+# keep
 filegroup(
     name = "executor_credential_guest",
     testonly = True,
@@ -39,7 +53,7 @@ filegroup(
 # keep
 go_test(
     name = "executor_test",
-    size = "medium",
+    size = "small",
     srcs = ["//packages/daemon/internal/agentsession/credentialtest:slice_a_test.go"],
     args = [
         "-test.run",
@@ -49,7 +63,7 @@ go_test(
         ":executor_credential_guest",
         TOOLWRAP,
     ],
-    deadline = 240,
+    deadline = 60,
     embed = ["//packages/daemon/internal/agentsession/credentialtest"],
     env = TOOLWRAP_ENV | CREDENTIAL_ENV | {
         "LEGION_TEST_CREDENTIAL_GUEST": "$(rlocationpath :executor_credential_guest)",
@@ -63,7 +77,7 @@ go_test(
 # keep
 go_test(
     name = "executor_core_test",
-    size = "medium",
+    size = "small",
     srcs = [
         "directory_test.go",
         "executor_test.go",
@@ -73,14 +87,18 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(["TestToolIdentity"]),
+        anchored([
+            "TestToolIdentity",
+            BURST_TEST,
+        ] + RECOVERY_TESTS),
     ],
     # The tools of every test run under the legion-toolwrap binary the executor starts.
     data = [TOOLWRAP],  # keep
+    deadline = 60,
     embed = [":executor"],
     env = TOOLWRAP_ENV,  # keep
     services = ["postgres"],
-    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
+    shared_inner = True,
     deps = [
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/sessionlog",
@@ -93,6 +111,35 @@ go_test(
         "@com_github_google_uuid//:uuid",
         "@org_golang_x_sys//unix",
     ],
+)
+
+# The heap measurement already runs serially. Give its 64 MiB write its own
+# deadline so it does not spend the context budget of the remaining tests.
+# keep
+go_test_part(
+    name = "executor_output_test",
+    size = "small",
+    of = "executor_core_test",
+    args = [
+        "-test.run",
+        anchored([BURST_TEST]),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "executor_recovery_test",
+    size = "small",
+    of = "executor_core_test",
+    args = [
+        "-test.run",
+        anchored(RECOVERY_TESTS),
+    ],
+    deadline = 60,
+    shared = True,
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
 )
 
 # TestSimulation's control start-without-fenced-write (internal/agentsession/sim/controls), applied

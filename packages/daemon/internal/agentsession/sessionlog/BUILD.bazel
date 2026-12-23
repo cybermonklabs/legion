@@ -1,5 +1,5 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "sessionlog",
@@ -28,18 +28,26 @@ go_library(
     ],
 )
 
+# keep
+CHECKPOINT_TEST = "TestLoadReadsTheNewestCheckpointAndTheTailOnly"
+
 go_test(
     name = "sessionlog_test",
-    size = "medium",  # keep
+    size = "small",  # keep
     srcs = [
         "actors_test.go",
         "contract_test.go",
         "log_test.go",
     ],
-    deadline = 180,  # keep
+    args = [
+        "-test.skip",
+        anchored([CHECKPOINT_TEST]),
+    ],  # keep
+    deadline = 60,  # keep
     embed = [":sessionlog"],
     # Its tests use a Postgres server of the target's own (services) and reach no server a job runs.
     services = ["postgres"],
+    shared_inner = True,  # keep
     tags = ["x86_64"],  # keep
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
     deps = [
@@ -55,6 +63,21 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
+)
+
+# The large checkpoint fixture writes more than 200 MiB before measuring the read.
+# Keep that setup out of the context budget of the other log tests.
+# keep
+go_test_part(
+    name = "sessionlog_checkpoint_test",
+    size = "small",
+    of = "sessionlog_test",
+    args = [
+        "-test.run",
+        anchored([CHECKPOINT_TEST]),
+    ],
+    deadline = 60,
+    shared = True,
 )
 
 # TestSimulation's control fence-without-epoch (internal/agentsession/sim/controls), applied to a
