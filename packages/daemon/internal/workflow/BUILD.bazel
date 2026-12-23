@@ -9,6 +9,7 @@ go_library(
         "adopt.go",
         "architect_start.go",
         "architect_sweep.go",
+        "architect_wait.go",
         "ask_mirror.go",
         "attestation.go",
         "attestation_gate.go",

@@ -1055,7 +1055,10 @@ If Dispatch reopened a closed parent because a descendant was open, the daemon r
 and Verification checks before writing `done` again. It does not restart the parent's tasks or
 require a new production check of the work that already closed. A production check that waits on
 the merge of a parent branch can open once both that merge and the repaired close have happened.
-The controller's periodic report lists idle parents that have waited at least 24 hours for an open descendant.
+The architect of a parent with no running work owns its wait for an open descendant.
+The project controller's periodic report does not include that wait.
+An architect can declare a timed wait on its own issue without an open phase step.
+The wait ends when its time comes, or earlier if the architect receives new work or news.
 A read of the checks that fails is made again 1 s later, then twice as long after each failure, up to an hour.
 A recorded result, a new version or an approval of the Verification document, or another event that changes what the close waits for makes it at once, and so does Legion's hourly tick.
 When a read of the project's checks answers, each read that began failing since the previous answer is made at once, and such a read that was in flight then and fails is made again on the short backoff, within 64 s.

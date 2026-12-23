@@ -42,7 +42,6 @@ You are the controller of one Legion project, its one resident session and its p
    - **A long wait in a slot** that higher work needs: move that tree to the backlog. A wait that only another change's deploy needs, where the same deployment workflows apply both, is no wait: that tree works on, as `skill://using-dispatch`, "Keep waits visible", says.
    - **P0 work that does not move:** ask the person whether it stays P0, or whether the P0 bound changes.
    - **Trees that overlap** with no agreed order, or **fractured work** spread across trees: put their architects on one Dispatch thread. Give the facts, and leave the decision to them.
-   - **A parent whose status disagrees with its children:** read the parents in the `tick` report that have no running work of their own and have waited at least 24 hours for an open descendant. Read the child tree in Dispatch, name the parent and what holds it in the daily view, and either have an agent act on that child or ask a person in Dispatch. Do not clear the wait by writing the parent's status.
    - **A held issue** is no fault to restart: name what holds it and what ends the hold.
 5. **REQUIRED: act on each notice that needs you.**
    - On a `parked-decision`, read its `ref` and the root's state. A labelled root in `backlog` or `icebox` at phase `done` can move to `todo` with `set_status` in either case:

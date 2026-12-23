@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -357,6 +358,134 @@ func TestAWaitTimeWithoutIdleReleaseQueuesTheWorkersOriginalBranchAndText(t *tes
 	}
 	if branch != run.Branch || text == "" || !strings.Contains(text, wait.WaitingOn) {
 		t.Fatalf("time wake lost its branch or wait text: branch %q, task %q, run %+v", branch, text, run)
+	}
+}
+
+func TestAnArchitectWithoutAnOpenStepCanDeclareAChildWait(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	h, engine, _ := newWorkflowHarness(t, workflow.Config{
+		Project: testProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps(),
+		Clock: func() time.Time { return now },
+	})
+	const parent, waitingOn = "LEGION-208", "the child LEGION-209 to close"
+	seedIssueAt(t, h, parent, phase.Verifying)
+	architect := newLiveClaim(t, h, parent, claim.RoleArchitect)
+	wakeAt := now.Add(24 * time.Hour)
+	response := h.request(http.MethodPost, "/legion/v1/claims/wait", WaitRequest{
+		ClaimToken: architect.token, SessionID: architect.session, Secret: architect.secret,
+		WaitingOn: waitingOn, WakeAt: wakeAt.Format(time.RFC3339),
+	}, nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("architect declaring its own child wait without an open step: got %d %s, want 200", response.Code, response.Body)
+	}
+	var answer WaitResponse
+	decodeInto(t, response, &answer)
+	wait := answer.Wait
+	if wait == nil || wait.ID == "" || wait.Issue != parent || wait.Claim != architect.token ||
+		wait.WaitingOn != waitingOn || !wait.WakeAt.Equal(wakeAt) || wait.Task != "" {
+		t.Fatalf("architect wait = %+v; want claim %s and no task, waiting on %q until %s", wait, architect.token, waitingOn, wakeAt)
+	}
+	var timers int
+	var due *time.Time
+	if err := h.store.Pool().QueryRow(t.Context(), `select count(*), min(next_at) from outbox where kind = 'wait_due' and payload->>'id' = $1`, wait.ID).
+		Scan(&timers, &due); err != nil || timers != 1 || due == nil || !due.Equal(wakeAt) {
+		t.Fatalf("child wait has %d timers due at %v, want one due at %s: %v", timers, due, wakeAt, err)
+	}
+	if before := architect.owed(t).Wait; before == nil || before.ID != wait.ID {
+		t.Fatalf("architect's owed read did not return its standing declaration: %+v", before)
+	}
+	now = wakeAt
+	if _, err := intake.ApplyFact(t.Context(), h.store.Pool(), "test", "architect-child-wait-due",
+		intake.WaitDue{Issue: parent, ID: wait.ID}, engine); err != nil {
+		t.Fatal(err)
+	}
+	var role, task string
+	if err := h.store.Pool().QueryRow(t.Context(), `select payload->>'role', payload->>'task'
+		from outbox where issue = $1 and kind = 'supervise' and payload->>'waitId' = $2 and payload->>'op' = 'start'`, parent, wait.ID).
+		Scan(&role, &task); err != nil || role != string(claim.RoleArchitect) || !strings.Contains(task, waitingOn) {
+		t.Fatalf("child wait's wake = role %q task %q; want the parent architect told about %q: %v", role, task, waitingOn, err)
+	}
+	if after := architect.owed(t).Wait; after != nil {
+		t.Fatalf("the wait remains standing after its deadline: %+v", after)
+	}
+}
+
+func TestAnArchitectWithoutAnOpenStepCanDeclareAPostMergeCheckWait(t *testing.T) {
+	h, handlers, _ := statusHarness(t)
+	setIssueColumns(t, h, statusChild, "phase = 'done', status = 'done', dispatch_status = 'done'")
+	merger := newLiveClaim(t, h, statusRoot, claim.RoleMerger)
+	mergedWithItsMergerAtWork(t, h, handlers, merger.token)
+
+	const checkID = "c-after"
+	const verification = "7ccac8ab-42f8-489a-94ea-acc98bf69652"
+	block := dispatch.DocumentBlock{ID: checkID, Type: record.CheckBlockType}
+	read := record.CheckReadAnswer{
+		Results: dispatch.IssueResults{Issue: statusRoot, VerificationArtifactID: verification, Checks: []dispatch.CheckBlock{{
+			BlockID: checkID, When: dispatch.CheckAfterMerge, ArtifactID: verification,
+			ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: strings.Repeat("c", 40)}},
+			PassStands:   dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult},
+		}}},
+		Approval: &record.CheckApproval{Version: 1, Approved: []dispatch.DocumentBlock{block}, Current: []dispatch.DocumentBlock{block}},
+	}
+	if _, err := intake.ApplyFact(t.Context(), h.store.Pool(), "test", "counted-architect-check-wait",
+		intake.CloseChecksRead{Issue: statusRoot, Generation: 1, ReadAt: time.Now().UTC(), Answer: &read, VerificationArtifactID: verification}, handlers...); err != nil {
+		t.Fatal(err)
+	}
+	stored := storedWaitOn(t, h, statusRoot)
+	if len(stored.Checks) != 1 || stored.Checks[0].ID != checkID ||
+		stored.Checks[0].Answer != dispatch.PassStandsNo || stored.Checks[0].Reason != dispatch.PassStandsReasonNoResult {
+		t.Fatalf("post-merge fixture waits on %+v, want the agreed %s with no result", stored.Checks, checkID)
+	}
+	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
+	waking := time.Now().UTC().Truncate(time.Second).Add(24 * time.Hour)
+	response := h.request(http.MethodPost, "/legion/v1/claims/wait", WaitRequest{
+		ClaimToken: architect.token, SessionID: architect.session, Secret: architect.secret,
+		WaitingOn: "the agreed check " + checkID + " to pass", WakeAt: waking.Format(time.RFC3339),
+	}, nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("architect declaring its own post-merge check wait without an open step: got %d %s, want 200", response.Code, response.Body)
+	}
+	var answer WaitResponse
+	decodeInto(t, response, &answer)
+	if w := answer.Wait; w == nil || w.ID == "" || w.Issue != statusRoot || w.Task != "" || !w.WakeAt.Equal(waking) {
+		t.Fatalf("post-merge check wait = %+v; want a declaration on %s without a task until %s", w, statusRoot, waking)
+	}
+}
+
+func TestArchitectWaitNewsAndExpiryDoNotTouchAReplacementDeclaration(t *testing.T) {
+	h, engine, _ := newEntryHarness(t)
+	const parent = "LEGION-208"
+	seedIssueAt(t, h, parent, phase.Verifying)
+	architect := newLiveClaim(t, h, parent, claim.RoleArchitect)
+	first := declareWorkerWait(t, architect, "the child")
+	second := declareWorkerWait(t, architect, "the check outcome")
+	news := func(waitID string) bool {
+		response := h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
+			ClaimToken: architect.token, SessionID: architect.session, Secret: architect.secret, WaitID: waitID,
+		}, nil)
+		if response.Code != http.StatusOK {
+			t.Fatalf("wait news status = %d: %s", response.Code, response.Body)
+		}
+		var answer WaitNewsResponse
+		decodeInto(t, response, &answer)
+		return answer.Ended
+	}
+	if news(first.ID) {
+		t.Fatal("news for the replaced architect wait ended a declaration")
+	}
+	if _, err := intake.ApplyFact(t.Context(), h.store.Pool(), "test", "old-architect-wait-due",
+		intake.WaitDue{Issue: parent, ID: first.ID}, engine); err != nil {
+		t.Fatal(err)
+	}
+	if current := architect.owed(t).Wait; current == nil || current.ID != second.ID {
+		t.Fatalf("after the old news and timer, the architect's wait = %+v, want %s", current, second.ID)
+	}
+	if !news(second.ID) {
+		t.Fatal("news for the current architect wait did not end it")
+	}
+	if got := architect.owed(t).Wait; got != nil {
+		t.Fatalf("the architect still owes its declaration after receiving news: %+v", got)
 	}
 }
 

@@ -114,6 +114,48 @@ func TestParentWithoutOwnOpenTasksWritesNoStatusUntilLastChildAndChecksPass(t *t
 	assertParentWireWrites(r, writes, baseline, []string{"testing", "done"})
 }
 
+func TestAParentArchitectsDeclaredChildWaitWakesItAtTheDeadline(t *testing.T) {
+	t.Parallel()
+	clock := &replayClock{}
+	r, _ := newParentStatusRig(t, make(chan time.Time), clock)
+	parent := r.key
+	child := fileParentStatusChild(r, parent, "The open child", "backlog")
+	r.walkToMerging(doneByChecksPull, stepRecordsHead)
+	merged := r.mergeOf(parent, doneByChecksPull, doneByChecksMergeCommit)
+	r.awaitCloseRead(parent, "the merge with an open child", merged, parentSubtree(child, 0, 1))
+	architect := r.worker(claim.RoleArchitect)
+	prepared := clock.Now().UTC().Truncate(time.Second)
+	due := prepared.Add(24 * time.Hour)
+	waitingOn := "the child " + child + " to close"
+	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/wait", api.WaitRequest{
+		ClaimToken: architect.token, SessionID: architect.session, Secret: architect.secret,
+		WaitingOn: waitingOn, WakeAt: due.Format(time.RFC3339),
+	}, false)
+	if status != http.StatusOK {
+		t.Fatalf("the parent architect's declaration returned %d %s, want 200", status, body)
+	}
+	var declared api.WaitResponse
+	if err := json.Unmarshal(body, &declared); err != nil || declared.Wait == nil || declared.Wait.ID == "" {
+		t.Fatalf("the parent architect's declared wait = %+v, decode error %v", declared.Wait, err)
+	}
+	id := declared.Wait.ID
+	architect.endTurn()
+	clock.set(due.Add(-time.Second))
+	if sentTimeTask(architect, id) {
+		t.Fatal("the parent architect received its wait-time task before its deadline")
+	}
+	clock.set(due)
+	updated, err := r.st.Pool().Exec(t.Context(), `update outbox set next_at = now()
+		where issue = $1 and kind = 'wait_due' and payload->>'id' = $2 and next_at = $3`, parent, id, due)
+	if err != nil || updated.RowsAffected() != 1 {
+		t.Fatalf("bring the single architect timer due: rows %d, err %v", updated.RowsAffected(), err)
+	}
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the parent architect to receive its wait-time task", func() bool {
+		r.bringParentWaitEffectsDue(clock)
+		return sentTimeTask(architect, id)
+	})
+}
+
 func TestARepairedParentAtPhaseDoneIsWrittenDoneOnceItsLastChildCloses(t *testing.T) {
 	t.Parallel()
 	r, writes := newParentStatusRig(t, make(chan time.Time), &replayClock{})
@@ -424,8 +466,8 @@ func (r *doneByChecksRig) assertParentWaitTicks(ticks chan<- time.Time, clock *r
 			return len(r.controllerNotices("tick")) > count
 		})
 		report := r.controllerNotices("tick")[count].Payload
-		if showsParent := strings.Contains(report, r.key+" has waited for an open descendant since "); showsParent != (hours >= 24) {
-			t.Fatalf("at %d hours, the controller report names the waiting parent = %t: %s", hours, showsParent, report)
+		if strings.Contains(report, r.key+" has waited for an open descendant since ") {
+			t.Fatalf("at %d hours, the controller tick carries %s's descendant wait; want no parent-wait report: %s", hours, r.key, report)
 		}
 		if len(r.notices.acceptedOn(topic)) != notices || len(r.notices.refusedOn(topic)) != refused || parentLaunches() != launches {
 			t.Fatalf("at %d hours, a tick sent a notice or started work while the parent waited", hours)

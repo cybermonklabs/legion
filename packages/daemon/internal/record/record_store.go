@@ -30,9 +30,6 @@ type Store interface {
 	// PublicationIssues is every issue of project that Dispatch does not show as done, with each
 	// done root an unfinished issue of its tree still names, by key.
 	PublicationIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
-	// ParentWaits reads when each in-workflow parent in verifying or reopened from done
-	// began waiting on a descendant, by key.
-	ParentWaits(ctx context.Context, tx pgx.Tx, project string) ([]ParentWait, error)
 	// IssuesOf is the record of each of keys that is an issue of project, by key, leaving out a key
 	// with no record; no keys read nothing.
 	IssuesOf(ctx context.Context, tx pgx.Tx, project string, keys []string) ([]Issue, error)
@@ -1076,6 +1073,10 @@ type Store interface {
 	// id: a news report reads its wait by both, so it never reads another claim's.
 	RunOfClaimWait(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, id string) (Run, bool, error)
 	WaitingRuns(ctx context.Context, tx pgx.Tx, project string) ([]Run, error)
+	PutArchitectWait(ctx context.Context, tx pgx.Tx, wait ArchitectWait) (bool, error)
+	ArchitectWaitOfClaim(ctx context.Context, tx pgx.Tx, token claim.Token) (ArchitectWait, bool, error)
+	ArchitectWaitOfID(ctx context.Context, tx pgx.Tx, issue, id string) (ArchitectWait, bool, error)
+	EndArchitectWait(ctx context.Context, tx pgx.Tx, wait ArchitectWait, cause, by string, at time.Time) (bool, error)
 	// RunOfNotice resolves the wire notice at the issue's current generation.
 	RunOfNotice(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (Run, bool, error)
 	// LatestRun is the latest run of place on issue, whatever its mark, and true; false where the

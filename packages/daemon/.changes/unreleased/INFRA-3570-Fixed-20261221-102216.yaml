@@ -12,5 +12,5 @@ body: |-
   A pull request merge queues a fresh read of the issue's checks and descendants without changing
   its board status. Legion opens no production check while a descendant remains open, including one in
   backlog or icebox. A child moved away from a waiting parent asks for that parent's read at once.
-  The controller's periodic report lists idle parents that have waited for a descendant for at
-  least 24 hours.
+  The parent issue's architect owns that wait. The project controller's periodic report does
+  not include it.

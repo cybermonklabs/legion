@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// WaitRequest declares a wait for the authenticated session's current stored run.
+// WaitRequest declares a wait for the authenticated session's own work.
 type WaitRequest struct {
 	ClaimToken claim.Token `json:"claimToken"`
 	SessionID  string      `json:"sessionId"`
@@ -31,8 +31,8 @@ type WaitView struct {
 	ID            string      `json:"id"`
 	Issue         string      `json:"issue"`
 	Generation    uint64      `json:"generation"`
-	Task          string      `json:"task"`
-	Kind          string      `json:"kind"`
+	Task          string      `json:"task,omitempty"`
+	Kind          string      `json:"kind,omitempty"`
 	Position      int         `json:"position"`
 	Attempt       int64       `json:"attempt"`
 	Claim         claim.Token `json:"claim"`
@@ -51,6 +51,12 @@ func WaitViewOf(run record.Run) *WaitView {
 	wait := run.Wait
 	return &WaitView{ID: wait.ID, Issue: run.Ref.Issue(), Generation: run.Ref.Generation(),
 		Task: run.Ref.Task().String(), Kind: run.Ref.Kind(), Position: run.Ref.Position(), Attempt: run.Ref.Starts(), Claim: run.Claim,
+		WaitingOn: wait.WaitingOn, WakeAt: wait.WakeAt.UTC(), DeclaredAt: wait.DeclaredAt.UTC(),
+		TakenEntry: wait.TakenEntry, TakenDelivery: wait.TakenDelivery}
+}
+
+func architectWaitView(wait record.ArchitectWait) *WaitView {
+	return &WaitView{ID: wait.ID, Issue: wait.Issue, Generation: wait.Generation, Claim: wait.Claim,
 		WaitingOn: wait.WaitingOn, WakeAt: wait.WakeAt.UTC(), DeclaredAt: wait.DeclaredAt.UTC(),
 		TakenEntry: wait.TakenEntry, TakenDelivery: wait.TakenDelivery}
 }
@@ -74,28 +80,33 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var run record.Run
-	var found bool
-	err = store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		run, found, err = s.records.RunOfClaim(ctx, tx, held.Issue, held.ServingRun(), held.Token)
-		return err
-	})
-	if err != nil {
-		s.logRequestFailure(r, err, "api: a wait request failed", "route", r.URL.Path, "claim", held.Token, "code", "WAIT_READ_FAILED")
-		s.writeFailure(w, r, http.StatusInternalServerError, "WAIT_READ_FAILED", "could not read the claim's stored run")
-		return
+	fact := intake.WaitDeclared{Claim: held.Token, Session: held.Session, ID: uuid.NewString(),
+		WaitingOn: strings.TrimSpace(req.WaitingOn), WakeAt: wakeAt.UTC().Truncate(time.Microsecond),
+		At: s.now().UTC().Truncate(time.Microsecond)}
+	if held.Role == claim.RoleArchitect {
+		fact.ArchitectIssue = held.Issue
+		fact.TakenEntry, fact.TakenDelivery = takenWaitWork(held, claim.RoleArchitect)
+	} else {
+		var run record.Run
+		var found bool
+		err = store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			run, found, err = s.records.RunOfClaim(ctx, tx, held.Issue, held.ServingRun(), held.Token)
+			return err
+		})
+		if err != nil {
+			s.logRequestFailure(r, err, "api: a wait request failed", "route", r.URL.Path, "claim", held.Token, "code", "WAIT_READ_FAILED")
+			s.writeFailure(w, r, http.StatusInternalServerError, "WAIT_READ_FAILED", "could not read the claim's stored run")
+			return
+		}
+		if !found {
+			s.refuseWait(w, r, held.Token, http.StatusConflict, "WAIT_NOT_OPEN_PHASE", "this claim works no stored phase run; nothing was recorded")
+			return
+		}
+		fact.Run = run.Ref
+		fact.TakenEntry, fact.TakenDelivery = takenWaitWork(held, run.Role)
 	}
-	if !found {
-		s.refuseWait(w, r, held.Token, http.StatusConflict, "WAIT_NOT_OPEN_PHASE", "this claim works no stored phase run; nothing was recorded")
-		return
-	}
-	entry, delivery := takenWaitWork(held, run.Role)
-	id := uuid.NewString()
-	result, err := s.apply(r.Context(), "api", "wait-declared:"+id, intake.WaitDeclared{Run: run.Ref,
-		Claim: held.Token, Session: held.Session, ID: id, WaitingOn: strings.TrimSpace(req.WaitingOn),
-		WakeAt: wakeAt.UTC().Truncate(time.Microsecond), At: s.now().UTC().Truncate(time.Microsecond),
-		TakenEntry: entry, TakenDelivery: delivery})
+	result, err := s.apply(r.Context(), "api", "wait-declared:"+fact.ID, fact)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: a wait request failed", "route", r.URL.Path, "claim", held.Token, "code", "FACT_APPLY_FAILED")
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply the wait")
@@ -103,6 +114,10 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 	}
 	if result.Refusal != nil {
 		s.writeFailure(w, r, result.Refusal.Status, result.Refusal.Code, result.Refusal.Message)
+		return
+	}
+	if result.ArchitectWait != nil {
+		s.writeAnswer(w, r, AnswerWait, http.StatusOK, WaitResponse{Wait: architectWaitView(*result.ArchitectWait)})
 		return
 	}
 	if result.Wait == nil {

@@ -67,6 +67,12 @@ You work in two modes, and your part for a root or a child names the event that 
 - **Work that stops converging.** Diagnose before you act. When the same work comes back, and when one round runs for hours, start a fresh subagent as your debugging partner. Give it `skill://legion-stalled-work` and the issue's record: each round's findings, the plan, the handoffs and the pull request's state. Weigh its advice against the evidence, choose the remedy and act on it. Record on the issue the rounds that you read and your choice. When a step keeps failing, ask the controller with `escalate` to start that step's agent again in a new session (its `fresh_session`, as `legion claims retry --fresh-session` does for an operator).
 - **After the third round,** as "Three rounds, then a step back" in "In an issue's pod" says, give the planner, the tester and the reviewer your diagnosis; on a task with no planner step, write the new plan with them. Decide a defect found after the implementer's handoff, for example by moving the work back, which counts no round.
 - **A merge does not close an issue.** Its checks close it, with its production check where the project opens one. They close it once no reported defect, next change or issue beneath it holds the close. A parent is accepted at its own head once each issue beneath it left the workflow or waits in `verifying`. The merger merges: ask no person to merge.
+- **Your issue's waits.** When you have nothing else ready, declare the wait on your own issue with `legion`'s `declare_wait`. Use the time when the wait reaches its limit for `wake_at`.
+  - Your issue's work merged and an agreed check has no pass: 24 hours. Name the check in `waiting_on`.
+  - Your issue has no ready or running task and a descendant is open: 24 hours. Name what holds the close. Do not write the parent's status to clear the wait.
+  - An entry in the merge queue has not moved: 3 hours. A review round waits for GitHub's merge state: 30 minutes. Name the pull request.
+  - A notice asked for work that has not happened: use the deadline for that work. If no deadline was set, choose when to read it again, within 24 hours. Name the work and the notice.
+  When a wait ends, read the state. If it still holds at its limit, act on what holds it or ask a person in Dispatch. Do not give the wait to the project controller.
 
 ## Workflow
 

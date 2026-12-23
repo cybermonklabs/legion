@@ -3382,14 +3382,15 @@ type Handler interface {
 // issue's applied sequence (settleObserved), that sequence; 0 for every other fact. Such an event
 // reached the handlers with the same mark (DispatchIssue.OutdatedBy); such a view reached none.
 type Result struct {
-	Refusal    *Refusal
-	Duplicate  bool
-	Unspent    bool
-	Defect     *DefectAnswer
-	Wait       *record.Run
-	WaitEnded  bool
-	Started    []claim.Role
-	OutdatedBy int64
+	Refusal       *Refusal
+	Duplicate     bool
+	Unspent       bool
+	Defect        *DefectAnswer
+	Wait          *record.Run
+	ArchitectWait *record.ArchitectWait
+	WaitEnded     bool
+	Started       []claim.Role
+	OutdatedBy    int64
 }
 
 // Refusal is a committed API response or JetStream log record, never a transaction failure.
@@ -4161,6 +4162,9 @@ func ApplyHandlers(ctx context.Context, tx pgx.Tx, fact Fact, handlers []Handler
 		}
 		if result.Wait == nil {
 			result.Wait = applied.Wait
+		}
+		if result.ArchitectWait == nil {
+			result.ArchitectWait = applied.ArchitectWait
 		}
 		result.WaitEnded = result.WaitEnded || applied.WaitEnded
 		if len(result.Started) == 0 {

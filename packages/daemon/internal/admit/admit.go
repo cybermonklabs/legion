@@ -582,13 +582,9 @@ func (a *Admission) tickWake(ctx context.Context, tx pgx.Tx, final func() (*pass
 		reading := *read.slots
 		pg.OnCommit(ctx, func() { a.log.Info("admission: slots reading", "slots", reading) })
 	}
-	report, err := a.parentWaitReport(ctx, tx)
-	if err != nil {
-		return err
-	}
 	_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.TickNotice, Held: read.held,
 		Blocked: read.blocked, Silent: read.silent, StalledMerges: read.stalledMerges,
-		Slots: read.slots, Reason: report}, a.project, a.now())
+		Slots: read.slots}, a.project, a.now())
 	return err
 }
 

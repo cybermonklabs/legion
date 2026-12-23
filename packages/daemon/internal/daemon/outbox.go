@@ -5141,7 +5141,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 		if payload.WaitID != "" {
-			current, err := r.waitTimeCurrent(ctx, issue.Key, token, payload.WaitID)
+			current, err := r.waitTimeCurrent(ctx, issue.Key, token, payload.Role, payload.WaitID)
 			if err != nil {
 				return err
 			}

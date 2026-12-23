@@ -67,40 +67,6 @@ func (s *Postgres) PublicationIssues(ctx context.Context, tx pgx.Tx, project str
 	return issues, nil
 }
 
-// ParentWait is when an issue began waiting for an open descendant.
-type ParentWait struct {
-	Issue string
-	Since time.Time
-}
-
-func (s *Postgres) ParentWaits(ctx context.Context, tx pgx.Tx, project string) ([]ParentWait, error) {
-	// Neither phase can have running steps (RunningOf). A repaired parent can still be
-	// in phase done with status in_progress, outside the issues_live index.
-	// Dispatch can still show a rejected park or close while its set-back waits to run.
-	rows, err := tx.Query(ctx, `select key, close_wait->'childWaitSince' from issues
-		where project = $1 and status <> all($2::text[])
-			and (phase = $3 or (phase = $4 and close_wait->'reopenedParent' = 'true'::jsonb))
-			and close_wait->>'childWaitSince' is not null
-		order by key`, project, OutOfWorkflowStatuses, string(phase.Verifying), string(phase.Done))
-	if err != nil {
-		return nil, fmt.Errorf("list the parent waits of project %s: %w", project, err)
-	}
-	defer rows.Close()
-
-	var waits []ParentWait
-	for rows.Next() {
-		var wait ParentWait
-		if err := rows.Scan(&wait.Issue, &wait.Since); err != nil {
-			return nil, fmt.Errorf("read the wait of %s for the controller: %w", wait.Issue, err)
-		}
-		waits = append(waits, wait)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list the parent waits of project %s: %w", project, err)
-	}
-	return waits, nil
-}
-
 // IssuesOf is the record of each of keys that is an issue of project, by key; a key with no record
 // is left out. No keys read nothing.
 func (s *Postgres) IssuesOf(ctx context.Context, tx pgx.Tx, project string, keys []string) ([]Issue, error) {

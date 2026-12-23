@@ -63,6 +63,18 @@ func (e *Engine) waitDeclared(ctx context.Context, tx pgx.Tx, fact intake.WaitDe
 	if fact.WakeAt.Sub(fact.At) > MaxWaitAhead {
 		return refused("WAIT_TOO_FAR", "wakeAt must be at most 24 hours after the declaration")
 	}
+	wait := record.RunWait{ID: fact.ID, WaitingOn: strings.TrimSpace(fact.WaitingOn), WakeAt: fact.WakeAt,
+		DeclaredAt: fact.At, Session: fact.Session, TakenEntry: fact.TakenEntry, TakenDelivery: fact.TakenDelivery}
+	if fact.ArchitectIssue != "" {
+		owner, err := e.declareArchitectWait(ctx, tx, fact.ArchitectIssue, fact.Claim, wait)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if owner == nil {
+			return refused("WAIT_NOT_OPEN_PHASE", "this session is not the architect of an open issue")
+		}
+		return intake.Result{ArchitectWait: owner}, nil
+	}
 	run, found, err := e.store.Run(ctx, tx, fact.Run)
 	if err != nil {
 		return intake.Result{}, err
@@ -92,18 +104,10 @@ func (e *Engine) waitDeclared(ctx context.Context, tx pgx.Tx, fact intake.WaitDe
 	if _, err := endRunWait(ctx, tx, e.store, run, "replaced", "declaration:"+fact.ID, fact.At); err != nil {
 		return intake.Result{}, err
 	}
-	wait := record.RunWait{ID: fact.ID, WaitingOn: strings.TrimSpace(fact.WaitingOn), WakeAt: fact.WakeAt,
-		DeclaredAt: fact.At, Session: fact.Session, TakenEntry: fact.TakenEntry, TakenDelivery: fact.TakenDelivery}
 	if err := e.store.PutRunWait(ctx, tx, run.Ref, fact.Claim, wait); err != nil {
 		return intake.Result{}, err
 	}
-	// A wake time that has passed by the declaration keeps the time the worker named, and its
-	// timer is due at the declaration: the time came already, so it ends the wait at once.
-	due := wait.WakeAt
-	if due.Before(fact.At) {
-		due = fact.At
-	}
-	if err := e.enqueueAt(ctx, tx, issue.Key, record.WaitDue{ID: wait.ID}, due); err != nil {
+	if err := e.queueWaitTime(ctx, tx, issue.Key, wait); err != nil {
 		return intake.Result{}, err
 	}
 	run.Wait = &wait
@@ -112,12 +116,24 @@ func (e *Engine) waitDeclared(ctx context.Context, tx pgx.Tx, fact intake.WaitDe
 	return intake.Result{Wait: &run}, nil
 }
 
+func (e *Engine) queueWaitTime(ctx context.Context, tx pgx.Tx, issue string, wait record.RunWait) error {
+	// A time that had already passed is due at declaration.
+	due := wait.WakeAt
+	if due.Before(wait.DeclaredAt) {
+		due = wait.DeclaredAt
+	}
+	return e.enqueueAt(ctx, tx, issue, record.WaitDue{ID: wait.ID}, due)
+}
+
 // waitNews reads the wait the news names by the reporting claim and the whole id together, so the
 // news of one claim never reads another claim's wait, whatever either id holds.
 func (e *Engine) waitNews(ctx context.Context, tx pgx.Tx, fact intake.WaitNews) (intake.Result, error) {
 	run, found, err := e.store.RunOfClaimWait(ctx, tx, fact.Issue, fact.Claim, fact.ID)
-	if err != nil || !found {
+	if err != nil {
 		return intake.Result{}, err
+	}
+	if !found {
+		return e.architectWaitNews(ctx, tx, fact)
 	}
 	if run.Wait == nil || run.Wait.Session != fact.Session {
 		return intake.Result{}, nil
@@ -128,8 +144,14 @@ func (e *Engine) waitNews(ctx context.Context, tx pgx.Tx, fact intake.WaitNews) 
 
 func (e *Engine) waitDue(ctx context.Context, tx pgx.Tx, fact intake.WaitDue) (intake.Result, error) {
 	run, found, err := e.store.RunOfWait(ctx, tx, fact.Issue, fact.ID)
-	if err != nil || !found || run.Wait == nil || run.Wait.EndedAt != nil {
+	if err != nil {
 		return intake.Result{}, err
+	}
+	if !found {
+		return intake.Result{}, e.architectWaitDue(ctx, tx, fact)
+	}
+	if run.Wait == nil || run.Wait.EndedAt != nil {
+		return intake.Result{}, nil
 	}
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -150,44 +172,48 @@ func (e *Engine) waitDue(ctx context.Context, tx pgx.Tx, fact intake.WaitDue) (i
 	if err != nil || !ended {
 		return intake.Result{}, err
 	}
-	text := fmt.Sprintf("The time of your wait %s came.\nYou waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.", fact.ID, run.Wait.WaitingOn)
+	return intake.Result{}, e.wakeDeclaredWait(ctx, tx, issue, run.Claim, run.Role, *run.Wait, &run)
+}
+
+func (e *Engine) wakeDeclaredWait(ctx context.Context, tx pgx.Tx, issue *record.Issue, token claim.Token, role claim.Role, wait record.RunWait, run *record.Run) error {
+	text := fmt.Sprintf("The time of your wait %s came.\nYou waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.", wait.ID, wait.WaitingOn)
 	if e.cfg.Pods != nil {
-		released, found, err := e.cfg.Pods.ReleasedClaimOfToken(ctx, tx, issue.Key, run.Claim)
+		released, found, err := e.cfg.Pods.ReleasedClaimOfToken(ctx, tx, issue.Key, token)
 		if err != nil {
-			return intake.Result{}, err
+			return err
 		}
 		if found {
-			woken, err := e.wakeReleased(ctx, tx, issue, released, pods.WakeWaitTime, text, fact.ID)
+			woken, err := e.wakeReleased(ctx, tx, issue, released, pods.WakeWaitTime, text, wait.ID)
 			if err != nil || woken {
-				return intake.Result{}, err
+				return err
 			}
 		}
 	}
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
-		return intake.Result{}, err
+		return err
 	}
-	named, err := record.SuperviseClaimNamed(project, issue.Key, run.Role, run.Claim)
+	named, err := record.SuperviseClaimNamed(project, issue.Key, role, token)
 	if err != nil {
-		return intake.Result{}, err
+		return err
 	}
-	// The start names the run's branch only where it is a task's own: the issue's own branch is the
-	// one a start that names none works on, and a row naming it is refused (nameStartBranch names a
-	// start's branch by the same rule).
 	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree,
-		Role: run.Role, Claim: named, Generation: issue.Generation, Task: text, WaitID: fact.ID}
+		Role: role, Claim: named, Generation: issue.GenerationOf("start", role), Task: text, WaitID: wait.ID}
+	if run == nil {
+		return e.enqueue(ctx, tx, issue.Key, start)
+	}
 	if run.Branch != claim.IssueBranch(issue.Key) {
 		start.Branch = run.Branch
 	}
 	// The time of a wait of the retro of no phase is a task of that retro, fenced on its open
 	// retro as the retro's own start is (the outbox's retroHolds), so it reaches the retro's agent
 	// after the merge and the close too.
-	if retro, err := record.RetroOfNoPhase(ctx, e.store, tx, run); err != nil {
-		return intake.Result{}, err
+	if retro, err := record.RetroOfNoPhase(ctx, e.store, tx, *run); err != nil {
+		return err
 	} else if retro {
 		start.RetroRun = run.Ref.Generation()
 	}
-	return intake.Result{}, e.enqueue(ctx, tx, issue.Key, start)
+	return e.enqueue(ctx, tx, issue.Key, start)
 }
 
 // WaitReconciler runs after workflow and admission in the same fact transaction.
@@ -242,16 +268,35 @@ func (e *Engine) WaitHoldsSend(ctx context.Context, tx pgx.Tx, c supervise.Claim
 	if err != nil || issue == nil {
 		return "", false, err
 	}
+	if c.Role == claim.RoleArchitect {
+		wait, found, err := e.store.ArchitectWaitOfClaim(ctx, tx, c.Token)
+		if err != nil || !found || wait.EndedAt != nil || wait.Session != c.Session || !wait.Applies(*issue) {
+			return "", false, err
+		}
+		return wait.ID, waitHoldsDelivery(wait.RunWait, d), nil
+	}
 	run, stands, err := StandingWait(ctx, e.store, tx, *issue, c.Token)
 	if err != nil || !stands {
 		return "", false, err
 	}
-	taken := run.Wait.TakenDelivery != "" && d.ID == run.Wait.TakenDelivery
-	return run.Wait.ID, d.Relaunch() || taken || HandsNoNewWork(*run.Wait, d.Entry, false, d.Interrupted), nil
+	return run.Wait.ID, waitHoldsDelivery(*run.Wait, d), nil
+}
+
+func waitHoldsDelivery(wait record.RunWait, d supervise.Delivery) bool {
+	taken := wait.TakenDelivery != "" && d.ID == wait.TakenDelivery
+	return d.Relaunch() || taken || HandsNoNewWork(wait, d.Entry, false, d.Interrupted)
 }
 
 // EndWaitAtSend compares the declaration id observed by the send guard before it ends new work.
 func (e *Engine) EndWaitAtSend(ctx context.Context, tx pgx.Tx, c supervise.Claim, d supervise.Delivery, id string) error {
+	if c.Role == claim.RoleArchitect {
+		wait, found, err := e.store.ArchitectWaitOfClaim(ctx, tx, c.Token)
+		if err != nil || !found || wait.ID != id || wait.Session != c.Session {
+			return err
+		}
+		_, err = e.store.EndArchitectWait(ctx, tx, wait, "new work: delivery "+d.ID, "send:"+d.ID, e.now())
+		return err
+	}
 	run, found, err := e.store.RunOfWait(ctx, tx, c.Issue, id)
 	if err != nil || !found || run.Claim != c.Token {
 		return err
@@ -262,6 +307,9 @@ func (e *Engine) EndWaitAtSend(ctx context.Context, tx pgx.Tx, c supervise.Claim
 
 // WaitTaskCurrent refuses a delayed timer task after its run, session or declaration changed.
 func (e *Engine) WaitTaskCurrent(ctx context.Context, tx pgx.Tx, c supervise.Claim, id string) (bool, error) {
+	if c.Role == claim.RoleArchitect {
+		return ArchitectWaitTimeCurrent(ctx, e.store, tx, c.Issue, c.Token, c.Session, id)
+	}
 	run, found, err := e.store.RunOfWait(ctx, tx, c.Issue, id)
 	if err != nil || !found || run.Wait == nil || run.Claim != c.Token || run.Wait.Session != c.Session || run.Wait.EndCause != "its time came" {
 		return false, err

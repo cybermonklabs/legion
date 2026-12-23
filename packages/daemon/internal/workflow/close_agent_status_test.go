@@ -3,8 +3,6 @@ package workflow
 import (
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -138,22 +136,11 @@ func TestAWaitingParentSetsBackSessionWritesButTakesAControllerResume(t *testing
 			if since == nil {
 				t.Fatal("the fixture must start with a recorded child wait")
 			}
-			parentWaits := func() (waits []record.ParentWait) {
-				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-					var err error
-					waits, err = record.NewStore().ParentWaits(t.Context(), tx, "LEGION")
-					return err
-				})
-				return waits
-			}
 			seq := int64(2)
 			if tc.park {
 				rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: seq, Type: "issue.updated", Status: "backlog",
 					Title: waitRoot, Rank: "U", StatusChanged: true, DaemonActor: true, Requester: claim.RoleController, StatusMoveSeq: seq})
 				rig.stands(waitRoot, phase.Verifying, "backlog")
-				if got := parentWaits(); len(got) != 0 {
-					t.Fatalf("controller's parent waits after an authorized park = %+v, want none", got)
-				}
 				seq++
 			}
 			kind := "issue.updated"
@@ -179,9 +166,6 @@ func TestAWaitingParentSetsBackSessionWritesButTakesAControllerResume(t *testing
 				if got := rig.reassertions(waitRoot, "retro"); got != 0 {
 					t.Fatalf("set-backs to retro after a person's park = %d, want none", got)
 				}
-				if got := parentWaits(); len(got) != 0 {
-					t.Fatalf("controller's parent waits after a person's park = %+v, want none", got)
-				}
 				return
 			}
 			if got := rig.reassertions(waitRoot, "retro"); got != 1 {
@@ -194,8 +178,8 @@ func TestAWaitingParentSetsBackSessionWritesButTakesAControllerResume(t *testing
 			if parent.DispatchStatus != tc.status {
 				t.Errorf("the last observed Dispatch status = %s, want the session's %s before the echo", parent.DispatchStatus, tc.status)
 			}
-			if waits := parentWaits(); len(waits) != 1 || waits[0].Issue != waitRoot || !waits[0].Since.Equal(*since) {
-				t.Errorf("controller's parent waits before the set-back echoes = %+v, want %s still listed since %s", waits, waitRoot, since)
+			if childWait := rig.stored(waitRoot).ChildWaitSince; childWait == nil || !childWait.Equal(*since) {
+				t.Errorf("the refused status write moved the child's wait time to %v, want %s", childWait, since)
 			}
 		})
 	}

@@ -54,9 +54,14 @@ func (r *outbox) startWaits(ctx context.Context, issue record.Issue, token claim
 }
 
 // A delayed time start is fenced before it creates or resumes a claim, as well as at send.
-func (r *outbox) waitTimeCurrent(ctx context.Context, issue string, token claim.Token, id string) (bool, error) {
+func (r *outbox) waitTimeCurrent(ctx context.Context, issue string, token claim.Token, role claim.Role, id string) (bool, error) {
 	var current bool
 	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if role == claim.RoleArchitect {
+			var err error
+			current, err = workflow.ArchitectWaitTimeCurrent(ctx, r.records, tx, issue, token, "", id)
+			return err
+		}
 		run, found, err := r.records.RunOfWait(ctx, tx, issue, id)
 		if err != nil || !found || run.Wait == nil || run.Claim != token || run.Wait.EndCause != "its time came" {
 			return err

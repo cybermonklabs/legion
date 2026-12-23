@@ -155,8 +155,15 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	answer := owedBy(c, position, owner)
-	if position.issue != nil && !architect {
+	if position.issue != nil {
 		err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			if architect {
+				wait, found, err := s.records.ArchitectWaitOfClaim(ctx, tx, c.Token)
+				if err == nil && found && wait.EndedAt == nil && wait.Session == c.Session && wait.Applies(*position.issue) {
+					answer.Wait = architectWaitView(wait)
+				}
+				return err
+			}
 			run, found, err := s.records.RunOfClaim(ctx, tx, c.Issue, position.issue.Generation, c.Token)
 			if err != nil || !found || run.Wait == nil || run.Wait.EndedAt != nil {
 				return err
