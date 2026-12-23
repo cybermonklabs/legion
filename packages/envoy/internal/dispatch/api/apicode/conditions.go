@@ -553,8 +553,8 @@ var (
 	ResultInputInvalid     = Condition{"result input invalid"}
 	ResultCountsContradict = Condition{"result counts contradict its verdict"}
 	ResultOfCICheck        = Condition{"result of a check CI proves"}
-	// ResultPassWithoutNegativeControl is a pass whose negative_control is absent, empty or
-	// whitespace alone, whatever its check's when.
+	// ResultPassWithoutNegativeControl is a before_merge pass whose negative_control
+	// is absent, empty or whitespace alone.
 	ResultPassWithoutNegativeControl = Condition{"pass with no negative control"}
 	CheckReworded                    = Condition{"check reworded while its result was written"}
 	ResultRetractedBefore            = Condition{"result retracted before"}

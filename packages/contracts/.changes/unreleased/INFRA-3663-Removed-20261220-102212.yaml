@@ -1,8 +1,0 @@
-kind: Removed
-body: |-
-  Dispatch's OpenAPI contracts no longer have the CI verification read: `GET /api/v1/ci-verification`,
-  `GET /api/v2/ci-verification` and their `CiVerificationResponse` schema are removed with the
-  verify loop whose answers they read.
-time: 2026-12-20T10:22:12Z
-custom:
-  Issue: INFRA-3663
