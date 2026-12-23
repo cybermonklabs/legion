@@ -2816,13 +2816,13 @@ type identifierRoleStack struct {
 	// guards all three.
 	fixtureRenewedAt time.Time
 	lastSentAt       time.Time
-	identitySent     map[identifierCredentialKind]identifierPresentation
-	// presentedMu guards presented and presentedFrom: presented is, by credential the identity cache
-	// keeps, the last request the access log of the process whose output presentedFrom is shows
-	// presenting it, whichever path sent it (observePresentations).
-	presentedMu        sync.Mutex
-	presented          map[identifierCredentialKind]identifierPresentation
-	presentedFrom      *cmdtest.LockedBuffer
+	identitySent     map[identifierCredentialKind]identifierIdentityUse
+	// identityUsesMu guards identityUses and identityUsesFrom: identityUses is, by credential the
+	// identity cache keeps, the last request the access log of the process whose output
+	// identityUsesFrom is shows presenting it, whichever path sent it (observeIdentityUses).
+	identityUsesMu     sync.Mutex
+	identityUses       map[identifierCredentialKind]identifierIdentityUse
+	identityUsesFrom   *cmdtest.LockedBuffer
 	stopped            bool
 	startupDur         time.Duration
 	dutyLeaseConn      *pgx.Conn
@@ -10428,9 +10428,9 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 	s.lastSentAt = time.Now()
 	if identifierIdentityCached[req.Credential] {
 		if s.identitySent == nil {
-			s.identitySent = map[identifierCredentialKind]identifierPresentation{}
+			s.identitySent = map[identifierCredentialKind]identifierIdentityUse{}
 		}
-		s.identitySent[req.Credential] = identifierPresentation{at: s.lastSentAt, method: req.Method, route: req.Path, userAgent: req.UserAgent}
+		s.identitySent[req.Credential] = identifierIdentityUse{at: s.lastSentAt, method: req.Method, route: req.Path, userAgent: req.UserAgent}
 	}
 	s.listenerSessionsMu.Unlock()
 	if settle {
@@ -10496,7 +10496,7 @@ func (r *identifierIdentityReadRegistry) of(userAgent string, windowStart time.T
 // passed since the last request presenting kind on s ended, so the next such request reads its
 // credential afresh: the cache's answer was read inside that request and stands no longer than
 // the bound from its read. That last request is the later of sendBuiltWitnessed's own last send
-// and the last one the process's access log shows (observePresentations), which a request sent by
+// and the last one the process's access log shows (observeIdentityUses), which a request sent by
 // any other path, a client's, a fixture step's or a case's own, reaches too; the send's own record
 // covers its line before the process's output pipe has delivered it. A caller that opens a window
 // of its own settles before it opens, so the wait falls outside it; sendBuiltWitnessed settles
@@ -10506,13 +10506,13 @@ func (s *identifierRoleStack) settleIdentity(t *testing.T, kind identifierCreden
 	if !identifierIdentityCached[kind] {
 		return
 	}
-	s.observePresentations()
+	s.observeIdentityUses()
 	s.listenerSessionsMu.Lock()
 	sent := s.identitySent[kind]
 	s.listenerSessionsMu.Unlock()
-	s.presentedMu.Lock()
-	seen := s.presented[kind]
-	s.presentedMu.Unlock()
+	s.identityUsesMu.Lock()
+	seen := s.identityUses[kind]
+	s.identityUsesMu.Unlock()
 	last, untracked := identifierIdentitySettleFrom(sent, seen)
 	if untracked {
 		t.Logf("identity-settle: role=%s kind=%s last presented by %s %s user_agent=%q at %s, after the harness's own last send (%s %s user_agent=%q) at %s",
@@ -10528,9 +10528,9 @@ func (s *identifierRoleStack) settleIdentity(t *testing.T, kind identifierCreden
 	}
 }
 
-// identifierPresentation is a request an access line shows presenting a credential the identity
-// cache keeps: when it ended (the line's time) and its method, route and User-Agent.
-type identifierPresentation struct {
+// identifierIdentityUse is a request that presented a credential the identity cache keeps: when
+// it ended and its method, route and User-Agent.
+type identifierIdentityUse struct {
 	at                       time.Time
 	method, route, userAgent string
 }
@@ -10538,26 +10538,26 @@ type identifierPresentation struct {
 // identifierIdentitySettleFrom is when a settle's wait runs from: the later end of sent, the
 // harness's own last send presenting the credential, and seen, the last request the access log
 // shows presenting it; untracked is whether seen is later and another request than sent.
-func identifierIdentitySettleFrom(sent, seen identifierPresentation) (from time.Time, untracked bool) {
+func identifierIdentitySettleFrom(sent, seen identifierIdentityUse) (from time.Time, untracked bool) {
 	if seen.at.After(sent.at) {
 		return seen.at, seen.userAgent != sent.userAgent
 	}
 	return sent.at, false
 }
 
-// identifierPresentationOf is the credentials an access line of owner's presents and the request
-// it records, and false for any other line. A personal token's line names credential
-// token:<owner> where the body named a session and caller_kind token with the owner where it named
-// none (accesslog.Note, accesslog/accesslog.go:591 at B ccd91893); it names no token apart from its
-// owner, so it counts as both personal tokens', which only lengthens a wait. A sign-in cookie's
-// names caller_kind user and the login with no credential.
-func identifierPresentationOf(line, owner string) ([]identifierCredentialKind, identifierPresentation, bool) {
+// identifierIdentityUseOf is the credentials of owner's an access line shows its request
+// presenting, with the request, its end the line's time, and false for any other line. The line
+// names them as identifierAccessLine says: a personal token as caller_kind token with owner as
+// caller, or as credential token:<owner> where a session took the caller, and a sign-in cookie as
+// caller_kind user with owner as caller and no credential. It names no token apart from its owner,
+// so a personal token's line counts as both personal tokens', which only lengthens a wait.
+func identifierIdentityUseOf(line, owner string) ([]identifierCredentialKind, identifierIdentityUse, bool) {
 	if !strings.Contains(line, identifierAccessLogMessage) {
-		return nil, identifierPresentation{}, false
+		return nil, identifierIdentityUse{}, false
 	}
 	fields := parseSlogTextLine(line)
 	if fields["msg"] != identifierAccessLogMessage {
-		return nil, identifierPresentation{}, false
+		return nil, identifierIdentityUse{}, false
 	}
 	var kinds []identifierCredentialKind
 	switch {
@@ -10566,57 +10566,57 @@ func identifierPresentationOf(line, owner string) ([]identifierCredentialKind, i
 	case fields["caller_kind"] == "user" && fields["caller"] == owner && fields["credential"] == "":
 		kinds = []identifierCredentialKind{credPersonCookie}
 	default:
-		return nil, identifierPresentation{}, false
+		return nil, identifierIdentityUse{}, false
 	}
 	at, err := time.Parse(time.RFC3339Nano, fields["time"])
 	if err != nil {
-		return nil, identifierPresentation{}, false
+		return nil, identifierIdentityUse{}, false
 	}
-	return kinds, identifierPresentation{at: at, method: fields["method"], route: fields["route"], userAgent: fields["user_agent"]}, true
+	return kinds, identifierIdentityUse{at: at, method: fields["method"], route: fields["route"], userAgent: fields["user_agent"]}, true
 }
 
-// observePresentations records, from the access log of s's current process, the last request
+// observeIdentityUses records, from the access log of s's current process, the last request
 // presenting each credential the identity cache keeps: the access line is the one place every
 // request reaching the process passes, whatever path sent it. It observes each process once
 // (logtest.Buffer.Observe, which gives every line already written and then each new one as it
 // arrives), and a restarted process, whose identity cache starts empty, starts the record again.
-func (s *identifierRoleStack) observePresentations() {
+func (s *identifierRoleStack) observeIdentityUses() {
 	if s.Process == nil || s.Process.Process == nil || s.Process.Output == nil {
 		return
 	}
 	output := s.Process.Output
-	s.presentedMu.Lock()
-	if s.presentedFrom == output {
-		s.presentedMu.Unlock()
+	s.identityUsesMu.Lock()
+	if s.identityUsesFrom == output {
+		s.identityUsesMu.Unlock()
 		return
 	}
-	s.presentedFrom, s.presented = output, map[identifierCredentialKind]identifierPresentation{}
-	s.presentedMu.Unlock()
+	s.identityUsesFrom, s.identityUses = output, map[identifierCredentialKind]identifierIdentityUse{}
+	s.identityUsesMu.Unlock()
 	output.Observe(func(line string) {
-		kinds, seen, ok := identifierPresentationOf(line, idRefPersonEmail)
+		kinds, seen, ok := identifierIdentityUseOf(line, idRefPersonEmail)
 		if !ok {
 			return
 		}
-		s.presentedMu.Lock()
-		defer s.presentedMu.Unlock()
-		if s.presentedFrom != output {
+		s.identityUsesMu.Lock()
+		defer s.identityUsesMu.Unlock()
+		if s.identityUsesFrom != output {
 			return
 		}
 		for _, kind := range kinds {
-			if seen.at.After(s.presented[kind].at) {
-				s.presented[kind] = seen
+			if seen.at.After(s.identityUses[kind].at) {
+				s.identityUses[kind] = seen
 			}
 		}
 	})
 }
 
-// TestIdentifierIdentitySettleWaitsOutEveryPresentation holds the identity settle to the last
-// request the process's access log shows presenting a credential, whatever path sent it: a CLI
-// request presenting the personal token after the harness's own last send moves the settle's start
-// to that request's end, so the next send reads the token afresh. The must-fail control is the
-// settle from the harness's own send alone, which would end inside the cached answer of the
-// untracked request.
-func TestIdentifierIdentitySettleWaitsOutEveryPresentation(t *testing.T) {
+// TestIdentifierIdentitySettleWaitsOutEveryLoggedUse holds the identity settle to the last request
+// the process's access log shows presenting a credential, whatever path sent it: a CLI request
+// presenting the personal token after the harness's own last send moves the settle's start to
+// that request's end, so the next send reads the token afresh. The must-fail control is the settle
+// from the harness's own send alone, which would end inside the cached answer of the untracked
+// request.
+func TestIdentifierIdentitySettleWaitsOutEveryLoggedUse(t *testing.T) {
 	t.Parallel()
 	tracked := time.Date(2026, 12, 23, 13, 16, 50, 0, time.UTC)
 	untracked := tracked.Add(3 * time.Second)
@@ -10626,25 +10626,25 @@ func TestIdentifierIdentitySettleWaitsOutEveryPresentation(t *testing.T) {
 	s := &identifierRoleStack{Role: "B", Process: &dispatchProcess{Process: &cmdtest.Process{Output: &cmdtest.LockedBuffer{}}}}
 	out := s.Process.Output
 	_, _ = out.Write([]byte(line(tracked, `caller_kind=session caller=s-1 user_agent=d12-fresh-clean-b credential=token:`+idRefPersonEmail) + "\n"))
-	s.observePresentations()
+	s.observeIdentityUses()
 	_, _ = out.Write([]byte(line(untracked, `caller_kind=token caller=`+idRefPersonEmail+` user_agent=dispatch-cli`) + "\n"))
 	_, _ = out.Write([]byte(line(untracked.Add(time.Second), `caller_kind=token caller=bob@example.test user_agent=other`) + "\n"))
 	_, _ = out.Write([]byte(line(untracked.Add(2*time.Second), `caller_kind=user caller=`+idRefPersonEmail+` user_agent=browser`) + "\n"))
-	s.presentedMu.Lock()
-	token, cookie := s.presented[credPersonalPerson], s.presented[credPersonCookie]
-	s.presentedMu.Unlock()
+	s.identityUsesMu.Lock()
+	token, cookie := s.identityUses[credPersonalPerson], s.identityUses[credPersonCookie]
+	s.identityUsesMu.Unlock()
 	if !token.at.Equal(untracked) || token.userAgent != "dispatch-cli" || token.route != "/api/v1/issues" {
-		t.Fatalf("the personal token's last presentation = %+v, want the CLI request at %s", token, untracked)
+		t.Fatalf("the personal token's last use = %+v, want the CLI request at %s", token, untracked)
 	}
 	if !cookie.at.Equal(untracked.Add(2 * time.Second)) {
-		t.Fatalf("the cookie's last presentation = %+v, want the browser request", cookie)
+		t.Fatalf("the cookie's last use = %+v, want the browser request", cookie)
 	}
-	own := identifierPresentation{at: tracked, method: http.MethodPost, route: "/api/v1/issues", userAgent: "d12-fresh-clean-b"}
+	own := identifierIdentityUse{at: tracked, method: http.MethodPost, route: "/api/v1/issues", userAgent: "d12-fresh-clean-b"}
 	from, isUntracked := identifierIdentitySettleFrom(own, token)
 	if !from.Equal(untracked) || !isUntracked {
 		t.Fatalf("the settle runs from %s (untracked=%t), want the untracked request's end %s", from, isUntracked, untracked)
 	}
-	ownOnly, _ := identifierIdentitySettleFrom(own, identifierPresentation{})
+	ownOnly, _ := identifierIdentitySettleFrom(own, identifierIdentityUse{})
 	if next := ownOnly.Add(identifierIdentityCacheTTL); next.After(untracked.Add(identifierIdentityCacheTTL)) || !next.After(untracked) {
 		t.Fatalf("must-fail control: the settle from the harness's own send alone ends at %s, which must fall inside the untracked request's cached answer (%s to %s)", next, untracked, untracked.Add(identifierIdentityCacheTTL))
 	}
@@ -10659,7 +10659,7 @@ func TestIdentifierIdentitySettleWaitsOutEveryPresentation(t *testing.T) {
 	if from, isUntracked := identifierIdentitySettleFrom(own, ownLine); !from.Equal(ownLine.at) || isUntracked {
 		t.Fatalf("the own send's line, written after its answer, must lengthen the wait and name no other request: from %s untracked=%t", from, isUntracked)
 	}
-	if _, _, ok := identifierPresentationOf(`time=2026-12-23T13:16:50Z level=INFO msg="dispatch: request" caller_kind=token caller=bob@example.test`, idRefPersonEmail); ok {
+	if _, _, ok := identifierIdentityUseOf(`time=2026-12-23T13:16:50Z level=INFO msg="dispatch: request" caller_kind=token caller=bob@example.test`, idRefPersonEmail); ok {
 		t.Fatal("another person's line must present nothing of the person's")
 	}
 }
